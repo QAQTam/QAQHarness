@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.qaqh.harness.ui.theme.QaqhTheme
 import kotlinx.coroutines.launch
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -130,7 +131,7 @@ fun GlassNavBar(
     }
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-        val surface = MaterialTheme.colorScheme.surface
+        val glass = QaqhTheme.colors
         BoxWithConstraints(
             Modifier
                 .padding(horizontal = BarHorizontalMargin)
@@ -138,22 +139,22 @@ fun GlassNavBar(
                 .height(BarHeight)
                 .offset(y = -BarBottomLift)
                 .zIndex(1f)
-                .shadow(18.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f))
+                .shadow(18.dp, CircleShape, ambientColor = glass.glassShadow)
                 .clip(CircleShape)
-                // 条身：低不透明度（backgroundColor 只留薄纱），折射与模糊透出内容
+                // 条身：低不透明度（backgroundColor 只留薄纱），折射与模糊透出内容；深浅色由 QaqhTheme 校准
                 .hazeGlass(
                     input = HazeInput.Sources(hazeState),
-                    style = GlassStyle.Material3(containerColor = surface.copy(alpha = 0.28f)) {
+                    style = GlassStyle.Material3(containerColor = glass.glassContainer) {
                         shape(CircleShape)
-                        tint(Color.White.copy(alpha = 0.08f))
+                        tint(glass.glassTint)
                     },
                 )
                 .border(
                     width = 1.dp,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.55f),
-                            Color.White.copy(alpha = 0.12f),
+                            glass.glassBorderTop,
+                            glass.glassBorderBottom,
                         ),
                     ),
                     shape = CircleShape,
@@ -232,7 +233,7 @@ fun GlassNavBar(
 
             val lensShape = RoundedCornerShape(LensCorner)
             // 拖动中高光描边提亮（玻璃被"捏紧"的反光暗示）
-            val rimAlpha by animateFloatAsState(if (dragging) 0.85f else 0.55f, label = "rimAlpha")
+            val rimFactor by animateFloatAsState(if (dragging) 1.35f else 1f, label = "rimFactor")
 
             // 选中透镜：滑动的独立玻璃药丸
             Box(
@@ -244,21 +245,21 @@ fun GlassNavBar(
                         scaleX = 1f + stretch.value
                         scaleY = 1f - stretch.value * 0.4f
                     }
-                    .shadow(10.dp, lensShape, ambientColor = Color.Black.copy(alpha = 0.30f))
+                    .shadow(10.dp, lensShape, ambientColor = glass.glassShadow)
                     .clip(lensShape)
                     .hazeGlass(
                         input = HazeInput.Sources(hazeState),
-                        style = GlassStyle.Material3(containerColor = surface.copy(alpha = 0.45f)) {
+                        style = GlassStyle.Material3(containerColor = glass.glassLens) {
                             shape(lensShape)
-                            tint(Color.White.copy(alpha = 0.20f))
+                            tint(glass.glassLensTint)
                         },
                     )
                     .border(
                         width = 1.dp,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = rimAlpha),
-                                Color.White.copy(alpha = rimAlpha * 0.25f),
+                                glass.glassBorderTop.copy(alpha = (glass.glassBorderTop.alpha * rimFactor).coerceAtMost(0.95f)),
+                                glass.glassBorderBottom.copy(alpha = (glass.glassBorderBottom.alpha * rimFactor).coerceAtMost(0.6f)),
                             ),
                         ),
                         shape = lensShape,
@@ -288,6 +289,11 @@ private fun NavItem(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val iconScale by animateFloatAsState(
+        targetValue = if (highlighted) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "navIconScale",
+    )
     Box(modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -301,7 +307,9 @@ private fun NavItem(
                     if (highlighted) item.selectedIcon else item.icon,
                     contentDescription = item.label,
                     tint = tint,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer { scaleX = iconScale; scaleY = iconScale },
                 )
                 if (item.badge > 0) {
                     Box(

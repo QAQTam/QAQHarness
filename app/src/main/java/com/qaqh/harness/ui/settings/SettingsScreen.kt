@@ -1,5 +1,6 @@
 package com.qaqh.harness.ui.settings
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,18 +8,32 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,9 +41,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.qaqh.harness.BuildConfig
@@ -36,6 +55,8 @@ import com.qaqh.harness.connection.ConnectionService
 import com.qaqh.harness.data.pairing.StoredCredentials
 import com.qaqh.harness.data.core.CoreConnection
 import com.qaqh.harness.ui.nav.GlassNavBarContentPadding
+import com.qaqh.harness.ui.theme.QaqhTheme
+import com.qaqh.harness.ui.theme.ThemePreferences
 
 /**
  * 设置屏：连接状态、配对信息（endpoint/设备/TLS 指纹）、解绑。
@@ -51,35 +72,62 @@ fun SettingsScreen(
     Column(
         modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = GlassNavBarContentPadding),
+            .verticalScroll(rememberScrollState()),
     ) {
         Text(
             "设置",
             style = MaterialTheme.typography.headlineMedium,
             modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
         )
-        val stateLabel = when (state) {
-            is CoreConnection.State.Connected -> "已连接"
-            is CoreConnection.State.Connecting -> "正在连接…"
-            is CoreConnection.State.Failed -> "连接失败（自动重试中）"
-            CoreConnection.State.Disconnected -> "未连接"
-        }
-        val stateColor = when (state) {
-            is CoreConnection.State.Connected -> MaterialTheme.colorScheme.primary
-            is CoreConnection.State.Connecting -> MaterialTheme.colorScheme.tertiary
-            is CoreConnection.State.Failed -> MaterialTheme.colorScheme.error
-            CoreConnection.State.Disconnected -> MaterialTheme.colorScheme.outline
+        val colors = QaqhTheme.colors
+        val (stateIcon, stateLabel, stateColor) = when (state) {
+            is CoreConnection.State.Connected -> Triple(Icons.Outlined.CloudDone, "已连接", colors.success)
+            is CoreConnection.State.Connecting -> Triple(Icons.Outlined.CloudSync, "正在连接…", colors.waiting)
+            is CoreConnection.State.Failed -> Triple(Icons.Outlined.CloudOff, "连接失败（自动重试中）", colors.error)
+            CoreConnection.State.Disconnected -> Triple(Icons.Outlined.CloudOff, "未连接", MaterialTheme.colorScheme.outline)
         }
         SettingSection("连接") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(vertical = 8.dp),
             ) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(stateColor))
+                Icon(stateIcon, contentDescription = null, tint = stateColor, modifier = Modifier.size(20.dp))
                 Text(stateLabel, style = MaterialTheme.typography.bodyLarge)
             }
             SettingRow("服务地址", credentials.baseUrl)
+        }
+        SettingSection("外观与主题") {
+            val context = LocalContext.current
+            val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Palette,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text("跟随系统壁纸取色", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (!dynamicSupported) "当前系统使用 QAQ Slate-Indigo 品牌色板"
+                        else if (ThemePreferences.useDynamicColor) "已启用 Material You 动态色彩"
+                        else "已切换为 QAQ Slate-Indigo 品牌色板",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (dynamicSupported) {
+                    Switch(
+                        checked = ThemePreferences.useDynamicColor,
+                        onCheckedChange = { ThemePreferences.setDynamicColor(context, it) },
+                    )
+                }
+            }
         }
         SettingSection("配对") {
             SettingRow("设备名", credentials.deviceName)
@@ -93,18 +141,35 @@ fun SettingsScreen(
         SettingSection("实时活动") {
             if (android.os.Build.VERSION.SDK_INT >= 36) {
                 val context = androidx.compose.ui.platform.LocalContext.current
-                val promotedEnabled = remember { ConnectionService.promotedOngoingEnabled(context) }
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var promotedEnabled by remember {
+                    mutableStateOf(ConnectionService.promotedOngoingEnabled(context))
+                }
+                DisposableEffect(lifecycleOwner, context) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            promotedEnabled = ConnectionService.promotedOngoingEnabled(context)
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 val (label, color) = if (promotedEnabled) {
-                    "已开启" to MaterialTheme.colorScheme.primary
+                    "已开启" to colors.success
                 } else {
                     "未开启" to MaterialTheme.colorScheme.outline
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(vertical = 8.dp),
                 ) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+                    Icon(
+                        Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        tint = color,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Column(Modifier.weight(1f)) {
                         Text(label, style = MaterialTheme.typography.bodyLarge)
                         Text(
@@ -158,8 +223,10 @@ fun SettingsScreen(
             onClick = onUnpair,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
         ) { Text("解除配对") }
+        Spacer(Modifier.padding(bottom = GlassNavBarContentPadding))
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
     }
 }
 
@@ -172,7 +239,10 @@ private fun SettingSection(title: String, content: @Composable () -> Unit) {
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
         )
-        androidx.compose.material3.Card(Modifier.fillMaxWidth()) {
+        androidx.compose.material3.Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { content() }
         }
     }

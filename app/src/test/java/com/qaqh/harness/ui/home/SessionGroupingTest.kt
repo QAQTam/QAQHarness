@@ -160,4 +160,58 @@ class SessionGroupingTest {
         assertEquals(ActivityView.INTERRUPTED, activityViewOf(working, "interrupted", emptyList()))
         assertEquals(ActivityView.NOT_RUNNING, activityViewOf(notRunning, "interrupted", emptyList()))
     }
+
+    @Test
+    fun `v4 run status vocabulary maps running waiting_user cancelling`() {
+        assertEquals(ActivityView.WORKING, runStatusToView("running"))
+        assertEquals(ActivityView.WAITING_USER, runStatusToView("waiting_user"))
+        assertEquals(ActivityView.CANCELLING, runStatusToView("cancelling"))
+        assertEquals(
+            ActivityView.WAITING_USER,
+            activityViewOf(SessionListEntry(sessionId = "x", status = "waiting_user"), "running", emptyList()),
+        )
+    }
+
+    @Test
+    fun `groups by workspace session_ids when entry workspaceId is stripped`() {
+        val sections = groupSessionsByWorkspace(
+            sessions = listOf(
+                entry("s1", null, 100),
+                entry("s2", null, 200),
+                entry("s3", null, 300),
+            ),
+            workspaces = listOf(
+                WorkspaceEntry(id = "wsA", path = "/a", title = "A", order = 0, sessionIds = listOf("s1", "s2")),
+            ),
+        )
+        assertEquals(listOf(null, "wsA"), sections.map { it.workspaceId })
+        assertEquals(listOf("s3"), sections[0].sessions.map { it.sessionId })
+        assertEquals(listOf("s2", "s1"), sections[1].sessions.map { it.sessionId })
+    }
+
+    @Test
+    fun `archived sessions are hidden by default and revealed when includeArchived is true`() {
+        val active = entry("s1", "wsA", 200)
+        val archived = SessionListEntry(sessionId = "s2", workspaceId = "wsA", updatedAt = 100, archived = true)
+        val ws = listOf(workspace("wsA", 0))
+
+        val defaultSections = groupSessionsByWorkspace(listOf(active, archived), ws)
+        assertEquals(listOf("s1"), defaultSections.single().sessions.map { it.sessionId })
+
+        val withArchived = groupSessionsByWorkspace(listOf(active, archived), ws, includeArchived = true)
+        assertEquals(listOf("s1", "s2"), withArchived.single().sessions.map { it.sessionId })
+    }
+
+    @Test
+    fun `starting runStatus maps to working and CommandAck extracts createdSessionId`() {
+        assertEquals(ActivityView.WORKING, runStatusToView("starting"))
+        val ack = com.qaqh.harness.data.ringing.model.CommandAck(
+            commandId = "cmd1",
+            status = "accepted",
+            result = kotlinx.serialization.json.buildJsonObject {
+                put("session_id", kotlinx.serialization.json.JsonPrimitive("ses_new_123"))
+            },
+        )
+        assertEquals("ses_new_123", ack.createdSessionId)
+    }
 }

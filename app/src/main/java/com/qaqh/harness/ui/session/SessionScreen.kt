@@ -1,25 +1,29 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+)
 
 package com.qaqh.harness.ui.session
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
@@ -33,16 +37,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -58,8 +62,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +80,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,24 +95,22 @@ import com.qaqh.harness.connection.ConnectionService
 import com.qaqh.harness.connection.PendingApproval
 import com.qaqh.harness.data.core.CoreConnection
 import com.qaqh.harness.data.ringing.SessionTimeline
+import com.qaqh.harness.data.ringing.TurnSegmenter
 import com.qaqh.harness.data.ringing.model.AskAnswer
 import com.qaqh.harness.data.ringing.model.TimelineBlock
-import com.qaqh.harness.data.ringing.model.TimelineTool
 import com.qaqh.harness.data.ringing.model.TimelineTurn
-import androidx.compose.ui.text.font.FontFamily
 import com.qaqh.harness.ui.home.ActivityView
 import com.qaqh.harness.ui.home.activityViewOf
 import com.qaqh.harness.ui.approvals.authenticateForApproval
-import kotlinx.coroutines.flow.sample
+import com.qaqh.harness.ui.theme.ActivityStatusToken
+import com.qaqh.harness.ui.theme.QaqhTheme
+import com.qaqh.harness.ui.theme.activityTokenColor
 import kotlinx.coroutines.launch
 
 // ---- 布局常量（与 HomeScreen 同一尺度体系）----
 private val ScreenPadding = 16.dp
 private val BlockSpacing = 8.dp
 private val CardInnerPadding = 12.dp
-
-/** 流式追底的尾沿采样间隔（每次滚动都要重排长 item，限频在此）。 */
-private const val FOLLOW_INTERVAL_MS = 80L
 
 @Composable
 fun SessionScreen(
@@ -145,66 +149,39 @@ fun SessionScreen(
         onDispose { timeline.stop() }
     }
 
-    // ---- 自动追底：交互驱动的跟随开关 ----
-    // followBottom 只被两种事件改写：用户拖动（离开）/ 拖回底部或自己发消息（恢复）。
-    // 不用 layoutInfo 推断"是否贴底"——contentPadding/长 item 残余偏移会让判定抖动失效。
+    // ---- 首屏直达最新消息 + 轻量追底（reverseLayout = true）----
+    // 反向列表下 index=0 即最新回合的底边：打开会话首帧直接从最底部的最新消息开始布局与渲染，
+    // 既免去了从第 1 轮先渲染再跳底的闪烁与长会话测量开销，也让流式增长与软键盘弹出自然顶住底边。
     val listState = rememberLazyListState()
     var followBottom by remember { mutableStateOf(true) }
+    val reversedTurns = remember(turns) { turns.asReversed() }
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
             when (interaction) {
                 is androidx.compose.foundation.interaction.DragInteraction.Start -> followBottom = false
                 is androidx.compose.foundation.interaction.DragInteraction.Stop,
                 is androidx.compose.foundation.interaction.DragInteraction.Cancel,
-                -> if (!listState.canScrollForward) followBottom = true
+                -> if (!listState.canScrollBackward) followBottom = true
             }
         }
     }
-    var didInitialJump by remember { mutableStateOf(false) }
-    // 打开聊天屏：无条件跳到底部（历史按最旧在上加载，起点必须是最新的）
-    LaunchedEffect(turns.isNotEmpty()) {
-        if (turns.isNotEmpty() && !didInitialJump) {
-            didInitialJump = true
-            pinToBottom(listState)
-        }
-    }
-    // 新回合出现：自己发的消息（带用户文本）无条件回底；其余新内容跟随开关打开才追。
-    // 信号必须取"最新回合的身份"而非 turns.size——向上分页前插、发送后 refreshLatest
-    // 合并都会改变 size，按 size 触发会把用户刚翻上去看的历史一把拽回底部。
+    // 新回合出现（用户刚发消息 / 正在跟随底部）：立即滚回 index=0（最新回合底边）
     val newestTurnId = turns.lastOrNull()?.turnId
     var seenTurnId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(newestTurnId) {
         val previous = seenTurnId
         seenTurnId = newestTurnId
-        if (!didInitialJump || newestTurnId == null || previous == null || previous == newestTurnId) {
+        if (newestTurnId == null || previous == null || previous == newestTurnId) {
             return@LaunchedEffect
         }
         if (turns.lastOrNull()?.userText != null) followBottom = true
-        if (followBottom) pinToBottom(listState)
+        if (followBottom) listState.scrollToItem(0)
     }
-    // 流式文本增长：跟随打开时把底边钉在视口底（无动画）。
-    // 每条 delta 都滚会强制长 item 反复 measure/layout（JankStats 实测 32-57ms 的 jank
-    // 与此相关），所以要限频；但限频不能用"到点就丢掉这帧"的节流——视图会落后于
-    // 已增长的内容，下一次追底时整段跳过去，用户看到的就是"消息越长越容易跳到早期信息"。
-    // snapshotFlow.sample 是尾沿采样：每 80ms 最多滚一次，且永远落在最新状态上。
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            val latest = turns.lastOrNull() ?: return@snapshotFlow null
-            latest.orderedBlocks().joinToString("/") { "${it.blockId}:${it.text?.length ?: 0}:${it.tool?.state ?: ""}" }
-        }.sample(FOLLOW_INTERVAL_MS)
-            .collect { sig ->
-                if (sig != null && didInitialJump && followBottom) pinToBottom(listState)
-            }
-    }
-
-    // 历史分页：滚到顶部且上方还有内容时加载更早一页。loadOlder 内部有 Loading/EndReached
-    // 去抖；前插后 LazyColumn 按锚点保持视位（firstVisibleItemIndex 跳到新页尾），
-    // 用户再翻到新顶才会触发下一页，不会连环加载。
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { idx ->
-                // didInitialJump 门控：进屏 pin 到底之前列表短暂停在顶部，不能算"翻到顶"
-                if (didInitialJump && idx == 0 && listState.canScrollBackward && turns.isNotEmpty()) {
+    // 历史分页：反向列表滚到最顶部（无法继续向更早项滚动）时触发加载更早一页
+    LaunchedEffect(listState, reversedTurns.size) {
+        snapshotFlow { !listState.canScrollForward }
+            .collect { atTop ->
+                if (atTop && reversedTurns.isNotEmpty()) {
                     timeline.loadOlder()
                 }
             }
@@ -270,24 +247,18 @@ fun SessionScreen(
                         )
                         Text("·", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(
-                        view.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = when (view) {
-                            ActivityView.WORKING -> MaterialTheme.colorScheme.primary
-                            ActivityView.WAITING_PERMISSION,
-                            ActivityView.WAITING_ASK,
-                            ActivityView.WAITING_PLAN,
-                            -> MaterialTheme.colorScheme.tertiary
-                            ActivityView.INTERRUPTED,
-                            ActivityView.ERROR,
-                            -> MaterialTheme.colorScheme.error
-                            ActivityView.CANCELED,
-                            ActivityView.NOT_RUNNING,
-                            -> MaterialTheme.colorScheme.outlineVariant
-                            ActivityView.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                    ActivityStatusToken(view, Modifier.size(14.dp))
+                    AnimatedContent(
+                        targetState = view,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "headerStatus",
+                    ) { statusView ->
+                        Text(
+                            statusView.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = activityTokenColor(statusView),
+                        )
+                    }
                 }
             }
         }
@@ -307,12 +278,28 @@ fun SessionScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = ScreenPadding, vertical = BlockSpacing),
                 verticalArrangement = Arrangement.spacedBy(BlockSpacing),
             ) {
-                // 分页指示在列表头部：加载更早/失败重试（首屏加载的空态在列表尾部）
-                if (turns.isNotEmpty()) {
+                if (reversedTurns.isEmpty()) {
+                    when (status) {
+                        com.qaqh.harness.data.ringing.SessionTimeline.Status.Loading ->
+                            item(key = "empty-loading") { Text("加载中…", style = MaterialTheme.typography.bodySmall) }
+                        is com.qaqh.harness.data.ringing.SessionTimeline.Status.Error ->
+                            item(key = "empty-error") {
+                                Text(
+                                    (status as com.qaqh.harness.data.ringing.SessionTimeline.Status.Error).message,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        else -> Unit
+                    }
+                } else {
+                    items(reversedTurns, key = { it.turnId }) { turn -> TurnItem(turn) }
+                    // 反向列表里尾部即视觉顶部：放历史分页指示
                     when (status) {
                         com.qaqh.harness.data.ringing.SessionTimeline.Status.Loading ->
                             item(key = "pager-top-loading") {
@@ -335,27 +322,11 @@ fun SessionScreen(
                         else -> Unit
                     }
                 }
-                items(turns, key = { it.turnId }) { turn -> TurnItem(turn) }
-                if (turns.isEmpty()) {
-                    when (status) {
-                        com.qaqh.harness.data.ringing.SessionTimeline.Status.Loading ->
-                            item { Text("加载中…", style = MaterialTheme.typography.bodySmall) }
-                        is com.qaqh.harness.data.ringing.SessionTimeline.Status.Error ->
-                            item {
-                                Text(
-                                    (status as com.qaqh.harness.data.ringing.SessionTimeline.Status.Error).message,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        else -> Unit
-                    }
-                }
             }
-            // 回到底部：离开底部即浮现（含流式期间被上翻打断的情形）
-            val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
+            // 回到底部：反向列表下离开 index=0（canScrollBackward）即浮现
+            val awayFromBottom by remember { derivedStateOf { listState.canScrollBackward } }
             androidx.compose.animation.AnimatedVisibility(
-                visible = canScrollForward,
+                visible = awayFromBottom,
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
                 modifier = Modifier
@@ -364,7 +335,7 @@ fun SessionScreen(
             ) {
                 SmallFloatingActionButton(onClick = {
                     followBottom = true
-                    scope.launch { pinToBottom(listState) }
+                    scope.launch { listState.scrollToItem(0) }
                 }) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "回到底部")
                 }
@@ -422,15 +393,14 @@ fun SessionScreen(
  * 思考 → 正文 → 工具，任何按 kind 的二次分组都会把正文推到最后）。
  */
 internal fun TimelineTurn.orderedBlocks(): List<TimelineBlock> =
-    rounds.sortedBy { it.roundNum }.flatMap { round -> round.blocks.sortedBy { it.blockOrder } }
+    TurnSegmenter.orderedBlocks(this)
 
 /** 流式期只渲染尾部：封顶单次重排版成本（sealed 后由 Markdown 渲染全文）。 */
 private fun streamTail(text: String, max: Int = 1_200): String =
     if (text.length <= max + 300) text else "…" + text.takeLast(max)
 
 /**
- * 待办入口 chip：单行进度摘要（N/M + 进行中条目），点击弹出完整清单（TodoPanel）。
- * 常驻进度呈现已移交通知胶囊（Live Updates），聊天区只留轻量入口。
+ * 待办入口芯片：MD3E 胶囊条（图标 Token + 进度文案 + 波浪进度条），点击弹出完整清单（TodoPanel）。
  */
 @Composable
 private fun TodoChip(
@@ -439,24 +409,40 @@ private fun TodoChip(
     onClick: () -> Unit,
 ) {
     val current = todo.inProgress
-    AssistChip(
+    val progress = (todo.completed.toFloat() / todo.total.coerceAtLeast(1)).coerceIn(0f, 1f)
+    Surface(
         onClick = onClick,
-        modifier = modifier,
-        label = {
-            Text(
-                buildString {
-                    append("待办 ${todo.completed}/${todo.total}")
-                    current?.let { append(" · ").append(it.title.ifBlank { it.id }) }
-                },
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        leadingIcon = {
-            Text("☑", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        },
-    )
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    Icons.Outlined.Checklist,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    buildString {
+                        append("待办 ${todo.completed}/${todo.total}")
+                        current?.let { append(" · ").append(it.title.ifBlank { it.id }) }
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (todo.total > 0) {
+                LinearWavyProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -514,16 +500,6 @@ private fun TodoPanel(todo: com.qaqh.harness.data.ringing.model.TodoState, modif
 
 // ---------- 消息渲染 ----------
 
-/** 把最后一项的底边钉在视口底：滚到最后一项后正向滚一个大量程——LazyList 会在真正底边 clamp，
- *  天然处理"item 高于视口"与 contentPadding 残余偏移。 */
-private suspend fun pinToBottom(listState: androidx.compose.foundation.lazy.LazyListState) {
-    runCatching {
-        val last = listState.layoutInfo.totalItemsCount - 1
-        if (last >= 0) listState.scrollToItem(last)
-        listState.scrollBy(10_000f)
-    }
-}
-
 /**
  * debug 重组探针：统计自身每 2s 被重组的次数并打日志。
  * 证据用法：流式期间只有"正在生成的那个 turn"计数在涨，其余 turn 恒为 0，
@@ -549,13 +525,25 @@ private fun DebugRecomposeCounter(tag: String) {
 private fun TurnItem(turn: TimelineTurn) {
     // debug 质量探针：未变化的 turn 不应重组（计数持续为 0 即"没有整棵树重渲染"的证据）
     if (com.qaqh.harness.BuildConfig.DEBUG) DebugRecomposeCounter("turn=${turn.turnId.take(8)}")
-    // 时序即渲染序：round_num → block_order。后端每个 round 就是"思考 → 正文 → 工具"，
-    // 之前按 kind 分成"过程/正文"两堆各自渲染，正文永远落在整堆过程卡之下
-    //（= 用户看到的"助手消息不按时序、直接堆到底部"）。
+    // 减负模式（对齐 qaqh-electron TurnSegmenter 规则）：
+    // 主聊天流只留用户消息 + 最终回答 / 实质性长结论（+ notice）；
+    // 思考、工具及被后续工作跨越的短过场旁白自动收进实时单行摘要，回合定稿后彻底收起。
     val blocks = remember(turn) { turn.orderedBlocks() }
-    // 过程块（思考+工具）vs 内容块（正文/通知）——Qoder 式折叠的对象
-    val processBlocks = blocks.filter { it.isProcessBlock() }
-    var showProcessSheet by remember(turn.turnId) { mutableStateOf(false) }
+    val projection = remember(turn, blocks) { TurnSegmenter.project(turn, blocks) }
+    val contentBlocks = projection.visibleBlocks
+    val liveWork: Pair<String, ImageVector>? = remember(turn.sealed, turn.state, projection) {
+        if (turn.sealed) {
+            null
+        } else {
+            val active = projection.activeWorkBlock
+            when {
+                active != null -> ToolFormatter.liveSummary(active)?.let { it to ToolFormatter.liveIcon(active) }
+                turn.state == "running" && contentBlocks.none { it.kind == "text" && !it.text.isNullOrBlank() } ->
+                    "正在思考" to Icons.Outlined.Psychology
+                else -> null
+            }
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         turn.userText?.takeIf { it.isNotBlank() }?.let { userText ->
@@ -571,129 +559,55 @@ private fun TurnItem(turn: TimelineTurn) {
             }
         }
 
-        // 回合定稿后整段过程折成一行芯片，插在它原本最先出现的位置（时序锚点不移动）；
-        // 进行中则逐块按序展开。
-        val firstProcessId = processBlocks.firstOrNull()?.blockId
-        blocks.forEach { block ->
-            if (turn.sealed && block.isProcessBlock()) {
-                if (block.blockId == firstProcessId) {
-                    ProcessChip(
-                        label = "查看执行过程",
-                        subtitle = processSummary(processBlocks),
-                        stepCount = processBlocks.size,
-                        onClick = { showProcessSheet = true },
-                    )
-                }
-            } else {
-                BlockItem(block)
-            }
+        contentBlocks.forEach { block ->
+            BlockItem(block)
         }
-        if (turn.state == "running") {
-            Text("…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 4.dp))
+
+        if (liveWork != null) {
+            LiveWorkSummaryRow(summary = liveWork.first, icon = liveWork.second)
         }
-    }
-    if (showProcessSheet) {
-        ProcessSheet(processBlocks) { showProcessSheet = false }
     }
 }
 
-/** 过程块 = 思考与工具卡（正文/通知之外的全部），回合定稿后整体折叠的对象。 */
-private fun TimelineBlock.isProcessBlock(): Boolean =
-    kind == "reasoning" || (kind == "tool" && tool != null)
-
-/** 过程聚合副标题：按家族分类计数（Qoder 分类摘要的简化版），如"编辑 2 · 运行 5 · 思考 1"。 */
-private fun processSummary(blocks: List<TimelineBlock>): String? {
-    val counts = LinkedHashMap<String, Int>()
-    var failed = 0
-    blocks.forEach { b ->
-        val tool = b.tool
-        if (tool == null) {
-            counts["思考"] = (counts["思考"] ?: 0) + 1
-            return@forEach
-        }
-        if (tool.state == "failed") failed++
-        val family = toolFamilyLabel(tool.name)
-        counts[family] = (counts[family] ?: 0) + 1
-    }
-    if (counts.isEmpty()) return null
-    val parts = counts.entries.joinToString(" · ") { "${it.key} ${it.value}" }
-    return if (failed > 0) "$parts · 失败 $failed" else parts
-}
-
-private fun toolFamilyLabel(name: String?): String = when (name?.lowercase()) {
-    "exec", "shell", "bash", "run" -> "运行"
-    "read" -> "读取"
-    "grep", "search" -> "搜索"
-    "glob", "ls", "find" -> "查找"
-    "write" -> "写入"
-    "edit", "apply_patch" -> "编辑"
-    "todo_write", "todo_update", "todo_list" -> "计划"
-    else -> "工具"
-}
-
-/** 过程聚合芯片：一行高度，图标 + 标签 + 步数 + 分类副标题（Qoder 折叠+计数方案）。 */
+/** 进行中单行实时工作摘要：MD3E 变形加载器 + 工具语义 Icon Token + 丝滑文本切换。 */
 @Composable
-private fun ProcessChip(
-    label: String,
-    subtitle: String?,
-    stepCount: Int,
-    failed: Boolean = false,
-    onClick: () -> Unit,
-) {
+private fun LiveWorkSummaryRow(summary: String, icon: ImageVector) {
     Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(BlockSpacing),
         ) {
+            LoadingIndicator(
+                color = QaqhTheme.colors.working,
+                modifier = Modifier.size(16.dp),
+            )
             Icon(
-                Icons.Filled.Build,
+                icon,
                 contentDescription = null,
-                tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
             )
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                "· $stepCount 步",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (subtitle != null) {
+            AnimatedContent(
+                targetState = summary,
+                transitionSpec = {
+                    (fadeIn() + slideInVertically { it / 3 }) togetherWith
+                        (fadeOut() + slideOutVertically { -it / 3 })
+                },
+                label = "liveSummaryText",
+                modifier = Modifier.weight(1f),
+            ) { text ->
                 Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+                    text,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
                 )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-/** 执行过程详情：底部弹层，完整工具卡/思考卡列表（细节不占聊天流）。 */
-@Composable
-private fun ProcessSheet(blocks: List<TimelineBlock>, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = ScreenPadding, vertical = BlockSpacing),
-            verticalArrangement = Arrangement.spacedBy(BlockSpacing),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            items(blocks, key = { it.blockId }) { block ->
-                if (block.kind == "reasoning") ReasoningItem(block) else block.tool?.let { ToolCard(it) }
             }
         }
     }
@@ -702,7 +616,6 @@ private fun ProcessSheet(blocks: List<TimelineBlock>, onDismiss: () -> Unit) {
 @Composable
 private fun BlockItem(block: TimelineBlock) {
     when (block.kind) {
-        "reasoning" -> ReasoningItem(block)
         "text" -> if (!block.text.isNullOrBlank()) {
             if (block.state == "sealed") {
                 // 定稿：Markdown 渲染（参数不变时 Compose 跳过重组合，解析只在块定稿时发生一次）
@@ -743,216 +656,11 @@ private fun BlockItem(block: TimelineBlock) {
             }
         }
 
-        "tool" -> block.tool?.let { ToolCard(it) }
         "notice" -> Text(
             block.text ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun ReasoningItem(block: TimelineBlock) {
-    var expanded by remember(block.blockId) { mutableStateOf(false) }
-    // 折叠态默认只显示最新 3 行（流式时文本增长，尾部 3 行跟着滚动）；展开看全文。
-    // remember(block.text)：只为正在流式的那个块每帧重算，其他块零成本。
-    val tailLines = remember(block.text) {
-        block.text?.trim()?.lineSequence()?.filter { it.isNotBlank() }?.toList()?.takeLast(3).orEmpty()
-    }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-    ) {
-        Column(Modifier.padding(CardInnerPadding)) {
-            Text(
-                "思考过程" + if (block.state == "open") "（进行中）" else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (expanded) {
-                Text(
-                    block.text ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            } else {
-                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    tailLines.forEach { line ->
-                        Text(
-                            line,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 工具调用卡片（数据清洗对齐 TUI）：标题 = 动词 + typed header 正文（单行裁剪），
- * 折叠态预览输出尾部 3 行（mono），展开看全文/原始参数；失败头部带 exit code，理由只在正文。
- */
-@Composable
-private fun ToolCard(tool: TimelineTool) {
-    var expanded by remember(tool.toolCallId) { mutableStateOf(false) }
-    var showRawArgs by remember(tool.toolCallId) { mutableStateOf(false) }
-    val running = tool.state == "running" || tool.state == "prepared"
-    val head = remember(tool) { ToolFormatter.header(tool) }
-    val dotColor = when {
-        head.failed -> MaterialTheme.colorScheme.error
-        tool.state == "succeeded" -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.outline
-    }
-    val stateText = when (tool.state) {
-        "succeeded" -> "完成"
-        "failed" -> "失败"
-        "cancelled" -> "已取消"
-        "backgrounded" -> "后台"
-        else -> tool.state ?: ""
-    }
-    val body = remember(tool) { ToolFormatter.body(tool) }
-    val preview = remember(body) { body?.let { ToolFormatter.previewTail(it) } }
-    val elapsed = remember(tool) { ToolFormatter.elapsedLabel(tool) }
-    val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
-
-    Card(modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
-        Column(Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // 头部：状态 + 动词 + 单行正文 + 时长/状态
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BlockSpacing)) {
-                if (running) {
-                    // M3E 波浪圆(稳定 API):运行中 = 波形流动,与终态静点区分
-                    CircularWavyProgressIndicator(Modifier.size(16.dp))
-                } else {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                }
-                Text(
-                    buildString {
-                        append(head.verb)
-                        head.rest?.takeIf { it.isNotBlank() }?.let { append(' '); append(it) }
-                        if (head.failed && head.exitCode != null && head.exitCode != 0) append(" (exit ${head.exitCode})")
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                elapsed?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (!running) {
-                    Text(
-                        stateText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (head.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            // 折叠预览：输出尾部 3 行；展开：全文
-            if (expanded) {
-                // 文件变更类：统一 diff 着色（+/−/@）
-                ToolFormatter.diff(tool)?.let { DiffView(it) }
-                body?.let { text ->
-                    Text(
-                        text,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        maxLines = 200,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.extraSmall)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(8.dp),
-                    )
-                    TextButton(onClick = {
-                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("output", text))
-                    }) { Text("复制输出") }
-                }
-                tool.failure?.message?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-                // 原始参数默认隐藏（对齐 TUI：args_json 永不进标题，按需查看）
-                TextButton(onClick = { showRawArgs = !showRawArgs }) {
-                    Text(if (showRawArgs) "隐藏原始参数" else "原始参数", style = MaterialTheme.typography.labelSmall)
-                }
-                if (showRawArgs) {
-                    tool.argsJson?.takeIf { it.isNotBlank() }?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 40,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                tool.progressTruncated.takeIf { it }?.let {
-                    Text("… 输出已截断", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else if (preview != null) {
-                val (lines, hidden) = preview
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.extraSmall)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    lines.forEach { line ->
-                        Text(
-                            line,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (hidden > 0) {
-                    Text(
-                        "… +$hidden 行（点击展开）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** 统一 diff 着色：+ 绿 / − 红 / @@ 界标灰（cap 200 行防爆量）。 */
-@Composable
-private fun DiffView(diff: String) {
-    val add = MaterialTheme.colorScheme.primary
-    val del = MaterialTheme.colorScheme.error
-    val meta = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.extraSmall)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(8.dp),
-    ) {
-        diff.lines().take(200).forEach { line ->
-            val color = when {
-                line.startsWith("+++") || line.startsWith("---") -> meta
-                line.startsWith("+") -> add
-                line.startsWith("-") -> del
-                line.startsWith("@@") -> meta
-                else -> MaterialTheme.colorScheme.onSurface
-            }
-            Text(
-                line,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 

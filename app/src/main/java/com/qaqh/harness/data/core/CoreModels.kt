@@ -65,8 +65,10 @@ data class SessionState(
     val timeline: List<JsonElement> = emptyList(),
     val tools: List<ToolCallView> = emptyList(),
     val interactions: List<InteractionView> = emptyList(),
+    val subagents: List<JsonElement> = emptyList(),
     @SerialName("exec_sessions") val execSessions: List<JsonElement> = emptyList(),
-    val driver: DriverState? = null,
+    val goal: JsonElement? = null,
+    @SerialName("timeline_from_ord") val timelineFromOrd: Long? = null,
 )
 
 // ---------- 回合 ----------
@@ -75,7 +77,6 @@ data class SessionState(
 data class TurnView(
     @SerialName("turn_id") val turnId: String,
     @SerialName("input_id") val inputId: String? = null,
-    val mode: String? = null,
     /** running | waiting_user | cancelling(非终态;终态只走 outcome)。 */
     val phase: String? = null,
     val outcome: JsonObject? = null,
@@ -108,9 +109,13 @@ data class ToolCallView(
     /** state 是 tag="kind" 联合:declared/awaiting_interaction/running/cancelling/finished。 */
     val stateKind: String get() = state.str("kind") ?: "declared"
 
-    /** 终态 outcome(kind=finished 的 data.outcome),非终态为 null。 */
+    /** 终态 outcome(kind=finished 顶层 outcome;兼容旧嵌套 data.outcome),非终态为 null。 */
     val finishedOutcome: JsonObject?
-        get() = if (stateKind == "finished") state.obj("data")?.obj("outcome") else null
+        get() = if (stateKind == "finished") {
+            state.obj("outcome") ?: state.obj("data")?.obj("outcome")
+        } else {
+            null
+        }
 }
 
 // ---------- 交互(审批展示源) ----------
@@ -125,12 +130,6 @@ data class InteractionView(
     val choices: List<JsonElement> = emptyList(),
     @SerialName("expires_at_ms") val expiresAtMs: Long? = null,
     val resolution: JsonObject? = null,
-)
-
-@Serializable
-data class DriverState(
-    val holder: String? = null,
-    val epoch: Long = 0,
 )
 
 // ---------- ContentValue(tag="kind" content="data" 邻接标记,kotlinx 不支持 → 手解) ----------
@@ -168,7 +167,6 @@ sealed interface SessionEvent {
     data class TurnStarted(
         @SerialName("turn_id") val turnId: String,
         @SerialName("input_id") val inputId: String? = null,
-        val mode: String? = null,
     ) : SessionEvent
 
     @Serializable
@@ -283,12 +281,40 @@ sealed interface SessionEvent {
     data class SubagentUpdated(val subagent: JsonElement) : SessionEvent
 
     @Serializable
+    @SerialName("timeline_truncated")
+    data class TimelineTruncated(
+        @SerialName("from_turn_id") val fromTurnId: String,
+        @SerialName("removed_turn_ids") val removedTurnIds: List<String> = emptyList(),
+    ) : SessionEvent
+
+    @Serializable
+    @SerialName("provider_retrying")
+    data class ProviderRetrying(
+        @SerialName("turn_id") val turnId: String,
+        val attempt: Int = 1,
+        @SerialName("max_attempts") val maxAttempts: Int = 1,
+        @SerialName("delay_secs") val delaySecs: Long = 0,
+        val error: String = "",
+    ) : SessionEvent
+
+    @Serializable
     @SerialName("session_meta_changed")
     data class SessionMetaChanged(val title: String? = null) : SessionEvent
 
     @Serializable
-    @SerialName("driver_changed")
-    data class DriverChanged(val driver: DriverState? = null) : SessionEvent
+    @SerialName("goal_updated")
+    data class GoalUpdated(val goal: JsonElement? = null) : SessionEvent
+
+    @Serializable
+    @SerialName("handoff_sealed")
+    data class HandoffSealed(
+        @SerialName("sealed_session_id") val sealedSessionId: String,
+        @SerialName("chain_root") val chainRoot: String,
+        @SerialName("successor_session_id") val successorSessionId: String,
+        @SerialName("turn_id") val turnId: String,
+        @SerialName("work_summary") val workSummary: String = "",
+        @SerialName("at_ms") val atMs: Long = 0,
+    ) : SessionEvent
 }
 
 /**

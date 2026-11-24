@@ -19,6 +19,41 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/**
+ * 手机端轻量减负过滤：在进入通道前直接丢弃大体积/高频率过程细节事件，
+ * 只保留：
+ * - 回合生命周期、Assistant 正文增量、交互请求与状态；
+ * - ToolDeclared（用于“正在xx xxx”摘要 + 通知栏待办追踪）、ToolStateChanged、ToolFinished（剥离正文 output）；
+ * - 思考增量只保留空白信号（触发“正在思考”），不保留大段思考文本。
+ */
+internal fun filterLightweightEvent(event: SessionEvent): SessionEvent? = when (event) {
+    is SessionEvent.ToolOutputDelta,
+    is SessionEvent.ToolArgumentsDelta,
+    is SessionEvent.ExecSessionStarted,
+    is SessionEvent.ExecSessionStateChanged,
+    is SessionEvent.ExecSessionOutputDelta,
+    is SessionEvent.ExecSessionFinished,
+    is SessionEvent.SubagentUpdated,
+    -> null
+
+    is SessionEvent.MessageDelta ->
+        if (event.blockKind == "reasoning") event.copy(text = "") else event
+
+    is SessionEvent.ToolFinished ->
+        if (event.output != null) event.copy(output = null) else event
+
+    is SessionEvent.TimelineAppended -> when (event.entry.str("kind")) {
+        "tool_result", "compaction" -> null
+        "assistant_block" ->
+            if (event.entry.obj("data")?.str("block_kind") == "reasoning") null else event
+        else -> event
+    }
+
+    else -> event
+}
 
 /** 单流事件帧(session_id + seq + 已解析事件)。 */
 data class CoreFrame(val sessionId: String, val seq: Long, val event: SessionEvent)
@@ -75,7 +110,7 @@ class CoreClient(private val scope: CoroutineScope) : CoreHandlers {
     // ── CoreHandlers(JNA 回调线程,只做 trySend/tryEmit,绝不阻塞)──
 
     override fun onEvent(sessionId: String, seq: ULong, eventJson: String) {
-        val event = parseSessionEvent(eventJson) ?: return // 未知新变体:跳过
+        val event = parseSessionEvent(eventJson)?.let(::filterLightweightEvent) ?: return // 未知变体或精简模式丢弃的过程流:跳过
         rawFrames.trySend(CoreFrame(sessionId, seq.toLong(), event))
     }
 
@@ -152,15 +187,6 @@ class CoreClient(private val scope: CoroutineScope) : CoreHandlers {
     suspend fun respondAsk(sessionId: String, interactionId: String, answersJson: String): CommandAck =
         decode { c().respondAsk(sessionId, interactionId, answersJson) }
 
-    suspend fun respondPlanReview(
-        sessionId: String,
-        interactionId: String,
-        approved: Boolean,
-        message: String? = null,
-        autonomous: Boolean = false,
-    ): CommandAck =
-        decode { c().respondPlanReview(sessionId, interactionId, approved, message, autonomous) }
-
     suspend fun dismissAsk(sessionId: String, interactionId: String): CommandAck = decode {
         c().sendCommandJson(
             sessionId,
@@ -171,17 +197,38 @@ class CoreClient(private val scope: CoroutineScope) : CoreHandlers {
     suspend fun sendMessage(sessionId: String, text: String): CommandAck =
         decode { c().sendMessage(sessionId, text) }
 
-    suspend fun createSession(): CommandAck =
-        decode { c().sendCommandJson(null, """{"type":"session.create"}""") }
+    suspend fun createSession(
+        cwd: String? = null,
+        title: String? = null,
+        toolMode: String? = null,
+    ): CommandAck = decode {
+        val payload = buildJsonObject {
+            put("type", "session.create")
+            cwd?.takeIf { it.isNotBlank() }?.let { put("cwd", it) }
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            toolMode?.takeIf { it.isNotBlank() }?.let { put("tool_mode", it) }
+        }
+        c().sendCommandJson(null, payload.toString())
+    }
+
+    suspend fun moveSessionToWorkspace(sessionId: String, workspaceId: String): CommandAck = decode {
+        val payload = buildJsonObject {
+            put("type", "workspace.move_session")
+            put("workspace_id", workspaceId)
+        }
+        c().sendCommandJson(sessionId, payload.toString())
+    }
+
+    suspend fun detachSessionFromWorkspace(sessionId: String): CommandAck =
+        decode { c().sendCommandJson(sessionId, """{"type":"workspace.detach"}""") }
+
+    suspend fun setSessionArchived(sessionId: String, archived: Boolean): CommandAck = decode {
+        val type = if (archived) "session.archive" else "session.unarchive"
+        c().sendCommandJson(sessionId, """{"type":"$type"}""")
+    }
 
     suspend fun cancelTurn(sessionId: String, turnId: String?): CommandAck =
         decode { c().cancelTurn(sessionId, turnId) }
-
-    suspend fun driverClaim(sessionId: String, staleHolder: String?): CommandAck =
-        decode { c().driverClaim(sessionId, staleHolder) }
-
-    suspend fun driverRelease(sessionId: String): CommandAck =
-        decode { c().driverRelease(sessionId) }
 
     // ── device 审批面 ──
 
