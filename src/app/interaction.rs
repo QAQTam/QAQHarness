@@ -1,4 +1,4 @@
-//! 挂起交互：permission / ask / plan 的按键与应答（自 app/mod.rs 拆分，行为不变）。
+//! 挂起交互：permission / ask 的按键与应答（自 app/mod.rs 拆分，行为不变）。
 
 use super::*;
 use crate::app::session::PermissionRisk;
@@ -7,8 +7,8 @@ impl App {
     // ───────────────────── 鼠标：弹窗按钮的动作 ─────────────────────
     //
     // 鼠标与键盘必须走**同一条语义路径**：这里刻意不重写决策，而是复用
-    // `ask_key` / `permission_key` / `plan_key` 已经用到的那些动作
-    // （`select_option` / `respond_permission` / `respond_plan` / `entering_message`），
+    // `ask_key` / `permission_key` 已经用到的那些动作
+    // （`select_option` / `respond_permission` / `entering_message`），
     // 否则键盘与鼠标迟早分叉出两套行为。
 
     /// 点击 ask 的某个选项：等价于在该项上按 **Enter**（选中 + 前进，最后一题提交）。
@@ -61,18 +61,6 @@ impl App {
             && let Some(panel) = sess.pending_permissions.first_mut()
         {
             panel.trust_folder = !panel.trust_folder;
-        }
-    }
-
-    /// 点击 plan 的「拒绝并填写理由」：等价于按 `r`（进入理由输入态，**不是**直接拒绝）。
-    pub fn mouse_plan_start_reject(&mut self) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        if let Some(sess) = self.sessions.get_mut(&session_id)
-            && let Some(panel) = sess.pending_plan.as_mut()
-        {
-            panel.entering_message = true;
         }
     }
 
@@ -153,38 +141,6 @@ impl App {
         );
     }
 
-    pub fn respond_plan(&mut self, approved: bool, autonomous: bool) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        let panel = self
-            .sessions
-            .get(&session_id)
-            .and_then(|s| s.pending_plan.as_ref());
-        let Some(panel) = panel else { return };
-        let interaction_id = panel.interaction_id.clone();
-        self.suppressed_interactions.insert(interaction_id.clone());
-        let message = if approved {
-            None
-        } else {
-            let m = panel.message.trim().to_owned();
-            (!m.is_empty()).then_some(m)
-        };
-        if let Some(sess) = self.sessions.get_mut(&session_id) {
-            sess.pending_plan = None;
-        }
-        self.send_interaction_command(
-            session_id,
-            RingingCommand::PlanReviewRespond {
-                interaction_id,
-                approved,
-                message,
-                autonomous,
-            },
-            "plan review",
-        );
-    }
-
     pub fn respond_permission(&mut self, approved: bool) {
         let Some(session_id) = self.active_session_id() else {
             return;
@@ -206,6 +162,12 @@ impl App {
             tool_call_id: panel.tool_call_id,
             approved,
             trust_folder: panel.trust_folder,
+            // 后端 v4.2 给命令面加了显式 `scope`（Once/Session/Persistent）。
+            // runtime 的兜底是 `scope.unwrap_or(if trust_folder { Persistent } else { Once })`，
+            // 传 None 与本仓现有「勾 trust_folder = 持久信任，否则单次放行」逐字等价，
+            // 不改变行为。「本对话默认授权」要在弹窗里做成第三档是产品决定，不塞在
+            // 这次适配里。
+            scope: None,
         };
         self.spawn_api(move |api, tx| async move {
             let result = api
@@ -228,16 +190,11 @@ impl App {
             let Some(sess) = self.sessions.get(&session_id) else {
                 return false;
             };
-            keymap::modal_route(
-                sess.active_permission().is_some(),
-                sess.pending_ask.is_some(),
-                sess.pending_plan.is_some(),
-            )
+            keymap::modal_route(sess.active_permission().is_some(), sess.pending_ask.is_some())
         };
         match route {
             Some(ModalRoute::Permission) => self.permission_key(&session_id, key),
             Some(ModalRoute::Ask) => self.ask_key(&session_id, key),
-            Some(ModalRoute::Plan) => self.plan_key(&session_id, key),
             None => false,
         }
     }
@@ -322,13 +279,6 @@ impl App {
                     && let Some(p) = s.pending_ask.as_mut()
                 {
                     p.scroll = p.scroll.saturating_add(lines as u16);
-                }
-            }
-            crate::ui::v2::route::ModalRoute::Plan => {
-                if let Some(s) = self.sessions.get_mut(&session_id)
-                    && let Some(p) = s.pending_plan.as_mut()
-                {
-                    p.scroll = p.scroll.saturating_add(lines);
                 }
             }
             // 确认/输入/思考回放没有独立滚动状态（thinking 的滚动语义与
@@ -594,99 +544,6 @@ impl App {
         true
     }
 
-    pub(super) fn plan_key(&mut self, session_id: &str, key: KeyEvent) -> bool {
-        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        enum D {
-            Approve,
-            ApproveAuto,
-            StartReject,
-            Scroll(i32),
-            EditChar(char),
-            EditBackspace,
-            SubmitReject,
-            CancelEdit,
-            None,
-        }
-        let decision = {
-            let Some(sess) = self.sessions.get(session_id) else {
-                return true;
-            };
-            let entering = sess
-                .pending_plan
-                .as_ref()
-                .map(|p| p.entering_message)
-                .unwrap_or(false);
-            if entering {
-                match key.code {
-                    KeyCode::Enter => D::SubmitReject,
-                    KeyCode::Esc => D::CancelEdit,
-                    KeyCode::Backspace => D::EditBackspace,
-                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        D::EditChar(c)
-                    }
-                    _ => D::None,
-                }
-            } else {
-                match key.code {
-                    KeyCode::Char('a') => D::Approve,
-                    KeyCode::Char('g') => D::ApproveAuto,
-                    KeyCode::Char('r') => D::StartReject,
-                    KeyCode::Up => D::Scroll(-3),
-                    KeyCode::Down => D::Scroll(3),
-                    KeyCode::PageUp => D::Scroll(-20),
-                    KeyCode::PageDown => D::Scroll(20),
-                    _ => D::None,
-                }
-            }
-        };
-        match decision {
-            D::Approve => self.respond_plan(true, false),
-            D::ApproveAuto => self.respond_plan(true, true),
-            D::StartReject => {
-                if let Some(s) = self.sessions.get_mut(session_id)
-                    && let Some(p) = s.pending_plan.as_mut()
-                {
-                    p.entering_message = true;
-                }
-            }
-            D::Scroll(delta) => {
-                if let Some(s) = self.sessions.get_mut(session_id)
-                    && let Some(p) = s.pending_plan.as_mut()
-                {
-                    if delta > 0 {
-                        p.scroll = p.scroll.saturating_add(delta as usize);
-                    } else {
-                        p.scroll = p.scroll.saturating_sub((-delta) as usize);
-                    }
-                }
-            }
-            D::EditChar(c) => {
-                if let Some(s) = self.sessions.get_mut(session_id)
-                    && let Some(p) = s.pending_plan.as_mut()
-                {
-                    p.message.push(c);
-                }
-            }
-            D::EditBackspace => {
-                if let Some(s) = self.sessions.get_mut(session_id)
-                    && let Some(p) = s.pending_plan.as_mut()
-                {
-                    p.message.pop();
-                }
-            }
-            D::SubmitReject => self.respond_plan(false, false),
-            D::CancelEdit => {
-                if let Some(s) = self.sessions.get_mut(session_id)
-                    && let Some(p) = s.pending_plan.as_mut()
-                {
-                    p.entering_message = false;
-                    p.message.clear();
-                }
-            }
-            D::None => {}
-        }
-        true
-    }
 }
 
 #[cfg(test)]
@@ -702,7 +559,6 @@ mod tests {
         let mut session = SessionState::new(session_id.clone());
         session.pending_ask = Some(AskPanel::new(
             "interaction-1".into(),
-            "turn-1".into(),
             AskMode::Batch,
             vec![
                 AskQuestion {
@@ -921,7 +777,6 @@ mod tests {
         // 模拟畸形正文落成的空面板：questions 为空。
         session.pending_ask = Some(AskPanel::new(
             "interaction-empty".into(),
-            "turn-1".into(),
             AskMode::Single,
             Vec::new(),
         ));

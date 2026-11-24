@@ -251,24 +251,26 @@ impl App {
         }
     }
 
-    /// 切换并持久化当前模型设置（单字段更新）。
+    /// 「管理用量」页点击模型：`model.selection.set_default` 即时写。
+    ///
+    /// v3 起全局默认模型的唯一写口是目录命令面（`config.save` 草稿不再承载
+    /// 端点族字段），目录里按 model_id 反查 provider 后落默认；查不到说明
+    /// 目录没登记该模型，显式提示而不是静默丢命令。
     pub fn save_config_model(&mut self, model: String) {
-        let payload = json!({ "model": model });
-        self.spawn_api(move |api, tx| async move {
-            let result = api
-                .config_action(RingingCommand::ConfigSave { patch: payload })
-                .await;
-            let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
-                label: "模型",
-                result,
-            }));
-        });
-        for overlay in self.overlays.iter_mut() {
-            if let Overlay::Settings(st) = overlay {
-                st.draft.model = Some(model.clone());
-            }
-        }
-        self.toast(NoticeLevel::Info, format!("正在切换模型为: {model}"));
+        let Some((provider_id, model_id)) = self
+            .provider_catalog
+            .selections()
+            .into_iter()
+            .find(|(_, model_id)| *model_id == model)
+        else {
+            self.toast(
+                NoticeLevel::Warn,
+                format!("目录里找不到模型 {model}：请先在设置页登记后再切换"),
+            );
+            return;
+        };
+        self.apply_default_model(provider_id, model_id);
+        self.toast(NoticeLevel::Info, format!("正在切换默认模型为: {model}"));
         self.redraw_requested = true;
     }
 

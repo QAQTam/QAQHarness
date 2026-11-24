@@ -9,33 +9,17 @@ use crate::app::timeline_model::TimelineModel;
 use serde::Deserialize;
 // 权威契约类型（backend-v3 直连 `qaqh-ringing-contract`，无镜像）。
 // TUI 自有的展示层类型（AskMode / AskQuestion / PermissionCategory /
-// PermissionRisk / SessionMode / ConversationCache / DashboardSnapshot）在
+// PermissionRisk / ConversationCache / DashboardSnapshot）在
 // 本模块定义——它们是渲染概念，不是 wire 概念。
 use qaqh_ringing_contract::fact::{ActivityState, ContentRef, TurnError, UsageInfo};
 use qaqh_ringing_contract::SessionState as ContractSessionState;
 
 // ───────────────────────── 展示层本地类型 ─────────────────────────
 
-/// 会话模式（状态栏展示 + `session.settings.patch` 的 `mode` 字段，"code"/"plan"）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SessionMode {
-    #[default]
-    Code,
-    Plan,
-}
-
-impl SessionMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            SessionMode::Code => "code",
-            SessionMode::Plan => "plan",
-        }
-    }
-
-    pub fn wire(self) -> &'static str {
-        self.label()
-    }
-}
+/// 会话工具档（lts `qaqh_types::tool_mode` 词表：standard/minimal[:b|:c]/custom）。
+/// 会话创建时携带；`session.settings.patch` 的 `tools` 可在线切换（见
+/// `transcript_ops::toggle_mode`）。plan/code 旧双档已随 backend-v3 拆除。
+pub const DEFAULT_TOOL_MODE: &str = "standard";
 
 /// ask 面板的单题模式（v3 正文是 ASK v1 散文，题数 ≥2 即 batch）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,6 +78,26 @@ pub struct DashboardTask {
     pub description: String,
     pub status: String,
     pub evidence: Option<String>,
+}
+
+/// `workspace.list` 条目（daemon 工作区注册表的 typed 镜像；与
+/// qaqh-electron 的 `WorkspaceEntry` 同源生成物）。只读，本仓不发它的写模型。
+///
+/// 两条正交轴（electron `tabs/store.ts` 同口径）：`session_ids` 是**组织归属**
+/// （`move_session`/`detach` 维护），会话运行目录是 `SessionMeta.cwd`
+/// （`workspace.set` 维护）——移动归属不迁移运行目录，反之亦然。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct WorkspaceEntry {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    #[serde(default)]
+    pub order: i64,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    /// 注册目录已不存在：管理台不给「迁运行目录/在此新建」入口（必败创建）。
+    #[serde(default)]
+    pub missing_dir: bool,
 }
 
 // ───────────────────── provider 目录（model_selection 来源）─────────────
@@ -210,11 +214,9 @@ pub(crate) const STREAM_ANTI_FLASH: Duration = Duration::from_millis(400);
 
 /// ask_user 面板（每个问题可选预设项或自定义输入）。
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct AskPanel {
     /// canonical v2 interaction id；用于 resolved / expired 匹配，也是 v2 答复 id。
     pub interaction_id: String,
-    pub turn_id: String,
     pub mode: AskMode,
     pub questions: Vec<AskQuestion>,
     /// 每个问题选中的预设项下标。
@@ -236,14 +238,12 @@ pub struct AskPanel {
 impl AskPanel {
     pub fn new(
         interaction_id: String,
-        turn_id: String,
         mode: AskMode,
         questions: Vec<AskQuestion>,
     ) -> Self {
         let n = questions.len();
         Self {
             interaction_id,
-            turn_id,
             mode,
             questions,
             selections: vec![None; n],
@@ -372,34 +372,6 @@ pub fn option_index_for_key(ch: char) -> Option<usize> {
         'a'..='f' => Some(9 + ch as usize - 'a' as usize),
         _ => None,
     }
-}
-
-/// plan review 面板。
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct PlanPanel {
-    /// canonical v2 interaction id；用于 resolved / expired 匹配，也是 v2 答复 id。
-    pub interaction_id: String,
-    pub turn_id: String,
-    pub plan_content: String,
-    pub review_type: String,
-    /// plan 正文的 todo 预览项（TUI 本地展示形状；解析失败按空处理）。
-    /// 注意：它只服务 plan review 预览，与 workspace todo 面板用的
-    /// [`DashboardTask`] 不是同一个语义面。
-    pub todo_items: Vec<PlanTodoItem>,
-    /// 拒绝理由输入。
-    pub message: String,
-    pub entering_message: bool,
-    pub scroll: usize,
-}
-
-/// plan 正文的单条 todo 预览（backend plan body 的宽松投影）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PlanTodoItem {
-    pub id: String,
-    pub title: String,
-    pub description: String,
-    pub complexity: Option<String>,
 }
 
 /// 工具权限面板。
@@ -683,8 +655,9 @@ impl ScrollState {
 pub struct SessionState {
     pub session_id: String,
     pub title: Option<String>,
-    /// 会话模式（code/plan）。乐观更新 + `session.settings.patch`。
-    pub mode: SessionMode,
+    /// 会话工具档（lts 词表，见 [`DEFAULT_TOOL_MODE`]）。乐观更新 +
+    /// `session.settings.patch`（`tools`）。
+    pub tool_mode: String,
     pub timeline: TimelineModel,
     /// Accepted inputs waiting for their turn-opening `Input` block
     /// （v3 时序：TurnStarted 先于 Input 块；按 turn_id 暂存）。
@@ -697,7 +670,7 @@ pub struct SessionState {
     pub current_rounds: HashMap<String, u32>,
     /// bootstrap 快照的 conversation 缓存（model 单值）。
     pub conversation: Option<ConversationCache>,
-    /// canonical v3 会话状态机：水位、resync、interaction、driver。
+    /// canonical v3 会话状态机：水位、resync、interaction。
     pub ringing_v2: RingingV2SessionModel,
     pub activity: Option<ActivityState>,
     /// **最近一次请求**的 provider 真值用量（`AssistantBlock` / `TurnEnded` 携带）。
@@ -713,10 +686,12 @@ pub struct SessionState {
     pub last_turn_finished: Option<(String, u64)>,
     pub streaming: Option<StreamingState>,
     pub pending_ask: Option<AskPanel>,
-    pub pending_plan: Option<PlanPanel>,
     pub pending_permissions: Vec<PermissionPanel>,
     /// 已解决的权限请求 id（防「幽灵面板」补投，见 [`RespondedPermissions`]）。
     pub responded_permissions: RespondedPermissions,
+    /// 会话持久目标（ADR-0015）。bootstrap `state.goal` 与 `GoalUpdated` 帧
+    /// 同形状；`None` = 无 goal。状态行 goal 段只读这里。
+    pub goal: Option<qaqh_ringing_contract::state::GoalView>,
     /// workspace 面板数据（`session.dashboard` typed 拉取）。
     pub dashboard: Option<DashboardSnapshot>,
     pub last_error: Option<TurnError>,
@@ -749,7 +724,7 @@ impl SessionState {
         Self {
             session_id,
             title: None,
-            mode: SessionMode::Code,
+            tool_mode: DEFAULT_TOOL_MODE.to_owned(),
             timeline: TimelineModel::default(),
             pending_input_text: HashMap::new(),
             transcript_content: HashMap::new(),
@@ -763,9 +738,9 @@ impl SessionState {
             last_turn_finished: None,
             streaming: None,
             pending_ask: None,
-            pending_plan: None,
             pending_permissions: Vec::new(),
             responded_permissions: RespondedPermissions::default(),
+            goal: None,
             dashboard: None,
             last_error: None,
             composer: Composer::default(),
@@ -866,7 +841,6 @@ impl SessionState {
         self.activity == Some(ActivityState::WaitingUser)
             || !self.pending_permissions.is_empty()
             || self.pending_ask.is_some()
-            || self.pending_plan.is_some()
     }
 
     /// 只读仅由 resync 状态决定：本地视图已知过期时不给写入口；
@@ -882,9 +856,6 @@ impl SessionState {
         }
         if self.pending_ask.is_some() {
             return "ask".into();
-        }
-        if self.pending_plan.is_some() {
-            return "plan review".into();
         }
         if let Some(s) = &self.streaming {
             return format!("{} · r{}", s.phase.label(), s.round_num);
@@ -917,17 +888,17 @@ pub fn streaming_done(session: &mut SessionState, turn_id: Option<&str>) {
 /// "timeline 暂时还没出现这个 turn" 不被误判成 "turn 已终结"。
 pub const STREAM_GHOST_GRACE: Duration = Duration::from_secs(2);
 
-/// v3 权威活动词表即本仓状态栏词表（`fact::ActivityState` 4 值：
-/// idle / running / waiting_user / cancelling）——恒等直用，不再映射。
-/// `waiting_user` 同时由挂起交互面板（permission / ask / plan）判定，
-/// 见 [`SessionState::is_waiting_user`]。
+// v3 权威活动词表即本仓状态栏词表（`fact::ActivityState` 4 值：
+// idle / running / waiting_user / cancelling）——恒等直用，不再映射。
+// `waiting_user` 同时由挂起交互面板（permission / ask）判定，
+// 见 [`SessionState::is_waiting_user`]。
 
 /// 从 v3 `SessionState` 快照抽出本仓 `conversation` 缓存（只剩 model），
 /// 另返回**最新** assistant block 的单次请求用量。
 ///
 /// 换源口径：累计用量取 `SessionMeta.usage_totals`（后端唯一的聚合点，随
-/// `session.list` 到达），上下文窗口分母取 `ConfigDto.context_length`
-/// （daemon 本地压缩的同源分母）。
+/// `session.list` 到达）；上下文窗口分母在 provider 目录（`App::context_limit`），
+/// 不在本仓另存副本。
 pub fn conversation_cache_from_state(
     state: &ContractSessionState,
 ) -> (ConversationCache, Option<UsageInfo>) {
@@ -1612,5 +1583,33 @@ mod tests {
         // 已解决的 id 不被快照复活。
         s.resolve_permission("c9");
         assert!(!s.restore_permission_from_snapshot(perm("c9")));
+    }
+    /// workspace.list 条目镜像的 wire 形状闸：snake_case 字段，
+    /// `order`/`session_ids`/`missing_dir` 可缺省（serde default）。
+    #[test]
+    fn workspace_entry_mirror_parses_daemon_wire() {
+        let entry: WorkspaceEntry = serde_json::from_value(serde_json::json!({
+            "id": "w1",
+            "path": "D:/p1",
+            "title": "p1",
+            "order": 3,
+            "session_ids": ["a", "b"],
+            "missing_dir": true,
+        }))
+        .expect("完整条目可解析");
+        assert_eq!(entry.id, "w1");
+        assert_eq!(entry.order, 3);
+        assert_eq!(entry.session_ids.len(), 2);
+        assert!(entry.missing_dir);
+
+        let minimal: WorkspaceEntry = serde_json::from_value(serde_json::json!({
+            "id": "w2",
+            "path": "D:/p2",
+            "title": "",
+        }))
+        .expect("缺省字段可解析");
+        assert_eq!(minimal.order, 0);
+        assert!(minimal.session_ids.is_empty());
+        assert!(!minimal.missing_dir);
     }
 }

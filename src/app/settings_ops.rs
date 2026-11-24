@@ -54,12 +54,12 @@ impl App {
     /// 状态与模型目录必须重取（品牌口径：切账户后必须重取模型目录；换档同理）。
     /// 散落在各按键分支里就一定会漏一条路径。
     pub(super) fn settings_cycle(&mut self, st: &mut SettingsState, delta: i32) {
-        let before = st.effective_credential(self.config.as_ref());
+        let before = st.effective_credential();
         if let Err(error) = st.cycle(self.config.as_ref(), delta) {
             self.toast(NoticeLevel::Error, error);
             return;
         }
-        let after = st.effective_credential(self.config.as_ref());
+        let after = st.effective_credential();
         if before == after {
             return;
         }
@@ -76,7 +76,7 @@ impl App {
             .iter()
             .rev()
             .find_map(|overlay| match overlay {
-                Overlay::Settings(st) => Some(st.effective_credential(self.config.as_ref())),
+                Overlay::Settings(st) => Some(st.effective_credential()),
                 _ => None,
             });
         let Some(credential) = credential else {
@@ -100,10 +100,7 @@ impl App {
     pub(super) fn after_config_loaded(&mut self) {
         self.refresh_settings_account_summary();
         let credential = self
-            .config
-            .as_ref()
-            .map(|c| c.credential.clone())
-            .unwrap_or_default();
+            .effective_credential();
         let Some(kind) = account::AccountKind::from_credential(&credential) else {
             return;
         };
@@ -156,15 +153,14 @@ impl App {
     pub fn default_model_selection(&self) -> Option<qaqh_types::ModelSelection> {
         if let Ok(raw) = std::env::var("QAQH_MODEL_SELECTION") {
             let raw = raw.trim();
-            if let Some((provider_id, model_id)) = raw.split_once('/') {
-                if !provider_id.is_empty() && !model_id.is_empty() {
+            if let Some((provider_id, model_id)) = raw.split_once('/')
+                && !provider_id.is_empty() && !model_id.is_empty() {
                     return Some(qaqh_types::ModelSelection {
                         provider_id: provider_id.to_owned(),
                         model_id: model_id.to_owned(),
                         options: Default::default(),
                     });
                 }
-            }
             log::warn!("QAQH_MODEL_SELECTION 格式应为 provider/model，收到 {raw:?}（忽略）");
         }
         if let Some(selection) = self.provider_catalog.default_model_selection.clone() {
@@ -178,16 +174,46 @@ impl App {
         })
     }
 
-    /// 上下文窗口分母：`ConfigDto.context_length`（daemon 本地压缩用的同源分母）。
+    /// 上下文窗口分母：provider 目录里当前生效模型的 `context_window`
+    /// （daemon `provider.model.upsert` 的同源定义；缺省 383k 由后端兜）。
     ///
-    /// v2 conversation 投影上的 `context_limit` 已随后端 Info 面板一起删除，这里
-    /// 改吃全局配置——一个 daemon 一份，不在 `SessionState` 上留 per-session 副本
-    /// （副本会引出「忘了刷某个会话」这类不一致）。
+    /// v2 conversation 投影上的 `context_limit` 已随后端 Info 面板一起删除；
+    /// `ConfigDto.context_length` 也在 lts 端点族清理中退役——目录一个 daemon
+    /// 一份，不在 `SessionState` 上留 per-session 副本（副本会引出「忘了刷某
+    /// 个会话」这类不一致）。
     pub fn context_limit(&self) -> Option<u32> {
-        self.config
-            .as_ref()
-            .map(|c| c.context_length.min(u32::MAX as u64) as u32)
+        self.effective_selection()
+            .and_then(|(provider_id, model_id)| {
+                self.provider_catalog
+                    .providers
+                    .get(&provider_id)?
+                    .models
+                    .get(&model_id)
+                    .map(|model| model.context_window)
+            })
             .filter(|limit| *limit > 0)
+    }
+
+    /// 当前生效的模型选择：目录默认优先，缺省回退首个启用模型。
+    fn effective_selection(&self) -> Option<(String, String)> {
+        self.provider_catalog
+            .default_selection()
+            .or_else(|| self.provider_catalog.first_enabled_selection())
+    }
+
+    /// 当前生效的凭据来源（App 级）：provider 目录权威（v3 起 ConfigDto
+    /// 不再承载端点族字段）。取默认/首个启用 provider 的 credential；
+    /// 目录空折叠为 `api_key`。
+    pub fn effective_credential(&self) -> String {
+        self.effective_selection()
+            .and_then(|(provider_id, _)| {
+                self.provider_catalog
+                    .providers
+                    .get(&provider_id)
+                    .map(|entry| entry.credential.clone())
+            })
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "api_key".to_string())
     }
 
     /// `config.save`：把设置页草稿作为 Merge Patch 发送（只发脏字段）。
@@ -263,7 +289,7 @@ impl App {
             settings::FieldId::Account => {
                 // 入口对两档账号额度有意义；api_key 档没有登录这件事，说明白。
                 match account::AccountKind::from_credential(
-                    &st.effective_credential(self.config.as_ref()),
+                    &st.effective_credential(),
                 ) {
                     Some(kind) => self.open_account(kind),
                     None => self.toast(
@@ -311,7 +337,8 @@ impl App {
                 let context = st
                     .catalog_draft
                     .add_model_context
-                    .unwrap_or(128_000)
+                    // 缺省分母对齐 lts `qaqh-profile::default_context_window`（383k）。
+                    .unwrap_or(383_000)
                     .min(u32::MAX as u64) as u32;
                 let max_tokens = st
                     .catalog_draft
@@ -326,18 +353,10 @@ impl App {
                     self.toast(NoticeLevel::Warn, "provider ID 不能为空");
                     return;
                 }
-                let name = st
-                    .catalog_draft
-                    .new_provider_name
-                    .trim()
-                    .to_string()
-                    .replace(&id, &id)
-                    .is_empty()
-                    .then(|| id.clone())
-                    .unwrap_or_else(|| {
-                        let n = st.catalog_draft.new_provider_name.trim();
-                        if n.is_empty() { id.clone() } else { n.to_string() }
-                    });
+                let name = {
+                    let n = st.catalog_draft.new_provider_name.trim();
+                    if n.is_empty() { id.clone() } else { n.to_string() }
+                };
                 let base_url = st.catalog_draft.new_provider_base_url.trim().to_string();
                 if base_url.is_empty() {
                     self.toast(NoticeLevel::Warn, "Base URL 不能为空");
@@ -557,10 +576,7 @@ impl App {
             // 账号档：打开设置页就顺手把状态/目录刷一次（本地 daemon，代价可忽略）。
             // 没有这一下，「账号登录」行会一直停在「回车打开账号面板」直到用户点进去。
             let credential = self
-                .config
-                .as_ref()
-                .map(|c| c.credential.clone())
-                .unwrap_or_default();
+                .effective_credential();
             if let Some(kind) = account::AccountKind::from_credential(&credential) {
                 self.refresh_account(kind);
             }
@@ -573,38 +589,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn saved_oauth_snapshot_is_applied_before_draft_is_cleared() {
+    async fn saved_snapshot_clears_draft() {
         let (mut app, _rx) = App::new_for_test();
-        app.config = Some(ConfigDto {
-            credential: "api_key".into(),
-            ..Default::default()
-        });
         let mut st = SettingsState::default();
-        st.draft.credential = Some("chatgpt_plan".into());
+        st.draft.session_idle_unload_secs = Some(42);
         app.overlays.push(Overlay::Settings(st));
         app.settings_saving = true;
-        let dto = ConfigDto {
-            credential: "chatgpt_plan".into(),
-            wire: "responses".into(),
-            ..Default::default()
-        };
         app.handle(AppMsg::Action(ActionResult::ConfigWrite {
             label: "设置",
-            result: Ok(serde_json::to_value(dto).unwrap()),
+            result: Ok(serde_json::to_value(ConfigDto::default()).unwrap()),
         }));
         let Some(Overlay::Settings(st)) = app.overlays.last() else {
             panic!("settings")
         };
         assert!(st.draft.is_empty());
-        assert_eq!(st.effective_credential(app.config.as_ref()), "chatgpt_plan");
         assert!(!app.settings_saving);
     }
 
     #[tokio::test]
-    async fn failed_settings_readback_keeps_oauth_draft() {
+    async fn failed_settings_readback_keeps_draft() {
         let (mut app, _rx) = App::new_for_test();
         let mut st = SettingsState::default();
-        st.draft.credential = Some("chatgpt_plan".into());
+        st.draft.session_idle_unload_secs = Some(42);
         app.overlays.push(Overlay::Settings(st));
         app.settings_saving = true;
         app.handle(AppMsg::Action(ActionResult::ConfigWrite {
@@ -614,7 +620,7 @@ mod tests {
         let Some(Overlay::Settings(st)) = app.overlays.last() else {
             panic!("settings")
         };
-        assert_eq!(st.draft.credential.as_deref(), Some("chatgpt_plan"));
+        assert_eq!(st.draft.session_idle_unload_secs, Some(42));
         assert!(!app.settings_saving);
     }
 
@@ -627,13 +633,19 @@ mod tests {
             .unwrap();
         for mouse in [false, true] {
             let (mut app, _rx) = App::new_for_test();
-            // v3：凭据来源来自 loaded 读模型（目录接管后 draft 不再承载 credential）。
-            app.config = Some(ConfigDto {
-                credential: "chatgpt_plan".into(),
-                ..Default::default()
-            });
-            let mut st = SettingsState::default();
-            st.focus = row;
+            let st = SettingsState {
+                // v3：凭据来源由 provider 目录权威承载（目录默认选择指向账号档）。
+                catalog: serde_json::from_value(serde_json::json!({
+                    "default_model_selection": {"provider_id": "acct", "model_id": "m1", "options": {}},
+                    "providers": {
+                        "acct": {"name": "Acct", "base_url": "", "wire": "chat",
+                                 "credential": "chatgpt_plan", "models": {}}
+                    }
+                }))
+                .expect("目录 fixture 可解析"),
+                focus: row,
+                ..SettingsState::default()
+            };
             app.overlays.push(Overlay::Settings(st));
             if mouse {
                 app.mouse_settings_row(row);
@@ -713,11 +725,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("qaqh-settings-{}", uuid::Uuid::new_v4()));
         let (mut app, mut rx) = App::new_for_test();
         app.local_store = Some(crate::local_config::Store::for_test(&root));
-        let mut st = SettingsState::default();
-        st.focus = settings::ROWS
-            .iter()
-            .position(|r| r.id == settings::FieldId::PerformanceMode)
-            .unwrap();
+        let mut st = SettingsState {
+            focus: settings::ROWS
+                .iter()
+                .position(|r| r.id == settings::FieldId::PerformanceMode)
+                .unwrap(),
+            ..SettingsState::default()
+        };
         st.cycle(None, 1).unwrap();
         assert!(st.draft.is_empty(), "本地配置不能污染 daemon patch");
         assert!(st.has_changes());

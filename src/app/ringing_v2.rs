@@ -1,6 +1,6 @@
 //! Ringing v3 会话状态机（TUI 侧不变量）。
 //!
-//! **本模块不持有任何手抄协议类型**：bootstrap / 事件帧 / 交互视图 / driver
+//! **本模块不持有任何手抄协议类型**：bootstrap / 事件帧 / 交互视图
 //! 全部来自 `qaqh-ringing-contract`（backend-v3 起本仓直接 path 依赖权威契约
 //! crate，类型漂移 = 编译错误）。这里只剩 TUI 自己的会话级时序规则：
 //!
@@ -13,8 +13,8 @@
 //!    原子替换；等待期间本地视图已知过期，写入口一律关闭。
 //! 3. **交互身份「第一答复胜出」**：`InteractionRequested` 记身份，
 //!    `InteractionResolved`（含 Expired/Cancelled）封口；终态不得重开。
-//! 4. **driver 席位按 epoch 单调交接**（B02）：`DriverChanged` 的 `None`
-//!    表示席位清空；epoch 回退视为陈旧帧。
+//! 4. （已移除）全会话 driver 席位（B02）随 backend-v3 契约一并退役，
+//!    `DriverChanged` / `DriverState` 不再存在于权威 crate。
 //!
 //! 历史（2026-09-30 之前）本模块曾自带六份手抄协议镜像；漂移真实发生过且
 //! 失败模式是静默的（详见 git 历史版本注释）。v3 起类型全部直连权威 crate，
@@ -23,7 +23,6 @@
 use std::collections::BTreeSet;
 
 use qaqh_ringing::SESSION_CONTRACT_REVISION;
-use qaqh_ringing_contract::state::DriverState;
 use qaqh_ringing_contract::{SessionBootstrap, SessionEventFrame};
 
 /// resync 等待期是否只读。
@@ -70,15 +69,6 @@ pub enum InteractionOutcome {
     Unknown,
 }
 
-/// driver seat 交接结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverOutcome {
-    Applied,
-    Duplicate,
-    Stale,
-    Conflict,
-}
-
 /// 单会话的 Ringing v3 时序状态。
 ///
 /// **只存 TUI 需要的跨事件不变量**：领域载荷（交互正文、工具卡、transcript）一律
@@ -94,7 +84,6 @@ pub struct RingingV2SessionModel {
     /// 消费，这里再存一份就会漏字段（历史缺陷）。
     pending_interactions: BTreeSet<String>,
     terminal_interactions: BTreeSet<String>,
-    driver: Option<DriverState>,
     /// 待处理 resync 的**权威原帧**：新 bootstrap 到达前保留（只读窗口）。
     resync: Option<qaqh_ringing::RingingV2ResyncRequired>,
 }
@@ -108,15 +97,8 @@ impl RingingV2SessionModel {
             initialized: false,
             pending_interactions: BTreeSet::new(),
             terminal_interactions: BTreeSet::new(),
-            driver: None,
             resync: None,
         }
-    }
-
-    /// 生产路径已不再读取 server epoch（仅测试断言使用）。
-    #[cfg(test)]
-    pub fn server_epoch(&self) -> Option<&str> {
-        self.server_epoch.as_deref()
     }
 
     /// 当前水位（下一帧应为该 seq）。仅测试断言使用。
@@ -132,12 +114,6 @@ impl RingingV2SessionModel {
 
     pub fn is_read_only(&self) -> bool {
         self.resync.is_some() && resync_is_read_only()
-    }
-
-    /// driver 席位只读视图（测试断言用；生产 UI 接线时再升级为公开访问器）。
-    #[cfg(test)]
-    pub fn driver_for_test(&self) -> Option<&DriverState> {
-        self.driver.as_ref()
     }
 
     #[cfg(test)]
@@ -182,7 +158,6 @@ impl RingingV2SessionModel {
             .map(|interaction| interaction.interaction_id.as_ref().to_owned())
             .collect();
         self.terminal_interactions.clear();
-        self.driver = bootstrap.state.driver.clone();
         self.resync = None;
         BootstrapOutcome::Applied
     }
@@ -248,30 +223,6 @@ impl RingingV2SessionModel {
         } else {
             InteractionOutcome::Unknown
         }
-    }
-
-    /// driver 席位交接（B02）。`None` = 席位清空（release 后）。
-    pub fn apply_driver(&mut self, driver: Option<&DriverState>) -> DriverOutcome {
-        let Some(incoming) = driver else {
-            if self.driver.is_none() {
-                return DriverOutcome::Duplicate;
-            }
-            self.driver = None;
-            return DriverOutcome::Applied;
-        };
-        if let Some(current) = &self.driver {
-            if incoming.epoch < current.epoch {
-                return DriverOutcome::Stale;
-            }
-            if incoming.epoch == current.epoch && incoming.holder == current.holder {
-                return DriverOutcome::Duplicate;
-            }
-            if incoming.epoch == current.epoch {
-                return DriverOutcome::Conflict;
-            }
-        }
-        self.driver = Some(incoming.clone());
-        DriverOutcome::Applied
     }
 }
 
@@ -465,58 +416,6 @@ use qaqh_ringing_contract::SessionState;
         );
     }
 
-    /// driver 席位：epoch 单调、同 epoch 冲突、None 清席（B02）。
-    #[test]
-    fn driver_seat_handover_is_epoch_monotonic() {
-        let mut model = model();
-        assert!(model.driver.is_none());
-        assert_eq!(
-            model.apply_driver(Some(&DriverState {
-                holder: Some("cs-1".into()),
-                epoch: 4,
-            })),
-            DriverOutcome::Applied
-        );
-        assert_eq!(model.driver.as_ref().and_then(|d| d.holder.as_deref()), Some("cs-1"));
-        // 同 epoch 同 holder = Duplicate。
-        assert_eq!(
-            model.apply_driver(Some(&DriverState {
-                holder: Some("cs-1".into()),
-                epoch: 4,
-            })),
-            DriverOutcome::Duplicate
-        );
-        // 同 epoch 换 holder = Conflict。
-        assert_eq!(
-            model.apply_driver(Some(&DriverState {
-                holder: Some("cs-2".into()),
-                epoch: 4,
-            })),
-            DriverOutcome::Conflict
-        );
-        // epoch 前进 = Applied。
-        assert_eq!(
-            model.apply_driver(Some(&DriverState {
-                holder: Some("cs-2".into()),
-                epoch: 5,
-            })),
-            DriverOutcome::Applied
-        );
-        // epoch 回退 = Stale。
-        assert_eq!(
-            model.apply_driver(Some(&DriverState {
-                holder: Some("cs-1".into()),
-                epoch: 4,
-            })),
-            DriverOutcome::Stale
-        );
-        assert_eq!(model.driver.as_ref().and_then(|d| d.holder.as_deref()), Some("cs-2"));
-        // None 清席；重复 None = Duplicate。
-        assert_eq!(model.apply_driver(None), DriverOutcome::Applied);
-        assert!(model.driver.is_none());
-        assert_eq!(model.apply_driver(None), DriverOutcome::Duplicate);
-    }
-
     /// v3 的空 turn 列表可以零值往返（回归：bootstrap 消费不得要求多余字段）。
     #[test]
     fn bootstrap_with_empty_state_applies() {
@@ -542,7 +441,6 @@ use qaqh_ringing_contract::SessionState;
         let _ = TurnView {
             turn_id: qaqh_ringing_contract::fact::TurnId::new("t1".to_string()),
             input_id: None,
-            mode: None,
             phase: None,
             outcome: None,
         };

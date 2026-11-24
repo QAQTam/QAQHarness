@@ -316,6 +316,11 @@ pub struct Runtime {
     generation: AtomicU64,
     /// 连的是谁（本地 / 远端）。`/remote` 页切换目标时改这里，再据此重建。
     target: std::sync::Mutex<ConnectTarget>,
+    /// 逻辑壳层身份（lease open 自报）。daemon 把 attach/授权挂在
+    /// `client_instance_id` 名下、与单条连接寿命无关；进程内只铸一次，
+    /// `rebuild`/`reconnect_to` 复用同一身份，重连凭原身份恢复归属、无需重放
+    /// attach（见 qaqh-ringing-runtime `lease_store.rs` 顶部说明）。
+    client_instance_id: String,
     /// 最近一次「有频道连上」的时刻（stall 判据）。
     last_open: Arc<std::sync::Mutex<Instant>>,
     stalled: Arc<AtomicBool>,
@@ -331,7 +336,10 @@ impl Runtime {
         target: ConnectTarget,
     ) -> Result<Arc<Self>, ClientError> {
         let last_open = Arc::new(std::sync::Mutex::new(Instant::now()));
-        let client = Self::connect(&msg_tx, &last_open, &target).await?;
+        // 身份进程内铸一次（uuid v4）：手动重连换 client_session_id 不换身份，
+        // daemon 侧归属不丢。
+        let client_instance_id = uuid::Uuid::new_v4().to_string();
+        let client = Self::connect(&msg_tx, &last_open, &target, &client_instance_id).await?;
 
         let runtime = Arc::new_cyclic(|weak| Self {
             client: RwLock::new(Some(client.clone())),
@@ -340,6 +348,7 @@ impl Runtime {
             rebuilding: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             target: std::sync::Mutex::new(target),
+            client_instance_id,
             last_open: last_open.clone(),
             stalled: Arc::new(AtomicBool::new(false)),
             self_arc: weak.clone(),
@@ -363,6 +372,7 @@ impl Runtime {
         msg_tx: &mpsc::UnboundedSender<RuntimeMsg>,
         last_open: &Arc<std::sync::Mutex<Instant>>,
         target: &ConnectTarget,
+        client_instance_id: &str,
     ) -> Result<Arc<Client>, ClientError> {
         let handlers = build_handlers(msg_tx.clone(), last_open.clone());
         let remote = target.remote().map(|t| qaqh_client::RemoteEndpoint {
@@ -382,6 +392,12 @@ impl Runtime {
             ConnectTarget::Remote(_) => false,
         };
         Client::connect_async(ClientOptions {
+            // 同一 Runtime 的每条连接自报同一身份：lease open 的归属挂在
+            // `client_instance_id` 名下，重连（新 client_session_id）不丢。
+            client_instance_id: client_instance_id.to_string(),
+            // 自报客户端种类（presence/诊断用；daemon 的 clients.list 按 kind
+            // 区分 TUI/桌面/ACP 桥）。lts 后端起该字段进 ClientOptions。
+            client_kind: Some(qaqh_client::RingingV2ClientKind::Tui),
             handlers,
             launch_daemon_if_missing,
             daemon_path: None,
@@ -465,6 +481,7 @@ impl Runtime {
             rebuilding: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             target: std::sync::Mutex::new(target),
+            client_instance_id: "test-instance".to_string(),
             last_open: Arc::new(std::sync::Mutex::new(Instant::now())),
             stalled: Arc::new(AtomicBool::new(false)),
             self_arc: weak.clone(),
@@ -533,7 +550,7 @@ impl Runtime {
 
         // 目标在锁里取一份快照，连接动作在锁外做（持锁不碰 IO）。
         let target = self.current_target();
-        let new = Self::connect(&self.msg_tx, &self.last_open, &target)
+        let new = Self::connect(&self.msg_tx, &self.last_open, &target, &self.client_instance_id)
             .await
             .map_err(|e| e.to_string())?;
 

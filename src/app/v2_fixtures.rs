@@ -9,7 +9,7 @@
 
 use qaqh_ringing::SESSION_CONTRACT_REVISION;
 use qaqh_ringing_contract::fact::{ContentValue, InteractionId, InteractionKind, TurnId};
-use qaqh_ringing_contract::state::{DriverState, InteractionView};
+use qaqh_ringing_contract::state::InteractionView;
 use qaqh_ringing_contract::{SessionBootstrap, SessionEvent, SessionEventFrame, SessionState};
 
 const SCHEMA: &str = "qaqh.ringing.session/v2";
@@ -39,24 +39,6 @@ pub fn bootstrap_with_interactions(
         SessionState {
             seq,
             interactions,
-            ..SessionState::default()
-        },
-    )
-}
-
-/// 带 driver 席位的 bootstrap。
-pub fn bootstrap_with_driver(
-    session_id: &str,
-    server_epoch: &str,
-    seq: u64,
-    driver: Option<DriverState>,
-) -> SessionBootstrap {
-    bootstrap_with_state(
-        session_id,
-        server_epoch,
-        SessionState {
-            seq,
-            driver,
             ..SessionState::default()
         },
     )
@@ -103,34 +85,6 @@ pub fn ask_interaction(
         )),
         turn_id: Some(TurnId::new(turn_id.to_owned())),
         kind: InteractionKind::Ask,
-        request: ContentValue::Inline {
-            text: body.to_string(),
-        },
-        choices: vec![],
-        expires_at_ms: None,
-        resolution: None,
-    }
-}
-
-/// permission 交互视图（正文 = `PermissionRequestDetails` JSON）。
-pub fn permission_interaction(interaction_id: &str, call_id: &str, turn_id: &str) -> InteractionView {
-    let body = serde_json::json!({
-        "tool_name": "exec",
-        "action_summary": "command: cargo test",
-        "reason": "执行测试",
-        "paths": [],
-        "category": "exec",
-        "level": 1,
-        "risk": "medium",
-        "consequence": "运行本地测试",
-    });
-    InteractionView {
-        interaction_id: InteractionId::new(interaction_id.to_owned()),
-        call_id: Some(qaqh_ringing_contract::fact::ToolCallId::new(
-            call_id.to_owned(),
-        )),
-        turn_id: Some(TurnId::new(turn_id.to_owned())),
-        kind: InteractionKind::Permission,
         request: ContentValue::Inline {
             text: body.to_string(),
         },

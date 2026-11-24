@@ -88,7 +88,7 @@ impl App {
                         } else {
                             let expanded = crate::app::slash::expand_tilde(&raw);
                             if !crate::app::slash::is_absolute_path(&expanded) {
-                                self.toast(NoticeLevel::Error, format!("cwd 需为绝对路径：{raw}"));
+                                self.toast(NoticeLevel::Error, format!("工作区需为绝对路径：{raw}"));
                                 return true;
                             }
                             if let Some(sess) = self.active_session_mut() {
@@ -154,11 +154,8 @@ impl App {
                 }
                 self.slash_selected = 0;
                 // 口令入口按**当前生效的凭据来源**选档；BYOK 档明说没有登录这件事。
-                let credential = self
-                    .config
-                    .as_ref()
-                    .map(|c| c.credential.clone())
-                    .unwrap_or_default();
+                // v3 起凭据来源由 provider 目录权威承载（ConfigDto 不再有该字段）。
+                let credential = self.effective_credential();
                 match crate::app::account::AccountKind::from_credential(&credential) {
                     Some(kind) => self.open_account(kind),
                     None => self.toast(
@@ -316,7 +313,7 @@ impl App {
         }
         let cwd = crate::app::slash::expand_tilde(&cwd);
         if !crate::app::slash::is_absolute_path(&cwd) {
-            self.toast(NoticeLevel::Error, format!("cwd 需为绝对路径：{cwd}"));
+            self.toast(NoticeLevel::Error, format!("工作区需为绝对路径：{cwd}"));
             return;
         }
         self.new_session_with_cwd(Some(cwd));

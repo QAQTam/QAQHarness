@@ -8,6 +8,10 @@ use qaqh_ringing::ConversationSendMessage;
 use qaqh_ringing_contract::fact::InputPurpose;
 
 impl App {
+    /// 尾窗翻页批次：一次 PageUp 取回的存根回合数。批次小延迟低、反馈快；
+    /// 滚动到顶会再次触发，等效无限前翻。
+    const LOAD_OLDER_BATCH: usize = 10;
+
     /// 切换指定工具卡正文；鼠标和键盘共用此语义入口。
     pub fn toggle_tool_expanded(&mut self, block_id: &str) -> bool {
         let Some(session_id) = self.active_session_id() else {
@@ -130,6 +134,9 @@ impl App {
                         // nor terminal notifications.
                         inter_agent: None,
                         subagent_terminal: None,
+                        // widget-directive §4：widget follow-up 的 modelContent
+                        // 快照由带宿主桥的客户端携带；TUI 无 widget 宿主，缺席。
+                        widget_context: None,
                     }),
                     Default::default(),
                 )
@@ -174,28 +181,40 @@ impl App {
         });
     }
 
+    /// 工具档切换（Ctrl+P 之外的会话内入口）：standard ↔ minimal 循环。
+    ///
+    /// lts 词表里 plan/code 旧双档已拆除，会话级工具面的权威旋钮是
+    /// `session.settings.patch.tools`（`ToolsSettingPatch`）。这里把「轻档 /
+    /// 全档」映射成两个词表值：Code = `default`（standard 全量），Plan =
+    /// `preset minimal`（8 工具最小集）。`none` 被 daemon 显式拒绝，不映射。
     pub fn toggle_mode(&mut self) {
-        if self.reject_if_v2_read_only("切换模式") {
+        if self.reject_if_v2_read_only("切换工具档") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
             return;
         };
-        let next = match self.sessions.get(&session_id).map(|s| s.mode) {
-            Some(session::SessionMode::Plan) => session::SessionMode::Code,
-            _ => session::SessionMode::Plan,
+        let next = match self.sessions.get(&session_id).map(|s| s.tool_mode.as_str()) {
+            Some(mode) if mode == session::DEFAULT_TOOL_MODE => "minimal",
+            _ => session::DEFAULT_TOOL_MODE,
         };
         if let Some(sess) = self.sessions.get_mut(&session_id) {
-            sess.mode = next; // 乐观更新
+            sess.tool_mode = next.to_owned(); // 乐观更新
         }
+        let tools = if next == session::DEFAULT_TOOL_MODE {
+            qaqh_ringing::ToolsSettingPatch::Default
+        } else {
+            qaqh_ringing::ToolsSettingPatch::Preset {
+                name: next.to_owned(),
+            }
+        };
         self.spawn_api(move |api, tx| async move {
             let result = api
                 .send_command(
                     Some(&session_id.clone()),
-                    // backend-v3：模式切换并入 session.settings.patch（"code"/"plan"）。
                     RingingCommand::SessionSettingsPatch {
                         patch: qaqh_ringing::SessionSettingsPatch {
-                            mode: Some(next.wire().to_owned()),
+                            tools: Some(tools),
                             ..Default::default()
                         },
                     },
@@ -205,7 +224,7 @@ impl App {
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
                 session_id: Some(session_id),
-                label: "切换模式",
+                label: "切换工具档",
                 result,
             }));
         });
@@ -363,9 +382,57 @@ impl App {
 
 
     pub fn load_older(&mut self) {
-        // The current backend exposes one canonical conversation snapshot and
-        // no legacy timeline paging endpoint. Production snapshots are marked
-        // complete, so the renderer does not offer this action.
+        let Some(session_id) = self.active_session_id() else {
+            return;
+        };
+        if self
+            .sessions
+            .get(&session_id)
+            .is_some_and(|session| session.loading_older)
+        {
+            return;
+        }
+        // 最旧的一批存根先取（turns 按序排列，`offloaded` 是尾窗转换的存根标记）。
+        let stub_ids: Vec<String> = self
+            .sessions
+            .get(&session_id)
+            .map(|session| {
+                session
+                    .timeline
+                    .turns
+                    .iter()
+                    .filter(|turn| turn.offloaded)
+                    .map(|turn| turn.turn_id.clone())
+                    .take(Self::LOAD_OLDER_BATCH)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if stub_ids.is_empty() {
+            // 无存根还报 has_more：修正标志，避免「加载更早」死按钮。
+            if let Some(session) = self.sessions.get_mut(&session_id) {
+                session.timeline.has_more = false;
+            }
+            return;
+        }
+        if let Some(session) = self.sessions.get_mut(&session_id) {
+            session.loading_older = true;
+        }
+        self.spawn_api(move |api, tx| async move {
+            let ids = stub_ids.clone();
+            let queries = ids.into_iter().map(|turn_id| {
+                api.query(QueryRequest::SessionTurn {
+                    session_id: session_id.clone(),
+                    turn_id,
+                })
+            });
+            let values = futures::future::join_all(queries).await;
+            let results: Vec<(String, Result<serde_json::Value, String>)> =
+                stub_ids.into_iter().zip(values).collect();
+            let _ = tx.send(AppMsg::Action(ActionResult::TurnsLoaded {
+                session_id,
+                results,
+            }));
+        });
     }
 
     // ───────────────────────── 交互响应命令 ─────────────────────────

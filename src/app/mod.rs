@@ -59,14 +59,14 @@ use qaqh_ringing::{
     CommandTarget, RingingCommand, RingingCommandAckStatus, RingingCommandState as CommandState,
     RingingV2CommandAck, RingingV2CommandStatus,
 };
-use qaqh_ringing_contract::events::InteractionEndStatus;
+use qaqh_ringing_contract::events::{HookRunStatus, InteractionEndStatus};
 use qaqh_ringing_contract::fact::{ActivityState, ContentRef, ContentValue, InteractionKind};
 use qaqh_ringing_contract::state::{InteractionView, TimelineEntry as WireTimelineEntry};
 use qaqh_ringing_contract::{
     SessionBootstrap, SessionEvent, SessionEventFrame, TeamResponse,
 };
 use session::{
-    AskPanel, AskQuestion, Composer, PermissionPanel, PlanPanel, SessionState, StreamPhase,
+    AskPanel, AskQuestion, Composer, PermissionPanel, SessionState, StreamPhase,
     conversation_cache_from_state, streaming_done, sync_streaming_from_timeline,
 };
 use team::TeamState;
@@ -96,6 +96,23 @@ pub enum ActionResult {
         session_id: String,
         result: Result<SessionBootstrap, String>,
         client_session_id: Option<String>,
+    },
+    /// 尾窗翻页批次（`session.turn`）的结果：`(turn_id, 原始应答)`。
+    ///
+    /// 载荷保持 Value：typed 解析在 handler 里落地（解析失败必须可见），
+    /// 与 account_ops 同款取舍。
+    TurnsLoaded {
+        session_id: String,
+        results: Vec<(String, Result<serde_json::Value, String>)>,
+    },
+    /// 工作区注册表快照（`workspace.list`）。
+    Workspaces {
+        result: Result<Vec<session::WorkspaceEntry>, String>,
+    },
+    /// 工作区命令（create/move/detach/set）的ack：Ok = 刷新注册表与会话列表。
+    WorkspaceAck {
+        label: &'static str,
+        result: Result<(), String>,
     },
     /// v2 ask / plan / permission 交互正文（content store 取回后按 body 构造挂起面板）。
     InteractionBody {
@@ -183,6 +200,11 @@ pub enum AppMsg {
     ///
     /// 由终端输入层在收到 `Event::FocusLost` 时合成（spec §3.3 / P0-C-2）。
     FocusLost,
+    /// 原生目录选择器关闭（`C` 注册工作区）：None = 用户取消。
+    ///
+    /// 选择器在独立线程上跑 Win32 IFileDialog（rfd + spawn_blocking），
+    /// 结果经本帧回主循环——渲染线程绝不等待对话框。
+    FolderPicked(Option<String>),
 }
 
 // ───────────────────────── ask 正文：ASK v1 解析 ─────────────────────────
@@ -417,7 +439,7 @@ impl ApiCtx {
         // 物化）——这是**瞬态**，短退避重试而不是立刻报错。
         let mut last: Option<String> = None;
         for _ in 0..120 {
-            match client.bootstrap(session_id).await {
+            match client.bootstrap(session_id, Some(Self::BOOTSTRAP_TAIL_BLOCKS)).await {
                 Ok(bootstrap) => return Ok(bootstrap),
                 Err(error) if error.is_session_not_ready() => {
                     last = Some(error.to_string());
@@ -431,6 +453,13 @@ impl ApiCtx {
             last.unwrap_or_default()
         ))
     }
+
+    /// 首屏 bootstrap 的尾窗块预算（`timeline_tail`，后端按回合边界回退）。
+    ///
+    /// 长会话全量快照的解析/物化成本随回合数线性涨；400 块在典型会话里约几十
+    /// 个回合，窗口外回合以「未载入存根」在场（编号/过滤不受影响，渲染为空），
+    /// 正文由 `session.turn` 按 PageUp 批量取回（`load_older`）。
+    const BOOTSTRAP_TAIL_BLOCKS: u32 = 400;
 
     /// 当前 canonical v2 lease 的 client_session_id。
     pub async fn v2_client_session_id(&self) -> Option<String> {
@@ -621,7 +650,7 @@ impl ConnPhase {
 
 /// 进程启动意图。
 ///
-/// `New` 显示品牌首屏，用户提交后才创建会话；`Resume` 直接进入当前 cwd 的
+/// `New` 显示品牌首屏，用户提交后才创建会话；`Resume` 直接进入当前工作区的
 /// 会话列表，不在首屏做任何隐式会话创建。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupIntent {
@@ -727,12 +756,50 @@ pub enum ConfirmAction {
 }
 
 // Settings 变体内嵌完整编辑态，尺寸差较大；Box 化推迟到独立性能任务。
+/// 管理台的工作区选择模式（会话行按 `m` / `M` 进入）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspacePick {
+    pub action: WorkspacePickAction,
+    pub selected: usize,
+}
+
+/// 选择模式确认后的落点。两条正交轴照后端口径分开：
+/// 归属移动（`move_session`/`detach`）不碰运行目录；改运行目录（`workspace.set`）
+/// 写 canonical cwd，归属随注册表 canonical 匹配收敛。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspacePickAction {
+    Move,
+    SetCwd,
+}
+
+/// 选择确认后的抽象落点（决策与命令发送解耦，便于单测）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorkspacePickTarget {
+    Move { workspace_id: String },
+    Detach,
+    SetCwd { path: String },
+}
+
+/// 管理台一行的身份：分组头（注册表组或未分组）或会话行。
+///
+/// 行序 = 注册表组序（daemon 按 order 排好）+ 组内会话序，「未分组」固定最后。
+/// 注册表为空（旧 daemon / 未拉到）时只有 `Session` 行 = 平面列表，与旧版完全一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagerRow {
+    /// `workspace` = `self.workspaces` 的下标；`None` = 未分组组头。
+    Group { workspace: Option<usize> },
+    /// 会话行；`list_index` 指向 `session_list_cache`。
+    Session { list_index: usize },
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Overlay {
     SessionList {
         selected: usize,
         show_archived: bool,
+        /// 工作区选择模式；Some 时键盘焦点在选择列表上，Esc 只退模式不退页。
+        pick: Option<WorkspacePick>,
     },
     Settings(settings::SettingsState),
     /// `/remote`：远端 daemon 直连 + 设备配对。**应用级**，不绑定某个会话。
@@ -746,7 +813,7 @@ pub enum Overlay {
     Confirm {
         action: ConfirmAction,
     },
-    /// 二级：/new 的 cwd 输入（/ 本身的一级菜单为就地浮层，非 overlay）
+    /// 二级：/new 的工作区路径输入（/ 本身的一级菜单为就地浮层，非 overlay）
     CwdInput {
         input: Vec<char>,
         cursor: usize,
@@ -802,7 +869,7 @@ impl Overlay {
     ///   session_id）与 `AttachPath`（附件上传落在某个会话上）。切标签后它们就是过期
     ///   指令——确认类 overlay 绝不能跨标签生效。
     /// - **全局**：`SessionList`（daemon 全局会话列表）、`Settings`（全局配置）、
-    ///   `Help`、`CwdInput`（`/new` 的 cwd，此时还没有 session_id）。它们与当前标签
+    ///   `Help`、`CwdInput`（`/new` 的工作区输入，此时还没有 session_id）。它们与当前标签
     ///   无关，切标签**不该**把它们关掉——一刀切清空会误伤设置页这类全局面板。
     ///
     /// `AttachPath` 的判据与执行必须同源：它的上传目标由
@@ -898,9 +965,6 @@ pub enum ModalHit {
     PermissionApprove,
     PermissionDeny,
     PermissionTrust,
-    PlanApprove,
-    PlanApproveAutonomous,
-    PlanReject,
 }
 
 /// Workspace 里一个可点目标。
@@ -911,6 +975,9 @@ pub enum ModalHit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceHit {
     SessionRow(usize),
+    /// 管理台的分组头行（`SessionRow` 的下标空间与它共享）。点击无动作，
+    /// 仅提供 hover 高亮——动作在键盘（分组头上 n = 在该工作区新建）。
+    GroupRow(usize),
     HistoryTurn(usize),
     TodoTask(usize),
     SubagentRow(usize),
@@ -968,8 +1035,11 @@ pub struct App {
     /// provider 目录（`provider.list` 快照）：`session.create` 强制
     /// `model_selection`（backend-v3），这是它的唯一权威来源。
     pub provider_catalog: session::ProviderCatalog,
+    /// 目录是否已收到过至少一次快照。首启引导（「尚未配置任何 provider」）
+    /// 只在拉到过目录之后才允许出现——连接早期目录还在路上，不能瞎报。
+    pub provider_catalog_fetched: bool,
     session_list_refresh: session_ops::SessionListRefresh,
-    /// `qaqh-tui resume` 的当前 cwd 过滤；普通启动为 `None`。
+    /// `qaqh-tui resume` 的当前工作区过滤；普通启动为 `None`。
     pub session_cwd_filter: Option<String>,
     /// 无活动会话时的品牌首屏输入框。提交后才创建会话。
     pub draft_composer: Composer,
@@ -989,6 +1059,11 @@ pub struct App {
     /// 标志，而不是硬编码 `true`——`--no-spawn` 启动的进程不该因为切一趟远端就
     /// 获得拉 daemon 的权力。
     pub startup_target: crate::runtime::ConnectTarget,
+    /// 工作区注册表快照（`workspace.list`）。管理台分组的数据源；空 = 注册表
+    /// 未拉到或旧 daemon 无此服务，此时管理台退化为平面列表。
+    pub workspaces: Vec<session::WorkspaceEntry>,
+    /// workspace.list 在途标记（防重入，与 dashboard_fetching 同款）。
+    pub(crate) workspaces_fetching: bool,
     /// 配对签发的载荷上下文（见 [`remote::RemotePending`]）。
     pub remote_pending: Option<remote::RemotePending>,
     /// settings 保存请求在途标记（防 config.save 双发——事故 R4）。
@@ -1148,6 +1223,7 @@ impl App {
             teams: HashMap::new(),
             pending_team_status: BTreeMap::new(),
             provider_catalog: session::ProviderCatalog::default(),
+            provider_catalog_fetched: false,
             active: 0,
             overlays: Vec::new(),
             conn_phase: ConnPhase::Opening,
@@ -1178,6 +1254,8 @@ impl App {
             local_dot_dim: false,
             account: account::AccountBook::default(),
             startup_target,
+            workspaces: Vec::new(),
+            workspaces_fetching: false,
             remote_pending: None,
             settings_saving: false,
             show_workspace: true,
@@ -1222,7 +1300,30 @@ impl App {
             AppMsg::Tick => self.handle_tick(),
             // 指针状态由终端层持有；App 层无需处理。
             AppMsg::FocusLost => {}
+            AppMsg::FolderPicked(picked) => self.handle_folder_picked(picked),
         }
+    }
+
+    /// `C`（注册工作区）的原生目录选择器回程。取消 = 静默；选中 = 全局
+    /// `workspace.create`（canonical 去重，重复注册幂等成功）。
+    fn handle_folder_picked(&mut self, picked: Option<String>) {
+        let Some(path) = picked else {
+            return;
+        };
+        if path.trim().is_empty() {
+            self.toast(NoticeLevel::Error, "选择的目录为空");
+            return;
+        }
+        self.spawn_api(move |api, tx| async move {
+            let result = api
+                .config_action(RingingCommand::WorkspaceCreate { path })
+                .await
+                .map(|_| ());
+            let _ = tx.send(AppMsg::Action(ActionResult::WorkspaceAck {
+                label: "注册工作区",
+                result,
+            }));
+        });
     }
 
     fn handle_tick(&mut self) {
@@ -1365,12 +1466,6 @@ impl App {
             && panel.editing_custom.is_some()
         {
             panel.input.push_str(&text);
-            return;
-        }
-        if let Some(panel) = sess.pending_plan.as_mut()
-            && panel.entering_message
-        {
-            panel.message.push_str(&text);
             return;
         }
         sess.composer.insert_str(&text);
@@ -1532,8 +1627,9 @@ impl App {
                 // client 作废，告警账本整体清空——否则旧代遗留的 timeline 告警
                 // 会永久挂在状态栏上（那条流再也不会发 `Open` 来撤自己）。
                 self.stream_issues = StreamIssues::default();
-                // 重拉配置：`context_length` 是状态栏上下文占比的分母（v2 投影不再
-                // 携带它），daemon 重启或换 profile 都得跟着刷新。
+                // 重拉配置（设置页读模型）与 provider 目录：目录是
+                // `session.create` 的 model_selection 与上下文分母的唯一权威来源
+                // （backend-v3），daemon 重启或换 profile 都得跟着刷新。
                 self.fetch_config();
                 // 重拉 provider 目录：`session.create` 强制 model_selection
                 // （backend-v3），目录是它的唯一权威来源。
@@ -1641,7 +1737,7 @@ impl App {
     ///
     /// 水位与身份由 `ringing_v2` reducer 把关；事件本体按权威词表分派——
     /// transcript 家族进 `conversation_transcript` 适配层（改 timeline），
-    /// 活动/交互/子代理/driver/meta 在这里驱动 UI。backend-v3 没有投影频道：
+    /// 活动/交互/子代理/meta 在这里驱动 UI。backend-v3 没有投影频道：
     /// 消息、工具、交互、执行会话用同一套事件表达（spec §6.1）。
     fn handle_v2_event(&mut self, session_id: String, frame: SessionEventFrame) {
         let accepted = {
@@ -1889,30 +1985,6 @@ impl App {
                     self.redraw_requested = true;
                 }
             }
-            // ── driver 席位（B02）──
-            SessionEvent::DriverChanged { driver } => {
-                let Some(sess) = self.sessions.get_mut(&session_id) else {
-                    return;
-                };
-                let outcome = sess.ringing_v2.apply_driver(driver.as_ref());
-                match outcome {
-                    ringing_v2::DriverOutcome::Applied => {
-                        self.redraw_requested = true;
-                        // driver seat 落地是首屏草稿的自动发送信号之一：
-                        // transfer 时会话多半还没就绪（只读），seat 到手后补发。
-                        self.maybe_autosend_pending_prompt(&session_id);
-                    }
-                    // 快照已带同一 seat 时 delta 会判 Duplicate：状态没变，但
-                    // 可写性可能直到 bootstrap 才成立。补发检查是幂等的
-                    // （pending / 活跃 tab / 只读三重门控），重放一次无害。
-                    ringing_v2::DriverOutcome::Duplicate => {
-                        self.maybe_autosend_pending_prompt(&session_id);
-                    }
-                    ringing_v2::DriverOutcome::Stale | ringing_v2::DriverOutcome::Conflict => {
-                        log::warn!("ignore driver delta for {session_id}: {outcome:?}");
-                    }
-                }
-            }
             // ── 执行会话（spec §6）：TUI v1 只记账不渲染专用面板 ──
             SessionEvent::ExecSessionStarted { .. }
             | SessionEvent::ExecSessionStateChanged { .. }
@@ -1920,6 +1992,122 @@ impl App {
             | SessionEvent::ExecSessionFinished { .. } => {
                 log::debug!("exec session event for {session_id}");
                 self.redraw_requested = true;
+            }
+            // ── 4.0.0 新增事件（硬截断 / ADR-0015 goal / ADR-0016 handoff）──
+            SessionEvent::TimelineTruncated {
+                removed_turn_ids, ..
+            } => {
+                // 硬截断：内核已把 from_turn_id 起(含)的整段历史从事实源删除。
+                // 客户端按权威 `removed_turn_ids` 整枝本地视图——集合是内核算
+                // 出的，客户端不得自行按顺序推断（见 events.rs 契约注释）。
+                // 断线重连无需处理本帧：bootstrap 快照里本就没有被删的回合。
+                let Some(sess) = self.sessions.get_mut(&session_id) else {
+                    return;
+                };
+                sess.timeline.turns.retain(|turn| {
+                    !removed_turn_ids
+                        .iter()
+                        .any(|id| id.as_ref() == turn.turn_id.as_str())
+                });
+                // 指向已整枝回合的旁路口账一并失效，否则滚动 pin / working
+                // 指示器会钉在一条已经不存在的回合上。
+                let pinned_removed = sess.pinned_user_turn.as_deref().is_some_and(|id| {
+                    removed_turn_ids.iter().any(|r| r.as_ref() == id)
+                });
+                if pinned_removed {
+                    sess.pinned_user_turn = None;
+                    sess.pending_user_pin = None;
+                }
+                let streaming_removed = sess.streaming.as_ref().is_some_and(|s| {
+                    removed_turn_ids
+                        .iter()
+                        .any(|r| r.as_ref() == s.turn_id.as_str())
+                });
+                if streaming_removed {
+                    sess.streaming = None;
+                }
+                // 整枝后 fullscreen transcript 行缓存按代重建。
+                sess.timeline.rebaseline_epoch =
+                    sess.timeline.rebaseline_epoch.saturating_add(1);
+                self.redraw_requested = true;
+            }
+            SessionEvent::GoalUpdated { goal } => {
+                // ADR-0015：会话目标变化（set/迁移/记账/清除）。与 bootstrap
+                // `state.goal` 同形状；状态行 goal 段只读这里。记账帧频率高，
+                // 只重绘不 toast——瞬时反馈留给用户主动发起的 set/clear。
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.goal = goal.clone();
+                }
+                self.redraw_requested = true;
+            }
+            SessionEvent::HandoffSealed { .. } => {
+                // ADR-0016：内核 fork 完成的纯信息广播（双发：封箱线与后继线）。
+                // TUI 不跟踪工作链血缘，后继会话由 session.list / Created 事件
+                // 接入；投影切换不在本仓职责内，显式忽略该帧（B3 纪律）。
+                log::debug!("handoff sealed for {session_id}");
+            }
+            SessionEvent::ProviderRetrying {
+                attempt,
+                max_attempts,
+                delay_secs,
+                error,
+                ..
+            } => {
+                // gate 侧重试的瞬态旁路帧（timeline_model 同律：usage/retry 不进
+                // transcript 状态）。TUI 无重试 HUD 投影，显式忽略、只留日志
+                // （B3 纪律）——不发 watermark 之外的本地状态。
+                log::info!(
+                    "provider retrying for {session_id}: attempt {attempt}/{max_attempts} in {delay_secs}s ({error})"
+                );
+            }
+            SessionEvent::HookStarted {
+                run_id,
+                event,
+                hook_name,
+                ..
+            } => {
+                // ADR-0038：hook 开始帧与 ProviderRetrying 同律——仅展示、不落库、
+                // 不进 bootstrap。本仓没有 hook 运行条 HUD，故只留日志（B3 纪律：
+                // 显式说明为何忽略）。run_id 用于与随后的 HookFinished 关联。
+                log::debug!("hook {event}/{hook_name} started (run={run_id}) for {session_id}");
+            }
+            SessionEvent::HookFinished {
+                run_id,
+                status,
+                summary,
+                duration_ms,
+            } => {
+                // 终态里 Completed 静默；其余必须出声——否则「hook 拦了/没跑」在 UI
+                // 上完全无线索，用户只会看到工具凭空不执行。
+                let label = match status {
+                    HookRunStatus::Completed => None,
+                    HookRunStatus::Failed => Some("失败"),
+                    HookRunStatus::TimedOut => Some("超时"),
+                    HookRunStatus::SkippedUntrusted => Some("未信任被跳过"),
+                    HookRunStatus::SkippedDisabled => Some("已禁用被跳过"),
+                };
+                if let Some(label) = label {
+                    let detail = summary.clone().unwrap_or_default();
+                    let detail = if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("：{}", detail.replace('\n', " "))
+                    };
+                    self.toast(
+                        NoticeLevel::Warn,
+                        format!("生命周期 hook {label}（{duration_ms}ms）{detail}"),
+                    );
+                }
+                log::debug!("hook run={run_id} finished {status:?} in {duration_ms}ms");
+            }
+            SessionEvent::PromptBlocked { reason } => {
+                // UserPromptSubmit hook 拒了这次输入：不入库、不建回合、不进上下文。
+                // 吞掉它 = 用户输入凭空消失且零回执，所以这条必须显式 toast。
+                log::info!("prompt blocked for {session_id}: {reason}");
+                self.toast(
+                    NoticeLevel::Error,
+                    format!("hook 拦下本次输入：{}", reason.replace('\n', " ")),
+                );
             }
         }
     }
@@ -1936,7 +2124,7 @@ impl App {
                 .call_id
                 .as_ref()
                 .map(|id| id.as_str().to_owned()),
-            InteractionKind::Ask | InteractionKind::Plan => None,
+            InteractionKind::Ask => None,
         };
         self.deliver_interaction_body(
             session_id,
@@ -2002,7 +2190,7 @@ impl App {
                 .as_ref()
                 .filter(|id| !id.as_str().is_empty())
                 .map(|id| id.as_str().to_owned()),
-            InteractionKind::Ask | InteractionKind::Plan => None,
+            InteractionKind::Ask => None,
         };
         if self.suppressed_interactions.contains(&interaction_id)
             || call_id
@@ -2033,10 +2221,6 @@ impl App {
             sess.pending_ask
                 .as_ref()
                 .is_some_and(|panel| panel.interaction_id == interaction_id)
-                || sess
-                    .pending_plan
-                    .as_ref()
-                    .is_some_and(|panel| panel.interaction_id == interaction_id)
                 || call_id.is_some_and(|call_id| {
                     sess.pending_permissions
                         .iter()
@@ -2134,72 +2318,9 @@ impl App {
                 // 宽松解析（生产侧严格）：至少一道题，畸形回退自由文本——
                 // 空面板会吞掉全部按键（见 `interaction::ask_key`）。
                 let (mode, questions) = parse_ask_body(bytes);
-                let panel = AskPanel::new(interaction_id.to_string(), String::new(), mode, questions);
+                let panel = AskPanel::new(interaction_id.to_string(), mode, questions);
                 sess.pending_ask = Some(panel);
                 sess.scroll.follow = true;
-            }
-            InteractionKind::Plan => {
-                let body: serde_json::Value = match serde_json::from_slice(bytes) {
-                    Ok(body) => body,
-                    Err(error) => {
-                        log::warn!(
-                            "interaction {interaction_id} for {session_id}: plan body malformed: {error}"
-                        );
-                        self.toast(NoticeLevel::Warn, "plan 正文畸形，面板未弹出");
-                        return;
-                    }
-                };
-                let plan_content = body
-                    .get("plan_content")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let review_type = body
-                    .get("review_type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("plan")
-                    .to_string();
-                let todo_items = body
-                    .get("todo_items")
-                    .and_then(|v| v.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|item| session::PlanTodoItem {
-                                id: item
-                                    .get("id")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                title: item
-                                    .get("title")
-                                    .or_else(|| item.get("subject"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                description: item
-                                    .get("description")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                complexity: item
-                                    .get("complexity")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_owned),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                sess.pending_plan = Some(PlanPanel {
-                    interaction_id: interaction_id.to_string(),
-                    turn_id: String::new(),
-                    plan_content,
-                    review_type,
-                    todo_items,
-                    message: String::new(),
-                    entering_message: false,
-                    scroll: 0,
-                });
             }
             InteractionKind::Permission => {
                 let Some(call_id) = call_id else {
@@ -2232,13 +2353,6 @@ impl App {
         {
             sess.pending_ask = None;
         }
-        if sess
-            .pending_plan
-            .as_ref()
-            .is_some_and(|p| p.interaction_id == interaction_id)
-        {
-            sess.pending_plan = None;
-        }
     }
 
 
@@ -2261,7 +2375,7 @@ impl App {
                         let Some(sess) = self.sessions.get_mut(&bootstrap_session_id) else {
                             return;
                         };
-                        // reducer 先接管水位/交互身份/driver，再由 UI 投影消费同一
+                        // reducer 先接管水位/交互身份，再由 UI 投影消费同一
                         // 快照；后续事件只经 reducer 放行。被拒的旧响应必须在这里
                         // 终止，不能继续把旧 UI 状态盖到新模型上。**吃的是权威
                         // typed bootstrap**（`SessionState` 单一权威，backend-v3）。
@@ -2290,6 +2404,8 @@ impl App {
 
                         // 快照即 transcript 基线（v3：timeline/turns/tools 同源）。
                         sess.activity = Some(bootstrap_activity);
+                        // goal 与快照同源（ADR-0015）；`GoalUpdated` 帧后续增量维护。
+                        sess.goal = b.state.goal.clone();
                         let first_load = !sess.ready;
                         let was_follow = sess.scroll.follow;
                         let transcript = conversation_transcript::page_from_bootstrap(
@@ -2328,7 +2444,8 @@ impl App {
                         // 快照里本仓只缓存 model；单次请求用量取最新 assistant
                         // block。累计用量与上下文分母不在快照上：前者由
                         // `session.list` 的 `meta.usage_totals` 刷，后者是
-                        // `config.load` 的 `context_length`（见 `App::context_limit`）。
+                        // provider 目录里当前生效模型的 `context_window`
+                        // （见 `App::context_limit`）。
                         let (conv, latest_usage) = conversation_cache_from_state(&b.state);
                         sess.usage = latest_usage;
                         sess.conversation = Some(conv);
@@ -2599,6 +2716,7 @@ impl App {
                     );
                 }
                 self.provider_catalog = catalog;
+                self.provider_catalog_fetched = true;
                 // 设置页正开着就同步目录快照（目录分区的候选全部读它）。
                 if let Some(Overlay::Settings(st)) = self.overlays.last_mut() {
                     st.catalog = self.provider_catalog.clone();
@@ -2704,6 +2822,101 @@ impl App {
                         }
                     }
                     Err(_e) => {}
+                }
+            }
+            ActionResult::TurnsLoaded { session_id, results } => {
+                // 尾窗翻页回流（`load_older`）：typed 解析失败必须可见（account_ops
+                // 同款取舍），快照 null = 回合正文不可取（归档外/压缩丢弃）——标记
+                // 为不可用，避免每次 PageUp 都重复请求同一批 id。
+                let mut content_ids = HashSet::new();
+                let mut failures = 0usize;
+                {
+                    let Some(sess) = self.sessions.get_mut(&session_id) else {
+                        return;
+                    };
+                    sess.loading_older = false;
+                    for (turn_id, value) in results {
+                        let parsed = match value {
+                            Ok(v) => serde_json::from_value::<
+                                Option<qaqh_ringing_contract::SessionTurnSnapshot>,
+                            >(v)
+                            .map_err(|e| e.to_string()),
+                            Err(e) => Err(e),
+                        };
+                        match parsed {
+                            Ok(Some(snapshot)) => {
+                                let filled = conversation_transcript::turn_from_snapshot(
+                                    &snapshot,
+                                    &sess.transcript_content,
+                                );
+                                content_ids
+                                    .extend(conversation_transcript::content_ids_from_snapshot(
+                                        &snapshot,
+                                    ));
+                                if !sess.timeline.fill_turn(filled) {
+                                    failures += 1;
+                                }
+                            }
+                            Ok(None) => {
+                                if let Some(turn) = sess
+                                    .timeline
+                                    .turns
+                                    .iter_mut()
+                                    .find(|turn| turn.turn_id == turn_id)
+                                {
+                                    turn.offloaded = false;
+                                    turn.user_text = "〔回合正文不可用〕".to_owned();
+                                }
+                                sess.timeline.bump();
+                            }
+                            Err(e) => {
+                                // 保留存根：下一次 PageUp 会重试同一批。
+                                failures += 1;
+                                log::warn!("session.turn 失败[{session_id}/{turn_id}]: {e}");
+                            }
+                        }
+                    }
+                    if sess.timeline.turns.iter().all(|turn| !turn.offloaded) {
+                        sess.timeline.has_more = false;
+                    }
+                }
+                if !content_ids.is_empty() {
+                    self.download_transcript_contents(session_id.clone(), content_ids);
+                }
+                if failures > 0 {
+                    self.toast(
+                        NoticeLevel::Warn,
+                        format!("更早回合取回失败 {failures} 条（可再次 PageUp 重试）"),
+                    );
+                }
+                self.redraw_requested = true;
+            }
+            ActionResult::Workspaces { result } => {
+                self.workspaces_fetching = false;
+                match result {
+                    Ok(entries) => {
+                        // 空注册表 = 旧 daemon / 全未分组：管理台按平面列表退化。
+                        self.workspaces = entries;
+                        self.redraw_requested = true;
+                    }
+                    Err(e) => {
+                        // 保留上一次快照，静默降级（管理台可用性不受影响）；
+                        // 失败原因只进日志，不刷 toast 打断浏览。
+                        log::warn!("workspace.list 失败: {e}");
+                    }
+                }
+            }
+            ActionResult::WorkspaceAck { label, result } => {
+                match result {
+                    Ok(()) => {
+                        // 注册表归属/路径变了：注册表与会话列表都要重拉
+                        //（workspace_id 是 session.list 条目的权威字段）。
+                        self.fetch_workspaces();
+                        self.session_list_at = None;
+                        self.fetch_session_list();
+                        self.toast(NoticeLevel::Info, format!("{label}成功"));
+                    }
+                    Err(e) => self.toast(NoticeLevel::Error, format!("{label}失败：{e}")),
                 }
             }
             ActionResult::Team { session_id, result } => match result {
@@ -2825,7 +3038,6 @@ impl App {
         let blocking_modal = self.active_session().is_some_and(|session| {
             session.active_permission().is_some()
                 || session.pending_ask.is_some()
-                || session.pending_plan.is_some()
         });
         // 阻塞式交互期间只放行退出键，避免 Ctrl+L/Ctrl+,/F1 等全局键把
         // overlay 压在 Modal 下方，随后 Esc 误落到 permission/ask/plan。
@@ -3029,7 +3241,6 @@ mod tests {
     use crate::app::session::PermissionRisk;
     use qaqh_client::{RingingCommandAckStatus, SessionMeta};
     use qaqh_ringing::RingingV2CommandAck;
-    use qaqh_ringing_contract::TeamSnapshot;
 
     fn list_entry(session_id: &str, created_at: u64) -> SessionListEntry {
         SessionListEntry {
@@ -3489,24 +3700,29 @@ mod tests {
         );
     }
 
-    /// 上下文占比的分母：`ConfigDto.context_length`（u64）→ u32，且 `0` 当作
-    /// 「没给」——后端 `validate` 本就拒绝 contextLength = 0。
+    /// 上下文占比的分母：provider 目录里当前生效模型的 `context_window`，
+    /// 且 `0` 当作「没给」（除零保护；目录缺席字段时 serde 缺省 0）。
     #[test]
-    fn context_limit_comes_from_daemon_config() {
+    fn context_limit_comes_from_provider_catalog() {
         let (mut app, _rx) = App::new_for_test();
-        assert_eq!(app.context_limit(), None, "config 还没拉到就不猜分母");
+        assert_eq!(app.context_limit(), None, "目录还没拉到就不猜分母");
 
-        app.config = Some(ConfigDto {
-            context_length: 200_000,
-            ..Default::default()
-        });
+        let catalog_with_window = |window: u32| {
+            serde_json::from_value::<session::ProviderCatalog>(serde_json::json!({
+                "default_model_selection": {"provider_id": "probe", "model_id": "m1", "options": {}},
+                "providers": {
+                    "probe": {"name": "Probe", "base_url": "", "wire": "chat", "credential": "api_key",
+                              "models": {"m1": {"enabled": true, "context_window": window}}}
+                }
+            }))
+            .expect("目录 fixture 可解析")
+        };
+
+        app.provider_catalog = catalog_with_window(200_000);
         assert_eq!(app.context_limit(), Some(200_000));
 
-        app.config.as_mut().unwrap().context_length = 0;
+        app.provider_catalog = catalog_with_window(0);
         assert_eq!(app.context_limit(), None, "0 分母不得画占比（除零）");
-
-        app.config.as_mut().unwrap().context_length = u64::MAX;
-        assert_eq!(app.context_limit(), Some(u32::MAX), "越界饱和而不是回绕");
     }
 
     #[test]
@@ -3527,45 +3743,6 @@ mod tests {
         assert!(
             !app.redraw_requested,
             "duplicate (below watermark) must be dropped before dispatch"
-        );
-    }
-
-    /// driver 席位（B02）只做展示与自动发送信号：可写性不依赖 seat，
-    /// `DriverChanged` 消费后不得让会话变只读。
-    #[test]
-    fn driver_changed_is_consumed_but_no_longer_gates_writability() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-        app.tabs.push("session".into());
-        app.v2_client_session_id = Some("cs-1".into());
-        assert!(
-            !app.active_v2_read_only(),
-            "driver seat 不 gate 可写性：无 seat 也必须可写"
-        );
-
-        app.handle(AppMsg::Runtime(v3_frame(
-            "session",
-            10,
-            SessionEvent::DriverChanged {
-                driver: Some(qaqh_ringing_contract::state::DriverState {
-                    holder: Some("cs-1".into()),
-                    epoch: 1,
-                }),
-            },
-        )));
-        assert!(
-            !app.active_v2_read_only(),
-            "driver state 只做展示消费，不影响可写性"
-        );
-        assert_eq!(
-            app.sessions["session"]
-                .ringing_v2
-                .driver_for_test()
-                .map(|d| d.epoch),
-            Some(1),
-            "席位状态已入 reducer"
         );
     }
 
@@ -3606,6 +3783,39 @@ mod tests {
         assert!(!app.sessions["session"].scroll.follow);
         app.scroll_down(3);
         assert!(app.sessions["session"].pinned_user_turn.is_none());
+    }
+
+    #[test]
+    fn goal_updated_updates_session_projection() {
+        let (mut app, _rx) = app_with_tabs(&["session"], 0);
+        assert!(app.sessions["session"].goal.is_none());
+        let goal = qaqh_ringing_contract::state::GoalView {
+            goal_id: "g1".into(),
+            session_id: "session".into(),
+            objective: "修复登录 bug".into(),
+            status: qaqh_ringing_contract::state::GoalStatus::Active,
+            token_budget: Some(50_000),
+            tokens_used: 1_234,
+            time_used_ms: 5_000,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        };
+        app.handle_session_event(
+            "session".into(),
+            SessionEvent::GoalUpdated {
+                goal: Some(goal.clone()),
+            },
+        );
+        assert_eq!(
+            app.sessions["session"]
+                .goal
+                .as_ref()
+                .map(|goal| goal.objective.clone()),
+            Some("修复登录 bug".into())
+        );
+        // 清除帧 → None（状态行 goal 段随之消失）。
+        app.handle_session_event("session".into(), SessionEvent::GoalUpdated { goal: None });
+        assert!(app.sessions["session"].goal.is_none());
     }
 
     #[tokio::test]

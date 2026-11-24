@@ -157,8 +157,8 @@ pub fn apply_bash_progress(buf: &mut String, chunk: &str) -> bool {
     buf.len() > MAX_PROGRESS_LEN && retain_utf8_tail(buf, PROGRESS_TAIL_KEEP)
 }
 
-#[allow(dead_code)]
-pub fn normalize_progress_history(chunks: &[&str]) -> String {
+#[cfg(test)]
+fn normalize_progress_history(chunks: &[&str]) -> String {
     let mut buf = String::new();
     for c in chunks {
         apply_bash_progress(&mut buf, c);
@@ -424,6 +424,32 @@ impl Turn {
 
     pub fn is_streaming(&self) -> bool {
         self.state == TimelineTurnState::Running
+    }
+}
+
+impl TimelineModel {
+    /// 尾窗翻页：把一个「未载入存根」回合就地替换为按 `session.turn` 取回的
+    /// 正文。存根判定 = `offloaded`（bootstrap 尾窗转换的标记）；已载入过或
+    /// 找不到该回合时返回 false（调用方按失败计数，不重复改写）。
+    ///
+    /// `turn_index` 沿用存根的值：快照转换按窗口内位置编号，替换不得漂移。
+    pub(crate) fn fill_turn(&mut self, filled: TimelineTurn) -> bool {
+        let Some(pos) = self
+            .turns
+            .iter()
+            .position(|turn| turn.turn_id == filled.turn_id)
+        else {
+            return false;
+        };
+        if !self.turns[pos].offloaded {
+            return false;
+        }
+        let turn_index = self.turns[pos].turn_index;
+        let mut replacement = Turn::from_wire(filled);
+        replacement.turn_index = turn_index;
+        self.turns[pos] = replacement;
+        self.bump();
+        true
     }
 }
 
@@ -1170,22 +1196,6 @@ mod tests {
         assert_eq!(model.version, version + 1);
     }
 
-    fn empty_page() -> TimelinePage {
-        TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 0,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 0,
-                turns: vec![],
-            },
-        }
-    }
-
     /// 权威墙钟来自 v2 信封（timeline wire 根本没有时间字段），且**不伪造**：
     /// 缺席保持 `None`，绝不用本地时钟兜底。
     #[test]
@@ -1233,15 +1243,7 @@ mod tests {
         assert_eq!(m.turns[0].started_at_ms, Some(42));
     }
 
-    /// 快照整体替换是权威全量：跨代暂存与压缩锚都必须清除。
-    #[test]
-        /// W3/D10：压缩锚定「事件到达时窗口最后一个回合之后」，按 `context_revision`
-    /// 幂等；锚点回合被淘汰时渲染侧应把分隔条顶到最前。
-    #[test]
-        /// 压缩瞬态帧的模型语义：开卡幂等、串代帧丢弃、终态收卡，且权威事实与快照
-    /// 替换都能兜底把卡清掉（`CompactFinished` 是瞬态帧，断线期间会丢）。
-    #[test]
-        /// 权威语义：`BlockCheckpoint.arg` 是**增量**，必须**追加**而不是覆盖。
+    /// 权威语义：`BlockCheckpoint.arg` 是**增量**，必须**追加**而不是覆盖。
     ///
     /// 这是后端正常路径下发的形态：`arg` 携带「按已交付事件算出的余量」，
     /// `text` 为空并因 `skip_serializing_if` 直接缺席。

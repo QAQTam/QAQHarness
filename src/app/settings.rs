@@ -14,8 +14,12 @@
 //! 从 config.save 草稿整体退役——endpoint/协议/密钥/模型定义全部迁入 provider
 //! 目录（`provider.upsert` / `provider.model.upsert`），全局默认模型走
 //! `model.selection.set_default`（不再依赖 default_profile）。
+//!
+//! 4.0.0（ADR-0018）：子代理配置段与 `complianceEnabled` 从 ConfigDto/
+//! ConfigPatch 退役——子代理=会话，预算/工具面与父同律，限额是内核常量，
+//! 不再经设置面暴露。对应三行（子代理超时/子代理工具/合规模式）整体下架。
 
-use crate::protocol::{ConfigDto, ConfigPatch, ExecPatch, SubagentPatch};
+use crate::protocol::{ConfigDto, ConfigPatch, ExecPatch};
 
 /// provider 编辑表单的 wire 词表（`qaqh_types::Wire` 的规范 serde 拼写）。
 ///
@@ -67,14 +71,10 @@ pub enum FieldId {
     PermissionLevel,
     ExecDefaultShell,
     SessionIdleUnloadSecs,
-    SubModel,
-    SubBaseUrl,
-    SubMaxTokens,
-    SubTimeoutSecs,
-    SubApiKey,
-    SubDefaultTools,
-    ComplianceEnabled,
-    TokenizerPath,
+    /// Goal 模式总开关（ADR-0015，config.save 草稿）。
+    GoalsEnabled,
+    /// Goal 单目标 token 预算上限；空提交 = 清除（null）。
+    GoalsMaxTokenBudget,
     PerformanceMode,
 }
 
@@ -238,56 +238,21 @@ pub const ROWS: &[Row] = &[
         section: "运行时",
     },
     Row {
-        id: FieldId::SubModel,
-        label: "子代理模型",
-        kind: FieldKind::Text,
-        section: "子代理",
-    },
-    Row {
-        id: FieldId::SubBaseUrl,
-        label: "子代理 URL",
-        kind: FieldKind::Text,
-        section: "子代理",
-    },
-    Row {
-        id: FieldId::SubMaxTokens,
-        label: "子代理 maxTokens",
-        kind: FieldKind::Number,
-        section: "子代理",
-    },
-    Row {
-        id: FieldId::SubTimeoutSecs,
-        label: "子代理超时(s)",
-        kind: FieldKind::Number,
-        section: "子代理",
-    },
-    Row {
-        id: FieldId::SubApiKey,
-        label: "子代理 Key",
-        kind: FieldKind::Secret,
-        section: "子代理",
-    },
-    Row {
-        id: FieldId::SubDefaultTools,
-        label: "子代理工具",
-        kind: FieldKind::Text,
-        section: "子代理",
-    },
-    Row {
-        id: FieldId::ComplianceEnabled,
-        label: "合规模式",
+        id: FieldId::GoalsEnabled,
+        label: "Goal 模式",
         kind: FieldKind::Toggle,
-        section: "通用",
+        section: "Goal 模式（ADR-0015）",
     },
     Row {
-        id: FieldId::TokenizerPath,
-        // 后端把 tokenizer 装成进程级 OnceLock（只在 load 时初始化一次）：改了不重启
-        // daemon 不会生效。标签上写明白，免得用户以为保存就等于换成分词器。
-        label: "tokenizer(重启生效)",
+        id: FieldId::GoalsMaxTokenBudget,
+        label: "└ 预算上限(空=清除)",
         kind: FieldKind::Text,
-        section: "通用",
+        section: "Goal 模式（ADR-0015）",
     },
 ];
+// 原「通用 / tokenizer(重启生效)」行已随契约删除：后端 v4.2 把 `tokenizer_path`
+// 从 ConfigPatch 与 ConfigDto 里整体拿掉（分词器不再是可配项），本仓不再有该草稿
+// 字段可写。若日后重新开放，需要后端先给字段，再在此处补 Row + 四处 FieldId 分支。
 
 /// 单行文本编辑缓冲（沿用 AttachPath 的 Vec<char> + cursor 模式）。
 #[derive(Debug, Clone, Default)]
@@ -420,27 +385,16 @@ impl SettingsState {
                 .as_ref()
                 .is_some_and(|e| e.default_shell.is_some()),
             FieldId::SessionIdleUnloadSecs => self.draft.session_idle_unload_secs.is_some(),
-            FieldId::ComplianceEnabled => self.draft.compliance_enabled.is_some(),
-            FieldId::TokenizerPath => self.draft.tokenizer_path.is_some(),
-            FieldId::SubModel
-            | FieldId::SubBaseUrl
-            | FieldId::SubApiKey
-            | FieldId::SubMaxTokens
-            | FieldId::SubTimeoutSecs
-            | FieldId::SubDefaultTools => {
-                let Some(sub) = &self.draft.subagent else {
-                    return false;
-                };
-                match id {
-                    FieldId::SubModel => sub.model.is_some(),
-                    FieldId::SubBaseUrl => sub.base_url.is_some(),
-                    FieldId::SubApiKey => sub.api_key.is_some(),
-                    FieldId::SubMaxTokens => sub.max_tokens.is_some(),
-                    FieldId::SubTimeoutSecs => sub.timeout_secs.is_some(),
-                    FieldId::SubDefaultTools => sub.default_tools.is_some(),
-                    _ => false,
-                }
-            }
+            FieldId::GoalsEnabled => self
+                .draft
+                .goals
+                .as_ref()
+                .is_some_and(|g| g.enabled.is_some()),
+            FieldId::GoalsMaxTokenBudget => self
+                .draft
+                .goals
+                .as_ref()
+                .is_some_and(|g| g.max_token_budget.is_some()),
             // 端口字段与目录分区即时生效，无草稿。
             FieldId::PermissionLevel
             | FieldId::Account
@@ -462,12 +416,16 @@ impl SettingsState {
         }
     }
 
-    /// 当前生效的凭据来源（读模型；v3 起这是只读展示——provider 目录接管凭据）。
+    /// 当前生效的凭据来源（provider 目录权威；v3 起 ConfigDto 不再承载端点族字段）。
     ///
-    /// 空串要折成 `api_key`：`ConfigDto::default()` 就是这个形状。
-    pub fn effective_credential(&self, loaded: Option<&ConfigDto>) -> String {
-        loaded
-            .map(|c| c.credential.clone())
+    /// 目录默认选择（无默认时首个启用模型）所属 provider 的 credential；
+    /// 目录空 / credential 空串折叠为 `api_key`（BYOK 旧形状语义）。
+    pub fn effective_credential(&self) -> String {
+        self.catalog
+            .default_selection()
+            .or_else(|| self.catalog.first_enabled_selection())
+            .and_then(|(provider_id, _)| self.catalog.providers.get(&provider_id))
+            .map(|entry| entry.credential.clone())
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "api_key".to_string())
     }
@@ -490,7 +448,7 @@ impl SettingsState {
                 if on { "性能模式" } else { "动效模式" }.into()
             }
             FieldId::Account => {
-                let credential = self.effective_credential(loaded);
+                let credential = self.effective_credential();
                 match crate::app::account::AccountKind::from_credential(&credential) {
                     None => "回车打开账号面板".into(),
                     Some(_) if self.account_summary.is_empty() => "回车打开账号面板".into(),
@@ -526,7 +484,7 @@ impl SettingsState {
                 self.catalog_draft
                     .add_model_target(&self.catalog)
                     .and_then(|p| self.catalog.providers.get(&p))
-                    .and_then(|_| None),
+                    .and(None),
             ),
             FieldId::AddModelMaxTokens => {
                 match self.catalog_draft.add_model_max_tokens {
@@ -627,53 +585,28 @@ impl SettingsState {
                     Some(v) => v.to_string(),
                 }
             }
-            FieldId::SubModel => sub_or(d, loaded, |s, c| (s.model.clone(), c.model.clone()), "—"),
-            FieldId::SubBaseUrl => sub_or(
-                d,
-                loaded,
-                |s, c| (s.base_url.clone(), c.base_url.clone()),
-                "—",
-            ),
-            FieldId::SubMaxTokens => {
-                let v = d
-                    .subagent
+            FieldId::GoalsEnabled => self.effective(loaded, |d, c| {
+                if d.goals
                     .as_ref()
-                    .and_then(|s| s.max_tokens)
-                    .or(loaded.map(|c| c.subagent.max_tokens));
-                num_or(v, v)
-            }
-            FieldId::SubTimeoutSecs => {
-                let v = d
-                    .subagent
-                    .as_ref()
-                    .and_then(|s| s.timeout_secs)
-                    .or(loaded.map(|c| c.subagent.timeout_secs));
-                num_or(v, v)
-            }
-            FieldId::SubApiKey => {
-                match (d.subagent.as_ref().and_then(|s| s.api_key.clone()), loaded) {
-                    (Some(_), _) => "●●●●（待保存）".into(),
-                    (None, Some(c)) if c.subagent.api_key_set => "(已配置 ****)".into(),
-                    (None, _) => "(未配置)".into(),
+                    .and_then(|g| g.enabled)
+                    .unwrap_or(c.goals.enabled)
+                {
+                    "开启".into()
+                } else {
+                    "关闭".into()
+                }
+            }),
+            FieldId::GoalsMaxTokenBudget => {
+                // 草稿双层的 Some(None) = 已在草稿里显式清除，不是「未加载」。
+                let v = match d.goals.as_ref().and_then(|g| g.max_token_budget) {
+                    Some(budget) => budget,
+                    None => loaded.and_then(|c| c.goals.max_token_budget),
+                };
+                match v {
+                    None => "无上限（空提交 = 清除）".into(),
+                    Some(budget) => budget.to_string(),
                 }
             }
-            FieldId::SubDefaultTools => {
-                let draft_val = d.subagent.as_ref().and_then(|s| s.default_tools.clone());
-                let loaded_val = loaded.map(|c| c.subagent.default_tools.clone());
-                let tools = draft_val.or(loaded_val);
-                match tools {
-                    None => "…".into(),
-                    Some(v) if v.is_empty() => "(全部工具)".into(),
-                    Some(v) => v.join(", "),
-                }
-            }
-            FieldId::ComplianceEnabled => {
-                toggle_str(d.compliance_enabled, loaded.map(|c| c.compliance_enabled))
-            }
-            FieldId::TokenizerPath => opt_str(
-                d.tokenizer_path.clone(),
-                loaded.and_then(|c| c.tokenizer_path.clone()),
-            ),
         }
     }
 
@@ -696,50 +629,7 @@ impl SettingsState {
             FieldId::NewProviderName => self.catalog_draft.new_provider_name.clone(),
             FieldId::NewProviderBaseUrl => self.catalog_draft.new_provider_base_url.clone(),
             // 密钥类：输入即替换，缓冲恒空。
-            FieldId::NewProviderApiKey | FieldId::SubApiKey => String::new(),
-            FieldId::TokenizerPath => self.effective(loaded, |d, c| {
-                d.tokenizer_path
-                    .clone()
-                    .unwrap_or_else(|| c.tokenizer_path.clone().unwrap_or_default())
-            }),
-            FieldId::SubModel => self.effective(loaded, |d, c| {
-                d.subagent
-                    .as_ref()
-                    .and_then(|s| s.model.clone())
-                    .unwrap_or_else(|| c.subagent.model.clone())
-            }),
-            FieldId::SubBaseUrl => self.effective(loaded, |d, c| {
-                d.subagent
-                    .as_ref()
-                    .and_then(|s| s.base_url.clone())
-                    .unwrap_or_else(|| c.subagent.base_url.clone())
-            }),
-            FieldId::SubMaxTokens => self.effective(loaded, |d, c| {
-                d.subagent
-                    .as_ref()
-                    .and_then(|s| s.max_tokens)
-                    .unwrap_or(c.subagent.max_tokens)
-                    .to_string()
-            }),
-            FieldId::SubTimeoutSecs => self.effective(loaded, |d, c| {
-                d.subagent
-                    .as_ref()
-                    .and_then(|s| s.timeout_secs)
-                    .unwrap_or(c.subagent.timeout_secs)
-                    .to_string()
-            }),
-            FieldId::SubDefaultTools => self.effective(loaded, |d, c| {
-                let v = d
-                    .subagent
-                    .as_ref()
-                    .and_then(|s| s.default_tools.clone())
-                    .unwrap_or_else(|| c.subagent.default_tools.clone());
-                if v.is_empty() {
-                    String::new()
-                } else {
-                    v.join(", ")
-                }
-            }),
+            FieldId::NewProviderApiKey => String::new(),
             FieldId::ExecDefaultShell => self.effective(loaded, |d, c| {
                 d.exec
                     .as_ref()
@@ -756,6 +646,17 @@ impl SettingsState {
                     .unwrap_or(c.auto_compact_threshold)
                     .to_string()
             }),
+            FieldId::GoalsMaxTokenBudget => self.effective(loaded, |d, c| {
+                match d.goals.as_ref().and_then(|g| g.max_token_budget) {
+                    // 草稿已清除（Some(None)）：预填空，提交空 = 保持清除语义。
+                    Some(budget) => budget.map(|v| v.to_string()).unwrap_or_default(),
+                    None => c
+                        .goals
+                        .max_token_budget
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                }
+            }),
             FieldId::Account
             | FieldId::DefaultModel
             | FieldId::AddModelProvider
@@ -765,8 +666,8 @@ impl SettingsState {
             | FieldId::NewProviderApply
             | FieldId::DeleteModelSel
             | FieldId::DeleteModelApply
-            | FieldId::ComplianceEnabled
             | FieldId::SandboxEnabled
+            | FieldId::GoalsEnabled
             | FieldId::PermissionLevel
             | FieldId::PerformanceMode => return None,
         };
@@ -818,48 +719,12 @@ impl SettingsState {
                 // 空提交 = 保持（已存在的密钥不动）。
                 self.catalog_draft.new_provider_api_key = text;
             }
-            FieldId::SubApiKey => {
-                if !text.is_empty() {
-                    self.draft
-                        .subagent
-                        .get_or_insert_with(SubagentPatch::default)
-                        .api_key = Some(text);
-                }
-            }
             FieldId::AutoCompactThreshold => {
                 let v: f64 = text.parse().map_err(|_| format!("{text:?} 不是有效数字"))?;
                 if v.is_nan() || !(0.0..=1.0).contains(&v) {
                     return Err("自动压缩阈值必须在 [0, 1]（0 = 关闭）".into());
                 }
                 self.draft.auto_compact_threshold = Some(v);
-            }
-            FieldId::TokenizerPath => self.draft.tokenizer_path = Some(text),
-            FieldId::SubModel => {
-                self.draft
-                    .subagent
-                    .get_or_insert_with(SubagentPatch::default)
-                    .model = Some(text)
-            }
-            FieldId::SubBaseUrl => {
-                self.draft
-                    .subagent
-                    .get_or_insert_with(SubagentPatch::default)
-                    .base_url = Some(text)
-            }
-            FieldId::SubDefaultTools => {
-                // 空输入 = 全部工具（Some([])），逗号分隔，非空则按逗号切分去空白。
-                let tools = if text.is_empty() {
-                    Vec::new()
-                } else {
-                    text.split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                };
-                self.draft
-                    .subagent
-                    .get_or_insert_with(SubagentPatch::default)
-                    .default_tools = Some(tools);
             }
             FieldId::ExecDefaultShell => {
                 // 空串 = 「自动探测」是**有意的取值**，不是「没填」，照原样写进草稿。
@@ -873,12 +738,23 @@ impl SettingsState {
                 let v: u64 = text.parse().map_err(|_| format!("{text:?} 不是有效整数"))?;
                 self.draft.session_idle_unload_secs = Some(v);
             }
-            FieldId::SubMaxTokens | FieldId::SubTimeoutSecs => {
-                let v: u64 = text.parse().map_err(|_| format!("{text:?} 不是有效整数"))?;
-                if v == 0 {
-                    return Err("数值必须大于 0".into());
+            FieldId::GoalsMaxTokenBudget => {
+                // 双层 Option 的有意例外（GoalsPatch 注）：空提交 = 显式清除（null）。
+                if text.is_empty() {
+                    self.draft
+                        .goals
+                        .get_or_insert_with(Default::default)
+                        .max_token_budget = Some(None);
+                } else {
+                    let v: u64 = text.parse().map_err(|_| format!("{text:?} 不是有效整数"))?;
+                    if v == 0 {
+                        return Err("预算上限必须大于 0（清除请留空提交）".into());
+                    }
+                    self.draft
+                        .goals
+                        .get_or_insert_with(Default::default)
+                        .max_token_budget = Some(Some(v));
                 }
-                self.set_sub_or_top(id, v);
             }
             // 不可编辑字段：静默忽略（理论上不会到达）。
             FieldId::Account
@@ -890,8 +766,8 @@ impl SettingsState {
             | FieldId::NewProviderApply
             | FieldId::DeleteModelSel
             | FieldId::DeleteModelApply
-            | FieldId::ComplianceEnabled
             | FieldId::SandboxEnabled
+            | FieldId::GoalsEnabled
             | FieldId::PermissionLevel
             | FieldId::PerformanceMode => {
                 let _ = loaded;
@@ -927,13 +803,18 @@ impl SettingsState {
                     (next != self.local_loaded.performance_mode).then_some(next);
                 Ok(true)
             }
-            FieldId::ComplianceEnabled => {
-                let cur = self
+            FieldId::GoalsEnabled => {
+                let current = self
                     .draft
-                    .compliance_enabled
-                    .or(loaded.map(|c| c.compliance_enabled))
-                    .unwrap_or(false);
-                self.draft.compliance_enabled = Some(!cur);
+                    .goals
+                    .as_ref()
+                    .and_then(|g| g.enabled)
+                    .or_else(|| loaded.map(|c| c.goals.enabled))
+                    .unwrap_or(true);
+                self.draft
+                    .goals
+                    .get_or_insert_with(Default::default)
+                    .enabled = Some(!current);
                 Ok(true)
             }
             // ── 模型目录：循环候选全部读 catalog 快照 ──
@@ -1031,24 +912,6 @@ impl SettingsState {
             }
         }
     }
-
-    fn set_sub_or_top(&mut self, id: FieldId, v: u64) {
-        match id {
-            FieldId::SubMaxTokens => {
-                self.draft
-                    .subagent
-                    .get_or_insert_with(SubagentPatch::default)
-                    .max_tokens = Some(v)
-            }
-            FieldId::SubTimeoutSecs => {
-                self.draft
-                    .subagent
-                    .get_or_insert_with(SubagentPatch::default)
-                    .timeout_secs = Some(v)
-            }
-            _ => {}
-        }
-    }
 }
 
 /// provider wire 规范名的展示拼写（词表本身就是规范名，直接复用）。
@@ -1089,47 +952,49 @@ fn num_or(draft: Option<u64>, loaded: Option<u64>) -> String {
     }
 }
 
-/// tokenizer：None 或 Some("") 一律显示「跟随系统」语义。
-fn opt_str(draft: Option<String>, loaded: Option<String>) -> String {
-    let v = draft.or(loaded);
-    match v {
-        Some(s) if !s.is_empty() => s,
-        _ => "(跟随系统)".into(),
-    }
-}
-
-fn toggle_str(draft: Option<bool>, loaded: Option<bool>) -> String {
-    let on = draft.or(loaded).unwrap_or(false);
-    if on {
-        "[x] 开".into()
-    } else {
-        "[ ] 关".into()
-    }
-}
-
-fn sub_or(
-    d: &ConfigPatch,
-    loaded: Option<&ConfigDto>,
-    pick: impl Fn(&SubagentPatch, &crate::protocol::SubagentDto) -> (Option<String>, String),
-    empty: &str,
-) -> String {
-    let (draft, loaded) = match (d.subagent.as_ref(), loaded) {
-        (Some(s), Some(c)) => pick(s, &c.subagent),
-        (Some(s), None) => (pick(s, &Default::default()).0, String::new()),
-        (None, Some(c)) => (None, pick(&SubagentPatch::default(), &c.subagent).1),
-        (None, None) => return empty.to_owned(),
-    };
-    match draft {
-        Some(v) => v,
-        None if !loaded.is_empty() => loaded,
-        None => empty.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Goal 开关：cycle 累积草稿，display 读草稿优先（无 loaded 快照时按语义
+    /// 缺省 true 兜底）。
+    #[test]
+    fn goals_toggle_accumulates_draft() {
+        let mut st = SettingsState::default();
+        st.focus = ROWS
+            .iter()
+            .position(|row| row.id == FieldId::GoalsEnabled)
+            .expect("GoalsEnabled 行在 ROWS 里");
+        assert!(st.cycle(None, 1).expect("toggle 可循环"));
+        assert!(st.dirty(FieldId::GoalsEnabled));
+        assert_eq!(st.display(None, FieldId::GoalsEnabled), "关闭");
+        assert!(st.cycle(None, 1).unwrap());
+        assert_eq!(st.display(None, FieldId::GoalsEnabled), "开启");
+    }
+
+    /// Goal 预算上限：数值提交与空提交清除（GoalsPatch 双层 Option 例外语义）。
+    #[test]
+    fn goals_budget_set_and_clear() {
+        let mut st = SettingsState::default();
+        st.focus = ROWS
+            .iter()
+            .position(|row| row.id == FieldId::GoalsMaxTokenBudget)
+            .expect("GoalsMaxTokenBudget 行在 ROWS 里");
+        let buf = EditBuffer {
+            buf: "5000".chars().collect(),
+            cursor: 4,
+        };
+        st.commit_edit(None, buf).expect("数值提交合法");
+        assert!(st.dirty(FieldId::GoalsMaxTokenBudget));
+        assert_eq!(st.display(None, FieldId::GoalsMaxTokenBudget), "5000");
+        let clear = EditBuffer::default();
+        st.commit_edit(None, clear).expect("空提交 = 清除");
+        assert_eq!(
+            st.display(None, FieldId::GoalsMaxTokenBudget),
+            "无上限（空提交 = 清除）"
+        );
+    }
 
     /// 完整读模型载荷（v3 应用设置面：不再有 BYOK 六字段/activeProfile 断言）。
     fn cfg() -> ConfigDto {
@@ -1137,11 +1002,6 @@ mod tests {
         payload["autoCompactThreshold"] = json!(0.95);
         payload["permissionLevel"] = json!(3);
         payload["notificationsEnabled"] = json!(true);
-        payload["complianceEnabled"] = json!(false);
-        payload["subagent"] = json!({
-            "model": "", "baseUrl": "", "apiKey": "", "apiKeySet": false,
-            "maxTokens": 4096, "timeoutSecs": 120, "defaultTools": []
-        });
         serde_json::from_value(payload).expect("完整载荷必须可解析")
     }
 
@@ -1287,14 +1147,16 @@ mod tests {
         st.commit_edit(None, buf).unwrap();
         assert_eq!(st.catalog_draft.add_model_context, Some(200_000));
         assert!(st.draft.is_empty(), "目录字段不得进 config.save 草稿");
-        assert!(st.dirty(FieldId::AddModelContext) == false, "目录字段无草稿语义");
+        assert!(!st.dirty(FieldId::AddModelContext), "目录字段无草稿语义");
     }
 
     /// config.save 草稿在 v3 应用设置面上只含剩余字段（无 wire/model/credential）。
     #[test]
     fn draft_merge_patch_has_no_byok_keys() {
-        let mut st = SettingsState::default();
-        st.focus = row_index(FieldId::AutoCompactThreshold);
+        let mut st = SettingsState {
+            focus: row_index(FieldId::AutoCompactThreshold),
+            ..SettingsState::default()
+        };
         let buf = EditBuffer { buf: "0.5".chars().collect(), cursor: 3 };
         st.commit_edit(None, buf).unwrap();
         let patch = serde_json::to_value(&st.draft).unwrap();
@@ -1307,7 +1169,7 @@ mod tests {
 
     #[test]
     fn exec_shell_and_idle_unload_roundtrip() {
-        let mut c = cfg();
+        let c = cfg();
         let mut st = SettingsState {
             focus: row_index(FieldId::ExecDefaultShell),
             ..Default::default()
@@ -1339,24 +1201,34 @@ mod tests {
 
     #[test]
     fn patch_roundtrip_and_validation_on_save() {
-        let mut st = SettingsState::default();
-        st.focus = row_index(FieldId::AutoCompactThreshold);
+        let mut st = SettingsState {
+            focus: row_index(FieldId::AutoCompactThreshold),
+            ..SettingsState::default()
+        };
         let buf = EditBuffer { buf: "0.8".chars().collect(), cursor: 3 };
         st.commit_edit(None, buf).unwrap();
         st.draft.validate().expect("剩余字段的 Merge Patch 必须合法");
     }
 
-    /// 账号行：快照摘要展示；凭据来源来自 loaded 读模型（v3 起不在草稿里）。
+    /// 账号行：快照摘要展示；凭据来源来自 provider 目录（v3 起不在读模型/草稿里）。
     #[test]
     fn account_row_speaks_the_snapshot() {
-        let mut st = SettingsState::default();
-        st.account_summary = "已登录 · 用量 12%".into();
-        let c = ConfigDto {
-            credential: "chatgpt_plan".into(),
-            ..cfg()
+        let mut st = SettingsState {
+            account_summary: "已登录 · 用量 12%".into(),
+            ..SettingsState::default()
         };
-        assert_eq!(st.display(Some(&c), FieldId::Account), "已登录 · 用量 12%");
-        // 未连通（无 loaded）时显示入口提示而不是摘要。
+        // 目录默认选择指向账号档 provider（credential = chatgpt_plan）。
+        st.catalog = serde_json::from_value(json!({
+            "default_model_selection": {"provider_id": "acct", "model_id": "m1", "options": {}},
+            "providers": {
+                "acct": {"name": "Acct", "base_url": "", "wire": "chat",
+                         "credential": "chatgpt_plan", "models": {}}
+            }
+        }))
+        .expect("目录 fixture 可解析");
+        assert_eq!(st.display(None, FieldId::Account), "已登录 · 用量 12%");
+        // 未连通（无摘要）时显示入口提示而不是摘要。
+        st.account_summary.clear();
         assert_eq!(
             st.display(None, FieldId::Account),
             "回车打开账号面板"

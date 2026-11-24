@@ -42,6 +42,7 @@ use crate::ui::v2::scrollbar::ScrollbarMetrics;
 use crate::ui::v2::transcript::BlockState;
 use crate::ui::v2::workspace;
 use crate::app::NoticeLevel;
+use qaqh_ringing_contract::state::GoalStatus;
 
 mod fullscreen;
 mod pointer;
@@ -471,10 +472,6 @@ fn frame_scroll_offset(app: &App, route: &ScreenRoute) -> usize {
             .active_session()
             .and_then(|session| session.pending_ask.as_ref())
             .map_or(0, |panel| usize::from(panel.scroll)),
-        ScreenRoute::Modal(ModalRoute::Plan) => app
-            .active_session()
-            .and_then(|session| session.pending_plan.as_ref())
-            .map_or(0, |panel| panel.scroll),
         _ => 0,
     }
 }
@@ -898,6 +895,8 @@ fn handle_workspace_scroll(app: &mut App, route: &route::WorkspaceRoute, up: boo
 fn dispatch_workspace_hit(app: &mut App, hit: WorkspaceHit) {
     match hit {
         WorkspaceHit::SessionRow(index) => app.workspace_open_session(index),
+        // 分组头：无 Enter 级动作（新建走键盘 n），鼠标点击保持无操作。
+        WorkspaceHit::GroupRow(_) => {}
         WorkspaceHit::HistoryTurn(index) => app.workspace_open_history(index),
         WorkspaceHit::TodoTask(_) => app.workspace_toggle_todo_detail(),
         WorkspaceHit::SubagentRow(index) => app.workspace_open_subagent(index),
@@ -915,9 +914,6 @@ fn dispatch_modal_hit(app: &mut App, hit: ModalHit) {
         ModalHit::PermissionApprove => app.respond_permission(true),
         ModalHit::PermissionDeny => app.respond_permission(false),
         ModalHit::PermissionTrust => app.mouse_permission_toggle_trust(),
-        ModalHit::PlanApprove => app.respond_plan(true, false),
-        ModalHit::PlanApproveAutonomous => app.respond_plan(true, true),
-        ModalHit::PlanReject => app.mouse_plan_start_reject(),
     }
 }
 
@@ -941,11 +937,6 @@ fn modal_wheel_scroll_up(app: &mut App, route: ModalRoute, lines: usize) {
         ModalRoute::Ask => {
             if let Some(panel) = session.pending_ask.as_mut() {
                 panel.scroll = panel.scroll.saturating_sub(lines as u16);
-            }
-        }
-        ModalRoute::Plan => {
-            if let Some(panel) = session.pending_plan.as_mut() {
-                panel.scroll = panel.scroll.saturating_sub(lines);
             }
         }
         ModalRoute::Confirm
@@ -1542,12 +1533,29 @@ fn status_line(app: &App, width: u16, theme: &Theme) -> Line<'static> {
             optional.push(Span::styled(
                 format!(
                     " · {}",
-                    session.mode.label()
+                    session.tool_mode.as_str()
                 ),
                 Style::new().fg(theme.text.dim),
             ));
             for span in usage_segments(session, app.context_limit(), theme) {
                 optional.push(span);
+            }
+            // goal（ADR-0015）排在使用量之后、cwd 之前：目标比「我在哪个目录」
+            // 更需要看见。放不下时按可选段统一丢弃，不单独截半。
+            if let Some(goal) = &session.goal {
+                let status = match goal.status {
+                    GoalStatus::Active => "进行中",
+                    GoalStatus::Paused => "已暂停",
+                    GoalStatus::Blocked => "受阻",
+                    GoalStatus::UsageLimited => "用量限额",
+                    GoalStatus::BudgetLimited => "预算限额",
+                    GoalStatus::Complete => "已完成",
+                };
+                let objective = crate::app::truncate_str(&goal.objective, 20);
+                optional.push(Span::styled(
+                    format!(" · ◎{status} {objective}"),
+                    Style::new().fg(theme.accent.assistant),
+                ));
             }
             // cwd 排在使用量之后：三项指标比"我在哪个目录"更需要看见（目录在
             // workspace 面板里另有出处）。
@@ -1631,7 +1639,8 @@ fn status_line(app: &App, width: u16, theme: &Theme) -> Line<'static> {
 /// 用量三件套（v1 回归）：`↑12k ↓3k (6%) · 41 tok/s · cache 87%`。
 ///
 /// 每一项都**只在数据存在时**出现——三个来源的可得性各不相同：
-/// - **上下文占比**要 `context_limit`（来自 `config.load` 的 `context_length`，
+/// - **上下文占比**要 `context_limit`（provider 目录里当前生效模型的
+///   `context_window`，
 ///   daemon 没给就不猜比例；v2 投影上的该字段已随后端 Info 面板一起删除）；
 /// - **输出速率**要两端权威墙钟（`TurnStarted` / `TurnFinished` 的信封时间）；
 /// - **缓存命中率**要 `cache_usage_reported == Some(true)`：真 0% 与「没上报」
@@ -2104,7 +2113,6 @@ mod tests {
         let mut session = SessionState::new(session_id.clone());
         session.pending_ask = Some(crate::app::session::AskPanel::new(
             "interaction-1".into(),
-            "turn-1".into(),
             crate::app::session::AskMode::Single,
             vec![crate::app::session::AskQuestion {
                 id: "q1".into(),
@@ -4594,6 +4602,7 @@ mod tests {
         app.overlays.push(Overlay::SessionList {
             selected: 0,
             show_archived: false,
+            pick: None,
         });
         let mut view = FullscreenView::default();
 
