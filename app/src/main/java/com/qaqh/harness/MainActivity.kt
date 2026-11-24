@@ -19,6 +19,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChatBubble
@@ -199,14 +202,18 @@ fun AppRoot(modifier: Modifier = Modifier) {
         val chatProgress = remember { Animatable(0f) } // 0=全开, 1=完全滑出
 
         Box(
-            Modifier.graphicsLayer {
-                if (openSessionId != null) {
-                    val reveal = chatProgress.value
-                    val s = 1f - 0.06f * (1f - reveal)
-                    scaleX = s
-                    scaleY = s
+            Modifier
+                .graphicsLayer {
+                    if (openSessionId != null) {
+                        val reveal = chatProgress.value
+                        val s = 1f - 0.06f * (1f - reveal)
+                        scaleX = s
+                        scaleY = s
+                    }
                 }
-            },
+                .then(
+                    if (openSessionId != null) Modifier.clearAndSetSemantics {} else Modifier,
+                ),
         ) {
         fun openChat(id: String) {
             // 进场：先置进度再上屏（防首帧闪全开），滑入 = 预测返回滑出的逆过程
@@ -238,8 +245,13 @@ fun AppRoot(modifier: Modifier = Modifier) {
                         shape = RoundedCornerShape(28.dp * p)
                         clip = p > 0f
                     }
-                    // SessionScreen 不自铺背景（靠根 Surface），覆盖层必须不透明
-                    .background(androidx.compose.material3.MaterialTheme.colorScheme.background),
+                    // SessionScreen 不自铺背景（靠根 Surface），覆盖层必须不透明且拦截透传点击
+                    .background(androidx.compose.material3.MaterialTheme.colorScheme.background)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
             ) {
                 SessionScreen(
                     sessionId = id,

@@ -165,9 +165,11 @@ class ConnectionService : Service() {
             val sessions = refreshSessions(conn)
             if (sessions.isNotEmpty()) {
                 val target = sessions.firstOrNull { it.isWorking }
+                    ?: sessions.firstOrNull { it.isWaiting }
                     ?: sessions.maxByOrNull { it.updatedAt }
                 if (target != null && target.sessionId != currentSessionId) {
                     currentSessionId = target.sessionId
+                    _activity.value = null
                     _sessionInfo.value = target
                     conn.setSessionId(target.sessionId)
                 }
@@ -273,9 +275,7 @@ class ConnectionService : Service() {
                     _pendingApprovals.value.filterNot { it.interactionId == event.interactionId }
             }
 
-            is CoreConnection.SessionEvent.DriverChanged,
-            is CoreConnection.SessionEvent.SessionTitle,
-            -> Unit
+            is CoreConnection.SessionEvent.SessionTitle -> Unit
         }
     }
 
@@ -462,6 +462,9 @@ class ConnectionService : Service() {
 
         /** 用户显式选择会话(进入聊天屏时调用),覆盖自动发现的选择。 */
         fun selectSession(sessionId: String) {
+            if (connection?.sessionSeed?.value != sessionId) {
+                _activity.value = null
+            }
             connection?.setSessionId(sessionId)
             _sessionInfo.value = _sessions.value.firstOrNull { it.sessionId == sessionId }
         }

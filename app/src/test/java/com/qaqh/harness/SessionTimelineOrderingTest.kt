@@ -5,10 +5,14 @@ import com.qaqh.harness.data.core.SessionEvent
 import com.qaqh.harness.data.core.SessionState
 import com.qaqh.harness.data.core.TurnView
 import com.qaqh.harness.data.core.ToolCallView
+import com.qaqh.harness.data.core.filterLightweightEvent
 import com.qaqh.harness.data.ringing.SessionTimeline
+import com.qaqh.harness.data.ringing.TurnSegmenter
 import com.qaqh.harness.data.ringing.model.TimelineBlock
 import com.qaqh.harness.data.ringing.model.TimelineRound
+import com.qaqh.harness.data.ringing.model.TimelineTool
 import com.qaqh.harness.data.ringing.model.TimelineTurn
+import com.qaqh.harness.ui.session.ToolFormatter
 import com.qaqh.harness.ui.session.orderedBlocks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +22,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -237,6 +242,298 @@ class SessionTimelineOrderingTest {
         assertTrue("进行中回合保持未定稿", !running.sealed)
         assertEquals("running", running.state)
         assertTrue(running.rounds.single().blocks.all { it.state == "open" })
+    }
+
+    @Test
+    fun `timeline_truncated removes recalled turns`() {
+        val t = timeline()
+        t.applyEventForTest(SessionEvent.TurnStarted("t1"))
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "b1", "answer", "保留"))
+        t.applyEventForTest(SessionEvent.TurnStarted("t2"))
+        t.applyEventForTest(SessionEvent.MessageDelta("t2", "b2", "answer", "撤回"))
+        t.applyEventForTest(SessionEvent.TimelineTruncated(fromTurnId = "t2", removedTurnIds = listOf("t2")))
+        assertEquals(listOf("t1"), t.turnsForTest().map { it.turnId })
+    }
+
+    @Test
+    fun `bootstrap completed and failed tool states match wire shape without data wrapper`() {
+        val t = timeline()
+        t.applyBootstrapForTest(
+            SessionState(
+                seq = 10,
+                turns = listOf(TurnView(turnId = "t1", phase = "running")),
+                timeline = listOf(
+                    buildJsonObject {
+                        put("kind", "tool_call")
+                        putJsonObject("data") {
+                            put("call_id", "c_ok")
+                            put("turn_id", "t1")
+                        }
+                    },
+                    buildJsonObject {
+                        put("kind", "tool_call")
+                        putJsonObject("data") {
+                            put("call_id", "c_fail")
+                            put("turn_id", "t1")
+                        }
+                    },
+                ),
+                tools = listOf(
+                    ToolCallView(
+                        callId = "c_ok",
+                        turnId = "t1",
+                        toolName = "read",
+                        args = buildJsonObject { put("path", "src/App.tsx") },
+                        state = buildJsonObject {
+                            put("kind", "finished")
+                            putJsonObject("outcome") { put("kind", "completed") }
+                        },
+                    ),
+                    ToolCallView(
+                        callId = "c_fail",
+                        turnId = "t1",
+                        toolName = "exec",
+                        args = buildJsonObject { put("command", "cargo test") },
+                        state = buildJsonObject {
+                            put("kind", "finished")
+                            putJsonObject("outcome") {
+                                put("kind", "failed")
+                                putJsonObject("error") {
+                                    put("code", "exec_failed")
+                                    put("message", "boom")
+                                }
+                            }
+                        },
+                    ),
+                ),
+            ),
+        )
+        val blocks = t.turnsForTest().single().orderedBlocks()
+        val okTool = blocks[0].tool!!
+        val failTool = blocks[1].tool!!
+        assertEquals("succeeded", okTool.state)
+        assertEquals("failed", failTool.state)
+        assertEquals("boom", failTool.failure?.message)
+
+        val okHead = com.qaqh.harness.ui.session.ToolFormatter.header(okTool)
+        assertEquals("读取", okHead.verb)
+        assertEquals("src/App.tsx", okHead.rest)
+        val failHead = com.qaqh.harness.ui.session.ToolFormatter.header(failTool)
+        assertEquals("失败", failHead.verb)
+        assertEquals("cargo test", failHead.rest)
+    }
+
+    @Test
+    fun `lightweight filter drops process deltas and strips reasoning text and tool output`() {
+        assertNull(filterLightweightEvent(SessionEvent.ToolOutputDelta("c1", "stdout", "huge log")))
+        assertNull(filterLightweightEvent(SessionEvent.ToolArgumentsDelta("c1", "t1", "read_file", "{\"path\":")))
+        assertNull(
+            filterLightweightEvent(
+                SessionEvent.TimelineAppended(
+                    buildJsonObject {
+                        put("kind", "tool_result")
+                        putJsonObject("data") { put("call_id", "c1") }
+                    },
+                ),
+            ),
+        )
+        assertNull(
+            filterLightweightEvent(
+                SessionEvent.TimelineAppended(assistantEntry("t1", "r1", "reasoning", "思考正文")),
+            ),
+        )
+
+        val strippedReasoning = filterLightweightEvent(
+            SessionEvent.MessageDelta("t1", "r1", "reasoning", "长段内部思考"),
+        ) as SessionEvent.MessageDelta
+        assertEquals("", strippedReasoning.text)
+
+        val keptAnswer = filterLightweightEvent(
+            SessionEvent.MessageDelta("t1", "a1", "answer", "最终回复"),
+        ) as SessionEvent.MessageDelta
+        assertEquals("最终回复", keptAnswer.text)
+
+        val keptTodo = filterLightweightEvent(
+            SessionEvent.ToolDeclared("c_todo", "t1", "todo_write", buildJsonObject { }),
+        ) as SessionEvent.ToolDeclared
+        assertEquals("todo_write", keptTodo.toolName)
+
+        val strippedFinish = filterLightweightEvent(
+            SessionEvent.ToolFinished(
+                callId = "c1",
+                outcome = buildJsonObject { put("kind", "completed") },
+                output = buildJsonObject { put("kind", "inline") },
+            ),
+        ) as SessionEvent.ToolFinished
+        assertNull(strippedFinish.output)
+    }
+
+    @Test
+    fun `lightweight timeline omits reasoning prose and strips process blocks when turn ends`() {
+        val t = timeline()
+        t.applyEventForTest(SessionEvent.TurnStarted("t1"))
+        t.applyEventForTest(SessionEvent.TimelineAppended(inputEntry("t1", "in1", "帮我看看")))
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "r1", "reasoning", "不应该被存下的思考"))
+        t.applyEventForTest(
+            SessionEvent.ToolDeclared(
+                "c1",
+                "t1",
+                "read_file",
+                buildJsonObject { put("path", "MainActivity.kt") },
+            ),
+        )
+        t.applyEventForTest(SessionEvent.ToolOutputDelta("c1", "stdout", "大量输出"))
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "a1", "answer", "看完了，结论如下"))
+
+        // 进行中：思考块不存正文，工具输出不积累，且具备实时摘要所需的工具头信息
+        val liveBlocks = t.turnsForTest().single().orderedBlocks()
+        assertEquals(listOf("reasoning", "tool", "text"), liveBlocks.map { it.kind })
+        assertNull(liveBlocks[0].text)
+        assertEquals("", liveBlocks[1].tool?.progress)
+        assertEquals("正在思考", ToolFormatter.liveSummary(liveBlocks[0]))
+        assertEquals("正在读取 MainActivity.kt", ToolFormatter.liveSummary(liveBlocks[1]))
+
+        // 回合定稿后：过程块（思考 + 工具）全部裁剪，只保留 Assistant 正文
+        t.applyEventForTest(
+            SessionEvent.TurnEnded(
+                "t1",
+                buildJsonObject {
+                    put("kind", "finished")
+                    putJsonObject("data") { put("terminal", "completed") }
+                },
+            ),
+        )
+        val sealedBlocks = t.turnsForTest().single().orderedBlocks()
+        assertEquals(listOf("text"), sealedBlocks.map { it.kind })
+        assertEquals("看完了，结论如下", sealedBlocks.single().text)
+    }
+
+    @Test
+    fun `liveSummary formats verb plus noun across reasoning, tools, and todos`() {
+        assertEquals("正在思考", ToolFormatter.liveSummary(block("r1", "reasoning", 0)))
+        assertEquals(
+            "正在创建待办",
+            ToolFormatter.liveSummary(
+                TimelineBlock(blockId = "t1", kind = "tool", tool = TimelineTool(toolCallId = "c1", name = "todo_write")),
+            ),
+        )
+        assertEquals(
+            "正在更新待办",
+            ToolFormatter.liveSummary(
+                TimelineBlock(blockId = "t2", kind = "tool", tool = TimelineTool(toolCallId = "c2", name = "todo_update")),
+            ),
+        )
+        assertEquals(
+            "正在运行 cargo test",
+            ToolFormatter.liveSummary(
+                TimelineBlock(
+                    blockId = "t3",
+                    kind = "tool",
+                    tool = TimelineTool(
+                        toolCallId = "c3",
+                        name = "exec",
+                        argsJson = """{"command":"cargo test"}""",
+                        state = "running",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "执行失败：cargo test",
+            ToolFormatter.liveSummary(
+                TimelineBlock(
+                    blockId = "t4",
+                    kind = "tool",
+                    tool = TimelineTool(
+                        toolCallId = "c4",
+                        name = "exec",
+                        argsJson = """{"command":"cargo test"}""",
+                        state = "failed",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "正在运行 cargo check",
+            ToolFormatter.liveSummary(
+                TimelineBlock(
+                    blockId = "t5",
+                    kind = "tool",
+                    tool = TimelineTool(
+                        toolCallId = "c5",
+                        name = "exec_command",
+                        argsJson = """{"cmd":"cargo check"}""",
+                        state = "running",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "正在等待命令执行",
+            ToolFormatter.liveSummary(
+                TimelineBlock(blockId = "t6", kind = "tool", tool = TimelineTool(toolCallId = "c6", name = "write_stdin")),
+            ),
+        )
+    }
+
+    @Test
+    fun `turnSegmenter demotes crossed brief commentary while keeping substantive or closing-tool answers`() {
+        val t = timeline()
+        t.applyEventForTest(SessionEvent.TurnStarted("t1"))
+        t.applyEventForTest(SessionEvent.TimelineAppended(inputEntry("t1", "in1", "分析一下")))
+        // 过场短旁白，随后立即调工具
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "b_pre", "answer", "I'll verify this against the code."))
+        t.applyEventForTest(
+            SessionEvent.ToolDeclared("c1", "t1", "read_file", buildJsonObject { put("path", "TurnView.tsx") }),
+        )
+
+        // 工具进行中：短过场被隐藏，活跃摘要指向 read_file
+        val duringTool = TurnSegmenter.project(t.turnsForTest().single())
+        assertTrue("被工具跨越的短过场应退出主聊天流", duringTool.visibleBlocks.isEmpty())
+        assertEquals("c1", duringTool.activeWorkBlock?.tool?.toolCallId)
+
+        // 实质性阶段结论（含代码块）即使后续又调工具也保留
+        val stageCode = "```kotlin\nval x = 1\n```"
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "b_code", "answer", stageCode))
+        t.applyEventForTest(SessionEvent.ToolDeclared("c2", "t1", "grep_search", buildJsonObject { put("query", "foo") }))
+        // 再写最终短结论，之后只调收尾工具 todo_write（CLOSING_TOOLS 不剥夺前文正式答复资格）
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "b_final", "answer", "结论：一切正常。"))
+        t.applyEventForTest(SessionEvent.ToolDeclared("c_todo", "t1", "todo_write", buildJsonObject { }))
+
+        val beforeSeal = TurnSegmenter.project(t.turnsForTest().single())
+        assertEquals(listOf("b_code", "b_final"), beforeSeal.visibleBlocks.map { it.blockId })
+        assertEquals("c_todo", beforeSeal.activeWorkBlock?.tool?.toolCallId)
+
+        // 回合定稿：过场短旁白与过程工具一起被裁掉，仅留实质阶段结论与最终答复
+        t.applyEventForTest(
+            SessionEvent.TurnEnded(
+                "t1",
+                buildJsonObject {
+                    put("kind", "finished")
+                    putJsonObject("data") { put("terminal", "completed") }
+                },
+            ),
+        )
+        val afterSeal = t.turnsForTest().single().orderedBlocks()
+        assertEquals(listOf("b_code", "b_final"), afterSeal.map { it.blockId })
+    }
+
+    @Test
+    fun `sealed turn falls back to last text if ended immediately after non-closing tool`() {
+        val t = timeline()
+        t.applyEventForTest(SessionEvent.TurnStarted("t1"))
+        t.applyEventForTest(SessionEvent.MessageDelta("t1", "b1", "answer", "我先查一下日志。"))
+        t.applyEventForTest(SessionEvent.ToolDeclared("c1", "t1", "exec", buildJsonObject { put("command", "ls") }))
+        t.applyEventForTest(
+            SessionEvent.TurnEnded(
+                "t1",
+                buildJsonObject {
+                    put("kind", "interrupted")
+                },
+            ),
+        )
+        val blocks = t.turnsForTest().single().orderedBlocks()
+        assertEquals(listOf("b1"), blocks.map { it.blockId })
     }
 
     private fun block(id: String, kind: String, order: Int) =

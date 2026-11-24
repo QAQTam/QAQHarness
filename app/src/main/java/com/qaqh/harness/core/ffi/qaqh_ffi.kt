@@ -742,10 +742,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_download_content(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_driver_claim(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_driver_release(
-    ): Int
     external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_list_json(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_read_json(
@@ -757,8 +753,6 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_ask(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_device_approval(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_plan_review(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_tool_permission(
     ): Int
@@ -837,10 +831,6 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_qaqh_ffi_fn_method_qaqhclient_download_content(`ptr`: Long,`contentRef`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_driver_claim(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`staleHolder`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_driver_release(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
     external fun uniffi_qaqh_ffi_fn_method_qaqhclient_fs_list_json(`ptr`: Long,`path`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_qaqh_ffi_fn_method_qaqhclient_fs_read_json(`ptr`: Long,`path`: RustBuffer.ByValue,`maxBytes`: Long,
@@ -852,8 +842,6 @@ internal object UniffiLib {
     external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_ask(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`answersJson`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_device_approval(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`challengeId`: RustBuffer.ByValue,`decision`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_plan_review(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`approved`: Byte,`message`: RustBuffer.ByValue,`autonomous`: Byte,
     ): Long
     external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_tool_permission(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`toolCallId`: RustBuffer.ByValue,`approved`: Byte,
     ): Long
@@ -1038,12 +1026,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_download_content() and 0xFFFF) != 61832) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_driver_claim() and 0xFFFF) != 40833) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_driver_release() and 0xFFFF) != 30022) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_list_json() and 0xFFFF) != 41663) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1060,9 +1042,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_device_approval() and 0xFFFF) != 11846) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_plan_review() and 0xFFFF) != 887) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_tool_permission() and 0xFFFF) != 33583) {
@@ -1655,16 +1634,6 @@ public interface QaqhClientInterface {
      */
     suspend fun `downloadContent`(`contentRef`: kotlin.String): kotlin.ByteArray
     
-    /**
-     * `driver.claim`；`client_session_id` 由当前租约现取。
-     */
-    suspend fun `driverClaim`(`sessionId`: kotlin.String, `staleHolder`: kotlin.String?): kotlin.String
-    
-    /**
-     * `driver.release`。
-     */
-    suspend fun `driverRelease`(`sessionId`: kotlin.String): kotlin.String
-    
     suspend fun `fsListJson`(`path`: kotlin.String): kotlin.String
     
     suspend fun `fsReadJson`(`path`: kotlin.String, `maxBytes`: kotlin.ULong): kotlin.String
@@ -1685,11 +1654,6 @@ public interface QaqhClientInterface {
      * 审批应答（一次性消费 challenge）→ 命令 ack JSON。
      */
     suspend fun `respondDeviceApproval`(`sessionId`: kotlin.String, `challengeId`: kotlin.String, `decision`: kotlin.String, `payloadJson`: kotlin.String?): kotlin.String
-    
-    /**
-     * `plan.review.respond`。
-     */
-    suspend fun `respondPlanReview`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `approved`: kotlin.Boolean, `message`: kotlin.String?, `autonomous`: kotlin.Boolean): kotlin.String
     
     /**
      * `tool.permission.respond`（device 侧 daemon 强制 `trust_folder=false`）。
@@ -2041,57 +2005,6 @@ open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
     }
 
     
-    /**
-     * `driver.claim`；`client_session_id` 由当前租约现取。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `driverClaim`(`sessionId`: kotlin.String, `staleHolder`: kotlin.String?) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_driver_claim(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-        FfiConverterOptionalString.lower(`staleHolder`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * `driver.release`。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `driverRelease`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_driver_release(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
     @Throws(CoreException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `fsListJson`(`path`: kotlin.String) : kotlin.String {
@@ -2224,35 +2137,6 @@ open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
         FfiConverterString.lower(`challengeId`),
         FfiConverterString.lower(`decision`),
         FfiConverterOptionalString.lower(`payloadJson`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * `plan.review.respond`。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `respondPlanReview`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `approved`: kotlin.Boolean, `message`: kotlin.String?, `autonomous`: kotlin.Boolean) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_respond_plan_review(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-        FfiConverterString.lower(`interactionId`),
-        FfiConverterBoolean.lower(`approved`),
-        FfiConverterOptionalString.lower(`message`),
-        FfiConverterBoolean.lower(`autonomous`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },

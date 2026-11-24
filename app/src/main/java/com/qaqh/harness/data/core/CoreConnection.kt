@@ -30,7 +30,7 @@ import kotlin.math.min
  * - 连接状态机 `State`(四态,Home/Settings/Service 零改动消费);
  * - 交互投影 `SessionEvent`(ConnectionService 的审批/活动通知源);
  * - bootstrap 快照流(聊天屏 reducer 的底座;Open/reset 后都会重发);
- * - 命令面(sendMessage/审批应答/driver 恢复)。
+ * - 命令面(sendMessage/审批应答)。
  *
  * 租约续租/重协商/单流退避重连在 Rust 内部完成;这里只负责——
  * 连接失败退避重试、目标会话切换(attach + activate_stream)、
@@ -69,8 +69,6 @@ class CoreConnection(
         ) : SessionEvent
 
         data class InteractionExpired(val interactionId: String, val reason: String?) : SessionEvent
-
-        data class DriverChanged(val holder: String?, val epoch: Long) : SessionEvent
 
         data class SessionTitle(val title: String?) : SessionEvent
     }
@@ -132,16 +130,27 @@ class CoreConnection(
 
     // ── 命令面 ──
 
-    /**
-     * 发送用户消息(driver 门控):无人认领放行;not_driver 则 claim 后重试——
-     * claim 异步生效(席位经 DriverChanged 落地),他人租约未过期时被拒
-     * (driver_busy),短退避重试数轮。
-     */
-    suspend fun sendUserMessage(text: String): CommandAck =
-        sendWithDriverRecovery { seed -> client.sendMessage(seed, text) }
+    /** 发送用户消息(v4.x 已退役 driver 席位门控,直接发送)。 */
+    suspend fun sendUserMessage(text: String): CommandAck {
+        val seed = _sessionSeed.value ?: error("no session")
+        return client.sendMessage(seed, text)
+    }
 
-    /** 新建会话(Global 命令,daemon 直执行不经 driver 门,也不需要已选会话)。 */
-    suspend fun createSession(): CommandAck = client.createSession()
+    /** 新建会话(Global 命令,也不需要已选会话)。 */
+    suspend fun createSession(
+        cwd: String? = null,
+        title: String? = null,
+        toolMode: String? = null,
+    ): CommandAck = client.createSession(cwd, title, toolMode)
+
+    suspend fun moveSessionToWorkspace(sessionId: String, workspaceId: String): CommandAck =
+        client.moveSessionToWorkspace(sessionId, workspaceId)
+
+    suspend fun detachSessionFromWorkspace(sessionId: String): CommandAck =
+        client.detachSessionFromWorkspace(sessionId)
+
+    suspend fun setSessionArchived(sessionId: String, archived: Boolean): CommandAck =
+        client.setSessionArchived(sessionId, archived)
 
     /** 按交互类型应答(admin/Direct 身份的 canonical 命令通道)。 */
     suspend fun respondInteraction(
@@ -158,30 +167,13 @@ class CoreConnection(
                 callId ?: error("permission 交互缺少 call_id"),
                 approved,
             )
-            InteractionKinds.PLAN -> client.respondPlanReview(sessionId, interactionId, approved)
             InteractionKinds.ASK -> if (answersJson == null) {
                 client.dismissAsk(sessionId, interactionId)
             } else {
                 client.respondAsk(sessionId, interactionId, answersJson)
             }
-            else -> error("未知交互类型 $kind")
+            else -> error("未知或已退役交互类型 $kind")
         }
-    }
-
-    private suspend fun sendWithDriverRecovery(command: suspend (seed: String) -> CommandAck): CommandAck {
-        val seed = _sessionSeed.value ?: error("no session")
-        var ack = command(seed)
-        if (ack.status != "rejected" || ack.code != "not_driver") return ack
-        repeat(3) { attempt ->
-            val claimResult = runCatching { client.driverClaim(seed, null) }
-            when {
-                claimResult.isSuccess -> delay(300L * (attempt + 1))
-                else -> delay(2_000L * (attempt + 1))
-            }
-            ack = command(seed)
-            if (ack.status != "rejected" || ack.code != "not_driver") return ack
-        }
-        return ack.copy(message = ack.message ?: "另一客户端正在驾驶该会话,稍后重试")
     }
 
     // ── 连接主循环 ──
@@ -259,8 +251,6 @@ class CoreConnection(
                             )
                         is ContractEvent.SessionMetaChanged ->
                             _events.tryEmit(SessionEvent.SessionTitle(e.title))
-                        is ContractEvent.DriverChanged ->
-                            _events.tryEmit(SessionEvent.DriverChanged(e.driver?.holder, e.driver?.epoch ?: 0))
                         else -> Unit
                     }
                 }
@@ -309,6 +299,10 @@ class CoreConnection(
             }
             _snapshots.tryEmit(Snapshot(sessionId, boot, boot.state.seq))
             _latestSnapshot.value = Snapshot(sessionId, boot, boot.state.seq)
+            // 同步权威快照活动态，避免切会话后顶栏仍沿用上一个会话的 _activity
+            if (_sessionSeed.value == sessionId) {
+                _events.tryEmit(SessionEvent.Activity(boot.state.activity, boot.state.currentTurnId))
+            }
             // 快照内已挂起的交互也要投影(重连/后加入的客户端看到积压请求)
             boot.state.interactions.filter { it.resolution == null }.forEach { v ->
                 _events.tryEmit(

@@ -24,16 +24,20 @@ enum class ActivityView(val label: String) {
     CANCELED("已取消"),
     ERROR("出错"),
     NOT_RUNNING("未加载"),
+    WAITING_USER("等待回应"),
+    CANCELLING("正在取消"),
     WAITING_PERMISSION("等待授权"),
     WAITING_ASK("等待回答"),
     WAITING_PLAN("等待评审"),
 }
 
-/** session.list status 8 态词表 → 视图；缺键（旧 daemon）或未知词返回 null（走本地推导退路）。 */
+/** session.list status 词表 → 视图；缺键（旧 daemon）或未知词返回 null（走本地推导退路）。 */
 fun runStatusToView(status: String?): ActivityView? = when (status) {
     "not_running" -> ActivityView.NOT_RUNNING
     "idle" -> ActivityView.IDLE
-    "working" -> ActivityView.WORKING
+    "running", "working", "starting" -> ActivityView.WORKING
+    "waiting_user" -> ActivityView.WAITING_USER
+    "cancelling" -> ActivityView.CANCELLING
     "waiting_permission" -> ActivityView.WAITING_PERMISSION
     "waiting_ask" -> ActivityView.WAITING_ASK
     "waiting_plan" -> ActivityView.WAITING_PLAN
@@ -71,7 +75,8 @@ fun activityViewOf(
     pendingViewOf(pending)?.let { return it }
     val statusView = runStatusToView(entry?.status)
     if (statusView != null) {
-        val waiting = statusView == ActivityView.WAITING_PERMISSION ||
+        val waiting = statusView == ActivityView.WAITING_USER ||
+            statusView == ActivityView.WAITING_PERMISSION ||
             statusView == ActivityView.WAITING_ASK ||
             statusView == ActivityView.WAITING_PLAN
         if (!waiting && isWorkingLive(liveActivity)) return ActivityView.WORKING
@@ -108,9 +113,22 @@ data class SessionSection(
 fun groupSessionsByWorkspace(
     sessions: List<SessionListEntry>,
     workspaces: List<WorkspaceEntry>,
+    includeArchived: Boolean = false,
 ): List<SessionSection> {
+    val visibleSessions = if (includeArchived) sessions else sessions.filterNot { it.archived }
     val byId = workspaces.associateBy { it.id }
-    val grouped = sessions.groupBy { entry -> entry.workspaceId?.takeIf { byId.containsKey(it) } }
+    // qaqh-ffi sanitize_session_list 会剥掉 session.list 里的 workspace_id，
+    // 此时由 workspace.list 返回的 session_ids 反向补全归属。
+    val sessionToWorkspace = buildMap {
+        for (ws in workspaces) {
+            for (sid in ws.sessionIds) {
+                putIfAbsent(sid, ws.id)
+            }
+        }
+    }
+    val grouped = visibleSessions.groupBy { entry ->
+        (entry.workspaceId ?: sessionToWorkspace[entry.sessionId])?.takeIf { byId.containsKey(it) }
+    }
     val sections = mutableListOf<SessionSection>()
     grouped[null]?.let { list ->
         sections += SessionSection(null, "未分组", false, list.sortedByDescending { it.updatedAt })

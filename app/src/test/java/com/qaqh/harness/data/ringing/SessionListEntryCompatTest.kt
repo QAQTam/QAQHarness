@@ -103,4 +103,28 @@ class SessionListEntryCompatTest {
         assertEquals("idle", list[0].runStatus)
         assertTrue(list[1].isWorking)
     }
+
+    @Test
+    fun `v4 session run status vocabulary parses running waiting_user cancelling`() {
+        val running = json.decodeFromString(
+            SessionListEntry.serializer(),
+            """{"session_id":"s1","status":"running"}""",
+        )
+        assertTrue(running.isWorking)
+        assertFalse(running.isWaiting)
+
+        val waiting = json.decodeFromString(
+            SessionListEntry.serializer(),
+            """{"session_id":"s2","status":"waiting_user"}""",
+        )
+        assertFalse(waiting.isWorking)
+        assertTrue(waiting.isWaiting)
+
+        val cancelling = json.decodeFromString(
+            SessionListEntry.serializer(),
+            """{"session_id":"s3","status":"cancelling"}""",
+        )
+        assertFalse(cancelling.isWorking)
+        assertFalse(cancelling.isWaiting)
+    }
 }

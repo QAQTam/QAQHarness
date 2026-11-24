@@ -48,7 +48,14 @@ data class SessionListEntry(
         get() = status ?: if (running) "working" else "not_running"
 
     /** 是否正在执行回合(Home 卡呼吸点/自动发现选流的依据)。 */
-    val isWorking: Boolean get() = runStatus == "working"
+    val isWorking: Boolean get() = runStatus == "running" || runStatus == "working"
+
+    /** 是否正在等待用户介入(自动发现选流的次优依据)。 */
+    val isWaiting: Boolean
+        get() = runStatus == "waiting_user" ||
+            runStatus == "waiting_permission" ||
+            runStatus == "waiting_ask" ||
+            runStatus == "waiting_plan"
 
     /** 卡片主标题:title → 旧摘要 → 兜底。 */
     val displayTitle: String?
@@ -77,7 +84,12 @@ data class CommandAck(
     val message: String? = null,
     @SerialName("retry_after_ms") val retryAfterMs: Long? = null,
     val existing: JsonElement? = null,
-)
+    val result: JsonElement? = null,
+) {
+    /** 从同步回执 `result.session_id` 提取新建/返回会话 id。 */
+    val createdSessionId: String?
+        get() = (result as? JsonObject)?.get("session_id")?.let { (it as? JsonPrimitive)?.content }
+}
 
 // ---------- 交互词表(审批投影) ----------
 

@@ -2,26 +2,27 @@ package com.qaqh.harness.data.ringing
 
 import com.qaqh.harness.data.core.ContentValue
 import com.qaqh.harness.data.core.CoreConnection
-import com.qaqh.harness.data.core.ToolCallView
-import com.qaqh.harness.data.core.long
-import com.qaqh.harness.data.core.obj
-import com.qaqh.harness.data.core.str
-import com.qaqh.harness.data.core.toContentValue
 import com.qaqh.harness.data.core.CoreFrame
+import com.qaqh.harness.data.core.CoreJson
 import com.qaqh.harness.data.core.SessionEvent
 import com.qaqh.harness.data.core.SessionState
 import com.qaqh.harness.data.core.TimelineEntryVm
+import com.qaqh.harness.data.core.ToolCallView
+import com.qaqh.harness.data.core.long
+import com.qaqh.harness.data.core.obj
 import com.qaqh.harness.data.core.parseTimelineEntries
+import com.qaqh.harness.data.core.str
+import com.qaqh.harness.data.core.toContentValue
 import com.qaqh.harness.data.core.toTimelineEntry
 import com.qaqh.harness.data.ringing.model.CommandAck
 import com.qaqh.harness.data.ringing.model.TimelineBlock
 import com.qaqh.harness.data.ringing.model.TimelineRound
 import com.qaqh.harness.data.ringing.model.TimelineTool
 import com.qaqh.harness.data.ringing.model.TimelineTurn
+import com.qaqh.harness.data.ringing.model.TodoState
 import com.qaqh.harness.data.ringing.model.ToolDisplay
 import com.qaqh.harness.data.ringing.model.ToolFailure
 import com.qaqh.harness.data.ringing.model.ToolMetrics
-import com.qaqh.harness.data.ringing.model.TodoState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -77,6 +79,15 @@ class SessionTimeline(
     private val turnsById = LinkedHashMap<String, TimelineTurn>()
     private val toolsByCall = HashMap<String, TimelineTool>()
 
+    // ContentValue.Ref 异步解析（仅在 start() 的 mainJob 生命周期内驱动）
+    private sealed interface RefTarget {
+        data class Input(val turnId: String, val blockId: String) : RefTarget
+        data class Block(val turnId: String, val blockId: String) : RefTarget
+    }
+    private val refCache = HashMap<String, String>()
+    private val pendingRefDownloads = HashMap<String, MutableList<RefTarget>>()
+    private var resolvedRefsChan: Channel<Pair<String, String>>? = null
+
     private val _sendError = MutableStateFlow<String?>(null)
     val sendError: StateFlow<String?> = _sendError.asStateFlow()
 
@@ -90,9 +101,17 @@ class SessionTimeline(
         if (mainJob != null) return
         mainJob = scope.launch {
             val framesChan = Channel<CoreFrame>(Channel.UNLIMITED)
+            val snapshotsChan = Channel<CoreConnection.Snapshot>(Channel.UNLIMITED)
+            val refsChan = Channel<Pair<String, String>>(Channel.UNLIMITED)
+            resolvedRefsChan = refsChan
             val pumper = launch {
                 connection.client.frames.collect { frame ->
                     if (frame.sessionId == sessionId) framesChan.send(frame)
+                }
+            }
+            val resyncPumper = launch {
+                connection.snapshots.collect { snap ->
+                    if (snap.sessionId == sessionId) snapshotsChan.send(snap)
                 }
             }
             try {
@@ -104,9 +123,20 @@ class SessionTimeline(
                     .first()
                 applyBootstrap(snapshot.bootstrap.state)
                 _status.value = Status.EndReached
-                // 快照 seq 是 exclusive 水位:跳过 seq < state.seq 的帧(已覆盖),处理 >= 的
-                for (frame in framesChan) {
-                    if (frame.seq >= lastSeq) applyEvent(frame)
+                while (true) {
+                    select {
+                        framesChan.onReceive { frame ->
+                            if (frame.seq >= lastSeq) applyEvent(frame)
+                        }
+                        snapshotsChan.onReceive { snap ->
+                            if (snap.bootstrap !== snapshot.bootstrap) {
+                                applyBootstrap(snap.bootstrap.state)
+                            }
+                        }
+                        refsChan.onReceive { (ref, text) ->
+                            applyResolvedRef(ref, text)
+                        }
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -114,7 +144,9 @@ class SessionTimeline(
                 _status.value = Status.Error(e.message ?: e.javaClass.simpleName)
                 onError(e.message ?: "timeline 初始化失败")
             } finally {
+                resolvedRefsChan = null
                 pumper.cancel()
+                resyncPumper.cancel()
             }
         }
     }
@@ -197,26 +229,27 @@ class SessionTimeline(
     private fun ingestEntry(entry: TimelineEntryVm) {
         when (entry) {
             is TimelineEntryVm.Input -> {
-                val text = (entry.content as? ContentValue.Inline)?.text ?: return
                 val turnId = entry.turnId
                 if (turnId == null) {
+                    val text = (entry.content as? ContentValue.Inline)?.text ?: return
                     // 无归属输入(系统注入):落为最新回合的 notice 块,不丢
                     newestUnsealedTurn()?.let { addBlock(it, entry.blockId, "notice", text) }
                     return
                 }
+                val text = resolveContent(entry.content, RefTarget.Input(turnId, entry.blockId)) ?: return
                 val turn = ensureTurn(turnId)
                 turnsById[turnId] = turn.copy(userText = text)
             }
 
             is TimelineEntryVm.AssistantBlock -> {
-                val text = (entry.content as? ContentValue.Inline)?.text
                 val turn = ensureTurn(entry.turnId)
-                addBlock(
-                    turn,
-                    entry.blockId,
-                    if (entry.blockKind == "reasoning") "reasoning" else "text",
-                    text,
-                )
+                if (entry.blockKind == "reasoning") {
+                    // 减负模式：不下载/不存储思考正文，仅保留轻量阶段占位供进行中摘要显示
+                    addBlock(turn, entry.blockId, "reasoning", null)
+                } else {
+                    val text = resolveContent(entry.content, RefTarget.Block(entry.turnId, entry.blockId))
+                    addBlock(turn, entry.blockId, "text", text)
+                }
             }
 
             is TimelineEntryVm.ToolCall -> {
@@ -229,11 +262,7 @@ class SessionTimeline(
                 }
             }
 
-            is TimelineEntryVm.ToolResult -> {
-                val text = (entry.content as? ContentValue.Inline)?.text
-                toolsByCall[entry.callId]?.let { toolsByCall[entry.callId] = it.copy(output = text ?: it.output) }
-                replaceToolBlock(entry.callId)
-            }
+            is TimelineEntryVm.ToolResult -> Unit // 减负模式：不拉取/不保存工具输出正文
 
             is TimelineEntryVm.Compaction -> Unit // 压缩摘要:手机端暂不渲染
         }
@@ -253,14 +282,19 @@ class SessionTimeline(
                 publishTurns()
             }
 
-            is SessionEvent.TimelineAppended -> ingestEntry(entryOf(event.entry) ?: return)
+            is SessionEvent.TimelineAppended -> {
+                ingestEntry(entryOf(event.entry) ?: return)
+                publishTurns()
+            }
 
             is SessionEvent.MessageDelta -> {
                 // 替换语义(契约:同一 block_id 后续事件替换已展示内容)
+                val isReasoning = event.blockKind == "reasoning"
                 mutateBlock(event.turnId, event.blockId) { block ->
                     block.copy(
-                        kind = if (event.blockKind == "reasoning") "reasoning" else "text",
-                        text = event.text,
+                        kind = if (isReasoning) "reasoning" else "text",
+                        // 减负模式：思考增量不留正文，只标记处于思考阶段
+                        text = if (isReasoning) null else event.text,
                     )
                 }
             }
@@ -280,14 +314,7 @@ class SessionTimeline(
                 publishTurns()
             }
 
-            is SessionEvent.ToolArgumentsDelta -> {
-                // 参数生成进度:累计进 argsJson 供展示(替换语义的累计前缀)
-                toolsByCall[event.callId]?.let {
-                    toolsByCall[event.callId] = it.copy(argsJson = event.text, name = event.toolName)
-                    replaceToolBlock(event.callId)
-                    publishTurns()
-                }
-            }
+            is SessionEvent.ToolArgumentsDelta -> Unit // 减负模式：不接收高频率参数增量
 
             is SessionEvent.ToolStateChanged -> {
                 toolsByCall[event.callId]?.let { tool ->
@@ -297,29 +324,17 @@ class SessionTimeline(
                 }
             }
 
-            is SessionEvent.ToolOutputDelta -> {
-                toolsByCall[event.callId]?.let { tool ->
-                    // 对齐 TUI:输出增量进 progress 尾窗(8K 截头保尾),不污染 output
-                    val merged = tool.progress + event.text
-                    val over = merged.length - MAX_PROGRESS_LEN
-                    toolsByCall[event.callId] = tool.copy(
-                        progress = if (over > 0) merged.substring(over) else merged,
-                        progressTruncated = tool.progressTruncated || over > 0,
-                    )
-                    replaceToolBlock(event.callId)
-                    publishTurns()
-                }
-            }
+            is SessionEvent.ToolOutputDelta -> Unit // 减负模式：不接收工具输出流
 
             is SessionEvent.ToolFinished -> {
                 val outcome = event.outcome
-                val error = outcome.obj("data")?.obj("error")
+                val error = outcome.obj("error") ?: outcome.obj("data")?.obj("error")
                 val finished = toolsByCall.getOrPut(event.callId) { TimelineTool(toolCallId = event.callId) }
                 toolsByCall[event.callId] = finished.copy(
                     state = outcomeLabelOf(outcome),
-                    output = (event.output?.toContentValue() as? ContentValue.Inline)?.text,
-                    exitCode = outcome.obj("data")?.long("exit_code")?.toInt(),
-                    diff = null, // v3 只给结构化统计,不承载 diff 正文
+                    output = null, // 减负模式：不保存/不下载工具输出正文
+                    exitCode = (outcome.obj("error") ?: outcome.obj("data"))?.long("exit_code")?.toInt(),
+                    diff = null,
                     progress = "",
                     display = event.metrics?.let { m ->
                         ToolDisplay(
@@ -357,12 +372,21 @@ class SessionTimeline(
                 publishTurns()
             }
 
+            is SessionEvent.TimelineTruncated -> {
+                if (event.removedTurnIds.isNotEmpty()) {
+                    event.removedTurnIds.forEach { turnsById.remove(it) }
+                    publishTurns()
+                }
+            }
+
             is SessionEvent.TurnPhaseChanged -> Unit // 活动状态经 ActivityChanged 走服务投影
             is SessionEvent.ActivityChanged -> Unit
             is SessionEvent.InteractionRequested -> Unit
             is SessionEvent.InteractionResolved -> Unit
             is SessionEvent.SessionMetaChanged -> Unit
-            is SessionEvent.DriverChanged -> Unit
+            is SessionEvent.ProviderRetrying -> Unit
+            is SessionEvent.GoalUpdated -> Unit
+            is SessionEvent.HandoffSealed -> Unit
             is SessionEvent.ExecSessionStarted -> Unit // 执行会话:手机端暂不渲染
             is SessionEvent.ExecSessionStateChanged -> Unit
             is SessionEvent.ExecSessionOutputDelta -> Unit
@@ -390,8 +414,8 @@ class SessionTimeline(
             name = toolName,
             argsJson = args?.toString(),
             state = stateLabelOf(state),
-            output = (output?.toContentValue() as? ContentValue.Inline)?.text,
-            exitCode = finishedOutcome?.obj("data")?.long("exit_code")?.toInt(),
+            output = null, // 减负模式：不保存/不下载工具输出正文
+            exitCode = (finishedOutcome?.obj("error") ?: finishedOutcome?.obj("data"))?.long("exit_code")?.toInt(),
             display = metrics?.let { m ->
                 ToolDisplay(
                     metrics = ToolMetrics(
@@ -404,7 +428,7 @@ class SessionTimeline(
             failure = if (state.str("kind") == "finished" &&
                 finishedOutcome?.str("kind") == "failed"
             ) {
-                val error = finishedOutcome.obj("data")?.obj("error")
+                val error = finishedOutcome.obj("error") ?: finishedOutcome.obj("data")?.obj("error")
                 ToolFailure(code = error?.str("code"), message = error?.str("message"))
             } else {
                 null
@@ -430,14 +454,28 @@ class SessionTimeline(
     /**
      * 回合定稿:turn 置 sealed/state,块级 state 同步推进——BlockItem 的 markdown
      * 分支以 block.state == "sealed" 为闸门,不推块级就永远流式纯文本。
+     * 减负模式：按 [TurnSegmenter] 规则在定稿时一并裁掉思考、工具过程块及被后续工作跨越的短过场话术，
+     * 只留最终回答（及实质性阶段结论）、notice 与用户气泡。
      */
-    private fun sealTurn(turn: TimelineTurn, state: String): TimelineTurn = turn.copy(
-        sealed = true,
-        state = state,
-        rounds = turn.rounds.map { round ->
-            round.copy(blocks = round.blocks.map { block -> block.copy(state = "sealed") })
-        },
-    )
+    private fun sealTurn(turn: TimelineTurn, state: String): TimelineTurn {
+        val visibleIds = TurnSegmenter.project(turn.copy(sealed = true)).visibleBlockIds
+        turn.rounds.forEach { round ->
+            round.blocks.forEach { block ->
+                block.tool?.toolCallId?.let { toolsByCall.remove(it) }
+            }
+        }
+        return turn.copy(
+            sealed = true,
+            state = state,
+            rounds = turn.rounds.mapNotNull { round ->
+                val kept = round.blocks.mapNotNull { block ->
+                    if (block.blockId !in visibleIds) null
+                    else block.copy(state = "sealed")
+                }
+                if (kept.isEmpty()) null else round.copy(blocks = kept)
+            },
+        )
+    }
 
     private fun addBlock(
         turn: TimelineTurn,
@@ -504,6 +542,61 @@ class SessionTimeline(
         publishTurns()
     }
 
+    private fun resolveContent(cv: ContentValue, target: RefTarget): String? = when (cv) {
+        is ContentValue.Inline -> cv.text
+        is ContentValue.Unavailable -> null
+        is ContentValue.Ref -> {
+            refCache[cv.contentRef]?.let { return it }
+            val chan = resolvedRefsChan
+            if (chan != null) {
+                val targets = pendingRefDownloads[cv.contentRef]
+                if (targets != null) {
+                    targets += target
+                } else {
+                    pendingRefDownloads[cv.contentRef] = mutableListOf(target)
+                    scope.launch {
+                        val refJson = CoreJson.encodeToString(JsonPrimitive(cv.contentRef))
+                        val text = runCatching { connection.client.contentText(refJson) }.getOrNull()
+                        if (text != null) chan.trySend(cv.contentRef to text)
+                    }
+                }
+            }
+            null
+        }
+    }
+
+    private fun applyResolvedRef(ref: String, text: String) {
+        refCache[ref] = text
+        val targets = pendingRefDownloads.remove(ref) ?: return
+        var changed = false
+        for (target in targets) {
+            when (target) {
+                is RefTarget.Input -> {
+                    turnsById[target.turnId]?.let { turn ->
+                        turnsById[target.turnId] = turn.copy(userText = text)
+                        changed = true
+                    }
+                }
+                is RefTarget.Block -> {
+                    turnsById[target.turnId]?.let { turn ->
+                        turnsById[target.turnId] = turn.copy(
+                            rounds = turn.rounds.map { round ->
+                                round.copy(
+                                    blocks = round.blocks.map { block ->
+                                        if (block.blockId == target.blockId && block.text == null) block.copy(text = text)
+                                        else block
+                                    },
+                                )
+                            },
+                        )
+                        changed = true
+                    }
+                }
+            }
+        }
+        if (changed) publishTurns()
+    }
+
     private fun newestUnsealedTurn(): TimelineTurn? =
         turnsById.values.lastOrNull { !it.sealed }
 
@@ -512,16 +605,15 @@ class SessionTimeline(
     }
 
     private companion object {
-        /** 工具进度缓冲上限(对齐 TUI MAX_PROGRESS_LEN),超出截头保尾。 */
-        const val MAX_PROGRESS_LEN = 8_192
-
         /** ToolCallState(kind 联合)→ 旧 UI 状态词表。 */
         fun stateLabelOf(state: JsonObject): String = when (state.str("kind")) {
             "declared" -> "prepared"
             "awaiting_interaction" -> "waiting"
             "running" -> "running"
             "cancelling" -> "cancelling"
-            "finished" -> outcomeLabelOf(state.obj("data")?.obj("outcome") ?: JsonObject(emptyMap()))
+            "finished" -> outcomeLabelOf(
+                state.obj("outcome") ?: state.obj("data")?.obj("outcome") ?: JsonObject(emptyMap()),
+            )
             else -> "prepared"
         }
 
