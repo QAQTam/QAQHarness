@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::session::{AskPanel, PermissionPanel, PlanPanel, option_shortcut_label};
+use crate::app::session::{AskPanel, PermissionPanel, option_shortcut_label};
 use crate::app::{App, ConfirmAction, ModalHit, Overlay};
 use crate::theme::Theme;
 use crate::ui::v2::button::{ButtonState, ButtonVisual};
@@ -201,7 +201,6 @@ struct ModalRow {
 // 而是 min(内容需要, 终端留边后的全部)。内容滚动兜底，超视口必有警示。
 const ASK_WIDTH: u16 = 88;
 const PERMISSION_WIDTH: u16 = 76;
-const PLAN_WIDTH: u16 = 88;
 const CONFIRM_WIDTH: u16 = 64;
 const INPUT_WIDTH: u16 = 76;
 const THINKING_WIDTH: u16 = 88;
@@ -214,12 +213,6 @@ fn ask_rect(area: Rect) -> Rect {
 
 fn permission_rect(area: Rect) -> Rect {
     let width = PERMISSION_WIDTH.min(area.width.saturating_sub(4));
-    let height = area.height.saturating_sub(4);
-    centered_rect(width, height, area)
-}
-
-fn plan_rect(area: Rect) -> Rect {
-    let width = PLAN_WIDTH.min(area.width.saturating_sub(4));
     let height = area.height.saturating_sub(4);
     centered_rect(width, height, area)
 }
@@ -261,15 +254,6 @@ pub fn draw(
             };
             draw_ask(f, ask, area, theme, MouseState::from_app(app), hit_map);
         }
-        ModalRoute::Plan => {
-            let Some(plan) = app
-                .active_session()
-                .and_then(|session| session.pending_plan.as_ref())
-            else {
-                return false;
-            };
-            draw_plan(f, plan, area, theme, MouseState::from_app(app), hit_map);
-        }
         ModalRoute::Confirm => {
             let Some(Overlay::Confirm { action }) = app.overlays.last() else {
                 return false;
@@ -305,8 +289,8 @@ pub fn draw(
                 area,
                 theme,
                 InputSpec {
-                    title: "新建会话目录",
-                    prefix: "cwd> ",
+                    title: "新建会话工作区",
+                    prefix: "工作区> ",
                     keys: &[("Enter", "确认"), ("Esc", "取消")],
                 },
                 hit_map,
@@ -544,139 +528,6 @@ fn draw_permission(
             return;
         };
         f.render_widget(Paragraph::new(hint), hint_area);
-    }
-}
-
-fn draw_plan(
-    f: &mut Frame,
-    panel: &PlanPanel,
-    area: Rect,
-    theme: &Theme,
-    mouse: MouseState,
-    hit_map: &mut HitMapBuilder,
-) {
-    let rect = plan_rect(area);
-    if rect.width < 8 || rect.height < 5 {
-        return;
-    }
-    register_modal_root(hit_map, area, rect);
-    f.render_widget(Clear, rect);
-    let review_type = if panel.review_type.is_empty() {
-        "plan"
-    } else {
-        panel.review_type.as_str()
-    };
-    f.render_widget(
-        card(
-            &format!("📋 计划评审 · {review_type}"),
-            Style::new().fg(theme.semantic.plan),
-        ),
-        rect,
-    );
-    let inner = inner_rect(rect);
-    let footer_height = if panel.entering_message { 2 } else { 1 };
-    let [content_area, footer_area] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(footer_height)]).areas(inner);
-    // plan 正文与 Todo 段合成一个行向量统一滚动。旧实现 Todo 是 append 后
-    // `truncate(available)`——计划长时整段被静默裁掉且滚不回来（审计遗留）。
-    let content_width = usize::from(content_area.width);
-    let mut rows: Vec<Line<'static>> =
-        crate::app::render_line::wrap_text(&panel.plan_content, content_width)
-            .into_iter()
-            .map(|line| Line::from(Span::styled(line, Style::new().fg(theme.text.primary))))
-            .collect();
-    if !panel.todo_items.is_empty() {
-        rows.push(Line::default());
-        rows.push(Line::from(Span::styled(
-            "Todo",
-            Style::new()
-                .fg(theme.accent.assistant)
-                .add_modifier(Modifier::BOLD),
-        )));
-        for item in &panel.todo_items {
-            rows.push(Line::from(vec![
-                Span::styled(
-                    // complexity 是宽松投影的 Option<String>；缺省不渲染括号。
-                    match &item.complexity {
-                        Some(c) => format!("  [{c}] "),
-                        None => "  ".to_owned(),
-                    },
-                    Style::new().fg(theme.text.dim),
-                ),
-                Span::styled(item.title.clone(), Style::new().fg(theme.text.secondary)),
-            ]));
-        }
-    }
-    let total = rows.len();
-    let visible = usize::from(content_area.height);
-    let max_scroll = total.saturating_sub(visible);
-    let scroll = panel.scroll.min(max_scroll);
-    let lines: Vec<Line<'static>> = rows.into_iter().skip(scroll).take(visible).collect();
-    f.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        content_area,
-    );
-    draw_scroll_edge(f, content_area, scroll, visible, total);
-    // 溢出行数显示在标题栏右侧（body 区留给滚动内容）。
-    let hidden_below = total.saturating_sub(scroll + visible);
-    if hidden_below > 0 {
-        draw_badge(
-            f,
-            rect,
-            &format!("▼{hidden_below}"),
-            Style::new().fg(theme.semantic.warning),
-        );
-    }
-
-    if panel.entering_message {
-        // 填理由时 footer 是输入态，不是按钮行。
-        let mut footer_lines = Vec::with_capacity(usize::from(footer_height));
-        footer_lines.push(Line::from(vec![
-            Span::styled("  拒绝理由> ", Style::new().fg(theme.semantic.warning)),
-            Span::styled(
-                format!("{}_", panel.message),
-                Style::new()
-                    .fg(theme.text.primary)
-                    .add_modifier(Modifier::REVERSED),
-            ),
-        ]));
-        footer_lines.push(footer(&[("Enter", "提交拒绝"), ("Esc", "取消输入")], theme));
-        f.render_widget(Paragraph::new(footer_lines), footer_area);
-    } else {
-        let specs = [
-            ("a 批准", ModalHit::PlanApprove),
-            ("g 批准+自主", ModalHit::PlanApproveAutonomous),
-            ("r 拒绝并填写理由", ModalHit::PlanReject),
-        ];
-        let rects = button_row_rects(&specs, footer_area);
-        draw_button_row(f, &specs, footer_area, inner, theme, mouse, hit_map);
-        // 滚动提示留在按钮右边（不可点）。
-        let used_end = rects
-            .last()
-            .map(|(rect, _)| rect.x.saturating_add(rect.width).saturating_add(1))
-            .unwrap_or(footer_area.x);
-        let right = footer_area.x.saturating_add(footer_area.width);
-        if used_end < right {
-            f.render_widget(
-                Paragraph::new(footer(&[("↑↓/PgUp/PgDn", "滚动")], theme)),
-                Rect {
-                    x: used_end,
-                    y: footer_area.y,
-                    width: right.saturating_sub(used_end),
-                    height: 1,
-                },
-            );
-        }
-    }
-    if panel.entering_message {
-        let y = footer_area.y;
-        let x = inner
-            .x
-            .saturating_add("  拒绝理由> ".width() as u16)
-            .saturating_add(panel.message.width() as u16);
-        if x < inner.x.saturating_add(inner.width) {
-            f.set_cursor_position((x, y));
-        }
     }
 }
 
@@ -1236,7 +1087,7 @@ fn footer(keys: &[(&str, &str)], theme: &Theme) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::session::{PermissionPanel, PlanPanel};
+    use crate::app::session::PermissionPanel;
     use crate::theme::{ColorSupport, ThemeKind};
     use crate::ui::v2::hit::{FrameHitMap, FrameId, HitRegion};
     use crate::ui::v2::route::ScreenRoute;
@@ -1313,7 +1164,6 @@ mod tests {
     fn panel() -> AskPanel {
         AskPanel::new(
             "interaction-1".into(),
-            "turn-1".into(),
             AskMode::Batch,
             vec![
                 DomainAskQuestion {
@@ -1346,7 +1196,6 @@ mod tests {
     fn single_ask() -> AskPanel {
         AskPanel::new(
             "interaction-1".into(),
-            "turn-1".into(),
             AskMode::Single,
             vec![DomainAskQuestion {
                 id: "q1".into(),
@@ -1510,16 +1359,6 @@ mod tests {
         app
     }
 
-    fn app_with_plan(panel: PlanPanel) -> App {
-        let (mut app, _rx) = App::new_for_test();
-        let session_id = "session-plan".to_string();
-        let mut session = crate::app::session::SessionState::new(session_id.clone());
-        session.pending_plan = Some(panel);
-        app.tabs.push(session_id.clone());
-        app.sessions.insert(session_id, session);
-        app
-    }
-
     fn permission_panel() -> PermissionPanel {
         PermissionPanel {
             tool_call_id: "tool-1".into(),
@@ -1532,19 +1371,6 @@ mod tests {
             risk: PermissionRisk::High,
             consequence: "会执行本地命令".into(),
             trust_folder: false,
-            scroll: 0,
-        }
-    }
-
-    fn plan_panel() -> PlanPanel {
-        PlanPanel {
-            interaction_id: "plan-1".into(),
-            turn_id: "turn-1".into(),
-            plan_content: "第一阶段：完成视觉重构\n第二阶段：补齐测试".into(),
-            review_type: "plan".into(),
-            todo_items: Vec::new(),
-            message: String::new(),
-            entering_message: false,
             scroll: 0,
         }
     }
@@ -1565,34 +1391,6 @@ mod tests {
         ] {
             assert_region_reachable(&map, &PointerTarget::Modal(hit));
         }
-    }
-
-    /// plan：只有按钮行可点，正文与滚动提示不可点。
-    #[test]
-    fn plan_draw_registers_only_action_buttons() {
-        let theme = Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor);
-        let app = app_with_plan(plan_panel());
-        let area = Rect::new(0, 0, 100, 30);
-        let (map, backend) = draw_modal_to_map(&app, area, ModalRoute::Plan, &theme);
-        assert_anchors_non_empty(&backend, &map);
-
-        for hit in [
-            ModalHit::PlanApprove,
-            ModalHit::PlanApproveAutonomous,
-            ModalHit::PlanReject,
-        ] {
-            assert_region_reachable(&map, &PointerTarget::Modal(hit));
-        }
-
-        // 正文中心不可点，只能命中阻断层。
-        let inner = inner_rect(plan_rect(area));
-        let hit = map
-            .resolve(inner.x + 2, inner.y, MouseButton::Left)
-            .expect("同 z 区域不得重叠");
-        assert_eq!(
-            hit.map(|region| &region.target),
-            Some(&PointerTarget::ModalRoot)
-        );
     }
 
     /// 点在弹窗外命中 `ModalRoot`：Modal 不得穿透到底层（spec §3.4 / §12）。
@@ -1636,7 +1434,7 @@ mod tests {
     #[test]
     fn button_row_rects_use_unicode_display_width() {
         let area = Rect::new(0, 0, 40, 1);
-        let rects = button_row_rects(&[("批准", ModalHit::PlanApprove)], area);
+        let rects = button_row_rects(&[("批准", ModalHit::PermissionApprove)], area);
         // "批准" 显示宽 4（两个 CJK 各占两列），加左右各一格 padding = 6。
         assert_eq!(rects[0].0.width, 6, "CJK 按钮必须按显示宽度算");
     }
@@ -1747,8 +1545,8 @@ mod tests {
     /// 按下态要求同时悬停：按下后拖出去 → 视觉立刻回常态（松手也不会提交）。
     #[test]
     fn button_pressed_requires_hover() {
-        let target = ModalHit::PlanApprove;
-        let other = ModalHit::PlanReject;
+        let target = ModalHit::PermissionApprove;
+        let other = ModalHit::PermissionDeny;
 
         // 在 target 上按下、然后把指针拖到 other 上：target 立刻回常态（不再"按着"）。
         let dragged_out = MouseState {
@@ -1944,41 +1742,4 @@ mod tests {
         assert!(text.contains("批准"));
     }
 
-    #[test]
-    fn plan_modal_renders_plan_and_review_actions() {
-        let theme = Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor);
-        let panel = PlanPanel {
-            interaction_id: "plan-1".into(),
-            turn_id: "turn-1".into(),
-            plan_content: "第一阶段：完成视觉重构\n第二阶段：补齐测试".into(),
-            review_type: "plan".into(),
-            todo_items: Vec::new(),
-            message: String::new(),
-            entering_message: false,
-            scroll: 0,
-        };
-        let backend = TestBackend::new(100, 30);
-        let mut terminal = Terminal::new(backend).expect("terminal");
-        let mut hit_map = scratch_map(ModalRoute::Plan, 100, 30);
-        terminal
-            .draw(|frame| {
-                draw_plan(
-                    frame,
-                    &panel,
-                    frame.area(),
-                    &theme,
-                    MouseState::default(),
-                    &mut hit_map,
-                )
-            })
-            .expect("draw plan");
-        let text: String = buffer_text(&terminal)
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect();
-        assert!(text.contains("计划评审"));
-        assert!(text.contains("第一阶段"));
-        assert!(text.contains("批准+自主"));
-        assert!(text.contains("拒绝并填写理由"));
-    }
 }

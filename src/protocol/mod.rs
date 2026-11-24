@@ -36,10 +36,13 @@
 /// 校验因此形同虚设；2026-10-03 收敛为三档制）、`ConfigDto` 少 `mcp`/`lsp`，且注释还写着「刻意不含」——
 /// **文档断言与后端现状相反**。改为依赖后，此类漂移在编译期即暴露。
 ///
-/// 同理暴露 BYOK（2026-10-06）：后端删了 `ProviderDto`/`EndpointDto`，`ConfigDto`
-/// 以 `wire` + `contextLength` 取代 `providerId`/`endpoint`/`contextLimit`——这里
+/// 同理暴露端点族退役（lts 2026-11-11）：`ConfigDto`/`ConfigPatch` 里的
+/// `wire`/`contextLength`/`model`/`credential` 全部拆除——协议与窗口真源是
+/// provider 目录（`provider.list`），凭据分母等展示面改读目录快照。
 /// 少一个 re-export、设置页多一处引用，都直接变成编译错误，不会静默。
-pub use qaqh_config_api::{ConfigDto, ConfigPatch, ExecPatch, SubagentDto, SubagentPatch};
+/// ADR-0018：`SubagentDto`/`SubagentPatch` 与 `complianceEnabled` 一并退役
+///（子代理=会话，限额是内核常量，不再经设置面暴露），re-export 同步删除。
+pub use qaqh_config_api::{ConfigDto, ConfigPatch, ExecPatch};
 
 #[cfg(test)]
 mod tests {
@@ -228,69 +231,20 @@ mod tests {
         };
         assert!(bad.validate().is_err(), "档位 5 必须被拒");
 
-        // 1b) BYOK（2026-10-06 provider 目录退役）：设置页那两行直接读
-        //     `wire` + `contextLength`——协议由用户声明，词表与值域都得由
-        //     权威 crate 兜住，本仓不另立第二张表。
-        let wire = ConfigPatch {
-            wire: Some("messages".into()),
+        // 1b) lts（2026-11-11）：ConfigPatch/ConfigDto 的端点族字段（wire/
+        //     contextLength/model/credential）整体退役——协议与上下文窗口的真源
+        //     是 provider 目录（`provider.list` / `provider.model.upsert`），
+        //     本仓设置页凭据/分母一律改读目录快照。这里只钉「权威写模型确实
+        //     不再携带这些键」，防止本仓把它们接回草稿。
+        let patch_json = serde_json::to_value(ConfigPatch {
+            permission_level: Some(2),
             ..Default::default()
-        };
-        wire.validate().expect("messages 是合法 wire");
-        assert_eq!(serde_json::to_value(&wire).unwrap()["wire"], "messages");
-        // 2026-10-19 后端 R3：写侧也收**规范名**（`chat` / `messages`），且判定前
-        // 先 trim。于是旧反例 `"responses "` 现在合法（折回 responses）——反例换成
-        // 真正无法归一化的拼写，免得这条闸门变成「测一个已经不存在的行为」。
-        for bogus in ["openai-chat", "", "gpt-5"] {
-            let rejected = ConfigPatch {
-                wire: Some(bogus.into()),
-                ..Default::default()
-            };
-            assert!(rejected.validate().is_err(), "wire {bogus:?} 必须被拒");
-        }
-        // 规范名与旧名都收：本仓设置页照旧只写旧拼写（`settings::WIRE_PROTOCOLS`），
-        // 归一留在读侧（`settings::wire_daemon_spelling`）——那条归一在 R3 之后
-        // 是幂等的，不是遗留。
-        for canonical in ["chat", "responses", "messages", "gemini"] {
-            ConfigPatch {
-                wire: Some(canonical.into()),
-                ..Default::default()
-            }
-            .validate()
-            .unwrap_or_else(|e| panic!("规范名 {canonical} 必须被接受：{e}"));
-        }
-        assert!(
-            ConfigPatch {
-                context_length: Some(0),
-                ..Default::default()
-            }
-            .validate()
-            .is_err(),
-            "contextLength = 0 必须被拒（它是本地压缩的分母）"
-        );
-
-        // 1c) 第四值 `gemini`（2026-10-08 后端 `Wire::Gemini`）：设置页的循环表
-        //     `[&str; 4]` 必须与这里的值域同源——少一个值就是「循环里选不到」，
-        //     多一个值就是「保存被 validate 拒」。
-        for word in ["chat", "responses", "messages", "gemini"] {
-            let patch = ConfigPatch {
-                wire: Some(word.into()),
-                ..Default::default()
-            };
-            patch
-                .validate()
-                .unwrap_or_else(|e| panic!("{word} 合法却被拒：{e}"));
-            assert_eq!(serde_json::to_value(&patch).unwrap()["wire"], word);
-        }
-        assert_eq!(crate::app::settings::WIRE_PROTOCOLS.len(), 4);
-        for declared in crate::app::settings::WIRE_PROTOCOLS {
+        })
+        .unwrap();
+        for retired in ["wire", "contextLength", "model", "credential", "apiKey"] {
             assert!(
-                ConfigPatch {
-                    wire: Some(declared.into()),
-                    ..Default::default()
-                }
-                .validate()
-                .is_ok(),
-                "本地循环表里的 {declared:?} 不在后端值域内"
+                patch_json.get(retired).is_none(),
+                "{retired} 已退役，不得出现在 config.save 写模型里"
             );
         }
 
@@ -326,13 +280,9 @@ mod tests {
         let mut payload = serde_json::to_value(ConfigDto::default()).expect("serialize");
         payload["mcp"]["enabled"] = serde_json::json!(true);
         payload["lsp"]["idleShutdownSecs"] = serde_json::json!(600);
-        payload["wire"] = serde_json::json!("messages");
-        payload["contextLength"] = serde_json::json!(1_000_000);
         let dto: ConfigDto = serde_json::from_value(payload).expect("完整载荷必须可解析");
         assert!(dto.mcp.enabled);
         assert_eq!(dto.lsp.idle_shutdown_secs, 600);
-        assert_eq!(dto.wire, "messages");
-        assert_eq!(dto.context_length, 1_000_000);
 
         // 3) 反向闸：**残缺载荷必须失败**。G2 之前这里断言的是相反的行为
         //    （「旧 daemon 的 snake_case 形状仍须可解析」）——该兼容臂已按后端

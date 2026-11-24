@@ -362,11 +362,12 @@ impl App {
                     RingingCommand::SessionCreate {
                         cwd,
                         title: None,
-                        profile: None,
-                        effort: None,
                         model_selection,
                         tool_mode: None,
                         custom_tools: None,
+                        // ADR-0015 切片F：handoff fork 的来源会话 id；TUI 新建
+                        // 的都是普通会话（无工作链血缘），缺席即无血缘。
+                        handoff_from: None,
                     },
                     qaqh_client::CommandOptions {
                         command_id: Some(command_id),
@@ -451,10 +452,59 @@ impl App {
 
     // ───────────────────────── 命令发送 ─────────────────────────
 
+    /// 工作区注册表快照（`workspace.list`，逐项宽松解析，同 session.list 契约）。
+    pub(crate) fn fetch_workspaces(&mut self) {
+        if self.workspaces_fetching {
+            return;
+        }
+        self.workspaces_fetching = true;
+        self.spawn_api(move |api, tx| async move {
+            let result = refresh_query(&api, QueryRequest::WorkspaceList)
+                .await
+                .and_then(|v| {
+                    v.as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    serde_json::from_value::<session::WorkspaceEntry>(
+                                        item.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .collect()
+                        })
+                        .ok_or_else(|| "workspace.list 应返回数组".to_string())
+                });
+            let _ = tx.send(AppMsg::Action(ActionResult::Workspaces { result }));
+        });
+    }
+
+    /// 工作区命令统一出口（session 定向：move_session/detach/set）。
+    /// ack 走专用 [`ActionResult::WorkspaceAck`]——Ok 后要刷新注册表与会话列表，
+    /// 与普通 `CommandAck` 的「只报结果」不同。
+    pub(super) fn send_workspace_command(
+        &mut self,
+        session_id: String,
+        command: RingingCommand,
+        label: &'static str,
+    ) {
+        self.spawn_api(move |api, tx| async move {
+            let result = api
+                .send_command(Some(&session_id), command, Default::default())
+                .await
+                .map(|_| ());
+            let _ = tx.send(AppMsg::Action(ActionResult::WorkspaceAck { label, result }));
+        });
+    }
+
     pub fn fetch_session_list(&mut self) {
         if !self.session_list_refresh.begin(Instant::now()) {
             return;
         }
+        // 注册表在**同一任务内**按序拉取（session.list → activity → workspace.list）：
+        // 分组依赖 workspace_id ↔ 注册表 id 的同帧一致性，且消息序确定
+        // （Workspaces 帧后到，session_refresh 测试锁这个序）。
+        self.workspaces_fetching = true;
         self.spawn_api(move |api, tx| async move {
             // session.list 回数组，逐项解析为**权威类型**（G2）。
             // 仍逐项宽松：单条形状不符只跳过该条，不让整个列表失败——
@@ -488,6 +538,21 @@ impl App {
                         .ok_or_else(|| "session.activity 应返回数组".to_string())
                 });
             let _ = tx.send(AppMsg::Action(ActionResult::SessionActivity(activity)));
+            let workspaces = refresh_query(&api, QueryRequest::WorkspaceList)
+                .await
+                .and_then(|v| {
+                    v.as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    serde_json::from_value::<session::WorkspaceEntry>(item.clone())
+                                        .ok()
+                                })
+                                .collect()
+                        })
+                        .ok_or_else(|| "workspace.list 应返回数组".to_string())
+                });
+            let _ = tx.send(AppMsg::Action(ActionResult::Workspaces { result: workspaces }));
         });
     }
 
@@ -705,6 +770,9 @@ mod tests {
         app.handle(rx.recv().await.unwrap());
         assert!(!app.session_list_refresh.in_flight);
         assert!(app.session_list_refresh.retry_at.is_some());
+        // 注册表在同一任务内按序拉取：activity 之后必有 Workspaces 帧（成败皆发）。
+        let third = rx.recv().await.unwrap();
+        assert!(matches!(&third, AppMsg::Action(ActionResult::Workspaces { .. })));
         app.fetch_session_list();
         tokio::task::yield_now().await;
         assert!(rx.try_recv().is_err(), "重复请求与退避期不得产生任务");

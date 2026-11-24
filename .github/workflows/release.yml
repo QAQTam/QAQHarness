@@ -26,8 +26,6 @@ jobs:
       rust: ${{ steps.meta.outputs.rust }}
       backend_repository: ${{ steps.meta.outputs.backend_repository }}
       backend_revision: ${{ steps.meta.outputs.backend_revision }}
-      ratatui_repository: ${{ steps.meta.outputs.ratatui_repository }}
-      ratatui_revision: ${{ steps.meta.outputs.ratatui_revision }}
     steps:
       - name: Resolve existing tag
         id: tag
@@ -67,15 +65,9 @@ jobs:
           path: qaqh-backend
           token: ${{ secrets.RELEASE_DEPENDENCY_TOKEN || github.token }}
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ steps.meta.outputs.ratatui_repository }}
-          ref: ${{ steps.meta.outputs.ratatui_revision }}
-          path: ratatui
-          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ steps.meta.outputs.rust }}
+          toolchain: stable
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
@@ -127,18 +119,12 @@ jobs:
           path: qaqh-backend
           token: ${{ secrets.RELEASE_DEPENDENCY_TOKEN || github.token }}
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.verify.outputs.ratatui_repository }}
-          ref: ${{ needs.verify.outputs.ratatui_revision }}
-          path: ratatui
-          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ needs.verify.outputs.rust }}
+          toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:

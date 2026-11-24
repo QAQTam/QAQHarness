@@ -40,9 +40,12 @@ impl App {
         if stale {
             self.fetch_session_list();
         }
+        // 注册表 cheap 且有在途防重入：开页即刷，保证分组数据不过期。
+        self.fetch_workspaces();
         self.overlays.push(Overlay::SessionList {
             selected: 0,
             show_archived: false,
+            pick: None,
         });
     }
 
@@ -95,15 +98,154 @@ impl App {
             .collect()
     }
 
-    /// Workspace 会话行点击：索引以过滤后的可见列表为准，动作与 Enter 完全一致。
+    /// 管理台的可见行（分组头 + 会话行）。分组数据源是 `workspace.list` 注册表
+    /// 与 `SessionListEntry.workspace_id` 的权威匹配；查无此 id / 未分组 / 注册表
+    /// 为空（旧 daemon）的会话全部落「未分组」或平面列表，保证任何会话都可见。
+    pub(crate) fn manager_rows(&self, show_archived: bool) -> Vec<ManagerRow> {
+        let items = self.filtered_sessions(show_archived);
+        if self.workspaces.is_empty() {
+            return items.into_iter().map(|list_index| ManagerRow::Session { list_index }).collect();
+        }
+        let mut remaining = items;
+        let mut rows = Vec::new();
+        for (group_index, workspace) in self.workspaces.iter().enumerate() {
+            let mut in_group = Vec::new();
+            remaining.retain(|list_index| {
+                if self.session_list_cache[*list_index].workspace_id.as_deref()
+                    == Some(workspace.id.as_str())
+                {
+                    in_group.push(*list_index);
+                    false
+                } else {
+                    true
+                }
+            });
+            if !in_group.is_empty() {
+                rows.push(ManagerRow::Group {
+                    workspace: Some(group_index),
+                });
+                rows.extend(in_group.into_iter().map(|list_index| ManagerRow::Session { list_index }));
+            }
+        }
+        if !remaining.is_empty() {
+            rows.push(ManagerRow::Group { workspace: None });
+            rows.extend(remaining.into_iter().map(|list_index| ManagerRow::Session { list_index }));
+        }
+        rows
+    }
+
+    /// 行 → 会话 id（越界 / 分组头 = None）。
+    pub(crate) fn manager_row_session_id(&self, row: ManagerRow) -> Option<String> {
+        let ManagerRow::Session { list_index } = row else {
+            return None;
+        };
+        self.session_list_cache
+            .get(list_index)
+            .map(|entry| entry.meta.session_id.clone())
+    }
+
+    /// 工作区选择模式的确认落点（纯决策；命令发送在 [`App::confirm_workspace_pick`]）。
+    ///
+    /// `idx` 的候选序 = 注册表序；`Move` 额外提供第 `workspaces.len()` 项 =「未分组」。
+    /// `SetCwd` 不提供未分组，且 `missing_dir` 的工作区不可选（目录不在了，
+    /// 以该路径建会话/迁运行目录必败——electron 同款守卫）。
+    pub(crate) fn resolve_workspace_pick(
+        &self,
+        action: WorkspacePickAction,
+        idx: usize,
+    ) -> Option<WorkspacePickTarget> {
+        match action {
+            WorkspacePickAction::Move => {
+                if idx < self.workspaces.len() {
+                    Some(WorkspacePickTarget::Move {
+                        workspace_id: self.workspaces[idx].id.clone(),
+                    })
+                } else if idx == self.workspaces.len() {
+                    Some(WorkspacePickTarget::Detach)
+                } else {
+                    None
+                }
+            }
+            WorkspacePickAction::SetCwd => {
+                let workspace = self.workspaces.get(idx)?;
+                if workspace.missing_dir {
+                    return None;
+                }
+                Some(WorkspacePickTarget::SetCwd {
+                    path: workspace.path.clone(),
+                })
+            }
+        }
+    }
+
+    /// 进入工作区选择模式（`m`/`M`）。只在会话行上有意义；注册表为空时提示
+    /// 先注册，不打开空选择器。
+    fn open_workspace_pick(
+        &mut self,
+        selected: usize,
+        rows: &[ManagerRow],
+        show_archived: bool,
+        action: WorkspacePickAction,
+    ) {
+        if !rows
+            .get(selected)
+            .is_some_and(|row| matches!(row, ManagerRow::Session { .. }))
+        {
+            return;
+        }
+        if self.workspaces.is_empty() {
+            self.toast(NoticeLevel::Info, "工作区注册表为空：先按 C 注册工作区");
+            return;
+        }
+        self.replace_overlay(Overlay::SessionList {
+            selected,
+            show_archived,
+            pick: Some(WorkspacePick {
+                action,
+                selected: 0,
+            }),
+        });
+    }
+
+    /// 选择模式 Enter：决策 → 命令。决议失败（missing_dir / 越界）留在页面并提示。
+    fn confirm_workspace_pick(&mut self, pick: WorkspacePick, session_id: String) {
+        let Some(target) = self.resolve_workspace_pick(pick.action, pick.selected) else {
+            if pick.action == WorkspacePickAction::SetCwd
+                && let Some(workspace) = self.workspaces.get(pick.selected)
+                && workspace.missing_dir
+            {
+                self.toast(
+                    NoticeLevel::Warn,
+                    "注册目录已不存在：不能迁移运行目录（以缺失路径开会话必败）",
+                );
+            }
+            return;
+        };
+        let (command, label) = match target {
+            WorkspacePickTarget::Move { workspace_id } => (
+                RingingCommand::WorkspaceMoveSession { workspace_id },
+                "移入工作区",
+            ),
+            WorkspacePickTarget::Detach => (RingingCommand::WorkspaceDetach {}, "移出工作区"),
+            WorkspacePickTarget::SetCwd { path } => {
+                (RingingCommand::WorkspaceSet { path }, "迁移工作区")
+            }
+        };
+        self.send_workspace_command(session_id, command, label);
+    }
+
+    /// Workspace 会话行点击：索引以管理台可见行（分组头 + 会话行）为准，
+    /// 动作与 Enter 完全一致；分组头不是会话，点击只移动焦点语义（无操作）。
     pub fn workspace_open_session(&mut self, filtered_index: usize) {
         let Some(Overlay::SessionList { show_archived, .. }) = self.overlays.last().cloned() else {
             return;
         };
-        let Some(&meta_idx) = self.filtered_sessions(show_archived).get(filtered_index) else {
+        let Some(row) = self.manager_rows(show_archived).get(filtered_index).copied() else {
             return;
         };
-        let session_id = self.session_list_cache[meta_idx].meta.session_id.clone();
+        let Some(session_id) = self.manager_row_session_id(row) else {
+            return;
+        };
         self.overlays.pop();
         self.open_session_tab(&session_id);
     }
@@ -167,8 +309,29 @@ impl App {
             Overlay::SessionList {
                 selected,
                 show_archived,
+                pick,
             } => {
-                let count = self.filtered_sessions(show_archived).len();
+                // 选择模式下滚轮/方向键移动的是工作区候选，不是会话行。
+                if let Some(pick_state) = pick {
+                    let candidates = match pick_state.action {
+                        WorkspacePickAction::Move => self.workspaces.len() + 1, // 含「未分组」
+                        WorkspacePickAction::SetCwd => self.workspaces.len(),
+                    };
+                    if candidates == 0 {
+                        return;
+                    }
+                    let next = move_index(pick_state.selected, candidates, delta);
+                    self.replace_overlay(Overlay::SessionList {
+                        selected,
+                        show_archived,
+                        pick: Some(WorkspacePick {
+                            action: pick_state.action,
+                            selected: next,
+                        }),
+                    });
+                    return;
+                }
+                let count = self.manager_rows(show_archived).len();
                 if count == 0 {
                     return;
                 }
@@ -176,6 +339,7 @@ impl App {
                 self.replace_overlay(Overlay::SessionList {
                     selected: next,
                     show_archived,
+                    pick: None,
                 });
             }
             Overlay::History {
@@ -888,9 +1052,55 @@ impl App {
             Overlay::SessionList {
                 selected,
                 show_archived,
+                pick,
             } => {
-                let items = self.filtered_sessions(show_archived);
-                let count = items.len();
+                let rows = self.manager_rows(show_archived);
+                // ── 工作区选择模式：焦点在候选列表上，Esc 只退模式 ──
+                if let Some(pick_state) = pick {
+                    let candidates = match pick_state.action {
+                        WorkspacePickAction::Move => self.workspaces.len() + 1, // 含「未分组」
+                        WorkspacePickAction::SetCwd => self.workspaces.len(),
+                    };
+                    let pick_state = match key.code {
+                        KeyCode::Esc => None,
+                        KeyCode::Up | KeyCode::Char('k') => Some(WorkspacePick {
+                            action: pick_state.action,
+                            selected: pick_state.selected.saturating_sub(1),
+                        }),
+                        KeyCode::Down | KeyCode::Char('j') => Some(WorkspacePick {
+                            action: pick_state.action,
+                            selected: (pick_state.selected + 1)
+                                .min(candidates.saturating_sub(1)),
+                        }),
+                        KeyCode::Enter => {
+                            // 会话在按下 m/M 的行上，此刻仍以选中行解析（列表在
+                            // 选择模式下不会移动焦点；期间列表刷新的漂移可忽略）。
+                            let row = rows.get(selected).copied();
+                            let session_id =
+                                row.and_then(|row| self.manager_row_session_id(row));
+                            self.replace_overlay(Overlay::SessionList {
+                                selected,
+                                show_archived,
+                                pick: None,
+                            });
+                            if let Some(session_id) = session_id {
+                                self.confirm_workspace_pick(pick_state, session_id);
+                            }
+                            None
+                        }
+                        _ => Some(pick_state),
+                    };
+                    if let Some(pick_state) = pick_state {
+                        self.replace_overlay(Overlay::SessionList {
+                            selected,
+                            show_archived,
+                            pick: Some(pick_state),
+                        });
+                    }
+                    return true;
+                }
+                // ── 管理台列表模式 ──
+                let count = rows.len();
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.overlays.pop();
@@ -900,6 +1110,7 @@ impl App {
                         self.replace_overlay(Overlay::SessionList {
                             selected: next,
                             show_archived,
+                            pick: None,
                         });
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -907,12 +1118,14 @@ impl App {
                         self.replace_overlay(Overlay::SessionList {
                             selected: next,
                             show_archived,
+                            pick: None,
                         });
                     }
                     KeyCode::Char('a') => {
                         self.replace_overlay(Overlay::SessionList {
                             selected,
                             show_archived: !show_archived,
+                            pick: None,
                         });
                     }
                     KeyCode::Char('c') => {
@@ -929,41 +1142,86 @@ impl App {
                         self.replace_overlay(Overlay::SessionList {
                             selected: 0,
                             show_archived,
+                            pick: None,
                         });
                     }
                     KeyCode::Char('r') => self.fetch_session_list(),
+                    // 分组头上的 n = 在该工作区新建会话（missing_dir 守卫）；
+                    // 未分组/会话行上的 n = 按回退链新建（原行为）。
                     KeyCode::Char('n') => {
+                        let target = match rows.get(selected).copied() {
+                            Some(ManagerRow::Group {
+                                workspace: Some(group_index),
+                            }) => self.workspaces.get(group_index).and_then(|workspace| {
+                                (!workspace.missing_dir).then(|| workspace.path.clone())
+                            }),
+                            _ => None,
+                        };
                         self.overlays.pop();
-                        self.new_session();
+                        match target {
+                            Some(path) => self.new_session_with_cwd(Some(path)),
+                            None => self.new_session(),
+                        }
                     }
                     KeyCode::Enter => {
-                        if let Some(&meta_idx) = items.get(selected) {
-                            let session_id =
-                                self.session_list_cache[meta_idx].meta.session_id.clone();
+                        if let Some(session_id) =
+                            rows.get(selected).copied().and_then(|row| self.manager_row_session_id(row))
+                        {
                             self.overlays.pop();
                             self.open_session_tab(&session_id);
                         }
                     }
+                    KeyCode::Char('m') => {
+                        self.open_workspace_pick(selected, &rows, show_archived, WorkspacePickAction::Move);
+                    }
+                    KeyCode::Char('M') => {
+                        self.open_workspace_pick(selected, &rows, show_archived, WorkspacePickAction::SetCwd);
+                    }
+                    // 原生目录选择器注册新工作区：选择器跑在独立线程，回程走
+                    // `FolderPicked`。远端直连的路径是 daemon 侧的，本机选目录无意义。
+                    KeyCode::Char('C') => {
+                        if matches!(
+                            self.startup_target,
+                            crate::runtime::ConnectTarget::Remote(_)
+                        ) {
+                            self.toast(
+                                NoticeLevel::Warn,
+                                "远端直连：目录属于 daemon 侧，本机选择器不适用",
+                            );
+                        } else {
+                            self.spawn_api(move |_api, tx| async move {
+                                let picked = tokio::task::spawn_blocking(move || {
+                                    rfd::FileDialog::new()
+                                        .set_title("选择要注册为工作区的目录")
+                                        .pick_folder()
+                                        .map(|path| path.to_string_lossy().into_owned())
+                                })
+                                .await
+                                .unwrap_or(None);
+                                let _ = tx.send(AppMsg::FolderPicked(picked));
+                            });
+                        }
+                    }
                     KeyCode::Char('x') => {
-                        if let Some(&meta_idx) = items.get(selected) {
-                            let session_id =
-                                self.session_list_cache[meta_idx].meta.session_id.clone();
+                        if let Some(session_id) =
+                            rows.get(selected).copied().and_then(|row| self.manager_row_session_id(row))
+                        {
                             self.overlays.push(Overlay::Confirm {
                                 action: ConfirmAction::ArchiveSession(session_id),
                             });
                         }
                     }
                     KeyCode::Char('u') => {
-                        if let Some(&meta_idx) = items.get(selected) {
-                            let session_id =
-                                self.session_list_cache[meta_idx].meta.session_id.clone();
+                        if let Some(session_id) =
+                            rows.get(selected).copied().and_then(|row| self.manager_row_session_id(row))
+                        {
                             self.unarchive_session(session_id);
                         }
                     }
                     KeyCode::Char('D') => {
-                        if let Some(&meta_idx) = items.get(selected) {
-                            let session_id =
-                                self.session_list_cache[meta_idx].meta.session_id.clone();
+                        if let Some(session_id) =
+                            rows.get(selected).copied().and_then(|row| self.manager_row_session_id(row))
+                        {
                             self.overlays.push(Overlay::Confirm {
                                 action: ConfirmAction::DeleteSession(session_id),
                             });
@@ -1388,7 +1646,8 @@ mod tests {
         assert_eq!(
             Overlay::SessionList {
                 selected: 0,
-                show_archived: false
+                show_archived: false,
+                pick: None,
             }
             .bound_session_id(),
             None,
@@ -1401,7 +1660,7 @@ mod tests {
             }
             .bound_session_id(),
             None,
-            "/new 的 cwd 输入此时还没有 session_id"
+            "/new 的工作区输入此时还没有 session_id"
         );
     }
 
@@ -1459,5 +1718,116 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.overlays.is_empty());
+    }
+    // ── 管理台分组与工作区选择 ──
+
+    fn list_entry(session_id: &str, workspace_id: Option<&str>) -> SessionListEntry {
+        let mut wire = serde_json::json!({
+            "session_id": session_id,
+            "created_at": 1u64,
+            "updated_at": 2u64,
+            "model": "m1",
+        });
+        if let Some(workspace_id) = workspace_id {
+            wire["workspace_id"] = serde_json::json!(workspace_id);
+        }
+        serde_json::from_value(wire).expect("list entry")
+    }
+
+    fn workspace(id: &str, path: &str) -> session::WorkspaceEntry {
+        session::WorkspaceEntry {
+            id: id.into(),
+            path: path.into(),
+            title: String::new(),
+            order: 0,
+            session_ids: Vec::new(),
+            missing_dir: false,
+        }
+    }
+
+    /// 注册表非空 → 按组归行；注册表查无此 id / 未分组 → 「未分组」组收尾。
+    #[test]
+    fn manager_rows_group_by_workspace_registry() {
+        let (mut app, _rx) = App::new_for_test();
+        app.session_list_cache = vec![
+            list_entry("a", Some("w1")),
+            list_entry("b", None),
+            list_entry("c", Some("w2")),
+            list_entry("d", Some("ghost")), // 注册表里没有 → 未分组
+        ];
+        app.workspaces = vec![workspace("w1", "D:/p1"), workspace("w2", "D:/p2")];
+
+        let rows = app.manager_rows(false);
+        let summary: Vec<String> = rows
+            .iter()
+            .map(|row| match *row {
+                ManagerRow::Group { workspace } => match workspace {
+                    Some(i) => format!("group:{}", app.workspaces[i].id),
+                    None => "group:ungrouped".into(),
+                },
+                ManagerRow::Session { list_index } => {
+                    format!("session:{}", app.session_list_cache[list_index].meta.session_id)
+                }
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                "group:w1", "session:a", "group:w2", "session:c", "group:ungrouped",
+                "session:b", "session:d",
+            ]
+        );
+    }
+
+    /// 注册表为空（旧 daemon / 未拉到）→ 平面列表，与旧版完全一致。
+    #[test]
+    fn manager_rows_degrade_to_flat_list_without_registry() {
+        let (mut app, _rx) = App::new_for_test();
+        app.session_list_cache = vec![list_entry("a", None), list_entry("b", Some("w1"))];
+        let rows = app.manager_rows(false);
+        assert!(matches!(rows[0], ManagerRow::Session { list_index: 0 }));
+        assert!(matches!(rows[1], ManagerRow::Session { list_index: 1 }));
+    }
+
+    /// 选择决议：Move 含「未分组」= Detach；SetCwd 不提供未分组且拒绝 missing_dir。
+    #[test]
+    fn resolve_workspace_pick_matches_daemon_axes() {
+        let (mut app, _rx) = App::new_for_test();
+        let mut missing = workspace("w2", "D:/gone");
+        missing.missing_dir = true;
+        app.workspaces = vec![workspace("w1", "D:/p1"), missing];
+
+        assert_eq!(
+            app.resolve_workspace_pick(WorkspacePickAction::Move, 0),
+            Some(WorkspacePickTarget::Move {
+                workspace_id: "w1".into()
+            })
+        );
+        assert_eq!(
+            app.resolve_workspace_pick(WorkspacePickAction::Move, 2),
+            Some(WorkspacePickTarget::Detach),
+            "Move 的第 len 项 = 未分组"
+        );
+        assert_eq!(
+            app.resolve_workspace_pick(WorkspacePickAction::Move, 3),
+            None,
+            "越界 = None"
+        );
+        assert_eq!(
+            app.resolve_workspace_pick(WorkspacePickAction::SetCwd, 0),
+            Some(WorkspacePickTarget::SetCwd {
+                path: "D:/p1".into()
+            })
+        );
+        assert_eq!(
+            app.resolve_workspace_pick(WorkspacePickAction::SetCwd, 1),
+            None,
+            "missing_dir 拒迁运行目录"
+        );
+        assert_eq!(
+            app.resolve_workspace_pick(WorkspacePickAction::SetCwd, 2),
+            None,
+            "SetCwd 没有未分组候选"
+        );
     }
 }

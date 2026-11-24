@@ -3,13 +3,15 @@
 //! Agent View、Workspace 与 Modal 共用同一张 fullscreen alternate screen。
 //! 路由是纯函数，只读取 App 状态，供终端生命周期与绘制共用同一事实源。
 
-use crate::app::{App, Overlay};
+use crate::app::{App, Overlay, WorkspacePick};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceRoute {
     Sessions {
         selected: usize,
         show_archived: bool,
+        /// 工作区选择模式（`m`/`M`）：Some 时页面绘制选择列表。
+        pick: Option<WorkspacePick>,
     },
     Settings,
     /// 账号登录卡片（`Overlay::Account`）：与设置页同款居中浮层，
@@ -37,7 +39,6 @@ pub enum WorkspaceRoute {
 pub enum ModalRoute {
     Permission,
     Ask,
-    Plan,
     Confirm,
     AttachPath,
     CwdInput,
@@ -63,9 +64,6 @@ pub fn resolve(app: &App) -> ScreenRoute {
         if session.pending_ask.is_some() {
             return ScreenRoute::Modal(ModalRoute::Ask);
         }
-        if session.pending_plan.is_some() {
-            return ScreenRoute::Modal(ModalRoute::Plan);
-        }
     }
 
     if let Some(overlay) = app.overlays.last() {
@@ -73,10 +71,12 @@ pub fn resolve(app: &App) -> ScreenRoute {
             Overlay::SessionList {
                 selected,
                 show_archived,
+                pick,
             } => {
                 return ScreenRoute::Workspace(WorkspaceRoute::Sessions {
                     selected: *selected,
                     show_archived: *show_archived,
+                    pick: *pick,
                 });
             }
             Overlay::Settings(_) => return ScreenRoute::Workspace(WorkspaceRoute::Settings),
@@ -119,7 +119,7 @@ pub fn resolve(app: &App) -> ScreenRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::session::{AskPanel, PermissionPanel, PlanPanel, SessionState};
+    use crate::app::session::{AskPanel, PermissionPanel, SessionState};
     use crate::app::session::{AskMode, AskQuestion, PermissionCategory, PermissionRisk};
 
     fn app_with_session() -> App {
@@ -133,7 +133,6 @@ mod tests {
     fn ask() -> AskPanel {
         AskPanel::new(
             "ask-1".into(),
-            "turn-1".into(),
             AskMode::Single,
             vec![AskQuestion {
                 id: "q1".into(),
@@ -160,29 +159,13 @@ mod tests {
         }
     }
 
-    fn plan() -> PlanPanel {
-        PlanPanel {
-            interaction_id: "plan-1".into(),
-            turn_id: "turn-1".into(),
-            plan_content: "计划".into(),
-            review_type: "plan".into(),
-            todo_items: Vec::new(),
-            message: String::new(),
-            entering_message: false,
-            scroll: 0,
-        }
-    }
-
     #[test]
     fn pending_interactions_have_blocking_priority() {
         let mut app = app_with_session();
         app.overlays.push(Overlay::Help);
-        {
-            let session = app.sessions.get_mut("session").expect("session");
-            session.pending_plan = Some(plan());
-            session.pending_ask = Some(ask());
-            session.pending_permissions.push(permission());
-        }
+        let session = app.sessions.get_mut("session").expect("session");
+        session.pending_ask = Some(ask());
+        session.pending_permissions.push(permission());
         assert_eq!(resolve(&app), ScreenRoute::Modal(ModalRoute::Permission));
 
         app.sessions
@@ -196,7 +179,8 @@ mod tests {
             .get_mut("session")
             .expect("session")
             .pending_ask = None;
-        assert_eq!(resolve(&app), ScreenRoute::Modal(ModalRoute::Plan));
+        // 交互清空后回落到仍开着的 Help overlay（开头的阻塞优先级不再顶住它）。
+        assert_eq!(resolve(&app), ScreenRoute::Workspace(WorkspaceRoute::Help));
     }
 
     #[test]
@@ -205,12 +189,14 @@ mod tests {
         app.overlays.push(Overlay::SessionList {
             selected: 2,
             show_archived: true,
+            pick: None,
         });
         assert_eq!(
             resolve(&app),
             ScreenRoute::Workspace(WorkspaceRoute::Sessions {
                 selected: 2,
                 show_archived: true,
+                pick: None,
             })
         );
 

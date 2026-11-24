@@ -19,7 +19,9 @@ use qaqh_ringing_contract::fact::{
 use qaqh_ringing_contract::state::{
     TimelineEntry as WireEntry, ToolCallState, ToolCallView, TurnOutcome, TurnView,
 };
-use qaqh_ringing_contract::{SessionBootstrap, SessionEvent, SessionEventFrame};
+use qaqh_ringing_contract::{
+    SessionBootstrap, SessionEvent, SessionEventFrame, SessionTurnSnapshot,
+}; 
 
 use crate::app::session::SessionState;
 use crate::app::timeline_compat::{
@@ -39,6 +41,24 @@ pub fn page_from_bootstrap(
     content_cache: &HashMap<String, String>,
 ) -> TimelinePage {
     let state = &bootstrap.state;
+    // 尾窗 bootstrap（`timeline_from_ord` 非空 = timeline 被裁过）：窗口外的
+    // 回合物化为「未载入存根」——保留回合身份与 outcome（过滤/编号不受影响），
+    // 渲染层对空 user_text + 空块的回合不产出块，正文由 `session.turn` 取回
+    // （`App::load_older`）。边界由后端保证落在回合边界，一个回合要么整进
+    // 窗口要么整在界外（`load_timeline_tail` 的回合边界回退）。
+    let tail = state.timeline_from_ord.is_some();
+    let window_turns: HashSet<String> = state
+        .timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            WireEntry::Input { turn_id, .. } => turn_opt_str(turn_id),
+            WireEntry::AssistantBlock { turn_id, .. } => Some(turn_id.as_ref()),
+            WireEntry::ToolCall { turn_id, .. } => turn_opt_str(turn_id),
+            // ToolResult 无 turn 锚（归属跟随同 call_id 的 ToolCall）；压缩块无回合锚。
+            _ => None,
+        })
+        .map(|turn_id| turn_id.to_owned())
+        .collect();
     let tools_by_call: HashMap<&str, &ToolCallView> = state
         .tools
         .iter()
@@ -127,11 +147,9 @@ pub fn page_from_bootstrap(
                     if let Some(block) = blocks
                         .iter_mut()
                         .find(|block| block.block_id == call_id.as_str())
-                    {
-                        if let Some(tool) = block.tool.as_mut() {
+                        && let Some(tool) = block.tool.as_mut() {
                             tool.output = Some(output.clone());
                         }
-                    }
                 }
             }
             WireEntry::Compaction { summary } => {
@@ -188,13 +206,14 @@ pub fn page_from_bootstrap(
         }
         let (turn_state, failure) = turn_outcome(view);
         let sealed = turn_state != TimelineTurnState::Running;
+        let is_stub = tail && !window_turns.contains(turn_id);
         turns.push(TimelineTurn {
             turn_id: turn_id.to_owned(),
             turn_index: Some(index as u64),
             created_seq: index as u64,
             user_text,
             sealed,
-            offloaded: false,
+            offloaded: is_stub,
             state: turn_state,
             failure,
             rounds: vec![TimelineRound {
@@ -235,10 +254,135 @@ pub fn page_from_bootstrap(
             watermark: state.seq,
             turns,
         },
-        has_more: false,
+    has_more: tail,
         total_turns: state.turns.len(),
         truncated_before: has_compaction,
     }
+}
+
+/// `session.turn` 快照 → 单回合 TimelineTurn（与 bootstrap 转换同口径：
+/// Input→user_text、AssistantBlock→文本/思考、ToolCall+tools→工具卡、
+/// ToolResult→并入卡片）。`offloaded=false`，供尾窗翻页就地填充。
+pub fn turn_from_snapshot(
+    snapshot: &SessionTurnSnapshot,
+    content_cache: &HashMap<String, String>,
+) -> TimelineTurn {
+    let tools_by_call: HashMap<&str, &ToolCallView> = snapshot
+        .tools
+        .iter()
+        .map(|tool| (tool.call_id.as_str(), tool))
+        .collect();
+    let turn_id = snapshot.turn.turn_id.as_str();
+    let mut user_text = String::new();
+    let mut blocks: Vec<TimelineBlock> = Vec::new();
+    for entry in &snapshot.timeline {
+        match entry {
+            WireEntry::Input { turn_id: entry_turn, content, .. } => {
+                if entry_turn.as_ref().is_some_and(|id| id.as_str() == turn_id) && user_text.is_empty()
+                {
+                    user_text = content_text(content, content_cache);
+                }
+            }
+            WireEntry::AssistantBlock {
+                turn_id: entry_turn,
+                block_id,
+                block_kind,
+                content,
+                ..
+            } => {
+                if entry_turn.as_ref() != turn_id {
+                    continue;
+                }
+                let kind = match block_kind {
+                    AssistantBlockKind::Reasoning => TimelineBlockKind::Reasoning,
+                    AssistantBlockKind::Answer => TimelineBlockKind::Text,
+                    // 工具调用卡由 `tools` 列表 + `ToolCall` 条目承担。
+                    AssistantBlockKind::ToolCall => continue,
+                };
+                blocks.push(TimelineBlock {
+                    block_id: block_id.as_ref().to_owned(),
+                    block_order: 0,
+                    kind,
+                    state: TimelineBlockState::Sealed,
+                    text: content_text(content, content_cache),
+                    tool: None,
+                    reasoning_kind: None,
+                });
+            }
+            WireEntry::ToolCall { call_id, turn_id: entry_turn } => {
+                if turn_opt_str(entry_turn) != Some(turn_id) {
+                    continue;
+                }
+                let tool_view = tools_by_call.get(call_id.as_str()).copied();
+                blocks.push(tool_block_from_view(
+                    call_id.as_str(),
+                    Some(turn_id),
+                    tool_view,
+                    content_cache,
+                ));
+            }
+            WireEntry::ToolResult { call_id, content, .. } => {
+                let output = content_text(content, content_cache);
+                if let Some(block) = blocks
+                    .iter_mut()
+                    .find(|block| block.block_id == call_id.as_str())
+                    && let Some(tool) = block.tool.as_mut()
+                {
+                    tool.output = Some(output);
+                }
+            }
+            WireEntry::Compaction { summary } => {
+                let text = content_text(summary, content_cache);
+                if text.is_empty() {
+                    continue;
+                }
+                blocks.push(TimelineBlock {
+                    block_id: format!("compaction:{}", blocks.len()),
+                    block_order: 0,
+                    kind: TimelineBlockKind::Notice,
+                    state: TimelineBlockState::Sealed,
+                    text: format!("上下文摘要\n{text}"),
+                    tool: None,
+                    reasoning_kind: None,
+                });
+            }
+        }
+    }
+    for (order, block) in blocks.iter_mut().enumerate() {
+        block.block_order = order as u32;
+    }
+    let (turn_state, failure) = turn_outcome(&snapshot.turn);
+    let sealed = turn_state != TimelineTurnState::Running;
+    TimelineTurn {
+        turn_id: turn_id.to_owned(),
+        turn_index: None,
+        created_seq: 0,
+        user_text,
+        sealed,
+        offloaded: false,
+        state: turn_state,
+        failure,
+        rounds: vec![TimelineRound {
+            round_num: 0,
+            sealed,
+            is_final: sealed,
+            blocks,
+        }],
+    }
+}
+
+/// `session.turn` 快照里的 content 引用集合：填充回合后据此排队下载正文。
+pub fn content_ids_from_snapshot(snapshot: &SessionTurnSnapshot) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for entry in &snapshot.timeline {
+        collect_entry_content_ids(entry, &mut ids);
+    }
+    for tool in &snapshot.tools {
+        if let Some(output) = &tool.output {
+            collect_content_id(output, &mut ids);
+        }
+    }
+    ids
 }
 
 // ───────────────────────── 实时事件 ─────────────────────────
@@ -309,6 +453,12 @@ pub fn apply_frame(session: &mut SessionState, frame: &SessionEventFrame) {
             turn_id,
             tool_name,
             text,
+            lines_added,
+            lines_removed,
+            // 4.0.0 新增：`target_files`（内核数出的 apply_patch 目标文件）与
+            // `args_complete`（参数文本已吐完且形状合法）。TUI 当前只做行差
+            // 预览，二者暂不投影；`..` 保证后续再加字段不会把这里打回编译错误。
+            ..
         } => {
             ensure_turn(session, turn_id.as_ref());
             // 累计参数前缀（替换语义）；声明事件尚未到达时先建卡。
@@ -319,6 +469,21 @@ pub fn apply_frame(session: &mut SessionState, frame: &SessionEventFrame) {
                 TimelineToolState::Running,
             );
             update_tool(session, turn_id.as_ref(), tool);
+            // lts 新增：从已到达的参数文本数出来的累计行差估算（替换语义，
+            // 重帧幂等）。`None` = 该工具没有行数概念或估算已冻结——「不知道」
+            // 不得渲染成「零变化」，所以缺一个就不发。终态 `ToolFinished`
+            // 的 `code_delta` 是真 diff 口径，`ToolEstimated` 槽届时让位。
+            if let (Some(added), Some(removed)) = (lines_added, lines_removed) {
+                apply(
+                    session,
+                    turn_id.as_ref(),
+                    TimelineEvent::ToolEstimated {
+                        block_id: call_id.as_str().to_owned(),
+                        lines_added: *added,
+                        lines_removed: *removed,
+                    },
+                );
+            }
         }
         SessionEvent::ToolStateChanged {
             call_id,
@@ -346,8 +511,8 @@ pub fn apply_frame(session: &mut SessionState, frame: &SessionEventFrame) {
                     .flat_map(|round| &round.blocks)
                     .any(|block| block.block_id == call_id.as_str())
                     .then(|| turn.turn_id.clone())
-            }) {
-                if let Some(turn) = session
+            })
+                && let Some(turn) = session
                     .timeline
                     .turns
                     .iter_mut()
@@ -370,7 +535,6 @@ pub fn apply_frame(session: &mut SessionState, frame: &SessionEventFrame) {
                     }
                     session.timeline.bump();
                 }
-            }
         }
         SessionEvent::ToolFinished {
             call_id,
@@ -420,11 +584,10 @@ fn apply_timeline_entry(session: &mut SessionState, entry: &WireEntry) {
             turn_id, content, ..
         } => {
             let text = content_text(content, &session.transcript_content);
-            match turn_opt_str(turn_id) {
-                Some(turn_id) => open_or_fill_turn(session, turn_id.as_ref(), text),
-                // QueueOnly 的排队输入：等派发时以带 turn_id 的新条目落盘，
-                // 这里只收内容引用，不上屏。
-                None => {}
+            // QueueOnly 的排队输入：等派发时以带 turn_id 的新条目落盘，
+            // 这里只收内容引用，不上屏。
+            if let Some(turn_id) = turn_opt_str(turn_id) {
+                open_or_fill_turn(session, turn_id, text);
             }
         }
         WireEntry::AssistantBlock {
@@ -440,13 +603,13 @@ fn apply_timeline_entry(session: &mut SessionState, entry: &WireEntry) {
                 AssistantBlockKind::Answer => TimelineBlockKind::Text,
                 AssistantBlockKind::ToolCall => return,
             };
-            ensure_turn(session, turn_id.as_ref());
+            ensure_turn(session, turn_id);
             apply(
                 session,
-                turn_id.as_ref(),
+                turn_id,
                 TimelineEvent::BlockOpened {
                     block: TimelineBlock {
-                        block_order: block_order(session, turn_id.as_ref(), block_id.as_ref()),
+                        block_order: block_order(session, turn_id, block_id.as_ref()),
                         block_id: block_id.as_ref().to_owned(),
                         kind,
                         state: TimelineBlockState::Sealed,
@@ -461,14 +624,14 @@ fn apply_timeline_entry(session: &mut SessionState, entry: &WireEntry) {
             let Some(turn_id) = turn_opt_str(turn_id) else {
                 return;
             };
-            ensure_turn(session, turn_id.as_ref());
+            ensure_turn(session, turn_id);
             let tool = new_tool(
                 call_id.as_str(),
                 "tool",
                 String::new(),
                 TimelineToolState::Running,
             );
-            ensure_tool_block(session, turn_id.as_ref(), tool, TimelineBlockState::Open);
+            ensure_tool_block(session, turn_id, tool, TimelineBlockState::Open);
         }
         WireEntry::ToolResult {
             call_id, content, ..
@@ -721,17 +884,6 @@ fn tool_failure_from_outcome(outcome: &ToolCallOutcome) -> Option<TimelineFailur
             message: error.message.clone(),
         }),
         _ => None,
-    }
-}
-
-#[allow(dead_code)]
-fn terminal_status_from_outcome(outcome: &ToolCallOutcome) -> Option<ToolTerminalStatus> {
-    match outcome {
-        ToolCallOutcome::Completed => Some(ToolTerminalStatus::Succeeded),
-        ToolCallOutcome::Yielded { .. } => Some(ToolTerminalStatus::Backgrounded),
-        ToolCallOutcome::Failed { .. } => Some(ToolTerminalStatus::Failed),
-        ToolCallOutcome::Cancelled { .. } => Some(ToolTerminalStatus::Cancelled),
-        ToolCallOutcome::Interrupted { .. } => Some(ToolTerminalStatus::Indeterminate),
     }
 }
 
@@ -1128,4 +1280,180 @@ fn apply(session: &mut SessionState, turn_id: &str, event: TimelineEvent) {
 fn _word_list_anchor(kind: ActorKind, error: &ToolError, status: ToolTerminalStatus) -> String {
     let _ = (kind, status);
     error.code.clone()
+}
+
+#[cfg(test)]
+mod tail_paging_tests {
+    use super::*;
+    use crate::app::v2_fixtures;
+    use crate::app::timeline_model::TimelineModel;
+    use qaqh_ringing_contract::fact::{ActorKind, ActorRef, BlockId, InputPurpose, TurnId};
+    use qaqh_ringing_contract::state::{TurnView};
+
+    fn actor() -> ActorRef {
+        ActorRef {
+            kind: ActorKind::User,
+            id: "user".into(),
+            display_name: None,
+        }
+    }
+
+    fn finished_turn(id: &str) -> TurnView {
+        TurnView {
+            turn_id: TurnId::new(id),
+            input_id: None,
+            phase: None,
+            outcome: Some(TurnOutcome::Finished {
+                terminal: TurnTerminal::Completed,
+                usage: None,
+                error: None,
+            }),
+        }
+    }
+
+    /// 尾窗 bootstrap：窗口外回合物化为存根（保留身份与 outcome），窗口内回合
+    /// 照常带正文；`has_more` 打开，编号连续。
+    #[test]
+    fn tail_bootstrap_materializes_stub_turns() {
+        let timeline = vec![
+            WireEntry::Input {
+                block_id: BlockId::new("b-in"),
+                turn_id: Some(TurnId::new("turn-3")),
+                purpose: InputPurpose::TriggerTurn,
+                content: ContentValue::Inline {
+                    text: "hi".into(),
+                },
+                attachments: Vec::new(),
+                images: Vec::new(),
+                inter_agent: None,
+                subagent_terminal: None,
+                actor: actor(),
+            },
+            WireEntry::AssistantBlock {
+                block_id: BlockId::new("b-ans"),
+                turn_id: TurnId::new("turn-3"),
+                ord: 0,
+                block_kind: AssistantBlockKind::Answer,
+                content: ContentValue::Inline { text: "hello".into() },
+                model: "m".into(),
+                usage: None,
+                generated_ms: None,
+                opaque: Vec::new(),
+            },
+        ];
+        let state = qaqh_ringing_contract::SessionState {
+            seq: 10,
+            timeline_from_ord: Some(1),
+            turns: vec![
+                finished_turn("turn-1"),
+                finished_turn("turn-2"),
+                finished_turn("turn-3"),
+            ],
+            timeline,
+            ..Default::default()
+        };
+        let bootstrap = v2_fixtures::bootstrap_with_state("s", "epoch", state);
+        let page = page_from_bootstrap(&bootstrap, &HashMap::new());
+        assert!(page.has_more, "尾窗快照必须置 has_more");
+        assert_eq!(page.total_turns, 3);
+        let stubs: Vec<bool> = page.snapshot.turns.iter().map(|t| t.offloaded).collect();
+        assert_eq!(stubs, vec![true, true, false], "窗口外=存根,窗口内=正文");
+        assert_eq!(page.snapshot.turns[0].user_text, "", "存根不带正文");
+        assert_eq!(page.snapshot.turns[2].user_text, "hi");
+    }
+
+    /// `session.turn` 快照 → 回合正文（Input→user_text、AssistantBlock→块）。
+    #[test]
+    fn turn_from_snapshot_assembles_content() {
+        let snapshot = SessionTurnSnapshot {
+            turn: finished_turn("turn-9"),
+            timeline: vec![
+                WireEntry::Input {
+                    block_id: BlockId::new("b-in"),
+                    turn_id: Some(TurnId::new("turn-9")),
+                    purpose: InputPurpose::TriggerTurn,
+                    content: ContentValue::Inline { text: "旧问题".into() },
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    inter_agent: None,
+                    subagent_terminal: None,
+                    actor: actor(),
+                },
+                WireEntry::AssistantBlock {
+                    block_id: BlockId::new("b-ans"),
+                    turn_id: TurnId::new("turn-9"),
+                    ord: 0,
+                    block_kind: AssistantBlockKind::Answer,
+                    content: ContentValue::Inline { text: "旧答案".into() },
+                    model: "m".into(),
+                    usage: None,
+                    generated_ms: None,
+                    opaque: Vec::new(),
+                },
+            ],
+            tools: Vec::new(),
+        };
+        let turn = turn_from_snapshot(&snapshot, &HashMap::new());
+        assert_eq!(turn.turn_id, "turn-9");
+        assert_eq!(turn.user_text, "旧问题");
+        assert!(!turn.offloaded);
+        assert_eq!(turn.rounds[0].blocks.len(), 1);
+        assert_eq!(turn.rounds[0].blocks[0].text, "旧答案");
+    }
+
+    /// fill_turn：替换存根、保留编号、二次填充幂等拒绝。
+    #[test]
+    fn fill_turn_replaces_stub_once() {
+        let state = qaqh_ringing_contract::SessionState {
+            seq: 10,
+            timeline_from_ord: Some(1),
+            turns: vec![finished_turn("turn-1"), finished_turn("turn-2")],
+            timeline: Vec::new(),
+            ..Default::default()
+        };
+        let bootstrap = v2_fixtures::bootstrap_with_state("s", "epoch", state);
+        let page = page_from_bootstrap(&bootstrap, &HashMap::new());
+        let mut model = TimelineModel::default();
+        model.replace_from_page(&page);
+
+        let filled = TimelineTurn {
+            turn_id: "turn-1".into(),
+            turn_index: None,
+            created_seq: 0,
+            user_text: "旧问题".into(),
+            sealed: true,
+            offloaded: false,
+            state: TimelineTurnState::Completed,
+            failure: None,
+            rounds: Vec::new(),
+        };
+        assert!(model.fill_turn(filled), "存根必须被替换");
+        let turn = model
+            .turns
+            .iter()
+            .find(|turn| turn.turn_id == "turn-1")
+            .expect("turn-1 在模型里");
+        assert_eq!(turn.user_text, "旧问题");
+        assert!(!turn.offloaded);
+        assert_eq!(turn.turn_index, Some(0), "编号沿用存根位置");
+        assert!(
+            !model
+                .turns
+                .iter()
+                .any(|turn| turn.turn_id == "turn-2" && !turn.offloaded),
+            "其它存根不受影响"
+        );
+        let again = TimelineTurn {
+            turn_id: "turn-1".into(),
+            turn_index: None,
+            created_seq: 0,
+            user_text: "重复".into(),
+            sealed: true,
+            offloaded: false,
+            state: TimelineTurnState::Completed,
+            failure: None,
+            rounds: Vec::new(),
+        };
+        assert!(!model.fill_turn(again), "已载入的回合拒绝重填（幂等）");
+    }
 }

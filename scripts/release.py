@@ -29,7 +29,9 @@ def dependencies(root: Path = ROOT) -> dict:
     config = json.loads((root / "release/dependencies.json").read_text(encoding="utf-8"))
     if not re.fullmatch(r"\d+\.\d+\.\d+", config["rust"]):
         raise ValueError("release Rust toolchain must be an exact stable version")
-    for name in ("backend", "ratatui"):
+    # ratatui 不再是 sibling 工作树：它已在 Cargo.toml 里锚 GitHub commit、
+    # 由 Cargo.lock 锁定，构建输入只需校验 backend 与 Rust 工具链。
+    for name in ("backend",):
         entry = config[name]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", entry["repository"]):
             raise ValueError(f"invalid {name} repository")
@@ -51,7 +53,7 @@ def validate_tag(tag: str, expected: str) -> None:
 def export_metadata(root: Path, output: Path) -> None:
     config = dependencies(root)
     lines = [f"rust={config['rust']}", f"version={version(root)}"]
-    for name in ("backend", "ratatui"):
+    for name in ("backend",):
         lines.extend(f"{name}_{key}={value}" for key, value in config[name].items())
     with output.open("a", encoding="utf-8") as file:
         file.write("\n".join(lines) + "\n")
@@ -114,7 +116,7 @@ def package_binary(binary: Path, target: str, tag: str, out: Path, root: Path = 
 
 def verify_dependencies(root: Path) -> None:
     config = dependencies(root)
-    for name, directory in (("backend", "qaqh-backend"), ("ratatui", "ratatui")):
+    for name, directory in (("backend", "qaqh-backend"),):
         checkout = root.parent / directory
         actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
         if actual != config[name]["revision"]:

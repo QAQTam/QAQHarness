@@ -1,5 +1,13 @@
 //! qaqh-tui：QAQ-Harness 的终端前端（V2 Fullscreen；Ringing v2）。
 
+// Windows/MSVC：链接测试二进制时，个别以 /MT 编译的原生依赖与主程序的 /MD
+// 动态 CRT 混链，link.exe 会输出 LNK4098（默认库 LIBCMT 冲突）。这是 Rust 在
+// Windows 上挂预编译 C 库时的常见**非致命告警**：链接器仍会正常选定动态 CRT，
+// release 构建甚至不产生它。rustc 用 `linker_messages` lint 转发这类链接器
+// stdout 告警，这里只屏蔽转发；不动 /NODEFAULTLIB（可能造成未解析符号）。
+// 真正的链接错误（非零退出）仍会让构建失败，不受影响。
+#![cfg_attr(windows, allow(linker_messages))]
+
 mod app;
 mod genui;
 mod local_config;
@@ -73,14 +81,14 @@ fn main() -> Result<()> {
             println!();
             println!("用法:");
             println!("  qaqh-tui            连接本地 daemon 并进入 V2 全屏 TUI");
-            println!("  qaqh-tui resume     直接浏览当前 cwd 下的会话");
+            println!("  qaqh-tui resume     直接浏览当前工作区下的会话");
             println!("  qaqh-tui --no-spawn 不自动拉起 daemon（仅连接已有实例）");
             println!("  qaqh-tui --remote http://<ip>:<port> --token <T>  直连远端 daemon");
             println!("  qaqh-tui doctor     自检：发现/pid 判活/open 握手");
             println!("  qaqh-tui --version  打印版本");
             println!();
             println!(
-                "环境: QAQH_DATA_DIR（数据目录覆盖）、QAQH_BACKEND_ROOT（daemon 拉起候选）、QAQH_DEFAULT_CWD（新建会话默认目录，支持 ~/ 展开）、QAQH_THEME=night|day|terminal|auto"
+                "环境: QAQH_DATA_DIR（数据目录覆盖）、QAQH_BACKEND_ROOT（daemon 拉起候选）、QAQH_DEFAULT_CWD（新建会话默认工作区，支持 ~/ 展开）、QAQH_THEME=night|day|terminal|auto"
             );
             println!(
                 "     QAQH_REMOTE_URL / QAQH_REMOTE_TOKEN / QAQH_REMOTE_TLS_FP（远端直连，等价于 \

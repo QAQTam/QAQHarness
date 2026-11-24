@@ -309,15 +309,26 @@ pub(super) fn draw_fullscreen_agent_inner(
         let has_more = session.timeline.has_more;
         let truncated = session.timeline.truncated_before;
         if (loading || has_more || truncated) && session.pinned_user_turn.is_none() {
-            let label = if loading {
-                " ⋯ 正在加载更早消息… "
+            let label: String = if loading {
+                " ⋯ 正在加载更早消息… ".into()
             } else if has_more {
-                " ↑ 加载更早消息 "
+                // 存根计数让「还有多少没看」可感（尾窗翻页：offloaded = 未载入）。
+                let stubs = session
+                    .timeline
+                    .turns
+                    .iter()
+                    .filter(|turn| turn.offloaded)
+                    .count();
+                if stubs > 0 {
+                    format!(" ↑ 加载更早消息({stubs}) ")
+                } else {
+                    " ↑ 加载更早消息 ".into()
+                }
             } else {
-                " ↑ 更早消息不可用 "
+                " ↑ 更早消息不可用 ".into()
             };
             let enabled = has_more && !loading;
-            ui_fullscreen::draw_load_older(frame, body, view.pointer, theme, label, enabled);
+            ui_fullscreen::draw_load_older(frame, body, view.pointer, theme, &label, enabled);
             if enabled
                 && let Some(rect) = ui_fullscreen::load_older_rect(body)
                 && let Some(region) = anchor_region(
@@ -1322,14 +1333,6 @@ impl TranscriptCaches {
             .unwrap_or_default()
     }
 
-    /// 测试用：某会话缓存的累计重建次数。
-    #[cfg(test)]
-    pub(super) fn render_misses_for_test(&self, session_id: &str) -> usize {
-        self.entries
-            .get(session_id)
-            .map(|cache| cache.render_misses)
-            .unwrap_or(0)
-    }
 }
 
 /// 普通启动的品牌首屏：品牌标识 + 输入框 + 一行状态提示。
@@ -1547,10 +1550,10 @@ fn brand_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
-/// 信息行 + BYOK 引导：cwd · 客户端版本 · 模型；密钥未配置时给一行警告。
+/// 信息行 + BYOK 引导：工作区路径 · 客户端版本 · 模型；密钥未配置时给一行警告。
 ///
-/// config 启动即拉（run_loop 侧 `fetch_config`），拉到前这行只显示 cwd 与
-/// 版本——不猜模型名。
+/// config 启动即拉（run_loop 侧 `fetch_config`），拉到前这行只显示工作区
+/// 路径与版本——不猜模型名。
 fn brand_info_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let dim = Style::new().fg(theme.text.dim);
     let mut segments: Vec<String> = Vec::new();
@@ -1559,24 +1562,18 @@ fn brand_info_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>
         segments.push(abbreviated);
     }
     segments.push(format!("qaqh-tui v{}", env!("CARGO_PKG_VERSION")));
-    if let Some(model) = app
-        .config
-        .as_ref()
-        .map(|config| config.model.as_str())
-        .filter(|model| !model.is_empty())
-    {
-        segments.push(format!("模型 {model}"));
+    // 模型名出自 provider 目录（v3 起 ConfigDto 不再承载端点族字段）。
+    if let Some((provider, model)) = app.provider_catalog.default_selection() {
+        segments.push(format!("模型 {provider}/{model}"));
     }
     let mut lines = vec![centered_line(&segments.join(" · "), width, dim)];
 
-    if app
-        .config
-        .as_ref()
-        .is_some_and(|config| config.api_key.is_empty())
+    if app.provider_catalog_fetched
+        && app.provider_catalog.first_enabled_selection().is_none()
     {
         let warning = Style::new().fg(theme.semantic.warning);
         lines.push(centered_line(
-            "⚠ 尚未配置 API key —— Ctrl+P 打开设置",
+            "⚠ 尚未配置任何 provider/模型 —— Ctrl+P 打开设置",
             width,
             warning,
         ));
@@ -1660,9 +1657,9 @@ mod tests {
         open_turn(&mut app, "long", &"用户长消息\n".repeat(100), 1);
         for (width, height) in [(80, 24), (38, 18), (120, 35)] {
             let mut view = FullscreenView::default();
-            let rendered = render_fullscreen_agent(&app, width, height, &theme, &mut view);
+            let rendered = render_fullscreen_agent(&app, width, height, theme, &mut view);
             let (body, bottom) =
-                fullscreen_layout(&app, Rect::new(0, 0, width, height), &theme, None);
+                fullscreen_layout(&app, Rect::new(0, 0, width, height), theme, None);
             assert_eq!(bottom.y - body.bottom(), 2);
             for row in body.bottom()..bottom.y {
                 assert_eq!(
@@ -1684,7 +1681,7 @@ mod tests {
             }
         }
         for height in 1..10 {
-            let (body, bottom) = fullscreen_layout(&app, Rect::new(0, 0, 25, height), &theme, None);
+            let (body, bottom) = fullscreen_layout(&app, Rect::new(0, 0, 25, height), theme, None);
             assert_eq!(bottom.bottom(), height);
             assert!(body.bottom() <= bottom.y);
         }
@@ -1698,7 +1695,7 @@ mod tests {
         open_turn(&mut app, "mine", "这是刚发送的消息", 2);
         app.sessions.get_mut("layout").unwrap().pinned_user_turn = Some("mine".into());
         let mut view = FullscreenView::default();
-        let before = render_fullscreen_agent(&app, 80, 24, &theme, &mut view);
+        let before = render_fullscreen_agent(&app, 80, 24, theme, &mut view);
         assert!(
             before.lines[0]
                 .spans
@@ -1725,7 +1722,7 @@ mod tests {
             },
         );
         for (width, height) in [(80, 24), (32, 18), (100, 40)] {
-            let rendered = render_fullscreen_agent(&app, width, height, &theme, &mut view);
+            let rendered = render_fullscreen_agent(&app, width, height, theme, &mut view);
             assert!(
                 rendered.lines[0]
                     .spans
@@ -1742,7 +1739,7 @@ mod tests {
         view.scroll_down(&mut app, 3);
         assert!(app.sessions["layout"].pinned_user_turn.is_none());
         app.scroll_bottom();
-        let rendered = render_fullscreen_agent(&app, 80, 24, &theme, &mut view);
+        let rendered = render_fullscreen_agent(&app, 80, 24, theme, &mut view);
         assert!(
             !rendered.lines[0]
                 .spans
@@ -1986,38 +1983,43 @@ mod tests {
         assert!(text.contains("hi"), "用户输入必须可见");
     }
 
-    /// 信息行：模型名跟 config 走；BYOK 密钥未配置时给 Ctrl+P 引导。
+    /// 信息行：模型名跟 provider 目录走；目录为空时给 Ctrl+P 引导。
     #[test]
-    fn brand_info_line_shows_model_and_key_guidance() {
-        use crate::protocol::ConfigDto;
+    fn brand_info_line_shows_model_and_setup_guidance() {
+        use crate::app::session::ProviderCatalog;
         let (mut app, _rx) = App::new_for_test();
 
-        // config 未拉到：只有 cwd / 版本，不猜模型，也没有警告。
+        // 目录未拉到：只有 cwd / 版本，不猜模型，也没有警告。
         let text = brand_text(&app, 100);
         assert!(text.contains("qaqh-tui v"), "版本必须可见：{text}");
         assert!(
-            !text.contains("API key"),
-            "config 未到不得瞎报未配置：{text}"
+            !text.contains("尚未配置"),
+            "目录未到不得瞎报未配置：{text}"
         );
 
-        // 已配置：模型可见，无警告。
-        app.config = Some(ConfigDto {
-            model: "glm-4.6".into(),
-            api_key: "****".into(),
-            ..ConfigDto::default()
-        });
-        let text = brand_text(&app, 100);
-        assert!(text.contains("模型 glm-4.6"), "{text}");
-        assert!(!text.contains("API key"), "{text}");
+        let catalog_with = |default: bool| {
+            serde_json::from_value::<ProviderCatalog>(serde_json::json!({
+                "default_model_selection": default
+                    .then(|| serde_json::json!({"provider_id": "probe", "model_id": "glm-4.6", "options": {}})),
+                "providers": {
+                    "probe": {"name": "Probe", "base_url": "", "wire": "chat", "credential": "api_key",
+                              "models": {"glm-4.6": {"enabled": true}}}
+                }
+            }))
+            .expect("目录 fixture 可解析")
+        };
 
-        // 密钥未配置：首启引导。
-        app.config = Some(ConfigDto {
-            model: "glm-4.6".into(),
-            api_key: String::new(),
-            ..ConfigDto::default()
-        });
+        // 已配置：模型可见，无警告。
+        app.provider_catalog_fetched = true;
+        app.provider_catalog = catalog_with(true);
         let text = brand_text(&app, 100);
-        assert!(text.contains("尚未配置 API key"), "{text}");
+        assert!(text.contains("模型 probe/glm-4.6"), "{text}");
+        assert!(!text.contains("尚未配置"), "{text}");
+
+        // 目录拉到但为空：首启引导。
+        app.provider_catalog = ProviderCatalog::default();
+        let text = brand_text(&app, 100);
+        assert!(text.contains("尚未配置任何 provider/模型"), "{text}");
         assert!(text.contains("Ctrl+P"), "{text}");
     }
 

@@ -144,61 +144,6 @@ fn render_generative_ui_placeholder(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::{ColorSupport, ThemeKind};
-
-    fn theme() -> Theme {
-        Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor)
-    }
-
-    fn text_of(lines: &[Line<'static>]) -> String {
-        lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// 后端默认发的就是 v=0.2 围栏：两种 format 都必须被认出来，且**原文不上屏**。
-    #[test]
-    fn generative_ui_fences_fold_into_a_placeholder() {
-        for info in [
-            "qaqh-ui v=0.2 format=tsx",
-            "qaqh-ui v=0.2 format=jsonl",
-            "QAQH-UI",
-        ] {
-            let lines = render_code_block(
-                "ui.surface(\"main\", { root: \"card\" })\nui.end()",
-                Some(info),
-                70,
-                &theme(),
-            );
-            let text = text_of(&lines);
-            assert!(text.contains("生成式 UI"), "{info} → {text}");
-            assert!(!text.contains("ui.surface"), "DSL 原文不得上屏：{text}");
-            assert!(!text.contains("ui.end"), "DSL 原文不得上屏：{text}");
-        }
-    }
-
-    /// 普通代码块不受影响（尤其 `qaqh-ui2` 这类前缀相似的名字）。
-    #[test]
-    fn ordinary_code_blocks_still_highlight() {
-        let lines = render_code_block("let x = 1;", Some("rust"), 60, &theme());
-        let text = text_of(&lines);
-        assert!(text.contains("let x = 1;"));
-        assert!(!text.contains("生成式 UI"));
-        let near = render_code_block("x", Some("qaqh-ui-extra"), 60, &theme());
-        assert!(!text_of(&near).contains("生成式 UI"), "只认精确的 qaqh-ui");
-    }
-}
-
 /// ```lang 的 info string → 语法。
 ///
 /// 只取第一个 token，其余当参数忽略：GitHub 惯例里 ```rust,no_run、
@@ -299,4 +244,59 @@ fn syntect_style(style: syntect::highlighting::Style, theme: &Theme) -> Style {
         out = out.add_modifier(Modifier::UNDERLINED);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ColorSupport, ThemeKind};
+
+    fn theme() -> Theme {
+        Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor)
+    }
+
+    fn text_of(lines: &[Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// 后端默认发的就是 v=0.2 围栏：两种 format 都必须被认出来，且**原文不上屏**。
+    #[test]
+    fn generative_ui_fences_fold_into_a_placeholder() {
+        for info in [
+            "qaqh-ui v=0.2 format=tsx",
+            "qaqh-ui v=0.2 format=jsonl",
+            "QAQH-UI",
+        ] {
+            let lines = render_code_block(
+                "ui.surface(\"main\", { root: \"card\" })\nui.end()",
+                Some(info),
+                70,
+                &theme(),
+            );
+            let text = text_of(&lines);
+            assert!(text.contains("生成式 UI"), "{info} → {text}");
+            assert!(!text.contains("ui.surface"), "DSL 原文不得上屏：{text}");
+            assert!(!text.contains("ui.end"), "DSL 原文不得上屏：{text}");
+        }
+    }
+
+    /// 普通代码块不受影响（尤其 `qaqh-ui2` 这类前缀相似的名字）。
+    #[test]
+    fn ordinary_code_blocks_still_highlight() {
+        let lines = render_code_block("let x = 1;", Some("rust"), 60, &theme());
+        let text = text_of(&lines);
+        assert!(text.contains("let x = 1;"));
+        assert!(!text.contains("生成式 UI"));
+        let near = render_code_block("x", Some("qaqh-ui-extra"), 60, &theme());
+        assert!(!text_of(&near).contains("生成式 UI"), "只认精确的 qaqh-ui");
+    }
 }

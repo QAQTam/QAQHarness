@@ -114,26 +114,23 @@ pub(crate) fn alt_tab_target(active: usize, tab_count: usize, code: KeyCode) -> 
     }
 }
 
-/// 挂起交互弹窗的路由（优先级 permission > ask > plan，与 modal 绘制优先级一致）。
+/// 挂起交互弹窗的路由（优先级 permission > ask，与 modal 绘制优先级一致）。
+/// lts 交互词表只剩这两类：plan review 交互面已随 backend-v3 拆除。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModalRoute {
     Permission,
     Ask,
-    Plan,
 }
 
-/// 由三个挂起态布尔值决定当前弹窗路由；无挂起交互返回 `None`。
+/// 由两个挂起态布尔值决定当前弹窗路由；无挂起交互返回 `None`。
 pub(crate) fn modal_route(
     has_permission: bool,
     has_ask: bool,
-    has_plan: bool,
 ) -> Option<ModalRoute> {
     if has_permission {
         Some(ModalRoute::Permission)
     } else if has_ask {
         Some(ModalRoute::Ask)
-    } else if has_plan {
-        Some(ModalRoute::Plan)
     } else {
         None
     }
@@ -313,10 +310,9 @@ mod tests {
     }
 
     #[test]
-    fn modal_route_priority_permission_ask_plan() {
-        assert_eq!(modal_route(true, true, true), Some(ModalRoute::Permission));
-        assert_eq!(modal_route(false, true, true), Some(ModalRoute::Ask));
-        assert_eq!(modal_route(false, false, true), Some(ModalRoute::Plan));
-        assert_eq!(modal_route(false, false, false), None);
+    fn modal_route_priority_permission_ask() {
+        assert_eq!(modal_route(true, true), Some(ModalRoute::Permission));
+        assert_eq!(modal_route(false, true), Some(ModalRoute::Ask));
+        assert_eq!(modal_route(false, false), None);
     }
 }

@@ -16,7 +16,7 @@ use crate::app::remote::{RemoteField, RemoteState};
 use crate::app::render_line::edit_window;
 use crate::app::settings::{FieldKind, ROWS, SettingsState};
 use crate::app::timeline_compat::TimelineTurnState;
-use crate::app::{App, Overlay, WorkspaceHit};
+use crate::app::{App, ManagerRow, Overlay, WorkspaceHit, WorkspacePick, WorkspacePickAction};
 use crate::protocol::ConfigDto;
 use crate::theme::Theme;
 use crate::ui::v2::adapter;
@@ -46,7 +46,19 @@ pub fn draw(
         WorkspaceRoute::Sessions {
             selected,
             show_archived,
-        } => draw_sessions(f, app, body, *selected, *show_archived, theme, hit_map),
+            pick,
+        } => draw_sessions(
+            f,
+            app,
+            body,
+            SessionsView {
+                selected: *selected,
+                show_archived: *show_archived,
+                pick: *pick,
+            },
+            theme,
+            hit_map,
+        ),
         // 设置不再走全屏 Workspace：Overlay::Settings 在 terminal::agent::draw
         // 里被拦截成居中卡片（draw_settings_card），不会进入这里。
         WorkspaceRoute::Settings => {}
@@ -208,7 +220,7 @@ fn header_line(route: &WorkspaceRoute, app: &App, theme: &Theme) -> Line<'static
 fn footer_line(route: &WorkspaceRoute, theme: &Theme, back: ButtonVisual) -> Line<'static> {
     let hint = match route {
         WorkspaceRoute::Sessions { .. } => {
-            "↑↓ 选择 · Enter 打开 · n 新建 · x 归档 · u 恢复 · D 删除 · a 归档显示 · c 工作区过滤 · r 刷新"
+            "↑↓ 选择 · Enter 打开 · n 新建 · m 移动归属 · M 迁运行目录 · C 注册工作区 · x 归档 · u 恢复 · D 删除 · a 归档显示 · c 工作区过滤 · r 刷新"
         }
         WorkspaceRoute::Settings => "↑↓ 选择 · Enter 编辑/应用 · ←→ 切换 · s 保存 · r 刷新",
         WorkspaceRoute::Account => "l 登录 · c 取消 · x 登出 · r 刷新 · u 用量 · Esc 关闭",
@@ -268,7 +280,81 @@ fn workspace_visual(app: &App, target: WorkspaceHit, focused: bool) -> ButtonVis
     )
 }
 
+/// Sessions 页的绘制参数（route 字段打包，避免参数列表爆炸）。
+struct SessionsView {
+    selected: usize,
+    show_archived: bool,
+    pick: Option<WorkspacePick>,
+}
+
 fn draw_sessions(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    view: SessionsView,
+    theme: &Theme,
+    hit_map: &mut HitMapBuilder,
+) {
+    match view.pick {
+        Some(pick) => draw_workspace_pick(f, app, area, pick, theme),
+        None => draw_session_list(f, app, area, view.selected, view.show_archived, theme, hit_map),
+    }
+}
+
+/// 工作区选择模式（`m`/`M`）：键盘优先的候选列表，无鼠标命中登记。
+///
+/// 候选序 = 注册表序；`Move` 追加「未分组」行（= detach）。`missing_dir` 的
+/// 工作区在 `SetCwd` 下标灰并标注（决议侧会拒，这里提前给出可读原因）。
+fn draw_workspace_pick(f: &mut Frame, app: &App, area: Rect, pick: WorkspacePick, theme: &Theme) {
+    let height = usize::from(area.height).max(1);
+    let mut lines = Vec::with_capacity(height);
+    let action_label = match pick.action {
+        WorkspacePickAction::Move => "移动到工作区（归属；不改运行目录）",
+        WorkspacePickAction::SetCwd => "迁移运行目录（workspace.set）",
+    };
+    lines.push(Line::from(Span::styled(
+        format!(" {action_label} · ↑↓ 选择 · Enter 确认 · Esc 返回"),
+        Style::new().fg(theme.text.secondary),
+    )));
+    let mut row_index = 0usize;
+    for workspace in &app.workspaces {
+        let is_selected = row_index == pick.selected;
+        row_index += 1;
+        let name = if workspace.title.is_empty() {
+            crate::app::truncate_str(&workspace.path, 30)
+        } else {
+            workspace.title.clone()
+        };
+        let missing = if workspace.missing_dir { " ⚠ 目录缺失" } else { "" };
+        let marker = if is_selected { "▶" } else { " " };
+        let disabled = pick.action == WorkspacePickAction::SetCwd && workspace.missing_dir;
+        lines.push(Line::from(Span::styled(
+            format!(" {marker} {name}{missing}"),
+            Style::new().fg(if disabled {
+                theme.text.muted
+            } else if is_selected {
+                theme.text.primary
+            } else {
+                theme.text.secondary
+            }),
+        )));
+    }
+    if pick.action == WorkspacePickAction::Move {
+        let is_selected = row_index == pick.selected;
+        let marker = if is_selected { "▶" } else { " " };
+        lines.push(Line::from(Span::styled(
+            format!(" {marker} 未分组（移出工作区）"),
+            Style::new().fg(if is_selected {
+                theme.text.primary
+            } else {
+                theme.text.secondary
+            }),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_session_list(
     f: &mut Frame,
     app: &App,
     area: Rect,
@@ -277,13 +363,13 @@ fn draw_sessions(
     theme: &Theme,
     hit_map: &mut HitMapBuilder,
 ) {
-    let indices = app.filtered_sessions(show_archived);
-    let entries: Vec<_> = indices
-        .iter()
-        .filter_map(|index| app.session_list_cache.get(*index))
-        .collect();
+    let rows = app.manager_rows(show_archived);
     let height = usize::from(area.height).max(1);
-    let (start, selected) = session_list_window(app, area.height, selected, show_archived);
+    let (start, selected) = if app.session_list_at.is_none() {
+        (0, 0)
+    } else {
+        list_window(rows.len(), area.height, selected)
+    };
 
     let mut lines = Vec::with_capacity(height);
     if app.session_list_at.is_none() {
@@ -291,97 +377,144 @@ fn draw_sessions(
             " 加载中…",
             Style::new().fg(theme.text.dim),
         )));
-    } else if entries.is_empty() {
+    } else if rows.is_empty() {
         lines.push(Line::from(Span::styled(
             " 暂无会话 · n 新建",
             Style::new().fg(theme.text.dim),
         )));
     } else {
         let width = usize::from(area.width);
-        let show_ws_col = width >= 60;
+        // 分组模式下组头已带目录语境，行内不再重复 [目录名] 列；平面列表
+        //（注册表为空）保留它，避免丢失工作区线索。
+        let grouped = !app.workspaces.is_empty();
+        let show_ws_col = !grouped && width >= 60;
         let ws_width = if show_ws_col { 14 } else { 0 };
-        for (index, meta) in entries.iter().enumerate().skip(start).take(height) {
+        for (index, row) in rows.iter().enumerate().skip(start).take(height) {
             let is_selected = index == selected;
-            let title_width = width.saturating_sub(38 + ws_width).max(12);
-            let title = fit_width(&meta.meta.display_title(), title_width);
-            let updated = chrono::DateTime::from_timestamp_millis(meta.meta.updated_at as i64)
-                .map(|time| {
-                    time.with_timezone(&chrono::Local)
-                        .format("%m-%d %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let marker = if is_selected { "▶" } else { " " };
-            let open = if app.tabs.contains(&meta.meta.session_id) {
-                "▣"
-            } else if meta.meta.archived {
-                "▤"
-            } else {
-                " "
-            };
-            let activity = app
-                .activity_cache
-                .get(&meta.meta.session_id)
-                .map(|value| format!("{value:?}"))
-                .unwrap_or_default();
-            let mut spans = vec![Span::styled(
-                format!(" {marker} {open} "),
-                Style::new().fg(if open != " " {
-                    theme.accent.assistant
-                } else {
-                    theme.text.dim
-                }),
-            )];
-            if show_ws_col {
-                let ws_name = meta
-                    .meta
-                    .cwd
-                    .as_deref()
-                    .and_then(|cwd| {
-                        let trimmed = cwd.trim_end_matches(['/', '\\']);
-                        std::path::Path::new(trimmed)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .filter(|s| !s.is_empty())
-                    })
-                    .unwrap_or_else(|| "未分组".to_string());
-                let ws_tag = format!("[{}] ", fit_width(&ws_name, ws_width.saturating_sub(3)));
-                spans.push(Span::styled(
-                    pad_width(&ws_tag, ws_width),
-                    Style::new().fg(theme.semantic.path),
-                ));
+            match *row {
+                ManagerRow::Group { workspace } => {
+                    let (label, missing) = match workspace.map(|i| &app.workspaces[i]) {
+                        Some(workspace) => {
+                            let name = if workspace.title.is_empty() {
+                                crate::app::truncate_str(&workspace.path, 24)
+                            } else {
+                                workspace.title.clone()
+                            };
+                            let count = workspace.session_ids.len();
+                            let missing = if workspace.missing_dir { " ⚠" } else { "" };
+                            (format!("{name} · {count} 个会话{missing}"), workspace.missing_dir)
+                        }
+                        None => ("未分组".to_string(), false),
+                    };
+                    let marker = if is_selected { "▾" } else { " " };
+                    let line = Line::from(Span::styled(
+                        format!(" {marker} ── {label}"),
+                        Style::new().fg(if missing {
+                            theme.semantic.warning
+                        } else {
+                            theme.text.dim
+                        })
+                        .add_modifier(Modifier::BOLD),
+                    ));
+                    register_workspace_region(
+                        hit_map,
+                        row_rect(area, index.saturating_sub(start)),
+                        area,
+                        WorkspaceHit::GroupRow(index),
+                        z::WORKSPACE_ROW,
+                        &line,
+                    );
+                    lines.push(line);
+                }
+                ManagerRow::Session { list_index } => {
+                    let Some(meta) = app.session_list_cache.get(list_index) else {
+                        continue;
+                    };
+                    let title_width = width.saturating_sub(38 + ws_width).max(12);
+                    let title = fit_width(&meta.meta.display_title(), title_width);
+                    let updated =
+                        chrono::DateTime::from_timestamp_millis(meta.meta.updated_at as i64)
+                            .map(|time| {
+                                time.with_timezone(&chrono::Local)
+                                    .format("%m-%d %H:%M")
+                                    .to_string()
+                            })
+                            .unwrap_or_default();
+                    let marker = if is_selected { "▶" } else { " " };
+                    let open = if app.tabs.contains(&meta.meta.session_id) {
+                        "▣"
+                    } else if meta.meta.archived {
+                        "▤"
+                    } else {
+                        " "
+                    };
+                    let activity = app
+                        .activity_cache
+                        .get(&meta.meta.session_id)
+                        .map(|value| format!("{value:?}"))
+                        .unwrap_or_default();
+                    let mut spans = vec![Span::styled(
+                        format!(" {marker} {open} "),
+                        Style::new().fg(if open != " " {
+                            theme.accent.assistant
+                        } else {
+                            theme.text.dim
+                        }),
+                    )];
+                    if show_ws_col {
+                        let ws_name = meta
+                            .meta
+                            .cwd
+                            .as_deref()
+                            .and_then(|cwd| {
+                                let trimmed = cwd.trim_end_matches(['/', '\\']);
+                                std::path::Path::new(trimmed)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or_else(|| "未分组".to_string());
+                        let ws_tag =
+                            format!("[{}] ", fit_width(&ws_name, ws_width.saturating_sub(3)));
+                        spans.push(Span::styled(
+                            pad_width(&ws_tag, ws_width),
+                            Style::new().fg(theme.semantic.path),
+                        ));
+                    }
+                    spans.push(Span::styled(
+                        pad_width(&title, title_width),
+                        Style::new().fg(theme.text.primary),
+                    ));
+                    spans.push(Span::styled(
+                        format!("  {}", pad_width(&fit_width(&activity, 12), 12)),
+                        Style::new().fg(theme.text.dim),
+                    ));
+                    spans.push(Span::styled(
+                        format!(" {updated}"),
+                        Style::new().fg(theme.text.muted),
+                    ));
+                    spans.push(Span::styled(
+                        format!("  #{}", meta.meta.session_id),
+                        Style::new().fg(theme.text.dim),
+                    ));
+                    let line = Line::from(spans);
+                    let visual =
+                        workspace_visual(app, WorkspaceHit::SessionRow(index), is_selected);
+                    let line = line
+                        .patch_style(visual.surface_style(theme, theme.chrome.selection))
+                        .patch_style(Style::new().fg(theme.text.primary));
+                    // 第 `index` 个可见行画在 body 的第 `index - start` 行。
+                    register_workspace_region(
+                        hit_map,
+                        row_rect(area, index.saturating_sub(start)),
+                        area,
+                        WorkspaceHit::SessionRow(index),
+                        z::WORKSPACE_ROW,
+                        &line,
+                    );
+                    lines.push(line);
+                }
             }
-            spans.push(Span::styled(
-                pad_width(&title, title_width),
-                Style::new().fg(theme.text.primary),
-            ));
-            spans.push(Span::styled(
-                format!("  {}", pad_width(&fit_width(&activity, 12), 12)),
-                Style::new().fg(theme.text.dim),
-            ));
-            spans.push(Span::styled(
-                format!(" {updated}"),
-                Style::new().fg(theme.text.muted),
-            ));
-            spans.push(Span::styled(
-                format!("  #{}", meta.meta.session_id),
-                Style::new().fg(theme.text.dim),
-            ));
-            let line = Line::from(spans);
-            let visual = workspace_visual(app, WorkspaceHit::SessionRow(index), is_selected);
-            let line = line
-                .patch_style(visual.surface_style(theme, theme.chrome.selection))
-                .patch_style(Style::new().fg(theme.text.primary));
-            // 第 `index` 个会话画在 body 的第 `index - start` 行，登记用的就是这一行。
-            register_workspace_region(
-                hit_map,
-                row_rect(area, index.saturating_sub(start)),
-                area,
-                WorkspaceHit::SessionRow(index),
-                z::WORKSPACE_ROW,
-                &line,
-            );
-            lines.push(line);
         }
     }
     f.render_widget(Paragraph::new(lines), area);
@@ -397,19 +530,6 @@ fn list_window(count: usize, height: u16, selected: usize) -> (usize, usize) {
         .saturating_sub(height.saturating_sub(1) / 2)
         .min(count.saturating_sub(height));
     (start, selected)
-}
-
-fn session_list_window(
-    app: &App,
-    height: u16,
-    selected: usize,
-    show_archived: bool,
-) -> (usize, usize) {
-    if app.session_list_at.is_none() {
-        return (0, 0);
-    }
-    let count = app.filtered_sessions(show_archived).len();
-    list_window(count, height, selected)
 }
 
 /// `/history`：按回合浏览当前会话。
@@ -1091,9 +1211,13 @@ fn account_lines(
     if !models.is_empty() {
         section(&mut lines, "可用模型（点击切换）");
         let cur_model = app
-            .config
-            .as_ref()
-            .map(|c| c.model.as_str())
+            .active_session()
+            .and_then(|s| s.display_model())
+            .or_else(|| {
+                app.provider_catalog
+                    .default_selection()
+                    .map(|(_, model_id)| model_id)
+            })
             .unwrap_or_default();
         for (index, opt) in models.iter().enumerate() {
             let is_active = cur_model == opt.value;
@@ -1790,7 +1914,9 @@ fn draw_team_roster(
     for (index, agent) in visible {
         let focused = index == selected;
         let visual = workspace_visual(app, WorkspaceHit::SubagentRow(index), focused);
-        let role = agent.role.as_deref().unwrap_or("-");
+        // 后端 v4.2 删掉了快照里的 `role`（ADR-0033：身份以 agent_path 为权威，
+        // 展示名走 nickname）。列位保留，角色名取路径末段，取不到时给 "-"。
+        let role = agent.agent_path.name().unwrap_or("-");
         let nickname = agent.nickname.as_deref().unwrap_or("-");
         let status = crate::app::team::status_label(agent.status);
         let residency = crate::app::team::residency_label(agent.residency);
@@ -1867,8 +1993,8 @@ fn draw_team_inbox(f: &mut Frame, team: &crate::app::team::TeamState, area: Rect
                 Span::styled(
                     format!(
                         " {} → {}",
-                        message.author.as_str(),
-                        message.recipient.as_str()
+                        crate::app::team::actor_label(&message.author),
+                        crate::app::team::actor_label(&message.recipient)
                     ),
                     Style::new().fg(theme.text.primary),
                 ),
@@ -2472,8 +2598,9 @@ mod tests {
             "unread_messages": [
                 {
                     "message_id": "msg-1",
-                    "author": "/root",
-                    "recipient": "/root/reviewer",
+                    // ADR-0019：署名是 adjacently-tagged InterAgentActor。
+                    "author": {"kind": "path", "data": "/root"},
+                    "recipient": {"kind": "path", "data": "/root/reviewer"},
                     "task_id": "task-1",
                     "delivery": "steer",
                     "created_at_ms": 1
@@ -2534,6 +2661,7 @@ mod tests {
         let route = WorkspaceRoute::Sessions {
             selected: 5,
             show_archived: false,
+            pick: None,
         };
         let (map, backend) = draw_workspace_to_map(&app, &route, 100, 5);
         assert_anchors_non_empty(&backend, &map);
@@ -2614,7 +2742,7 @@ mod tests {
             "设置卡片帧必须通过 strict 探针：{:?}",
             probe.err()
         );
-        assert_anchors_non_empty(&terminal.backend(), &map);
+        assert_anchors_non_empty(terminal.backend(), &map);
 
         assert_region_reachable(&map, &WorkspaceHit::SettingsRow(0));
 
@@ -2751,6 +2879,7 @@ mod tests {
         let route = WorkspaceRoute::Sessions {
             selected: 0,
             show_archived: false,
+            pick: None,
         };
         let theme = theme();
         let mut terminal = Terminal::new(TestBackend::new(100, 8)).expect("terminal");

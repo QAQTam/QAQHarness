@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use qaqh_ringing_contract::fact::ActivityState;
+use qaqh_ringing_contract::fact::InterAgentActor;
 use qaqh_ringing_contract::fact::InterAgentDelivery as Delivery;
 use qaqh_ringing_contract::team::{
     TeamAgentResidency as Residency, TeamAgentSnapshot as Agent, TeamAgentStatus as Status,
@@ -177,6 +178,8 @@ pub fn status_label(status: Status) -> &'static str {
     match status {
         Status::PendingInit => "pending",
         Status::Running => "running",
+        // ADR-0033：投影说真话，无活动回合不再被洗成 running，Idle 是独立终态外的真状态。
+        Status::Idle => "idle",
         Status::WaitingUser => "waiting_user",
         Status::Interrupted => "interrupted",
         Status::Completed => "completed",
@@ -200,6 +203,15 @@ pub fn delivery_label(delivery: Delivery) -> &'static str {
         Delivery::Interrupt => "interrupt",
         Delivery::Steer => "steer",
         Delivery::Interject => "interject",
+    }
+}
+
+/// ADR-0019：inter-agent 署名是 `Path`/`Session` union，`as_str` 已从枚举上
+/// 退役。两种内层新类型各自提供 `as_str`，按变体直读即可（无分配）。
+pub fn actor_label(actor: &InterAgentActor) -> &str {
+    match actor {
+        InterAgentActor::Path(path) => path.as_str(),
+        InterAgentActor::Session(session) => session.as_str(),
     }
 }
 
@@ -468,8 +480,10 @@ mod tests {
             "unread_messages": [
                 {
                     "message_id": "msg-1",
-                    "author": "/root",
-                    "recipient": "/root/reviewer",
+                    // ADR-0019：署名是 adjacently-tagged InterAgentActor，
+                    // 不再是裸字符串（同根 path / 跨根 session）。
+                    "author": {"kind": "path", "data": "/root"},
+                    "recipient": {"kind": "path", "data": "/root/reviewer"},
                     "task_id": "task-1",
                     "delivery": "steer",
                     "created_at_ms": 1
@@ -482,11 +496,6 @@ mod tests {
     }
 
     #[test]
-        #[test]
-        #[test]
-        #[test]
-        #[test]
-        #[test]
     fn roster_prefix_filter_and_mentions_exclude_root() {
         let mut state = TeamState::default();
         state.replace_from_snapshot(snapshot());

@@ -26,7 +26,7 @@ pub const SLASH_COMMANDS: &[SlashDef] = &[
     SlashDef {
         name: "new",
         desc: "新建会话",
-        hint: "/new [cwd]  在指定目录新建会话（cwd 为绝对路径，留空则按 环境变量>启动目录>当前会话 回退）",
+        hint: "/new [工作区路径]  在指定工作区新建会话（绝对路径，留空则按 环境变量>启动目录 回退）",
         surface: SlashSurface::Inline,
     },
     SlashDef {
@@ -113,11 +113,6 @@ pub enum SlashCmd {
         path: Option<String>,
     },
     Unknown(String),
-}
-
-#[allow(dead_code)]
-pub fn is_slash(input: &str) -> bool {
-    input.starts_with('/')
 }
 
 /// 解析 slash 输入。要求 input 已经 trim 且以 '/' 开头。
