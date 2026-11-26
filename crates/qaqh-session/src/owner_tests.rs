@@ -1214,6 +1214,9 @@ mod tests {
             origin_call_id: ToolCallId::new("C1"),
             state: ExecSessionState::Running,
             tty: false,
+                // pipe 会话(tty=false)没有终端几何 → None。
+                cols: None,
+                rows: None,
             command: "flood".into(),
             cwd: None,
             started_at_ms: 0,

@@ -358,6 +358,18 @@ pub struct ExecSessionView {
     pub state: ExecSessionState,
     pub tty: bool,
     pub command: String,
+    /// 产出这段输出时 PTY 的**真实列数**(ADR-0028 D6 修订)。exec 的 UI 面保持原样
+    /// ANSI,渲染层必须按这个数构造网格,否则超范围的 CUP 定位会被钳到网格边上——
+    /// 这就是"两套坐标系各算各的"那类损坏。
+    ///
+    /// `None` = 这段流不是从终端来的:pipe(`tty=false`)会话、Windows sbx-win 旁路
+    /// (三个临时文件),以及 schema ≤13 的存量行。消费方对 `None` 只能回落自己的
+    /// 历史口径,不得凭猜测 resize。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    /// 同上,行数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub started_at_ms: i64,

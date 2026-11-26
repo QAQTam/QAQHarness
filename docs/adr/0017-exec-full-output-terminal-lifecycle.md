@@ -75,7 +75,9 @@
     追加进 `output_preview`（`appendUtf8Tail(..., 16*1024)`），offset 去重，缺口累计
     `stream_dropped_bytes`，**其余全丢**。
 12. **终端渲染**：`tools/ReadOnlyTerminal.tsx` xterm 80×24（L8-9，与后端 PTY cols:80/rows:24
-    一致）、scrollback 1000（L197）、`disableStdin`（L193）、`convertEol=!tty`；按 offset 增量写
+    一致。2026-11-26 修订：exec 口径 80 → 180，且不再靠"两边同写一个字面量"对齐——
+    几何改由 `ExecSessionView.cols/rows` 随会话携带，缺省回落只服务存量记录，
+    见 ADR-0028 D6）、scrollback 1000（L197）、`disableStdin`（L193）、`convertEol=!tty`；按 offset 增量写
     （`stream {startOffset,endOffset,data,offsetEncoding:"utf8"}`），落后窗口即 reset+rehydrate；
     终态快照（live→false）整体替换为全文。
 13. **正文选择**：`tools/presentation.ts` `execSessionContent`（L169-179）运行中读 preview，

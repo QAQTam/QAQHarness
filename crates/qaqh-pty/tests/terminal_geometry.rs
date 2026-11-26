@@ -2,7 +2,8 @@
 //!
 //! 回归锚（ADR-0028 D6）：
 //! 1. `SessionSpec::cols/rows` 必须真的进内核尺寸 —— 否则用户 shell 面(切片 2)
-//!    拿不到自己请求的几何,而 agent exec 面那个硬编码 80×24 会被误当成"可改的默认";
+//!    拿不到自己请求的几何,而 agent exec 面那个 `DEFAULT_COLS×DEFAULT_ROWS` 常量
+//!    (现 180×24)会被误当成"可改的默认";
 //! 2. `resize` 必须被内核记账并可读回(两平台的读回都问的是 master,装不出来);
 //! 3. 退化尺寸当场拒,不交给 OS 去猜(宪法 5)。
 use qaqh_pty::{SessionSpec, spawn_pty};
@@ -43,7 +44,7 @@ fn spec_geometry_is_honoured_and_resize_roundtrips_through_the_master() {
     assert_eq!(
         session.terminal_size().expect("read initial size"),
         (90, 30),
-        "spawn 尺寸必须等于 spec.cols/rows,而不是硬编码的 80×24"
+        "spawn 尺寸必须等于 spec.cols/rows,而不是库默认的 180×24"
     );
 
     session.resize(132, 44).expect("resize");

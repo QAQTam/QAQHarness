@@ -13,6 +13,11 @@
 //! 列一条链)整体废除,改数据驱动 `run_upgrade_step`——旧阶梯实测缺
 //! `upgrade_10_to_11` 步进且无 `Some(10)` 分支,会把 v5~v8 库存成 11 却
 //! 缺 `team_mode` 列、把 v10 库直接判死。
+//! schema 14: `exec_sessions` 增加 `pty_cols`/`pty_rows`——exec PTY 几何随会话
+//! 落库(ADR-0028 D6 修订,口径 80 → 180)。exec 的 UI 面保持原样 ANSI,渲染层
+//! 必须按产出时的列数构造网格,所以这个数与 `tty` 一样是会话事实,不是显示参数。
+//! NULL 有两种真语义:该会话不是从终端来的(pipe / sbx-win 旁路),或它是 14 以前
+//! 的存量行——后者消费方回落老口径 80×24,不回填假数据。
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
@@ -20,7 +25,7 @@ use super::DbError;
 use super::sidecar::{self, IngestionReport};
 use super::store::now_ms;
 
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// 允许就地升级的最低存量版本;更低的库直接报错。
 const MIN_SUPPORTED_SCHEMA: u32 = 5;
@@ -116,6 +121,8 @@ CREATE TABLE exec_sessions (
     origin_call_id        TEXT,
     epoch                 INTEGER NOT NULL DEFAULT 0,
     tty                   INTEGER NOT NULL DEFAULT 0,
+    pty_cols              INTEGER,
+    pty_rows              INTEGER,
     command               TEXT NOT NULL DEFAULT '',
     cwd                   TEXT,
     state_json            TEXT NOT NULL,
@@ -409,6 +416,7 @@ fn run_upgrade_step(
             sidecar::ingest_legacy_sidecar_files(tx, data_dir)
         }
         12 => upgrade_12_to_13(tx).map(|()| IngestionReport::default()),
+        13 => upgrade_13_to_14(tx).map(|()| IngestionReport::default()),
         other => Err(DbError::SchemaTooOld {
             found: other,
             supported: SCHEMA_VERSION,
@@ -466,6 +474,42 @@ fn upgrade_12_to_13(tx: &Transaction<'_>) -> Result<(), DbError> {
         if present == 0 {
             tx.execute_batch(&format!("ALTER TABLE tool_calls ADD COLUMN {column} TEXT;"))
                 .map_err(|error| DbError::Corrupt(format!("upgrade 12→13 ddl {column}: {error}")))?;
+        }
+    }
+    Ok(())
+}
+
+/// schema 13 → 14:exec 会话终端几何两列,纯增量、存量行不回填(NULL = 老口径,
+/// 由消费方按 `tty` 回落渲染)。pragma 幂等守卫同 12→13——旧代库可能已经过
+/// 别的步进建表,重复执行不炸。
+fn upgrade_13_to_14(tx: &Transaction<'_>) -> Result<(), DbError> {
+    // 与 9→10 的 team 表同一纪律:存量/夹具库可能压根还没有 exec_sessions
+    // (schema 6 才建表,但手工钉版本位的库不保证形态)。缺表当场跳过——本步进
+    // 的职责是"有这张表时两列必须在",不在这里凭空建表;真库里表由 5→6 或
+    // DDL_BASE 建出,两条路都过得到这里。
+    let has_table: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'exec_sessions'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| DbError::Corrupt(format!("upgrade 13→14 inspect table: {error}")))?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    for column in ["pty_cols", "pty_rows"] {
+        let present: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('exec_sessions') WHERE name = ?1",
+                [column],
+                |row| row.get(0),
+            )
+            .map_err(|error| DbError::Corrupt(format!("upgrade 13→14 inspect {column}: {error}")))?;
+        if present == 0 {
+            tx.execute_batch(&format!(
+                "ALTER TABLE exec_sessions ADD COLUMN {column} INTEGER;"
+            ))
+            .map_err(|error| DbError::Corrupt(format!("upgrade 13→14 ddl {column}: {error}")))?;
         }
     }
     Ok(())

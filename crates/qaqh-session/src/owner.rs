@@ -2043,6 +2043,8 @@ fn exec_session_row_from_view(
         origin_turn_id: Some(session.origin_turn_id.as_ref().to_string()),
         origin_call_id: Some(session.origin_call_id.as_ref().to_string()),
         tty: session.tty,
+        pty_cols: session.cols,
+        pty_rows: session.rows,
         command: session.command.clone(),
         cwd: session.cwd.clone(),
         state_json: serde_json::to_string(&session.state)
@@ -2087,6 +2089,8 @@ fn exec_session_view_from_row(row: &store::ExecSessionRow) -> Result<ExecSession
         origin_call_id: ToolCallId::new(row.origin_call_id.clone().unwrap_or_default()),
         state,
         tty: row.tty,
+        cols: row.pty_cols,
+        rows: row.pty_rows,
         command: row.command.clone(),
         cwd: row.cwd.clone(),
         started_at_ms: row.started_at_ms,
