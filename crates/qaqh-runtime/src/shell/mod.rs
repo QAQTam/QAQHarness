@@ -7,7 +7,7 @@
 //! | owner | `session_id`（会话 close/delete 连带杀，`service.rs:252-266`） | `instance_key`（device 稳定身份；会话 close **不该**牵连用户终端） |
 //! | 字节去向 | `capture.rs` → DB append-only 日志 + `TimelineEntry` → 模型上下文 | 只进内存有界环 + `broadcast`；**永不**进 timeline/DB/上下文 |
 //! | 视图 | 模型侧要 ANSI 剥净 + ConPTY 重排合行（`clean_pty_model_text`） | 原始字节，**绕开 reflower**（D6：模型侧判据「CUP 列参数 == 终端列数」只属于那边） |
-//! | 尺寸 | 硬编码 80×24 | UI 测量 + 活 resize（切片 1 的 `SpawnedSession::resize`） |
+//! | 尺寸 | 常量 180×24（`qaqh_pty::DEFAULT_COLS/ROWS`），从不 resize | UI 测量 + 活 resize（切片 1 的 `SpawnedSession::resize`） |
 //! | 谁能量 | agent tool（`exec_command`/`write_stdin`） | 只有配对客户端；**不注册任何 agent tool**，所以 LLM 既看不到也打不进（D2） |
 //!
 //! 断联不 kill：与 `ExecStopReason`（`Interrupt|Terminate|TurnCancel|Timeout|

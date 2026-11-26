@@ -228,7 +228,7 @@ async fn shell_stream_open_type_resize_second_viewer_then_close() {
     assert_eq!(
         (view["cols"].as_u64(), view["rows"].as_u64()),
         (Some(110), Some(30)),
-        "open 的尺寸必须来自请求（D6：不是 exec 面那套硬编码 80×24）: {view}"
+        "open 的尺寸必须来自请求（D6：不是 exec 面那套 `DEFAULT_COLS` 常量口径）: {view}"
     );
 
     let uri = qaqh_ringing::shell_stream_path(&shell_id);

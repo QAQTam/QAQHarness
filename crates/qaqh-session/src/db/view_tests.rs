@@ -506,7 +506,10 @@ mod tests {
                     session_id: "SES-CONTENT".into(),
                     origin_turn_id: Some("turn-1".into()),
                     origin_call_id: Some("call-1".into()),
-                    tty: false,
+                    tty: true,
+                    // 终端几何与会话同生死:写入侧落库、重放侧不得被覆写(ADR-0028 D6)。
+                    pty_cols: Some(180),
+                    pty_rows: Some(24),
                     command: "echo body".into(),
                     cwd: None,
                     state_json: "{\"kind\":\"running\"}".into(),
@@ -542,6 +545,11 @@ mod tests {
             assert!(store::get_session_content(conn, "SES-CONTENT", &expected)?.is_some());
             let row = store::exec_session_by_id(conn, "execs-1")?.expect("settled row");
             assert_eq!(row.output_content_id.as_deref(), Some(expected.as_str()));
+            assert_eq!(
+                (row.pty_cols, row.pty_rows),
+                (Some(180), Some(24)),
+                "settle 重放不得擦掉出身几何"
+            );
             Ok::<(), crate::db::DbError>(())
         })
         .expect("exec settle round trip");

@@ -1241,6 +1241,11 @@ pub struct ExecSessionRow {
     pub origin_turn_id: Option<String>,
     pub origin_call_id: Option<String>,
     pub tty: bool,
+    /// 产出这段输出时的终端列数。NULL = pipe/sbx-win 旁路会话(无终端几何)或
+    /// schema ≤13 的存量行(老口径 80,由消费方回落)。与会话同生死,不随读写迁移变化。
+    pub pty_cols: Option<u16>,
+    /// 同上,行数。
+    pub pty_rows: Option<u16>,
     pub command: String,
     pub cwd: Option<String>,
     /// 契约 `ExecSessionState` 的 serde 形式。
@@ -1363,8 +1368,10 @@ pub fn upsert_exec_session(conn: &mut Connection, row: &ExecSessionRow) -> rusql
             (exec_session_id, session_id, origin_turn_id, origin_call_id, tty, command, cwd,
              state_json, state_kind, started_at_ms, finished_at_ms, next_offset,
              output_complete, capture_omitted_bytes, stream_dropped_bytes,
-             output_content_id, output_preview, preview_start_offset, updated_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             output_content_id, output_preview, preview_start_offset, updated_at_ms,
+             pty_cols, pty_rows)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                 ?20, ?21)
          ON CONFLICT(exec_session_id) DO UPDATE SET
             state_json = excluded.state_json,
             state_kind = excluded.state_kind,
@@ -1377,6 +1384,8 @@ pub fn upsert_exec_session(conn: &mut Connection, row: &ExecSessionRow) -> rusql
             output_preview = excluded.output_preview,
             preview_start_offset = excluded.preview_start_offset,
             updated_at_ms = excluded.updated_at_ms",
+        // 几何不入 DO UPDATE:settle 后的重放会带 NULL 终态摘要,覆写下去就是把
+        // 会话创建时明明存在过的事实擦掉。它是会话的出身,不是可推进的状态。
         params![
             row.exec_session_id,
             row.session_id,
@@ -1397,6 +1406,8 @@ pub fn upsert_exec_session(conn: &mut Connection, row: &ExecSessionRow) -> rusql
             row.output_preview,
             row.preview_start_offset as i64,
             now_ms(),
+            row.pty_cols.map(i64::from),
+            row.pty_rows.map(i64::from),
         ],
     )?;
     Ok(())
@@ -1475,14 +1486,16 @@ pub fn exec_sessions_for_bootstrap(
         "SELECT exec_session_id, session_id, origin_turn_id, origin_call_id, tty, command, cwd,
                 state_json, state_kind, started_at_ms, finished_at_ms, next_offset,
                 output_complete, capture_omitted_bytes, stream_dropped_bytes,
-                output_content_id, output_preview, preview_start_offset
+                output_content_id, output_preview, preview_start_offset,
+                pty_cols, pty_rows
          FROM exec_sessions
          WHERE session_id = ?1 AND state_kind != 'finished'
          UNION ALL
          SELECT exec_session_id, session_id, origin_turn_id, origin_call_id, tty, command, cwd,
                 state_json, state_kind, started_at_ms, finished_at_ms, next_offset,
                 output_complete, capture_omitted_bytes, stream_dropped_bytes,
-                output_content_id, output_preview, preview_start_offset
+                output_content_id, output_preview, preview_start_offset,
+                pty_cols, pty_rows
          FROM exec_sessions
          WHERE session_id = ?1 AND state_kind = 'finished'
          ORDER BY started_at_ms DESC LIMIT 32"
@@ -1499,7 +1512,8 @@ pub fn exec_session_by_id(
         "SELECT exec_session_id, session_id, origin_turn_id, origin_call_id, tty, command, cwd,
                 state_json, state_kind, started_at_ms, finished_at_ms, next_offset,
                 output_complete, capture_omitted_bytes, stream_dropped_bytes,
-                output_content_id, output_preview, preview_start_offset
+                output_content_id, output_preview, preview_start_offset,
+                pty_cols, pty_rows
          FROM exec_sessions WHERE exec_session_id = ?1";
     Ok(read_exec_sessions_sql(conn, sql, exec_session_id)?
         .into_iter()
@@ -1532,6 +1546,8 @@ fn read_exec_sessions_sql(
             output_content_id: row.get(15)?,
             output_preview: row.get(16)?,
             preview_start_offset: row.get::<_, i64>(17)?.max(0) as u64,
+            pty_cols: row.get::<_, Option<i64>>(18)?.map(|value| value.max(0) as u16),
+            pty_rows: row.get::<_, Option<i64>>(19)?.map(|value| value.max(0) as u16),
         })
     })?;
     rows.collect()
