@@ -102,7 +102,6 @@ pub struct SessionLoop {
     last_activity_ms: AtomicU64,
     /// MCP 动态层投影代数游标:0 = 本会话尚未播种(manager 构造即第 1 代,
     /// 首轮必拉到批次);此后仅在代数变化时重建目录。
-    mcp_projection_gen: AtomicU64,
     /// ADR-0014：终态通知端口（registry 注入；未注入 = 不回传）。
     terminal_port: RwLock<Option<TurnTerminalPort>>,
     /// ADR-0038：生命周期 hooks(None = 无 hook 声明,零开销直通)。
@@ -214,7 +213,6 @@ impl SessionLoop {
                 slimmed_turn: None,
             }),
             last_activity_ms: AtomicU64::new(unix_now_ms().max(0) as u64),
-            mcp_projection_gen: AtomicU64::new(0),
             terminal_port: RwLock::new(None),
             hooks: RwLock::new(None),
             workspace_resolver: RwLock::new(None),
@@ -281,7 +279,7 @@ impl SessionLoop {
         &self,
         mode: qaqh_core_vocab::ToolMode,
         capabilities: &qaqh_types::ModelCapabilities,
-    ) -> Result<qaqh_core_vocab::ToolCatalog, qaqh_workspace::CatalogError> {
+    ) -> qaqh_core_vocab::ToolCatalog {
         self.port.tool_catalog(mode, capabilities)
     }
 
@@ -677,9 +675,6 @@ impl SessionLoop {
             }
         };
         let cwd = self.effective_workspace();
-        // 动态工具投影先于系统提示词构建：否则首回合 system 里的 `[Environment] tools:`
-        // 缺少 MCP 工具而次回合补齐，导致第二回合开场即击穿系统提示词前缀缓存。
-        self.refresh_dynamic_projections();
         let system =
             prompt::system_prompt(&self.current_spec(), &cwd, &self.session_id, &self.port.prompt_routing_entries());
         messages.insert(
@@ -816,10 +811,6 @@ impl SessionLoop {
                     break 'rounds;
                 }
             }
-
-            // MCP/LSP 回合边界投影:代数变化才重建目录,必须在取 spec 之前
-            // (本回合首次请求也要看见已连接的 server 工具)。
-            self.refresh_dynamic_projections();
 
             attempt_no += 1;
             let spec = self.current_spec();
@@ -2501,39 +2492,6 @@ impl SessionLoop {
             .clone()
     }
 
-    /// 回合边界 MCP 动态层投影(设计 §5.3;34e971cb 埋葬旧 agentloop 时
-    /// 丢失、此处复活的那根线)。代数游标各会话自持:代数变化才取批次重建,
-    /// 目录未动时 spec 逐字节不变。
-    fn refresh_dynamic_projections(&self) {
-        let generation = qaqh_mcp::projection_generation();
-        if generation == self.mcp_projection_gen.load(Ordering::Relaxed) {
-            return;
-        }
-        let mcp_batch = Some(qaqh_mcp::projection_batch());
-        let defs = self.port.apply_dynamic_projection(mcp_batch);
-        self.mcp_projection_gen.store(generation, Ordering::Relaxed);
-        self.rebuild_spec_tools(defs);
-    }
-
-    /// 用新目录重建 spec.tools 并补回控制面工具(与 [`Self::reload_runtime`]
-    /// 同款收口:allowlist 过滤产物不含 handoff/session_title,声明层补回)。
-    fn rebuild_spec_tools(&self, defs: Vec<qaqh_types::ToolDef>) {
-        let mut spec = self
-            .spec
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        spec.tools = (!defs.is_empty()).then_some(defs);
-        crate::handoff::ensure_declared(&mut spec.tools);
-        if matches!(
-            self.port.sandbox_mode(),
-            qaqh_workspace::tool_api::SandboxMode::Main
-        ) {
-            let (title, source) = self.owner.title_state();
-            if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
-                crate::session_title::ensure_declared(&mut spec.tools);
-            }
-        }
-    }
 }
 
 /// Stop 门信封的 last_assistant_message:assistant Text 块按序拼接。
