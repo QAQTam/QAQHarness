@@ -7,7 +7,7 @@
 //! - `tool_search` 由 prepare 期拦截迁为真工具：持有 manager 句柄在 run 内
 //!   检索 + 提升 Deferred（manager 不反向持有注册表，无环）。
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool};
@@ -411,10 +411,11 @@ impl AsyncTool for VisualizeTool {
 
 // ── tool_search（原 prepare 期拦截 → 真工具）────────────────────────────
 
-/// `tool_search` v2：检索注册表 + 提升 Deferred 命中。manager 句柄显式持有
-/// （注册表不进 manager，无引用环）。
+/// `tool_search` v2：检索注册表 + 提升 Deferred 命中。manager 以 Weak 持有
+/// （manager 同窗携带 NativeToolRegistry，强引用会成环；升级失败 =
+/// manager 已亡，Fail-Closed 报不可用）。
 pub struct ToolSearchToolV2 {
-    pub manager: Arc<Mutex<ToolManager>>,
+    pub manager: Weak<Mutex<ToolManager>>,
 }
 
 impl AsyncTool for ToolSearchToolV2 {
@@ -441,28 +442,36 @@ impl AsyncTool for ToolSearchToolV2 {
         let query = args.query.clone();
         let max_results = args.max_results.max(1) as usize;
         let _ = ctx;
-        let result = {
-            let mut manager = self
-                .manager
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let hits = manager.search_tools(&query, max_results);
-            let deferred: Vec<String> = hits
-                .iter()
-                .filter(|hit| hit.exposure == "deferred")
-                .map(|hit| hit.name.clone())
-                .collect();
-            let promoted = manager.promote_tools(deferred.iter().map(String::as_str));
-            let response = serde_json::json!({
-                "status": "ok",
-                "query": query,
-                "hits": hits,
-                "promoted_next_round": promoted,
-            });
-            Ok(ToolArtifact::ControlAck {
-                tool: TOOL_SEARCH_NAME.to_string(),
-                message: response.to_string(),
-            })
+        let result = match self.manager.upgrade() {
+            None => Err(qaqh_tool_core::v2::ToolFailure::new(
+                qaqh_tool_core::v2::ErrorStage::Execution,
+                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
+                    reason: "tool registry unavailable".to_string(),
+                },
+            )),
+            Some(manager_arc) => {
+                let mut manager = manager_arc
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let hits = manager.search_tools(&query, max_results);
+                let deferred: Vec<String> = hits
+                    .iter()
+                    .filter(|hit| hit.exposure == "deferred")
+                    .map(|hit| hit.name.clone())
+                    .collect();
+                let promoted = manager.promote_tools(deferred.iter().map(String::as_str));
+                let response = serde_json::json!({
+                    "status": "ok",
+                    "query": query,
+                    "hits": hits,
+                    "promoted_next_round": promoted,
+                });
+                Ok(ToolArtifact::ControlAck {
+                    tool: TOOL_SEARCH_NAME.to_string(),
+                    message: response.to_string(),
+                })
+            }
         };
         Box::pin(std::future::ready(result))
     }
@@ -473,7 +482,7 @@ impl AsyncTool for ToolSearchToolV2 {
 /// workspace 工具 v2 全量面（todo 宿主/manager 句柄注册期注入）。
 pub fn v2_tools(
     todo_host: Arc<dyn crate::todo::TodoHost>,
-    manager: Arc<Mutex<ToolManager>>,
+    manager: Weak<Mutex<ToolManager>>,
 ) -> Vec<ErasedAsyncTool> {
     vec![
         ErasedAsyncTool::erase(WebFetchTool),
@@ -525,7 +534,7 @@ mod tests {
         )));
         let tools = v2_tools(
             Arc::new(crate::todo::MemoryTodoHost::default()),
-            manager,
+            Arc::downgrade(&manager),
         );
         assert_eq!(tools.len(), 8);
         for tool in &tools {
@@ -617,7 +626,7 @@ mod tests {
             Arc::new(crate::todo::MemoryTodoHost::default()),
         )));
         let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
-            manager: Arc::clone(&manager),
+            manager: Arc::downgrade(&manager),
         });
         let artifact = tool
             .run(ctx(), &serde_json::json!({ "query": "nonexistent_capability" }))

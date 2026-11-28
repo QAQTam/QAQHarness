@@ -77,4 +77,45 @@ impl SessionToolHosts {
         }
         registrars
     }
+
+    /// v4.9 P4-3：按同一会话画像产出 v2 工具面（与 `registrars` 词表逐条对应）。
+    ///
+    /// - agent 五件：根恒有；子仅在非 team 时有；
+    /// - task 五件：team_mode；
+    /// - worktree 五件：所有会话；
+    /// - goal 三件：仅根会话。
+    pub(crate) fn v2_tools(
+        &self,
+        is_child: bool,
+        team_mode: bool,
+    ) -> Vec<qaqh_tool_core::v2::ErasedAsyncTool> {
+        let mut tools = qaqh_gitx::v2::v2_tools(Arc::clone(&self.gitx));
+        let mut subagent = qaqh_subagent::v2::v2_tools(
+            Arc::clone(&self.subagent),
+            Arc::clone(&self.task),
+            Arc::clone(&self.goal),
+        );
+        let keep = |name: &str| -> bool {
+            let is_task = name.starts_with("task_");
+            let is_goal = name.starts_with("create_goal")
+                || name.starts_with("update_goal")
+                || name.starts_with("get_goal");
+            let is_agent = matches!(
+                name,
+                "spawn_subagent" | "send_message" | "wait_agent" | "list_agents" | "interrupt_agent"
+            );
+            if is_task {
+                team_mode
+            } else if is_goal {
+                !is_child
+            } else if is_agent {
+                !is_child || !team_mode
+            } else {
+                false
+            }
+        };
+        subagent.retain(|tool| keep(tool.spec().name.as_str()));
+        tools.extend(subagent);
+        tools
+    }
 }

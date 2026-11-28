@@ -652,6 +652,11 @@ impl AsyncTool for ReadImageTool {
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::ImageArtifact {
                 source: output.source.clone(),
+                mime: output
+                    .image
+                    .as_ref()
+                    .map(|image| image.mime_type.clone())
+                    .unwrap_or_default(),
                 image: ContentRef2::Inline {
                     text: output
                         .image

@@ -479,6 +479,9 @@ impl AgentRegistry {
         // lead 与子级共用同一注册器；白名单天花板仍在 apply_init 生效。
         let registrars = hosts.registrars(is_child, team_mode);
         input.tool_registrars = &registrars;
+        // v4.9：v2 权威面按同一画像注入（与 registrars 词表逐条对应）。
+        let extra_v2_tools = hosts.v2_tools(is_child, team_mode);
+        input.extra_v2_tools = extra_v2_tools;
         let loop_ = qaqh_agent_runtime::session_agent::assembly::assemble(input)?;
         // ADR-0033：终态回传路由注入（loop 报告终态，registry 判定血缘）。
         if let Some(router) = &self.terminal_router {

@@ -43,52 +43,81 @@ pub fn build_tool_manager(
 ) -> ToolManager {
     let files = std::sync::Arc::new(qaqh_file_tools::FileRuntime::default());
     let mut mgr = ToolManager::new();
-    mgr.set_file_runtime(std::sync::Arc::clone(&files));
+    mgr.set_file_runtime(files);
+    register_v1_tools(&mut mgr, extra_registrars, todo_host);
+    mgr
+}
 
-    // ── 系统工具 ──
-    qaqh_process_tools::exec_session::register(&mut mgr);
-    web::register(&mut mgr);
+/// v1 注册序列（`build_tool_manager` 与 `build_session_tool_surface` 共用）。
+fn register_v1_tools(
+    mgr: &mut ToolManager,
+    extra_registrars: &[ToolRegistrar],
+    todo_host: std::sync::Arc<dyn crate::todo::TodoHost>,
+) {
+    qaqh_process_tools::exec_session::register(mgr);
+    web::register(mgr);
 
-    // ── 文件操作 ──
-    crate::edit::register(&mut mgr, &files);
-    file_mutate::register(&mut mgr, &files);
-    file_query::register(&mut mgr, &files);
-    file_glob::register(&mut mgr);
-    apply_patch::register(&mut mgr, &files);
-    copy_range::register(&mut mgr, &files);
-    grep_tool::register(&mut mgr, &files);
-
-    // ── dry-run 确认（内存直提）──
-    confirm_apply::register(&mut mgr, &files);
-
-    // ── Todo（直接、会话内状态工具）──
-    // Todo v4（全量覆写）：todo_write（items 即完整清单，整体替换）/ todo_update
-    // 单条状态 / todo_list 只读。无 insert；增删改排序均在 todo_write 整体重写。
-    todo::register(&mut mgr, todo_host);
-
-    // ── 交互 ──
-    ask_user::register(&mut mgr);
-
-    // ── 图像读取（主模型视觉输入）──
-    read_image::register(&mut mgr);
-
-    // journal::register(&mut mgr); (retired from model tool surface)
-
-    // ── Agent Skills ──
-    skill::register(&mut mgr);
-
-    // ── Widget 渲染指令（C2 结构化，无 PUA）──
-    visualize::register(&mut mgr);
-
-    // ── P3-1：工具搜索元工具（首轮 defs 携带；Deferred 工具经它按需检索）──
+    let files = std::sync::Arc::clone(mgr.file_runtime());
+    crate::edit::register(mgr, &files);
+    file_mutate::register(mgr, &files);
+    file_query::register(mgr, &files);
+    file_glob::register(mgr);
+    apply_patch::register(mgr, &files);
+    copy_range::register(mgr, &files);
+    grep_tool::register(mgr, &files);
+    confirm_apply::register(mgr, &files);
+    todo::register(mgr, todo_host);
+    ask_user::register(mgr);
+    read_image::register(mgr);
+    skill::register(mgr);
+    visualize::register(mgr);
     mgr.register_tool_search();
 
-    // ── 外部注册器 ──
     for reg in extra_registrars {
-        reg(&mut mgr);
+        reg(mgr);
     }
+}
 
-    mgr
+/// v4.9 P4-3：一次装配产出 v1 manager + v2 [`NativeToolRegistry`]。
+///
+/// 基础 v2 面 = file 十件 + process 两件 + workspace 八件（tool_search 以
+/// `Weak` 回指 manager，避免 manager→registry→tool→manager 强环）；
+/// `extra_v2_tools` 由宿主按会话画像注入（gitx/subagent/goal/task，qaqh-runtime
+/// `SessionToolHosts::v2_tools`）。两代共用同一 `Arc<FileRuntime>` 账本。
+pub fn build_session_tool_surface(
+    extra_registrars: &[ToolRegistrar],
+    todo_host: std::sync::Arc<dyn crate::todo::TodoHost>,
+    extra_v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool>,
+) -> SessionToolSurface {
+    let files = std::sync::Arc::new(qaqh_file_tools::FileRuntime::default());
+    let mut mgr = ToolManager::new();
+    mgr.set_file_runtime(std::sync::Arc::clone(&files));
+    register_v1_tools(&mut mgr, extra_registrars, std::sync::Arc::clone(&todo_host));
+
+    // ── v2 权威面 ──
+    let manager = std::sync::Arc::new(std::sync::Mutex::new(mgr));
+    let mut v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool> = Vec::new();
+    v2_tools.extend(qaqh_file_tools::v2::v2_tools(&files));
+    v2_tools.extend(qaqh_process_tools::v2::v2_tools());
+    v2_tools.extend(crate::v2::v2_tools(
+        std::sync::Arc::clone(&todo_host),
+        std::sync::Arc::downgrade(&manager),
+    ));
+    v2_tools.extend(extra_v2_tools);
+    let registry = qaqh_tool_core::v2::NativeToolRegistry::build(v2_tools)
+        .expect("v2 registry names are unique across tool groups");
+    SessionToolSurface {
+        manager,
+        registry,
+    }
+}
+
+/// v4.9 P4-3：manager + Native 注册表成对产出（assembly 直通 port/executor）。
+pub struct SessionToolSurface {
+    /// 会话 manager（port 与执行器共享同一实例）。
+    pub manager: std::sync::Arc<std::sync::Mutex<ToolManager>>,
+    /// 权威 Native 注册表（冻结面与调度的唯一事实源）。
+    pub registry: qaqh_tool_core::v2::NativeToolRegistry,
 }
 
 #[cfg(test)]
