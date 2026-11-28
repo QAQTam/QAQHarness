@@ -27,6 +27,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: Reject V2 stack remnants across all crates (v4.8 hard line)
+        run: |
+          set -euo pipefail
+          # v4.8 P3-6:V2 线缆面字面量在全部 crates 里必须 0 命中。
+          # qaqh-ffi / qaqh-harmony-napi 已 exclude 出构建,源码留待 27.0.0
+          # Mobile 纯 V3 联调时回归,故豁免(回归时同步移除豁免)。
+          if rg -n 'axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export' \
+            crates/ \
+            --glob '!crates/qaqh-ffi/**' \
+            --glob '!crates/qaqh-harmony-napi/**'; then
+            echo '::error::V2 stack remnants found outside the excluded mobile FFI crates'
+            exit 1
+          fi
+
       - name: Reject V2 and JSON escape hatches in V3 sources
         run: |
           set -euo pipefail

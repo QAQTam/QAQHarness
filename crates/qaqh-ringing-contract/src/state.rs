@@ -58,7 +58,7 @@ pub struct SessionState {
     pub timeline_from_ord: Option<i64>,
 }
 
-/// `GET /ringing/v2/sessions/{id}/bootstrap` 的响应:一次 HTTP 拿到
+/// 会话 bootstrap 响应:一次拉到
 /// 单份 `SessionState` 快照 + 同步游标所需的服务器 epoch。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
@@ -462,8 +462,7 @@ pub enum ExecInterruptReason {
 /// `serde_json::Value` 所以不用管"。compat 类 = `strict-input`：
 /// `deny_unknown_fields` 是有意的，生产端（`qaqh-agent-runtime` 的
 /// `ToolAdmission::ApprovalRequired`）必须与它同形状，多一个字段即形状漂移 —— 而漂移
-/// 在 daemon 侧必须显式失败
-/// （`qaqh-daemon::axum_server::axum_impl::v2::ApprovalBodyError`）。
+/// 在 daemon 侧必须显式失败（审批入口按形状拒绝，v4.8 起 V2 审批入口已退役）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

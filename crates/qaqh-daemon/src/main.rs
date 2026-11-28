@@ -157,7 +157,7 @@ fn main() {
 }
 
 /// CLI 一次性 V3 连接口径:本地 IPC(`daemon.endpoint`),不拉起 daemon。
-/// V2 HTTP 控制面(daemon.json + /control/v1/*)随 v4.8 物理退役。
+/// V2 HTTP 控制面(daemon.json 与 control 面路由)随 v4.8 物理退役。
 fn status() {
     let outcome = tokio::runtime::Runtime::new()
         .map_err(|error| error.to_string())

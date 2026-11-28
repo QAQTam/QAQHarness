@@ -675,7 +675,7 @@ fn upgrade_5_to_6(tx: &Transaction<'_>) -> Result<(), DbError> {
 ///
 /// 背景:`session_contents.content_id` 与 `exec_sessions.output_content_id`
 /// 的库内 canonical 形态是裸 64-hex;6 代执行会话终态落库曾把带 `sha256:`
-/// 前缀的形态写进主键,而读取端(`GET /ringing/v2/content`,入口剥前缀)
+/// 前缀的形态写进主键,而读取端(内容查询面,入口剥前缀)
 /// 按裸 hex 精确匹配 → 执行会话输出引用永远 404。本迁移一次性归一存量:
 ///
 /// 1. 同会话内"裸 + 前缀"并存的重复行(同一摘要,字节必然相同)保留裸行、

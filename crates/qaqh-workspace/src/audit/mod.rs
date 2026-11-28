@@ -35,6 +35,7 @@ const AUDIT_GENERATIONS: u32 = 3;
 /// 两个线程同时判定「超限」并 rotate，会让其中一个 rename 失败/把记录写进
 /// 已被改名走的 inode；同进程内必须互斥。跨进程的安全性由 rename 语义保证
 /// （见 [`rotate_if_needed`]）。
+/// 显式单写者是**设计而非遗留**(见 ADR-0047,已实施)。
 static AUDIT_APPEND_LOCK: Mutex<()> = Mutex::new(());
 
 /// Durable quarantine marker. Its presence blocks subsequent high-risk tool
@@ -356,6 +357,7 @@ pub fn append_audit_intent(entry: &AuditEntry) -> Result<(), AuditError> {
 }
 
 /// 唯一审计 writer：统一串行化 intent、CSV 与 v2 写入。
+/// 显式单写者是**设计而非遗留**(见 ADR-0047,已实施)。
 #[derive(Debug, Default)]
 pub struct AuditWriter;
 

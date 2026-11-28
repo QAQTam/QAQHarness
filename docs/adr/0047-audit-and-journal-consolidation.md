@@ -1,6 +1,6 @@
 # ADR-0047 `audit v1/v2` 与 `JOURNAL_IO` 的最终归属
 
-状态: `已采纳 · 未实施`（`v4.10 P4-1` 只做台账收尾，无行为改动）· 起草 QAQ agent · 依据 [LOCK_AUDIT_REPORT.md](../v4.3-4.8/LOCK_AUDIT_REPORT.md) `L-13`/`L-14`、`V4_4_EXECUTION_PLAN.md` §三（`P1-3` 裁定）、`V4_5_EXECUTION_PLAN.md` §四.1、宪法 #10 / #17
+状态: `已实施`（v4.8 P3-6 落账：锁定义处与台账均已封口径，行为无改动）· 起草 QAQ agent · 依据 [LOCK_AUDIT_REPORT.md](../v4.3-4.8/LOCK_AUDIT_REPORT.md) `L-13`/`L-14`、`V4_4_EXECUTION_PLAN.md` §三（`P1-3` 裁定）、`V4_5_EXECUTION_PLAN.md` §四.1、宪法 #10 / #17
 
 > 一句话：`audit v1`（CSV）、`audit v2`（JSONL）与 `JOURNAL_IO`
 > （`qaqh-file-tools/src/journal.rs`）**全部保留为"显式单写者 + append-only 文件账本"，
