@@ -306,22 +306,25 @@ mod tests {
     }
 
     fn spec_with_collaboration_tools() -> ProviderRequestSpec {
-        let manager = qaqh_workspace::registration::build_tool_manager(
-            &[std::sync::Arc::new(|mgr: &mut qaqh_workspace::ToolManager| {
-                qaqh_subagent::register_collaboration_tools(
-                    mgr,
-                    std::sync::Arc::new(StubTaskHost),
-                );
-            })],
+        // v4.9 P4-4：v2 权威面（v1 协作注册器已处决）——task_* 五件经
+        // `collaboration_v2_tools` 挂进注册表，词表逐条不变。
+        let surface = qaqh_workspace::registration::build_session_tool_surface(
             std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+            qaqh_subagent::v2::collaboration_v2_tools(std::sync::Arc::new(StubTaskHost)),
         );
+        let manager = surface.manager;
         let mut spec = ProviderRequestSpec::new(
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         // handoff 是会话级控制面工具，注册在 SessionLoop 装配期而非基础注册表
         // ——测试面与生产一致，显式并入其 ToolDef。
-        let mut tools = manager.all_defs();
+        let mut tools = {
+            let manager = manager
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.all_defs()
+        };
         tools.push(crate::handoff::tool_def());
         spec.tools = Some(tools);
         spec
@@ -403,12 +406,16 @@ mod tests {
             "[Apply patch] must not appear when apply_patch is absent"
         );
 
-        let manager = qaqh_workspace::registration::build_tool_manager(
-            &[],
-            std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
-        );
+        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_workspace::todo::MemoryTodoHost::default(),
+        ));
         let mut with_tools = bare;
-        with_tools.tools = Some(manager.all_defs());
+        with_tools.tools = Some(
+            manager
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .all_defs(),
+        );
         let p1 = system_prompt(&with_tools, &cwd, "s1", &[]);
         let p2 = system_prompt(&with_tools, &cwd, "s1", &[]);
         assert!(p1.contains("[Apply patch]"));

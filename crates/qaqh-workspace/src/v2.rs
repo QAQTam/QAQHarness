@@ -2,7 +2,7 @@
 //!
 //! - `web_fetch` 是本 crate 第一个**真异步**工具：直接 await [`web::fetch_readable`]，
 //!   v1 的 `block_in_place` 与手写临时 tokio runtime 只留在 v1 桥（P4-4 随 v1 处决）；
-//! - 其余工具复用 v1 `TypedTool::run` 业务逻辑（同步 → `ready` future 包装），
+//! - 其余工具复用 inherent `execute` 业务逻辑（同步 → `ready` future 包装），
 //!   输出收敛封闭 [`ToolArtifact`]，失败经 `to_v2_failure` 桥；
 //! - `tool_search` 由 prepare 期拦截迁为真工具：持有 manager 句柄在 run 内
 //!   检索 + 提升 Deferred（manager 不反向持有注册表，无环）。
@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use qaqh_tool_core::permission::ToolCategory;
-use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool};
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::tool_api::ToolErrorCode;
 use qaqh_tool_core::v2::artifact::{ContentRef2, TodoItemView, ToolArtifact};
 use qaqh_tool_core::v2::{
@@ -150,19 +150,54 @@ impl AsyncTool for WebFetchTool {
                     Some("Pass a URL to fetch, or rely on the model's server-side web_search.".into());
                 return Err(ToolExecutionError::Recoverable(error).to_v2_failure());
             }
-            let content = match &ctx.official_web {
+            let content = match ctx.official_web.clone() {
                 Some(backend) => {
-                    crate::web::fetch_official(&ctx, backend, &url, args.output.as_deref())
-                        .map_err(bridge)?
+                    let ctx_bg = Arc::clone(&ctx);
+                    let url_bg = url.clone();
+                    let output_bg = args.output.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::web::fetch_official(
+                            &ctx_bg,
+                            &backend,
+                            &url_bg,
+                            output_bg.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|join_err| {
+                        qaqh_tool_core::v2::ToolFailure::new(
+                            qaqh_tool_core::v2::ErrorStage::Execution,
+                            qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                            qaqh_tool_core::v2::ErrorDetail::IoFault {
+                                reason: format!("official web fetch worker failed: {join_err}"),
+                            },
+                        )
+                    })?
+                    .map_err(bridge)?
                 }
                 None => {
-                    let client =
-                        crate::web::http_agent(ctx.timeout.as_secs().max(1));
-                    let readable =
-                        crate::web::fetch_readable(client, url.clone())
-                            .await
-                            .map_err(bridge)?;
-                    crate::web::persist_output(&ctx, args.output.as_deref(), readable)
+                    let client = crate::web::http_agent(ctx.timeout.as_secs().max(1));
+                    let readable = crate::web::fetch_readable(client, url.clone())
+                        .await
+                        .map_err(bridge)?;
+                    if let Some(output) = args.output.clone() {
+                        let ctx_bg = Arc::clone(&ctx);
+                        tokio::task::spawn_blocking(move || {
+                            crate::web::persist_output(&ctx_bg, Some(&output), readable)
+                        })
+                        .await
+                        .map_err(|join_err| {
+                            qaqh_tool_core::v2::ToolFailure::new(
+                                qaqh_tool_core::v2::ErrorStage::Execution,
+                                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                                qaqh_tool_core::v2::ErrorDetail::IoFault {
+                                    reason: format!("persist output worker failed: {join_err}"),
+                                },
+                            )
+                        })?
+                    } else {
+                        readable
+                    }
                 }
             };
             Ok(ToolArtifact::WebDocument {
@@ -196,18 +231,19 @@ impl AsyncTool for SearchTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        // v1 逻辑同步（官方后端是阻塞式 trait 调用）；ready future 包装。
-        let query = args.query.clone();
-        let result = TypedTool::run(self, &ctx, args)
-            .map(|output| ToolArtifact::WebDocument {
-                // search 无单一 URL；query 是这次外部查询的标识。
-                url: query,
-                content: ContentRef2::Inline {
-                    text: output.text.clone(),
-                },
-            })
-            .map_err(bridge);
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let query = args.query.clone();
+            SearchTool
+                .execute(&ctx, args)
+                .map(|output| ToolArtifact::WebDocument {
+                    // search 无单一 URL；query 是这次外部查询的标识。
+                    url: query,
+                    content: ContentRef2::Inline {
+                        text: output.text.clone(),
+                    },
+                })
+                .map_err(bridge)
+        })
     }
 }
 
@@ -234,13 +270,15 @@ impl AsyncTool for AskTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
-            .map(|output| ToolArtifact::AskCard {
-                question_count: output.questions.len() as u32,
-                document_preview: output.summary_text(),
-            })
-            .map_err(bridge);
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            AskTool
+                .execute(&ctx, args)
+                .map(|output| ToolArtifact::AskCard {
+                    question_count: output.questions.len() as u32,
+                    document_preview: output.summary_text(),
+                })
+                .map_err(bridge)
+        })
     }
 }
 
@@ -284,12 +322,16 @@ impl AsyncTool for TodoWriteTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
-            .map(|output| ToolArtifact::TodoSnapshot {
-                items: todo_items_view(&output.items),
-            })
-            .map_err(bridge);
-        Box::pin(std::future::ready(result))
+        let tool = TodoWriteTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args)
+                .map(|output| ToolArtifact::TodoSnapshot {
+                    items: todo_items_view(&output.items),
+                })
+                .map_err(bridge)
+        })
     }
 }
 
@@ -314,12 +356,16 @@ impl AsyncTool for TodoUpdateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
-            .map(|output| ToolArtifact::TodoSnapshot {
-                items: todo_items_view(&output.items),
-            })
-            .map_err(bridge);
-        Box::pin(std::future::ready(result))
+        let tool = TodoUpdateTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args)
+                .map(|output| ToolArtifact::TodoSnapshot {
+                    items: todo_items_view(&output.items),
+                })
+                .map_err(bridge)
+        })
     }
 }
 
@@ -346,31 +392,75 @@ impl AsyncTool for SkillListTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
-            .map(|output| ToolArtifact::SkillListing {
-                names: output
-                    .skills
-                    .as_ref()
-                    .map(|skills| skills.iter().map(|s| s.name.clone()).collect())
-                    .unwrap_or_default(),
-                resources: output
-                    .resources
-                    .as_ref()
-                    .map(|resources| {
-                        resources
-                            .iter()
-                            .map(|resource| {
-                                resource
-                                    .absolute_path
-                                    .clone()
-                                    .unwrap_or_else(|| resource.relative_path.clone())
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            SkillListTool
+                .execute(&ctx, args)
+                .map(|output| {
+                    let mut entries = Vec::new();
+                    if let Some(skills) = &output.skills {
+                        entries.push(format!("[skills] {} skill(s)", skills.len()));
+                        for skill in skills {
+                            entries.push(format!(
+                                "- {} ({}/{}): {}",
+                                skill.name, skill.origin, skill.scope, skill.description
+                            ));
+                        }
+                    }
+                    if let Some(diagnostics) = &output.diagnostics {
+                        for diag in diagnostics {
+                            entries.push(format!(
+                                "! [{}] {}: {}",
+                                diag.severity,
+                                diag.source.display(),
+                                diag.message
+                            ));
+                        }
+                    }
+                    if let Some(resources) = &output.resources {
+                        let skill_name = output.skill.as_deref().unwrap_or("skill");
+                        entries.push(format!(
+                            "[skill {skill_name}] {} resource(s)",
+                            resources.len()
+                        ));
+                        for resource in resources {
+                            if let Some(abs) = &resource.absolute_path {
+                                entries.push(format!("- {}: {}", resource.relative_path, abs));
+                            } else if let Some(content) = &resource.content {
+                                entries.push(format!(
+                                    "### {}\n{}",
+                                    resource.relative_path, content
+                                ));
+                            } else {
+                                entries.push(format!("- {}", resource.relative_path));
+                            }
+                        }
+                    }
+                    ToolArtifact::SkillListing {
+                        names: output
+                            .skills
+                            .as_ref()
+                            .map(|skills| skills.iter().map(|s| s.name.clone()).collect())
+                            .unwrap_or_default(),
+                        resources: output
+                            .resources
+                            .as_ref()
+                            .map(|resources| {
+                                resources
+                                    .iter()
+                                    .map(|resource| {
+                                        resource
+                                            .absolute_path
+                                            .clone()
+                                            .unwrap_or_else(|| resource.relative_path.clone())
+                                    })
+                                    .collect()
                             })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            })
-            .map_err(bridge);
-        Box::pin(std::future::ready(result))
+                            .unwrap_or_default(),
+                        entries,
+                    }
+                })
+                .map_err(bridge)
+        })
     }
 }
 
@@ -399,13 +489,15 @@ impl AsyncTool for VisualizeTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
-            .map(|output| ToolArtifact::VisualizationAck {
-                widget: output.title.clone(),
-                message: format!("{} {}", output.status, output.path),
-            })
-            .map_err(bridge);
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            VisualizeTool
+                .execute(&ctx, args)
+                .map(|output| ToolArtifact::VisualizationAck {
+                    widget: output.title.clone(),
+                    message: format!("{} {}", output.status, output.path),
+                })
+                .map_err(bridge)
+        })
     }
 }
 
@@ -439,41 +531,43 @@ impl AsyncTool for ToolSearchToolV2 {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let query = args.query.clone();
-        let max_results = args.max_results.max(1) as usize;
+        let manager = Weak::clone(&self.manager);
         let _ = ctx;
-        let result = match self.manager.upgrade() {
-            None => Err(qaqh_tool_core::v2::ToolFailure::new(
-                qaqh_tool_core::v2::ErrorStage::Execution,
-                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
-                qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
-                    reason: "tool registry unavailable".to_string(),
-                },
-            )),
-            Some(manager_arc) => {
-                let mut manager = manager_arc
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let hits = manager.search_tools(&query, max_results);
-                let deferred: Vec<String> = hits
-                    .iter()
-                    .filter(|hit| hit.exposure == "deferred")
-                    .map(|hit| hit.name.clone())
-                    .collect();
-                let promoted = manager.promote_tools(deferred.iter().map(String::as_str));
-                let response = serde_json::json!({
-                    "status": "ok",
-                    "query": query,
-                    "hits": hits,
-                    "promoted_next_round": promoted,
-                });
-                Ok(ToolArtifact::ControlAck {
-                    tool: TOOL_SEARCH_NAME.to_string(),
-                    message: response.to_string(),
-                })
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let query = args.query.clone();
+            let max_results = args.max_results.max(1) as usize;
+            match manager.upgrade() {
+                None => Err(qaqh_tool_core::v2::ToolFailure::new(
+                    qaqh_tool_core::v2::ErrorStage::Execution,
+                    qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                    qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
+                        reason: "tool registry unavailable".to_string(),
+                    },
+                )),
+                Some(manager_arc) => {
+                    let mut manager = manager_arc
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let hits = manager.search_tools(&query, max_results);
+                    let deferred: Vec<String> = hits
+                        .iter()
+                        .filter(|hit| hit.exposure == "deferred")
+                        .map(|hit| hit.name.clone())
+                        .collect();
+                    let promoted = manager.promote_tools(deferred.iter().map(String::as_str));
+                    let response = serde_json::json!({
+                        "status": "ok",
+                        "query": query,
+                        "hits": hits,
+                        "promoted_next_round": promoted,
+                    });
+                    Ok(ToolArtifact::ControlAck {
+                        tool: TOOL_SEARCH_NAME.to_string(),
+                        message: response.to_string(),
+                    })
+                }
             }
-        };
-        Box::pin(std::future::ready(result))
+        })
     }
 }
 
@@ -518,7 +612,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: std::time::Duration::from_secs(5),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -528,10 +621,9 @@ mod tests {
 
     #[test]
     fn all_specs_declared_and_capabilities_match_table() {
-        let manager = Arc::new(Mutex::new(crate::registration::build_tool_manager(
-            &[],
-            Arc::new(crate::todo::MemoryTodoHost::default()),
-        )));
+        let manager = crate::registration::build_tool_manager(Arc::new(
+            crate::todo::MemoryTodoHost::default(),
+        ));
         let tools = v2_tools(
             Arc::new(crate::todo::MemoryTodoHost::default()),
             Arc::downgrade(&manager),
@@ -544,12 +636,6 @@ mod tests {
                 "{name} description over 280-char guard"
             );
             assert!(tool.spec().routing_hint.is_some(), "{name} needs hint");
-            // 能力档与 v1 迁移表逐项一致（表内全部 8 个工具都在场）。
-            assert_eq!(
-                Some(tool.spec().capabilities.clone()),
-                qaqh_tool_core::tool_capabilities::builtin_capabilities(&name),
-                "{name} capability drift vs table"
-            );
         }
         let names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
         assert_eq!(
@@ -621,10 +707,9 @@ mod tests {
 
     #[tokio::test]
     async fn tool_search_promotes_deferred_hits() {
-        let manager = Arc::new(Mutex::new(crate::registration::build_tool_manager(
-            &[],
-            Arc::new(crate::todo::MemoryTodoHost::default()),
-        )));
+        let manager = crate::registration::build_tool_manager(Arc::new(
+            crate::todo::MemoryTodoHost::default(),
+        ));
         let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
             manager: Arc::downgrade(&manager),
         });

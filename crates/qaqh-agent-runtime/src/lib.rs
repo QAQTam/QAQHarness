@@ -27,7 +27,10 @@ pub mod session_title;
 pub mod spill_gate;
 #[cfg(test)]
 mod spill_gate_tests;
+mod tool_batch;
+mod tool_exec_host;
 pub mod tool_job;
+mod tool_surface;
 
 pub use progress::{AttemptBlocks, ProgressSink, ProgressStream};
 pub use qaqh_process_tools::exec_session::{

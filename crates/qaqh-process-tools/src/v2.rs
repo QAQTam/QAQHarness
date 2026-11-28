@@ -1,24 +1,21 @@
 //! v4.9 P4-3：进程工具面的 `AsyncTool` v2 迁移（ADR-0049 §决策四）。
 //!
 //! 与 qaqh-file-tools/src/v2.rs 同款先例：每个工具在同一 struct 上实现
-//! [`AsyncTool`]——`spec()` 单源自声明元数据（描述/类别/风险/超时逐字沿用
-//! v1 [`TypedTool::meta`]，`routing_hint` 逐字沿用 prompt.rs Layer 2 路由表）、
+//! [`AsyncTool`]——`spec()` 单源自声明元数据（描述/类别/风险/超时沿用
+//! 原工具 meta 电报体，`routing_hint` 逐字沿用 prompt.rs Layer 2 路由表）、
 //! `resources()` 从强类型参数声明 `Opaque(WorkspaceExec)` 边界（进程副作用
-//! 注定静态解析不完备，调度期强制独占）、`run()` 全限定复用 v1
-//! [`TypedTool::run`] 业务逻辑并把输出收敛为封闭
-//! [`ToolArtifact::ExecOutput`]（失败经 `to_v2_failure` 桥映射）。v1 执行体
-//! 是同步函数，`Box::pin(std::future::ready(...))` 收口，零 `block_in_place`。
+//! 注定静态解析不完备，调度期强制独占）、`run()` 复用 inherent `execute`
+//! 业务逻辑并把输出收敛为封闭 [`ToolArtifact::ExecOutput`]（失败经
+//! `to_v2_failure` 桥映射）。执行体是同步函数，`Box::pin(std::future::ready(...))`
+//! 收口，零 `block_in_place`。
 //!
-//! P4-4 删除 v1 trait 后，本文件成为进程工具的唯一实现面；届时 v1 `run`
-//! 体下沉为 inherent 方法，trait 块随之消亡。
+//! P4-4 起，本文件是进程工具的唯一实现面；v1 trait 已处决。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_tool_core::permission::ToolCategory;
-use qaqh_tool_core::tool_api::{
-    Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool,
-};
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::{
     AsyncTool, BoxToolFuture, ContentRef2, ErasedAsyncTool, OpaqueBoundary, ResourceScope,
     ToolArtifact, ToolDomain, ToolFailure, ToolSpec,
@@ -67,18 +64,14 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：v1 `ToolExecutionError` → 冻结 [`ToolFailure`]。
-fn run_v1<T: TypedTool>(
-    tool: &T,
-    ctx: &Arc<ToolCallContext>,
-    args: T::Args,
-) -> Result<T::Output, ToolFailure> {
-    TypedTool::run(tool, ctx, args).map_err(|error: ToolExecutionError| error.to_v2_failure())
+/// v2 失败桥：inherent 执行的 [`ToolExecutionError`] → 冻结 [`ToolFailure`]。
+fn to_failure(error: ToolExecutionError) -> ToolFailure {
+    error.to_v2_failure()
 }
 
 /// `ExecSessionToolOutput` → 封闭 [`ToolArtifact::ExecOutput`]。
-/// 字段取自 v1 输出实际字段（exit_code/output/exec_session_id）；
-/// 读不到的字段诚实 `None`（由 v1 输出的 `Option` 直接透传）。
+/// 字段取自 v1 输出实际字段（exit_code/output/exec_session_id/outcome）；
+/// 读不到的字段诚实 `None`。
 fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
     ToolArtifact::ExecOutput {
         exit_code: output.exit_code,
@@ -86,6 +79,7 @@ fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
             text: output.output.clone(),
         },
         exec_session_id: output.exec_session_id.clone(),
+        yielded: output.outcome == "yielded",
     }
 }
 
@@ -116,9 +110,12 @@ impl AsyncTool for ExecCommandTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        // artifact 字段全部来自输出本体，无需预捕获 args。
-        let result = run_v1(self, &ctx, args).map(|output| exec_session_artifact(&output));
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            ExecCommandTool
+                .execute(&ctx, args)
+                .map_err(to_failure)
+                .map(|output| exec_session_artifact(&output))
+        })
     }
 }
 
@@ -149,8 +146,12 @@ impl AsyncTool for WriteStdinTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| exec_session_artifact(&output));
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            WriteStdinTool
+                .execute(&ctx, args)
+                .map_err(to_failure)
+                .map(|output| exec_session_artifact(&output))
+        })
     }
 }
 
@@ -191,7 +192,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -200,31 +200,22 @@ mod tests {
     }
 
     #[test]
-    fn both_specs_declare_v1_meta_verbatim_and_match_capability_table() {
+    fn specs_declare_routing_and_capability_table() {
         let tools = v2_tools();
         assert_eq!(tools.len(), 2);
-        for (tool, v1_meta) in [
-            (&tools[0], TypedTool::meta(&ExecCommandTool)),
-            (&tools[1], TypedTool::meta(&WriteStdinTool)),
+        for (tool, timeout) in [
+            (&tools[0], Duration::from_secs(30)),
+            (&tools[1], Duration::from_secs(310)),
         ] {
             let name = tool.spec().name.as_str().to_owned();
             assert!(matches!(name.as_str(), "exec_command" | "write_stdin"));
-            // 描述/类别/风险/超时逐字沿用 v1 meta()。
-            assert_eq!(
-                tool.spec().description, v1_meta.description,
-                "{name} description drift vs v1 meta"
-            );
-            assert_eq!(tool.spec().category, v1_meta.category);
-            assert_eq!(tool.spec().risk, v1_meta.risk);
-            assert_eq!(tool.spec().default_timeout, v1_meta.default_timeout);
+            assert_eq!(tool.spec().category, ToolCategory::Exec);
+            assert_eq!(tool.spec().risk, ToolRisk::Destructive);
+            assert_eq!(tool.spec().default_timeout, timeout);
             assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
             assert_eq!(tool.spec().domain, ToolDomain::Process);
-            // 能力档与迁移表逐项一致（P4-4 删表后本守卫随之退役）。
-            assert_eq!(
-                Some(tool.spec().capabilities.clone()),
-                qaqh_tool_core::builtin_capabilities(&name),
-                "{name} capability drift vs tool_capabilities table"
-            );
+            // 能力档与迁移表 EXEC 档逐项一致（独占批次 + 流式 + workspace 绑定）。
+            assert_eq!(tool.spec().capabilities, EXEC, "{name} capability drift");
         }
         // routing_hint 逐字沿用 prompt.rs Layer 2 路由表（L89-90）。
         assert_eq!(

@@ -2,8 +2,8 @@
 //!
 //! 每个工具经 [`AsyncTool::spec`] 一处声明全部元数据（名称、领域分组、电报体
 //! 描述、`routing_hint`、权限、风险、并发能力、输出预算与超时），物理取代
-//! `tool_capabilities.rs` 硬编码表 / `display_projectors` 旁表 /
-//! `tool_side_fold.rs` 按名匹配 / `finalize_req` 硬编码统计这 5 张分散旁表。
+//! v4.9 之前的 5 张分散旁表（capabilities 硬编码表、展示投影旁表、
+//! 按名匹配的 fold 表、finalize 硬编码统计等，均已随 ADR-0049 P4-4 处决）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -21,6 +21,25 @@ use super::scope::{OpaqueBoundary, ResourceScope};
 
 /// 工具执行 Future：原生 `Pin<Box<dyn Future + Send>>`，零 `block_in_place`。
 pub type BoxToolFuture = Pin<Box<dyn Future<Output = Result<ToolArtifact, ToolFailure>> + Send>>;
+
+/// 把同步阻塞工具体隔离到 Tokio blocking 池执行，防止长耗时磁盘/子进程/阻塞宿主占死 async worker。
+pub fn spawn_blocking_tool<F>(work: F) -> BoxToolFuture
+where
+    F: FnOnce() -> Result<ToolArtifact, ToolFailure> + Send + 'static,
+{
+    Box::pin(async move {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(result) => result,
+            Err(join_error) => Err(ToolFailure::new(
+                ErrorStage::Execution,
+                ToolErrorCode::io_fault(),
+                ErrorDetail::IoFault {
+                    reason: format!("blocking tool worker join failed: {join_error}"),
+                },
+            )),
+        }
+    })
+}
 
 /// 领域分组（路由与审计归属；与权限类别正交）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +123,8 @@ pub trait AsyncTool: Send + Sync + 'static {
 /// `ArgsDecode / FieldViolation`，绝不让半解码参数进入执行器。
 pub struct ErasedAsyncTool {
     spec: ToolSpec,
+    /// 参数 schema（v4.9 P4-4：由 `Args` 类型生成的单一事实源；取代 v1 meta 手拼）。
+    input_schema: serde_json::Value,
     run: ErasedRun,
     resources: ErasedResources,
 }
@@ -117,8 +138,13 @@ type ErasedResources = Arc<dyn Fn(&serde_json::Value) -> ResourceScope + Send + 
 
 impl ErasedAsyncTool {
     /// 从强类型工具擦除构造。
-    pub fn erase<T: AsyncTool>(tool: T) -> Self {
+    ///
+    /// P4-4：`Args: JsonSchema` 成为擦除边界约束——参数 schema 在擦除期由类型
+    /// 一次性生成（`tool_api::schema::schema_of`），注册面 defs 由此单源投影，
+    /// v1 `TypedTool::meta` 手拼路径物理消失。
+    pub fn erase<T: AsyncTool<Args: schemars::JsonSchema>>(tool: T) -> Self {
         let spec = tool.spec();
+        let input_schema = crate::tool_api::schema::schema_of::<T::Args>();
         let tool = Arc::new(tool);
         let run: ErasedRun = {
             let tool = Arc::clone(&tool);
@@ -138,6 +164,7 @@ impl ErasedAsyncTool {
         };
         Self {
             spec,
+            input_schema,
             run,
             resources,
         }
@@ -146,6 +173,11 @@ impl ErasedAsyncTool {
     /// 静态元数据视图。
     pub fn spec(&self) -> &ToolSpec {
         &self.spec
+    }
+
+    /// 参数 schema（`Args` 类型生成；模型面 defs 与授权校验共用）。
+    pub fn input_schema(&self) -> &serde_json::Value {
+        &self.input_schema
     }
 
     /// 资源边界声明（wire 参数形态）。
@@ -256,7 +288,7 @@ pub(crate) mod tests {
                 })
             }
         }
-        #[derive(serde::Deserialize)]
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
         #[serde(deny_unknown_fields)]
         struct StrictArgs {
             #[allow(dead_code)]

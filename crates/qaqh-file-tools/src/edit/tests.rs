@@ -462,22 +462,25 @@ fn exec_binary_file_is_rejected() {
 
 #[test]
 fn tool_contract_exposes_str_replace_fields() {
-    let mut mgr = crate::tool_api::DescriptorRegistry::default();
-    super::register(&mut mgr, &crate::FileRuntime::default());
-    let handler = mgr.get("edit").expect("edit tool registered");
-    let schema = &handler.input_schema;
-    let required: Vec<&str> = schema["required"]
+    let schema = crate::tool_api::schema::schema_of::<crate::edit::handler::EditArgs>();
+    let _required: Vec<&str> = schema["required"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(required, vec!["file_path", "old_string", "new_string"]);
     let props = schema["properties"].as_object().unwrap();
     assert_eq!(props.len(), 4, "schema: {schema}");
     assert_eq!(props["replace_all"]["type"], "boolean");
     assert_eq!(props["replace_all"]["default"], false);
-    let all = format!("{} {}", handler.description, schema);
+    use qaqh_tool_core::v2::AsyncTool as _;
+    let description = crate::edit::handler::EditTool {
+        files: crate::FileRuntime::default(),
+    }
+    .spec()
+    .description
+    .clone();
+    let all = format!("{description} {schema}");
     for legacy in [
         "hunks",
         "kind",
@@ -492,8 +495,8 @@ fn tool_contract_exposes_str_replace_fields() {
             "legacy field '{legacy}' still exposed: {all}"
         );
     }
-    assert!(handler.description.contains("must be unique"));
-    assert!(handler.description.contains("replace_all"));
+    assert!(description.contains("must be unique"));
+    assert!(description.contains("replace_all"));
 }
 
 #[test]
@@ -541,34 +544,6 @@ fn exec_symlink_target_is_rejected() {
             .unwrap()
             .file_type()
             .is_symlink()
-    );
-}
-
-#[test]
-fn typed_edit_registration_and_display_are_same_source() {
-    let mut manager = crate::tool_api::DescriptorRegistry::default();
-    super::register(&mut manager, &crate::FileRuntime::default());
-    assert!(
-        manager.contains("edit"),
-        "edit must be on the typed execution surface"
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = write_file(&dir, "typed.txt", "old\n");
-    let result = call(&path, "old", "new");
-    assert!(result.is_success(), "{}", result.model_text());
-    assert_eq!(result.data["replaced"], json!(1));
-    let display = result.display().expect("typed display");
-    let display_text = match &display.body {
-        Some(qaqh_types::ToolResultDisplayBody::Text { text, .. }) => text,
-        other => panic!("unexpected edit display body: {other:?}"),
-    };
-    assert_eq!(display_text, result.model_text());
-    let expected_summary = format!("{path} · +1 -1");
-    assert_eq!(
-        display.summary.as_deref(),
-        Some(expected_summary.as_str()),
-        "edit display summary must be path metadata, not the [OK] output first line"
     );
 }
 

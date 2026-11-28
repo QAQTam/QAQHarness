@@ -1,12 +1,7 @@
 //! Task board tools backed by the in-process [`TaskBoardHost`].
 
-use std::time::Duration;
 
-use qaqh_tool_core::ToolRisk;
-use qaqh_tool_core::tool_api::{
-    ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode, ToolErrorKind,
-    ToolExecutionError, ToolMeta, ToolProjection, TypedTool,
-};
+use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -112,28 +107,6 @@ impl TaskOutput {
     }
 }
 
-impl ToolProjection for TaskOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = self.summary_text();
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "tasks".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TaskListOutput {
     pub tasks: Vec<TaskBoardTask>,
@@ -148,52 +121,19 @@ impl TaskListOutput {
     }
 }
 
-impl ToolProjection for TaskListOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = self.summary_text();
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "tasks".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 /// `task_create`：任务板宿主在注册期注入（v4.5 P2-1b，无全局槽）。
 pub struct TaskCreateTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
-impl TypedTool for TaskCreateTool {
-    type Args = TaskCreateArgs;
-    type Output = TaskOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "task_create",
-            "Create one unowned pending task on the shared task board. Declare expected write scopes (advisory workspace-relative prefixes) so overlapping in-progress work is flagged.",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl TaskCreateTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: TaskCreateArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<TaskOutput, ToolExecutionError> {
         let task = self.host
             .task_create(TaskCreateRequest {
                 caller_session_id: &ctx.session_id,
@@ -206,29 +146,19 @@ impl TypedTool for TaskCreateTool {
     }
 }
 
+
 pub struct TaskClaimTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
-impl TypedTool for TaskClaimTool {
-    type Args = TaskClaimArgs;
-    type Output = TaskOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "task_claim",
-            "Claim or release a task with compare-and-set claim epochs.",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl TaskClaimTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: TaskClaimArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<TaskOutput, ToolExecutionError> {
         let task = self.host
             .task_claim(TaskClaimRequest {
                 caller_session_id: &ctx.session_id,
@@ -241,29 +171,19 @@ impl TypedTool for TaskClaimTool {
     }
 }
 
+
 pub struct TaskUpdateTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
-impl TypedTool for TaskUpdateTool {
-    type Args = TaskUpdateArgs;
-    type Output = TaskOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "task_update",
-            "Add a dependency, attach an artifact, replace acceptance criteria, or reassign the owner (action=reassign with owner; root-only).",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl TaskUpdateTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: TaskUpdateArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<TaskOutput, ToolExecutionError> {
         let task = self.host
             .task_update(TaskUpdateRequest {
                 caller_session_id: &ctx.session_id,
@@ -280,29 +200,19 @@ impl TypedTool for TaskUpdateTool {
     }
 }
 
+
 pub struct TaskCloseTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
-impl TypedTool for TaskCloseTool {
-    type Args = TaskCloseArgs;
-    type Output = TaskOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "task_close",
-            "Complete, close, or cancel a task.",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl TaskCloseTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: TaskCloseArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<TaskOutput, ToolExecutionError> {
         let task = self.host
             .task_close(TaskCloseRequest {
                 caller_session_id: &ctx.session_id,
@@ -316,29 +226,19 @@ impl TypedTool for TaskCloseTool {
     }
 }
 
+
 pub struct TaskListTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
-impl TypedTool for TaskListTool {
-    type Args = TaskListArgs;
-    type Output = TaskListOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "task_list",
-            "List shared tasks, including readiness, owner, revision, blockers, and write-scope warnings. Filter by state, owner, unowned, or ready; page with cursor/limit.",
-            qaqh_workspace::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl TaskListTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: TaskListArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<TaskListOutput, ToolExecutionError> {
         let page = self.host
             .task_list(TaskListRequest {
                 caller_session_id: &ctx.session_id,
@@ -356,6 +256,7 @@ impl TypedTool for TaskListTool {
         })
     }
 }
+
 
 fn task_error(code: &str, message: impl Into<String>) -> ToolExecutionError {
     let kind = match code {

@@ -10,9 +10,7 @@ description = "QAQ-Harness MCP client support — dynamic tools/resources from M
 qaqh-config = { path = "../qaqh-config" }
 # PR-M2-1：ToolDef/ToolFunction 聚合工具模型面构造（workspace 不 re-export）。
 qaqh-types = { path = "../qaqh-types" }
-# 工具投影（PR-M1-4）：DynamicTool/register_dynamic/build_dynamic_tool。
-# 依赖方向单向（设计 §4）：qaqh-mcp → qaqh-workspace，不反向。
-qaqh-workspace = { path = "../qaqh-workspace" }
+# 工具投影（PR-M1-4）：动态工具注册面已随 P4-4 处决，仅存传输层依赖。
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 rmcp = { workspace = true, features = [
     "client",
@@ -43,6 +41,7 @@ tokio = { version = "1", features = ["sync", "time", "process", "rt", "rt-multi-
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+schemars = "1"
 
 [dev-dependencies]
 tempfile = "3"

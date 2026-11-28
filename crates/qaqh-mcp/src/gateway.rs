@@ -26,7 +26,7 @@ use crate::manager::McpManager;
 use crate::{McpError, McpErrorKind};
 use qaqh_tool_core::tool_api::{CancellationToken, ToolCallContext};
 use qaqh_tool_core::v2::{
-    ArtifactBlobStore, AsyncTool, BoxToolFuture, ContentRef2, ErrorDetail, ErrorStage,
+    ArtifactBlobStore, AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage,
     InMemoryBlobStore, McpServerCatalog, McpToolInfo, OpaqueBoundary, ResourceScope, ToolArtifact,
     ToolErrorCode, ToolFailure, extern_text_if_large,
 };
@@ -48,6 +48,7 @@ const EXTERNAL_PREVIEW_CHARS: usize = 400;
 pub struct GwToolInfo {
     pub name: String,
     pub description: String,
+    pub params: Option<String>,
 }
 
 /// 上游调用结果（SDK 类型不出桥接层的最小面）。
@@ -127,6 +128,8 @@ impl GatewayTransport for ManagerTransport {
                 .get_or_connect(&server)
                 .await
                 .map_err(|error| mcp_error_to_failure(error).with_server(&server))?;
+            // ADR-0049 §决策五·9：每次 mcp_list/mcp_call 实时刷新上游工具清单。
+            conn.refresh_tools_cache().await;
             let tools = conn.cached_tools().ok_or_else(|| {
                 ToolFailure::new(
                     ErrorStage::Transport,
@@ -144,6 +147,7 @@ impl GatewayTransport for ManagerTransport {
                 .map(|tool| GwToolInfo {
                     name: tool.name.to_string(),
                     description: tool.description.as_deref().unwrap_or_default().to_owned(),
+                    params: compact_param_rules(tool.input_schema.as_ref()),
                 })
                 .collect())
         })
@@ -220,6 +224,43 @@ impl GatewayTransport for ManagerTransport {
     }
 }
 
+/// 把 JSON Schema 的 `properties` + `required` 压缩成紧凑参数规则摘要。
+pub(crate) fn compact_param_rules(
+    schema: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let props = schema.get("properties")?.as_object()?;
+    if props.is_empty() {
+        return None;
+    }
+    let required: std::collections::HashSet<&str> = schema
+        .get("required")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .collect();
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort();
+    let fields: Vec<String> = keys
+        .into_iter()
+        .take(12)
+        .map(|name| {
+            let ty = props[name]
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("any");
+            let req = if required.contains(name.as_str()) {
+                "*"
+            } else {
+                "?"
+            };
+            format!("{name}{req}: {ty}")
+        })
+        .collect();
+    let suffix = if props.len() > 12 { ", ..." } else { "" };
+    Some(format!("{{{}{suffix}}}", fields.join(", ")))
+}
+
 /// 全部 content blocks 拼接（与 v1 bridge `content_text` 同语义）。
 fn content_text(blocks: &[rmcp::model::ContentBlock]) -> String {
     let mut parts = Vec::with_capacity(blocks.len());
@@ -265,8 +306,9 @@ pub struct McpListTool {
     transport: Arc<dyn GatewayTransport>,
 }
 
-/// mcp_list 参数。
-#[derive(Debug, Deserialize)]
+// mcp_list 参数。（struct 级不用 /// doc——schemars 会投影成 parameters
+// 顶层 description，与 function.description 双份重复，P4-0 守卫 ③ 禁止。）
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpListArgs {
     /// Limit to one authorized server. Omit to list all.
@@ -340,6 +382,7 @@ impl AsyncTool for McpListTool {
                     .map(|tool| McpToolInfo {
                         name: tool.name,
                         description: tool.description,
+                        params: tool.params,
                     })
                     .collect();
                 if let Some(query) = &args.query {
@@ -367,8 +410,8 @@ pub struct McpCallTool {
     blobs: Arc<dyn ArtifactBlobStore>,
 }
 
-/// mcp_call 参数。
-#[derive(Debug, Deserialize)]
+// mcp_call 参数。（struct 级不用 /// doc，同 mcp_list 的 P4-0 守卫说明。）
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpCallArgs {
     /// Authorized MCP server name (see mcp_list).
@@ -508,6 +551,7 @@ pub fn default_blob_store() -> Arc<dyn ArtifactBlobStore> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use qaqh_tool_core::v2::ContentRef2;
 
     struct FakeTransport {
         servers: Vec<String>,
@@ -586,10 +630,12 @@ mod tests {
             GwToolInfo {
                 name: "grep".to_string(),
                 description: "search files".to_string(),
+                params: Some("{pattern*: string}".to_string()),
             },
             GwToolInfo {
                 name: "deploy".to_string(),
                 description: "ship to production".to_string(),
+                params: None,
             },
         ]
     }
@@ -606,7 +652,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout,
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -642,6 +687,26 @@ mod tests {
         let files = servers.iter().find(|s| s.server == "files").unwrap();
         assert_eq!(files.tools.len(), 1);
         assert_eq!(files.tools[0].name, "grep");
+        assert_eq!(files.tools[0].params.as_deref(), Some("{pattern*: string}"));
+    }
+
+    #[test]
+    fn compact_param_rules_summarizes_required_and_optional_properties() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": { "type": "string" },
+                "limit": { "type": "integer" }
+            }
+        });
+        let map = schema.as_object().expect("schema object");
+        assert_eq!(
+            compact_param_rules(map).as_deref(),
+            Some("{limit?: integer, path*: string}")
+        );
+        let empty = serde_json::Map::new();
+        assert_eq!(compact_param_rules(&empty), None);
     }
 
     #[tokio::test]

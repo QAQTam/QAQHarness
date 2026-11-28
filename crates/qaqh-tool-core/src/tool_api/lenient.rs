@@ -12,9 +12,9 @@
 //! - coerce：在 typed 边界前按 schema 归一 stringified 标量/集合，覆盖全字段面；
 //! - 本模块：对「类型即事实源」的标量字段兜最后一道，schema 缺席也照样成立。
 //!
-//! 无损性约束与 coerce 同源（复用 [`super::coerce::parse_integer_like`]）：
-//! `"abc"`、`"3.5"`、`"-1"`、`""` 一律拒绝并上抛带类型的错误，绝不静默猜 0
-//! 或截断——静默猜测比失败更糟。
+//! 无损性约束同源（整数语义解析的唯一事实源 [`parse_integer_like`] 内聚于本
+//! 模块）：`"abc"`、`"3.5"`、`"-1"`、`""` 一律拒绝并上抛带类型的错误，绝不静默
+//! 猜 0 或截断——静默猜测比失败更糟。
 
 use serde::Deserialize;
 use serde::de::Error as _;
@@ -36,7 +36,7 @@ where
     if value.is_null() {
         return Ok(None);
     }
-    super::coerce::parse_integer_like(&value)
+    parse_integer_like(&value)
         .and_then(|parsed| parsed.as_u64())
         .map(Some)
         .ok_or_else(|| {
@@ -92,6 +92,43 @@ fn describe(value: &Value) -> String {
         Value::Null => "null".to_owned(),
         Value::Array(_) => "array".to_owned(),
         Value::Object(_) => "object".to_owned(),
+    }
+}
+
+/// 整数语义解析的唯一事实源：已收好的 `Value`（数字或字符串拼写）→ 整数
+/// `Value::Number`，不成立时 `None`。负数与小数被排除：`Value::as_u64()` 对
+/// 它们给 `None`，调用方据此拒绝而非截断（原 `coerce.rs` 迁入；coerce 已随
+/// v1 typed 面退役）。
+pub(crate) fn parse_integer_like(value: &Value) -> Option<Value> {
+    match value {
+        Value::String(raw) => parse_integer(raw),
+        Value::Number(number) => number.as_u64().map(Value::from).or_else(|| {
+            number
+                .as_f64()
+                .filter(|v| *v >= 0.0 && v.fract() == 0.0)
+                .map(|v| Value::from(v as u64))
+        }),
+        _ => None,
+    }
+}
+
+fn parse_integer(raw: &str) -> Option<Value> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(v) = text.parse::<u64>() {
+        return Some(Value::from(v));
+    }
+    if let Ok(v) = text.parse::<i64>() {
+        return Some(Value::from(v));
+    }
+    // "3.0" 这类整值浮点仍是整数语义；"3.5" 拒绝（不得悄悄截断）。
+    let v = text.parse::<f64>().ok()?;
+    if v.fract() == 0.0 && v.abs() <= (u64::MAX as f64) {
+        Some(Value::from(v as u64))
+    } else {
+        None
     }
 }
 

@@ -61,3 +61,64 @@ pub fn json_err_string(
     })
     .to_string()
 }
+
+#[cfg(test)]
+pub(crate) mod test_wire {
+    //! v1 适配器的测试替身（typed 适配壳已随 P4-4 处决）：typed Output
+    //! → v1 wire 信封，让既有断言面保持 `ToolResult` 形状。
+
+    use serde_json::Value;
+
+    use crate::tool_api::ToolExecutionError;
+
+    pub(crate) fn wire_of<T: serde::Serialize>(
+        run: impl FnOnce() -> Result<T, ToolExecutionError>,
+        model_text: impl FnOnce(&T) -> String,
+    ) -> crate::ToolResult {
+        wire_of_with_display(run, model_text, |_| None)
+    }
+
+    /// 带 display 钩子的变体：mutation 族工具的展示面 diff/summary 由此
+    /// 挂回 wire 信封（v1 `TypedTool::display` 的测试替身对位）。
+    pub(crate) fn wire_of_with_display<T: serde::Serialize>(
+        run: impl FnOnce() -> Result<T, ToolExecutionError>,
+        model_text: impl FnOnce(&T) -> String,
+        display: impl FnOnce(&T) -> Option<qaqh_types::ToolResultDisplay>,
+    ) -> crate::ToolResult {
+        match run() {
+            Ok(output) => {
+                let data = serde_json::to_value(&output).unwrap_or(Value::Null);
+                let mut result = crate::ToolResult::ok_data(data, model_text(&output));
+                if let Some(display) = display(&output) {
+                    // 顶层 diff 与 display.diff 同源（v1 wire 两个槽都由
+                    // mutation Output.diff 单源填充）。
+                    if let Some(diff) = display.diff.clone() {
+                        result.diff = Some(diff);
+                    }
+                    result = result.with_display(display);
+                }
+                result
+            }
+            Err(ToolExecutionError::Recoverable(error)) => {
+                let mut result = crate::ToolResult::error_with(
+                    error.code.as_str(),
+                    error.detail.clone(),
+                    error.retryable,
+                    error.hint.clone(),
+                );
+                // v2 错误保留结构化 details（total_lines/hash/match_count 等
+                // 可重试对账数据）——映射回 wire data 槽，旧断言面不丢形状。
+                if let Some(details) = error.details {
+                    result.data = details;
+                }
+                result
+            }
+            Err(ToolExecutionError::Fatal(fatal)) => crate::ToolResult::error_with(
+                "tool_fatal",
+                fatal.message,
+                false,
+                None,
+            ),
+        }
+    }
+}

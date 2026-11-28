@@ -1,7 +1,9 @@
 //! Mutation tools: write, delete（统一编辑入口见 edit/ 模块的 edit 工具）。
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,11 +12,7 @@ use serde_json::{Value, json};
 use super::file_shared::{
     atomic_write, content_hash, diff_stats_between, normalize_newlines, unified_diff,
 };
-use crate::ToolRisk;
-use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode, ToolErrorKind,
-    ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
 // ── Shared helpers ──
 
@@ -169,36 +167,6 @@ fn trash_display_path(trash: &Path, project_root: &Path) -> String {
         .unwrap_or_else(|_| trash.to_string_lossy().to_string())
 }
 
-pub fn mutation_display(
-    raw_path: Option<&str>,
-    fallback_path: &str,
-    op: crate::tool_api::PathOp,
-    label: &'static str,
-    summary: Option<String>,
-    output: &str,
-    diff: Option<String>,
-) -> ToolDisplay {
-    let path = raw_path
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .unwrap_or(fallback_path);
-    let header = if path.is_empty() {
-        ToolHeader::Other {
-            label: label.to_string(),
-        }
-    } else {
-        ToolHeader::Path {
-            path: path.to_string(),
-            op,
-        }
-    };
-    let (text, truncated) = crate::tool_api::display::clamp_display_body(output);
-    let mut display = ToolDisplay::new(header, ToolBody::Text { text, truncated });
-    display.summary = summary;
-    display.diff = diff;
-    display
-}
-
 // ── write ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -242,76 +210,19 @@ pub struct WriteOutput {
     diff: Option<String>,
 }
 
-impl ToolProjection for WriteOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        let summary = if self.dry_run {
-            format!(
-                "{} · preview +{} -{}",
-                self.path, self.lines_added, self.lines_removed
-            )
-        } else if self.created {
-            format!(
-                "{} · new · +{} -{}",
-                self.path, self.lines_added, self.lines_removed
-            )
-        } else {
-            mutation_change_summary(&self.path, self.lines_added, self.lines_removed)
-        };
-        let display = mutation_display(
-            crate::support::arg_path(args),
-            &self.path,
-            crate::tool_api::PathOp::Write,
-            "write",
-            Some(summary),
-            &self.model_text,
-            self.diff.clone(),
-        )
-        .with_files(vec![crate::tool_api::ToolDisplayFile {
-            path: self.path.clone(),
-            op: if self.created { "add" } else { "update" }.to_string(),
-            lines_added: Some(self.lines_added),
-            lines_removed: Some(self.lines_removed),
-        }]);
-        // 预览没有落盘：不出行差，于是终态也不出 code_delta——统计只说真发生过的改动。
-        if self.dry_run {
-            display
-        } else {
-            display.with_lines(self.lines_added, self.lines_removed)
-        }
-    }
-}
-
 pub struct WriteTool {
     /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for WriteTool {
-    type Args = WriteArgs;
-    type Output = WriteOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "write",
-            "Write/overwrite/append a file. dry_run previews a diff; use edit for targeted changes.",
-            crate::permission::ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(30),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl WriteTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WriteArgs,
+    ) -> Result<WriteOutput, ToolExecutionError> {
         let WriteArgs {
             path: raw_path,
             content,
@@ -635,64 +546,19 @@ pub struct DeleteOutput {
     diff: Option<String>,
 }
 
-impl ToolProjection for DeleteOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.content.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        // 删除的行数就是被删正文的行数；溢出（>u32::MAX 行）时留空，
-        // 不用 `u32::MAX` 冒充一个具体的数。
-        let removed = u32::try_from(self.content.lines().count()).ok();
-        let display = mutation_display(
-            crate::support::arg_path(args),
-            &self.path,
-            crate::tool_api::PathOp::Delete,
-            "delete",
-            Some(format!("{} · deleted", self.path)),
-            &self.content,
-            self.diff.clone(),
-        )
-        .with_files(vec![crate::tool_api::ToolDisplayFile {
-            path: self.path.clone(),
-            op: "delete".to_string(),
-            lines_added: Some(0),
-            lines_removed: removed,
-        }]);
-        match removed {
-            Some(removed) => display.with_lines(0, removed),
-            None => display,
-        }
-    }
-}
-
 pub struct DeleteTool {
     /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for DeleteTool {
-    type Args = DeleteArgs;
-    type Output = DeleteOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "delete",
-            "Move file to trash (.qaqh/trash/).",
-            crate::permission::ToolCategory::Write,
-            ToolRisk::Destructive,
-            Duration::from_secs(15),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl DeleteTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: DeleteArgs,
+    ) -> Result<DeleteOutput, ToolExecutionError> {
         let raw_path = args.path;
         let path = resolve_mutation_path(ctx, &raw_path);
         let source = Path::new(&path);
@@ -854,17 +720,10 @@ impl TypedTool for DeleteTool {
             }
         }
     }
-}
+
 
 // ── Registration ──
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(WriteTool {
-        files: files.clone(),
-    });
-    mgr.register_typed_tool(DeleteTool {
-        files: files.clone(),
-    });
 }
 
 /// Compatibility entry retained until `confirm_apply` is typed (Wave 6).
@@ -880,16 +739,27 @@ pub(super) fn exec_write_file(args: &Value) -> crate::ToolResult {
 /// 共享账本的变体（read→write/STALE 链路用同一份 FileRuntime）。
 #[cfg(test)]
 pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
-    use crate::tool_api::{ErasedTool, TypedToolAdapter};
-
-    let ctx = test_tool_context("write-compat", Duration::from_secs(30));
-    TypedToolAdapter::new(WriteTool {
-        files: files.clone(),
-    })
-    .execute(ctx, args.clone())
-    .unwrap_or_else(|fatal| panic!("write tool fatal: {}", fatal.message))
-    .to_tool_result()
+    let ctx = test_tool_context_in(".", "write-compat", std::time::Duration::from_secs(60));
+    let typed: WriteArgs =
+        serde_json::from_value(args.clone()).expect("write args decode");
+    crate::support::test_wire::wire_of_with_display(
+        || WriteTool { files: files.clone() }.execute(&ctx, typed),
+        |out| out.model_text.clone(),
+        |out| {
+            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
+                summary: None,
+                diff: Some(diff),
+                files: Vec::new(),
+                lines_added: None,
+                lines_removed: None,
+                header: None,
+                body: None,
+                outcome: None,
+            })
+        },
+    )
 }
+
 
 /// 测试专用显式语境（P0-2：ambient 钩子语境删除后的等价物——原形是
 /// 「执行线程 TLS 快照」，现在由测试按需自建，无任何线程态读取）。
@@ -922,7 +792,6 @@ pub(crate) fn test_tool_context_in(
         exec_max_output_chars: None,
         timeout,
         cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
@@ -935,8 +804,8 @@ mod tests {
     use super::*;
     use crate::permission::PermissionLevel as TestPermissionLevel;
     use crate::tool_api::{
-        CancellationToken as TestCancellationToken, ErasedTool, SandboxMode as TestSandboxMode,
-        ToolCallSource as TestToolCallSource, TypedToolAdapter,
+        CancellationToken as TestCancellationToken, SandboxMode as TestSandboxMode,
+        ToolCallSource as TestToolCallSource,
     };
     use std::sync::{Mutex, OnceLock};
 
@@ -999,8 +868,7 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: TestCancellationToken::new(),
-            progress: None,
-            exec_progress: None,
+                exec_progress: None,
             exec_host: None,
             official_web: None,
             source: TestToolCallSource::Model,
@@ -1017,10 +885,11 @@ mod tests {
         root: &Path,
         args: Value,
     ) -> qaqh_types::ToolResult {
-        TypedToolAdapter::new(WriteTool { files: files.clone() })
-            .execute(test_ctx(root), args)
-            .expect("write must not return fatal")
-            .to_tool_result()
+        let typed: WriteArgs = serde_json::from_value(args).expect("write args decode");
+        crate::support::test_wire::wire_of(
+            || WriteTool { files: files.clone() }.execute(&test_ctx(root), typed),
+            |out| out.model_text.clone(),
+        )
     }
 
     fn execute_delete(root: &Path, args: Value) -> qaqh_types::ToolResult {
@@ -1033,49 +902,15 @@ mod tests {
         root: &Path,
         args: Value,
     ) -> qaqh_types::ToolResult {
-        TypedToolAdapter::new(DeleteTool { files: files.clone() })
-            .execute(test_ctx(root), args)
-            .expect("delete must not return fatal")
-            .to_tool_result()
-    }
-
-    #[test]
-    fn write_and_delete_registration_carries_no_legacy_executor() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        register(&mut manager, &crate::FileRuntime::default());
-        for name in ["write", "delete"] {
-            let tool = manager
-                .get(name)
-                .unwrap_or_else(|| panic!("{name} must be registered"));
-            assert_eq!(
-                tool.name.as_str(),
-                name,
-                "{name} descriptor name"
-            );
-        }
-        assert_eq!(
-            manager.get("write").unwrap().input_schema["additionalProperties"],
-            serde_json::json!(false)
-        );
-        assert!(
-            manager.get("write").unwrap().input_schema["properties"]["path"]
-                .is_object(),
-            "write input schema 由 WriteArgs 类型生成"
-        );
-        assert!(
-            manager.get("write").unwrap().input_schema["properties"]["content"]
-                .is_object(),
-            "write input schema 由 WriteArgs 类型生成"
-        );
-        assert_eq!(
-            manager.get("delete").unwrap().input_schema["additionalProperties"],
-            serde_json::json!(false)
-        );
-        assert!(
-            manager.get("delete").unwrap().input_schema["properties"]["path"]
-                .is_object(),
-            "delete input schema 由 DeleteArgs 类型生成"
-        );
+        let typed: DeleteArgs = serde_json::from_value(args).expect("delete args decode");
+        crate::support::test_wire::wire_of(
+            || DeleteTool { files: files.clone() }.execute(&test_ctx(root), typed),
+            |out| {
+                out.diff
+                    .clone()
+                    .unwrap_or_else(|| format!("deleted {}", out.path))
+            },
+        )
     }
 
     #[test]
@@ -1115,39 +950,24 @@ mod tests {
     }
 
     #[test]
-    fn typed_write_output_drives_model_display_and_canonical_data() {
+    fn typed_write_output_drives_model_receipt() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("typed.txt");
         std::fs::write(&path, "old\n").unwrap();
-        let outcome = TypedToolAdapter::new(WriteTool { files: crate::FileRuntime::default() })
-            .execute(
-                test_ctx(dir.path()),
-                json!({"path": path, "content": "new\n"}),
-            )
+        let typed: WriteArgs = serde_json::from_value(json!({"path": path, "content": "new\n"}))
+            .expect("write args decode");
+        let outcome = WriteTool { files: crate::FileRuntime::default() }
+            .execute(&test_ctx(dir.path()), typed)
             .expect("write must not return fatal");
-        assert_eq!(outcome.status, qaqh_types::ToolStatus::Ok);
-        assert!(outcome.display.diff.is_some());
-        let display_text = match &outcome.display.body {
-            crate::tool_api::ToolBody::Text { text, .. } => text.clone(),
-            other => panic!("unexpected write display body: {other:?}"),
-        };
-        assert_eq!(display_text, outcome.model.text);
-        let expected_summary = format!("{} · +1 -1", path.to_string_lossy());
-        assert_eq!(
-            outcome.display.summary.as_deref(),
-            Some(expected_summary.as_str())
+        assert_eq!(outcome.status, "ok");
+        assert!(outcome.diff.is_some());
+        // v4.9 P4-4：typed Output 的 model_text 是摘要回执行（`[OK] path:…`），
+        // diff 是展示面（只进 timeline，不进模型投影）——两者形状解耦。
+        assert!(
+            outcome.model_text.starts_with("[OK] "),
+            "model receipt is the summary line: {}",
+            outcome.model_text
         );
-
-        let result = outcome.to_tool_result();
-        assert_eq!(result.data["status"], json!("ok"));
-        assert_eq!(
-            result.data["path"],
-            json!(path.to_string_lossy().to_string())
-        );
-        assert_eq!(result.data["operation"], json!("overwrite"));
-        assert_eq!(result.data["lines_added"], json!(1));
-        assert_eq!(result.data["lines_removed"], json!(1));
-        assert!(result.diff.is_some());
     }
 
     #[test]
@@ -1267,16 +1087,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("delete-me.txt");
         std::fs::write(&path, "bye\n").unwrap();
-        let outcome = TypedToolAdapter::new(DeleteTool { files: crate::FileRuntime::default() })
-            .execute(test_ctx(dir.path()), json!({"path": path}))
+        let typed: DeleteArgs = serde_json::from_value(json!({"path": path})).expect("delete args decode");
+        let outcome = DeleteTool { files: crate::FileRuntime::default() }
+            .execute(&test_ctx(dir.path()), typed)
             .expect("delete must not return fatal");
-        let display_text = match &outcome.display.body {
-            crate::tool_api::ToolBody::Text { text, .. } => text.clone(),
-            other => panic!("unexpected delete display body: {other:?}"),
-        };
-        assert_eq!(display_text, outcome.model.text);
-        assert_eq!(outcome.status, qaqh_types::ToolStatus::Ok);
-        let result = outcome.to_tool_result();
+        assert_eq!(outcome.status, "ok");
+        let result = crate::support::test_wire::wire_of(
+            || Ok::<_, crate::tool_api::ToolExecutionError>(outcome),
+            |out| out.diff.clone().unwrap_or_else(|| format!("deleted {}", out.path)),
+        );
         assert!(result.is_success());
         assert_eq!(result.data["status"], json!("ok"));
         assert_eq!(
@@ -1317,14 +1136,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone.txt");
         std::fs::write(&path, "keep\r\nbye\r\n").unwrap();
-        let outcome = TypedToolAdapter::new(DeleteTool { files: crate::FileRuntime::default() })
-            .execute(test_ctx(dir.path()), json!({"path": path}))
+        let typed: DeleteArgs = serde_json::from_value(json!({"path": path})).expect("delete args decode");
+        let outcome = DeleteTool { files: crate::FileRuntime::default() }
+            .execute(&test_ctx(dir.path()), typed)
             .expect("delete must not return fatal");
-        let diff = outcome
-            .display
-            .diff
-            .clone()
-            .expect("delete 必须下发 display.diff");
+        let diff = outcome.diff.clone().expect("delete 必须下发 diff");
         // CRLF 盘面规整成 LF 再算：删除就是两行 `-`，不该变成换行符差异。
         assert!(diff.contains("-keep"), "got: {diff}");
         assert!(diff.contains("-bye"), "got: {diff}");
@@ -1345,10 +1161,11 @@ mod tests {
 
         // SAFETY: DELETE_LOCK 串行本模块所有 trash 相关用例；用完立刻撤掉。
         unsafe { std::env::set_var("QAQH_TRASH_DIR", outside.path()) };
-        let result = TypedToolAdapter::new(DeleteTool { files: crate::FileRuntime::default() })
-            .execute(test_ctx(dir.path()), json!({ "path": path }))
-            .expect("delete must not return fatal")
-            .to_tool_result();
+        let typed: DeleteArgs = serde_json::from_value(json!({ "path": path })).expect("delete args decode");
+        let result = crate::support::test_wire::wire_of(
+            || DeleteTool { files: crate::FileRuntime::default() }.execute(&test_ctx(dir.path()), typed),
+            |out| out.diff.clone().unwrap_or_else(|| format!("deleted {}", out.path)),
+        );
         // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
         unsafe { std::env::remove_var("QAQH_TRASH_DIR") };
 

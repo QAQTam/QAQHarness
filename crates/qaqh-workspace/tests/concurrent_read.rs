@@ -11,7 +11,10 @@ fn ten_parallel_reads() {
     let ws = tmp.to_string_lossy().to_string();
 
     // Init tool manager
-    qaqh_workspace::runtime::init_tools("test", &[], vec![], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()));
+    qaqh_workspace::runtime::init_tools(
+        vec![],
+        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+    );
 
     let file_path_str = file_path.to_string_lossy().to_string();
     let args = serde_json::json!({"path": file_path_str}).to_string();
@@ -24,19 +27,25 @@ fn ten_parallel_reads() {
         let done_tx = done_tx.clone();
         let ws = ws.clone();
         handles.push(std::thread::spawn(move || {
+            // v4.9 P4-4：执行入口是 async（v2 调度）；每线程自建 current-thread
+            // runtime 收口，线程间并发行为与原测试同构。
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("thread runtime");
             let ctx = qaqh_workspace::runtime::ToolCtx {
                 session_id: "test".into(),
                 permission_level: 3,
                 workspace_root: Some(ws),
                 sandbox: None,
             };
-            let result = qaqh_workspace::execution::execute_with_context(
+            let result = rt.block_on(qaqh_workspace::execution::execute_with_context(
                 "read",
                 &args,
                 &format!("tc_{}", i),
                 None,
                 &ctx,
-            );
+            ));
             done_tx.send((i, result.success, result.content)).unwrap();
         }));
     }

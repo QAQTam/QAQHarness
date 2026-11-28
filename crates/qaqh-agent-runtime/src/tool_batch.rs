@@ -1,0 +1,685 @@
+//! 工具批次波次调度与写失败短路（从 `session_loop.rs` 拆出，ADR-0049 §决策六）。
+//!
+//! - 连续 ≥ 2 个满足「非控制面 ∧ 无 hook deny/ask ∧ `is_parallel_read_only` ∧
+//!   `ToolAdmission::Authorized`」的调用组成只读波次，经 `tokio::task::JoinSet`
+//!   真正并发执行；
+//! - 所有波次与串行调用按原始 `tool_uses` 声明顺序向 `SessionOwner` 与模型
+//!   `messages` 结算；
+//! - 写/串行/独占工具执行失败（且非回合取消）时短路同回合剩余调用：不执行
+//!   handler，直接记录 `audit_batch_skipped`（`TerminalState::Skipped`）并以
+//!   `is_error = true` 回传 `[SKIPPED]` 事实。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use qaqh_ringing_contract::fact::{ContentValue, ToolCallId, TurnId};
+use qaqh_ringing_contract::state::{TimelineEntry, ToolImageRef};
+use qaqh_types::{Message, UsageInfo};
+use tokio::sync::watch;
+
+use crate::session_loop::{LoopError, SessionLoop, is_control_plane_tool, tool_result_message};
+use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
+use crate::tool_job::{ToolAdmission, ToolRequest};
+
+type DispatchResult = Result<(bool, String, Vec<ToolImageRef>), LoopError>;
+
+impl SessionLoop {
+    /// 执行一轮助手消息声明的全部工具调用；返回 `None` 表示持久化失败需 `break 'rounds`。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_tool_batch(
+        self: &Arc<Self>,
+        turn: &TurnId,
+        usage: Option<UsageInfo>,
+        tool_uses: &[(String, String, serde_json::Value)],
+        cancel_rx: &watch::Receiver<bool>,
+        hook_cwd: &str,
+        hook_rewrites: &HashMap<String, serde_json::Value>,
+        hook_denials: &HashMap<String, String>,
+        hook_asks: &HashMap<String, String>,
+    ) -> Option<(Vec<Message>, bool)> {
+        let mut tool_messages = Vec::with_capacity(tool_uses.len());
+        let mut handed_off = false;
+        let mut skip_cause: Option<String> = None;
+        let mut idx = 0usize;
+
+        while idx < tool_uses.len() {
+            let (call_id, name, raw_input) = &tool_uses[idx];
+            let effective_input = hook_rewrites
+                .get(call_id)
+                .cloned()
+                .unwrap_or_else(|| raw_input.clone());
+
+            if let Some(ref cause_call_id) = skip_cause
+                && !*cancel_rx.borrow()
+            {
+                let args = serde_json::to_vec(&effective_input).unwrap_or_default();
+                let args_json = Some(String::from_utf8_lossy(&args).into_owned());
+                let skip_req = ToolRequest {
+                    execution_id: String::new(),
+                    call_id: call_id.clone(),
+                    turn_id: turn.as_str().to_string(),
+                    tool_name: name.clone(),
+                    read_only: !self.port.is_writeish(name, &effective_input),
+                    args,
+                };
+                self.port.record_skipped_call(&skip_req, cause_call_id);
+                let skip_text = format!(
+                    "[SKIPPED] skipped after write/exclusive failure in call {cause_call_id}"
+                );
+                self.settle_failed(call_id, name, args_json, "batch_short_circuit", &skip_text);
+                let text = self.append_context_footer(skip_text);
+                if let Err(error) = self
+                    .owner
+                    .append_block(TimelineEntry::ToolResult {
+                        call_id: ToolCallId::new(call_id),
+                        turn_id: Some(turn.clone()),
+                        content: ContentValue::Inline { text: text.clone() },
+                        images: Vec::new(),
+                    })
+                    .await
+                {
+                    let message = error.to_string();
+                    log::error!(
+                        "[loop] {} tool {name} result persistence failed: {message}",
+                        self.session_id
+                    );
+                    self.finish_failed(turn, usage.clone(), "tool_result_persist_failed", &message)
+                        .await;
+                    return None;
+                }
+                tool_messages.push(tool_result_message(call_id, &text, false, &[]));
+                idx += 1;
+                continue;
+            }
+
+            // 探测从 idx 开始的连续可并发只读段长度。
+            let mut wave_len = 0usize;
+            for (c_id, c_name, c_raw) in &tool_uses[idx..] {
+                let c_input = hook_rewrites
+                    .get(c_id)
+                    .cloned()
+                    .unwrap_or_else(|| c_raw.clone());
+                if !self.can_join_parallel_wave(
+                    turn,
+                    c_id,
+                    c_name,
+                    &c_input,
+                    hook_denials,
+                    hook_asks,
+                ) {
+                    break;
+                }
+                wave_len += 1;
+            }
+
+            if wave_len >= 2 {
+                let wave_end = idx + wave_len;
+                let mut join_set = tokio::task::JoinSet::new();
+                for (offset, (c_id, c_name, c_raw)) in
+                    tool_uses[idx..wave_end].iter().enumerate()
+                {
+                    let c_input = hook_rewrites
+                        .get(c_id)
+                        .cloned()
+                        .unwrap_or_else(|| c_raw.clone());
+                    let loop_ = Arc::clone(self);
+                    let turn = turn.clone();
+                    let call_id = c_id.clone();
+                    let name = c_name.clone();
+                    let cancel_rx = cancel_rx.clone();
+                    join_set.spawn(async move {
+                        let res = loop_
+                            .dispatch_tool(&turn, &call_id, &name, &c_input, &cancel_rx, None, None)
+                            .await;
+                        (offset, res)
+                    });
+                }
+                let mut wave_results: Vec<Option<DispatchResult>> =
+                    (0..wave_len).map(|_| None).collect();
+                while let Some(joined) = join_set.join_next().await {
+                    match joined {
+                        Ok((offset, res)) => {
+                            wave_results[offset] = Some(res);
+                        }
+                        Err(join_error) => {
+                            log::error!(
+                                "[loop] {} parallel read wave task join failed: {join_error}",
+                                self.session_id
+                            );
+                        }
+                    }
+                }
+                for (offset, (c_id, c_name, c_raw)) in
+                    tool_uses[idx..wave_end].iter().enumerate()
+                {
+                    let c_input = hook_rewrites
+                        .get(c_id)
+                        .cloned()
+                        .unwrap_or_else(|| c_raw.clone());
+                    let result = wave_results[offset].take().unwrap_or_else(|| {
+                        Ok((false, "tool wave task panicked".to_string(), Vec::new()))
+                    });
+                    let ok = self
+                        .settle_batch_item(
+                            turn,
+                            usage.clone(),
+                            c_id,
+                            c_name,
+                            &c_input,
+                            result,
+                            hook_cwd,
+                            &mut tool_messages,
+                            &mut handed_off,
+                        )
+                        .await?;
+                    let _ = ok;
+                }
+                idx = wave_end;
+                continue;
+            }
+
+            let result = self
+                .dispatch_tool(
+                    turn,
+                    call_id,
+                    name,
+                    &effective_input,
+                    cancel_rx,
+                    hook_denials.get(call_id).map(String::as_str),
+                    hook_asks.get(call_id).map(String::as_str),
+                )
+                .await;
+            let ok = self
+                .settle_batch_item(
+                    turn,
+                    usage.clone(),
+                    call_id,
+                    name,
+                    &effective_input,
+                    result,
+                    hook_cwd,
+                    &mut tool_messages,
+                    &mut handed_off,
+                )
+                .await?;
+            if !ok
+                && !*cancel_rx.borrow()
+                && !is_control_plane_tool(name)
+                && self.port.is_writeish(name, &effective_input)
+            {
+                skip_cause = Some(call_id.clone());
+            }
+            idx += 1;
+        }
+
+        Some((tool_messages, handed_off))
+    }
+
+    fn can_join_parallel_wave(
+        &self,
+        turn: &TurnId,
+        call_id: &str,
+        name: &str,
+        effective_input: &serde_json::Value,
+        hook_denials: &HashMap<String, String>,
+        hook_asks: &HashMap<String, String>,
+    ) -> bool {
+        if is_control_plane_tool(name)
+            || hook_denials.contains_key(call_id)
+            || hook_asks.contains_key(call_id)
+            || !self.port.is_parallel_read_only(name, effective_input)
+        {
+            return false;
+        }
+        let Ok(args) = serde_json::to_vec(effective_input) else {
+            return false;
+        };
+        let req = ToolRequest {
+            execution_id: String::new(),
+            call_id: call_id.to_string(),
+            turn_id: turn.as_str().to_string(),
+            tool_name: name.to_string(),
+            read_only: true,
+            args,
+        };
+        matches!(self.port.precheck(&req), ToolAdmission::Authorized)
+    }
+
+    fn append_context_footer(&self, text: String) -> String {
+        match self.last_context() {
+            Some(usage) => {
+                let footer = crate::handoff::ctx_footer(usage.used_tokens, usage.window_tokens);
+                if footer.is_empty() {
+                    text
+                } else {
+                    format!("{text}{footer}")
+                }
+            }
+            None => text,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_batch_item(
+        &self,
+        turn: &TurnId,
+        usage: Option<UsageInfo>,
+        call_id: &str,
+        name: &str,
+        effective_input: &serde_json::Value,
+        result: DispatchResult,
+        hook_cwd: &str,
+        tool_messages: &mut Vec<Message>,
+        handed_off: &mut bool,
+    ) -> Option<bool> {
+        let (ok, text, image_refs) = match result {
+            Ok(tuple) => tuple,
+            Err(error) => {
+                log::error!(
+                    "[loop] {} tool {name} dispatch failed: {error}",
+                    self.session_id
+                );
+                if let Some(hooks) = self.hooks_ref() {
+                    hooks
+                        .observe(
+                            qaqh_hooks::HookEventName::PostToolUseFailure,
+                            qaqh_hooks::HookPayload::ToolUse {
+                                tool_name: name.to_string(),
+                                tool_input: effective_input.clone(),
+                                tool_output: None,
+                            },
+                            hook_cwd,
+                            Some(turn.as_str()),
+                            Some(call_id),
+                        )
+                        .await;
+                }
+                if let LoopError::Db(db_err) = error {
+                    self.settle_failed(
+                        call_id,
+                        name,
+                        serde_json::to_string(effective_input).ok(),
+                        RESPONSE_PERSIST_FAILED,
+                        &persist_failure_message(&db_err),
+                    );
+                    self.finish_persist_failed(turn, usage, &db_err).await;
+                    return None;
+                }
+                (false, "tool dispatch failed".to_string(), Vec::new())
+            }
+        };
+        if name == crate::handoff::TOOL_NAME && ok {
+            *handed_off = true;
+        }
+        let text = self.append_context_footer(text);
+        let text = if is_control_plane_tool(name) {
+            text
+        } else if let Some(hooks) = self.hooks_ref() {
+            let gate = hooks
+                .post_tool_use_gate(name, effective_input.clone(), &text, hook_cwd)
+                .await;
+            match gate {
+                None => text,
+                Some(gate) => {
+                    let mut text = gate.output_replacement.unwrap_or(text);
+                    for context in gate.additional_context {
+                        text.push_str(&format!("\n[hooks] {context}"));
+                    }
+                    for reason in gate.block_reasons {
+                        text.push_str(&format!("\n[hooks] {reason}"));
+                    }
+                    text
+                }
+            }
+        } else {
+            text
+        };
+        if let Err(error) = self
+            .owner
+            .append_block(TimelineEntry::ToolResult {
+                call_id: ToolCallId::new(call_id.clone()),
+                turn_id: Some(turn.clone()),
+                content: ContentValue::Inline { text: text.clone() },
+                images: image_refs.clone(),
+            })
+            .await
+        {
+            let message = error.to_string();
+            log::error!(
+                "[loop] {} tool {name} result persistence failed: {message}",
+                self.session_id
+            );
+            self.finish_failed(turn, usage, "tool_result_persist_failed", &message)
+                .await;
+            return None;
+        }
+        tool_messages.push(tool_result_message(call_id, &text, ok, &image_refs));
+        Some(ok)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use qaqh_ringing_contract::fact::TurnId;
+    use qaqh_session::db::store;
+    use qaqh_session::owner::OwnerDirectory;
+    use qaqh_tool_core::permission::ToolCategory;
+    use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
+    use qaqh_tool_core::v2::{
+        AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage, ErasedAsyncTool, ResourceScope,
+        ToolArtifact, ToolDomain, ToolErrorCode, ToolFailure, ToolSpec,
+    };
+    use qaqh_types::ContentBlock;
+    use tokio::sync::{Barrier, watch};
+
+    use crate::provider_job::ProviderRequestSpec;
+    use crate::session_loop::SessionLoop;
+    use crate::session_persist;
+    use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
+
+    fn fake_tool(
+        name: &'static str,
+        category: ToolCategory,
+        concurrency: Concurrency,
+        counter: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        barrier: Option<Arc<Barrier>>,
+        fail: bool,
+    ) -> ErasedAsyncTool {
+        struct Probe {
+            name: &'static str,
+            category: ToolCategory,
+            concurrency: Concurrency,
+            counter: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+            barrier: Option<Arc<Barrier>>,
+            fail: bool,
+        }
+
+        impl AsyncTool for Probe {
+            type Args = ();
+
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new(self.name).unwrap(),
+                    domain: ToolDomain::ControlPlane,
+                    description: format!("probe {}", self.name),
+                    routing_hint: None,
+                    category: self.category,
+                    risk: qaqh_tool_core::ToolRisk::ReadOnly,
+                    capabilities: ToolCapabilities {
+                        concurrency: self.concurrency,
+                        streaming: false,
+                        cancel_grace: Duration::from_secs(1),
+                        idempotent: true,
+                        workspace_bound: false,
+                        interactive: false,
+                        image_output: false,
+                    },
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(10),
+                }
+            }
+
+            fn resources(&self, _args: &Self::Args) -> ResourceScope {
+                ResourceScope::None
+            }
+
+            fn run(
+                &self,
+                _ctx: Arc<qaqh_workspace::tool_api::ToolCallContext>,
+                _args: Self::Args,
+            ) -> BoxToolFuture {
+                let counter = Arc::clone(&self.counter);
+                let peak = Arc::clone(&self.peak);
+                let barrier = self.barrier.clone();
+                let fail = self.fail;
+                let name = self.name;
+                Box::pin(async move {
+                    let active = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(active, Ordering::SeqCst);
+                    if let Some(barrier) = barrier {
+                        barrier.wait().await;
+                    }
+                    counter.fetch_sub(1, Ordering::SeqCst);
+                    if fail {
+                        Err(ToolFailure::new(
+                            ErrorStage::Execution,
+                            ToolErrorCode::new("write_boom"),
+                            ErrorDetail::IoFault {
+                                reason: "boom".into(),
+                            },
+                        ))
+                    } else {
+                        Ok(ToolArtifact::ControlAck {
+                            tool: name.to_string(),
+                            message: format!("ok-{name}"),
+                        })
+                    }
+                })
+            }
+        }
+
+        ErasedAsyncTool::erase(Probe {
+            name,
+            category,
+            concurrency,
+            counter,
+            peak,
+            barrier,
+            fail,
+        })
+    }
+
+    async fn setup_batch_loop(
+        session_id: &str,
+        tools: Vec<ErasedAsyncTool>,
+    ) -> (Arc<SessionLoop>, tempfile::TempDir, Arc<OwnerDirectory>, TurnId) {
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).unwrap());
+        let owner = owners
+            .create_session(store::NewSession {
+                session_id: session_id.into(),
+                parent_session_id: None,
+                title: "batch".into(),
+                title_source: Some("user".into()),
+                cwd: None,
+                model: None,
+                tool_mode: None,
+                model_selection: None,
+                custom_tools: None,
+                frozen_annotation: None,
+                ephemeral: false,
+            })
+            .await
+            .unwrap();
+        let mut mgr = qaqh_workspace::ToolManager::new();
+        let reg = qaqh_tool_core::v2::NativeToolRegistry::build(tools).unwrap();
+        mgr.install_native_registry(reg.clone());
+        let port = Arc::new(WorkspaceToolPort::new(
+            session_id,
+            Arc::new(std::sync::Mutex::new(mgr)),
+            ToolPolicySnapshot::workspace_write(dir.path()),
+            owner.lifecycle(),
+            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        ));
+        port.install_native_registry(reg);
+        let provider = qaqh_gate::ProviderConfig::chat(
+            "http://127.0.0.1:0",
+            "sk-test",
+            "test-model",
+            None,
+            None,
+            qaqh_types::ThinkingParamMode::OpenAi,
+            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            true,
+            None,
+        );
+        let spec = ProviderRequestSpec::new(provider, 1024);
+        let loop_ = SessionLoop::new(session_id, Arc::clone(&owner), port, spec, dir.path().to_path_buf());
+        let turn = TurnId::new("T-BATCH");
+        owner
+            .start_turn(turn.as_ref(), Some("IN-BATCH".into()))
+            .await
+            .unwrap();
+        (loop_, dir, owners, turn)
+    }
+
+    #[tokio::test]
+    async fn contiguous_parallel_read_only_wave_executes_concurrently_and_settles_in_order() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+        let tools = vec![
+            fake_tool(
+                "read_one",
+                ToolCategory::Read,
+                Concurrency::Parallel,
+                Arc::clone(&active),
+                Arc::clone(&peak),
+                Some(Arc::clone(&barrier)),
+                false,
+            ),
+            fake_tool(
+                "read_two",
+                ToolCategory::Read,
+                Concurrency::Parallel,
+                Arc::clone(&active),
+                Arc::clone(&peak),
+                Some(Arc::clone(&barrier)),
+                false,
+            ),
+        ];
+        let (loop_, _dir, _owners, turn) = setup_batch_loop("SES-WAVE-CONC", tools).await;
+        let uses = vec![
+            ("c1".to_string(), "read_one".to_string(), serde_json::Value::Null),
+            ("c2".to_string(), "read_two".to_string(), serde_json::Value::Null),
+        ];
+        for (call_id, name, input) in &uses {
+            session_persist::declare_tool_call(&loop_.owner, &turn, call_id, name, input)
+                .await
+                .unwrap();
+        }
+        let (_tx, cancel_rx) = watch::channel(false);
+        let (messages, handed_off) = tokio::time::timeout(
+            Duration::from_secs(3),
+            loop_.execute_tool_batch(
+                &turn,
+                None,
+                &uses,
+                &cancel_rx,
+                ".",
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            ),
+        )
+        .await
+        .expect("parallel read-only barrier must not deadlock")
+        .expect("batch continues");
+
+        assert!(!handed_off);
+        assert!(
+            peak.load(Ordering::SeqCst) >= 2,
+            "expected concurrent execution >= 2, got {}",
+            peak.load(Ordering::SeqCst)
+        );
+        assert_eq!(messages.len(), 2);
+        let ids: Vec<&str> = messages
+            .iter()
+            .filter_map(|m| match m.content.first() {
+                Some(ContentBlock::ToolResult { tool_use_id, .. }) => Some(tool_use_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["c1", "c2"], "settlement must keep declaration order");
+    }
+
+    #[tokio::test]
+    async fn failing_write_tool_short_circuits_remaining_calls_and_audits_skipped() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let ran_tail = Arc::new(AtomicUsize::new(0));
+        let tools = vec![
+            fake_tool(
+                "write_fail",
+                ToolCategory::Write,
+                Concurrency::Serial,
+                Arc::clone(&active),
+                Arc::clone(&peak),
+                None,
+                true,
+            ),
+            fake_tool(
+                "read_after",
+                ToolCategory::Read,
+                Concurrency::Parallel,
+                Arc::clone(&ran_tail),
+                Arc::clone(&peak),
+                None,
+                false,
+            ),
+        ];
+        let (loop_, _dir, _owners, turn) = setup_batch_loop("SES-WAVE-SKIP", tools).await;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let c1 = format!("cw-{uniq}");
+        let c2 = format!("cr-{uniq}");
+        let uses = vec![
+            (c1.clone(), "write_fail".to_string(), serde_json::Value::Null),
+            (c2.clone(), "read_after".to_string(), serde_json::Value::Null),
+        ];
+        for (call_id, name, input) in &uses {
+            session_persist::declare_tool_call(&loop_.owner, &turn, call_id, name, input)
+                .await
+                .unwrap();
+        }
+        let (_tx, cancel_rx) = watch::channel(false);
+        let (messages, _) = loop_
+            .execute_tool_batch(
+                &turn,
+                None,
+                &uses,
+                &cancel_rx,
+                ".",
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .await
+            .expect("batch settles");
+        assert_eq!(ran_tail.load(Ordering::SeqCst), 0, "skipped tool must not run");
+        assert_eq!(messages.len(), 2);
+        match messages[1].content.first() {
+            Some(ContentBlock::ToolResult { result, .. }) => {
+                assert_eq!(result.status, qaqh_types::ToolStatus::Error);
+                assert!(result.model_text().contains("[SKIPPED]"));
+                assert!(result.model_text().contains(&c1));
+            }
+            other => panic!("expected error ToolResult, got {other:?}"),
+        }
+
+        let audit_path = qaqh_workspace::audit::audit_dir().join("v2.jsonl");
+        let raw = std::fs::read_to_string(&audit_path).expect("v2 ledger exists");
+        let skip_rec = raw
+            .lines()
+            .filter_map(|line| serde_json::from_str::<qaqh_workspace::audit::v2::Record>(line).ok())
+            .rfind(|rec| rec.actor.call_id == c2)
+            .expect("skip audit record present");
+        assert_eq!(
+            skip_rec.causal.terminal,
+            Some(qaqh_workspace::audit::v2::TerminalState::Skipped {
+                cause_call_id: c1,
+            })
+        );
+    }
+}

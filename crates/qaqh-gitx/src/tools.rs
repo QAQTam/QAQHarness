@@ -26,19 +26,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use qaqh_ringing_contract::{
     GitxWorktreeCreateResult, GitxWorktreeListResult, GitxWorktreeRemoveResult,
     GitxWorktreeUnbindResult, WorktreeBindingView, WorktreeCreateParams,
 };
 use qaqh_tool_core::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode,
-    ToolErrorKind, ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
+    ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
 };
-use qaqh_workspace::ToolManager;
-use qaqh_workspace::ToolRisk;
-use qaqh_workspace::permission::ToolCategory;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -301,61 +296,9 @@ pub struct WorktreeListToolOutput {
     pub result: GitxWorktreeListResult,
 }
 
-impl ToolProjection for WorktreeListToolOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(&self.result).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = format!(
-            "{} managed worktrees, {} unmanaged",
-            self.result.worktrees.len(),
-            self.result.unmanaged_paths.len()
-        );
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "worktrees".to_string(),
-            },
-            ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WorktreeCreateToolOutput {
     pub result: GitxWorktreeCreateResult,
-}
-
-impl ToolProjection for WorktreeCreateToolOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(&self.result).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = format!(
-            "{} → {}",
-            self.result.worktree.branch, self.result.worktree.path
-        );
-        ToolDisplay::new(
-            ToolHeader::Path {
-                path: self.result.worktree.path.clone(),
-                op: qaqh_workspace::tool_api::PathOp::Write,
-            },
-            ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -363,84 +306,14 @@ pub struct WorktreeBindToolOutput {
     pub binding: WorktreeBindingView,
 }
 
-impl ToolProjection for WorktreeBindToolOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(&self.binding).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = format!("{} @ {}", self.binding.branch, self.binding.worktree_root);
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "worktree-bind".to_string(),
-            },
-            ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WorktreeUnbindToolOutput {
     pub result: GitxWorktreeUnbindResult,
 }
 
-impl ToolProjection for WorktreeUnbindToolOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(&self.result).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = if self.result.unbound {
-            "binding released".to_string()
-        } else {
-            "session had no worktree binding".to_string()
-        };
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "worktree-unbind".to_string(),
-            },
-            ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WorktreeRemoveToolOutput {
     pub result: GitxWorktreeRemoveResult,
-}
-
-impl ToolProjection for WorktreeRemoveToolOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(&self.result).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = "worktree removed".to_string();
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "worktree-remove".to_string(),
-            },
-            ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
 }
 
 // ── Args ────────────────────────────────────────────────────────────────────
@@ -492,27 +365,14 @@ pub struct WorktreeListTool {
     pub host: Arc<dyn GitxHost>,
 }
 
-impl TypedTool for WorktreeListTool {
-    type Args = WorktreeListArgs;
-    type Output = WorktreeListToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "worktree_list",
-            "List git worktrees of this session's source workspace: managed entries (id, branch, \
-             path, owning session, missing-dir state) plus unmanaged linked worktrees. Call this \
-             before create/bind/remove to discover worktree ids and see which session owns what.",
-            ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl WorktreeListTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        _args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        _args: WorktreeListArgs,
+    ) -> Result<WorktreeListToolOutput, ToolExecutionError> {
         let source = resolve_source(&*self.host, ctx)?;
         Ok(WorktreeListToolOutput {
             result: list_worktrees(&source)?,
@@ -520,35 +380,20 @@ impl TypedTool for WorktreeListTool {
     }
 }
 
+
 /// 建 worktree（attach 语义：会话级绑定，不是模型的选择而是显式动作）。
 pub struct WorktreeCreateTool {
     pub host: Arc<dyn GitxHost>,
 }
 
-impl TypedTool for WorktreeCreateTool {
-    type Args = WorktreeCreateArgs;
-    type Output = WorktreeCreateToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "worktree_create",
-            "Create a git worktree: new branch `branch_name` (must not exist) checked out from \
-             `base_ref` (default HEAD) into the source workspace's .qaqh/worktree pool. Prefer \
-             worktrees for parallel or high-risk work (long builds, speculative refactors) to \
-             keep the main checkout clean. attach=true binds THIS session immediately so file \
-             operations run in the worktree from the next turn; attach=false only creates it \
-             for later assignment.",
-            ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(120),
-        )
-    }
-
-    fn run(
+impl WorktreeCreateTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WorktreeCreateArgs,
+    ) -> Result<WorktreeCreateToolOutput, ToolExecutionError> {
         let attach_session = args.attach.then_some(ctx.session_id.as_str());
         if attach_session.is_some() {
             ensure_switchable(ctx)?;
@@ -565,34 +410,20 @@ impl TypedTool for WorktreeCreateTool {
     }
 }
 
+
 /// 绑定当前会话到 managed worktree（会话级属性，registry CAS 唯一仲裁点）。
 pub struct WorktreeBindTool {
     pub host: Arc<dyn GitxHost>,
 }
 
-impl TypedTool for WorktreeBindTool {
-    type Args = WorktreeBindArgs;
-    type Output = WorktreeBindToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "worktree_bind",
-            "Bind THIS session to a managed worktree (id from worktree_list). From the next \
-             turn, file operations and exec run inside the worktree while .qaqh artifacts stay \
-             anchored to the source workspace. A session holds at most one worktree binding - \
-             call worktree_unbind first to switch. The switch only lands at turn boundaries; \
-             running exec sessions keep their own working directory.",
-            ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl WorktreeBindTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WorktreeBindArgs,
+    ) -> Result<WorktreeBindToolOutput, ToolExecutionError> {
         ensure_switchable(ctx)?;
         let source = resolve_source(&*self.host, ctx)?;
         Ok(WorktreeBindToolOutput {
@@ -601,32 +432,20 @@ impl TypedTool for WorktreeBindTool {
     }
 }
 
+
 /// 释放当前会话的绑定（幂等）。
 pub struct WorktreeUnbindTool {
     pub host: Arc<dyn GitxHost>,
 }
 
-impl TypedTool for WorktreeUnbindTool {
-    type Args = WorktreeUnbindArgs;
-    type Output = WorktreeUnbindToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "worktree_unbind",
-            "Release this session's worktree binding (idempotent: unbound=false when nothing \
-             was bound). From the next turn, file operations run in the source workspace again. \
-             The worktree keeps its content; use worktree_remove to delete it.",
-            ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl WorktreeUnbindTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        _args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        _args: WorktreeUnbindArgs,
+    ) -> Result<WorktreeUnbindToolOutput, ToolExecutionError> {
         ensure_switchable(ctx)?;
         let source = resolve_source(&*self.host, ctx)?;
         Ok(WorktreeUnbindToolOutput {
@@ -635,33 +454,20 @@ impl TypedTool for WorktreeUnbindTool {
     }
 }
 
+
 /// 删除 managed worktree（owner 校验 + dirty 保护）。
 pub struct WorktreeRemoveTool {
     pub host: Arc<dyn GitxHost>,
 }
 
-impl TypedTool for WorktreeRemoveTool {
-    type Args = WorktreeRemoveArgs;
-    type Output = WorktreeRemoveToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "worktree_remove",
-            "Delete a managed worktree (id from worktree_list). Refused when the worktree has \
-             uncommitted changes unless force=true; a session-requested removal requires owning \
-             the worktree. A session bound to the removed worktree falls back to the source \
-             workspace on its next turn.",
-            ToolCategory::Write,
-            ToolRisk::Destructive,
-            Duration::from_secs(120),
-        )
-    }
-
-    fn run(
+impl WorktreeRemoveTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WorktreeRemoveArgs,
+    ) -> Result<WorktreeRemoveToolOutput, ToolExecutionError> {
         ensure_switchable(ctx)?;
         let source = resolve_source(&*self.host, ctx)?;
         Ok(WorktreeRemoveToolOutput {
@@ -670,22 +476,13 @@ impl TypedTool for WorktreeRemoveTool {
     }
 }
 
-/// 注册 worktree 工具面（runtime 侧 `SessionToolHosts::registrars` 消费）；
-/// `GitxHost` 在注册期显式注入工具实例（v4.5 P2-1b）。
-pub fn register(mgr: &mut ToolManager, host: Arc<dyn GitxHost>) {
-    mgr.register_typed(WorktreeListTool { host: Arc::clone(&host) });
-    mgr.register_typed(WorktreeCreateTool { host: Arc::clone(&host) });
-    mgr.register_typed(WorktreeBindTool { host: Arc::clone(&host) });
-    mgr.register_typed(WorktreeUnbindTool { host: Arc::clone(&host) });
-    mgr.register_typed(WorktreeRemoveTool { host });
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
     use std::process::Command;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     /// 建一个带单次提交的真实 git 仓库（与 lib.rs 测试同一前提：根 `.gitignore`
@@ -756,45 +553,10 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation,
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
             source: qaqh_workspace::tool_api::ToolCallSource::Model,
-        }
-    }
-
-    #[test]
-    fn registry_exposes_the_five_worktree_tools() {
-        let mut mgr = ToolManager::new();
-        register(&mut mgr, test_host());
-        let defs = mgr.all_defs();
-        let names: Vec<String> = defs.iter().map(|def| def.function.name.clone()).collect();
-        for name in [
-            "worktree_list",
-            "worktree_create",
-            "worktree_bind",
-            "worktree_unbind",
-            "worktree_remove",
-        ] {
-            assert!(names.contains(&name.to_string()), "{name} must register");
-            assert!(
-                mgr.lookup(name).is_some(),
-                "{name} must be callable, not just advertised"
-            );
-        }
-        // schema 形态闸：输入必须是 object 且无组合键泄漏。
-        for def in &defs {
-            let schema = &def.function.parameters;
-            assert_eq!(schema["type"], "object", "{}: object schema", def.function.name);
-            let serialized = schema.to_string();
-            for key in ["oneOf", "anyOf", "allOf", "$ref", "$defs"] {
-                assert!(
-                    !serialized.contains(key),
-                    "{}: composition key {key} leaked",
-                    def.function.name
-                );
-            }
         }
     }
 
@@ -881,7 +643,7 @@ mod tests {
     fn tools_fail_closed_without_host_or_workspace() {
         let ctx = model_ctx("ses-empty", qaqh_workspace::tool_api::CancellationToken::new());
         let error = WorktreeListTool { host: test_host() }
-            .run(&ctx, WorktreeListArgs {})
+            .execute(&ctx, WorktreeListArgs {})
             .expect_err("empty host mapping must fail");
         assert!(detail_of(error).contains("no bound workspace"));
     }
@@ -896,19 +658,19 @@ mod tests {
             (
                 "bind",
                 WorktreeBindTool { host: test_host() }
-                    .run(&ctx, WorktreeBindArgs { worktree_id: "w".to_string() })
+                    .execute(&ctx, WorktreeBindArgs { worktree_id: "w".to_string() })
                     .expect_err("cancelled turn must reject bind"),
             ),
             (
                 "unbind",
                 WorktreeUnbindTool { host: test_host() }
-                    .run(&ctx, WorktreeUnbindArgs {})
+                    .execute(&ctx, WorktreeUnbindArgs {})
                     .expect_err("cancelled turn must reject unbind"),
             ),
             (
                 "create",
                 WorktreeCreateTool { host: test_host() }
-                    .run(&ctx, WorktreeCreateArgs {
+                    .execute(&ctx, WorktreeCreateArgs {
                         branch_name: "feature/x".to_string(),
                         base_ref: None,
                         attach: true,
@@ -918,7 +680,7 @@ mod tests {
             (
                 "remove",
                 WorktreeRemoveTool { host: test_host() }
-                    .run(&ctx, WorktreeRemoveArgs { worktree_id: "w".to_string(), force: false })
+                    .execute(&ctx, WorktreeRemoveArgs { worktree_id: "w".to_string(), force: false })
                     .expect_err("cancelled turn must reject remove"),
             ),
         ] {
