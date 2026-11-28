@@ -266,7 +266,7 @@ pub fn normalize_ask_user(args: &Value) -> Result<NormalizedAsk, AskUserError> {
     parse_ask_input(input)
 }
 
-/// Ask user questions (Ringing interaction).
+// Ask user questions (Ringing interaction).
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskArgs {

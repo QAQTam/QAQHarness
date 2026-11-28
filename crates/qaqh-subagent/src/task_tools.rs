@@ -23,9 +23,9 @@ pub struct TaskCreateArgs {
     /// Optional sha256 content id for the full description.
     #[serde(default)]
     description_ref: Option<String>,
-    /// Advisory workspace-relative file or directory prefixes this task expects
-    /// to modify (dsh write_scopes 同律). Overlap with in-progress tasks is
-    /// reported as a warning, never a block.
+    // Advisory write scopes: overlap with in-progress tasks is reported as a
+    // warning, never a block.
+    /// Advisory workspace-relative file or directory prefixes this task expects to modify.
     #[serde(default)]
     write_scopes: Option<Vec<String>>,
 }

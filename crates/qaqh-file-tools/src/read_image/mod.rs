@@ -151,7 +151,7 @@ pub fn peek_image(session_id: &str, index: usize) -> Option<(String, String)> {
 
 // ── Typed output / handler ────────────────────────────────────────────
 
-/// Load image into visual context (by image_index or file path).
+// Load image into visual context (by image_index or file path).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadImageArgs {

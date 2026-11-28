@@ -27,7 +27,7 @@ use super::store::{count_status, normalize_current_id, status_name};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// List session tasks.
+// List session tasks.
 pub struct TodoListArgs {
     /// pending | in_progress | completed | cancelled.
     #[serde(default)]
@@ -105,11 +105,11 @@ impl From<&TodoItem> for TodoItemView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// Replace the whole todo list with one plain-text block (one line per todo).
-/// Line format: `- [ ]|~|x|- title [| description [| evidence]]` —
-/// markers: `[ ]` pending, `[~]` in_progress (parallel allowed), `[x]` done,
-/// `[-]` cancelled. Titles are identities: duplicates rejected; renames are
-/// delete + create.
+// Replace the whole todo list with one plain-text block (one line per todo).
+// Line format: `- [ ]|~|x|- title [| description [| evidence]]` — markers:
+// `[ ]` pending, `[~]` in_progress (parallel allowed), `[x]` done, `[-]`
+// cancelled. Titles are identities: duplicates rejected; renames are
+// delete + create.
 pub struct TodoWriteArgs {
     /// The full todo list, plain text. Empty string clears the list.
     pub list: String,
@@ -117,7 +117,7 @@ pub struct TodoWriteArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// Set one todo item's status by its exact title (loop for batches).
+// Set one todo item's status by its exact title (loop for batches).
 pub struct TodoUpdateArgs {
     /// Exact title of the target todo item.
     pub title: String,
@@ -520,7 +520,7 @@ impl TypedTool for TodoWriteTool {
     fn meta(&self) -> ToolMeta {
         ToolMeta::new(
             "todo_write",
-            "Replace the whole todo list (full-replace) with one plain-text block — your per-session plan, not the team task board. One line per todo: `- [ ]|~|x|- title [| description [| evidence]]` (markers: [ ] pending, [~] in_progress — parallel allowed, [x] completed, [-] cancelled). Titles are identities: duplicates rejected, renames are delete+create. Empty list clears the plan.",
+            "Replace the whole todo list (full-replace) with one plain-text block — your per-session plan. One line per todo: `- [ ]|~|x|- title [| description [| evidence]]`; markers [ ] pending, [~] in_progress, [x] done, [-] cancelled. Titles are identities; empty list clears.",
             ToolCategory::Write,
             ToolRisk::Write,
             Duration::from_secs(15),
