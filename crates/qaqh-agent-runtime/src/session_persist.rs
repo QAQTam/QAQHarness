@@ -24,7 +24,7 @@ use qaqh_types::{ContentBlock, Message};
 
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
-use crate::session_loop::tool_result_message;
+use crate::session_input::tool_result_message;
 
 /// 持久化失败统一错误码(修复单 §二.1.2 / §二.1.4)。
 pub(crate) const RESPONSE_PERSIST_FAILED: &str = "response_persist_failed";
@@ -234,14 +234,15 @@ fn now_ms_u64() -> u64 {
 /// 统一回合终态落库与 Fail-Closed 内存广播:
 /// 落库失败时响亮记日志、强制向前端事件流广播 `TurnFinished(Failed)` + `Idle`,
 /// 并合并原失败原因与持久化失败提示供上层单次上报 `terminal_port`。
+/// 用量一律是 vocab 口径（驱动器在回灌输入前经 `usage_to_vocab` 换算）。
 async fn persist_turn_or_emit_failure(
     owner: &SessionOwner,
     turn: &TurnId,
     terminal: TurnTerminal,
-    usage: Option<qaqh_types::UsageInfo>,
+    usage: Option<UsageInfo>,
     original_failure: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    let usage_vocab = usage.as_ref().map(usage_to_vocab);
+    let usage_vocab = usage;
     if let Err(error) = owner
         .finish_turn(turn.as_str(), terminal, usage_vocab.clone())
         .await
@@ -271,7 +272,7 @@ async fn persist_turn_or_emit_failure(
 pub(crate) async fn persist_completed(
     owner: &SessionOwner,
     turn: &TurnId,
-    usage: Option<qaqh_types::UsageInfo>,
+    usage: Option<UsageInfo>,
 ) -> TurnTerminalResolution {
     match persist_turn_or_emit_failure(
         owner,
@@ -304,7 +305,7 @@ pub(crate) async fn persist_completed(
 pub(crate) async fn persist_cancelled(
     owner: &SessionOwner,
     turn: &TurnId,
-    usage: Option<qaqh_types::UsageInfo>,
+    usage: Option<UsageInfo>,
 ) -> TurnTerminalResolution {
     match persist_turn_or_emit_failure(
         owner,
@@ -341,7 +342,7 @@ pub(crate) async fn persist_cancelled(
 pub(crate) async fn persist_failed(
     owner: &SessionOwner,
     turn: &TurnId,
-    usage: Option<qaqh_types::UsageInfo>,
+    usage: Option<UsageInfo>,
     code: &str,
     message: &str,
 ) -> TurnTerminalResolution {

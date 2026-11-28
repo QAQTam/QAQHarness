@@ -1,353 +1,76 @@
 //! 会话回合循环:owner 驱动的 输入 → provider → 流式增量 → 工具 → 终态。
 //!
-//! 旧 SessionAgent/agentloop 证明体系的全部运行职责收拢到这里(报告一 §12.5-3):
-//! - 状态与事件只经 [`SessionOwner`](qaqh_session::owner::SessionOwner):
-//!   SQLite 业务表 + 单流 `seq` 广播;
-//! - 上下文从 SQLite blocks/turns 组装;系统提示每回合按当前配置重建;
-//! - 工具直调 [`WorkspaceToolPort`],生命周期/实时输出/effects 走 owner 通道;
-//! - 取消经 per-turn watch + AtomicBool;权限与 ask 经 owner 交互;
-//! - Steer/Interject 在回合内下一轮合并(Transcript 立即落块)。
+//! v4.10 P5-2:本文件只保留控制句柄与共享资源槽;全部运行职责落位如下——
+//! - 决策:纯内存 Effect 状态机 [`crate::loop_sm`]（`step` 是唯一转移函数）;
+//! - I/O:4 个窄 Trait [`crate::ports`]（ProviderPort / ToolExecutor /
+//!   InteractionPort / SessionSink）,会话内实现都落在本类型上;
+//! - 执行:薄异步驱动器 [`crate::loop_driver`]（效果 → port 调用 → 完成回灌）;
+//! - 交互: [`crate::interaction_ctrl`]（权限/ask 槽位）;
+//! - 工具派发: [`crate::tool_dispatch`] + [`crate::tool_batch`]（波次 + 短路）;
+//! - 命令层映射与上下文组装: [`crate::session_input`]。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use qaqh_core_vocab::{
-    ActivityState, AssistantBlockKind, BlockId, ContentRef, InteractionId, PermissionGrantScope,
-    ToolCallId, TurnId, TurnPhase, TurnTerminal,
-};
+use qaqh_core_vocab::{ActivityState, ToolMode, TurnId};
 use qaqh_ringing::ConversationSendMessage;
-use qaqh_ringing_v3::{
-    BlockActor, BlockKind, BlockView, ImageRefView, InputPurpose as V3InputPurpose,
-    InterAgentView, SubagentTerminalKind, SubagentTerminalView,
-};
-use qaqh_session::db::DbError;
-use qaqh_session::owner::{SessionOwner, ToolSettlement};
-use qaqh_types::{ContentBlock, Message, ToolResult as ToolResultPayload, UsageInfo};
-use qaqh_workspace::ask_user::normalize_ask_user;
-use tokio::sync::{oneshot, watch};
-use tokio::time::sleep;
+use qaqh_session::owner::SessionOwner;
+use tokio::sync::mpsc;
 
-use crate::progress::{AttemptBlocks, ProgressSink, ProgressStream, RetryingProgress};
-use crate::provider_job::{self, Evidence, ProviderFinish, ProviderRequestSpec};
-use crate::session_agent::prompt;
-use crate::session_interaction;
-use crate::session_persist::{
-    self, RESPONSE_PERSIST_FAILED, InterruptReason, TurnTerminalResolution, empty_assistant,
-    persist_failure_message,
-};
-use crate::tool_job::{
-    ToolAdmission, ToolApprovalGrant, ToolFailure, ToolRequest, WorkspaceToolPort,
-};
+use crate::loop_driver::{TurnRuntime, run_driver};
+use crate::ports::DriverMsg;
+use crate::loop_sm::{LoopEffect, LoopInput, LoopState, QueuedTurnInput, TurnConfig};
+pub use crate::ports::PermissionAnswer;
+use crate::ports::{AskReply, HooksCell};
+use crate::provider_job::ProviderRequestSpec;
+pub use crate::session_input::InterAgentDelivery;
+use crate::session_input::{map_input_purpose, owner_input_block, queued_turn_input_from, unix_now_ms};
+use crate::tool_job::WorkspaceToolPort;
 
-/// widget 快照在模型消息上的提醒通道 name；wire 投影不消费，stale 边界据此跳过。
-const WIDGET_STATE_NAME: &str = "qaqh_widget_state";
+pub use crate::ports::{LoopError, TurnTerminalNotice, TurnTerminalPort, WorkspaceResolver};
+pub(crate) use crate::ports::{read_clone, spawn_task};
 
-/// 代理间投递方式（v4.10 P5-1 本地词表,自旧 ringing-contract fact 下放;
-/// 形状与旧契约一比一,消费方 `qaqh-runtime` 的迁移是机械替换）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum InterAgentDelivery {
-    Queue,
-    #[default]
-    Trigger,
-    Interrupt,
-    Steer,
-    Interject,
-}
+/// turn 级重发预算:同一 turn 内因瞬态 provider 失败(见
+/// [`crate::provider_job::retryable_failure`])原样重发的额外尝试次数。
+pub(crate) const MAX_TURN_RETRIES: u32 = 1;
 
-impl InterAgentDelivery {
-    /// 空闲态是否允许直接开新回合(Trigger/Interrupt)。
-    pub const fn triggers_idle_turn(self) -> bool {
-        matches!(self, Self::Trigger | Self::Interrupt)
-    }
 
-    /// 是否打断运行中的回合(Interrupt)。
-    pub const fn interrupts_turn(self) -> bool {
-        matches!(self, Self::Interrupt)
-    }
-}
-
-/// 跨代理通信信封（v4.10 P5-1 本地同形镜像,自旧 ringing-contract commands
-/// 下放;`TurnTerminalNotice.trigger` 与落库 `InterAgentView` 的本地来源）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterAgentEnvelope {
-    pub message_id: String,
-    pub root_session_id: String,
-    pub author: String,
-    pub recipient: String,
-    pub other_recipients: Vec<String>,
-    pub task_id: Option<String>,
-    pub reply_to: Option<String>,
-    pub causation_id: Option<String>,
-    pub delivery: InterAgentDelivery,
-    pub created_at_ms: i64,
-}
-
-/// 权限交互的应答。
-#[derive(Debug, Clone, Copy)]
-pub struct PermissionAnswer {
-    pub approved: bool,
-    pub trust_folder: bool,
-    pub scope: PermissionGrantScope,
-}
-
-// ── 旧命令层(qaqh-ringing)词表 → V3/本地词表的映射单点 ─────────────────────
-//
-// `ConversationSendMessage` 的字段仍是旧契约类型(P5-1 只清 agent-runtime 的
-// 引用,命令层另有切片);这里**只经字段访问与 serde 字符串值**搬运,不在本
-// crate 引回旧契约路径。旧→新值域一比一,失配一律落回默认值并按 TriggerTurn/
-// Queue 保守处理。
-
-/// 旧 `input_purpose` 值 → V3 `InputPurpose`。
-fn map_input_purpose(purpose: impl serde::Serialize) -> V3InputPurpose {
-    match serde_json::to_string(&purpose).unwrap_or_default().as_str() {
-        "\"queue_only\"" => V3InputPurpose::QueueOnly,
-        "\"steer\"" => V3InputPurpose::Steer,
-        "\"interject\"" => V3InputPurpose::Interject,
-        _ => V3InputPurpose::TriggerTurn,
-    }
-}
-
-/// 旧 `delivery` 值 → 本地 `InterAgentDelivery`。
-fn map_delivery(delivery: impl serde::Serialize) -> InterAgentDelivery {
-    match serde_json::to_string(&delivery).unwrap_or_default().as_str() {
-        "\"trigger\"" => InterAgentDelivery::Trigger,
-        "\"interrupt\"" => InterAgentDelivery::Interrupt,
-        "\"steer\"" => InterAgentDelivery::Steer,
-        "\"interject\"" => InterAgentDelivery::Interject,
-        _ => InterAgentDelivery::Queue,
-    }
-}
-
-/// 旧命令层信封(字段访问) → 本地同形信封。
-fn local_envelope_from(input: &ConversationSendMessage) -> Option<InterAgentEnvelope> {
-    let envelope = input.inter_agent.as_ref()?;
-    Some(InterAgentEnvelope {
-        message_id: envelope.message_id.clone(),
-        root_session_id: envelope.root_session_id.clone(),
-        author: envelope.author.clone(),
-        recipient: envelope.recipient.clone(),
-        other_recipients: envelope.other_recipients.clone(),
-        task_id: envelope.task_id.clone(),
-        reply_to: envelope.reply_to.clone(),
-        causation_id: envelope.causation_id.clone(),
-        delivery: map_delivery(&envelope.delivery),
-        created_at_ms: envelope.created_at_ms,
-    })
-}
-
-/// 旧 `SubagentTerminalKind` 值 → V3 种类。
-fn map_subagent_terminal(terminal: impl serde::Serialize) -> SubagentTerminalKind {
-    match serde_json::to_string(&terminal).unwrap_or_default().as_str() {
-        "\"failed\"" => SubagentTerminalKind::Failed,
-        "\"cancelled\"" => SubagentTerminalKind::Cancelled,
-        "\"timed_out\"" => SubagentTerminalKind::TimedOut,
-        _ => SubagentTerminalKind::Completed,
-    }
-}
-
-/// 本地信封 → V3 wire 视图(`delivery`/`causation_id` 是投递语义,不入 wire)。
-fn inter_agent_view(envelope: &InterAgentEnvelope) -> InterAgentView {
-    InterAgentView {
-        message_id: envelope.message_id.clone(),
-        root_session_id: qaqh_core_vocab::SessionId::new(envelope.root_session_id.clone())
-            .expect("root session id is command-supplied non-empty text"),
-        author: envelope.author.clone(),
-        recipient: envelope.recipient.clone(),
-        other_recipients: envelope.other_recipients.clone(),
-        task_id: envelope.task_id.clone(),
-        reply_to: envelope.reply_to.clone(),
-        created_at_ms: envelope.created_at_ms.max(0) as u64,
-    }
-}
-
-/// 旧命令层附件引用(`SessionContentRef` = "sha256:<64hex>" 透明串) →
-/// V3 `ContentRef::Blob`。长度引用里不带,落 0(附件按需拉取,长度不参与
-/// 定位);hex 非法跳过并记 error(不静默)。
-fn map_attachments(input: &ConversationSendMessage) -> Vec<qaqh_core_vocab::ContentRef> {
-    input
-        .attachments
-        .as_ref()
-        .into_iter()
-        .flatten()
-        .filter_map(|attachment| {
-            let hex = attachment.0.as_str().trim_start_matches("sha256:");
-            match qaqh_core_vocab::ContentHash::from_hex(hex) {
-                Ok(hash) => Some(qaqh_core_vocab::ContentRef::Blob { hash, len: 0 }),
-                Err(error) => {
-                    log::error!("[loop] attachment ref invalid: {error}");
-                    None
-                }
-            }
-        })
-        .collect()
-}
-
-/// 旧命令层子代理终态通知(字段访问) → V3 `SubagentTerminalView`。
-fn subagent_terminal_view(input: &ConversationSendMessage) -> Option<SubagentTerminalView> {
-    let terminal = input.subagent_terminal.as_ref()?;
-    Some(SubagentTerminalView {
-        child_session_id: qaqh_core_vocab::SessionId::new(terminal.child_session_id.clone())
-            .expect("child session id is registry-supplied non-empty text"),
-        parent_call_id: ToolCallId::new(terminal.parent_call_id.clone())
-            .expect("parent call id is registry-supplied non-empty text"),
-        terminal: map_subagent_terminal(&terminal.terminal),
-    })
-}
-
-/// 旧命令层上传图(base64) → 内容寻址 `ImageRefView`:字节外置落盘,块只带
-/// 引用。外置失败 = 该图不入块(记 error 留痕,不静默)。
-fn externalize_images(input: &ConversationSendMessage) -> Vec<ImageRefView> {
-    let mut refs = Vec::with_capacity(input.images.len());
-    for image in &input.images {
-        match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
-            Ok(sha256) => {
-                if let Ok(hash) = qaqh_core_vocab::ContentHash::from_hex(&sha256) {
-                    refs.push(ImageRefView {
-                        hash,
-                        len: image.data.len() as u64,
-                        mime_type: image.mime_type.clone(),
-                    });
-                } else {
-                    log::error!("[loop] input image hash invalid: {sha256}");
-                }
-            }
-            Err(error) => log::error!("[loop] input image externalize failed: {error}"),
-        }
-    }
-    refs
-}
-
-enum AskReply {
-    Answers(Vec<(String, String)>),
-    Dismissed,
-}
-
-/// 上下文压力收口档位（以用户配置的 `auto_compact_threshold` 为唯一阈值）。
-enum HandoffPressure {
-    /// 未达阈值或阈值关闭。
-    Idle,
-    /// 折叠工具结果正文，换一次「模型自己写交接文档」的机会。
-    Fold {
-        context: qaqh_types::ContextUsage,
-        threshold_pct: u16,
-    },
-    /// 已经折叠过一次、模型仍未交接 → 爆错终止，不静默降级。
-    DeadEnd(qaqh_types::ContextUsage),
-}
-
-/// turn 级重发预算：同一 turn 内因瞬态 provider 失败（见
-/// [`provider_job::retryable_failure`]）原样重发的额外尝试次数。gate 的
-/// HTTP 层/零产出重试都发生在单次 run_round 内部；这里管的是「流已打开、
-/// 已有产出」的掐流类失败。保守默认 1 次。
-const MAX_TURN_RETRIES: u32 = 1;
-
-/// ADR-0041：会话 workspace 的回合边界重解析钩子。
-///
-/// registry 在装配期注入（闭包捕获 owners，单一路径 =
-/// `ensure_session_workspace`）。返回 `None` = 无解析结果（未绑定工作区、
-/// 解析失败）→ 维持现状；`Some(根)` 且与当前不同 → 端口 policy 快照与环境
-/// 块 cwd 一并热切换，下一回合生效。
-pub type WorkspaceResolver = std::sync::Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// 回合循环:一个会话一个实例;回合互斥、输入排队、交互登记都在这里。
 pub struct SessionLoop {
     pub(crate) session_id: String,
     pub(crate) owner: Arc<SessionOwner>,
     pub(crate) port: Arc<WorkspaceToolPort>,
-    lifecycle: qaqh_session::owner::ToolLifecycle,
+    pub(crate) lifecycle: qaqh_session::owner::ToolLifecycle,
     spec: RwLock<ProviderRequestSpec>,
     cwd: RwLock<PathBuf>,
-    inner: Mutex<LoopInner>,
+    /// 纯内存状态机(唯一决策面;所有转移经 `loop_sm::step`)。
+    pub(crate) sm: Mutex<LoopState>,
+    /// 活跃回合的驱动器资源(取消 watch / 消息流 / 重发素材)。
+    pub(crate) runtime: Mutex<Option<TurnRuntime>>,
+    /// 驱动器消息通道(控制面预扣效果 + 异步完成回灌)。
+    pub(crate) effects_tx: mpsc::UnboundedSender<DriverMsg>,
+    /// 驱动任务句柄(shutdown 等待退出)。
+    pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// 最近一次 provider 轮的实测占用(页脚/折叠口径,跨回合生效;
+    /// truncate 后清零——与 v4.9 last_context 同生命周期)。
+    pub(crate) last_occupancy: Mutex<Option<qaqh_types::ContextUsage>>,
     /// 最近一次回合活动的毫秒时钟(idle 卸载的判据)。
     last_activity_ms: AtomicU64,
-    /// MCP 动态层投影代数游标:0 = 本会话尚未播种(manager 构造即第 1 代,
-    /// 首轮必拉到批次);此后仅在代数变化时重建目录。
-    /// ADR-0014：终态通知端口（registry 注入；未注入 = 不回传）。
+    /// ADR-0014:终态通知端口(registry 注入;未注入 = 不回传)。
     terminal_port: RwLock<Option<TurnTerminalPort>>,
-    /// ADR-0038：生命周期 hooks(None = 无 hook 声明,零开销直通)。
-    hooks: RwLock<Option<Arc<crate::session_hooks::SessionHooks>>>,
-    /// ADR-0041：回合边界 workspace 重解析钩子（装配期注入，见
-    /// [`WorkspaceResolver`]）。
+    /// ADR-0038:生命周期 hooks(None = 无 hook 声明,零开销直通)。
+    pub(crate) hooks: Arc<HooksCell>,
+    /// ADR-0041:回合边界 workspace 重解析钩子(装配期注入)。
     workspace_resolver: RwLock<Option<WorkspaceResolver>>,
+    // ── 交互槽位(interaction_ctrl 持有语义) ──
+    pub(crate) permissions: Mutex<HashMap<String, tokio::sync::oneshot::Sender<PermissionAnswer>>>,
+    pub(crate) asks: Mutex<HashMap<String, tokio::sync::oneshot::Sender<AskReply>>>,
+    /// 本回合升起、未决的交互 id(中断时统一取消)。
+    pub(crate) pending_interactions: Mutex<Vec<qaqh_core_vocab::InteractionId>>,
 }
-
-struct LoopInner {
-    closed: bool,
-    queue: VecDeque<ConversationSendMessage>,
-    active: Option<ActiveTurn>,
-    permissions: HashMap<String, oneshot::Sender<PermissionAnswer>>,
-    asks: HashMap<String, oneshot::Sender<AskReply>>,
-    /// 最近一次 provider 反馈的上下文占用：handoff 页脚与折叠阈值的唯一读数源。
-    last_context: Option<qaqh_types::ContextUsage>,
-    /// 已封箱的回合：同回合第二次 handoff 只提示，不重复交接。
-    handed_off_turn: Option<String>,
-    /// 已做过折叠腾位的回合：折叠只给一次机会，第二次直接判死。
-    slimmed_turn: Option<String>,
-}
-
-/// 回合任务统一 spawn 口:daemon 在 tokio 上下文里直接 spawn;CLI/测试等
-/// 同步调用方回落进程级共享运行时。
-///
-/// L-33 就地收敛:本 crate 曾有自己的一套惰性 `shared_runtime`(2 worker),与
-/// mcp/lsp 的专属 runtime 并列成 daemon 内的第 3、4 套。现在兜底 cell 只剩
-/// `qaqh_tool_core::async_rt` 里那一个——宿主存在时 `runtime_handle()` 直接
-/// 返回宿主 ambient 句柄,daemon 全程只有宿主一套(带 `debug_assert` 防止
-/// 已有 ambient 时又长出第二套)。
-pub(crate) fn spawn_task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
-where
-    F: std::future::Future + Send + 'static,
-    F::Output: Send + 'static,
-{
-    qaqh_workspace::async_rt::runtime_handle().spawn(future)
-}
-
-fn unix_now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or_default()
-}
-
-struct ActiveTurn {
-    turn_id: String,
-    cancel: watch::Sender<bool>,
-    /// ADR-0014：触发本回合的 inter-agent 信封（终态回传判据）。
-    trigger: Option<InterAgentEnvelope>,
-    /// 运行中合并(Steer/Interject):下一轮 provider 调用前注入。
-    steers: Vec<String>,
-    /// widget-directive §4：本回合收到的 modelContent 快照（序列化值形态落库,
-    /// 与发出的消息共用同一份字节）。
-    widget_contexts: Vec<serde_json::Value>,
-    /// 本回合升起、未决的交互(中断时统一取消)。
-    pending_interactions: Vec<InteractionId>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum LoopError {
-    #[error("session loop is closed")]
-    Closed,
-    #[error(transparent)]
-    Db(#[from] qaqh_session::db::DbError),
-}
-
-/// ADR-0014：回合终态通知。loop 只报告终态，路由（血缘判定/向父回传）
-/// 由 registry 决定——loop 不知道也不该知道 lineage。
-pub struct TurnTerminalNotice {
-    pub session_id: String,
-    pub turn_id: String,
-    pub terminal: TurnTerminal,
-    pub error: Option<String>,
-    /// 触发本回合的 inter-agent 信封（None = 用户/系统输入）。
-    /// 终态通知本身（subagent_terminal）不算触发，避免回传风暴。
-    pub trigger: Option<InterAgentEnvelope>,
-}
-
-/// 终态通知端口：装配后由 registry 注入（`set_terminal_port`）。
-pub type TurnTerminalPort = Arc<dyn Fn(TurnTerminalNotice) + Send + Sync>;
 
 impl SessionLoop {
     pub fn new(
@@ -357,41 +80,43 @@ impl SessionLoop {
         spec: ProviderRequestSpec,
         cwd: PathBuf,
     ) -> Arc<Self> {
+        let (effects_tx, effects_rx) = mpsc::unbounded_channel();
         let lifecycle = owner.lifecycle();
-        Arc::new(Self {
+        let loop_ = Arc::new(Self {
             session_id: session_id.into(),
             owner,
             port,
             lifecycle,
             spec: RwLock::new(spec),
             cwd: RwLock::new(cwd),
-            inner: Mutex::new(LoopInner {
-                closed: false,
-                queue: VecDeque::new(),
-                active: None,
-                permissions: HashMap::new(),
-                asks: HashMap::new(),
-                last_context: None,
-                handed_off_turn: None,
-                slimmed_turn: None,
-            }),
+            sm: Mutex::new(LoopState::new()),
+            runtime: Mutex::new(None),
+            last_occupancy: Mutex::new(None),
+            effects_tx,
+            driver: Mutex::new(None),
             last_activity_ms: AtomicU64::new(unix_now_ms().max(0) as u64),
             terminal_port: RwLock::new(None),
-            hooks: RwLock::new(None),
+            hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
-        })
+            permissions: Mutex::new(HashMap::new()),
+            asks: Mutex::new(HashMap::new()),
+            pending_interactions: Mutex::new(Vec::new()),
+        });
+        // 驱动任务:弱引用挂接,SessionLoop 析构后自然退出。
+        let weak = Arc::downgrade(&loop_);
+        let driver = spawn_task(async move {
+            run_driver(weak, effects_rx).await;
+        });
+        *loop_.driver.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(driver);
+        loop_
     }
 
-    /// ADR-0038：注入会话 hooks(装配期调用)。SessionStart 观察事件在此触发。
+    /// ADR-0038:注入会话 hooks(装配期调用)。SessionStart 观察事件在此触发。
     pub fn set_hooks(&self, hooks: Arc<crate::session_hooks::SessionHooks>) {
-        let started = Arc::clone(&hooks);
-        *self
-            .hooks
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hooks);
+        self.hooks.set(Arc::clone(&hooks));
         let cwd = self.current_cwd().to_string_lossy().to_string();
         spawn_task(async move {
-            started
+            hooks
                 .observe(
                     qaqh_hooks::HookEventName::SessionStart,
                     qaqh_hooks::HookPayload::Sparse {
@@ -409,11 +134,11 @@ impl SessionLoop {
     }
 
     pub(crate) fn hooks_ref(&self) -> Option<Arc<crate::session_hooks::SessionHooks>> {
-        read_clone(&self.hooks)
+        self.hooks.get()
     }
 
     /// 当前工作目录(hook 信封 cwd / trust 判据)。
-    fn current_cwd(&self) -> PathBuf {
+    pub(crate) fn current_cwd(&self) -> PathBuf {
         read_clone(&self.cwd)
     }
 
@@ -421,7 +146,7 @@ impl SessionLoop {
         &self.session_id
     }
 
-    /// ADR-0014：注入终态通知端口（registry 装配时调用）。
+    /// ADR-0014:注入终态通知端口(registry 装配时调用)。
     pub fn set_terminal_port(&self, port: TurnTerminalPort) {
         *self
             .terminal_port
@@ -429,7 +154,14 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(port);
     }
 
-    /// ADR-0041：装配期注入 workspace 重解析钩子（registry 侧捕获 owners）。
+    pub(crate) fn terminal_port_ref(&self) -> Option<TurnTerminalPort> {
+        self.terminal_port
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// ADR-0041:装配期注入 workspace 重解析钩子(registry 侧捕获 owners)。
     pub fn set_workspace_resolver(&self, resolver: WorkspaceResolver) {
         *self
             .workspace_resolver
@@ -437,21 +169,21 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(resolver);
     }
 
-    /// 当前会话实时工具目录（模型能力由调用方解析后传入）。
+    /// 当前会话实时工具目录(模型能力由调用方解析后传入)。
     pub fn tool_catalog(
         &self,
-        mode: qaqh_core_vocab::ToolMode,
+        mode: ToolMode,
         capabilities: &qaqh_types::ModelCapabilities,
     ) -> qaqh_core_vocab::ToolCatalog {
         self.port.tool_catalog(mode, capabilities)
     }
 
-    /// 本回合生效的工作区根：注册表绑定落 worktree 时热切换端口快照与环境块
-    /// cwd（ADR-0041 决策 3/4 的派生式同步）。
+    /// 本回合生效的工作区根:注册表绑定落 worktree 时热切换端口快照与环境块
+    /// cwd(ADR-0041 决策 3/4 的派生式同步)。
     ///
-    /// 只在回合边界调用（工具调用互斥，无并发回合），切换经
-    /// [`WorkspaceToolPort::swap_workspace_root`] 连沙箱 spec 一起重派生；
-    /// 解析为 `None` / 与当前相同 / 未注入钩子时保持现状，绝不静默沿用失效
+    /// 只在回合边界调用(工具调用互斥,无并发回合),切换经
+    /// [`WorkspaceToolPort::swap_workspace_root`] 连沙箱 spec 一起重派生;
+    /// 解析为 `None` / 与当前相同 / 未注入钩子时保持现状,绝不静默沿用失效
     /// 路径——失效回退的响亮 warn 在 `ensure_session_workspace` 里。
     pub(crate) fn effective_workspace(&self) -> PathBuf {
         let current = read_clone(&self.cwd);
@@ -479,13 +211,23 @@ impl SessionLoop {
 
     /// 当前活动回合(无则 None)。
     pub fn active_turn(&self) -> Option<String> {
-        self.lock().active.as_ref().map(|turn| turn.turn_id.clone())
+        self.sm
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_turn
+            .as_ref()
+            .map(|active| active.turn_id.as_str().to_string())
     }
 
     /// 循环侧活动状态(契约三态):活动回合 = Running,空闲 = Idle。
     /// 等待用户由 [`Self::waiting_user`] 单独表达。
     pub fn activity_state(&self) -> ActivityState {
-        if self.lock().active.is_some() {
+        if self.sm
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_turn
+            .is_some()
+        {
             ActivityState::Running
         } else {
             ActivityState::Idle
@@ -494,8 +236,8 @@ impl SessionLoop {
 
     /// 回合内挂起交互(权限/ask 应答槽非空)。
     pub fn waiting_user(&self) -> bool {
-        let inner = self.lock();
-        !inner.permissions.is_empty() || !inner.asks.is_empty()
+        !self.permissions.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+            || !self.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
     }
 
     /// 距最近一次回合活动(开回合/收尾)的秒数,idle 卸载判据。
@@ -508,80 +250,140 @@ impl SessionLoop {
     /// 待处理输入数:排队输入 + 活动回合未合并的 steer。
     /// wait_agent 的输入到达检测只看这个,不依赖任何持久化游标。
     pub fn pending_inputs(&self) -> usize {
-        let inner = self.lock();
-        inner.queue.len()
-            + inner
-                .active
-                .as_ref()
-                .map(|active| active.steers.len())
-                .unwrap_or(0)
+        let queue = self
+            .sm
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .queued_inputs
+            .len();
+        let steers = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map_or(0, |runtime| runtime.steers.len());
+        queue + steers
     }
 
     /// 关停(abandon 语义):取消活动回合、丢弃排队输入、释放交互应答槽。
     /// 不等待回合任务退出——owner 泵线程持有全部落库职责,任务收尾与
     /// 实例生命周期解耦;回合任务感知取消后自行把挂起交互按 Cancelled 结算。
     pub fn abandon(&self) {
-        let mut inner = self.lock();
-        inner.closed = true;
-        if let Some(active) = inner.active.as_ref() {
-            let _ = active.cancel.send(true);
+        let effects = {
+            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop_sm_step(&mut sm, LoopInput::Abandon)
+        };
+        // 同步可执行面:取消信号 + 交互槽清空(与 v4.9 abandon 同序)。
+        if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+            let _ = runtime.cancel.send(true);
         }
-        inner.queue.clear();
-        inner.permissions.clear();
-        inner.asks.clear();
+        self.permissions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        self.asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        self.pending_interactions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         self.last_activity_ms
             .store(unix_now_ms().max(0) as u64, Ordering::Release);
+        let _ = effects;
     }
 
     /// 输入入口:空闲开回合;活动中 Transcript 立即落块,Steer/Interject
     /// 合并进下一轮,其余入队(下一回合)。
     pub fn send_input(self: &Arc<Self>, input: ConversationSendMessage) -> Result<(), LoopError> {
-        let purpose = map_input_purpose(input.input_purpose);
-        let merges_into_round = matches!(purpose, V3InputPurpose::Steer | V3InputPurpose::Interject);
-        let mut inner = self.lock();
-        if inner.closed {
+        let purpose = map_input_purpose(&input.input_purpose);
+        let merges_into_round =
+            matches!(purpose, qaqh_ringing_v3::InputPurpose::Steer | qaqh_ringing_v3::InputPurpose::Interject);
+        let config = self.turn_config();
+        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if sm.is_closed() {
             return Err(LoopError::Closed);
         }
-        if let Some(active) = inner.active.as_mut() {
+        let queued = queued_turn_input_from(&input, config);
+        if sm.active_turn.is_some() {
             if merges_into_round {
-                let turn = self.owner_input_block(&active.turn_id, &input);
-                self.owner.queue_block(turn)?;
-                active.steers.push(input.text);
-                if let Some(widget_context) = input.widget_context
-                    && let Ok(value) = serde_json::to_value(&widget_context)
-                {
-                    active.widget_contexts.push(value);
+                let turn_id = sm
+                    .active_turn
+                    .as_ref()
+                    .map(|active| active.turn_id.clone())
+                    .expect("active turn checked above");
+                drop(sm);
+                // Steer/Interject 立即落块(durable Transcript),文本与 widget
+                // 快照并入下一轮请求(§4:两者都是落库的 durable 事实)。
+                let block = owner_input_block(&turn_id, &queued);
+                self.owner.queue_block(block)?;
+                let mut runtime =
+                    self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(runtime) = runtime.as_mut() {
+                    runtime.steers.push(queued.text);
+                    if let Some(widget) = queued.widget_context {
+                        runtime.widget_contexts.push(widget);
+                    }
                 }
                 return Ok(());
             }
-            inner.queue.push_back(input);
+            sm.queued_inputs.push_back(queued);
             return Ok(());
         }
-        // QueueOnly 语义(契约):投递但不触发回合——入队,等下一个回合
-        // 开始时作为输入块落盘。
-        if matches!(purpose, V3InputPurpose::QueueOnly) {
-            inner.queue.push_back(input);
-            return Ok(());
-        }
-        drop(inner);
-        self.spawn_turn(input)
+        // 空闲开回合:同步步进状态机(PersistStartTurn 交给驱动器执行),
+        // 取消 watch 与运行态槽先建——cancel_turn 在驱动器开工前必须可信号。
+        let trigger = if input.subagent_terminal.is_none() {
+            crate::session_input::local_envelope_from(&input)
+        } else {
+            None
+        };
+        let effects = loop_sm_step(&mut sm, LoopInput::SendInput(queued));
+        drop(sm);
+        let (runtime, _) = TurnRuntime::new(trigger);
+        *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
+        self.last_activity_ms
+            .store(unix_now_ms().max(0) as u64, Ordering::Release);
+        let _ = self
+            .effects_tx
+            .send(DriverMsg::Effects(effects))
+            .map_err(|_| LoopError::Closed);
+        Ok(())
     }
 
     /// 取消活动回合(给出的 turn_id 不匹配时忽略,返回是否生效)。
     pub fn cancel_turn(&self, turn_id: Option<&str>) -> bool {
-        {
-            let inner = self.lock();
-            let Some(active) = &inner.active else {
+        let effects = {
+            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(active) = sm.active_turn.as_ref() else {
                 return false;
             };
             if let Some(want) = turn_id
-                && want != active.turn_id
+                && want != active.turn_id.as_str()
             {
                 return false;
             }
-            self.owner.queue_turn_phase(&active.turn_id, TurnPhase::Cancelling);
-            let _ = active.cancel.send(true);
+            let input_turn_id = turn_id.map(|text| {
+                TurnId::new(text.to_string()).expect("caller-supplied turn id is loop-generated")
+            });
+            loop_sm_step(&mut sm, LoopInput::CancelTurn { turn_id: input_turn_id })
+        };
+        // 取消信号必须同步到达(在飞 provider/工具/交互靠 watch 收口)。
+        if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+            let _ = runtime.cancel.send(true);
         }
+        // EmitTurnPhase 是同步可执行效果( owner 泵排队写),就地执行以保持
+        // 事件序(Cancelling 先于排水期结算);其余效果交驱动器。
+        let mut deferred = Vec::new();
+        for effect in effects {
+            match effect {
+                LoopEffect::EmitTurnPhase { turn_id, phase } => {
+                    self.owner.queue_turn_phase(turn_id.as_str(), phase);
+                }
+                other => deferred.push(other),
+            }
+        }
+        let _ = self.effects_tx.send(DriverMsg::Effects(deferred));
         true
     }
 
@@ -589,7 +391,7 @@ impl SessionLoop {
     /// `TimelineTruncated`。在飞回合的冲突判据在写点(owner 泵)裁决,这里不重复
     /// 设一道锁——两处判据迟早会漂移。
     ///
-    /// 截断成功后把回合级内存标记一并作废:`handed_off`/`reminded`/`slimmed` 只是
+    /// 截断成功后把回合级内存标记一并作废:`handed_off`/`slimmed` 只是
     /// 「每回合最多一次」的节流缓存,留着会指向一条已不存在的回合;`last_context`
     /// 是上一次 provider 反馈的占用,历史变短后它高估上下文,宁可等下次反馈重算,
     /// 也不拿旧值去算 handoff 压力。
@@ -600,16 +402,25 @@ impl SessionLoop {
         // 上且跨不过 await,故走项目唯一的同步→异步桥;在 worker 上误用会当场
         // panic,不会像旧实现那样静默把 worker 钉在 `rx.recv()` + fsync 上。
         qaqh_workspace::async_rt::block_on_host(self.owner.truncate_from_turn(turn_id))?;
-        let mut inner = self.lock();
-        inner.handed_off_turn = None;
-        inner.slimmed_turn = None;
-        inner.last_context = None;
+        self.sm
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reset_history_marks();
+        // 历史变短后旧占用高估上下文,宁可等下次反馈重算。
+        *self
+            .last_occupancy
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         Ok(())
     }
 
     /// 工具权限应答(call_id 不匹配 = 忽略)。
     pub fn respond_permission(&self, call_id: &str, answer: PermissionAnswer) -> bool {
-        let sender = self.lock().permissions.remove(call_id);
+        let sender = self
+            .permissions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(call_id);
         sender
             .map(|sender| sender.send(answer).is_ok())
             .unwrap_or(false)
@@ -621,19 +432,28 @@ impl SessionLoop {
         interaction_id: &str,
         answers: Vec<(String, String)>,
     ) -> bool {
-        let sender = self.lock().asks.remove(interaction_id);
+        let sender = self
+            .asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(interaction_id);
         sender
             .map(|sender| sender.send(AskReply::Answers(answers)).is_ok())
             .unwrap_or(false)
     }
 
     pub fn dismiss_ask(&self, interaction_id: &str) {
-        if let Some(sender) = self.lock().asks.remove(interaction_id) {
+        if let Some(sender) = self
+            .asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(interaction_id)
+        {
             let _ = sender.send(AskReply::Dismissed);
         }
     }
 
-    /// 本会话是否已完成首回合工具面冻结（`qaqh-runtime` 控制面写入闸）。
+    /// 本会话是否已完成首回合工具面冻结(`qaqh-runtime` 控制面写入闸)。
     pub fn is_tool_surface_frozen(&self) -> bool {
         self.port.is_surface_frozen()
     }
@@ -650,10 +470,10 @@ impl SessionLoop {
             .port
             .update_tool_allowlists(allowed_tools, global_allowed_tools);
         spec.tools = (!tools.is_empty()).then_some(tools);
-        // 重载后的清单来自 allowlist 过滤，必须把控制面工具补回去。
+        // 重载后的清单来自 allowlist 过滤,必须把控制面工具补回去。
         crate::handoff::ensure_declared(&mut spec.tools);
-        // `session_title` 只对根会话、且无标题或 auto 标题时在场（任务需求变化
-        // 时可修订；客户端起过名的会话永不声明）。
+        // `session_title` 只对根会话、且无标题或 auto 标题时在场(任务需求变化
+        // 时可修订;客户端起过名的会话永不声明)。
         if policy.sandbox == qaqh_workspace::tool_api::SandboxMode::Main {
             let (title, source) = self.owner.title_state();
             if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
@@ -671,7 +491,7 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = spec;
     }
 
-    /// 关停:取消活动回合并等待任务退出。
+    /// 关停:取消活动回合并等待驱动任务退出。
     pub async fn shutdown(self: Arc<Self>) {
         // ADR-0038:SessionEnd 观察(先于槽位拆除,hook 能看到完整会话态)。
         if let Some(hooks) = self.hooks_ref() {
@@ -692,2110 +512,77 @@ impl SessionLoop {
                 .await;
         }
         self.abandon();
-        let task = {
-            let mut inner = self.lock();
-            let Some(active) = inner.active.take() else {
-                return;
-            };
-            let _ = active.cancel.send(true);
-            active.task
-        };
-        let _ = task.await;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, LoopInner> {
-        self.inner
+        let driver = self
+            .driver
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn spawn_turn(self: &Arc<Self>, input: ConversationSendMessage) -> Result<(), LoopError> {
-        let mut inner = self.lock();
-
-        if inner.closed {
-            return Err(LoopError::Closed);
-        }
-        if inner.active.is_some() {
-            inner.queue.push_back(input);
-            return Ok(());
-        }
-        let trigger = if input.subagent_terminal.is_none() {
-            local_envelope_from(&input)
-        } else {
-            None
-        };
-        let loop_ = Arc::clone(self);
-        let task = spawn_task(async move {
-            loop_.run_turn(input).await;
-        });
-        self.last_activity_ms
-            .store(unix_now_ms().max(0) as u64, Ordering::Release);
-        let turn_id = format!("turn_{}", ulid::Ulid::generate());
-        let (cancel, _) = watch::channel(false);
-        inner.active = Some(ActiveTurn {
-            turn_id,
-            cancel,
-            trigger,
-            steers: Vec::new(),
-            widget_contexts: Vec::new(),
-            pending_interactions: Vec::new(),
-            task,
-        });
-        Ok(())
-    }
-
-    fn owner_input_block(&self, turn_id: &str, input: &ConversationSendMessage) -> BlockView {
-        let as_system = input.as_system;
-        BlockView {
-            block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-                .expect("block id is kernel-generated ulid text"),
-            turn_id: Some(
-                TurnId::new(turn_id.to_string()).expect("active turn id is loop-generated"),
-            ),
-            ord: 0,
-            kind: BlockKind::User,
-            content: ContentRef::Inline {
-                text: input.text.clone(),
-            },
-            tool_call_id: None,
-            created_at_ms: unix_now_ms().max(0) as u64,
-            actor: Some(if as_system {
-                BlockActor::System
-            } else {
-                BlockActor::User
-            }),
-            purpose: Some(map_input_purpose(input.input_purpose)),
-            model: None,
-            usage: None,
-            generated_ms: None,
-            images: externalize_images(input),
-            attachments: map_attachments(input),
-            inter_agent: local_envelope_from(input).as_ref().map(inter_agent_view),
-            subagent_terminal: subagent_terminal_view(input),
+            .take();
+        if let Some(driver) = driver {
+            let _ = driver.await;
         }
     }
 
-    async fn run_turn(self: Arc<Self>, input: ConversationSendMessage) {
-        let (turn_id, cancel_rx) = {
-            let inner = self.lock();
-            let Some(active) = inner.active.as_ref() else {
-                return;
-            };
-            (active.turn_id.clone(), active.cancel.subscribe())
-        };
-        let turn = TurnId::new(turn_id.clone()).expect("active turn id is loop-generated");
-        let input_id = input
-            .message_id
-            .clone()
-            .unwrap_or_else(|| format!("input_{}", ulid::Ulid::generate()));
-        // ADR-0038 UserPromptSubmit 门:block 的 prompt 不入库、不建回合
-        // (start_turn 未调用,历史零痕迹);reason 只给人看(PromptBlocked 帧)。
-        // 自动唤醒回合(subagent 终态/系统输入)只观察,grok 同律。
-        let mut hook_context: Vec<String> = Vec::new();
-        if let Some(hooks) = self.hooks_ref() {
-            let typed = input.subagent_terminal.is_none() && !input.as_system;
-            let cwd_str = self.current_cwd().to_string_lossy().to_string();
-            let gate = hooks.prompt_gate(&input.text, typed, &cwd_str).await;
-            if let Some(block) = gate.block {
-                self.owner.prompt_blocked(&format!("{}: {}", block.source, block.reason));
-                self.finish_active(&turn_id).await;
-                return;
-            }
-            hook_context = gate.additional_context;
-        }
-        if let Err(error) = self.owner.start_turn(&turn_id, Some(input_id)).await {
-            log::error!("[loop] {} start turn failed: {error}", self.session_id);
-            self.finish_active(&turn_id).await;
-            return;
-        }
-        if let Err(error) = self
-            .owner
-            .append_block(self.owner_input_block(&turn_id, &input))
-            .await
-        {
-            log::error!("[loop] {} append input failed: {error}", self.session_id);
-            self.interrupt(&turn, InterruptReason::Crash).await;
-            self.finish_active(&turn_id).await;
-            return;
-        }
-        // 回合开场的 widget 快照与 steer 都汇入本回合（§4）：两者都是落库的
-        // durable 事实，下一回合从历史逐字节重建（零反转）。
-        if let Some(widget_context) = input.widget_context.clone()
-            && let Ok(value) = serde_json::to_value(&widget_context)
-            && let Some(active) = self.lock().active.as_mut()
-        {
-            active.widget_contexts.push(value);
-        }
-
-        // 上下文:SQLite 组装 + 每回合重建的系统提示前缀(不落盘:配置即真相)。
-        let mut messages = match self.assemble_context().await {
-            Ok(messages) => messages,
-            Err(error) => {
-                log::error!(
-                    "[loop] {} context assembly failed: {error}",
-                    self.session_id
-                );
-                self.finish_failed(&turn, None, "context_assembly_failed", &error.to_string())
-                    .await;
-                self.finish_active(&turn_id).await;
-                return;
-            }
-        };
-        let cwd = self.effective_workspace();
-        let system =
-            prompt::system_prompt(&self.current_spec(), &cwd, &self.session_id, &self.port.prompt_routing_entries());
-        messages.insert(
-            0,
-            Message {
-                msg_id: None,
-                role: "system".into(),
-                name: None,
-                content: vec![ContentBlock::Text { text: system }],
-            },
-        );
-
-        let mut turn_retry_budget = MAX_TURN_RETRIES;
-        let mut attempt_no: u32 = 0;
-        // ADR-0038:UserPromptSubmit 放行路径的上下文注入(codex 口径);
-        // user 角色承载,与 steer 合并帧同形状。
-        for context in hook_context {
-            messages.push(Message {
-                msg_id: None,
-                role: "user".into(),
-                name: None,
-                content: vec![ContentBlock::Text {
-                    text: format!("[hooks] {context}"),
-                }],
-            });
-        }
-        // ADR-0038:Stop 门续跑防环位——一次 block 续跑后,本回合的 Stop
-        // 不再门控(stop_hook_active 信封位同步给 hook)。
-        let mut stop_hook_active = false;
-        // 此前失败 attempt 已消耗的用量:结算时并入最终口径,账本不丢中间
-        // attempt(此前失败轮的 usage 直接丢弃,turn 级重发会放大这个缺口)。
-        let mut accrued_usage: Option<UsageInfo> = None;
-        let mut watchdog_folded = false;
-        // A 路（文本续写）的运行态：prefill 前缀。唯一保留的请求瞬态尾（续写
-        // 锚点），永不进入 durable messages（混进历史=下一回合重建在此处字节
-        // 分叉）；其内容由续写 attempt 的块（seed+续写段）承载落盘。
-        let mut text_seed: Option<String> = None;
-
-        'rounds: loop {
-            // Steer/Interject 合并:下一轮请求前注入 user 消息。
-            let steers = {
-                let mut inner = self.lock();
-                match inner.active.as_mut() {
-                    Some(active) => std::mem::take(&mut active.steers),
-                    None => Vec::new(),
-                }
-            };
-            for text in steers {
-                messages.push(Message {
-                    msg_id: None,
-                    role: "user".into(),
-                    name: None,
-                    content: vec![ContentBlock::Text { text }],
-                });
-            }
-            // widget-directive §4：结构化状态回流。快照作为 durable Input 落库，
-            // 与发出的消息共用同一份字节：下一回合重建逐字节重现，零字节反转。
-            let widget_contexts = {
-                let mut inner = self.lock();
-                match inner.active.as_mut() {
-                    Some(active) => std::mem::take(&mut active.widget_contexts),
-                    None => Vec::new(),
-                }
-            };
-            if !widget_contexts.is_empty() {
-                let payload =
-                    serde_json::to_string(&widget_contexts).unwrap_or_else(|_| "[]".to_string());
-                let text = format!("<widget-state>\n{payload}\n</widget-state>");
-                // durable：与 watchdog Input 同款落库；正文自带 <widget-state>
-                // 标记，assemble_context 据此还原提醒通道 name（stale 边界跳过）。
-                let entry = BlockView {
-                    block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-                        .expect("block id is kernel-generated ulid text"),
-                    turn_id: Some(turn.clone()),
-                    ord: 0,
-                    kind: BlockKind::User,
-                    content: ContentRef::Inline { text: text.clone() },
-                    tool_call_id: None,
-                    created_at_ms: unix_now_ms().max(0) as u64,
-                    actor: Some(BlockActor::System),
-                    purpose: Some(V3InputPurpose::Interject),
-                    model: None,
-                    usage: None,
-                    generated_ms: None,
-                    images: Vec::new(),
-                    attachments: Vec::new(),
-                    inter_agent: None,
-                    subagent_terminal: None,
-                };
-                // 落库成功才并入 messages：保证发出的每个字节都能从历史重建。
-                // 失败只记日志并丢弃这次快照（best-effort，不制造字节反转）。
-                match self.owner.append_block(entry).await {
-                    Ok(()) => messages.push(Message {
-                        msg_id: None,
-                        role: "user".into(),
-                        // name 标记提醒通道：wire 投影不消费它，gate 的
-                        // stale_image_boundary 据此识别"非消化信号"（见 sdk_common）。
-                        name: Some(WIDGET_STATE_NAME.into()),
-                        content: vec![ContentBlock::Text { text }],
-                    }),
-                    Err(error) => log::warn!(
-                        "[loop] {} widget state persist failed: {error}",
-                        self.session_id
-                    ),
-                }
-            }
-
-            // 单一折叠阈值收口（以用户配置的 auto_compact_threshold 为唯一阈值）：
-            // 首次触发折叠历史工具结果并注入唯一一条强制交接指令，二次未交接直接判死。
-            match self.handoff_pressure(&turn_id) {
-                HandoffPressure::Idle => {}
-                HandoffPressure::Fold {
-                    context,
-                    threshold_pct,
-                } => {
-                    // watchdog Input 是 durable 事实,重发会重复注入:Fold 轮
-                    // 失败不进 turn 级重发预算。
-                    watchdog_folded = true;
-                    let folded = fold_tool_results(&mut messages);
-                    self.append_watchdog_input(
-                        &turn_id,
-                        &mut messages,
-                        crate::handoff::forced_reminder(folded, context, threshold_pct),
-                    )
-                    .await;
-                }
-                HandoffPressure::DeadEnd(context) => {
-                    let message = format!(
-                        "Context usage reached {}% ({} / {} tokens) after folding, \
-                         and the model still did not call `handoff`; turn terminated.",
-                        context.used_pct(),
-                        context.used_tokens,
-                        context.window_tokens
-                    );
-                    log::error!("[loop] {} {message}", self.session_id);
-                    self.finish_failed(&turn, None, crate::handoff::ERR_MISSING_DOC, &message)
-                        .await;
-                    break 'rounds;
-                }
-            }
-
-            attempt_no += 1;
-            let spec = self.current_spec();
-            let blocks = AttemptBlocks::new(&turn_id, &spec.provider.model);
-            let progress = ProgressStream {
-                sink: Arc::new(OwnerSink {
-                    owner: Arc::clone(&self.owner),
-                }),
-                blocks: blocks.clone(),
-            };
-            // ── 请求构造 ── durable messages 保持纯追加：本轮发出的每个历史
-            // 字节，下一回合重建时逐字节重现。widget 快照已落库并在 messages
-            // 中（消息即历史、零反转）；唯一瞬态是 prefill 续写锚点，它必须是
-            // 请求最后一条消息，内容由续写 attempt 的块承载落盘。
-            let mut request = messages.clone();
-            if let Some(prefix) = &text_seed {
-                request.push(Message {
-                    msg_id: None,
-                    role: "assistant".into(),
-                    // 续写锚点不是应答：name 标记后 stale 边界扫描会跳过它。
-                    name: Some("qaqh_prefill".into()),
-                    content: vec![ContentBlock::Text { text: prefix.clone() }],
-                });
-            }
-            let mut outcome = provider_job::run_round(
-                spec,
-                request,
-                self.session_id.clone(),
-                cancel_rx.clone(),
-                Some(progress),
-                text_seed.take(),
-            )
-            .await;
-            self.note_context(&outcome);
-            // 失败 attempt 的已见 usage 进累计:重发结算与最终账本都以合并
-            // 口径为准。重发分支不取走累计,继续累加;结算分支取走。
-            add_usage(&mut accrued_usage, outcome.usage.clone());
-            // 超限不伪装成一般 provider 失败：分母已按实测收敛，原因必须写清。
-            let provider_failure_code = if !outcome.cancelled
-                && outcome
-                    .error
-                    .as_deref()
-                    .is_some_and(crate::handoff::is_context_overflow)
-            {
-                "context_overflow"
-            } else {
-                "provider_failed"
-            };
-            match outcome.evidence {
-                // 未出发:确认取消或 provider 准备失败,无任何可见输出。
-                Evidence::NotStarted => {
-                    outcome.usage = accrued_usage.take();
-                    if outcome.cancelled {
-                        self.finish_cancelled(&turn, outcome.usage.clone()).await;
-                    } else {
-                        self.finish_failed(
-                            &turn,
-                            outcome.usage.clone(),
-                            provider_failure_code,
-                            outcome
-                                .error
-                                .as_deref()
-                                .unwrap_or("provider request did not start"),
-                        )
-                        .await;
-                    }
-                    break;
-                }
-                // 已出发但无终态:瞬态类失败(见 retryable_failure)按 turn
-                // 预算原样重发——重发窗口内 timeline 零写入,同 messages 重入
-                // 轮头即可;否则保留已流出文本,按取消或 provider 失败结算。
-                Evidence::StartedUnknown => {
-                    if turn_retry_budget > 0
-                        && !watchdog_folded
-                        && provider_job::retryable_failure(&outcome)
-                    {
-                        turn_retry_budget -= 1;
-                        let delay_secs = turn_retry_backoff_secs(attempt_no);
-                        log::warn!(
-                            "[loop] {} turn {turn_id} attempt {attempt_no} failed ({}/{}), \
-                             retrying in {delay_secs}s, budget left {turn_retry_budget}",
-                            self.session_id,
-                            outcome
-                                .error_kind
-                                .map_or("unclassified", qaqh_gate::ErrorKind::as_str),
-                            outcome.error.as_deref().unwrap_or("no detail"),
-                        );
-                        let retry_display = ProgressStream {
-                            sink: Arc::new(OwnerSink {
-                                owner: Arc::clone(&self.owner),
-                            }),
-                            blocks: blocks.clone(),
-                        };
-                        // 弃置本 attempt 的在飞 UI 身份(attempt_finished 明文
-                        // 允许 superseded),再公告重发窗口。StartedUnknown 轮
-                        // 从未走到工具面,call_ids 恒空。
-                        retry_display
-                            .sink
-                            .attempt_finished(&turn_id, &blocks.all_block_ids(), &[]);
-                        retry_display.sink.retrying(RetryingProgress {
-                            turn_id: &turn_id,
-                            attempt: attempt_no + 1,
-                            max_attempts: 1 + MAX_TURN_RETRIES,
-                            delay_secs,
-                            error: outcome
-                                .error
-                                .as_deref()
-                                .unwrap_or("provider request failed"),
-                        });
-                        // 退避窗口 cancel-aware:取消即按取消结算,不再重发。
-                        let mut backoff_rx = cancel_rx.clone();
-                        tokio::select! {
-                            _ = sleep(Duration::from_secs(delay_secs)) => {}
-                            _ = wait_for_turn_cancel(&mut backoff_rx) => {
-                                outcome.usage = accrued_usage.take();
-                                self.finish_cancelled(&turn, outcome.usage.clone()).await;
-                                break 'rounds;
-                            }
-                        }
-                        // ── 重发形态分派（预算已扣、退避已过）──
-                        // B 路:截断的工具调用 → 注入失败 ToolResult。与终态
-                        // incomplete 分支共用 inject_failed_tool_results，避免
-                        // 两条边界各写一份、其中一条漏掉重试。
-                        if !outcome.partial_tools.is_empty() {
-                            if let Err(error) = session_persist::inject_failed_tool_results(
-                                &self.owner,
-                                &turn,
-                                &outcome,
-                                &blocks,
-                                &mut messages,
-                            )
-                            .await
-                            {
-                                self.finish_persist_failed(&turn, accrued_usage.take(), &error)
-                                    .await;
-                                break 'rounds;
-                            }
-                            continue 'rounds;
-                        }
-                        // A 路:纯文本截断 → prefill 前缀 + seed 续写。前缀只进
-                        // 本次请求 clone 的瞬态尾(见请求构造),永不混进 durable
-                        // messages。messages wire 是官方 continuation;chat/gemini
-                        // 尾 assistant text 是 prefill 手法(近似续写)。partial
-                        // reasoning 被剥:
-                        // thinking 块回传必须带块尾 signature,截断时拿不到,
-                        // 上游语义上就没有「思考续写」。
-                        if let Some(prefix) =
-                            outcome.partial_text.clone().filter(|t| !t.trim().is_empty())
-                        {
-                            text_seed = Some(prefix);
-                            continue 'rounds;
-                        }
-                        // D 路:无可续素材 → 整 turn 原样重发。
-                        continue 'rounds;
-                    }
-                    outcome.usage = accrued_usage.take();
-                    // 任务1:seal 写库失败不得当正常中断收尾,严禁静默吞错。
-                    if let Err(error) =
-                        session_persist::seal_partial(&self.owner, &turn, &blocks, &outcome).await
-                    {
-                        self.finish_persist_failed(&turn, outcome.usage.clone(), &error)
-                            .await;
-                    } else if outcome.cancelled {
-                        self.finish_cancelled(&turn, outcome.usage.clone()).await;
-                    } else {
-                        self.finish_failed(
-                            &turn,
-                            outcome.usage.clone(),
-                            provider_failure_code,
-                            outcome
-                                .error
-                                .as_deref()
-                                .unwrap_or("provider request failed"),
-                        )
-                        .await;
-                    }
-                    break;
-                }
-                Evidence::Terminal => {
-                    // 终态响应携带损坏 ToolUse（classify → Incomplete）与流中断
-                    // 同属"工具参数没生成完整"。此前只有 StartedUnknown 走 B 路，
-                    // 终态直接 finish_failed，同一类截断从相邻边界漏出。
-                    // 在 seal 之前拦截：扣一次 turn 预算，注入失败 ToolResult，
-                    // 让模型下轮用完整参数重调；预算耗尽仍如实判死。
-                    if turn_retry_budget > 0
-                        && outcome.finish == Some(ProviderFinish::Incomplete)
-                        && !outcome.partial_tools.is_empty()
-                    {
-                        turn_retry_budget -= 1;
-                        let retry_display = ProgressStream {
-                            sink: Arc::new(OwnerSink {
-                                owner: Arc::clone(&self.owner),
-                            }),
-                            blocks: blocks.clone(),
-                        };
-                        retry_display
-                            .sink
-                            .attempt_finished(&turn_id, &blocks.all_block_ids(), &[]);
-                        retry_display.sink.retrying(RetryingProgress {
-                            turn_id: &turn_id,
-                            attempt: attempt_no + 1,
-                            max_attempts: 1 + MAX_TURN_RETRIES,
-                            delay_secs: 0,
-                            error: outcome
-                                .incomplete_reason
-                                .as_deref()
-                                .unwrap_or("incomplete tool call"),
-                        });
-                        if let Err(error) = session_persist::inject_failed_tool_results(
-                            &self.owner,
-                            &turn,
-                            &outcome,
-                            &blocks,
-                            &mut messages,
-                        )
-                        .await
-                        {
-                            self.finish_persist_failed(&turn, accrued_usage.take(), &error)
-                                .await;
-                            break 'rounds;
-                        }
-                        continue 'rounds;
-                    }
-                    outcome.usage = accrued_usage.take();
-                    // 任务1 Fail-Closed:seal 失败严禁假报完成,回合立即判死。
-                    if let Err(error) =
-                        session_persist::seal_response(&self.owner, &turn, &blocks, &outcome).await
-                    {
-                        self.finish_persist_failed(&turn, outcome.usage.clone(), &error)
-                            .await;
-                        break;
-                    }
-                    match outcome.finish {
-                        Some(ProviderFinish::Stop) => {
-                            // ADR-0038 Stop 门:block = 拒绝停回合,理由回灌模型
-                            // 续跑;一次续跑后不再门控(防环,grok/Claude 同律)。
-                            if let Some(hooks) = self.hooks_ref() {
-                                let cwd_str =
-                                    self.current_cwd().to_string_lossy().to_string();
-                                let last_assistant = outcome.message.as_ref().map(assistant_text);
-                                let gate = hooks
-                                    .stop_gate(last_assistant.as_deref(), stop_hook_active, &cwd_str)
-                                    .await;
-                                if let Some(block) = gate.and_then(|gate| gate.block) {
-                                    messages.push(Message {
-                                        msg_id: None,
-                                        role: "user".into(),
-                                        name: None,
-                                        content: vec![ContentBlock::Text {
-                                            text: format!(
-                                                "[hooks:stop] {}: {}",
-                                                block.source, block.reason
-                                            ),
-                                        }],
-                                    });
-                                    stop_hook_active = true;
-                                    continue 'rounds;
-                                }
-                            }
-                            self.finish_completed(&turn, outcome.usage.clone()).await;
-                            break;
-                        }
-                        Some(ProviderFinish::ToolUse) => {
-                            let mut message = outcome.message.clone().unwrap_or_else(empty_assistant);
-                            let tool_uses = message
-                                .content
-                                .iter()
-                                .filter_map(|block| match block {
-                                    ContentBlock::ToolUse { id, name, input } => {
-                                        Some((id.clone(), name.clone(), input.clone()))
-                                    }
-                                    _ => None,
-                                })
-                                .collect::<Vec<_>>();
-                            if tool_uses.is_empty() {
-                                self.finish_failed(
-                                    &turn,
-                                    outcome.usage.clone(),
-                                    "provider_incomplete",
-                                    "provider returned a tool-use finish without tool declarations",
-                                )
-                                .await;
-                                break;
-                            }
-                            // ADR-0038 PreToolUse 门:deny → 调用按失败结算;
-                            // ask → 强制权限交互;updatedInput → 改写后的入参
-                            // 既是声明事实也是执行入参(declared==executed)。
-                            // 控制面工具(ask/handoff/session_title)豁免。
-                            let mut hook_rewrites: HashMap<String, serde_json::Value> =
-                                HashMap::new();
-                            let mut hook_denials: HashMap<String, String> = HashMap::new();
-                            // call_id → hook ask 理由(强制权限交互)。
-                            let mut hook_asks: HashMap<String, String> = HashMap::new();
-                            let hook_cwd = self.current_cwd().to_string_lossy().to_string();
-                            if let Some(hooks) = self.hooks_ref() {
-                                for (call_id, name, input) in &tool_uses {
-                                    if is_control_plane_tool(name) {
-                                        continue;
-                                    }
-                                    if let Some(gate) =
-                                        hooks.pre_tool_use_gate(name, input.clone(), &hook_cwd).await
-                                    {
-                                        if let Some(denial) = gate.denial {
-                                            hook_denials.insert(
-                                                call_id.clone(),
-                                                format!("{}: {}", denial.source, denial.reason),
-                                            );
-                                        }
-                                        if let Some(reason) = gate.ask_reason {
-                                            hook_asks.insert(call_id.clone(), reason);
-                                        }
-                                        if let Some(updated) = gate.updated_input {
-                                            hook_rewrites.insert(call_id.clone(), updated);
-                                        }
-                                    }
-                                }
-                            }
-                            for (call_id, name, input) in &tool_uses {
-                                let effective_input = hook_rewrites
-                                    .get(call_id)
-                                    .cloned()
-                                    .unwrap_or_else(|| input.clone());
-                                if let Err(error) = session_persist::declare_tool_call(
-                                    &self.owner,
-                                    &turn,
-                                    call_id,
-                                    name,
-                                    &effective_input,
-                                )
-                                .await
-                                {
-                                    self.finish_persist_failed(&turn, outcome.usage.clone(), &error)
-                                        .await;
-                                    break 'rounds;
-                                }
-                            }
-                            let Some((tool_messages, handed_off)) = self
-                                .execute_tool_batch(
-                                    &turn,
-                                    outcome.usage.clone(),
-                                    &tool_uses,
-                                    &cancel_rx,
-                                    &hook_cwd,
-                                    &hook_rewrites,
-                                    &hook_denials,
-                                    &hook_asks,
-                                )
-                                .await
-                            else {
-                                break 'rounds;
-                            };
-                            if handed_off {
-                                // 交接即终局：本会话不再回到模型。tool_result 已作为 durable
-                                // fact 落库，交接事实由这条调用自身在 timeline 里承载。
-                                self.finish_completed(&turn, outcome.usage.clone()).await;
-                                break 'rounds;
-                            }
-                            // 补回 Responses 原生回放锚点，使首回合内存态 messages 与
-                            // 次回合 SQLite 重建（assemble_context）逐字节一致，保住前缀缓存。
-                            for item in &outcome.opaque_items {
-                                message.content.push(ContentBlock::ResponseOutputItem {
-                                    item: item.clone(),
-                                });
-                            }
-                            messages.push(message);
-                            messages.extend(tool_messages);
-                        }
-                        _ => {
-                            // Provider 给出了终态,但响应不完整或不可用:已确认失败。
-                            self.finish_failed(
-                                &turn,
-                                outcome.usage.clone(),
-                                "provider_incomplete",
-                                outcome
-                                    .incomplete_reason
-                                    .as_deref()
-                                    .unwrap_or("provider returned an incomplete response"),
-                            )
-                            .await;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        self.finish_active(&turn_id).await;
+    /// 从 SQLite blocks/turns 组装 provider 消息流(测试/诊断面;驱动器在
+    /// 开回合执行点经 SessionSink::snapshot + session_input::assemble_messages
+    /// 走同一投影)。
+    pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_types::Message>, LoopError> {
+        let snapshot = self.owner.snapshot().await?;
+        Ok(crate::session_input::assemble_messages(&self.session_id, &snapshot))
     }
 
-    /// 单个工具的完整执行:precheck → 权限/ask 交互 → port 派发。
-    /// 返回 (是否成功, 回传模型的文本)。port 自身结算生命周期事件。
-    /// ADR-0038:`hook_denial` = PreToolUse deny 理由(直接失败结算);
-    /// `hook_ask` = hook ask 理由(策略放行也强制权限交互)。
-    pub(crate) async fn dispatch_tool(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        tool_name: &str,
-        input: &serde_json::Value,
-        cancel_rx: &watch::Receiver<bool>,
-        hook_denial: Option<&str>,
-        hook_ask: Option<&str>,
-    ) -> Result<(bool, String, Vec<ImageRefView>), LoopError> {
-        // ask:答案来自交互应答,不走 port。
-        if tool_name == "ask" {
-            return self
-                .run_ask(turn, call_id, input, cancel_rx)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
-        }
-        // handoff 是控制面工具：不走 port，不经权限审批，自己收尾生命周期。
-        if tool_name == crate::handoff::TOOL_NAME {
-            return self
-                .run_handoff(turn, call_id, input)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
-        }
-        // session_title 同为控制面工具：直落 owner 唯一写口，命名后回合照常继续。
-        if tool_name == crate::session_title::TOOL_NAME {
-            return self
-                .run_session_title(call_id, input)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
-        }
-        let args = serde_json::to_vec(input).map_err(|error| {
-            LoopError::Db(qaqh_session::db::DbError::Corrupt(error.to_string()))
-        })?;
-        let args_json = Some(String::from_utf8_lossy(&args).into_owned());
-        // ADR-0038 PreToolUse deny:直接失败结算,理由回模型,不进权限与执行。
-        if let Some(reason) = hook_denial {
-            self.settle_failed(call_id, tool_name, args_json, "hook_denied", reason);
-            self.observe_permission_denied(tool_name, input, turn, call_id, reason)
-                .await;
-            return Ok((false, reason.to_string(), Vec::new()));
-        }
-        let request = ToolRequest {
-            execution_id: ulid::Ulid::generate().to_string(),
-            call_id: call_id.to_string(),
-            turn_id: turn.as_str().to_string(),
-            tool_name: tool_name.to_string(),
-            read_only: !self.port.is_writeish(tool_name, input),
-            args: args.clone(),
-        };
-
-        let mut admission = self.port.precheck(&request);
-        // ADR-0038 hook ask:策略放行也升级为权限交互(详情取描述符真值;
-        // 控制面/未在册工具拿不到详情,按原 admission 直通)。
-        if let Some(ask_reason) = hook_ask
-            && matches!(admission, ToolAdmission::Authorized)
-            && let Some(details) = self.port.hook_ask_details(tool_name, ask_reason)
-        {
-            admission = ToolAdmission::ApprovalRequired { details };
-        }
-        match admission {
-            ToolAdmission::Denied(reason) => {
-                self.settle_failed(call_id, tool_name, args_json, "permission_denied", &reason);
-                self.observe_permission_denied(tool_name, input, turn, call_id, &reason).await;
-                return Ok((false, reason, Vec::new()));
-            }
-            ToolAdmission::ApprovalRequired { details } => {
-                // ADR-0038 PermissionRequest 门:hook 预答 allow/deny;None =
-                // 不干预,照常升起交互。
-                let mut pre_approved = false;
-                if let Some(hooks) = self.hooks_ref() {
-                    let cwd_str = self.current_cwd().to_string_lossy().to_string();
-                    let gate = hooks
-                        .permission_gate(tool_name, input.clone(), &cwd_str)
-                        .await;
-                    if let Some(gate) = gate {
-                        match gate.decision {
-                            Some(false) => {
-                                let reason = gate.denial_reason.clone().unwrap_or_else(|| {
-                                    "denied by hook".to_string()
-                                });
-                                self.settle_failed(
-                                    call_id,
-                                    tool_name,
-                                    args_json,
-                                    "hook_denied",
-                                    &reason,
-                                );
-                                return Ok((false, reason, Vec::new()));
-                            }
-                            Some(true) => pre_approved = true,
-                            None => {}
-                        }
-                    }
-                }
-                let grant_interaction_id = if pre_approved {
-                    String::new()
-                } else {
-                    let Some((interaction_id, answer)) = self
-                        .request_permission(turn, call_id, &details, cancel_rx)
-                        .await?
-                    else {
-                        if *cancel_rx.borrow() {
-                            self.settle_cancelled(
-                                call_id,
-                                tool_name,
-                                args_json,
-                                qaqh_types::ToolCancellationReason::TurnCancel,
-                            );
-                            return Ok((false, "cancelled".into(), Vec::new()));
-                        }
-                        self.settle_failed(
-                            call_id,
-                            tool_name,
-                            args_json,
-                            "permission_denied",
-                            "permission interaction failed",
-                        );
-                        return Ok((false, "permission interaction failed".into(), Vec::new()));
-                    };
-                    if answer.approved {
-                        let effective_scope = if answer.trust_folder
-                            && answer.scope == PermissionGrantScope::Once
-                        {
-                            PermissionGrantScope::Persistent
-                        } else {
-                            answer.scope
-                        };
-                        if matches!(
-                            effective_scope,
-                            PermissionGrantScope::Session | PermissionGrantScope::Persistent
-                        ) {
-                            self.port.grant_session_approval(&details, input);
-                            let workspace_root =
-                                qaqh_workspace::resolve_target_path(self.current_cwd());
-                            for path_str in &details.paths {
-                                let resolved =
-                                    qaqh_workspace::resolve_target_path(PathBuf::from(path_str));
-                                if !resolved.starts_with(&workspace_root) {
-                                    let dir_to_trust = if resolved.is_dir() {
-                                        resolved
-                                    } else {
-                                        resolved
-                                            .parent()
-                                            .map(std::path::Path::to_path_buf)
-                                            .unwrap_or(resolved)
-                                    };
-                                    self.port.trust_dir(dir_to_trust.clone());
-                                    if effective_scope == PermissionGrantScope::Persistent {
-                                        // L-29（P1-0d）：trust_folder 同步读写全局
-                                        // trust 落盘文件，不得压在 async worker 上。
-                                        // 闭包 panic 即缺陷，按同步原语义向外传播。
-                                        let trusted = dir_to_trust.clone();
-                                        tokio::task::spawn_blocking(move || {
-                                            qaqh_workspace::trust_folder(&trusted)
-                                        })
-                                        .await
-                                        .expect("trust_folder blocking task must not panic");
-                                    }
-                                }
-                            }
-                        }
-                        if answer.trust_folder
-                            || effective_scope == PermissionGrantScope::Persistent
-                        {
-                            let cwd = self.current_cwd();
-                            self.port.trust_dir(cwd);
-                            // ADR-0038:统一 folder trust 同款语义——信任决定同时
-                            // 放行本 workspace 的项目作用域 hooks(独立 store)。
-                            if let Some(hooks) = self.hooks_ref() {
-                                hooks.trust_project();
-                            }
-                        }
-                    }
-                    if !answer.approved {
-                        self.settle_failed(
-                            call_id,
-                            tool_name,
-                            args_json,
-                            "permission_denied",
-                            "denied by user",
-                        );
-                        self.observe_permission_denied(
-                            tool_name,
-                            input,
-                            turn,
-                            call_id,
-                            "denied by user",
-                        )
-                        .await;
-                        return Ok((false, "denied by user".into(), Vec::new()));
-                    }
-                    interaction_id.as_str().to_string()
-                };
-                // 迁移表:权限允许后回到 declared,等真正进入执行再 running。
-                session_interaction::tool_back_to_declared(&self.owner, call_id).await?;
-                self.port.grant_approval(ToolApprovalGrant {
-                    interaction_id: if grant_interaction_id.is_empty() {
-                        format!("hook_{call_id}")
-                    } else {
-                        grant_interaction_id
-                    },
-                    call_id: call_id.to_string(),
-                    execution_id: request.execution_id.clone(),
-                    args_hash: WorkspaceToolPort::args_hash(&args),
-                    workspace_root: self.port.workspace_root(),
-                });
-            }
-            ToolAdmission::Authorized => {}
-        }
-
-        // 取消投影：per-turn watch → CancellationToken。P1-1 起旗标由 token
-        // 持有，`cancel()` 同时唤醒挂在 `cancelled()` 上的 MCP/LSP 桥任务
-        // （旧实现只 `store` 裸旗标，异步面只能靠 250ms `recv_timeout` 发现）。
-        // 本任务仍是 watch 的唯一读取方：工具面只见 token，不见 watch。
-        let cancellation = qaqh_workspace::tool_api::CancellationToken::new();
-        if *cancel_rx.borrow() {
-            cancellation.cancel();
-        }
-        {
-            let mut rx = cancel_rx.clone();
-            let cancellation = cancellation.clone();
-            spawn_task(async move {
-                loop {
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                    if *rx.borrow() {
-                        cancellation.cancel();
-                        break;
-                    }
-                }
-            });
-        }
-        let joined = self.port.execute(&request, cancellation).await;
-        Ok(match joined {
-            Ok(output) => {
-                // 工具图外置落盘（A-2 L0）：内容寻址幂等，失败丢弃该图并留痕
-                // ——图缺失只少一张图，不能让整个工具结果翻成失败。
-                let mut images = Vec::with_capacity(output.images.len());
-                for image in &output.images {
-                    match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
-                        Ok(sha256) => match qaqh_core_vocab::ContentHash::from_hex(&sha256) {
-                            Ok(hash) => images.push(ImageRefView {
-                                hash,
-                                len: image.data.len() as u64,
-                                mime_type: image.mime_type.clone(),
-                            }),
-                            Err(error) => {
-                                log::error!(
-                                    "[loop] {} tool {tool_name} image hash invalid: {error}",
-                                    self.session_id
-                                );
-                            }
-                        },
-                        Err(error) => {
-                            log::error!(
-                                "[loop] {} tool {tool_name} image externalize failed: {error}",
-                                self.session_id
-                            );
-                        }
-                    }
-                }
-                (true, output.text, images)
-            }
-            // port 已在 execute 内结算生命周期;这里只取回传文本。
-            Err(failure) => (false, failure_message(&failure), Vec::new()),
-        })
-    }
-
-    /// ADR-0038 PermissionDenied 观察事件(拒绝面统一收口:hook deny /
-    /// 策略 deny / 用户拒绝)。
-    async fn observe_permission_denied(
-        &self,
-        tool_name: &str,
-        input: &serde_json::Value,
-        turn: &TurnId,
-        call_id: &str,
-        reason: &str,
-    ) {
-        let Some(hooks) = self.hooks_ref() else {
-            return;
-        };
-        let cwd = self.current_cwd().to_string_lossy().to_string();
-        hooks
-            .observe(
-                qaqh_hooks::HookEventName::PermissionDenied,
-                qaqh_hooks::HookPayload::ToolUse {
-                    tool_name: tool_name.to_string(),
-                    tool_input: input.clone(),
-                    tool_output: Some(reason.to_string()),
-                },
-                &cwd,
-                Some(turn.as_str()),
-                Some(call_id),
-            )
-            .await;
-    }
-
-    fn clear_permission_slot(&self, call_id: &str, interaction_id: &InteractionId) {
-        let mut inner = self.lock();
-        inner.permissions.remove(call_id);
-        if let Some(active) = inner.active.as_mut() {
-            active
-                .pending_interactions
-                .retain(|pending| pending != interaction_id);
-        }
-    }
-
-    fn clear_ask_slot(&self, interaction_id: &InteractionId) {
-        let mut inner = self.lock();
-        inner.asks.remove(interaction_id.as_str());
-        if let Some(active) = inner.active.as_mut() {
-            active
-                .pending_interactions
-                .retain(|pending| pending != interaction_id);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_pending_slot_counts(&self) -> (usize, usize, usize) {
-        let inner = self.lock();
-        (
-            inner.permissions.len(),
-            inner.asks.len(),
-            inner
-                .active
-                .as_ref()
-                .map_or(0, |active| active.pending_interactions.len()),
-        )
-    }
-
-    /// 权限交互:登记 oneshot、升起交互、等待应答。Ok(None) = 回合取消。
-    pub(crate) async fn request_permission(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        details: &qaqh_ringing_v3::PermissionRequestView,
-        cancel_rx: &watch::Receiver<bool>,
-    ) -> Result<Option<(InteractionId, PermissionAnswer)>, DbError> {
-        let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
-            .expect("interaction id is loop-generated");
-        // 等待迁移实时可见且快照一致(E07):awaiting_interaction 落库,owner 泵定序。
-        session_interaction::tool_awaiting_interaction(&self.owner, call_id, interaction_id.as_str())
-            .await?;
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut inner = self.lock();
-            inner.permissions.insert(call_id.to_string(), tx);
-            if let Some(active) = inner.active.as_mut() {
-                active.pending_interactions.push(interaction_id.clone());
-            }
-        }
-        let call = ToolCallId::new(call_id.to_string())
-            .expect("tool call id is provider-supplied non-empty text");
-        let view = session_interaction::build_permission_view(&interaction_id, call, turn, details);
-        if let Err(error) = session_interaction::raise_interaction(&self.owner, turn, view).await {
-            self.clear_permission_slot(call_id, &interaction_id);
-            return Err(error);
-        }
-        let mut cancel_rx = cancel_rx.clone();
-        let answer = tokio::select! {
-            answer = rx => answer.ok(),
-            _ = wait_for_turn_cancel(&mut cancel_rx) => None,
-        };
-        self.clear_permission_slot(call_id, &interaction_id);
-        let Some(answer) = answer else {
-            session_interaction::complete_interaction(
-                &self.owner,
-                turn,
-                &interaction_id,
-                None,
-                false,
-            )
-            .await?;
-            return Ok(None);
-        };
-        session_interaction::complete_interaction(
-            &self.owner,
-            turn,
-            &interaction_id,
-            Some(session_interaction::permission_decision(answer)),
-            !self.waiting_user(),
-        )
-        .await?;
-        Ok(Some((interaction_id, answer)))
-    }
-
-    /// ask 交互:问题即请求,答案即工具结果。
-    pub(crate) async fn run_ask(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        input: &serde_json::Value,
-        cancel_rx: &watch::Receiver<bool>,
-    ) -> Result<(bool, String), LoopError> {
-        let ask = match normalize_ask_user(input) {
-            Ok(ask) => ask,
-            Err(error) => {
-                self.settle_failed(
-                    call_id,
-                    "ask",
-                    Some(input.to_string()),
-                    error.code,
-                    &error.message,
-                );
-                return Ok((false, error.message));
-            }
-        };
-        let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
-            .expect("interaction id is loop-generated");
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut inner = self.lock();
-            inner.asks.insert(interaction_id.as_str().to_string(), tx);
-            if let Some(active) = inner.active.as_mut() {
-                active.pending_interactions.push(interaction_id.clone());
-            }
-        }
-        let view = session_interaction::build_ask_view(&interaction_id, call_id, turn, &ask);
-        if let Err(error) = session_interaction::raise_interaction(&self.owner, turn, view).await {
-            self.clear_ask_slot(&interaction_id);
-            return Err(error.into());
-        }
-        let mut cancel_rx = cancel_rx.clone();
-        let reply = tokio::select! {
-            reply = rx => reply.ok(),
-            _ = wait_for_turn_cancel(&mut cancel_rx) => None,
-        };
-        self.clear_ask_slot(&interaction_id);
-        let Some(AskReply::Answers(answers)) = reply else {
-            let turn_cancelled = *cancel_rx.borrow();
-            let resolution = matches!(reply, Some(AskReply::Dismissed)).then(|| {
-                qaqh_ringing_v3::InteractionResolution::Dismissed
-            });
-            let reason = if resolution.is_some() {
-                qaqh_types::ToolCancellationReason::InteractionDismissed
-            } else {
-                qaqh_types::ToolCancellationReason::TurnCancel
-            };
-            session_interaction::complete_interaction(
-                &self.owner,
-                turn,
-                &interaction_id,
-                resolution,
-                !turn_cancelled && !self.waiting_user(),
-            )
-            .await?;
-            self.settle_cancelled(call_id, "ask", None, reason);
-            return Ok((false, "cancelled".into()));
-        };
-        let text = answers
-            .iter()
-            .map(|(question, answer)| format!("{question}: {answer}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        session_interaction::complete_interaction(
-            &self.owner,
-            turn,
-            &interaction_id,
-            Some(qaqh_ringing_v3::InteractionResolution::Answered {
-                answers: answers
-                    .iter()
-                    .map(|(question_id, answer)| qaqh_ringing_v3::AskAnswer {
-                        question_id: question_id.clone(),
-                        answer: answer.clone(),
-                    })
-                    .collect(),
-            }),
-            !self.waiting_user(),
-        )
-        .await?;
-        self.settle_finished_text(call_id, "ask", &text);
-        Ok((true, text))
-    }
-
-    /// 记下占用，并把分母往「实测」方向收敛。
-    ///
-    /// 声明值只当初始猜测：被接受且用量更大 → 抬；上游判超限 → 压。收敛结果不落
-    /// `ModelDef`，所以模型编辑器「回填后整条覆盖」的固化行为影响不到它。
-    fn note_context(&self, outcome: &provider_job::ProviderOutcome) {
+    /// 发送时刻的回合配置快照(spec 投影,状态机折叠判定的测量输入)。
+    pub(crate) fn turn_config(&self) -> TurnConfig {
         let spec = self.current_spec();
-        let declared = spec.context_window;
-        let base_url = spec.provider.base_url.as_str();
-        let model = spec.provider.model.as_str();
-        if let Some(usage) = outcome.usage.as_ref() {
-            let used = crate::handoff::total_input(usage);
-            crate::handoff::note_accepted(base_url, model, used, declared);
-            let window = crate::handoff::effective_window(base_url, model, declared);
-            if let Some(context) = crate::handoff::occupancy(usage, window) {
-                self.lock().last_context = Some(context);
-            }
-        }
-        if !outcome.cancelled
-            && outcome
-                .error
-                .as_deref()
-                .is_some_and(crate::handoff::is_context_overflow)
-        {
-            crate::handoff::note_overflow(base_url, model, declared);
+        TurnConfig {
+            context_window: spec.context_window,
+            auto_compact_threshold: spec.auto_compact_threshold,
+            max_turn_retries: MAX_TURN_RETRIES,
         }
     }
 
-    pub(crate) fn last_context(&self) -> Option<qaqh_types::ContextUsage> {
-        self.lock().last_context
-    }
-
-    /// 单一阈值收口：达到用户配置的 `auto_compact_threshold` 即折叠历史工具结果并
-    /// 发出唯一一条强制交接指令；同回合第二次仍未调用 `handoff` 则判死。
-    ///
-    /// `autoCompactThreshold = 0`（契约里的「关闭自动压缩」）时整个收口停手：那是
-    /// 用户明确的选择，撞墙由上游报错，本模块不替他做主。
-    fn handoff_pressure(&self, turn_id: &str) -> HandoffPressure {
-        let Some(context) = self.last_context() else {
-            return HandoffPressure::Idle;
-        };
-        let spec = self.current_spec();
-        let Some(threshold_pct) = crate::handoff::threshold_pct(spec.auto_compact_threshold) else {
-            return HandoffPressure::Idle;
-        };
-        if u16::from(context.used_pct()) < threshold_pct {
-            return HandoffPressure::Idle;
-        }
-        let mut inner = self.lock();
-        if inner.slimmed_turn.as_deref() == Some(turn_id) {
-            return HandoffPressure::DeadEnd(context);
-        }
-        inner.slimmed_turn = Some(turn_id.to_string());
-        HandoffPressure::Fold {
-            context,
-            threshold_pct,
-        }
-    }
-
-    /// 看门狗发言：先落成会话事实（前端在 timeline 里看得见），再进本轮请求。
-    async fn append_watchdog_input(
-        &self,
-        turn_id: &str,
-        messages: &mut Vec<Message>,
-        text: String,
-    ) {
-        let entry = BlockView {
-            block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-                .expect("block id is kernel-generated ulid text"),
-            turn_id: Some(
-                TurnId::new(turn_id.to_string()).expect("active turn id is loop-generated"),
-            ),
-            ord: 0,
-            kind: BlockKind::User,
-            content: ContentRef::Inline { text: text.clone() },
-            tool_call_id: None,
-            created_at_ms: unix_now_ms().max(0) as u64,
-            actor: Some(BlockActor::Api),
-            purpose: Some(V3InputPurpose::Interject),
-            model: None,
-            usage: None,
-            generated_ms: None,
-            images: Vec::new(),
-            attachments: Vec::new(),
-            inter_agent: None,
-            subagent_terminal: None,
-        };
-        if let Err(error) = self.owner.append_block(entry).await {
-            log::error!(
-                "[loop] {} watchdog input persist failed: {error}",
-                self.session_id
-            );
-        }
-        messages.push(Message {
-            msg_id: None,
-            role: "user".into(),
-            name: None,
-            content: vec![ContentBlock::Text { text }],
-        });
-    }
-
-    /// 本会话改过的文件清单：来源是 `tool_calls.code_delta`（每会话、已落库的事实），
-    /// 不是 `file_state` 那张进程级台账——后者会把别的会话混进来。
-    async fn file_ledger(&self) -> Result<Vec<crate::handoff::FileNote>, String> {
-        let state = self
-            .owner
-            .snapshot()
-            .await
-            .map_err(|error| format!("读取会话事实失败: {error}"))?;
-        let mut notes: Vec<crate::handoff::FileNote> = Vec::new();
-        for tool in &state.tool_calls {
-            let Some(delta) = tool.code_delta.as_ref() else {
-                continue;
-            };
-            let Some(path) = delta.file.as_ref() else {
-                continue;
-            };
-            match notes.iter_mut().find(|note| &note.path == path) {
-                Some(note) => {
-                    note.added = note
-                        .added
-                        .saturating_add(usize::try_from(delta.lines_added).unwrap_or(usize::MAX));
-                    note.removed = note.removed.saturating_add(
-                        usize::try_from(delta.lines_removed).unwrap_or(usize::MAX),
-                    );
-                }
-                None => notes.push(crate::handoff::FileNote {
-                    path: path.clone(),
-                    added: usize::try_from(delta.lines_added).unwrap_or(usize::MAX),
-                    removed: usize::try_from(delta.lines_removed).unwrap_or(usize::MAX),
-                }),
-            }
-        }
-        notes.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(notes)
-    }
-
-    fn claim_handoff(&self, turn_id: &str) -> bool {
-        let mut inner = self.lock();
-        if inner.handed_off_turn.as_deref() == Some(turn_id) {
-            return false;
-        }
-        inner.handed_off_turn = Some(turn_id.to_string());
-        true
-    }
-
-    fn release_handoff(&self, turn_id: &str) {
-        let mut inner = self.lock();
-        if inner.handed_off_turn.as_deref() == Some(turn_id) {
-            inner.handed_off_turn = None;
-        }
-    }
-
-    /// 执行交接：解析 → 台账 → 落盘 → 回一份机器可读的工具输出。
-    ///
-    /// 任何一步失败都当**交接失败**报错（模型可重调用），绝不静默降级成
-    /// 「没写成文档也算交接成功」。
-    async fn run_handoff(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        input: &serde_json::Value,
-    ) -> Result<(bool, String), LoopError> {
-        let args_json = serde_json::to_string(input).ok();
-        let doc = match crate::handoff::parse_doc(input) {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.settle_failed(
-                    call_id,
-                    crate::handoff::TOOL_NAME,
-                    args_json,
-                    "handoff_invalid_args",
-                    &error,
-                );
-                return Ok((false, error));
-            }
-        };
-        if !self.claim_handoff(turn.as_str()) {
-            let text = crate::handoff::duplicate_output(&self.session_id);
-            self.settle_finished_text(call_id, crate::handoff::TOOL_NAME, &text);
-            return Ok((true, text));
-        }
-        let context = self.last_context();
-        let mirror = match self.file_ledger().await.and_then(|files| {
-            crate::handoff::write_mirror(&self.session_id, turn.as_str(), &doc, &files, context)
-                .map(|path| (path, files))
-        }) {
-            Ok(result) => result,
-            Err(error) => {
-                self.release_handoff(turn.as_str());
-                self.settle_failed(
-                    call_id,
-                    crate::handoff::TOOL_NAME,
-                    args_json,
-                    "handoff_write_failed",
-                    &error,
-                );
-                return Ok((false, error));
-            }
-        };
-        let (path, files) = mirror;
-        // ADR-0015 切片F / ADR-0016 切片0：先封箱后回执——客户端看到
-        // ToolFinished(handoff) 时 DB 权威已是"已封箱"，"回执先于封箱"的
-        // 竞态窗不复存在。封箱写库失败 = 交接失败：释放回合级幂等标记让模型
-        // 重试，绝不"看起来交接成功"（宪法 5）。
-        if let Err(error) = self.owner.mark_handoff_sealed().await {
-            self.release_handoff(turn.as_str());
-            let message = format!("交接封箱落库失败: {error}");
-            self.settle_failed(
-                call_id,
-                crate::handoff::TOOL_NAME,
-                args_json,
-                "handoff_write_failed",
-                &message,
-            );
-            return Ok((false, message));
-        }
-        // T0 权威时刻随机器面回执下发：封箱已落库，取同一时刻作为倒计时起点。
-        // 顺序不能反——回执先于封箱会让前端拿着「还没封箱」的时刻起跑。
-        let text = crate::handoff::success_output(
-            &self.session_id,
-            turn.as_str(),
-            &doc,
-            &path,
-            &files,
-            context,
-            crate::handoff::now_ms(),
-        );
-        // 封箱即闭门（ADR-0016 切片0）：封箱前入队的输入（goal 续跑/exec 唤醒/
-        // 用户消息）一律不再在死线上开回合——余量路由到后继线。send_input 与
-        // spawn_turn 的 closed 检查从此拒绝一切新输入，finish_active 的排水
-        // 因此天然为空。
-        {
-            let mut inner = self.lock();
-            inner.closed = true;
-            inner.queue.clear();
-        }
-        self.settle_finished_text(call_id, crate::handoff::TOOL_NAME, &text);
-        Ok((true, text))
-    }
-
-    /// 模型自命名:校验 → 用户命名守卫 → `owner::update_metadata`(title +
-    /// title_source=auto,成功即发 `session_meta_changed`)。工具留在请求面,
-    /// 任务需求变化时可重新生成。不占用回合终态。
-    async fn run_session_title(
-        &self,
-        call_id: &str,
-        input: &serde_json::Value,
-    ) -> Result<(bool, String), LoopError> {
-        let args_json = serde_json::to_string(input).ok();
-        let title = match crate::session_title::parse_title(input) {
-            Ok(title) => title,
-            Err(error) => {
-                self.settle_failed(
-                    call_id,
-                    crate::session_title::TOOL_NAME,
-                    args_json,
-                    "session_title_invalid_args",
-                    &error,
-                );
-                return Ok((false, error));
-            }
-        };
-        // 声明闸口只在 assembly 时判定;会话中途被用户改名时写口必须再挡一次:
-        // 用户命名的会话不许模型覆盖。
-        let (_, source) = self.owner.title_state();
-        if source.as_deref() == Some("user") {
-            let message = "会话已由用户命名，模型不得覆盖；如需更改请由用户重命名。".to_string();
-            self.settle_failed(
-                call_id,
-                crate::session_title::TOOL_NAME,
-                args_json,
-                "session_title_user_named",
-                &message,
-            );
-            return Ok((false, message));
-        }
-        let result = self
-            .owner
-            .update_metadata(qaqh_session::db::sessions::SessionColumnPatch {
-                title: Some(title.clone()),
-                title_source: Some("auto".to_string()),
-                ..Default::default()
-            })
-            // L-03 的第③条路径:模型自命名原本在 async 回合任务里同步
-            // `rx.recv()` 等泵——现在就地 await,回合任务不再钉住 worker。
-            .await;
-        match result {
-            Ok(_) => {
-                let text = crate::session_title::success_output(&title);
-                self.settle_finished_text(call_id, crate::session_title::TOOL_NAME, &text);
-                Ok((true, text))
-            }
-            Err(error) => {
-                let message = error.to_string();
-                self.settle_failed(
-                    call_id,
-                    crate::session_title::TOOL_NAME,
-                    args_json,
-                    "session_title_write_failed",
-                    &message,
-                );
-                Ok((false, message))
-            }
-        }
-    }
-
-    pub(crate) fn settle_failed(
-        &self,
-        call_id: &str,
-        tool_name: &str,
-        args_json: Option<String>,
-        code: &str,
-        message: &str,
-    ) {
-        self.lifecycle.settled(
-            call_id,
-            tool_name,
-            args_json,
-            ToolSettlement {
-                call_id: call_id.to_string(),
-                tool_name: tool_name.to_string(),
-                args_json: None,
-                status: "failed",
-                output_text: None,
-                output_truncated: false,
-                diff_text: None,
-                metrics: None,
-                code_delta: None,
-                effects: Vec::new(),
-                view: None,
-                failure: Some(crate::tool_job::v3_failure(
-                    qaqh_tool_core::v2::ErrorStage::Execution,
-                    code,
-                    &message.chars().take(512).collect::<String>(),
-                )),
-                exec_session_id: None,
-                interaction_id: None,
-            },
-        );
-    }
-
-    fn settle_finished_text(&self, call_id: &str, tool_name: &str, text: &str) {
-        self.lifecycle.settled(
-            call_id,
-            tool_name,
-            None,
-            ToolSettlement {
-                call_id: call_id.to_string(),
-                tool_name: tool_name.to_string(),
-                args_json: None,
-                status: "succeeded",
-                output_text: Some(text.to_string()),
-                output_truncated: false,
-                diff_text: None,
-                metrics: None,
-                code_delta: None,
-                effects: Vec::new(),
-                view: None,
-                failure: None,
-                exec_session_id: None,
-                interaction_id: None,
-            },
-        );
-    }
-
-    fn settle_cancelled(
-        &self,
-        call_id: &str,
-        tool_name: &str,
-        args_json: Option<String>,
-        _reason: qaqh_types::ToolCancellationReason,
-    ) {
-        self.lifecycle.settled(
-            call_id,
-            tool_name,
-            args_json,
-            ToolSettlement {
-                call_id: call_id.to_string(),
-                tool_name: tool_name.to_string(),
-                args_json: None,
-                status: "cancelled",
-                output_text: None,
-                output_truncated: false,
-                diff_text: None,
-                metrics: None,
-                code_delta: None,
-                effects: Vec::new(),
-                view: None,
-                failure: None,
-                exec_session_id: None,
-                interaction_id: None,
-            },
-        );
-    }
-
-    /// 任务1:seal/收口写库失败即判死(`response_persist_failed`),盘满带明确提示。
-    pub(crate) async fn finish_persist_failed(&self, turn: &TurnId, usage: Option<UsageInfo>, error: &DbError) {
-        self.finish_failed(turn, usage, RESPONSE_PERSIST_FAILED, &persist_failure_message(error))
-            .await;
-    }
-
-    async fn settle_terminal(&self, turn: &TurnId, resolution: TurnTerminalResolution) {
-        if let Some((event, reason)) = resolution.stop_hook {
-            self.observe_stop_hook(turn, event, reason).await;
-        }
-        self.notify_terminal(turn, resolution.terminal, resolution.error);
-    }
-
-    /// ADR-0038:取消/失败终态 → StopCancelled/StopFailure 观察。
-    async fn observe_stop_hook(
-        &self,
-        turn: &TurnId,
-        event: qaqh_hooks::HookEventName,
-        reason: String,
-    ) {
-        if let Some(hooks) = self.hooks_ref() {
-            let cwd = self.current_cwd().to_string_lossy().to_string();
-            hooks
-                .observe(
-                    event,
-                    qaqh_hooks::HookPayload::Sparse {
-                        source: None,
-                        reason: Some(reason),
-                        trigger: None,
-                        agent_type: None,
-                    },
-                    &cwd,
-                    Some(turn.as_str()),
-                    None,
-                )
-                .await;
-        }
-    }
-
-    async fn finish_completed(&self, turn: &TurnId, usage: Option<UsageInfo>) {
-        let res = session_persist::persist_completed(&self.owner, turn, usage).await;
-        self.settle_terminal(turn, res).await;
-    }
-
-    async fn finish_cancelled(&self, turn: &TurnId, usage: Option<UsageInfo>) {
-        let interaction_err = self.resolve_pending_interactions().await.err();
-        let res = match interaction_err {
-            Some(error) => {
-                session_persist::persist_failed(
-                    &self.owner,
-                    turn,
-                    usage,
-                    RESPONSE_PERSIST_FAILED,
-                    &persist_failure_message(&error),
-                )
-                .await
-            }
-            None => session_persist::persist_cancelled(&self.owner, turn, usage).await,
-        };
-        self.settle_terminal(turn, res).await;
-    }
-
-    pub(crate) async fn finish_failed(
-        &self,
-        turn: &TurnId,
-        usage: Option<UsageInfo>,
-        code: &str,
-        message: &str,
-    ) {
-        let res = session_persist::persist_failed(&self.owner, turn, usage, code, message).await;
-        self.settle_terminal(turn, res).await;
-    }
-
-    async fn resolve_pending_interactions(&self) -> Result<(), DbError> {
-        let pending = self
-            .lock()
-            .active
-            .as_mut()
-            .map(|active| std::mem::take(&mut active.pending_interactions))
-            .unwrap_or_default();
-        session_interaction::resolve_pending_interactions(&self.owner, pending).await
-    }
-
-    async fn interrupt(&self, turn: &TurnId, reason: InterruptReason) {
-        // 挂起交互随回合取消;任一落库失败绝不吞错,统一 Fail-Closed 广播与单点上报。
-        let interaction_err = self.resolve_pending_interactions().await.err();
-        let resolution =
-            session_persist::persist_interrupted(&self.owner, turn, reason, interaction_err).await;
-        if let Some(hooks) = self.hooks_ref() {
-            let cwd = self.current_cwd().to_string_lossy().to_string();
-            let payload = qaqh_hooks::HookPayload::Sparse {
-                source: None,
-                reason: Some(format!("{reason:?}")),
-                trigger: None,
-                agent_type: None,
-            };
-            hooks
-                .observe(
-                    qaqh_hooks::HookEventName::Interrupt,
-                    payload,
-                    &cwd,
-                    Some(turn.as_str()),
-                    None,
-                )
-                .await;
-        }
-        self.settle_terminal(turn, resolution).await;
-    }
-
-    /// ADR-0014：终态落库后通知端口。端口未注入或回合槽已换 = 静默跳过。
-    fn notify_terminal(&self, turn: &TurnId, terminal: TurnTerminal, error: Option<String>) {
-        let port = self
-            .terminal_port
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let Some(port) = port else { return };
-        let trigger = self
-            .lock()
-            .active
-            .as_ref()
-            .filter(|active| active.turn_id == turn.as_str())
-            .and_then(|active| active.trigger.clone());
-        port(TurnTerminalNotice {
-            session_id: self.session_id.clone(),
-            turn_id: turn.as_str().to_string(),
-            terminal,
-            error,
-            trigger,
-        });
-    }
-
-    /// 回合收尾:清活动槽并续接队首输入。
-    async fn finish_active(self: &Arc<Self>, turn_id: &str) {
-        self.last_activity_ms
-            .store(unix_now_ms().max(0) as u64, Ordering::Release);
-        let next = {
-            let mut inner = self.lock();
-            match &inner.active {
-                Some(active) if active.turn_id == turn_id => {
-                    inner.active = None;
-                }
-                _ => return,
-            }
-            inner.queue.pop_front()
-        };
-        if let Some(input) = next {
-            // 队首输入直接开新回合(不经 send_input:QueueOnly 项已在队内,
-            // 续接即处理)。
-            let _ = self.spawn_turn(input);
-        }
-    }
-
-    /// 从 SQLite blocks/turns 组装 provider 消息流。
-    ///
-    /// 分组规则:相邻 Answer/Reasoning/ToolCall 块归并为一条 assistant 消息,
-    /// User/ToolResult/System 是边界。工具名/参数从快照的 tool_calls 取。
-    ///
-    /// Fail-Closed:`content` 只处理 `Inline{text}`,`Blob`/`Windowed` 记
-    /// error 后跳过(严禁静默降级成"看起来正常"的空历史);图片经
-    /// `image_store` 按哈希读回,读不到同样记 error 跳过。
-    pub(crate) async fn assemble_context(&self) -> Result<Vec<Message>, LoopError> {
-        // 重建上传图片注册表（read_image(image_index) 的真相源）。注册表是
-        // 进程本地的（空闲卸载/resume 清空），按 timeline 输入序全量重建，
-        // 保证索引与 gate 投影的 [Image #N] 编号对齐；字节落盘内容寻址幂等。
-        qaqh_workspace::read_image::reset_images(&self.session_id);
-        let state = self.owner.snapshot().await?;
-        let tools_by_id: HashMap<String, &qaqh_ringing_v3::ToolCallView> = state
-            .tool_calls
-            .iter()
-            .map(|tool| (tool.tool_call_id.as_str().to_string(), tool))
-            .collect();
-        let mut messages: Vec<Message> = Vec::new();
-        let mut group: Option<Message> = None;
-        for block in &state.tail_blocks {
-            match block.kind {
-                BlockKind::User => {
-                    flush_assistant(&mut messages, group.take());
-                    let ContentRef::Inline { text } = &block.content else {
-                        log::error!(
-                            "[loop] {} input block {} is not inline text; skip (fail-closed)",
-                            self.session_id,
-                            block.block_id
-                        );
-                        continue;
-                    };
-                    let mut content_blocks = Vec::new();
-                    if !text.is_empty() {
-                        content_blocks.push(ContentBlock::Text { text: text.clone() });
-                    }
-                    for image in &block.images {
-                        match qaqh_types::image_store::load_image_b64(
-                            &image.hash.to_hex(),
-                            &image.mime_type,
-                        ) {
-                            Ok(data) => {
-                                qaqh_workspace::read_image::register_image_ref(
-                                    &self.session_id,
-                                    &image.mime_type,
-                                    &image.hash.to_hex(),
-                                );
-                                content_blocks.push(ContentBlock::Image {
-                                    mime_type: image.mime_type.clone(),
-                                    data,
-                                });
-                            }
-                            Err(error) => {
-                                log::error!(
-                                    "[loop] {} input image {} reload failed: {error} (fail-closed skip)",
-                                    self.session_id,
-                                    image.hash
-                                );
-                            }
-                        }
-                    }
-                    if !content_blocks.is_empty() {
-                        // 模型面统一 user：BlockActor 是落库/UI/审计口径
-                        // （System 通知仍是 system actor），但请求里中段 system
-                        // 是所有 wire 都要处理的异形——BUG-2026-11-15-03（提升
-                        // 顶层后 messages 为空被 400）与 2026-11-17 复盘（注意力
-                        // 位移、被读成空发）的教训都收敛到这条原位 user 轮，
-                        // gate 不再需要按文本嗅探。
-                        // widget 快照按正文 <widget-state> 标记还原提醒通道
-                        // name：落库/重建与发出时同字节、同标记，stale 边界据此跳过。
-                        let name = text.starts_with("<widget-state>")
-                            .then(|| WIDGET_STATE_NAME.to_string());
-                        messages.push(Message {
-                            msg_id: None,
-                            role: "user".into(),
-                            name,
-                            content: content_blocks,
-                        });
-                    }
-                }
-                BlockKind::Answer | BlockKind::Reasoning | BlockKind::ToolCall => {
-                    let message = group.get_or_insert_with(empty_assistant);
-                    if let ContentRef::Inline { text } = &block.content
-                        && !text.is_empty()
-                    {
-                        match block.kind {
-                            BlockKind::Reasoning => {
-                                message.content.push(ContentBlock::Reasoning {
-                                    reasoning: text.clone(),
-                                    kind: None,
-                                });
-                            }
-                            // 工具调用锚点块不携带文本;tool_use 由 ToolCall 块补。
-                            _ => message.content.push(ContentBlock::Text { text: text.clone() }),
-                        }
-                    }
-                    if let Some(call_id) = &block.tool_call_id {
-                        // 纯工具调用轮没有正文块（无答案/思考）：必须按需建
-                        // assistant 组，否则次回合重建会静默丢弃 ToolUse，破坏
-                        // 历史与前缀缓存。
-                        let (name, args) = tools_by_id
-                            .get(call_id.as_str())
-                            .map(|tool| (tool.tool_name.clone(), tool.args.clone()))
-                            .unwrap_or_default();
-                        let input = match args {
-                            Some(ContentRef::Inline { text }) => serde_json::from_str(&text)
-                                .unwrap_or(serde_json::Value::Null),
-                            Some(_) => {
-                                log::error!(
-                                    "[loop] {} tool call {} args are not inline; model sees null input (fail-closed)",
-                                    self.session_id,
-                                    call_id
-                                );
-                                serde_json::Value::Null
-                            }
-                            None => serde_json::Value::Null,
-                        };
-                        message.content.push(ContentBlock::ToolUse {
-                            id: call_id.as_str().to_string(),
-                            name,
-                            input,
-                        });
-                    }
-                }
-                BlockKind::ToolResult => {
-                    flush_assistant(&mut messages, group.take());
-                    let Some(call_id) = &block.tool_call_id else {
-                        log::error!(
-                            "[loop] {} tool result block {} has no call id; skip (fail-closed)",
-                            self.session_id,
-                            block.block_id
-                        );
-                        continue;
-                    };
-                    // E06:重放不可变的调用终态;不查进程当前状态推断调用成功,
-                    // 也不因后来 exit 1 翻成历史 error。
-                    let ok = tools_by_id
-                        .get(call_id.as_str())
-                        .map(|tool| matches!(tool.status, qaqh_ringing_v3::ToolCallStatus::Succeeded))
-                        .unwrap_or(false);
-                    let text = match &block.content {
-                        ContentRef::Inline { text } => text.clone(),
-                        other => {
-                            log::error!(
-                                "[loop] {} tool result for {call_id} is {other:?}; model sees empty output (fail-closed)",
-                                self.session_id
-                            );
-                            String::new()
-                        }
-                    };
-                    // 工具图以兄弟 ImageRef 块重建(哈希直投,不读盘)。
-                    messages.push(tool_result_message(call_id.as_str(), &text, ok, &block.images));
-                }
-                // 系统块（压缩摘要/横幅）是重建边界,不进模型上下文。
-                BlockKind::System => {
-                    flush_assistant(&mut messages, group.take());
-                }
-            }
-        }
-        flush_assistant(&mut messages, group.take());
-        Ok(messages)
-    }
-
-    fn current_spec(&self) -> ProviderRequestSpec {
+    pub(crate) fn current_spec(&self) -> ProviderRequestSpec {
         self.spec
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
-}
+    /// 最近一次 provider 反馈的实测占用(footer/交接台账口径)。
+    pub(crate) fn last_context(&self) -> Option<qaqh_types::ContextUsage> {
+        self.last_occupancy
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 
-/// Stop 门信封的 last_assistant_message:assistant Text 块按序拼接。
-fn assistant_text(message: &Message) -> String {
-    message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+    pub(crate) fn touch_activity(&self) {
+        self.last_activity_ms
+            .store(unix_now_ms().max(0) as u64, Ordering::Release);
+    }
 
-/// 控制面工具豁免 hooks(ADR-0038):ask/handoff/session_title 不走 port
-/// 派发,同样不进 PreToolUse/PostToolUse 门。
-pub(crate) fn is_control_plane_tool(tool_name: &str) -> bool {
-    tool_name == "ask"
-        || tool_name == crate::handoff::TOOL_NAME
-        || tool_name == crate::session_title::TOOL_NAME
-}
+    /// 排队输入弹出口(驱动器排水执行面)。
+    pub(crate) fn pop_queued_input(&self) -> Option<QueuedTurnInput> {
+        self.sm
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .queued_inputs
+            .pop_front()
+    }
 
-fn flush_assistant(messages: &mut Vec<Message>, group: Option<Message>) {
-    if let Some(message) = group
-        && !message.content.is_empty()
-    {
-        messages.push(message);
+    #[cfg(test)]
+    pub(crate) fn test_pending_slot_counts(&self) -> (usize, usize, usize) {
+        crate::interaction_ctrl::pending_slot_counts(self)
+    }
+
+    /// 状态机步进单点(驱动器与控制面共用;锁外执行效果)。
+    pub(crate) fn step_sm(&self, input: LoopInput) -> Vec<LoopEffect> {
+        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop_sm_step(&mut sm, input)
     }
 }
 
-/// 腾出交接机会：只折工具结果的**模型投影正文**，`tool_use`/`tool_result` 配对、
-/// 状态与展示侧 summary 一律不动（折叠走 `set_model_projection` 这条现成口，与
-/// 工具侧折叠同一语义）。返回真正被折掉的条数。
-fn fold_tool_results(messages: &mut [Message]) -> usize {
-    let mut folded = 0usize;
-    for message in messages.iter_mut() {
-        for block in &mut message.content {
-            if let ContentBlock::ToolResult { result, .. } = block
-                && result.model_text() != crate::handoff::FOLD_NOTE
-            {
-                let truncated =
-                    result.model_text().chars().count() > crate::handoff::FOLD_NOTE.chars().count();
-                result.set_model_projection(crate::handoff::FOLD_NOTE.to_string(), truncated);
-                folded += 1;
-            }
-        }
-    }
-    folded
+/// 状态机步进的自由函数形态(避免与 [`SessionLoop::step_sm`] 的锁序纠缠)。
+pub(crate) fn loop_sm_step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
+    crate::loop_sm::step(state, input)
 }
 
-pub(crate) fn tool_result_message(
-    call_id: &str,
-    text: &str,
-    ok: bool,
-    images: &[ImageRefView],
-) -> Message {
-    let mut content = vec![ContentBlock::ToolResult {
-        tool_use_id: call_id.to_string(),
-        result: if ok {
-            ToolResultPayload::ok(text)
-        } else {
-            ToolResultPayload::error(text)
-        },
-    }];
-    // 工具图以兄弟 ImageRef 块回传（字节已外置落盘，gate 请求构建期按需读盘）；
-    // messages/chat/responses/gemini 四端点投影共用这一表示。
-    for image in images {
-        content.push(ContentBlock::ImageRef {
-            sha256: image.hash.to_hex(),
-            mime_type: image.mime_type.clone(),
-            bytes_len: image.len as usize,
-        });
-    }
-    Message {
-        msg_id: None,
-        role: "tool".into(),
-        name: None,
-        content,
-    }
-}
-
-async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {
-    while !*cancel.borrow() {
-        if cancel.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
-/// turn 级重发退避：2s 起步，指数增长，8s 封顶（默认预算 1，实际只用到首档）。
-fn turn_retry_backoff_secs(attempt: u32) -> u64 {
-    2u64.saturating_pow(attempt.saturating_sub(1)).min(8)
-}
-
-/// 失败 attempt 的已消耗用量累计：结算时并入最终口径，账本不丢中间 attempt。
-/// 字段逐项相加；`cache_usage_reported` 任一上报即视为上报；`extras` 同键
-/// 相加（display-only）。
-fn add_usage(accrued: &mut Option<UsageInfo>, add: Option<UsageInfo>) {
-    let Some(add) = add else {
-        return;
-    };
-    let Some(base) = accrued.as_mut() else {
-        *accrued = Some(add);
-        return;
-    };
-    base.prompt_tokens += add.prompt_tokens;
-    base.completion_tokens += add.completion_tokens;
-    base.total_tokens += add.total_tokens;
-    base.prompt_cache_hit_tokens += add.prompt_cache_hit_tokens;
-    base.prompt_cache_miss_tokens += add.prompt_cache_miss_tokens;
-    base.reasoning_tokens += add.reasoning_tokens;
-    if base.cache_usage_reported.is_none() {
-        base.cache_usage_reported = add.cache_usage_reported;
-    }
-    for (key, value) in add.extras {
-        *base.extras.entry(key).or_insert(0) += value;
-    }
-}
-
-fn failure_message(failure: &ToolFailure) -> String {
-    match failure {
-        ToolFailure::Denied(reason)
-        | ToolFailure::NotStarted(reason)
-        | ToolFailure::AfterStart(reason) => reason.clone(),
-        ToolFailure::TerminalError(message) => message.clone(),
-    }
-}
-
-/// owner 直通的流式展示:进度帧只进事件流,不落库。
-struct OwnerSink {
-    owner: Arc<SessionOwner>,
-}
-
-impl ProgressSink for OwnerSink {
-    fn assistant_block(&self, update: crate::progress::AssistantProgress<'_>) {
-        let block_kind = match update.kind {
-            crate::progress::ProgressBlockKind::Reasoning => AssistantBlockKind::Reasoning,
-            crate::progress::ProgressBlockKind::Answer => AssistantBlockKind::Text,
-        };
-        self.owner.message_delta(update.block_id, block_kind, update.text);
-    }
-
-    fn tool_input(&self, update: crate::progress::ToolInputProgress<'_>) {
-        self.owner.tool_arguments_delta(
-            update.call_id,
-            update.tool_name,
-            update.args,
-            update.lines_added,
-            update.lines_removed,
-            update.target_files,
-            update.args_complete,
-        );
-    }
-
-    fn retrying(&self, update: crate::progress::RetryingProgress<'_>) {
-        self.owner.provider_retrying(
-            update.attempt,
-            update.max_attempts,
-            update.delay_secs,
-            update.error,
-        );
-    }
-
-    fn attempt_finished(&self, _turn_id: &str, _block_ids: &[String], _call_ids: &[String]) {
-        // owner 无在飞身份登记;快照 + seq 水位自愈。
-    }
-}
-
-fn read_clone<T: Clone>(lock: &RwLock<T>) -> T {
-    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
-}
-
-#[cfg(test)]
-mod fold_tests {
-    use super::*;
-
-    /// 工具图以兄弟 ImageRef 块回传：字节外置，模型上下文只持索引。
-    #[test]
-    fn tool_result_message_appends_image_ref_blocks() {
-        let images = vec![ImageRefView {
-            hash: qaqh_core_vocab::ContentHash::from_hex(&"a".repeat(64))
-                .expect("test hash is hex"),
-            len: 92,
-            mime_type: "image/png".into(),
-        }];
-        let message = tool_result_message("call_img", "image read", true, &images);
-        assert_eq!(message.content.len(), 2);
-        assert!(matches!(
-            &message.content[0],
-            ContentBlock::ToolResult { tool_use_id, result }
-                if tool_use_id == "call_img" && result.is_success()
-        ));
-        assert!(matches!(
-            &message.content[1],
-            ContentBlock::ImageRef {
-                sha256, mime_type, bytes_len,
-            } if sha256 == &"a".repeat(64)
-                && mime_type == "image/png"
-                && *bytes_len == 92
-        ));
-        // 失败结果与无图路径保持纯文本单块。
-        let failing = tool_result_message("call_x", "boom", false, &[]);
-        assert_eq!(failing.content.len(), 1);
-    }
-
-    #[test]
-    fn fold_touches_only_tool_projections_and_counts_once() {
-        let mut messages = vec![
-            tool_result_message("call_1", &"x".repeat(4000), true, &[]),
-            tool_result_message("call_2", "短", false, &[]),
-        ];
-        assert_eq!(fold_tool_results(&mut messages), 2);
-        assert_eq!(fold_tool_results(&mut messages), 0, "已折叠的不重复计数");
-        let ContentBlock::ToolResult {
-            tool_use_id,
-            result,
-        } = &messages[0].content[0]
-        else {
-            panic!("折叠不得改变块类型与配对");
-        };
-        assert_eq!(tool_use_id, "call_1");
-        assert_eq!(result.model_text(), crate::handoff::FOLD_NOTE);
-        assert!(result.model_truncated());
-        let ContentBlock::ToolResult { result, .. } = &messages[1].content[0] else {
-            panic!("折叠不得改变块类型与配对");
-        };
-        assert!(!result.is_success(), "失败状态不随折叠被洗白");
-    }
-}

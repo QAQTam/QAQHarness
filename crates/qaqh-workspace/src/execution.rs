@@ -28,6 +28,23 @@ pub struct ToolExecResult {
     /// completed/yielded/failed 等事实;None 时按 success/error 派生。
     /// 不再从模型正文 JSON 推断任何状态。
     pub outcome: Option<qaqh_types::ToolCallOutcome>,
+    /// V3 前端面强类型视图（P5-2 spec §2：`ToolSettlement.view` 的权威来源，
+    /// 经 `dispatch_authorized_v2_with_causal` 直接透传，禁止恒传 None）。
+    pub view: Option<qaqh_tool_core::v2::V3ToolView>,
+    /// V3 前端面脱敏失败卡（v2 失败终态直携；拒绝类终态的失败卡由
+    /// agent-runtime 结算面统一生产）。
+    pub failure: Option<qaqh_tool_core::v2::V3ToolFailure>,
+}
+
+/// wire 投影边界的工具结果信封构造单点（v4.10 P5-2）：agent-runtime 只透传
+/// 模型文本与成败，`qaqh_types::ToolResult` 信封的构造收敛在本模块
+/// （P5-4 物理删除该信封时的唯一拆除点）。
+pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_types::ToolResult {
+    if ok {
+        qaqh_types::ToolResult::ok(text)
+    } else {
+        qaqh_types::ToolResult::error(text)
+    }
 }
 
 /// Parse, admit, and execute a call under an explicit [`ToolCtx`](crate::runtime::ToolCtx)
@@ -250,6 +267,8 @@ fn failure(_name: &str, error: crate::ToolError) -> ToolExecResult {
         code_delta: None,
         effects: Vec::new(),
         outcome: None,
+        view: None,
+        failure: None,
     }
 }
 
@@ -421,7 +440,10 @@ pub async fn dispatch_authorized_v2_with_causal(
     manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
     causal: AuditCausalSeed,
 ) -> Option<ToolExecResult> {
-    use qaqh_tool_core::v2::{DispatchCall, FoldPolicy, ToolDispatcher, project_model};
+    use qaqh_tool_core::v2::{
+        DispatchCall, FoldPolicy, ToolDispatcher, project_model, project_v3_failure,
+        project_v3_view,
+    };
 
     let started = Instant::now();
     let (invocation, mut authorized_resources, authorized_workspace, grant) = call.into_parts();
@@ -486,6 +508,8 @@ pub async fn dispatch_authorized_v2_with_causal(
             code_delta: None,
             effects: Vec::new(),
             outcome: None,
+            view: None,
+            failure: None,
         }
     };
     if invocation.session_id != context.session_id {
@@ -805,6 +829,9 @@ pub async fn dispatch_authorized_v2_with_causal(
                 code_delta,
                 effects,
                 outcome: outcome_state,
+                // V3 前端面视图：与模型文本同源自同一 artifact（P5-2 spec §2）。
+                view: Some(project_v3_view(&artifact)),
+                failure: None,
             })
         }
         Err(failure_v2) => {
@@ -873,6 +900,9 @@ pub async fn dispatch_authorized_v2_with_causal(
                 code_delta: None,
                 effects: Vec::new(),
                 outcome: None,
+                view: None,
+                // 脱敏失败卡与模型文本同源（P5-2 spec §2）。
+                failure: Some(project_v3_failure(&failure_v2)),
             })
         }
     }
