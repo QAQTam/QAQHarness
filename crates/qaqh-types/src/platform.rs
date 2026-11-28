@@ -310,11 +310,6 @@ pub fn providers_path() -> PathBuf {
     data_dir().join("providers.toml")
 }
 
-/// qaqh daemon discovery file path.
-pub fn daemon_discovery_path() -> PathBuf {
-    data_dir().join("daemon.json")
-}
-
 pub fn daemon_lock_path() -> PathBuf {
     data_dir().join("daemon.lock")
 }

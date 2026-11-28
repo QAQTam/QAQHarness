@@ -3199,6 +3199,7 @@ dependencies = [
  "qaqh-core-vocab",
  "qaqh-profile",
  "qaqh-ringing-v3",
+ "qaqh-v3-transport",
  "serde_json",
  "tokio",
  "uuid",
@@ -3643,7 +3644,6 @@ version = "4.8.0"
 dependencies = [
  "hex",
  "log",
- "qaqh-profile",
  "qaqh-ringing-contract",
  "qaqh-tool-core",
  "qaqh-types",

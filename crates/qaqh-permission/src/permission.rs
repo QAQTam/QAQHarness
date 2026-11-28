@@ -384,7 +384,7 @@ pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
 /// - `config.toml` / `profiles.toml`：skip-permissions 下可固化
 ///   `permission_tier = 3` 或改 `base_url`，把后续请求连同 api_key 导向
 ///   攻击者端点（配置热加载免重启生效）；
-/// - `secrets.toml` / `daemon.json`：凭据与 daemon 访问令牌。
+/// - `secrets.toml` / `daemon.endpoint` / `daemon.sock` / `daemon.lock`：凭据与 daemon 运行态端点/锁。
 ///
 /// 判定按**本产品数据根**做组件级比较，不外溢到同名路径：第三方产品的
 /// `…\sessions\…` 日志目录、仓库里的 `meta.json` 都不受牵连。
@@ -398,7 +398,9 @@ pub fn is_self_administration_path(path: &Path) -> bool {
         qaqh_types::platform::config_path(),
         qaqh_types::platform::providers_path(),
         data_dir.join("secrets.toml"),
-        qaqh_types::platform::daemon_discovery_path(),
+        data_dir.join("daemon.endpoint"),
+        data_dir.join("daemon.sock"),
+        qaqh_types::platform::daemon_lock_path(),
     ]
     .into_iter()
     .map(|protected| normalize_lexically(&resolve_target_path(protected)))
@@ -463,7 +465,7 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
-    // daemon 自身管理面（config/profiles/secrets/daemon.json）永不自批：
+    // daemon 自身管理面（config/profiles/secrets/daemon.endpoint/daemon.sock/daemon.lock）永不自批：
     // skip-permissions 下模型可改写 `permission_tier` 或 `base_url`，
     // 把后续请求连同 api_key 导向别的端点。会话数据不再保护（见
     // `is_self_administration_path` 的说明）。
@@ -923,7 +925,9 @@ mod tests {
             qaqh_types::platform::config_path(),
             qaqh_types::platform::providers_path(),
             data.join("secrets.toml"),
-            qaqh_types::platform::daemon_discovery_path(),
+            data.join("daemon.endpoint"),
+            data.join("daemon.sock"),
+            qaqh_types::platform::daemon_lock_path(),
         ] {
             assert!(
                 is_self_administration_path(&path),

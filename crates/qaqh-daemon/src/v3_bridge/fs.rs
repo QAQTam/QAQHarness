@@ -264,7 +264,6 @@ fn is_self_administration_path(candidate: &Path) -> bool {
         data_dir.join("qaqh-daemon.log"),
         data_dir.join("qaqh-gate.log"),
         data_dir.join("sessions"),
-        qaqh_types::platform::daemon_discovery_path(),
     ]
     .into_iter()
     .any(|protected| {

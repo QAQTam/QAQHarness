@@ -16,7 +16,6 @@ pub mod api_types;
 pub mod code_delta;
 pub mod config;
 pub mod context_usage;
-pub mod discovery;
 pub mod execution_contract;
 pub mod image_store;
 pub mod memory;
@@ -48,7 +47,6 @@ pub use config::{
 pub use context_usage::{
     ContextUsage, clear_api_context_usage, current_api_context_usage, note_api_context_usage,
 };
-pub use discovery::{CONTROL_PROTOCOL_VERSION, DaemonDiscovery};
 pub use execution_contract::{
     ExecSessionId, SessionContentRef, SessionToolError, ToolCallOutcome, ToolCancellationReason,
     ToolInterruptionReason,
