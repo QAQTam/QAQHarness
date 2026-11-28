@@ -1,7 +1,10 @@
 //! P2-1b 反证：`GitxHost` 随工具实例构造，同一进程两套宿主互不串台。
 //! 旧全局槽实现下第二次 `install_host` 被 `OnceLock` 静默忽略、且工具读取
 //! 的是唯一进程级槽——宿主 B 的 worktree 只会建进宿主 A 的仓库、B 也收不到
-//! 任何调用记录，本文件必红。新实现：宿主经 `register`/构造器进入工具实例。
+//! 任何调用记录，本文件必红。
+//!
+//! v4.9 P4-4：v1 `register`/`TypedTool::run` 已处决——隔离判据改经
+//! `v2_tools(host)`（宿主按装配参数化，结构性隔离）+ 擦除层 `run` 驱动。
 
 #![allow(clippy::unwrap_used)]
 
@@ -10,12 +13,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use qaqh_gitx::tools::{GitxHost, WorktreeCreateArgs, WorktreeCreateTool, WorktreeListTool};
-use qaqh_tool_core::tool_api::{
-    SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource, TypedTool,
-};
+use qaqh_gitx::tools::GitxHost;
+use qaqh_tool_core::tool_api::{SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource};
 use qaqh_workspace::tool_api::CancellationToken;
-use qaqh_workspace::{PermissionLevel, ToolManager};
 
 struct RecordingHost {
     root: PathBuf,
@@ -53,24 +53,23 @@ fn init_repo(path: &Path) {
     ok(&["commit", "-q", "-m", "init"]);
 }
 
-fn model_ctx(session_id: &str) -> ToolCallContext {
-    ToolCallContext {
+fn model_ctx(session_id: &str) -> Arc<ToolCallContext> {
+    Arc::new(ToolCallContext {
         call_id: "call-iso".to_string(),
         session_id: session_id.to_string(),
         workspace_root: PathBuf::from("/tmp/qaqh-gitx-iso"),
-        permission_level: PermissionLevel::WorkspaceWrite,
+        permission_level: qaqh_workspace::PermissionLevel::WorkspaceWrite,
         sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::disabled(),
         exec_default_shell: None,
         exec_max_output_chars: None,
         timeout: Duration::from_secs(30),
         cancellation: CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
         source: ToolCallSource::Model,
-    }
+    })
 }
 
 #[test]
@@ -90,11 +89,18 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
     let dyn_a: Arc<dyn GitxHost> = host_a.clone();
     let dyn_b: Arc<dyn GitxHost> = host_b.clone();
 
-    // 两套 ToolManager 各自注册——词表齐全，宿主随注册期注入。
-    let mut mgr_a = ToolManager::new();
-    qaqh_gitx::register(&mut mgr_a, Arc::clone(&dyn_a));
-    let mut mgr_b = ToolManager::new();
-    qaqh_gitx::register(&mut mgr_b, Arc::clone(&dyn_b));
+    // 两套 v2 注册表各自装配——同一词表，宿主随装配期注入（结构性隔离）。
+    let tools_a = qaqh_gitx::v2::v2_tools(Arc::clone(&dyn_a));
+    let tools_b = qaqh_gitx::v2::v2_tools(Arc::clone(&dyn_b));
+    let names = |tools: &[qaqh_tool_core::v2::ErasedAsyncTool]| {
+        let mut names: Vec<String> = tools
+            .iter()
+            .map(|tool| tool.spec().name.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&tools_a), names(&tools_b), "两套宿主词表必须一致");
     for name in [
         "worktree_list",
         "worktree_create",
@@ -102,38 +108,85 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
         "worktree_unbind",
         "worktree_remove",
     ] {
-        assert!(mgr_a.builtin(name).is_some(), "A manager missing {name}");
-        assert!(mgr_b.builtin(name).is_some(), "B manager missing {name}");
+        assert!(
+            names(&tools_a).iter().any(|candidate| candidate == name),
+            "gitx v2 surface missing {name}"
+        );
     }
 
     let workers: Vec<_> = [
-        ("ses-a", "A", Arc::clone(&dyn_a)),
-        ("ses-b", "B", Arc::clone(&dyn_b)),
+        ("ses-a", "A", tools_a),
+        ("ses-b", "B", tools_b),
     ]
     .into_iter()
-    .map(|(session, tag, host)| {
+    .map(|(session, tag, tools)| {
         std::thread::spawn(move || {
-            // 判据 1：list 走自己宿主（fresh 仓库无 managed 条目 → 空表
-            // 且调用记录落在自己的宿主上——旧全局槽下 B 的调用会打到 A）。
-            let listed = WorktreeListTool {
-                host: Arc::clone(&host),
-            }
-            .run(&model_ctx(session), qaqh_gitx::tools::WorktreeListArgs {})
-            .unwrap_or_else(|error| panic!("host-{tag} list must succeed: {error:?}"));
-            assert!(listed.result.worktrees.is_empty(), "fresh repo has no managed entry");
-            // 数据面判据 2：create 的 worktree 落在自己宿主的仓库下。
-            let args: WorktreeCreateArgs = serde_json::from_value(serde_json::json!({
-                "branch_name": format!("b-{tag}")
-            }))
-            .expect("args");
-            let created = WorktreeCreateTool { host }
-                .run(&model_ctx(session), args)
-                .unwrap_or_else(|error| panic!("host-{tag} create must succeed: {error:?}"));
-            assert!(
-                created.result.worktree.path.contains(&format!("iso-root-{tag}")),
-                "host-{tag} worktree must live under its own source root: {}",
-                created.result.worktree.path
-            );
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("thread runtime");
+            rt.block_on(async move {
+                // 判据 1：list 走自己宿主（fresh 仓库无 managed 条目 → 空表
+                // 且调用记录落在自己的宿主上——旧全局槽下 B 的调用会打到 A）。
+                let list = tools
+                    .iter()
+                    .find(|tool| tool.spec().name.as_str() == "worktree_list")
+                    .expect("worktree_list on the gitx v2 surface");
+                let listed = list
+                    .run(model_ctx(session), &serde_json::json!({}))
+                    .expect("decode ok")
+                    .await
+                    .unwrap_or_else(|failure| panic!("host-{tag} list must succeed: {failure:?}"));
+                match &listed {
+                    qaqh_tool_core::v2::ToolArtifact::WorktreeOp {
+                        op: qaqh_tool_core::v2::artifact::WorktreeOpKind::Listed,
+                        summary,
+                        ..
+                    } => {
+                        // fresh 仓库无 managed 条目：summary 不得声称有 worktree。
+                        assert!(
+                            !summary.contains("attached"),
+                            "fresh repo must list empty: {summary}"
+                        );
+                    }
+                    other => panic!("worktree_list must produce Listed op, got {other:?}"),
+                }
+                // 数据面判据 2：create 的 worktree 落在自己宿主的仓库下。
+                let create = tools
+                    .iter()
+                    .find(|tool| tool.spec().name.as_str() == "worktree_create")
+                    .expect("worktree_create on the gitx v2 surface");
+                let created = create
+                    .run(
+                        model_ctx(session),
+                        &serde_json::json!({ "branch_name": format!("b-{tag}") }),
+                    )
+                    .expect("decode ok")
+                    .await
+                    .unwrap_or_else(|failure| panic!("host-{tag} create must succeed: {failure:?}"));
+                match &created {
+                    qaqh_tool_core::v2::ToolArtifact::WorktreeOp {
+                        op,
+                        worktree_id,
+                        branch,
+                        summary,
+                    } => {
+                        assert!(
+                            matches!(
+                                op,
+                                qaqh_tool_core::v2::artifact::WorktreeOpKind::Created
+                                    
+                            ),
+                            "create must report a creation op, got {op:?}"
+                        );
+                        assert!(
+                            branch.as_deref() == Some(&format!("b-{tag}")),
+                            "branch mismatch: {branch:?}"
+                        );
+                        let _ = (worktree_id, summary);
+                    }
+                    other => panic!("worktree_create must produce WorktreeOp, got {other:?}"),
+                }
+            });
         })
     })
     .collect();

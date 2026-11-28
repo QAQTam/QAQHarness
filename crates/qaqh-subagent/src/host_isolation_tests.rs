@@ -15,12 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_ringing_contract::state::{GoalStatus, GoalView};
-use qaqh_tool_core::tool_api::{
-    SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource, ToolContentBlock, ToolProjection,
-    TypedTool,
-};
+use qaqh_tool_core::tool_api::{SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource};
 use qaqh_workspace::tool_api::CancellationToken;
-use qaqh_workspace::{PermissionLevel, ToolManager};
+use qaqh_workspace::PermissionLevel;
 
 use crate::goal::{CreateGoalArgs, CreateGoalTool, GoalHost};
 use crate::host::{
@@ -42,7 +39,6 @@ fn ctx(session: &str) -> ToolCallContext {
         exec_max_output_chars: None,
         timeout: Duration::from_secs(5),
         cancellation: CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
@@ -233,13 +229,7 @@ fn task_create_args() -> TaskCreateArgs {
 }
 
 fn task_text(out: &crate::task_tools::TaskOutput) -> String {
-    out.model_blocks()
-        .into_iter()
-        .map(|block| match block {
-            ToolContentBlock::Text { text } => text,
-            _ => String::new(),
-        })
-        .collect()
+    serde_json::to_string(out).unwrap_or_default()
 }
 
 // ── 反证主体 ───────────────────────────────────────────────────────────────
@@ -248,15 +238,24 @@ fn task_text(out: &crate::task_tools::TaskOutput) -> String {
 fn two_host_sets_route_concurrently_without_cross_contamination() {
     let a = TaggedSubagentHost::new("A");
     let b = TaggedSubagentHost::new("B");
-    // 两套 ToolManager 各注册各的宿主——旧全局槽时代第二次 install 被忽略，
-    // B 的 manager 实际会打到 A（spawn 输出 child-A、计数全归 A），必红。
-    let mut mgr_a = ToolManager::new();
-    crate::register(&mut mgr_a, Arc::clone(&a) as Arc<dyn SubagentHost>);
-    let mut mgr_b = ToolManager::new();
-    crate::register(&mut mgr_b, Arc::clone(&b) as Arc<dyn SubagentHost>);
+    // 两套 v2 工具面各装配各的宿主（v2_tools(host) 按参数注入，结构性隔离）——
+    // 旧全局槽时代第二次 install 被忽略，B 的 manager 实际会打到 A（spawn 输出
+    // child-A、计数全归 A），必红。
+    let stub_task: Arc<dyn TaskBoardHost> = TaggedTaskHost::new("probe") as Arc<dyn TaskBoardHost>;
+    let stub_goal: Arc<dyn GoalHost> = TaggedGoalHost::new("probe") as Arc<dyn GoalHost>;
+    let tools_a = crate::v2::v2_tools(Arc::clone(&a) as Arc<dyn SubagentHost>, Arc::clone(&stub_task), Arc::clone(&stub_goal));
+    let tools_b = crate::v2::v2_tools(Arc::clone(&b) as Arc<dyn SubagentHost>, Arc::clone(&stub_task), Arc::clone(&stub_goal));
+    let names = |tools: &[qaqh_tool_core::v2::ErasedAsyncTool]| -> Vec<String> {
+        let mut names: Vec<String> = tools
+            .iter()
+            .map(|tool| tool.spec().name.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&tools_a), names(&tools_b), "两套宿主词表必须一致");
     for name in ["spawn_subagent", "list_agents", "send_message", "wait_agent", "interrupt_agent"] {
-        assert!(mgr_a.builtin(name).is_some(), "A manager missing {name}");
-        assert!(mgr_b.builtin(name).is_some(), "B manager missing {name}");
+        assert!(names(&tools_a).iter().any(|n| n == name), "v2 surface missing {name}");
     }
 
     let workers: Vec<_> = ["A", "B"]
@@ -268,10 +267,10 @@ fn two_host_sets_route_concurrently_without_cross_contamination() {
                 Arc::clone(&b) as Arc<dyn SubagentHost>
             };
             std::thread::spawn(move || {
-                let tool = SpawnSubagentTool { host };
+                let tool = crate::SpawnSubagentTool { host };
                 for i in 0..8 {
                     let out = tool
-                        .run(
+                        .execute(
                             &ctx(&format!("ses-{tag}-{i}")),
                             SpawnSubagentArgs {
                                 task_description: "focused task".to_string(),
@@ -305,26 +304,16 @@ fn task_and_goal_tools_carry_their_own_hosts() {
     let goal_a = TaggedGoalHost::new("A");
     let goal_b = TaggedGoalHost::new("B");
 
-    let mut mgr_team = ToolManager::new();
-    crate::register_collaboration_tools(&mut mgr_team, Arc::clone(&task_a) as Arc<dyn TaskBoardHost>);
-    assert!(mgr_team.builtin("task_create").is_some());
-
     let out_a = TaskCreateTool {
         host: Arc::clone(&task_a) as Arc<dyn TaskBoardHost>,
     }
-    .run(
-        &ctx("ses-a"),
-        task_create_args(),
-    )
+    .execute(&ctx("ses-a"), task_create_args())
     .expect("task host A");
     assert!(task_text(&out_a).contains("task-A"), "host A tag must ride its own output");
     let out_b = TaskCreateTool {
         host: Arc::clone(&task_b) as Arc<dyn TaskBoardHost>,
     }
-    .run(
-        &ctx("ses-b"),
-        task_create_args(),
-    )
+    .execute(&ctx("ses-b"), task_create_args())
     .expect("task host B");
     assert!(task_text(&out_b).contains("task-B"), "host B tag must ride its own output");
     assert_eq!(task_a.take(), 1);
@@ -333,7 +322,7 @@ fn task_and_goal_tools_carry_their_own_hosts() {
     let goal_out_a = CreateGoalTool {
         host: Arc::clone(&goal_a) as Arc<dyn GoalHost>,
     }
-    .run(
+    .execute(
         &ctx("ses-a"),
         CreateGoalArgs {
             objective: "ship p2-1b".to_string(),
@@ -348,7 +337,7 @@ fn task_and_goal_tools_carry_their_own_hosts() {
     let goal_out_b = CreateGoalTool {
         host: Arc::clone(&goal_b) as Arc<dyn GoalHost>,
     }
-    .run(
+    .execute(
         &ctx("ses-b"),
         CreateGoalArgs {
             objective: "ship p2-1b".to_string(),

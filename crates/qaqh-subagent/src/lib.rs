@@ -26,10 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_ringing_contract::fact::InterAgentDelivery;
-use qaqh_tool_core::tool_api::{
-    ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode, ToolErrorKind,
-    ToolExecutionError, ToolMeta, ToolProjection, TypedTool,
-};
+use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use qaqh_workspace::{ToolManager, ToolRisk};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -101,35 +98,6 @@ pub struct SpawnSubagentOutput {
     task_text: String,
 }
 
-impl ToolProjection for SpawnSubagentOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "subagent".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Subagent {
-                name: self.name.clone(),
-                session_id: self.session_id.clone(),
-            },
-        )
-        .with_summary(self.content.clone())
-    }
-
-    fn effects(&self) -> Vec<qaqh_tool_core::ToolEffect> {
-        vec![qaqh_tool_core::ToolEffect::SubagentSpawned {
-            child_session_id: self.session_id.clone(),
-            name: self.name.clone(),
-            task_text: self.task_text.clone(),
-        }]
-    }
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListAgentsArgs {
@@ -149,51 +117,18 @@ impl ListAgentsOutput {
     }
 }
 
-impl ToolProjection for ListAgentsOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = self.summary_text();
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "agents".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 pub struct ListAgentsTool {
     pub host: Arc<dyn SubagentHost>,
 }
 
-impl TypedTool for ListAgentsTool {
-    type Args = ListAgentsArgs;
-    type Output = ListAgentsOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "list_agents",
-            "List logical agents under a path prefix (default /root): status, residency, terminal outcome — check a teammate before steering it. agent_id IS the session id (send_message/wait_agent/interrupt_agent). Sessions in other root trees are not enumerated; reach them by session id.",
-            qaqh_workspace::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl ListAgentsTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: ListAgentsArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<ListAgentsOutput, ToolExecutionError> {
         let path_prefix = args
             .path_prefix
             .as_deref()
@@ -213,6 +148,7 @@ impl TypedTool for ListAgentsTool {
         Ok(ListAgentsOutput { agents })
     }
 }
+
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -247,51 +183,18 @@ impl AgentMessageOutput {
     }
 }
 
-impl ToolProjection for AgentMessageOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = self.summary_text();
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "agent-message".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 pub struct SendMessageTool {
     pub host: Arc<dyn SubagentHost>,
 }
 
-impl TypedTool for SendMessageTool {
-    type Args = AgentMessageArgs;
-    type Output = AgentMessageOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "send_message",
-            "Send a canonical message to another conversation. `to`: a session id (from spawn_subagent/list_agents) or an AgentPath; cross-root delivery requires the session id. mode: queue (default) | trigger (start an idle turn) | steer (merge into the running turn).",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl SendMessageTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: AgentMessageArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<AgentMessageOutput, ToolExecutionError> {
         let delivery = match args.mode.as_deref().map(str::trim) {
             None | Some("") | Some("queue") => InterAgentDelivery::Queue,
             Some("trigger") => InterAgentDelivery::Trigger,
@@ -308,6 +211,7 @@ impl TypedTool for SendMessageTool {
         handle_agent_message(&*self.host, ctx, args, delivery)
     }
 }
+
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -344,53 +248,18 @@ impl WaitAgentOutput {
     }
 }
 
-impl ToolProjection for WaitAgentOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = self.summary_text();
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "agents".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 pub struct WaitAgentTool {
     pub host: Arc<dyn SubagentHost>,
 }
 
-impl TypedTool for WaitAgentTool {
-    type Args = WaitAgentArgs;
-    type Output = WaitAgentOutput;
-
-    fn meta(&self) -> ToolMeta {
-        // The typed handler enforces the tighter mailbox wait bound. The
-        // descriptor must not kill a valid long wait before it returns.
-        ToolMeta::new(
-            "wait_agent",
-            "Wait for the given colleagues to finish. Returns each target's status and terminal outcome (final answer) once every target finished — use this instead of polling. Targets are session ids (from spawn_subagent/list_agents).",
-            qaqh_workspace::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_millis(WAIT_AGENT_MAX_TIMEOUT_MS),
-        )
-    }
-
-    fn run(
+impl WaitAgentTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: WaitAgentArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<WaitAgentOutput, ToolExecutionError> {
         let timeout_ms = args.timeout_ms.unwrap_or(WAIT_AGENT_DEFAULT_TIMEOUT_MS);
         if !(WAIT_AGENT_MIN_TIMEOUT_MS..=WAIT_AGENT_MAX_TIMEOUT_MS).contains(&timeout_ms) {
             return Err(subagent_error(
@@ -453,6 +322,7 @@ impl TypedTool for WaitAgentTool {
     }
 }
 
+
 /// `targets` 模式的快照：一次 `list_agents` 读，读失败退化为空快照。
 fn wait_agent_snapshot(
     host: &dyn SubagentHost,
@@ -510,51 +380,18 @@ impl InterruptAgentOutput {
     }
 }
 
-impl ToolProjection for InterruptAgentOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = self.summary_text();
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "agents".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 pub struct InterruptAgentTool {
     pub host: Arc<dyn SubagentHost>,
 }
 
-impl TypedTool for InterruptAgentTool {
-    type Args = InterruptAgentArgs;
-    type Output = InterruptAgentOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "interrupt_agent",
-            "Interrupt an agent's current turn without deleting its identity. The agent remains available for later messages and follow-up tasks.",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl InterruptAgentTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: InterruptAgentArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<InterruptAgentOutput, ToolExecutionError> {
         if args.target.trim().is_empty() {
             return Err(subagent_error(
                 "missing_target",
@@ -581,6 +418,7 @@ impl TypedTool for InterruptAgentTool {
         })
     }
 }
+
 
 fn handle_agent_message(
     host: &dyn SubagentHost,
@@ -634,53 +472,18 @@ pub struct SpawnSubagentTool {
     pub host: Arc<dyn SubagentHost>,
 }
 
-impl TypedTool for SpawnSubagentTool {
-    type Args = SpawnSubagentArgs;
-    type Output = SpawnSubagentOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "spawn_subagent",
-            "Spawn a colleague conversation for a focused task, delivered immediately. Returns the child session id — the only address (send_message/wait_agent/interrupt_agent). The final answer arrives as a message at turn end; do not poll. mode: fresh (default) | fork (inherits turns).",
-            qaqh_workspace::permission::ToolCategory::Exec,
-            ToolRisk::Administrative,
-            Duration::from_secs(180),
-        )
-    }
-
-    fn run(
+impl SpawnSubagentTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: SpawnSubagentArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<SpawnSubagentOutput, ToolExecutionError> {
         handle_spawn_subagent(&*self.host, ctx, args)
     }
 }
 
-/// 注册会话工具面（agent 五件）；`SubagentHost` 在注册期显式注入工具实例。
-pub fn register(mgr: &mut ToolManager, host: Arc<dyn SubagentHost>) {
-    mgr.register_display("spawn_subagent", project_subagent_display);
-    mgr.register_typed(SpawnSubagentTool { host: Arc::clone(&host) });
-    mgr.register_display("list_agents", project_list_agents_display);
-    mgr.register_typed(ListAgentsTool { host: Arc::clone(&host) });
-    mgr.register_display("send_message", project_agent_message_display);
-    mgr.register_typed(SendMessageTool { host: Arc::clone(&host) });
-    mgr.register_display("wait_agent", project_wait_agent_display);
-    mgr.register_typed(WaitAgentTool { host: Arc::clone(&host) });
-    mgr.register_display("interrupt_agent", project_interrupt_agent_display);
-    mgr.register_typed(InterruptAgentTool { host });
-}
-
-/// Register the collaboration surface (task_*). ADR-0033 切片D:留言板词表
-/// 退役——通信只走 canonical mailbox(send_message),协调走任务板。
-/// v4.5 P2-1b：`TaskBoardHost` 注册期注入。
-pub fn register_collaboration_tools(mgr: &mut ToolManager, host: Arc<dyn TaskBoardHost>) {
-    mgr.register_typed(task_tools::TaskCreateTool { host: Arc::clone(&host) });
-    mgr.register_typed(task_tools::TaskClaimTool { host: Arc::clone(&host) });
-    mgr.register_typed(task_tools::TaskUpdateTool { host: Arc::clone(&host) });
-    mgr.register_typed(task_tools::TaskCloseTool { host: Arc::clone(&host) });
-    mgr.register_typed(task_tools::TaskListTool { host });
-}
 
 /// 构造子代理任务文本：固定身份提示（`[SYSTEM]`）+ 显式包裹的上下文
 /// （`<main_subagent_message>`，防止子代理把传入内容当作自己的 user 消息
@@ -704,102 +507,6 @@ fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> Str
     }
     parts.push(format!("[TASK]\n{}", task_description.trim()));
     parts.join("\n\n")
-}
-
-fn project_subagent_display(
-    args: &serde_json::Value,
-    output: &str,
-) -> qaqh_tool_core::tool_api::ToolDisplay {
-    if let Ok(output) = serde_json::from_str::<SpawnSubagentOutput>(output) {
-        return output.display(args);
-    }
-    let name = args
-        .get("agent_name")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("sub");
-    qaqh_tool_core::tool_api::ToolDisplay::new(
-        qaqh_tool_core::tool_api::ToolHeader::Other {
-            label: "subagent".to_string(),
-        },
-        qaqh_tool_core::tool_api::ToolBody::Subagent {
-            name: name.to_string(),
-            session_id: String::new(),
-        },
-    )
-}
-
-fn project_list_agents_display(
-    args: &serde_json::Value,
-    output: &str,
-) -> qaqh_tool_core::tool_api::ToolDisplay {
-    if let Ok(output) = serde_json::from_str::<ListAgentsOutput>(output) {
-        return output.display(args);
-    }
-    qaqh_tool_core::tool_api::ToolDisplay::new(
-        qaqh_tool_core::tool_api::ToolHeader::Other {
-            label: "agents".to_string(),
-        },
-        qaqh_tool_core::tool_api::ToolBody::Text {
-            text: "0 agent(s)".to_string(),
-            truncated: false,
-        },
-    )
-}
-
-fn project_agent_message_display(
-    args: &serde_json::Value,
-    output: &str,
-) -> qaqh_tool_core::tool_api::ToolDisplay {
-    if let Ok(output) = serde_json::from_str::<AgentMessageOutput>(output) {
-        return output.display(args);
-    }
-    qaqh_tool_core::tool_api::ToolDisplay::new(
-        qaqh_tool_core::tool_api::ToolHeader::Other {
-            label: "agent-message".to_string(),
-        },
-        qaqh_tool_core::tool_api::ToolBody::Text {
-            text: "agent message rejected".to_string(),
-            truncated: false,
-        },
-    )
-}
-
-fn project_wait_agent_display(
-    args: &serde_json::Value,
-    output: &str,
-) -> qaqh_tool_core::tool_api::ToolDisplay {
-    if let Ok(output) = serde_json::from_str::<WaitAgentOutput>(output) {
-        return output.display(args);
-    }
-    qaqh_tool_core::tool_api::ToolDisplay::new(
-        qaqh_tool_core::tool_api::ToolHeader::Other {
-            label: "agents".to_string(),
-        },
-        qaqh_tool_core::tool_api::ToolBody::Text {
-            text: "wait failed".to_string(),
-            truncated: false,
-        },
-    )
-}
-
-fn project_interrupt_agent_display(
-    args: &serde_json::Value,
-    output: &str,
-) -> qaqh_tool_core::tool_api::ToolDisplay {
-    if let Ok(output) = serde_json::from_str::<InterruptAgentOutput>(output) {
-        return output.display(args);
-    }
-    qaqh_tool_core::tool_api::ToolDisplay::new(
-        qaqh_tool_core::tool_api::ToolHeader::Other {
-            label: "agents".to_string(),
-        },
-        qaqh_tool_core::tool_api::ToolBody::Text {
-            text: "interrupt rejected".to_string(),
-            truncated: false,
-        },
-    )
 }
 
 fn handle_spawn_subagent(
@@ -1008,76 +715,53 @@ mod tests {
 
     #[test]
     fn spawn_subagent_schema_never_accepts_api_keys() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, stub_subagent_host());
-
-        let handler = manager
-            .lookup("spawn_subagent")
-            .expect("spawn_subagent should be registered");
-        let properties = handler.input_schema["properties"]
+        // v4.9 P4-4：注册面已处决；擦除期 input_schema 同出 schema_of，直测类型。
+        let handler = qaqh_tool_core::tool_api::schema::schema_of::<SpawnSubagentArgs>();
+        let properties = handler["properties"]
             .as_object()
             .expect("tool properties should be an object");
 
         assert!(!properties.contains_key("api_key"));
-        assert!(!handler.input_schema.to_string().contains("--api-key"));
+        assert!(!handler.to_string().contains("--api-key"));
     }
 
     #[test]
     fn list_agents_schema_is_registered_and_path_prefix_is_optional() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, stub_subagent_host());
-
-        let handler = manager
-            .lookup("list_agents")
-            .expect("list_agents should be registered");
-        assert_eq!(handler.input_schema["type"], "object");
+        let handler = qaqh_tool_core::tool_api::schema::schema_of::<ListAgentsArgs>();
+        assert_eq!(handler["type"], "object");
         assert!(
-            handler.input_schema["properties"]
+            handler["properties"]
                 .as_object()
                 .expect("properties")
                 .contains_key("path_prefix")
         );
         assert!(
-            handler.input_schema.get("required").is_none(),
+            handler.get("required").is_none(),
             "path_prefix must default to /root"
         );
     }
 
     #[test]
     fn agent_message_tools_are_registered_with_required_fields() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, stub_subagent_host());
-
-        for name in ["send_message"] {
-            let handler = manager.lookup(name).expect("agent message tool registered");
-            let properties = handler.input_schema["properties"]
-                .as_object()
-                .expect("properties");
-            assert!(properties.contains_key("to"));
-            assert!(properties.contains_key("message"));
-            assert_eq!(
-                handler.input_schema["required"].as_array().map(Vec::len),
-                Some(2)
-            );
-        }
+        let handler = qaqh_tool_core::tool_api::schema::schema_of::<AgentMessageArgs>();
+        let properties = handler["properties"].as_object().expect("properties");
+        assert!(properties.contains_key("to"));
+        assert!(properties.contains_key("message"));
+        assert_eq!(handler["required"].as_array().map(Vec::len), Some(2));
     }
 
     #[test]
     fn wait_agent_schema_requires_targets_and_optional_timeout() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, stub_subagent_host());
-
-        let handler = manager
-            .lookup("wait_agent")
-            .expect("wait_agent should be registered");
+        // v4.9 P4-4：擦除期 input_schema 同出 schema_of，直测类型。
+        let handler = qaqh_tool_core::tool_api::schema::schema_of::<WaitAgentArgs>();
         assert!(
-            handler.input_schema["properties"]
+            handler["properties"]
                 .as_object()
                 .expect("properties")
                 .contains_key("timeout_ms")
         );
         // ADR-0033 闸门：targets 必选（单语义 = 只等目标终态）。
-        let required = handler.input_schema["required"]
+        let required = handler["required"]
             .as_array()
             .expect("targets must be a required param");
         assert_eq!(required.len(), 1);
@@ -1086,63 +770,38 @@ mod tests {
 
     #[test]
     fn interrupt_agent_schema_requires_target() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, stub_subagent_host());
-
+        let handler = qaqh_tool_core::tool_api::schema::schema_of::<InterruptAgentArgs>();
         assert!(
-            manager.lookup("close_agent").is_none(),
-            "V2 must not expose the legacy close_agent delete tool"
-        );
-        let handler = manager
-            .lookup("interrupt_agent")
-            .expect("interrupt_agent should be registered");
-        assert!(
-            handler.input_schema["properties"]
+            handler["properties"]
                 .as_object()
                 .expect("properties")
                 .contains_key("target")
         );
-        assert_eq!(
-            handler.input_schema["required"].as_array().map(Vec::len),
-            Some(1)
-        );
+        assert_eq!(handler["required"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]
-    fn task_tools_are_registered_with_closed_schemas() {
-        let mut manager = ToolManager::new();
-        register_collaboration_tools(&mut manager, Arc::new(StubTaskHost));
-
-        for name in [
-            "task_create",
-            "task_claim",
-            "task_update",
-            "task_close",
-            "task_list",
-        ] {
-            let handler = manager
-                .lookup(name)
-                .unwrap_or_else(|| panic!("{name} should be registered"));
+    fn task_tools_have_closed_schemas() {
+        // v4.9 P4-4：擦除期 input_schema 同出 schema_of，逐工具直测。
+        let closed = |schema: &serde_json::Value| {
             assert_eq!(
-                handler.input_schema["additionalProperties"],
+                schema["additionalProperties"],
                 serde_json::json!(false),
-                "{name} must reject unknown fields"
+                "task tools must reject unknown fields"
             );
-        }
-        assert!(
-            manager.lookup("task_list").is_some(),
-            "task_list read surface must be registered"
-        );
+        };
+        closed(&qaqh_tool_core::tool_api::schema::schema_of::<crate::task_tools::TaskCreateArgs>());
+        closed(&qaqh_tool_core::tool_api::schema::schema_of::<crate::task_tools::TaskClaimArgs>());
+        closed(&qaqh_tool_core::tool_api::schema::schema_of::<crate::task_tools::TaskUpdateArgs>());
+        closed(&qaqh_tool_core::tool_api::schema::schema_of::<crate::task_tools::TaskCloseArgs>());
+        closed(&qaqh_tool_core::tool_api::schema::schema_of::<crate::task_tools::TaskListArgs>());
     }
 
     #[test]
     fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, stub_subagent_host());
-        let handler = manager
-            .lookup("spawn_subagent")
-            .expect("spawn_subagent should be registered");
-        let properties = handler.input_schema["properties"]
+        // v4.9 P4-4：擦除期 input_schema 同出 schema_of，直测类型。
+        let handler = qaqh_tool_core::tool_api::schema::schema_of::<SpawnSubagentArgs>();
+        let properties = handler["properties"]
             .as_object()
             .expect("tool properties should be an object");
 
@@ -1169,7 +828,7 @@ mod tests {
             );
         }
         assert_eq!(
-            handler.input_schema["required"][0], "task_description",
+            handler["required"][0], "task_description",
             "task_description must be the only required param"
         );
     }
@@ -1210,10 +869,8 @@ mod tests {
                 .to_string(),
             task_text: "[TASK]\nreview".to_string(),
         };
-        let model = match output.model_blocks().into_iter().next() {
-            Some(ToolContentBlock::Text { text }) => text,
-            _ => panic!("subagent output must have a text model block"),
-        };
+        let model = serde_json::to_string(&output)
+            .expect("subagent output must serialize");
         assert!(
             !model.contains("process_id"),
             "subagent must not expose an exec process handle: {model}"
@@ -1237,18 +894,6 @@ mod tests {
                 && !model.contains("agent_path"),
             "内部身份/信封遗留/path 词汇不得出现在模型面: {model}"
         );
-        let display = output.display(&serde_json::json!({}));
-        assert_eq!(
-            display.summary.as_deref(),
-            Some("Colleague 'review_code' spawned (session 0198f1a0); task delivered.")
-        );
-        match display.body {
-            qaqh_tool_core::tool_api::ToolBody::Subagent { name, session_id } => {
-                assert_eq!(name, "review_code");
-                assert_eq!(session_id, "0198f1a0-0000-7000-8000-000000000003");
-            }
-            other => panic!("unexpected subagent display body: {other:?}"),
-        }
     }
 
     #[test]
@@ -1266,14 +911,13 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(180),
             cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
             source: qaqh_tool_core::tool_api::ToolCallSource::Model,
         };
         let error = SpawnSubagentTool { host: stub_subagent_host() }
-            .run(
+            .execute(
                 &ctx,
                 SpawnSubagentArgs {
                     task_description: "   ".to_string(),
