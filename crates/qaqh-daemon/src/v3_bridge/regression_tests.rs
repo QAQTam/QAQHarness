@@ -330,9 +330,8 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         PermissionRequestDetails, ToolCallState, ToolEffectInfo,
     };
     use qaqh_ringing_v3::{
-        BlockActor, ChoiceTone, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
-        ExecSessionStateView, ImageRefView, InteractionDecisionKind, ToolCallStatus,
-        ToolEffectView,
+        BlockActor, ChoiceTone, CommandRequest, ConfigRequest, ConfigResponse, ExecSessionStateView,
+        ImageRefView, InteractionDecisionKind, ToolCallStatus, ToolEffectView,
     };
     use qaqh_session::db::store::{
         ExecSessionRow, NewInteraction, ToolCallFinish, ToolCallUpsert, create_interaction,
@@ -960,16 +959,11 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         }
     }
 
-    // 8. Image upload + image-only SendPrompt succeeds without error.
-    client
-        .call(ControlRequest::Session(
-            qaqh_ringing_v3::SessionRequest::Attach {
-                session_id: sid.clone(),
-                since_seq: 0,
-            },
-        ))
-        .await
-        .expect("attach control for driver");
+    // 8. Image upload + image-only SendPrompt：ADR-0048 后**驱动位闸门已消失**——
+    //    请求不再要求先 Attach/持有驱动位，直接穿透桥层到达 agent 运行时。本测试的
+    //    合成会话未配置 provider，收到的运行时 provider 校验错误正是"闸门已消失"
+    //    的见证：旧栈此处会先得到 `PermissionDenied`（"只有当前驱动端可以投递用户
+    //    输入"），根本走不到 provider 校验。
     let img_hash = client
         .upload_blob(&sid, &png_bytes)
         .await
@@ -989,12 +983,16 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                 }],
             }),
         )
-        .await
-        .expect("image-only SendPrompt");
-    assert!(matches!(
-        reply,
-        ControlResponse::Command(CommandResponse::Accepted { .. })
-    ));
+        .await;
+    match reply {
+        Err(qaqh_client::v3::ClientError::Rpc { message, .. }) => {
+            assert!(
+                message.contains("requires a provider and model selection"),
+                "SendPrompt 必须穿透到运行时的 provider 校验（驱动位闸门已废除），实际拒绝：{message}"
+            );
+        }
+        other => panic!("image-only SendPrompt 意外结果：{other:?}"),
+    }
 
     drop(events);
     drop(client);

@@ -52,9 +52,9 @@ guard_for!(
     => identity::guard
 );
 guard_for!(
-    guard_05_multi_device_driver_ordering_and_revocation_yamux,
-    guard_05_multi_device_driver_ordering_and_revocation_local_ipc,
-    guard_05_multi_device_driver_ordering_and_revocation_iroh
+    guard_05_multi_device_concurrent_access_and_revocation_yamux,
+    guard_05_multi_device_concurrent_access_and_revocation_local_ipc,
+    guard_05_multi_device_concurrent_access_and_revocation_iroh
     => multi_device::guard
 );
 guard_for!(

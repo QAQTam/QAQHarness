@@ -128,19 +128,22 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect("主设备必须能读自己的会话");
     assert!(!state.shutdown_requested());
 
-    // ── ③ 冒充实例名拿不到驱动权 ──
+    // ── ③ 冒充实例名拿不到主设备作用域或未授权会话 ──
     let (spoof_transport, spoof_server_transport) = factory.pair().await;
     let (_spoof_server, _spoof_task) =
         harness::spawn_server(spoof_server_transport, Arc::clone(&state)).await;
     let spoof = harness::connect(spoof_transport, harness::device_hello("guard-04-owner")).await;
-    session.allow_device(&harness::paired_device());
-    spoof
-        .call(ControlRequest::Session(SessionRequest::Attach {
-            session_id: session_id.clone(),
-            since_seq: 0,
-        }))
+    let error = spoof
+        .call(ControlRequest::Session(
+            SessionRequest::GetSessionSnapshot {
+                session_id: session_id.clone(),
+                tail_blocks: 4,
+                tail_turns: 8,
+            },
+        ))
         .await
-        .expect("设备可附着（已授权）");
+        .expect_err("冒充实例名不得取得他人会话读权限");
+    assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
     let error = spoof
         .call(ControlRequest::Command(CommandRequest::SendPrompt {
             session_id: session_id.clone(),
@@ -150,7 +153,12 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
             images: Vec::new(),
         }))
         .await
-        .expect_err("冒充实例名不得取得驱动权");
+        .expect_err("冒充实例名不得取得他人会话写权限");
+    assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
+    let error = spoof
+        .call(ControlRequest::Pairing(PairingRequest::ListDevices))
+        .await
+        .expect_err("冒充实例名不得取得主设备管理面权限");
     assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
 
     // ── ③ 未知令牌连握手都过不去 ──

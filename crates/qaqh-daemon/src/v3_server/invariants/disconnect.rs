@@ -58,14 +58,14 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     // ── 断联 ──
     drop(client_a);
     for _ in 0..300 {
-        if session.driver().is_none() {
+        if session.attached().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
-        session.driver().is_none(),
-        "断联后驱动权必须释放（否则重连的实例永远投递不了输入）"
+        session.attached().is_empty(),
+        "断联后连接附着登记必须清理"
     );
     assert!(
         state.shells.get(&shell_id).is_some(),

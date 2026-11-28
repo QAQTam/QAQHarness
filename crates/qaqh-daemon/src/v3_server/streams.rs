@@ -87,7 +87,6 @@ impl StreamFacade for SkeletonBackend {
         for session_id in sessions {
             if let Some(session) = self.state.session(session_id) {
                 session.detach(&identity.device, &identity.client_instance_id);
-                session.release_driver(&identity.device, &identity.client_instance_id);
             }
         }
     }

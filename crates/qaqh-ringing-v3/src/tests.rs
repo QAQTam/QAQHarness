@@ -172,8 +172,6 @@ fn option_and_vec_positions_never_drift() {
         exec_sessions: vec![],
         subagents: vec![],
         goal: None,
-        driver_client_instance_id: None,
-        driver_ordinal: 0,
         pinned_compaction: None,
         tool_mode: ToolMode::Standard,
         custom_tools: vec![],
@@ -358,8 +356,6 @@ fn option_and_vec_positions_never_drift() {
             created_at_ms: 1,
             updated_at_ms: 2,
         }),
-        driver_client_instance_id: Some("desktop-1".into()),
-        driver_ordinal: 2,
         pinned_compaction: Some(CompactionSummary {
             pinned_at_ms: 1,
             blocks_compacted: 2,
@@ -464,10 +460,6 @@ fn every_session_dto_round_trips() {
     round_trip(SessionRequest::Attach {
         session_id: session_id(),
         since_seq: 99,
-    });
-    round_trip(SessionRequest::SwitchDriver {
-        session_id: session_id(),
-        target_client_instance_id: None,
     });
     round_trip(SessionResponse::Created(summary.clone()));
     round_trip(SessionResponse::Summary(summary));
@@ -1061,11 +1053,6 @@ fn stream_frames_and_events_round_trip() {
             text: "0123456789".into(),
             spilled: true,
         },
-        SessionEvent::DriverChanged {
-            session_id: session_id(),
-            driver_client_instance_id: "client-2".into(),
-            ordinal: 3,
-        },
         SessionEvent::PinnedCompactionChanged {
             session_id: session_id(),
             summary: None,
@@ -1136,14 +1123,15 @@ fn stream_frames_and_events_round_trip() {
         DeliveryClass::Replaceable
     );
     assert_eq!(
-        SessionEvent::DriverChanged {
+        SessionEvent::TurnFinished {
             session_id: session_id(),
-            driver_client_instance_id: "c".into(),
-            ordinal: 1,
+            turn_id: TurnId::new("T1").expect("valid"),
+            terminal: TurnTerminal::Completed,
+            usage: UsageInfo::default(),
         }
         .delivery(),
         DeliveryClass::Reliable,
-        "驱动权丢了就是两台设备同时发指令，绝不许被合帧丢掉"
+        "终态事件绝不许被合帧丢掉"
     );
 }
 

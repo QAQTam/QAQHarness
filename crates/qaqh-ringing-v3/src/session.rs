@@ -167,13 +167,6 @@ pub enum SessionRequest {
         /// 已收到的最后序号。
         since_seq: u64,
     },
-    /// 让出/取得驱动权（多端联动）。
-    SwitchDriver {
-        /// 会话 id。
-        session_id: SessionId,
-        /// 目标客户端实例 id（`None` = 让出给自己之外的下一个申请者）。
-        target_client_instance_id: Option<String>,
-    },
 }
 
 /// 时间线输入块发起者类别。
@@ -362,10 +355,6 @@ pub struct SessionSnapshot {
     pub subagents: Vec<SubagentSummary>,
     /// 会话持久目标（无目标为 `None`）。
     pub goal: Option<GoalView>,
-    /// 当前驱动权客户端实例 id（无驱动端为 `None`）。
-    pub driver_client_instance_id: Option<String>,
-    /// 当前驱动权定序序号。
-    pub driver_ordinal: u64,
     /// **独立于 `turns` 窗口**的固定压缩摘要。
     pub pinned_compaction: Option<CompactionSummary>,
     /// 当前工具模式。

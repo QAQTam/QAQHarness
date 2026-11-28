@@ -79,6 +79,7 @@
 | [0045](0045-core-vocab-tool-mode-and-catalog.md) | `qaqh-core-vocab` 纯原语底座 + V3 工具模式三档 + 只读 `ToolCatalog`（目录不带 JSON Schema、分组＝权限类别、禁用原因判定顺序固定、压测档 `minimal:b/c` 当场拒绝） | 已采纳并实施（2026-11-27 `v4.6 P3-2`）· 依赖面 `serde`/`thiserror`/`hex`（`cargo tree -i serde_json` 恒空）· 单向投影 `qaqh_workspace::project_tool_catalog`、`ToolCapabilities::image_output` 给 `image_input` 配上真消费方 · `qaqh-types`/`qaqh-ringing-contract` 零改动（`1C′`） |
 | [0046](0046-native-structured-visualization-no-webview.md) | 无 WebView 的原生结构化可视化策略：`widget-directive-protocol-2026-11-12.md`（HTML iframe + PUA marker + `srcdoc` + `window.qqh` 桥）**正式退役**，可视化数据面改走 V3 强类型帧 + `ContentRef::Blob`（大内容外置）、渲染面交原生组件、`sendFollowUpMessage` 语义保留而通道换 `SendPrompt` + 结构化 `widget_context`（禁 `serde_json::Value`）；被否：GPUI 内嵌 webview / 保留 marker 解析层 / Markdown+Mermaid 顶替 | 已采纳 · 未实施（`v4.10 P4-1`；`qaqh-gpui` 渲染与组件 DTO 形状未验） |
 | [0047](0047-audit-and-journal-consolidation.md) | `audit v1`(CSV) / `audit v2`(JSONL) 与 `JOURNAL_IO`(`qaqh-file-tools/src/journal.rs`) 最终归属：**保留显式单写者 append-only 文件账本，不收编 `qaqh.db`**（风险隔离 + `rename` 滚动语义 + 只读消费面），`JOURNAL_IO` 全局单调 `seq` 是契约面、锁内 `fsync` 是它的代价；三条「不做」：不收编 / 不加第二写者 / `v4.x` 不做锁外预备 | 已采纳 · 未实施（`v4.10 P4-1` 只做台账收尾与两处注释，无行为改动） |
+| [0048](0048-permanently-abolish-session-driver-seat.md) | **永久废除全会话驱动权（Driver Seat）与排他输入门禁（永不翻案）**：物理删除 V3 `SwitchDriver` / `DriverChanged` / `SessionSnapshot.driver_*` / `is_driver` 门禁及 GPUI 对应字段，恢复 `2026-10-26`（`b94bb75e`）队列化多端并发受理模型（底层由 `SessionLoop::send_input` + 单调 `seq` 裁决） | 已采纳 · 已实施 · **永久废除（永不翻案）**（2026-11-28） |
 
 ## 阅读顺序
 

@@ -1,4 +1,4 @@
-//! 单会话运行时：`SessionEvents` 真相源、时间线窗口与原子驱动权定序。
+//! 单会话运行时：`SessionEvents` 真相源、时间线窗口与回合并发守卫。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
@@ -15,8 +15,8 @@ use qaqh_ringing_v3::{
 };
 
 use super::bus::{DeltaLedger, EventBus};
-use super::error::{denied, not_found, rpc};
-use super::identity::{ConnectionIdentity, DeviceKey, DriverKey, Scope};
+use super::error::rpc;
+use super::identity::{ConnectionIdentity, DeviceKey};
 use super::lock;
 use super::now_ms;
 use super::state::ServerConfig;
@@ -30,8 +30,6 @@ pub(crate) struct SessionMetrics {
     pub(crate) turns_finished: AtomicU64,
     /// 已产生的 exec 会话数。
     pub(crate) exec_sessions: AtomicU64,
-    /// 驱动权切换次数。
-    pub(crate) driver_switches: AtomicU64,
 }
 
 struct Timeline {
@@ -53,8 +51,6 @@ pub(crate) struct SessionRuntime {
     pub(crate) metrics: SessionMetrics,
     title: Mutex<Option<String>>,
     activity: Mutex<ActivityState>,
-    driver: Mutex<Option<DriverKey>>,
-    driver_ordinal: AtomicU64,
     /// 已附着的设备 → 实例集合（多端联动）。
     attached: Mutex<BTreeMap<DeviceKey, BTreeSet<String>>>,
     /// 允许访问本会话的设备集合。
@@ -80,8 +76,6 @@ impl SessionRuntime {
             metrics: SessionMetrics::default(),
             title: Mutex::new(None),
             activity: Mutex::new(ActivityState::Idle),
-            driver: Mutex::new(None),
-            driver_ordinal: AtomicU64::new(0),
             attached: Mutex::new(BTreeMap::new()),
             allowed: Mutex::new(allowed),
             timeline: Mutex::new(Timeline {
@@ -205,115 +199,10 @@ impl SessionRuntime {
         lock(&self.attached).clone()
     }
 
-    /// 当前驱动权身份。
-    pub(crate) fn driver(&self) -> Option<DriverKey> {
-        lock(&self.driver).clone()
-    }
-
-    pub(crate) fn driver_with_ordinal(&self) -> (Option<DriverKey>, u64) {
-        let driver = lock(&self.driver);
-        let ordinal = if driver.is_some() {
-            self.driver_ordinal.load(Ordering::SeqCst)
-        } else {
-            0
-        };
-        (driver.clone(), ordinal)
-    }
-
-    /// 本连接是否持有驱动权。
-    pub(crate) fn is_driver(&self, key: &DriverKey) -> bool {
-        lock(&self.driver).as_ref() == Some(key)
-    }
-
-    /// 首个附着者原子取得驱动权并按同一把锁序发广播（防止序号与事件流乱序）。
-    pub(crate) fn claim_driver_if_vacant_and_emit(&self, key: DriverKey) -> Option<u64> {
-        let mut driver = lock(&self.driver);
-        if driver.is_some() {
-            return None;
-        }
-        *driver = Some(key.clone());
-        let ordinal = self.driver_ordinal.fetch_add(1, Ordering::SeqCst) + 1;
-        self.metrics.driver_switches.fetch_add(1, Ordering::Relaxed);
-        self.emit(driver_changed(&self.id, &key, ordinal));
-        Some(ordinal)
-    }
-
-    /// 原子切换驱动权并广播（持 `driver` 锁写总线：单点定序与单调 `seq` 同一序）。
-    pub(crate) fn switch_driver_and_emit(
-        &self,
-        caller: &ConnectionIdentity,
-        target: Option<&str>,
-    ) -> Result<(DriverKey, u64), RpcError> {
-        let attached = self.attached();
-        let mut driver_guard = lock(&self.driver);
-        let caller_key = caller.driver_key();
-        if caller.scope != Scope::Owner && driver_guard.as_ref() != Some(&caller_key) {
-            return Err(denied("只有当前驱动端或主设备可以变更驱动权"));
-        }
-        let next = match target {
-            Some(instance) => {
-                let owner = attached
-                    .iter()
-                    .find(|(_, instances)| instances.contains(instance))
-                    .map(|(device, _)| device.clone())
-                    .ok_or_else(|| not_found(format!("没有附着中的客户端实例 `{instance}`")))?;
-                if caller.scope != Scope::Owner && owner != caller.device {
-                    return Err(denied("已配对设备只能把驱动权交给自己设备上的窗口"));
-                }
-                DriverKey {
-                    device: owner,
-                    instance: instance.to_string(),
-                }
-            }
-            None => {
-                let next_device = attached
-                    .iter()
-                    .find(|(device, instances)| **device != caller.device && !instances.is_empty())
-                    .and_then(|(device, instances)| {
-                        instances.iter().next().map(|instance| DriverKey {
-                            device: device.clone(),
-                            instance: instance.clone(),
-                        })
-                    });
-                match next_device {
-                    Some(key) => key,
-                    None => {
-                        return Ok((
-                            driver_guard.clone().unwrap_or(caller_key),
-                            self.driver_ordinal.load(Ordering::SeqCst),
-                        ));
-                    }
-                }
-            }
-        };
-        *driver_guard = Some(next.clone());
-        let ordinal = self.driver_ordinal.fetch_add(1, Ordering::SeqCst) + 1;
-        self.metrics.driver_switches.fetch_add(1, Ordering::Relaxed);
-        self.emit(driver_changed(&self.id, &next, ordinal));
-        Ok((next, ordinal))
-    }
-
-    /// 驱动端断开：若驱动权正落在它身上则悬空（等新实例 Attach 取得）。
-    pub(crate) fn release_driver(&self, device: &DeviceKey, instance: &str) {
-        let mut driver = lock(&self.driver);
-        if driver
-            .as_ref()
-            .is_some_and(|key| &key.device == device && key.instance == instance)
-        {
-            *driver = None;
-            self.driver_ordinal.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// 设备被吊销时的即时清理：撤权、摘附着、撤驱动权。
+    /// 设备被吊销时的即时清理：撤权、摘附着。
     pub(crate) fn evict_device(&self, device: &DeviceKey) {
         lock(&self.allowed).remove(device);
         lock(&self.attached).remove(device);
-        let mut driver = lock(&self.driver);
-        if driver.as_ref().is_some_and(|key| &key.device == device) {
-            *driver = None;
-            self.driver_ordinal.fetch_add(1, Ordering::SeqCst);
-        }
     }
 
     /// 追加一个时间线块。
@@ -427,8 +316,6 @@ impl SessionRuntime {
 
     /// 首屏快照（`pinned_compaction` 独立于 `turns` 窗口；开箱即渲染）。
     pub(crate) fn snapshot(&self, tail_blocks: u32, tail_turns: u32) -> SessionSnapshot {
-        let driver_snapshot = self.driver();
-        let driver_ordinal = self.driver_ordinal.load(Ordering::SeqCst);
         let mut timeline = lock(&self.timeline);
         let slices = timeline.blocks.make_contiguous();
         let take = (tail_blocks as usize).min(slices.len());
@@ -473,8 +360,6 @@ impl SessionRuntime {
             exec_sessions,
             subagents: Vec::new(),
             goal: None,
-            driver_client_instance_id: driver_snapshot.map(|key| key.instance),
-            driver_ordinal,
             pinned_compaction: timeline.pinned_compaction.clone(),
             tool_mode: *lock(&self.tool_mode),
             custom_tools: Vec::new(),
@@ -571,17 +456,4 @@ pub(crate) fn skeleton_exec_id(ordinal: u64) -> ExecSessionId {
 /// 空用量（骨架期不产 token 用量：`None` 才是"上游没给"，不是 0）。
 pub(crate) fn empty_usage() -> UsageInfo {
     UsageInfo::default()
-}
-
-/// 驱动权变更事件的便捷构造（**只准从 [`SessionRuntime`] 的定序入口来**）。
-pub(crate) fn driver_changed(
-    session_id: &SessionId,
-    driver: &DriverKey,
-    ordinal: u64,
-) -> SessionEvent {
-    SessionEvent::DriverChanged {
-        session_id: session_id.clone(),
-        driver_client_instance_id: driver.instance.clone(),
-        ordinal,
-    }
 }

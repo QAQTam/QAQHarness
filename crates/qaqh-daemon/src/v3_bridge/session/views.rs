@@ -193,7 +193,6 @@ pub(super) async fn snapshot(
     runtime.set_activity(activity(state.activity));
     runtime.set_tool_mode(meta.tool_mode);
     let timeline_epoch = projection::epoch(&id, runtime.epoch());
-    let (driver, driver_ordinal) = runtime.driver_with_ordinal();
     Ok(SessionSnapshot {
         session_id: id,
         title: meta.title,
@@ -212,8 +211,6 @@ pub(super) async fn snapshot(
         exec_sessions,
         subagents,
         goal: state.goal.as_ref().map(goal_view),
-        driver_client_instance_id: driver.map(|driver| driver.instance),
-        driver_ordinal,
         pinned_compaction,
         tool_mode: meta.tool_mode,
         custom_tools: meta.custom_tools,

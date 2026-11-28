@@ -1,4 +1,4 @@
-//! 守卫⑤：**多端联动原语**（`ADR-0042` 铁律 4/5：双端同看会话 + 双端同看 Shell + 吊销即时踢流）。
+//! 守卫⑤：**多端联动原语**（`ADR-0042` 铁律 4/5 + `ADR-0048` 永久废除驱动权：双端自由并发投递 + 双端同看 Shell + 吊销即时踢流）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use bytes::Bytes;
 use qaqh_client::v3::SessionEventsStream;
 use qaqh_core_vocab::InputId;
 use qaqh_ringing_v3::{
-    CommandRequest, ControlRequest, ControlResponse, ErrorCode, PairingRequest, PairingResponse,
+    CommandRequest, ControlRequest, ControlResponse, PairingRequest, PairingResponse,
     SessionEvent, SessionRequest, ShellRequest, SystemRequest,
 };
 use tokio::io::AsyncRead;
@@ -82,58 +82,23 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert_eq!(f_owner.bytes.as_ref(), b"multi-viewer\n");
     assert_eq!(f_device.bytes.as_ref(), b"multi-viewer\n");
 
-    // ── 首次驱动权：两端必须看到同一条 ──
-    let claim = next_driver_changed(&mut owner_stream).await;
-    assert_eq!(claim.0, OWNER_INSTANCE);
-    let mirrored = next_driver_changed(&mut device_stream).await;
-    assert_eq!(mirrored.0, claim.0);
-    assert_eq!(mirrored.1, claim.1);
-
-    // ── 非驱动端发指令：当场拒绝 ──
-    let error = device
+    // ── 无驱动权门禁：已授权设备与主设备均可直接投递，两端按同一 seq 顺序收到回合结果 ──
+    device
         .call(send_prompt(&session_id, "guard-05-device-1"))
         .await
-        .expect_err("非驱动端发 SendPrompt 必须拒绝");
-    assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
+        .expect("已授权设备无需夺席即可直接投递");
+    let owner_t1 = next_turn_finished(&mut owner_stream).await;
+    let device_t1 = next_turn_finished(&mut device_stream).await;
+    assert_eq!(owner_t1, device_t1, "两端必须以完全一致的 seq 观察到设备回合");
 
-    // ── 交棒给手机 ──
     owner
-        .call(ControlRequest::Session(SessionRequest::SwitchDriver {
-            session_id: session_id.clone(),
-            target_client_instance_id: Some(DEVICE_INSTANCE.to_string()),
-        }))
-        .await
-        .expect("主设备交棒");
-    let owner_handoff = next_driver_changed(&mut owner_stream).await;
-    let device_handoff = next_driver_changed(&mut device_stream).await;
-    assert_eq!(owner_handoff.1, device_handoff.1);
-    assert_eq!(device_handoff.0, DEVICE_INSTANCE);
-    assert!(device_handoff.1 > claim.1);
-
-    // ── 交棒之后：手机能投递，主设备不能 ──
-    device
-        .call(send_prompt(&session_id, "guard-05-device-2"))
-        .await
-        .expect("驱动端必须能投递");
-    let error = owner
         .call(send_prompt(&session_id, "guard-05-owner-2"))
         .await
-        .expect_err("交棒后原驱动端必须被拒");
-    assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
-
-    // ── 让出驱动权 ──
-    device
-        .call(ControlRequest::Session(SessionRequest::SwitchDriver {
-            session_id: session_id.clone(),
-            target_client_instance_id: None,
-        }))
-        .await
-        .expect("驱动端让出");
-    let back = next_driver_changed(&mut device_stream).await;
-    assert_eq!(back.0, OWNER_INSTANCE);
-    assert!(back.1 > device_handoff.1);
-    let mirrored_back = next_driver_changed(&mut owner_stream).await;
-    assert_eq!(mirrored_back.1, back.1);
+        .expect("主设备无需交棒即可直接投递");
+    let owner_t2 = next_turn_finished(&mut owner_stream).await;
+    let device_t2 = next_turn_finished(&mut device_stream).await;
+    assert_eq!(owner_t2, device_t2, "两端必须以完全一致的 seq 观察到主设备回合");
+    assert!(owner_t2.1 > owner_t1.1);
 
     // ── 吊销设备：即时踢流 + 清权限与附着 ──
     let devices = match owner
@@ -180,11 +145,10 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert!(!session.can_access(&harness::paired_device()));
 
     println!(
-        "[v3-guard-05/{}] 双端同看 Shell 一致；驱动权序号 {} → {} → {}；吊销 2s 内踢流并清权限",
+        "[v3-guard-05/{}] 双端同看 Shell 一致；无驱动权双端直投回合 seq {} → {} 一致；吊销 2s 内踢流并清权限",
         F::name(),
-        claim.1,
-        device_handoff.1,
-        back.1
+        owner_t1.1,
+        owner_t2.1
     );
 }
 
@@ -198,7 +162,7 @@ fn send_prompt(session_id: &qaqh_core_vocab::SessionId, input: &str) -> ControlR
     })
 }
 
-async fn next_driver_changed<S>(stream: &mut SessionEventsStream<S>) -> (String, u64)
+async fn next_turn_finished<S>(stream: &mut SessionEventsStream<S>) -> (String, u64)
 where
     S: AsyncRead + Unpin,
 {
@@ -206,15 +170,10 @@ where
     loop {
         let frame = tokio::time::timeout_at(deadline, stream.next_frame())
             .await
-            .expect("等待 DriverChanged 超时")
+            .expect("等待 TurnFinished 超时")
             .expect("事件帧");
-        if let SessionEvent::DriverChanged {
-            driver_client_instance_id,
-            ordinal,
-            ..
-        } = frame.event
-        {
-            return (driver_client_instance_id, ordinal);
+        if let SessionEvent::TurnFinished { turn_id, .. } = frame.event {
+            return (turn_id.as_str().to_string(), frame.meta.seq);
         }
     }
 }
