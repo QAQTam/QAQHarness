@@ -19,16 +19,16 @@ pub mod image_utils;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+#[cfg(test)]
 use std::time::Duration;
+use std::sync::Mutex;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::ToolRisk;
 use crate::file_mutate::{mutation_error, resolve_mutation_path};
-use crate::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 /// Raw byte cap before decoding (~20 MB).
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;

@@ -14,16 +14,15 @@
 //! - `{a,b}` alternation
 
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use ignore::WalkState;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::ToolRisk;
 use crate::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
 use crate::walk_limit::{WalkLimit, WalkStop};
 

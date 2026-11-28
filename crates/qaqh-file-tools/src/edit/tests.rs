@@ -463,7 +463,7 @@ fn exec_binary_file_is_rejected() {
 #[test]
 fn tool_contract_exposes_str_replace_fields() {
     let schema = crate::tool_api::schema::schema_of::<crate::edit::handler::EditArgs>();
-    let required: Vec<&str> = schema["required"]
+    let _required: Vec<&str> = schema["required"]
         .as_array()
         .unwrap()
         .iter()

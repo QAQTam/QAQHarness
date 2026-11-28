@@ -1,7 +1,9 @@
 //! Mutation tools: write, delete（统一编辑入口见 edit/ 模块的 edit 工具）。
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,7 +12,6 @@ use serde_json::{Value, json};
 use super::file_shared::{
     atomic_write, content_hash, diff_stats_between, normalize_newlines, unified_diff,
 };
-use crate::ToolRisk;
 use crate::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
 // ── Shared helpers ──

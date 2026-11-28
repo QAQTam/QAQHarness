@@ -15,13 +15,15 @@
 //! - 同文件拷贝：插入点落在被拷贝区间内 → 拒绝（区间随插入位移会乱）。
 
 use std::path::Path;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
+#[cfg(test)]
+use serde_json::Value;
+#[cfg(test)]
+use std::time::Duration;
 
-use crate::ToolRisk;
 use crate::file_mutate::{mutation_error, resolve_mutation_path};
 use crate::tool_api::{ToolCallContext, ToolExecutionError};
 

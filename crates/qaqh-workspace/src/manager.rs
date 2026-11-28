@@ -17,12 +17,12 @@
 //! 审计与调度改走 v2（见 `execution::dispatch_authorized_v2`）。
 
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::sync::Arc;
+#[cfg(test)]
+use crate::ToolRisk;
 
-use crate::{
-    ToolRisk,
-    tool_api::{ToolDescriptor, ToolExposure, ToolName, ToolSource},
-};
+use crate::tool_api::{ToolDescriptor, ToolExposure, ToolName, ToolSource};
 
 /// v4.6 P3-2：运行期能力 → `qaqh_core_vocab::ToolCatalog` 单向投影（独立子模块；
 /// 宪法 #8：本文件已过千行，投影实现不在此堆叠）。
