@@ -1622,6 +1622,15 @@ pub async fn dispatch_authorized_v2(
     let Some(tool) = registry.snapshot().get(&name) else {
         return None;
     };
+    // 审计对等边界（P4-3 交接口径）：只有只读工具走波次调度——写/exec 保留
+    // v1 的 intent barrier、before/after 内容指纹与 quarantine 机制，待 P4-4
+    // 原生审计随 manager 处决同窗迁入 v2 调度器。诚实收窄优于半套审计。
+    if tool.spec().risk != qaqh_tool_core::ToolRisk::ReadOnly {
+        return None;
+    }
+    if tool.resources(&invocation.args).requires_exclusive() {
+        return None;
+    }
 
     // ── 授权核验（与 v1 入口同律；拒绝路径落审计）──
     let reject = |code: &str,

@@ -88,7 +88,7 @@ impl SessionToolHosts {
         &self,
         is_child: bool,
         team_mode: bool,
-    ) -> Vec<qaqh_tool_core::v2::ErasedAsyncTool> {
+    ) -> Vec<qaqh_workspace::tool_core_v2::ErasedAsyncTool> {
         let mut tools = qaqh_gitx::v2::v2_tools(Arc::clone(&self.gitx));
         let mut subagent = qaqh_subagent::v2::v2_tools(
             Arc::clone(&self.subagent),
