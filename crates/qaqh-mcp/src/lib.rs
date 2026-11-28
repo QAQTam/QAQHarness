@@ -20,8 +20,6 @@ pub mod connection;
 pub mod error;
 pub mod gateway;
 pub mod manager;
-pub mod projection;
-pub mod resources;
 pub mod sanitize;
 
 // PR-M2-2：NotifyBridge 经 ClientService 别名穿透到测试 mock factory——
@@ -30,7 +28,7 @@ pub mod sanitize;
 pub mod adapter;
 
 pub use bridge::{
-    dispatch, projection_batch, projection_generation, runtime_handle, shutdown_global,
+    runtime_handle, shutdown_global,
 };
 
 pub use connection::{
@@ -43,26 +41,14 @@ pub use gateway::{
     McpListTool, ManagerTransport, MCP_CALL_TOOL, MCP_LIST_TOOL, default_blob_store,
 };
 pub use manager::McpManager;
-pub use resources::resource_env_block;
 pub use sanitize::redact_secrets;
 
-/// 集成测试垫片（doc(hidden)）：把桥接/投影的可测形态暴露给
-/// `tests/call_path.rs` 等集成测试——绕开全局槽位，用例可并行。
+/// 集成测试垫片（doc(hidden)）：把桥接的可测形态暴露给集成测试。
 /// 非公共 API 契约，升级可能变动；生产代码不得使用。
 #[doc(hidden)]
 pub mod bridge_for_tests {
-    use crate::McpManager;
-
     #[doc(hidden)]
-    pub use crate::bridge::{dispatch_with, get_prompt_blocking, projection_batch_with};
-    #[doc(hidden)]
-    pub use crate::resources::{aggregate_dispatch_with, resource_env_block_with};
-
-    /// 测试垫片：手动 bump 投影代数（旧 mark_dirty 语义的换代等价物）。
-    #[doc(hidden)]
-    pub fn bump_projection_gen(manager: &McpManager) {
-        manager.bump_projection_gen();
-    }
+    pub use crate::bridge::get_prompt_blocking;
 }
 
 /// M0 起保留的 crate 用途标识。

@@ -3,9 +3,9 @@
 //! 与 `QAQH_TEST_*` 家族一致：缺 env 时打印原因并返回，不算失败）。
 //!
 //! 验证对象：真实外部 MCP server（`npx -y @upstash/context7-mcp`）——stdio
-//! 全链路（spawn → Auto 握手 → tools/list 缓存 → 投影批次含聚合工具 →
-//! dispatch 往返）。context7 的工具集随上游变化，断言只锁定**结构不变量**
-//! （≥1 个工具、名字以 mcp__e2e__ 前缀、echo 级别的 dummy 调用不做——
+//! 全链路（spawn → Auto 握手 → tools/list 缓存 → v2 `mcp_list` 目录的同一
+//! 事实源）。context7 的工具集随上游变化，断言只锁定**结构不变量**
+//! （≥1 个工具、echo 级别的 dummy 调用不做——
 //! context7 的工具需要真实 API key，调用语义不属传输层验收）。
 
 #![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
@@ -75,21 +75,7 @@ async fn e2e_context7_real_server() {
     let tools = conn.cached_tools().expect("tools cached");
     assert!(!tools.is_empty(), "context7 must expose at least one tool");
 
-    // 投影批次：聚合工具 + e2e 工具（结构不变量，不锁上游工具名清单）。
-    let batch = qaqh_mcp::bridge_for_tests::projection_batch_with(&manager);
-    let names: Vec<&str> = batch.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names[0], "mcp", "聚合工具钉底");
-    assert!(
-        names
-            .iter()
-            .skip(1)
-            .all(|name| name.starts_with("mcp__e2e__")),
-        "server 工具全部带 mcp__e2e__ 前缀: {names:?}"
-    );
-    assert!(names.len() >= 2, "聚合工具 + ≥1 context7 工具: {names:?}");
-
     // 优雅收尾：manager 离开作用域 → Drop 链（cancel → transport close →
     // 组杀兜底）即真实 RAII 验证；孤儿检查由 orphan_reap 模式覆盖。
-    drop(batch);
     drop(manager);
 }

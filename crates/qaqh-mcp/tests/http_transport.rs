@@ -3,8 +3,8 @@
 //!
 //! 覆盖：
 //! 1. `http_round_trip`：url=… 配置 → 连接（Auto 握手）→ tools/list 缓存 →
-//!    投影批次（含聚合工具钉底）→ echo 调用成功；
-//! 2. `http_resource_read`：resources/list 缓存 + read_resource 文本直通
+//!    v2 网关面（`ManagerTransport::call_tool`，`mcp_call` 的执行底座）echo 往返成功；
+//! 2. `http_resource_read`：resources/list 缓存 + 连接层 read_resource 文本直通
 //!    （HTTP 路径与 stdio 共用 connection 层全部语义——这里只验传输层差异）；
 //! 3. `http_url_required`：url 缺失 → ConnectFailed（连接期错误，非启动期）。
 //!
@@ -15,13 +15,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use qaqh_tool_core::tool_api::CancellationToken;
 use std::time::Duration;
 
 use qaqh_config::config::{McpConfig, McpServerConfig, McpTransportKind};
-use qaqh_mcp::McpManager;
+use qaqh_mcp::{GatewayTransport, McpManager};
 use qaqh_mcp::connection::{ConnectFactory, LifecycleSettings};
-use qaqh_types::ToolResult;
 use rmcp::RoleServer;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -180,29 +178,26 @@ fn make_manager(url: Option<String>) -> Arc<McpManager> {
     }
 }
 
-fn aggregate(manager: &Arc<McpManager>, args: serde_json::Value) -> ToolResult {
-    tokio::task::block_in_place(|| {
-        qaqh_mcp::bridge_for_tests::aggregate_dispatch_with(
-            manager,
-            &args,
-            &CancellationToken::new(),
-            None,
+/// v2 网关调用夹具：`mcp_call` 生产执行底座的直连形态（取消/超时三路
+/// 竞争与错误映射都在 `ManagerTransport` 内，echo 往返只需给正常超时）。
+async fn transport_call(
+    manager: &Arc<McpManager>,
+    tool: &str,
+    args: serde_json::Value,
+) -> qaqh_mcp::GwCallOutcome {
+    let transport = qaqh_mcp::ManagerTransport {
+        manager: Arc::clone(manager),
+    };
+    transport
+        .call_tool(
+            "mock".to_owned(),
+            tool.to_owned(),
+            args,
+            Duration::from_secs(10),
+            qaqh_tool_core::tool_api::CancellationToken::new(),
         )
-    })
-}
-
-/// per-server 工具的同步入口夹具（同 `aggregate`：用例直接在 async 测试体里
-/// 调同步桥，用 `block_in_place` 先挪出 worker）。
-fn dispatch(manager: &Arc<McpManager>, tool: &str, args: serde_json::Value) -> ToolResult {
-    tokio::task::block_in_place(|| {
-        qaqh_mcp::bridge_for_tests::dispatch_with(
-            manager,
-            tool,
-            &args,
-            &CancellationToken::new(),
-            None,
-        )
-    })
+        .await
+        .expect("mock echo must round-trip")
 }
 
 async fn wait_caches(manager: &Arc<McpManager>, name: &str) {
@@ -228,27 +223,23 @@ async fn http_round_trip() {
     manager.get_or_connect("mock").await.expect("connect");
     wait_caches(&manager, "mock").await;
 
-    // 投影批次：聚合工具钉底 + server 工具。
-    let batch = qaqh_mcp::bridge_for_tests::projection_batch_with(&manager);
-    let names: Vec<&str> = batch.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(
-        names,
-        vec!["mcp", "mcp__mock__echo"],
-        "HTTP 路径与 stdio 共用投影管线（含聚合工具钉底）"
-    );
+    // tools/list 缓存就位（v2 `mcp_list` 目录的同一事实源）。
+    let tools = manager
+        .connection("mock")
+        .and_then(|conn| conn.cached_tools())
+        .expect("tool cache");
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names, vec!["echo"], "HTTP 路径与 stdio 共用目录缓存");
 
-    // echo 调用经 HTTP 传输往返。
-    let result = dispatch(
+    // echo 调用经 HTTP 传输往返（v2 网关面）。
+    let outcome = transport_call(
         &manager,
-        "mcp__mock__echo",
+        "echo",
         serde_json::json!({ "text": "hi over http" }),
-    );
-    assert!(
-        result.is_success(),
-        "echo over http: {}",
-        result.model_text()
-    );
-    assert!(result.model_text().contains("echo: hi over http"));
+    )
+    .await;
+    assert!(!outcome.is_error, "echo over http: {}", outcome.text);
+    assert!(outcome.text.contains("echo: hi over http"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -258,33 +249,29 @@ async fn http_resource_read() {
     manager.get_or_connect("mock").await.expect("connect");
     wait_caches(&manager, "mock").await;
 
-    // 清单注入默认关闭，所以这里走生产查询路径证明缓存已就位。
-    let listed = aggregate(
-        &manager,
-        serde_json::json!({ "action": "list_resources", "server": "mock" }),
-    );
-    assert!(listed.is_success(), "{}", listed.model_text());
+    let conn = manager.connection("mock").expect("connected");
+    let listed = conn.cached_resources().expect("resource cache");
     assert!(
-        listed.model_text().contains("http://fixture/greeting"),
-        "{}",
-        listed.model_text()
-    );
-    assert_eq!(
-        qaqh_mcp::bridge_for_tests::resource_env_block_with(&manager),
-        None,
-        "注入默认关闭：即使缓存已就位也不进历史"
+        listed.iter().any(|r| r.uri == "http://fixture/greeting"),
+        "resources/list 缓存含 fixture 条目"
     );
 
-    let result = aggregate(
-        &manager,
-        serde_json::json!({
-            "action": "read_resource",
-            "server": "mock",
-            "uri": "http://fixture/greeting"
-        }),
-    );
-    assert!(result.is_success(), "{}", result.model_text());
-    assert!(result.model_text().contains("hello over http"));
+    let result = conn
+        .read_resource("http://fixture/greeting", Duration::from_secs(10))
+        .await
+        .expect("read_resource over http");
+    let text = result
+        .contents
+        .iter()
+        .filter_map(|c| match c {
+            rmcp::model::ResourceContents::TextResourceContents { text, .. } => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("hello over http"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -398,13 +385,14 @@ async fn unix_socket_round_trip() {
         .expect("unix socket connect");
     wait_caches(&manager, "mock").await;
 
-    let result = dispatch(
+    let outcome = transport_call(
         &manager,
-        "mcp__mock__echo",
+        "echo",
         serde_json::json!({ "text": "hi over uds" }),
-    );
-    assert!(result.is_success(), "{}", result.model_text());
-    assert!(result.model_text().contains("echo: hi over uds"));
+    )
+    .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(outcome.text.contains("echo: hi over uds"));
 }
 
 #[cfg(unix)]
