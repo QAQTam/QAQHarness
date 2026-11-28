@@ -688,15 +688,6 @@ pub enum SessionEvent {
         /// 是否已泄洪（ADR-0035：模型面被闸住，客户端面照旧）。
         spilled: bool,
     },
-    /// **多端联动核心**：会话驱动权变更（单点定序，见 [`DriverChanged`]）。
-    DriverChanged {
-        /// 会话 id。
-        session_id: SessionId,
-        /// 取得驱动权的客户端实例 id。
-        driver_client_instance_id: String,
-        /// 驱动权序号（单调递增；旧序号的重放会被丢弃）。
-        ordinal: u64,
-    },
     /// 固定压缩摘要变更（首屏与翻页共享同一份）。
     PinnedCompactionChanged {
         /// 会话 id。
@@ -800,7 +791,6 @@ impl SessionEvent {
             | Self::InteractionResolved { session_id, .. }
             | Self::ExecSessionUpdated { session_id, .. }
             | Self::ExecOutputDelta { session_id, .. }
-            | Self::DriverChanged { session_id, .. }
             | Self::PinnedCompactionChanged { session_id, .. }
             | Self::CatalogChanged { session_id }
             | Self::SessionMetaChanged { session_id, .. }
@@ -815,8 +805,8 @@ impl SessionEvent {
 
     /// 该事件的投递分级（**帧属性由事件语义决定**，调用方不得自行挑选）。
     ///
-    /// 只有五类高频流式增量是 `Replaceable`；其余一律 `Reliable`——包括
-    /// `DriverChanged`（驱动权丢了就是两台设备同时发指令，绝不允许被合帧丢掉）。
+    /// 只有五类高频流式增量是 `Replaceable`；其余一律 `Reliable`（包括终态、
+    /// 审批交互、目标变更、错误等，绝不允许被合帧丢掉）。
     pub fn delivery(&self) -> DeliveryClass {
         match self {
             Self::AnswerDelta { .. }

@@ -1,6 +1,6 @@
 # ADR-0042 RingingV3：Rust Native 二进制多路流（本地 IPC + 远端纯 QUIC）与反腐迁移铁律
 
-状态: `已采纳 · 部分实施` · 初始决策 2026-11-25 · r2 修订 2026-11-26（纳入 5/14–7/31 创世初心与 9/21–10/30 V2 历史考古、七条零遗留设计铁律、六条反腐迁移纪律）· r3 修订 2026-11-26（采纳 `V4_6_DECISION_PACK` 二审定案：1C′ 纯原语拆分、`skip_serializing_if` 零命中红线、Windows Named Pipe Owner-Only DACL、独立无版本 `daemon.endpoint`、尾窗 `pinned_compaction`/`timeline_epoch`、`yamux` 量化延迟与细粒度静态分发异步门面）· **r4 修订 2026-11-26（协议深度复核定案：对外由裸 `quinn` 升级为 `iroh` 纯 QUIC + `EndpointId` 公钥寻址/NAT 打洞/加密 Relay；对内坚持 `UDS/Pipe + yamux` 并经薄 `MuxTransport` 与 `iroh::Connection` 同构、否决 `remoc`；桌面与移动端统一坚持裸 `postcard` + 机器指纹严格同版 Fail-Closed；显式钉死四流因果分流与跨流时序铁律）** · **r5 修订 2026-11-27（本地传输路线复核定案：澄清 r4 为“本地 `yamux` / 远端 `iroh` 平行互斥、零嵌套”而非 `yamux over QUIC`；维持本地 `UDS/Pipe + yamux`，将“本地亦全走 `iroh` 回环”记为附切换触发条件的被否方案；新增 `yamux` 工程约束、`MuxTransport` 双后端不变量矩阵与 PTY 一帧延迟门槛）** · **r6 修订 2026-11-27（P3-5c 实施补充：本地 UDS/Named Pipe 传输、`V3Client::connect_local` 与三后端不变量矩阵落地；生产 daemon 接线仍待 P3-5d，整体状态保持“未实施”）** · **r7 修订 2026-11-27（P3-5d 实施补充：`v3_bridge/RealBackend`、SQLite 持久回执、会话投影、Shell/Config/Account/Pairing/Workspace/Marketplace/Gitx/Fs/System 真门面与 daemon 本地 IPC 生产启动/停机收摊已落地；整体状态改为“部分实施”，广域 QUIC、GPUI 原子迁移与 Windows 真实运行仍待后续验收）** · **决策人：仓库所有者**
+状态: `已采纳 · 部分实施` · 初始决策 2026-11-25 · r2 修订 2026-11-26（纳入 5/14–7/31 创世初心与 9/21–10/30 V2 历史考古、七条零遗留设计铁律、六条反腐迁移纪律）· r3 修订 2026-11-26（采纳 `V4_6_DECISION_PACK` 二审定案：1C′ 纯原语拆分、`skip_serializing_if` 零命中红线、Windows Named Pipe Owner-Only DACL、独立无版本 `daemon.endpoint`、尾窗 `pinned_compaction`/`timeline_epoch`、`yamux` 量化延迟与细粒度静态分发异步门面）· **r4 修订 2026-11-26（协议深度复核定案：对外由裸 `quinn` 升级为 `iroh` 纯 QUIC + `EndpointId` 公钥寻址/NAT 打洞/加密 Relay；对内坚持 `UDS/Pipe + yamux` 并经薄 `MuxTransport` 与 `iroh::Connection` 同构、否决 `remoc`；桌面与移动端统一坚持裸 `postcard` + 机器指纹严格同版 Fail-Closed；显式钉死四流因果分流与跨流时序铁律）** · **r5 修订 2026-11-27（本地传输路线复核定案：澄清 r4 为“本地 `yamux` / 远端 `iroh` 平行互斥、零嵌套”而非 `yamux over QUIC`；维持本地 `UDS/Pipe + yamux`，将“本地亦全走 `iroh` 回环”记为附切换触发条件的被否方案；新增 `yamux` 工程约束、`MuxTransport` 双后端不变量矩阵与 PTY 一帧延迟门槛）** · **r6 修订 2026-11-27（P3-5c 实施补充：本地 UDS/Named Pipe 传输、`V3Client::connect_local` 与三后端不变量矩阵落地；生产 daemon 接线仍待 P3-5d，整体状态保持“未实施”）** · **r7 修订 2026-11-27（P3-5d 实施补充：`v3_bridge/RealBackend`、SQLite 持久回执、会话投影、Shell/Config/Account/Pairing/Workspace/Marketplace/Gitx/Fs/System 真门面与 daemon 本地 IPC 生产启动/停机收摊已落地；整体状态改为“部分实施”，广域 QUIC、GPUI 原子迁移与 Windows 真实运行仍待后续验收）** · **r8 修订 2026-11-28（[ADR-0048](0048-permanently-abolish-session-driver-seat.md) 永久废除全会话 Driver 席位 / `SwitchDriver` / `DriverChanged` / 非 Driver 端 `SendPrompt` 拒绝门禁，永不翻案；多端自由并发投递由 `SessionLoop::send_input` 与服务端单调 `seq` 队列串行裁决）** · **决策人：仓库所有者**
 
 > 一句话：随着默认桌面前端切换为纯原生 `../qaqh-gpui`（零 WebView、10k 时间线实测 RSS ~153 MiB）、移动端保持 Rust `qaqh-client` 核心 + FFI 薄壳，本仓决定在 **`v4.6`–`v4.9`** 落地 **RingingV3**——以零 `serde_json` 依赖的纯 Rust 强类型二进制多路流（`postcard`）彻底取代 HTTP + SSE + WebSocket 三拼及所有 `/v1` 孤岛端点；本地走 **Named Pipe（Windows）/ UDS（Linux）+ `yamux`**，远端与移动端走 **`iroh` 纯 QUIC（`EndpointId` 公钥寻址 + 自动 NAT 打洞 + 端到端加密 Relay 兜底）**，两者在协议层经极薄 `MuxTransport` 100% 同构；冻结 `ADR-0008` C# 投影演进，并以硬性物理隔离与死刑倒计时在 **`v4.9` 物理立斩旧 V2 控制面**，为 `v4.12` 稳定封板与 `v5.0` 内核革命扫清一切协议债。
 
@@ -53,7 +53,7 @@
 - **会话事件流（每订阅会话一条 UniStream）**：按 `session_id` 隔离，消除跨会话队头阻塞。**因果定序铁律**：同一会话内的全部业务事实（含 `DeliveryClass::Reliable` 与 `Replaceable`）**必须死守同一条 FIFO 流并由 `OwnerPump` 单点分配单调递增 `seq`**，严禁将 `Reliable` 与 `Replaceable` 拆成两条独立流；合帧/节流仅在同流发送缓冲侧执行，遇到任意 `Reliable` 帧前必须先 flush 已合并的 `Replaceable` 增量再按序发出；`SessionEvents` 流是前端状态的唯一真相源，客户端严禁假设 `ControlResponse(CommandAck)` 与 `SessionEvents` 的跨流到达先后；
 - **Shell PTY 流（BiStream）**：原始终端字节按单调 `offset` 透传 + 极简 `Resize`/`Closed` 控制帧，支持多端同时观看；
 - **二进制 Blob 流（UniStream / BiStream）**：不可变内容寻址（`ContentHash` / `sha256`）附件、截图、大文件二进制分片直传，零 Base64 膨胀（因果靠“先落盘/上传完成、再在事件/控制流引用”保证）。
-- **原生多端联动下沉进协议层**：多设备同看同一会话/同一 Shell、Driver 席位变更由 `OwnerPump` 单点裁决并写入单调 `seq` 广播 `DriverChanged`（非 Driver 端发 `SendPrompt` 当场 Fail-Closed 拒绝）、设备吊销即时按 `EndpointId` 拒连并踢流、移动端 `iroh` QUIC 0-RTT 与 Wi-Fi↔5G 连接迁移（彻底断联后按 `since_seq` 追 `ReplayRing`，超环再拉尾窗快照），不再靠 HTTP 轮询打补丁。
+- **原生多端联动下沉进协议层**：多设备同看同一会话/同一 Shell、合法已授权端均可通过队列串行并发投递输入（全会话 Driver 席位已由 [ADR-0048](0048-permanently-abolish-session-driver-seat.md) **永久废除**）、设备吊销即时按 `EndpointId` 拒连并踢流、移动端 `iroh` QUIC 0-RTT 与 Wi-Fi↔5G 连接迁移（彻底断联后按 `since_seq` 追 `ReplayRing`，超环再拉尾窗快照），不再靠 HTTP 轮询打补丁。
 
 ### 铁律 4：去版本化命名 + 零别名墙 + Fail-Closed 握手（统一严格同版）与安全发现
 - 严禁创建 `ClientV3*` 重命名墙（客户端直接 `pub use qaqh_ringing_v3::*`），严禁任何 `#[serde(alias = ...)]`。
@@ -75,7 +75,7 @@
 2. **多流背压隔离与延迟上界**：大 Blob 满载分片 + PTY 刷屏 + 会话 A 洪峰并发时，Control RPC 往返 **P99 < 50ms**、PTY 回显帧 **P99 ≤ 16.6ms**（一帧渲染预算，r5 新增）且会话 B 事件不被饿死；
 3. **断联不杀进程 + 幂等回执**：断开 UDS/QUIC 不杀 exec/shell，同 `command_id` 重放返回原回执；
 4. **身份单权威不可伪造**：鉴权身份唯一来自 OS Socket/Owner-Only Pipe 凭据或握手期 Device Token；**所有业务请求体禁止携带自报身份字段**；
-5. **多端联动原语**：双端同看会话/Shell、Driver 交接广播、设备吊销即时断流；
+5. **多端联动原语**：双端同看会话/Shell、双端无席位门禁并发投递与单调 `seq` 一致性、设备吊销即时断流；
 6. **前端渲染预算保护（初心守卫）**：高频 `Replaceable` 增量洪峰经后端合帧/节流后不得拖慢同流 `Reliable` 审批/终态交付，大输出自动转 `BlobRef`/泄洪引用，快照尾窗分页可无全量加载拉取历史。
 
 ### 铁律 6：存储隔离 + 细粒度泛型静态分发异步门面（为 `v5.0` 铺路）
@@ -124,6 +124,7 @@
 8. **对内采用 `remoc`（`chmux` + 过程宏远程 trait/channel 全家桶）替代 `UDS/Pipe + yamux`**：对外引入 `iroh` 后，`remoc` 要么导致内外分叉两套协议、要么在 QUIC 流内再叠 `chmux`（Mux-over-Mux）废掉 QUIC 原生独立流控；且远端 trait/channel 句柄绑定单次连接生命周期，不利于移动端断线重连追帧、FFI 边界控管与未来协议平滑演进。
 9. **为移动端引入可跳未知字段的宽松跨小版本编解码（如 `postbag` / 整数 tag CBOR）**：虽然允许移动端滞后发版，但容易在演进中遗忘同步更新客户端并滋生隐性兼容债；所有者明定桌面与移动端统一坚持裸 `postcard` + 源码级 `PROTOCOL_FINGERPRINT` 严格同版 Fail-Closed（方案 A）。
 10. **本地与远端统一全走 `iroh`/QUIC（本机回环）、砍掉 `UDS/Pipe + yamux`（r5 · 附切换触发条件的被否方案）**：先澄清该方案 ≠ `yamux over QUIC`（r4 拓扑为平行互斥两后端、零嵌套；Mux-over-Mux 已由第 8 条否决）。**否决理由**：① 默认用户为 8 GiB 级桌面宿主机，本地高频 PTY / 时间线流量每包须承担 UDP 协议栈 + TLS 1.3 加解密 + ACK/拥塞控制状态机 + `iroh` 路径探测后台任务开销，而 UDS/Pipe 仅一次内核拷贝；② 本机无丢包，QUIC“丢包不致队头阻塞”的核心红利在本地为零，本地真实需求仅为跨流公平与每流独立窗口，`yamux` 足以覆盖；③ Windows 本机 UDP 回环易受防火墙/安全软件干扰，属 CI 不可验的真机风险（宪法 #13）；④ UDS/Pipe 发现为固定路径，无动态端口与端口占用竞争。**如实记录非决定性因素**：安全性不构成决定理由——`iroh` `EndpointId` 双向公钥认证 + `0600` 私钥 + 授权白名单的强度不弱于 OS 凭据；“省胶水代码”亦不构成决定理由——薄 `MuxTransport` 在两方案下均需实现。该方案“单引擎、内外行为零分叉”的核心价值改由铁律 5 双后端矩阵机器兜底。**切换触发条件**（任一触发即整体改走本方案，同 PR 物理删除 `yamux` 及其适配代码，严禁以调参/补丁续命，并另立本 ADR 修订留痕）：(a) `v4.6` `P3-4` 量化基准中 `yamux` 后端未达铁律 5 第 2 条门槛（大 Blob 满载下 Control RPC P99 < 50ms、PTY 回显 P99 ≤ 16.6ms）；(b) 双后端矩阵出现仅 `yamux` 后端失败、且根因归属 `yamux` 自身语义（非本仓代码缺陷）的守卫红灯。
+11. **全会话驱动权（Driver Seat / `SwitchDriver` / `DriverChanged` / 非 Driver 端 `SendPrompt` 拒绝，r8 · 永久废除、永不翻案，见 [ADR-0048](0048-permanently-abolish-session-driver-seat.md)）**：早在 2026-10-26（`b94bb75e`/`4c45a012`/`3f20fdd2`）即已在 V2 彻底废除，2026-11-26 r4 修订时无意回退引入并在 `qaqh-gpui` 切端实测中直接阻断用户发消息。底层 `SessionLoop::send_input` 已具备单会话队列串行与 `Steer`/`Interject` 合并能力，故在协议与服务端物理删除全会话驱动权及一切排他输入门禁，**永久禁止任何后续版本以任何理由翻案恢复**。
 
 ---
 

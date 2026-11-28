@@ -174,19 +174,6 @@ impl SkeletonSession {
                 let session = self.session_for(context, &session_id)?;
                 session.attach(&context.identity);
                 super::super::lock(&context.attached_sessions).insert(session_id);
-                // 首个附着者原子取得驱动权并按同一锁序发广播。
-                session.claim_driver_if_vacant_and_emit(context.identity.driver_key());
-                Ok(SessionResponse::Ack)
-            }
-            SessionRequest::SwitchDriver {
-                session_id,
-                target_client_instance_id,
-            } => {
-                let session = self.session_for(context, &session_id)?;
-                session.switch_driver_and_emit(
-                    &context.identity,
-                    target_client_instance_id.as_deref(),
-                )?;
                 Ok(SessionResponse::Ack)
             }
         }
@@ -314,13 +301,7 @@ impl SkeletonSession {
         text: String,
         attachments: Vec<ContentRef>,
     ) -> Result<CommandResponse, RpcError> {
-        // ① 驱动权：非 Driver 端发 SendPrompt 当场拒绝（多端联动的物理保证）。
-        if !session.is_driver(&context.identity.driver_key()) {
-            return Err(denied(
-                "只有当前驱动端可以投递用户输入（请先 SwitchDriver）",
-            ));
-        }
-        // 原子检查空闲并切换为 Running，防止并发投递竞争。
+        // 原子检查空闲并切换为 Running，防止并发投递竞争（全会话驱动权已由 ADR-0048 永久废除）。
         session.try_begin_turn()?;
         let session_id = session.id.clone();
         let attachment_count = attachments.len();

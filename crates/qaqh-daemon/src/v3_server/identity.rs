@@ -47,18 +47,6 @@ pub(crate) enum Scope {
     Device,
 }
 
-/// 驱动权身份：**设备 + 客户端实例**都要对得上。
-///
-/// 只比 `client_instance_id` 是可以被冒充的（那个字段本来就是自报标签）；
-/// 只比设备又分不清同一台设备的两个窗口。两者一起比，才既不可伪造又够细。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DriverKey {
-    /// 设备键。
-    pub(crate) device: DeviceKey,
-    /// 客户端实例 id（自报标签，仅在设备内用于区分窗口）。
-    pub(crate) instance: String,
-}
-
 /// 一条已通过握手的连接身份。
 #[derive(Debug, Clone)]
 pub(crate) struct ConnectionIdentity {
@@ -84,14 +72,6 @@ impl ConnectionIdentity {
             Scope::Device => Err(denied(format!(
                 "`{action}` 属于管理面能力，需要主设备作用域（当前为已配对设备）"
             ))),
-        }
-    }
-
-    /// 本连接的驱动权身份。
-    pub(crate) fn driver_key(&self) -> DriverKey {
-        DriverKey {
-            device: self.device.clone(),
-            instance: self.client_instance_id.clone(),
         }
     }
 

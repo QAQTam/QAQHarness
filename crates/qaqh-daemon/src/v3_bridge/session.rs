@@ -235,18 +235,6 @@ pub(crate) async fn handle_session(
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(session_id);
-            if runtime.driver().is_none() {
-                runtime.claim_driver_if_vacant_and_emit(context.identity.driver_key());
-            }
-            Ok(SessionResponse::Ack)
-        }
-        SessionRequest::SwitchDriver {
-            session_id,
-            target_client_instance_id,
-        } => {
-            let runtime = backend.session_for(context, &session_id).await?;
-            runtime
-                .switch_driver_and_emit(&context.identity, target_client_instance_id.as_deref())?;
             Ok(SessionResponse::Ack)
         }
     }
@@ -265,12 +253,7 @@ pub(crate) async fn handle_command(
             attachments,
             images,
         } => {
-            let runtime = backend.session_for(context, &session_id).await?;
-            if !runtime.is_driver(&context.identity.driver_key()) {
-                return Err(crate::v3_server::error::denied(
-                    "只有当前驱动端可以投递用户输入",
-                ));
-            }
+            backend.session_for(context, &session_id).await?;
             if text.trim().is_empty() && attachments.is_empty() && images.is_empty() {
                 return Err(bad_request("用户输入不能为空"));
             }
