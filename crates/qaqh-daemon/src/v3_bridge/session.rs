@@ -25,8 +25,7 @@ use mappings::{goal_status_to_stored, runtime_mode};
 use team::team;
 use views::{page, snapshot};
 
-pub(crate) use mappings::{activity, goal_view, model_selection_stored, turn_terminal};
-pub(crate) use views::block_view;
+pub(crate) use mappings::model_selection_stored;
 
 pub(crate) async fn handle_session(
     backend: &RealBackend,

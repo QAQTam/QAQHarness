@@ -148,7 +148,7 @@ pub(super) async fn summary(
         let row = service
             .owners()
             .db()
-            .read_blocking(|conn| qaqh_session::db::store::session_row(conn, &raw))
+            .read_blocking(|conn| qaqh_session::db::sessions::session_row(conn, &raw))
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((sessions, row))
     })
@@ -215,7 +215,7 @@ pub(super) async fn respond_interaction(
         let interactions = service
             .owners()
             .db()
-            .read_blocking(|conn| qaqh_session::db::store::pending_interactions(conn, &raw))
+            .read_blocking(|conn| qaqh_session::db::interactions::pending_interactions(conn, &raw))
             .map_err(|error| error.to_string())?;
         interactions
             .into_iter()

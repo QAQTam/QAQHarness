@@ -9,11 +9,20 @@ pub fn session_effective_config(
     let owned = session_id.to_string();
     let row = owners
         .db()
-        .read_blocking(move |conn| qaqh_session::db::store::session_row(conn, &owned))
+        .read_blocking(move |conn| qaqh_session::db::sessions::session_row(conn, &owned))
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("session {session_id} not found"))?;
     let selection = row
         .model_selection
+        .map(|selection| qaqh_types::ModelSelection {
+            provider_id: selection.provider_id,
+            model_id: selection.model_id,
+            options: qaqh_types::ModelSelectionOptions {
+                max_output_tokens: selection.options.max_output_tokens,
+                reasoning_effort: selection.options.reasoning_effort,
+                native_web_search: selection.options.native_web_search,
+            },
+        })
         .or_else(|| config.default_model_selection.clone())
         .ok_or_else(|| format!("session {session_id} requires a provider and model selection"))?;
     let effective = qaqh_profile::resolve_model_selection(&config.profiles_catalog, &selection)

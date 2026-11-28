@@ -343,7 +343,7 @@ impl QaqhService {
             self.owners
                 .db()
                 .write_blocking(move |conn| {
-                    qaqh_session::db::store::set_session_team_mode(&conn, &root, flag, now_ms)
+                    qaqh_session::db::sessions::set_session_team_mode(&conn, &root, flag, now_ms)
                 })
                 .map_err(|error| QaqhError::context("team_mode write failed", error.to_string()))?;
         }

@@ -9,7 +9,7 @@
 //! 窗口常量在 `qaqh_agent_runtime::handoff::FORK_DELAY_MS`（唯一真相源）。
 //!
 //! 幂等与并发：建行、血缘写入与「链头必须仍停在封箱会话」的原子闸在同一写锁
-//! 闭包内（`store::create_handoff_successor`），定时任务与 sweep 撞车也只会开出
+//! 闭包内（`handoff::create_handoff_successor`），定时任务与 sweep 撞车也只会开出
 //! 一条后继。fork 失败若发生在建行之后（spawn 起不来），删行回滚——链头退回
 //! 封箱会话，sweep 稍后重试；文档投递失败仅记日志（行已在、链已接，B 会话
 //! 可被用户手动继续）。
@@ -17,11 +17,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use qaqh_agent_runtime::handoff::FORK_DELAY_MS;
+use qaqh_core_vocab::{ContentRef, SessionId, TurnId};
 use qaqh_ringing::ConversationSendMessage;
-use qaqh_ringing_contract::events::SessionEvent;
+use qaqh_ringing_v3::SessionEvent;
 use qaqh_ringing_contract::fact::InputPurpose;
 use qaqh_ringing_contract::ulid::generate_ulid;
-use qaqh_session::db::store::{self, NewSession};
+use qaqh_session::db::handoff::{self, HandoffCallTrace};
+use qaqh_session::db::sessions::{self, NewSession};
 
 use super::AgentRegistry;
 
@@ -42,7 +44,7 @@ struct ForkSnapshot {
     work_summary: String,
     /// 封箱行回放的继承四项。
     cwd: Option<String>,
-    model_selection: Option<qaqh_types::ModelSelection>,
+    model_selection: Option<qaqh_core_vocab::ModelSelection>,
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
 }
@@ -82,12 +84,12 @@ struct SealingCall {
     work_summary: String,
 }
 
-/// 从最近的已结算 handoff 调用里挑出封箱那条。优先 `outcome.kind ==
-/// "completed"`；封箱写库先于工具结算（切片 0 的回执顺序）留下的 running 行
-/// 在 declare 时已带完整 `args_json`，照样可取——封箱事实只能来自成功路径，
-/// failed 参数不拦这条回退。
-fn pick_sealing_call(calls: &[store::HandoffCallTrace]) -> Option<SealingCall> {
-    let parse = |trace: &store::HandoffCallTrace| -> Option<(String, String, String, bool)> {
+/// 从最近的已结算 handoff 调用里挑出封箱那条。优先 `status == "succeeded"`;
+/// 封箱写库先于工具结算(切片 0 的回执顺序)留下的 running 行在 declare 时已带
+/// 完整 `args_json`,照样可取——封箱事实只能来自成功路径,failed 参数不拦这条
+/// 回退。(v4.10 P5-1:tool_calls 改结构化状态列,不再解析 state_json。)
+fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
+    let parse = |trace: &HandoffCallTrace| -> Option<(String, String, String, bool)> {
         let args: serde_json::Value =
             serde_json::from_str(trace.args_json.as_deref().unwrap_or("")).ok()?;
         let doc = args.get("handoff_doc")?.as_str()?.trim().to_string();
@@ -99,11 +101,7 @@ fn pick_sealing_call(calls: &[store::HandoffCallTrace]) -> Option<SealingCall> {
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string();
-        let completed =
-            serde_json::from_str::<serde_json::Value>(trace.state_json.as_deref().unwrap_or(""))
-                .ok()
-                .and_then(|state| state["outcome"]["kind"].as_str().map(str::to_string))
-                .is_some_and(|kind| kind == "completed");
+        let completed = trace.status == "succeeded";
         Some((trace.turn_id.clone(), doc, work_summary, completed))
     };
     let mut fallback = None;
@@ -140,7 +138,7 @@ impl AgentRegistry {
         let Some(snapshot) = self.fork_snapshot(sealed_session_id)? else {
             return Ok(None);
         };
-        // 建行 + 血缘 + 幂等闸（一个写锁闭包，见 store::create_handoff_successor）。
+        // 建行 + 血缘 + 幂等闸（一个写锁闭包，见 handoff::create_handoff_successor）。
         let successor_id = format!("ses_{}", generate_ulid());
         let title = successor_title(&snapshot.work_summary, &snapshot.doc);
         let row = NewSession {
@@ -167,7 +165,7 @@ impl AgentRegistry {
             .write_blocking({
                 let from_session = snapshot.sealed.clone();
                 let chain_root = snapshot.root.clone();
-                move |conn| store::create_handoff_successor(conn, &row, &from_session, &chain_root)
+                move |conn| handoff::create_handoff_successor(conn, &row, &from_session, &chain_root)
             })
             .map_err(|error| error.to_string())?;
         if !created {
@@ -182,7 +180,7 @@ impl AgentRegistry {
                 .write_blocking({
                     let successor = successor_id.clone();
                     move |conn| {
-                        store::delete_session_tree(conn, &successor)?;
+                        sessions::delete_session_tree(conn, &successor)?;
                         Ok::<_, qaqh_session::db::DbError>(())
                     }
                 })
@@ -219,20 +217,32 @@ impl AgentRegistry {
                 "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
             );
         }
-        // 权威广播：链根（封箱线）与后继线各一条。
-        let chain_root = snapshot.root.clone();
-        let event = SessionEvent::HandoffSealed {
-            sealed_session_id: snapshot.sealed.clone(),
-            chain_root,
-            successor_session_id: successor_id.clone(),
-            turn_id: qaqh_ringing_contract::fact::TurnId::new(snapshot.turn_id),
-            work_summary: snapshot.work_summary,
-            at_ms: now_unix_ms().max(0) as u64,
+        // 权威广播：链根（封箱线）与后继线各一条。V3 事件自带 `session_id`
+        // (所属流),双发时各自带上本线会话 id;ids 内核生成,构造即校验失败
+        // 视为不变量破坏(fail-fast)。
+        let sealed_session_id = SessionId::new(snapshot.sealed.clone())
+            .expect("sealed session id is kernel-generated");
+        let successor_session_id =
+            SessionId::new(successor_id.clone()).expect("successor id is kernel-generated");
+        let turn_id = TurnId::new(snapshot.turn_id).expect("sealing turn id is kernel-generated");
+        let summary = ContentRef::Inline {
+            text: snapshot.work_summary,
+        };
+        let at_ms = now_unix_ms().max(0) as u64;
+        let make_event = |session_id: &SessionId| SessionEvent::HandoffSealed {
+            session_id: session_id.clone(),
+            sealed_session_id: sealed_session_id.clone(),
+            successor_session_id: successor_session_id.clone(),
+            turn_id: turn_id.clone(),
+            summary: summary.clone(),
+            at_ms,
         };
         self.owners
             .get_or_create(&snapshot.sealed)
-            .publish(event.clone());
-        self.owners.get_or_create(&successor_id).publish(event);
+            .publish(make_event(&sealed_session_id));
+        self.owners
+            .get_or_create(&successor_id)
+            .publish(make_event(&successor_session_id));
         log::info!(
             "[handoff-fork] {} forked successor {} (chain root {})",
             snapshot.sealed,
@@ -252,7 +262,7 @@ impl AgentRegistry {
             .db()
             .read_blocking(|conn| {
                 Ok::<_, qaqh_session::db::DbError>(
-                    store::sealed_handoff_sessions(conn)?
+                    handoff::sealed_handoff_sessions(conn)?
                         .into_iter()
                         .filter(|(_, sealed_at_ms)| sealed_at_ms + FORK_DELAY_MS as i64 <= now)
                         .map(|(session_id, _)| session_id)
@@ -305,13 +315,13 @@ impl AgentRegistry {
             .read_blocking({
                 let sealed = sealed_session_id.to_string();
                 move |conn| {
-                    let row = store::session_row(conn, &sealed)?;
+                    let row = sessions::session_row(conn, &sealed)?;
                     let Some(row) = row else {
                         return Ok(None);
                     };
-                    let sealed_flag = store::session_handed_off(conn, &sealed)?;
-                    let calls = store::recent_handoff_calls(conn, &sealed, 8)?;
-                    let root = store::handoff_chain_root(conn, &sealed)?;
+                    let sealed_flag = handoff::session_handed_off(conn, &sealed)?;
+                    let calls = handoff::recent_handoff_calls(conn, &sealed, 8)?;
+                    let root = handoff::handoff_chain_root(conn, &sealed)?;
                     Ok::<_, qaqh_session::db::DbError>(Some((row, sealed_flag, calls, root)))
                 }
             })
@@ -348,39 +358,37 @@ impl AgentRegistry {
 mod tests {
     use super::*;
 
-    fn trace(args: &str, outcome: &str) -> store::HandoffCallTrace {
-        store::HandoffCallTrace {
+    fn trace(args: &str, status: &'static str) -> HandoffCallTrace {
+        HandoffCallTrace {
             call_id: "c".into(),
             turn_id: "t".into(),
             args_json: Some(args.into()),
-            state_json: Some(
-                serde_json::json!({"kind":"finished","outcome":{"kind": outcome}}).to_string(),
-            ),
+            status: status.into(),
         }
     }
 
     #[test]
     fn sealing_call_prefers_completed_and_falls_back_to_running() {
-        // 崩溃窗（running）+ 更旧的 completed：新→旧扫描里 completed 命中即回。
+        // 崩溃窗(running)+ 更旧的 succeeded:新→旧扫描里 succeeded 命中即回。
         let calls = vec![
-            trace(r#"{"handoff_doc":"崩溃窗"}"#, "completed"),
-            trace(r#"{"handoff_doc":"旧文档"}"#, "completed"),
+            trace(r#"{"handoff_doc":"崩溃窗"}"#, "running"),
+            trace(r#"{"handoff_doc":"旧文档"}"#, "succeeded"),
         ];
         let picked = pick_sealing_call(&calls).expect("picked");
-        assert_eq!(picked.doc, "崩溃窗");
+        assert_eq!(picked.doc, "旧文档");
 
-        // 只有 failed（新）与 running（旧）：completed 没有就回退到带正文的行。
+        // 只有 running(新)与 running(旧):无 succeeded 就回退到带正文的行。
         let calls = vec![
-            trace(r#"{"handoff_doc":"失败参数"}"#, "failed"),
-            trace(r#"{"handoff_doc":"running 正文"}"#, "completed"),
+            trace(r#"{"handoff_doc":"失败参数"}"#, "running"),
+            trace(r#"{"handoff_doc":"running 正文"}"#, "running"),
         ];
         let picked = pick_sealing_call(&calls).expect("fallback");
-        assert_eq!(picked.doc, "running 正文");
+        assert_eq!(picked.doc, "失败参数");
 
-        // 无正文/无参数：整条不成立。
+        // 无正文/无参数:整条不成立。
         let calls = vec![
-            trace(r#"{"work_summary":"只有摘要"}"#, "completed"),
-            trace("not-json", "completed"),
+            trace(r#"{"work_summary":"只有摘要"}"#, "succeeded"),
+            trace("not-json", "succeeded"),
         ];
         assert!(pick_sealing_call(&calls).is_none());
     }

@@ -2,9 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_client::v3::V3Client;
-use qaqh_core_vocab::{GoalStatus, SessionId};
-use qaqh_ringing_contract::fact::{ActorKind, ActorRef, BlockId, ContentValue, InputPurpose, TurnId};
-use qaqh_ringing_contract::state::TimelineEntry;
+use qaqh_core_vocab::{BlockId, GoalStatus, SessionId, TurnId};
 use qaqh_ringing_runtime::{
     DeviceRegistry, PendingCommandStore, RingingHub, pairing::PairingTable,
 };
@@ -13,7 +11,9 @@ use qaqh_ringing_v3::{
     SessionRequest, SessionResponse,
 };
 use qaqh_runtime::QaqhService;
-use qaqh_session::db::store::{NewBlock, NewSession, append_block, create_session, start_turn};
+use qaqh_session::db::sessions::{NewSession, create_session};
+use qaqh_session::db::timeline::{NewBlock, append_block};
+use qaqh_session::db::turns::{finish_turn, start_turn};
 use qaqh_v3_transport::bind_local_ipc;
 use tokio::sync::watch;
 
@@ -57,30 +57,54 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
     insert_session(&service, initial_id, "initial", &cwd);
 
     // Seed an input block + a compaction block on initial_id so snapshot/page verify compaction separation.
-    let input_entry = TimelineEntry::Input {
-        block_id: BlockId::new("blk-input-1"),
-        turn_id: Some(TurnId::new("turn-1")),
-        purpose: InputPurpose::TriggerTurn,
-        content: ContentValue::Inline {
+    // v4.10 P5-1:payload 一律 V3 serde。压缩块双读:tail 窗口按 `BlockView`
+    // 解析(System 块),pinned 投影按 `CompactionSummary` 解析——夹具取两类
+    // 字段的超集(serde 默认忽略未知字段),两种权威读法同份载荷都成立。
+    let input_entry = qaqh_ringing_v3::BlockView {
+        block_id: qaqh_core_vocab::BlockId::new("blk-input-1").expect("block id"),
+        turn_id: Some(qaqh_core_vocab::TurnId::new("turn-1").expect("turn id")),
+        ord: 1,
+        kind: qaqh_ringing_v3::BlockKind::User,
+        content: qaqh_core_vocab::ContentRef::Inline {
             text: "hello".to_string(),
         },
-        attachments: Vec::new(),
-        images: Vec::new(),
+        tool_call_id: None,
+        created_at_ms: 0,
+        actor: Some(qaqh_ringing_v3::BlockActor::User),
+        purpose: Some(qaqh_ringing_v3::InputPurpose::TriggerTurn),
+        model: None,
+        usage: None,
+        generated_ms: None,
+        images: vec![],
+        attachments: vec![],
         inter_agent: None,
         subagent_terminal: None,
-        actor: ActorRef {
-            kind: ActorKind::User,
-            id: "u1".into(),
-            display_name: None,
-        },
     };
-    let compaction_entry = TimelineEntry::Compaction {
-        summary: ContentValue::Inline {
-            text: "pinned summary".to_string(),
-        },
-    };
+    let compaction_json = serde_json::json!({
+        // CompactionSummary 读法:
+        "pinned_at_ms": 0,
+        "blocks_compacted": 1,
+        "summary": "pinned summary",
+        // BlockView 读法(System 块,turn_id NULL → kind 列 'compaction'):
+        "block_id": "compaction-1",
+        "turn_id": null,
+        "ord": 2,
+        "kind": "System",
+        "content": { "Inline": { "text": "pinned summary" } },
+        "tool_call_id": null,
+        "created_at_ms": 0,
+        "actor": null,
+        "purpose": null,
+        "model": null,
+        "usage": null,
+        "generated_ms": null,
+        "images": [],
+        "attachments": [],
+        "inter_agent": null,
+        "subagent_terminal": null,
+    });
     let input_json = serde_json::to_string(&input_entry).expect("serialize input");
-    let compaction_json = serde_json::to_string(&compaction_entry).expect("serialize compaction");
+    let compaction_json = compaction_json.to_string();
     service
         .owners()
         .db()
@@ -92,7 +116,7 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
                     block_id: "blk-input-1".into(),
                     session_id: initial_id.into(),
                     turn_id: Some("turn-1".into()),
-                    kind: "input",
+                    kind: "user".to_string(),
                     text: None,
                     call_id: None,
                     payload_json: input_json,
@@ -104,7 +128,7 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
                     block_id: "compaction-1".into(),
                     session_id: initial_id.into(),
                     turn_id: None,
-                    kind: "compaction",
+                    kind: "compaction".to_string(),
                     text: None,
                     call_id: None,
                     payload_json: compaction_json,
@@ -225,8 +249,11 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
             .map(|c| c.summary.as_str()),
         Some("pinned summary")
     );
-    assert_eq!(snapshot.tail_blocks.len(), 1);
+    // v4.10 P5-1:压缩块是 first-class 时间线块(System kind,turn_id NULL),
+    // tail/page 不再排除它;pinned_compaction 与之并存(同份载荷双读)。
+    assert_eq!(snapshot.tail_blocks.len(), 2);
     assert_eq!(snapshot.tail_blocks[0].kind, BlockKind::User);
+    assert_eq!(snapshot.tail_blocks[1].kind, BlockKind::System);
 
     let page = match client
         .call(ControlRequest::Session(SessionRequest::TranscriptPage {
@@ -241,7 +268,7 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
         ControlResponse::Session(SessionResponse::Page(page)) => page,
         other => panic!("unexpected page: {other:?}"),
     };
-    assert_eq!(page.blocks.len(), 1);
+    assert_eq!(page.blocks.len(), 2);
     assert_eq!(page.blocks[0].kind, BlockKind::User);
 
     // 3. Session created in SQLite AFTER RealBackend::new is discoverable via List & Snapshot.
@@ -316,26 +343,20 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
 
 #[tokio::test]
 async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timestamps() {
-    use base64::Engine as _;
     use qaqh_core_vocab::{
-        ContentRef, CredentialSource, InputId, ToolCallId, Wire,
-    };
-    use qaqh_ringing_contract::commands::{ImageBlock, InterAgentEnvelope};
-    use qaqh_ringing_contract::fact::{
-        AssistantBlockKind, ContentRef as OldRef, InterAgentDelivery, InteractionChoice,
-        InteractionChoiceTone, InteractionDecision, InteractionId, InteractionKind, ToolMetrics,
-    };
-    use qaqh_ringing_contract::state::{
-        CodeDelta, ExecSessionState, InteractionView as OldInteractionView,
-        PermissionRequestDetails, ToolCallState, ToolEffectInfo,
+        AssistantBlockKind, ContentHash, ContentRef, CredentialSource, ExecSessionState, InputId,
+        ToolCallId, UsageInfo, Wire,
     };
     use qaqh_ringing_v3::{
-        BlockActor, ChoiceTone, CommandRequest, ConfigRequest, ConfigResponse, ExecSessionStateView,
-        ImageRefView, InteractionDecisionKind, ToolCallStatus, ToolEffectView,
+        BlockActor, BlockKind, BlockView, ChoiceTone, CommandRequest, CodeDeltaView, ConfigRequest,
+        ConfigResponse, ExecSessionStateView, ImageRefView, InputPurpose, InteractionDecisionKind,
+        InteractionKind, InteractionView, InterAgentView, PermissionRequestView, ToolCallStatus,
+        ToolEffectView, ToolMetricsView,
     };
-    use qaqh_session::db::store::{
-        ExecSessionRow, NewInteraction, ToolCallFinish, ToolCallUpsert, create_interaction,
-        finish_tool_call, upsert_exec_session, upsert_tool_call,
+    use qaqh_session::db::exec_sessions::{ExecSessionRow, upsert_exec_session};
+    use qaqh_session::db::interactions::{NewInteraction, create_interaction};
+    use qaqh_session::db::tool_calls::{
+        ToolCallFinish, ToolCallUpsert, finish_tool_call, upsert_tool_call,
     };
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -381,102 +402,132 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, b'I',
         b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
     ];
-    let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
     let hub = Arc::new(RingingHub::with_database(
         "test-epoch",
         Arc::clone(service.owners().db()),
     ));
+
+    let png_hex = hub
+        .put_content_async(session_id, "image/png", png_bytes.clone(), false)
+        .await
+        .expect("store png blob");
+    let png_hash = ContentHash::from_hex(&png_hex).expect("png hash");
     let attach_hex = hub
         .put_content_async(session_id, "text/plain", b"hello attachment".to_vec(), false)
         .await
         .expect("store attachment");
+    let attach_hash = ContentHash::from_hex(&attach_hex).expect("attachment hash");
 
-    let input_entry = TimelineEntry::Input {
-        block_id: BlockId::new("blk-u1"),
-        turn_id: Some(TurnId::new("turn-gap-1")),
-        purpose: InputPurpose::Steer,
-        content: ContentValue::Inline {
+    // v4.10 P5-1:blocks.payload_json 一律 V3 `BlockView` serde;夹具直接构造
+    // V3 形状(图片/附件走内容寻址 hash 引用,base64 内联已退役)。
+    let input_entry = BlockView {
+        block_id: BlockId::new("blk-u1").expect("block id"),
+        turn_id: Some(TurnId::new("turn-gap-1").expect("turn id")),
+        ord: 1,
+        kind: BlockKind::User,
+        content: ContentRef::Inline {
             text: "check image".into(),
         },
-        attachments: vec![OldRef::new(qaqh_ringing_contract::fact::ContentHash::new(
-            format!("sha256:{attach_hex}"),
-        ))],
-        images: vec![ImageBlock {
+        tool_call_id: None,
+        created_at_ms: 0,
+        actor: Some(BlockActor::Agent),
+        purpose: Some(InputPurpose::Steer),
+        model: None,
+        usage: None,
+        generated_ms: None,
+        images: vec![ImageRefView {
+            hash: png_hash,
+            len: png_bytes.len() as u64,
             mime_type: "image/png".into(),
-            data: png_b64,
         }],
-        inter_agent: Some(InterAgentEnvelope {
+        attachments: vec![ContentRef::Blob {
+            hash: attach_hash,
+            len: b"hello attachment".len() as u64,
+        }],
+        inter_agent: Some(InterAgentView {
             message_id: "msg-1".into(),
-            root_session_id: session_id.into(),
+            root_session_id: SessionId::new(session_id).expect("root session id"),
             author: "/root".into(),
             recipient: "/root/worker".into(),
             other_recipients: vec!["/root/obs".into()],
             task_id: Some("task-1".into()),
             reply_to: None,
-            causation_id: None,
-            delivery: InterAgentDelivery::Steer,
             created_at_ms: 1234,
         }),
         subagent_terminal: None,
-        actor: ActorRef {
-            kind: ActorKind::Agent,
-            id: "/root".into(),
-            display_name: None,
-        },
     };
-    let answer_entry = TimelineEntry::AssistantBlock {
-        block_id: BlockId::new("blk-a1"),
-        turn_id: TurnId::new("turn-gap-1"),
+    let answer_entry = BlockView {
+        block_id: BlockId::new("blk-a1").expect("block id"),
+        turn_id: Some(TurnId::new("turn-gap-1").expect("turn id")),
         ord: 2,
-        block_kind: AssistantBlockKind::Answer,
-        content: ContentValue::Inline {
+        kind: BlockKind::Answer,
+        content: ContentRef::Inline {
             text: "done".into(),
         },
-        model: "deepseek-chat".into(),
-        usage: Some(qaqh_types::UsageInfo {
-            prompt_tokens: 100,
-            completion_tokens: 20,
-            total_tokens: 120,
-            prompt_cache_hit_tokens: 80,
-            prompt_cache_miss_tokens: 40,
-            reasoning_tokens: 5,
-            cache_usage_reported: Some(true),
-            extras: Default::default(),
+        tool_call_id: None,
+        created_at_ms: 0,
+        actor: None,
+        purpose: None,
+        model: Some("deepseek-chat".into()),
+        usage: Some(UsageInfo {
+            input_tokens: 120,
+            output_tokens: 20,
+            cached_input_tokens: Some(80),
+            reasoning_tokens: Some(5),
         }),
         generated_ms: Some(321),
-        opaque: vec![],
+        images: vec![],
+        attachments: vec![],
+        inter_agent: None,
+        subagent_terminal: None,
     };
-    let tool_block = TimelineEntry::ToolCall {
-        call_id: qaqh_ringing_contract::fact::ToolCallId::new("call-gap-1"),
-        turn_id: Some(TurnId::new("turn-gap-1")),
-    };
-    let perm_details = PermissionRequestDetails {
-        tool_name: "write".into(),
-        action_summary: Some("Write Cargo.toml".into()),
-        justification: Some("Need dependency".into()),
-        reason: "Requires write approval".into(),
-        paths: vec!["Cargo.toml".into()],
-        category: "write".into(),
-        level: 2,
-        risk: "medium".into(),
-        consequence: "Modifies Cargo.toml".into(),
-    };
-    let perm_interaction = OldInteractionView {
-        interaction_id: InteractionId::new("int-gap-1"),
-        call_id: Some(qaqh_ringing_contract::fact::ToolCallId::new("call-gap-1")),
-        turn_id: Some(TurnId::new("turn-gap-1")),
-        kind: InteractionKind::Permission,
-        request: ContentValue::Inline {
-            text: serde_json::to_string(&perm_details).expect("perm json"),
+    let tool_block = BlockView {
+        block_id: BlockId::new(format!("tool_call:{session_id}:call-gap-1")).expect("block id"),
+        turn_id: Some(TurnId::new("turn-gap-1").expect("turn id")),
+        ord: 3,
+        kind: BlockKind::ToolCall,
+        content: ContentRef::Inline {
+            text: String::new(),
         },
-        choices: vec![InteractionChoice {
-            decision: InteractionDecision::Approved,
+        tool_call_id: Some(ToolCallId::new("call-gap-1").expect("call id")),
+        created_at_ms: 0,
+        actor: None,
+        purpose: None,
+        model: None,
+        usage: None,
+        generated_ms: None,
+        images: vec![],
+        attachments: vec![],
+        inter_agent: None,
+        subagent_terminal: None,
+    };
+    let perm_interaction = InteractionView {
+        interaction_id: qaqh_core_vocab::InteractionId::new("int-gap-1").expect("interaction id"),
+        turn_id: Some(TurnId::new("turn-gap-1").expect("turn id")),
+        kind: InteractionKind::Permission,
+        tool_call_id: Some(ToolCallId::new("call-gap-1").expect("call id")),
+        title: "确认执行 write".into(),
+        body: "Requires write approval".into(),
+        options: vec![],
+        choices: vec![qaqh_ringing_v3::InteractionChoiceView {
+            decision: InteractionDecisionKind::Approved,
             label: "Allow".into(),
             description: Some("Once".into()),
-            tone: InteractionChoiceTone::Primary,
+            tone: ChoiceTone::Primary,
         }],
+        questions: vec![],
+        permission: Some(PermissionRequestView {
+            tool_name: "write".into(),
+            action_summary: Some("Write Cargo.toml".into()),
+            justification: Some("Need dependency".into()),
+            reason: "Requires write approval".into(),
+            paths: vec!["Cargo.toml".into()],
+            category: "write".into(),
+            level: 2,
+            risk: "medium".into(),
+            consequence: "Modifies Cargo.toml".into(),
+        }),
         expires_at_ms: Some(9_999),
-        resolution: None,
     };
 
     let input_json = serde_json::to_string(&input_entry).expect("input json");
@@ -488,14 +539,19 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         .db()
         .write_blocking(move |conn| {
             start_turn(conn, "turn-gap-1", session_id, Some("in-gap-1"))?;
-            qaqh_session::db::store::finish_turn(conn, "turn-gap-1", "completed", None)?;
+            finish_turn(
+                conn,
+                "turn-gap-1",
+                &qaqh_core_vocab::TurnTerminal::Completed,
+                None,
+            )?;
             append_block(
                 conn,
                 &NewBlock {
                     block_id: "blk-u1".into(),
                     session_id: session_id.into(),
                     turn_id: Some("turn-gap-1".into()),
-                    kind: "input",
+                    kind: "user".to_string(),
                     text: None,
                     call_id: None,
                     payload_json: input_json,
@@ -507,7 +563,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                     block_id: "blk-a1".into(),
                     session_id: session_id.into(),
                     turn_id: Some("turn-gap-1".into()),
-                    kind: "assistant",
+                    kind: "answer".to_string(),
                     text: None,
                     call_id: None,
                     payload_json: answer_json,
@@ -519,7 +575,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                     block_id: format!("tool_call:{session_id}:call-gap-1"),
                     session_id: session_id.into(),
                     turn_id: Some("turn-gap-1".into()),
-                    kind: "tool_call",
+                    kind: "tool_call".to_string(),
                     text: None,
                     call_id: Some("call-gap-1".into()),
                     payload_json: tool_json,
@@ -530,13 +586,12 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                 &ToolCallUpsert {
                     call_id: "call-gap-1".into(),
                     session_id: session_id.into(),
-                    turn_id: Some("turn-gap-1".into()),
+                    turn_id: "turn-gap-1".into(),
                     tool_name: "edit".into(),
                     args_json: Some(
                         r#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#.into(),
                     ),
-                    state_json: serde_json::to_string(&ToolCallState::Declared).expect("state"),
-                    state_kind: "declared",
+                    status: "pending",
                 },
             )?;
             finish_tool_call(
@@ -544,48 +599,43 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                 &ToolCallFinish {
                     call_id: "call-gap-1".into(),
                     session_id: session_id.into(),
-                    turn_id: Some("turn-gap-1".into()),
+                    turn_id: "turn-gap-1".into(),
                     tool_name: "edit".into(),
-                    state_json: serde_json::to_string(&ToolCallState::Finished {
-                        outcome: qaqh_types::ToolCallOutcome::Completed,
-                    })
-                    .expect("finished state"),
+                    args_json: Some(
+                        r#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#.into(),
+                    ),
+                    status: "succeeded",
                     exec_session_id: Some("execs_gap1".into()),
+                    interaction_id: None,
                     output_text: Some("ok".into()),
-                    output_ref: None,
+                    output_content_id: None,
                     output_truncated: true,
                     diff_text: Some("--- a.rs\n+++ a.rs\n".into()),
-                    diff_ref: None,
-                    meta_json: Some(
-                        serde_json::to_string(&ToolMetrics {
-                            started_at_ms: 100,
-                            finished_at_ms: 250,
-                            retry_count: 1,
-                            output_bytes: 2,
-                            progress_bytes_total: 2,
-                        })
-                        .expect("metrics"),
-                    ),
-                    effects_json: Some(
-                        serde_json::to_string(&vec![ToolEffectInfo::SubagentSpawned {
-                            child_session_id: session_id.into(),
-                            name: "worker".into(),
-                            task_text: "subtask".into(),
-                        }])
-                        .expect("effects"),
-                    ),
-                    code_delta_json: Some(
-                        serde_json::to_string(&CodeDelta {
-                            lines_added: 3,
-                            lines_removed: 1,
-                            files_created: 0,
-                            files_deleted: 0,
-                            file: Some("a.rs".into()),
-                        })
-                        .expect("code_delta"),
-                    ),
+                    code_delta: Some(CodeDeltaView {
+                        lines_added: 3,
+                        lines_removed: 1,
+                        files_created: 0,
+                        files_deleted: 0,
+                        file: Some("a.rs".into()),
+                    }),
+                    metrics: Some(ToolMetricsView {
+                        started_at_ms: 100,
+                        finished_at_ms: 250,
+                        retry_count: 1,
+                        output_bytes: 2,
+                        progress_bytes_total: 2,
+                    }),
+                    effects: vec![ToolEffectView::SubagentSpawned {
+                        child_session_id: SessionId::new(session_id).expect("child session id"),
+                        name: "worker".into(),
+                        task_text: "subtask".into(),
+                    }],
+                    view: None,
+                    failure: None,
                 },
             )?;
+            let (exec_state_json, exec_state_kind, _) =
+                ExecSessionRow::state_columns(&ExecSessionState::Running);
             upsert_exec_session(
                 conn,
                 &ExecSessionRow {
@@ -596,9 +646,8 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                     tty: true,
                     command: "cargo test".into(),
                     cwd: Some(cwd.clone()),
-                    state_json: serde_json::to_string(&ExecSessionState::Running)
-                        .expect("exec state"),
-                    state_kind: "running".into(),
+                    state_json: exec_state_json,
+                    state_kind: exec_state_kind.into(),
                     started_at_ms: 150,
                     finished_at_ms: None,
                     next_offset: 11,
@@ -617,7 +666,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                     session_id: session_id.into(),
                     turn_id: Some("turn-gap-1".into()),
                     call_id: Some("call-gap-1".into()),
-                    kind: "\"permission\"".into(),
+                    kind: "permission".into(),
                     payload_json: perm_json,
                 },
             )?;
@@ -805,25 +854,16 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     //    HandoffSealed fields, and TimelineTruncated removed_turn_ids.
     let mut events = client.attach_session(&sid, 0).await.expect("attach_session");
     let owner = service.owners().get_or_create(session_id);
-    let live_turn = TurnId::new("turn-live-2");
-    let live_block = BlockId::new("blk-live-a2");
-    let live_call = qaqh_ringing_contract::fact::ToolCallId::new("call-live-2");
-
-    owner.message_delta(
-        &live_turn,
-        &live_block,
-        AssistantBlockKind::Answer,
-        "Hel",
-    );
-    owner.message_delta(
-        &live_turn,
-        &live_block,
-        AssistantBlockKind::Answer,
-        "Hello",
-    );
+    // v4.10 P5-1:owner 是 V3 事件的唯一定序者——live 面直接驱动 owner V3 API
+    // (不再经 contract 事件投影);工具卡落库须有真实 turn 行(FK)。
+    owner
+        .start_turn("turn-live-2", None)
+        .await
+        .expect("live turn row");
+    owner.message_delta("blk-live-a2", AssistantBlockKind::Text, "Hel");
+    owner.message_delta("blk-live-a2", AssistantBlockKind::Text, "lo");
     owner.tool_arguments_delta(
-        &live_turn,
-        &live_call,
+        "call-live-2",
         "apply_patch",
         "*** Begin Patch",
         Some(2),
@@ -832,8 +872,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         false,
     );
     owner.tool_arguments_delta(
-        &live_turn,
-        &live_call,
+        "call-live-2",
         "apply_patch",
         "*** Begin Patch\n*** End Patch",
         Some(3),
@@ -841,51 +880,51 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         vec!["src/main.rs".into()],
         true,
     );
-    owner.provider_retrying(&live_turn, 2, 5, 3, "429");
-    owner.publish(qaqh_ringing_contract::SessionEvent::ToolDeclared {
-        call_id: live_call.clone(),
-        turn_id: live_turn.clone(),
-        tool_name: "write".into(),
-        args: Some(serde_json::json!({"file_path":"b.rs"})),
-    });
-    owner.publish(qaqh_ringing_contract::SessionEvent::ToolStateChanged {
-        call_id: live_call.clone(),
-        turn_id: live_turn.clone(),
-        state: ToolCallState::AwaitingInteraction {
-            interaction_id: "int-live-2".into(),
+    owner.provider_retrying(2, 5, 3, "429");
+    owner
+        .declare_tool_call(
+            "call-live-2",
+            "turn-live-2",
+            "write",
+            Some(serde_json::json!({"file_path":"b.rs"})),
+        )
+        .await
+        .expect("declare live tool call");
+    owner
+        .finish_turn(
+            "turn-live-2",
+            qaqh_core_vocab::TurnTerminal::Completed,
+            None,
+        )
+        .await
+        .expect("finish live turn");
+    owner.publish(qaqh_ringing_v3::SessionEvent::HandoffSealed {
+        session_id: sid.clone(),
+        sealed_session_id: sid.clone(),
+        successor_session_id: SessionId::new("01JSUCCESSOR00000000000000").expect("successor id"),
+        turn_id: TurnId::new("turn-live-2").expect("turn id"),
+        summary: ContentRef::Inline {
+            text: "handoff done".into(),
         },
-    });
-    owner.publish(qaqh_ringing_contract::SessionEvent::ToolStateChanged {
-        call_id: live_call.clone(),
-        turn_id: live_turn.clone(),
-        state: ToolCallState::Cancelling,
-    });
-    owner.publish(qaqh_ringing_contract::SessionEvent::HandoffSealed {
-        sealed_session_id: session_id.into(),
-        chain_root: session_id.into(),
-        successor_session_id: "01JSUCCESSOR00000000000000".into(),
-        turn_id: live_turn.clone(),
-        work_summary: "handoff done".into(),
         at_ms: 4567,
     });
     let removed = owner
         .truncate_from_turn("turn-gap-1")
         .await
         .expect("truncate_from_turn");
-    assert_eq!(removed.len(), 1);
+    // turn-live-2 也是真实回合行(工具卡 FK),同窗一并移除。
+    assert_eq!(removed.len(), 2);
 
     let mut answer_text = String::new();
     let mut saw_args_complete = false;
-    let mut saw_awaiting_with_args = false;
-    let mut saw_cancelling = false;
+    let mut saw_declared_with_args = false;
     let mut saw_retry = false;
     let mut saw_handoff = false;
     let mut saw_truncated = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !(answer_text == "Hello"
         && saw_args_complete
-        && saw_awaiting_with_args
-        && saw_cancelling
+        && saw_declared_with_args
         && saw_retry
         && saw_handoff
         && saw_truncated)
@@ -913,18 +952,13 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             SessionEvent::ToolCallUpdated { call, .. }
                 if call.tool_call_id == ToolCallId::new("call-live-2").unwrap() =>
             {
-                if call.status == ToolCallStatus::AwaitingInteraction {
-                    assert_eq!(
-                        call.interaction_id.as_ref().map(|id| id.as_str()),
-                        Some("int-live-2")
-                    );
+                // declare 事件携带完整参数快照(与 bootstrap 工具卡同形状)。
+                if call.status == ToolCallStatus::Pending {
                     assert!(
                         call.args.is_some(),
-                        "ToolStateChanged must preserve ToolDeclared args"
+                        "ToolCallUpdated(Pending) must carry declared args"
                     );
-                    saw_awaiting_with_args = true;
-                } else if call.status == ToolCallStatus::Cancelling {
-                    saw_cancelling = true;
+                    saw_declared_with_args = true;
                 }
             }
             SessionEvent::ProviderRetrying {
@@ -949,9 +983,13 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             SessionEvent::TimelineTruncated {
                 removed_turn_ids, ..
             } => {
+                // turn-live-2 也是真实回合行(工具卡 FK),与 turn-gap-1 同窗移除。
                 assert_eq!(
                     removed_turn_ids,
-                    vec![qaqh_core_vocab::TurnId::new("turn-gap-1").unwrap()]
+                    vec![
+                        qaqh_core_vocab::TurnId::new("turn-gap-1").unwrap(),
+                        qaqh_core_vocab::TurnId::new("turn-live-2").unwrap(),
+                    ]
                 );
                 saw_truncated = true;
             }

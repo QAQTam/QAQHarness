@@ -98,7 +98,7 @@ impl AgentRegistry {
             .iter()
             .filter_map(|(session_id, instance)| {
                 let loop_ = &instance.loop_;
-                (loop_.activity_state() == qaqh_ringing_contract::fact::ActivityState::Idle
+                (loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
                     && loop_.idle_secs() >= idle_secs)
                     .then(|| session_id.clone())
             })
@@ -165,10 +165,11 @@ impl AgentRegistry {
         notice: qaqh_agent_runtime::session_loop::TurnTerminalNotice,
     ) {
         use qaqh_ringing::ConversationSendMessage;
+        use qaqh_core_vocab::TurnTerminal;
         use qaqh_ringing_contract::commands::{
             InterAgentEnvelope, SubagentTerminalKind, SubagentTerminalNotification,
         };
-        use qaqh_ringing_contract::fact::{InputPurpose, InterAgentDelivery, TurnTerminal};
+        use qaqh_ringing_contract::fact::{InputPurpose, InterAgentDelivery};
 
         // ADR-0015：goal 记账/续跑先于 inter-agent 判定——用户触发的回合也要记账。
         self.route_goal_terminal(&notice);
@@ -198,8 +199,12 @@ impl AgentRegistry {
 
         let (kind, state_tag, exit) = match notice.terminal {
             TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
-            TurnTerminal::Cancelled => (SubagentTerminalKind::Cancelled, "cancelled", 0),
-            TurnTerminal::Failed => (SubagentTerminalKind::Failed, "error", 1),
+            // Interrupted(守护进程重启/执行丢失)不是子代理自身的结论,与
+            // Cancelled 同律:不注入正文,防复活父会话。
+            TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
+                (SubagentTerminalKind::Cancelled, "cancelled", 0)
+            }
+            TurnTerminal::Failed { .. } => (SubagentTerminalKind::Failed, "error", 1),
         };
         let name = child.role.clone().unwrap_or_else(|| {
             child

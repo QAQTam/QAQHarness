@@ -31,9 +31,9 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
         .owners()
         .db()
         .write_blocking(move |conn| {
-            qaqh_session::db::store::create_session(
+            qaqh_session::db::sessions::create_session(
                 conn,
-                &qaqh_session::db::store::NewSession {
+                &qaqh_session::db::sessions::NewSession {
                     session_id: session_id.to_string(),
                     parent_session_id: None,
                     title: "real backend".to_string(),

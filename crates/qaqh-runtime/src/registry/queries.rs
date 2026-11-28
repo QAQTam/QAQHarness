@@ -207,7 +207,7 @@ impl AgentRegistry {
                 .db()
                 .read_blocking({
                     let target = target.to_string();
-                    move |conn| qaqh_session::db::store::session_exists(conn, &target)
+                    move |conn| qaqh_session::db::sessions::session_exists(conn, &target)
                 })
                 .map_err(QaqhError::message)?;
             if exists {
@@ -329,13 +329,13 @@ impl AgentRegistry {
             qaqh_ringing_contract::SessionActivityState::WaitingUser
         } else {
             match loop_.activity_state() {
-                qaqh_ringing_contract::fact::ActivityState::Running => {
+                qaqh_core_vocab::ActivityState::Running => {
                     qaqh_ringing_contract::SessionActivityState::Running
                 }
-                qaqh_ringing_contract::fact::ActivityState::WaitingUser => {
+                qaqh_core_vocab::ActivityState::WaitingUser => {
                     qaqh_ringing_contract::SessionActivityState::WaitingUser
                 }
-                qaqh_ringing_contract::fact::ActivityState::Cancelling => {
+                qaqh_core_vocab::ActivityState::Cancelling => {
                     qaqh_ringing_contract::SessionActivityState::Cancelling
                 }
                 _ => qaqh_ringing_contract::SessionActivityState::Idle,

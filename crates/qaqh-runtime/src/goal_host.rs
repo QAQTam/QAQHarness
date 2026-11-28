@@ -5,11 +5,28 @@
 //! (`goal.set/get/clear`)在 `service::handlers::goal`;本模块是模型面
 //! (create 只创建、update 只迁状态),两者共用 DB 权威与事件/续跑出口。
 
-use qaqh_ringing_contract::state::{GoalStatus, GoalView};
-use qaqh_session::db::goals::{self, GoalUpdate};
+use qaqh_core_vocab::GoalStatus;
+use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
+use qaqh_subagent::goal::GoalView;
 
 use crate::service::QaqhService;
 use crate::service::handlers::goal::{goals_config, publish_goal};
+
+/// goal 行 → 模型工具面读模型(P5-1:`qaqh_subagent::goal::GoalView` 已本地化,
+/// `session_id` 保持 String;DB 行同形,逐字段搬运)。
+fn host_view(row: &GoalRow) -> GoalView {
+    GoalView {
+        goal_id: row.goal_id.clone(),
+        session_id: row.session_id.clone(),
+        objective: row.objective.clone(),
+        status: row.status,
+        token_budget: row.token_budget,
+        tokens_used: row.tokens_used,
+        time_used_ms: row.time_used_ms,
+        created_at_ms: row.created_at_ms,
+        updated_at_ms: row.updated_at_ms,
+    }
+}
 
 impl qaqh_subagent::goal::GoalHost for QaqhService {
     fn create_goal(
@@ -47,7 +64,7 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
             .db()
             .read_blocking({
                 let session_id = session_id.to_string();
-                move |conn| qaqh_session::db::store::handoff_chain_root(conn, &session_id)
+                move |conn| qaqh_session::db::handoff::handoff_chain_root(conn, &session_id)
             })
             .map_err(|error| error.to_string())?;
         let objective = objective.to_string();
@@ -58,12 +75,11 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
                 goals::create_goal(conn, &session, &goal_id, &objective, budget)
             })
             .map_err(|error| error.to_string())?;
-        let view = goals::goal_view(&row);
-        publish_goal(self, session_id, Some(view.clone()));
+        publish_goal(self, session_id, Some(goals::goal_view(&row)));
         self.registry()
             .map_err(|error| error.to_string())?
             .continue_goal_if_idle(session_id);
-        Ok(view)
+        Ok(host_view(&row))
     }
 
     fn update_goal_status(&self, session_id: &str, status: GoalStatus) -> Result<GoalView, String> {
@@ -91,14 +107,13 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
             })
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("session {session_id} goal changed concurrently"))?;
-        let view = goals::goal_view(&row);
-        publish_goal(self, session_id, Some(view.clone()));
+        publish_goal(self, session_id, Some(goals::goal_view(&row)));
         if row.status == GoalStatus::Active {
             self.registry()
                 .map_err(|error| error.to_string())?
                 .continue_goal_if_idle(session_id);
         }
-        Ok(view)
+        Ok(host_view(&row))
     }
 
     fn get_goal(&self, session_id: &str) -> Result<Option<GoalView>, String> {
@@ -110,6 +125,6 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
                 move |conn| goals::resolve_goal(conn, &session_id)
             })
             .map_err(|error| error.to_string())?;
-        Ok(row.as_ref().map(goals::goal_view))
+        Ok(row.as_ref().map(host_view))
     }
 }

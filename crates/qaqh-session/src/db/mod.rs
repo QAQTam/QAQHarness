@@ -3,6 +3,11 @@
 //! 职责边界(架构报告一 §7):单库 + WAL;所有写操作进入串行写入执行器;
 //! 读查询使用短连接直查业务表。不在数据库外重建提交协议、摘要链或恢复框架;
 //! 失败直接返回数据库错误,不静默回退。
+//!
+//! v4.10 P5-1 领域拓扑(spec §1.3):schema / sessions / handoff / turns /
+//! timeline / fork / tool_calls / exec_sessions / interactions / contents /
+//! view;devices / goals / maintenance / quota / read_pool / receipts / team /
+//! todos / workspace 沿既有领域保留。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -10,22 +15,37 @@ use std::sync::{Arc, mpsc};
 use rusqlite::{Connection, OpenFlags};
 use tokio::sync::oneshot;
 
-pub mod devices;
-pub mod goals;
-/// v4.5.1 任务2/3:WAL 封顶、空间回收与撤回孤儿 BLOB 清理(独立子模块)。
-pub(crate) mod maintenance;
+pub mod contents;
+pub mod exec_sessions;
+pub mod fork;
+pub mod handoff;
+pub mod interactions;
+pub mod maintenance;
+pub mod projection;
 pub mod quota;
-/// v4.5.1 任务4:有界只读连接池(独立子模块,替代单把 `Mutex<Connection>`)。
-mod read_pool;
+pub mod read_pool;
 pub mod receipts;
 pub mod schema;
-pub mod store;
+pub mod sessions;
 pub mod team;
+pub mod timeline;
+pub mod tool_calls;
 pub mod todos;
+pub mod turns;
+pub mod util;
 pub mod view;
 #[cfg(test)]
 mod view_tests;
 pub mod workspace;
+pub mod devices;
+pub mod goals;
+
+/// v4.10 P5-1:结构化工具状态 + V3 视图 BLOB 的统一查询面
+/// (`store::` 旧聚合门面随 2,462 行 store.rs 一并废除)。
+pub use contents::{
+    bare_content_id, canonical_content_ref, copy_session_content, get_session_content,
+    put_session_content, session_content_owners,
+};
 
 /// SQLite ≥ 3.51.3 包含官方 WAL-reset 修复,低于该版本直接拒绝启动。
 const MIN_SQLITE_VERSION: (u32, u32, u32) = (3, 51, 3);
@@ -53,12 +73,10 @@ pub enum DbError {
         found: String,
         required: (u32, u32, u32),
     },
-    #[error("schema version {found} is newer than supported {supported}")]
-    SchemaTooNew { found: u32, supported: u32 },
-    #[error(
-        "schema version {found} is older than supported {supported}; delete the database to recreate it"
-    )]
-    SchemaTooOld { found: u32, supported: u32 },
+    #[error("schema version {found} is not supported (expected {expected}); delete the database to recreate it")]
+    UnsupportedSchema { found: u32, expected: u32 },
+    #[error("timeline cursor is stale: expected epoch {expected}, found {found}")]
+    StaleCursor { expected: u64, found: u64 },
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]

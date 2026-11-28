@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use qaqh_process_tools::exec_session::ExecSessionResult;
-use qaqh_ringing_contract::fact::ToolCallOutcome;
+use qaqh_types::ToolCallOutcome;
 use qaqh_session::owner::ToolLifecycle;
 
 /// 模型面单 exec 会话累计直灌预算（字节，**硬编码**）。
@@ -389,7 +389,7 @@ fn read_log_tail(path: &Path, max_chars: usize) -> std::io::Result<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_contract::fact::ToolCancellationReason;
+    use qaqh_types::ToolCancellationReason;
     use qaqh_types::ExecSessionId;
 
     fn frame(text: &str) -> ExecSessionResult {

@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use qaqh_ringing_contract::fact::{ContentValue, ToolCallId, TurnId};
-use qaqh_ringing_contract::state::{TimelineEntry, ToolImageRef};
+use qaqh_core_vocab::{BlockId, ContentRef, ToolCallId, TurnId};
+use qaqh_ringing_v3::{BlockKind, BlockView, ImageRefView};
 use qaqh_types::{Message, UsageInfo};
 use tokio::sync::watch;
 
@@ -21,7 +21,39 @@ use crate::session_loop::{LoopError, SessionLoop, is_control_plane_tool, tool_re
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
 use crate::tool_job::{ToolAdmission, ToolRequest};
 
-type DispatchResult = Result<(bool, String, Vec<ToolImageRef>), LoopError>;
+type DispatchResult = Result<(bool, String, Vec<ImageRefView>), LoopError>;
+
+/// 工具结果块构造单点：V3 `BlockView` 的 `ToolResult` 变体,`ord=0` 由 owner
+/// 落库回填;图片随块携带内容寻址引用。
+pub(crate) fn tool_result_block(
+    call_id: &str,
+    turn: &TurnId,
+    text: String,
+    images: Vec<ImageRefView>,
+) -> BlockView {
+    BlockView {
+        block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
+            .expect("block id is kernel-generated ulid text"),
+        turn_id: Some(turn.clone()),
+        ord: 0,
+        kind: BlockKind::ToolResult,
+        content: ContentRef::Inline { text },
+        tool_call_id: Some(
+            ToolCallId::new(call_id.to_string())
+                .expect("tool call id is caller-supplied non-empty text"),
+        ),
+        created_at_ms: qaqh_session::db::util::now_ms().max(0) as u64,
+        actor: None,
+        purpose: None,
+        model: None,
+        usage: None,
+        generated_ms: None,
+        images,
+        attachments: Vec::new(),
+        inter_agent: None,
+        subagent_terminal: None,
+    }
+}
 
 impl SessionLoop {
     /// 执行一轮助手消息声明的全部工具调用；返回 `None` 表示持久化失败需 `break 'rounds`。
@@ -70,12 +102,7 @@ impl SessionLoop {
                 let text = self.append_context_footer(skip_text);
                 if let Err(error) = self
                     .owner
-                    .append_block(TimelineEntry::ToolResult {
-                        call_id: ToolCallId::new(call_id),
-                        turn_id: Some(turn.clone()),
-                        content: ContentValue::Inline { text: text.clone() },
-                        images: Vec::new(),
-                    })
+                    .append_block(tool_result_block(call_id, turn, text.clone(), Vec::new()))
                     .await
                 {
                     let message = error.to_string();
@@ -336,12 +363,7 @@ impl SessionLoop {
         };
         if let Err(error) = self
             .owner
-            .append_block(TimelineEntry::ToolResult {
-                call_id: ToolCallId::new(call_id.clone()),
-                turn_id: Some(turn.clone()),
-                content: ContentValue::Inline { text: text.clone() },
-                images: image_refs.clone(),
-            })
+            .append_block(tool_result_block(call_id, turn, text.clone(), image_refs.clone()))
             .await
         {
             let message = error.to_string();
@@ -367,8 +389,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use qaqh_ringing_contract::fact::TurnId;
-    use qaqh_session::db::store;
+    use qaqh_core_vocab::TurnId;
+    use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
     use qaqh_tool_core::permission::ToolCategory;
     use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
@@ -485,7 +507,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).unwrap());
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: session_id.into(),
                 parent_session_id: None,
                 title: "batch".into(),
@@ -524,9 +546,9 @@ mod tests {
         );
         let spec = ProviderRequestSpec::new(provider, 1024);
         let loop_ = SessionLoop::new(session_id, Arc::clone(&owner), port, spec, dir.path().to_path_buf());
-        let turn = TurnId::new("T-BATCH");
+        let turn = TurnId::new("T-BATCH").expect("batch test turn id is static text");
         owner
-            .start_turn(turn.as_ref(), Some("IN-BATCH".into()))
+            .start_turn(turn.as_str(), Some("IN-BATCH".into()))
             .await
             .unwrap();
         (loop_, dir, owners, turn)

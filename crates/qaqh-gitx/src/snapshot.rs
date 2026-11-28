@@ -1,11 +1,11 @@
 //! `GitSnapshot` 读模型构造（ADR-0041 决策 7 的 wire 面）。
 //!
-//! 类型来自 `qaqh-ringing-contract::gitx`——前端与 daemon 的唯一契约来源；
-//! 本模块只负责把 git CLI 的结果翻译成契约形状。
+//! 类型取自 `qaqh-core-vocab`（v4.10 P5-1 依赖清零后的最小消费面词表）；
+//! 本模块只负责把 git CLI 的结果翻译成读模型形状。
 
 use std::path::Path;
 
-use qaqh_ringing_contract::{GitSnapshot, GITX_SCHEMA};
+use qaqh_core_vocab::GitSnapshot;
 
 use crate::error::Result;
 use crate::git;
@@ -19,7 +19,6 @@ pub fn build(source_root: &Path) -> Result<GitSnapshot> {
     let detached = branch.is_none() && head_sha.is_some();
     let dirty = git::is_dirty(source_root)?;
     Ok(GitSnapshot {
-        schema: GITX_SCHEMA.to_string(),
         source_root: source_root.to_string_lossy().into_owned(),
         branch,
         head_sha,

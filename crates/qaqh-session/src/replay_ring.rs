@@ -1,10 +1,11 @@
-//! 会话事件有界回放尾：用于重连断线追帧与防止高频大帧撑爆内存。
+//! 会话事件有界回放尾:用于重连断线追帧与防止高频大帧撑爆内存。
+//!
+//! v4.10 P5-1:帧类型为 `qaqh_ringing_v3::SessionEventFrame`,零旧契约依赖。
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use qaqh_ringing_contract::events::{SessionEvent, SessionEventFrame};
-use qaqh_ringing_contract::fact::ContentValue;
+use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
 
 use crate::owner::EVENT_CHANNEL_CAPACITY;
 
@@ -38,33 +39,22 @@ fn frame_footprint(frame: &SessionEventFrame) -> usize {
 fn event_heap_bytes(event: &SessionEvent) -> usize {
     match event {
         SessionEvent::ToolOutputDelta { text, .. }
-        | SessionEvent::ToolArgumentsDelta { text, .. }
-        | SessionEvent::MessageDelta { text, .. }
-        | SessionEvent::ExecSessionOutputDelta { text, .. } => text.len(),
-        SessionEvent::ToolFinished { output, diff, .. } => {
-            let content_size = |value: &Option<ContentValue>| {
-                value
-                    .as_ref()
-                    .map(|value| match value {
-                        ContentValue::Inline { text } => text.len(),
-                        ContentValue::Ref { .. } => 64,
-                        ContentValue::Unavailable(_) => 8,
-                    })
-                    .unwrap_or_default()
-            };
-            content_size(output) + content_size(diff)
-        }
-        SessionEvent::ExecSessionStarted { session }
-        | SessionEvent::ExecSessionStateChanged { session }
-        | SessionEvent::ExecSessionFinished { session } => session.output_preview.len(),
-        SessionEvent::TimelineAppended { entry } => serde_json::to_string(entry)
+        | SessionEvent::ToolArgumentsDelta { delta: text, .. }
+        | SessionEvent::AnswerDelta { text, .. }
+        | SessionEvent::ReasoningDelta { text, .. }
+        | SessionEvent::ExecOutputDelta { text, .. } => text.len(),
+        SessionEvent::ToolCallUpdated { call, .. } => serde_json::to_string(call)
+            .map(|json| json.len())
+            .unwrap_or_default(),
+        SessionEvent::ExecSessionUpdated { exec, .. } => exec.output_preview.len(),
+        SessionEvent::TimelineAppended { block, .. } => serde_json::to_string(block)
             .map(|json| json.len())
             .unwrap_or_default(),
         SessionEvent::TimelineTruncated {
             removed_turn_ids, ..
         } => removed_turn_ids
             .iter()
-            .map(|turn| turn.as_ref().len())
+            .map(|turn| turn.as_str().len())
             .sum(),
         _ => 0,
     }
@@ -89,9 +79,8 @@ impl ReplayRing {
         }
     }
 
-    /// `after_seq` = 客户端游标(exclusive 语义,同契约文档 SessionEventFrame
-    /// 头注:「跳过 `seq < state.seq`,处理 `seq >= state.seq`」)。
-    /// `None` = 无游标 live 直推(不回放既有帧)。
+    /// `after_seq` = 客户端游标(exclusive 语义):「跳过 `seq < 游标`,
+    /// 处理 `seq >= 游标`」。`None` = 无游标 live 直推(不回放既有帧)。
     pub(crate) fn slice_after(&self, after_seq: Option<u64>) -> ReplaySlice {
         let ring = self
             .state
@@ -112,7 +101,7 @@ impl ReplayRing {
                 gap: false,
             };
         };
-        if head.seq > after {
+        if head.meta.seq > after {
             // 游标与环首之间的事件已被淘汰——回放尾兜不住,回到快照 resync。
             return ReplaySlice {
                 frames: Vec::new(),
@@ -123,11 +112,11 @@ impl ReplayRing {
         let frames: Vec<SessionEventFrame> = ring
             .frames
             .iter()
-            .filter(|frame| frame.seq >= after)
+            .filter(|frame| frame.meta.seq >= after)
             .cloned()
             .collect();
-        let watermark = frames.last().map(|frame| frame.seq);
-        debug_assert!(watermark.is_none_or(|last| last == back.seq));
+        let watermark = frames.last().map(|frame| frame.meta.seq);
+        debug_assert!(watermark.is_none_or(|last| last == back.meta.seq));
         ReplaySlice {
             frames,
             watermark,
@@ -144,8 +133,9 @@ pub struct ReplaySlice {
     pub gap: bool,
 }
 
-/// 读面原子 attach 结果:receiver 已先于环读取建立,补发与 live 无缝且无重。
-pub struct OwnerAttach {
+/// 读面原子 attach 结果(spec §1.3 冻结名):receiver 已先于环读取建立,
+/// 补发与 live 无缝且无重。
+pub struct AttachResult {
     pub replay: ReplaySlice,
     pub receiver: tokio::sync::broadcast::Receiver<SessionEventFrame>,
 }

@@ -21,8 +21,28 @@ impl std::fmt::Debug for OwnerExecPublisher {
 }
 
 impl ExecSessionPublisher for OwnerExecPublisher {
-    fn upsert(&self, view: qaqh_ringing_contract::state::ExecSessionView) {
-        self.lifecycle.exec_session_upsert(view);
+    fn upsert(&self, view: qaqh_process_tools::exec_session::manager::ExecSessionView) {
+        // vocab `ExecSessionState` 一比一透传;owner 泵内落库并广播
+        // `ExecSessionUpdated`(V3 单事件表达)。
+        self.lifecycle
+            .exec_session_upsert(qaqh_session::owner::ExecSessionUpsert {
+                exec_session_id: view.id.clone(),
+                owner_session_id: view.owner_session_id.clone(),
+                origin_turn_id: view.origin_turn_id.clone(),
+                origin_call_id: view.origin_call_id.clone(),
+                tty: view.tty,
+                command: view.command.clone(),
+                cwd: view.cwd.clone(),
+                state: view.state.clone(),
+                started_at_ms: view.started_at_ms,
+                finished_at_ms: view.finished_at_ms,
+                next_offset: view.next_offset,
+                output_complete: view.output_complete,
+                output_preview: view.output_preview.clone(),
+                preview_start_offset: view.preview_start_offset,
+                capture_omitted_bytes: view.capture_omitted_bytes,
+                stream_dropped_bytes: view.stream_dropped_bytes,
+            });
     }
 
     fn output(
@@ -30,16 +50,18 @@ impl ExecSessionPublisher for OwnerExecPublisher {
         exec_session_id: &qaqh_types::ExecSessionId,
         start_offset: u64,
         end_offset: u64,
-        source: qaqh_ringing_contract::events::ExecOutputSource,
+        source: qaqh_core_vocab::ExecOutputSource,
         text: String,
         watermark: &ExecOutputWatermark,
         stream_dropped_bytes: u64,
     ) {
+        // V3 `ExecOutputDelta` 无流别字段(PTY 合流归 Stdout 的映射在
+        // process-tools 单点完成);采集端已按到达序定序。
+        let _ = source;
         self.lifecycle.exec_session_output(
             exec_session_id.as_str(),
             start_offset,
             end_offset,
-            source,
             text,
             watermark.next_offset,
             Arc::clone(&watermark.preview),
@@ -51,19 +73,17 @@ impl ExecSessionPublisher for OwnerExecPublisher {
 
     fn finish(
         &self,
-        view: qaqh_ringing_contract::state::ExecSessionView,
+        view: qaqh_process_tools::exec_session::manager::ExecSessionView,
         transcript: String,
         truncated: bool,
     ) {
-        let state_json =
-            serde_json::to_string(&view.state).expect("execution session state is serializable");
         self.lifecycle
             .exec_session_finished(qaqh_session::owner::ExecSessionSettlement {
                 exec_session_id: view.id.as_str().to_string(),
-                state_json,
+                state: view.state.clone(),
                 finished_at_ms: view
                     .finished_at_ms
-                    .unwrap_or_else(qaqh_session::db::store::now_ms),
+                    .unwrap_or_else(qaqh_session::db::util::now_ms),
                 output_complete: view.output_complete,
                 output_content_id: None,
                 output_text: (!transcript.is_empty()).then_some(transcript),

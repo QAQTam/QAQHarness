@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use qaqh_ringing_contract::{GitFileStatus, GitStatusSnapshot, GitUnpushedCommit, GITX_SCHEMA};
+use qaqh_core_vocab::GitFileStatus;
+
+use crate::wire::{GITX_SCHEMA, GitStatusSnapshot, GitUnpushedCommit};
 
 use crate::error::Result;
 use crate::git;

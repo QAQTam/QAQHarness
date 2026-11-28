@@ -59,18 +59,20 @@ pub(super) async fn team(
         );
     }
     let mut unread_messages = Vec::with_capacity(envelopes.len());
-    for envelope in envelopes {
-        let author = InterAgentActor::from_signature(&envelope.author)
+    for view in envelopes {
+        let author = InterAgentActor::from_signature(&view.author)
             .ok_or_else(|| internal("corrupt inter-agent author"))?;
-        let recipient = InterAgentActor::from_signature(&envelope.recipient)
+        let recipient = InterAgentActor::from_signature(&view.recipient)
             .ok_or_else(|| internal("corrupt inter-agent recipient"))?;
         unread_messages.push(TeamInboxSummary {
-            message_id: envelope.message_id,
+            message_id: view.message_id,
             author: actor_signature(author),
             recipient: actor_signature(recipient),
-            task_id: envelope.task_id,
-            delivery: delivery_name(envelope.delivery).to_string(),
-            created_at_ms: envelope.created_at_ms,
+            task_id: view.task_id,
+            // v4.10 P5-1:V3 持久事实(`BlockView.inter_agent`)不带投递类别;
+            // 进 canonical inbox 的消息按 ADR-0014 mailbox 语义统一记 queue。
+            delivery: "queue".to_string(),
+            created_at_ms: view.created_at_ms.max(0) as i64,
         });
     }
     let mut task_views = Vec::with_capacity(tasks.tasks.len());
@@ -199,15 +201,5 @@ fn actor_signature(actor: InterAgentActor) -> String {
     match actor {
         InterAgentActor::Path(path) => path.as_str().to_string(),
         InterAgentActor::Session(id) => id.as_str().to_string(),
-    }
-}
-
-fn delivery_name(delivery: qaqh_ringing_contract::fact::InterAgentDelivery) -> &'static str {
-    match delivery {
-        qaqh_ringing_contract::fact::InterAgentDelivery::Queue => "queue",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Trigger => "trigger",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Interrupt => "interrupt",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Steer => "steer",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Interject => "interject",
     }
 }

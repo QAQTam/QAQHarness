@@ -21,6 +21,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use qaqh_core_vocab::GoalStatus;
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::artifact::{SubagentOpKind, TaskBoardOpKind};
@@ -741,6 +742,10 @@ impl AsyncTool for GetGoalTool {
 /// goal 事实收敛：status 用 `GoalStatus` 的 snake_case 词（active/paused/
 /// blocked/usage_limited/budget_limited/complete；无 goal 时 `none`），
 /// objective/用量/余量与 complete 汇报指令进 summary。
+///
+/// vocab `GoalStatus` 未带 serde rename，[`snake`] 会产出 PascalCase——artifact
+/// 的 status 词表是既有口径（测试钉住 `active`/`complete`），经
+/// [`goal_status_word`] 显式映射。
 fn goal_artifact(output: GoalToolOutput) -> ToolArtifact {
     match &output.goal {
         Some(goal) => {
@@ -761,7 +766,7 @@ fn goal_artifact(output: GoalToolOutput) -> ToolArtifact {
                 summary.push_str(report);
             }
             ToolArtifact::GoalState {
-                status: snake(&goal.status),
+                status: goal_status_word(goal.status).to_string(),
                 summary,
             }
         }
@@ -769,6 +774,18 @@ fn goal_artifact(output: GoalToolOutput) -> ToolArtifact {
             status: "none".to_string(),
             summary: "no goal".to_string(),
         },
+    }
+}
+
+/// `GoalStatus` → artifact status 词表（snake_case，对齐上文注释）。
+fn goal_status_word(status: GoalStatus) -> &'static str {
+    match status {
+        GoalStatus::Active => "active",
+        GoalStatus::Paused => "paused",
+        GoalStatus::Blocked => "blocked",
+        GoalStatus::UsageLimited => "usage_limited",
+        GoalStatus::BudgetLimited => "budget_limited",
+        GoalStatus::Complete => "complete",
     }
 }
 
@@ -815,8 +832,10 @@ mod tests {
 
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use qaqh_ringing_contract::state::{GoalStatus, GoalView};
+    use qaqh_core_vocab::GoalStatus;
     use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
+
+    use crate::goal::GoalView;
 
     use super::*;
     use crate::host::{

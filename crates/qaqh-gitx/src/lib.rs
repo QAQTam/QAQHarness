@@ -1,7 +1,7 @@
 //! qaqh-gitx —— 工作区 git 域：worktree 会话隔离 + git 快照消费（ADR-0041）。
 //!
 //! 分层：[`git`] 是 git CLI 适配层；[`registry`] 是管理事实源；[`paths`] 负责目录
-//! 名派生；[`snapshot`] 产出 wire 读模型（类型来自 `qaqh-ringing-contract::gitx`）。
+//! 名派生；[`snapshot`] 产出 wire 读模型（[`wire`] 词表 + `qaqh-core-vocab`）。
 //!
 //! 绑定语义（ADR-0041 决策 3）：绑定是**会话级**的——actor 上下文 workspace 指向
 //! worktree（代码路径），`.qaqh` 工件继续锚定 source_root（双锚点）；一个 worktree
@@ -19,17 +19,23 @@ pub mod status;
 pub mod tools;
 // v4.9 P4-3：AsyncTool v2 迁移面（ADR-0049 §决策四）。
 pub mod v2;
+// v4.10 P5-1：`/gitx` wire 词表本地化（依赖清零，见模块文档）。
+pub mod wire;
 
 pub use error::{GitxError, Result};
 pub use registry::WorktreeRecord;
 pub use tools::GitxHost;
+// v4.10 P5-1：wire 词表——本地 [`wire`] 类型 + vocab 最小消费面类型的路径
+// 稳定 re-export（下游 `qaqh_gitx::` 导入路径不变）。
+pub use qaqh_core_vocab::{GitFileStatus, GitSnapshot};
+pub use wire::{
+    GITX_SCHEMA, GitStatusSnapshot, GitUnpushedCommit, GitxWorktreeCreateResult,
+    GitxWorktreeListResult, GitxWorktreeRemoveResult, GitxWorktreeUnbindResult,
+    WorktreeBindingView, WorktreeCreateParams, WorktreeView,
+};
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-
-use qaqh_ringing_contract::{
-    GITX_SCHEMA, GitSnapshot, GitStatusSnapshot, WorktreeCreateParams, WorktreeView,
-};
 
 /// 会话绑定结果：双锚点（worktree 代码路径 ↔ source_root 工件锚点）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,7 +374,6 @@ mod tests {
         let repo = init_repo();
         let manager = WorktreeManager::new(repo.path());
         let snap = manager.snapshot().unwrap();
-        assert_eq!(snap.schema, GITX_SCHEMA);
         assert_eq!(snap.branch.as_deref(), Some("main"));
         assert!(!snap.dirty);
         assert!(!snap.detached);

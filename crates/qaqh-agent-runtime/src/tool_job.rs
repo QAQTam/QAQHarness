@@ -8,12 +8,13 @@
 //! flag, re-evaluating permissions and approval grants before dispatch, and telling the truth
 //! about whether anything started.
 
+use qaqh_core_vocab::SessionId;
 use qaqh_process_tools::exec_session::ExecSessionManager;
-use qaqh_ringing_contract::fact::{
-    ToolCallOutcome, ToolCancellationReason, ToolError, ToolInterruptionReason, ToolMetrics,
+use qaqh_ringing_v3::{
+    CodeDeltaView, PermissionRequestView, ToolEffectView, ToolFailureView, ToolMetricsView,
 };
-use qaqh_ringing_contract::state::{CodeDelta, PermissionRequestDetails, ToolEffectInfo};
 use qaqh_session::owner::{ToolLifecycle, ToolRun, ToolSettlement};
+use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, project_v3_failure};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -279,7 +280,7 @@ impl WorkspaceToolPort {
     /// category / escalation tier of `details` and `args`.
     pub fn grant_session_approval(
         &self,
-        details: &PermissionRequestDetails,
+        details: &PermissionRequestView,
         args: &serde_json::Value,
     ) {
         let mut store = self
@@ -344,7 +345,7 @@ impl WorkspaceToolPort {
 #[derive(Debug, Clone)]
 pub enum ToolAdmission {
     Authorized,
-    ApprovalRequired { details: PermissionRequestDetails },
+    ApprovalRequired { details: PermissionRequestView },
     Denied(String),
 }
 
@@ -364,7 +365,7 @@ impl WorkspaceToolPort {
         &self,
         tool_name: &str,
         reason: &str,
-    ) -> Option<qaqh_ringing_contract::state::PermissionRequestDetails> {
+    ) -> Option<PermissionRequestView> {
         let manager = self
             .manager
             .lock()
@@ -377,7 +378,7 @@ impl WorkspaceToolPort {
                 "high"
             }
         };
-        Some(qaqh_ringing_contract::state::PermissionRequestDetails {
+        Some(PermissionRequestView {
             tool_name: tool_name.to_string(),
             action_summary: Some("lifecycle hook requires manual approval".into()),
             reason: reason.to_string(),
@@ -476,7 +477,7 @@ impl WorkspaceToolPort {
                     return ToolAdmission::Authorized;
                 }
                 ToolAdmission::ApprovalRequired {
-                    details: PermissionRequestDetails {
+                    details: PermissionRequestView {
                         tool_name: challenge.tool_name().to_string(),
                         action_summary: challenge.action_summary(),
                         reason: challenge.reason().to_string(),
@@ -643,7 +644,7 @@ impl WorkspaceToolPort {
         // 线程态 ambient 视图（ToolExecutionScope/install 已退役）。
         let run = self
             .lifecycle
-            .started(&request.call_id, &request.tool_name, args_json);
+            .started(&request.call_id, &request.tool_name, args_json.clone());
         // v4.9 P4-4：v2 唯一执行入口。None = 注册表未注入或工具不在册——
         // Fail-Closed 按 NotStarted 收口（v1 catch_unwind 回落已随 v1 SDK 处决；
         // 工具 panic 在调度器内被 tokio JoinError 捕获并收敛为 tool_panicked 终态）。
@@ -681,18 +682,26 @@ impl WorkspaceToolPort {
         let contract_outcome = exec_result.outcome.clone();
         if let Some(outcome) = &contract_outcome {
             let metrics = run_metrics(&run);
+            let (status, failure) = outcome_status_and_failure(outcome);
             self.lifecycle.finished(
                 run,
                 ToolSettlement {
                     call_id: request.call_id.clone(),
                     tool_name: request.tool_name.clone(),
-                    outcome: outcome.clone(),
+                    args_json: args_json.clone(),
+                    status,
                     output_text: Some(exec_result.content.clone()),
                     output_truncated: false,
                     diff_text: diff_of(&exec_result),
                     metrics: Some(metrics),
                     code_delta: code_delta_of(&exec_result),
                     effects: effect_infos(&exec_result),
+                    view: None,
+                    failure,
+                    exec_session_id: outcome
+                        .exec_session_id()
+                        .map(|id| id.as_str().to_string()),
+                    interaction_id: None,
                 },
             );
             return Ok(ToolExecOutput {
@@ -708,13 +717,18 @@ impl WorkspaceToolPort {
                 ToolSettlement {
                     call_id: request.call_id.clone(),
                     tool_name: request.tool_name.clone(),
-                    outcome: ToolCallOutcome::Completed,
+                    args_json: args_json.clone(),
+                    status: "succeeded",
                     output_text: Some(exec_result.content.clone()),
                     output_truncated: false,
                     diff_text: diff_of(&exec_result),
                     metrics: Some(metrics),
                     code_delta: code_delta_of(&exec_result),
                     effects: effect_infos(&exec_result),
+                    view: None,
+                    failure: None,
+                    exec_session_id: None,
+                    interaction_id: None,
                 },
             );
             return Ok(ToolExecOutput {
@@ -755,15 +769,18 @@ impl WorkspaceToolPort {
                 let terminal = ToolSettlement {
                     call_id: request.call_id.clone(),
                     tool_name: request.tool_name.clone(),
-                    outcome: ToolCallOutcome::Interrupted {
-                        reason: ToolInterruptionReason::ExecutionUnconfirmed,
-                    },
+                    args_json: args_json.clone(),
+                    status: "indeterminate",
                     output_text: Some(exec_result.content.clone()),
                     output_truncated: false,
                     diff_text: diff_of(&exec_result),
                     metrics: Some(run_metrics(&run)),
                     code_delta: code_delta_of(&exec_result),
                     effects: effect_infos(&exec_result),
+                    view: None,
+                    failure: None,
+                    exec_session_id: None,
+                    interaction_id: None,
                 };
                 self.lifecycle.finished(run, terminal);
                 Err(ToolFailure::AfterStart(exec_result.content))
@@ -807,7 +824,55 @@ impl WorkspaceToolPort {
     }
 }
 
-/// 执行期错误 → 业务终态:错误进规范错误对象(outcome.failed),正文保留完整输出。
+/// 契约 outcome(qaqh_types)→ V3 结算词表:终态字与脱敏失败卡。
+/// `Completed`/`Yielded` 都是一次成功返回 → "succeeded"(yielded 的后台进程
+/// 由 `exec_session_id` 关联的执行会话另行上报);`Interrupted` 是事实无法
+/// 确认 → "indeterminate"。
+fn outcome_status_and_failure(
+    outcome: &qaqh_types::ToolCallOutcome,
+) -> (&'static str, Option<ToolFailureView>) {
+    match outcome {
+        qaqh_types::ToolCallOutcome::Completed | qaqh_types::ToolCallOutcome::Yielded { .. } => {
+            ("succeeded", None)
+        }
+        qaqh_types::ToolCallOutcome::Failed { error } => (
+            "failed",
+            Some(v3_failure(ErrorStage::Execution, &error.code, &error.message)),
+        ),
+        qaqh_types::ToolCallOutcome::Cancelled { .. } => ("cancelled", None),
+        qaqh_types::ToolCallOutcome::Interrupted { .. } => ("indeterminate", None),
+    }
+}
+
+/// 由 stage/code/message 构造 v2 失败契约,经 [`project_v3_failure`]
+/// 生成 V3 脱敏失败卡(`ToolSettlement.failure` 的唯一生产路径)。
+pub(crate) fn v3_failure(stage: ErrorStage, code: &str, message: &str) -> ToolFailureView {
+    let detail = if code == "permission_denied" {
+        ErrorDetail::PolicyDenied {
+            reason: message.to_string(),
+        }
+    } else {
+        ErrorDetail::IoFault {
+            reason: message.to_string(),
+        }
+    };
+    // tool-core 的 V3ToolFailure 与 qaqh_ringing_v3::ToolFailureView 同型
+    // (P5-0 冻结对齐);逐字段直填,不跨 crate 借类型。
+    let failure = project_v3_failure(&qaqh_tool_core::v2::ToolFailure::new(
+        stage,
+        ToolErrorCode::new(code),
+        detail,
+    ));
+    ToolFailureView {
+        stage: failure.stage,
+        code: failure.code,
+        retryable: failure.retryable,
+        summary: failure.summary,
+        recovery_hint: failure.recovery_hint,
+    }
+}
+
+/// 执行期错误 → 业务终态:错误进脱敏失败卡,正文保留完整输出。
 fn exec_error_terminal(
     run: &ToolRun,
     result: &qaqh_workspace::execution::ToolExecResult,
@@ -831,15 +896,18 @@ fn cancelled_settlement(message: &str) -> ToolSettlement {
     ToolSettlement {
         call_id: String::new(),
         tool_name: String::new(),
-        outcome: ToolCallOutcome::Cancelled {
-            reason: ToolCancellationReason::TurnCancel,
-        },
+        args_json: None,
+        status: "cancelled",
         output_text: Some(message.to_string()),
         output_truncated: false,
         diff_text: None,
         metrics: None,
         code_delta: None,
         effects: Vec::new(),
+        view: None,
+        failure: None,
+        exec_session_id: None,
+        interaction_id: None,
     }
 }
 
@@ -847,45 +915,50 @@ fn failed_settlement(
     code: &str,
     message: &str,
     output_text: Option<String>,
-    metrics: Option<ToolMetrics>,
+    metrics: Option<ToolMetricsView>,
 ) -> ToolSettlement {
+    // 拒绝面(权限闸/hook deny/用户拒绝)归 Permission 阶段,其余按执行期处理;
+    // 失败卡由 project_v3_failure 统一脱敏生产。
+    let stage = if code == "permission_denied" {
+        ErrorStage::Permission
+    } else {
+        ErrorStage::Execution
+    };
     ToolSettlement {
         call_id: String::new(),
         tool_name: String::new(),
-        outcome: ToolCallOutcome::Failed {
-            error: ToolError {
-                code: code.to_string(),
-                message: message.to_string(),
-                retryable: false,
-                details_ref: None,
-            },
-        },
+        args_json: None,
+        status: "failed",
         output_text,
         output_truncated: false,
         diff_text: None,
         metrics,
         code_delta: None,
         effects: Vec::new(),
+        view: None,
+        failure: Some(v3_failure(stage, code, message)),
+        exec_session_id: None,
+        interaction_id: None,
     }
 }
 
 /// 终态指标:retry_count 恒 0(此 runner 从不重跑),progress 总量来自直通通道。
-fn run_metrics(run: &ToolRun) -> ToolMetrics {
+fn run_metrics(run: &ToolRun) -> ToolMetricsView {
     let finished_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or_default();
-    ToolMetrics {
-        started_at_ms: run.started_at_ms(),
-        finished_at_ms,
+    ToolMetricsView {
+        started_at_ms: run.started_at_ms().max(0) as u64,
+        finished_at_ms: finished_at_ms.max(0) as u64,
         retry_count: 0,
         output_bytes: 0,
         progress_bytes_total: run.progress_totals().total_bytes(),
     }
 }
 
-/// workspace 结构化效果 → 契约词表;SubagentSpawned 的执行面字段留在 runtime。
-fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolEffectInfo> {
+/// workspace 结构化效果 → V3 效果词表;SubagentSpawned 的执行面字段留在 runtime。
+fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolEffectView> {
     result
         .effects
         .iter()
@@ -895,8 +968,9 @@ fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolE
                 name,
                 task_text,
                 ..
-            } => ToolEffectInfo::SubagentSpawned {
-                child_session_id: child_session_id.clone(),
+            } => ToolEffectView::SubagentSpawned {
+                child_session_id: SessionId::new(child_session_id.clone())
+                    .expect("child session id is kernel-generated"),
                 name: name.clone(),
                 task_text: task_text.clone(),
             },
@@ -904,12 +978,12 @@ fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolE
         .collect()
 }
 
-fn code_delta_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<CodeDelta> {
-    result.code_delta.as_ref().map(|delta| CodeDelta {
-        lines_added: delta.lines_added,
-        lines_removed: delta.lines_removed,
-        files_created: delta.files_created,
-        files_deleted: delta.files_deleted,
+fn code_delta_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<CodeDeltaView> {
+    result.code_delta.as_ref().map(|delta| CodeDeltaView {
+        lines_added: u32::try_from(delta.lines_added).unwrap_or(u32::MAX),
+        lines_removed: u32::try_from(delta.lines_removed).unwrap_or(u32::MAX),
+        files_created: u32::try_from(delta.files_created).unwrap_or(u32::MAX),
+        files_deleted: u32::try_from(delta.files_deleted).unwrap_or(u32::MAX),
         file: delta.file.clone(),
     })
 }

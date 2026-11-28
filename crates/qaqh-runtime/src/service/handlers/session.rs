@@ -69,18 +69,22 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
         }
         SessionCommand::ExecSessionList(args) => {
             let session_id = args.session_id;
-            let rows = service
+            let snapshots = service
                 .owners
                 .db()
                 .read_blocking(move |conn| {
-                    qaqh_session::db::store::exec_sessions_for_bootstrap(conn, &session_id)
+                    qaqh_session::db::exec_sessions::exec_sessions_for_bootstrap(conn, &session_id)?
+                        .iter()
+                        .map(|row| qaqh_session::db::projection::exec_session_view(conn, row))
+                        .collect::<Result<Vec<_>, _>>()
                 })
                 .map_err(QaqhError::message)?;
-            let sessions = rows
+            // v4.10 P5-1:db 读面直产 V3 快照;v2 线缆仍要契约视图,过渡映射
+            // (状态语义与内核 map_exec_state 同律),P5-4 随契约面拆除。
+            let sessions = snapshots
                 .into_iter()
-                .map(qaqh_session::db::view::exec_session_view)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(QaqhError::message)?;
+                .map(exec_session_wire_view)
+                .collect::<Vec<_>>();
             QaqhError::to_value(
                 "exec session list",
                 crate::ringing::service_methods::ExecSessionListResult { sessions },
@@ -94,7 +98,7 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
                 .owners
                 .db()
                 .read_blocking(move |conn| {
-                    qaqh_session::db::store::exec_session_by_id(conn, &exec_session_id)
+                    qaqh_session::db::exec_sessions::exec_session_by_id(conn, &exec_session_id)
                 })
                 .map_err(QaqhError::message)?
                 .ok_or_else(|| {
@@ -134,22 +138,15 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
                 },
             )
         }
-        SessionCommand::SessionTurn(args) => {
-            let turn_id = args.turn_id;
-            let missing_turn_id = turn_id.clone();
-            let snapshot = service
-                .owners
-                .db()
-                .read_blocking(move |conn| {
-                    qaqh_session::db::view::load_session_turn(conn, &args.session_id, &turn_id)
-                })
-                .map_err(QaqhError::message)?;
-            let Some(snapshot) = snapshot else {
-                return Err(QaqhError::message(format!(
-                    "session turn not found: {missing_turn_id}"
-                )));
-            };
-            QaqhError::to_value("session turn", snapshot)
+        SessionCommand::SessionTurn(_) => {
+            // v4.10 P5-1:sessions 块载荷改存 V3 `BlockView`(payload_json),
+            // `db::view::load_session_turn` 的 contract `SessionTurnSnapshot`
+            // 投影随内核拆分一并退役;重建 contract `TimelineEntry` 属被禁止的
+            // 旧契约投影(spec §2),不在过渡期复活。V2 读口到此显式退役,
+            // 分页读走 V3 `transcript_page`;P5-4 拆除 contract 面时本命令移除。
+            Err(QaqhError::message(
+                "session.turn was retired in v4.10 P5-1 (timeline payloads are V3 BlockView now); use the V3 transcript pagination read path",
+            ))
         }
         SessionCommand::SkillsListTools(_) => {
             Ok(json!(qaqh_workspace::runtime::process_all_tool_names()))
@@ -312,15 +309,18 @@ fn create_business_row(
     input: CreateRowInput<'_>,
 ) -> Result<(), String> {
     let canonical_cwd = session_canonical_cwd(&service.owners, session_id, input.cwd)?;
-    let row = qaqh_session::db::store::NewSession {
+    // v4.10 P5-1:业务行 model_selection 改存 vocab 类型(选择已过目录校验,
+    // 逐字段升格,语义不变)。
+    let model_selection = crate::session_meta::model_selection_to_vocab(input.model_selection);
+    let row = qaqh_session::db::sessions::NewSession {
         session_id: session_id.to_string(),
         parent_session_id: None,
         title: input.title.map(str::to_string).unwrap_or_default(),
         title_source: input.title.map(|_| "user".to_string()),
         cwd: Some(canonical_cwd),
-        model: Some(input.model_selection.model_id.clone()),
+        model: Some(model_selection.model_id.clone()),
         tool_mode: input.tool_mode,
-        model_selection: Some(input.model_selection),
+        model_selection: Some(model_selection),
         custom_tools: input.custom_tools,
         frozen_annotation: None,
         ephemeral: false,
@@ -331,13 +331,127 @@ fn create_business_row(
         .owners
         .db()
         .write_blocking(move |conn| {
-            qaqh_session::db::store::create_session(conn, &row)?;
+            qaqh_session::db::sessions::create_session(conn, &row)?;
             // ADR-0015 切片F：handoff 血缘与建行同事务——要么都有,要么都没有。
             if let Some(from) = handoff_from {
-                qaqh_session::db::store::set_handoff_from(conn, &row.session_id, &from)?;
+                qaqh_session::db::handoff::set_handoff_from(conn, &row.session_id, &from)?;
             }
             Ok::<_, qaqh_session::db::DbError>(())
         })
         .map_err(|error| format!("create business row for {error_session_id}: {error}"))
 }
 
+/// v3 `ExecSessionSnapshot` → 契约 `ExecSessionView`(v2 `exec_session.list`
+/// 读口的过渡投影;状态词表映射与内核 `db::projection::map_exec_state` 同律,
+/// P5-4 随契约面物理拆除)。
+fn exec_session_wire_view(
+    snapshot: qaqh_ringing_v3::ExecSessionSnapshot,
+) -> qaqh_ringing_contract::ExecSessionView {
+    use qaqh_ringing_contract::state as contract_state;
+    use qaqh_ringing_v3::{ExecOutcomeView, ExecSessionStateView};
+    let state = match snapshot.state {
+        ExecSessionStateView::Running => contract_state::ExecSessionState::Running,
+        // vocab 无 Stopping 中间态(P5-1 快照面已折叠),按 Running 出线。
+        ExecSessionStateView::Stopping { .. } => contract_state::ExecSessionState::Running,
+        ExecSessionStateView::Finished { outcome } => {
+            contract_state::ExecSessionState::Finished {
+                outcome: match outcome {
+                    ExecOutcomeView::Exited { exit_code } => {
+                        contract_state::ExecSessionOutcome::Exited { exit_code }
+                    }
+                    ExecOutcomeView::Cancelled { reason, exit_code } => {
+                        contract_state::ExecSessionOutcome::Cancelled {
+                            reason: match reason {
+                                qaqh_ringing_v3::ExecCancelReasonView::Interrupt => {
+                                    contract_state::ExecCancelReason::Interrupt
+                                }
+                                qaqh_ringing_v3::ExecCancelReasonView::Terminate => {
+                                    contract_state::ExecCancelReason::Terminate
+                                }
+                                qaqh_ringing_v3::ExecCancelReasonView::TurnCancel => {
+                                    contract_state::ExecCancelReason::TurnCancel
+                                }
+                                qaqh_ringing_v3::ExecCancelReasonView::Shutdown => {
+                                    contract_state::ExecCancelReason::Shutdown
+                                }
+                            },
+                            exit_code,
+                        }
+                    }
+                    ExecOutcomeView::TimedOut { exit_code } => {
+                        contract_state::ExecSessionOutcome::TimedOut { exit_code }
+                    }
+                    ExecOutcomeView::Interrupted { reason } => {
+                        contract_state::ExecSessionOutcome::Interrupted {
+                            reason: match reason {
+                                qaqh_ringing_v3::ExecInterruptReasonView::DaemonRestart => {
+                                    contract_state::ExecInterruptReason::DaemonRestart
+                                }
+                                qaqh_ringing_v3::ExecInterruptReasonView::LostExecution => {
+                                    contract_state::ExecInterruptReason::LostExecution
+                                }
+                                qaqh_ringing_v3::ExecInterruptReasonView::UpgradeStateUnknown => {
+                                    contract_state::ExecInterruptReason::UpgradeStateUnknown
+                                }
+                            },
+                        }
+                    }
+                },
+            }
+        }
+    };
+    let output = snapshot.output.map(|content| match content {
+        qaqh_core_vocab::ContentRef::Inline { text } => {
+            qaqh_ringing_contract::fact::ContentValue::Inline { text }
+        }
+        // V3 Windowed 是执行中的有界尾窗;契约面无对应形状,降级为内联预览。
+        qaqh_core_vocab::ContentRef::Windowed { preview, .. } => {
+            qaqh_ringing_contract::fact::ContentValue::Inline { text: preview }
+        }
+        qaqh_core_vocab::ContentRef::Blob { hash, .. } => {
+            qaqh_ringing_contract::fact::ContentValue::Ref {
+                content_ref: qaqh_ringing_contract::fact::ContentRef::new(
+                    qaqh_ringing_contract::fact::ContentHash::new(format!(
+                        "sha256:{}",
+                        hash.to_hex()
+                    )),
+                ),
+            }
+        }
+    });
+    qaqh_ringing_contract::ExecSessionView {
+        id: qaqh_ringing_contract::fact::ExecSessionId::new(
+            snapshot.exec_session_id.as_str().to_string(),
+        ),
+        owner_session_id: qaqh_ringing_contract::fact::SessionId::new(
+            snapshot.owner_session_id.as_str().to_string(),
+        ),
+        origin_turn_id: qaqh_ringing_contract::fact::TurnId::new(
+            snapshot
+                .origin_turn_id
+                .as_ref()
+                .map(|id| id.as_str().to_string())
+                .unwrap_or_default(),
+        ),
+        origin_call_id: qaqh_ringing_contract::fact::ToolCallId::new(
+            snapshot
+                .origin_call_id
+                .as_ref()
+                .map(|id| id.as_str().to_string())
+                .unwrap_or_default(),
+        ),
+        state,
+        tty: snapshot.tty,
+        command: snapshot.command,
+        cwd: snapshot.cwd,
+        started_at_ms: snapshot.started_at_ms.max(0) as i64,
+        finished_at_ms: snapshot.finished_at_ms.map(|ms| ms.max(0) as i64),
+        next_offset: snapshot.next_offset,
+        output_preview: snapshot.output_preview,
+        preview_start_offset: snapshot.preview_start_offset,
+        output_complete: snapshot.output_complete,
+        capture_omitted_bytes: snapshot.capture_omitted_bytes,
+        stream_dropped_bytes: snapshot.stream_dropped_bytes,
+        output,
+    }
+}

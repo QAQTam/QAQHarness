@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use qaqh_ringing::RingingWorkerCommandEnvelope;
 use qaqh_ringing_contract::commands::InterAgentEnvelope;
-use qaqh_ringing_contract::fact::InterAgentDelivery;
 use qaqh_ringing_contract::fact::{ContentHash, ContentRef as CanonicalContentRef};
 use qaqh_ringing_contract::team::TaskId;
 use qaqh_subagent::{
@@ -125,7 +124,7 @@ impl SubagentHost for QaqhService {
                 "broadcast target {target_ref:?} is not supported; send to one agent at a time"
             ));
         }
-        if request.delivery == InterAgentDelivery::Interrupt {
+        if request.delivery == qaqh_subagent::InterAgentDelivery::Interrupt {
             return Err("interrupt delivery is not implemented yet".to_string());
         }
         let (caller, target) = {
@@ -168,6 +167,25 @@ impl SubagentHost for QaqhService {
         // ADR-0014：跨 root 投递以 session id 署名（path 的 namespace 是
         // root 相对的，跨 root 会歧义）；同 root 保持 path 署名。
         let cross_root = caller.root_session_id != target.root_session_id;
+        // v4.10 P5-1:subagent 宿主面 delivery 已本地化;命令层信封仍走契约
+        // 词表(逐变体搬运,P5-4 随契约面拆除)。
+        let command_delivery = match request.delivery {
+            qaqh_subagent::InterAgentDelivery::Queue => {
+                qaqh_ringing_contract::fact::InterAgentDelivery::Queue
+            }
+            qaqh_subagent::InterAgentDelivery::Trigger => {
+                qaqh_ringing_contract::fact::InterAgentDelivery::Trigger
+            }
+            qaqh_subagent::InterAgentDelivery::Steer => {
+                qaqh_ringing_contract::fact::InterAgentDelivery::Steer
+            }
+            qaqh_subagent::InterAgentDelivery::Interject => {
+                qaqh_ringing_contract::fact::InterAgentDelivery::Interject
+            }
+            qaqh_subagent::InterAgentDelivery::Interrupt => {
+                qaqh_ringing_contract::fact::InterAgentDelivery::Interrupt
+            }
+        };
         let envelope = InterAgentEnvelope {
             message_id: message_id.clone(),
             root_session_id: target.root_session_id.as_str().to_string(),
@@ -185,15 +203,23 @@ impl SubagentHost for QaqhService {
             task_id: None,
             reply_to: None,
             causation_id: None,
-            delivery: request.delivery,
+            delivery: command_delivery,
             created_at_ms: (nanos() / 1_000_000) as i64,
         };
         let input_purpose = match request.delivery {
-            InterAgentDelivery::Queue => qaqh_ringing_contract::fact::InputPurpose::QueueOnly,
-            InterAgentDelivery::Trigger => qaqh_ringing_contract::fact::InputPurpose::TriggerTurn,
-            InterAgentDelivery::Steer => qaqh_ringing_contract::fact::InputPurpose::Steer,
-            InterAgentDelivery::Interject => qaqh_ringing_contract::fact::InputPurpose::Interject,
-            InterAgentDelivery::Interrupt => unreachable!(),
+            qaqh_subagent::InterAgentDelivery::Queue => {
+                qaqh_ringing_contract::fact::InputPurpose::QueueOnly
+            }
+            qaqh_subagent::InterAgentDelivery::Trigger => {
+                qaqh_ringing_contract::fact::InputPurpose::TriggerTurn
+            }
+            qaqh_subagent::InterAgentDelivery::Steer => {
+                qaqh_ringing_contract::fact::InputPurpose::Steer
+            }
+            qaqh_subagent::InterAgentDelivery::Interject => {
+                qaqh_ringing_contract::fact::InputPurpose::Interject
+            }
+            qaqh_subagent::InterAgentDelivery::Interrupt => unreachable!(),
         };
         self.send_ringing(
             target.agent_id.as_str(),
@@ -345,7 +371,7 @@ impl TaskBoardHost for QaqhService {
                     )));
                 }
                 if let Some(content_id) = description_content_id.as_deref()
-                    && !qaqh_session::db::store::copy_session_content(
+                    && !qaqh_session::db::copy_session_content(
                         &tx,
                         &caller.actor_session_id,
                         &caller.root_session_id,
@@ -485,7 +511,7 @@ impl TaskBoardHost for QaqhService {
                         now,
                     )
                     .map_err(qaqh_session::db::DbError::Corrupt)?;
-                    if !qaqh_session::db::store::copy_session_content(
+                    if !qaqh_session::db::copy_session_content(
                         &tx,
                         &caller.actor_session_id,
                         &caller.root_session_id,
@@ -560,7 +586,7 @@ impl TaskBoardHost for QaqhService {
                     .map_err(qaqh_session::db::DbError::Corrupt)?;
                     if let Some(result_ref) = result_ref.as_deref() {
                         let content_id = result_ref.strip_prefix("sha256:").unwrap_or(result_ref);
-                        if !qaqh_session::db::store::copy_session_content(
+                        if !qaqh_session::db::copy_session_content(
                             &tx,
                             &caller.actor_session_id,
                             &caller.root_session_id,
