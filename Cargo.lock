@@ -3704,12 +3704,16 @@ name = "qaqh-tool-core"
 version = "4.8.0"
 dependencies = [
  "anyhow",
+ "hex",
  "log",
+ "postcard",
+ "qaqh-core-vocab",
  "qaqh-permission",
  "qaqh-types",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]
