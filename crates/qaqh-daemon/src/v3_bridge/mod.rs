@@ -190,7 +190,7 @@ impl RealBackend {
             .service
             .owners()
             .db()
-            .read(move |conn| qaqh_session::db::store::session_row(conn, &raw))
+            .read(move |conn| qaqh_session::db::sessions::session_row(conn, &raw))
             .await
             .map_err(|error| internal(format!("lookup persisted session `{session_id}`: {error}")))?;
         let Some(row) = row else {

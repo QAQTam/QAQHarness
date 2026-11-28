@@ -159,11 +159,23 @@ impl AgentRegistry {
                     trust_folder,
                     scope,
                 } => {
-                    let effective_scope = scope.unwrap_or(if *trust_folder {
+                    // v4.10 P5-1:agent-runtime 的 PermissionAnswer.scope 已取
+                    // vocab 词表;命令面仍给契约枚举,逐变体搬运。
+                    let effective_scope = match scope.unwrap_or(if *trust_folder {
                         qaqh_ringing::PermissionGrantScope::Persistent
                     } else {
                         qaqh_ringing::PermissionGrantScope::Once
-                    });
+                    }) {
+                        qaqh_ringing_contract::fact::PermissionGrantScope::Once => {
+                            qaqh_core_vocab::PermissionGrantScope::Once
+                        }
+                        qaqh_ringing_contract::fact::PermissionGrantScope::Session => {
+                            qaqh_core_vocab::PermissionGrantScope::Session
+                        }
+                        qaqh_ringing_contract::fact::PermissionGrantScope::Persistent => {
+                            qaqh_core_vocab::PermissionGrantScope::Persistent
+                        }
+                    };
                     loop_.respond_permission(
                         tool_call_id,
                         PermissionAnswer {

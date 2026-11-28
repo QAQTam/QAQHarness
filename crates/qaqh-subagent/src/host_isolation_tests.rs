@@ -14,12 +14,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_ringing_contract::state::{GoalStatus, GoalView};
+use qaqh_core_vocab::GoalStatus;
 use qaqh_tool_core::tool_api::{SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource};
 use qaqh_workspace::tool_api::CancellationToken;
 use qaqh_workspace::PermissionLevel;
 
-use crate::goal::{CreateGoalArgs, CreateGoalTool, GoalHost};
+use crate::goal::{CreateGoalArgs, CreateGoalTool, GoalHost, GoalView};
 use crate::host::{
     InterruptAgentRequest, InterruptedAgent, ListedAgent, SentAgentMessage, SpawnSubagentRequest,
     SpawnedSubagent, SubagentHost, TaskBoardHost, TaskBoardTask, TaskCreateRequest, TaskListPage,

@@ -6,8 +6,9 @@
 
 use serde_json::{Value, json};
 
+use qaqh_core_vocab::GoalStatus;
 use qaqh_ringing::{CommandRejection, CommandTarget, RingingCommand};
-use qaqh_ringing_contract::state::{GoalStatus, GoalView};
+use qaqh_ringing_v3::GoalView;
 use qaqh_session::db::goals::{self, GoalUpdate};
 
 use crate::error::{QaqhError, QaqhResult};
@@ -33,7 +34,7 @@ pub(crate) fn handle_ringing(
             service,
             session_id,
             objective.as_deref(),
-            *status,
+            status.map(status_to_vocab),
             *token_budget,
         ),
         RingingCommand::GoalGet {} => get_goal(service, session_id),
@@ -52,11 +53,28 @@ pub(crate) fn goals_config() -> qaqh_config::config::GoalsConfig {
         .unwrap_or_default()
 }
 
+/// 契约命令面的 goal 状态 → vocab 六态(P5-1:DB 权威列改存 vocab;wire 词表
+/// 未变,逐变体搬运)。
+fn status_to_vocab(status: qaqh_ringing_contract::state::GoalStatus) -> GoalStatus {
+    match status {
+        qaqh_ringing_contract::state::GoalStatus::Active => GoalStatus::Active,
+        qaqh_ringing_contract::state::GoalStatus::Paused => GoalStatus::Paused,
+        qaqh_ringing_contract::state::GoalStatus::Blocked => GoalStatus::Blocked,
+        qaqh_ringing_contract::state::GoalStatus::UsageLimited => GoalStatus::UsageLimited,
+        qaqh_ringing_contract::state::GoalStatus::BudgetLimited => GoalStatus::BudgetLimited,
+        qaqh_ringing_contract::state::GoalStatus::Complete => GoalStatus::Complete,
+    }
+}
+
 pub(crate) fn publish_goal(service: &QaqhService, session_id: &str, goal: Option<GoalView>) {
     service
         .owners()
         .get_or_create(session_id)
-        .publish(qaqh_ringing_contract::events::SessionEvent::GoalUpdated { goal });
+        .publish(qaqh_ringing_v3::SessionEvent::GoalUpdated {
+            session_id: qaqh_core_vocab::SessionId::new(session_id.to_string())
+                .expect("registry session ids are kernel-generated"),
+            goal,
+        });
 }
 
 fn db_error(operation: &'static str, error: qaqh_session::db::DbError) -> QaqhError {
@@ -117,7 +135,7 @@ fn set_goal(
                 None => db
                     .read_blocking({
                         let session_id = session_id.to_string();
-                        move |conn| qaqh_session::db::store::handoff_chain_root(conn, &session_id)
+                        move |conn| qaqh_session::db::handoff::handoff_chain_root(conn, &session_id)
                     })
                     .map_err(|error| db_error("goal.set", error))?,
             };
@@ -211,7 +229,7 @@ fn clear_goal(service: &QaqhService, session_id: &str) -> QaqhResult<Value> {
         .write_blocking({
             let session_id = session_id.to_string();
             move |conn| {
-                let root = qaqh_session::db::store::handoff_chain_root(conn, &session_id)?;
+                let root = qaqh_session::db::handoff::handoff_chain_root(conn, &session_id)?;
                 goals::delete_goal(conn, &root)
             }
         })

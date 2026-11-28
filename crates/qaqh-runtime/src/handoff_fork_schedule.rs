@@ -18,9 +18,9 @@ pub(crate) fn schedule_after_terminal(service: &QaqhService, session_id: &str) {
         .read_blocking({
             let session_id = session_id.to_string();
             move |conn| {
-                let sealed = qaqh_session::db::store::session_handed_off(conn, &session_id)?;
-                let root = qaqh_session::db::store::handoff_chain_root(conn, &session_id)?;
-                let head = qaqh_session::db::store::handoff_chain_head(conn, &root)?;
+                let sealed = qaqh_session::db::handoff::session_handed_off(conn, &session_id)?;
+                let root = qaqh_session::db::handoff::handoff_chain_root(conn, &session_id)?;
+                let head = qaqh_session::db::handoff::handoff_chain_head(conn, &root)?;
                 Ok::<_, qaqh_session::db::DbError>(sealed && head == session_id)
             }
         })

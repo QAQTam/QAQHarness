@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use qaqh_core_vocab::SessionId;
 use qaqh_gitx::{GitxError, WorktreeManager};
 use qaqh_ringing_v3::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
-use qaqh_session::db::{DbError, store, workspace};
+use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
 use super::{CallContext, RealBackend};
@@ -104,7 +104,7 @@ fn list_worktrees(
                     roots.insert(workspace.path);
                 }
             }
-            for session in store::list_sessions(conn, true, u32::MAX)? {
+            for session in sessions::list_sessions(conn, true, u32::MAX)? {
                 if let Some(cwd) = session.cwd.filter(|cwd| !cwd.is_empty() && cwd != ".") {
                     roots.insert(cwd);
                 }
@@ -134,12 +134,29 @@ fn list_worktrees_in_roots(
         for worktree in listed {
             let key = canonical_key(Path::new(&worktree.path))?;
             if seen.insert(key) {
-                worktrees.push(worktree);
+                worktrees.push(worktree_view(worktree));
             }
         }
     }
     worktrees.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(worktrees)
+}
+
+/// 引擎本地 `WorktreeView` → 契约线缆视图(P5-1:gitx 脱钩旧契约后的过渡映射,
+/// P5-4 随契约面拆除)。
+fn worktree_view(view: qaqh_gitx::WorktreeView) -> qaqh_ringing_contract::WorktreeView {
+    qaqh_ringing_contract::WorktreeView {
+        schema: view.schema,
+        id: view.id,
+        branch: view.branch,
+        slug: view.slug,
+        path: view.path,
+        source_root: view.source_root,
+        head_sha: view.head_sha,
+        owner_session_id: view.owner_session_id,
+        created_at_ms: view.created_at_ms,
+        missing_dir: view.missing_dir,
+    }
 }
 
 fn canonical_key(path: &Path) -> Result<String, RpcError> {
@@ -209,7 +226,7 @@ mod tests {
 
         WorktreeManager::new(repo.path())
             .create(
-                &qaqh_ringing_contract::WorktreeCreateParams {
+                &qaqh_gitx::WorktreeCreateParams {
                     branch_name: "wt-1".to_string(),
                     base_ref: None,
                     attach: false,

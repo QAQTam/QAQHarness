@@ -3219,7 +3219,7 @@ dependencies = [
  "qaqh-process-tools",
  "qaqh-profile",
  "qaqh-ringing",
- "qaqh-ringing-contract",
+ "qaqh-ringing-v3",
  "qaqh-session",
  "qaqh-skills",
  "qaqh-subagent",
@@ -3232,6 +3232,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny_http",
  "tokio",
+ "ulid",
 ]
 
 [[package]]
@@ -3383,7 +3384,7 @@ name = "qaqh-gitx"
 version = "4.9.0"
 dependencies = [
  "log",
- "qaqh-ringing-contract",
+ "qaqh-core-vocab",
  "qaqh-tool-core",
  "qaqh-workspace",
  "schemars 1.2.3",
@@ -3490,10 +3491,10 @@ dependencies = [
  "base64 0.23.1",
  "libc",
  "log",
+ "qaqh-core-vocab",
  "qaqh-file-tools",
  "qaqh-permission",
  "qaqh-pty",
- "qaqh-ringing-contract",
  "qaqh-sandbox",
  "qaqh-tool-core",
  "qaqh-types",
@@ -3504,6 +3505,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "ulid",
 ]
 
 [[package]]
@@ -3606,6 +3608,7 @@ dependencies = [
  "qaqh-ringing",
  "qaqh-ringing-contract",
  "qaqh-ringing-runtime",
+ "qaqh-ringing-v3",
  "qaqh-sandbox",
  "qaqh-session",
  "qaqh-siwc",
@@ -3648,7 +3651,9 @@ version = "4.9.0"
 dependencies = [
  "hex",
  "log",
- "qaqh-ringing-contract",
+ "postcard",
+ "qaqh-core-vocab",
+ "qaqh-ringing-v3",
  "qaqh-tool-core",
  "qaqh-types",
  "rusqlite",
@@ -3659,6 +3664,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "ulid",
 ]
 
 [[package]]
@@ -3693,8 +3699,8 @@ version = "4.9.0"
 dependencies = [
  "log",
  "qaqh-config",
+ "qaqh-core-vocab",
  "qaqh-ringing",
- "qaqh-ringing-contract",
  "qaqh-tool-core",
  "qaqh-types",
  "qaqh-workspace",

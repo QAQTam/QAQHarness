@@ -255,7 +255,7 @@ impl QaqhService {
             let tree = self
                 .owners
                 .db()
-                .read_blocking(move |conn| qaqh_session::db::store::session_tree(conn, &owned))
+                .read_blocking(move |conn| qaqh_session::db::sessions::session_tree(conn, &owned))
                 .map_err(|error| error.to_string())?;
             {
                 let registry = self.registry()?;
@@ -452,7 +452,7 @@ impl QaqhService {
             let tree = service
                 .owners
                 .db()
-                .read_blocking(move |conn| qaqh_session::db::store::session_tree(conn, &owned))
+                .read_blocking(move |conn| qaqh_session::db::sessions::session_tree(conn, &owned))
                 .map_err(|error| error.to_string())?;
             for id in &tree {
                 registry.exec_sessions().shutdown_session(id)?;
@@ -749,7 +749,7 @@ impl QaqhService {
         self.owners
             .db()
             .read_blocking(move |conn| {
-                qaqh_session::db::store::exec_session_by_id(conn, &id)
+                qaqh_session::db::exec_sessions::exec_session_by_id(conn, &id)
                     .map(|row| row.map(|row| row.session_id))
             })
             .map_err(|error| error.to_string())
@@ -762,6 +762,25 @@ impl QaqhService {
         reason: qaqh_ringing_contract::state::ExecStopReason,
     ) -> Result<&'static str, String> {
         let manager = self.registry()?.exec_sessions();
+        // v4.10 P5-1:执行会话停止原因改 vocab 封闭枚举;命令面仍给契约枚举。
+        // 契约的 Interrupt/Terminate 都是用户显式停止 → vocab UserStop。
+        let reason = match reason {
+            qaqh_ringing_contract::state::ExecStopReason::Interrupt => {
+                qaqh_core_vocab::ExecStopReason::UserStop
+            }
+            qaqh_ringing_contract::state::ExecStopReason::Terminate => {
+                qaqh_core_vocab::ExecStopReason::UserStop
+            }
+            qaqh_ringing_contract::state::ExecStopReason::TurnCancel => {
+                qaqh_core_vocab::ExecStopReason::TurnCancelled
+            }
+            qaqh_ringing_contract::state::ExecStopReason::Timeout => {
+                qaqh_core_vocab::ExecStopReason::IdleTimeout
+            }
+            qaqh_ringing_contract::state::ExecStopReason::Shutdown => {
+                qaqh_core_vocab::ExecStopReason::Shutdown
+            }
+        };
         let result = manager.stop(owner_session_id, id, reason);
         if result != qaqh_agent_runtime::ExecSessionStopResult::NotFound {
             return Ok(match result {
@@ -775,7 +794,7 @@ impl QaqhService {
             .owners
             .db()
             .read_blocking(move |conn| {
-                qaqh_session::db::store::exec_session_by_id(conn, &id).map(|row| row.is_some())
+                qaqh_session::db::exec_sessions::exec_session_by_id(conn, &id).map(|row| row.is_some())
             })
             .map_err(|error| error.to_string())?;
         Ok(if persisted {
@@ -862,7 +881,7 @@ impl QaqhService {
             .owners
             .db()
             .read_blocking(|conn| {
-                qaqh_session::db::store::list_sessions(conn, include_archived, 256)
+                qaqh_session::db::sessions::list_sessions(conn, include_archived, 256)
             })
             .map_err(QaqhError::message)?;
         let mut workspace_ids = self
@@ -882,7 +901,10 @@ impl QaqhService {
                 cwd: row.cwd,
                 model: row.model.unwrap_or_default(),
                 tool_mode: row.tool_mode.unwrap_or_default(),
-                model_selection: row.model_selection,
+                // v4.10 P5-1:业务行改存 vocab ModelSelection,线缆形状逐字段投影。
+                model_selection: row
+                    .model_selection
+                    .map(crate::session_meta::model_selection_to_types),
                 settings_revision: row.settings_revision,
                 turn_count: row.turn_count.max(0) as usize,
                 archived: row.archived,

@@ -8,14 +8,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use qaqh_core_vocab::ExecOutputSource;
 use qaqh_process_tools::exec_session::capture::ExecOutputWatermark;
 use qaqh_process_tools::exec_session::{
-    ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart,
+    ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart, ExecSessionView,
 };
-use qaqh_ringing_contract::events::ExecOutputSource;
-use qaqh_ringing_contract::fact::ToolCallOutcome;
-use qaqh_ringing_contract::state::ExecSessionView;
-use qaqh_types::ExecSessionId;
+use qaqh_types::{ExecSessionId, ToolCallOutcome};
 
 use crate::spill_gate::{ExecSpillGate, MODEL_FACE_BUDGET_BYTES, SpillVerdict};
 

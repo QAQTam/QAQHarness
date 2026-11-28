@@ -1,3 +1,5 @@
+#![allow(dead_code)] // v4.10 P5-1:contract→v3 投影退役,P5-4 物理拆除
+
 use qaqh_core_vocab::{ExecSessionId, InteractionId, SessionId, ToolCallId, TurnId};
 use qaqh_ringing_contract::fact::{
     ContentValue, InteractionDecision, InteractionKind, ToolCallOutcome,
@@ -368,97 +370,6 @@ pub(crate) fn map_effects(
         .collect()
 }
 
-pub(crate) async fn stored_tool_view(
-    service: &QaqhService,
-    hub: &RingingHub,
-    state: &ServerState,
-    session_id: &str,
-    call_id: &str,
-) -> Result<Option<v3::ToolCallView>, String> {
-    let (raw, call) = (session_id.to_string(), call_id.to_string());
-    let db = service.owners().db().clone();
-    let row = tokio::task::spawn_blocking(move || {
-        let rows = db
-            .read_blocking(|conn| qaqh_session::db::store::recent_tool_calls(conn, &raw, 500))
-            .map_err(|error| error.to_string())?;
-        Ok::<_, String>(rows.into_iter().find(|row| row.call_id == call))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let parsed_state: old_state::ToolCallState =
-        serde_json::from_str(&row.state_json).map_err(|error| error.to_string())?;
-    let args = row
-        .args_json
-        .as_deref()
-        .map(serde_json::from_str::<serde_json::Value>)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let metrics = row
-        .meta_json
-        .as_deref()
-        .map(serde_json::from_str::<qaqh_ringing_contract::fact::ToolMetrics>)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let code_delta = row
-        .code_delta_json
-        .as_deref()
-        .map(serde_json::from_str::<old_state::CodeDelta>)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let effects = row
-        .effects_json
-        .as_deref()
-        .map(serde_json::from_str::<Vec<old_state::ToolEffectInfo>>)
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .unwrap_or_default();
-    let output = row
-        .output_text
-        .map(|text| ContentValue::Inline { text })
-        .or_else(|| {
-            row.output_ref.map(|content_id| ContentValue::Ref {
-                content_ref: qaqh_ringing_contract::fact::ContentRef::new(
-                    qaqh_ringing_contract::fact::ContentHash::new(
-                        qaqh_session::db::store::canonical_content_ref(&content_id),
-                    ),
-                ),
-            })
-        });
-    let diff = row
-        .diff_text
-        .map(|text| ContentValue::Inline { text })
-        .or_else(|| {
-            row.diff_ref.map(|content_id| ContentValue::Ref {
-                content_ref: qaqh_ringing_contract::fact::ContentRef::new(
-                    qaqh_ringing_contract::fact::ContentHash::new(
-                        qaqh_session::db::store::canonical_content_ref(&content_id),
-                    ),
-                ),
-            })
-        });
-    let old = old_state::ToolCallView {
-        call_id: qaqh_ringing_contract::fact::ToolCallId::new(row.call_id),
-        turn_id: row.turn_id.map(qaqh_ringing_contract::fact::TurnId::new),
-        tool_name: Some(row.tool_name),
-        args,
-        state: parsed_state,
-        exec_session_id: row
-            .exec_session_id
-            .map(qaqh_ringing_contract::fact::ExecSessionId::new),
-        output,
-        output_truncated: row.output_truncated,
-        diff,
-        metrics,
-        code_delta,
-        effects,
-    };
-    tool_call_view(hub, state, session_id, &old)
-        .await
-        .map(Some)
-}
 
 #[cfg(test)]
 mod tests {

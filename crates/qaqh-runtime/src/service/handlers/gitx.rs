@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use qaqh_ringing_contract::{
     GitxWorktreeCreateResult, GitxWorktreeListResult, GitxWorktreeRemoveResult,
-    GitxWorktreeUnbindResult, WorktreeBindingView, WorktreeCreateParams,
+    GitxWorktreeUnbindResult, WorktreeBindingView,
 };
 
 use crate::error::{QaqhError, QaqhResult};
@@ -42,7 +42,13 @@ pub(crate) fn handle(service: &QaqhService, command: GitxCommand) -> QaqhResult<
         GitxCommand::GitxWorktreeList(args) => {
             let root = scoped_workspace(service, args.scope_session_id.as_deref())?;
             let manager = qaqh_gitx::WorktreeManager::new(root);
-            let worktrees = manager.list().map_err(QaqhError::message)?;
+            // v4.10 P5-1:gitx 引擎读模型已本地化,线缆仍走契约视图(逐字段搬运)。
+            let worktrees = manager
+                .list()
+                .map_err(QaqhError::message)?
+                .into_iter()
+                .map(worktree_view)
+                .collect::<Vec<_>>();
             let unmanaged = manager.list_unmanaged().map_err(QaqhError::message)?;
             QaqhError::to_value(
                 "worktree list",
@@ -80,14 +86,13 @@ pub(crate) fn handle(service: &QaqhService, command: GitxCommand) -> QaqhResult<
                     "gitx.worktree_create: session {session_id} is already bound to a worktree (unbind first)"
                 )));
             }
-            let params = WorktreeCreateParams {
+            let params = qaqh_gitx::WorktreeCreateParams {
                 branch_name: args.branch_name,
                 base_ref: args.base_ref,
                 attach: args.attach,
             };
-            let worktree = manager
-                .create(&params, attach_session)
-                .map_err(QaqhError::message)?;
+            let worktree =
+                worktree_view(manager.create(&params, attach_session).map_err(QaqhError::message)?);
             let binding = match attach_session {
                 None => None,
                 Some(session_id) => {
@@ -181,6 +186,23 @@ fn source_workspace(service: &QaqhService, session_id: &str) -> QaqhResult<PathB
             ))
         })?;
     Ok(PathBuf::from(cwd))
+}
+
+/// 引擎本地 `WorktreeView` → 契约线缆视图(P5-1:gitx 脱钩旧契约后的过渡映射,
+/// P5-4 随契约面一并拆除)。
+fn worktree_view(view: qaqh_gitx::WorktreeView) -> qaqh_ringing_contract::WorktreeView {
+    qaqh_ringing_contract::WorktreeView {
+        schema: view.schema,
+        id: view.id,
+        branch: view.branch,
+        slug: view.slug,
+        path: view.path,
+        source_root: view.source_root,
+        head_sha: view.head_sha,
+        owner_session_id: view.owner_session_id,
+        created_at_ms: view.created_at_ms,
+        missing_dir: view.missing_dir,
+    }
 }
 
 fn binding_view(bound: qaqh_gitx::WorktreeBinding) -> WorktreeBindingView {

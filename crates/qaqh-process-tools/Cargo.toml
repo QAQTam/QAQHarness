@@ -7,7 +7,7 @@ description = "QAQ-Harness process tool group: exec + process registry/inspect (
 
 [dependencies]
 qaqh-types = { path = "../qaqh-types" }
-qaqh-ringing-contract = { path = "../qaqh-ringing-contract" }
+qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-permission = { path = "../qaqh-permission" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-file-tools = { path = "../qaqh-file-tools" }
@@ -20,6 +20,7 @@ schemars = "1"
 anyhow = "1"
 log = "0.4"
 regex = "1"
+ulid = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

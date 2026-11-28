@@ -25,7 +25,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_ringing_contract::fact::InterAgentDelivery;
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,12 +36,12 @@ pub mod v2;
 #[cfg(test)]
 mod host_isolation_tests;
 pub use host::{
-    AgentOutcome, InterruptAgentRequest, InterruptedAgent, ListedAgent, ListedAgentResidency,
-    ListedAgentStatus, SendAgentMessageRequest, SentAgentMessage, SpawnSubagentRequest,
-    SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost, TaskBoardTask,
-    TaskClaimAction, TaskClaimRequest, TaskCloseAction, TaskCloseRequest, TaskCreateRequest,
-    TaskListPage, TaskListRequest, TaskUpdateAction, TaskUpdateRequest, WaitAgentOutcome,
-    WaitAgentRequest, normalize_write_scope,
+    AgentOutcome, InterAgentDelivery, InterruptAgentRequest, InterruptedAgent, ListedAgent,
+    ListedAgentResidency, ListedAgentStatus, SendAgentMessageRequest, SentAgentMessage,
+    SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost,
+    TaskBoardTask, TaskClaimAction, TaskClaimRequest, TaskCloseAction, TaskCloseRequest,
+    TaskCreateRequest, TaskListPage, TaskListRequest, TaskUpdateAction, TaskUpdateRequest,
+    WaitAgentOutcome, WaitAgentRequest, normalize_write_scope,
     task_is_ready, write_scope_warnings,
 };
 

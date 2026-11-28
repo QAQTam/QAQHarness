@@ -51,6 +51,7 @@ pub(super) fn summary_entry(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn goal_view(goal: &qaqh_ringing_contract::state::GoalView) -> GoalView {
     GoalView {
         goal_id: goal.goal_id.clone(),
@@ -65,6 +66,7 @@ pub(crate) fn goal_view(goal: &qaqh_ringing_contract::state::GoalView) -> GoalVi
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn turn_terminal(
     outcome: &qaqh_ringing_contract::state::TurnOutcome,
 ) -> qaqh_core_vocab::TurnTerminal {
@@ -101,6 +103,7 @@ pub(crate) fn turn_terminal(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn activity(value: qaqh_ringing_contract::fact::ActivityState) -> ActivityState {
     match value {
         qaqh_ringing_contract::fact::ActivityState::Idle => ActivityState::Idle,
@@ -131,6 +134,7 @@ pub(super) fn goal_status_to_stored(
     }
 }
 
+#[allow(dead_code)]
 fn goal_status_from_stored(status: qaqh_ringing_contract::state::GoalStatus) -> GoalStatus {
     match status {
         qaqh_ringing_contract::state::GoalStatus::Active => GoalStatus::Active,

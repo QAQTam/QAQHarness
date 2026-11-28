@@ -1,3 +1,5 @@
+#![allow(dead_code)] // v4.10 P5-1:contract→v3 投影退役,P5-4 物理拆除
+
 use base64::Engine as _;
 use qaqh_core_vocab::{ContentHash, ContentRef, SessionId};
 use qaqh_ringing_runtime::RingingHub;
@@ -106,7 +108,7 @@ mod tests {
     async fn content_ref_handles_binary_large_truncated_and_unavailable_values() {
         let temp = tempfile::tempdir().unwrap();
         let db = std::sync::Arc::new(qaqh_session::db::Db::open(temp.path().join("q.db")).unwrap());
-        db.write(|conn| qaqh_session::db::store::ensure_session(conn, "s1", None, false))
+        db.write(|conn| qaqh_session::db::sessions::ensure_session(conn, "s1", None, false))
             .await
             .unwrap();
         let hub = RingingHub::with_database("e", db);

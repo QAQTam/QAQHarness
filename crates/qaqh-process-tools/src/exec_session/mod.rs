@@ -6,7 +6,7 @@ mod tool;
 
 pub use manager::{
     ExecManagerError, ExecManagerErrorKind, ExecSessionManager, ExecSessionPoll,
-    ExecSessionPublisher, ExecSessionResult, ExecSessionStart, StopResult,
+    ExecSessionPublisher, ExecSessionResult, ExecSessionStart, ExecSessionView, StopResult,
 };
 // v4.9 P4-4：工具类型面公开（crates/qaqh-process-tools/src/v2.rs 在同一 struct
 // 上实现 AsyncTool v2 契约所需）。

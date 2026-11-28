@@ -65,14 +65,14 @@ async fn spawn_failure_preserves_the_session_baseline() {
         .expect("business row");
     owners
         .get_or_create("strict-model")
-        .update_metadata(qaqh_session::db::store::SessionColumnPatch {
-            model_selection: Some(qaqh_types::SettingValue::Use {
-                value: qaqh_types::ModelSelection {
+        .update_metadata(qaqh_session::db::sessions::SessionColumnPatch {
+            model_selection: Some(qaqh_core_vocab::SettingOverride::Use(
+                qaqh_core_vocab::ModelSelection {
                     provider_id: "missing-provider-for-regression".into(),
                     model_id: "missing-model".into(),
                     options: Default::default(),
                 },
-            }),
+            )),
             ..Default::default()
         })
         // P1-2:`update_metadata` 改 async。本用例是 `#[tokio::test]`
@@ -191,10 +191,6 @@ fn test_owner_dir() -> std::sync::Arc<qaqh_session::owner::OwnerDirectory> {
 /// 本测试变红。
 #[tokio::test]
 async fn cancelled_goal_turn_defers_audit_and_retrigger() {
-    use qaqh_ringing_contract::fact::{
-        ActorKind, ActorRef, BlockId, ContentValue, InputPurpose, TurnId, TurnTerminal,
-    };
-    use qaqh_ringing_contract::state::{TimelineEntry, TurnOutcome};
 
     let owners = test_owner_dir();
     let session_id = "ses-cancel-audit";
@@ -222,34 +218,36 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
         .await
         .expect("turn row");
     owner
-        .append_block(TimelineEntry::Input {
-            block_id: BlockId::new("block-goal-cont-1".to_string()),
-            turn_id: Some(TurnId::new(turn_id.to_string())),
-            purpose: InputPurpose::TriggerTurn,
-            content: ContentValue::Inline {
+        .append_block(qaqh_ringing_v3::BlockView {
+            block_id: qaqh_core_vocab::BlockId::new("block-goal-cont-1".to_string())
+                .expect("block id"),
+            turn_id: Some(
+                qaqh_core_vocab::TurnId::new(turn_id.to_string()).expect("turn id"),
+            ),
+            ord: 0,
+            kind: qaqh_ringing_v3::BlockKind::User,
+            content: qaqh_core_vocab::ContentRef::Inline {
                 text: "<qaqh_goal_continuation goal_id=\"goal-cancel-1\">Continue working toward the active goal</qaqh_goal_continuation>".to_string(),
             },
-            attachments: vec![],
+            tool_call_id: None,
+            created_at_ms: 0,
+            actor: Some(qaqh_ringing_v3::BlockActor::System),
+            purpose: Some(qaqh_ringing_v3::InputPurpose::TriggerTurn),
+            model: None,
+            usage: None,
+            generated_ms: None,
             images: vec![],
+            attachments: vec![],
             inter_agent: None,
             subagent_terminal: None,
-            actor: ActorRef {
-                kind: ActorKind::System,
-                id: "system".into(),
-                display_name: None,
-            },
         })
         .await
         .expect("goal-cont input block");
     owner
         .finish_turn(
             turn_id,
-            "finished",
-            TurnOutcome::Finished {
-                terminal: TurnTerminal::Cancelled,
-                usage: None,
-                error: None,
-            },
+            qaqh_core_vocab::TurnTerminal::Cancelled { code: "cancelled".to_string() },
+            None,
         )
         .await
         .expect("finish cancelled turn");
@@ -258,7 +256,9 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
     registry.route_goal_terminal(&qaqh_agent_runtime::session_loop::TurnTerminalNotice {
         session_id: session_id.to_string(),
         turn_id: turn_id.to_string(),
-        terminal: TurnTerminal::Cancelled,
+        terminal: qaqh_core_vocab::TurnTerminal::Cancelled {
+            code: "cancelled".to_string(),
+        },
         error: None,
         trigger: None,
     });
@@ -270,7 +270,7 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
         .expect("goal row");
     assert_eq!(
         row.status,
-        qaqh_ringing_contract::state::GoalStatus::Active,
+        qaqh_core_vocab::GoalStatus::Active,
         "单次取消不得封 goal"
     );
     assert_eq!(row.empty_turns, 0, "Cancelled 不计入空回复");

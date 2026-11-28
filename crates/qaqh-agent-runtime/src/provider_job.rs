@@ -7,7 +7,6 @@
 //! that happens after the gate call has begun is `StartedUnknown` until a
 //! terminal response from the provider stream is observed and classified.
 
-use qaqh_ringing_contract::fact::ProviderFinish;
 use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
 use std::{
     collections::HashMap,
@@ -20,6 +19,29 @@ use std::{
 
 use crate::progress::{AssistantProgress, ProgressBlockKind, ProgressStream, ToolInputProgress};
 use qaqh_workspace::arg_estimate::{ArgLineEstimator, RawPatchLineEstimator};
+
+/// Provider 侧回合收尾分类(P5-1:provider_job 本地词表,自旧 ringing-contract
+/// fact 下放——分类只在本 crate 与 session_loop 消费,不进 wire)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFinish {
+    /// The model finished its message; content is complete.
+    Stop,
+    /// The model stopped to call tools; the message carries the declarations.
+    ToolUse,
+    /// The provider truncated the message by token limit.
+    Length,
+    /// The provider reported an incomplete or filtered message.
+    Incomplete,
+    /// No usable terminal signal was observed.
+    Unknown,
+}
+
+impl ProviderFinish {
+    /// Only a complete response may start tools or the next round.
+    pub fn is_complete(self) -> bool {
+        matches!(self, Self::Stop | Self::ToolUse)
+    }
+}
 
 /// Upper bound on the streamed text retained for a failed attempt.
 const MAX_PARTIAL_TEXT_BYTES: usize = 64 * 1024;
@@ -84,7 +106,7 @@ pub struct ProviderOutcome {
     pub opaque_items: Vec<serde_json::Value>,
     pub usage: Option<UsageInfo>,
     /// 内核实测产出区间(毫秒):本次流式响应第一个产出碎片(reasoning/正文/
-    /// 工具参数)到最后一个碎片的跨度。随 `TimelineEntry::AssistantBlock` 下发,
+    /// 工具参数)到最后一个碎片的跨度。随助手块(`BlockView`)下发,
     /// 是前端吐字速率结算的权威分母;无产出为 `None`。
     pub generated_ms: Option<u64>,
     pub stop_reason: Option<String>,

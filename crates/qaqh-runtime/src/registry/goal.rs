@@ -2,16 +2,17 @@
 //!
 //! 只借用父模块既有定义与状态,不新增字段。机构全部复用 ADR-0014 遗产:
 //! 续跑 = canonical `ConversationSendMessage`(`as_system` + `TriggerTurn`,
-//! exec-exit 唤醒同款先例);记账读 `turns.outcome_json` 权威终态;
+//! exec-exit 唤醒同款先例);记账读 `turns` 终态列(`terminal`/`usage_blob`)权威事实;
 //! 空回复审计靠输入块的 `<qaqh_goal_continuation>` 标记识别自动续跑轮。
 //! goal 状态与计数的唯一权威是 `session_goals` 表(跨 idle 卸载/重启存活)。
 
 use super::*;
 
 use qaqh_agent_runtime::session_loop::TurnTerminalNotice;
+use qaqh_core_vocab::GoalStatus;
 use qaqh_ringing::ConversationSendMessage;
-use qaqh_ringing_contract::fact::{InputPurpose, TurnTerminal};
-use qaqh_ringing_contract::state::{GoalStatus, TurnOutcome};
+use qaqh_core_vocab::TurnTerminal;
+use qaqh_ringing_contract::fact::InputPurpose;
 use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
 
 /// 续跑消息的特征标记:输入块落库后,终态审计据此识别自动续跑轮。
@@ -67,7 +68,11 @@ impl AgentRegistry {
         let view = goal.as_ref().map(goals::goal_view);
         self.owners
             .get_or_create(session_id)
-            .publish(qaqh_ringing_contract::events::SessionEvent::GoalUpdated { goal: view });
+            .publish(qaqh_ringing_v3::SessionEvent::GoalUpdated {
+                session_id: qaqh_core_vocab::SessionId::new(session_id.to_string())
+                    .expect("registry session ids are kernel-generated"),
+                goal: view,
+            });
     }
 
     /// 续跑投递(切片F):目标是**链头**(最新后继会话),不是 goal 所在的根。
@@ -75,8 +80,8 @@ impl AgentRegistry {
     fn deliver_continuation(&mut self, goal: &GoalRow) {
         let root = goal.session_id.clone();
         let head = self.owners.db().read_blocking(move |conn| {
-            let head = qaqh_session::db::store::handoff_chain_head(conn, &root)?;
-            let sealed = qaqh_session::db::store::session_handed_off(conn, &head)?;
+            let head = qaqh_session::db::handoff::handoff_chain_head(conn, &root)?;
+            let sealed = qaqh_session::db::handoff::session_handed_off(conn, &head)?;
             Ok::<_, qaqh_session::db::DbError>((head, sealed))
         });
         // 解析失败不降级猜测(宪法 5):跳过本轮,周期扫描下轮再探。
@@ -169,7 +174,7 @@ impl AgentRegistry {
         // 旧语义全部按闸 3 计入"空回复"把 goal 误封，且 Cancelled 还照常续跑，
         // 把一次 stop 放大成烧轮级联）。续跑交由 daemon 周期扫描兜底，stop 的
         // 回合语义归人裁决。
-        if matches!(notice.terminal, TurnTerminal::Cancelled) {
+        if matches!(notice.terminal, TurnTerminal::Cancelled { .. }) {
             log::info!(
                 "[goal] turn cancelled; audit/re-trigger deferred to sweep (session={})",
                 notice.session_id
@@ -182,8 +187,8 @@ impl AgentRegistry {
         let turn_id = notice.turn_id.clone();
         let facts = self.owners.db().read_blocking(move |conn| {
             let outcome =
-                qaqh_session::db::store::turn_outcome_and_elapsed(conn, &session_id, &turn_id)?;
-            let tool_count = qaqh_session::db::store::turn_tool_count(conn, &turn_id)?;
+                qaqh_session::db::turns::turn_outcome_and_elapsed(conn, &session_id, &turn_id)?;
+            let tool_count = qaqh_session::db::turns::turn_tool_count(conn, &turn_id)?;
             let answer = qaqh_session::db::view::turn_answer_text(conn, &session_id, &turn_id)?;
             let input = qaqh_session::db::view::turn_input_text(conn, &session_id, &turn_id)?;
             Ok::<_, qaqh_session::db::DbError>((outcome, tool_count, answer, input))
@@ -199,7 +204,7 @@ impl AgentRegistry {
         };
 
         // 闸 1:回合失败(重试耗尽/不可重试)→ Blocked,防续跑死循环烧 token。
-        if matches!(notice.terminal, TurnTerminal::Failed) {
+        if matches!(notice.terminal, TurnTerminal::Failed { .. }) {
             self.set_goal_status(&goal, GoalStatus::Blocked);
             log::warn!(
                 "[goal] turn failed; goal {} blocked (session={})",
@@ -209,19 +214,22 @@ impl AgentRegistry {
             return;
         }
 
-        // 记账:token 取终态 usage.total_tokens(持久化权威值),墙钟取回合时长。
+        // 记账:token 取终态 usage(持久化权威值;vocab UsageInfo 无 total,按
+        // input+output 汇总,与旧 `total_tokens` 同口径),墙钟取回合时长。
         // 切片F:goal 行在链根——记账/审计一律按 goal.session_id 定位,
         // 不按触发回合的会话(它可能是 handoff 后继)。
+        // Interrupted(守护进程重启/执行丢失)不计 usage:与旧 `TurnOutcome::
+        // Interrupted` 语义一致,重启恢复轮不烧预算。
         let tokens = match &outcome {
-            Some((TurnOutcome::Finished { usage, .. }, _)) => usage
-                .as_ref()
-                .map(|u| u64::from(u.total_tokens))
+            Some((qaqh_core_vocab::TurnTerminal::Interrupted { .. }, _, _)) => 0,
+            Some((_, usage, _)) => usage
+                .map(|u| u.input_tokens.saturating_add(u.output_tokens))
                 .unwrap_or(0),
-            _ => 0,
+            None => 0,
         };
         let elapsed_ms = outcome
             .as_ref()
-            .map(|(_, ms)| (*ms).max(0) as u64)
+            .map(|(_, _, ms)| (*ms).max(0) as u64)
             .unwrap_or(0);
         let accounted = self.owners.db().write_blocking({
             let session_id = goal.session_id.clone();
@@ -343,12 +351,12 @@ impl AgentRegistry {
                 .db()
                 .read_blocking({
                     let root = goal.session_id.clone();
-                    move |conn| qaqh_session::db::store::handoff_chain_head(conn, &root)
+                    move |conn| qaqh_session::db::handoff::handoff_chain_head(conn, &root)
                 })
                 .unwrap_or_else(|_| goal.session_id.clone());
             if let Some(instance) = self.instances.get(&head) {
                 let busy = instance.loop_.activity_state()
-                    != qaqh_ringing_contract::fact::ActivityState::Idle
+                    != qaqh_core_vocab::ActivityState::Idle
                     || instance.loop_.pending_inputs() > 0;
                 if busy {
                     continue;
