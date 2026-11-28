@@ -170,6 +170,10 @@ pub async fn run() -> Result<(), String> {
         });
     }
     let v3_socket = crate::v3_bridge::local_ipc_path(&data_root);
+    // 单实例锁已就位:此刻若 unix socket 残留,必属上一个 daemon 的崩溃残留,
+    // 清掉再绑(bind_local_ipc 对残留路径是 Fail-Closed 的)。
+    #[cfg(not(windows))]
+    let _ = std::fs::remove_file(&v3_socket);
     let mut v3_listener = bind_local_ipc(&v3_socket)
         .await
         .map_err(|error| format!("bind RingingV3 local IPC {}: {error}", v3_socket.display()))?;

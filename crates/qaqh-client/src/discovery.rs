@@ -5,6 +5,29 @@
 //! 本模块只剩这些与传输无关的进程面。V2 的 `daemon.json` 读写随栈退役。
 
 use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+
+/// 探测 `daemon.lock` 的 OS 咨询锁持有者是否存在(`data_root/daemon.lock`,
+/// 与 daemon 的 `acquire_single_instance` 同一路径、同一把锁)。
+///
+/// - 文件不存在 = 无 daemon(连锁文件都没建):直接 `false`,**不 create**,
+///   避免与正在启动的 daemon 制造空文件竞态噪音;
+/// - `try_lock` 成功 = 文件在但无人持有:旧 daemon 已死(进程死亡时内核自动
+///   释放 flock/LockFileEx),探测即放,句柄随即 drop;
+/// - `try_lock` 失败(`WouldBlock`)= 活 daemon 持有锁。
+///
+/// 这是判活的**权威口径**:锁文件里的 pid 文本只是诊断记录,不参与判定。
+/// 竞态说明:本探测返回 `false` 后调用方才会拉起 daemon,自身流程内探测与
+/// daemon 加锁无重叠;唯一窗口是「另一个 daemon 正在 open→try_lock 之间」,
+/// 该窗口内探测的锁可能抢先——即便如此,flock 互斥保证最终仍只有一个 daemon
+/// 存活并发布端点,自愈流程照常收口。
+pub fn daemon_lock_held(data_root: &Path) -> bool {
+    let path = data_root.join("daemon.lock");
+    let Ok(file) = OpenOptions::new().write(true).open(&path) else {
+        return false;
+    };
+    file.try_lock().is_err()
+}
 
 /// qaqh data directory(config, sessions, plans)。纯 std 复刻自
 /// `qaqh_types::platform::data_dir`(v4.8 去 qaqh-types 依赖):
@@ -227,5 +250,54 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(pgrp, pid, "daemon 必须自成一个进程组(pgid == 自身 pid)");
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "qaqh-client-lock-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("建临时目录");
+        path
+    }
+
+    /// 连锁文件都没有 = 无 daemon,探针不 create、直接判无。
+    #[test]
+    fn lock_probe_reports_vacant_when_file_is_absent() {
+        let root = temp_root("absent");
+        assert!(!daemon_lock_held(&root));
+        assert!(
+            !root.join("daemon.lock").exists(),
+            "探针不得顺手 create 锁文件"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 文件在但无人持有(崩溃残留)→ try_lock 即得 → 判无;句柄即放。
+    #[test]
+    fn lock_probe_reports_vacant_for_an_unlocked_file() {
+        let root = temp_root("unlocked");
+        std::fs::write(root.join("daemon.lock"), "424242\n").expect("写残留锁文件");
+        assert!(!daemon_lock_held(&root), "无人持有 = 已死残留");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 活锁持有者(本测试进程自己充当)→ WouldBlock → 判有。
+    #[test]
+    fn lock_probe_reports_held_while_a_live_holder_exists() {
+        let root = temp_root("held");
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("daemon.lock"))
+            .expect("开锁文件");
+        file.try_lock().expect("测试进程取得锁");
+        assert!(daemon_lock_held(&root), "活持有者在 → 判有");
+        drop(file);
+        assert!(!daemon_lock_held(&root), "释放后 → 判无");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
