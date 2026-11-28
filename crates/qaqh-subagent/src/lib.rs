@@ -78,8 +78,7 @@ pub struct SpawnSubagentArgs {
     mode: Option<SpawnMode>,
 }
 
-/// ADR-0014 切片G：子代理上下文继承模式（dsh subagent/subagent_fork 同语义，
-/// 本仓收进单一工具的 mode 参数，不另立工具）。
+/// Subagent context inheritance mode folded into the single `mode` parameter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SpawnMode {
@@ -88,9 +87,9 @@ pub enum SpawnMode {
     Fork,
 }
 
-/// ADR-0033：模型可见 JSON 恒为 `{session_id, name, content}` 三键——session id
-/// 是同事的唯一寻址（send/wait/interrupt 一律用它），不再暴露 timeis/status
-/// 信封遗留与 `session_id==child_session_id` 双 ID。`task_text` 仅供内部 effect。
+/// Model-visible JSON is always exactly `{session_id, name, content}`: the
+/// session id is the only teammate address. `task_text` stays an internal
+/// effect.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SpawnSubagentOutput {
     session_id: String,
@@ -182,13 +181,7 @@ impl TypedTool for ListAgentsTool {
     fn meta(&self) -> ToolMeta {
         ToolMeta::new(
             "list_agents",
-            "List logical agents at or below a path prefix in the current root tree: status \
-             (pending_init/running/waiting_user/interrupted/completed/errored), residency \
-             and terminal outcome — check what a teammate is doing before steering it. \
-             Defaults to /root. `agent_id` IS the session id — that is how you address the \
-             agent (send_message / wait_agent / interrupt_agent). Parallel sessions \
-             in OTHER root trees are not enumerated here; reach them by session id \
-             (send_message; ids come from the journal tool's file attribution).",
+            "List logical agents under a path prefix (default /root): status, residency, terminal outcome — check a teammate before steering it. agent_id IS the session id (send_message/wait_agent/interrupt_agent). Sessions in other root trees are not enumerated; reach them by session id.",
             qaqh_workspace::permission::ToolCategory::Read,
             ToolRisk::ReadOnly,
             Duration::from_secs(30),
@@ -224,7 +217,7 @@ impl TypedTool for ListAgentsTool {
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageArgs {
     /// Recipient: AgentPath (absolute or caller-relative) or a session id
-    /// (cross-session chat, ADR-0014).
+    /// (cross-session chat).
     to: String,
     /// Message body to deliver to the recipient.
     message: String,
@@ -286,13 +279,7 @@ impl TypedTool for SendMessageTool {
     fn meta(&self) -> ToolMeta {
         ToolMeta::new(
             "send_message",
-            "Send a canonical message to another conversation. to: a session id (primary, \
-              ADR-0033 — the id returned by spawn_subagent or listed by list_agents) or an \
-              AgentPath; cross-root delivery requires the session id. mode: queue (default, \
-              merged at the turn boundary), trigger (start a turn when idle), steer/interject \
-              (merge into the running turn). The recipient sees your text as a plain user \
-              message without sender metadata — open with who you are (your session id) \
-              and what you ask, so it can answer or reply back to you.",
+            "Send a canonical message to another conversation. `to`: a session id (from spawn_subagent/list_agents) or an AgentPath; cross-root delivery requires the session id. mode: queue (default) | trigger (start an idle turn) | steer (merge into the running turn).",
             qaqh_workspace::permission::ToolCategory::Exec,
             ToolRisk::Administrative,
             Duration::from_secs(30),
@@ -653,7 +640,7 @@ impl TypedTool for SpawnSubagentTool {
     fn meta(&self) -> ToolMeta {
         ToolMeta::new(
             "spawn_subagent",
-            "Spawn a colleague conversation for a focused task and deliver the task immediately. Returns the child session id and name — the session id is the ONLY address you need: send_message(to=<session id>), wait_agent(targets=[<session id>]), interrupt_agent(target=<session id>). Its final answer arrives as a canonical message when the turn ends - do not poll. agent_name = verb+task phrase (e.g. 'explore_task'). mode: fresh (default) = the colleague does not see this conversation; fork = it inherits your completed turns (not the current in-flight turn) - use fork when the task needs the history you already built.",
+            "Spawn a colleague conversation for a focused task, delivered immediately. Returns the child session id — the only address (send_message/wait_agent/interrupt_agent). The final answer arrives as a message at turn end; do not poll. mode: fresh (default) | fork (inherits turns).",
             qaqh_workspace::permission::ToolCategory::Exec,
             ToolRisk::Administrative,
             Duration::from_secs(180),

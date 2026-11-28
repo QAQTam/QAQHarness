@@ -8,26 +8,16 @@ allowed-tools: exec_command write_stdin
 
 # Execution Sessions
 
-Use `exec_command` to run shell commands.
+`cmd` is wrapped by the selected shell; `workdir` defaults to the workspace
+root. The child environment is minimal — pass required variables explicitly.
 
-- `cmd` is the command string. The selected shell wraps it; set `shell` only
-  when a specific shell is needed.
-- `workdir` defaults to the conversation workspace root.
-- The child environment is minimal. Pass required variables explicitly; do not
-  assume daemon secrets are inherited.
-- Choose `tty: true` for interactive terminal behavior. Ordinary commands keep
-  stdout and stderr as separate streams.
-- A command that outlives its initial wait returns an `exec_session_id`. Use
-  `write_stdin` with that ID to read new output or provide terminal input.
-- To wait out a long build, use one long poll instead of repeated short polls:
-  call `write_stdin` with the `exec_session_id`, empty `chars`, and a large
-  `yield_time_ms` (up to 300000). The call waits out the window and returns
-  immediately when the process exits, delivering the terminal result and the
-  output captured during the window. If the window expires while the process
-  still runs, issue another long poll on the same session.
-- Set `timeout_ms` only when the process needs a hard deadline. Reaching the
-  deadline stops the command and reports a timed out outcome.
-- Use the Ringing commands `exec_session.interrupt` and
-  `exec_session.terminate` to stop a session administratively.
+- A command that outlives its initial wait returns an `exec_session_id`; use
+  `write_stdin` to read output or send terminal input.
+- Wait out long builds with one long poll: `write_stdin` with empty `chars`
+  and a large `yield_time_ms` (≤ 300000); it returns as soon as the process
+  exits. Repeat only if the window expires.
+- `timeout_ms` is a hard deadline: reaching it stops the process tree.
+- Ordinary commands keep stdout/stderr as separate streams; `tty: true` only
+  for interactive terminal semantics.
 - Never use `exec_command` to bypass a typed file tool's permission or
   stale-file checks.

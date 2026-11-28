@@ -3,8 +3,107 @@
 //! input schema 一律由 `Args` 类型生成：必须是 object，不得出现手写聚合
 //! schema 残留的 oneOf/anyOf/allOf 与 `$defs`/`$schema` wire 税。
 //! 使用与生产 agent 相同的注册入口，避免测试继续暴露已停用的子代理工具。
+//!
+//! v4.9 追加 Schema 洁癖闸（P4-0 守卫 ③）：
+//! - description 与 parameters 零内部开发注释泄漏（ADR-/dsh/同律/legacy/
+//!   in-repo/serde/journal）与零 Markdown 反引号引用；
+//! - `parameters.description` 必须缺席（schemars 把 struct 级 `///` 投影成
+//!   parameters 顶层 description，与外层 function.description 双份重复）；
+//! - 单工具 description ≤ 280 字符（显式豁免表须标注理由）。
 
 use qaqh_workspace::registration::build_tool_manager;
+
+/// 与生产会话面一致的 stub 宿主：只服务于注册面 schema 断言，不触达执行。
+struct NullSubagentHost;
+impl qaqh_subagent::SubagentHost for NullSubagentHost {
+    fn spawn_subagent(
+        &self,
+        _request: qaqh_subagent::SpawnSubagentRequest<'_>,
+    ) -> Result<qaqh_subagent::SpawnedSubagent, String> {
+        Err("stub".to_string())
+    }
+    fn list_agents(
+        &self,
+        _caller_session_id: &str,
+        _path_prefix: &str,
+    ) -> Result<Vec<qaqh_subagent::ListedAgent>, String> {
+        Err("stub".to_string())
+    }
+    fn send_agent_message(
+        &self,
+        _request: qaqh_subagent::SendAgentMessageRequest<'_>,
+    ) -> Result<qaqh_subagent::SentAgentMessage, String> {
+        Err("stub".to_string())
+    }
+    fn wait_agent(
+        &self,
+        _request: qaqh_subagent::WaitAgentRequest<'_>,
+    ) -> Result<qaqh_subagent::WaitAgentOutcome, String> {
+        Err("stub".to_string())
+    }
+    fn interrupt_agent(
+        &self,
+        _request: qaqh_subagent::InterruptAgentRequest<'_>,
+    ) -> Result<qaqh_subagent::InterruptedAgent, String> {
+        Err("stub".to_string())
+    }
+    fn send_ringing(
+        &self,
+        _session_id: &str,
+        _command: qaqh_ringing::RingingCommand,
+    ) -> Result<(), String> {
+        Err("stub".to_string())
+    }
+}
+
+struct NullTaskBoardHost;
+impl qaqh_subagent::TaskBoardHost for NullTaskBoardHost {
+    fn task_create(
+        &self,
+        _r: qaqh_subagent::TaskCreateRequest<'_>,
+    ) -> Result<qaqh_subagent::TaskBoardTask, String> {
+        Err("stub".to_string())
+    }
+    fn task_claim(
+        &self,
+        _r: qaqh_subagent::TaskClaimRequest<'_>,
+    ) -> Result<qaqh_subagent::TaskBoardTask, String> {
+        Err("stub".to_string())
+    }
+    fn task_update(
+        &self,
+        _r: qaqh_subagent::TaskUpdateRequest<'_>,
+    ) -> Result<qaqh_subagent::TaskBoardTask, String> {
+        Err("stub".to_string())
+    }
+    fn task_close(
+        &self,
+        _r: qaqh_subagent::TaskCloseRequest<'_>,
+    ) -> Result<qaqh_subagent::TaskBoardTask, String> {
+        Err("stub".to_string())
+    }
+    fn task_list(
+        &self,
+        _r: qaqh_subagent::TaskListRequest<'_>,
+    ) -> Result<qaqh_subagent::TaskListPage, String> {
+        Err("stub".to_string())
+    }
+}
+
+/// 生产会话全量面：基础注册表 + 子代理五件 + 协作任务板。
+fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
+    let manager = build_tool_manager(
+        &[std::sync::Arc::new(|mgr: &mut qaqh_workspace::ToolManager| {
+            qaqh_subagent::register(mgr, std::sync::Arc::new(NullSubagentHost));
+            qaqh_subagent::register_collaboration_tools(
+                mgr,
+                std::sync::Arc::new(NullTaskBoardHost),
+            );
+        })],
+        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+    );
+    manager.all_defs()
+}
 
 #[test]
 fn full_surface_schemas_are_object_shaped_without_composition_keys() {
@@ -102,4 +201,65 @@ fn base_registry_omits_subagent_and_collaboration_tools() {
             "{name} must remain available"
         );
     }
+}
+
+/// P4-0 守卫 ③：Schema 洁癖闸（description + parameters 双面扫描）。
+#[test]
+fn schema_descriptions_are_clean_and_telegraphic() {
+    const FORBIDDEN: [&str; 8] = [
+        "ADR-", "dsh", "同律", "legacy", "in-repo", "serde", "journal", "[`",
+    ];
+    // 豁免表：结构复杂、必须完整展开参数语义的工具。理由必须真实成立。
+    const LENGTH_EXEMPT: [(&str, &str); 3] = [
+        ("apply_patch", "patch 格式六条规则必须随工具声明，无法拆薄"),
+        ("handoff", "交接契约（占用页脚/终止语义）必须整段在场"),
+        ("visualize", "fragment 契约与主题/桥接约束需要完整展开"),
+    ];
+    let defs = full_session_surface();
+    assert!(
+        defs.iter()
+            .any(|def| def.function.name == "spawn_subagent"),
+        "guard must cover the session-registered agent surface"
+    );
+    assert!(
+        defs.iter().any(|def| def.function.name == "task_create"),
+        "guard must cover the collaboration surface"
+    );
+    let mut violations: Vec<String> = Vec::new();
+    for def in &defs {
+        let name = def.function.name.as_str();
+        let description = def.function.description.as_str();
+        let parameters = def.function.parameters.to_string();
+        for token in FORBIDDEN {
+            if description.contains(token) {
+                violations.push(format!(
+                    "{name}: function.description leaks '{token}' — move it into a // comment"
+                ));
+            }
+            if parameters.contains(token) {
+                violations.push(format!(
+                    "{name}: parameters leak '{token}' — move it into a // comment"
+                ));
+            }
+        }
+        if def.function.parameters.get("description").is_some() {
+            violations.push(format!(
+                "{name}: parameters.description duplicates function.description \
+                 (remove the struct-level /// doc)"
+            ));
+        }
+        let chars = description.chars().count();
+        if chars > 280 && !LENGTH_EXEMPT.iter().any(|(tool, _)| *tool == name) {
+            violations.push(format!(
+                "{name}: description is {chars} chars (budget 280); trim it or add \
+                 a reasoned exemption entry"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "schema cleanliness violations ({}):\n  - {}",
+        violations.len(),
+        violations.join("\n  - ")
+    );
 }

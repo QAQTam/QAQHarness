@@ -23,7 +23,7 @@ use crate::tool_api::{
     ToolProjection, TypedTool, TypedToolAdapter,
 };
 
-/// Replace an exact string in a file.
+// Replace an exact string in a file.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditArgs {
