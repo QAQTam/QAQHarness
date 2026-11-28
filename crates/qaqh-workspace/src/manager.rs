@@ -96,14 +96,14 @@ impl ToolManager {
         &self.file_runtime
     }
 
-    /// 运行时重设工具白名单（工具模式切换的入口）：空列表 = 全量（标准模式）。
+    /// 运行时重设工具白名单（工具模式切换的入口）：空列表 = 全量（标准模式）；
+    /// 非空输入过滤后若全为未知名，则 `Some(vec![])` Fail-Closed 禁用全部工具，绝不静默回退全开。
     /// 与 `apply_init` 共享 known 过滤语义；两者都不碰进程级全局。
     pub fn set_allowed(&mut self, allowed_tools: Vec<String>) {
-        // 防御：剔除不在注册表中的工具名。工具冻结期间改名/删除后（如
-        // read_file→read、edit_file_v2→edit、web→web_fetch、search 移除），
-        // 旧配置的 allowlist 会指向不存在的工具——保留则执行期报
-        // "Unknown tool"，剔除则按当前正式词汇表生效。全部无效时回退
-        // 到"全部工具"（空 allowlist 语义），宁全开不瘫痪。
+        if allowed_tools.is_empty() {
+            self.allowed = None;
+            return;
+        }
         let total = allowed_tools.len();
         let known: Vec<String> = allowed_tools
             .into_iter()
@@ -114,13 +114,13 @@ impl ToolManager {
                 "[TOOLS] allowlist filtered: {} of {total} tool names unknown (renamed/removed); kept: {}",
                 total - known.len(),
                 if known.is_empty() {
-                    "<all tools>".to_string()
+                    "<none (fail-closed)>".to_string()
                 } else {
                     known.join(", ")
                 }
             );
         }
-        self.allowed = if known.is_empty() { None } else { Some(known) };
+        self.allowed = Some(known);
     }
 
     /// Freeze the tool set for one session.
@@ -133,6 +133,11 @@ impl ToolManager {
     /// Independent global ceiling; Some(empty) means no tools, never all.
     pub fn set_global_allowed(&mut self, tools: Option<Vec<String>>) {
         self.global_allowed = tools;
+    }
+
+    /// 全局白名单上限快照（`None` = 不设上限；`Some(vec![])` = 禁用全部）。
+    pub fn global_allowed_names(&self) -> Option<Vec<String>> {
+        self.global_allowed.clone()
     }
 
     /// v4.9：会话白名单快照（`None` = 权威全量）。冻结面用它构造
@@ -455,12 +460,11 @@ mod tests {
     }
 
     #[test]
-    fn apply_init_all_unknown_falls_back_to_all_tools() {
+    fn apply_init_all_unknown_fails_closed_to_empty() {
         let mut mgr = mgr_with(&["exec"]);
-        // 旧配置全是已移除的工具名：回退到"全部工具"（空 allowlist 语义），
-        // 而不是把子代理锁死成零工具。
-        mgr.apply_init(vec!["read".to_string(), "edit".to_string()]);
-        assert_eq!(names(&mgr), vec!["exec"]);
+        // 非空配置全部未知名时 Fail-Closed 为零工具（严禁静默回退全部工具）。
+        mgr.apply_init(vec!["read_file".to_string(), "edit_file_v2".to_string()]);
+        assert!(names(&mgr).is_empty());
     }
 
     #[test]
@@ -501,13 +505,13 @@ mod tests {
     }
 
     #[test]
-    fn set_allowed_filters_unknown_names() {
+    fn set_allowed_filters_unknown_names_fail_closed() {
         let mut mgr = mgr_with(&["exec"]);
-        // 未知名剔除（不静默吞掉，log warn）；全无效 → 全量
+        // 未知名剔除（不静默吞掉，log warn）；非空全无效 → Fail-Closed 空集
         mgr.set_allowed(vec!["exec".to_string(), "ghost".to_string()]);
         assert_eq!(names(&mgr), vec!["exec"]);
         mgr.set_allowed(vec!["ghost".to_string()]);
-        assert_eq!(names(&mgr), vec!["exec"]);
+        assert!(names(&mgr).is_empty());
     }
 
     #[test]
