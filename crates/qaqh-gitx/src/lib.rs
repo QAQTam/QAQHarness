@@ -17,6 +17,8 @@ pub mod registry;
 pub mod snapshot;
 pub mod status;
 pub mod tools;
+// v4.9 P4-3：AsyncTool v2 迁移面（ADR-0049 §决策四）。
+pub mod v2;
 
 pub use error::{GitxError, Result};
 pub use registry::WorktreeRecord;

@@ -680,7 +680,8 @@ impl SessionLoop {
         // 动态工具投影先于系统提示词构建：否则首回合 system 里的 `[Environment] tools:`
         // 缺少 MCP 工具而次回合补齐，导致第二回合开场即击穿系统提示词前缀缓存。
         self.refresh_dynamic_projections();
-        let system = prompt::system_prompt(&self.current_spec(), &cwd, &self.session_id);
+        let system =
+            prompt::system_prompt(&self.current_spec(), &cwd, &self.session_id, &self.port.prompt_routing_entries());
         messages.insert(
             0,
             Message {

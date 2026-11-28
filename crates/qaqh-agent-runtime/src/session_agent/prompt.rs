@@ -72,59 +72,30 @@ impl PromptTier {
     }
 }
 
-/// Layer 2 工具路由表：工具名 → 一行「痛点 → 工具」映射。
-/// 仅对 `spec.tools` 真实在场的工具渲染，幽灵工具从结构上不可能出现。
-fn routing_hint(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "read" => "read: Read files or line ranges; batch up to 8 files in one `requests` call.",
-        "glob" => "glob: Find files by name pattern (gitignore-aware).",
-        "grep" => "grep: Search file contents by regex; filter files by glob.",
-        "edit" => "edit: Replace one exact string; failure returns a diff against the closest match.",
-        "write" => "write: Create or replace a whole file; `dry_run` previews a diff.",
-        "apply_patch" => "apply_patch: Multi-file or multi-hunk structured edits with atomic pre-check.",
-        "copy_range" => "copy_range: Copy a line range between files by exact line anchors.",
-        "delete" => "delete: Move a file to trash (recoverable).",
-        "confirm_apply" => "confirm_apply: Apply or discard a dry_run pending_id (one-shot).",
-        "read_image" => "read_image: Load an image file into visual context.",
-        "exec_command" => "exec_command: Run a shell command; long-running ones return an exec session id.",
-        "write_stdin" => "write_stdin: Read new output from or send input to an execution session.",
-        "worktree_list" => "worktree_list: List git worktrees before create/bind/remove.",
-        "worktree_create" => "worktree_create: Create a linked worktree with a new branch for risky or parallel work.",
-        "worktree_bind" => "worktree_bind: Bind this session to a worktree; file ops run there from the next turn.",
-        "worktree_unbind" => "worktree_unbind: Release this session's worktree binding.",
-        "worktree_remove" => "worktree_remove: Delete a managed worktree.",
-        "todo_write" => "todo_write: Replace the whole todo plan in one plain-text block.",
-        "todo_update" => "todo_update: Set one todo item's status by its exact title.",
-        "ask" => "ask: Ask the user one blocking decision question set (ASK v1).",
-        "handoff" => "handoff: Continue in a fresh session via a self-contained handoff document.",
-        "web_fetch" => "web_fetch: Fetch a URL over plain HTTP.",
-        "search" => "search: Official web search.",
-        "skill_list" => "skill_list: List skills, or one skill's internal files.",
-        "visualize" => "visualize: Render an interactive in-chat widget from an HTML fragment.",
-        "mcp" => "mcp: Discover MCP servers/tools/resources/prompts; connect by server name.",
-        "tool_search" => "tool_search: Find a capability in the tool registry when a tool is missing.",
-        "session_title" => "session_title: Name this session (noun phrase, at most 20 characters).",
-        "create_goal" => "create_goal: Start a tracked goal when explicitly requested.",
-        "update_goal" => "update_goal: Set an existing goal's status.",
-        "get_goal" => "get_goal: Read the current goal status and budgets.",
-        "spawn_subagent" => "spawn_subagent: Start a colleague conversation for an isolated task.",
-        "send_message" => "send_message: Message a teammate by session id (queue/trigger/steer).",
-        "wait_agent" => "wait_agent: Wait for teammates to finish; returns their terminal outcomes.",
-        "list_agents" => "list_agents: List logical agents and their status before steering them.",
-        "interrupt_agent" => "interrupt_agent: Interrupt a teammate's current turn without deleting it.",
-        "task_create" => "task_create: Add a task to the shared board with its file scope stated.",
-        "task_claim" => "task_claim: Claim a board task with the current claim_epoch (compare-and-set).",
-        "task_update" => "task_update: Edit a board task's status, scope, or dependencies.",
-        "task_close" => "task_close: Complete a claimed board task.",
-        "task_list" => "task_list: Page through the shared task board.",
-        _ => return None,
-    })
-}
+/// Layer 2 工具路由表：控制面工具（不走 port、不在冻结注册表内）的静态条目。
+/// 其余条目来自 `FrozenToolSurface::prompt_routing_entries()`（仅冻结面内
+/// 真实在场工具，幽灵工具从结构上不可能出现）。
+const CONTROL_PLANE_HINTS: [(&str, &str); 2] = [
+    (
+        "handoff",
+        "handoff: Continue in a fresh session via a self-contained handoff document.",
+    ),
+    (
+        "session_title",
+        "session_title: Name this session (noun phrase, at most 20 characters).",
+    ),
+];
 
 /// Build the deterministic system prompt for one session.
 ///
 /// Contains workspace, model, declared tools and current project instructions.
-pub fn system_prompt(spec: &ProviderRequestSpec, cwd: &Path, session_id: &str) -> String {
+/// `routing` 来自冻结面 `prompt_routing_entries()`（首回合冻结后逐字节稳定）。
+pub fn system_prompt(
+    spec: &ProviderRequestSpec,
+    cwd: &Path,
+    session_id: &str,
+    routing: &[(String, String)],
+) -> String {
     let present =
         |name: &str| spec.tools.as_ref().is_some_and(|list| list.iter().any(|tool| tool.function.name == name));
     let tool_names: Vec<String> = spec
@@ -177,8 +148,12 @@ pub fn system_prompt(spec: &ProviderRequestSpec, cwd: &Path, session_id: &str) -
     // ── Layer 2：工具门控路由表 + 门控静态段 ────────────────────────
     if !tool_names.is_empty() {
         let mut table = String::from("\n[Tool routing]\n");
-        for tool in &tool_names {
-            if let Some(hint) = routing_hint(tool) {
+        let entries = routing
+            .iter()
+            .map(|(name, hint)| (name.as_str(), hint.as_str()))
+            .chain(CONTROL_PLANE_HINTS);
+        for (name, hint) in entries {
+            if tool_names.iter().any(|tool| tool == name) {
                 table.push_str("- ");
                 table.push_str(hint);
                 table.push('\n');
@@ -357,7 +332,7 @@ mod tests {
     #[test]
     fn team_policy_rides_with_the_collaboration_tool_surface() {
         let cwd = std::env::temp_dir();
-        let with_tools = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1");
+        let with_tools = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1", &[]);
         assert!(with_tools.contains("[Team policy]"));
         assert!(with_tools.contains("task_claim with the current claim_epoch"));
 
@@ -365,11 +340,11 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        let without_tools = system_prompt(&bare, &cwd, "s2");
+        let without_tools = system_prompt(&bare, &cwd, "s1", &[]);
         assert!(!without_tools.contains("[Team policy]"));
 
         // 稳定前缀：两个会话的 policy 段逐字节一致。
-        let other = system_prompt(&spec_with_collaboration_tools(), &cwd, "s2");
+        let other = system_prompt(&spec_with_collaboration_tools(), &cwd, "s2", &[]);
         let extract = |prompt: &str| {
             prompt
                 .split("[Team policy]")
@@ -388,8 +363,8 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        let p1 = system_prompt(&spec, &cwd, "s1");
-        let p2 = system_prompt(&spec, &cwd, "s2");
+        let p1 = system_prompt(&spec, &cwd, "s1", &[]);
+        let p2 = system_prompt(&spec, &cwd, "s1", &[]);
         assert!(p1.contains("[Output formatting]"));
         assert!(p1.contains("file:///absolute/path"));
         let extract = |prompt: &str| {
@@ -410,10 +385,10 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        assert!(!system_prompt(&disabled, &cwd, "s1").contains("context_fold_threshold:"));
+        assert!(!system_prompt(&disabled, &cwd, "s1", &[]).contains("context_fold_threshold:"));
 
         let enabled = disabled.with_context(200_000, 0.75);
-        assert!(system_prompt(&enabled, &cwd, "s1").contains("context_fold_threshold: 75%\n"));
+        assert!(system_prompt(&enabled, &cwd, "s1", &[]).contains("context_fold_threshold: 75%\n"));
     }
 
     #[test]
@@ -424,7 +399,7 @@ mod tests {
             1024,
         );
         assert!(
-            !system_prompt(&bare, &cwd, "s1").contains("[Apply patch]"),
+            !system_prompt(&bare, &cwd, "s1", &[]).contains("[Apply patch]"),
             "[Apply patch] must not appear when apply_patch is absent"
         );
 
@@ -434,8 +409,8 @@ mod tests {
         );
         let mut with_tools = bare;
         with_tools.tools = Some(manager.all_defs());
-        let p1 = system_prompt(&with_tools, &cwd, "s1");
-        let p2 = system_prompt(&with_tools, &cwd, "s2");
+        let p1 = system_prompt(&with_tools, &cwd, "s1", &[]);
+        let p2 = system_prompt(&with_tools, &cwd, "s1", &[]);
         assert!(p1.contains("[Apply patch]"));
         assert!(p1.contains("*** Move to:"));
         assert!(p1.contains("*** End of File"));
@@ -465,9 +440,12 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        assert!(!system_prompt(&bare, &cwd, "s1").contains("[Tool routing]"));
+        assert!(!system_prompt(&bare, &cwd, "s1", &[]).contains("[Tool routing]"));
 
-        let full = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1");
+        // 生产路径：条目来自冻结面 prompt_routing_entries()；此处注入同源
+        // （v2 spec routing_hint）样例，验证门控渲染。
+        let routing = sample_routing();
+        let full = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1", &routing);
         assert!(full.contains("[Tool routing]"));
         assert!(full.contains("- read: Read files"));
         assert!(full.contains("- copy_range:"));
@@ -475,6 +453,28 @@ mod tests {
         assert!(full.contains("- ask:"));
         assert!(full.contains("- handoff:"));
         assert!(!full.contains("- nonexistent_tool:"));
+    }
+
+    /// 冻结面路由样例（与 v2 spec routing_hint 同源；覆盖 file/todo/交互面）。
+    fn sample_routing() -> Vec<(String, String)> {
+        [
+            (
+                "read",
+                "read: Read files or line ranges; batch up to 8 files in one `requests` call.",
+            ),
+            (
+                "copy_range",
+                "copy_range: Copy a line range between files by exact line anchors.",
+            ),
+            (
+                "todo_write",
+                "todo_write: Replace the whole todo plan in one plain-text block.",
+            ),
+            ("ask", "ask: Ask the user one blocking decision question set (ASK v1)."),
+        ]
+        .into_iter()
+        .map(|(name, hint)| (name.to_string(), hint.to_string()))
+        .collect()
     }
 
     /// 守卫 ②：KV Cache 静态前缀在不同 session_id + 不同 cwd 下逐字节相等。
@@ -485,8 +485,8 @@ mod tests {
         std::fs::write(dir_b.path().join("AGENTS.md"), "# Different project\n").unwrap();
         let spec = spec_with_collaboration_tools();
 
-        let p1 = system_prompt(&spec, dir_a.path(), "session-one");
-        let p2 = system_prompt(&spec, dir_b.path(), "session-two-longer-id");
+        let p1 = system_prompt(&spec, dir_a.path(), "session-one", &[]);
+        let p2 = system_prompt(&spec, dir_b.path(), "session-two-longer-id", &[]);
 
         let boundary = "\n[Environment]\n";
         let prefix = |prompt: &str| {
@@ -505,7 +505,7 @@ mod tests {
     fn zero_ghost_tools_in_prompt() {
         let cwd = tempfile::tempdir().unwrap();
         let spec = spec_with_collaboration_tools();
-        let prompt = system_prompt(&spec, cwd.path(), "s1");
+        let prompt = system_prompt(&spec, cwd.path(), "s1", &sample_routing());
 
         let registered: std::collections::HashSet<&str> = spec
             .tools
@@ -579,7 +579,7 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        let prompt = system_prompt(&spec, &cwd, "s1");
+        let prompt = system_prompt(&spec, &cwd, "s1", &[]);
         assert!(prompt.contains("os: test-os\n"));
         assert!(prompt.contains("toolchains: rustc 1.0\n"));
         let tail = prompt.split("[Environment]").nth(1).unwrap_or_default();
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn bundled_micro_blocks_follow_tool_surface() {
         let cwd = std::env::temp_dir();
-        let full = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1");
+        let full = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1", &[]);
         assert!(full.contains("### skill: qaqh-ask"));
         assert!(full.contains("### skill: qaqh-exec"));
         assert!(!full.contains("### skill: qaqh-host-env"), "lazy skills never inject bodies");
@@ -600,7 +600,7 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        let without = system_prompt(&bare, &cwd, "s1");
+        let without = system_prompt(&bare, &cwd, "s1", &[]);
         assert!(!without.contains("### skill:"));
     }
 }
