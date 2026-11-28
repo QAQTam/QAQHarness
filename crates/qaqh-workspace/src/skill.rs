@@ -28,42 +28,42 @@ pub struct SkillListArgs {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SkillListEntry {
-    name: String,
-    description: String,
-    scope: &'static str,
-    origin: &'static str,
-    source: PathBuf,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) scope: &'static str,
+    pub(crate) origin: &'static str,
+    pub(crate) source: PathBuf,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SkillDiagnosticEntry {
-    severity: &'static str,
-    source: PathBuf,
-    message: String,
+    pub(crate) severity: &'static str,
+    pub(crate) source: PathBuf,
+    pub(crate) message: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SkillResourceEntry {
-    relative_path: String,
+    pub(crate) relative_path: String,
     /// Disk skill: absolute path for the read tool.
     #[serde(skip_serializing_if = "Option::is_none")]
-    absolute_path: Option<String>,
+    pub(crate) absolute_path: Option<String>,
     /// Bundled skill: content returned inline (not reachable from disk).
     #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<String>,
+    pub(crate) content: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 /// Catalog (no `name`) or one skill's resource listing (`name`).
 pub struct SkillListOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
-    skills: Option<Vec<SkillListEntry>>,
+    pub(crate) skills: Option<Vec<SkillListEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    diagnostics: Option<Vec<SkillDiagnosticEntry>>,
+    pub(crate) diagnostics: Option<Vec<SkillDiagnosticEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    skill: Option<String>,
+    pub(crate) skill: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    resources: Option<Vec<SkillResourceEntry>>,
+    pub(crate) resources: Option<Vec<SkillResourceEntry>>,
 }
 
 impl ToolProjection for SkillListOutput {
