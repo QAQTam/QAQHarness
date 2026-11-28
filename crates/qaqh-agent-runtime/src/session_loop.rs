@@ -680,7 +680,8 @@ impl SessionLoop {
         // 动态工具投影先于系统提示词构建：否则首回合 system 里的 `[Environment] tools:`
         // 缺少 MCP 工具而次回合补齐，导致第二回合开场即击穿系统提示词前缀缓存。
         self.refresh_dynamic_projections();
-        let system = prompt::system_prompt(&self.current_spec(), &cwd, &self.session_id);
+        let system =
+            prompt::system_prompt(&self.current_spec(), &cwd, &self.session_id, &self.port.prompt_routing_entries());
         messages.insert(
             0,
             Message {
@@ -1578,14 +1579,7 @@ impl SessionLoop {
                 }
             });
         }
-        let port = Arc::clone(&self.port);
-        let joined = tokio::task::spawn_blocking(move || port.execute(&request, cancellation))
-            .await
-            .unwrap_or_else(|error| {
-                Err(ToolFailure::AfterStart(format!(
-                    "tool worker join failed: {error}"
-                )))
-            });
+        let joined = self.port.execute(&request, cancellation).await;
         Ok(match joined {
             Ok(output) => {
                 // 工具图外置落盘（A-2 L0）：内容寻址幂等，失败丢弃该图并留痕

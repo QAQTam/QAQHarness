@@ -1588,3 +1588,348 @@ fn terminal_from_status(status: &str, error_code: Option<&str>) -> Option<crate:
         _ => None,
     }
 }
+
+// ── v4.9 P4-3：ToolDispatcher 生产 cutover ──────────────────────────────
+
+/// 注册表驻留工具的 v2 执行入口（ADR-0049 §决策六）。
+///
+/// 授权核验语义与 v1 入口逐条一致（session/workspace 资源一致性、取消），
+/// 核验失败同样落 `rejected` 审计。返回 `None` = 注册表未注入或工具不在册
+/// （调用方回落 v1 路径）；`Some` = 已终态（含核验拒绝）。
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_authorized_v2(
+    call: AuthorizedToolCall,
+    context: ToolCallContext,
+    manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
+) -> Option<ToolExecResult> {
+    use qaqh_tool_core::v2::{
+        project_model, DispatchCall, FoldPolicy, ToolDispatcher,
+    };
+
+    let started = Instant::now();
+    let (invocation, mut authorized_resources, authorized_workspace, _grant) = call.into_parts();
+    let pre_bind_level = Some(context.permission_level as u8).filter(|level| *level > 0);
+    let is_subagent_sandbox = matches!(context.sandbox, SandboxMode::Subagent);
+    let name = invocation.tool_name.clone();
+
+    // 注册表快照（不在册 → 回落 v1）。
+    let registry = {
+        let manager = manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.native_registry().cloned()
+    }?;
+    let Some(tool) = registry.snapshot().get(&name) else {
+        return None;
+    };
+    // 审计对等边界（P4-3 交接口径）：只有只读工具走波次调度——写/exec 保留
+    // v1 的 intent barrier、before/after 内容指纹与 quarantine 机制，待 P4-4
+    // 原生审计随 manager 处决同窗迁入 v2 调度器。诚实收窄优于半套审计。
+    if tool.spec().risk != qaqh_tool_core::ToolRisk::ReadOnly {
+        return None;
+    }
+    if tool.resources(&invocation.args).requires_exclusive() {
+        return None;
+    }
+
+    // ── 授权核验（与 v1 入口同律；拒绝路径落审计）──
+    let reject = |code: &str,
+                  reason: String,
+                  invocation: &ToolInvocation,
+                  terminal: crate::audit::v2::TerminalState| {
+        audit_dispatch_terminal(
+            invocation,
+            started,
+            &code,
+            &reason,
+            pre_bind_level,
+            is_subagent_sandbox,
+            terminal,
+        );
+        ToolExecResult {
+            content: format!("[ERROR] {reason}"),
+            success: false,
+            result: crate::ToolResult::error(reason),
+            meta: crate::ToolExecMeta {
+                name: invocation.tool_name.clone(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                output_size: 0,
+                success: false,
+                args_summary: String::new(),
+            },
+            code_delta: None,
+            effects: Vec::new(),
+            outcome: None,
+        }
+    };
+    if invocation.session_id != context.session_id {
+        let invocation = invocation.clone();
+        return Some(reject(
+            "session_mismatch",
+            "session mismatch — invocation does not match the execution context".into(),
+            &invocation,
+            crate::audit::v2::TerminalState::Rejected,
+        ));
+    }
+    let context_workspace =
+        crate::permission::resolve_target_path(context.workspace_root.clone());
+    if context_workspace != authorized_workspace {
+        let invocation = invocation.clone();
+        return Some(reject(
+            "workspace_mismatch",
+            "workspace mismatch — active workspace changed after authorization".into(),
+            &invocation,
+            crate::audit::v2::TerminalState::Rejected,
+        ));
+    }
+    let mut current_resources = crate::permission::extract_target_paths_in(
+        &invocation.tool_name,
+        &invocation.args,
+        context.workspace_root.as_path(),
+    );
+    current_resources.sort();
+    current_resources.dedup();
+    authorized_resources.sort();
+    authorized_resources.dedup();
+    if current_resources != authorized_resources {
+        let invocation = invocation.clone();
+        return Some(reject(
+            "resource_mismatch",
+            "resource mismatch — declared resources changed after authorization".into(),
+            &invocation,
+            crate::audit::v2::TerminalState::Rejected,
+        ));
+    }
+    if context.cancellation.is_cancelled() {
+        let invocation = invocation.clone();
+        return Some(reject(
+            "cancelled_before_start",
+            "cancelled before dispatch".into(),
+            &invocation,
+            crate::audit::v2::TerminalState::Cancelled,
+        ));
+    }
+
+    // ── 波次调度（单调用；并发/短路语义由 tool-core 反证锁定）──
+    let dispatch_call = DispatchCall {
+        call_id: invocation.call_id.clone(),
+        tool,
+        args: invocation.args.clone(),
+    };
+    let spawned = tokio::spawn(ToolDispatcher::dispatch(
+        vec![dispatch_call],
+        context.clone(),
+        context.cancellation.clone(),
+    ));
+    let outcomes = match spawned.await {
+        Ok(outcomes) => outcomes,
+        Err(join_error) => {
+            let invocation = invocation.clone();
+            return Some(reject(
+                "tool_panicked",
+                format!("dispatcher join failed: {join_error}"),
+                &invocation,
+                crate::audit::v2::TerminalState::Indeterminate {
+                    reason: "dispatcher_join_failed".to_string(),
+                },
+            ));
+        }
+    };
+    let Some(outcome) = outcomes.into_iter().next() else {
+        return None;
+    };
+
+    match outcome.result {
+        Ok(artifact) => {
+            let model = project_model(&artifact, &Default::default(), &FoldPolicy::default());
+            let mut result = crate::ToolResult::ok(model.text.clone());
+            if let qaqh_tool_core::v2::ToolArtifact::ImageArtifact {
+                mime, image: qaqh_tool_core::v2::ContentRef2::Inline { text }, ..
+            } = &artifact
+            {
+                result = result.with_image(mime.clone(), text.clone());
+            }
+            if let qaqh_tool_core::v2::ToolArtifact::FileMutation {
+                diff: qaqh_tool_core::v2::ContentRef2::Inline { text },
+                ..
+            } = &artifact
+            {
+                result = result.with_diff(text.clone());
+            }
+            let facts = qaqh_tool_core::v2::project_audit(&artifact);
+            audit_dispatch_success(
+                &invocation,
+                started,
+                pre_bind_level,
+                is_subagent_sandbox,
+                &facts,
+            );
+            Some(ToolExecResult {
+                content: model.text.clone(),
+                success: true,
+                result,
+                meta: crate::ToolExecMeta {
+                    name: invocation.tool_name.clone(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    output_size: model.text.len(),
+                    success: true,
+                    args_summary: String::new(),
+                },
+                code_delta: None,
+                effects: Vec::new(),
+                outcome: Some(qaqh_types::ToolCallOutcome::Completed),
+            })
+        }
+        Err(failure_v2) => {
+            // 失败模型面 = 阶段/码/明细 + 精确续作 hint（无裸 JSON 信封）。
+            let text = match &failure_v2.recovery_hint {
+                Some(hint) if !hint.is_empty() => {
+                    format!("{}\nHint: {hint}", failure_v2.audit_text())
+                }
+                _ => failure_v2.audit_text(),
+            };
+            let invocation = invocation.clone();
+            let terminal = match failure_v2.stage {
+                qaqh_tool_core::v2::ErrorStage::Cancelled => {
+                    crate::audit::v2::TerminalState::Cancelled
+                }
+                _ => crate::audit::v2::TerminalState::Failed {
+                    stage: format!("{:?}", failure_v2.stage),
+                    code: failure_v2.code.as_str().to_string(),
+                },
+            };
+            audit_dispatch_terminal(
+                &invocation,
+                started,
+                failure_v2.code.as_str(),
+                &text,
+                pre_bind_level,
+                is_subagent_sandbox,
+                terminal,
+            );
+            Some(ToolExecResult {
+                content: text.clone(),
+                success: false,
+                result: crate::ToolResult::error(text.clone()),
+                meta: crate::ToolExecMeta {
+                    name: invocation.tool_name.clone(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    output_size: text.len(),
+                    success: false,
+                    args_summary: String::new(),
+                },
+                code_delta: None,
+                effects: Vec::new(),
+                outcome: None,
+            })
+        }
+    }
+}
+
+/// v2 调度终态审计（成功与失败共用形态；审计 v2 CausalMeta 直通）。
+#[allow(clippy::too_many_arguments)]
+fn audit_dispatch_terminal(
+    invocation: &ToolInvocation,
+    started: Instant,
+    code: &str,
+    reason: &str,
+    permission_level: Option<u8>,
+    sandbox: bool,
+    terminal: crate::audit::v2::TerminalState,
+) {
+    let entry = crate::audit::AuditEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        user: "agent".into(),
+        tool: invocation.tool_name.clone(),
+        action: String::new(),
+        args_hash: crate::audit::hash_args(&invocation.args),
+        args_bytes: crate::audit::args_size(&invocation.args),
+        status: "error".to_string(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        kind: crate::audit::v2::AuditKind::ToolCall,
+        session: invocation.session_id.clone(),
+        call_id: invocation.call_id.clone(),
+        category: invocation.category.as_str().to_string(),
+        permission_level,
+        error_code: Some(code.to_string()),
+        output_bytes: 0,
+        retry_count: 0,
+        effective_name: None,
+        decision: Some("terminal".to_string()),
+        decision_reason: Some(reason.chars().take(512).collect::<String>()),
+        sandbox,
+        objects: Vec::new(),
+        causal: crate::audit::v2::CausalMeta {
+            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
+            terminal: Some(terminal),
+            ..Default::default()
+        },
+    };
+    if let Err(e) = crate::audit::append_audit(&entry) {
+        log::error!(
+            "audit: append v2 terminal event for {} failed: {e}",
+            invocation.tool_name
+        );
+    }
+}
+
+/// v2 调度成功审计（artifact facts 直通；blob 引用入存证）。
+fn audit_dispatch_success(
+    invocation: &ToolInvocation,
+    started: Instant,
+    permission_level: Option<u8>,
+    sandbox: bool,
+    facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+) {
+    let objects: Vec<crate::audit::v2::AuditObject> = facts
+        .resources
+        .iter()
+        .map(|resource| crate::audit::v2::AuditObject {
+            kind: match resource.op {
+                qaqh_tool_core::v2::AuditResourceOp::Read => "file",
+                qaqh_tool_core::v2::AuditResourceOp::Write => "file",
+                qaqh_tool_core::v2::AuditResourceOp::Delete => "file",
+                qaqh_tool_core::v2::AuditResourceOp::Network => "net",
+                qaqh_tool_core::v2::AuditResourceOp::OpaqueExec => "process",
+            }
+            .to_string(),
+            path: resource.key.clone(),
+            before_sha: None,
+            after_sha: None,
+        })
+        .collect();
+    let entry = crate::audit::AuditEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        user: "agent".into(),
+        tool: invocation.tool_name.clone(),
+        action: facts.artifact_kind.to_string(),
+        args_hash: crate::audit::hash_args(&invocation.args),
+        args_bytes: crate::audit::args_size(&invocation.args),
+        status: "ok".to_string(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        kind: crate::audit::v2::AuditKind::ToolCall,
+        session: invocation.session_id.clone(),
+        call_id: invocation.call_id.clone(),
+        category: invocation.category.as_str().to_string(),
+        permission_level,
+        error_code: None,
+        output_bytes: facts.total_bytes,
+        retry_count: 0,
+        effective_name: None,
+        decision: Some("terminal".to_string()),
+        decision_reason: None,
+        sandbox,
+        objects,
+        causal: crate::audit::v2::CausalMeta {
+            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
+            terminal: Some(crate::audit::v2::TerminalState::Succeeded),
+            ..Default::default()
+        },
+    };
+    if let Err(e) = crate::audit::append_audit(&entry) {
+        log::error!(
+            "audit: append v2 success event for {} failed: {e}",
+            invocation.tool_name
+        );
+    }
+}

@@ -409,4 +409,147 @@ mod tests {
         let fatal: ToolExecutionError = FatalToolError::new("registry_corrupt", "x").into();
         assert!(fatal.is_fatal());
     }
+
+    #[test]
+    fn to_v2_failure_maps_kind_and_code_keywords() {
+        let missing = ToolError::not_found("no such file");
+        let failure = ToolExecutionError::Recoverable(missing).to_v2_failure();
+        assert_eq!(failure.stage, crate::v2::ErrorStage::Execution);
+        assert_eq!(failure.code.as_str(), "resource_missing");
+
+        let cancelled: ToolExecutionError = ToolError::cancelled("stop").into();
+        let failure = cancelled.to_v2_failure();
+        assert_eq!(failure.stage, crate::v2::ErrorStage::Cancelled);
+
+        let mismatch = ToolError::conflict("anchor missing");
+        let failure = ToolExecutionError::Recoverable(mismatch).to_v2_failure();
+        assert_eq!(failure.code.as_str(), "text_mismatch");
+
+        let fatal: ToolExecutionError = FatalToolError::new("panic", "boom").into();
+        let failure = fatal.to_v2_failure();
+        assert!(matches!(
+            failure.detail,
+            crate::v2::ErrorDetail::IoFault { .. }
+        ));
+    }
+}
+
+/// v4.9 迁移桥：v1 [`ToolExecutionError`] → v2 [`crate::v2::ToolFailure`]。
+///
+/// kind→stage 粗映射（P4-3 交接口径）；detail 按 code 关键词收敛到封闭
+/// `ErrorDetail` 变体，未命中关键词回落 `IoFault`（携带原 code，审计可溯源）。
+/// 过渡期伴生实现：P4-4 物理处决 v1 工具侧时随本模块一同退役——v2 内核
+/// 不反向引用 v1（宪法 #2），方向只有 v1→v2。
+impl ToolExecutionError {
+    pub fn to_v2_failure(&self) -> crate::v2::ToolFailure {
+        let failure = match self {
+            Self::Fatal(error) => crate::v2::ToolFailure::new(
+                crate::v2::ErrorStage::Execution,
+                crate::v2::ToolErrorCode::io_fault(),
+                crate::v2::ErrorDetail::IoFault {
+                    reason: format!("fatal[{}]: {}", error.code, error.message),
+                },
+            ),
+            Self::Recoverable(error) => {
+                let stage = match error.kind {
+                    ToolErrorKind::InvalidArguments => crate::v2::ErrorStage::ArgsDecode,
+                    ToolErrorKind::Cancelled => crate::v2::ErrorStage::Cancelled,
+                    ToolErrorKind::Timeout => crate::v2::ErrorStage::Timeout,
+                    ToolErrorKind::PermissionDenied | ToolErrorKind::Unauthorized => {
+                        crate::v2::ErrorStage::Policy
+                    }
+                    _ => crate::v2::ErrorStage::Execution,
+                };
+                let detail_path = error
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.get("path"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let code_text = error.code.as_str();
+                // edit 无匹配报 not_found 但携带 closest_match —— 它是内容锚失配，
+                // 不是资源缺失；closest_match 在场时优先收敛 TextMismatch。
+                let is_content_anchor_miss = error
+                    .details
+                    .as_ref()
+                    .is_some_and(|details| details.get("closest_match").is_some());
+                let (code, detail) = if is_content_anchor_miss {
+                    (
+                        crate::v2::ToolErrorCode::text_mismatch(),
+                        crate::v2::ErrorDetail::TextMismatch {
+                            path: detail_path,
+                            reason: error.detail.clone(),
+                        },
+                    )
+                } else if matches!(
+                    error.kind,
+                    ToolErrorKind::PermissionDenied | ToolErrorKind::Unauthorized
+                ) {
+                    (
+                        crate::v2::ToolErrorCode::policy_denied(),
+                        crate::v2::ErrorDetail::PolicyDenied {
+                            reason: error.detail.clone(),
+                        },
+                    )
+                } else if code_text.contains("not_found")
+                    || code_text.contains("missing")
+                    || code_text.contains("is_directory")
+                    || code_text.contains("no_such")
+                {
+                    (
+                        crate::v2::ToolErrorCode::resource_missing(),
+                        crate::v2::ErrorDetail::ResourceMissing {
+                            path: detail_path,
+                        },
+                    )
+                } else if code_text.contains("hash")
+                    || code_text.contains("match")
+                    || code_text.contains("conflict")
+                {
+                    (
+                        crate::v2::ToolErrorCode::text_mismatch(),
+                        crate::v2::ErrorDetail::TextMismatch {
+                            path: detail_path,
+                            reason: error.detail.clone(),
+                        },
+                    )
+                } else if code_text.contains("outside_workspace")
+                    || code_text.contains("workspace_boundary")
+                {
+                    (
+                        crate::v2::ToolErrorCode::path_outside_workspace(),
+                        crate::v2::ErrorDetail::PathOutsideWorkspace {
+                            path: detail_path,
+                        },
+                    )
+                } else if code_text.contains("sandbox") {
+                    (
+                        crate::v2::ToolErrorCode::sandbox_blocked(),
+                        crate::v2::ErrorDetail::SandboxBlocked {
+                            reason: error.detail.clone(),
+                        },
+                    )
+                } else {
+                    (
+                        crate::v2::ToolErrorCode::io_fault(),
+                        crate::v2::ErrorDetail::IoFault {
+                            reason: format!("{code_text}: {}", error.detail),
+                        },
+                    )
+                };
+                crate::v2::ToolFailure::new(stage, code, detail)
+                    .with_hint(error.hint.clone().unwrap_or_default())
+            }
+        };
+        let retryable = match self {
+            Self::Recoverable(error) => error.retryable,
+            Self::Fatal(_) => false,
+        };
+        if retryable {
+            failure.as_retryable()
+        } else {
+            failure
+        }
+    }
 }

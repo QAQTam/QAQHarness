@@ -36,6 +36,7 @@ pub(crate) mod match_diag;
 pub mod pending;
 pub mod read_image;
 pub mod support;
+pub mod v2;
 pub(crate) mod walk_limit;
 
 // ── 根 re-export：让搬移后的模块内 `crate::x` 路径保持可解析 ──
