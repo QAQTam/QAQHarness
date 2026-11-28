@@ -699,20 +699,31 @@ pub fn v2_tools(
     task_host: Arc<dyn TaskBoardHost>,
     goal_host: Arc<dyn GoalHost>,
 ) -> Vec<ErasedAsyncTool> {
-    vec![
+    let mut tools = vec![
         ErasedAsyncTool::erase(SpawnSubagentTool { host: Arc::clone(&subagent_host) }),
         ErasedAsyncTool::erase(SendMessageTool { host: Arc::clone(&subagent_host) }),
         ErasedAsyncTool::erase(WaitAgentTool { host: Arc::clone(&subagent_host) }),
         ErasedAsyncTool::erase(ListAgentsTool { host: Arc::clone(&subagent_host) }),
         ErasedAsyncTool::erase(InterruptAgentTool { host: subagent_host }),
+    ];
+    tools.extend(collaboration_v2_tools(task_host));
+    tools.extend(vec![
+        ErasedAsyncTool::erase(CreateGoalTool { host: Arc::clone(&goal_host) }),
+        ErasedAsyncTool::erase(UpdateGoalTool { host: Arc::clone(&goal_host) }),
+        ErasedAsyncTool::erase(GetGoalTool { host: goal_host }),
+    ]);
+    tools
+}
+
+/// 协作面 task_* 五件的 v2 形态（v1 `register_collaboration_tools` 词表
+/// 对位；单取协作词表的测试面与提示词预算断言用）。
+pub fn collaboration_v2_tools(task_host: Arc<dyn TaskBoardHost>) -> Vec<ErasedAsyncTool> {
+    vec![
         ErasedAsyncTool::erase(TaskCreateTool { host: Arc::clone(&task_host) }),
         ErasedAsyncTool::erase(TaskClaimTool { host: Arc::clone(&task_host) }),
         ErasedAsyncTool::erase(TaskUpdateTool { host: Arc::clone(&task_host) }),
         ErasedAsyncTool::erase(TaskCloseTool { host: Arc::clone(&task_host) }),
         ErasedAsyncTool::erase(TaskListTool { host: task_host }),
-        ErasedAsyncTool::erase(CreateGoalTool { host: Arc::clone(&goal_host) }),
-        ErasedAsyncTool::erase(UpdateGoalTool { host: Arc::clone(&goal_host) }),
-        ErasedAsyncTool::erase(GetGoalTool { host: goal_host }),
     ]
 }
 

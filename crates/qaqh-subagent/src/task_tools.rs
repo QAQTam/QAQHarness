@@ -1,8 +1,6 @@
 //! Task board tools backed by the in-process [`TaskBoardHost`].
 
-use std::time::Duration;
 
-use qaqh_tool_core::ToolRisk;
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

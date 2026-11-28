@@ -10,11 +10,9 @@
 //! 的子集,无环)。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use qaqh_ringing_contract::state::{GoalStatus, GoalView};
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
-use qaqh_workspace::{ToolManager, ToolRisk};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -194,7 +192,7 @@ impl GetGoalTool {
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: GetGoalArgs,
+        _args: GetGoalArgs,
     ) -> Result<GoalToolOutput, ToolExecutionError> {
         let goal = self.host.get_goal(&ctx.session_id).map_err(|error| {
             goal_error(
