@@ -31,9 +31,11 @@ pub mod v3;
 
 pub use client::{
     Client, ClientHandlers, ClientOptions, PairScope, RemoteEndpoint, StopStatus, pair_remote,
-    install_default_crypto_provider, runtime_handle,
+    install_default_crypto_provider,
 };
-pub use discovery::{DaemonDiscovery, DiscoveryExt, ensure_daemon_running, read_discovery};
+pub use discovery::{
+    DaemonDiscovery, DiscoveryExt, ensure_daemon_running, read_discovery, runtime_handle,
+};
 pub use endpoint::QueryRequest;
 pub use error::{ClientError, Result};
 pub use projection::sanitize_session_list;

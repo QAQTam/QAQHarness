@@ -1,11 +1,14 @@
-//! QAQHarness 的 ACP 桥实现:把 RingingV2 事实/命令面映射为 Agent Client
+//! QAQHarness 的 ACP 桥实现:把 RingingV3 会话面映射为 Agent Client
 //! Protocol,供 Zed 等 ACP 宿主经 stdio 使用。入口是 [`run_stdio`];
 //! `qaqh-acp` 与 `qaqh-daemon acp` 两个可执行形态共用同一实现。
+//!
+//! v4.8 起 V2 HTTP/SSE 栈退役:连接走 [`V3Client::connect_local`](本地 IPC +
+//! `daemon.endpoint`),控制面是 `ControlRequest` 一问一答,事实源是
+//! `attach_session` 的 [`SessionEvent`] 流(与 `qaqh-gpui` 同构)。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -18,22 +21,23 @@ use agent_client_protocol::v1::schema::{
     ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::{Agent, Error, Result, Stdio};
-use qaqh_client::contract_events::{OutputStream, SessionEvent};
-use qaqh_client::contract_state::{
-    InteractionView, PermissionRequestDetails, ToolCallState, TurnOutcome,
-};
-use qaqh_client::fact::{
-    AssistantBlockKind, ContentValue, InteractionDecision, InteractionKind, ToolCallOutcome,
-    TurnId, TurnTerminal,
-};
-use qaqh_client::ringing_v2::RingingV2CommandAck;
-use qaqh_client::{
-    Client, ClientOptions, ClientV2SubscriptionEvent, CommandOptions, CommandTarget,
-    ConversationSendMessage, ImageBlock, RingingCommand, RingingCommandAckStatus,
-    RingingCommandState, SessionCreateResult,
+use base64::Engine as _;
+use qaqh_client::discovery::data_dir;
+use qaqh_client::v3::{V3Client, YamuxTransport};
+use qaqh_core_vocab::{
+    ContentRef, InputId, PermissionGrantScope, SessionId as CoreSessionId, TurnId, TurnTerminal,
 };
 use qaqh_profile::ProfilesDocument;
-use tokio::sync::{Mutex, OnceCell, watch};
+use qaqh_ringing_v3::{
+    CommandInteractionResolution, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
+    ControlRequest, ControlResponse, ImageRefView, InteractionDecisionKind, InteractionKind,
+    InteractionView, PermissionRequestView, SessionEvent, SessionRequest, SessionResponse,
+    ToolCallStatus as V3ToolCallStatus, ToolCallView,
+};
+use tokio::sync::{Mutex, watch};
+
+/// 具体连接句柄类型(`connect_local` 返回本地 IPC + yamux 传输)。
+type Client = V3Client<YamuxTransport>;
 
 /// 终态内容与流式更新的尾窗上限;替换语义下避免全量重发。
 const OUTPUT_TAIL_LIMIT: usize = 8 * 1024;
@@ -42,7 +46,7 @@ const OUTPUT_STREAM_CHUNK: usize = 2 * 1024;
 
 #[derive(Default)]
 struct AcpAgent {
-    client: OnceCell<Arc<Client>>,
+    client: Mutex<Option<Arc<Client>>>,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
 }
 
@@ -56,63 +60,154 @@ struct Session {
 
 #[derive(Default)]
 struct ToolStream {
+    /// 参数 JSON 增量累积（`ToolArgumentsDelta.delta` 拼接;`args_complete` 后成文）。
+    args: String,
     output: String,
     streamed: usize,
-    /// 最近一次已发布的参数进度标题。40ms 心跳里大多数帧行差数字没变，同值就
-    /// 不再补发一帧（ACP 的 tool_call_update 是替换语义，重复发只会让客户端重画）。
+    /// 最近一次已发布的参数进度标题。V3 的行差心跳大多只改数字,同值就不再补发
+    /// 一帧(ACP 的 tool_call_update 是替换语义,重复发只会让客户端重画)。
     progress_title: String,
+    /// 卡片是否已建立(`ToolCall` 首帧已发)。
+    established: bool,
+    /// 权威标题(来自 `ToolCallUpdated` 的 Pending 视图)是否已定稿。
+    title_finalized: bool,
+}
+
+/// 卡片动作:发一条 `ToolCall`(新建)或 `ToolCallUpdate`,或什么都不发。
+/// 锁的获取/释放收在 [`Session`] 的助手方法里,调用方只负责发送。
+enum CardUpdate {
+    None,
+    Call(AcpToolCall),
+    Update(ToolCallUpdate),
+}
+
+impl CardUpdate {
+    fn send(
+        self,
+        connection: &agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
+        session_id: &SessionId,
+    ) -> Result<()> {
+        match self {
+            Self::None => Ok(()),
+            Self::Call(call) => connection.send_notification(SessionNotification::new(
+                session_id.clone(),
+                SessionUpdate::ToolCall(call),
+            )),
+            Self::Update(update) => connection.send_notification(SessionNotification::new(
+                session_id.clone(),
+                SessionUpdate::ToolCallUpdate(update),
+            )),
+        }
+    }
+}
+
+/// V2 的 `RingingV2ClientKind::Acp` 标签随栈退役;实例身份改由
+/// `client_instance_id` 自报(`qaqh-acp-{pid}-{uuid}`)。
+fn client_instance_id() -> String {
+    format!(
+        "qaqh-acp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// 渠道口径与 daemon 同源(`QAQH_CHANNEL` → dev/stable),`connect_local`
+/// 用它校验 `daemon.endpoint`。
+fn daemon_channel() -> String {
+    std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
+        if cfg!(debug_assertions) {
+            "dev".into()
+        } else {
+            "stable".into()
+        }
+    })
+}
+
+/// `qaqh-profile` 目录文档里的模型选择(qaqh-types 形状)→ V3 线缆形状
+/// (qaqh-core-vocab)。两型字段一一对应;V2 命令面直接吃 types 形状,而
+/// `SessionRequest::Create` 吃 core_vocab 形状,这里是显式桥接点。
+fn core_model_selection(
+    selection: qaqh_profile::ModelSelection,
+) -> qaqh_core_vocab::ModelSelection {
+    qaqh_core_vocab::ModelSelection {
+        provider_id: selection.provider_id,
+        model_id: selection.model_id,
+        options: qaqh_core_vocab::ModelSelectionOptions {
+            max_output_tokens: selection.options.max_output_tokens,
+            reasoning_effort: selection.options.reasoning_effort,
+            native_web_search: selection.options.native_web_search,
+        },
+    }
 }
 
 impl AcpAgent {
+    /// 连接句柄(懒建):桥由 Zed 拉起,daemon 可能还没跑,
+    /// `launch_if_missing = true` 按发现规则自拉起。
+    async fn client(&self) -> Result<Arc<Client>> {
+        let mut slot = self.client.lock().await;
+        if let Some(existing) = slot.as_ref() {
+            return Ok(existing.clone());
+        }
+        let client = V3Client::connect_local(
+            &data_dir(),
+            None,
+            &daemon_channel(),
+            &client_instance_id(),
+            true,
+        )
+        .await
+        .map_err(backend_error)?;
+        let shared = Arc::new(client);
+        *slot = Some(shared.clone());
+        Ok(shared)
+    }
+
     async fn create_session(&self, request: NewSessionRequest) -> Result<NewSessionResponse> {
         let cwd = request
             .cwd
             .into_os_string()
             .into_string()
             .map_err(|_| Error::invalid_params().data("Workspace path must be UTF-8"))?;
-        let client = self
-            .client
-            .get_or_try_init(|| async {
-                Client::connect_async(ClientOptions {
-                    client_kind: Some(qaqh_client::RingingV2ClientKind::Acp),
-                    // 桥由 Zed 拉起,daemon 可能还没跑:同二进制形态
-                    // (`qaqh-daemon acp`)下按 current_exe 邻接规则自拉起。
-                    launch_daemon_if_missing: true,
-                    ..Default::default()
-                })
-                .await
-                .map(Arc::new)
-            })
+        let client = self.client().await?;
+        // 目录与默认模型:V3 走 Config 域(ListProviders 返回权威文档原文)。
+        let raw = match client
+            .call(ControlRequest::Config(ConfigRequest::ListProviders))
             .await
-            .map_err(backend_error)?;
-        let catalog: ProfilesDocument = command_result(
-            send_command(
-                client,
-                CommandTarget::Global,
-                RingingCommand::ProviderList {},
-            )
-            .await?,
-        )?;
+            .map_err(backend_error)?
+        {
+            ControlResponse::Config(ConfigResponse::Providers { raw, .. }) => raw,
+            other => {
+                return Err(backend_error(format!(
+                    "unexpected provider catalog reply: {other:?}"
+                )));
+            }
+        };
+        let catalog: ProfilesDocument =
+            serde_json::from_str(raw.as_str()).map_err(backend_error)?;
         let selection = catalog.default_model_selection.ok_or_else(|| {
             Error::invalid_params()
                 .data("Set a default model in QAQHarness before opening a Zed thread")
         })?;
-        let created: SessionCreateResult = command_result(
-            send_command(
-                client,
-                CommandTarget::Global,
-                RingingCommand::SessionCreate {
-                    cwd: Some(cwd),
-                    title: None,
-                    model_selection: Some(selection),
-                    tool_mode: None,
-                    custom_tools: None,
-                    handoff_from: None,
-                },
-            )
-            .await?,
-        )?;
-        let session_id = SessionId::new(created.session_id);
+        let created = match client
+            .call(ControlRequest::Session(SessionRequest::Create {
+                title: None,
+                cwd: Some(cwd),
+                tool_mode: None,
+                model_selection: Some(core_model_selection(selection)),
+                custom_tools: None,
+                handoff_from: None,
+            }))
+            .await
+            .map_err(backend_error)?
+        {
+            ControlResponse::Session(SessionResponse::Created(summary)) => summary,
+            other => {
+                return Err(backend_error(format!(
+                    "unexpected session create reply: {other:?}"
+                )));
+            }
+        };
+        let session_id = SessionId::new(created.session_id.as_str().to_owned());
         self.sessions
             .lock()
             .await
@@ -141,10 +236,7 @@ impl AcpAgent {
         for block in request.prompt {
             match block {
                 ContentBlock::Text(text) => parts.push(text.text),
-                ContentBlock::Image(image) => images.push(ImageBlock {
-                    mime_type: image.mime_type,
-                    data: image.data,
-                }),
+                ContentBlock::Image(image) => images.push(image),
                 _ => {
                     return Err(Error::invalid_params()
                         .data("This agent accepts text and image prompts only"));
@@ -155,235 +247,142 @@ impl AcpAgent {
         if text.trim().is_empty() {
             return Err(Error::invalid_params().data("Prompt is empty"));
         }
-        let client = self
-            .client
-            .get()
-            .ok_or_else(|| backend_error("Missing daemon connection"))?
-            .clone();
+        let client = self.client().await?;
         let session_id = request.session_id;
-        let target = CommandTarget::Session {
-            session_id: session_id.to_string(),
-        };
-        // The daemon subscribes before sending SSE headers. Open the stream before
-        // sending the command so a fast turn cannot finish outside our window.
+        let core_session_id =
+            CoreSessionId::new(session_id.to_string()).map_err(backend_error)?;
+        // V3 与 V2 同一约束:先 attach 事件流再发输入,快回合才不会跑出窗口外。
         let mut events = client
-            .subscribe_v2(&session_id.to_string(), None)
+            .attach_session(&core_session_id, 0)
             .await
             .map_err(backend_error)?;
         if *cancellation.borrow() {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
-        let input_id = uuid::Uuid::new_v4().to_string();
-        let ack = send_command(
-            &client,
-            target.clone(),
-            RingingCommand::ConversationSendMessage(ConversationSendMessage {
+        // 图片:先上传内容寻址 blob,再以 `ImageRefView` 引用进 SendPrompt
+        // (协议禁止 base64 内联上会话线缆)。
+        let mut image_refs = Vec::with_capacity(images.len());
+        for image in images {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&image.data)
+                .map_err(|error| backend_error(format!("invalid image data: {error}")))?;
+            let hash = client
+                .upload_blob(&core_session_id, &bytes)
+                .await
+                .map_err(backend_error)?;
+            image_refs.push(ImageRefView {
+                hash,
+                len: bytes.len() as u64,
+                mime_type: image.mime_type,
+            });
+        }
+        let input_id = InputId::new(uuid::Uuid::new_v4().to_string()).map_err(backend_error)?;
+        // SendPrompt 的同步回执本身就是回执(Accepted = 已入队,回合开始由
+        // `TurnStarted` 宣告),V2 的 command_status 轮询不再需要。
+        match client
+            .call(ControlRequest::Command(CommandRequest::SendPrompt {
+                session_id: core_session_id.clone(),
+                input_id: input_id.clone(),
                 text,
-                images,
-                attachments: None,
-                message_id: Some(input_id.clone()),
-                input_purpose: Default::default(),
-                as_system: false,
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            }),
-        )
-        .await?;
+                attachments: vec![],
+                images: image_refs,
+            }))
+            .await
+            .map_err(backend_error)?
+        {
+            ControlResponse::Command(CommandResponse::Accepted { .. }) => {}
+            other => {
+                return Err(backend_error(format!("unexpected send reply: {other:?}")));
+            }
+        }
 
         let mut turn: Option<TurnId> = None;
         let mut cancel_sent = false;
         let mut unsupported_interaction = None;
-        let mut blocks = HashMap::<_, String>::new();
-        let mut receipt_poll = tokio::time::interval(Duration::from_secs(1));
         loop {
             if let Some(turn_id) = &turn
                 && !cancel_sent
                 && (*cancellation.borrow() || unsupported_interaction.is_some())
             {
-                send_command(
-                    &client,
-                    target.clone(),
-                    RingingCommand::ConversationCancel {
-                        turn_id: Some(turn_id.to_string()),
-                    },
-                )
-                .await?;
+                client
+                    .call(ControlRequest::Command(CommandRequest::CancelTurn {
+                        session_id: core_session_id.clone(),
+                    }))
+                    .await
+                    .map_err(backend_error)?;
                 cancel_sent = true;
             }
-            let event = tokio::select! {
-                event = events.next() => event.map_err(backend_error)?,
+            let frame = tokio::select! {
+                frame = events.next_frame() => frame.map_err(backend_error)?,
                 changed = cancellation.changed() => {
                     changed.map_err(backend_error)?;
                     continue;
                 }
-                _ = receipt_poll.tick(), if turn.is_none() => {
-                    let status = client.command_status(&ack.command_id).await.map_err(backend_error)?;
-                    if matches!(status.state, RingingCommandState::Failed | RingingCommandState::Rejected) {
-                        return Err(backend_error(status.error_code.unwrap_or(status.command_id)));
-                    }
-                    continue;
-                }
-            };
-            let frame = match event {
-                Some(ClientV2SubscriptionEvent::Event(frame)) => frame,
-                Some(ClientV2SubscriptionEvent::KeepAlive) => continue,
-                Some(ClientV2SubscriptionEvent::Reset(reset)) => {
-                    return Err(backend_error(format!(
-                        "Session stream reset: {:?}",
-                        reset.reason
-                    )));
-                }
-                None => return Err(backend_error("Session stream closed")),
             };
             match frame.event {
                 SessionEvent::TurnStarted {
                     turn_id,
                     input_id: Some(id),
                     ..
-                } if id.as_str() == input_id => {
+                } if id == input_id => {
                     turn = Some(turn_id);
                 }
-                SessionEvent::MessageDelta {
-                    turn_id,
-                    block_id,
-                    block_kind,
-                    text,
-                } if turn.as_ref() == Some(&turn_id) => {
-                    let previous = blocks.entry(block_id).or_default();
-                    let chunk = text.strip_prefix(previous.as_str()).ok_or_else(|| {
-                        backend_error("Session text changed after being streamed")
-                    })?;
-                    if !chunk.is_empty() {
-                        let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(chunk)));
-                        let update = match block_kind {
-                            AssistantBlockKind::Answer => SessionUpdate::AgentMessageChunk(chunk),
-                            AssistantBlockKind::Reasoning => {
-                                SessionUpdate::AgentThoughtChunk(chunk)
-                            }
-                            AssistantBlockKind::ToolCall => continue,
-                        };
-                        connection.send_notification(SessionNotification::new(
-                            session_id.clone(),
-                            update,
-                        ))?;
-                    }
-                    *previous = text;
+                // V3 的 Answer/ReasoningDelta 是**纯增量**(V2 MessageDelta 是累计
+                // 全文),直接透传即可,无需 strip_prefix 去重。同会话单活跃回合,
+                // 卡在回合窗口内收到的增量必属本回合。
+                SessionEvent::AnswerDelta { text, .. } if turn.is_some() && !text.is_empty() => {
+                    connection.send_notification(SessionNotification::new(
+                        session_id.clone(),
+                        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                            TextContent::new(text),
+                        ))),
+                    ))?;
                 }
-                SessionEvent::ToolDeclared {
-                    call_id,
-                    turn_id,
-                    tool_name,
-                    args,
-                } if turn.as_ref() == Some(&turn_id) => {
-                    let key = call_id.to_string();
-                    let established_by_args_stream = session
-                        .tools
-                        .lock()
-                        .await
-                        .insert(key.clone(), ToolStream::default())
-                        .is_some();
-                    let title = tool_title(&tool_name, args.as_ref());
-                    if established_by_args_stream {
-                        // 卡片已由参数生成进度建立:补一次 update 把标题/输入/类型
-                        // 定稿,绝不再发一个 ToolCall——同一个 call_id 在客户端只该有一行。
-                        let mut fields = ToolCallUpdateFields::new()
-                            .title(title)
-                            .kind(tool_kind(&tool_name))
-                            .status(ToolCallStatus::Pending);
-                        if let Some(args) = args {
-                            fields = fields.raw_input(args);
-                        }
-                        connection.send_notification(SessionNotification::new(
-                            session_id.clone(),
-                            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                                AcpToolCallId::new(key),
-                                fields,
-                            )),
-                        ))?;
-                    } else {
-                        let mut call = AcpToolCall::new(AcpToolCallId::new(key), title)
-                            .name(tool_name.clone())
-                            .kind(tool_kind(&tool_name))
-                            .status(ToolCallStatus::Pending);
-                        if let Some(args) = args {
-                            call = call.raw_input(args);
-                        }
-                        connection.send_notification(SessionNotification::new(
-                            session_id.clone(),
-                            SessionUpdate::ToolCall(call),
-                        ))?;
-                    }
+                SessionEvent::ReasoningDelta { text, .. }
+                    if turn.is_some() && !text.is_empty() =>
+                {
+                    connection.send_notification(SessionNotification::new(
+                        session_id.clone(),
+                        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(
+                            TextContent::new(text),
+                        ))),
+                    ))?;
                 }
                 SessionEvent::ToolArgumentsDelta {
-                    call_id,
-                    turn_id,
+                    tool_call_id,
                     tool_name,
+                    delta,
                     lines_added,
                     lines_removed,
+                    args_complete,
                     ..
-                } if turn.as_ref() == Some(&turn_id) => {
-                    // 只有拿得出行差估算的调用（三个写工具）才值得提前出卡片;
-                    // read/grep 一类没有进度可画,照旧等 ToolDeclared。
-                    let (Some(lines_added), Some(lines_removed)) = (lines_added, lines_removed)
-                    else {
-                        continue;
-                    };
-                    let key = call_id.to_string();
-                    let title = format!("{tool_name} +{lines_added} −{lines_removed} lines");
-                    let mut tools = session.tools.lock().await;
-                    let fresh = !tools.contains_key(&key);
-                    let record = tools.entry(key.clone()).or_default();
-                    if record.progress_title == title {
-                        continue;
-                    }
-                    record.progress_title = title.clone();
-                    drop(tools);
-                    let update = if fresh {
-                        SessionUpdate::ToolCall(
-                            AcpToolCall::new(AcpToolCallId::new(key.clone()), title)
-                                .name(tool_name.clone())
-                                .kind(tool_kind(&tool_name))
-                                .status(ToolCallStatus::Pending),
+                } if turn.is_some() => {
+                    let key = tool_call_id.to_string();
+                    let update = session
+                        .tool_arguments_delta(
+                            &key,
+                            &tool_name,
+                            &delta,
+                            lines_added,
+                            lines_removed,
+                            args_complete,
                         )
-                    } else {
-                        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                            AcpToolCallId::new(key),
-                            ToolCallUpdateFields::new().title(title),
-                        ))
-                    };
-                    connection
-                        .send_notification(SessionNotification::new(session_id.clone(), update))?;
+                        .await;
+                    update.send(connection, &session_id)?;
                 }
-                SessionEvent::ToolStateChanged {
-                    call_id,
-                    turn_id,
-                    state,
-                } if turn.as_ref() == Some(&turn_id) => {
-                    if matches!(state, ToolCallState::Running) {
-                        connection.send_notification(SessionNotification::new(
-                            session_id.clone(),
-                            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                                AcpToolCallId::new(call_id.to_string()),
-                                ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
-                            )),
-                        ))?;
-                    }
-                    // AwaitingInteraction 由权限卡片呈现;Cancelling 无 ACP 对应;
-                    // 终态由 ToolFinished 表达。
+                SessionEvent::ToolCallUpdated { call, .. } if turn.is_some() => {
+                    let update = session.tool_updated(&call, &client).await;
+                    update.send(connection, &session_id)?;
                 }
                 SessionEvent::ToolOutputDelta {
-                    call_id,
-                    stream,
+                    tool_call_id,
                     text,
+                    ..
                 } => {
                     let mut tools = session.tools.lock().await;
-                    let Some(record) = tools.get_mut(&call_id.to_string()) else {
+                    let Some(record) = tools.get_mut(&tool_call_id.to_string()) else {
                         continue;
                     };
-                    if matches!(stream, OutputStream::Stderr) && !text.is_empty() {
-                        record.output.push_str("[stderr] ");
-                    }
                     record.output.push_str(&text);
                     if record.output.len() - record.streamed < OUTPUT_STREAM_CHUNK {
                         continue;
@@ -394,98 +393,22 @@ impl AcpAgent {
                     connection.send_notification(SessionNotification::new(
                         session_id.clone(),
                         SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                            AcpToolCallId::new(call_id.to_string()),
+                            AcpToolCallId::new(tool_call_id.to_string()),
                             ToolCallUpdateFields::new().content(vec![ToolCallContent::Content(
                                 Content::new(ContentBlock::Text(TextContent::new(tail))),
                             )]),
                         )),
                     ))?;
                 }
-                SessionEvent::ToolFinished {
-                    call_id,
-                    outcome,
-                    output,
-                    output_truncated,
-                    code_delta,
-                    ..
-                } => {
-                    let declared = session
-                        .tools
-                        .lock()
-                        .await
-                        .remove(&call_id.to_string())
-                        .is_some();
-                    if !declared {
-                        continue;
-                    }
-                    let mut text = resolve_output(&client, output).await;
-                    if output_truncated {
-                        text.push_str("\n(output truncated by QAQHarness)");
-                    }
-                    let (status, failure) = match &outcome {
-                        ToolCallOutcome::Completed | ToolCallOutcome::Yielded { .. } => {
-                            (ToolCallStatus::Completed, None)
-                        }
-                        ToolCallOutcome::Failed { error } => (
-                            ToolCallStatus::Failed,
-                            Some(format!("failed: {}", error.message)),
-                        ),
-                        ToolCallOutcome::Cancelled { reason } => (
-                            ToolCallStatus::Failed,
-                            Some(format!("cancelled: {reason:?}")),
-                        ),
-                        ToolCallOutcome::Interrupted { reason } => (
-                            ToolCallStatus::Failed,
-                            Some(format!("interrupted: {reason:?}")),
-                        ),
-                    };
-                    if let Some(failure) = failure {
-                        if text.is_empty() {
-                            text = failure;
-                        } else {
-                            text = format!("{failure}\n{text}");
-                        }
-                    }
-                    let mut fields = ToolCallUpdateFields::new().status(status);
-                    if let Some(delta) = &code_delta {
-                        let mut title =
-                            format!("+{} −{} lines", delta.lines_added, delta.lines_removed);
-                        if delta.files_created > 0 {
-                            title.push_str(&format!(", {} created", delta.files_created));
-                        }
-                        if delta.files_deleted > 0 {
-                            title.push_str(&format!(", {} deleted", delta.files_deleted));
-                        }
-                        if let Some(file) = &delta.file {
-                            title.push_str(&format!(" ({file})"));
-                            fields =
-                                fields.locations(vec![ToolCallLocation::new(PathBuf::from(file))]);
-                        }
-                        fields = fields.title(title);
-                    }
-                    if !text.is_empty() {
-                        fields = fields.content(vec![ToolCallContent::Content(Content::new(
-                            ContentBlock::Text(TextContent::new(
-                                output_tail(&text, OUTPUT_TAIL_LIMIT).to_owned(),
-                            )),
-                        ))]);
-                    }
-                    connection.send_notification(SessionNotification::new(
-                        session_id.clone(),
-                        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                            AcpToolCallId::new(call_id.to_string()),
-                            fields,
-                        )),
-                    ))?;
-                }
-                SessionEvent::InteractionRequested { interaction }
-                    if turn.is_some() && interaction.turn_id == turn =>
+                SessionEvent::InteractionRequested { interaction, .. }
+                    if turn.is_some()
+                        && (interaction.turn_id.is_none() || interaction.turn_id == turn) =>
                 {
                     match interaction.kind {
                         InteractionKind::Permission => {
                             let task = PermissionPrompt {
                                 session_id: session_id.clone(),
-                                target: target.clone(),
+                                core_session_id: core_session_id.clone(),
                                 client: client.clone(),
                                 connection: connection.clone(),
                             };
@@ -494,37 +417,37 @@ impl AcpAgent {
                         unsupported => unsupported_interaction = Some(unsupported),
                     }
                 }
-                SessionEvent::TurnEnded { turn_id, outcome } if turn.as_ref() == Some(&turn_id) => {
+                SessionEvent::TurnFinished { turn_id, terminal, .. }
+                    if turn.as_ref() == Some(&turn_id) =>
+                {
                     if let Some(kind) = unsupported_interaction {
                         return Err(backend_error(format!(
                             "QAQHarness cannot surface {kind:?} interactions over ACP yet"
                         )));
                     }
-                    let reason = match outcome {
-                        TurnOutcome::Finished {
-                            terminal: TurnTerminal::Completed,
-                            ..
-                        } => StopReason::EndTurn,
-                        TurnOutcome::Finished {
-                            terminal: TurnTerminal::Cancelled,
-                            ..
-                        } => StopReason::Cancelled,
-                        TurnOutcome::Finished { error, .. } => {
-                            return Err(backend_error(error.map_or_else(
-                                || "QAQHarness turn failed".to_owned(),
-                                |error| error.message,
-                            )));
+                    let reason = match terminal {
+                        TurnTerminal::Completed => StopReason::EndTurn,
+                        TurnTerminal::Cancelled { .. } => StopReason::Cancelled,
+                        TurnTerminal::Failed { message, .. } => {
+                            return Err(backend_error(message));
                         }
-                        TurnOutcome::Interrupted {
-                            reason: qaqh_client::fact::InterruptReason::CancelBeforeSeal,
-                        } => StopReason::Cancelled,
-                        TurnOutcome::Interrupted { reason } => {
-                            return Err(backend_error(format!(
-                                "QAQHarness turn interrupted: {reason:?}"
-                            )));
+                        TurnTerminal::Interrupted { .. } => {
+                            return Err(backend_error("QAQHarness turn interrupted"));
                         }
                     };
                     return Ok(PromptResponse::new(reason));
+                }
+                // 状态真相受损或输入被挡:显式失败,绝不挂着假装在等。
+                SessionEvent::ResyncRequired { reason, .. } => {
+                    return Err(backend_error(format!(
+                        "session stream resync required: {reason:?}"
+                    )));
+                }
+                SessionEvent::PromptBlocked { reason, .. } if turn.is_none() => {
+                    return Err(backend_error(format!("prompt blocked: {reason}")));
+                }
+                SessionEvent::SessionRemoved { .. } => {
+                    return Err(backend_error("session was removed"));
                 }
                 _ => {}
             }
@@ -532,11 +455,194 @@ impl AcpAgent {
     }
 }
 
+impl Session {
+    /// 参数流增量:累积参数文本;行差估算(V3 仅写工具携带)先行出进度卡片;
+    /// `args_complete` 后以权威标题定稿(卡片未建立则在此建立,对齐 V2 的
+    /// `ToolDeclared` 语义)。
+    async fn tool_arguments_delta(
+        &self,
+        call_id: &str,
+        tool_name: &str,
+        delta: &str,
+        lines_added: Option<u32>,
+        lines_removed: Option<u32>,
+        args_complete: bool,
+    ) -> CardUpdate {
+        let mut tools = self.tools.lock().await;
+        let record = tools.entry(call_id.to_string()).or_default();
+        record.args.push_str(delta);
+        if let (Some(added), Some(removed)) = (lines_added, lines_removed) {
+            let title = format!("{tool_name} +{added} −{removed} lines");
+            if record.progress_title == title {
+                return CardUpdate::None;
+            }
+            record.progress_title = title.clone();
+            let fresh = !record.established;
+            record.established = true;
+            drop(tools);
+            return if fresh {
+                CardUpdate::Call(
+                    AcpToolCall::new(AcpToolCallId::new(call_id.to_string()), title)
+                        .name(tool_name.to_string())
+                        .kind(tool_kind(tool_name))
+                        .status(ToolCallStatus::Pending),
+                )
+            } else {
+                CardUpdate::Update(ToolCallUpdate::new(
+                    AcpToolCallId::new(call_id.to_string()),
+                    ToolCallUpdateFields::new().title(title),
+                ))
+            };
+        }
+        if args_complete {
+            let args_value = serde_json::from_str::<serde_json::Value>(&record.args).ok();
+            let title = tool_title(tool_name, args_value.as_ref());
+            if !record.established {
+                record.established = true;
+                let mut call =
+                    AcpToolCall::new(AcpToolCallId::new(call_id.to_string()), title)
+                        .name(tool_name.to_string())
+                        .kind(tool_kind(tool_name))
+                        .status(ToolCallStatus::Pending);
+                if let Some(args) = args_value {
+                    call = call.raw_input(args);
+                }
+                drop(tools);
+                return CardUpdate::Call(call);
+            }
+            if record.progress_title != title {
+                record.progress_title = title.clone();
+                let mut fields = ToolCallUpdateFields::new().title(title);
+                if let Some(args) = args_value {
+                    fields = fields.raw_input(args);
+                }
+                drop(tools);
+                return CardUpdate::Update(ToolCallUpdate::new(
+                    AcpToolCallId::new(call_id.to_string()),
+                    fields,
+                ));
+            }
+        }
+        CardUpdate::None
+    }
+
+    /// 权威工具视图:Pending 定稿标题/输入,Running 转 InProgress,
+    /// 终态收口卡片(输出经 blob 回读,code_delta 出徽标与文件定位)。
+    async fn tool_updated(&self, call: &ToolCallView, client: &Client) -> CardUpdate {
+        let key = call.tool_call_id.to_string();
+        match call.status {
+            V3ToolCallStatus::Pending => {
+                let args_value = inline_args(call.args.as_ref());
+                let title = tool_title(&call.tool_name, args_value.as_ref());
+                let mut tools = self.tools.lock().await;
+                let Some(record) = tools.get_mut(&key) else {
+                    // 卡片未建立(无参数流的 read/grep 一类):以此视图建立。
+                    tools.insert(
+                        key.clone(),
+                        ToolStream {
+                            established: true,
+                            title_finalized: true,
+                            ..Default::default()
+                        },
+                    );
+                    drop(tools);
+                    let mut card = AcpToolCall::new(AcpToolCallId::new(key), title)
+                        .name(call.tool_name.clone())
+                        .kind(tool_kind(&call.tool_name))
+                        .status(ToolCallStatus::Pending);
+                    if let Some(args) = args_value {
+                        card = card.raw_input(args);
+                    }
+                    return CardUpdate::Call(card);
+                };
+                if record.title_finalized {
+                    return CardUpdate::None;
+                }
+                record.title_finalized = true;
+                if let Some(args) = args_value.as_ref() {
+                    record.args = args.to_string();
+                }
+                drop(tools);
+                let mut fields = ToolCallUpdateFields::new()
+                    .title(title)
+                    .kind(tool_kind(&call.tool_name))
+                    .status(ToolCallStatus::Pending);
+                if let Some(args) = args_value {
+                    fields = fields.raw_input(args);
+                }
+                CardUpdate::Update(ToolCallUpdate::new(AcpToolCallId::new(key), fields))
+            }
+            V3ToolCallStatus::Running => CardUpdate::Update(ToolCallUpdate::new(
+                AcpToolCallId::new(key),
+                ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+            )),
+            // AwaitingInteraction 由权限卡片呈现;Cancelling 无 ACP 对应;
+            // 终态由下方分支表达。
+            V3ToolCallStatus::AwaitingInteraction | V3ToolCallStatus::Cancelling => {
+                CardUpdate::None
+            }
+            terminal => {
+                let declared = {
+                    let mut tools = self.tools.lock().await;
+                    tools.remove(&key).is_some()
+                };
+                if !declared {
+                    return CardUpdate::None;
+                }
+                let mut text = resolve_output(client, call.output.as_ref()).await;
+                if call.output_truncated {
+                    text.push_str("\n(output truncated by QAQHarness)");
+                }
+                let (status, failure) = match terminal {
+                    V3ToolCallStatus::Succeeded => (ToolCallStatus::Completed, None),
+                    V3ToolCallStatus::Failed => (ToolCallStatus::Failed, Some("failed".to_owned())),
+                    V3ToolCallStatus::Cancelled => {
+                        (ToolCallStatus::Failed, Some("cancelled".to_owned()))
+                    }
+                    _ => (ToolCallStatus::Failed, Some("interrupted".to_owned())),
+                };
+                if let Some(failure) = failure {
+                    if text.is_empty() {
+                        text = failure;
+                    } else {
+                        text = format!("{failure}\n{text}");
+                    }
+                }
+                let mut fields = ToolCallUpdateFields::new().status(status);
+                if let Some(delta) = &call.code_delta {
+                    let mut title =
+                        format!("+{} −{} lines", delta.lines_added, delta.lines_removed);
+                    if delta.files_created > 0 {
+                        title.push_str(&format!(", {} created", delta.files_created));
+                    }
+                    if delta.files_deleted > 0 {
+                        title.push_str(&format!(", {} deleted", delta.files_deleted));
+                    }
+                    if let Some(file) = &delta.file {
+                        title.push_str(&format!(" ({file})"));
+                        fields =
+                            fields.locations(vec![ToolCallLocation::new(PathBuf::from(file))]);
+                    }
+                    fields = fields.title(title);
+                }
+                if !text.is_empty() {
+                    fields = fields.content(vec![ToolCallContent::Content(Content::new(
+                        ContentBlock::Text(TextContent::new(
+                            output_tail(&text, OUTPUT_TAIL_LIMIT).to_owned(),
+                        )),
+                    ))]);
+                }
+                CardUpdate::Update(ToolCallUpdate::new(AcpToolCallId::new(key), fields))
+            }
+        }
+    }
+}
+
 /// 把 `InteractionKind::Permission` 呈现为 Zed 的审批卡片,并把用户决定
-/// 回写为 `tool.permission.respond`。
+/// 回写为 `RespondInteraction`。
 struct PermissionPrompt {
     session_id: SessionId,
-    target: CommandTarget,
+    core_session_id: CoreSessionId,
     client: Arc<Client>,
     connection: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
 }
@@ -551,16 +657,13 @@ impl PermissionPrompt {
 
     async fn request_permission(self, interaction: InteractionView) -> Result<()> {
         let call_id = interaction
-            .call_id
+            .tool_call_id
             .ok_or_else(|| backend_error("Permission interaction without a tool call"))?;
-        let details: PermissionRequestDetails = match &interaction.request {
-            ContentValue::Inline { text } => serde_json::from_str(text).map_err(backend_error)?,
-            _ => {
-                return Err(backend_error(
-                    "Permission request payload is not inline JSON",
-                ));
-            }
-        };
+        // V3 结构化权限详情(`PermissionRequestView`),不再解析内联 JSON 字符串。
+        let details = interaction
+            .permission
+            .clone()
+            .ok_or_else(|| backend_error("Permission interaction without structured details"))?;
         let mut title = details.tool_name.clone();
         if let Some(summary) = &details.action_summary {
             title.push_str(" — ");
@@ -586,9 +689,9 @@ impl PermissionPrompt {
             .iter()
             .filter_map(|choice| {
                 let kind = match choice.decision {
-                    InteractionDecision::Approved => PermissionOptionKind::AllowOnce,
-                    InteractionDecision::ApprovedForSession => PermissionOptionKind::AllowAlways,
-                    InteractionDecision::Rejected => PermissionOptionKind::RejectOnce,
+                    InteractionDecisionKind::Approved => PermissionOptionKind::AllowOnce,
+                    InteractionDecisionKind::ApprovedForSession => PermissionOptionKind::AllowAlways,
+                    InteractionDecisionKind::Rejected => PermissionOptionKind::RejectOnce,
                     // Answered/Dismissed 不属于权限交互,出现即不该展示。
                     _ => return None,
                 };
@@ -611,68 +714,56 @@ impl PermissionPrompt {
             .block_task()
             .await
             .map_err(backend_error)?;
-        // 回合取消时 Zed 必答 cancelled;取消已由 ConversationCancel 传达,无需回写。
+        // 回合取消时 Zed 必答 cancelled;取消已由 CancelTurn 传达,无需回写。
         if let RequestPermissionOutcome::Selected(selected) = response.outcome {
             let option_id = selected.option_id.0.as_ref();
-            let approved = matches!(option_id, "approved" | "approved_for_session");
-            let scope = match option_id {
-                "approved" => Some(qaqh_ringing::PermissionGrantScope::Once),
-                "approved_for_session" => Some(qaqh_ringing::PermissionGrantScope::Session),
-                _ => None,
-            };
-            send_command(
-                &self.client,
-                self.target.clone(),
-                RingingCommand::ToolPermissionRespond {
-                    tool_call_id: call_id.to_string(),
-                    approved,
-                    trust_folder: false,
-                    scope,
+            let resolution = match option_id {
+                "approved" => CommandInteractionResolution::Approve {
+                    scope: PermissionGrantScope::Once,
                 },
-            )
-            .await?;
+                "approved_for_session" => CommandInteractionResolution::Approve {
+                    scope: PermissionGrantScope::Session,
+                },
+                _ => CommandInteractionResolution::Reject {
+                    text: "rejected by user".to_string(),
+                },
+            };
+            self.client
+                .call(ControlRequest::Command(CommandRequest::RespondInteraction {
+                    session_id: self.core_session_id.clone(),
+                    interaction_id: interaction.interaction_id,
+                    resolution,
+                }))
+                .await
+                .map_err(backend_error)?;
         }
         Ok(())
     }
 }
 
-async fn send_command(
-    client: &Client,
-    target: CommandTarget,
-    command: RingingCommand,
-) -> Result<RingingV2CommandAck> {
-    let ack = client
-        .send_command(target, command, CommandOptions::default())
-        .await
-        .map_err(backend_error)?;
-    match ack.status {
-        RingingCommandAckStatus::Accepted => Ok(ack),
-        RingingCommandAckStatus::Rejected => Err(backend_error(
-            ack.message.or(ack.code).unwrap_or(ack.command_id),
-        )),
+/// 工具终态输出:Inline 直取;Windowed 给预览;Blob 经 daemon 回读并校验;
+/// 二进制只报大小。
+async fn resolve_output(client: &Client, output: Option<&ContentRef>) -> String {
+    match output {
+        None => String::new(),
+        Some(ContentRef::Inline { text }) => text.clone(),
+        Some(ContentRef::Windowed { preview, .. }) => preview.clone(),
+        Some(ContentRef::Blob { hash, .. }) => match client.fetch_blob(hash).await {
+            Ok(bytes) => match String::from_utf8(bytes.to_vec()) {
+                Ok(text) => text,
+                Err(error) => format!("[binary output: {} bytes]", error.into_bytes().len()),
+            },
+            Err(_) => "[output unavailable]".to_owned(),
+        },
     }
 }
 
-fn command_result<T: serde::de::DeserializeOwned>(ack: RingingV2CommandAck) -> Result<T> {
-    let value = ack
-        .result
-        .ok_or_else(|| backend_error(format!("Missing result for command {}", ack.command_id)))?;
-    serde_json::from_value(value).map_err(backend_error)
-}
-
-/// 工具终态输出:Inline 直取;Ref 经 daemon 回读并校验;二进制只报大小。
-async fn resolve_output(client: &Client, output: Option<ContentValue>) -> String {
-    match output {
-        Some(ContentValue::Inline { text }) => text,
-        Some(ContentValue::Ref { content_ref }) => {
-            match client.download_content(&content_ref).await {
-                Ok(bytes) => String::from_utf8(bytes).unwrap_or_else(|error| {
-                    format!("[binary output: {} bytes]", error.into_bytes().len())
-                }),
-                Err(_) => "[output unavailable]".to_owned(),
-            }
-        }
-        Some(ContentValue::Unavailable(_)) | None => String::new(),
+/// 工具视图里的参数引用:Inline 直接解析;Blob/Windowed 不为画卡片去拉全文
+/// (权威参数文本已由 `ToolArgumentsDelta` 增量累积在卡片记录里)。
+fn inline_args(args: Option<&ContentRef>) -> Option<serde_json::Value> {
+    match args {
+        Some(ContentRef::Inline { text }) => serde_json::from_str(text).ok(),
+        _ => None,
     }
 }
 
@@ -742,17 +833,17 @@ fn tool_title(tool_name: &str, args: Option<&serde_json::Value>) -> String {
     tool_name.to_owned()
 }
 
-fn decision_id(decision: InteractionDecision) -> &'static str {
+fn decision_id(decision: InteractionDecisionKind) -> &'static str {
     match decision {
-        InteractionDecision::Approved => "approved",
-        InteractionDecision::ApprovedForSession => "approved_for_session",
-        InteractionDecision::Rejected => "rejected",
-        InteractionDecision::Answered => "answered",
-        InteractionDecision::Dismissed => "dismissed",
+        InteractionDecisionKind::Approved => "approved",
+        InteractionDecisionKind::ApprovedForSession => "approved_for_session",
+        InteractionDecisionKind::Rejected => "rejected",
+        InteractionDecisionKind::Answered => "answered",
+        InteractionDecisionKind::Dismissed => "dismissed",
     }
 }
 
-fn permission_text(details: &PermissionRequestDetails) -> String {
+fn permission_text(details: &PermissionRequestView) -> String {
     let mut text = format!(
         "Reason: {}\nConsequence: {}\nRisk: {} (level {})",
         details.reason, details.consequence, details.risk, details.level
@@ -786,7 +877,7 @@ pub async fn run_stdio() -> Result<()> {
         .name("qaqh-acp")
         .on_receive_request(
             async |_: InitializeRequest, responder, _connection| {
-                // 声明图片能力:prompt() 已实现 ContentBlock::Image → images,
+                // 声明图片能力:prompt() 已实现 ContentBlock::Image → 上传 blob,
                 // 不声明 Zed 会在客户端侧拒发图片。
                 let agent_capabilities = AgentCapabilities::default()
                     .prompt_capabilities(PromptCapabilities::default().image(true));

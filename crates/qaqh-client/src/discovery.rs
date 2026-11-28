@@ -287,6 +287,25 @@ pub fn process_is_running(pid: u32) -> bool {
     qaqh_types::platform::process_is_running(pid)
 }
 
+/// 进程级共享 Tokio runtime 的句柄(本 crate 全部客户端共用;宿主 shell 无自驱
+/// runtime 时借它 `block_on`)。原住在 `client.rs`,V2 栈退役前先迁入本保留模块,
+/// 消费方(`qaqh-gpui` 等)的导入路径不变。
+pub fn runtime_handle() -> tokio::runtime::Handle {
+    runtime().handle().clone()
+}
+
+/// Global tokio runtime shared by all clients in this process.
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("qaqh-client")
+            .build()
+            .expect("failed to build qaqh-client runtime")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
