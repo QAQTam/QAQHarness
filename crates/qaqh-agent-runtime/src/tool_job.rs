@@ -8,11 +8,7 @@
 //! flag, re-evaluating permissions and approval grants before dispatch, and telling the truth
 //! about whether anything started.
 
-use qaqh_process_tools::exec_session::capture::ExecOutputWatermark;
-use qaqh_process_tools::exec_session::{
-    ExecManagerError, ExecManagerErrorKind, ExecSessionManager, ExecSessionPoll,
-    ExecSessionPublisher, ExecSessionResult, ExecSessionStart,
-};
+use qaqh_process_tools::exec_session::ExecSessionManager;
 use qaqh_ringing_contract::fact::{
     ToolCallOutcome, ToolCancellationReason, ToolError, ToolInterruptionReason, ToolMetrics,
 };
@@ -25,179 +21,8 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone)]
-struct OwnerExecPublisher {
-    lifecycle: ToolLifecycle,
-}
-
-impl std::fmt::Debug for OwnerExecPublisher {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("OwnerExecPublisher")
-    }
-}
-
-impl ExecSessionPublisher for OwnerExecPublisher {
-    fn upsert(&self, view: qaqh_ringing_contract::state::ExecSessionView) {
-        self.lifecycle.exec_session_upsert(view);
-    }
-
-    fn output(
-        &self,
-        exec_session_id: &qaqh_types::ExecSessionId,
-        start_offset: u64,
-        end_offset: u64,
-        source: qaqh_ringing_contract::events::ExecOutputSource,
-        text: String,
-        watermark: &ExecOutputWatermark,
-        stream_dropped_bytes: u64,
-    ) {
-        self.lifecycle.exec_session_output(
-            exec_session_id.as_str(),
-            start_offset,
-            end_offset,
-            source,
-            text,
-            watermark.next_offset,
-            Arc::clone(&watermark.preview),
-            watermark.preview_start_offset,
-            watermark.capture_omitted_bytes,
-            stream_dropped_bytes,
-        );
-    }
-
-    fn finish(
-        &self,
-        view: qaqh_ringing_contract::state::ExecSessionView,
-        transcript: String,
-        truncated: bool,
-    ) {
-        let state_json =
-            serde_json::to_string(&view.state).expect("execution session state is serializable");
-        self.lifecycle
-            .exec_session_finished(qaqh_session::owner::ExecSessionSettlement {
-                exec_session_id: view.id.as_str().to_string(),
-                state_json,
-                finished_at_ms: view
-                    .finished_at_ms
-                    .unwrap_or_else(qaqh_session::db::store::now_ms),
-                output_complete: view.output_complete,
-                output_content_id: None,
-                output_text: (!transcript.is_empty()).then_some(transcript),
-                output_truncated: truncated,
-                output_preview: view.output_preview,
-                preview_start_offset: view.preview_start_offset,
-            });
-    }
-}
-
-#[derive(Debug)]
-struct SessionExecHost {
-    manager: Arc<ExecSessionManager>,
-    publisher: Arc<OwnerExecPublisher>,
-    origin_turn_id: String,
-    spill: Arc<crate::spill_gate::ExecSpillGate>,
-}
-
-impl qaqh_workspace::tool_api::ExecSessionHost for SessionExecHost {
-    fn exec_command(
-        &self,
-        context: &qaqh_workspace::tool_api::ToolCallContext,
-        request: qaqh_workspace::tool_api::ExecCommandRequest,
-    ) -> Result<qaqh_workspace::tool_api::ExecCommandResult, qaqh_workspace::tool_api::ToolError>
-    {
-        let mut result = self
-            .manager
-            .start(
-                ExecSessionStart {
-                    owner_session_id: context.session_id.clone(),
-                    origin_turn_id: self.origin_turn_id.clone(),
-                    origin_call_id: context.call_id.clone(),
-                    command: request.command,
-                    cwd: request.cwd,
-                    argv: request.argv,
-                    env: request.env,
-                    tty: request.tty,
-                    timeout_ms: request.timeout_ms,
-                    yield_time_ms: request.yield_time_ms,
-                    max_output_bytes: request.max_output_chars as usize * 4,
-                    cancellation: context.cancellation.shared_flag(),
-                    sandbox_spec: request
-                        .sandbox_spec
-                        .or_else(|| Some(context.sandbox_spec().clone())),
-                },
-                self.publisher.clone(),
-            )
-            .map_err(exec_manager_error)?;
-        // ADR-0035 模型消费面泄洪闸（唯一闸口，薄调用）。
-        crate::spill_gate::admit_model_face(&self.spill, &self.publisher.lifecycle, &mut result);
-        Ok(exec_result_to_tool_core(result))
-    }
-
-    fn write_stdin(
-        &self,
-        context: &qaqh_workspace::tool_api::ToolCallContext,
-        request: qaqh_workspace::tool_api::WriteStdinRequest,
-    ) -> Result<qaqh_workspace::tool_api::ExecCommandResult, qaqh_workspace::tool_api::ToolError>
-    {
-        let mut result = self
-            .manager
-            .poll(ExecSessionPoll {
-                exec_session_id: request.exec_session_id,
-                owner_session_id: context.session_id.clone(),
-                chars: request.chars,
-                yield_time_ms: request.yield_time_ms,
-                max_output_bytes: request.max_output_chars as usize * 4,
-                cancellation: context.cancellation.shared_flag(),
-            })
-            .map_err(exec_manager_error)?;
-        // ADR-0035 模型消费面泄洪闸（唯一闸口，薄调用）。
-        crate::spill_gate::admit_model_face(&self.spill, &self.publisher.lifecycle, &mut result);
-        Ok(exec_result_to_tool_core(result))
-    }
-}
-
-fn exec_result_to_tool_core(
-    result: ExecSessionResult,
-) -> qaqh_workspace::tool_api::ExecCommandResult {
-    qaqh_workspace::tool_api::ExecCommandResult {
-        outcome: result.outcome,
-        exec_session_id: result.exec_session_id,
-        output: result.output,
-        output_truncated: result.output_truncated,
-        omitted_bytes: result.omitted_bytes,
-        exit_code: result.exit_code,
-        timed_out: result.timed_out,
-        cancelled: result.cancelled,
-        input_bytes_written: result.input_bytes_written,
-    }
-}
-
-fn exec_manager_error(error: ExecManagerError) -> qaqh_workspace::tool_api::ToolError {
-    use qaqh_workspace::tool_api::ToolErrorKind;
-    let kind = match error.kind {
-        ExecManagerErrorKind::QuotaExceeded | ExecManagerErrorKind::Shutdown => {
-            ToolErrorKind::Unavailable
-        }
-        ExecManagerErrorKind::NotFound => ToolErrorKind::NotFound,
-        ExecManagerErrorKind::WrongOwner => ToolErrorKind::PermissionDenied,
-        ExecManagerErrorKind::InputUnsupported | ExecManagerErrorKind::InputTooLarge => {
-            ToolErrorKind::InvalidArguments
-        }
-        ExecManagerErrorKind::InputWrite | ExecManagerErrorKind::Spawn => ToolErrorKind::Execution,
-    };
-    let mut tool_error = qaqh_workspace::tool_api::ToolError::new(kind, error.message);
-    tool_error.retryable = matches!(
-        error.kind,
-        ExecManagerErrorKind::QuotaExceeded | ExecManagerErrorKind::Shutdown
-    );
-    if error.bytes_written > 0 {
-        tool_error.details = Some(serde_json::json!({
-            "input_bytes_written": error.bytes_written,
-            "input_may_have_been_applied": true,
-        }));
-    }
-    tool_error
-}
+use crate::tool_exec_host::{OwnerExecPublisher, SessionExecHost};
+use crate::tool_surface::FrozenSurfaceState;
 
 /// Everything the authorized effect pinned before dispatch.
 #[derive(Debug, Clone)]
@@ -313,25 +138,10 @@ pub struct SessionApprovalStore {
     pub allow_write: bool,
 }
 
-/// 首回合冻结的工具面（ADR-0049 §决策五）。
-///
-/// 会话第一条消息构建系统提示词时冻结 `FrozenToolSurface`；此后
-/// `update_tool_allowlists` 一律 Fail-Closed 拒绝（模型面保持冻结时刻的
-/// 目录，拒绝原因可经 [`WorkspaceToolPort::surface_refusal`] 观测）。
-struct FrozenSurfaceState {
-    surface: Arc<qaqh_tool_core::v2::FrozenToolSurface>,
-    defs: Vec<qaqh_types::ToolDef>,
-}
-
-/// Real [`WorkspaceToolPort`] backed by a session-scoped [`qaqh_workspace::ToolManager`],
-/// pre-dispatch permission/approval re-verification.
-///
-/// 工具生命周期(运行状态、实时输出、结构化结果与 effects)经会话 owner 的
-/// [`ToolLifecycle`] 上报;这是 E09/E10 断点的接通点。
 pub struct WorkspaceToolPort {
-    session_id: String,
-    manager: Arc<Mutex<qaqh_workspace::ToolManager>>,
-    policy: RwLock<ToolPolicySnapshot>,
+    pub(crate) session_id: String,
+    pub(crate) manager: Arc<Mutex<qaqh_workspace::ToolManager>>,
+    pub(crate) policy: RwLock<ToolPolicySnapshot>,
     approvals: Mutex<HashMap<String, ToolApprovalGrant>>,
     session_approvals: Mutex<SessionApprovalStore>,
     lifecycle: ToolLifecycle,
@@ -339,11 +149,11 @@ pub struct WorkspaceToolPort {
     /// ADR-0035 模型消费面泄洪闸（会话级账本，exec 会话终结即释放）。
     spill: Arc<crate::spill_gate::ExecSpillGate>,
     /// v4.9：权威 Native 注册表（装配期注入一次）。
-    registry: std::sync::OnceLock<Arc<qaqh_tool_core::v2::NativeToolRegistry>>,
+    pub(crate) registry: std::sync::OnceLock<Arc<qaqh_tool_core::v2::NativeToolRegistry>>,
     /// v4.9：首回合冻结面（首次消费即冻结，此后只读）。
-    frozen: std::sync::OnceLock<Arc<FrozenSurfaceState>>,
+    pub(crate) frozen: std::sync::OnceLock<Arc<FrozenSurfaceState>>,
     /// v4.9：最近一次勾选修改被冻结面拒绝的原因。
-    surface_refusal: Mutex<Option<String>>,
+    pub(crate) surface_refusal: Mutex<Option<String>>,
 }
 
 impl WorkspaceToolPort {
@@ -367,75 +177,6 @@ impl WorkspaceToolPort {
             frozen: std::sync::OnceLock::new(),
             surface_refusal: Mutex::new(None),
         }
-    }
-
-    /// v4.9：装配期注入权威 Native 注册表（一次性；重复注入被忽略并告警）。
-    pub fn install_native_registry(&self, registry: qaqh_tool_core::v2::NativeToolRegistry) {
-        if self.registry.set(Arc::new(registry)).is_err() {
-            log::warn!("[TOOLS] native registry already installed; ignoring re-install");
-        }
-    }
-
-    /// v4.9：首回合冻结面。首次消费（第一条消息的系统提示词构建）即冻结；
-    /// 注册表未注入（如最小测试装配）时不冻结、返回 `None`，调用方回退
-    /// 静态路由表。
-    pub fn tool_surface(&self) -> Option<Arc<qaqh_tool_core::v2::FrozenToolSurface>> {
-        if let Some(state) = self.frozen.get() {
-            return Some(Arc::clone(&state.surface));
-        }
-        let registry = self.registry.get()?;
-        let state = self.frozen.get_or_init(|| {
-            let allowed = {
-                let manager = self
-                    .manager
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                manager.allowed_names()
-            };
-            let policy = match allowed {
-                None => qaqh_tool_core::v2::EffectiveToolPolicy::allow_all(),
-                Some(names) => qaqh_tool_core::v2::EffectiveToolPolicy::allow_list(names),
-            };
-            let surface = Arc::new(policy.freeze(registry));
-            for diagnostic in surface.diagnostics() {
-                log::warn!(
-                    "[TOOLS] frozen surface diagnostic: {} ({}): {}",
-                    diagnostic.code,
-                    diagnostic.tool.as_deref().unwrap_or("-"),
-                    diagnostic.message
-                );
-            }
-            let defs = {
-                let manager = self
-                    .manager
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                manager.filtered_defs()
-            };
-            Arc::new(FrozenSurfaceState { surface, defs })
-        });
-        Some(Arc::clone(&state.surface))
-    }
-
-    /// v4.9：冻结面的 prompt Layer 2 路由条目（仅冻结面内真实在场工具）。
-    pub fn prompt_routing_entries(&self) -> Vec<(String, String)> {
-        self.tool_surface()
-            .map(|surface| {
-                surface
-                    .prompt_routing_entries()
-                    .into_iter()
-                    .map(|(name, hint)| (name.to_owned(), hint.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// v4.9：最近一次被冻结面拒绝的勾选修改原因（可观测的 Fail-Closed）。
-    pub fn surface_refusal(&self) -> Option<String> {
-        self.surface_refusal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
     }
 
     /// Update the active policy snapshot. Any subsequent dispatch re-evaluates
@@ -473,37 +214,6 @@ impl WorkspaceToolPort {
             .policy
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy;
-    }
-
-    /// Replace the per-session and global tool filters, returning the catalog
-    /// that the model may use after both filters are applied.
-    ///
-    /// v4.9 Fail-Closed：首回合冻结后本调用整体拒绝——模型面保持冻结时刻
-    /// 目录，拒绝原因落在 [`Self::surface_refusal`]（前端勾选 RPC 的拒绝闸）。
-    pub fn update_tool_allowlists(
-        &self,
-        allowed_tools: Vec<String>,
-        global_allowed_tools: Option<Vec<String>>,
-    ) -> Vec<qaqh_types::ToolDef> {
-        if let Some(state) = self.frozen.get() {
-            let reason = format!(
-                "tool surface frozen at first turn (hash {}); allowlist change rejected",
-                qaqh_types::sha256_hex(&state.surface.frozen_surface_hash()),
-            );
-            log::warn!("[TOOLS] {reason}");
-            *self
-                .surface_refusal
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reason);
-            return state.defs.clone();
-        }
-        let mut manager = self
-            .manager
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        manager.set_global_allowed(global_allowed_tools);
-        manager.apply_init(allowed_tools);
-        manager.filtered_defs()
     }
 
     /// Project the live per-session tool registry into the V3 catalog.
@@ -937,10 +647,12 @@ impl WorkspaceToolPort {
         // v4.9 P4-4：v2 唯一执行入口。None = 注册表未注入或工具不在册——
         // Fail-Closed 按 NotStarted 收口（v1 catch_unwind 回落已随 v1 SDK 处决；
         // 工具 panic 在调度器内被 tokio JoinError 捕获并收敛为 tool_panicked 终态）。
-        let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2(
+        let causal = self.causal_seed_for_turn(&request.turn_id);
+        let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2_with_causal(
             authorized,
             context,
             &self.manager,
+            causal,
         )
         .await
         {

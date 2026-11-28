@@ -112,15 +112,23 @@ impl qaqh_subagent::goal::GoalHost for NullGoalHost {
     }
 }
 
-/// 生产会话全量面：基础注册表 + 子代理五件 + 协作任务板。
+struct NullGitxHost;
+impl qaqh_gitx::GitxHost for NullGitxHost {
+    fn source_workspace(&self, _session_id: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// 生产会话全量面：基础注册表 + 子代理五件 + 协作任务板 + worktree 五件 + MCP 双网关。
 fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
     // v4.9 P4-4：v2 权威面（v1 注册器已处决）——与 tool_hosts::v2_tools
-    // 同词表：subagent 13 件 + MCP 冻结两件（disabled 槽位仅供 schema 投影）。
+    // 同词表：subagent 13 件 + gitx worktree 5 件 + MCP 冻结两件（disabled 槽位仅供 schema 投影）。
     let mut extras = qaqh_subagent::v2::v2_tools(
         std::sync::Arc::new(NullSubagentHost),
         std::sync::Arc::new(NullTaskBoardHost),
         std::sync::Arc::new(NullGoalHost),
     );
+    extras.extend(qaqh_gitx::v2::v2_tools(std::sync::Arc::new(NullGitxHost)));
     let transport: std::sync::Arc<dyn qaqh_mcp::GatewayTransport> = std::sync::Arc::new(
         qaqh_mcp::ManagerTransport {
             manager: qaqh_mcp::manager_slot(),

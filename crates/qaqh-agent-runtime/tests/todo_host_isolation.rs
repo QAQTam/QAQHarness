@@ -69,10 +69,6 @@ fn two_todo_hosts_never_cross_contaminate() {
                 );
                 barrier.wait();
                 for round in 0..6 {
-                    // v4.9 P4-4：v2 模型面 content 是 TodoSnapshot 计数摘要
-                    // （artifact project），任务文本不再出现在 content。宿主
-                    // 隔离改由 count 精确对账——每轮写入 round+1 行，串台时
-                    // 对方会话的条目会汇入同一清单使 count 偏离。
                     let lines: Vec<String> = (0..=round)
                         .map(|i| format!("- [ ] {session_id} task {i}"))
                         .collect();
@@ -80,6 +76,10 @@ fn two_todo_hosts_never_cross_contaminate() {
                     assert!(
                         out.contains(&format!("[todos] {} items", round + 1)),
                         "输出必须反映本会话宿主的清单规模: {out}"
+                    );
+                    assert!(
+                        out.contains(&format!("{session_id} task {round}")),
+                        "输出必须携带本会话写入的任务标题而非对方内容: {out}"
                     );
                 }
             }));

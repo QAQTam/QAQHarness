@@ -129,20 +129,23 @@
 - [x] `P4-4`：物理处决旧 `ToolManager`、v1 `ToolResult` 工具侧引用、5 张硬编码旁表与动态 Schema 挂载状态机（`rg == 0` 门禁通过；`qaqh-mcp` projection/resources/call_path 整文件删除，bridge 收口三入口，投影代数游标全链删除）
 - [x] `P4-C`（并行专题）：小模型完成 Code Mode v2（`oxc + rquickjs`）细化设计与最小 PoC（含 OOM/死循环中断/`ToolCallError` `if` 线/审批挂起验证）
 
-### 未验范围（如实登记，P4-4 切片验收时点）
+### 未验范围与收口边界（如实登记，P4-4 整备验收时点）
 
-1. **SubagentSpawned effect 在 v2 调度下暂缺**：`SubagentOp` artifact 未携带 task 文本，`dispatch_authorized_v2` 的 `effects` 恒为空——UI 侧 spawn 事件丢失。修复方案（`v4.10`）：artifact 增 `#[serde(default)] task_text: Option<String>`（4 个构造点）+ dispatch 内 `SubagentOp::Spawned` → `ToolEffect::SubagentSpawned` 映射。工具功能本身（spawn/list/send/wait/interrupt）不受影响（已测绿）。
-2. `apply_patch_engine_scenarios::015_failure_after_partial_success_leaves_changes` 在 Linux 先在失败：引擎/夹具/harness 自 main 零改动（git diff 验证），属 Windows-only 历史覆盖首次在 Linux 暴露，非 P4-4 引入。
-3. `qaqh-process-tools` tty stdout ANSI 断言按 pty 设计注释修正：原断言与 pty stdout（原始 ANSI 直通）的实现互斥，Windows `cfg(unix)` 跳过从未暴露该矛盾；Linux 首跑按设计语义改写。
-4. v2 调度下 `exec_session` 实时 `exec_progress` 不再经 v1 的 `progress_tx` 注入，改走 `exec_host` 直传（tool_job 内 `exec_progress: None`）；live-progress 消费方未做端到端人工验证。
-5. `qaqh-runtime` authorization 3 个 exec 分类测试平台中立化（硬编码 WindowsToken → `platform_enforcing_backend()`），会话历史门禁断言按 2026-10 门禁收窄更新（语义以设计文档为准，Windows 语义等价）。
-6. `qaqh-types/src/tool_result.rs` 保留为只读壳（session_loop/store/owner/v3_bridge/gate 仍消费）；`v4.10` 清零清单已登记（执行链绝不回流）。
-7. `qaqh-daemon::v3_server::guard_02` PTY 回显 P99 延迟红线（16.6ms）在本 Linux 环境实测 17.044ms 先在失败：`v3_server` 自 main 零改动（git diff 验证），环境时序敏感，非 P4-4 引入。
-8. `agent-runtime::todo_host_isolation` 断言按 v2 模型面改写：`TodoSnapshot` 的模型投影是计数摘要（`[todos] N items`），任务文本断言改为 count 精确对账 + 宿主 store 结构化断言（隔离语义等价且更严）。
-9. `qaqh-file-tools` test_wire 桥升级（`wire_of_with_display`）：v1 wire 断言面（顶层 diff / 错误 details→data 槽 / read range summary）保留为**测试替身语义**；v2 生产模型面走 artifact 投影（`patch_artifact_of` 等），两者形状不一致属有意为之。
-
-## 未验范围（诚实登记）
-
-- 本 ADR 为设计定案（状态：`已采纳（未实施）`），尚未修改任何 Rust 源码或运行测试；
-- `oxc` + `rquickjs` 在本仓 Windows MSVC 与 Linux 环境下的精确二进制体积增量、编译耗时与并发审批暂停压测数据，待 `P4-C` PoC 实测后回写；
-- `../qaqh-gpui` 对新 `ToolCallView` 强类型错误卡与“首回合后工具面板锁定只读”的 UI 交互，待 `P4-3` 与姊妹仓联调时实测。
+1. **P4-4 二次整备已补齐并实测通过项**：
+   - `SubagentSpawned` effect（`SubagentOp::task_text` → `ToolEffect::SubagentSpawned`）、`ExecOutput.yielded` → `ToolCallOutcome::Yielded`、`FileMutation`（非 `Preview`）→ `CodeDeltaRecord`；
+   - `project_model` 对 `SearchHits` / `WebDocument` / `McpCatalog` / `SkillListing` / `TodoSnapshot` 的高保真模型消费输出与 `&spec.output_budget` 接通、`todo_host_isolation` 恢复任务标题断言；
+   - `ModelToolFailure::model_text()` 物理剔除 `internal_cause_chain`（审计面仍保留 `audit_text()`）、`ToolResult::error_with` 保留真实 `failure_v2.code`、`CausalMeta`（`turn_id`/`frozen_surface_hash`/`policy_hash`/`ToolOrigin::Mcp`/`artifact_blobs`/`resources`/`TerminalState::Skipped`）；
+   - 同步重操作工具（`file-tools`/`process-tools`/`gitx`/`subagent`/`workspace::v2`/`WebFetchTool`）通过 `spawn_blocking_tool` / `spawn_blocking` 隔离出 Tokio worker，`web.rs` 物理删除 `block_in_place`；
+   - `ToolManager::set_allowed` 对非空全未知名列表 Fail-Closed 收敛为 `Some(vec![])`、`mcp_list` 触发 `refresh_tools_cache().await` + `compact_param_rules`；
+   - `qaqh-agent-runtime` 拆分 `tool_exec_host.rs` + `tool_surface.rs`（`tool_job.rs` 非测试代码 `< 1,000` 行，`effective_allowlist` 交集 Fail-Closed）与 `tool_batch.rs`（连续只读 `JoinSet` 真并发波次 + 写/独占失败短路并记录 `Skipped`，`session_loop.rs` 净行数为负）；
+   - 控制面 `set_tool_mode` 与 `patch_session_settings(tools)` 在 `turn_count > 0` 或已冻结时于写库前 Fail-Closed 拒绝；Guard ③ 收编 `qaqh-gitx` worktree 5 工具。
+2. **明确推迟至 `v4.10` 的边界**（与用户确认一致，避免提前耦合行将拆除的旧契约层）：
+   - `V3ToolView` / `ToolFailureView` 尚未接入 `qaqh-ringing-v3` 线缆与 `v3_bridge/projection`；将在 `v4.10` 物理删除 `qaqh-ringing-contract`、`v3_bridge/projection` 与 `qaqh-types/src/tool_result.rs` 时一次接通 V3。
+3. `apply_patch_engine_scenarios::015_failure_after_partial_success_leaves_changes` 在 Linux 先在失败：引擎/夹具/harness 自 main 零改动，属 Windows-only 历史覆盖在 Linux 暴露，非 P4-4 引入。
+4. `qaqh-process-tools` tty stdout ANSI 断言按 pty 设计注释修正：原断言与 pty stdout（原始 ANSI 直通）的实现互斥，Windows `cfg(unix)` 跳过从未暴露该矛盾；Linux 首跑按设计语义改写。
+5. v2 调度下 `exec_session` 实时 `exec_progress` 不再经 v1 的 `progress_tx` 注入，改走 `exec_host` 直传（tool_job 内 `exec_progress: None`）；桌面端 live-progress UI 消费方将在 `v4.11` 端到端桌面联调验证。
+6. `qaqh-runtime` authorization 3 个 exec 分类测试平台中立化（硬编码 WindowsToken → `platform_enforcing_backend()`），会话历史门禁断言按 2026-10 门禁收窄更新。
+7. `qaqh-types/src/tool_result.rs` 保留为只读壳（session_loop/store/owner/v3_bridge/gate 仍消费）；`v4.10` 清零清单已登记（执行链绝不回流）。
+8. `qaqh-daemon::v3_server::guard_02` PTY 回显 P99 延迟红线（16.6ms）在本 Linux 环境先在时序敏感失败：`v3_server` 自 main 零改动，非 P4-4 引入。
+9. `qaqh-file-tools` test_wire 桥（`wire_of_with_display`）保留为测试替身语义；v2 生产模型面走 artifact 投影。
+10. `../qaqh-gpui` 桌面端对新 `ToolCallView` 与首回合工具面板锁定的 UI 联调将在 `v4.10` / `v4.11` 完成。
