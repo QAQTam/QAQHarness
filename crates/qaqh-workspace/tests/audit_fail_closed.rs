@@ -39,7 +39,10 @@ fn setup_with_v2_block(label: &str, block_v2: bool) -> Env {
         std::env::set_var("HOME", tmp.path());
         std::env::set_var("USERPROFILE", tmp.path());
     }
-    qaqh_workspace::runtime::init_tools(label, &[], vec![], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()));
+    qaqh_workspace::runtime::init_tools(
+        vec![],
+        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+    );
     Env {
         _tmp: tmp,
         data,
@@ -56,17 +59,18 @@ fn admitted_ctx(env: &Env, session_id: &str) -> qaqh_workspace::runtime::ToolCtx
     }
 }
 
-fn call(
+async fn call(
     name: &str,
     args: serde_json::Value,
     call_id: &str,
     ctx: &qaqh_workspace::runtime::ToolCtx,
 ) -> qaqh_workspace::execution::ToolExecResult {
     qaqh_workspace::execution::execute_with_context(name, &args.to_string(), call_id, None, ctx)
+        .await
 }
 
-#[test]
-fn audit_intent_failure_blocks_write_before_side_effect() {
+#[tokio::test]
+async fn audit_intent_failure_blocks_write_before_side_effect() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let env = setup("audit-intent-block");
     let ctx = admitted_ctx(&env, "audit-intent-block");
@@ -77,7 +81,8 @@ fn audit_intent_failure_blocks_write_before_side_effect() {
         serde_json::json!({"path": target, "content": "side effect"}),
         "call-intent-block",
         &ctx,
-    );
+    )
+    .await;
 
     assert!(
         !result.success,
@@ -99,19 +104,20 @@ fn audit_intent_failure_blocks_write_before_side_effect() {
     let _ = env;
 }
 
-#[test]
-fn audit_intent_failure_blocks_exec_before_side_effect() {
+#[tokio::test]
+async fn audit_intent_failure_blocks_exec_before_side_effect() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let env = setup("audit-intent-exec");
     let ctx = admitted_ctx(&env, "audit-intent-exec");
     let target = env.workspace.join("exec-must-not-exist.txt");
 
     let result = call(
-        "exec",
-        serde_json::json!({"command": format!("touch {}", target.display())}),
+        "exec_command",
+        serde_json::json!({"cmd": format!("touch {}", target.display()), "tty": false}),
         "call-exec-intent-block",
         &ctx,
-    );
+    )
+    .await;
 
     assert!(!result.success, "exec must fail closed: {}", result.content);
     assert_eq!(
@@ -129,8 +135,8 @@ fn audit_intent_failure_blocks_exec_before_side_effect() {
     let _ = env;
 }
 
-#[test]
-fn audit_intent_failure_blocks_net_before_request() {
+#[tokio::test]
+async fn audit_intent_failure_blocks_net_before_request() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let env = setup("audit-intent-net");
     let ctx = admitted_ctx(&env, "audit-intent-net");
@@ -140,7 +146,8 @@ fn audit_intent_failure_blocks_net_before_request() {
         serde_json::json!({"url": "http://127.0.0.1:1/never"}),
         "call-net-intent-block",
         &ctx,
-    );
+    )
+    .await;
 
     assert!(!result.success, "net must fail closed: {}", result.content);
     assert_eq!(
@@ -154,8 +161,8 @@ fn audit_intent_failure_blocks_net_before_request() {
     let _ = env;
 }
 
-#[test]
-fn audit_intent_failure_does_not_block_read_only() {
+#[tokio::test]
+async fn audit_intent_failure_does_not_block_read_only() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let env = setup("audit-read-open");
     let ctx = admitted_ctx(&env, "audit-read-open");
@@ -167,7 +174,8 @@ fn audit_intent_failure_does_not_block_read_only() {
         serde_json::json!({"path": target}),
         "call-read-open",
         &ctx,
-    );
+    )
+    .await;
 
     assert!(
         result.success,
@@ -182,8 +190,8 @@ fn audit_intent_failure_does_not_block_read_only() {
     let _ = env;
 }
 
-#[test]
-fn audit_result_failure_quarantines_and_blocks_subsequent_high_risk_tools() {
+#[tokio::test]
+async fn audit_result_failure_quarantines_and_blocks_subsequent_high_risk_tools() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let env = setup_result_failure("audit-result-quarantine");
     let ctx = admitted_ctx(&env, "audit-result-quarantine");
@@ -196,7 +204,8 @@ fn audit_result_failure_quarantines_and_blocks_subsequent_high_risk_tools() {
         serde_json::json!({"path": first_target, "content": "side effect"}),
         "call-result-quarantine",
         &ctx,
-    );
+    )
+    .await;
 
     assert!(
         !first.success,
@@ -229,7 +238,8 @@ fn audit_result_failure_quarantines_and_blocks_subsequent_high_risk_tools() {
         serde_json::json!({"path": second_target, "content": "must not run"}),
         "call-after-quarantine",
         &ctx,
-    );
+    )
+    .await;
     assert!(!second.success, "quarantined write must be rejected");
     assert_eq!(
         second
