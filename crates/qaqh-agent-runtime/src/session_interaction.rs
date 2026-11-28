@@ -22,7 +22,7 @@ use qaqh_session::db::DbError;
 use qaqh_session::owner::SessionOwner;
 use qaqh_workspace::ask_user::NormalizedAsk;
 
-use crate::session_loop::PermissionAnswer;
+use crate::ports::PermissionAnswer;
 
 pub(crate) async fn tool_awaiting_interaction(
     owner: &SessionOwner,

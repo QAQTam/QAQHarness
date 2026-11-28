@@ -811,7 +811,7 @@ mod tests {
             name: None,
             content: vec![qaqh_types::ContentBlock::ToolResult {
                 tool_use_id: "call-append".into(),
-                result: qaqh_types::ToolResult::ok(TOOL),
+                result: qaqh_workspace::execution::wire_tool_result(TOOL, true),
             }],
         });
         second.push(text_msg("user", REMINDER));

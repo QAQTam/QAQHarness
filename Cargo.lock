@@ -3210,6 +3210,7 @@ name = "qaqh-agent-runtime"
 version = "4.9.0"
 dependencies = [
  "chrono",
+ "futures",
  "log",
  "qaqh-config",
  "qaqh-core-vocab",

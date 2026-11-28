@@ -7,18 +7,22 @@
 //!   `messages` 结算；
 //! - 写/串行/独占工具执行失败（且非回合取消）时短路同回合剩余调用：不执行
 //!   handler，直接记录 `audit_batch_skipped`（`TerminalState::Skipped`）并以
-//!   `is_error = true` 回传 `[SKIPPED]` 事实。
+//!   `is_error = true` 回传 `[SKIPPED]` 事实；
+//! - tool_result 块落库失败 Fail-Closed 上抛（`persist_failure`），终态收口
+//!   由驱动器单点执行（v4.10 P5-2）。
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use qaqh_core_vocab::{BlockId, ContentRef, ToolCallId, TurnId};
 use qaqh_ringing_v3::{BlockKind, BlockView, ImageRefView};
 use qaqh_types::{Message, UsageInfo};
 use tokio::sync::watch;
 
-use crate::session_loop::{LoopError, SessionLoop, is_control_plane_tool, tool_result_message};
+use crate::ports::{BoxFuture, HookDirectives, ToolBatch, ToolBatchOutcome, ToolExecutor};
+use crate::session_input::tool_result_message;
+use crate::session_loop::{LoopError, SessionLoop};
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
+use crate::tool_dispatch::{is_control_plane_tool};
 use crate::tool_job::{ToolAdmission, ToolRequest};
 
 type DispatchResult = Result<(bool, String, Vec<ImageRefView>), LoopError>;
@@ -55,11 +59,12 @@ pub(crate) fn tool_result_block(
     }
 }
 
+/// 测试直调面(与 v4.9 签名一致):持久化失败折叠为 `None`,终态由测试外
+/// 场景自行裁决。
+#[allow(clippy::too_many_arguments)]
 impl SessionLoop {
-    /// 执行一轮助手消息声明的全部工具调用；返回 `None` 表示持久化失败需 `break 'rounds`。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_tool_batch(
-        self: &Arc<Self>,
+        &self,
         turn: &TurnId,
         usage: Option<UsageInfo>,
         tool_uses: &[(String, String, serde_json::Value)],
@@ -69,8 +74,34 @@ impl SessionLoop {
         hook_denials: &HashMap<String, String>,
         hook_asks: &HashMap<String, String>,
     ) -> Option<(Vec<Message>, bool)> {
-        let mut tool_messages = Vec::with_capacity(tool_uses.len());
-        let mut handed_off = false;
+        let outcome = self
+            .execute_tool_batch_outcome(turn, tool_uses, cancel_rx, hook_cwd, hook_rewrites, hook_denials, hook_asks)
+            .await;
+        if outcome.persist_failure.is_some() {
+            let _ = usage;
+            return None;
+        }
+        Some((outcome.model_messages, outcome.handed_off))
+    }
+
+    /// 执行一轮助手消息声明的全部工具调用(驱动器入口:hook 改写已应用)。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_tool_batch_outcome(
+        &self,
+        turn: &TurnId,
+        tool_uses: &[(String, String, serde_json::Value)],
+        cancel_rx: &watch::Receiver<bool>,
+        hook_cwd: &str,
+        hook_rewrites: &HashMap<String, serde_json::Value>,
+        hook_denials: &HashMap<String, String>,
+        hook_asks: &HashMap<String, String>,
+    ) -> ToolBatchOutcome {
+        let mut outcome = ToolBatchOutcome {
+            results: Vec::new(),
+            handed_off: false,
+            model_messages: Vec::with_capacity(tool_uses.len()),
+            persist_failure: None,
+        };
         let mut skip_cause: Option<String> = None;
         let mut idx = 0usize;
 
@@ -98,7 +129,14 @@ impl SessionLoop {
                 let skip_text = format!(
                     "[SKIPPED] skipped after write/exclusive failure in call {cause_call_id}"
                 );
-                self.settle_failed(call_id, name, args_json, "batch_short_circuit", &skip_text);
+                crate::tool_dispatch::settle_failed(
+                    self,
+                    call_id,
+                    name,
+                    args_json,
+                    "batch_short_circuit",
+                    &skip_text,
+                );
                 let text = self.append_context_footer(skip_text);
                 if let Err(error) = self
                     .owner
@@ -110,11 +148,14 @@ impl SessionLoop {
                         "[loop] {} tool {name} result persistence failed: {message}",
                         self.session_id
                     );
-                    self.finish_failed(turn, usage.clone(), "tool_result_persist_failed", &message)
-                        .await;
-                    return None;
+                    outcome.persist_failure =
+                        Some(("tool_result_persist_failed".to_string(), message));
+                    return outcome;
                 }
-                tool_messages.push(tool_result_message(call_id, &text, false, &[]));
+                outcome
+                    .model_messages
+                    .push(tool_result_message(call_id, &text, false, &[]));
+                outcome.results.push(settled_outcome(call_id, name, false));
                 idx += 1;
                 continue;
             }
@@ -141,65 +182,54 @@ impl SessionLoop {
 
             if wave_len >= 2 {
                 let wave_end = idx + wave_len;
-                let mut join_set = tokio::task::JoinSet::new();
-                for (offset, (c_id, c_name, c_raw)) in
-                    tool_uses[idx..wave_end].iter().enumerate()
-                {
-                    let c_input = hook_rewrites
-                        .get(c_id)
-                        .cloned()
-                        .unwrap_or_else(|| c_raw.clone());
-                    let loop_ = Arc::clone(self);
-                    let turn = turn.clone();
-                    let call_id = c_id.clone();
-                    let name = c_name.clone();
-                    let cancel_rx = cancel_rx.clone();
-                    join_set.spawn(async move {
-                        let res = loop_
-                            .dispatch_tool(&turn, &call_id, &name, &c_input, &cancel_rx, None, None)
-                            .await;
-                        (offset, res)
-                    });
+                // 只读波次真并发:借用 future 在同一任务内并发轮询(与 v4.9
+                // JoinSet 波次语义一致,顺序结算由 join_all 的有序结果保证)。
+                // 生效入参先收集成 owned 借用底座,future 只借用本块局部。
+                let wave_calls: Vec<(String, String, serde_json::Value)> = tool_uses
+                    [idx..wave_end]
+                    .iter()
+                    .map(|(c_id, c_name, c_raw)| {
+                        (
+                            c_id.clone(),
+                            c_name.clone(),
+                            hook_rewrites
+                                .get(c_id)
+                                .cloned()
+                                .unwrap_or_else(|| c_raw.clone()),
+                        )
+                    })
+                    .collect();
+                let mut wave_futures = Vec::with_capacity(wave_len);
+                for (c_id, c_name, c_input) in &wave_calls {
+                    wave_futures.push(self.dispatch_tool(
+                        turn,
+                        c_id,
+                        c_name,
+                        c_input,
+                        cancel_rx,
+                        None,
+                        None,
+                    ));
                 }
-                let mut wave_results: Vec<Option<DispatchResult>> =
-                    (0..wave_len).map(|_| None).collect();
-                while let Some(joined) = join_set.join_next().await {
-                    match joined {
-                        Ok((offset, res)) => {
-                            wave_results[offset] = Some(res);
-                        }
-                        Err(join_error) => {
-                            log::error!(
-                                "[loop] {} parallel read wave task join failed: {join_error}",
-                                self.session_id
-                            );
-                        }
-                    }
-                }
-                for (offset, (c_id, c_name, c_raw)) in
-                    tool_uses[idx..wave_end].iter().enumerate()
+                let wave_results = futures::future::join_all(wave_futures).await;
+                for ((c_id, c_name, c_input), result) in
+                    wave_calls.iter().zip(wave_results.into_iter())
                 {
-                    let c_input = hook_rewrites
-                        .get(c_id)
-                        .cloned()
-                        .unwrap_or_else(|| c_raw.clone());
-                    let result = wave_results[offset].take().unwrap_or_else(|| {
-                        Ok((false, "tool wave task panicked".to_string(), Vec::new()))
-                    });
-                    let ok = self
+                    if self
                         .settle_batch_item(
                             turn,
-                            usage.clone(),
                             c_id,
                             c_name,
-                            &c_input,
+                            c_input,
                             result,
                             hook_cwd,
-                            &mut tool_messages,
-                            &mut handed_off,
+                            &mut outcome,
                         )
-                        .await?;
-                    let _ = ok;
+                        .await
+                        .is_none()
+                    {
+                        return outcome;
+                    }
                 }
                 idx = wave_end;
                 continue;
@@ -219,16 +249,17 @@ impl SessionLoop {
             let ok = self
                 .settle_batch_item(
                     turn,
-                    usage.clone(),
                     call_id,
                     name,
                     &effective_input,
                     result,
                     hook_cwd,
-                    &mut tool_messages,
-                    &mut handed_off,
+                    &mut outcome,
                 )
-                .await?;
+                .await;
+            let Some(ok) = ok else {
+                return outcome;
+            };
             if !ok
                 && !*cancel_rx.borrow()
                 && !is_control_plane_tool(name)
@@ -239,7 +270,7 @@ impl SessionLoop {
             idx += 1;
         }
 
-        Some((tool_messages, handed_off))
+        outcome
     }
 
     fn can_join_parallel_wave(
@@ -286,18 +317,18 @@ impl SessionLoop {
         }
     }
 
+    /// 单个批次项结算:PostToolUse 门 → 上下文页脚 → tool_result 块落库 →
+    /// 模型消息。落库失败 → `persist_failure`(驱动器 Fail-Closed 收口)。
     #[allow(clippy::too_many_arguments)]
     async fn settle_batch_item(
         &self,
         turn: &TurnId,
-        usage: Option<UsageInfo>,
         call_id: &str,
         name: &str,
         effective_input: &serde_json::Value,
         result: DispatchResult,
         hook_cwd: &str,
-        tool_messages: &mut Vec<Message>,
-        handed_off: &mut bool,
+        outcome: &mut ToolBatchOutcome,
     ) -> Option<bool> {
         let (ok, text, image_refs) = match result {
             Ok(tuple) => tuple,
@@ -322,22 +353,26 @@ impl SessionLoop {
                         .await;
                 }
                 if let LoopError::Db(db_err) = error {
-                    self.settle_failed(
+                    let message = persist_failure_message(&db_err);
+                    crate::tool_dispatch::settle_failed(
+                        self,
                         call_id,
                         name,
                         serde_json::to_string(effective_input).ok(),
                         RESPONSE_PERSIST_FAILED,
-                        &persist_failure_message(&db_err),
+                        &message,
                     );
-                    self.finish_persist_failed(turn, usage, &db_err).await;
+                    outcome.persist_failure =
+                        Some((RESPONSE_PERSIST_FAILED.to_string(), message));
                     return None;
                 }
                 (false, "tool dispatch failed".to_string(), Vec::new())
             }
         };
         if name == crate::handoff::TOOL_NAME && ok {
-            *handed_off = true;
+            outcome.handed_off = true;
         }
+        outcome.results.push(settled_outcome(call_id, name, ok));
         let text = self.append_context_footer(text);
         let text = if is_control_plane_tool(name) {
             text
@@ -371,15 +406,56 @@ impl SessionLoop {
                 "[loop] {} tool {name} result persistence failed: {message}",
                 self.session_id
             );
-            self.finish_failed(turn, usage, "tool_result_persist_failed", &message)
-                .await;
+            outcome.persist_failure = Some(("tool_result_persist_failed".to_string(), message));
             return None;
         }
-        tool_messages.push(tool_result_message(call_id, &text, ok, &image_refs));
+        outcome
+            .model_messages
+            .push(tool_result_message(call_id, &text, ok, &image_refs));
         Some(ok)
     }
 }
 
+fn settled_outcome(call_id: &str, tool_name: &str, ok: bool) -> crate::loop_sm::SettledToolOutcome {
+    crate::loop_sm::SettledToolOutcome {
+        call_id: ToolCallId::new(call_id.to_string())
+            .expect("tool call id is caller-supplied non-empty text"),
+        tool_name: tool_name.to_string(),
+        ok,
+        model_text: String::new(),
+    }
+}
+
+/// [`ToolExecutor`] 会话内实现:驱动器经 trait 视图调用(hook 改写已在
+/// 批次入口应用完毕)。
+impl ToolExecutor for SessionLoop {
+    fn execute_batch(&self, batch: ToolBatch) -> BoxFuture<'_, ToolBatchOutcome> {
+        Box::pin(async move {
+            let uses: Vec<(String, String, serde_json::Value)> = batch
+                .uses
+                .iter()
+                .map(|use_| {
+                    (
+                        use_.call_id.as_str().to_string(),
+                        use_.tool_name.clone(),
+                        use_.input.clone(),
+                    )
+                })
+                .collect();
+            let HookDirectives { cwd, denials, asks } = &batch.hook;
+            self.execute_tool_batch_outcome(
+                &batch.turn_id,
+                &uses,
+                &batch.cancel,
+                cwd,
+                &HashMap::new(),
+                denials,
+                asks,
+            )
+            .await
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
