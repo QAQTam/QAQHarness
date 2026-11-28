@@ -98,7 +98,7 @@ pub struct ReadOutput {
     pub files: Vec<ReadFileMetadata>,
     #[serde(skip, default)]
     #[schemars(skip)]
-    body: String,
+    pub(crate) body: String,
 }
 
 impl ToolProjection for ReadOutput {

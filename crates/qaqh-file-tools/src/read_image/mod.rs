@@ -173,10 +173,10 @@ pub struct ReadImageOutput {
     pub base64_bytes: usize,
     #[serde(skip)]
     #[schemars(skip)]
-    model_text: String,
+    pub(crate) model_text: String,
     #[serde(skip)]
     #[schemars(skip)]
-    image: Option<qaqh_types::ToolImage>,
+    pub(crate) image: Option<qaqh_types::ToolImage>,
 }
 
 impl ReadImageOutput {
