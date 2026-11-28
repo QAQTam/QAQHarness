@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use qaqh_ringing_v3::{ErrorCode, RpcError, SessionSnapshot, TeamAgentResidency, TranscriptPage};
 
-use super::super::{RealBackend, internal, projection};
+use super::super::{RealBackend, internal};
 use super::rpc;
 use crate::v3_server::session_runtime::SessionRuntime;
 

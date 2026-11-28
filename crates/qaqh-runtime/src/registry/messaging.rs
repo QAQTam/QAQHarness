@@ -168,13 +168,13 @@ impl AgentRegistry {
                     } else {
                         qaqh_ringing::PermissionGrantScope::Once
                     }) {
-                        qaqh_ringing_contract::fact::PermissionGrantScope::Once => {
+                        qaqh_ringing::PermissionGrantScope::Once => {
                             qaqh_core_vocab::PermissionGrantScope::Once
                         }
-                        qaqh_ringing_contract::fact::PermissionGrantScope::Session => {
+                        qaqh_ringing::PermissionGrantScope::Session => {
                             qaqh_core_vocab::PermissionGrantScope::Session
                         }
-                        qaqh_ringing_contract::fact::PermissionGrantScope::Persistent => {
+                        qaqh_ringing::PermissionGrantScope::Persistent => {
                             qaqh_core_vocab::PermissionGrantScope::Persistent
                         }
                     };

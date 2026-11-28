@@ -3299,7 +3299,6 @@ dependencies = [
  "qaqh-mcp",
  "qaqh-process-tools",
  "qaqh-ringing",
- "qaqh-ringing-contract",
  "qaqh-ringing-runtime",
  "qaqh-ringing-v3",
  "qaqh-runtime",
@@ -3307,6 +3306,7 @@ dependencies = [
  "qaqh-session",
  "qaqh-siwc",
  "qaqh-subagent",
+ "qaqh-tool-core",
  "qaqh-types",
  "qaqh-v3-transport",
  "qaqh-workspace",
@@ -3319,6 +3319,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "ulid",
  "winresource",
 ]
 
@@ -3538,25 +3539,10 @@ name = "qaqh-ringing"
 version = "4.9.0"
 dependencies = [
  "qaqh-profile",
- "qaqh-ringing-contract",
  "qaqh-types",
  "serde",
  "serde_json",
  "ts-rs",
-]
-
-[[package]]
-name = "qaqh-ringing-contract"
-version = "4.9.0"
-dependencies = [
- "qaqh-types",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "ts-rs",
- "ulid",
 ]
 
 [[package]]
@@ -3565,7 +3551,6 @@ version = "4.9.0"
 dependencies = [
  "log",
  "qaqh-ringing",
- "qaqh-ringing-contract",
  "qaqh-session",
  "qaqh-types",
  "serde",
@@ -3573,6 +3558,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "ts-rs",
+ "ulid",
 ]
 
 [[package]]
@@ -3607,7 +3593,6 @@ dependencies = [
  "qaqh-profile",
  "qaqh-pty",
  "qaqh-ringing",
- "qaqh-ringing-contract",
  "qaqh-ringing-runtime",
  "qaqh-ringing-v3",
  "qaqh-sandbox",
@@ -3627,6 +3612,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "ts-rs",
+ "ulid",
  "windows",
 ]
 

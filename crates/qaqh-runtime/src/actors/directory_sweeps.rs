@@ -133,7 +133,7 @@ impl RootDirectory {
         else {
             return Ok(None);
         };
-        let successor_id = format!("ses_{}", qaqh_ringing_contract::ulid::generate_ulid());
+        let successor_id = format!("ses_{}", crate::generate_ulid());
         let title = crate::registry::handoff_fork::successor_title(
             &snapshot.work_summary,
             &snapshot.doc,
@@ -194,7 +194,7 @@ impl RootDirectory {
             images: vec![],
             attachments: None,
             message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
-            input_purpose: qaqh_ringing_contract::fact::InputPurpose::TriggerTurn,
+            input_purpose: qaqh_ringing::InputPurpose::TriggerTurn,
             as_system: false,
             inter_agent: None,
             subagent_terminal: None,

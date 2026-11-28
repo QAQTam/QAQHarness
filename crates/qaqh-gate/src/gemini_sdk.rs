@@ -609,7 +609,7 @@ pub async fn chat_stream_gemini(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_types::ToolResult;
+    use qaqh_types::ToolOutputPayload;
 
     fn gemini_provider() -> ProviderConfig {
         ProviderConfig::gemini(
@@ -686,7 +686,7 @@ mod tests {
                     input: serde_json::json!({"cmd": "ls"}),
                 }],
             },
-            Message::tool_result("toolu_abc", ToolResult::ok("done")),
+            Message::tool_result("toolu_abc", ToolOutputPayload::ok("done")),
         ];
         let projected = project_messages(history, 0);
         let tool = projected
@@ -725,7 +725,7 @@ mod tests {
             content: vec![
                 ContentBlock::ToolResult {
                     tool_use_id: id.into(),
-                    result: ToolResult::ok("image attached"),
+                    result: ToolOutputPayload::ok("image attached"),
                 },
                 ContentBlock::ImageRef {
                     sha256: sha.clone(),

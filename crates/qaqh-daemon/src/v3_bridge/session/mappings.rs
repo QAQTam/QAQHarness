@@ -51,68 +51,6 @@ pub(super) fn summary_entry(
     })
 }
 
-#[allow(dead_code)]
-pub(crate) fn goal_view(goal: &qaqh_ringing_contract::state::GoalView) -> GoalView {
-    GoalView {
-        goal_id: goal.goal_id.clone(),
-        session_id: SessionId::new(goal.session_id.clone()).expect("validated goal session"),
-        objective: goal.objective.clone(),
-        status: goal_status_from_stored(goal.status),
-        token_budget: goal.token_budget,
-        tokens_used: goal.tokens_used,
-        time_used_ms: goal.time_used_ms,
-        created_at_ms: goal.created_at_ms,
-        updated_at_ms: goal.updated_at_ms,
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn turn_terminal(
-    outcome: &qaqh_ringing_contract::state::TurnOutcome,
-) -> qaqh_core_vocab::TurnTerminal {
-    match outcome {
-        qaqh_ringing_contract::state::TurnOutcome::Finished {
-            terminal, error, ..
-        } => match terminal {
-            qaqh_ringing_contract::fact::TurnTerminal::Completed => {
-                qaqh_core_vocab::TurnTerminal::Completed
-            }
-            qaqh_ringing_contract::fact::TurnTerminal::Failed => {
-                qaqh_core_vocab::TurnTerminal::Failed {
-                    code: error
-                        .as_ref()
-                        .map(|error| error.code.clone())
-                        .unwrap_or_else(|| "failed".into()),
-                    message: error
-                        .as_ref()
-                        .map(|error| error.message.clone())
-                        .unwrap_or_default(),
-                }
-            }
-            qaqh_ringing_contract::fact::TurnTerminal::Cancelled => {
-                qaqh_core_vocab::TurnTerminal::Cancelled {
-                    code: "cancelled".into(),
-                }
-            }
-        },
-        qaqh_ringing_contract::state::TurnOutcome::Interrupted { reason } => {
-            qaqh_core_vocab::TurnTerminal::Interrupted {
-                code: format!("{reason:?}").to_lowercase(),
-            }
-        }
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn activity(value: qaqh_ringing_contract::fact::ActivityState) -> ActivityState {
-    match value {
-        qaqh_ringing_contract::fact::ActivityState::Idle => ActivityState::Idle,
-        qaqh_ringing_contract::fact::ActivityState::Running => ActivityState::Running,
-        qaqh_ringing_contract::fact::ActivityState::WaitingUser => ActivityState::WaitingUser,
-        qaqh_ringing_contract::fact::ActivityState::Cancelling => ActivityState::Cancelling,
-    }
-}
-
 pub(super) fn runtime_mode(mode: ToolMode) -> String {
     match mode {
         ToolMode::Core => "minimal".into(),
@@ -123,26 +61,14 @@ pub(super) fn runtime_mode(mode: ToolMode) -> String {
 
 pub(super) fn goal_status_to_stored(
     status: GoalStatus,
-) -> qaqh_ringing_contract::state::GoalStatus {
+) -> qaqh_ringing::GoalStatus {
     match status {
-        GoalStatus::Active => qaqh_ringing_contract::state::GoalStatus::Active,
-        GoalStatus::Paused => qaqh_ringing_contract::state::GoalStatus::Paused,
-        GoalStatus::Blocked => qaqh_ringing_contract::state::GoalStatus::Blocked,
-        GoalStatus::UsageLimited => qaqh_ringing_contract::state::GoalStatus::UsageLimited,
-        GoalStatus::BudgetLimited => qaqh_ringing_contract::state::GoalStatus::BudgetLimited,
-        GoalStatus::Complete => qaqh_ringing_contract::state::GoalStatus::Complete,
-    }
-}
-
-#[allow(dead_code)]
-fn goal_status_from_stored(status: qaqh_ringing_contract::state::GoalStatus) -> GoalStatus {
-    match status {
-        qaqh_ringing_contract::state::GoalStatus::Active => GoalStatus::Active,
-        qaqh_ringing_contract::state::GoalStatus::Paused => GoalStatus::Paused,
-        qaqh_ringing_contract::state::GoalStatus::Blocked => GoalStatus::Blocked,
-        qaqh_ringing_contract::state::GoalStatus::UsageLimited => GoalStatus::UsageLimited,
-        qaqh_ringing_contract::state::GoalStatus::BudgetLimited => GoalStatus::BudgetLimited,
-        qaqh_ringing_contract::state::GoalStatus::Complete => GoalStatus::Complete,
+        GoalStatus::Active => qaqh_ringing::GoalStatus::Active,
+        GoalStatus::Paused => qaqh_ringing::GoalStatus::Paused,
+        GoalStatus::Blocked => qaqh_ringing::GoalStatus::Blocked,
+        GoalStatus::UsageLimited => qaqh_ringing::GoalStatus::UsageLimited,
+        GoalStatus::BudgetLimited => qaqh_ringing::GoalStatus::BudgetLimited,
+        GoalStatus::Complete => qaqh_ringing::GoalStatus::Complete,
     }
 }
 

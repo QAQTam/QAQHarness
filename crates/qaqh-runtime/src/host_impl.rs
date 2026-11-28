@@ -10,10 +10,10 @@
 
 use std::time::{Duration, Instant};
 
-use qaqh_ringing::RingingWorkerCommandEnvelope;
-use qaqh_ringing_contract::commands::InterAgentEnvelope;
-use qaqh_ringing_contract::fact::{ContentHash, ContentRef as CanonicalContentRef};
-use qaqh_ringing_contract::team::TaskId;
+use qaqh_ringing::{
+    command_values::{InputPurpose, InterAgentDelivery, InterAgentEnvelope},
+    RingingWorkerCommandEnvelope,
+};
 use qaqh_subagent::{
     InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest, SentAgentMessage,
     SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost,
@@ -172,7 +172,7 @@ impl SubagentHost for QaqhService {
                 .map_err(|error| error.to_string())?;
         }
 
-        let message_id = format!("msg_{}", qaqh_ringing_contract::ulid::generate_ulid());
+        let message_id = format!("msg_{}", crate::generate_ulid());
         // ADR-0014：跨 root 投递以 session id 署名（path 的 namespace 是
         // root 相对的，跨 root 会歧义）；同 root 保持 path 署名。
         let cross_root = caller.root_session_id != target.root_session_id;
@@ -180,19 +180,19 @@ impl SubagentHost for QaqhService {
         // 词表(逐变体搬运,P5-4 随契约面拆除)。
         let command_delivery = match request.delivery {
             qaqh_subagent::InterAgentDelivery::Queue => {
-                qaqh_ringing_contract::fact::InterAgentDelivery::Queue
+                InterAgentDelivery::Queue
             }
             qaqh_subagent::InterAgentDelivery::Trigger => {
-                qaqh_ringing_contract::fact::InterAgentDelivery::Trigger
+                InterAgentDelivery::Trigger
             }
             qaqh_subagent::InterAgentDelivery::Steer => {
-                qaqh_ringing_contract::fact::InterAgentDelivery::Steer
+                InterAgentDelivery::Steer
             }
             qaqh_subagent::InterAgentDelivery::Interject => {
-                qaqh_ringing_contract::fact::InterAgentDelivery::Interject
+                InterAgentDelivery::Interject
             }
             qaqh_subagent::InterAgentDelivery::Interrupt => {
-                qaqh_ringing_contract::fact::InterAgentDelivery::Interrupt
+                InterAgentDelivery::Interrupt
             }
         };
         let envelope = InterAgentEnvelope {
@@ -217,16 +217,16 @@ impl SubagentHost for QaqhService {
         };
         let input_purpose = match request.delivery {
             qaqh_subagent::InterAgentDelivery::Queue => {
-                qaqh_ringing_contract::fact::InputPurpose::QueueOnly
+                InputPurpose::QueueOnly
             }
             qaqh_subagent::InterAgentDelivery::Trigger => {
-                qaqh_ringing_contract::fact::InputPurpose::TriggerTurn
+                InputPurpose::TriggerTurn
             }
             qaqh_subagent::InterAgentDelivery::Steer => {
-                qaqh_ringing_contract::fact::InputPurpose::Steer
+                InputPurpose::Steer
             }
             qaqh_subagent::InterAgentDelivery::Interject => {
-                qaqh_ringing_contract::fact::InputPurpose::Interject
+                InputPurpose::Interject
             }
             qaqh_subagent::InterAgentDelivery::Interrupt => unreachable!(),
         };
@@ -306,10 +306,10 @@ impl SubagentHost for QaqhService {
                 let previous_status = registry
                     .activity(target_id)
                     .map(|activity| match activity.state {
-                        qaqh_ringing_contract::SessionActivityState::Idle => "idle",
-                        qaqh_ringing_contract::SessionActivityState::Running => "running",
-                        qaqh_ringing_contract::SessionActivityState::WaitingUser => "waiting_user",
-                        qaqh_ringing_contract::SessionActivityState::Cancelling => "cancelling",
+                        crate::ringing::views::SessionActivityState::Idle => "idle",
+                        crate::ringing::views::SessionActivityState::Running => "running",
+                        crate::ringing::views::SessionActivityState::WaitingUser => "waiting_user",
+                        crate::ringing::views::SessionActivityState::Cancelling => "cancelling",
                     })
                     .unwrap_or("running")
                     .to_string();
@@ -374,18 +374,12 @@ impl TaskBoardHost for QaqhService {
             return Err("a task may declare at most 16 write scopes".to_string());
         }
         let caller = self.caller_context(request.caller_session_id)?;
-        let description_ref = request
+        let description_content_id = request
             .description_ref
             .map(canonical_content_ref)
             .transpose()?
-            .map(|content_ref| content_ref.hash().as_str().to_string());
-        let description_content_id = description_ref.as_deref().map(|content_ref| {
-            content_ref
-                .strip_prefix("sha256:")
-                .unwrap_or(content_ref)
-                .to_string()
-        });
-        let task_id = TaskId::generate();
+            .map(|canonical| canonical.trim_start_matches("sha256:").to_string());
+        let task_id = format!("task_{}", crate::generate_ulid());
         let closure_task_id = task_id.clone();
         let now = unix_ms();
         let title = request.title.trim().to_string();
@@ -418,7 +412,7 @@ impl TaskBoardHost for QaqhService {
                         task_id: closure_task_id.as_str(),
                         root_session_id: &caller.root_session_id,
                         title: &title,
-                        description_ref: description_ref.as_deref(),
+                        description_ref: description_content_id.as_deref(),
                         write_scopes: &write_scopes,
                         created_by: &caller.actor_path,
                         created_at_ms: now,
@@ -528,8 +522,6 @@ impl TaskBoardHost for QaqhService {
                     })?;
                     let content_id = canonical_content_ref(&artifact_ref)
                         .map_err(qaqh_session::db::DbError::Corrupt)?
-                        .hash()
-                        .as_str()
                         .trim_start_matches("sha256:")
                         .to_string();
                     let tx = conn.transaction()?;
@@ -598,8 +590,7 @@ impl TaskBoardHost for QaqhService {
         let result_ref = request
             .result_ref
             .map(canonical_content_ref)
-            .transpose()?
-            .map(|content_ref| content_ref.hash().as_str().to_string());
+            .transpose()?;
         let reason = request.reason.unwrap_or("cancelled").to_string();
         self.owners
             .db()
@@ -654,11 +645,10 @@ impl TaskBoardHost for QaqhService {
             return Err("owner and unowned filters cannot be combined".to_string());
         }
         let caller = self.caller_context(request.caller_session_id)?;
-        let state_filter = request
-            .state
-            .map(parse_task_state)
-            .transpose()?
-            .map(|state| task_state_wire(&state).to_string());
+        let state_filter = match request.state {
+            Some(state) => Some(normalize_task_state_filter(&state)?),
+            None => None,
+        };
         let root = caller.root_session_id.clone();
         let rows = self
             .owners
@@ -790,7 +780,7 @@ impl QaqhService {
     pub fn task_board_snapshot(
         &self,
         caller_session_id: &str,
-    ) -> Result<qaqh_ringing_contract::team::TaskBoardSnapshot, String> {
+    ) -> Result<RuntimeTaskBoardSnapshot, String> {
         let caller = self.caller_context(caller_session_id)?;
         let root_for_snapshot = caller.root_session_id.clone();
         let tasks = self
@@ -798,13 +788,11 @@ impl QaqhService {
             .db()
             .read_blocking(move |conn| dbteam::task_list(conn, &caller.root_session_id, None))
             .map_err(|error| format!("task board snapshot failed: {error}"))?;
-        Ok(qaqh_ringing_contract::team::TaskBoardSnapshot {
-            team_id: Some(qaqh_ringing_contract::team::TeamId::new(
-                qaqh_ringing_contract::fact::SessionId::new(root_for_snapshot),
-            )),
+        Ok(RuntimeTaskBoardSnapshot {
+            team_id: Some(root_for_snapshot),
             revision: 0,
             last_fact_seq: 0,
-            tasks: task_dtos(&tasks).iter().map(task_view_of_dto).collect(),
+            tasks: task_dtos(&tasks),
         })
     }
 
@@ -819,7 +807,18 @@ impl QaqhService {
     }
 
 
+}
 
+/// 任务板快照（daemon team 端点读模型）：runtime 自有形状，任务行直接携带
+/// [`TaskBoardTask`]（qaqh-subagent 宿主 DTO），V3 视图与 stored-ref 解析在
+/// v3_bridge 出线时逐字段直填（v4.10 P5-4 契约清零）。
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct RuntimeTaskBoardSnapshot {
+    pub team_id: Option<String>,
+    pub revision: u64,
+    pub last_fact_seq: u64,
+    pub tasks: Vec<TaskBoardTask>,
 }
 
 fn task_to_dto(task: &dbteam::TeamTaskRow) -> TaskBoardTask {
@@ -867,70 +866,12 @@ for (position, dto) in dtos.iter_mut().enumerate() {
 dtos
 }
 
-fn task_view_of_dto(task: &TaskBoardTask) -> qaqh_ringing_contract::team::TaskView {
-    qaqh_ringing_contract::team::TaskView {
-        task_id: qaqh_ringing_contract::team::TaskId::new(task.task_id.clone()),
-        title: task.title.clone(),
-        description_ref: None,
-        state: parse_task_state(&task.state)
-            .unwrap_or(qaqh_ringing_contract::team::TaskState::Open),
-        owner: task.owner.as_deref().map(|path| {
-            qaqh_ringing_contract::team::TeamActor::new(
-                qaqh_ringing_contract::fact::AgentPath::parse_absolute(path)
-                    .unwrap_or_else(|_| qaqh_ringing_contract::fact::AgentPath::root()),
-                None,
-            )
-        }),
-        claim_epoch: task.claim_epoch,
-        depends_on: task
-            .depends_on
-            .iter()
-            .map(|task_id| qaqh_ringing_contract::team::TaskId::new(task_id.clone()))
-            .collect(),
-        artifacts: task
-            .artifacts
-            .iter()
-            .map(|artifact| qaqh_ringing_contract::team::TaskArtifact {
-                artifact_ref: qaqh_ringing_contract::fact::ContentRef::new(
-                    qaqh_ringing_contract::fact::ContentHash::new(artifact.content_id.clone()),
-                ),
-                media_type: artifact.media_type.clone(),
-                added_at_ms: artifact.added_at_ms,
-            })
-            .collect(),
-        acceptance: task.acceptance.clone(),
-        write_scopes: task.write_scopes.clone(),
-        ready: task.ready,
-        write_scope_warnings: task.write_scope_warnings.clone(),
-        result_ref: task.result_ref.as_deref().map(|raw| {
-            qaqh_ringing_contract::fact::ContentRef::new(qaqh_ringing_contract::fact::ContentHash::new(raw))
-        }),
-        created_by: qaqh_ringing_contract::team::TeamActor::new(
-            qaqh_ringing_contract::fact::AgentPath::root(),
-            None,
-        ),
-        created_at_ms: task.created_at_ms,
-        updated_at_ms: task.updated_at_ms,
-    }
-}
-
-fn task_state_wire(state: &qaqh_ringing_contract::team::TaskState) -> &'static str {
-    match state {
-        qaqh_ringing_contract::team::TaskState::Open => "open",
-        qaqh_ringing_contract::team::TaskState::Claimed => "claimed",
-        qaqh_ringing_contract::team::TaskState::Completed => "completed",
-        qaqh_ringing_contract::team::TaskState::Closed => "closed",
-        qaqh_ringing_contract::team::TaskState::Cancelled => "cancelled",
-    }
-}
-
-fn parse_task_state(state: &str) -> Result<qaqh_ringing_contract::team::TaskState, String> {
+/// 任务状态过滤串校验/归一（原契约 TaskState 枚举往返的等价直替：DB 层按
+/// 小写词表过滤，`canceled` 视作历史拼写别名）。
+fn normalize_task_state_filter(state: &str) -> Result<String, String> {
     match state.trim().to_ascii_lowercase().as_str() {
-        "open" => Ok(qaqh_ringing_contract::team::TaskState::Open),
-        "claimed" => Ok(qaqh_ringing_contract::team::TaskState::Claimed),
-        "completed" => Ok(qaqh_ringing_contract::team::TaskState::Completed),
-        "closed" => Ok(qaqh_ringing_contract::team::TaskState::Closed),
-        "cancelled" | "canceled" => Ok(qaqh_ringing_contract::team::TaskState::Cancelled),
+        "open" | "claimed" | "completed" | "closed" => Ok(state.trim().to_ascii_lowercase()),
+        "cancelled" | "canceled" => Ok("cancelled".to_string()),
         other => Err(format!("unknown task state {other:?}")),
     }
 }
@@ -946,7 +887,7 @@ fn unix_ms() -> i64 {
     (nanos() / 1_000_000) as i64
 }
 
-fn canonical_content_ref(raw: &str) -> Result<CanonicalContentRef, String> {
+fn canonical_content_ref(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     let hex = raw.strip_prefix("sha256:").unwrap_or(raw);
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -954,8 +895,5 @@ fn canonical_content_ref(raw: &str) -> Result<CanonicalContentRef, String> {
             "content ref {raw:?} must be a 64-hex sha256 content id"
         ));
     }
-    Ok(CanonicalContentRef::new(ContentHash::new(format!(
-        "sha256:{}",
-        hex.to_ascii_lowercase()
-    ))))
+    Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
 }

@@ -10,8 +10,8 @@ build = "build.rs"
 qaqh-acp = { path = "../qaqh-acp" }
 qaqh-config = { path = "../qaqh-config" }
 qaqh-ringing = { path = "../qaqh-ringing" }
-qaqh-ringing-contract = { path = "../qaqh-ringing-contract" }
 qaqh-ringing-runtime = { path = "../qaqh-ringing-runtime" }
+ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp" }
 qaqh-marketplace = { path = "../qaqh-marketplace" }
 qaqh-runtime = { path = "../qaqh-runtime" }
@@ -55,6 +55,9 @@ jsonc-parser = { workspace = true }
 winresource = "0.1"
 
 [dev-dependencies]
+# §4.1 红测在 daemon 侧直接驱动 v2 事实源(`ToolArtifact`/`ToolFailure`)与
+# 其 V3 投影;运行期依赖由 qaqh-agent-runtime 传递,故只登记在 dev。
+qaqh-tool-core = { path = "../qaqh-tool-core" }
 # 越权矩阵用例需要 `qaqh_siwc::methods::ALL`（方法清单真源）与临时目录的管理器；
 # 运行期依赖由 qaqh-runtime 传递，故只登记在 dev。
 qaqh-siwc = { path = "../qaqh-siwc" }

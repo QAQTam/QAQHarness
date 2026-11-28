@@ -552,11 +552,12 @@ fn cmd_tool_with_args_rejected() {
     let r = crate::exec::run_exec_for_test(&ctx.ctx, ctx.args, Some(Shell::Cmd));
     assert!(!r.is_success(), "cmd + args must fail");
     assert!(
-        r.error
+        r.payload
+            .error
             .as_ref()
             .is_some_and(|e| e.code == "args_not_supported"),
         "error code: {:?}, model text: {}",
-        r.error,
+        r.payload.error,
         r.model_text()
     );
 }
@@ -1441,7 +1442,7 @@ struct TestCall {
     _name: String,
 }
 
-fn handle_run_exec(call: TestCall) -> crate::ToolResult {
+fn handle_run_exec(call: TestCall) -> crate::test_wire::TestToolResult {
     crate::exec::run_exec_for_test(&call.ctx, call.args, None)
 }
 
@@ -1558,11 +1559,11 @@ fn exec_rejects_removed_argv_and_requires_command() {
     let r = handle_run_exec(ctx);
     assert!(!r.is_success(), "removed argv must fail");
     assert!(
-        r.error
+        r.payload.error
             .as_ref()
             .is_some_and(|e| e.code == "invalid_arguments"),
         "error code: {:?}, model text: {}",
-        r.error,
+        r.payload.error,
         r.model_text()
     );
 
@@ -1573,11 +1574,11 @@ fn exec_rejects_removed_argv_and_requires_command() {
     let r = handle_run_exec(ctx);
     assert!(!r.is_success(), "missing command must fail");
     assert!(
-        r.error
+        r.payload.error
             .as_ref()
             .is_some_and(|e| e.code == "missing_command"),
         "error code: {:?}, model text: {}",
-        r.error,
+        r.payload.error,
         r.model_text()
     );
 }

@@ -732,31 +732,20 @@ impl DeleteTool {
 /// takes this bridge. This helper only preserves the existing in-process
 /// confirm-apply call shape.（P0-2：原 ambient 钩子语境删除——测试自建显式 ctx。）
 #[cfg(test)]
-pub(super) fn exec_write_file(args: &Value) -> crate::ToolResult {
+pub(super) fn exec_write_file(args: &Value) -> crate::support::test_wire::TestToolResult {
     exec_write_file_with(&crate::FileRuntime::default(), args)
 }
 
 /// 共享账本的变体（read→write/STALE 链路用同一份 FileRuntime）。
 #[cfg(test)]
-pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
+pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> crate::support::test_wire::TestToolResult {
     let ctx = test_tool_context_in(".", "write-compat", std::time::Duration::from_secs(60));
     let typed: WriteArgs =
         serde_json::from_value(args.clone()).expect("write args decode");
-    crate::support::test_wire::wire_of_with_display(
+    crate::support::test_wire::wire_of_with_diff(
         || WriteTool { files: files.clone() }.execute(&ctx, typed),
         |out| out.model_text.clone(),
-        |out| {
-            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
-                summary: None,
-                diff: Some(diff),
-                files: Vec::new(),
-                lines_added: None,
-                lines_removed: None,
-                header: None,
-                body: None,
-                outcome: None,
-            })
-        },
+        |out| out.diff.clone(),
     )
 }
 
@@ -875,7 +864,7 @@ mod tests {
         }
     }
 
-    fn execute_write(root: &Path, args: Value) -> qaqh_types::ToolResult {
+    fn execute_write(root: &Path, args: Value) -> crate::support::test_wire::TestToolResult {
         execute_write_with(&crate::FileRuntime::default(), root, args)
     }
 
@@ -884,7 +873,7 @@ mod tests {
         files: &crate::FileRuntime,
         root: &Path,
         args: Value,
-    ) -> qaqh_types::ToolResult {
+    ) -> crate::support::test_wire::TestToolResult {
         let typed: WriteArgs = serde_json::from_value(args).expect("write args decode");
         crate::support::test_wire::wire_of(
             || WriteTool { files: files.clone() }.execute(&test_ctx(root), typed),
@@ -892,7 +881,7 @@ mod tests {
         )
     }
 
-    fn execute_delete(root: &Path, args: Value) -> qaqh_types::ToolResult {
+    fn execute_delete(root: &Path, args: Value) -> crate::support::test_wire::TestToolResult {
         execute_delete_with(&crate::FileRuntime::default(), root, args)
     }
 
@@ -901,7 +890,7 @@ mod tests {
         files: &crate::FileRuntime,
         root: &Path,
         args: Value,
-    ) -> qaqh_types::ToolResult {
+    ) -> crate::support::test_wire::TestToolResult {
         let typed: DeleteArgs = serde_json::from_value(args).expect("delete args decode");
         crate::support::test_wire::wire_of(
             || DeleteTool { files: files.clone() }.execute(&test_ctx(root), typed),
@@ -923,9 +912,9 @@ mod tests {
             json!({"path": path, "content": "new\n", "dry_run": true}),
         );
         assert!(result.is_success());
-        assert_eq!(result.data["status"], json!("ok"));
-        assert_eq!(result.data["dry_run"], json!(true));
-        assert!(result.data["pending_id"].as_str().is_some());
+        assert_eq!(result.output["status"], json!("ok"));
+        assert_eq!(result.output["dry_run"], json!(true));
+        assert!(result.output["pending_id"].as_str().is_some());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
     }
 
@@ -1097,13 +1086,13 @@ mod tests {
             |out| out.diff.clone().unwrap_or_else(|| format!("deleted {}", out.path)),
         );
         assert!(result.is_success());
-        assert_eq!(result.data["status"], json!("ok"));
+        assert_eq!(result.output["status"], json!("ok"));
         assert_eq!(
-            result.data["path"],
+            result.output["path"],
             json!(path.to_string_lossy().to_string())
         );
         assert!(!path.exists());
-        let trash_path = result.data["trash_path"].as_str().unwrap();
+        let trash_path = result.output["trash_path"].as_str().unwrap();
         // 默认落点在工作区内 → 展示给相对形（短，且与既有模型文案口径一致）。
         assert!(
             trash_path.starts_with(".qaqh/trash/"),
@@ -1170,7 +1159,7 @@ mod tests {
         unsafe { std::env::remove_var("QAQH_TRASH_DIR") };
 
         assert!(result.is_success(), "{}", result.model_text());
-        let trash_path = result.data["trash_path"].as_str().unwrap();
+        let trash_path = result.output["trash_path"].as_str().unwrap();
         let trash = Path::new(trash_path);
         // 搬出工作区后相对形就是假线索，必须给绝对路径。
         assert!(
@@ -1199,7 +1188,7 @@ mod tests {
         let path = dir.path().join("missing.txt");
         let result = execute_delete(dir.path(), json!({"path": path}));
         assert!(!result.is_success());
-        assert_eq!(result.error.as_ref().unwrap().code, "not_found");
+        assert_eq!(result.payload.error.as_ref().unwrap().code, "not_found");
         assert!(result.model_text().contains("not_found"));
     }
 
@@ -1215,7 +1204,7 @@ mod tests {
         std::fs::write(&path, "changed outside\n").unwrap();
         let result = execute_delete_with(&files, dir.path(), json!({"path": raw_path}));
         assert!(!result.is_success());
-        assert_eq!(result.error.as_ref().unwrap().code, "stale_file");
+        assert_eq!(result.payload.error.as_ref().unwrap().code, "stale_file");
         assert!(path.exists());
     }
 }

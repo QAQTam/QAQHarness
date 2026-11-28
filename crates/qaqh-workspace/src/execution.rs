@@ -21,7 +21,7 @@ pub(crate) const EXEC_MAX_OUTPUT_CHARS: u32 = 32_000;
 pub struct ToolExecResult {
     pub content: String,
     pub success: bool,
-    pub result: crate::ToolResult,
+    pub result: crate::ToolOutputPayload,
     pub code_delta: Option<qaqh_types::CodeDeltaRecord>,
     pub effects: Vec<crate::ToolEffect>,
     /// 契约终态(spec §4.2):typed 执行器(执行会话类工具)直接给出
@@ -36,14 +36,13 @@ pub struct ToolExecResult {
     pub failure: Option<qaqh_tool_core::v2::V3ToolFailure>,
 }
 
-/// wire 投影边界的工具结果信封构造单点（v4.10 P5-2）：agent-runtime 只透传
-/// 模型文本与成败，`qaqh_types::ToolResult` 信封的构造收敛在本模块
-/// （P5-4 物理删除该信封时的唯一拆除点）。
-pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_types::ToolResult {
+/// wire 投影边界的工具结果载荷构造单点（v4.10 P5-2→P5-4）：agent-runtime 只
+/// 透传模型文本与成败，`ToolOutputPayload` 的构造收敛在本模块。
+pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_types::ToolOutputPayload {
     if ok {
-        qaqh_types::ToolResult::ok(text)
+        qaqh_types::ToolOutputPayload::ok(text)
     } else {
-        qaqh_types::ToolResult::error(text)
+        qaqh_types::ToolOutputPayload::error(text)
     }
 }
 
@@ -504,7 +503,7 @@ pub async fn dispatch_authorized_v2_with_causal(
         ToolExecResult {
             content,
             success: false,
-            result: crate::ToolResult::error_with(code, reason, false, None),
+            result: crate::ToolOutputPayload::error_with(code, reason, false, None),
             code_delta: None,
             effects: Vec::new(),
             outcome: None,
@@ -706,7 +705,7 @@ pub async fn dispatch_authorized_v2_with_causal(
     match outcome.result {
         Ok(artifact) => {
             let model = project_model(&artifact, &output_budget, &FoldPolicy::default());
-            let mut result = crate::ToolResult::ok(model.text.clone());
+            let mut result = crate::ToolOutputPayload::ok(model.text.clone());
             if let qaqh_tool_core::v2::ToolArtifact::ImageArtifact {
                 mime,
                 image: qaqh_tool_core::v2::ContentRef2::Inline { text },
@@ -891,7 +890,7 @@ pub async fn dispatch_authorized_v2_with_causal(
             Some(ToolExecResult {
                 content: model_text.clone(),
                 success: false,
-                result: crate::ToolResult::error_with(
+                result: crate::ToolOutputPayload::error_with(
                     failure_v2.code.as_str(),
                     model_text,
                     failure_v2.retryable,

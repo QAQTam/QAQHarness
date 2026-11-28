@@ -327,7 +327,7 @@ impl RootDirectory {
     /// 只读活动快照（/activity 观测端点语义）：逐会话活动状态。
     /// 读**快照**（handle.activity RwLock）而非树锁——快照条目携带 loop 句柄，
     /// 状态读是 loop 上的纯内存读：任何树的树锁被挂起都钉不住观测面（L-01）。
-    pub(crate) fn activities(&self) -> Vec<qaqh_ringing_contract::SessionActivity> {
+    pub(crate) fn activities(&self) -> Vec<crate::ringing::views::SessionActivity> {
         let now = crate::registry::unix_ms().max(0) as u64;
         let mut out = Vec::new();
         for (handle, _) in self.all_trees() {
@@ -338,22 +338,22 @@ impl RootDirectory {
             for (session_id, entry) in &snapshot.sessions {
                 let loop_ = &entry.loop_;
                 let state = if loop_.waiting_user() {
-                    qaqh_ringing_contract::SessionActivityState::WaitingUser
+                    crate::ringing::views::SessionActivityState::WaitingUser
                 } else {
                     match loop_.activity_state() {
                         qaqh_core_vocab::ActivityState::Running => {
-                            qaqh_ringing_contract::SessionActivityState::Running
+                            crate::ringing::views::SessionActivityState::Running
                         }
                         qaqh_core_vocab::ActivityState::WaitingUser => {
-                            qaqh_ringing_contract::SessionActivityState::WaitingUser
+                            crate::ringing::views::SessionActivityState::WaitingUser
                         }
                         qaqh_core_vocab::ActivityState::Cancelling => {
-                            qaqh_ringing_contract::SessionActivityState::Cancelling
+                            crate::ringing::views::SessionActivityState::Cancelling
                         }
-                        _ => qaqh_ringing_contract::SessionActivityState::Idle,
+                        _ => crate::ringing::views::SessionActivityState::Idle,
                     }
                 };
-                out.push(qaqh_ringing_contract::SessionActivity {
+                out.push(crate::ringing::views::SessionActivity {
                     session_id: session_id.clone(),
                     state,
                     turn_id: loop_.active_turn(),
@@ -369,7 +369,7 @@ impl RootDirectory {
     pub(crate) fn activity(
         self: &Arc<Self>,
         session_id: &str,
-    ) -> Option<qaqh_ringing_contract::SessionActivity> {
+    ) -> Option<crate::ringing::views::SessionActivity> {
         self.activities()
             .into_iter()
             .find(|activity| activity.session_id == session_id)
@@ -378,7 +378,7 @@ impl RootDirectory {
     /// 运行态值快照（L-01.2 同口径：零 IO，供调用方在锁外做 DB 读写）。
     pub(crate) fn run_state_snapshot(
         &self,
-    ) -> HashMap<String, qaqh_ringing_contract::SessionActivityState> {
+    ) -> HashMap<String, crate::ringing::views::SessionActivityState> {
         self.activities()
             .into_iter()
             .map(|activity| (activity.session_id, activity.state))
@@ -418,9 +418,9 @@ impl RootDirectory {
         self.activities().iter().any(|activity| {
             matches!(
                 activity.state,
-                qaqh_ringing_contract::SessionActivityState::Running
-                    | qaqh_ringing_contract::SessionActivityState::WaitingUser
-                    | qaqh_ringing_contract::SessionActivityState::Cancelling
+                crate::ringing::views::SessionActivityState::Running
+                    | crate::ringing::views::SessionActivityState::WaitingUser
+                    | crate::ringing::views::SessionActivityState::Cancelling
             )
         })
     }

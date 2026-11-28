@@ -374,3 +374,245 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
         .expect("restarted server loop");
     crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
 }
+
+// ── P5-4 spec §4.1:settlement → DB postcard → projector → SessionEvents 端到端 ──
+
+/// 真实 `QaqhService` + `v3_server` 线缆:成功工具的 `ToolArtifactView` 与
+/// 失败工具的脱敏 `ToolFailureView` 必须原样直达 `SessionEvents` 订阅端
+/// (直通泵零改写;`.with_cause` 的内部原因链物理不出线)。
+#[tokio::test]
+async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_end() {
+    use qaqh_core_vocab::ContentRef;
+    use qaqh_ringing_v3::{ToolArtifactView, ToolCallStatus, ToolFailureView};
+    use qaqh_session::owner::ToolSettlement;
+    use qaqh_tool_core::v2::{
+        ContentRef2, ErrorDetail, ErrorStage, ToolArtifact, ToolErrorCode, ToolFailure,
+        project_v3_failure, project_v3_view,
+    };
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let session_id = "01jp54toolview00000000000000";
+    let cwd = temp.path().to_string_lossy().into_owned();
+    service
+        .owners()
+        .db()
+        .write_blocking(move |conn| {
+            qaqh_session::db::sessions::create_session(
+                conn,
+                &qaqh_session::db::sessions::NewSession {
+                    session_id: session_id.to_string(),
+                    parent_session_id: None,
+                    title: "p5-4 red test".to_string(),
+                    title_source: Some("user".to_string()),
+                    cwd: Some(cwd),
+                    model: None,
+                    tool_mode: Some("standard".to_string()),
+                    model_selection: None,
+                    custom_tools: None,
+                    frozen_annotation: None,
+                    ephemeral: false,
+                },
+            )
+        })
+        .expect("create persisted session");
+
+    let hub = Arc::new(RingingHub::with_database(
+        "test-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let config = ServerConfig {
+        build_id: "p54-red-test".to_string(),
+        server_instance_id: "p54-red-instance".to_string(),
+        channel: "dev".to_string(),
+        ..Default::default()
+    };
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let socket = super::local_ipc_path(temp.path());
+    let endpoint =
+        crate::v3_server::endpoint::local_ipc_endpoint(&config, socket.to_string_lossy());
+    crate::v3_server::endpoint::publish(temp.path(), &endpoint).expect("publish endpoint");
+
+    let state = ServerState::new(config.clone(), os_user);
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        Arc::clone(&hub),
+        Arc::new(Mutex::new(PairingTable::new())),
+        Arc::clone(&devices),
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+    let persisted_id = SessionId::new(session_id).expect("valid session id");
+
+    let mut listener = bind_local_ipc(&socket).await.expect("bind UDS");
+    let server_backend = backend.clone();
+    let server = tokio::spawn(async move {
+        let transport = listener.accept().await.expect("accept local client");
+        crate::v3_server::V3Server::with_backend(transport, state, server_backend)
+            .serve()
+            .await
+    });
+    let client = V3Client::connect_local(
+        temp.path(),
+        Some("p54-red-test"),
+        "dev",
+        "p54-red-client",
+        false,
+    )
+    .await
+    .expect("connect through real UDS");
+    // attach 即就绪:serve 路径先 ensure_projector_ready 再写 StreamAttach。
+    let mut events = client
+        .attach_session(&persisted_id, 0)
+        .await
+        .expect("subscribe to session events");
+
+    // 最小会话驱动:开回合,一成功一失败,结算走 owner 真实管线。
+    let owner = service.owners().get_or_create(session_id);
+    owner
+        .start_turn("turn-p54-view", None)
+        .await
+        .expect("start turn");
+
+    let artifact = ToolArtifact::FileRead {
+        path: "src/main.rs".to_string(),
+        content: ContentRef2::Inline {
+            text: "fn main() {}\n".to_string(),
+        },
+        line_count: Some(1),
+    };
+    let view = match project_v3_view(&artifact) {
+        qaqh_tool_core::v2::V3ToolView::FileRead {
+            path,
+            content,
+            line_count,
+        } => {
+            let ContentRef2::Inline { text } = content else {
+                panic!("file-read artifact must stay inline");
+            };
+            ToolArtifactView::FileRead {
+                path,
+                content: ContentRef::Inline { text },
+                line_count,
+            }
+        }
+        other => panic!("unexpected projected view: {other:?}"),
+    };
+    let run_ok = owner.lifecycle().started(
+        "call-p54-ok",
+        "read",
+        Some(r#"{"path":"src/main.rs"}"#.to_string()),
+    );
+    owner.lifecycle().finished(
+        run_ok,
+        ToolSettlement {
+            call_id: "call-p54-ok".to_string(),
+            tool_name: "read".to_string(),
+            args_json: Some(r#"{"path":"src/main.rs"}"#.to_string()),
+            status: "succeeded",
+            output_text: Some("fn main() {}\n".to_string()),
+            output_truncated: false,
+            diff_text: None,
+            metrics: None,
+            code_delta: None,
+            effects: Vec::new(),
+            view: Some(view.clone()),
+            failure: None,
+            exec_session_id: None,
+            interaction_id: None,
+        },
+    );
+
+    let leaking = ToolFailure::new(
+        ErrorStage::Policy,
+        ToolErrorCode::policy_denied(),
+        ErrorDetail::PolicyDenied {
+            reason: "path not allowlisted".to_string(),
+        },
+    )
+    .with_hint("add the path to the allowlist")
+    .with_cause("INTERNAL_SECRET");
+    let card = project_v3_failure(&leaking);
+    let failure_view = ToolFailureView {
+        stage: card.stage,
+        code: card.code,
+        retryable: card.retryable,
+        summary: card.summary,
+        recovery_hint: card.recovery_hint,
+    };
+    assert!(
+        !failure_view.summary.contains("INTERNAL_SECRET"),
+        "脱敏摘要不得携带内部原因链: {}",
+        failure_view.summary
+    );
+    let run_bad = owner.lifecycle().started("call-p54-bad", "read", None);
+    owner.lifecycle().finished(
+        run_bad,
+        ToolSettlement {
+            call_id: "call-p54-bad".to_string(),
+            tool_name: "read".to_string(),
+            args_json: None,
+            status: "failed",
+            output_text: None,
+            output_truncated: false,
+            diff_text: None,
+            metrics: None,
+            code_delta: None,
+            effects: Vec::new(),
+            view: None,
+            failure: Some(failure_view.clone()),
+            exec_session_id: None,
+            interaction_id: None,
+        },
+    );
+    owner.flush().await.expect("flush owner queue");
+
+    let mut ok_view: Option<ToolArtifactView> = None;
+    let mut bad_failure: Option<ToolFailureView> = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = events.next_frame().await.expect("session event frame");
+            let SessionEvent::ToolCallUpdated { call, .. } = frame.event else {
+                continue;
+            };
+            match call.tool_call_id.as_str() {
+                // started 阶段先出 Running 行,终态帧才带视图/失败卡。
+                "call-p54-ok" if call.status == ToolCallStatus::Succeeded => {
+                    assert!(call.failure.is_none(), "成功卡不得携带失败卡");
+                    ok_view = call.view;
+                }
+                "call-p54-bad" if call.status == ToolCallStatus::Failed => {
+                    assert!(call.view.is_none(), "失败卡不得携带产物视图");
+                    bad_failure = call.failure;
+                }
+                _ => {}
+            }
+            if ok_view.is_some() && bad_failure.is_some() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("两张工具卡都必须到达 SessionEvents 订阅端");
+    assert_eq!(ok_view, Some(view), "产物视图必须原样直达(流不改写)");
+    let bad = bad_failure.expect("failure view present");
+    assert_eq!(bad, failure_view, "失败卡必须原样直达(流不改写)");
+    assert!(
+        !bad.summary.contains("INTERNAL_SECRET"),
+        "订阅端失败卡脱敏: {}",
+        bad.summary
+    );
+
+    drop(events);
+    drop(client);
+    server.await.expect("server task").expect("server loop");
+    drop(backend);
+    crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}

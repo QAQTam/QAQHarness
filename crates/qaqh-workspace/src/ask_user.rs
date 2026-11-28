@@ -328,10 +328,25 @@ impl AskTool {
     }
 }
 
+/// exec_ask_user 测试替身结果（wire 载荷 + typed Output JSON;file-tools 同款）。
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct ExecAskResult {
+    pub payload: crate::ToolOutputPayload,
+    pub output: Value,
+}
+
+#[cfg(test)]
+impl ExecAskResult {
+    pub fn is_success(&self) -> bool {
+        self.payload.is_success()
+    }
+}
+
 /// Compatibility entry retained for existing in-process tests.
 /// v4.9 P4-4：typed 适配壳已处决——直接走 inherent execute + wire 信封。
 #[cfg(test)]
-pub(super) fn exec_ask_user(args: &Value) -> crate::ToolResult {
+pub(super) fn exec_ask_user(args: &Value) -> ExecAskResult {
     use crate::tool_api::{SandboxMode, ToolCallSource};
 
     // P0-2：ambient 钩子语境删除——测试自建显式 ctx。
@@ -354,27 +369,34 @@ pub(super) fn exec_ask_user(args: &Value) -> crate::ToolResult {
     match serde_json::from_value::<AskArgs>(args.clone()) {
         Ok(parsed) => match AskTool.execute(&ctx, parsed) {
             Ok(output) => {
-                let data = serde_json::to_value(&output).unwrap_or(Value::Null);
                 let text = serde_json::to_string(&output).unwrap_or_default();
-                crate::ToolResult::ok_data(data, text)
+                ExecAskResult {
+                    payload: crate::ToolOutputPayload::ok(text),
+                    output: serde_json::to_value(&output).unwrap_or(Value::Null),
+                }
             }
-            Err(crate::tool_api::ToolExecutionError::Recoverable(error)) => {
-                crate::ToolResult::error_with(
+            Err(crate::tool_api::ToolExecutionError::Recoverable(error)) => ExecAskResult {
+                payload: crate::ToolOutputPayload::error_with(
                     error.code.as_str(),
                     error.detail,
                     error.retryable,
                     error.hint,
-                )
-            }
+                ),
+                output: Value::Null,
+            },
             Err(crate::tool_api::ToolExecutionError::Fatal(fatal)) => {
                 panic!("ask tool fatal: {}", fatal.message)
             }
         },
-        Err(error) => crate::json_err(
-            "invalid_arguments",
-            format!("invalid arguments: {error}"),
-            "",
-        ),
+        Err(error) => ExecAskResult {
+            payload: crate::ToolOutputPayload::error_with(
+                "invalid_arguments",
+                format!("invalid arguments: {error}"),
+                false,
+                None,
+            ),
+            output: Value::Null,
+        },
     }
 }
 
@@ -434,7 +456,7 @@ mod tests {
     #[test]
     fn malformed_format_is_retryable_and_does_not_become_an_interaction() {
         let result = exec_ask_user(&serde_json::json!({"input": "Question: no header"}));
-        let error = result.error.as_ref().expect("format error");
+        let error = result.payload.error.as_ref().expect("format error");
         assert_eq!(error.code, "invalid_arguments");
         assert!(error.retryable);
         assert!(error.message.contains("ASK_FORMAT_ERROR"));

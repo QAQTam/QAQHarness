@@ -30,35 +30,63 @@ pub use qaqh_tool_core::{
     ExecProgressTotals, bounded_exec_progress_channel,
 };
 pub use qaqh_types::platform::now_utc8;
-pub use qaqh_types::{ToolResult, ToolStatus};
+pub use qaqh_types::{ToolOutputPayload, ToolStatus};
 
 #[cfg(test)]
 pub(crate) mod test_wire {
     //! v1 适配器的测试替身（typed 适配壳已随 P4-4 处决）：typed Output
-    //! → v1 wire 信封，让既有断言面保持 `ToolResult` 形状（file-tools 同款）。
+    //! → wire 载荷，让既有断言面保持 `ToolOutputPayload` 形状（file-tools 同款）。
 
     use qaqh_tool_core::tool_api::ToolExecutionError;
 
-    use crate::ToolResult;
+    use crate::ToolOutputPayload;
+
+    /// 测试替身结果：wire 载荷 + typed Output 的 JSON 序列（file-tools 同款）。
+    /// `details` 读失败分支的结构化重试元数据（live 面在
+    /// `ToolExecutionError::to_v2_failure`）；模型 wire 载荷不携带。
+    #[derive(Debug)]
+    pub(crate) struct TestToolResult {
+        pub payload: ToolOutputPayload,
+        pub output: serde_json::Value,
+        pub details: serde_json::Value,
+    }
+
+    impl TestToolResult {
+        pub fn is_success(&self) -> bool {
+            self.payload.is_success()
+        }
+        pub fn model_text(&self) -> &str {
+            self.payload.model_text()
+        }
+    }
 
     pub(crate) fn wire_of<T: serde::Serialize>(
         run: impl FnOnce() -> Result<T, ToolExecutionError>,
         model_text: impl FnOnce(&T) -> String,
-    ) -> ToolResult {
+    ) -> TestToolResult {
         match run() {
-            Ok(output) => {
-                let data = serde_json::to_value(&output).unwrap_or(serde_json::Value::Null);
-                ToolResult::ok_data(data, model_text(&output))
-            }
-            Err(ToolExecutionError::Recoverable(error)) => ToolResult::error_with(
-                error.code.as_str(),
-                error.detail.clone(),
-                error.retryable,
-                error.hint.clone(),
-            ),
-            Err(ToolExecutionError::Fatal(fatal)) => {
-                ToolResult::error_with("tool_fatal", fatal.message, false, None)
-            }
+            Ok(output) => TestToolResult {
+                payload: ToolOutputPayload::ok(model_text(&output)),
+                output: serde_json::to_value(&output).unwrap_or(serde_json::Value::Null),
+                details: serde_json::Value::Null,
+            },
+            Err(ToolExecutionError::Recoverable(error)) => TestToolResult {
+                payload: ToolOutputPayload::error_with(
+                    error.code.as_str(),
+                    error.detail.clone(),
+                    error.retryable,
+                    error.hint.clone(),
+                ),
+                output: serde_json::Value::Null,
+                // 失败分支的结构化重试元数据读 `details`（live 面在
+                // `ToolExecutionError::to_v2_failure`）；模型 wire 载荷不携带。
+                details: error.details.clone().unwrap_or(serde_json::Value::Null),
+            },
+            Err(ToolExecutionError::Fatal(fatal)) => TestToolResult {
+                payload: ToolOutputPayload::error_with("tool_fatal", fatal.message, false, None),
+                output: serde_json::Value::Null,
+                details: serde_json::Value::Null,
+            },
         }
     }
 }

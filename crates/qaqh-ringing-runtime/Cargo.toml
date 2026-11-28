@@ -7,9 +7,9 @@ description = "Ringing daemon transport/projection/queue layer (split out of qaq
 
 [dependencies]
 qaqh-ringing = { path = "../qaqh-ringing" }
-qaqh-ringing-contract = { path = "../qaqh-ringing-contract" }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-types = { path = "../qaqh-types" }
+ulid = { workspace = true }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

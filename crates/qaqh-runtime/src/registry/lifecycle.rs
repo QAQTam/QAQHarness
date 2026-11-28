@@ -181,10 +181,10 @@ impl AgentRegistry {
     ) {
         use qaqh_ringing::ConversationSendMessage;
         use qaqh_core_vocab::TurnTerminal;
-        use qaqh_ringing_contract::commands::{
+        use qaqh_ringing::command_values::{
             InterAgentEnvelope, SubagentTerminalKind, SubagentTerminalNotification,
         };
-        use qaqh_ringing_contract::fact::{InputPurpose, InterAgentDelivery};
+        use qaqh_ringing::command_values::{InputPurpose, InterAgentDelivery};
 
         // ADR-0015：goal 记账/续跑先于 inter-agent 判定——用户触发的回合也要记账。
         self.route_goal_terminal(&notice);

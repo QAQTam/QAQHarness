@@ -18,7 +18,6 @@ pub use qaqh_file_tools::apply_patch_engine;
 pub use qaqh_file_tools::arg_estimate;
 pub mod authorization;
 pub mod compact_anchors;
-pub use qaqh_file_tools::code_delta;
 pub use qaqh_file_tools::edit;
 pub mod execution;
 pub use qaqh_file_tools::file_glob;
@@ -101,10 +100,7 @@ pub use qaqh_tool_core::ToolRisk;
 
 pub use qaqh_tool_core::JsonArgs;
 
-pub use qaqh_types::{
-    ContentRef, ToolContinuation, ToolError as CanonicalToolError, ToolModelPayload, ToolResult,
-    ToolStatus,
-};
+pub use qaqh_types::{ToolImage, ToolOutputPayload, ToolStatus};
 
 // ── P0-2：线程局部状态与 TEST_RUNTIME_SERIAL 已随 actor/ambient 视图退役 ──
 
@@ -254,7 +250,7 @@ impl ToolError {
         }
     }
 
-    pub fn into_result(self) -> ToolResult {
+    pub fn into_result(self) -> ToolOutputPayload {
         let message = self.to_string();
         let code = self.code();
         let (retryable, hint) = match &self {
@@ -273,7 +269,7 @@ impl ToolError {
             Self::Partial { .. } => (false, None),
             Self::Internal { .. } => (true, None),
         };
-        ToolResult::error_with(code, message, retryable, hint.map(str::to_string))
+        ToolOutputPayload::error_with(code, message, retryable, hint.map(str::to_string))
     }
 }
 

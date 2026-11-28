@@ -217,7 +217,7 @@ pub(crate) async fn handle_config(
                 RealBackend::blocking(move || {
                     let envelope = qaqh_ringing::RingingWorkerCommandEnvelope::new(
                         session_id.clone(),
-                        qaqh_ringing_contract::ulid::generate_ulid(),
+                        ulid::Ulid::generate().to_string(),
                         qaqh_ringing::RingingCommand::AgentReloadConfig,
                     );
                     service.send_ringing_command(&session_id, &envelope)

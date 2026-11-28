@@ -21,7 +21,6 @@
 pub mod apply_patch;
 pub mod apply_patch_engine;
 pub mod arg_estimate;
-pub mod code_delta;
 pub mod confirm_apply;
 pub mod copy_range;
 pub mod edit;
@@ -44,7 +43,7 @@ pub(crate) mod walk_limit;
 pub use qaqh_tool_core::ToolRisk;
 /// Tool SDK（schema/描述符/投影的单一事实源在 qaqh-tool-core）。
 pub use qaqh_tool_core::tool_api;
-pub use qaqh_types::{ToolResult, ToolStatus};
+pub use qaqh_types::{ToolOutputPayload, ToolStatus};
 
 /// FS 核心层（原独立 crate `qaqh-fs-core`，2026-10-31 并入）：file_shared /
 /// file_state 的单一事实源就在本 crate 根。

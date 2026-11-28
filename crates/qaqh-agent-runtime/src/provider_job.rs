@@ -7,7 +7,7 @@
 //! that happens after the gate call has begun is `StartedUnknown` until a
 //! terminal response from the provider stream is observed and classified.
 
-use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
+use qaqh_types::{Message, ToolDef, UsageInfo};
 use std::{
     sync::{
         Arc,
@@ -340,7 +340,8 @@ pub fn retryable_failure(outcome: &ProviderOutcome) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContentBlock, Message, ProviderFinish};
+    use qaqh_types::ContentBlock;
+    use super::{Message, ProviderFinish};
     use crate::provider_display::ToolInputStream;
     use crate::provider_stream::classify;
 
