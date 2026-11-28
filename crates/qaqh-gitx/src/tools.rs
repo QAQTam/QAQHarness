@@ -466,7 +466,8 @@ pub struct WorktreeCreateArgs {
 #[serde(deny_unknown_fields)]
 pub struct WorktreeBindArgs {
     /// Worktree id from worktree_list.
-    worktree_id: String,
+    // P4-3：字段对 crate 内 v2 面公开（artifact 需自强类型参数捕获 id）。
+    pub worktree_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -477,7 +478,8 @@ pub struct WorktreeUnbindArgs {}
 #[serde(deny_unknown_fields)]
 pub struct WorktreeRemoveArgs {
     /// Worktree id from worktree_list.
-    worktree_id: String,
+    // P4-3：字段对 crate 内 v2 面公开（artifact 需自强类型参数捕获 id）。
+    pub worktree_id: String,
     /// Remove even when the worktree has uncommitted changes (default false).
     #[serde(default)]
     force: bool,

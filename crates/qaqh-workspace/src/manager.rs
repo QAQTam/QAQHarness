@@ -461,6 +461,12 @@ impl ToolManager {
         self.global_allowed = tools;
     }
 
+    /// v4.9：会话白名单快照（`None` = 权威全量）。冻结面用它构造
+    /// `EffectiveToolPolicy`——策略与执行共用同一份 manager 状态。
+    pub fn allowed_names(&self) -> Option<Vec<String>> {
+        self.allowed.clone()
+    }
+
     fn is_allowed(&self, name: &str) -> bool {
         self.allowed
             .as_ref()

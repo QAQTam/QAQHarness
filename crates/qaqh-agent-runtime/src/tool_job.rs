@@ -313,6 +313,16 @@ pub struct SessionApprovalStore {
     pub allow_write: bool,
 }
 
+/// 首回合冻结的工具面（ADR-0049 §决策五）。
+///
+/// 会话第一条消息构建系统提示词时冻结 `FrozenToolSurface`；此后
+/// `update_tool_allowlists` 一律 Fail-Closed 拒绝（模型面保持冻结时刻的
+/// 目录，拒绝原因可经 [`WorkspaceToolPort::surface_refusal`] 观测）。
+struct FrozenSurfaceState {
+    surface: Arc<qaqh_tool_core::v2::FrozenToolSurface>,
+    defs: Vec<qaqh_types::ToolDef>,
+}
+
 /// Real [`WorkspaceToolPort`] backed by a session-scoped [`qaqh_workspace::ToolManager`],
 /// pre-dispatch permission/approval re-verification.
 ///
@@ -328,6 +338,12 @@ pub struct WorkspaceToolPort {
     exec_sessions: Arc<ExecSessionManager>,
     /// ADR-0035 模型消费面泄洪闸（会话级账本，exec 会话终结即释放）。
     spill: Arc<crate::spill_gate::ExecSpillGate>,
+    /// v4.9：权威 Native 注册表（装配期注入一次）。
+    registry: std::sync::OnceLock<Arc<qaqh_tool_core::v2::NativeToolRegistry>>,
+    /// v4.9：首回合冻结面（首次消费即冻结，此后只读）。
+    frozen: std::sync::OnceLock<Arc<FrozenSurfaceState>>,
+    /// v4.9：最近一次勾选修改被冻结面拒绝的原因。
+    surface_refusal: Mutex<Option<String>>,
 }
 
 impl WorkspaceToolPort {
@@ -347,7 +363,79 @@ impl WorkspaceToolPort {
             lifecycle,
             exec_sessions,
             spill: Arc::new(crate::spill_gate::ExecSpillGate::new()),
+            registry: std::sync::OnceLock::new(),
+            frozen: std::sync::OnceLock::new(),
+            surface_refusal: Mutex::new(None),
         }
+    }
+
+    /// v4.9：装配期注入权威 Native 注册表（一次性；重复注入被忽略并告警）。
+    pub fn install_native_registry(&self, registry: qaqh_tool_core::v2::NativeToolRegistry) {
+        if self.registry.set(Arc::new(registry)).is_err() {
+            log::warn!("[TOOLS] native registry already installed; ignoring re-install");
+        }
+    }
+
+    /// v4.9：首回合冻结面。首次消费（第一条消息的系统提示词构建）即冻结；
+    /// 注册表未注入（如最小测试装配）时不冻结、返回 `None`，调用方回退
+    /// 静态路由表。
+    pub fn tool_surface(&self) -> Option<Arc<qaqh_tool_core::v2::FrozenToolSurface>> {
+        if let Some(state) = self.frozen.get() {
+            return Some(Arc::clone(&state.surface));
+        }
+        let registry = self.registry.get()?;
+        let state = self.frozen.get_or_init(|| {
+            let allowed = {
+                let manager = self
+                    .manager
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                manager.allowed_names()
+            };
+            let policy = match allowed {
+                None => qaqh_tool_core::v2::EffectiveToolPolicy::allow_all(),
+                Some(names) => qaqh_tool_core::v2::EffectiveToolPolicy::allow_list(names),
+            };
+            let surface = Arc::new(policy.freeze(registry));
+            for diagnostic in surface.diagnostics() {
+                log::warn!(
+                    "[TOOLS] frozen surface diagnostic: {} ({}): {}",
+                    diagnostic.code,
+                    diagnostic.tool.as_deref().unwrap_or("-"),
+                    diagnostic.message
+                );
+            }
+            let defs = {
+                let manager = self
+                    .manager
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                manager.filtered_defs()
+            };
+            Arc::new(FrozenSurfaceState { surface, defs })
+        });
+        Some(Arc::clone(&state.surface))
+    }
+
+    /// v4.9：冻结面的 prompt Layer 2 路由条目（仅冻结面内真实在场工具）。
+    pub fn prompt_routing_entries(&self) -> Vec<(String, String)> {
+        self.tool_surface()
+            .map(|surface| {
+                surface
+                    .prompt_routing_entries()
+                    .into_iter()
+                    .map(|(name, hint)| (name.to_owned(), hint.to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// v4.9：最近一次被冻结面拒绝的勾选修改原因（可观测的 Fail-Closed）。
+    pub fn surface_refusal(&self) -> Option<String> {
+        self.surface_refusal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Update the active policy snapshot. Any subsequent dispatch re-evaluates
@@ -389,11 +477,26 @@ impl WorkspaceToolPort {
 
     /// Replace the per-session and global tool filters, returning the catalog
     /// that the model may use after both filters are applied.
+    ///
+    /// v4.9 Fail-Closed：首回合冻结后本调用整体拒绝——模型面保持冻结时刻
+    /// 目录，拒绝原因落在 [`Self::surface_refusal`]（前端勾选 RPC 的拒绝闸）。
     pub fn update_tool_allowlists(
         &self,
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
     ) -> Vec<qaqh_types::ToolDef> {
+        if let Some(state) = self.frozen.get() {
+            let reason = format!(
+                "tool surface frozen at first turn (hash {}); allowlist change rejected",
+                qaqh_types::sha256_hex(&state.surface.frozen_surface_hash()),
+            );
+            log::warn!("[TOOLS] {reason}");
+            *self
+                .surface_refusal
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reason);
+            return state.defs.clone();
+        }
         let mut manager = self
             .manager
             .lock()

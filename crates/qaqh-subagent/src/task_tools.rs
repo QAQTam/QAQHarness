@@ -100,7 +100,7 @@ pub struct TaskListArgs {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TaskOutput {
-    task: TaskBoardTask,
+    pub task: TaskBoardTask,
 }
 
 impl TaskOutput {
@@ -136,14 +136,14 @@ impl ToolProjection for TaskOutput {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TaskListOutput {
-    tasks: Vec<TaskBoardTask>,
+    pub tasks: Vec<TaskBoardTask>,
     /// Present when more pages remain after this one (cursor offset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    next_cursor: Option<u64>,
+    pub next_cursor: Option<u64>,
 }
 
 impl TaskListOutput {
-    fn summary_text(&self) -> String {
+    pub fn summary_text(&self) -> String {
         format!("{} task(s)", self.tasks.len())
     }
 }

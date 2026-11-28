@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 mod host;
 pub mod goal;
 mod task_tools;
+pub mod v2;
 #[cfg(test)]
 mod host_isolation_tests;
 pub use host::{
