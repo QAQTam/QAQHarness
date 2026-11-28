@@ -2,7 +2,7 @@
 //!
 //! - `web_fetch` 是本 crate 第一个**真异步**工具：直接 await [`web::fetch_readable`]，
 //!   v1 的 `block_in_place` 与手写临时 tokio runtime 只留在 v1 桥（P4-4 随 v1 处决）；
-//! - 其余工具复用 v1 `TypedTool::run` 业务逻辑（同步 → `ready` future 包装），
+//! - 其余工具复用 inherent `execute` 业务逻辑（同步 → `ready` future 包装），
 //!   输出收敛封闭 [`ToolArtifact`]，失败经 `to_v2_failure` 桥；
 //! - `tool_search` 由 prepare 期拦截迁为真工具：持有 manager 句柄在 run 内
 //!   检索 + 提升 Deferred（manager 不反向持有注册表，无环）。
@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use qaqh_tool_core::permission::ToolCategory;
-use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool};
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::tool_api::ToolErrorCode;
 use qaqh_tool_core::v2::artifact::{ContentRef2, TodoItemView, ToolArtifact};
 use qaqh_tool_core::v2::{
@@ -198,7 +198,7 @@ impl AsyncTool for SearchTool {
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         // v1 逻辑同步（官方后端是阻塞式 trait 调用）；ready future 包装。
         let query = args.query.clone();
-        let result = TypedTool::run(self, &ctx, args)
+        let result = self.execute(&ctx, args)
             .map(|output| ToolArtifact::WebDocument {
                 // search 无单一 URL；query 是这次外部查询的标识。
                 url: query,
@@ -234,7 +234,7 @@ impl AsyncTool for AskTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
+        let result = self.execute(&ctx, args)
             .map(|output| ToolArtifact::AskCard {
                 question_count: output.questions.len() as u32,
                 document_preview: output.summary_text(),
@@ -284,7 +284,7 @@ impl AsyncTool for TodoWriteTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
+        let result = self.execute(&ctx, args)
             .map(|output| ToolArtifact::TodoSnapshot {
                 items: todo_items_view(&output.items),
             })
@@ -314,7 +314,7 @@ impl AsyncTool for TodoUpdateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
+        let result = self.execute(&ctx, args)
             .map(|output| ToolArtifact::TodoSnapshot {
                 items: todo_items_view(&output.items),
             })
@@ -346,7 +346,7 @@ impl AsyncTool for SkillListTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
+        let result = self.execute(&ctx, args)
             .map(|output| ToolArtifact::SkillListing {
                 names: output
                     .skills
@@ -399,7 +399,7 @@ impl AsyncTool for VisualizeTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = TypedTool::run(self, &ctx, args)
+        let result = self.execute(&ctx, args)
             .map(|output| ToolArtifact::VisualizationAck {
                 widget: output.title.clone(),
                 message: format!("{} {}", output.status, output.path),
@@ -518,7 +518,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: std::time::Duration::from_secs(5),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -528,10 +527,9 @@ mod tests {
 
     #[test]
     fn all_specs_declared_and_capabilities_match_table() {
-        let manager = Arc::new(Mutex::new(crate::registration::build_tool_manager(
-            &[],
-            Arc::new(crate::todo::MemoryTodoHost::default()),
-        )));
+        let manager = crate::registration::build_tool_manager(Arc::new(
+            crate::todo::MemoryTodoHost::default(),
+        ));
         let tools = v2_tools(
             Arc::new(crate::todo::MemoryTodoHost::default()),
             Arc::downgrade(&manager),
@@ -544,12 +542,6 @@ mod tests {
                 "{name} description over 280-char guard"
             );
             assert!(tool.spec().routing_hint.is_some(), "{name} needs hint");
-            // 能力档与 v1 迁移表逐项一致（表内全部 8 个工具都在场）。
-            assert_eq!(
-                Some(tool.spec().capabilities.clone()),
-                qaqh_tool_core::tool_capabilities::builtin_capabilities(&name),
-                "{name} capability drift vs table"
-            );
         }
         let names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
         assert_eq!(
@@ -621,10 +613,9 @@ mod tests {
 
     #[tokio::test]
     async fn tool_search_promotes_deferred_hits() {
-        let manager = Arc::new(Mutex::new(crate::registration::build_tool_manager(
-            &[],
-            Arc::new(crate::todo::MemoryTodoHost::default()),
-        )));
+        let manager = crate::registration::build_tool_manager(Arc::new(
+            crate::todo::MemoryTodoHost::default(),
+        ));
         let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
             manager: Arc::downgrade(&manager),
         });

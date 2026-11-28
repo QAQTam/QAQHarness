@@ -20,10 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
-use crate::ToolRisk;
 use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode,
-    ToolErrorKind, ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
+    ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -44,70 +42,17 @@ pub struct WebFetchOutput {
     pub(crate) content: String,
 }
 
-impl ToolProjection for WebFetchOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.content.clone(),
-        }]
-    }
-
-    fn display(&self, args: &serde_json::Value) -> ToolDisplay {
-        let query = args
-            .get("url")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let scope = args
-            .get("output")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let (body_text, body_truncated) =
-            crate::tool_api::display::clamp_display_body(&self.content);
-        let body = ToolBody::Text {
-            text: body_text,
-            truncated: body_truncated,
-        };
-        match query {
-            Some(query) => ToolDisplay::new(
-                ToolHeader::Query {
-                    query: query.to_string(),
-                    scope,
-                },
-                body,
-            ),
-            None => ToolDisplay::new(
-                ToolHeader::Other {
-                    label: "web_fetch".to_string(),
-                },
-                body,
-            ),
-        }
-    }
-}
-
 pub struct WebFetchTool;
 
-impl TypedTool for WebFetchTool {
-    type Args = WebFetchArgs;
-    type Output = WebFetchOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "web_fetch",
-            "Fetch URL (http). Plain HTTP; web_search is server-side built-in.",
-            crate::permission::ToolCategory::Net,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl WebFetchTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法（同步桥路径；
+    /// v2 AsyncTool 的真异步实现不经此入口）。
+    #[allow(clippy::result_large_err)]
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WebFetchArgs,
+    ) -> Result<WebFetchOutput, ToolExecutionError> {
         let url = args.url.as_str();
         if !url.starts_with("http") {
             return Err(web_error(
@@ -329,56 +274,15 @@ pub struct WebSearchOutput {
     pub(crate) text: String,
 }
 
-impl ToolProjection for WebSearchOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &serde_json::Value) -> ToolDisplay {
-        let query = args
-            .get("query")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let (body_text, body_truncated) = crate::tool_api::display::clamp_display_body(&self.text);
-        let body = ToolBody::Text {
-            text: body_text,
-            truncated: body_truncated,
-        };
-        match query {
-            Some(query) => ToolDisplay::new(ToolHeader::Query { query, scope: None }, body),
-            None => ToolDisplay::new(
-                ToolHeader::Other {
-                    label: "search".to_string(),
-                },
-                body,
-            ),
-        }
-    }
-}
-
-impl TypedTool for SearchTool {
-    type Args = WebSearchArgs;
-    type Output = WebSearchOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "search",
-            "Web search (official Search API). Only exposed on profiles that declare official web tools.",
-            crate::permission::ToolCategory::Net,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl SearchTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
+    /// 经此入口复用业务逻辑。
+    #[allow(clippy::result_large_err)]
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WebSearchArgs,
+    ) -> Result<WebSearchOutput, ToolExecutionError> {
         let Some(backend) = &ctx.official_web else {
             return Err(web_error(
                 ToolErrorKind::Unavailable,
@@ -483,13 +387,6 @@ fn web_error(
     ToolExecutionError::Recoverable(error)
 }
 
-pub fn register(mgr: &mut crate::ToolManager) {
-    mgr.register_typed(WebFetchTool);
-    // 暴露面由 runtime 按配置收窄（`official_web_tools`），不是在这里判断：
-    // 工具清单是每条会话重建的，全局注册只决定"存在"。
-    mgr.register_typed(SearchTool);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,7 +443,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -602,7 +498,7 @@ mod tests {
         let ctx = ctx_with_official(dir.path(), backend);
 
         let out = WebFetchTool
-            .run(
+            .execute(
                 &ctx,
                 WebFetchArgs {
                     url: "https://example.test/a".to_string(),
@@ -610,14 +506,7 @@ mod tests {
                 },
             )
             .expect("official fetch");
-        let content = out
-            .model_blocks()
-            .into_iter()
-            .find_map(|block| match block {
-                ToolContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .expect("text block");
+        let content = out.content;
 
         assert!(content.starts_with("[saved to page.md]"), "{content}");
         assert!(content.contains("# Stub Title"), "{content}");
@@ -630,7 +519,7 @@ mod tests {
     fn search_without_a_backend_is_an_unavailable_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let error = SearchTool
-            .run(
+            .execute(
                 &ctx(dir.path()),
                 WebSearchArgs {
                     query: "rust".to_string(),
@@ -671,7 +560,7 @@ mod tests {
         let ctx = ctx_with_official(dir.path(), backend.clone());
 
         let out = SearchTool
-            .run(
+            .execute(
                 &ctx,
                 WebSearchArgs {
                     query: "rust".to_string(),
@@ -680,14 +569,7 @@ mod tests {
                 },
             )
             .expect("search");
-        let text = out
-            .model_blocks()
-            .into_iter()
-            .find_map(|block| match block {
-                ToolContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .expect("text block");
+        let text = out.text;
 
         assert!(text.contains("1. First"), "{text}");
         assert!(text.contains("https://a.test"));
@@ -707,7 +589,7 @@ mod tests {
         let ctx = ctx_with_official(dir.path(), backend);
 
         let out = SearchTool
-            .run(
+            .execute(
                 &ctx,
                 WebSearchArgs {
                     query: "nothing".to_string(),
@@ -716,14 +598,7 @@ mod tests {
                 },
             )
             .expect("search");
-        let text = out
-            .model_blocks()
-            .into_iter()
-            .find_map(|block| match block {
-                ToolContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .expect("text block");
+        let text = out.text;
         assert!(text.contains("No results"), "{text}");
     }
 
@@ -731,7 +606,7 @@ mod tests {
     fn missing_url_preserves_legacy_code_and_hint() {
         let dir = tempfile::tempdir().expect("tempdir");
         let error = WebFetchTool
-            .run(
+            .execute(
                 &ctx(dir.path()),
                 WebFetchArgs {
                     url: String::new(),
@@ -749,51 +624,32 @@ mod tests {
     }
 
     #[test]
-    fn success_output_keeps_legacy_empty_canonical_data() {
+    fn success_output_keeps_legacy_empty_canonical_wire() {
         let output = WebFetchOutput {
             content: "page text\n".to_string(),
         };
+        // wire 序列化仍是空对象（content 是 skip 字段，正文只走模型文本）。
         assert_eq!(
             serde_json::to_value(&output).expect("serialize"),
             serde_json::json!({})
         );
-        let model = match output.model_blocks().into_iter().next() {
-            Some(ToolContentBlock::Text { text }) => text,
-            _ => panic!("web_fetch output must have a text model block"),
-        };
-        assert_eq!(model, "page text\n");
-        let display = output.display(&serde_json::json!({
-            "url": "https://example.test",
-            "output": "page.md"
-        }));
-        assert_eq!(
-            display.header,
-            ToolHeader::Query {
-                query: "https://example.test".to_string(),
-                scope: Some("page.md".to_string()),
-            }
-        );
-        assert_eq!(display.summary, None);
     }
 
     #[test]
-    fn registration_is_typed_and_schema_is_type_generated() {
-        let mut manager = crate::ToolManager::new();
-        register(&mut manager);
-        let registered = manager.builtins.get("web_fetch").expect("registered");
-        assert_eq!(registered.descriptor.name.as_str(), "web_fetch");
-        // v2：schema 由 WebFetchArgs 类型生成——url 仍出现在 properties 中
-        // （required 约束由 run() 的 missing_url 校验兜底）。
+    fn web_fetch_schema_is_type_generated() {
+        // v4.9 P4-4：v1 注册面已处决；擦除期 input_schema 同出 schema_of，
+        // 直测类型生成即可守卫模型面形状。
+        let schema = crate::tool_api::schema::schema_of::<WebFetchArgs>();
         assert!(
-            registered.descriptor.input_schema["properties"]["url"].is_object(),
+            schema["properties"]["url"].is_object(),
             "generated schema must expose url"
         );
         assert!(
-            registered.descriptor.input_schema["properties"]["output"].is_object(),
+            schema["properties"]["output"].is_object(),
             "generated schema must expose output"
         );
         assert_eq!(
-            registered.descriptor.input_schema["additionalProperties"],
+            schema["additionalProperties"],
             serde_json::json!(false)
         );
     }

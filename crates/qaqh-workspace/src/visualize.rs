@@ -8,13 +8,8 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::ToolRisk;
-use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolExecutionError, ToolHeader,
-    ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -35,48 +30,17 @@ pub struct VisualizeOutput {
     pub mode: Option<String>,
 }
 
-impl ToolProjection for VisualizeOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string()),
-        }]
-    }
-
-    fn display(&self, _args: &Value) -> ToolDisplay {
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "visualize".to_string(),
-            },
-            ToolBody::None,
-        )
-        .with_summary(format!("widget: {}", self.title))
-    }
-}
-
 pub struct VisualizeTool;
 
-impl TypedTool for VisualizeTool {
-    type Args = VisualizeArgs;
-    type Output = VisualizeOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "visualize",
-            "Render an interactive in-chat widget from an HTML fragment you wrote into widgets_dir. Call this after writing the fragment; args carry only path/title/mode (no special characters). The host mounts a sandboxed iframe at this spot. Load qaqh-visualize for the fragment contract and host bridge.",
-            crate::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            // 纯形状校验 + ack 的进程内快工具；零超时仅 interactive 工具
-            // 可用（descriptor 校验），visualize 在能力表里是 SESSION_MUTATING。
-            std::time::Duration::from_secs(30),
-        )
-    }
-
+impl VisualizeTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
+    /// 经此入口复用业务逻辑。
     #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+    pub fn execute(
         &self,
         _ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: VisualizeArgs,
+    ) -> Result<VisualizeOutput, ToolExecutionError> {
         let path = args.path.trim();
         if path.is_empty() || !path.to_ascii_lowercase().ends_with(".html") {
             return Err(ToolExecutionError::Recoverable(
@@ -103,8 +67,4 @@ impl TypedTool for VisualizeTool {
             mode: args.mode,
         })
     }
-}
-
-pub fn register(mgr: &mut crate::ToolManager) {
-    mgr.register_typed(VisualizeTool);
 }
