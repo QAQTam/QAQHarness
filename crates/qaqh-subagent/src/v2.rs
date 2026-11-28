@@ -108,18 +108,30 @@ fn summarize_text(text: &str) -> String {
     }
 }
 
-/// 状态尾巴：有终态答案给摘要（截断），只有 exit code 给 exit；未终态只有状态词。
-fn agent_outcome_tail(status: &ListedAgentStatus, outcome: Option<&AgentOutcome>) -> String {
+/// 状态尾巴：有终态答案给全文（`wait_agent`）或摘要（`list_agents`）；未终态只有状态词。
+fn agent_outcome_tail_with(
+    status: &ListedAgentStatus,
+    outcome: Option<&AgentOutcome>,
+    truncate: bool,
+) -> String {
     let status = snake(status);
     match outcome {
         Some(outcome) => match outcome.answer.as_deref() {
             Some(answer) if !answer.trim().is_empty() => {
-                format!("{status} answer={}", summarize_text(answer))
+                if truncate {
+                    format!("{status} answer={}", summarize_text(answer))
+                } else {
+                    format!("{status} answer={answer}")
+                }
             }
             _ => format!("{status} exit={}", outcome.exit_code),
         },
         None => status,
     }
+}
+
+fn agent_outcome_tail(status: &ListedAgentStatus, outcome: Option<&AgentOutcome>) -> String {
+    agent_outcome_tail_with(status, outcome, true)
 }
 
 /// 任务摘要：id/state/epoch 为主（v1 `TaskOutput::summary_text` 同口径），
@@ -167,13 +179,15 @@ impl AsyncTool for SpawnSubagentTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = spawn_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = SpawnSubagentTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || spawn_artifact_of(&tool, &ctx, args))
     }
 }
 
 /// spawn 事实收敛：session_id/name 结构化（模型面寻址权威），content 全句进
-/// summary。
+/// summary，同时保留 `task_text` 供 runtime 发出 `SubagentSpawned` effect。
 fn spawn_artifact_of(
     tool: &SpawnSubagentTool,
     ctx: &Arc<ToolCallContext>,
@@ -185,6 +199,7 @@ fn spawn_artifact_of(
         session_id: output.session_id.clone(),
         name: Some(output.name.clone()),
         summary: output.content.clone(),
+        task_text: Some(output.task_text.clone()),
     })
 }
 
@@ -211,7 +226,11 @@ impl AsyncTool for SendMessageTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
+        let tool = SendMessageTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
                 op: SubagentOpKind::Messaged,
                 session_id: output.recipient.clone(),
                 name: None,
@@ -221,8 +240,9 @@ impl AsyncTool for SendMessageTool {
                     output.summary_text(),
                     output.message_id
                 ),
-        });
-        Box::pin(std::future::ready(result))
+                task_text: None,
+            })
+        })
     }
 }
 
@@ -250,13 +270,14 @@ impl AsyncTool for WaitAgentTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = wait_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = WaitAgentTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || wait_artifact_of(&tool, &ctx, args))
     }
 }
 
-/// wait 事实收敛：多目标状态/终态摘要收敛进 summary（PARTIAL 登记）；
-/// session_id 取目标路径逗号串（多目标时本就非单值）。
+/// wait 事实收敛：保留子代理完整终态答案（由 `project_model` 按输出预算裁剪）。
 fn wait_artifact_of(
     tool: &WaitAgentTool,
     ctx: &Arc<ToolCallContext>,
@@ -276,7 +297,7 @@ fn wait_artifact_of(
             format!(
                 "{}={}",
                 agent.agent_path,
-                agent_outcome_tail(&agent.status, agent.outcome.as_ref())
+                agent_outcome_tail_with(&agent.status, agent.outcome.as_ref(), false)
             )
         })
         .collect::<Vec<_>>()
@@ -291,6 +312,7 @@ fn wait_artifact_of(
         session_id,
         name: None,
         summary,
+        task_text: None,
     })
 }
 
@@ -317,8 +339,10 @@ impl AsyncTool for ListAgentsTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = list_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = ListAgentsTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || list_artifact_of(&tool, &ctx, args))
     }
 }
 
@@ -352,6 +376,7 @@ fn list_artifact_of(
         session_id: String::new(),
         name: None,
         summary,
+        task_text: None,
     })
 }
 
@@ -378,13 +403,18 @@ impl AsyncTool for InterruptAgentTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
+        let tool = InterruptAgentTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
                 op: SubagentOpKind::Interrupted,
                 session_id: output.recipient.clone(),
                 name: None,
                 summary: output.summary_text(),
-        });
-        Box::pin(std::future::ready(result))
+                task_text: None,
+            })
+        })
     }
 }
 
@@ -411,12 +441,16 @@ impl AsyncTool for TaskCreateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
+        let tool = TaskCreateTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Created,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -443,12 +477,16 @@ impl AsyncTool for TaskClaimTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
+        let tool = TaskClaimTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Claimed,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -475,12 +513,16 @@ impl AsyncTool for TaskUpdateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
+        let tool = TaskUpdateTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Updated,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -507,12 +549,16 @@ impl AsyncTool for TaskCloseTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
+        let tool = TaskCloseTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Closed,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -539,13 +585,15 @@ impl AsyncTool for TaskListTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = task_list_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = TaskListTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || task_list_artifact_of(&tool, &ctx, args))
     }
 }
 
-/// task_list 事实收敛：多条目收敛进 summary（PARTIAL 登记）；
-/// `next_cursor` 在场即附（分页续读指引）。
+/// task_list 事实收敛：每行携带 `task_id[state] epoch=<n> owner/ready/title/deps/scopes`
+/// 供模型直接凭 `claim_epoch` 认领；`next_cursor` 在场即附分页指引。
 fn task_list_artifact_of(
     tool: &TaskListTool,
     ctx: &Arc<ToolCallContext>,
@@ -555,16 +603,38 @@ fn task_list_artifact_of(
     let rows = output
         .tasks
         .iter()
-        .map(|task| format!("{}[{}]", task.task_id, task.state))
+        .map(|task| {
+            let mut row = format!("{}[{}] epoch={}", task.task_id, task.state, task.claim_epoch);
+            if let Some(owner) = task.owner.as_deref() {
+                row.push_str(&format!(" owner={owner}"));
+            }
+            if task.ready {
+                row.push_str(" ready");
+            }
+            row.push_str(&format!(" title={:?}", task.title));
+            if !task.depends_on.is_empty() {
+                row.push_str(&format!(" deps=[{}]", task.depends_on.join(",")));
+            }
+            if !task.write_scopes.is_empty() {
+                row.push_str(&format!(" scopes=[{}]", task.write_scopes.join(",")));
+            }
+            if !task.write_scope_warnings.is_empty() {
+                row.push_str(&format!(
+                    " warnings=[{}]",
+                    task.write_scope_warnings.join(",")
+                ));
+            }
+            row
+        })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join("\n");
     let mut summary = output.summary_text();
     if !rows.is_empty() {
-        summary.push_str(": ");
+        summary.push('\n');
         summary.push_str(&rows);
     }
     if let Some(cursor) = output.next_cursor {
-        summary.push_str(&format!(" next_cursor={cursor}"));
+        summary.push_str(&format!("\nnext_cursor={cursor}"));
     }
     Ok(ToolArtifact::TaskBoardOp {
         op: TaskBoardOpKind::Listed,
@@ -596,8 +666,12 @@ impl AsyncTool for CreateGoalTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(goal_artifact);
-        Box::pin(std::future::ready(result))
+        let tool = CreateGoalTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(goal_artifact)
+        })
     }
 }
 
@@ -625,8 +699,12 @@ impl AsyncTool for UpdateGoalTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(goal_artifact);
-        Box::pin(std::future::ready(result))
+        let tool = UpdateGoalTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(goal_artifact)
+        })
     }
 }
 
@@ -651,8 +729,12 @@ impl AsyncTool for GetGoalTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(goal_artifact);
-        Box::pin(std::future::ready(result))
+        let tool = GetGoalTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(goal_artifact)
+        })
     }
 }
 

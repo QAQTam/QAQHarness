@@ -51,4 +51,4 @@ pub use registry::{
     PolicyDiagnostic, RegistrySnapshot,
 };
 pub use scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
-pub use spec::{AsyncTool, BoxToolFuture, ErasedAsyncTool, ToolDomain, ToolSpec};
+pub use spec::{spawn_blocking_tool, AsyncTool, BoxToolFuture, ErasedAsyncTool, ToolDomain, ToolSpec};

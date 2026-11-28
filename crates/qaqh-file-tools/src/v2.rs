@@ -142,8 +142,10 @@ impl AsyncTool for ReadTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = read_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = ReadTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || read_artifact_of(&tool, &ctx, args))
     }
 }
 
@@ -202,8 +204,9 @@ impl AsyncTool for GlobTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let query = args.pattern.clone();
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let query = args.pattern.clone();
+            GlobTool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
                 query,
                 hits: output
                     .matches
@@ -214,9 +217,9 @@ impl AsyncTool for GlobTool {
                         excerpt: String::new(),
                     })
                     .collect(),
-            total_matches: Some(output.count as u64),
-        });
-        Box::pin(std::future::ready(result))
+                total_matches: Some(output.count as u64),
+            })
+        })
     }
 }
 
@@ -243,8 +246,12 @@ impl AsyncTool for GrepTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let query = args.pattern.clone();
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
+        let tool = GrepTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let query = args.pattern.clone();
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
                 query,
                 hits: output
                     .matches
@@ -255,9 +262,9 @@ impl AsyncTool for GrepTool {
                         excerpt: hit.content.clone(),
                     })
                     .collect(),
-            total_matches: Some(output.count as u64),
-        });
-        Box::pin(std::future::ready(result))
+                total_matches: Some(output.count as u64),
+            })
+        })
     }
 }
 
@@ -286,7 +293,11 @@ impl AsyncTool for EditTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
+        let tool = EditTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
                 path: output.path.clone(),
                 op: FileOp::Updated,
                 lines_added: output.lines_added as u64,
@@ -298,8 +309,8 @@ impl AsyncTool for EditTool {
                         .unwrap_or_else(|| output.model_text.clone()),
                 },
                 pending_id: None,
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -328,8 +339,10 @@ impl AsyncTool for WriteTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = write_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = WriteTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || write_artifact_of(&tool, &ctx, args))
     }
 }
 
@@ -387,7 +400,11 @@ impl AsyncTool for DeleteTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
+        let tool = DeleteTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
                 path: output.path.clone(),
                 op: FileOp::Deleted,
                 lines_added: 0,
@@ -396,8 +413,8 @@ impl AsyncTool for DeleteTool {
                     text: output.trash_path.clone(),
                 },
                 pending_id: None,
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -459,8 +476,10 @@ impl AsyncTool for ApplyPatchTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = patch_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = ApplyPatchTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || patch_artifact_of(&tool, &ctx, args))
     }
 }
 
@@ -525,7 +544,11 @@ impl AsyncTool for CopyRangeTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
+        let tool = CopyRangeTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
                 path: output.target_path.clone(),
                 op: FileOp::RangeCopy,
                 lines_added: output.lines_added as u64,
@@ -538,8 +561,8 @@ impl AsyncTool for CopyRangeTool {
                     ),
                 },
                 pending_id: None,
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 
@@ -568,8 +591,10 @@ impl AsyncTool for ConfirmApplyTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = confirm_apply_artifact_of(self, &ctx, args);
-        Box::pin(std::future::ready(result))
+        let tool = ConfirmApplyTool {
+            files: self.files.clone(),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || confirm_apply_artifact_of(&tool, &ctx, args))
     }
 }
 
@@ -646,7 +671,8 @@ impl AsyncTool for ReadImageTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::ImageArtifact {
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            ReadImageTool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::ImageArtifact {
                 source: output.source.clone(),
                 mime: output
                     .image
@@ -660,8 +686,8 @@ impl AsyncTool for ReadImageTool {
                         .map(|image| image.data.clone())
                         .unwrap_or_default(),
                 },
-        });
-        Box::pin(std::future::ready(result))
+            })
+        })
     }
 }
 

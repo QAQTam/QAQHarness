@@ -70,8 +70,8 @@ fn to_failure(error: ToolExecutionError) -> ToolFailure {
 }
 
 /// `ExecSessionToolOutput` → 封闭 [`ToolArtifact::ExecOutput`]。
-/// 字段取自 v1 输出实际字段（exit_code/output/exec_session_id）；
-/// 读不到的字段诚实 `None`（由 v1 输出的 `Option` 直接透传）。
+/// 字段取自 v1 输出实际字段（exit_code/output/exec_session_id/outcome）；
+/// 读不到的字段诚实 `None`。
 fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
     ToolArtifact::ExecOutput {
         exit_code: output.exit_code,
@@ -79,6 +79,7 @@ fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
             text: output.output.clone(),
         },
         exec_session_id: output.exec_session_id.clone(),
+        yielded: output.outcome == "yielded",
     }
 }
 
@@ -109,12 +110,12 @@ impl AsyncTool for ExecCommandTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        // artifact 字段全部来自输出本体，无需预捕获 args。
-        let result = self
-            .execute(&ctx, args)
-            .map_err(to_failure)
-            .map(|output| exec_session_artifact(&output));
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            ExecCommandTool
+                .execute(&ctx, args)
+                .map_err(to_failure)
+                .map(|output| exec_session_artifact(&output))
+        })
     }
 }
 
@@ -145,11 +146,12 @@ impl AsyncTool for WriteStdinTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = self
-            .execute(&ctx, args)
-            .map_err(to_failure)
-            .map(|output| exec_session_artifact(&output));
-        Box::pin(std::future::ready(result))
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            WriteStdinTool
+                .execute(&ctx, args)
+                .map_err(to_failure)
+                .map(|output| exec_session_artifact(&output))
+        })
     }
 }
 

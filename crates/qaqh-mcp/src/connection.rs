@@ -364,7 +364,7 @@ impl ServerConnection {
     }
 
     /// 连接后拉取 `tools/list` 快照入缓存并置脏（幂等；仅成功路径调用）。
-    async fn refresh_tools_cache(self: &Arc<Self>) {
+    pub(crate) async fn refresh_tools_cache(self: &Arc<Self>) {
         let service = {
             let state = self.lock_state();
             state.service.clone()
