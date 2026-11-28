@@ -385,9 +385,6 @@ pub struct SessionStore {
     pub goal: Option<GoalView>,
     /// 固定压缩摘要(独立于回合窗口)。
     pub pinned_compaction: Option<CompactionSummary>,
-    /// 当前驱动权客户端实例 id 与定序序号(多端联动)。
-    pub driver_client_instance_id: Option<String>,
-    pub driver_ordinal: u64,
     /// 内容寻址 blob 缓存(图片字节与全文同源)。
     pub blobs: BlobCache,
     /// 向上翻页游标(`None` = 还没翻过,首屏窗口就是最新)。
@@ -571,8 +568,6 @@ impl SessionStore {
             subagents: Vec::new(),
             goal: None,
             pinned_compaction: None,
-            driver_client_instance_id: None,
-            driver_ordinal: 0,
             blobs: BlobCache::default(),
             transcript_before_ord: None,
             transcript_loading: false,

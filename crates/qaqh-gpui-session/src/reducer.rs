@@ -11,7 +11,9 @@ use gpui_kit::Context;
 use qaqh_core_vocab::{ActivityState, BlockId, ToolCallId, TurnId, TurnTerminal};
 use qaqh_ringing_v3::{BlockKind, BlockView, SessionEvent, SessionEventFrame, SessionSnapshot, ToolCallView, TurnSummary};
 
-use crate::store::{ArgStream, HandoffSeal, SessionStore};
+use qaqh_gpui_wire::delivery::{DeliveryState, Outbox};
+
+use crate::store::{ArgStream, HandoffSeal, PendingSend, SessionStore};
 
 pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     store.seq = snapshot.seq.saturating_sub(1);
@@ -28,8 +30,6 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     store.tool_mode = snapshot.tool_mode;
     store.handoff_from_session_id = snapshot.handoff_from.clone();
     store.session_created_at_ms = snapshot.created_at_ms;
-    store.driver_client_instance_id = snapshot.driver_client_instance_id.clone();
-    store.driver_ordinal = snapshot.driver_ordinal;
     store.expanded_groups.clear();
     store.expanded_traces.clear();
     store.collapsed_traces.clear();
@@ -60,6 +60,7 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
         settings.custom_tools = snapshot.custom_tools;
         settings.handoff_from = snapshot.handoff_from;
     }
+    settle_outbox_snapshot(&mut store.outbox, &mut store.pending_send, &store.turns);
     clear_transient(store);
     store.timeline_list.reset(store.entries.len() + 1);
     store.prefetch_blobs();
@@ -180,6 +181,18 @@ fn trim_tail(text: &mut String, budget: usize) {
 }
 
 fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<SessionStore>) {
+    let user_block_text = match &event {
+        SessionEvent::TimelineAppended { block, .. } if block.kind == BlockKind::User => {
+            Some(store.content_text(&block.content))
+        }
+        _ => None,
+    };
+    settle_outbox_event(
+        &mut store.outbox,
+        &mut store.pending_send,
+        &event,
+        user_block_text.as_deref(),
+    );
     match event {
         SessionEvent::ActivityChanged {
             activity,
@@ -452,14 +465,6 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
         SessionEvent::PinnedCompactionChanged { summary, .. } => {
             store.pinned_compaction = summary;
         }
-        SessionEvent::DriverChanged {
-            driver_client_instance_id,
-            ordinal,
-            ..
-        } => {
-            store.driver_client_instance_id = Some(driver_client_instance_id);
-            store.driver_ordinal = ordinal;
-        }
         SessionEvent::CatalogChanged { session_id } => {
             let _ = store.requests.unbounded_send(
                 qaqh_gpui_wire::bridge::BridgeRequest::ToolCatalog(
@@ -675,3 +680,191 @@ pub fn terminal_label(terminal: &TurnTerminal) -> String {
     }
 }
 
+
+pub(crate) fn settle_outbox_snapshot(
+    outbox: &mut Option<Outbox>,
+    pending_send: &mut Option<PendingSend>,
+    turns: &[TurnSummary],
+) {
+    let Some(box_state) = outbox.as_mut() else {
+        return;
+    };
+    if !matches!(
+        box_state.state,
+        DeliveryState::Sending | DeliveryState::Accepted | DeliveryState::Uncertain
+    ) {
+        return;
+    }
+    if pending_send.as_ref().is_some_and(|pending| {
+        turns
+            .iter()
+            .any(|turn| turn.input_id.as_ref() == Some(&pending.input_id))
+    }) {
+        box_state.state = DeliveryState::Succeeded;
+        box_state.detail.clear();
+        *pending_send = None;
+    }
+}
+
+pub(crate) fn settle_outbox_event(
+    outbox: &mut Option<Outbox>,
+    pending_send: &mut Option<PendingSend>,
+    event: &SessionEvent,
+    user_block_text: Option<&str>,
+) {
+    let Some(box_state) = outbox.as_mut() else {
+        return;
+    };
+    if !matches!(
+        box_state.state,
+        DeliveryState::Sending | DeliveryState::Accepted | DeliveryState::Uncertain
+    ) {
+        return;
+    }
+    match event {
+        SessionEvent::TurnStarted { input_id, .. } => {
+            let matched = match (input_id.as_ref(), pending_send.as_ref()) {
+                (Some(ev_id), Some(pending)) => ev_id == &pending.input_id,
+                (None, _) => true,
+                (Some(_), None) => true,
+            };
+            if matched {
+                let was_accepted = box_state.state == DeliveryState::Accepted;
+                box_state.state = DeliveryState::Succeeded;
+                box_state.detail.clear();
+                if was_accepted {
+                    *pending_send = None;
+                }
+            }
+        }
+        SessionEvent::TimelineAppended { block, .. } if block.kind == BlockKind::User => {
+            if let (Some(text), Some(pending)) = (user_block_text, pending_send.as_ref())
+                && text.trim() == pending.text.trim()
+            {
+                let was_accepted = box_state.state == DeliveryState::Accepted;
+                box_state.state = DeliveryState::Succeeded;
+                box_state.detail.clear();
+                if was_accepted {
+                    *pending_send = None;
+                }
+            }
+        }
+        SessionEvent::TurnFinished { .. } => {
+            box_state.state = DeliveryState::Succeeded;
+            box_state.detail.clear();
+            *pending_send = None;
+        }
+        SessionEvent::PromptBlocked { reason, .. } => {
+            box_state.state = DeliveryState::Rejected;
+            box_state.detail = reason.clone();
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qaqh_core_vocab::{InputId, SessionId, UsageInfo};
+
+    fn sample_pending(id: &str, text: &str) -> PendingSend {
+        PendingSend {
+            input_id: InputId::new(id).expect("valid input id"),
+            text: text.to_string(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn turn_started_confirms_accepted_outbox_and_clears_pending() {
+        let mut outbox = Some(Outbox {
+            command_id: "cmd-1".into(),
+            state: DeliveryState::Accepted,
+            detail: String::new(),
+        });
+        let mut pending = Some(sample_pending("inp-1", "nihao"));
+        let event = SessionEvent::TurnStarted {
+            session_id: SessionId::new("s1").expect("sid"),
+            turn_id: TurnId::new("t1").expect("tid"),
+            input_id: Some(InputId::new("inp-1").expect("inp")),
+            started_at_ms: 1,
+        };
+        settle_outbox_event(&mut outbox, &mut pending, &event, None);
+        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn turn_finished_confirms_stuck_accepted_outbox_even_if_input_id_differs() {
+        let mut outbox = Some(Outbox {
+            command_id: "cmd-1".into(),
+            state: DeliveryState::Accepted,
+            detail: String::new(),
+        });
+        let mut pending = Some(sample_pending("inp-1", "nihao"));
+        let event = SessionEvent::TurnFinished {
+            session_id: SessionId::new("s1").expect("sid"),
+            turn_id: TurnId::new("t1").expect("tid"),
+            terminal: TurnTerminal::Completed,
+            usage: UsageInfo::default(),
+        };
+        settle_outbox_event(&mut outbox, &mut pending, &event, None);
+        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn early_turn_started_before_rpc_ack_keeps_pending_until_ack_clears_composer() {
+        let mut outbox = Some(Outbox::new("cmd-1"));
+        let mut pending = Some(sample_pending("inp-1", "nihao"));
+        let event = SessionEvent::TurnStarted {
+            session_id: SessionId::new("s1").expect("sid"),
+            turn_id: TurnId::new("t1").expect("tid"),
+            input_id: Some(InputId::new("inp-1").expect("inp")),
+            started_at_ms: 1,
+        };
+        settle_outbox_event(&mut outbox, &mut pending, &event, None);
+        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn snapshot_heals_accepted_outbox_when_turn_input_id_is_present() {
+        let mut outbox = Some(Outbox {
+            command_id: "cmd-1".into(),
+            state: DeliveryState::Accepted,
+            detail: String::new(),
+        });
+        let mut pending = Some(sample_pending("inp-1", "nihao"));
+        let turns = vec![TurnSummary {
+            turn_id: TurnId::new("t1").expect("tid"),
+            input_id: Some(InputId::new("inp-1").expect("inp")),
+            ordinal: 1,
+            phase: None,
+            terminal: Some(TurnTerminal::Completed),
+            usage: None,
+            started_at_ms: 10,
+        }];
+        settle_outbox_snapshot(&mut outbox, &mut pending, &turns);
+        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn prompt_blocked_marks_outbox_rejected() {
+        let mut outbox = Some(Outbox {
+            command_id: "cmd-1".into(),
+            state: DeliveryState::Accepted,
+            detail: String::new(),
+        });
+        let mut pending = Some(sample_pending("inp-1", "nihao"));
+        let event = SessionEvent::PromptBlocked {
+            session_id: SessionId::new("s1").expect("sid"),
+            reason: "blocked by hook".into(),
+        };
+        settle_outbox_event(&mut outbox, &mut pending, &event, None);
+        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Rejected));
+        assert_eq!(outbox.as_ref().map(|o| o.detail.as_str()), Some("blocked by hook"));
+    }
+}

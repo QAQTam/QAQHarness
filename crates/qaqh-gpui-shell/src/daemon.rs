@@ -635,12 +635,14 @@ impl DaemonStore {
                 if let Some(store) = store {
                     store.update(cx, |store, cx| {
                         let was_pending = store.outbox.as_ref().is_some_and(|outbox| {
-                            matches!(
-                                outbox.state,
-                                qaqh_gpui_wire::delivery::DeliveryState::Sending
-                                    | qaqh_gpui_wire::delivery::DeliveryState::Uncertain
-                            )
-                        });
+                            outbox.command_id == command_id
+                                && matches!(
+                                    outbox.state,
+                                    qaqh_gpui_wire::delivery::DeliveryState::Sending
+                                        | qaqh_gpui_wire::delivery::DeliveryState::Uncertain
+                                        | qaqh_gpui_wire::delivery::DeliveryState::Succeeded
+                                )
+                        }) && store.pending_send.is_some();
                         let delivered = match &result {
                             Ok(response) => {
                                 qaqh_gpui_wire::delivery::DeliveryState::from_response(response)
@@ -656,7 +658,12 @@ impl DaemonStore {
                         if let Some(outbox) = &mut store.outbox
                             && outbox.command_id == command_id
                         {
-                            outbox.state = delivered;
+                            // 若事件流先于回执抵达并已将 outbox 确认为 Succeeded，绝不能回退为 Accepted。
+                            if !(outbox.state == qaqh_gpui_wire::delivery::DeliveryState::Succeeded
+                                && delivered == qaqh_gpui_wire::delivery::DeliveryState::Accepted)
+                            {
+                                outbox.state = delivered;
+                            }
                             if let Err(detail) = &result {
                                 outbox.detail = detail.clone();
                             }
@@ -664,9 +671,18 @@ impl DaemonStore {
                         // 已受理:输入框与附件已交给服务端,清空草稿区(V3 无"查回执")。
                         if was_pending && delivered == qaqh_gpui_wire::delivery::DeliveryState::Accepted
                         {
-                            store.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+                            if let Some(pending) = &store.pending_send
+                                && store.composer.read(cx).value().trim() == pending.text.trim()
+                            {
+                                store.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+                            }
                             store.images.clear();
                             store.attachments.clear();
+                            if store.outbox.as_ref().is_some_and(|outbox| {
+                                outbox.state == qaqh_gpui_wire::delivery::DeliveryState::Succeeded
+                            }) {
+                                store.pending_send = None;
+                            }
                         }
                         if delivered == qaqh_gpui_wire::delivery::DeliveryState::Rejected {
                             store.operation_error = failure.clone();
@@ -876,7 +892,11 @@ impl DaemonStore {
                         return;
                     }
                     let previous_seq = store.seq;
+                    let prev_outbox_state = store.outbox.as_ref().map(|o| o.state);
                     qaqh_gpui_session::reducer::apply_frame(store, frame, cx);
+                    if store.outbox.as_ref().map(|o| o.state) != prev_outbox_state {
+                        let _ = store.persist_draft(cx);
+                    }
                     if store.seq > previous_seq
                         && let Some(event) = live_patch_event
                     {
@@ -953,6 +973,7 @@ impl DaemonStore {
                     return;
                 };
                 store.update(cx, |store, cx| {
+                    let prev_outbox_state = store.outbox.as_ref().map(|o| o.state);
                     qaqh_gpui_session::reducer::apply_snapshot(store, *snapshot);
                     qaqh_gpui_wire::diagnostics::record(
                         "snapshot",
@@ -963,6 +984,9 @@ impl DaemonStore {
                     store.snapshot_pending = false;
                     for frame in std::mem::take(&mut store.buffered_frames) {
                         qaqh_gpui_session::reducer::apply_frame(store, frame, cx);
+                    }
+                    if store.outbox.as_ref().map(|o| o.state) != prev_outbox_state {
+                        let _ = store.persist_draft(cx);
                     }
                     qaqh_gpui_session::reducer::sync_handoff_after_snapshot(store, cx);
                     if let Some(text) = store.pending_first_message.take() {

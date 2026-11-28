@@ -35,7 +35,7 @@ use qaqh_gpui_kit::kit::{
 };
 use qaqh_gpui_kit::motion::{
     accordion_reveal, bottom_fade_mask, effective_motion, live_dot, presence_overlay,
-    shimmer_label, spring_chevron, top_fade_mask,
+    shimmer_label, spring_chevron, spring_f32, spring_panel_policy, top_fade_mask,
 };
 use qaqh_gpui_kit::primitives::action_button;
 use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
@@ -267,20 +267,28 @@ fn todo_status_label(status: &str, t: &Palette) -> (&'static str, Hsla) {
     }
 }
 
-/// 内联悬挂于消息区右上角的圆角 Todo 卡片:
-/// - 与可滚动消息列表并列定位(`absolute`),上下翻动消息区不影响此卡片;
-/// - 右边距预留 18px 避让最右侧滚动条;
+const TODO_CARD_WIDTH_PX: f32 = 288.0;
+const TODO_SCROLLBAR_GUTTER_PX: f32 = 16.0;
+const TODO_DRAWER_FULL_WIDTH_PX: f32 = TODO_CARD_WIDTH_PX + TODO_SCROLLBAR_GUTTER_PX;
+const TODO_DOCK_MIN_VIEWPORT_PX: f32 = 860.0;
+
+struct TodoDrawerLayout {
+    docked: Option<Div>,
+    floating: Option<AnyElement>,
+    push_width: f32,
+}
+
+/// 构造任务清单卡片主体(同时供右侧推挤槽与窄屏悬浮回退复用):
 /// - 每条 Todo 严格单行省略号截断,鼠标悬停弹出自动换行完整标签;
 /// - 顶部「任务」按钮与卡片右上角 × 均可随时收起/展开。
-fn todo_floating_card(
+fn todo_card_panel(
     store: &SessionStore,
+    list_max_h: f32,
+    elevated: bool,
     cx: &mut Context<SessionStore>,
     t: &Palette,
-) -> Option<AnyElement> {
-    if !store.todo_card_open || store.todos.is_empty() {
-        return None;
-    }
-    let total = store.todos.len();
+) -> gpui_kit::Stateful<Div> {
+    let total = store.todos.len().max(1);
     let done = store
         .todos
         .iter()
@@ -367,7 +375,9 @@ fn todo_floating_card(
 
     let mut list = div()
         .id("floating-todo-list")
-        .max_h(px(220.))
+        .flex_initial()
+        .min_h_0()
+        .max_h(px(list_max_h))
         .overflow_y_scroll()
         .p_1p5()
         .flex()
@@ -433,26 +443,107 @@ fn todo_floating_card(
         );
     }
 
-    Some(
+    div()
+        .id("floating-todo-card")
+        .rounded(px(RADIUS_CARD))
+        .bg(t.card)
+        .border_1()
+        .border_color(if elevated { t.border } else { t.border_subtle })
+        .shadow(if elevated {
+            shadow_popover(t)
+        } else {
+            shadow_card(t)
+        })
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(list)
+}
+
+/// 采样任务卡片布局:宽屏且无右侧分屏抽屉时作为时间线内右侧弹簧推挤槽,
+/// 把消息列与底部输入区一并推向左方,同时把外层时间线滚动条锚定在最右缘;
+/// 窄屏或与 code/terminal 分屏共存时自动退回右上角悬浮浮层。
+fn sample_todo_drawer(
+    store: &SessionStore,
+    window: &mut Window,
+    cx: &mut Context<SessionStore>,
+    t: &Palette,
+) -> TodoDrawerLayout {
+    let want_open = store.todo_card_open && !store.todos.is_empty();
+    let split_drawer_open = store.code_panel.is_open()
+        || (store.terminal_panel.open && !store.terminal_panel.modal_visible());
+    let dock_mode =
+        !split_drawer_open && f32::from(window.viewport_size().width) >= TODO_DOCK_MIN_VIEWPORT_PX;
+    let target_width = if want_open && dock_mode {
+        TODO_DRAWER_FULL_WIDTH_PX
+    } else {
+        0.0
+    };
+    let animated_width = spring_f32(
+        SharedString::from(format!("todo-drawer-{}", store.session_id)),
+        target_width,
+        spring_panel_policy(),
+        window,
+        cx,
+    )
+    .max(0.0);
+
+    let docked = (animated_width > 0.5).then(|| {
+        let ratio = (animated_width / TODO_DRAWER_FULL_WIDTH_PX).clamp(0.0, 1.0);
+        let slide_shift = if effective_motion(cx) == MotionLevel::Full {
+            (1.0 - ratio) * 16.0
+        } else {
+            0.0
+        };
+        let card = (!store.todos.is_empty()).then(|| {
+            todo_card_panel(store, 320.0, false, cx, t)
+                .w(px(TODO_CARD_WIDTH_PX))
+                .max_h_full()
+        });
         div()
-            .id("floating-todo-card")
+            .h_full()
+            .min_h_0()
+            .w(px(animated_width))
+            .opacity(ratio)
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(TODO_DRAWER_FULL_WIDTH_PX))
+                    .h_full()
+                    .min_h_0()
+                    .pt(px(12.))
+                    .pb(px(12.))
+                    .pl(px(slide_shift))
+                    .pr(px(TODO_SCROLLBAR_GUTTER_PX))
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .children(card),
+            )
+    });
+
+    let floating = (want_open && !dock_mode).then(|| {
+        todo_card_panel(store, 220.0, true, cx, t)
             .occlude()
             .absolute()
             .top(px(12.))
-            .right(px(18.))
-            .w(px(288.))
-            .rounded(px(RADIUS_CARD))
-            .bg(t.card)
-            .border_1()
-            .border_color(t.border)
-            .shadow(shadow_popover(t))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(list)
-            .into_any_element(),
-    )
+            .right(px(TODO_SCROLLBAR_GUTTER_PX))
+            .w(px(TODO_CARD_WIDTH_PX))
+            .into_any_element()
+    });
+
+    let push_width = if docked.is_some() {
+        animated_width
+    } else {
+        0.0
+    };
+    TodoDrawerLayout {
+        docked,
+        floating,
+        push_width,
+    }
 }
 
 /// 大内容未到货时的占位(blob 帧到达后重渲染)。
@@ -2202,15 +2293,13 @@ fn render_arg_stream_item(
         return tool_status_line(tool_name, title, ToolCallStatus::Pending, t).into_any_element();
     }
     let mut title = format!("正在准备 {tool_name}");
-    if let Some((added, removed)) = lines {
-        title.push_str(&format!("  +{added} −{removed}"));
-    }
     if !target_files.is_empty() {
         title.push_str(&format!("  · {}", target_files.join(", ")));
     }
     if *args_complete {
         title.push_str("  · 参数已就绪");
     }
+    let delta = lines.map(|(added, removed)| (added as usize, removed as usize));
     let parsed_args = (*args_complete)
         .then(|| serde_json::from_str::<serde_json::Value>(text).ok())
         .flatten();
@@ -2234,7 +2323,7 @@ fn render_arg_stream_item(
                 stream_shell,
             ),
             title,
-            None,
+            delta,
             animate_motion,
             t,
         ))
@@ -3950,12 +4039,43 @@ impl Render for SessionStore {
         .min_h_0()
         .w_full();
 
-        let timeline = div()
-            .id("timeline-panel")
+        let todo_drawer = sample_todo_drawer(self, window, cx, &t);
+        let todo_push_width = todo_drawer.push_width;
+
+        let timeline_body = div()
             .relative()
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(timeline_list_el)
+            .child(
+                bottom_fade_mask(t.stage, 20.)
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0(),
+            )
+            .children(crate::turn_rail::render(
+                self,
+                &display_items,
+                &t,
+                window,
+                cx,
+            ))
+            .children(scroll_to_latest_button(self, &t, window, cx))
+            .children(todo_drawer.floating);
+
+        let timeline = div()
+            .id("timeline-panel")
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_hidden()
             .on_mouse_move(cx.listener(|store, event: &MouseMoveEvent, _, cx| {
@@ -3981,24 +4101,9 @@ impl Render for SessionStore {
                     cx.notify();
                 }
             }))
-            .vertical_scrollbar(&self.timeline_list)
-            .child(timeline_list_el)
-            .child(
-                bottom_fade_mask(t.stage, 20.)
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0(),
-            )
-            .children(todo_floating_card(self, cx, &t))
-            .children(crate::turn_rail::render(
-                self,
-                &display_items,
-                &t,
-                window,
-                cx,
-            ))
-            .children(scroll_to_latest_button(self, &t, window, cx));
+            .child(timeline_body)
+            .children(todo_drawer.docked)
+            .vertical_scrollbar(&self.timeline_list);
 
         let mut pending_interactions = Vec::new();
         for interaction in self.interactions.clone().iter() {
@@ -4115,6 +4220,17 @@ impl Render for SessionStore {
 
         let composer = crate::composer::render(self, cx, &t);
 
+        let bottom_dock = div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .pr(px(todo_push_width))
+            .children(provider_retry_banner(self, &t))
+            .children(crate::code_panel::review_button(self, &t, cx))
+            .children(interactions_box)
+            .child(composer);
+
         let conversation = qaqh_gpui_kit::kit::stage_surface(&t)
             .flex_1()
             .min_w_0()
@@ -4123,10 +4239,7 @@ impl Render for SessionStore {
             .flex_col()
             .children(crate::controls::search(self, cx))
             .child(timeline)
-            .children(provider_retry_banner(self, &t))
-            .children(crate::code_panel::review_button(self, &t, cx))
-            .children(interactions_box)
-            .child(composer);
+            .child(bottom_dock);
 
         div()
             .relative()

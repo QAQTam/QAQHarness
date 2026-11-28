@@ -265,12 +265,16 @@ pub fn run(
     qaqh_client::runtime_handle().block_on(serve(to_ui, requests, client_instance_id));
 }
 
-async fn connect(launch_if_missing: bool) -> Result<(u64, V3Client<YamuxTransport>), String> {
+async fn connect(
+    launch_if_missing: bool,
+    client_instance_id: &str,
+) -> Result<(u64, V3Client<YamuxTransport>), String> {
     let root = data_root();
     let channel = channel();
     let generation = next_generation();
-    let instance = format!("qaqh-gpui-{}-{generation}", std::process::id());
-    let client = V3Client::connect_local(&root, None, &channel, &instance, launch_if_missing)
+    // 实例标识由宿主注入(贯穿重连全程),不再按连接代数临时生成——
+    // daemon 侧的在线面板/附着记录才能把同一窗口的重连归并为同一实例。
+    let client = V3Client::connect_local(&root, None, &channel, client_instance_id, launch_if_missing)
         .await
         .map_err(|error| format!("V3 连接失败：{error}"))?;
     Ok((generation, client))
@@ -286,8 +290,9 @@ async fn call(
 async fn establish(
     to_ui: &UnboundedSender<BridgeMsg>,
     blob_task: &mut Option<tokio::task::JoinHandle<()>>,
+    client_instance_id: &str,
 ) -> Result<(u64, V3Client<YamuxTransport>), String> {
-    let (generation, mut client) = connect(true).await?;
+    let (generation, mut client) = connect(true, client_instance_id).await?;
     let (server_instance_id, build_id, protocol_rev) = match client.server_hello() {
         qaqh_ringing_v3::ServerHello::Accepted {
             server_instance_id,
@@ -320,7 +325,7 @@ async fn establish(
 async fn serve(
     to_ui: UnboundedSender<BridgeMsg>,
     mut requests: UnboundedReceiver<BridgeRequest>,
-    _client_instance_id: String,
+    client_instance_id: String,
 ) {
     let mut client: Option<V3Client<YamuxTransport>> = None;
     let mut conn_gen = 0u64;
@@ -381,7 +386,7 @@ async fn serve(
                     }
                     None => {
                         let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Connecting));
-                        match establish(&to_ui, &mut blob_task).await {
+                        match establish(&to_ui, &mut blob_task, &client_instance_id).await {
                             Ok((generation, active)) => {
                                 conn_gen = generation;
                                 failures = 0;
@@ -413,7 +418,8 @@ async fn serve(
 /// `--probe`：无 GUI 连通性验证。
 pub fn probe() {
     qaqh_client::runtime_handle().block_on(async {
-        let (_, client) = match connect(false).await {
+        let instance = format!("qaqh-gpui-probe-{}", std::process::id());
+        let (_, client) = match connect(false, &instance).await {
             Ok(connected) => connected,
             Err(error) => {
                 println!("qaqh-gpui: {error}");
