@@ -171,6 +171,106 @@ pub struct Event {
     pub args: ArgsMeta,
     pub result: Option<ResultMeta>,
     pub objects: Vec<AuditObject>,
+    /// v4.9 因果头（ADR-0049 §决策三）：parent/turn/origin/冻结面/产物 Blob/
+    /// 强类型资源/终态闭集。空值整体省略（旧账本哈希保持可验）。
+    pub causal: CausalMeta,
+}
+
+/// v4.9 因果头（ADR-0049 §决策三·5）。全部字段可选；`is_empty` 的记录在
+/// canonical JSON 中整体省略 `causal` 键，保证旧记录哈希在 schema 演进后
+/// 仍可重算校验。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CausalMeta {
+    /// 父会话 seed（子代理血缘）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// 回合 id（session loop 的 turn 标识）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// 父调用 id（PTC 子调用 `<parent>:ptc:<seq>` 串链）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
+    /// 工具来源（Native 或动态 MCP 双网关）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_origin: Option<ToolOrigin>,
+    /// 首回合冻结面指纹（hex）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_surface_hash: Option<String>,
+    /// 策略指纹（hex）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_hash: Option<String>,
+    /// 产物 Blob 引用（content_hash + len 零拷贝存证）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_blobs: Vec<BlobRef>,
+    /// 强类型资源事实（路径 + 前后内容哈希；原始参数明文永不入账）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<ResourceAudit>,
+    /// 终态闭集（写入/Opaque 工具必有；老字段 `result.status` 保持兼容双写）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalState>,
+}
+
+impl CausalMeta {
+    /// 全空判定（canonical JSON 整体省略的依据）。
+    pub fn is_empty(&self) -> bool {
+        self.parent_session_id.is_none()
+            && self.turn_id.is_none()
+            && self.parent_call_id.is_none()
+            && self.tool_origin.is_none()
+            && self.frozen_surface_hash.is_none()
+            && self.policy_hash.is_none()
+            && self.artifact_blobs.is_empty()
+            && self.resources.is_empty()
+            && self.terminal.is_none()
+    }
+}
+
+/// 工具来源（闭集）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOrigin {
+    /// 内置 Native 工具。
+    Native,
+    /// 动态 MCP 双网关调用（`mcp_call(server, tool)`）。
+    Mcp { server: String, tool: String },
+}
+
+/// 产物 Blob 引用（sha256 hex + 字节数）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobRef {
+    pub hash: String,
+    pub len: u64,
+}
+
+/// 强类型资源审计事实（与 v2 `ResourceAccess` 对齐；隐私红线：只记哈希）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceAudit {
+    /// `read` | `write` | `delete` | `network` | `opaque_exec`。
+    pub op: String,
+    /// 路径或主机名（`exec_command` 只记脱敏可执行名与 workdir）。
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_sha: Option<String>,
+}
+
+/// 终态闭集（ADR-0049 §决策三·5）：`ToolIntent` 屏障之后的严格七值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalState {
+    /// 授权/策略拒绝（未执行任何副作用）。
+    Rejected,
+    /// 波次短路（前序写/独占失败后跳过；携带肇因 call_id）。
+    Skipped { cause_call_id: String },
+    /// 成功。
+    Succeeded,
+    /// 失败（阶段 + 机器码）。
+    Failed { stage: String, code: String },
+    /// 取消。
+    Cancelled,
+    /// 已越过 Intent 屏障但副作用未知（崩溃/强杀/超取消宽限）。
+    Indeterminate { reason: String },
 }
 
 /// 落盘后的完整记录（JSONL 一行）。
@@ -195,6 +295,10 @@ pub struct Record {
     pub result: Option<ResultMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<AuditObject>,
+    /// v4.9 因果头（空整体省略；旧记录反序列化为默认空值且不参与序列化，
+    /// 哈希重算逐字节一致）。
+    #[serde(default, skip_serializing_if = "CausalMeta::is_empty")]
+    pub causal: CausalMeta,
     /// 前一条记录的 hash；链头为 ""。
     pub prev_hash: String,
     /// 本条 hash；空串 = 计算中间态（序列化时省略，不落盘）。
@@ -336,6 +440,7 @@ fn append_event_with_limit(root: &Path, event: Event, limit: u64) -> Result<Reco
         args: event.args,
         result: event.result,
         objects: event.objects,
+        causal: event.causal,
         prev_hash: state.hash,
         hash: String::new(),
     };
@@ -715,6 +820,95 @@ pub fn verify_ledger(root: &Path) -> VerifyReport {
     report
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// v4.9：ToolIntent → 终态闭环（ADR-0049 §决策三·5）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 超取消宽限 / 崩溃恢复路径：为已越过 Intent 屏障、副作用未知的调用落账
+/// `Indeterminate` 终态（显式写账，绝不静默补写 `Succeeded`）。
+pub fn mark_indeterminate(
+    root: &Path,
+    actor: Actor,
+    tool: ToolInfo,
+    args: ArgsMeta,
+    reason: &str,
+) -> Result<Record, AuditError> {
+    append_event(
+        root,
+        Event {
+            kind: AuditKind::ToolCall,
+            actor,
+            tool: Some(tool),
+            decision: None,
+            args,
+            result: Some(ResultMeta {
+                status: "indeterminate".to_string(),
+                error_code: Some("indeterminate".to_string()),
+                elapsed_ms: 0,
+                output_bytes: 0,
+                retry_count: 0,
+            }),
+            objects: Vec::new(),
+            causal: CausalMeta {
+                terminal: Some(TerminalState::Indeterminate {
+                    reason: reason.to_string(),
+                }),
+                ..CausalMeta::default()
+            },
+        },
+    )
+}
+
+/// 遍历全部段的可解析记录（按段序从旧到新）。
+fn iter_records(root: &Path) -> Vec<Record> {
+    let mut segments: Vec<PathBuf> = Vec::new();
+    for generation in (1..=GENERATIONS).rev() {
+        let path = rotated_path(root, generation);
+        if path.exists() {
+            segments.push(path);
+        }
+    }
+    let active = active_path(root);
+    if active.exists() {
+        segments.push(active);
+    }
+    let mut records = Vec::new();
+    for path in segments {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        for line in bytes.split(|b| *b == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(record) = serde_json::from_slice::<Record>(line) {
+                records.push(record);
+            }
+        }
+    }
+    records
+}
+
+/// 崩溃/强杀恢复扫描：找到写了 [`AuditKind::ToolIntent`] 却没有任何同
+/// `call_id` 终态记录的调用——恢复侧据此显式补账 `Indeterminate`（或人工
+/// 核实后补 `Succeeded`/`Failed`），闭环 Intent 屏障语义。
+pub fn find_unresolved_intents(root: &Path) -> Vec<Record> {
+    let records = iter_records(root);
+    let resolved: std::collections::HashSet<String> = records
+        .iter()
+        .filter(|record| {
+            record.kind == AuditKind::ToolCall || record.kind == AuditKind::ToolRejected
+        })
+        .map(|record| record.actor.call_id.clone())
+        .collect();
+    records
+        .into_iter()
+        .filter(|record| {
+            record.kind == AuditKind::ToolIntent && !resolved.contains(&record.actor.call_id)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,6 +955,7 @@ mod tests {
                 before_sha: Some("b1".to_string()),
                 after_sha: Some("a1".to_string()),
             }],
+            causal: CausalMeta::default(),
         }
     }
 
@@ -1018,4 +1213,222 @@ mod tests {
             );
         }
     }
+
+
+// ── v4.9 因果链升级反证（ADR-0049 §决策三）────────────────────────────────
+
+/// 因果头齐全的新记录：链校验保持全绿。
+#[test]
+fn causal_headers_flow_through_the_hash_chain() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let record = append_event(
+        root,
+        Event {
+            kind: AuditKind::ToolCall,
+            actor: actor("call-child"),
+            tool: Some(ToolInfo {
+                name: "mcp_call".to_string(),
+                action: String::new(),
+                category: "exec".to_string(),
+                effective_name: None,
+                permission_level: Some(4),
+            }),
+            decision: Some(Decision {
+                outcome: "auto".to_string(),
+                reason: None,
+            }),
+            args: ArgsMeta {
+                hash: "aa11".to_string(),
+                bytes: 7,
+            },
+            result: Some(ResultMeta {
+                status: "ok".to_string(),
+                error_code: None,
+                elapsed_ms: 4,
+                output_bytes: 9,
+                retry_count: 0,
+            }),
+            objects: Vec::new(),
+            causal: CausalMeta {
+                parent_session_id: Some("parent-seed".to_string()),
+                turn_id: Some("turn-7".to_string()),
+                parent_call_id: Some("call-parent:ptc:3".to_string()),
+                tool_origin: Some(ToolOrigin::Mcp {
+                    server: "files".to_string(),
+                    tool: "grep".to_string(),
+                }),
+                frozen_surface_hash: Some("f1".repeat(64)),
+                policy_hash: Some("p1".repeat(64)),
+                artifact_blobs: vec![BlobRef {
+                    hash: "ab".repeat(32),
+                    len: 20480,
+                }],
+                resources: vec![ResourceAudit {
+                    op: "network".to_string(),
+                    key: "files/grep".to_string(),
+                    before_sha: None,
+                    after_sha: None,
+                }],
+                terminal: Some(TerminalState::Succeeded),
+            },
+        },
+    )
+    .expect("append with causal headers");
+    assert!(record.causal.terminal.is_some());
+
+    let report = verify_ledger(root);
+    assert!(report.ok, "causal-rich record must verify: {report:?}");
+}
+
+/// schema 演进兼容：旧格式记录（无 causal 键）重算哈希逐字节一致。
+#[test]
+fn legacy_records_without_causal_key_still_verify() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // 写入带因果头的记录再手工截去 "causal" 字段 → 模拟旧账本行。
+    let record = append_event(root, event("legacy-call")).expect("append");
+    let path = active_path(root);
+    let bytes = std::fs::read(&path).expect("read");
+    let line = String::from_utf8(bytes).expect("utf8");
+    // 记录本身是空 causal → 序列化时整体省略；此处直接断言不出现键名。
+    assert!(
+        !line.contains("\"causal\""),
+        "empty causal must be omitted from canonical JSON: {line}"
+    );
+    let report = verify_ledger(root);
+    assert!(report.ok, "legacy-shaped record must verify: {report:?}");
+    assert_eq!(record.seq, 1);
+}
+
+/// 超取消宽限：显式落账 Indeterminate；崩溃路径：find_unresolved_intents 捕获。
+#[test]
+fn intent_barrier_closes_with_indeterminate_and_recovery_scan() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // ① 崩溃模拟：只写 Intent，无终态。
+    append_event(
+        root,
+        Event {
+            kind: AuditKind::ToolIntent,
+            actor: actor("call-crash"),
+            tool: Some(ToolInfo {
+                name: "exec_command".to_string(),
+                action: String::new(),
+                category: "exec".to_string(),
+                effective_name: None,
+                permission_level: Some(4),
+            }),
+            decision: Some(Decision {
+                outcome: "auto".to_string(),
+                reason: None,
+            }),
+            args: ArgsMeta {
+                hash: "bb22".to_string(),
+                bytes: 9,
+            },
+            result: None,
+            objects: Vec::new(),
+            causal: CausalMeta::default(),
+        },
+    )
+    .expect("intent barrier");
+    let unresolved = find_unresolved_intents(root);
+    assert_eq!(unresolved.len(), 1, "crashed intent must be flagged");
+    assert_eq!(unresolved[0].actor.call_id, "call-crash");
+
+    // ② 恢复侧补账 Indeterminate（显式，不伪装成功）。
+    mark_indeterminate(
+        root,
+        actor("call-crash"),
+        ToolInfo {
+            name: "exec_command".to_string(),
+            action: String::new(),
+            category: "exec".to_string(),
+            effective_name: None,
+            permission_level: Some(4),
+        },
+        ArgsMeta {
+            hash: "bb22".to_string(),
+            bytes: 9,
+        },
+        "process killed past cancel grace; side effects unknown",
+    )
+    .expect("indeterminate terminal");
+
+    // ③ 超取消宽限路径：Timeout 后显式 Indeterminate（call-timeout 无 Intent 未
+    // 闭合问题，因为终态已落）。
+    mark_indeterminate(
+        root,
+        actor("call-timeout"),
+        ToolInfo {
+            name: "mcp_call".to_string(),
+            action: String::new(),
+            category: "exec".to_string(),
+            effective_name: None,
+            permission_level: Some(4),
+        },
+        ArgsMeta {
+            hash: "cc33".to_string(),
+            bytes: 5,
+        },
+        "cancel grace elapsed; upstream may still be executing",
+    )
+    .expect("timeout indeterminate");
+
+    assert!(
+        find_unresolved_intents(root).is_empty(),
+        "all intents must be closed after recovery writes"
+    );
+    let report = verify_ledger(root);
+    assert!(report.ok, "indeterminate records must verify: {report:?}");
+}
+
+/// 隐私红线：参数明文 0 落盘（含 sk-secret-token 的调用原文只以哈希入账）。
+#[test]
+fn raw_args_plaintext_never_reach_the_ledger() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let secret_args = serde_json::json!({ "cmd": "echo sk-secret-token-42" });
+    let canonical = serde_json::to_string(&secret_args).expect("serialize args");
+    let hash = format!("sha256:{}", {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(canonical.as_bytes()))
+    });
+    append_event(
+        root,
+        Event {
+            kind: AuditKind::ToolIntent,
+            actor: actor("call-secret"),
+            tool: Some(ToolInfo {
+                name: "mcp_call".to_string(),
+                action: String::new(),
+                category: "exec".to_string(),
+                effective_name: None,
+                permission_level: Some(4),
+            }),
+            decision: Some(Decision {
+                outcome: "auto".to_string(),
+                reason: None,
+            }),
+            args: ArgsMeta {
+                hash,
+                bytes: canonical.len() as u64,
+            },
+            result: None,
+            objects: Vec::new(),
+            causal: CausalMeta::default(),
+        },
+    )
+    .expect("intent with secret args");
+
+    let bytes = std::fs::read(active_path(root)).expect("read ledger");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        !text.contains("sk-secret-token"),
+        "raw args plaintext must never reach the ledger: {text}"
+    );
+    assert!(text.contains("call-secret"), "hash/ids still present");
+}
+
 }

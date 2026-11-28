@@ -258,6 +258,10 @@ pub fn execute_authorized_with_context(
             decision_reason: None,
             sandbox: is_subagent_sandbox,
             objects,
+            causal: crate::audit::v2::CausalMeta {
+                tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
+                ..Default::default()
+            },
         };
         if let Err(error) = crate::audit::append_audit_intent(&intent) {
             log::error!("audit: intent barrier failed for {name}: {error}");
@@ -361,6 +365,8 @@ pub fn execute_authorized_with_context(
             after_sha: file_runtime.last_hash(path),
         })
         .collect();
+    let audit_status = crate::audit::status_str(canonical.status);
+    let terminal = terminal_from_status(audit_status, error_code.as_deref());
     let audit_entry = crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -368,7 +374,7 @@ pub fn execute_authorized_with_context(
         action: String::new(),
         args_hash: crate::audit::hash_args(&args),
         args_bytes: crate::audit::args_size(&args),
-        status: crate::audit::status_str(canonical.status).to_string(),
+        status: audit_status.to_string(),
         elapsed_ms: report.meta.elapsed_ms,
         kind: crate::audit::v2::AuditKind::ToolCall,
         session: session_id,
@@ -383,6 +389,11 @@ pub fn execute_authorized_with_context(
         decision_reason: None,
         sandbox: is_subagent_sandbox,
         objects,
+        causal: crate::audit::v2::CausalMeta {
+            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
+            terminal,
+            ..Default::default()
+        },
     };
     let result = ToolExecResult {
         content: report.content,
@@ -609,6 +620,11 @@ fn audit_rejected(
         decision_reason: reason.map(|text| text.chars().take(512).collect::<String>()),
         sandbox,
         objects: Vec::new(),
+        causal: crate::audit::v2::CausalMeta {
+            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
+            terminal: Some(crate::audit::v2::TerminalState::Rejected),
+            ..Default::default()
+        },
     };
     if let Err(e) = crate::audit::append_audit(&entry) {
         log::error!(
@@ -1556,5 +1572,19 @@ mod tests {
             0,
             "handler must never be reached"
         );
+    }
+}
+
+/// v4.9 终态闭集投影：由既有 status 词汇 + 错误码派生（兼容双写期）。
+fn terminal_from_status(status: &str, error_code: Option<&str>) -> Option<crate::audit::v2::TerminalState> {
+    match status {
+        "ok" | "backgrounded" => Some(crate::audit::v2::TerminalState::Succeeded),
+        "cancelled" => Some(crate::audit::v2::TerminalState::Cancelled),
+        "error" => Some(crate::audit::v2::TerminalState::Failed {
+            stage: "execution".to_string(),
+            code: error_code.unwrap_or("unknown").to_string(),
+        }),
+        // `pending`（intent 屏障）与 `partial`（后台化中间态）不进终态闭集。
+        _ => None,
     }
 }
