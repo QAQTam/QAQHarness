@@ -146,7 +146,6 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
             device_id: "test-device".into(),
             scope: Scope::Device,
             client_instance_id: "test-instance".into(),
-            client_kind: ClientKind::Mobile,
             revoked: revoked_rx,
         }),
         blob_pushes,

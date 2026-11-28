@@ -2,7 +2,6 @@
 //! 安装投影（qaqh / codex 双目标）→ 注销。覆盖 CLI/HTTP 将调用的全部库路径。
 
 use qaqh_marketplace::installer::{self, HostTarget};
-use qaqh_marketplace::manifest;
 use qaqh_marketplace::registry;
 
 /// 造 fixture 市场：`.agents/plugins/marketplace.json` + 两个插件

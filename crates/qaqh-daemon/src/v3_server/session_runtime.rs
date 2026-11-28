@@ -124,11 +124,6 @@ impl SessionRuntime {
         lock(&self.timeline).epoch
     }
 
-    /// 标题（`Rename` 后可见）。
-    pub(crate) fn title(&self) -> Option<String> {
-        lock(&self.title).clone()
-    }
-
     /// 改名。
     pub(crate) fn rename(&self, title: impl Into<String>) {
         *lock(&self.title) = Some(title.into());

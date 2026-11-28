@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::task_types::{TaskArtifact, TaskCreated, TaskId, TaskState, TeamActor, TeamId};
 use crate::fact::{
-    AgentPath, ContentRef, InterAgentActor, InterAgentDelivery, MessageId, SessionId,
+    AgentPath, InterAgentActor, InterAgentDelivery, MessageId, SessionId,
 };
 
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]

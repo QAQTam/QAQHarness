@@ -11,8 +11,9 @@ description = "QAQ-Harness LLM API gateway — HTTP streaming, message conversio
 native-tool-plan = ["qaqh-tool-core/native-tool-plan"]
 
 [dependencies]
-qaqh-types = { path = "../qaqh-types" }
+# native-tool-plan feature 转发所需(optional 转发:feature 关时不进依赖图生效面)。
 qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-types = { path = "../qaqh-types" }
 mutil-ai = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,7 +26,6 @@ reqwest = { version = "0.13.4", default-features = false }
 futures = "0.3"
 anyhow = "1"
 log = "0.4"
-unicode-normalization = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

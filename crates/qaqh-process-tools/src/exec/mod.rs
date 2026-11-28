@@ -25,8 +25,6 @@ pub mod uutils;
 #[cfg(windows)]
 pub(crate) mod sbx_bypass;
 
-#[cfg(test)]
-pub(crate) use register::register;
 pub use shell::{bootstrap, register_shell, user_shell_argv};
 
 #[cfg(test)]

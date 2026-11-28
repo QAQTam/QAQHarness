@@ -1395,7 +1395,7 @@ mod tests {
     fn task_readiness_requires_open_and_all_deps_terminal() {
         let done = board_task("dep-1", "completed", &[], &[]);
         let wip = board_task("dep-2", "claimed", &[], &[]);
-        let missing = board_task("dep-3", "open", &[], &[]);
+        let _missing = board_task("dep-3", "open", &[], &[]);
         let index = std::collections::HashMap::from([
             ("dep-1".to_string(), &done),
             ("dep-2".to_string(), &wip),
