@@ -134,16 +134,6 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
                 },
             )
         }
-        SessionCommand::SessionTurn(_) => {
-            // v4.10 P5-1:sessions 块载荷改存 V3 `BlockView`(payload_json),
-            // `db::view::load_session_turn` 的 contract `SessionTurnSnapshot`
-            // 投影随内核拆分一并退役;重建 contract `TimelineEntry` 属被禁止的
-            // 旧契约投影(spec §2),不在过渡期复活。V2 读口到此显式退役,
-            // 分页读走 V3 `transcript_page`;P5-4 拆除 contract 面时本命令移除。
-            Err(QaqhError::message(
-                "session.turn was retired in v4.10 P5-1 (timeline payloads are V3 BlockView now); use the V3 transcript pagination read path",
-            ))
-        }
         SessionCommand::SkillsListTools(_) => {
             Ok(json!(qaqh_workspace::runtime::process_all_tool_names()))
         }
@@ -337,57 +327,59 @@ fn create_business_row(
         .map_err(|error| format!("create business row for {error_session_id}: {error}"))
 }
 
-/// v3 `ExecSessionSnapshot` → 契约 `ExecSessionView`(v2 `exec_session.list`
-/// 读口的过渡投影;状态词表映射与内核 `db::projection::map_exec_state` 同律,
-/// P5-4 随契约面物理拆除)。
+/// v3 `ExecSessionSnapshot` → 观测面 `ExecSessionView`(`exec_session.list`
+/// 读口;词表见 [`crate::ringing::views`],状态映射与内核
+/// `db::projection::map_exec_state` 同律)。
 fn exec_session_wire_view(
     snapshot: qaqh_ringing_v3::ExecSessionSnapshot,
-) -> qaqh_ringing_contract::ExecSessionView {
-    use qaqh_ringing_contract::state as contract_state;
+) -> crate::ringing::views::ExecSessionView {
+    use crate::ringing::views::{
+        ContentValue, ExecCancelReason, ExecInterruptReason, ExecSessionOutcome, ExecSessionState,
+    };
     use qaqh_ringing_v3::{ExecOutcomeView, ExecSessionStateView};
     let state = match snapshot.state {
-        ExecSessionStateView::Running => contract_state::ExecSessionState::Running,
+        ExecSessionStateView::Running => ExecSessionState::Running,
         // vocab 无 Stopping 中间态(P5-1 快照面已折叠),按 Running 出线。
-        ExecSessionStateView::Stopping { .. } => contract_state::ExecSessionState::Running,
+        ExecSessionStateView::Stopping { .. } => ExecSessionState::Running,
         ExecSessionStateView::Finished { outcome } => {
-            contract_state::ExecSessionState::Finished {
+            ExecSessionState::Finished {
                 outcome: match outcome {
                     ExecOutcomeView::Exited { exit_code } => {
-                        contract_state::ExecSessionOutcome::Exited { exit_code }
+                        ExecSessionOutcome::Exited { exit_code }
                     }
                     ExecOutcomeView::Cancelled { reason, exit_code } => {
-                        contract_state::ExecSessionOutcome::Cancelled {
+                        ExecSessionOutcome::Cancelled {
                             reason: match reason {
                                 qaqh_ringing_v3::ExecCancelReasonView::Interrupt => {
-                                    contract_state::ExecCancelReason::Interrupt
+                                    ExecCancelReason::Interrupt
                                 }
                                 qaqh_ringing_v3::ExecCancelReasonView::Terminate => {
-                                    contract_state::ExecCancelReason::Terminate
+                                    ExecCancelReason::Terminate
                                 }
                                 qaqh_ringing_v3::ExecCancelReasonView::TurnCancel => {
-                                    contract_state::ExecCancelReason::TurnCancel
+                                    ExecCancelReason::TurnCancel
                                 }
                                 qaqh_ringing_v3::ExecCancelReasonView::Shutdown => {
-                                    contract_state::ExecCancelReason::Shutdown
+                                    ExecCancelReason::Shutdown
                                 }
                             },
                             exit_code,
                         }
                     }
                     ExecOutcomeView::TimedOut { exit_code } => {
-                        contract_state::ExecSessionOutcome::TimedOut { exit_code }
+                        ExecSessionOutcome::TimedOut { exit_code }
                     }
                     ExecOutcomeView::Interrupted { reason } => {
-                        contract_state::ExecSessionOutcome::Interrupted {
+                        ExecSessionOutcome::Interrupted {
                             reason: match reason {
                                 qaqh_ringing_v3::ExecInterruptReasonView::DaemonRestart => {
-                                    contract_state::ExecInterruptReason::DaemonRestart
+                                    ExecInterruptReason::DaemonRestart
                                 }
                                 qaqh_ringing_v3::ExecInterruptReasonView::LostExecution => {
-                                    contract_state::ExecInterruptReason::LostExecution
+                                    ExecInterruptReason::LostExecution
                                 }
                                 qaqh_ringing_v3::ExecInterruptReasonView::UpgradeStateUnknown => {
-                                    contract_state::ExecInterruptReason::UpgradeStateUnknown
+                                    ExecInterruptReason::UpgradeStateUnknown
                                 }
                             },
                         }
@@ -398,44 +390,36 @@ fn exec_session_wire_view(
     };
     let output = snapshot.output.map(|content| match content {
         qaqh_core_vocab::ContentRef::Inline { text } => {
-            qaqh_ringing_contract::fact::ContentValue::Inline { text }
+            ContentValue::Inline { text }
         }
         // V3 Windowed 是执行中的有界尾窗;契约面无对应形状,降级为内联预览。
         qaqh_core_vocab::ContentRef::Windowed { preview, .. } => {
-            qaqh_ringing_contract::fact::ContentValue::Inline { text: preview }
+            ContentValue::Inline { text: preview }
         }
         qaqh_core_vocab::ContentRef::Blob { hash, .. } => {
-            qaqh_ringing_contract::fact::ContentValue::Ref {
-                content_ref: qaqh_ringing_contract::fact::ContentRef::new(
-                    qaqh_ringing_contract::fact::ContentHash::new(format!(
-                        "sha256:{}",
-                        hash.to_hex()
-                    )),
+            ContentValue::Ref {
+                content_ref: qaqh_types::execution_contract::SessionContentRef::new(
+                    crate::ringing::views::canonical_hash(&format!("sha256:{}", hash.to_hex()))
+                        .expect("vocab content hash is canonical"),
                 ),
             }
         }
     });
-    qaqh_ringing_contract::ExecSessionView {
-        id: qaqh_ringing_contract::fact::ExecSessionId::new(
+    crate::ringing::views::ExecSessionView {
+        id: qaqh_types::execution_contract::ExecSessionId::new(
             snapshot.exec_session_id.as_str().to_string(),
         ),
-        owner_session_id: qaqh_ringing_contract::fact::SessionId::new(
-            snapshot.owner_session_id.as_str().to_string(),
-        ),
-        origin_turn_id: qaqh_ringing_contract::fact::TurnId::new(
-            snapshot
-                .origin_turn_id
-                .as_ref()
-                .map(|id| id.as_str().to_string())
-                .unwrap_or_default(),
-        ),
-        origin_call_id: qaqh_ringing_contract::fact::ToolCallId::new(
-            snapshot
-                .origin_call_id
-                .as_ref()
-                .map(|id| id.as_str().to_string())
-                .unwrap_or_default(),
-        ),
+        owner_session_id: snapshot.owner_session_id.as_str().to_string(),
+        origin_turn_id: snapshot
+            .origin_turn_id
+            .as_ref()
+            .map(|id| id.as_str().to_string())
+            .unwrap_or_default(),
+        origin_call_id: snapshot
+            .origin_call_id
+            .as_ref()
+            .map(|id| id.as_str().to_string())
+            .unwrap_or_default(),
         state,
         tty: snapshot.tty,
         command: snapshot.command,

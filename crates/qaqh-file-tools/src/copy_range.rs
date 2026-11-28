@@ -497,7 +497,7 @@ fn exec_copy_range_with_ws(
     files: &crate::FileRuntime,
     workspace: &str,
     args: &Value,
-) -> crate::ToolResult {
+) -> crate::support::test_wire::TestToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(
         workspace,
         "copy-range-compat",

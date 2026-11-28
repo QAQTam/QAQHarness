@@ -17,7 +17,6 @@ members = [
     "crates/qaqh-ringing-runtime",
     "crates/qaqh-runtime",
     "crates/qaqh-ringing",
-    "crates/qaqh-ringing-contract",
     "crates/qaqh-ringing-v3",
     "crates/qaqh-v3-transport",
     "crates/qaqh-daemon",

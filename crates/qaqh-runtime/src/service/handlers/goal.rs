@@ -55,14 +55,14 @@ pub(crate) fn goals_config() -> qaqh_config::config::GoalsConfig {
 
 /// 契约命令面的 goal 状态 → vocab 六态(P5-1:DB 权威列改存 vocab;wire 词表
 /// 未变,逐变体搬运)。
-fn status_to_vocab(status: qaqh_ringing_contract::state::GoalStatus) -> GoalStatus {
+fn status_to_vocab(status: qaqh_ringing::GoalStatus) -> GoalStatus {
     match status {
-        qaqh_ringing_contract::state::GoalStatus::Active => GoalStatus::Active,
-        qaqh_ringing_contract::state::GoalStatus::Paused => GoalStatus::Paused,
-        qaqh_ringing_contract::state::GoalStatus::Blocked => GoalStatus::Blocked,
-        qaqh_ringing_contract::state::GoalStatus::UsageLimited => GoalStatus::UsageLimited,
-        qaqh_ringing_contract::state::GoalStatus::BudgetLimited => GoalStatus::BudgetLimited,
-        qaqh_ringing_contract::state::GoalStatus::Complete => GoalStatus::Complete,
+        qaqh_ringing::GoalStatus::Active => GoalStatus::Active,
+        qaqh_ringing::GoalStatus::Paused => GoalStatus::Paused,
+        qaqh_ringing::GoalStatus::Blocked => GoalStatus::Blocked,
+        qaqh_ringing::GoalStatus::UsageLimited => GoalStatus::UsageLimited,
+        qaqh_ringing::GoalStatus::BudgetLimited => GoalStatus::BudgetLimited,
+        qaqh_ringing::GoalStatus::Complete => GoalStatus::Complete,
     }
 }
 
@@ -152,7 +152,7 @@ fn set_goal(
             let outcome = db
                 .write_blocking(move |conn| {
                     if expected.is_none() {
-                        let goal_id = qaqh_ringing_contract::ulid::generate_ulid();
+                        let goal_id = crate::generate_ulid();
                         goals::create_goal(conn, &session, &goal_id, &objective, create_budget)
                             .map(Some)
                     } else {

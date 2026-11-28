@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use qaqh_ringing::{CommandTarget, RingingCommand, RingingWorkerCommandEnvelope};
-use qaqh_ringing_contract::SessionActivityState as ActivityState;
+use crate::ringing::views::SessionActivityState as ActivityState;
 use qaqh_types::SessionMeta;
 use serde_json::Value;
 
@@ -382,7 +382,7 @@ impl QaqhService {
         self.close_session(session_id, causation_id)?;
         let _ = self.write_meta(
             session_id,
-            qaqh_ringing_contract::fact::SessionMetadataPatch {
+            crate::session_meta::SessionMetadataPatch {
                 archived: Some(true),
                 ..Default::default()
             },
@@ -404,7 +404,7 @@ impl QaqhService {
         self.write_title(
             session_id,
             title,
-            qaqh_ringing_contract::fact::TitleSource::User,
+            crate::session_meta::TitleSource::User,
         )
     }
 
@@ -413,7 +413,7 @@ impl QaqhService {
     pub fn unarchive_session(&self, session_id: &str) -> Result<(), String> {
         let _ = self.write_meta(
             session_id,
-            qaqh_ringing_contract::fact::SessionMetadataPatch {
+            crate::session_meta::SessionMetadataPatch {
                 archived: Some(false),
                 ..Default::default()
             },
@@ -556,7 +556,7 @@ impl QaqhService {
     /// 是否有活跃工作。读面是各树活动快照的聚合（纯内存 loop 句柄读，亚毫秒，
     /// 无 Actor 消息往返）；僵尸会话（如 2026-09-02 的 running 冻结）可直接
     /// 从外部探测，不再依赖人肉轮询。
-    pub fn activity_snapshot(&self) -> (bool, Vec<qaqh_ringing_contract::SessionActivity>) {
+    pub fn activity_snapshot(&self) -> (bool, Vec<crate::ringing::views::SessionActivity>) {
         let activities = self.roots().activities();
         let has_active_work = activities.iter().any(|activity| {
             matches!(
@@ -571,7 +571,7 @@ impl QaqhService {
     pub(crate) fn write_meta(
         &self,
         session_id: &str,
-        patch: qaqh_ringing_contract::fact::SessionMetadataPatch,
+        patch: crate::session_meta::SessionMetadataPatch,
     ) -> Result<(), String> {
         crate::session_meta::patch(&self.owners, session_id, patch)
     }
@@ -605,7 +605,7 @@ impl QaqhService {
         {
             return Err("custom tool mode requires at least one tool in custom_tools".into());
         }
-        let mut patch = qaqh_ringing_contract::fact::SessionMetadataPatch::default();
+        let mut patch = crate::session_meta::SessionMetadataPatch::default();
         patch.tool_mode = Some(mode.to_string());
         self.write_meta(session_id, patch)?;
         // v4.10 P5-3：reload 走目标树 RootActor（冻结 RootMsg::ReloadConfig）——
@@ -621,7 +621,7 @@ impl QaqhService {
         &self,
         session_id: &str,
         title: &str,
-        source: qaqh_ringing_contract::fact::TitleSource,
+        source: crate::session_meta::TitleSource,
     ) -> Result<(), String> {
         crate::session_meta::set_title(&self.owners, session_id, title, source)
     }
@@ -756,28 +756,11 @@ impl QaqhService {
         &self,
         owner_session_id: &str,
         id: &qaqh_types::ExecSessionId,
-        reason: qaqh_ringing_contract::state::ExecStopReason,
+        reason: qaqh_core_vocab::ExecStopReason,
     ) -> Result<&'static str, String> {
         let manager = Arc::clone(self.roots().exec_sessions());
-        // v4.10 P5-1:执行会话停止原因改 vocab 封闭枚举;命令面仍给契约枚举。
-        // 契约的 Interrupt/Terminate 都是用户显式停止 → vocab UserStop。
-        let reason = match reason {
-            qaqh_ringing_contract::state::ExecStopReason::Interrupt => {
-                qaqh_core_vocab::ExecStopReason::UserStop
-            }
-            qaqh_ringing_contract::state::ExecStopReason::Terminate => {
-                qaqh_core_vocab::ExecStopReason::UserStop
-            }
-            qaqh_ringing_contract::state::ExecStopReason::TurnCancel => {
-                qaqh_core_vocab::ExecStopReason::TurnCancelled
-            }
-            qaqh_ringing_contract::state::ExecStopReason::Timeout => {
-                qaqh_core_vocab::ExecStopReason::IdleTimeout
-            }
-            qaqh_ringing_contract::state::ExecStopReason::Shutdown => {
-                qaqh_core_vocab::ExecStopReason::Shutdown
-            }
-        };
+        // v4.10 P5-4:执行会话停止原因即 vocab 封闭枚举（原契约枚举入参随契约
+        // 清零拆除;v3 桥 interrupt/terminate 两命令同为用户显式停止 → UserStop）。
         let result = manager.stop(owner_session_id, id, reason);
         if result != qaqh_agent_runtime::ExecSessionStopResult::NotFound {
             return Ok(match result {

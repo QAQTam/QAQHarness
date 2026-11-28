@@ -320,7 +320,7 @@ pub(super) fn exec_apply_patch_in_ws(
     files: &crate::FileRuntime,
     workspace: &str,
     args: &Value,
-) -> crate::ToolResult {
+) -> crate::support::test_wire::TestToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(
         workspace,
         "apply-patch-compat",
@@ -328,21 +328,10 @@ pub(super) fn exec_apply_patch_in_ws(
     );
     let typed: ApplyPatchArgs =
         serde_json::from_value(args.clone()).expect("apply_patch args decode");
-    crate::support::test_wire::wire_of_with_display(
+    crate::support::test_wire::wire_of_with_diff(
         || ApplyPatchTool { files: files.clone() }.execute(&ctx, typed),
         |out| out.model_text.clone(),
-        |out| {
-            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
-                summary: None,
-                diff: Some(diff),
-                files: Vec::new(),
-                lines_added: None,
-                lines_removed: None,
-                header: None,
-                body: None,
-                outcome: None,
-            })
-        },
+        |out| out.diff.clone(),
     )
 }
 
@@ -352,7 +341,7 @@ pub(super) fn exec_apply_patch_in_ws(
 // ─────────────────────────────────────────────────────────────
 
     #[cfg(test)]
-    fn apply_result_in(workspace: &str, patch: &str, dry_run: bool) -> crate::ToolResult {
+    fn apply_result_in(workspace: &str, patch: &str, dry_run: bool) -> crate::support::test_wire::TestToolResult {
         let mut args = serde_json::json!({ "patch": patch });
         if dry_run {
             args["dry_run"] = serde_json::json!(true);
@@ -399,7 +388,7 @@ mod tests {
             }
         }
         let result = exec_apply_patch_in_ws(files, ws, &args);
-        if let Some(err) = &result.error {
+        if let Some(err) = &result.payload.error {
             return serde_json::json!({
                 "status": "error",
                 "code": err.code,
@@ -407,7 +396,7 @@ mod tests {
                 "hint": err.hint,
             });
         }
-        let data = result.data.clone();
+        let data = result.output.clone();
         if data.as_object().is_some_and(|o| !o.is_empty()) {
             data
         } else {
@@ -429,15 +418,15 @@ mod tests {
         let patch_b = "*** Begin Patch\n*** Update File: b.txt\n@@\n-two\n+TWO\n*** End Patch\n";
         let legacy = exec_apply_patch_in_ws(&files, &ws, &serde_json::json!({ "patch": patch_a }));
         assert!(
-            legacy.error.is_none(),
+            legacy.payload.error.is_none(),
             "alias `patch` must parse: {:?}",
-            legacy.error
+            legacy.payload.error
         );
         let canonical = exec_apply_patch_in_ws(&files, &ws, &serde_json::json!({ "input": patch_b }));
         assert!(
-            canonical.error.is_none(),
+            canonical.payload.error.is_none(),
             "canonical `input` must parse: {:?}",
-            canonical.error
+            canonical.payload.error
         );
     }
 
@@ -618,7 +607,7 @@ mod tests {
             &ws,
             &serde_json::json!({ "patch": patch }),
         );
-        let envelope = result.render_xml_envelope();
+        let envelope = result.payload.render_xml_envelope();
         assert!(
             envelope.contains("error_code=\"no_match\""),
             "got: {envelope}"
@@ -660,7 +649,7 @@ mod tests {
             &ws,
             &serde_json::json!({ "patch": patch }),
         );
-        let envelope = result.render_xml_envelope();
+        let envelope = result.payload.render_xml_envelope();
         assert!(envelope.contains("error_code=\"no_match\""), "got: {envelope}");
         assert!(envelope.contains("zz.txt"), "failed path must appear: {envelope}");
         assert_eq!(
@@ -711,7 +700,7 @@ mod tests {
         let result = apply_result_in(&workspace, patch, false);
         assert!(result.is_success(), "{}", result.model_text());
         let diff = result
-            .diff
+            .payload.diff
             .clone()
             .expect("apply_patch 必须下发 display.diff");
         assert!(
@@ -745,7 +734,7 @@ mod tests {
         let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-line2\n+LINE2\n*** End Patch\n";
         let result = apply_result_in(&workspace, patch, true);
         assert!(result.is_success(), "{}", result.model_text());
-        let diff = result.diff.clone().expect("dry_run 也要下发 display.diff");
+        let diff = result.payload.diff.clone().expect("dry_run 也要下发 display.payload.diff");
         assert!(
             diff.contains("-line2") && diff.contains("+LINE2"),
             "got: {diff}"
@@ -764,7 +753,7 @@ mod tests {
         let patch = "*** Begin Patch\n*** Update File: w.txt\n@@\n-line2\n+LINE2\n*** End Patch\n";
         let result = apply_result_in(&workspace, patch, false);
         assert!(result.is_success(), "{}", result.model_text());
-        let diff = result.diff.clone().expect("display.diff");
+        let diff = result.payload.diff.clone().expect("display.payload.diff");
         assert!(
             !diff.contains("-line1") && !diff.contains("+line1"),
             "未改动的行不该出现在 diff 里: {diff}"

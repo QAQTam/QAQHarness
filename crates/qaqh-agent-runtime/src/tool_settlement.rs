@@ -177,9 +177,8 @@ pub(crate) fn code_delta_of(result: &qaqh_workspace::execution::ToolExecResult) 
 pub(crate) fn diff_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<String> {
     result
         .result
-        .display()
-        .and_then(|display| display.diff.clone())
-        .or_else(|| result.result.diff.clone())
+        .diff
+        .clone()
         .filter(|diff| !diff.trim().is_empty())
 }
 

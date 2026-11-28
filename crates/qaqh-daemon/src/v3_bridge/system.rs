@@ -24,7 +24,7 @@ pub(crate) async fn handle(
                 .filter(|session| {
                     !matches!(
                         session.state,
-                        qaqh_ringing_contract::state::SessionActivityState::Idle
+                        qaqh_runtime::ringing::views::SessionActivityState::Idle
                     )
                 })
                 .count();

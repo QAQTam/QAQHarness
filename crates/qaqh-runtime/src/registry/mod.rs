@@ -4,7 +4,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{QaqhError, QaqhResult};
-use qaqh_ringing_contract::fact::{AgentMetadata, AgentPath, SessionId};
+pub(crate) use crate::agent_catalog::AgentMetadata;
+use qaqh_core_vocab::AgentPath;
 use qaqh_subagent::{ListedAgent, ListedAgentResidency, ListedAgentStatus};
 
 use crate::agent_catalog::AgentCatalog;
@@ -235,7 +236,7 @@ pub struct AgentInstance {
 /// Logical identity allocated for a newly spawned subagent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagentInfo {
-    pub child_session_id: SessionId,
+    pub child_session_id: String,
     pub parent_agent_path: AgentPath,
     pub child_agent_path: AgentPath,
 }

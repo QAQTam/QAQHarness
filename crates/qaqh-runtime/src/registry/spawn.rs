@@ -121,7 +121,7 @@ impl AgentRegistry {
             .map_err(QaqhError::message)?;
         self.agent_catalog
             .register_root_with_alias(
-                SessionId::new(session_id.to_string()),
+                session_id.to_string(),
                 Some(session_id),
                 created_at_ms,
             )
@@ -316,11 +316,11 @@ impl AgentRegistry {
             session_id,
             parent_session_id,
             identity,
-            SessionId::new(session_id.to_string()),
+            session_id.to_string(),
             options.ephemeral,
         )?;
         Ok(SpawnedSubagentInfo {
-            child_session_id: SessionId::new(session_id.to_string()),
+            child_session_id: session_id.to_string(),
             parent_agent_path: parent.agent_path,
             child_agent_path: child_path,
         })
@@ -331,7 +331,7 @@ impl AgentRegistry {
         session_id: &str,
         parent_session: &str,
         identity: Option<(AgentMetadata, AgentPath)>,
-        child_session_id: SessionId,
+        child_session_id: String,
         ephemeral: bool,
     ) -> QaqhResult<()> {
         if self.instances.contains_key(session_id) {

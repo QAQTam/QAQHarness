@@ -96,8 +96,8 @@ async fn spawn_failure_preserves_the_session_baseline() {
 #[test]
 fn list_agents_reports_residency_and_canonical_status() {
     let root = test_owner_dir().allocate_session();
-    let child = SessionId::new("0198f1a0-0000-7000-8000-000000000011");
-    let child_path = AgentPath::parse_absolute("/root/review").expect("child path");
+    let child = "0198f1a0-0000-7000-8000-000000000011".to_string();
+    let child_path = AgentPath::parse("/root/review").expect("child path");
     let now = unix_ms();
 
     let mut registry = AgentRegistry::new(test_owner_dir());
@@ -112,7 +112,7 @@ fn list_agents_reports_residency_and_canonical_status() {
     registry
         .agent_catalog
         .register(AgentMetadata {
-            root_session_id: SessionId::new(root.clone()),
+            root_session_id: root.clone(),
             agent_id: child.clone(),
             agent_path: child_path.clone(),
             parent_agent_path: Some(AgentPath::root()),

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{QaqhError, QaqhResult};
 use crate::service::QaqhService;
-use qaqh_ringing_contract::fact::SessionMetadataPatch;
+use crate::session_meta::SessionMetadataPatch;
 
 fn load_catalog() -> QaqhResult<ProfilesStore> {
     ProfilesStore::load_or_create(&qaqh_profile::default_providers_path())

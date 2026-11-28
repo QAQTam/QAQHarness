@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use qaqh_core_vocab::{
-    ExecSessionId, InteractionId, ModelSelection, SessionId, SettingOverride, ToolMode,
+    ExecSessionId, ExecStopReason, InteractionId, ModelSelection, SessionId, SettingOverride,
+    ToolMode,
 };
 use qaqh_ringing_v3::{
     CommandInteractionResolution, CommandResponse, RpcError, SessionResponse, SessionSettingsPatch,
@@ -248,7 +249,7 @@ pub(super) async fn respond_interaction(
                 interaction_id: interaction_id.as_str().to_string(),
                 answers: answers
                     .into_iter()
-                    .map(|answer| qaqh_ringing_contract::commands::AskAnswer {
+                    .map(|answer| qaqh_ringing::AskAnswer {
                         question_id: answer.question_id,
                         answer: answer.answer,
                     })
@@ -270,7 +271,7 @@ pub(super) async fn stop_exec(
     backend: &RealBackend,
     context: &CallContext,
     id: &ExecSessionId,
-    reason: qaqh_ringing_contract::state::ExecStopReason,
+    reason: qaqh_core_vocab::ExecStopReason,
 ) -> Result<CommandResponse, RpcError> {
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
@@ -300,7 +301,7 @@ pub(super) async fn send(
     let id = session_id.as_str().to_string();
     let envelope = qaqh_ringing::RingingWorkerCommandEnvelope::new(
         id.clone(),
-        format!("v3-{}", qaqh_ringing_contract::ulid::generate_ulid()),
+        format!("v3-{}", ulid::Ulid::generate().to_string()),
         command,
     );
     RealBackend::blocking(move || {
@@ -332,16 +333,16 @@ pub(super) async fn command_value(
 
 fn permission_scope(
     scope: qaqh_core_vocab::PermissionGrantScope,
-) -> qaqh_ringing_contract::fact::PermissionGrantScope {
+) -> qaqh_ringing::PermissionGrantScope {
     match scope {
         qaqh_core_vocab::PermissionGrantScope::Once => {
-            qaqh_ringing_contract::fact::PermissionGrantScope::Once
+            qaqh_ringing::PermissionGrantScope::Once
         }
         qaqh_core_vocab::PermissionGrantScope::Session => {
-            qaqh_ringing_contract::fact::PermissionGrantScope::Session
+            qaqh_ringing::PermissionGrantScope::Session
         }
         qaqh_core_vocab::PermissionGrantScope::Persistent => {
-            qaqh_ringing_contract::fact::PermissionGrantScope::Persistent
+            qaqh_ringing::PermissionGrantScope::Persistent
         }
     }
 }

@@ -64,7 +64,7 @@ pub(crate) fn handle_ringing(
             service
                 .write_meta(
                     session_id,
-                    qaqh_ringing_contract::fact::SessionMetadataPatch {
+                    crate::session_meta::SessionMetadataPatch {
                         cwd: Some(qaqh_session::grouping::canonical_cwd(std::path::Path::new(
                             path,
                         ))),

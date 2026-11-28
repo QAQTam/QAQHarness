@@ -3,7 +3,7 @@
 //! 设计原则（会话已批准的计划）：
 //! - **控制面窄类型**：connect / pair / attach / 流状态（`StreamStatus`）；
 //! - **数据面 JSON passthrough**：事件、快照、ack、service 响应按契约 serde
-//!   序列化成 JSON 字符串过桥——契约唯一权威在 `qaqh-ringing` / `qaqh-ringing-contract`，
+//!   序列化成 JSON 字符串过桥——契约唯一权威在 `qaqh-ringing` / `qaqh-ringing-v3`，
 //!   本层不做二次建模，Kotlin 侧模型只消费 JSON；
 //! - 传输知识（lease 续租/重协商、退避重连、cursor、SSE 解码、TLS pin）全部
 //!   内聚在 `qaqh-client`，FFI 不重复。

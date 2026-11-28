@@ -12,7 +12,7 @@ use qaqh_agent_runtime::session_loop::TurnTerminalNotice;
 use qaqh_core_vocab::GoalStatus;
 use qaqh_ringing::ConversationSendMessage;
 use qaqh_core_vocab::TurnTerminal;
-use qaqh_ringing_contract::fact::InputPurpose;
+use qaqh_ringing::InputPurpose;
 use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
 
 /// 续跑消息的特征标记:输入块落库后,终态审计据此识别自动续跑轮。
@@ -106,7 +106,7 @@ impl AgentRegistry {
             message_id: Some(format!(
                 "goal-cont:{}:{}",
                 goal.goal_id,
-                qaqh_ringing_contract::ulid::generate_ulid()
+                crate::generate_ulid()
             )),
             input_purpose: InputPurpose::TriggerTurn,
             as_system: true,

@@ -397,8 +397,8 @@ impl SessionLoop {
     /// 也不拿旧值去算 handoff 压力。
     pub fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
         // `truncate_from_turn` 改 async(P1-2/L-03)。调用链
-        // `command.rs(Route::Engine) → block_on_command/send_ringing_command →
-        // AgentRegistry::send_ringing(持 std MutexGuard) → 本函数` 整段在阻塞池
+        // `command.rs(Route::Engine) → send_ringing_command → 目标树 RootActor
+        // （SendRinging 消息,树内串行）→ 本函数` 整段在阻塞池
         // 上且跨不过 await,故走项目唯一的同步→异步桥;在 worker 上误用会当场
         // panic,不会像旧实现那样静默把 worker 钉在 `rx.recv()` + fsync 上。
         qaqh_workspace::async_rt::block_on_host(self.owner.truncate_from_turn(turn_id))?;

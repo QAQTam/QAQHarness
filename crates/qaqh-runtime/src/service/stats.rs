@@ -1,7 +1,5 @@
 //! service::stats — dashboard/activity/config/context_stats 查询函数。
 
-use serde_json::Value;
-
 use super::common::err;
 use crate::ringing::service_methods::SessionToolActivity;
 

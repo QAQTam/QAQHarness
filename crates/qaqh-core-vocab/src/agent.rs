@@ -1,4 +1,4 @@
-//! Agent 身份与跨代理协作原语（从 `qaqh-ringing-contract/src/fact/agent.rs`
+//! Agent 身份与跨代理协作原语（自 v4.10 P5-0 起为唯一权威;原 `fact/agent.rs`
 //! 精简纯化迁入，`v4.10` P5-0 冻结）。
 //!
 //! [`AgentPath`] 是代理在根树中的模型可读地址。它与代理会话 UUID

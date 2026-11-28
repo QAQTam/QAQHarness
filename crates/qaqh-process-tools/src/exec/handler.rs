@@ -7,8 +7,6 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::ExecProgressSender;
-#[cfg(test)]
-use crate::ToolResult;
 use crate::file_mutate::{mutation_error, resolve_mutation_path};
 use crate::tool_api::{ToolCallContext, ToolExecutionError};
 #[cfg(test)]
@@ -284,22 +282,26 @@ pub(crate) fn run_exec(
     Ok(result)
 }
 
-/// exec 单测入口：显式上下文 + args → v1 `ToolResult` 信封。
+/// exec 单测入口：显式上下文 + args → wire 载荷。
 /// v4.9 P4-4：wire 投影走 `crate::test_wire::wire_of`（file-tools 同款测试桥）。
 #[cfg(test)]
 pub(crate) fn run_exec_for_test(
     ctx: &ToolCallContext,
     args: Value,
     fixed: Option<super::shell::Shell>,
-) -> ToolResult {
+) -> crate::test_wire::TestToolResult {
     let parsed: ExecArgs = match serde_json::from_value(args.clone()) {
         Ok(parsed) => parsed,
         Err(error) => {
-            return crate::json_err(
-                "invalid_arguments",
-                format!("invalid arguments: {error}"),
-                "",
-            );
+            return crate::test_wire::TestToolResult {
+                payload: crate::json_err(
+                    "invalid_arguments",
+                    format!("invalid arguments: {error}"),
+                    "",
+                ),
+                output: serde_json::Value::Null,
+                details: serde_json::Value::Null,
+            };
         }
     };
     let progress = exec_progress_of(ctx);

@@ -1,6 +1,6 @@
 //! 工具结果信封助手（自门面 lib.rs 收敛而来，qaqh-workspace 转为 re-export）。
 
-use qaqh_types::ToolResult;
+use qaqh_types::ToolOutputPayload;
 use qaqh_types::platform::now_utc8;
 
 /// 原始 args 里的文件路径：canonical `path`，兼收 Claude 标准拼写 `file_path`。
@@ -38,9 +38,9 @@ pub fn json_err(
     code: impl Into<String>,
     message: impl Into<String>,
     hint: impl Into<String>,
-) -> ToolResult {
+) -> ToolOutputPayload {
     let hint = hint.into();
-    ToolResult::error_with(code, message, false, Some(hint).filter(|h| !h.is_empty()))
+    ToolOutputPayload::error_with(code, message, false, Some(hint).filter(|h| !h.is_empty()))
 }
 
 /// Legacy string-JSON error envelope — ONLY for functions whose error channel
@@ -65,60 +65,78 @@ pub fn json_err_string(
 #[cfg(test)]
 pub(crate) mod test_wire {
     //! v1 适配器的测试替身（typed 适配壳已随 P4-4 处决）：typed Output
-    //! → v1 wire 信封，让既有断言面保持 `ToolResult` 形状。
-
-    use serde_json::Value;
+    //! → wire 载荷，让既有断言面保持 `ToolOutputPayload` 形状。
 
     use crate::tool_api::ToolExecutionError;
+
+    /// 测试替身结果：wire 载荷 + typed Output 的 JSON 序列（pending_id 等
+    /// 结构化字段的历史 `data` 槽读数口，v4.10 P5-4 显式化）。
+    /// 失败分支的结构化重试元数据（match_count/total_lines 等）读
+    /// `details`——live 面在 `ToolExecutionError::to_v2_failure`（消费
+    /// `path`/`closest_match` 进 v2/v3 管线）；模型 wire 载荷不携带。
+    #[derive(Debug)]
+    pub(crate) struct TestToolResult {
+        pub payload: crate::ToolOutputPayload,
+        pub output: serde_json::Value,
+        pub details: serde_json::Value,
+    }
+
+    impl TestToolResult {
+        pub fn is_success(&self) -> bool {
+            self.payload.is_success()
+        }
+        pub fn model_text(&self) -> &str {
+            self.payload.model_text()
+        }
+    }
 
     pub(crate) fn wire_of<T: serde::Serialize>(
         run: impl FnOnce() -> Result<T, ToolExecutionError>,
         model_text: impl FnOnce(&T) -> String,
-    ) -> crate::ToolResult {
-        wire_of_with_display(run, model_text, |_| None)
+    ) -> TestToolResult {
+        wire_of_with_diff(run, model_text, |_| None)
     }
 
-    /// 带 display 钩子的变体：mutation 族工具的展示面 diff/summary 由此
-    /// 挂回 wire 信封（v1 `TypedTool::display` 的测试替身对位）。
-    pub(crate) fn wire_of_with_display<T: serde::Serialize>(
+    /// 带 diff 钩子的变体：mutation 族工具的展示面行差由此挂回载荷
+    /// （生产路径在 `execution.rs` 的 v2 结算上,这里只服务测试替身）。
+    pub(crate) fn wire_of_with_diff<T: serde::Serialize>(
         run: impl FnOnce() -> Result<T, ToolExecutionError>,
         model_text: impl FnOnce(&T) -> String,
-        display: impl FnOnce(&T) -> Option<qaqh_types::ToolResultDisplay>,
-    ) -> crate::ToolResult {
+        diff: impl FnOnce(&T) -> Option<String>,
+    ) -> TestToolResult {
         match run() {
             Ok(output) => {
-                let data = serde_json::to_value(&output).unwrap_or(Value::Null);
-                let mut result = crate::ToolResult::ok_data(data, model_text(&output));
-                if let Some(display) = display(&output) {
-                    // 顶层 diff 与 display.diff 同源（v1 wire 两个槽都由
-                    // mutation Output.diff 单源填充）。
-                    if let Some(diff) = display.diff.clone() {
-                        result.diff = Some(diff);
-                    }
-                    result = result.with_display(display);
+                let mut result = crate::ToolOutputPayload::ok(model_text(&output));
+                if let Some(diff) = diff(&output) {
+                    result = result.with_diff(diff);
                 }
-                result
+                TestToolResult {
+                    payload: result,
+                    output: serde_json::to_value(&output)
+                        .unwrap_or(serde_json::Value::Null),
+                    details: serde_json::Value::Null,
+                }
             }
-            Err(ToolExecutionError::Recoverable(error)) => {
-                let mut result = crate::ToolResult::error_with(
+            Err(ToolExecutionError::Recoverable(error)) => TestToolResult {
+                payload: crate::ToolOutputPayload::error_with(
                     error.code.as_str(),
                     error.detail.clone(),
                     error.retryable,
                     error.hint.clone(),
-                );
-                // v2 错误保留结构化 details（total_lines/hash/match_count 等
-                // 可重试对账数据）——映射回 wire data 槽，旧断言面不丢形状。
-                if let Some(details) = error.details {
-                    result.data = details;
-                }
-                result
-            }
-            Err(ToolExecutionError::Fatal(fatal)) => crate::ToolResult::error_with(
-                "tool_fatal",
-                fatal.message,
-                false,
-                None,
-            ),
+                ),
+                output: serde_json::Value::Null,
+                details: error.details.clone().unwrap_or(serde_json::Value::Null),
+            },
+            Err(ToolExecutionError::Fatal(fatal)) => TestToolResult {
+                payload: crate::ToolOutputPayload::error_with(
+                    "tool_fatal",
+                    fatal.message,
+                    false,
+                    None,
+                ),
+                output: serde_json::Value::Null,
+                details: serde_json::Value::Null,
+            },
         }
     }
 }

@@ -285,9 +285,9 @@ fn splice_raw(raw: &str, new_lf: &str, matches: &[(usize, usize)], endings: Line
 }
 
 /// Malformed-call 前置闸：保持 legacy `PARSE_ERROR` 形状（合法调用复用 typed 实现）。
-fn legacy_parse_error(args: &Value) -> Option<crate::ToolResult> {
+fn legacy_parse_error(args: &Value) -> Option<crate::ToolOutputPayload> {
     let fail = |code: &str, message: String, hint: &str| {
-        crate::ToolResult::error_data(code, message, false, Some(hint.to_string()), json!({}))
+        crate::ToolOutputPayload::error_with(code, message, false, Some(hint.to_string()))
     };
     // 与 [`EditArgs`] 的 serde rename/alias 同源：canonical 是 Claude 标准拼写
     // （`file_path` / `old_string` / `new_string`），旧拼写（`path` / `old_str` /
@@ -337,32 +337,21 @@ fn legacy_parse_error(args: &Value) -> Option<crate::ToolResult> {
 }
 
 #[cfg(test)]
-pub(crate) fn exec_edit(args: &Value) -> crate::ToolResult {
+pub(crate) fn exec_edit(args: &Value) -> crate::support::test_wire::TestToolResult {
     exec_edit_with(&crate::FileRuntime::default(), args)
 }
 
 #[cfg(test)]
-pub(crate) fn exec_edit_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
+pub(crate) fn exec_edit_with(files: &crate::FileRuntime, args: &Value) -> crate::support::test_wire::TestToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(
         ".",
         "edit-compat",
         std::time::Duration::from_secs(60),
     );
     let typed: EditArgs = serde_json::from_value(args.clone()).expect("edit args decode");
-    crate::support::test_wire::wire_of_with_display(
+    crate::support::test_wire::wire_of_with_diff(
         || EditTool { files: files.clone() }.execute(&ctx, typed),
         |out| out.model_text.clone(),
-        |out| {
-            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
-                summary: None,
-                diff: Some(diff),
-                files: Vec::new(),
-                lines_added: None,
-                lines_removed: None,
-                header: None,
-                body: None,
-                outcome: None,
-            })
-        },
+        |out| out.diff.clone(),
     )
 }

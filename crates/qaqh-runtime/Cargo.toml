@@ -14,8 +14,6 @@ qaqh-mcp = { path = "../qaqh-mcp" }
 qaqh-ringing = { path = "../qaqh-ringing" }
 # v4.10 P5-1：owner 事件面已直产 V3(GoalUpdated/HandoffSealed 等)。
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
-# schema feature：gitx 工具的 Args/Output schema 从契约类型派生（ADR-0008 形状权威）。
-qaqh-ringing-contract = { path = "../qaqh-ringing-contract", features = ["schema"] }
 # gitx 服务面（ADR-0033）：worktree 命令 handler + workspace 派生的绑定 fallback。
 qaqh-gitx = { path = "../qaqh-gitx" }
 qaqh-session = { path = "../qaqh-session" }
@@ -30,6 +28,7 @@ qaqh-sandbox = { path = "../qaqh-sandbox" }
 qaqh-skills = { path = "../qaqh-skills" }
 sha2 = "0.11"
 thiserror = "2"
+ulid = { workspace = true }
 ts-rs = { version = "12", features = ["serde-compat", "serde-json-impl", "no-serde-warnings"], optional = true }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

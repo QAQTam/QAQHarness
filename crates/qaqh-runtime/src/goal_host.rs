@@ -57,7 +57,7 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
         }
         // 缺省预算 = config 上限(Codex create_goal 同律)。
         let budget = token_budget.or(config.max_token_budget);
-        let goal_id = qaqh_ringing_contract::ulid::generate_ulid();
+        let goal_id = crate::generate_ulid();
         // 切片F：goal 锚定链根——从后继会话创建也落在根上,后续 fork 不断链。
         let session = self
             .owners()

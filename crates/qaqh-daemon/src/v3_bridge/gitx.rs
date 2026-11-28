@@ -93,7 +93,7 @@ pub(super) async fn handle(
 
 fn list_worktrees(
     service: &qaqh_runtime::QaqhService,
-) -> Result<Vec<qaqh_ringing_contract::WorktreeView>, RpcError> {
+) -> Result<Vec<qaqh_gitx::WorktreeView>, RpcError> {
     let roots = service
         .owners()
         .db()
@@ -118,7 +118,7 @@ fn list_worktrees(
 
 fn list_worktrees_in_roots(
     roots: Vec<PathBuf>,
-) -> Result<Vec<qaqh_ringing_contract::WorktreeView>, RpcError> {
+) -> Result<Vec<qaqh_gitx::WorktreeView>, RpcError> {
     let mut seen = BTreeSet::new();
     let mut worktrees = Vec::new();
     for root in roots {
@@ -134,29 +134,12 @@ fn list_worktrees_in_roots(
         for worktree in listed {
             let key = canonical_key(Path::new(&worktree.path))?;
             if seen.insert(key) {
-                worktrees.push(worktree_view(worktree));
+                worktrees.push(worktree);
             }
         }
     }
     worktrees.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(worktrees)
-}
-
-/// 引擎本地 `WorktreeView` → 契约线缆视图(P5-1:gitx 脱钩旧契约后的过渡映射,
-/// P5-4 随契约面拆除)。
-fn worktree_view(view: qaqh_gitx::WorktreeView) -> qaqh_ringing_contract::WorktreeView {
-    qaqh_ringing_contract::WorktreeView {
-        schema: view.schema,
-        id: view.id,
-        branch: view.branch,
-        slug: view.slug,
-        path: view.path,
-        source_root: view.source_root,
-        head_sha: view.head_sha,
-        owner_session_id: view.owner_session_id,
-        created_at_ms: view.created_at_ms,
-        missing_dir: view.missing_dir,
-    }
 }
 
 fn canonical_key(path: &Path) -> Result<String, RpcError> {
@@ -167,7 +150,7 @@ fn canonical_key(path: &Path) -> Result<String, RpcError> {
         })
 }
 
-fn map_worktree(worktree: qaqh_ringing_contract::WorktreeView) -> Result<WorktreeView, RpcError> {
+fn map_worktree(worktree: qaqh_gitx::WorktreeView) -> Result<WorktreeView, RpcError> {
     let session_id = worktree
         .owner_session_id
         .map(|id| {

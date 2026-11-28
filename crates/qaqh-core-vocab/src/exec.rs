@@ -1,4 +1,4 @@
-//! 执行会话（exec session）状态原语（从 `qaqh-ringing-contract/src/state.rs`
+//! 执行会话（exec session）状态原语（自 v4.10 P5-0 起为唯一权威;原 `state.rs`
 //! 精简纯化迁入，`v4.10` P5-0 冻结）。
 //!
 //! `yielded` 长驻命令把控制权交还模型后，状态沿 [`ExecSessionState`] 单向演进；

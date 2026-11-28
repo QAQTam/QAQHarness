@@ -7,7 +7,35 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use qaqh_ringing_contract::fact::{AgentMetadata, AgentNamespace, AgentPath, SessionId};
+use qaqh_core_vocab::AgentPath;
+
+/// 一个根树内代理的可重建元数据记录（v4.10 P5-4 自公共契约 crate 迁入,
+/// 运行时内部形状:root/agent 会话身份是内核生成的字符串,收紧为 `String`;
+/// 路径沿用 `qaqh_core_vocab::AgentPath`——词汇同源,仅去掉了 wire 新类型壳）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMetadata {
+    pub root_session_id: String,
+    pub agent_id: String,
+    pub agent_path: AgentPath,
+    pub parent_agent_path: Option<AgentPath>,
+    pub nickname: Option<String>,
+    pub role: Option<String>,
+    pub created_at_ms: i64,
+}
+
+impl AgentMetadata {
+    pub(crate) fn root(root_session_id: String, created_at_ms: i64) -> Self {
+        Self {
+            agent_id: root_session_id.clone(),
+            root_session_id,
+            agent_path: AgentPath::root(),
+            parent_agent_path: None,
+            nickname: None,
+            role: None,
+            created_at_ms,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct AgentKey {
@@ -125,12 +153,12 @@ impl AgentCatalog {
         root_session_id: &str,
         created_at_ms: i64,
     ) -> Result<AgentMetadata, AgentCatalogError> {
-        self.register_root_with_alias(SessionId::new(root_session_id), None, created_at_ms)
+        self.register_root_with_alias(root_session_id.to_string(), None, created_at_ms)
     }
 
     pub(crate) fn register_root_with_alias(
         &mut self,
-        agent_id: SessionId,
+        agent_id: String,
         alias: Option<&str>,
         created_at_ms: i64,
     ) -> Result<AgentMetadata, AgentCatalogError> {
@@ -182,7 +210,7 @@ impl AgentCatalog {
         if metadata.root_session_id.as_str().is_empty() {
             return Err(AgentCatalogError::EmptyAgentId);
         }
-        if metadata.agent_path.namespace() != AgentNamespace::Root {
+        if metadata.agent_path.is_morpheus() {
             return Err(AgentCatalogError::RootMustBeRootPath);
         }
         match (&metadata.agent_path, &metadata.parent_agent_path) {
@@ -311,16 +339,15 @@ impl AgentCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_contract::fact::{AgentMetadata, SessionId};
 
     fn path(raw: &str) -> AgentPath {
-        AgentPath::parse_absolute(raw).expect("valid path")
+        AgentPath::parse(raw).expect("valid path")
     }
 
     fn child(root: &str, id: &str, raw_path: &str, parent: &str) -> AgentMetadata {
         AgentMetadata {
-            root_session_id: SessionId::new(root),
-            agent_id: SessionId::new(id),
+            root_session_id: root.to_string(),
+            agent_id: id.to_string(),
             agent_path: path(raw_path),
             parent_agent_path: Some(path(parent)),
             nickname: None,
@@ -436,8 +463,8 @@ mod tests {
     #[test]
     fn wire_session_aliases_resolve_canonical_ids_and_remove_together() {
         let mut catalog = AgentCatalog::default();
-        let root = SessionId::new("0198f1a0-0000-7000-8000-000000000001");
-        let child = SessionId::new("0198f1a0-0000-7000-8000-000000000003");
+        let root = "0198f1a0-0000-7000-8000-000000000001".to_string();
+        let child = "0198f1a0-0000-7000-8000-000000000003".to_string();
         catalog
             .register_root_with_alias(root.clone(), Some("root-seed"), 1)
             .expect("root");
@@ -467,7 +494,7 @@ mod tests {
                 .agent_id,
             child.clone()
         );
-        catalog.remove(child.as_str()).expect("remove child");
+        catalog.remove(&child).expect("remove child");
         assert!(catalog.get_by_id("child-seed").is_none());
         assert!(catalog.get_by_id(child.as_str()).is_none());
     }

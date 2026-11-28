@@ -33,3 +33,9 @@ pub use error::{QaqhError, QaqhResult};
 pub use registry::{AgentRegistry, cache_system_path, detect_os_info, detect_shell};
 pub use service::QaqhService;
 pub use shell::{ShellAttach, ShellFrame, ShellInfo, ShellOpen, ShellRegistry, ShellStopReason};
+
+/// ULID（Crockford base32，26 字符）生成——原公共契约 crate `ulid` 模块同款
+/// 路径（`Ulid::generate()`），v4.10 P5-4 随契约清零内化为运行时基础工具。
+pub(crate) fn generate_ulid() -> String {
+    ulid::Ulid::generate().to_string()
+}
