@@ -15,18 +15,17 @@
 //! - 同文件拷贝：插入点落在被拷贝区间内 → 拒绝（区间随插入位移会乱）。
 
 use std::path::Path;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
+#[cfg(test)]
+use serde_json::Value;
+#[cfg(test)]
+use std::time::Duration;
 
-use crate::ToolRisk;
-use crate::file_mutate::{mutation_display, mutation_error, resolve_mutation_path};
-use crate::tool_api::{
-    ToolCallContext, ToolContentBlock, ToolDisplay, ToolExecutionError, ToolMeta, ToolProjection,
-    TypedTool,
-};
+use crate::file_mutate::{mutation_error, resolve_mutation_path};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 const MODES: &[&str] = &["insert_after", "insert_before", "append", "prepend"];
 
@@ -377,62 +376,19 @@ pub struct CopyRangeOutput {
     diff: Option<String>,
 }
 
-impl ToolProjection for CopyRangeOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        mutation_display(
-            args.get("target_path").and_then(Value::as_str),
-            &self.target_path,
-            crate::tool_api::PathOp::Write,
-            "copy_range",
-            Some(crate::file_mutate::mutation_change_summary(
-                &self.target_path,
-                self.lines_added,
-                self.lines_removed,
-            )),
-            &self.model_text,
-            self.diff.clone(),
-        )
-        .with_lines(self.lines_added, self.lines_removed)
-        .with_files(vec![crate::tool_api::ToolDisplayFile {
-            path: self.target_path.clone(),
-            op: "update".to_string(),
-            lines_added: Some(self.lines_added),
-            lines_removed: Some(self.lines_removed),
-        }])
-    }
-}
-
 pub struct CopyRangeTool {
     /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for CopyRangeTool {
-    type Args = CopyRangeArgs;
-    type Output = CopyRangeOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "copy_range",
-            "Copy a line range by exact line anchors: source_start/source_end; mode=insert_after|insert_before|append|prepend.",
-            crate::permission::ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(60),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl CopyRangeTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: CopyRangeArgs,
+    ) -> Result<CopyRangeOutput, ToolExecutionError> {
         let mode = Mode::parse(&args.mode).ok_or_else(|| {
             mutation_error(
                 "invalid_mode",
@@ -532,12 +488,6 @@ impl TypedTool for CopyRangeTool {
     }
 }
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(CopyRangeTool {
-        files: files.clone(),
-    });
-}
-
 /// Compatibility entry retained for existing in-process callers/tests.
 ///
 /// Production registration uses [`CopyRangeTool`] directly; the pre-check keeps
@@ -548,27 +498,19 @@ fn exec_copy_range_with_ws(
     workspace: &str,
     args: &Value,
 ) -> crate::ToolResult {
-    use crate::tool_api::ErasedTool;
-
-    let get = |key: &str| args.get(key).and_then(Value::as_str);
-    if get("source_path").is_none() || get("source_start").is_none() || get("target_path").is_none()
-    {
-        return crate::json_err(
-            "missing_argument",
-            "copy_range requires 'source_path', 'source_start' and 'target_path'",
-            "",
-        );
-    }
     let ctx = crate::file_mutate::test_tool_context_in(
         workspace,
         "copy-range-compat",
         Duration::from_secs(60),
     );
-    crate::tool_api::TypedToolAdapter::new(CopyRangeTool { files: files.clone() })
-        .execute(ctx, args.clone())
-        .unwrap_or_else(|fatal| panic!("copy_range tool fatal: {}", fatal.message))
-        .to_tool_result()
+    let typed: CopyRangeArgs =
+        serde_json::from_value(args.clone()).expect("copy_range args decode");
+    crate::support::test_wire::wire_of(
+        || CopyRangeTool { files: files.clone() }.execute(&ctx, typed),
+        |out| out.model_text.clone(),
+    )
 }
+
 
 // ─────────────────────────────────────────────────────────────
 // Tests
@@ -920,36 +862,6 @@ mod tests {
             "expected STALE_FILE, got: {}",
             stale.model_text()
         );
-    }
-
-    #[test]
-    fn typed_copy_range_registration_and_display_are_same_source() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        register(&mut manager, &crate::FileRuntime::default());
-        assert!(
-            manager.contains("copy_range"),
-            "copy_range must be on the typed execution surface"
-        );
-
-        let (_dir, workspace) = setup(&[("src.rs", "copied\n"), ("dst.rs", "head\n")]);
-        let result = exec_copy_range_with_ws(
-            &crate::FileRuntime::default(),
-            &workspace.to_string_lossy(),
-            &serde_json::json!({
-                "source_path": "src.rs",
-                "source_start": "copied",
-                "target_path": "dst.rs",
-                "mode": "append",
-            }),
-        );
-        assert!(result.is_success(), "{}", result.model_text());
-        assert_eq!(result.data["copied_lines"], serde_json::json!(1));
-        let display = result.display().expect("typed display");
-        let display_text = match &display.body {
-            Some(qaqh_types::ToolResultDisplayBody::Text { text, .. }) => text,
-            other => panic!("unexpected copy_range display body: {other:?}"),
-        };
-        assert_eq!(display_text, result.model_text());
     }
 
     #[test]

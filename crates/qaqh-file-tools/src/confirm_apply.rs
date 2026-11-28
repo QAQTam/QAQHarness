@@ -1,26 +1,24 @@
 //! `confirm_apply`：dry-run 后的内存直提。
 //!
-//! 写工具（apply_patch / write）以 `dry_run=true` 通过验证时
-//! 返回 `pending_id`（参数已暂存在 `pending` 注册表）。模型向用户确认后调
-//! 本工具：**从注册表取出参数重放执行路径**——模型不需要重新输出 patch /
-//! content（消除二次输出）。
+//! 写工具（apply_patch / write）以 `dry_run=true` 通过验证时返回 `pending_id`
+//! （参数已暂存在 `pending` 注册表）。模型向用户确认后调本工具：**从注册表取出
+//! 参数重放执行路径**——模型不需要重新输出 patch / content（消除二次输出）。
 //!
-//! - `action=apply`：重放 → 落盘（write 的 expected_hash 校验拦截 dry-run
-//!   之后发生的外部改动；apply_patch 等内容匹配工具天然防漂移）。
+//! - `action=apply`：重放 → 落盘（write 的 expected_hash 校验拦截 dry-run 之后
+//!   发生的外部改动；apply_patch 等内容匹配工具天然防漂移）。
 //! - `action=discard`：丢弃 pending，不落盘。
 //! - pending 一次性（apply 或 discard 都消费）；过期（30 分钟）或不存在 →
 //!   `PENDING_NOT_FOUND_OR_EXPIRED`。
+//!
+//! v4.9 P4-4：重放面直接走内层工具的 inherent `execute`（v1 typed 适配壳
+//! 已处决）；内层失败以精确 [`ToolExecutionError`] 上抛，不再压扁成 wire 信封。
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::file_mutate::mutation_error;
-use crate::tool_api::{
-    ErasedTool, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode,
-    ToolErrorKind, ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, ToolStatus, TypedTool,
-    TypedToolAdapter,
-};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -47,42 +45,6 @@ pub struct ConfirmApplyOutput {
     pub tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    wire: qaqh_types::ToolResult,
-    #[serde(skip)]
-    #[schemars(skip)]
-    display: ToolDisplay,
-}
-
-impl ToolProjection for ConfirmApplyOutput {
-    fn status(&self) -> ToolStatus {
-        self.wire.status
-    }
-
-    fn error(&self) -> Option<ToolError> {
-        self.wire.error.as_ref().map(|wire| {
-            let mut error = ToolError::new(ToolErrorKind::Execution, wire.message.clone());
-            error.code = ToolErrorCode::parse_or_builtin(&wire.code, ToolErrorKind::Execution);
-            error.retryable = wire.retryable;
-            error.hint = wire.hint.clone();
-            error
-        })
-    }
-
-    fn images(&self) -> Vec<qaqh_types::ToolImage> {
-        self.wire.images.clone()
-    }
-
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.wire.model_text().to_string(),
-        }]
-    }
-
-    fn display(&self, _args: &Value) -> ToolDisplay {
-        self.display.clone()
-    }
 }
 
 pub struct ConfirmApplyTool {
@@ -90,26 +52,14 @@ pub struct ConfirmApplyTool {
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for ConfirmApplyTool {
-    type Args = ConfirmApplyArgs;
-    type Output = ConfirmApplyOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "confirm_apply",
-            "Apply or discard a dry_run pending_id (apply_patch/write). One-shot, 30min TTL.",
-            crate::permission::ToolCategory::Write,
-            crate::ToolRisk::Write,
-            std::time::Duration::from_secs(60),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl ConfirmApplyTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: ConfirmApplyArgs,
+    ) -> Result<ConfirmApplyOutput, ToolExecutionError> {
         if args.pending_id.trim().is_empty() {
             return Err(mutation_error(
                 "missing_pending_id",
@@ -142,46 +92,38 @@ impl TypedTool for ConfirmApplyTool {
         match action.as_str() {
             "apply" => {
                 let tool = pending.tool_name.clone();
-                let wire = match tool.as_str() {
+                let result = match tool.as_str() {
                     "write" => {
-                        let _ = serde_json::from_value::<crate::file_mutate::WriteArgs>(
-                            pending.args.clone(),
-                        )
-                        .map_err(|error| {
-                            mutation_error(
-                                "invalid_pending_args",
-                                format!("pending {pending_id} holds invalid write args: {error}"),
-                                None,
-                                json!({}),
-                            )
-                        })?;
-                        TypedToolAdapter::new(crate::file_mutate::WriteTool {
-                            files: self.files.clone(),
-                        })
-                            .execute(ctx.clone(), pending.args.clone())
-                            .map_err(ToolExecutionError::Fatal)?
-                            .to_tool_result()
+                        let typed: crate::file_mutate::WriteArgs =
+                            serde_json::from_value(pending.args.clone()).map_err(|error| {
+                                mutation_error(
+                                    "invalid_pending_args",
+                                    format!("pending {pending_id} holds invalid write args: {error}"),
+                                    None,
+                                    json!({}),
+                                )
+                            })?;
+                        let output =
+                            crate::file_mutate::WriteTool { files: self.files.clone() }
+                                .execute(ctx, typed)?;
+                        serde_json::to_value(&output).unwrap_or(Value::Null)
                     }
                     "apply_patch" => {
-                        let _ = serde_json::from_value::<crate::apply_patch::ApplyPatchArgs>(
-                            pending.args.clone(),
-                        )
-                        .map_err(|error| {
-                            mutation_error(
-                                "invalid_pending_args",
-                                format!(
-                                    "pending {pending_id} holds invalid apply_patch args: {error}"
-                                ),
-                                None,
-                                json!({}),
-                            )
-                        })?;
-                        TypedToolAdapter::new(crate::apply_patch::ApplyPatchTool {
-                            files: self.files.clone(),
-                        })
-                            .execute(ctx.clone(), pending.args.clone())
-                            .map_err(ToolExecutionError::Fatal)?
-                            .to_tool_result()
+                        let typed: crate::apply_patch::ApplyPatchArgs =
+                            serde_json::from_value(pending.args.clone()).map_err(|error| {
+                                mutation_error(
+                                    "invalid_pending_args",
+                                    format!(
+                                        "pending {pending_id} holds invalid apply_patch args: {error}"
+                                    ),
+                                    None,
+                                    json!({}),
+                                )
+                            })?;
+                        let output =
+                            crate::apply_patch::ApplyPatchTool { files: self.files.clone() }
+                                .execute(ctx, typed)?;
+                        serde_json::to_value(&output).unwrap_or(Value::Null)
                     }
                     other => {
                         return Err(mutation_error(
@@ -197,58 +139,25 @@ impl TypedTool for ConfirmApplyTool {
                         ));
                     }
                 };
-                let display = wire
-                    .display()
-                    .map(crate::tool_api::output::from_wire_display)
-                    .unwrap_or_else(|| {
-                        ToolDisplay::new(
-                            ToolHeader::Other {
-                                label: "confirm_apply".to_string(),
-                            },
-                            crate::tool_api::ToolBody::None,
-                        )
-                    });
-                let result = Some(wire.data.clone());
-                let status = if wire.status.is_success() {
-                    "ok".to_string()
-                } else {
-                    "error".to_string()
-                };
-                Ok(ConfirmApplyOutput {
-                    pending_id,
-                    action,
-                    status,
-                    applied: true,
-                    discarded: false,
-                    tool: Some(tool),
-                    result,
-                    wire,
-                    display,
-                })
-            }
-            "discard" => {
-                let wire = crate::ToolResult::ok(format!(
-                    "[OK] confirm_apply — pending {pending_id} discarded, no changes written\n"
-                ));
-                let display = ToolDisplay::new(
-                    ToolHeader::Other {
-                        label: "confirm_apply".to_string(),
-                    },
-                    crate::tool_api::ToolBody::None,
-                )
-                .with_summary(format!("discarded pending {pending_id}"));
                 Ok(ConfirmApplyOutput {
                     pending_id,
                     action,
                     status: "ok".to_string(),
-                    applied: false,
-                    discarded: true,
-                    tool: None,
-                    result: None,
-                    wire,
-                    display,
+                    applied: true,
+                    discarded: false,
+                    tool: Some(tool),
+                    result: Some(result),
                 })
             }
+            "discard" => Ok(ConfirmApplyOutput {
+                pending_id,
+                action,
+                status: "ok".to_string(),
+                applied: false,
+                discarded: true,
+                tool: None,
+                result: None,
+            }),
             other => Err(mutation_error(
                 "invalid_action",
                 format!("invalid action {other:?} — use \"apply\" or \"discard\""),
@@ -263,26 +172,19 @@ impl TypedTool for ConfirmApplyTool {
     }
 }
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(ConfirmApplyTool {
-        files: files.clone(),
-    });
-}
-
-/// Compatibility entry retained for existing in-process tests.
 #[cfg(test)]
 fn exec_confirm_apply_in(workspace: &str, args: &Value) -> crate::ToolResult {
-    use crate::tool_api::ErasedTool;
-
     let ctx = crate::file_mutate::test_tool_context_in(
         workspace,
         "confirm-apply-compat",
         std::time::Duration::from_secs(60),
     );
-    TypedToolAdapter::new(ConfirmApplyTool { files: crate::FileRuntime::default() })
-        .execute(ctx, args.clone())
-        .unwrap_or_else(|fatal| panic!("confirm_apply tool fatal: {}", fatal.message))
-        .to_tool_result()
+    let typed: ConfirmApplyArgs =
+        serde_json::from_value(args.clone()).expect("confirm_apply args decode");
+    crate::support::test_wire::wire_of(
+        || ConfirmApplyTool { files: crate::FileRuntime::default() }.execute(&ctx, typed),
+        |out| serde_json::to_string(out).unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]
@@ -290,9 +192,15 @@ fn exec_confirm_apply(args: &Value) -> crate::ToolResult {
     exec_confirm_apply_in(".", args)
 }
 
-// ─────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────
+#[cfg(test)]
+fn confirm_with_ctx(ctx: &crate::tool_api::ToolCallContext, args: &Value) -> crate::ToolResult {
+    let typed: ConfirmApplyArgs =
+        serde_json::from_value(args.clone()).expect("confirm_apply args decode");
+    crate::support::test_wire::wire_of(
+        || ConfirmApplyTool { files: crate::FileRuntime::default() }.execute(ctx, typed),
+        |out| serde_json::to_string(out).unwrap_or_default(),
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -308,6 +216,15 @@ mod tests {
         );
         let data = result.data.clone();
         if data.as_object().is_none_or(|o| o.is_empty()) {
+            // v2 错误路径：结构化 error 槽是 code 的单一事实源（v1 信封的
+            // JSON 模型面已随 P4-4 处决，model_text 不再是 JSON）。
+            if let Some(error) = &result.error {
+                return serde_json::json!({
+                    "status": "error",
+                    "code": error.code,
+                    "message": error.message,
+                });
+            }
             // 无结构化 data → 尝试解析错误 JSON；失败则按状态兜底。
             let raw = result.model_text();
             let mut v = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
@@ -328,25 +245,6 @@ mod tests {
 
     fn run_confirm(id: &str, action: &str) -> serde_json::Value {
         run_confirm_in(".", id, action)
-    }
-
-    #[test]
-    fn typed_confirm_apply_registration_and_discard() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        register(&mut manager, &crate::FileRuntime::default());
-        assert!(
-            manager.contains("confirm_apply"),
-            "confirm_apply must be on the typed execution surface"
-        );
-        let id = crate::pending::store("write", &serde_json::json!({}));
-        let result = exec_confirm_apply(&serde_json::json!({
-            "pending_id": id,
-            "action": "discard",
-        }));
-        assert!(result.is_success());
-        assert_eq!(result.data["status"], serde_json::json!("ok"));
-        assert_eq!(result.data["discarded"], serde_json::json!(true));
-        assert!(result.display().is_some());
     }
 
     #[test]
@@ -410,7 +308,6 @@ mod tests {
 
     #[test]
     fn patch_confirm_revalidates_changed_file_and_consumes_pending_once() {
-        use crate::tool_api::ErasedTool;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "old\n").expect("write fixture");
@@ -420,22 +317,23 @@ mod tests {
             std::time::Duration::from_secs(60),
         );
         ctx.workspace_root = dir.path().to_path_buf();
-        let dry = TypedToolAdapter::new(crate::apply_patch::ApplyPatchTool { files: crate::FileRuntime::default() })
-            .execute(
-                ctx.clone(),
-                serde_json::json!({"patch": patch, "dry_run": true}),
-            )
-            .expect("dry-run adapter")
-            .to_tool_result();
+        let dry = crate::support::test_wire::wire_of(
+            || {
+                let typed: crate::apply_patch::ApplyPatchArgs = serde_json::from_value(
+                    serde_json::json!({"patch": patch, "dry_run": true}),
+                )
+                .expect("patch args decode");
+                crate::apply_patch::ApplyPatchTool { files: crate::FileRuntime::default() }
+                    .execute(&ctx, typed)
+            },
+            |out| out.model_text.clone(),
+        );
         assert!(dry.is_success(), "dry-run: {dry:?}");
         let id = dry.data["pending_id"].as_str().expect("pending id");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
         std::fs::write(&path, "changed externally\n").expect("external change");
         let args = serde_json::json!({"pending_id": id, "action": "apply"});
-        let first = TypedToolAdapter::new(ConfirmApplyTool { files: crate::FileRuntime::default() })
-            .execute(ctx.clone(), args.clone())
-            .expect("confirm adapter")
-            .to_tool_result();
+        let first = confirm_with_ctx(&ctx, &args);
         assert!(
             !first.is_success(),
             "stale patch must not succeed: {first:?}"
@@ -444,10 +342,7 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "changed externally\n"
         );
-        let second = TypedToolAdapter::new(ConfirmApplyTool { files: crate::FileRuntime::default() })
-            .execute(ctx, args)
-            .expect("second confirm adapter")
-            .to_tool_result();
+        let second = confirm_with_ctx(&ctx, &args);
         assert!(!second.is_success());
         assert_eq!(
             second.error.as_ref().map(|e| e.code.as_str()),
@@ -461,7 +356,6 @@ mod tests {
 
     #[test]
     fn patch_preview_discard_is_one_shot_and_never_writes() {
-        use crate::tool_api::ErasedTool;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "old\n").expect("write fixture");
@@ -471,27 +365,23 @@ mod tests {
         );
         ctx.workspace_root = dir.path().to_path_buf();
         let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch\n";
-        let preview = TypedToolAdapter::new(crate::apply_patch::ApplyPatchTool { files: crate::FileRuntime::default() })
-            .execute(
-                ctx.clone(),
-                serde_json::json!({"patch": patch, "dry_run": true}),
-            )
-            .expect("preview adapter")
-            .to_tool_result();
+        let preview = crate::support::test_wire::wire_of(
+            || {
+                let typed: crate::apply_patch::ApplyPatchArgs = serde_json::from_value(
+                    serde_json::json!({"patch": patch, "dry_run": true}),
+                )
+                .expect("patch args decode");
+                crate::apply_patch::ApplyPatchTool { files: crate::FileRuntime::default() }
+                    .execute(&ctx, typed)
+            },
+            |out| out.model_text.clone(),
+        );
         assert!(preview.is_success());
         let id = preview.data["pending_id"].as_str().expect("pending id");
-        let discarded = TypedToolAdapter::new(ConfirmApplyTool { files: crate::FileRuntime::default() })
-            .execute(
-                ctx.clone(),
-                serde_json::json!({"pending_id": id, "action":"discard"}),
-            )
-            .expect("discard adapter")
-            .to_tool_result();
+        let discarded =
+            confirm_with_ctx(&ctx, &serde_json::json!({"pending_id": id, "action":"discard"}));
         assert!(discarded.is_success());
-        let replay = TypedToolAdapter::new(ConfirmApplyTool { files: crate::FileRuntime::default() })
-            .execute(ctx, serde_json::json!({"pending_id": id, "action":"apply"}))
-            .expect("replay adapter")
-            .to_tool_result();
+        let replay = confirm_with_ctx(&ctx, &serde_json::json!({"pending_id": id, "action":"apply"}));
         assert!(!replay.is_success());
         assert_eq!(
             replay.error.as_ref().map(|e| e.code.as_str()),

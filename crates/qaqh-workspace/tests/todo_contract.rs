@@ -1,16 +1,26 @@
+//! todo 模型工具面契约（v4.9 P4-4 v2 路径）。
+//!
+//! v2 wire 不再携带结构化 `data`：模型面 = artifact 摘要，权威状态 =
+//! TodoHost 端口（`todo_status_json` 直读宿主，前端经 V3 视图取条目）。
+
 use serde_json::json;
 
 #[test]
 fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
-    let manager = qaqh_workspace::registration::build_tool_manager(&[], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()));
-    let definitions = manager.all_defs();
+    let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
+        qaqh_workspace::todo::MemoryTodoHost::default(),
+    ));
+    let guard = manager
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let definitions = guard.all_defs();
     let names: Vec<&str> = definitions
         .iter()
         .map(|definition| definition.function.name.as_str())
         .collect();
 
     // 文本范式（本版本）：模型工具面收敛为 todo_write / todo_update 双工具。
-    // 完整列表由 write 的全量文本覆写 + output.items 快照携带；
+    // 完整列表由 write 的全量文本覆写 + output 快照携带；
     // 只读 todo_list 从模型面退役（`todo_list_for` 保留给 HTTP service）。
     assert!(names.contains(&"todo_write"), "missing todo_write");
     assert!(names.contains(&"todo_update"), "missing todo_update");
@@ -87,20 +97,14 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
     );
 }
 
-#[test]
-fn manual_status_transitions_round_trip_to_the_frontend_contract() {
-    // v4.4 P1-3：todo 权威已入 DB（经 TodoHost 端口），旧「QAQH_DATA_DIR/
-    // HOME 三变量钉住隔离 todo.json」的整套环境夹具失去对象——这里自建内存
-    // 宿主（session key = "todo-contract"，注册期显式注入，与测试读回的
-    // 宿主同一实例；进程级全局槽已随 v4.5 P2-1b 删除）。
+#[tokio::test]
+async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
+    // v4.4 P1-3：todo 权威已入 DB（经 TodoHost 端口）。这里自建内存宿主
+    // （session key = "todo-contract"，装配期显式注入，与测试读回的宿主
+    // 同一实例）。v4.9 P4-4：执行走 v2 调度（async）。
     let todo_host: std::sync::Arc<dyn qaqh_workspace::todo::TodoHost> =
         std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default());
-    qaqh_workspace::runtime::init_tools(
-        "todo-contract",
-        &[],
-        vec![],
-        std::sync::Arc::clone(&todo_host),
-    );
+    qaqh_workspace::runtime::init_tools(vec![], std::sync::Arc::clone(&todo_host));
     // 显式上下文。刻意用最严档 read-only：todo_* 是会话内状态工具，
     // permission 层对其豁免（永不弹确认），本测试同时验证这一点。
     let ctx = qaqh_workspace::runtime::ToolCtx {
@@ -119,23 +123,9 @@ fn manual_status_transitions_round_trip_to_the_frontend_contract() {
         "todo-create",
         None,
         &ctx,
-    );
-    assert!(create.success, "create failed: {}", create.content);
-    assert_eq!(create.result.data["total"], 4);
-    assert_eq!(create.result.data["in_progress"], 0);
-    assert_eq!(create.result.data["items"].as_array().unwrap().len(), 4);
-    // id = title（身份即标题，GoalEngine / dashboard 契约）。
-    assert_eq!(create.result.data["items"][0]["id"], "Working");
-    let create_display = qaqh_workspace::runtime::project_tool_display_from_result(
-        "todo_write",
-        &serde_json::json!({}),
-        &create.result,
     )
-    .expect("typed todo_write display");
-    assert_eq!(
-        create_display.summary.as_deref(),
-        Some("Plan updated: 4 item(s), 0 in progress.")
-    );
+    .await;
+    assert!(create.success, "create failed: {}", create.content);
 
     // update：按 title 精确翻转（无 ID）。
     let working = qaqh_workspace::execution::execute_with_context(
@@ -144,22 +134,12 @@ fn manual_status_transitions_round_trip_to_the_frontend_contract() {
         "todo-working",
         None,
         &ctx,
-    );
+    )
+    .await;
     assert!(
         working.success,
         "working update failed: {}",
         working.content
-    );
-    assert_eq!(working.result.data["item"]["status"], "in_progress");
-    assert_eq!(
-        qaqh_workspace::runtime::project_tool_display_from_result(
-            "todo_update",
-            &serde_json::json!({}),
-            &working.result,
-        )
-        .and_then(|display| display.summary)
-        .as_deref(),
-        Some("Todo `Working` is now in_progress.")
     );
 
     let completed = qaqh_workspace::execution::execute_with_context(
@@ -168,7 +148,8 @@ fn manual_status_transitions_round_trip_to_the_frontend_contract() {
         "todo-completed",
         None,
         &ctx,
-    );
+    )
+    .await;
     assert!(
         completed.success,
         "completed update failed: {}",
@@ -181,20 +162,15 @@ fn manual_status_transitions_round_trip_to_the_frontend_contract() {
         "todo-cancelled",
         None,
         &ctx,
-    );
+    )
+    .await;
     assert!(
         cancelled.success,
         "cancel operation failed: {}",
         cancelled.content
     );
 
-    // update 的 output.items 是全量快照：四个终态分布必须与文本覆写一致。
-    let items = completed.result.data["items"].as_array().unwrap();
-    assert_eq!(items.len(), 4);
-    assert_eq!(items[0]["status"], "in_progress");
-    assert_eq!(items[1]["status"], "completed");
-    assert_eq!(items[1]["evidence"], "verified");
-
+    // 权威状态从宿主端口直读：四个终态分布必须与文本覆写一致。
     let status: serde_json::Value = serde_json::from_str(
         &qaqh_workspace::todo::todo_status_json(&*todo_host, "todo-contract").expect("status JSON"),
     )
@@ -208,7 +184,10 @@ fn manual_status_transitions_round_trip_to_the_frontend_contract() {
     assert_eq!(status["completed"], 1);
     assert_eq!(status["cancelled"], 1);
     assert_eq!(status["total"], 4);
-    assert_eq!(status["items"][2]["status"], "cancelled");
+    let items = status["items"].as_array().expect("items");
+    assert_eq!(items[1]["status"], "completed");
+    assert_eq!(items[1]["evidence"], "verified");
+    assert_eq!(items[2]["status"], "cancelled");
 
     // 宿主态清单干净（无 legacy Goal 强制归一化）。
     let store = qaqh_workspace::todo::load_todo_for(&*todo_host, "todo-contract").expect("load todo");

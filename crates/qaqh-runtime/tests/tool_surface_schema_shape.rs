@@ -90,26 +90,82 @@ impl qaqh_subagent::TaskBoardHost for NullTaskBoardHost {
     }
 }
 
-/// 生产会话全量面：基础注册表 + 子代理五件 + 协作任务板。
+struct NullGoalHost;
+impl qaqh_subagent::goal::GoalHost for NullGoalHost {
+    fn create_goal(
+        &self,
+        _session_id: &str,
+        _objective: &str,
+        _token_budget: Option<u64>,
+    ) -> Result<qaqh_ringing_contract::state::GoalView, String> {
+        Err("stub".to_string())
+    }
+    fn update_goal_status(
+        &self,
+        _session_id: &str,
+        _status: qaqh_ringing_contract::state::GoalStatus,
+    ) -> Result<qaqh_ringing_contract::state::GoalView, String> {
+        Err("stub".to_string())
+    }
+    fn get_goal(&self, _session_id: &str) -> Result<Option<qaqh_ringing_contract::state::GoalView>, String> {
+        Err("stub".to_string())
+    }
+}
+
+struct NullGitxHost;
+impl qaqh_gitx::GitxHost for NullGitxHost {
+    fn source_workspace(&self, _session_id: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// 生产会话全量面：基础注册表 + 子代理五件 + 协作任务板 + worktree 五件 + MCP 双网关。
 fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
-    let manager = build_tool_manager(
-        &[std::sync::Arc::new(|mgr: &mut qaqh_workspace::ToolManager| {
-            qaqh_subagent::register(mgr, std::sync::Arc::new(NullSubagentHost));
-            qaqh_subagent::register_collaboration_tools(
-                mgr,
-                std::sync::Arc::new(NullTaskBoardHost),
-            );
-        })],
-        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+    // v4.9 P4-4：v2 权威面（v1 注册器已处决）——与 tool_hosts::v2_tools
+    // 同词表：subagent 13 件 + gitx worktree 5 件 + MCP 冻结两件（disabled 槽位仅供 schema 投影）。
+    let mut extras = qaqh_subagent::v2::v2_tools(
+        std::sync::Arc::new(NullSubagentHost),
+        std::sync::Arc::new(NullTaskBoardHost),
+        std::sync::Arc::new(NullGoalHost),
     );
-    manager.all_defs()
+    extras.extend(qaqh_gitx::v2::v2_tools(std::sync::Arc::new(NullGitxHost)));
+    let transport: std::sync::Arc<dyn qaqh_mcp::GatewayTransport> = std::sync::Arc::new(
+        qaqh_mcp::ManagerTransport {
+            manager: qaqh_mcp::manager_slot(),
+        },
+    );
+    extras.push(qaqh_tool_core::v2::ErasedAsyncTool::erase(
+        qaqh_mcp::McpListTool::new(std::sync::Arc::clone(&transport)),
+    ));
+    extras.push(qaqh_tool_core::v2::ErasedAsyncTool::erase(
+        qaqh_mcp::McpCallTool::new(transport, qaqh_mcp::default_blob_store()),
+    ));
+    let surface = qaqh_workspace::registration::build_session_tool_surface(
+        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+        extras,
+    );
+    {
+        let manager = surface
+            .manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.all_defs()
+    }
 }
 
 #[test]
 fn full_surface_schemas_are_object_shaped_without_composition_keys() {
-    let defs = build_tool_manager(&[], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default())).all_defs();
-    let builtin_names: Vec<_> = build_tool_manager(&[], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()))
-        .all_defs()
+    let make_defs = || {
+        let manager = build_tool_manager(std::sync::Arc::new(
+            qaqh_workspace::todo::MemoryTodoHost::default(),
+        ));
+        manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .all_defs()
+    };
+    let defs = make_defs();
+    let builtin_names: Vec<_> = make_defs()
         .into_iter()
         .map(|def| def.function.name)
         .collect();
@@ -151,7 +207,12 @@ fn full_surface_schemas_are_object_shaped_without_composition_keys() {
 fn base_registry_omits_subagent_and_collaboration_tools() {
     // 基础注册表（无外部注册器）不含子代理/协作工具；生产会话面经
     // registry::spawn::SESSION_TOOL_REGISTRARS 注入，另有单元测试守门。
-    let manager = build_tool_manager(&[], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()));
+    let manager = build_tool_manager(std::sync::Arc::new(
+        qaqh_workspace::todo::MemoryTodoHost::default(),
+    ));
+    let manager = manager
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let defs = manager.all_defs();
     for name in [
         "spawn_subagent",

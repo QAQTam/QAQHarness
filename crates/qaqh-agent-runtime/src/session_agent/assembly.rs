@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use qaqh_session::owner::SessionOwner;
 use qaqh_types::ThinkingParamMode;
@@ -206,8 +206,6 @@ pub struct SpawnInput<'a> {
     pub sandbox: qaqh_workspace::tool_api::SandboxMode,
     pub workspace_root: PathBuf,
     pub exec_sessions: Arc<qaqh_process_tools::exec_session::ExecSessionManager>,
-    /// ADR-0014：外部工具注册器（子代理工具面经此进入每个会话）。
-    pub tool_registrars: &'a [qaqh_workspace::registration::ToolRegistrar],
     /// v4.5 P2-1b：todo 工具面宿主——注册期显式注入（无进程级全局槽）。
     pub todo_host: Arc<dyn qaqh_workspace::todo::TodoHost>,
     /// ADR-0033：回合边界 workspace 重解析钩子（registry 注入；`None` = 不解析）。
@@ -240,7 +238,6 @@ impl<'a> SpawnInput<'a> {
             sandbox: qaqh_workspace::tool_api::SandboxMode::Main,
             workspace_root,
             exec_sessions,
-            tool_registrars: &[],
             todo_host,
             workspace_resolver: None,
             extra_v2_tools: Vec::new(),
@@ -285,14 +282,12 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         sandbox,
         workspace_root,
         exec_sessions,
-        tool_registrars,
         todo_host,
         workspace_resolver,
         extra_v2_tools,
     } = input;
 
     let surface = qaqh_workspace::registration::build_session_tool_surface(
-        tool_registrars,
         todo_host,
         extra_v2_tools,
     );

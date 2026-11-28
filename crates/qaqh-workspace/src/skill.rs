@@ -7,16 +7,13 @@
 #![allow(clippy::result_large_err)] // TypedTool's frozen public error boundary.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode,
-    ToolErrorKind, ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
+    ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
 };
-use crate::{ToolRisk, permission::ToolCategory};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -66,58 +63,17 @@ pub struct SkillListOutput {
     pub(crate) resources: Option<Vec<SkillResourceEntry>>,
 }
 
-impl ToolProjection for SkillListOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = if let Some(resources) = &self.resources {
-            format!(
-                "{} resources of {}",
-                resources.len(),
-                self.skill.as_deref().unwrap_or("?")
-            )
-        } else {
-            format!(
-                "listed {} skills · {} diagnostics",
-                self.skills.as_ref().map_or(0, Vec::len),
-                self.diagnostics.as_ref().map_or(0, Vec::len)
-            )
-        };
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "skills list".into(),
-            },
-            ToolBody::None,
-        )
-        .with_summary(summary)
-    }
-}
-
 pub struct SkillListTool;
 
-impl TypedTool for SkillListTool {
-    type Args = SkillListArgs;
-    type Output = SkillListOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            qaqh_skills::SKILL_LIST_TOOL,
-            "List skills, or list one skill's internal files. Without `name`: the skill catalog (names + descriptions). With `name`: that skill's internal resources — disk skills return absolute paths to read with the read tool, bundled skills return content inline.",
-            ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(15),
-        )
-    }
-
-    fn run(
+impl SkillListTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
+    /// 经此入口复用业务逻辑。
+    #[allow(clippy::result_large_err)]
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: SkillListArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<SkillListOutput, ToolExecutionError> {
         match args.name.as_deref() {
             None => Ok(list_catalog(&ctx.workspace_root)),
             Some(name) => list_resources(&ctx.workspace_root, name),
@@ -213,8 +169,4 @@ fn list_resources(
                 .collect(),
         ),
     })
-}
-
-pub fn register(mgr: &mut crate::ToolManager) {
-    mgr.register_typed(SkillListTool);
 }

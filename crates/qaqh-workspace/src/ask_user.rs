@@ -4,11 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ToolRisk;
-use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolExecutionError, ToolHeader,
-    ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 pub const ASK_MAX_INPUT_BYTES: usize = 16 * 1024;
 pub const ASK_MAX_QUESTIONS: usize = 10;
@@ -292,24 +288,6 @@ impl AskOutput {
     }
 }
 
-impl ToolProjection for AskOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string()),
-        }]
-    }
-
-    fn display(&self, _args: &Value) -> ToolDisplay {
-        ToolDisplay::new(
-            ToolHeader::Other {
-                label: "ask".to_string(),
-            },
-            ToolBody::None,
-        )
-        .with_summary(self.summary_text())
-    }
-}
-
 pub struct AskTool;
 
 pub fn ask_model_input_representation() -> crate::tool_api::NativeTextRepresentation {
@@ -322,27 +300,15 @@ pub fn ask_model_input_representation() -> crate::tool_api::NativeTextRepresenta
     )
 }
 
-impl TypedTool for AskTool {
-    type Args = AskArgs;
-    type Output = AskOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "ask",
-            "Ask the user using a complete `ASK v1` text document in `input`. Malformed documents are never shown to the user; the model receives a retryable format error. Load `qaqh-ask` for the grammar.",
-            crate::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            std::time::Duration::ZERO,
-        )
-        .with_native_text(ask_model_input_representation())
-    }
-
+impl AskTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
+    /// 经此入口复用业务逻辑。
     #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+    pub fn execute(
         &self,
         _ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: AskArgs,
+    ) -> Result<AskOutput, ToolExecutionError> {
         let ask = parse_ask_input(&args.input).map_err(|error| {
             ToolExecutionError::Recoverable(
                 crate::tool_api::ToolError::invalid_arguments(format!(
@@ -362,17 +328,14 @@ impl TypedTool for AskTool {
     }
 }
 
-pub fn register(mgr: &mut crate::ToolManager) {
-    mgr.register_typed(AskTool);
-}
-
 /// Compatibility entry retained for existing in-process tests.
+/// v4.9 P4-4：typed 适配壳已处决——直接走 inherent execute + wire 信封。
 #[cfg(test)]
 pub(super) fn exec_ask_user(args: &Value) -> crate::ToolResult {
-    use crate::tool_api::{ErasedTool, SandboxMode, ToolCallContext, ToolCallSource, TypedToolAdapter};
+    use crate::tool_api::{SandboxMode, ToolCallSource};
 
     // P0-2：ambient 钩子语境删除——测试自建显式 ctx。
-    let ctx = ToolCallContext {
+    let ctx = crate::tool_api::ToolCallContext {
         call_id: "ask-compat".to_string(),
         session_id: String::new(),
         workspace_root: std::path::PathBuf::from("."),
@@ -383,16 +346,36 @@ pub(super) fn exec_ask_user(args: &Value) -> crate::ToolResult {
         exec_max_output_chars: None,
         timeout: std::time::Duration::ZERO,
         cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
         source: ToolCallSource::Model,
     };
-    TypedToolAdapter::new(AskTool)
-        .execute(ctx, args.clone())
-        .unwrap_or_else(|fatal| panic!("ask tool fatal: {}", fatal.message))
-        .to_tool_result()
+    match serde_json::from_value::<AskArgs>(args.clone()) {
+        Ok(parsed) => match AskTool.execute(&ctx, parsed) {
+            Ok(output) => {
+                let data = serde_json::to_value(&output).unwrap_or(Value::Null);
+                let text = serde_json::to_string(&output).unwrap_or_default();
+                crate::ToolResult::ok_data(data, text)
+            }
+            Err(crate::tool_api::ToolExecutionError::Recoverable(error)) => {
+                crate::ToolResult::error_with(
+                    error.code.as_str(),
+                    error.detail,
+                    error.retryable,
+                    error.hint,
+                )
+            }
+            Err(crate::tool_api::ToolExecutionError::Fatal(fatal)) => {
+                panic!("ask tool fatal: {}", fatal.message)
+            }
+        },
+        Err(error) => crate::json_err(
+            "invalid_arguments",
+            format!("invalid arguments: {error}"),
+            "",
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -403,20 +386,11 @@ mod tests {
     const BATCH: &str = "ASK v1\nQuestion: Which architecture?\nOptions:\n- A\n- B\nAllow custom: no\n\nQuestion: What constraints matter?";
 
     #[test]
-    fn typed_ask_registration_and_display_are_same_source() {
-        let mut manager = crate::ToolManager::new();
-        register(&mut manager);
-        assert!(
-            manager.builtins.contains_key("ask"),
-            "ask must be on the typed execution surface"
-        );
+    fn exec_ask_user_wires_success_envelope() {
         let result = exec_ask_user(&serde_json::json!({
             "input": "ASK v1\nQuestion: Choose?\nOptions:\n- A\n- B\nAllow custom: no"
         }));
         assert!(result.is_success());
-        let display = result.display().expect("typed display");
-        assert_eq!(display.summary.as_deref(), Some("asked 1 question"));
-        assert!(display.body.is_none());
     }
 
     #[test]

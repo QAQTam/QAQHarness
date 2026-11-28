@@ -321,6 +321,8 @@ impl QaqhService {
             meta.requested_model_selection = Some(selection.clone());
         }
         if let Some(tools) = tools {
+            self.ensure_tool_surface_mutable(session_id)
+                .map_err(|message| QaqhError::Conflict { message })?;
             apply_tools_patch(&mut meta, tools)?;
         }
 

@@ -17,18 +17,14 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+#[cfg(test)]
+use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use crate::ToolRisk;
-use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorKind,
-    ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
 use crate::walk_limit::{WalkLimit, WalkStop};
 
 const DEFAULT_MAX_RESULTS: usize = 200;
@@ -199,82 +195,19 @@ impl GrepOutput {
     }
 }
 
-impl ToolProjection for GrepOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        let query = args
-            .get("pattern")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let scope = args
-            .get("path")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                args.get("paths")
-                    .and_then(Value::as_array)
-                    .and_then(|paths| paths.first())
-                    .and_then(Value::as_str)
-            })
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let text = self.model_text();
-        let (body_text, body_truncated) = crate::tool_api::display::clamp_display_body(&text);
-        match query {
-            Some(query) => ToolDisplay::new(
-                ToolHeader::Query {
-                    query: query.to_string(),
-                    scope,
-                },
-                ToolBody::Text {
-                    text: body_text.clone(),
-                    truncated: body_truncated,
-                },
-            )
-            .with_summary(self.display_summary()),
-            None => ToolDisplay::new(
-                ToolHeader::Other {
-                    label: "grep".to_string(),
-                },
-                ToolBody::Text {
-                    text: body_text,
-                    truncated: body_truncated,
-                },
-            ),
-        }
-    }
-}
-
 pub struct GrepTool {
     /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for GrepTool {
-    type Args = GrepArgs;
-    type Output = GrepOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "grep",
-            "Search file contents with ripgrep regex. Returns path:line:content; filter files with glob.",
-            crate::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(60),
-        )
-    }
-
-    fn run(
+impl GrepTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: GrepArgs,
+    ) -> Result<GrepOutput, ToolExecutionError> {
         let pattern = args.pattern.trim();
         if pattern.is_empty() {
             return Err(grep_error(
@@ -530,6 +463,7 @@ impl TypedTool for GrepTool {
             files_searched: state.searched.load(Ordering::Relaxed),
         })
     }
+
 }
 
 fn grep_error(message: impl Into<String>) -> ToolExecutionError {
@@ -631,12 +565,6 @@ impl Sink for CollectSink {
     }
 }
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(GrepTool {
-        files: files.clone(),
-    });
-}
-
 // ── Tests ──
 
 #[cfg(test)]
@@ -669,8 +597,7 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(60),
             cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
-            exec_progress: None,
+                exec_progress: None,
             exec_host: None,
             official_web: None,
             source: crate::tool_api::ToolCallSource::Model,
@@ -683,7 +610,7 @@ mod tests {
 
     #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
     fn run(root: &Path, args: serde_json::Value) -> Result<GrepOutput, ToolExecutionError> {
-        GrepTool { files: crate::FileRuntime::default() }.run(&ctx(root), parse_args(args))
+        GrepTool { files: crate::FileRuntime::default() }.execute(&ctx(root), parse_args(args))
     }
 
     fn error_code(error: ToolExecutionError) -> String {
@@ -858,79 +785,17 @@ mod tests {
     }
 
     #[test]
-    fn grep_registration_is_typed_and_schema_is_type_generated() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        register(&mut manager, &crate::FileRuntime::default());
-        let registered = manager.get("grep").expect("grep registered");
-        assert_eq!(
-            registered.name.as_str(),
-            "grep",
-            "grep must be on the typed execution surface"
-        );
-        // v2：schema 由 GrepArgs 类型生成——pattern 带 serde(default)，不再是 required。
+    fn grep_schema_is_type_generated() {
+        let schema = crate::tool_api::schema::schema_of::<GrepArgs>();
         assert!(
-            registered.input_schema["properties"]["pattern"].is_object(),
+            schema["properties"]["pattern"].is_object(),
             "generated input schema must carry pattern"
         );
         assert!(
-            registered.input_schema["properties"]["paths"].is_object(),
+            schema["properties"]["paths"].is_object(),
             "generated input schema must carry paths"
         );
-        assert_eq!(
-            registered.input_schema["additionalProperties"],
-            serde_json::json!(false)
-        );
-        assert_eq!(registered.output_schema["type"], "object");
-    }
-
-    #[test]
-    fn grep_typed_output_and_display_share_the_same_text() {
-        let output = GrepOutput {
-            status: "ok".to_string(),
-            matches: vec![GrepMatch {
-                path: "src/a.rs".to_string(),
-                line: 7,
-                content: "TODO".to_string(),
-            }],
-            truncated: false,
-            count: 1,
-            lines: vec![MatchLine {
-                path: "src/a.rs".to_string(),
-                line: 7,
-                content: "TODO".to_string(),
-                is_context: false,
-            }],
-            ..Default::default()
-        };
-        let model = match output.model_blocks().into_iter().next() {
-            Some(ToolContentBlock::Text { text }) => text,
-            _ => panic!("grep output must have a text model block"),
-        };
-        assert_eq!(model, "src/a.rs:7:TODO\n");
-        let display = output.display(&serde_json::json!({
-            "pattern": "TODO",
-            "paths": ["src"]
-        }));
-        assert_eq!(display.summary.as_deref(), Some("1 match · 1 file"));
-        assert_ne!(
-            display.summary.as_deref(),
-            Some(model.lines().next().unwrap_or_default()),
-            "grep summary must be metadata, not the body's first line"
-        );
-        assert_eq!(
-            display.header,
-            ToolHeader::Query {
-                query: "TODO".to_string(),
-                scope: Some("src".to_string()),
-            }
-        );
-        assert_eq!(
-            display.body,
-            ToolBody::Text {
-                text: model,
-                truncated: false,
-            }
-        );
+        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     }
 
     /// 内嵌换行/未闭合的 `-g` pattern 必须显式拒绝——静默吞掉会把整个搜索
@@ -984,7 +849,7 @@ mod tests {
         let output = (GrepTool {
             files: crate::FileRuntime::default(),
         })
-        .run(
+        .execute(
             &tool_ctx,
             parse_args(serde_json::json!({ "pattern": "target" })),
         )
@@ -997,7 +862,7 @@ mod tests {
         let output = (GrepTool {
             files: crate::FileRuntime::default(),
         })
-        .run(
+        .execute(
             &tool_ctx,
             parse_args(serde_json::json!({ "pattern": "target" })),
         )

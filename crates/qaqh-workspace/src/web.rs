@@ -12,18 +12,14 @@
 //! 工具名必须是 canonical `search`：Responses 端点若保留该名，由 gate 的
 //! `search_function_alias` 出站改名（`qaqh-gate/src/responses_sdk.rs`）。
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::runtime::Handle;
 
-use crate::ToolRisk;
 use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode,
-    ToolErrorKind, ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
+    ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -44,138 +40,13 @@ pub struct WebFetchOutput {
     pub(crate) content: String,
 }
 
-impl ToolProjection for WebFetchOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.content.clone(),
-        }]
-    }
-
-    fn display(&self, args: &serde_json::Value) -> ToolDisplay {
-        let query = args
-            .get("url")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let scope = args
-            .get("output")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let (body_text, body_truncated) =
-            crate::tool_api::display::clamp_display_body(&self.content);
-        let body = ToolBody::Text {
-            text: body_text,
-            truncated: body_truncated,
-        };
-        match query {
-            Some(query) => ToolDisplay::new(
-                ToolHeader::Query {
-                    query: query.to_string(),
-                    scope,
-                },
-                body,
-            ),
-            None => ToolDisplay::new(
-                ToolHeader::Other {
-                    label: "web_fetch".to_string(),
-                },
-                body,
-            ),
-        }
-    }
-}
-
 pub struct WebFetchTool;
-
-impl TypedTool for WebFetchTool {
-    type Args = WebFetchArgs;
-    type Output = WebFetchOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "web_fetch",
-            "Fetch URL (http). Plain HTTP; web_search is server-side built-in.",
-            crate::permission::ToolCategory::Net,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
-        &self,
-        ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
-        let url = args.url.as_str();
-        if !url.starts_with("http") {
-            return Err(web_error(
-                ToolErrorKind::InvalidArguments,
-                "missing_url",
-                "web_fetch: 'url' (starting with http) is required; web search is handled by the model's built-in web_search tool",
-                Some("Pass a URL to fetch, or rely on the model's server-side web_search."),
-            ));
-        }
-        let content = match &ctx.official_web {
-            Some(backend) => fetch_official(ctx, backend, url, args.output.as_deref())?,
-            None => fetch_content(ctx, url, args.output.as_deref(), ctx.timeout.as_secs())?,
-        };
-        Ok(WebFetchOutput { content })
-    }
-}
 
 pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .expect("reqwest client must build")
-}
-
-fn run_async<T: Send + 'static>(
-    future: impl Future<Output = Result<T, ToolExecutionError>> + Send + 'static,
-) -> Result<T, ToolExecutionError> {
-    match Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| handle.block_on(future))
-        }
-        _ => {
-            let run = move || -> Result<T, ToolExecutionError> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|error| {
-                        web_fetch_payload_error(
-                            "fetch_error",
-                            format!("创建 HTTP runtime 失败: {error}"),
-                            "",
-                        )
-                    })?;
-                runtime.block_on(future)
-            };
-            if Handle::try_current().is_ok() {
-                std::thread::spawn(run).join().map_err(|_| {
-                    web_fetch_payload_error("fetch_error", "HTTP runtime 线程异常退出", "")
-                })?
-            } else {
-                run()
-            }
-        }
-    }
-}
-
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-fn fetch_content(
-    ctx: &ToolCallContext,
-    url: &str,
-    output: Option<&str>,
-    timeout_secs: u64,
-) -> Result<String, ToolExecutionError> {
-    let client = http_agent(timeout_secs);
-    // v1 同步面经 run_async 桥进 async 核心；v2 AsyncTool 直接 await 同一
-    // `fetch_readable`——block_in_place 与临时 runtime 只属于 v1 桥。
-    let readable = run_async(fetch_readable(client, url.to_owned()))?;
-    Ok(persist_output(ctx, output, readable))
 }
 
 /// HTTP 抓取核心（真 async；512 KiB 上限 + HTML→text）。
@@ -329,56 +200,15 @@ pub struct WebSearchOutput {
     pub(crate) text: String,
 }
 
-impl ToolProjection for WebSearchOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &serde_json::Value) -> ToolDisplay {
-        let query = args
-            .get("query")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let (body_text, body_truncated) = crate::tool_api::display::clamp_display_body(&self.text);
-        let body = ToolBody::Text {
-            text: body_text,
-            truncated: body_truncated,
-        };
-        match query {
-            Some(query) => ToolDisplay::new(ToolHeader::Query { query, scope: None }, body),
-            None => ToolDisplay::new(
-                ToolHeader::Other {
-                    label: "search".to_string(),
-                },
-                body,
-            ),
-        }
-    }
-}
-
-impl TypedTool for SearchTool {
-    type Args = WebSearchArgs;
-    type Output = WebSearchOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "search",
-            "Web search (official Search API). Only exposed on profiles that declare official web tools.",
-            crate::permission::ToolCategory::Net,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl SearchTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
+    /// 经此入口复用业务逻辑。
+    #[allow(clippy::result_large_err)]
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WebSearchArgs,
+    ) -> Result<WebSearchOutput, ToolExecutionError> {
         let Some(backend) = &ctx.official_web else {
             return Err(web_error(
                 ToolErrorKind::Unavailable,
@@ -483,13 +313,6 @@ fn web_error(
     ToolExecutionError::Recoverable(error)
 }
 
-pub fn register(mgr: &mut crate::ToolManager) {
-    mgr.register_typed(WebFetchTool);
-    // 暴露面由 runtime 按配置收窄（`official_web_tools`），不是在这里判断：
-    // 工具清单是每条会话重建的，全局注册只决定"存在"。
-    mgr.register_typed(SearchTool);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,7 +369,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -595,29 +417,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn official_fetch_skips_the_network_and_still_persists_output() {
+    #[tokio::test]
+    async fn official_fetch_skips_the_network_and_still_persists_output() {
+        use qaqh_tool_core::v2::{AsyncTool, ContentRef2, ToolArtifact};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let backend = std::sync::Arc::new(StubBackend::default());
-        let ctx = ctx_with_official(dir.path(), backend);
+        let ctx = std::sync::Arc::new(ctx_with_official(dir.path(), backend));
 
-        let out = WebFetchTool
+        let artifact = WebFetchTool
             .run(
-                &ctx,
+                ctx,
                 WebFetchArgs {
                     url: "https://example.test/a".to_string(),
                     output: Some("page.md".to_string()),
                 },
             )
+            .await
             .expect("official fetch");
-        let content = out
-            .model_blocks()
-            .into_iter()
-            .find_map(|block| match block {
-                ToolContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .expect("text block");
+        let ToolArtifact::WebDocument {
+            content: ContentRef2::Inline { text: content },
+            ..
+        } = artifact
+        else {
+            panic!("WebDocument expected");
+        };
 
         assert!(content.starts_with("[saved to page.md]"), "{content}");
         assert!(content.contains("# Stub Title"), "{content}");
@@ -630,7 +454,7 @@ mod tests {
     fn search_without_a_backend_is_an_unavailable_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let error = SearchTool
-            .run(
+            .execute(
                 &ctx(dir.path()),
                 WebSearchArgs {
                     query: "rust".to_string(),
@@ -671,7 +495,7 @@ mod tests {
         let ctx = ctx_with_official(dir.path(), backend.clone());
 
         let out = SearchTool
-            .run(
+            .execute(
                 &ctx,
                 WebSearchArgs {
                     query: "rust".to_string(),
@@ -680,14 +504,7 @@ mod tests {
                 },
             )
             .expect("search");
-        let text = out
-            .model_blocks()
-            .into_iter()
-            .find_map(|block| match block {
-                ToolContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .expect("text block");
+        let text = out.text;
 
         assert!(text.contains("1. First"), "{text}");
         assert!(text.contains("https://a.test"));
@@ -707,7 +524,7 @@ mod tests {
         let ctx = ctx_with_official(dir.path(), backend);
 
         let out = SearchTool
-            .run(
+            .execute(
                 &ctx,
                 WebSearchArgs {
                     query: "nothing".to_string(),
@@ -716,84 +533,56 @@ mod tests {
                 },
             )
             .expect("search");
-        let text = out
-            .model_blocks()
-            .into_iter()
-            .find_map(|block| match block {
-                ToolContentBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .expect("text block");
+        let text = out.text;
         assert!(text.contains("No results"), "{text}");
     }
 
-    #[test]
-    fn missing_url_preserves_legacy_code_and_hint() {
+    #[tokio::test]
+    async fn missing_url_preserves_legacy_code_and_hint() {
+        use qaqh_tool_core::v2::{AsyncTool, ErrorStage};
+
         let dir = tempfile::tempdir().expect("tempdir");
-        let error = WebFetchTool
+        let failure = WebFetchTool
             .run(
-                &ctx(dir.path()),
+                std::sync::Arc::new(ctx(dir.path())),
                 WebFetchArgs {
                     url: String::new(),
                     output: None,
                 },
             )
+            .await
             .expect_err("missing url");
-        match error {
-            ToolExecutionError::Recoverable(error) => {
-                assert_eq!(error.code.as_str(), "missing_url");
-                assert!(error.hint.is_some());
-            }
-            ToolExecutionError::Fatal(error) => panic!("unexpected fatal: {}", error.code),
-        }
+        assert_eq!(failure.stage, ErrorStage::ArgsDecode);
+        assert!(failure.recovery_hint.is_some());
     }
 
     #[test]
-    fn success_output_keeps_legacy_empty_canonical_data() {
+    fn success_output_keeps_legacy_empty_canonical_wire() {
         let output = WebFetchOutput {
             content: "page text\n".to_string(),
         };
+        // wire 序列化仍是空对象（content 是 skip 字段，正文只走模型文本）。
         assert_eq!(
             serde_json::to_value(&output).expect("serialize"),
             serde_json::json!({})
         );
-        let model = match output.model_blocks().into_iter().next() {
-            Some(ToolContentBlock::Text { text }) => text,
-            _ => panic!("web_fetch output must have a text model block"),
-        };
-        assert_eq!(model, "page text\n");
-        let display = output.display(&serde_json::json!({
-            "url": "https://example.test",
-            "output": "page.md"
-        }));
-        assert_eq!(
-            display.header,
-            ToolHeader::Query {
-                query: "https://example.test".to_string(),
-                scope: Some("page.md".to_string()),
-            }
-        );
-        assert_eq!(display.summary, None);
     }
 
     #[test]
-    fn registration_is_typed_and_schema_is_type_generated() {
-        let mut manager = crate::ToolManager::new();
-        register(&mut manager);
-        let registered = manager.builtins.get("web_fetch").expect("registered");
-        assert_eq!(registered.descriptor.name.as_str(), "web_fetch");
-        // v2：schema 由 WebFetchArgs 类型生成——url 仍出现在 properties 中
-        // （required 约束由 run() 的 missing_url 校验兜底）。
+    fn web_fetch_schema_is_type_generated() {
+        // v4.9 P4-4：v1 注册面已处决；擦除期 input_schema 同出 schema_of，
+        // 直测类型生成即可守卫模型面形状。
+        let schema = crate::tool_api::schema::schema_of::<WebFetchArgs>();
         assert!(
-            registered.descriptor.input_schema["properties"]["url"].is_object(),
+            schema["properties"]["url"].is_object(),
             "generated schema must expose url"
         );
         assert!(
-            registered.descriptor.input_schema["properties"]["output"].is_object(),
+            schema["properties"]["output"].is_object(),
             "generated schema must expose output"
         );
         assert_eq!(
-            registered.descriptor.input_schema["additionalProperties"],
+            schema["additionalProperties"],
             serde_json::json!(false)
         );
     }
@@ -809,28 +598,39 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fetch_content_inside_spawn_blocking_does_not_panic() {
+    #[tokio::test]
+    async fn web_fetch_async_fetches_and_persists_without_block_in_place() {
+        use qaqh_tool_core::v2::{AsyncTool, ContentRef2, ToolArtifact};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let (url, server) = spawn_web_server("text/plain", b"hello from web".to_vec(), true);
-        let root = dir.path().to_path_buf();
-        let request_url = url.clone();
-        let content = tokio::task::spawn_blocking(move || {
-            let context = ctx(&root);
-            fetch_content(&context, &request_url, None, 2)
-        })
-        .await
-        .expect("spawn_blocking join")
-        .expect("fetch content");
-        assert_eq!(content, "hello from web");
+        let artifact = WebFetchTool
+            .run(
+                std::sync::Arc::new(ctx(dir.path())),
+                WebFetchArgs {
+                    url,
+                    output: None,
+                },
+            )
+            .await
+            .expect("web_fetch run");
+        let ToolArtifact::WebDocument {
+            content: ContentRef2::Inline { text },
+            ..
+        } = artifact
+        else {
+            panic!("WebDocument expected");
+        };
+        assert_eq!(text, "hello from web");
         server.join().expect("server join");
     }
 
-    #[test]
-    fn fetch_content_rejects_body_over_limit() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    #[tokio::test]
+    async fn web_fetch_rejects_body_over_limit() {
         let (url, _server) = spawn_web_server("text/plain", vec![b'x'; 512 * 1024 + 1], false);
-        let error = fetch_content(&ctx(dir.path()), &url, None, 2).expect_err("body limit");
+        let error = fetch_readable(http_agent(2), url)
+            .await
+            .expect_err("body limit");
         match error {
             ToolExecutionError::Recoverable(error) => {
                 assert_eq!(error.code.as_str(), "response_too_large");

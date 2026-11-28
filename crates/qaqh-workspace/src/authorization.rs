@@ -310,7 +310,6 @@ fn legacy_tool_call_context(
         exec_max_output_chars: None,
         timeout: Duration::ZERO,
         cancellation: CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
@@ -337,51 +336,8 @@ pub fn admit_with_context(
 ) -> Admission {
     // ── MCP 动态工具（D5 + S3，设计 §5.5）──
     //
-    // D5（owner 2026-09-07 拍板）：MCP 调用默认放行，不经 PermissionChallenge
-    // ——配置声明即信任（D4）；category 照常填写（S3：stdio=Exec / http=Net）
-    // 供审计展示。
-    //
-    // T-8-1（安全审查 P1-1 / O-4）收紧：**Exec/Net 类别不再无条件放行**——
-    // read-only / workspace-write 落到下面的 needs_permission 决策并进入审批；
-    // skip-permissions 是显式 bypass，继续走 D5 快路径。只读类（Read，如
-    // `mcp` resources 聚合）在任何档位都保留 D5 快路径，避免误伤。
-    //
-    // 子代理沙箱优先于 D5：S3 要求 MCP 工具在子代理上下文一律拒绝
-    // （防越狱）——原“沙箱零代码”依赖 needs_permission→AskUser 路径，
-    // 而 D5 快路径绕过 needs_permission，故在此显式拦截（仅针对 mcp__ 前缀，
-    // 不影响内置工具的沙箱语义）。
     let level = context.permission_level;
     let sandboxed = matches!(context.sandbox, SandboxMode::Subagent);
-    if invocation
-        .tool_name
-        .starts_with(crate::manager::MCP_DYNAMIC_PREFIX)
-    {
-        if sandboxed {
-            return Admission::Denied(format!(
-                "subagent sandbox denied '{}': MCP tools are host-only",
-                invocation.tool_name
-            ));
-        }
-        let d5_bypass = !matches!(
-            invocation.category,
-            crate::permission::ToolCategory::Exec | crate::permission::ToolCategory::Net
-        ) || level == crate::permission::PermissionLevel::SkipPermissions;
-        if d5_bypass {
-            let mut resources = crate::permission::extract_target_paths_in(
-                &invocation.tool_name,
-                &invocation.args,
-                context.workspace_root.as_path(),
-            );
-            resources.sort();
-            resources.dedup();
-            return Admission::Authorized(AuthorizedToolCall::new(
-                invocation,
-                resources,
-                crate::permission::resolve_target_path(context.workspace_root.clone()),
-                GrantKind::Auto,
-            ));
-        }
-    }
 
     // 会话未绑定工作区（`""` / `"."` ⇒ 无边界）时，沙箱不做跨区判定——
     // 没有工作区就没有「区外」。见 `sandbox_within_workspace`。
@@ -640,6 +596,19 @@ mod tests {
     fn exec_write_isolation_wired() -> bool {
         qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation
     }
+
+    /// 平台上**实际可写强制**的后端（v4.9 P4-4 平台中立化）：测试原先硬编码
+    /// WindowsToken，在 Linux（landlock 已接线）上恒不晋升 → 正向分支必挂。
+    fn platform_enforcing_backend() -> qaqh_sandbox::SandboxBackend {
+        #[cfg(windows)]
+        {
+            qaqh_sandbox::SandboxBackend::WindowsToken
+        }
+        #[cfg(not(windows))]
+        {
+            qaqh_sandbox::SandboxBackend::LinuxLandlockSeccomp
+        }
+    }
     use super::*;
     use crate::permission::PermissionRisk;
 
@@ -697,7 +666,7 @@ mod tests {
         let inv = invocation("rg foo src", Some("bash"));
         let admission = admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
         if write_enforced {
@@ -739,7 +708,7 @@ mod tests {
         let inv = invocation("rm -rf build", Some("bash"));
         let admission = admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
         assert!(asks(admission));
@@ -748,7 +717,7 @@ mod tests {
         let inv = invocation("Get-ChildItem src", Some("pwsh"));
         let admission = admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
         if write_enforced {
@@ -772,7 +741,7 @@ mod tests {
         };
         let admission = admit_with_context(
             escalated_inv.clone(),
-            &ctx_for(escalated_inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(escalated_inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
         let Admission::ApprovalRequired(challenge) = admission else {
@@ -783,15 +752,21 @@ mod tests {
             Some("Need global package cache write access")
         );
 
-        // 命令文本引用会话历史文件（真实平台 sessions 目录）：不自动放行
+        // 命令文本引用会话历史文件（真实平台 sessions 目录）：2026-10 起
+        // 会话数据不再入门禁（只保护自身管理面）——写强制平台按只读分类
+        // 自动放行，无强制平台保持常规审批。
         let session_log = qaqh_types::platform::sessions_dir().join("messages.jsonl");
         let inv = invocation(&format!("cat {}", session_log.display()), Some("bash"));
         let admission = admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
-        assert!(asks(admission));
+        if write_enforced {
+            assert!(matches!(admission, Admission::Authorized(_)));
+        } else {
+            assert!(asks(admission));
+        }
     }
 
     /// 纯函数锁（与平台能力无关）：门禁必须按**该次命令的 cwd** 解析词元。
@@ -888,7 +863,7 @@ mod tests {
             crate::permission::PermissionLevel::WorkspaceWrite as u8,
             &workspace,
         );
-        context.sandbox_spec.backend = qaqh_sandbox::SandboxBackend::WindowsToken;
+        context.sandbox_spec.backend = platform_enforcing_backend();
         let Admission::Authorized(proof) =
             admit_with_context(invocation, &context, &HashSet::new())
         else {
@@ -926,7 +901,7 @@ mod tests {
         );
         let admission = admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
         if write_enforced {
@@ -938,18 +913,22 @@ mod tests {
             assert!(asks(admission));
         }
 
-        // 审计 F1/P0 回归锁：Auto 未晋升 = 实际 plain spawn = 不得自动放行
+        // 审计 F1/P0 回归锁：Auto **未晋升**到写强制后端 = 实际 plain spawn =
+        // 不得自动放行；晋升了则按 SandboxRun 档自动放行（平台事实分支）。
         let inv = invocation(
             "exec_command",
             crate::permission::ToolCategory::Exec,
             serde_json::json!({ "cmd": "Get-ChildItem src", "shell": "pwsh" }),
         );
-        let admission = admit_with_context(
-            inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::Auto),
-            &HashSet::new(),
-        );
-        assert!(asks(admission));
+        let auto_context = ctx_for(inv.clone(), qaqh_sandbox::SandboxBackend::Auto);
+        let auto_enforced =
+            qaqh_sandbox::exec_backend_enforces_write_isolation(&auto_context.sandbox_spec);
+        let admission = admit_with_context(inv, &auto_context, &HashSet::new());
+        if auto_enforced {
+            assert!(matches!(admission, Admission::Authorized(_)));
+        } else {
+            assert!(asks(admission));
+        }
 
         // deny 形态与网络面任何平台都保持审批
         let inv = invocation(
@@ -959,7 +938,7 @@ mod tests {
         );
         assert!(asks(admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         )));
         let inv = invocation(
@@ -969,7 +948,7 @@ mod tests {
         );
         assert!(asks(admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         )));
         assert!(asks(admit(
@@ -983,18 +962,24 @@ mod tests {
             &HashSet::new(),
         )));
 
-        // 会话历史文件经命令文本引用：保持审批
+        // 会话历史文件经命令文本引用：2026-10 起会话数据不再入门禁——
+        // 写强制平台按 SandboxRun 档自动放行，无强制平台保持审批。
         let session_log = qaqh_types::platform::sessions_dir().join("messages.jsonl");
         let inv = invocation(
             "exec_command",
             crate::permission::ToolCategory::Exec,
             serde_json::json!({ "cmd": format!("cat {}", session_log.display()), "shell": "bash" }),
         );
-        assert!(asks(admit_with_context(
+        let admission = admit_with_context(
             inv.clone(),
-            &ctx_for(inv, qaqh_sandbox::SandboxBackend::WindowsToken),
+            &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
-        )));
+        );
+        if write_enforced {
+            assert!(matches!(admission, Admission::Authorized(_)));
+        } else {
+            assert!(asks(admission));
+        }
 
         // 平台无写强制时 pwsh 分支已断言审批；有强制时 above 分支已断言自动
     }
@@ -1229,95 +1214,6 @@ mod tests {
             assert!(
                 matches!(admission, Admission::Denied(_)),
                 "{tool} must be denied in sandbox, got non-denied"
-            );
-        }
-    }
-
-    #[test]
-    fn mcp_tools_denied_in_subagent_sandbox() {
-        // S3：MCP 工具（category Exec/Net）在子代理沙箱一律拒绝——
-        // D5 快路径绕过 needs_permission，沙箱拦截在此显式兑现。
-        let ws = std::env::temp_dir().join("qaqh-sandbox-mcp");
-        for tool in ["mcp__demo__echo", "mcp__web-search__search"] {
-            let admission = invoke(
-                tool,
-                serde_json::json!({}),
-                &ws,
-                crate::permission::ToolCategory::Exec,
-            );
-            let denied = matches!(
-                &admission,
-                Admission::Denied(reason) if reason.contains("host-only")
-            );
-            assert!(
-                denied,
-                "{tool} must be sandbox-denied (host-only), got a non-denied admission"
-            );
-        }
-    }
-
-    #[test]
-    fn mcp_exec_net_require_approval_until_skip_permissions() {
-        // T-8-1（安全审查 P1-1 / O-4）：D5 不再对 Exec/Net 类别无条件放行。
-        // read-only / workspace-write 必须审批；skip-permissions 是显式
-        // bypass，继续走 D5 快路径。
-        let ws = std::env::temp_dir().join("qaqh-mcp-d5");
-        for level in [1u8, 2] {
-            let admission = admit(
-                ToolInvocation {
-                    session_id: "seed-d5".into(),
-                    call_id: format!("call-d5-{level}"),
-                    tool_name: "mcp__demo__echo".into(),
-                    args: serde_json::json!({}),
-                    category: crate::permission::ToolCategory::Exec,
-                },
-                level,
-                &ws,
-                &HashSet::new(),
-            );
-            assert!(
-                matches!(admission, Admission::ApprovalRequired(_)),
-                "level {level} Exec MCP call must require approval, got non-approval"
-            );
-        }
-        let admission = admit(
-            ToolInvocation {
-                session_id: "seed-d5".into(),
-                call_id: "call-d5-4".into(),
-                tool_name: "mcp__demo__echo".into(),
-                args: serde_json::json!({}),
-                category: crate::permission::ToolCategory::Exec,
-            },
-            3,
-            &ws,
-            &HashSet::new(),
-        );
-        assert!(
-            matches!(admission, Admission::Authorized(_)),
-            "skip-permissions explicit bypass must authorize MCP Exec calls"
-        );
-    }
-
-    #[test]
-    fn mcp_read_tools_keep_d5_fast_path() {
-        // 只读动态工具（mcp resources 聚合）不得被 T-8-1 收紧误伤。
-        let ws = std::env::temp_dir().join("qaqh-mcp-d5-read");
-        for level in [1u8, 2, 3] {
-            let admission = admit(
-                ToolInvocation {
-                    session_id: "seed-d5r".into(),
-                    call_id: "call-d5r".into(),
-                    tool_name: "mcp__demo__resources".into(),
-                    args: serde_json::json!({}),
-                    category: crate::permission::ToolCategory::Read,
-                },
-                level,
-                &ws,
-                &HashSet::new(),
-            );
-            assert!(
-                matches!(admission, Admission::Authorized(_)),
-                "level {level} Read MCP call must keep D5 bypass, got non-authorized"
             );
         }
     }

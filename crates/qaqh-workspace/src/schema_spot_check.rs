@@ -7,19 +7,27 @@ mod schema_spot_check {
         std::sync::Arc::new(crate::todo::MemoryTodoHost::default())
     }
 
-    /// SDK v2 全量形态验收：input schema 一律由 `Args` 类型生成——
-    /// 必须是 object，且不得出现手写聚合 schema 残留的 oneOf/anyOf/allOf
-    /// （类型生成路径从机制上不允许组合键）。
+    fn defs() -> Vec<qaqh_types::ToolDef> {
+        let manager = build_tool_manager(mem_todo());
+        let guard = manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.all_defs()
+    }
+
+    /// SDK v2 全量形态验收：input schema 一律由 `Args` 类型生成（擦除期
+    /// `input_schema`）——必须是 object，且不得出现手写聚合 schema 残留的
+    /// oneOf/anyOf/allOf（类型生成路径从机制上不允许组合键）。
     ///
-    /// 本 crate 内置 19 工具；subagent 面（+18）无法在此以 dev-dep 注入
+    /// 本 crate 装配面 20 工具；subagent 面（+18）无法在此以 dev-dep 注入
     /// （workspace→subagent→workspace 循环 dev-dep 会使 lib 双编译、类型
     /// 不统一），其形态验收在 qaqh-subagent 自身测试与 runtime 侧全量面
     /// （prompt_and_tool_defs_char_budget）覆盖。
     #[test]
     fn all_defs_are_object_shaped_without_composition_keys() {
-        let defs = build_tool_manager(&[], mem_todo()).all_defs();
+        let defs = defs();
         assert!(
-            defs.len() >= 19,
+            defs.len() >= 20,
             "builtin surface unexpectedly small: {}",
             defs.len()
         );
@@ -73,7 +81,7 @@ mod schema_spot_check {
             }
         }
 
-        let defs = build_tool_manager(&[], mem_todo()).all_defs();
+        let defs = defs();
         let mut hits = Vec::new();
         for def in &defs {
             walk(&def.function.parameters, &def.function.name, &mut hits);
@@ -87,7 +95,7 @@ mod schema_spot_check {
     /// deny_unknown_fields Args 的生成形态：additionalProperties=false。
     #[test]
     fn closed_args_generate_additional_properties_false() {
-        let defs = build_tool_manager(&[], mem_todo()).all_defs();
+        let defs = defs();
         let by_name = |n: &str| defs.iter().find(|d| d.function.name == n).unwrap();
         for name in ["edit", "skill_list", "todo_write"] {
             assert_eq!(
@@ -102,7 +110,7 @@ mod schema_spot_check {
     /// 决定，防止字段改名/描述丢失悄悄破坏模型面。
     #[test]
     fn schema_descriptions_are_effective() {
-        let defs = build_tool_manager(&[], mem_todo()).all_defs();
+        let defs = defs();
         let by_name = |n: &str| defs.iter().find(|d| d.function.name == n).unwrap();
         let params = |n: &str| &by_name(n).function.parameters["properties"];
         let required_of = |n: &str| -> Vec<String> {
@@ -220,83 +228,76 @@ mod schema_spot_check {
     }
 }
 
-/// 能力迁移表 ↔ 注册表交叉验证（tool_capabilities 随 SDK 拆至
-/// qaqh-tool-core；需要 build_tool_manager 的断言留在门面侧）。
-mod tool_capabilities_cross_check {
+/// 能力档语义交叉验证（tool_capabilities 迁移表已随 v1 处决；能力声明
+/// 现单源在各工具 spec 上——守卫改读注册表投影本身）。
+#[cfg(test)]
+mod capability_semantics_cross_check {
+    use qaqh_types::policy::ToolCategory;
+    use qaqh_tool_core::tool_api::Concurrency;
+
     use crate::registration::build_tool_manager;
 
     fn mem_todo() -> std::sync::Arc<dyn crate::todo::TodoHost> {
         std::sync::Arc::new(crate::todo::MemoryTodoHost::default())
     }
-    use qaqh_types::policy::ToolCategory;
-    use qaqh_tool_core::tool_api::Concurrency;
-    use qaqh_tool_core::tool_capabilities::{builtin_capabilities, table_tool_names};
 
-    #[test]
-    fn table_covers_registry_exactly() {
-        let registry: Vec<String> = build_tool_manager(&[], mem_todo())
-            .all_defs()
-            .into_iter()
-            .map(|def| def.function.name)
-            .collect();
-        let table: Vec<String> = table_tool_names()
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        assert_eq!(
-            table, registry,
-            "迁移表必须与注册表词表逐项一致（新增/删除工具必须同步本表）"
-        );
+    fn surface() -> Vec<qaqh_tool_core::tool_api::ToolDescriptor> {
+        let manager = build_tool_manager(mem_todo());
+        let guard = manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .builtins
+            .values()
+            .map(|tool| tool.descriptor.clone())
+            .collect()
     }
 
     #[test]
     fn parallel_tools_are_pure_reads() {
-        let manager = build_tool_manager(&[], mem_todo());
-        for name in table_tool_names() {
-            let capabilities = builtin_capabilities(name).expect("表内条目");
-            if capabilities.concurrency == Concurrency::Parallel {
-                let category = manager.category_of(name).expect("注册工具");
+        for descriptor in surface() {
+            if descriptor.capabilities.concurrency == Concurrency::Parallel {
                 assert!(
-                    matches!(category, ToolCategory::Read | ToolCategory::Net),
-                    "{name} 声明 Parallel 但 category={category:?}（只读才可并行）"
+                    matches!(
+                        descriptor.category,
+                        ToolCategory::Read | ToolCategory::Net
+                    ),
+                    "{} 声明 Parallel 但 category={:?}（只读才可并行）",
+                    descriptor.name,
+                    descriptor.category
                 );
             }
         }
     }
 
     #[test]
-    fn exclusive_tools_are_execution_sessions_or_rewrite() {
-        let manager = build_tool_manager(&[], mem_todo());
-        let exclusive: Vec<&str> = table_tool_names()
+    fn exclusive_tools_are_execution_sessions() {
+        let exclusive: Vec<String> = surface()
             .into_iter()
-            .filter(|name| {
-                builtin_capabilities(name).expect("表内条目").concurrency == Concurrency::Exclusive
+            .filter(|descriptor| {
+                descriptor.capabilities.concurrency == Concurrency::Exclusive
             })
+            .map(|descriptor| descriptor.name.as_str().to_owned())
             .collect();
         assert_eq!(
             exclusive,
-            vec!["exec_command", "write_stdin"],
+            vec!["exec_command".to_string(), "write_stdin".to_string()],
             "独占档变更必须显式审查（spec §3.4）"
         );
-        for name in exclusive {
-            let category = manager.category_of(name).expect("注册工具");
-            assert!(
-                matches!(category, ToolCategory::Exec | ToolCategory::Write),
-                "{name} 独占但 category={category:?}"
-            );
-        }
     }
 
     #[test]
     fn idempotent_tools_are_pure_reads() {
-        let manager = build_tool_manager(&[], mem_todo());
-        for name in table_tool_names() {
-            let capabilities = builtin_capabilities(name).expect("表内条目");
-            if capabilities.idempotent {
-                let category = manager.category_of(name).expect("注册工具");
+        for descriptor in surface() {
+            if descriptor.capabilities.idempotent {
                 assert!(
-                    matches!(category, ToolCategory::Read | ToolCategory::Net),
-                    "{name} 声明幂等但 category={category:?}（重放安全仅限纯读取）"
+                    matches!(
+                        descriptor.category,
+                        ToolCategory::Read | ToolCategory::Net
+                    ),
+                    "{} 声明幂等但 category={:?}（重放安全仅限纯读取）",
+                    descriptor.name,
+                    descriptor.category
                 );
             }
         }

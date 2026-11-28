@@ -34,50 +34,6 @@ impl SessionToolHosts {
         })
     }
 
-    /// 按 ADR-0033 会话画像产出注册器（原 `AGENT/TEAM/ROOT/ROOT_TEAM_TOOL_
-    /// REGISTRARS` 四张 const 表的注册期注入替身，词表组合逐条不变）：
-    /// - 子会话·非 team：agent 五件 + gitx；
-    /// - 子会话·team：task 五件 + gitx；
-    /// - 根会话·非 team：agent 五件 + gitx + goal 三件；
-    /// - 根会话·team：agent 五件 + task 五件 + gitx + goal 三件。
-    pub(crate) fn registrars(
-        &self,
-        is_child: bool,
-        team_mode: bool,
-    ) -> Vec<qaqh_workspace::registration::ToolRegistrar> {
-        let mut registrars: Vec<qaqh_workspace::registration::ToolRegistrar> = Vec::new();
-        // agent 面：根恒有；子仅在非 team 时有（TEAM 子会话只上协作面，
-        // 原四表逐条保序复刻，不得顺手扩面）。
-        if !is_child || !team_mode {
-            let host = Arc::clone(&self.subagent);
-            registrars.push(Arc::new(move |mgr: &mut qaqh_workspace::ToolManager| {
-                qaqh_subagent::register(mgr, Arc::clone(&host));
-            }));
-        }
-        // 协作面（task_* 五件）：team_mode 时进入（根/子同律）。
-        if team_mode {
-            let host = Arc::clone(&self.task);
-            registrars.push(Arc::new(move |mgr: &mut qaqh_workspace::ToolManager| {
-                qaqh_subagent::register_collaboration_tools(mgr, Arc::clone(&host));
-            }));
-        }
-        // worktree 面：所有会话。
-        {
-            let host = Arc::clone(&self.gitx);
-            registrars.push(Arc::new(move |mgr: &mut qaqh_workspace::ToolManager| {
-                qaqh_gitx::register(mgr, Arc::clone(&host));
-            }));
-        }
-        // goal 面：只挂根会话（ADR-0015）。
-        if !is_child {
-            let host = Arc::clone(&self.goal);
-            registrars.push(Arc::new(move |mgr: &mut qaqh_workspace::ToolManager| {
-                qaqh_subagent::goal::register(mgr, Arc::clone(&host));
-            }));
-        }
-        registrars
-    }
-
     /// v4.9 P4-3：按同一会话画像产出 v2 工具面（与 `registrars` 词表逐条对应）。
     ///
     /// - agent 五件：根恒有；子仅在非 team 时有；
@@ -90,6 +46,21 @@ impl SessionToolHosts {
         team_mode: bool,
     ) -> Vec<qaqh_workspace::tool_core_v2::ErasedAsyncTool> {
         let mut tools = qaqh_gitx::v2::v2_tools(Arc::clone(&self.gitx));
+        // MCP 冻结面（v4.9 P4-4 补 P4-2 缺口；ADR-0049 决策五：动态 MCP 层
+        // 不再投影，`mcp_list`/`mcp_call` 两件冻结在面内，根/子同律与 gitx
+        // 同构）。`[mcp].enabled=false` 的 Fail-Closed 由连接层闸承担
+        //（`get_or_connect` → `mcp_disabled`），面本身保持静态——不再有
+        // 回合边界投影与动态注册。
+        let transport: Arc<dyn qaqh_mcp::GatewayTransport> =
+            Arc::new(qaqh_mcp::ManagerTransport {
+                manager: qaqh_mcp::manager_slot(),
+            });
+        tools.push(qaqh_workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
+        ));
+        tools.push(qaqh_workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_mcp::McpCallTool::new(transport, qaqh_mcp::default_blob_store()),
+        ));
         let mut subagent = qaqh_subagent::v2::v2_tools(
             Arc::clone(&self.subagent),
             Arc::clone(&self.task),

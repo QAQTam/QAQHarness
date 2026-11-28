@@ -1,27 +1,20 @@
 //! handler — 三字段 str_replace 入口（`path` / `old_str` / `new_str`）。
 
-use std::path::PathBuf;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ToolRisk;
 use crate::edit::core::{
     ReplaceError, count_lf, render_ambiguous, render_not_found, render_success_snippet, run_replace,
 };
 use crate::file_mutate::{
-    mutation_display, mutation_error, mutation_error_with_retryable, resolve_mutation_path,
-};
+    mutation_error, mutation_error_with_retryable, resolve_mutation_path,};
 use crate::file_shared::{
     Ending, LineEndings, atomic_write, ending_at, normalize_newlines, raw_offset_for_lf_offset,
     unified_diff,
 };
-use crate::tool_api::{
-    ErasedTool, ToolCallContext, ToolContentBlock, ToolDisplay, ToolExecutionError, ToolMeta,
-    ToolProjection, TypedTool, TypedToolAdapter,
-};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 // Replace an exact string in a file.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -60,64 +53,19 @@ pub struct EditOutput {
     pub(crate) diff: Option<String>,
 }
 
-impl ToolProjection for EditOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        mutation_display(
-            args.get("path")
-                .or_else(|| args.get("file_path"))
-                .and_then(Value::as_str),
-            &self.path,
-            crate::tool_api::PathOp::Edit,
-            "edit",
-            Some(crate::file_mutate::mutation_change_summary(
-                &self.path,
-                self.lines_added,
-                self.lines_removed,
-            )),
-            &self.model_text,
-            self.diff.clone(),
-        )
-        .with_lines(self.lines_added, self.lines_removed)
-        .with_files(vec![crate::tool_api::ToolDisplayFile {
-            path: self.path.clone(),
-            op: "update".to_string(),
-            lines_added: Some(self.lines_added),
-            lines_removed: Some(self.lines_removed),
-        }])
-    }
-}
-
 pub struct EditTool {
     /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for EditTool {
-    type Args = EditArgs;
-    type Output = EditOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "edit",
-            "Replace an exact string in a file; 'old_string' must be unique ('replace_all' for every occurrence). Failures return a diff vs the closest match; success returns a receipt + edited-region snippet.",
-            crate::permission::ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(60),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl EditTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: EditArgs,
+    ) -> Result<EditOutput, ToolExecutionError> {
         let EditArgs {
             path: raw_path,
             old_str: old_arg,
@@ -336,52 +284,7 @@ fn splice_raw(raw: &str, new_lf: &str, matches: &[(usize, usize)], endings: Line
     out
 }
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(EditTool {
-        files: files.clone(),
-    });
-}
-
-/// Compatibility entry retained for existing in-process callers/tests.
-///
-/// Production registration uses [`EditTool`] directly. The pre-check keeps the
-/// legacy `PARSE_ERROR` shape for malformed calls while valid calls reuse the
-/// typed implementation.（P0-2：ambient 钩子语境删除——单调用用例自建显式 ctx +
-/// 独立 FileRuntime；跨调用链路用 [`exec_edit_with`]。）
-pub fn exec_edit(args: &Value) -> crate::ToolResult {
-    exec_edit_with(&crate::FileRuntime::default(), args)
-}
-
-/// 跨调用共享账本的变体（read → edit → read 链路用同一份 FileRuntime）。
-pub fn exec_edit_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
-    if let Some(result) = legacy_parse_error(args) {
-        return result;
-    }
-    let ctx = ToolCallContext {
-        call_id: "edit-compat".to_string(),
-        session_id: String::new(),
-        workspace_root: PathBuf::from("."),
-        permission_level: crate::permission::PermissionLevel::from_u8(0),
-        sandbox: crate::tool_api::SandboxMode::Main,
-        sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(PathBuf::from(".")),
-        exec_default_shell: None,
-        exec_max_output_chars: None,
-        timeout: Duration::from_secs(60),
-        cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
-        exec_progress: None,
-        exec_host: None,
-        official_web: None,
-        source: crate::tool_api::ToolCallSource::Model,
-    };
-    TypedToolAdapter::new(EditTool {
-        files: files.clone(),
-    })
-    .execute(ctx, args.clone())
-    .unwrap_or_else(|fatal| panic!("edit tool fatal: {}", fatal.message))
-    .to_tool_result()
-}
-
+/// Malformed-call 前置闸：保持 legacy `PARSE_ERROR` 形状（合法调用复用 typed 实现）。
 fn legacy_parse_error(args: &Value) -> Option<crate::ToolResult> {
     let fail = |code: &str, message: String, hint: &str| {
         crate::ToolResult::error_data(code, message, false, Some(hint.to_string()), json!({}))
@@ -431,4 +334,35 @@ fn legacy_parse_error(args: &Value) -> Option<crate::ToolResult> {
     }
     let _ = raw_path;
     None
+}
+
+#[cfg(test)]
+pub(crate) fn exec_edit(args: &Value) -> crate::ToolResult {
+    exec_edit_with(&crate::FileRuntime::default(), args)
+}
+
+#[cfg(test)]
+pub(crate) fn exec_edit_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
+    let ctx = crate::file_mutate::test_tool_context_in(
+        ".",
+        "edit-compat",
+        std::time::Duration::from_secs(60),
+    );
+    let typed: EditArgs = serde_json::from_value(args.clone()).expect("edit args decode");
+    crate::support::test_wire::wire_of_with_display(
+        || EditTool { files: files.clone() }.execute(&ctx, typed),
+        |out| out.model_text.clone(),
+        |out| {
+            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
+                summary: None,
+                diff: Some(diff),
+                files: Vec::new(),
+                lines_added: None,
+                lines_removed: None,
+                header: None,
+                body: None,
+                outcome: None,
+            })
+        },
+    )
 }

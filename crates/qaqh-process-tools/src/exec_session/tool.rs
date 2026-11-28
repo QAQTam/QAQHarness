@@ -1,8 +1,6 @@
-use std::time::Duration;
-
 use qaqh_tool_core::tool_api::{
     ExecCommandRequest, ExecCommandResult, ToolCallContext, ToolError, ToolErrorKind,
-    ToolExecutionError, ToolMeta, ToolProjection, ToolStatus, TypedTool, WriteStdinRequest,
+    ToolExecutionError, WriteStdinRequest,
 };
 use qaqh_types::{ExecSessionId, ToolCallOutcome};
 use schemars::JsonSchema;
@@ -127,9 +125,6 @@ pub struct ExecSessionToolOutput {
     pub error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    call_outcome: ToolCallOutcome,
 }
 
 impl From<ExecCommandResult> for ExecSessionToolOutput {
@@ -165,66 +160,21 @@ impl From<ExecCommandResult> for ExecSessionToolOutput {
             input_bytes_written: result.input_bytes_written,
             error_code,
             error_message,
-            call_outcome: result.outcome,
         }
-    }
-}
-
-impl ToolProjection for ExecSessionToolOutput {
-    fn call_outcome(&self) -> Option<ToolCallOutcome> {
-        Some(self.call_outcome.clone())
-    }
-
-    fn status(&self) -> ToolStatus {
-        if self.call_outcome.is_success() {
-            ToolStatus::Ok
-        } else {
-            ToolStatus::Error
-        }
-    }
-
-    fn error(&self) -> Option<ToolError> {
-        let message = self.error_message.as_deref()?;
-        let kind = match self.call_outcome {
-            ToolCallOutcome::Cancelled { .. } => ToolErrorKind::Cancelled,
-            ToolCallOutcome::Failed { .. } | ToolCallOutcome::Interrupted { .. } => {
-                ToolErrorKind::Execution
-            }
-            ToolCallOutcome::Completed | ToolCallOutcome::Yielded { .. } => return None,
-        };
-        let mut error = ToolError::new(kind, message);
-        error.details = self
-            .error_code
-            .as_ref()
-            .map(|code| serde_json::json!({"code": code}));
-        Some(error)
     }
 }
 
 pub struct ExecCommandTool;
 
-impl TypedTool for ExecCommandTool {
-    type Args = ExecCommandArgs;
-    type Output = ExecSessionToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        // 完整使用契约（长任务长轮询、沙箱升级审批、pager 自救、解释器
-        // 归位）内化到 bundled qaqh-exec 技能与 // 注释，模型面只留电报体。
-        ToolMeta::new(
-            "exec_command",
-            "Run a shell command (sandboxed by default); `cmd` is wrapped by the selected shell dialect (`shell`). Long-running commands return an exec session id — read output or send input via `write_stdin`. Payload interpreters (node/bun/python/deno) run inside `cmd`, never as `shell`.",
-            crate::permission::ToolCategory::Exec,
-            crate::ToolRisk::Destructive,
-            Duration::from_secs(30),
-        )
-    }
-
+impl ExecCommandTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥
+    /// （[`crate::v2`]）经此入口复用业务逻辑，失败经 `to_v2_failure` 映射。
     #[allow(clippy::result_large_err)]
-    fn run(
+    pub fn execute(
         &self,
         context: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: ExecCommandArgs,
+    ) -> Result<ExecSessionToolOutput, ToolExecutionError> {
         if args.cmd.trim().is_empty() {
             return Err(ToolError::invalid_arguments("cmd must not be empty").into());
         }
@@ -322,26 +272,14 @@ impl TypedTool for ExecCommandTool {
 
 pub struct WriteStdinTool;
 
-impl TypedTool for WriteStdinTool {
-    type Args = WriteStdinArgs;
-    type Output = ExecSessionToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "write_stdin",
-            "Read new output from an execution session, send terminal input, or interrupt with exactly Ctrl-C. Empty `chars` polls (yield_time_ms 5000..=300000 — one large poll waits for exit); non-empty `chars` sends keystrokes (yield_time_ms 250..=30000).",
-            crate::permission::ToolCategory::Exec,
-            crate::ToolRisk::Destructive,
-            Duration::from_secs(310),
-        )
-    }
-
+impl WriteStdinTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法（同 [`ExecCommandTool`]）。
     #[allow(clippy::result_large_err)]
-    fn run(
+    pub fn execute(
         &self,
         context: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: WriteStdinArgs,
+    ) -> Result<ExecSessionToolOutput, ToolExecutionError> {
         if !ExecSessionId::is_valid(&args.exec_session_id) {
             return Err(
                 ToolError::invalid_arguments("exec_session_id must be an execs_ ULID").into(),
@@ -399,9 +337,4 @@ fn output_budget(
         );
     }
     Ok(budget)
-}
-
-pub fn register(manager: &mut impl qaqh_tool_core::tool_api::RegistersTyped) {
-    manager.register_typed_tool(ExecCommandTool);
-    manager.register_typed_tool(WriteStdinTool);
 }

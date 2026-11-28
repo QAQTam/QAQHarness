@@ -1,7 +1,6 @@
-//! exec::handler — typed exec 工具与参数归一化。
+//! exec::handler — exec 参数归一化与执行引擎入口。
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -10,14 +9,8 @@ use serde_json::json;
 use crate::ExecProgressSender;
 #[cfg(test)]
 use crate::ToolResult;
-use crate::ToolRisk;
 use crate::file_mutate::{mutation_error, resolve_mutation_path};
-use crate::tool_api::{ToolCallContext, ToolExecutionError, ToolMeta, TypedTool};
-#[cfg(test)]
-use crate::tool_api::{
-    ToolError, ToolExecutionMetrics, ToolModelProjection, ToolOutcome, ToolOutputValue,
-    ToolProjection,
-};
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 #[cfg(test)]
 use serde_json::Value;
 
@@ -54,42 +47,12 @@ pub struct ExecArgs {
     pub max_output_chars: Option<u64>,
 }
 
-pub struct ExecTool;
-
-impl TypedTool for ExecTool {
-    type Args = ExecArgs;
-    type Output = super::direct::ExecOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "exec",
-            "Run a shell command. The command is wrapped by the selected shell dialect (shell=; pwsh on Windows, zsh on macOS, bash elsewhere by default). stdout/stderr are captured as separate streams; avoid `2>&1` unless merging is intentional. Pagers/git prompts/editors are disarmed via env; payload interpreters (node/bun/python) run inside `command`, never via shell=. Returns exit_code/output; long runs return process_id.",
-            crate::permission::ToolCategory::Exec,
-            ToolRisk::Destructive,
-            Duration::from_secs(30),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
-        &self,
-        ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
-        let progress = exec_progress_of(ctx);
-        run_exec(ctx, args, None, progress)
-    }
-}
-
-/// exec 进度出口：runtime 直通 sender 优先，ProgressSink → v1 进度桥兜底。
-/// 直通（`exec_progress`）是 v2.1 client-tools `Progress` 帧的生产点——
-/// 此前 runtime 的 sender 在 prepare 阶段被丢弃，exec 全程无实时进度。
+/// exec 进度出口：runtime 直通 sender（v2.1 client-tools `Progress` 帧的
+/// 宿主侧生产点——此前 runtime 的 sender 在 prepare 阶段被丢弃，exec 全程
+/// 无实时进度）。P4-4 后仅测试入口使用（生产 exec 走 exec_host 直传）。
+#[cfg(test)]
 fn exec_progress_of(ctx: &ToolCallContext) -> Option<ExecProgressSender> {
-    ctx.exec_progress.clone().or_else(|| {
-        ctx.progress
-            .as_ref()
-            .map(crate::tool_api::result::bridge_progress)
-    })
+    ctx.exec_progress.clone()
 }
 
 fn exec_error(code: &str, message: impl Into<String>, hint: Option<&str>) -> ToolExecutionError {
@@ -184,6 +147,9 @@ pub(crate) fn resolve_shell(
     ))
 }
 
+// v4.9 P4-4：v1 `exec` 工具面处决后生产面已不再直达此引擎（v2 exec_command 走
+// exec_host 会话）；保留给测试直连与后续复用，非 test 构建下豁免 dead_code。
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments, clippy::result_large_err)] // 参数面来自 exec 的既有 wire 契约；错误边界为冻结 SDK 类型。
 pub(crate) fn run_exec(
     ctx: &ToolCallContext,
@@ -319,6 +285,7 @@ pub(crate) fn run_exec(
 }
 
 /// exec 单测入口：显式上下文 + args → v1 `ToolResult` 信封。
+/// v4.9 P4-4：wire 投影走 `crate::test_wire::wire_of`（file-tools 同款测试桥）。
 #[cfg(test)]
 pub(crate) fn run_exec_for_test(
     ctx: &ToolCallContext,
@@ -336,58 +303,10 @@ pub(crate) fn run_exec_for_test(
         }
     };
     let progress = exec_progress_of(ctx);
-    match run_exec(ctx, parsed, fixed, progress) {
-        Ok(output) => exec_output_to_tool_result(&output, &args),
-        Err(ToolExecutionError::Recoverable(error)) => tool_result_from_error(error),
-        Err(ToolExecutionError::Fatal(fatal)) => {
-            panic!("exec tool fatal: {}", fatal.message)
-        }
-    }
-}
-
-#[cfg(test)]
-fn exec_output_to_tool_result(output: &super::direct::ExecOutput, args: &Value) -> ToolResult {
-    let model_text = output.to_json();
-    let outcome = ToolOutcome {
-        status: output.status(),
-        output: ToolOutputValue::Json(serde_json::to_value(output).unwrap_or_else(|_| json!({}))),
-        error: output.error(),
-        call_outcome: None,
-        model: ToolModelProjection {
-            text: model_text.clone(),
-            truncated: false,
-        },
-        display: output.display(args),
-        images: Vec::new(),
-        metrics: ToolExecutionMetrics {
-            elapsed: Duration::ZERO,
-            output_bytes: model_text.len() as u64,
-            retry_count: 0,
-            effective_tool_name: None,
-            user_initiated: false,
-        },
-        effects: Vec::new(),
-    };
-    outcome.to_tool_result()
-}
-
-#[cfg(test)]
-fn tool_result_from_error(error: ToolError) -> ToolResult {
-    let mut text = error.detail.clone();
-    if let Some(hint) = error.hint.as_ref()
-        && !hint.is_empty()
-    {
-        text.push_str("\nHint: ");
-        text.push_str(hint);
-    }
-    let mut result = ToolResult::error_with(
-        error.code.as_str(),
-        text,
-        error.retryable,
-        error.hint.clone(),
-    );
-    result.data = error.details.unwrap_or_else(|| json!({}));
-    result
+    crate::test_wire::wire_of(
+        || run_exec(ctx, parsed, fixed, progress),
+        |output| output.to_json(),
+    )
 }
 
 /// ripgrep `-rn` 习惯陷阱防御（grep 迁移）。

@@ -39,7 +39,6 @@ pub(crate) fn stub_context() -> ToolCallContext {
         exec_max_output_chars: None,
         timeout: Duration::from_secs(5),
         cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
@@ -218,7 +217,7 @@ async fn erased_tool_runs_end_to_end_in_memory() {
             })
         }
     }
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
     struct EchoArgs {
         text: String,
@@ -239,4 +238,97 @@ async fn erased_tool_runs_end_to_end_in_memory() {
     // spec 单源自声明可读。
     assert_eq!(tool.spec().name.as_str(), "echo");
     assert_eq!(tool.spec().domain_name(), "control_plane");
+}
+
+#[test]
+fn project_model_preserves_actionable_facts_across_domains_and_respects_budget() {
+    let budget = OutputBudget::default();
+    let fold = FoldPolicy::default();
+
+    let hits = ToolArtifact::SearchHits {
+        query: "fn foo".to_string(),
+        hits: vec![super::artifact::SearchHit {
+            path: "src/lib.rs".to_string(),
+            line: Some(42),
+            excerpt: "pub fn foo() {}".to_string(),
+        }],
+        total_matches: Some(1),
+    };
+    let hits_out = project_model(&hits, &budget, &fold);
+    assert!(hits_out.text.contains("src/lib.rs:42: pub fn foo() {}"), "{}", hits_out.text);
+
+    let web = ToolArtifact::WebDocument {
+        url: "https://example.test/doc".to_string(),
+        content: ContentRef2::Inline {
+            text: "page body line".to_string(),
+        },
+    };
+    let web_out = project_model(&web, &budget, &fold);
+    assert!(web_out.text.contains("https://example.test/doc"));
+    assert!(web_out.text.contains("page body line"));
+
+    let mcp = ToolArtifact::McpCatalog {
+        servers: vec![super::artifact::McpServerCatalog {
+            server: "docs".to_string(),
+            tools: vec![super::artifact::McpToolInfo {
+                name: "search".to_string(),
+                description: "Search docs".to_string(),
+                params: Some("{query*: string, limit?: integer}".to_string()),
+            }],
+        }],
+    };
+    let mcp_out = project_model(&mcp, &budget, &fold);
+    assert!(mcp_out.text.contains("docs/search {query*: string, limit?: integer}: Search docs"));
+
+    let skills = ToolArtifact::SkillListing {
+        names: vec!["qaqh-ask".to_string()],
+        resources: vec![],
+        entries: vec!["- qaqh-ask (bundled): Ask grammar".to_string()],
+    };
+    let skills_out = project_model(&skills, &budget, &fold);
+    assert!(skills_out.text.contains("qaqh-ask (bundled): Ask grammar"));
+
+    let todos = ToolArtifact::TodoSnapshot {
+        items: vec![
+            super::artifact::TodoItemView {
+                status: "in_progress".to_string(),
+                title: "fix project_model".to_string(),
+                description: Some("keep full items".to_string()),
+            },
+            super::artifact::TodoItemView {
+                status: "completed".to_string(),
+                title: "freeze contracts".to_string(),
+                description: None,
+            },
+        ],
+    };
+    let todos_out = project_model(&todos, &budget, &fold);
+    assert!(todos_out.text.contains("- [~] fix project_model | keep full items"));
+    assert!(todos_out.text.contains("- [x] freeze contracts"));
+
+    // OutputBudget 真正参与裁剪，超出返回 continuation。
+    let tight_budget = OutputBudget {
+        model_chars: Some(24),
+        ..OutputBudget::default()
+    };
+    let folded_web = project_model(&web, &tight_budget, &fold);
+    assert!(folded_web.text.chars().count() <= 24);
+    assert!(folded_web.continuation.is_some());
+}
+
+#[test]
+fn model_failure_text_excludes_internal_cause_chain() {
+    let failure = ToolFailure::new(
+        ErrorStage::Execution,
+        ToolErrorCode::io_fault(),
+        ErrorDetail::IoFault {
+            reason: "upstream failed".to_string(),
+        },
+    )
+    .with_hint("retry later")
+    .with_cause("secret_token=sk-leak");
+    let text = project_model_failure(&failure).model_text();
+    assert!(!text.contains("sk-leak"), "{text}");
+    assert!(text.contains("code=io_fault"), "{text}");
+    assert!(text.contains("Hint: retry later"), "{text}");
 }

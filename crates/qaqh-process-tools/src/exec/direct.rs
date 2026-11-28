@@ -610,10 +610,13 @@ pub struct ExecOutput {
     #[serde(default)]
     pub(crate) output: String,
     /// v2 display-only streams. `#[serde(skip)]` keeps them out of model JSON;
-    /// they are populated by the direct executor and consumed by `display()`.
+    /// they are populated by the direct executor; P4-4 删 display 投影后唯一
+    /// 读者是测试断言（合并正文仍由 `output` 承载）。
     #[serde(skip)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) stdout: String,
     #[serde(skip)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) stderr: String,
     #[serde(default)]
     pub(crate) truncated: bool,
@@ -635,6 +638,8 @@ pub struct ExecOutput {
 }
 
 impl ExecOutput {
+    /// P4-4：模型面 canonical JSON；生产消费点已随 v1 wire 退役，保留给测试。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn to_json(&self) -> String {
         serde_json::to_string(self)
             .unwrap_or_else(|_| r#"{"status":"error","output":"serialization failed"}"#.into())

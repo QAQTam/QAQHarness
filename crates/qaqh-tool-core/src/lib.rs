@@ -1,8 +1,11 @@
 //! qaqh-tool-core — Tool SDK 核心（P2 crate 拆分，研究文档 §4）。
 //!
-//! 从 `qaqh-workspace` 拆出的工具契约单一事实源：typed 工具契约
-//! （[`tool_api`]）、内置能力迁移表（[`tool_capabilities`]）与 SDK 根类型
-//! （[`ToolRisk`] / [`ToolEffect`] / [`JsonArgs`] / exec 进度通道）。
+//! 从 `qaqh-workspace` 拆出的工具契约单一事实源：v2 异步工具契约
+//! （[`v2`]）、v1 残余共享底座（[`tool_api`]）与 SDK 根类型
+//! （[`ToolRisk`] / [`ToolEffect`] / [`JsonArgs`]）。
+//!
+//! v4.9 P4-4：v1 `TypedTool` / `ToolOutcome` / display 投影 / 动态适配器与
+//! `tool_capabilities` 硬编码表已物理处决；v2 `AsyncTool` 是唯一工具实现面。
 //!
 //! 消费者只需本 crate 即可实现/适配工具（MCP/LSP 动态工具、subagent 内部
 //! 工具面），无需依赖 `qaqh-workspace` 门面。门面经 re-export 保持
@@ -14,23 +17,18 @@ pub mod model_tool_plan;
 pub mod async_rt;
 pub mod permission;
 pub mod tool_api;
-pub mod tool_capabilities;
 // v4.9 v2 契约（ADR-0049）：AsyncTool / ToolArtifact / ToolFailure /
 // ResourceScope / FrozenToolSurface。与 v1 tool_api 物理隔离，P4-3 全量
 // 迁移、P4-4 处决 v1 前共存。
 pub mod v2;
 
 pub use tool_api::{
-    Concurrency, DescriptorError, ErasedTool, FatalToolError, Namespace, NativeTextRepresentation,
-    OfficialHit, OfficialPage, OfficialWebBackend, OfficialWebTools, OutputBudget, PathOp,
-    ProgressSink, ProgressStream, SandboxMode, SandboxSpec, ToolBody, ToolCallContext,
-    ToolCallSource, ToolCapabilities, ToolContentBlock, ToolDescriptor, ToolDisplay, ToolDisplayFn,
-    ToolDisplayOutcome, ToolError, ToolErrorCode, ToolErrorCodeError, ToolErrorKind,
-    ToolExecutionError, ToolExposure, ToolHeader, ToolMeta, ToolMetrics, ToolModelProjection,
-    ToolName, ToolOutcome, ToolOutputValue, ToolProgress, ToolProjection, ToolSource, ToolStatus,
-    ToolTerminalState, TypedTool, TypedToolAdapter, map_tool_result,
+    Concurrency, DescriptorError, FatalToolError, Namespace, NativeTextRepresentation, OfficialHit,
+    OfficialPage, OfficialWebBackend, OfficialWebTools, OutputBudget, PathArg, SandboxMode,
+    SandboxSpec, ToolCallContext, ToolCallSource, ToolCapabilities, ToolDescriptor, ToolError,
+    ToolErrorCode, ToolErrorCodeError, ToolErrorKind, ToolExecutionError, ToolExposure, ToolName,
+    ToolSource, ToolStatus,
 };
-pub use tool_capabilities::builtin_capabilities;
 
 // ── SDK 根类型（自 qaqh-workspace/lib.rs 迁入）─────────────────────────
 

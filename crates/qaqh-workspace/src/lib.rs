@@ -1,12 +1,13 @@
 //! ToolManager framework — tool registration, execution, and lifecycle.
 //!
-//! Submodules register handlers via `pub fn register(mgr: &mut ToolManager)`.
+//! v4.9 P4-4：v1 `register(mgr)` 注册器已处决；模型面与执行面由 v2
+//! `NativeToolRegistry` 单源装配（见 `registration::build_session_tool_surface`），
+//! 本 crate 自有工具在 `crate::v2` 上实现 `AsyncTool` 契约。
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 pub use qaqh_file_tools::confirm_apply;
 pub use qaqh_file_tools::copy_range;
 pub use qaqh_permission::conflict;
-pub mod display;
 pub use qaqh_file_tools::grep_tool;
 pub use qaqh_file_tools::pending;
 pub use qaqh_process_tools::exec;
@@ -29,17 +30,14 @@ pub use qaqh_file_tools::file_shared;
 pub use qaqh_file_tools::file_state;
 // P2(d) 拆分：文件/进程工具组 crate。`qaqh_workspace::X` 旧路径全部经
 // re-export 保持不变；门面留守 manager/runtime/registration/execution/
-// authorization/audit/tool_side_fold/display/probe + todo/ask_user/skill/
-// dashboard。
+// authorization/audit + todo/ask_user/skill/dashboard。
 pub use qaqh_file_tools::read_image;
 pub use qaqh_file_tools::support::{json_err, json_err_string, json_ok};
 pub mod runtime;
 mod safety;
 pub mod skill;
-// SDK 主体已拆至 qaqh-tool-core；tool_api 为纯 re-export shim，
-// tool_capabilities 直接 re-export（能力迁移表随 SDK 下沉）。
+// SDK 主体已拆至 qaqh-tool-core；tool_api 为纯 re-export shim。
 pub mod tool_api;
-pub use qaqh_tool_core::tool_capabilities;
 /// v4.9：v2 契约门面 re-export（runtime 按“不直接依赖 tool-core”的架构约束
 /// 经本门面取 `ErasedAsyncTool` 等类型；只加不改）。本 crate 自身的迁移面是
 /// `crate::v2`（mod），宿主走 `tool_core_v2`。
@@ -47,7 +45,6 @@ pub use qaqh_tool_core::v2 as tool_core_v2;
 // 进程内 Tokio 宿主选择与同步线程等待桥（P1-1）：工具执行面统一从这里取
 // runtime 句柄，禁止任何 crate 再私建常驻 runtime。
 pub use qaqh_tool_core::async_rt;
-pub mod tool_side_fold;
 mod web;
 pub mod v2;
 
@@ -62,9 +59,6 @@ pub use qaqh_process_tools::process_registry;
 
 pub mod registration;
 
-#[cfg(any(test, feature = "test-harness"))]
-pub mod probe;
-
 pub mod manager;
 pub mod official_web;
 /// Permission engine: tool categories, levels, trusted folders.
@@ -76,12 +70,9 @@ pub use qaqh_file_tools::journal;
 // 壳探测引导：daemon 启动期调用一次（与 cache_system_path/detect_os_info 同批），
 // 把「探测到的壳」钉进进程状态，保证 exec 的可用性探测与实际派生同源。
 pub use exec::{bootstrap as bootstrap_exec_shell, register_shell as register_exec_shell};
-pub use manager::{
-    DYNAMIC_DESCRIPTION_LIMIT, DynamicTool, MCP_DYNAMIC_PREFIX, ToolExecMeta, ToolExecReport,
-    ToolManager, ToolStats, build_dynamic_tool,
-};
+pub use manager::ToolManager;
 /// v4.6 P3-2：运行期能力 → `qaqh_core_vocab::ToolCatalog` 单向投影（V3 目录唯一入口）。
-pub use manager::catalog::{CatalogError, project_tool_catalog};
+pub use manager::catalog::project_tool_catalog;
 // PR-1-1 / B1: authorization & permission vocabulary at the crate root —
 // loop-side references stay `qaqh_workspace::X` without naming submodules.
 pub use authorization::{

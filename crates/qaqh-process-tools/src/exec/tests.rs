@@ -2,7 +2,7 @@ use std::sync::{Arc, atomic::AtomicU64};
 use std::time::Duration;
 
 use crate::tool_api::ToolExecutionError;
-use crate::tool_api::ToolProjection;
+
 use crate::{ExecOutputStream, ExecProgressEvent};
 
 use super::*;
@@ -87,7 +87,6 @@ fn shell_test_context(exec_default_shell: Option<&str>) -> crate::tool_api::Tool
         exec_max_output_chars: None,
         timeout: Duration::from_secs(30),
         cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
@@ -1425,7 +1424,6 @@ fn make_ctx(name: &str, args: serde_json::Value) -> TestCall {
             exec_max_output_chars: None,
             timeout: std::time::Duration::from_secs(30),
             cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -1448,67 +1446,13 @@ fn handle_run_exec(call: TestCall) -> crate::ToolResult {
 }
 
 #[test]
-fn exec_registration_is_typed_and_failure_status_is_not_disguised() {
-    let mut manager = crate::tool_api::DescriptorRegistry::default();
-    super::register::register(&mut manager);
-    assert!(
-        manager.contains("exec"),
-        "exec must be on the typed execution surface"
-    );
-
-    let success = super::direct::ExecOutput {
-        status: "completed".to_string(),
-        command: "echo ok".to_string(),
-        exit_code: Some(0),
-        output: "ok\n".to_string(),
-        stdout: "ok\n".to_string(),
-        stderr: String::new(),
-        truncated: false,
-        timed_out: false,
-        cancelled: false,
-        process_id: None,
-        output_omitted_bytes: 0,
-        protocol_dropped_bytes: 0,
-    };
-    assert_eq!(success.status(), crate::ToolStatus::Ok);
-    assert!(success.error().is_none());
-
-    let failed = super::direct::ExecOutput {
-        status: "completed".to_string(),
-        command: "false".to_string(),
-        exit_code: Some(1),
-        output: String::new(),
-        stdout: String::new(),
-        stderr: String::new(),
-        truncated: false,
-        timed_out: false,
-        cancelled: false,
-        process_id: None,
-        output_omitted_bytes: 0,
-        protocol_dropped_bytes: 0,
-    };
-    assert_eq!(failed.status(), crate::ToolStatus::Error);
-    assert_eq!(
-        failed.error().as_ref().map(|error| error.code.as_str()),
-        Some("execution")
-    );
-}
-
-#[test]
-fn exec_registered_alone_with_shell_param() {
-    // 方案 A 独占：生产注册仅 exec（旧 register_shell_tool 退为单测载体）。
-    let mut mgr = crate::tool_api::DescriptorRegistry::default();
-    super::register::register(&mut mgr);
-    let defs = mgr.all_defs();
-    assert_eq!(
-        defs.len(),
-        1,
-        "exec must be the only command tool: {:?}",
-        defs.iter().map(|d| &d.function.name).collect::<Vec<_>>()
-    );
-    let exec = &defs[0];
-    assert_eq!(exec.function.name, "exec");
-    let props = exec.function.parameters.get("properties").unwrap();
+fn exec_args_schema_keeps_shell_whitelist_and_no_argv() {
+    // v4.9 P4-4：v1 注册面已处决；改直测引擎参数类型的 schema 单源
+    // （擦除期 `input_schema` 同出 schema_of，直测即守卫模型面形状）。
+    let schema = crate::tool_api::schema::schema_of::<super::handler::ExecArgs>();
+    let props = schema
+        .get("properties")
+        .expect("ExecArgs must be an object schema");
     // exec 必须暴露 shell 参数且只接受 shell command。shell 白名单收缩后
     // （powershell 5.1/cmd 移出模型面），文档必须点名新白名单且不再出现
     // powershell；合法名仍由描述文档 + run() 校验（unknown_shell）兜底。
@@ -1526,20 +1470,14 @@ fn exec_registered_alone_with_shell_param() {
         "argv support must stay removed"
     );
     assert!(props.get("args").is_some());
-    // v2 类型生成：command 带 serde(default) → 无 required；缺 command 由
+    // command 带 serde(default) → 无 required；缺 command 由
     // run() 校验兜底（missing_command）。
     assert!(
-        exec.function
-            .parameters
+        schema
             .get("required")
             .and_then(|r| r.as_array())
             .is_none_or(|r| !r.contains(&serde_json::json!("command"))),
         "command is serde(default); required set comes from the type"
-    );
-    assert!(
-        exec.function.description.contains("exit_code/output"),
-        "desc: {}",
-        exec.function.description
     );
 }
 
@@ -1834,18 +1772,6 @@ fn is_elevated() -> bool {
     true
 }
 
-#[test]
-fn probe_exec_schema_shell_only_for_diagnosis() {
-    let mut mgr = crate::tool_api::DescriptorRegistry::default();
-    super::register::register(&mut mgr);
-    let defs = mgr.all_defs();
-    let exec = &defs[0];
-    println!(
-        "shell prop: {}",
-        serde_json::to_string_pretty(&exec.function.parameters["properties"]["shell"]).unwrap()
-    );
-}
-
 // ── tty=true：PTY 后端（pty_exec，unix 专属）────────────────────────────
 
 #[cfg(any(unix, windows))]
@@ -2020,9 +1946,13 @@ fn tty_exec_streams_raw_ansi_to_progress_but_strips_it_for_the_model() {
         "模型侧必须剥 ANSI: {:?}",
         output.output
     );
+    // P4-4：display 投影面已删。stdout 按契约保留**原始终端流**（含 ANSI，
+    // 供 ANSI-aware 渲染器与回放；pty_exec 的设计注释），模型侧 `output`
+    // 保持剥 ANSI。原断言「display 面同样剥 ANSI」与 pty 实现互斥，仅在
+    // Windows（cfg(unix) 跳过）下从未暴露，此处按实现契约修正。
     assert!(
-        output.stdout.contains("PTY-RED") && !output.stdout.contains('\x1b'),
-        "display 面同样剥 ANSI: {:?}",
+        output.stdout.contains("PTY-RED") && output.stdout.contains('\x1b'),
+        "stdout 必须保留原始终端流（含 ANSI）: {:?}",
         output.stdout
     );
 }

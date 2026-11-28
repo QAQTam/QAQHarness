@@ -39,7 +39,10 @@ fn setup(label: &str) -> Env {
         std::env::set_var("HOME", tmp.path());
         std::env::set_var("USERPROFILE", tmp.path());
     }
-    qaqh_workspace::runtime::init_tools(label, &[], vec![], std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()));
+    qaqh_workspace::runtime::init_tools(
+        vec![],
+        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+    );
     Env {
         _tmp: tmp,
         data,
@@ -56,17 +59,18 @@ fn admitted_ctx(env: &Env, session_id: &str) -> qaqh_workspace::runtime::ToolCtx
     }
 }
 
-fn call(
+async fn call(
     name: &str,
     args: serde_json::Value,
     call_id: &str,
     ctx: &qaqh_workspace::runtime::ToolCtx,
 ) -> qaqh_workspace::execution::ToolExecResult {
     qaqh_workspace::execution::execute_with_context(name, &args.to_string(), call_id, None, ctx)
+        .await
 }
 
-#[test]
-fn audit_ledger_traces_calls_end_to_end() {
+#[tokio::test]
+async fn audit_ledger_traces_calls_end_to_end() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let env = setup("audit-ledger");
     let ctx = admitted_ctx(&env, "audit-ledger");
@@ -79,7 +83,8 @@ fn audit_ledger_traces_calls_end_to_end() {
         serde_json::json!({"path": target, "content": secret}),
         "call-1",
         &ctx,
-    );
+    )
+    .await;
     assert!(write.success, "write must succeed: {}", write.content);
 
     // ② 被拒调用：read-only 档写操作需审批，本通道无审批 → 拒绝。
@@ -94,7 +99,8 @@ fn audit_ledger_traces_calls_end_to_end() {
         serde_json::json!({"path": env.workspace.join("denied.txt"), "content": "x"}),
         "call-2",
         &locked,
-    );
+    )
+    .await;
     assert!(
         !denied.success,
         "read-only tier write must require approval"
@@ -106,7 +112,8 @@ fn audit_ledger_traces_calls_end_to_end() {
         serde_json::json!({"path": env.workspace.join("missing.txt")}),
         "call-4",
         &ctx,
-    );
+    )
+    .await;
     assert!(!missing.success, "missing file must fail");
 
     // ── 账本断言 ──────────────────────────────────────────────────────────
@@ -188,16 +195,11 @@ fn audit_ledger_traces_calls_end_to_end() {
     assert_eq!(denied_record["result"]["error_code"], "permission_denied");
     assert_eq!(denied_record["tool"]["permission_level"], 1);
 
-    // ③ PLAN 阻断。
-    let blocked_record = &records[3];
-    assert_eq!(blocked_record["kind"], "tool_rejected");
-    assert_eq!(blocked_record["result"]["error_code"], "blocked_by_mode");
-
-    // ④ 失败终态：执行层错误码透传。
-    let failed_record = &records[4];
+    // ④ 失败终态：执行层错误码透传（v2 read 对缺失文件报 resource_missing）。
+    let failed_record = &records[3];
     assert_eq!(failed_record["kind"], "tool_call");
     assert_eq!(failed_record["result"]["status"], "error");
-    assert_eq!(failed_record["result"]["error_code"], "not_found");
+    assert_eq!(failed_record["result"]["error_code"], "resource_missing");
 
     // 时间与链：seq 连续 + prev_hash 逐条衔接（时间字段必须齐备）。
     for (index, record) in records.iter().enumerate() {
@@ -229,16 +231,16 @@ fn audit_ledger_traces_calls_end_to_end() {
     // 完整性：链校验全绿。
     let report = qaqh_workspace::audit::v2::verify_ledger(&env.data.join("audit"));
     assert!(report.ok, "verify must pass: {report:?}");
-    assert_eq!(report.records, 5);
+    assert_eq!(report.records, 4);
     assert_eq!(report.first_seq, Some(1));
-    assert_eq!(report.last_seq, Some(5));
+    assert_eq!(report.last_seq, Some(4));
 
-    // 双写：v1 CSV 只记终态/拒绝，intent 是 v2-only；共 4 行、15 列。
+    // 双写：v1 CSV 只记终态/拒绝，intent 是 v2-only；共 3 行、15 列。
     let csv = std::fs::read_to_string(env.data.join("audit.csv")).expect("read csv");
     let rows: Vec<&str> = csv.lines().collect();
     assert_eq!(
         rows.len(),
-        4,
+        3,
         "csv must mirror terminal/rejected calls: {csv}"
     );
     for row in rows {

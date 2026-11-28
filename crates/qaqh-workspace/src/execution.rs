@@ -1,22 +1,27 @@
-//! Authorized tool execution and context-aware admission.
+//! Authorized tool execution and context-aware admission（v4.9 P4-4 终局形态）。
+//!
+//! v1 `ErasedTool` 执行路径（prepare/finalize 三阶段 + tool_side_fold）已随
+//! v1 SDK 处决。唯一执行入口是 [`dispatch_authorized_v2`]：授权核验、
+//! high-risk 审计对等（quarantine 检查 + ToolIntent 屏障 + before/after
+//! 内容指纹）与波次调度全部落在 v2 注册表上。
 
 use crate::authorization::{Admission, AuthorizedToolCall, ToolInvocation, admit};
 use std::collections::HashSet;
-#[cfg(test)]
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::permission::PermissionLevel;
 use crate::tool_api::{CancellationToken, SandboxMode, ToolCallContext, ToolCallSource};
-use crate::tool_side_fold::StandardPolicy;
 
-/// Return type for tool execution with interrupt support.
+/// exec 输出字符上限（原 `tool_side_fold::StandardPolicy` 的单一缺省档，
+/// 随 fold policy 迁移到执行入口；工具显式 `max_output_chars` 仍可覆盖）。
+pub(crate) const EXEC_MAX_OUTPUT_CHARS: u32 = 32_000;
+
+/// Return type for tool execution.
 #[derive(Debug)]
 pub struct ToolExecResult {
     pub content: String,
     pub success: bool,
     pub result: crate::ToolResult,
-    pub meta: crate::ToolExecMeta,
     pub code_delta: Option<qaqh_types::CodeDeltaRecord>,
     pub effects: Vec<crate::ToolEffect>,
     /// 契约终态(spec §4.2):typed 执行器(执行会话类工具)直接给出
@@ -25,407 +30,10 @@ pub struct ToolExecResult {
     pub outcome: Option<qaqh_types::ToolCallOutcome>,
 }
 
-/// Consume an authorization proof and dispatch under an explicit runtime
-/// context. All session/workspace/mode/cancel/sandbox decisions below use the
-/// supplied context; P0-2 后**零线程态**——会话私有 manager 与 fold policy
-/// （结果折叠与 exec 输出上限的单一事实源）由调用方显式携带。
-#[allow(clippy::result_large_err)] // 错误装箱属结构塑形，另立项（闭包返回大 Err）
-pub fn execute_authorized_with_context(
-    call: AuthorizedToolCall,
-    context: ToolCallContext,
-    progress_tx: Option<crate::ExecProgressSender>,
-    manager: &std::sync::Mutex<crate::ToolManager>,
-    fold: &dyn crate::tool_side_fold::ToolResultFoldPolicy,
-) -> ToolExecResult {
-    let started = Instant::now();
-    let (invocation, authorized_resources, authorized_workspace, grant) = call.into_parts();
-    let pre_bind_level = Some(context.permission_level as u8).filter(|level| *level > 0);
-    let is_subagent_sandbox = matches!(context.sandbox, SandboxMode::Subagent);
-
-    // 拒绝路径同样落审计（kind=tool_rejected）：商业审计要求"未执行的
-    // 调用"也可追溯，不能只在成功路径记账。
-    if invocation.session_id != context.session_id {
-        audit_rejected(
-            &invocation,
-            "rejected",
-            "session_mismatch",
-            None,
-            None,
-            is_subagent_sandbox,
-            started,
-        );
-        return failure(&invocation.tool_name, crate::ToolError::SessionMismatch);
-    }
-
-    let context_workspace = crate::permission::resolve_target_path(context.workspace_root.clone());
-    if context_workspace != authorized_workspace {
-        audit_rejected(
-            &invocation,
-            "rejected",
-            "workspace_mismatch",
-            None,
-            pre_bind_level,
-            is_subagent_sandbox,
-            started,
-        );
-        return failure(
-            &invocation.tool_name,
-            crate::ToolError::ToolSpecific {
-                tool: invocation.tool_name.clone(),
-                code: "workspace_mismatch".into(),
-                message: "workspace mismatch — active workspace changed after authorization".into(),
-            },
-        );
-    }
-
-    let mut current_resources = crate::permission::extract_target_paths_in(
-        &invocation.tool_name,
-        &invocation.args,
-        context.workspace_root.as_path(),
-    );
-    current_resources.sort();
-    current_resources.dedup();
-    let mut authorized_resources = authorized_resources;
-    authorized_resources.sort();
-    authorized_resources.dedup();
-    if current_resources != authorized_resources {
-        audit_rejected(
-            &invocation,
-            "rejected",
-            "resource_mismatch",
-            None,
-            pre_bind_level,
-            is_subagent_sandbox,
-            started,
-        );
-        return failure(&invocation.tool_name, crate::ToolError::ResourceMismatch);
-    }
-
-    if context.cancellation.is_cancelled() {
-        audit_rejected(
-            &invocation,
-            "rejected",
-            "cancelled",
-            None,
-            pre_bind_level,
-            is_subagent_sandbox,
-            started,
-        );
-        return failure(&invocation.tool_name, crate::ToolError::Cancelled);
-    }
-
-    let ToolInvocation {
-        session_id,
-        call_id,
-        tool_name: name,
-        args,
-        category,
-    } = invocation;
-
-    let timeout_secs = (!context.timeout.is_zero()).then_some(context.timeout.as_secs());
-    let cancel_flag = context.cancellation.shared_flag();
-    // P0-2：会话 manager 显式携带（不再经 TLS ACTOR_TOOL_MANAGER 中转）。
-    fn with_session_manager<R>(
-        manager: &std::sync::Mutex<crate::ToolManager>,
-        f: impl FnOnce(&mut crate::ToolManager) -> R,
-    ) -> R {
-        let mut guard = match manager.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                log::warn!("[TOOLS] session ToolManager Mutex poisoned — recovering");
-                poisoned.into_inner()
-            }
-        };
-        f(&mut guard)
-    }
-    // Phase 1: prepare while holding the manager lock.
-    let prepared = match with_session_manager(manager, |mgr: &mut crate::ToolManager| {
-        mgr.prepare_req_with_cancel(
-            call_id.clone(),
-            &name,
-            args.clone(),
-            &context.workspace_root,
-            timeout_secs,
-            cancel_flag,
-        )
-    }) {
-        Ok(prepared) => prepared,
-        Err(report) => {
-            // prepare 阶段拒绝（未知工具/白名单外/参数预检失败等）：不进入
-            // 执行，但仍必须落审计。
-            let audit_invocation = ToolInvocation {
-                session_id: session_id.clone(),
-                call_id: call_id.clone(),
-                tool_name: name.clone(),
-                args: args.clone(),
-                category,
-            };
-            audit_rejected(
-                &audit_invocation,
-                "rejected",
-                "prepare_rejected",
-                Some(&report.content),
-                pre_bind_level,
-                is_subagent_sandbox,
-                started,
-            );
-            let canonical = crate::ToolResult::error(report.content.clone());
-            return ToolExecResult {
-                outcome: None,
-                content: report.content,
-                success: report.success,
-                result: canonical,
-                meta: report.meta,
-                code_delta: None,
-                effects: Vec::new(),
-            };
-        }
-    };
-
-    // Phase 2: execute without holding the manager lock. All tools run in
-    // the daemon actor process; WSL deployment moves the whole daemon instead
-    // of routing individual tool calls across an environment boundary.
-    //
-    // 执行面统一为 `ErasedTool`（typed 工具 / MCP-LSP 动态适配器）。
-    // 生效超时在 prepare 阶段定稿（调用方显式值 / descriptor 默认值），此处
-    // 补进显式上下文——准入侧构造的上下文超时为零值。
-    let mut exec_ctx = context.clone();
-    exec_ctx.timeout = prepared.effective_timeout;
-    // M1（v2.1 client-tools `Progress` 帧的宿主侧生产点）：runtime 侧 exec
-    // 进度通道 sender 在此直通注入 handler。此前该 sender 在 prepare 阶段被
-    // `_progress_tx` 丢弃，exec 全程零 realtime tool_progress。
-    exec_ctx.exec_progress = progress_tx;
-    // P0-2：exec 输出字符上限随 fold policy 显式落进上下文（原 hooks 钩子的
-    // 线程态穿越退役——handler 据此截断，NoFold 时 None = 调用侧缺省兜底）。
-    exec_ctx.exec_max_output_chars = fold.exec_max_output_chars();
-    let _ = (authorized_workspace, authorized_resources);
-    // 审计对象 before 指纹：派发前按与 finalize 同源的 args 口径快照
-    // file_state 账本（键一致，命中即 before，未命中为 None）。
-    // P0-2：账本是 manager 的会话私有 FileRuntime（与工具 handler 同源）。
-    let file_runtime = with_session_manager(manager, |manager| manager.file_runtime().clone());
-    let audit_paths = crate::manager::extract_files_affected(&name, &args);
-    let before_hashes: Vec<(String, Option<String>)> = audit_paths
-        .iter()
-        .map(|path| (path.clone(), file_runtime.last_hash(path)))
-        .collect();
-    // P4 A1: write/exec/net 必须先写 durable audit intent；失败不得进入 handler。
-    let high_risk = matches!(
-        category,
-        crate::permission::ToolCategory::Write
-            | crate::permission::ToolCategory::Exec
-            | crate::permission::ToolCategory::Net
-    );
-    if high_risk && crate::audit::is_quarantined() {
-        return failure(
-            &name,
-            crate::ToolError::AuditQuarantined {
-                message: "audit store is quarantined; high-risk tool dispatch is blocked".into(),
-            },
-        );
-    }
-    if high_risk {
-        let objects = audit_paths
-            .iter()
-            .map(|path| crate::audit::v2::AuditObject {
-                kind: "file".to_string(),
-                path: path.clone(),
-                before_sha: before_hashes
-                    .iter()
-                    .find(|(candidate, _)| candidate == path)
-                    .and_then(|(_, hash)| hash.clone()),
-                after_sha: None,
-            })
-            .collect();
-        let intent = crate::audit::AuditEntry {
-            ts: chrono::Utc::now().to_rfc3339(),
-            user: "agent".into(),
-            tool: name.clone(),
-            action: String::new(),
-            args_hash: crate::audit::hash_args(&args),
-            args_bytes: crate::audit::args_size(&args),
-            status: "pending".to_string(),
-            elapsed_ms: started.elapsed().as_millis() as u64,
-            kind: crate::audit::v2::AuditKind::ToolIntent,
-            session: session_id.clone(),
-            call_id: call_id.clone(),
-            category: category.as_str().to_string(),
-            permission_level: pre_bind_level,
-            error_code: None,
-            output_bytes: 0,
-            retry_count: 0,
-            effective_name: prepared.effective_tool_name.clone(),
-            decision: Some(grant.as_str().to_string()),
-            decision_reason: None,
-            sandbox: is_subagent_sandbox,
-            objects,
-            causal: crate::audit::v2::CausalMeta {
-                tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-                ..Default::default()
-            },
-        };
-        if let Err(error) = crate::audit::append_audit_intent(&intent) {
-            log::error!("audit: intent barrier failed for {name}: {error}");
-            return failure(
-                &name,
-                crate::ToolError::AuditUnavailable {
-                    message: format!("audit intent barrier failed: {error}"),
-                },
-            );
-        }
-    }
-
-    let execution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        prepared.executor.clone().execute(exec_ctx, args.clone())
-    }));
-    let (mut tool_result, effects, call_outcome) = {
-        match execution {
-            Ok(Ok(outcome)) => {
-                let effects = outcome.effects.clone();
-                let call_outcome = outcome.call_outcome.clone();
-                (outcome.to_tool_result(), effects, call_outcome)
-            }
-            Ok(Err(fatal)) => {
-                log::error!(
-                    "typed tool '{}' returned fatal error {}: {}",
-                    name,
-                    fatal.code,
-                    fatal.message
-                );
-                (
-                    crate::ToolResult::error_with("tool_fatal", "internal tool error", false, None),
-                    Vec::new(),
-                    None,
-                )
-            }
-            Err(_) => {
-                log::error!(
-                    "tool handler '{}' panicked; side-effect status is unknown",
-                    name
-                );
-                (
-                    crate::ToolResult::error_with(
-                        "tool_panicked",
-                        "tool handler panicked; side-effect status is unknown",
-                        false,
-                        Some("inspect the target state before retrying".into()),
-                    ),
-                    Vec::new(),
-                    None,
-                )
-            }
-        }
-    };
-    // 工具侧折叠：结果在工具执行层定型（取代 message 侧折叠），
-    // 模型看到的、存储的就是最终形态——不再有位置相关的二次改写。
-    crate::tool_side_fold::apply(fold, &name, &mut tool_result);
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    let success = tool_result.is_success();
-    let mut canonical = tool_result.clone();
-
-    // PreparedCall 要整体交给 finalize 清理 inflight；effective name 先取出。
-    let effective_tool_name = prepared.effective_tool_name.clone();
-
-    // Phase 3: finalize while holding the manager lock again.
-    let report = with_session_manager(manager, |manager| {
-        manager.finalize_req(prepared, tool_result, elapsed_ms)
-    });
-    // 行差统计的唯一事实源是工具自己算好的展示投影（真 diff，见 code_delta
-    // 模块头）。这里不再从参数文本反推第二套数字，也不再为 `files_created`
-    // 付一次派发前 `fs::metadata` 探针。
-    let code_delta = success
-        .then(|| {
-            canonical
-                .display()
-                .and_then(crate::code_delta::from_display)
-        })
-        .flatten();
-
-    // 运行元数据由执行层统一落盘（H4）：elapsed/output size 只有这里
-    // 同时可知；`user_initiated` 由用户直调路径在返回后翻牌。
-    canonical.metrics = qaqh_types::ToolResultMetrics {
-        elapsed_ms: Some(report.meta.elapsed_ms),
-        output_bytes: report.meta.output_size as u64,
-        retry_count: 0,
-        effective_tool_name,
-        user_initiated: false,
-    };
-    let error_code = canonical.error.as_ref().map(|error| error.code.clone());
-    // 对象可追溯：路径 + before/after 内容指纹（file_state LF 规范
-    // 视图 hash；未建立基线/新文件为 None）。
-    let objects: Vec<crate::audit::v2::AuditObject> = report
-        .files_affected
-        .iter()
-        .map(|path| crate::audit::v2::AuditObject {
-            kind: "file".to_string(),
-            path: path.clone(),
-            before_sha: before_hashes
-                .iter()
-                .find(|(candidate, _)| candidate == path)
-                .and_then(|(_, hash)| hash.clone()),
-            after_sha: file_runtime.last_hash(path),
-        })
-        .collect();
-    let audit_status = crate::audit::status_str(canonical.status);
-    let terminal = terminal_from_status(audit_status, error_code.as_deref());
-    let audit_entry = crate::audit::AuditEntry {
-        ts: chrono::Utc::now().to_rfc3339(),
-        user: "agent".into(),
-        tool: name.clone(),
-        action: String::new(),
-        args_hash: crate::audit::hash_args(&args),
-        args_bytes: crate::audit::args_size(&args),
-        status: audit_status.to_string(),
-        elapsed_ms: report.meta.elapsed_ms,
-        kind: crate::audit::v2::AuditKind::ToolCall,
-        session: session_id,
-        call_id,
-        category: category.as_str().to_string(),
-        permission_level: pre_bind_level,
-        error_code,
-        output_bytes: report.meta.output_size as u64,
-        retry_count: canonical.metrics.retry_count,
-        effective_name: canonical.metrics.effective_tool_name.clone(),
-        decision: Some(grant.as_str().to_string()),
-        decision_reason: None,
-        sandbox: is_subagent_sandbox,
-        objects,
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal,
-            ..Default::default()
-        },
-    };
-    let result = ToolExecResult {
-        content: report.content,
-        success: report.success,
-        result: canonical,
-        meta: report.meta,
-        code_delta,
-        effects,
-        outcome: call_outcome,
-    };
-    if let Err(e) = crate::audit::append_audit(&audit_entry) {
-        log::error!("audit: append failed for {name}: {e}");
-        if high_risk {
-            let reason = format!("result audit barrier failed after handler execution: {e}");
-            if let Err(quarantine_error) = crate::audit::quarantine(&audit_entry, &reason) {
-                log::error!(
-                    "audit: quarantine sink failed for {name} after result barrier failure: {quarantine_error}"
-                );
-            }
-            return failure(
-                &name,
-                crate::ToolError::AuditQuarantined { message: reason },
-            );
-        }
-    }
-    result
-}
-
 /// Parse, admit, and execute a call under an explicit [`ToolCtx`](crate::runtime::ToolCtx)
 /// (PR-3-2): serve / CLI / tests assemble the context per call instead of
-/// pre-mutating ambient state.
-pub fn execute_with_context(
+/// pre-mutating ambient state. v4.9 P4-4：执行走 v2 调度（async）。
+pub async fn execute_with_context(
     name: &str,
     args: &str,
     tool_call_id: &str,
@@ -476,7 +84,7 @@ pub fn execute_with_context(
             return failure(&resolved_name, error);
         }
     };
-    // P0-2：workspace/sandbox 显式来自 ToolCtx——不再读写任何线程态。
+    // workspace/sandbox 显式来自 ToolCtx——不再读写任何线程态。
     let workspace_root = match ctx.workspace_root.as_deref() {
         Some(root) if !root.is_empty() && root != "." => {
             crate::permission::resolve_target_path(std::path::PathBuf::from(root))
@@ -503,20 +111,17 @@ pub fn execute_with_context(
         &HashSet::new(),
     ) {
         Admission::Authorized(authorized) => {
-            // 显式上下文的收口：直接把它落成 `ToolCallContext`（P0-2：原
-            // `install_tool_ctx`→线程态→回读 的往返与 `SUBAGENT_SANDBOX`
-            // 读取一并退役，sandbox 从 ToolCtx 显式到达）。
+            // 显式上下文的收口：直接把它落成 `ToolCallContext`（sandbox 从
+            // ToolCtx 显式到达）。
             let permission_level = PermissionLevel::from_u8(ctx.permission_level);
             let context_workspace = {
-                if ctx.workspace_root.is_none()
-                    || ctx.workspace_root.as_deref() == Some(".")
-                {
+                if ctx.workspace_root.is_none() || ctx.workspace_root.as_deref() == Some(".") {
                     authorized.workspace_root().to_path_buf()
                 } else {
                     workspace_root.clone()
                 }
             };
-            let context = ToolCallContext {
+            let mut context = ToolCallContext {
                 call_id: authorized.call_id().to_string(),
                 session_id: ctx.session_id.clone(),
                 workspace_root: context_workspace.clone(),
@@ -531,21 +136,24 @@ pub fn execute_with_context(
                 exec_max_output_chars: None,
                 timeout: Duration::ZERO,
                 cancellation: CancellationToken::new(),
-                progress: None,
-                exec_progress: None,
+                exec_progress: progress_tx,
                 exec_host: None,
                 official_web: None,
                 source: ToolCallSource::Model,
             };
-            // P0-2：serve/CLI 面走进程快照 manager + Standard 折叠（显式携带）。
-            if let Some(manager) = crate::runtime::process_manager() {
-                return execute_authorized_with_context(
-                    authorized,
-                    context,
-                    progress_tx,
-                    manager,
-                    &StandardPolicy,
-                );
+            context.exec_max_output_chars = Some(EXEC_MAX_OUTPUT_CHARS);
+            // serve/CLI 面走进程快照 manager（v2-only 基础面）。
+            if let Some(manager) = crate::runtime::process_manager_arc() {
+                return dispatch_authorized_v2(authorized, context, &manager)
+                    .await
+                    .unwrap_or_else(|| {
+                        failure(
+                            &resolved_name,
+                            crate::ToolError::UnknownTool {
+                                name: resolved_name.clone(),
+                            },
+                        )
+                    });
             }
             failure(&resolved_name, crate::ToolError::RuntimeNotInitialized)
         }
@@ -634,985 +242,194 @@ fn audit_rejected(
     }
 }
 
-fn failure(name: &str, error: crate::ToolError) -> ToolExecResult {
+fn failure(_name: &str, error: crate::ToolError) -> ToolExecResult {
     ToolExecResult {
         content: error.to_string(),
         success: false,
         result: error.into_result(),
-        meta: crate::ToolExecMeta {
-            name: name.to_string(),
-            elapsed_ms: 0,
-            output_size: 0,
-            success: false,
-            args_summary: String::new(),
-        },
         code_delta: None,
         effects: Vec::new(),
         outcome: None,
     }
 }
 
-// ═══════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════
+// ── v4.9 P4-4：ToolDispatcher 唯一执行入口 ──────────────────────────────
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::authorization::{
-        Admission, ApprovalError, AuthorizedToolCall, ToolInvocation, admit,
+/// 回合与冻结面因果头种子（由 `agent-runtime` 从当前 turn 与冻结状态传入）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditCausalSeed {
+    pub turn_id: Option<String>,
+    pub frozen_surface_hash: Option<String>,
+    pub policy_hash: Option<String>,
+}
+
+fn tool_origin_for(name: &str, args: &serde_json::Value) -> crate::audit::v2::ToolOrigin {
+    if name == "mcp_call" {
+        let server = args
+            .get("server")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unknown>")
+            .to_string();
+        let tool = args
+            .get("tool")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unknown>")
+            .to_string();
+        return crate::audit::v2::ToolOrigin::Mcp { server, tool };
+    }
+    crate::audit::v2::ToolOrigin::Native
+}
+
+fn effective_name_for(origin: &crate::audit::v2::ToolOrigin) -> Option<String> {
+    match origin {
+        crate::audit::v2::ToolOrigin::Native => None,
+        crate::audit::v2::ToolOrigin::Mcp { tool, .. } => Some(tool.clone()),
+    }
+}
+
+fn causal_meta_for(
+    seed: &AuditCausalSeed,
+    invocation: &ToolInvocation,
+    terminal: Option<crate::audit::v2::TerminalState>,
+    artifact_blobs: Vec<crate::audit::v2::BlobRef>,
+    resources: Vec<crate::audit::v2::ResourceAudit>,
+) -> crate::audit::v2::CausalMeta {
+    crate::audit::v2::CausalMeta {
+        turn_id: seed.turn_id.clone(),
+        tool_origin: Some(tool_origin_for(&invocation.tool_name, &invocation.args)),
+        frozen_surface_hash: seed.frozen_surface_hash.clone(),
+        policy_hash: seed.policy_hash.clone(),
+        artifact_blobs,
+        resources,
+        terminal,
+        ..Default::default()
+    }
+}
+
+fn artifact_blobs_for(
+    facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+) -> Vec<crate::audit::v2::BlobRef> {
+    facts
+        .blobs
+        .iter()
+        .map(|(hash, len)| crate::audit::v2::BlobRef {
+            hash: hash.to_hex(),
+            len: *len,
+        })
+        .collect()
+}
+
+fn resource_audits_for(
+    facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+    objects: &[crate::audit::v2::AuditObject],
+) -> Vec<crate::audit::v2::ResourceAudit> {
+    facts
+        .resources
+        .iter()
+        .map(|resource| {
+            let obj = objects.iter().find(|item| item.path == resource.key);
+            crate::audit::v2::ResourceAudit {
+                op: match resource.op {
+                    qaqh_tool_core::v2::AuditResourceOp::Read => "read",
+                    qaqh_tool_core::v2::AuditResourceOp::Write => "write",
+                    qaqh_tool_core::v2::AuditResourceOp::Delete => "delete",
+                    qaqh_tool_core::v2::AuditResourceOp::Network => "network",
+                    qaqh_tool_core::v2::AuditResourceOp::OpaqueExec => "opaque_exec",
+                }
+                .to_string(),
+                key: resource.key.clone(),
+                before_sha: obj.and_then(|item| item.before_sha.clone()),
+                after_sha: obj.and_then(|item| item.after_sha.clone()),
+            }
+        })
+        .collect()
+}
+
+/// 波次短路跳过审计（前序写/独占失败后记录 `TerminalState::Skipped`）。
+pub fn audit_batch_skipped(
+    invocation: &ToolInvocation,
+    cause_call_id: &str,
+    permission_level: Option<u8>,
+    sandbox: bool,
+    causal: AuditCausalSeed,
+) {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
+    let entry = crate::audit::AuditEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        user: "agent".into(),
+        tool: invocation.tool_name.clone(),
+        action: String::new(),
+        args_hash: crate::audit::hash_args(&invocation.args),
+        args_bytes: crate::audit::args_size(&invocation.args),
+        status: "skipped".to_string(),
+        elapsed_ms: 0,
+        kind: crate::audit::v2::AuditKind::ToolCall,
+        session: invocation.session_id.clone(),
+        call_id: invocation.call_id.clone(),
+        category: invocation.category.as_str().to_string(),
+        permission_level,
+        error_code: Some("batch_short_circuit".to_string()),
+        output_bytes: 0,
+        retry_count: 0,
+        effective_name,
+        decision: Some("terminal".to_string()),
+        decision_reason: Some(format!("skipped after write/exclusive failure in call {cause_call_id}")),
+        sandbox,
+        objects: Vec::new(),
+        causal: crate::audit::v2::CausalMeta {
+            turn_id: causal.turn_id,
+            tool_origin: Some(origin),
+            frozen_surface_hash: causal.frozen_surface_hash,
+            policy_hash: causal.policy_hash,
+            terminal: Some(crate::audit::v2::TerminalState::Skipped {
+                cause_call_id: cause_call_id.to_string(),
+            }),
+            ..Default::default()
+        },
     };
-    use std::collections::HashSet;
-    use std::path::PathBuf;
-    use std::sync::{MutexGuard, atomic::AtomicU32};
-    use std::time::Duration;
-
-    static TEST_HANDLER_COUNT: AtomicU32 = AtomicU32::new(0);
-    fn test_counter_handler(
-        _ctx: &crate::tool_api::ToolCallContext,
-        _args: serde_json::Value,
-    ) -> crate::ToolResult {
-        TEST_HANDLER_COUNT.fetch_add(1, Ordering::SeqCst);
-        crate::ToolResult::ok("counter incremented")
-    }
-
-    /// 动态工具 dispatcher（typed 契约；同 `test_counter_handler` 的计数体）。
-    fn test_counter_dispatch(
-        _name: &str,
-        _ctx: &crate::tool_api::ToolCallContext,
-        _args: serde_json::Value,
-    ) -> Result<crate::tool_api::ToolOutcome, crate::tool_api::FatalToolError> {
-        TEST_HANDLER_COUNT.fetch_add(1, Ordering::SeqCst);
-        Ok(crate::tool_api::map_tool_result(crate::ToolResult::ok(
-            "counter incremented",
-        )))
-    }
-
-    /// 测试专用锁：仅串行本模块共享 `TOOL_MANAGER` / `TEST_HANDLER_COUNT` 的单测。
-    static TEST_MANAGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn test_ctx(session_id: &str, workspace_root: PathBuf, permission_level: u8) -> ToolCallContext {
-        let level = PermissionLevel::from_u8(permission_level);
-        ToolCallContext {
-            call_id: String::new(),
-            session_id: session_id.to_string(),
-            workspace_root: workspace_root.clone(),
-            permission_level: level,
-            sandbox: SandboxMode::Main,
-            sandbox_spec: crate::tool_api::SandboxSpec::for_permission(
-                workspace_root,
-                level,
-                true,
-            ),
-            exec_default_shell: None,
-            exec_max_output_chars: None,
-            timeout: Duration::ZERO,
-            cancellation: CancellationToken::new(),
-            progress: None,
-            exec_progress: None,
-            exec_host: None,
-            official_web: None,
-            source: ToolCallSource::Model,
-        }
-    }
-
-    fn execute_test_authorized(
-        call: AuthorizedToolCall,
-        context: ToolCallContext,
-        progress_tx: Option<crate::ExecProgressSender>,
-    ) -> ToolExecResult {
-        execute_authorized_with_context(
-            call,
-            context,
-            progress_tx,
-            crate::runtime::process_manager().expect("test process_manager initialized"),
-            &StandardPolicy,
-        )
-    }
-
-    /// 探针改为直接读显式上下文——TLS 兼容视图退场后，handler 唯一的事实源
-    /// 就是 `&ToolCallContext`。
-    fn context_probe_handler(
-        ctx: &crate::tool_api::ToolCallContext,
-        _args: serde_json::Value,
-    ) -> crate::ToolResult {
-        crate::ToolResult::ok(
-            serde_json::json!({
-                "session": ctx.session_id,
-                "workspace": ctx.workspace_root.to_string_lossy(),
-                "cancelled": ctx.cancellation.is_cancelled(),
-            })
-            .to_string(),
-        )
-    }
-
-    fn setup_test_manager() -> MutexGuard<'static, ()> {
-        let test_guard = TEST_MANAGER_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let allowed: Vec<String> = vec![];
-        crate::runtime::init_tools("test", &[], allowed, std::sync::Arc::new(crate::todo::MemoryTodoHost::default()));
-        crate::runtime::register_test_probe(crate::probe::ProbeTool {
-            key: "test_counter".to_string(),
-            description: "test handler",
-            input_schema: serde_json::json!({}),
-            handler: test_counter_handler,
-            risk: crate::ToolRisk::ReadOnly,
-            category: crate::permission::ToolCategory::Read,
-            default_timeout: std::time::Duration::from_secs(5),
-        });
-        crate::runtime::register_test_probe(crate::probe::ProbeTool {
-            key: "test_write".to_string(),
-            description: "test write handler",
-            input_schema: serde_json::json!({}),
-            handler: test_counter_handler,
-            risk: crate::ToolRisk::Destructive,
-            category: crate::permission::ToolCategory::Write,
-            default_timeout: std::time::Duration::from_secs(5),
-        });
-        crate::runtime::register_test_probe(crate::probe::ProbeTool {
-            key: "context_probe".to_string(),
-            description: "explicit context probe",
-            input_schema: serde_json::json!({}),
-            handler: context_probe_handler,
-            risk: crate::ToolRisk::ReadOnly,
-            category: crate::permission::ToolCategory::Read,
-            default_timeout: std::time::Duration::from_secs(5),
-        });
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        test_guard
-    }
-
-    /// M1 端到端回归：exec 进度通道 sender 经 `execute_authorized_with_context`
-    /// 直通注入 handler 后，realtime stdout chunk 必须到达 runtime 进度通道。
-    /// 旧行为：sender 在 prepare 阶段被 `_progress_tx` 丢弃，全程零事件。
-    #[test]
-    fn exec_progress_sender_reaches_the_exec_handler() {
-        let _test_guard = setup_test_manager();
-        let (tx, rx) = crate::bounded_exec_progress_channel();
-        let workspace_root = crate::runtime::active_workspace_root();
-        let context = crate::tool_api::ToolCallContext {
-            call_id: "exec-progress-1".to_string(),
-            session_id: "test_session".to_string(),
-            workspace_root: workspace_root.clone(),
-            permission_level: crate::permission::PermissionLevel::SkipPermissions,
-            sandbox: crate::tool_api::SandboxMode::Main,
-            sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(workspace_root),
-            exec_default_shell: None,
-            exec_max_output_chars: None,
-            timeout: Duration::ZERO,
-            cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
-            exec_progress: None,
-            exec_host: None,
-            official_web: None,
-            source: crate::tool_api::ToolCallSource::Model,
-        };
-        let authorized = match crate::authorization::authorize_call_with_context(
-            "exec_command",
-            &serde_json::json!({ "cmd": "printf hello; sleep 0.4; printf world" }),
-            &context,
-        ) {
-            crate::authorization::Admission::Authorized(authorized) => authorized,
-            _ => panic!("exec must be admitted under skip-permissions"),
-        };
-        let handle = std::thread::spawn(move || {
-            execute_test_authorized(authorized, context, Some(tx))
-        });
-        let first = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("exec must stream progress chunks through the injected sender");
-        assert!(!first.chunk.is_empty(), "progress chunk must carry output");
-        let _ = handle.join().expect("exec completes");
-    }
-
-    #[test]
-    fn mcp_dynamic_execution_keeps_upstream_tool_name_in_metrics() {
-        let _test_guard = setup_test_manager();
-        let (full_name, dynamic_tool) = crate::build_dynamic_tool(
-            "demo",
-            "echo",
-            "test dynamic tool",
-            serde_json::json!({"type":"object"}),
-            test_counter_dispatch,
-            crate::permission::ToolCategory::Exec,
-            Duration::from_secs(30),
-        );
-        let rejected =
-            crate::runtime::replace_dynamic_tools(vec![(full_name.clone(), dynamic_tool)]);
-        assert_eq!(rejected, 0, "MCP test projection must register");
-
-        let result = execute_with_context(
-            &full_name,
-            r#"{}"#,
-            "mcp-metrics-call",
-            None,
-            &crate::runtime::ToolCtx::admitted("test_session"),
-        );
-
-        assert!(result.success, "{}", result.content);
-        assert_eq!(result.meta.name, full_name);
-        assert_eq!(
-            result.result.metrics.effective_tool_name.as_deref(),
-            Some("echo"),
-            "display metrics must carry the upstream MCP tool name"
-        );
-    }
-
-    #[test]
-    fn skill_list_execution_lists_catalog_and_resources() {
-        let _test_guard = setup_test_manager();
-        let definitions = crate::runtime::all_tools();
-        // skills 收敛为单工具；聚合名/三件套/validate 不在模型面。
-        assert_eq!(
-            definitions
-                .iter()
-                .filter(|definition| definition.function.name == "skill_list")
-                .count(),
-            1,
-            "skill_list 必须恰好注册一次"
-        );
-        assert!(!definitions.iter().any(|definition| matches!(
-            definition.function.name.as_str(),
-            "skills"
-                | "skill"
-                | "skills_list"
-                | "skill_validate"
-                | "skill_activate"
-                | "skill_release"
-                | "skill_resource"
-        )));
-        let temp = tempfile::tempdir().unwrap();
-        let skill_dir = temp.path().join(".agents/skills/typed-skill");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: typed-skill\ndescription: Use for typed list tests.\n---\n\n# Typed instructions",
-        ).unwrap();
-        std::fs::create_dir_all(skill_dir.join("references")).unwrap();
-        std::fs::write(skill_dir.join("references/info.md"), "complete reference").unwrap();
-        let ctx = crate::runtime::ToolCtx {
-            session_id: "test_session".into(),
-            permission_level: 3,
-            workspace_root: Some(temp.path().to_string_lossy().into_owned()),
-            sandbox: None,
-        };
-
-        let list = execute_with_context(
-            "skill_list",
-            r#"{}"#,
-            "skills-list-1",
-            None,
-            &ctx,
-        );
-        assert!(list.success);
-        assert!(list.content.contains("typed-skill"));
-
-        let resources = execute_with_context(
-            "skill_list",
-            r#"{"name":"typed-skill"}"#,
-            "skills-resources-1",
-            None,
-            &ctx,
-        );
-        assert!(resources.success);
-        assert!(resources.content.contains("SKILL.md"));
-        assert!(resources.content.contains("info.md"));
-
-        // 新设计：模型用 read 直读技能文件，use_skills_tool 闸门已拆除。
-        let generic_read = execute_with_context(
-            "read",
-            &serde_json::json!({"path": skill_dir.join("SKILL.md")}).to_string(),
-            "generic-skill-read",
-            None,
-            &ctx,
-        );
-        assert!(generic_read.success, "read must serve skill files directly");
-        assert!(generic_read.content.contains("Typed instructions"));
-
-        let unknown = execute_with_context(
-            "skill_list",
-            r#"{"name":"nope"}"#,
-            "skills-unknown-1",
-            None,
-            &ctx,
-        );
-        assert!(!unknown.success);
-    }
-
-    fn make_invocation(tool_name: &str, call_id: &str) -> ToolInvocation {
-        // 与生产路径（execute_with_context）一致：从 manager lookup handler
-        // 声明的 category（单一事实源）；测试 manager 已注册 test_* handler。
-        let category = crate::runtime::lookup_category(tool_name)
-            .unwrap_or(crate::permission::ToolCategory::Read);
-        ToolInvocation {
-            session_id: "test_session".to_string(),
-            call_id: call_id.to_string(),
-            tool_name: tool_name.to_string(),
-            args: serde_json::json!({}),
-            category,
-        }
-    }
-
-    // ── Test 1: Auto-approved calls execute normally (SkipPermissions) ──
-
-    #[test]
-    fn auto_approved_call_executes_normally() {
-        let _test_guard = setup_test_manager();
-        let inv = make_invocation("test_counter", "call-1");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 3, &ws, &trusted);
-        let mut ctx = test_ctx("test_session", ws, 3);
-        ctx.call_id = "call-1".into();
-        match admission {
-            Admission::Authorized(auth) => {
-                let result = execute_test_authorized(auth, ctx, None);
-                assert!(result.success, "auto-approved call should succeed");
-            }
-            other => panic!(
-                "expected Authorized, got {:?}",
-                std::any::type_name_of_val(&other)
-            ),
-        }
-        assert_eq!(TEST_HANDLER_COUNT.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn explicit_context_drives_admission_and_execution() {
-        let _test_guard = setup_test_manager();
-
-        let workspace = tempfile::tempdir().unwrap();
-        let context = crate::tool_api::ToolCallContext {
-            call_id: "explicit-context-1".to_string(),
-            session_id: "explicit-seed".to_string(),
-            workspace_root: workspace.path().to_path_buf(),
-            permission_level: crate::permission::PermissionLevel::SkipPermissions,
-            sandbox: crate::tool_api::SandboxMode::Main,
-            sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(
-                workspace.path().to_path_buf(),
-            ),
-            exec_default_shell: None,
-            exec_max_output_chars: None,
-            timeout: Duration::ZERO,
-            cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
-            exec_progress: None,
-            exec_host: None,
-            official_web: None,
-            source: crate::tool_api::ToolCallSource::Model,
-        };
-        let authorized = match crate::authorization::authorize_call_with_context(
-            "context_probe",
-            &serde_json::json!({}),
-            &context,
-        ) {
-            Admission::Authorized(call) => call,
-            _ => panic!("explicit context probe must be authorized"),
-        };
-        let result = execute_test_authorized(authorized, context, None);
-        assert!(result.success, "{}", result.content);
-
-        let observed: serde_json::Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(observed["session"], "explicit-seed");
-        assert_eq!(
-            observed["workspace"],
-            workspace.path().to_string_lossy().as_ref()
-        );
-        assert_eq!(observed["cancelled"], false);
-    }
-
-    #[test]
-    fn explicit_sandbox_controls_admission_without_tls() {
-        let _test_guard = setup_test_manager();
-        let workspace = tempfile::tempdir().unwrap();
-        let args = serde_json::json!({
-            "path": workspace.path().join("inside.txt").to_string_lossy(),
-        });
-
-        let main = crate::tool_api::ToolCallContext {
-            call_id: "sandbox-main".to_string(),
-            session_id: "sandbox-seed".to_string(),
-            workspace_root: workspace.path().to_path_buf(),
-            permission_level: crate::permission::PermissionLevel::ReadOnly,
-            sandbox: crate::tool_api::SandboxMode::Main,
-            sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(
-                workspace.path().to_path_buf(),
-            ),
-            exec_default_shell: None,
-            exec_max_output_chars: None,
-            timeout: Duration::ZERO,
-            cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
-            exec_progress: None,
-            exec_host: None,
-            official_web: None,
-            source: crate::tool_api::ToolCallSource::Model,
-        };
-        assert!(matches!(
-            crate::authorization::authorize_call_with_context("test_write", &args, &main),
-            Admission::ApprovalRequired(_)
-        ));
-
-        let subagent = crate::tool_api::ToolCallContext {
-            call_id: "sandbox-subagent".to_string(),
-            sandbox: crate::tool_api::SandboxMode::Subagent,
-            ..main
-        };
-        match crate::authorization::authorize_call_with_context("test_write", &args, &subagent) {
-            Admission::Authorized(call) => {
-                assert_eq!(call.grant(), crate::authorization::GrantKind::SandboxAuto)
-            }
-            other => panic!(
-                "subagent sandbox must auto-authorize workspace writes, got {}",
-                std::any::type_name_of_val(&other)
-            ),
-        }
-    }
-
-    #[test]
-    fn explicit_cancellation_is_checked_before_dispatch() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        let cancellation = crate::tool_api::CancellationToken::new();
-        cancellation.cancel();
-        let context = crate::tool_api::ToolCallContext {
-            call_id: "explicit-cancel".to_string(),
-            session_id: "test_session".to_string(),
-            workspace_root: crate::runtime::active_workspace_root(),
-            permission_level: crate::permission::PermissionLevel::SkipPermissions,
-            sandbox: crate::tool_api::SandboxMode::Main,
-            sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(
-                crate::runtime::active_workspace_root(),
-            ),
-            exec_default_shell: None,
-            exec_max_output_chars: None,
-            timeout: Duration::ZERO,
-            cancellation,
-            progress: None,
-            exec_progress: None,
-            exec_host: None,
-            official_web: None,
-            source: crate::tool_api::ToolCallSource::Model,
-        };
-        let authorized = match crate::authorization::authorize_call_with_context(
-            "test_counter",
-            &serde_json::json!({}),
-            &context,
-        ) {
-            Admission::Authorized(call) => call,
-            _ => panic!("test_counter must be authorized before cancellation check"),
-        };
-        let result = execute_test_authorized(authorized, context, None);
-        assert!(!result.success);
-        assert_eq!(
-            result
-                .result
-                .error
-                .as_ref()
-                .map(|error| error.code.as_str()),
-            Some("cancelled")
-        );
-        assert_eq!(TEST_HANDLER_COUNT.load(Ordering::SeqCst), 0);
-    }
-
-    // ── Test 2: read-only 档 requires approval for change tools ──
-
-    #[test]
-    fn read_only_tier_requires_approval_for_write() {
-        let _test_guard = setup_test_manager();
-        // 守卫工具用 Write 类的 test_write:read-only 档下工作区内读已
-        // 自动放行(旧 L1 全审批语义废除),变更类才是该档的审批面。
-        let inv = make_invocation("test_write", "call-2");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 1, &ws, &trusted);
-        assert!(
-            matches!(admission, Admission::ApprovalRequired(_)),
-            "read-only tier should require approval for write tools"
-        );
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must not execute before approval"
-        );
-    }
-
-    // ── Test 3: Approval creates a single-use grant ──
-
-    #[test]
-    fn approved_call_executes_exactly_once() {
-        let _test_guard = setup_test_manager();
-        let mut inv = make_invocation("test_write", "call-3-once");
-        // test_write 是文件型 Destructive 工具：缺 path 会被 SafetyPolicy
-        // fail-closed 拦下；带工作区内 path 才能到达 handler。
-        inv.args = serde_json::json!({ "path": "audit-target.txt" });
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 1, &ws, &trusted);
-        let challenge = match admission {
-            Admission::ApprovalRequired(c) => c,
-            other => panic!(
-                "expected ApprovalRequired, got {:?}",
-                std::any::type_name_of_val(&other)
-            ),
-        };
-
-        let authorized = challenge.approve(true).expect("approval should succeed");
-        let mut ctx = test_ctx("test_session", ws, 3);
-        ctx.call_id = "call-3-once".into();
-        let result = execute_test_authorized(authorized, ctx, None);
-        assert!(result.success, "approved call should execute");
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            1,
-            "handler should execute exactly once"
-        );
-    }
-
-    // ── Test 4: Rejected approval does not execute ──
-
-    #[test]
-    fn rejected_approval_does_not_execute() {
-        let _test_guard = setup_test_manager();
-        let inv = make_invocation("test_write", "call-4");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 1, &ws, &trusted);
-        let challenge = match admission {
-            Admission::ApprovalRequired(c) => c,
-            other => panic!(
-                "expected ApprovalRequired, got {:?}",
-                std::any::type_name_of_val(&other)
-            ),
-        };
-
-        let result = challenge.approve(false);
-        assert!(matches!(result, Err(ApprovalError::Rejected)));
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must not execute on rejection"
-        );
-    }
-
-    // ── Test 5: Expired approval fails (is_expired check) ──
-
-    #[test]
-    fn expired_approval_fails() {
-        let _test_guard = setup_test_manager();
-        let inv = make_invocation("test_write", "call-5-exp");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-
-        let admission = admit(inv, 1, &ws, &trusted);
-        let challenge = match admission {
-            Admission::ApprovalRequired(c) => c,
-            _ => panic!("expected ApprovalRequired"),
-        };
-        assert!(matches!(
-            challenge.approve_with_ttl(true, Duration::ZERO),
-            Err(ApprovalError::Expired)
-        ));
-    }
-
-    // ── Test 6: Challenge approve consumes the challenge (no replay) ──
-
-    #[test]
-    fn challenge_cannot_be_replayed() {
-        let _test_guard = setup_test_manager();
-        let mut inv = make_invocation("test_write", "call-6");
-        // 同 call-3-once：Destructive 工具缺 path 被 SafetyPolicy 拦下。
-        inv.args = serde_json::json!({ "path": "audit-target.txt" });
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 1, &ws, &trusted);
-        let challenge = match admission {
-            Admission::ApprovalRequired(c) => c,
-            _ => panic!("expected ApprovalRequired"),
-        };
-
-        // First approval succeeds and consumes the challenge
-        let auth = challenge
-            .approve(true)
-            .expect("first approval should succeed");
-        let mut ctx = test_ctx("test_session", ws, 3);
-        ctx.call_id = "call-6".into();
-        let _result = execute_test_authorized(auth, ctx, None);
-        assert_eq!(TEST_HANDLER_COUNT.load(Ordering::SeqCst), 1);
-
-        // Cannot consume the same challenge twice — it was moved
-        // (Rust move semantics guarantee this at compile time)
-    }
-
-    // ── Test 7: Different call_id approval fails (mismatch protection) ──
-
-    #[test]
-    fn mismatched_call_id_detected_at_loop_level() {
-        let _test_guard = setup_test_manager();
-        // Create challenge for call-7a
-        let inv = make_invocation("test_write", "call-7a");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 1, &ws, &trusted);
-        let challenge = match admission {
-            Admission::ApprovalRequired(c) => {
-                assert_eq!(c.call_id(), "call-7a");
-                c
-            }
-            _ => panic!("expected ApprovalRequired"),
-        };
-        // The challenge call_id matches the invocation — the Loop layer
-        // enforces that the PermissionResponse call_id matches the pending
-        // challenge's call_id via HashMap lookup.
-        drop(challenge);
-    }
-
-    // ── Test 8: Authorization proof is bound to the call identity ──
-
-    #[test]
-    fn authorization_bound_to_call_identity() {
-        let _test_guard = setup_test_manager();
-        let inv1 = make_invocation("test_counter", "bound-1");
-        let inv2 = make_invocation("test_counter", "bound-2");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-
-        let a1 = match admit(inv1, 3, &ws, &trusted) {
-            Admission::Authorized(a) => a,
-            _other => panic!("expected Authorized"),
-        };
-        let a2 = match admit(inv2, 3, &ws, &trusted) {
-            Admission::Authorized(a) => a,
-            _other => panic!("expected Authorized"),
-        };
-
-        assert_eq!(a1.call_id(), "bound-1");
-        assert_eq!(a2.call_id(), "bound-2");
-        assert_ne!(a1.call_id(), a2.call_id());
-    }
-
-    // ── Test 9: Compatibility wrapper with context delegates to secured path ──
-
-    #[test]
-    fn compat_wrapper_delegates_to_secured_path() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        // With SkipPermissions context, auto-approve should work
-        let result = execute_with_context(
-            "test_counter",
-            "{}",
-            "compat-2",
-            None,
-            &crate::runtime::ToolCtx::admitted("test_session"),
-        );
-        assert!(
-            result.success,
-            "compat wrapper should succeed with permission context: {}",
-            result.content
-        );
-        assert_eq!(TEST_HANDLER_COUNT.load(Ordering::SeqCst), 1);
-    }
-
-    // ── Test 12: Structured success propagates ──
-
-    #[test]
-    fn structured_success_propagates_correctly() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-
-        // auto-approve
-        let inv = make_invocation("test_counter", "struc-1");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        match admit(inv, 3, &ws, &trusted) {
-            Admission::Authorized(auth) => {
-                let mut ctx = test_ctx("test_session", ws, 3);
-                ctx.call_id = "struc-1".into();
-                let result = execute_test_authorized(auth, ctx, None);
-                assert!(result.success, "structured success should be true");
-                assert!(
-                    !result.content.contains("[ERROR]"),
-                    "should not contain error prefix"
-                );
-            }
-            _other => panic!("expected Authorized"),
-        }
-    }
-
-    // ── Test 14: Same permission decision for equivalent invocations ──
-
-    #[test]
-    fn ui_and_llm_same_permission_decision() {
-        let _test_guard = setup_test_manager();
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-
-        // Both invocations use test_write (ToolCategory::Write).
-        // At the read-only tier, writes require approval.
-        for id in &["inv-a", "inv-b"] {
-            let inv = make_invocation("test_write", id);
-            match admit(inv, 1, &ws, &trusted) {
-                Admission::ApprovalRequired(_) => {} // expected for Write at read-only
-                other => panic!(
-                    "write tools should require approval at read-only tier, {:?}",
-                    std::any::type_name_of_val(&other)
-                ),
-            }
-        }
-
-        // Same at SkipPermissions — explicit bypass auto-approves write tools
-        for id in &["inv-c", "inv-d"] {
-            let inv = make_invocation("test_write", id);
-            match admit(inv, 3, &ws, &trusted) {
-                Admission::Authorized(_) => {} // expected for bypass mode
-                other => panic!(
-                    "skip-permissions bypass should auto-approve write tools, {:?}",
-                    std::any::type_name_of_val(&other)
-                ),
-            }
-        }
-    }
-
-    // ── Test: Missing context fails closed ──
-
-    #[test]
-    fn missing_context_fails_closed() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        // PR-3-2：fail-closed 契约迁移到显式 ToolCtx——空 session_id 等价于
-        // 旧“runtime context 未初始化”。
-        let ctx = crate::runtime::ToolCtx::admitted("");
-        let result = execute_with_context("test_counter", "{}", "miss-ctx-1", None, &ctx);
-        assert!(
-            !result.success,
-            "should fail closed without runtime context"
-        );
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must never be reached"
-        );
-    }
-
-    // ── Test: Invalid JSON does not execute ──
-
-    #[test]
-    fn invalid_json_does_not_execute() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        let result = execute_with_context(
-            "test_counter",
-            "not-json{{{",
-            "inv-json-1",
-            None,
-            &crate::runtime::ToolCtx::admitted("test"),
-        );
-        assert!(!result.success, "invalid JSON should fail");
-        assert!(
-            result.content.contains("[ERROR]"),
-            "should contain error prefix"
-        );
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must never be reached"
-        );
-    }
-
-    // ── Test: Resources bound in authorization ──
-
-    #[test]
-    fn resources_bound_in_authorization() {
-        let _test_guard = setup_test_manager();
-        let inv = make_invocation("test_write", "res-bound-1");
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-        let admission = admit(inv, 1, &ws, &trusted);
-        let challenge = match admission {
-            Admission::ApprovalRequired(c) => c,
-            _ => panic!("expected ApprovalRequired"),
-        };
-        let expected_resources = challenge.resources().to_vec();
-        let expected_workspace = challenge.workspace_root().to_path_buf();
-        let authorized = challenge.approve(true).expect("approval should succeed");
-        assert_eq!(
-            authorized.resources(),
-            expected_resources.as_slice(),
-            "resources must be carried through approve()"
-        );
-        assert_eq!(
-            authorized.workspace_root(),
-            expected_workspace,
-            "workspace root must be carried through approve()"
-        );
-    }
-
-    #[test]
-    fn workspace_change_after_authorization_is_rejected() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        let authorized_workspace = tempfile::tempdir().unwrap();
-        let changed_workspace = tempfile::tempdir().unwrap();
-
-        let authorized = match admit(
-            make_invocation("test_workspace", "workspace-bound-1"),
-            3,
-            authorized_workspace.path(),
-            &HashSet::new(),
-        ) {
-            Admission::Authorized(call) => call,
-            _ => panic!("expected workspace call to be authorized"),
-        };
-
-        let mut ctx = test_ctx("test_session", changed_workspace.path().to_path_buf(), 3);
-        ctx.call_id = "workspace-bound-1".into();
-        let result = execute_test_authorized(authorized, ctx, None);
-        assert!(!result.success, "changed workspace must invalidate proof");
-        assert!(
-            result.content.contains("workspace mismatch"),
-            "should report workspace mismatch: {}",
-            result.content
-        );
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must never be reached"
-        );
-    }
-
-    // ── Test: Session mismatch rejected ──
-
-    #[test]
-    fn session_mismatch_rejected() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-        let ws = crate::runtime::active_workspace_root();
-        let inv = ToolInvocation {
-            session_id: "session-B".to_string(),
-            call_id: "sess-mis-1".to_string(),
-            tool_name: "test_counter".to_string(),
-            args: serde_json::json!({}),
-            category: crate::permission::ToolCategory::Read,
-        };
-        let auth = AuthorizedToolCall::new(
-            inv,
-            vec![],
-            ws.clone(),
-            crate::authorization::GrantKind::Auto,
-        );
-        let mut ctx = test_ctx("session-A", ws, 3);
-        ctx.call_id = "sess-mis-1".into();
-        let result = execute_test_authorized(auth, ctx, None);
-        assert!(!result.success, "session mismatch should be rejected");
-        assert!(
-            result.content.contains("session mismatch"),
-            "should report session mismatch: {}",
-            result.content
-        );
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must never be reached"
-        );
-    }
-
-    // ── Test: Resource mismatch rejected ──
-
-    #[test]
-    fn resource_mismatch_rejected() {
-        let _test_guard = setup_test_manager();
-        TEST_HANDLER_COUNT.store(0, Ordering::SeqCst);
-
-        let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let trusted = HashSet::new();
-
-        // Create invocation with path="a.txt", admit it to get authorized resources
-        let inv1 = ToolInvocation {
-            session_id: "test".to_string(),
-            call_id: "res-mis-1".to_string(),
-            tool_name: "test_counter".to_string(),
-            args: serde_json::json!({"path": "a.txt"}),
-            category: crate::permission::ToolCategory::Read,
-        };
-        let admission = admit(inv1, 3, &ws, &trusted);
-        let auth = match admission {
-            Admission::Authorized(a) => a,
-            other => panic!(
-                "expected Authorized, got {:?}",
-                std::any::type_name_of_val(&other)
-            ),
-        };
-
-        // Forge a call with different path but same authorized resources
-        let inv2 = ToolInvocation {
-            session_id: "test".to_string(),
-            call_id: "res-mis-1".to_string(),
-            tool_name: "test_counter".to_string(),
-            args: serde_json::json!({"path": "b.txt"}),
-            category: crate::permission::ToolCategory::Read,
-        };
-        let forged_auth = AuthorizedToolCall::new(
-            inv2,
-            auth.resources().to_vec(),
-            auth.workspace_root().to_path_buf(),
-            crate::authorization::GrantKind::Auto,
-        );
-        let mut ctx = test_ctx("test", ws, 3);
-        ctx.call_id = "res-mis-1".into();
-        let result = execute_test_authorized(forged_auth, ctx, None);
-        assert!(!result.success, "resource mismatch should be rejected");
-        assert!(
-            result.content.contains("Resource mismatch"),
-            "should report resource mismatch: {}",
-            result.content
-        );
-        assert_eq!(
-            TEST_HANDLER_COUNT.load(Ordering::SeqCst),
-            0,
-            "handler must never be reached"
+    if let Err(error) = crate::audit::append_audit(&entry) {
+        log::error!(
+            "audit: append skipped event for {} failed: {error}",
+            invocation.tool_name
         );
     }
 }
-
-/// v4.9 终态闭集投影：由既有 status 词汇 + 错误码派生（兼容双写期）。
-fn terminal_from_status(status: &str, error_code: Option<&str>) -> Option<crate::audit::v2::TerminalState> {
-    match status {
-        "ok" | "backgrounded" => Some(crate::audit::v2::TerminalState::Succeeded),
-        "cancelled" => Some(crate::audit::v2::TerminalState::Cancelled),
-        "error" => Some(crate::audit::v2::TerminalState::Failed {
-            stage: "execution".to_string(),
-            code: error_code.unwrap_or("unknown").to_string(),
-        }),
-        // `pending`（intent 屏障）与 `partial`（后台化中间态）不进终态闭集。
-        _ => None,
-    }
-}
-
-// ── v4.9 P4-3：ToolDispatcher 生产 cutover ──────────────────────────────
 
 /// 注册表驻留工具的 v2 执行入口（ADR-0049 §决策六）。
 ///
 /// 授权核验语义与 v1 入口逐条一致（session/workspace 资源一致性、取消），
-/// 核验失败同样落 `rejected` 审计。返回 `None` = 注册表未注入或工具不在册
-/// （调用方回落 v1 路径）；`Some` = 已终态（含核验拒绝）。
+/// 核验失败落 `rejected` 审计；high-risk（category ∈ Write/Exec/Net 或
+/// `tool_scope.requires_exclusive()`）补齐 v1 审计对等：quarantine 检查、
+/// `ToolIntent` durable 屏障（对象路径从声明资源取）、成功/失败落账、
+/// 账本追加失败 quarantine。返回 `None` = 注册表未注入或工具不在册
+/// （调用方按 unknown tool Fail-Closed）；`Some` = 已终态（含核验拒绝）。
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_authorized_v2(
     call: AuthorizedToolCall,
     context: ToolCallContext,
     manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
 ) -> Option<ToolExecResult> {
-    use qaqh_tool_core::v2::{
-        project_model, DispatchCall, FoldPolicy, ToolDispatcher,
-    };
+    dispatch_authorized_v2_with_causal(call, context, manager, AuditCausalSeed::default()).await
+}
+
+/// 携带回合/冻结面因果头种子的 v2 授权调度入口（`agent-runtime` 专用主入口）。
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_authorized_v2_with_causal(
+    call: AuthorizedToolCall,
+    context: ToolCallContext,
+    manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
+    causal: AuditCausalSeed,
+) -> Option<ToolExecResult> {
+    use qaqh_tool_core::v2::{DispatchCall, FoldPolicy, ToolDispatcher, project_model};
 
     let started = Instant::now();
-    let (invocation, mut authorized_resources, authorized_workspace, _grant) = call.into_parts();
+    let (invocation, mut authorized_resources, authorized_workspace, grant) = call.into_parts();
     let pre_bind_level = Some(context.permission_level as u8).filter(|level| *level > 0);
     let is_subagent_sandbox = matches!(context.sandbox, SandboxMode::Subagent);
     let name = invocation.tool_name.clone();
 
-    // 注册表快照（不在册 → 回落 v1）。
+    // 注册表快照（不在册 → None，调用方按 unknown tool 收口）。
     let registry = {
         let manager = manager
             .lock()
@@ -1622,22 +439,26 @@ pub async fn dispatch_authorized_v2(
     let Some(tool) = registry.snapshot().get(&name) else {
         return None;
     };
-    // 审计对等边界（P4-3 交接口径）：只有只读工具走波次调度——写/exec 保留
-    // v1 的 intent barrier、before/after 内容指纹与 quarantine 机制，待 P4-4
-    // 原生审计随 manager 处决同窗迁入 v2 调度器。诚实收窄优于半套审计。
-    if tool.spec().risk != qaqh_tool_core::ToolRisk::ReadOnly {
-        return None;
-    }
-    if tool.resources(&invocation.args).requires_exclusive() {
-        return None;
-    }
+    let (category, risk, output_budget) = {
+        let spec = tool.spec();
+        (spec.category, spec.risk.clone(), spec.output_budget.clone())
+    };
+    // 调度器是执行层单一事实源：category ∈ {Write, Exec, Net} 或资源边界
+    // requires_exclusive()（如 mcp_call）均视为 high-risk，必须走 Intent 屏障。
+    let tool_scope = tool.resources(&invocation.args);
+    let high_risk = matches!(
+        category,
+        qaqh_tool_core::permission::ToolCategory::Write
+            | qaqh_tool_core::permission::ToolCategory::Exec
+            | qaqh_tool_core::permission::ToolCategory::Net
+    ) || tool_scope.requires_exclusive();
 
     // ── 授权核验（与 v1 入口同律；拒绝路径落审计）──
     let reject = |code: &str,
                   reason: String,
                   invocation: &ToolInvocation,
                   terminal: crate::audit::v2::TerminalState| {
-        audit_dispatch_terminal(
+        let result = audit_dispatch_terminal(
             invocation,
             started,
             &code,
@@ -1645,18 +466,23 @@ pub async fn dispatch_authorized_v2(
             pre_bind_level,
             is_subagent_sandbox,
             terminal,
+            &causal,
         );
+        if let Err(error) = result {
+            log::error!(
+                "audit: append v2 reject event for {} failed: {error}",
+                invocation.tool_name
+            );
+        }
+        let content = if reason.starts_with("[ERROR]") {
+            reason.clone()
+        } else {
+            format!("[ERROR] {reason}")
+        };
         ToolExecResult {
-            content: format!("[ERROR] {reason}"),
+            content,
             success: false,
-            result: crate::ToolResult::error(reason),
-            meta: crate::ToolExecMeta {
-                name: invocation.tool_name.clone(),
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                output_size: 0,
-                success: false,
-                args_summary: String::new(),
-            },
+            result: crate::ToolResult::error_with(code, reason, false, None),
             code_delta: None,
             effects: Vec::new(),
             outcome: None,
@@ -1671,8 +497,7 @@ pub async fn dispatch_authorized_v2(
             crate::audit::v2::TerminalState::Rejected,
         ));
     }
-    let context_workspace =
-        crate::permission::resolve_target_path(context.workspace_root.clone());
+    let context_workspace = crate::permission::resolve_target_path(context.workspace_root.clone());
     if context_workspace != authorized_workspace {
         let invocation = invocation.clone();
         return Some(reject(
@@ -1710,7 +535,122 @@ pub async fn dispatch_authorized_v2(
         ));
     }
 
+    // 会话文件运行时（账本与工具 handler 同源；before/after 内容指纹）。
+    let file_runtime = {
+        let manager = manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.file_runtime().clone()
+    };
+
+    // SafetyPolicy 最后闸门（v1 prepare_req 对等）：文件型 Destructive 工具
+    // 出工区阻断 + apply_patch Delete 越界补杀。skip-permissions bypass 下
+    // 它仍是进入 handler 前的最后一道安全闸。
+    let in_workspace = crate::safety::call_in_workspace(
+        &invocation.args,
+        &context.workspace_root,
+        &risk,
+        category,
+    );
+    if let crate::safety::SafetyVerdict::Block(reason) = crate::safety::SafetyPolicy::evaluate_tool_call(
+        &name,
+        &invocation.args,
+        &context.workspace_root,
+        risk,
+        in_workspace,
+    ) {
+        let invocation = invocation.clone();
+        return Some(reject(
+            "safety_block",
+            reason,
+            &invocation,
+            crate::audit::v2::TerminalState::Rejected,
+        ));
+    }
+
+    // P4 A1（v1 对等）: high-risk 工具必须先写 durable audit intent；
+    // quarantine 未解除或 intent 写失败时不得进入 handler。
+    // 声明资源在 move 前快照一次（intent 与结果账本共用同一口径）。
+    let declared_resources: Vec<qaqh_tool_core::v2::ResourceAccess> = match tool_scope {
+        qaqh_tool_core::v2::ResourceScope::Declared(resources) => resources,
+        // Opaque（exec/mcp/code-mode）与 None：无静态可解析对象，账本
+        // 由 artifact facts（audit_dispatch_success）承载。
+        _ => Vec::new(),
+    };
+    let audit_objects = |after: bool| -> Vec<crate::audit::v2::AuditObject> {
+        declared_resources
+            .iter()
+            .map(|access| {
+                let (kind, path) = match access {
+                    qaqh_tool_core::v2::ResourceAccess::NetworkHost { host } => {
+                        ("net", host.clone())
+                    }
+                    access => ("file", access.key().to_string()),
+                };
+                let before_sha = (!after).then(|| file_runtime.last_hash(&path)).flatten();
+                let after_sha = after.then(|| file_runtime.last_hash(&path)).flatten();
+                crate::audit::v2::AuditObject {
+                    kind: kind.to_string(),
+                    path,
+                    before_sha,
+                    after_sha,
+                }
+            })
+            .collect()
+    };
+    if high_risk {
+        if crate::audit::is_quarantined() {
+            return Some(failure(
+                &name,
+                crate::ToolError::AuditQuarantined {
+                    message: "audit store is quarantined; high-risk tool dispatch is blocked"
+                        .into(),
+                },
+            ));
+        }
+        let origin = tool_origin_for(&name, &invocation.args);
+        let intent_effective = effective_name_for(&origin);
+        let intent = crate::audit::AuditEntry {
+            ts: chrono::Utc::now().to_rfc3339(),
+            user: "agent".into(),
+            tool: name.clone(),
+            action: String::new(),
+            args_hash: crate::audit::hash_args(&invocation.args),
+            args_bytes: crate::audit::args_size(&invocation.args),
+            status: "pending".to_string(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            kind: crate::audit::v2::AuditKind::ToolIntent,
+            session: invocation.session_id.clone(),
+            call_id: invocation.call_id.clone(),
+            category: category.as_str().to_string(),
+            permission_level: pre_bind_level,
+            error_code: None,
+            output_bytes: 0,
+            retry_count: 0,
+            effective_name: intent_effective,
+            decision: Some(grant.as_str().to_string()),
+            decision_reason: None,
+            sandbox: is_subagent_sandbox,
+            objects: audit_objects(false),
+            causal: causal_meta_for(&causal, &invocation, None, Vec::new(), Vec::new()),
+        };
+        if let Err(error) = crate::audit::append_audit_intent(&intent) {
+            log::error!("audit: intent barrier failed for {name}: {error}");
+            return Some(failure(
+                &name,
+                crate::ToolError::AuditUnavailable {
+                    message: format!("audit intent barrier failed: {error}"),
+                },
+            ));
+        }
+    }
+
     // ── 波次调度（单调用；并发/短路语义由 tool-core 反证锁定）──
+    // P0-2：exec 输出上限在执行入口显式落进上下文（原 fold policy 的单一档）。
+    let mut dispatch_context = context.clone();
+    if dispatch_context.exec_max_output_chars.is_none() {
+        dispatch_context.exec_max_output_chars = Some(EXEC_MAX_OUTPUT_CHARS);
+    }
     let dispatch_call = DispatchCall {
         call_id: invocation.call_id.clone(),
         tool,
@@ -1718,7 +658,7 @@ pub async fn dispatch_authorized_v2(
     };
     let spawned = tokio::spawn(ToolDispatcher::dispatch(
         vec![dispatch_call],
-        context.clone(),
+        dispatch_context,
         context.cancellation.clone(),
     ));
     let outcomes = match spawned.await {
@@ -1741,10 +681,12 @@ pub async fn dispatch_authorized_v2(
 
     match outcome.result {
         Ok(artifact) => {
-            let model = project_model(&artifact, &Default::default(), &FoldPolicy::default());
+            let model = project_model(&artifact, &output_budget, &FoldPolicy::default());
             let mut result = crate::ToolResult::ok(model.text.clone());
             if let qaqh_tool_core::v2::ToolArtifact::ImageArtifact {
-                mime, image: qaqh_tool_core::v2::ContentRef2::Inline { text }, ..
+                mime,
+                image: qaqh_tool_core::v2::ContentRef2::Inline { text },
+                ..
             } = &artifact
             {
                 result = result.with_image(mime.clone(), text.clone());
@@ -1756,33 +698,119 @@ pub async fn dispatch_authorized_v2(
             {
                 result = result.with_diff(text.clone());
             }
+            let code_delta = match &artifact {
+                qaqh_tool_core::v2::ToolArtifact::FileMutation {
+                    path,
+                    op,
+                    lines_added,
+                    lines_removed,
+                    ..
+                } if *op != qaqh_tool_core::v2::artifact::FileOp::Preview => {
+                    let timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    Some(qaqh_types::CodeDeltaRecord {
+                        timestamp,
+                        lines_added: *lines_added as usize,
+                        lines_removed: *lines_removed as usize,
+                        files_created: usize::from(
+                            *op == qaqh_tool_core::v2::artifact::FileOp::Created,
+                        ),
+                        files_deleted: usize::from(
+                            *op == qaqh_tool_core::v2::artifact::FileOp::Deleted,
+                        ),
+                        file: Some(path.clone()),
+                    })
+                }
+                _ => None,
+            };
+            let outcome_state = match &artifact {
+                qaqh_tool_core::v2::ToolArtifact::ExecOutput {
+                    yielded: true,
+                    exec_session_id: Some(id),
+                    ..
+                } => Some(qaqh_types::ToolCallOutcome::Yielded {
+                    exec_session_id: qaqh_types::ExecSessionId::new(id.clone()),
+                }),
+                _ => Some(qaqh_types::ToolCallOutcome::Completed),
+            };
+            let effects = match &artifact {
+                qaqh_tool_core::v2::ToolArtifact::SubagentOp {
+                    op: qaqh_tool_core::v2::artifact::SubagentOpKind::Spawned,
+                    session_id,
+                    name,
+                    task_text: Some(task_text),
+                    ..
+                } => vec![crate::ToolEffect::SubagentSpawned {
+                    child_session_id: session_id.clone(),
+                    name: name.clone().unwrap_or_else(|| "subagent".to_string()),
+                    task_text: task_text.clone(),
+                }],
+                _ => Vec::new(),
+            };
             let facts = qaqh_tool_core::v2::project_audit(&artifact);
-            audit_dispatch_success(
-                &invocation,
-                started,
-                pre_bind_level,
-                is_subagent_sandbox,
-                &facts,
-            );
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            // high-risk 结果账本带 before/after 内容指纹（v1 对等）；追加
+            // 失败 → quarantine（结果不可追溯 = 副作用视为不可信）。
+            let append = if high_risk {
+                audit_high_risk_result(
+                    &invocation,
+                    &facts,
+                    elapsed_ms,
+                    pre_bind_level,
+                    is_subagent_sandbox,
+                    grant.as_str(),
+                    audit_objects(true),
+                    &causal,
+                )
+            } else {
+                audit_dispatch_success(
+                    &invocation,
+                    started,
+                    pre_bind_level,
+                    is_subagent_sandbox,
+                    &facts,
+                    &causal,
+                )
+            };
+            if let Err(error) = append {
+                log::error!("audit: append failed for {name}: {error}");
+                if high_risk {
+                    let reason =
+                        format!("result audit barrier failed after handler execution: {error}");
+                    let entry = quarantine_entry(
+                        &invocation,
+                        &reason,
+                        elapsed_ms,
+                        pre_bind_level,
+                        is_subagent_sandbox,
+                        &causal,
+                    );
+                    if let Err(quarantine_error) = crate::audit::quarantine(&entry, &reason) {
+                        log::error!(
+                            "audit: quarantine sink failed for {name} after result barrier failure: {quarantine_error}"
+                        );
+                    }
+                    return Some(failure(
+                        &name,
+                        crate::ToolError::AuditQuarantined { message: reason },
+                    ));
+                }
+            }
             Some(ToolExecResult {
                 content: model.text.clone(),
                 success: true,
                 result,
-                meta: crate::ToolExecMeta {
-                    name: invocation.tool_name.clone(),
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    output_size: model.text.len(),
-                    success: true,
-                    args_summary: String::new(),
-                },
-                code_delta: None,
-                effects: Vec::new(),
-                outcome: Some(qaqh_types::ToolCallOutcome::Completed),
+                code_delta,
+                effects,
+                outcome: outcome_state,
             })
         }
         Err(failure_v2) => {
-            // 失败模型面 = 阶段/码/明细 + 精确续作 hint（无裸 JSON 信封）。
-            let text = match &failure_v2.recovery_hint {
+            // 模型/UI 走脱敏投影（物理剔除 internal_cause_chain）；审计保留完整 causal chain。
+            let model_text = qaqh_tool_core::v2::project_model_failure(&failure_v2).model_text();
+            let audit_reason = match &failure_v2.recovery_hint {
                 Some(hint) if !hint.is_empty() => {
                     format!("{}\nHint: {hint}", failure_v2.audit_text())
                 }
@@ -1798,26 +826,50 @@ pub async fn dispatch_authorized_v2(
                     code: failure_v2.code.as_str().to_string(),
                 },
             };
-            audit_dispatch_terminal(
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let append = audit_dispatch_terminal(
                 &invocation,
                 started,
                 failure_v2.code.as_str(),
-                &text,
+                &audit_reason,
                 pre_bind_level,
                 is_subagent_sandbox,
                 terminal,
+                &causal,
             );
+            if let Err(error) = append {
+                log::error!("audit: append failed for {name}: {error}");
+                if high_risk {
+                    let reason =
+                        format!("result audit barrier failed after handler execution: {error}");
+                    let entry = quarantine_entry(
+                        &invocation,
+                        &reason,
+                        elapsed_ms,
+                        pre_bind_level,
+                        is_subagent_sandbox,
+                        &causal,
+                    );
+                    if let Err(quarantine_error) = crate::audit::quarantine(&entry, &reason) {
+                        log::error!(
+                            "audit: quarantine sink failed for {name} after result barrier failure: {quarantine_error}"
+                        );
+                    }
+                    return Some(failure(
+                        &name,
+                        crate::ToolError::AuditQuarantined { message: reason },
+                    ));
+                }
+            }
             Some(ToolExecResult {
-                content: text.clone(),
+                content: model_text.clone(),
                 success: false,
-                result: crate::ToolResult::error(text.clone()),
-                meta: crate::ToolExecMeta {
-                    name: invocation.tool_name.clone(),
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    output_size: text.len(),
-                    success: false,
-                    args_summary: String::new(),
-                },
+                result: crate::ToolResult::error_with(
+                    failure_v2.code.as_str(),
+                    model_text,
+                    failure_v2.retryable,
+                    failure_v2.recovery_hint.clone(),
+                ),
                 code_delta: None,
                 effects: Vec::new(),
                 outcome: None,
@@ -1826,7 +878,102 @@ pub async fn dispatch_authorized_v2(
     }
 }
 
+/// high-risk 结果账本（v1 对等）：grant/objects/before-after 指纹齐全。
+#[allow(clippy::too_many_arguments)]
+fn audit_high_risk_result(
+    invocation: &ToolInvocation,
+    facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+    elapsed_ms: u64,
+    permission_level: Option<u8>,
+    sandbox: bool,
+    decision: &str,
+    objects: Vec<crate::audit::v2::AuditObject>,
+    causal: &AuditCausalSeed,
+) -> Result<(), crate::audit::AuditError> {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
+    let blobs = artifact_blobs_for(facts);
+    let resources = resource_audits_for(facts, &objects);
+    let entry = crate::audit::AuditEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        user: "agent".into(),
+        tool: invocation.tool_name.clone(),
+        action: facts.artifact_kind.to_string(),
+        args_hash: crate::audit::hash_args(&invocation.args),
+        args_bytes: crate::audit::args_size(&invocation.args),
+        status: "ok".to_string(),
+        elapsed_ms,
+        kind: crate::audit::v2::AuditKind::ToolCall,
+        session: invocation.session_id.clone(),
+        call_id: invocation.call_id.clone(),
+        category: invocation.category.as_str().to_string(),
+        permission_level,
+        error_code: None,
+        output_bytes: facts.total_bytes,
+        retry_count: 0,
+        effective_name,
+        decision: Some(decision.to_string()),
+        decision_reason: None,
+        sandbox,
+        objects,
+        causal: causal_meta_for(
+            causal,
+            invocation,
+            Some(crate::audit::v2::TerminalState::Succeeded),
+            blobs,
+            resources,
+        ),
+    };
+    crate::audit::append_audit(&entry)
+}
+
+/// result 审计追加失败后的 quarantine 账目（与结果账本同形态，status=error）。
+fn quarantine_entry(
+    invocation: &ToolInvocation,
+    reason: &str,
+    elapsed_ms: u64,
+    permission_level: Option<u8>,
+    sandbox: bool,
+    causal: &AuditCausalSeed,
+) -> crate::audit::AuditEntry {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
+    crate::audit::AuditEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        user: "agent".into(),
+        tool: invocation.tool_name.clone(),
+        action: String::new(),
+        args_hash: crate::audit::hash_args(&invocation.args),
+        args_bytes: crate::audit::args_size(&invocation.args),
+        status: "error".to_string(),
+        elapsed_ms,
+        kind: crate::audit::v2::AuditKind::ToolCall,
+        session: invocation.session_id.clone(),
+        call_id: invocation.call_id.clone(),
+        category: invocation.category.as_str().to_string(),
+        permission_level,
+        error_code: Some("audit_unavailable".to_string()),
+        output_bytes: 0,
+        retry_count: 0,
+        effective_name,
+        decision: Some("terminal".to_string()),
+        decision_reason: Some(reason.chars().take(512).collect::<String>()),
+        sandbox,
+        objects: Vec::new(),
+        causal: causal_meta_for(
+            causal,
+            invocation,
+            Some(crate::audit::v2::TerminalState::Indeterminate {
+                reason: "audit_append_failed".to_string(),
+            }),
+            Vec::new(),
+            Vec::new(),
+        ),
+    }
+}
+
 /// v2 调度终态审计（成功与失败共用形态；审计 v2 CausalMeta 直通）。
+/// 追加结果返回给调用方（high-risk 路径据此 quarantine）。
 #[allow(clippy::too_many_arguments)]
 fn audit_dispatch_terminal(
     invocation: &ToolInvocation,
@@ -1836,7 +983,10 @@ fn audit_dispatch_terminal(
     permission_level: Option<u8>,
     sandbox: bool,
     terminal: crate::audit::v2::TerminalState,
-) {
+    causal: &AuditCausalSeed,
+) -> Result<(), crate::audit::AuditError> {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
     let entry = crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -1854,23 +1004,14 @@ fn audit_dispatch_terminal(
         error_code: Some(code.to_string()),
         output_bytes: 0,
         retry_count: 0,
-        effective_name: None,
+        effective_name,
         decision: Some("terminal".to_string()),
         decision_reason: Some(reason.chars().take(512).collect::<String>()),
         sandbox,
         objects: Vec::new(),
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal: Some(terminal),
-            ..Default::default()
-        },
+        causal: causal_meta_for(causal, invocation, Some(terminal), Vec::new(), Vec::new()),
     };
-    if let Err(e) = crate::audit::append_audit(&entry) {
-        log::error!(
-            "audit: append v2 terminal event for {} failed: {e}",
-            invocation.tool_name
-        );
-    }
+    crate::audit::append_audit(&entry)
 }
 
 /// v2 调度成功审计（artifact facts 直通；blob 引用入存证）。
@@ -1880,7 +1021,10 @@ fn audit_dispatch_success(
     permission_level: Option<u8>,
     sandbox: bool,
     facts: &qaqh_tool_core::v2::AuditArtifactFacts,
-) {
+    causal: &AuditCausalSeed,
+) -> Result<(), crate::audit::AuditError> {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
     let objects: Vec<crate::audit::v2::AuditObject> = facts
         .resources
         .iter()
@@ -1898,6 +1042,8 @@ fn audit_dispatch_success(
             after_sha: None,
         })
         .collect();
+    let blobs = artifact_blobs_for(facts);
+    let resources = resource_audits_for(facts, &objects);
     let entry = crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -1915,21 +1061,626 @@ fn audit_dispatch_success(
         error_code: None,
         output_bytes: facts.total_bytes,
         retry_count: 0,
-        effective_name: None,
+        effective_name,
         decision: Some("terminal".to_string()),
         decision_reason: None,
         sandbox,
         objects,
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal: Some(crate::audit::v2::TerminalState::Succeeded),
-            ..Default::default()
-        },
+        causal: causal_meta_for(
+            causal,
+            invocation,
+            Some(crate::audit::v2::TerminalState::Succeeded),
+            blobs,
+            resources,
+        ),
     };
-    if let Err(e) = crate::audit::append_audit(&entry) {
-        log::error!(
-            "audit: append v2 success event for {} failed: {e}",
-            invocation.tool_name
+    crate::audit::append_audit(&entry)
+}
+
+// ═══════════════════════════════════════════════════════
+// Tests（v4.9 P4-4：v1 路径的授权核验语义以 v2 调度重写；intent/quarantine
+// 反证在集成测试 audit_fail_closed.rs 以真实工具 + env 隔离覆盖）
+// ═══════════════════════════════════════════════════════
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use qaqh_tool_core::v2::{
+        AsyncTool, BoxToolFuture, ErasedAsyncTool, ResourceScope, ToolArtifact, ToolDomain,
+        ToolSpec,
+    };
+    use qaqh_tool_core::tool_api::{
+        Concurrency, OutputBudget, ToolCapabilities, ToolName,
+    };
+
+    fn ctx(session_id: &str, workspace_root: std::path::PathBuf) -> ToolCallContext {
+        ToolCallContext {
+            call_id: "c-test".to_owned(),
+            session_id: session_id.to_owned(),
+            workspace_root,
+            permission_level: PermissionLevel::SkipPermissions,
+            sandbox: SandboxMode::Main,
+            sandbox_spec: crate::tool_api::SandboxSpec::for_permission(
+                std::path::PathBuf::from("."),
+                PermissionLevel::SkipPermissions,
+                true,
+            ),
+            exec_default_shell: None,
+            exec_max_output_chars: None,
+            timeout: Duration::from_secs(30),
+            cancellation: CancellationToken::new(),
+            exec_progress: None,
+            exec_host: None,
+            official_web: None,
+            source: ToolCallSource::Model,
+        }
+    }
+
+    /// 最小 v2 工具桩：返回恒定 ack；category 可调（供 high-risk 审计路径）。
+    fn fake_tool(
+        name: &'static str,
+        category: qaqh_tool_core::permission::ToolCategory,
+    ) -> ErasedAsyncTool {
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct FakeArgs {
+            #[serde(default)]
+            _path: Option<String>,
+        }
+        struct Fake {
+            name: &'static str,
+            category: qaqh_tool_core::permission::ToolCategory,
+        }
+        impl AsyncTool for Fake {
+            type Args = FakeArgs;
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new(self.name).expect("static tool name"),
+                    domain: ToolDomain::ControlPlane,
+                    description: format!("fake tool {}", self.name),
+                    routing_hint: None,
+                    category: self.category,
+                    risk: qaqh_tool_core::ToolRisk::ReadOnly,
+                    capabilities: ToolCapabilities {
+                        concurrency: Concurrency::Parallel,
+                        streaming: false,
+                        cancel_grace: Duration::from_secs(1),
+                        idempotent: true,
+                        workspace_bound: false,
+                        interactive: false,
+                        image_output: false,
+                    },
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(10),
+                }
+            }
+            fn resources(&self, _args: &Self::Args) -> ResourceScope {
+                ResourceScope::None
+            }
+            fn run(
+                &self,
+                _ctx: Arc<ToolCallContext>,
+                _args: Self::Args,
+            ) -> BoxToolFuture {
+                Box::pin(std::future::ready(Ok(ToolArtifact::ControlAck {
+                    tool: self.name.to_owned(),
+                    message: "fake-ok".to_owned(),
+                })))
+            }
+        }
+        ErasedAsyncTool::erase(Fake { name, category })
+    }
+
+    /// 以 v2 注册表装配 manager（生产装配路径的最小复刻）。
+    fn mgr_with(
+        tools: Vec<ErasedAsyncTool>,
+    ) -> Arc<Mutex<crate::ToolManager>> {
+        let mut mgr = crate::ToolManager::new();
+        let registry = qaqh_tool_core::v2::NativeToolRegistry::build(tools)
+            .expect("fake registry must build");
+        mgr.install_native_registry(registry);
+        Arc::new(Mutex::new(mgr))
+    }
+
+    fn invocation_for(
+        session: &str,
+        call_id: &str,
+        name: &str,
+        args: serde_json::Value,
+        workspace: &std::path::Path,
+    ) -> AuthorizedToolCall {
+        let category = match name {
+            "write_tool" | "exec_tool" => crate::permission::ToolCategory::Write,
+            _ => crate::permission::ToolCategory::Read,
+        };
+        match admit(
+            ToolInvocation {
+                session_id: session.to_owned(),
+                call_id: call_id.to_owned(),
+                tool_name: name.to_owned(),
+                args,
+                category,
+            },
+            3,
+            &crate::permission::resolve_target_path(workspace.to_path_buf()),
+            &HashSet::new(),
+        ) {
+            Admission::Authorized(call) => call,
+            _other => panic!("test admission must authorize (got a non-authorized admission)"),
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_returns_none() {
+        let manager = mgr_with(vec![fake_tool("known_tool", crate::permission::ToolCategory::Read)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-unknown");
+        let call = invocation_for("s1", "c1", "ghost", serde_json::json!({}), &ws);
+        // admit 只查 invocation 词汇，不在册工具照样授权；调度层 None 收口。
+        let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager).await;
+        assert!(result.is_none(), "unknown registry tool must return None");
+    }
+
+    #[tokio::test]
+    async fn session_mismatch_rejected() {
+        let manager = mgr_with(vec![fake_tool("read_tool", crate::permission::ToolCategory::Read)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-session");
+        let call = invocation_for("s1", "c1", "read_tool", serde_json::json!({}), &ws);
+        let result = dispatch_authorized_v2(call, ctx("s2", ws), &manager)
+            .await
+            .expect("mismatch is a terminal Some");
+        assert!(!result.success);
+        assert!(result.content.contains("session mismatch"));
+        assert!(result.outcome.is_none());
+    }
+
+    #[tokio::test]
+    async fn workspace_change_after_authorization_is_rejected() {
+        let manager = mgr_with(vec![fake_tool("read_tool", crate::permission::ToolCategory::Read)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-ws-a");
+        let other = std::env::temp_dir().join("qaqh-exec-ws-b");
+        let call = invocation_for("s1", "c1", "read_tool", serde_json::json!({}), &ws);
+        let result = dispatch_authorized_v2(call, ctx("s1", other), &manager)
+            .await
+            .expect("mismatch is a terminal Some");
+        assert!(!result.success);
+        assert!(result.content.contains("workspace mismatch"));
+    }
+
+    #[tokio::test]
+    async fn resource_mismatch_rejected() {
+        let manager = mgr_with(vec![fake_tool("read_tool", crate::permission::ToolCategory::Read)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-res");
+        // 准入按 path=a.txt 快照资源；伪造成相同授权快照 + path=b.txt 的
+        // 调用（v1 同款反证构造）→ 调度期资源重算漂移。
+        let auth = invocation_for(
+            "s1",
+            "c1",
+            "read_tool",
+            serde_json::json!({ "path": "a.txt" }),
+            &ws,
         );
+        let (invocation, resources, workspace, grant) = auth.into_parts();
+        let forged = AuthorizedToolCall::new(
+            ToolInvocation {
+                session_id: invocation.session_id,
+                call_id: invocation.call_id,
+                tool_name: invocation.tool_name,
+                args: serde_json::json!({ "path": "b.txt" }),
+                category: invocation.category,
+            },
+            resources,
+            workspace,
+            grant,
+        );
+        let result = dispatch_authorized_v2(forged, ctx("s1", ws), &manager)
+            .await
+            .expect("mismatch is a terminal Some");
+        assert!(!result.success);
+        assert!(result.content.contains("resource mismatch"));
+    }
+
+    #[tokio::test]
+    async fn explicit_cancellation_is_checked_before_dispatch() {
+        let manager = mgr_with(vec![fake_tool("read_tool", crate::permission::ToolCategory::Read)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-cancel");
+        let call = invocation_for("s1", "c1", "read_tool", serde_json::json!({}), &ws);
+        let context = ctx("s1", ws);
+        context.cancellation.cancel();
+        let result = dispatch_authorized_v2(call, context, &manager)
+            .await
+            .expect("cancel is a terminal Some");
+        assert!(!result.success);
+        assert!(result.content.contains("cancelled before dispatch"));
+    }
+
+    #[tokio::test]
+    async fn read_only_tool_executes_and_reports_terminal_outcome() {
+        let manager = mgr_with(vec![fake_tool("read_tool", crate::permission::ToolCategory::Read)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-ok");
+        let call = invocation_for("s1", "c1", "read_tool", serde_json::json!({}), &ws);
+        let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager)
+            .await
+            .expect("happy path");
+        assert!(result.success, "content: {}", result.content);
+        // ControlAck 的模型投影带工具名前缀；正文词仍在。
+        assert!(result.content.contains("fake-ok"), "content: {}", result.content);
+        assert_eq!(
+            result.outcome,
+            Some(qaqh_types::ToolCallOutcome::Completed)
+        );
+    }
+
+    #[tokio::test]
+    async fn high_risk_tool_passes_intent_barrier_and_executes() {
+        // high-risk（Write）反证正路：quarantine 干净 + intent 可写 → 正常
+        // 执行并落结果账本。quarantine/intent 失败的 fail-closed 反证在
+        // audit_fail_closed.rs（env 隔离 + 真实 write 工具）。
+        let manager =
+            mgr_with(vec![fake_tool("write_tool", crate::permission::ToolCategory::Write)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-highrisk");
+        let call = invocation_for("s1", "c1", "write_tool", serde_json::json!({}), &ws);
+        let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager)
+            .await
+            .expect("high-risk happy path");
+        assert!(result.success, "content: {}", result.content);
+    }
+
+    #[tokio::test]
+    async fn high_risk_tool_is_blocked_while_quarantined() {
+        // 反证：quarantine marker 存在 → high-risk 拒绝。单测隔离目录
+        // （audit::audit_dir 的 unit_test_dir）内建 marker，测试后删除——
+        // RUST_TEST_THREADS=1 全局串行，无交叉污染窗口。
+        let manager =
+            mgr_with(vec![fake_tool("write_tool", crate::permission::ToolCategory::Write)]);
+        let ws = std::env::temp_dir().join("qaqh-exec-quarantine");
+        let call = invocation_for("s1", "c1", "write_tool", serde_json::json!({}), &ws);
+
+        let audit_root = crate::audit::audit_dir();
+        std::fs::create_dir_all(&audit_root).expect("audit root");
+        let marker = audit_root.join(crate::audit::QUARANTINE_FILE);
+        std::fs::write(&marker, r#"{"schema":"qaqh.audit/quarantine/v1"}"#).expect("marker");
+        let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager).await;
+        let _ = std::fs::remove_file(&marker);
+        let result = result.expect("quarantine block is a terminal Some");
+        assert!(!result.success);
+        assert!(
+            result
+                .result
+                .error
+                .as_ref()
+                .expect("quarantine error")
+                .code
+                .starts_with("audit_quarantined"),
+            "error: {:?}",
+            result.result.error
+        );
+    }
+
+    fn custom_tool(
+        name: &'static str,
+        category: qaqh_tool_core::permission::ToolCategory,
+        artifact_fn: impl Fn() -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure>
+            + Send
+            + Sync
+            + 'static,
+    ) -> ErasedAsyncTool {
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct DynArgs {
+            #[serde(default)]
+            server: Option<String>,
+            #[serde(default)]
+            tool: Option<String>,
+        }
+        struct DynTool<F> {
+            name: &'static str,
+            category: qaqh_tool_core::permission::ToolCategory,
+            artifact_fn: F,
+        }
+        impl<F> AsyncTool for DynTool<F>
+        where
+            F: Fn() -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure>
+                + Send
+                + Sync
+                + 'static,
+        {
+            type Args = DynArgs;
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new(self.name).expect("static tool name"),
+                    domain: ToolDomain::ControlPlane,
+                    description: format!("dyn tool {}", self.name),
+                    routing_hint: None,
+                    category: self.category,
+                    risk: qaqh_tool_core::ToolRisk::ReadOnly,
+                    capabilities: ToolCapabilities {
+                        concurrency: Concurrency::Parallel,
+                        streaming: false,
+                        cancel_grace: Duration::from_secs(1),
+                        idempotent: true,
+                        workspace_bound: false,
+                        interactive: false,
+                        image_output: false,
+                    },
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(10),
+                }
+            }
+            fn resources(&self, _args: &Self::Args) -> ResourceScope {
+                ResourceScope::None
+            }
+            fn run(
+                &self,
+                _ctx: Arc<ToolCallContext>,
+                _args: Self::Args,
+            ) -> BoxToolFuture {
+                let res = (self.artifact_fn)();
+                Box::pin(std::future::ready(res))
+            }
+        }
+        ErasedAsyncTool::erase(DynTool {
+            name,
+            category,
+            artifact_fn,
+        })
+    }
+
+    #[tokio::test]
+    async fn failure_model_text_hides_internal_cause_and_preserves_error_code() {
+        let manager = mgr_with(vec![custom_tool(
+            "fail_tool",
+            crate::permission::ToolCategory::Read,
+            || {
+                Err(qaqh_tool_core::v2::ToolFailure::new(
+                    qaqh_tool_core::v2::ErrorStage::Execution,
+                    qaqh_tool_core::v2::ToolErrorCode::new("permission_denied"),
+                    qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
+                        reason: "policy blocked".to_string(),
+                    },
+                )
+                .with_hint("ask user")
+                .with_cause("SECRET_INTERNAL_STACK"))
+            },
+        )]);
+        let ws = std::env::temp_dir().join("qaqh-exec-fail-model");
+        let call = invocation_for("s1", "c1", "fail_tool", serde_json::json!({}), &ws);
+        let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager)
+            .await
+            .expect("terminal failure");
+        assert!(!result.success);
+        assert!(!result.content.contains("SECRET_INTERNAL_STACK"));
+        assert!(result.content.contains("ask user"));
+        let err = result.result.error.expect("error payload");
+        assert_eq!(err.code, "permission_denied");
+        assert!(!err.message.contains("SECRET_INTERNAL_STACK"));
+    }
+
+    #[tokio::test]
+    async fn file_mutation_populates_code_delta_and_preview_does_not() {
+        let manager = mgr_with(vec![
+            custom_tool(
+                "mut_real",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::FileMutation {
+                        path: "src/lib.rs".to_string(),
+                        op: qaqh_tool_core::v2::artifact::FileOp::Created,
+                        lines_added: 12,
+                        lines_removed: 3,
+                        diff: qaqh_tool_core::v2::ContentRef2::Inline {
+                            text: "+abc".to_string(),
+                        },
+                        pending_id: None,
+                    })
+                },
+            ),
+            custom_tool(
+                "mut_preview",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::FileMutation {
+                        path: "src/lib.rs".to_string(),
+                        op: qaqh_tool_core::v2::artifact::FileOp::Preview,
+                        lines_added: 12,
+                        lines_removed: 3,
+                        diff: qaqh_tool_core::v2::ContentRef2::Inline {
+                            text: "+abc".to_string(),
+                        },
+                        pending_id: Some("p1".to_string()),
+                    })
+                },
+            ),
+        ]);
+        let ws = std::env::temp_dir().join("qaqh-exec-delta");
+        let real = dispatch_authorized_v2(
+            invocation_for("s1", "c1", "mut_real", serde_json::json!({}), &ws),
+            ctx("s1", ws.clone()),
+            &manager,
+        )
+        .await
+        .expect("real mutation");
+        let delta = real.code_delta.expect("real mutation sets code_delta");
+        assert_eq!(delta.lines_added, 12);
+        assert_eq!(delta.lines_removed, 3);
+        assert_eq!(delta.files_created, 1);
+        assert_eq!(delta.files_deleted, 0);
+        assert_eq!(delta.file.as_deref(), Some("src/lib.rs"));
+
+        let preview = dispatch_authorized_v2(
+            invocation_for("s1", "c2", "mut_preview", serde_json::json!({}), &ws),
+            ctx("s1", ws),
+            &manager,
+        )
+        .await
+        .expect("preview mutation");
+        assert!(preview.code_delta.is_none());
+    }
+
+    #[tokio::test]
+    async fn exec_output_yielded_sets_yielded_outcome_and_spawned_sets_effect() {
+        let manager = mgr_with(vec![
+            custom_tool(
+                "exec_yield",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::ExecOutput {
+                        exit_code: None,
+                        output: qaqh_tool_core::v2::ContentRef2::Inline {
+                            text: "running...".to_string(),
+                        },
+                        exec_session_id: Some("ex-42".to_string()),
+                        yielded: true,
+                    })
+                },
+            ),
+            custom_tool(
+                "spawn_colleague",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::SubagentOp {
+                        op: qaqh_tool_core::v2::artifact::SubagentOpKind::Spawned,
+                        session_id: "ses-child".to_string(),
+                        name: Some("reviewer".to_string()),
+                        summary: "spawned".to_string(),
+                        task_text: Some("audit code".to_string()),
+                    })
+                },
+            ),
+        ]);
+        let ws = std::env::temp_dir().join("qaqh-exec-outcomes");
+        let exec_res = dispatch_authorized_v2(
+            invocation_for("s1", "c1", "exec_yield", serde_json::json!({}), &ws),
+            ctx("s1", ws.clone()),
+            &manager,
+        )
+        .await
+        .expect("exec yield");
+        assert_eq!(
+            exec_res.outcome,
+            Some(qaqh_types::ToolCallOutcome::Yielded {
+                exec_session_id: qaqh_types::ExecSessionId::new("ex-42"),
+            })
+        );
+
+        let spawn_res = dispatch_authorized_v2(
+            invocation_for("s1", "c2", "spawn_colleague", serde_json::json!({}), &ws),
+            ctx("s1", ws),
+            &manager,
+        )
+        .await
+        .expect("spawn effect");
+        assert_eq!(spawn_res.effects.len(), 1);
+        match &spawn_res.effects[0] {
+            crate::ToolEffect::SubagentSpawned {
+                child_session_id,
+                name,
+                task_text,
+            } => {
+                assert_eq!(child_session_id, "ses-child");
+                assert_eq!(name, "reviewer");
+                assert_eq!(task_text, "audit code");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn causal_meta_and_batch_skipped_record_complete_fields() {
+        let manager = mgr_with(vec![custom_tool(
+            "mcp_call",
+            crate::permission::ToolCategory::Read,
+            || {
+                Ok(ToolArtifact::External {
+                    server: "files".to_string(),
+                    tool: "grep".to_string(),
+                    payload: qaqh_tool_core::v2::ContentRef2::Inline {
+                        text: "hit".to_string(),
+                    },
+                    preview: "hit".to_string(),
+                })
+            },
+        )]);
+        let ws = std::env::temp_dir().join("qaqh-exec-causal");
+        let seed = AuditCausalSeed {
+            turn_id: Some("turn-9".to_string()),
+            frozen_surface_hash: Some("surf-hash-1".to_string()),
+            policy_hash: Some("pol-hash-2".to_string()),
+        };
+        let call_id = format!(
+            "c-mcp-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let skip_id = format!("{call_id}-skip");
+        let call = invocation_for(
+            "s1",
+            &call_id,
+            "mcp_call",
+            serde_json::json!({ "server": "files", "tool": "grep" }),
+            &ws,
+        );
+        let res = dispatch_authorized_v2_with_causal(call, ctx("s1", ws.clone()), &manager, seed.clone())
+            .await
+            .expect("mcp_call ok");
+        assert!(res.success);
+
+        let skip_inv = ToolInvocation {
+            session_id: "s1".to_string(),
+            call_id: skip_id.clone(),
+            tool_name: "read".to_string(),
+            args: serde_json::json!({}),
+            category: crate::permission::ToolCategory::Read,
+        };
+        audit_batch_skipped(&skip_inv, &call_id, Some(3), false, seed);
+
+        let audit_path = crate::audit::audit_dir().join("v2.jsonl");
+        let raw = std::fs::read_to_string(&audit_path).expect("v2 ledger exists");
+        let records: Vec<crate::audit::v2::Record> = raw
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let mcp_rec = records
+            .iter()
+            .rfind(|r| r.actor.call_id == call_id)
+            .expect("mcp record present");
+        assert_eq!(mcp_rec.causal.turn_id.as_deref(), Some("turn-9"));
+        assert_eq!(
+            mcp_rec.causal.frozen_surface_hash.as_deref(),
+            Some("surf-hash-1")
+        );
+        assert_eq!(mcp_rec.causal.policy_hash.as_deref(), Some("pol-hash-2"));
+        assert_eq!(
+            mcp_rec.causal.tool_origin,
+            Some(crate::audit::v2::ToolOrigin::Mcp {
+                server: "files".to_string(),
+                tool: "grep".to_string(),
+            })
+        );
+        assert_eq!(
+            mcp_rec.causal.resources,
+            vec![crate::audit::v2::ResourceAudit {
+                op: "network".to_string(),
+                key: "files/grep".to_string(),
+                before_sha: None,
+                after_sha: None,
+            }]
+        );
+
+        let skip_rec = records
+            .iter()
+            .rfind(|r| r.actor.call_id == skip_id)
+            .expect("skip record present");
+        assert_eq!(
+            skip_rec.causal.terminal,
+            Some(crate::audit::v2::TerminalState::Skipped {
+                cause_call_id: call_id,
+            })
+        );
+        assert_eq!(skip_rec.causal.turn_id.as_deref(), Some("turn-9"));
     }
 }

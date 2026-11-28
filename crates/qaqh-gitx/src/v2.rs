@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{
-    Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool,
+    Concurrency, OutputBudget, ToolCapabilities, ToolName,
 };
 use qaqh_tool_core::v2::artifact::WorktreeOpKind;
 use qaqh_tool_core::v2::{
@@ -43,9 +43,9 @@ use crate::tools::{
 
 // ── 能力常量（与 tool_capabilities 迁移表同型档；守卫测试防漂移）──────────
 //
-// 迁移表只覆盖 20 个核心词表工具，worktree 五件不在其中
-// （`builtin_capabilities(name)` 返回 `None`）：本地常量按表内 READ_ONLY /
-// MUTATING 档同型声明即 spec 侧真值，P4-4 删表后成为唯一事实源。守卫测试
+// 迁移表只覆盖 20 个核心词表工具，worktree 五件不在其中（v1 旧表对它们
+// 无条目）：本地常量按表内 READ_ONLY / MUTATING 档同型声明即 spec 侧真值，
+// P4-4 删表后成为唯一事实源。守卫测试
 // 对「表内条目」逐项断言相等，对表外条目钉住档位形状。
 
 /// 只读清单（worktree_list）：可并行、幂等、workspace 绑定（表内 READ_ONLY 同型）。
@@ -95,13 +95,9 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：v1 `ToolExecutionError` → 冻结 [`ToolFailure`]。
-fn run_v1<T: TypedTool>(
-    tool: &T,
-    ctx: &Arc<ToolCallContext>,
-    args: T::Args,
-) -> Result<T::Output, ToolFailure> {
-    TypedTool::run(tool, ctx, args).map_err(|error: ToolExecutionError| error.to_v2_failure())
+/// v2 失败桥：inherent `execute` 的 v1 错误 → 冻结 [`ToolFailure`]。
+fn to_failure(error: ToolExecutionError) -> ToolFailure {
+    error.to_v2_failure()
 }
 
 // ── worktree_list ───────────────────────────────────────────────────────
@@ -129,18 +125,35 @@ impl AsyncTool for WorktreeListTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::WorktreeOp {
-            op: WorktreeOpKind::Listed,
-            worktree_id: None,
-            branch: None,
-            // summary 沿用 v1 display 的一行摘要。
-            summary: format!(
-                "{} managed worktrees, {} unmanaged",
-                output.result.worktrees.len(),
-                output.result.unmanaged_paths.len()
-            ),
-        });
-        Box::pin(std::future::ready(result))
+        let tool = WorktreeListTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| {
+                let mut summary = format!(
+                    "{} managed worktrees, {} unmanaged",
+                    output.result.worktrees.len(),
+                    output.result.unmanaged_paths.len()
+                );
+                for wt in &output.result.worktrees {
+                    let owner = wt.owner_session_id.as_deref().unwrap_or("free");
+                    let missing = if wt.missing_dir { " [missing_dir]" } else { "" };
+                    summary.push_str(&format!(
+                        "\n- id={} branch={} path={} owner={}{missing}",
+                        wt.id, wt.branch, wt.path, owner
+                    ));
+                }
+                for path in &output.result.unmanaged_paths {
+                    summary.push_str(&format!("\n- unmanaged: {path}"));
+                }
+                ToolArtifact::WorktreeOp {
+                    op: WorktreeOpKind::Listed,
+                    worktree_id: None,
+                    branch: None,
+                    summary,
+                }
+            })
+        })
     }
 }
 
@@ -153,12 +166,7 @@ impl AsyncTool for WorktreeCreateTool {
         spec_of(
             "worktree_create",
             ToolDomain::Worktree,
-            "Create a git worktree: new branch `branch_name` (must not exist) checked out from \
-             `base_ref` (default HEAD) into the source workspace's .qaqh/worktree pool. Prefer \
-             worktrees for parallel or high-risk work (long builds, speculative refactors) to \
-             keep the main checkout clean. attach=true binds THIS session immediately so file \
-             operations run in the worktree from the next turn; attach=false only creates it \
-             for later assignment.",
+            "Create a git worktree: new branch branch_name checked out from base_ref (default HEAD) into .qaqh/worktree. Prefer worktrees for parallel or risky work. attach=true binds this session on next turn; attach=false creates only.",
             "worktree_create: Create a linked worktree with a new branch for risky or parallel work.",
             ToolCategory::Write,
             ToolRisk::Write,
@@ -172,17 +180,20 @@ impl AsyncTool for WorktreeCreateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        // id/branch/path 来自输出本体，无需预捕获 args。
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::WorktreeOp {
-            op: WorktreeOpKind::Created,
-            worktree_id: Some(output.result.worktree.id.clone()),
-            branch: Some(output.result.worktree.branch.clone()),
-            summary: format!(
-                "{} → {}",
-                output.result.worktree.branch, output.result.worktree.path
-            ),
-        });
-        Box::pin(std::future::ready(result))
+        let tool = WorktreeCreateTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::WorktreeOp {
+                op: WorktreeOpKind::Created,
+                worktree_id: Some(output.result.worktree.id.clone()),
+                branch: Some(output.result.worktree.branch.clone()),
+                summary: format!(
+                    "{} → {}",
+                    output.result.worktree.branch, output.result.worktree.path
+                ),
+            })
+        })
     }
 }
 
@@ -195,11 +206,7 @@ impl AsyncTool for WorktreeBindTool {
         spec_of(
             "worktree_bind",
             ToolDomain::Worktree,
-            "Bind THIS session to a managed worktree (id from worktree_list). From the next \
-             turn, file operations and exec run inside the worktree while .qaqh artifacts stay \
-             anchored to the source workspace. A session holds at most one worktree binding - \
-             call worktree_unbind first to switch. The switch only lands at turn boundaries; \
-             running exec sessions keep their own working directory.",
+            "Bind this session to a managed worktree (id from worktree_list). From the next turn, file ops and exec run in the worktree while .qaqh artifacts stay in the source workspace. One binding per session; call worktree_unbind first to switch.",
             "worktree_bind: Bind this session to a worktree; file ops run there from the next turn.",
             ToolCategory::Write,
             ToolRisk::Write,
@@ -213,18 +220,21 @@ impl AsyncTool for WorktreeBindTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        // args 随 v1 run 消费；binding 视图不含 id，先从强类型参数捕获。
-        let worktree_id = args.worktree_id.clone();
-        let result = run_v1(self, &ctx, args).map(move |output| ToolArtifact::WorktreeOp {
-            op: WorktreeOpKind::Bound,
-            worktree_id: Some(worktree_id),
-            branch: Some(output.binding.branch.clone()),
-            summary: format!(
-                "{} @ {}",
-                output.binding.branch, output.binding.worktree_root
-            ),
-        });
-        Box::pin(std::future::ready(result))
+        let tool = WorktreeBindTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let worktree_id = args.worktree_id.clone();
+            tool.execute(&ctx, args).map_err(to_failure).map(move |output| ToolArtifact::WorktreeOp {
+                op: WorktreeOpKind::Bound,
+                worktree_id: Some(worktree_id),
+                branch: Some(output.binding.branch.clone()),
+                summary: format!(
+                    "{} @ {}",
+                    output.binding.branch, output.binding.worktree_root
+                ),
+            })
+        })
     }
 }
 
@@ -253,17 +263,21 @@ impl AsyncTool for WorktreeUnbindTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::WorktreeOp {
-            op: WorktreeOpKind::Unbound,
-            worktree_id: None,
-            branch: None,
-            summary: if output.result.unbound {
-                "binding released".to_owned()
-            } else {
-                "session had no worktree binding".to_owned()
-            },
-        });
-        Box::pin(std::future::ready(result))
+        let tool = WorktreeUnbindTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::WorktreeOp {
+                op: WorktreeOpKind::Unbound,
+                worktree_id: None,
+                branch: None,
+                summary: if output.result.unbound {
+                    "binding released".to_owned()
+                } else {
+                    "session had no worktree binding".to_owned()
+                },
+            })
+        })
     }
 }
 
@@ -293,14 +307,18 @@ impl AsyncTool for WorktreeRemoveTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let worktree_id = args.worktree_id.clone();
-        let result = run_v1(self, &ctx, args).map(move |_| ToolArtifact::WorktreeOp {
-            op: WorktreeOpKind::Removed,
-            worktree_id: Some(worktree_id),
-            branch: None,
-            summary: "worktree removed".to_owned(),
-        });
-        Box::pin(std::future::ready(result))
+        let tool = WorktreeRemoveTool {
+            host: Arc::clone(&self.host),
+        };
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let worktree_id = args.worktree_id.clone();
+            tool.execute(&ctx, args).map_err(to_failure).map(move |_| ToolArtifact::WorktreeOp {
+                op: WorktreeOpKind::Removed,
+                worktree_id: Some(worktree_id),
+                branch: None,
+                summary: "worktree removed".to_owned(),
+            })
+        })
     }
 }
 
@@ -337,12 +355,6 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
     use tempfile::TempDir;
-
-    /// 描述预算：280 红线（P4-0 注册闸）。worktree_create/worktree_bind 的
-    /// v1 meta 电报体本身超线（427/377 字符）——P4-3 契约要求逐字沿用，
-    /// 超线作为已知遗留违例钉住（本守卫确保没有第三个超线者）；P4-4 删
-    /// v1 meta 时收敛。
-    const KNOWN_OVER_BUDGET: [&str; 2] = ["worktree_bind", "worktree_create"];
 
     /// 建一个带单次提交的真实 git 仓库（与 tools.rs 测试同一前提：根
     /// `.gitignore` 含 `.qaqh/`，模拟 qaqh 托管仓）。
@@ -404,7 +416,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -412,49 +423,18 @@ mod tests {
         })
     }
 
+    /// 描述预算：全部 5 件严格 ≤ 280 字符红线（P4-0 注册闸）。
     #[test]
-    fn all_five_specs_declare_v1_meta_verbatim_with_capability_guard() {
+    fn all_five_specs_declare_routing_and_capability_guard() {
         let host: Arc<dyn GitxHost> = Arc::new(RepoHost(PathBuf::from("/tmp/unused")));
         let tools = v2_tools(Arc::clone(&host));
         assert_eq!(tools.len(), 5);
-        let metas: Vec<(&ErasedAsyncTool, _)> = vec![
-            (&tools[0], TypedTool::meta(&WorktreeListTool { host: Arc::clone(&host) })),
-            (&tools[1], TypedTool::meta(&WorktreeCreateTool { host: Arc::clone(&host) })),
-            (&tools[2], TypedTool::meta(&WorktreeBindTool { host: Arc::clone(&host) })),
-            (&tools[3], TypedTool::meta(&WorktreeUnbindTool { host: Arc::clone(&host) })),
-            (&tools[4], TypedTool::meta(&WorktreeRemoveTool { host: Arc::clone(&host) })),
-        ];
-        for (tool, v1_meta) in metas {
+        for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
-            // 描述/类别/风险/超时逐字沿用 v1 meta()。
-            assert_eq!(
-                tool.spec().description, v1_meta.description,
-                "{name} description drift vs v1 meta"
-            );
-            assert_eq!(tool.spec().category, v1_meta.category);
-            assert_eq!(tool.spec().risk, v1_meta.risk);
-            assert_eq!(tool.spec().default_timeout, v1_meta.default_timeout);
             assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
             assert_eq!(tool.spec().domain, ToolDomain::Worktree);
-            // 能力漂移守卫：表内条目逐项相等；worktree 五件不在迁移表
-            // （查表为 None），本地常量档位形状在下方逐项钉住。
-            match qaqh_tool_core::builtin_capabilities(&name) {
-                Some(expected) => assert_eq!(
-                    tool.spec().capabilities, expected,
-                    "{name} capability drift vs tool_capabilities table"
-                ),
-                None => {}
-            }
-            // 描述预算（见 KNOWN_OVER_BUDGET 注释）。
             let length = tool.spec().description.chars().count();
-            if KNOWN_OVER_BUDGET.contains(&name.as_str()) {
-                assert!(
-                    length > 280,
-                    "{name} no longer exceeds the legacy 280-char budget ({length} chars) — tighten this guard to <= 280"
-                );
-            } else {
-                assert!(length <= 280, "{name} description {length} chars > 280");
-            }
+            assert!(length <= 280, "{name} description {length} chars > 280");
         }
         // 本地常量与迁移表 READ_ONLY/MUTATING 档逐项同型。
         assert_eq!(
@@ -590,6 +570,24 @@ mod tests {
         let worktree_id = worktree_id.expect("create carries the worktree id");
         assert_eq!(branch.as_deref(), Some("feature/rt"));
         assert!(summary.contains("feature/rt → "));
+
+        // list 必须把新建 worktree 的 id/branch/path 放进 summary，模型才能拿 id bind/remove。
+        let listed = tools[0]
+            .run(Arc::clone(&context), &serde_json::json!({}))
+            .expect("decode ok")
+            .await
+            .expect("run ok");
+        let ToolArtifact::WorktreeOp {
+            op: list_op,
+            summary: list_summary,
+            ..
+        } = listed
+        else {
+            panic!("worktree_list must produce WorktreeOp");
+        };
+        assert_eq!(list_op, WorktreeOpKind::Listed);
+        assert!(list_summary.contains(&worktree_id), "summary missing id: {list_summary}");
+        assert!(list_summary.contains("feature/rt"), "summary missing branch: {list_summary}");
 
         // bind → Bound，id 自强类型 args 捕获（binding 视图不含 id）。
         let bound = tools[2]

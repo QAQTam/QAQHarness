@@ -473,12 +473,6 @@ impl AgentRegistry {
         if is_child {
             input.sandbox = qaqh_agent_runtime::session_agent::assembly::subagent_sandbox();
         }
-        // ADR-0014：子代理工具面进入每个会话（spawn/send/wait/list/cancel）。
-        // ADR-0014 切片E：协作工具面（task_*）同路进入每个会话——宿主经
-        // `SessionToolHosts` 在注册期注入工具实例（无全局槽），板按根树键控，
-        // lead 与子级共用同一注册器；白名单天花板仍在 apply_init 生效。
-        let registrars = hosts.registrars(is_child, team_mode);
-        input.tool_registrars = &registrars;
         // v4.9：v2 权威面按同一画像注入（与 registrars 词表逐条对应）。
         let extra_v2_tools = hosts.v2_tools(is_child, team_mode);
         input.extra_v2_tools = extra_v2_tools;
@@ -649,8 +643,13 @@ mod tests {
 
     fn manager_for(is_child: bool, team_mode: bool) -> qaqh_workspace::ToolManager {
         let hosts = stub_hosts();
-        let registrars = hosts.registrars(is_child, team_mode);
-        qaqh_workspace::registration::build_tool_manager(&registrars, Arc::clone(&hosts.todo))
+        // v4.9 P4-4：v2 权威面（v1 注册器已处决），词表断言走同一投影。
+        let tools = hosts.v2_tools(is_child, team_mode);
+        let registry = qaqh_tool_core::v2::NativeToolRegistry::build(tools)
+            .expect("v2 registry names are unique across tool groups");
+        let mut mgr = qaqh_workspace::ToolManager::new();
+        mgr.install_native_registry(registry);
+        mgr
     }
 
     /// ADR-0033 闸门：基础面 = agent 五件 + worktree 面（ADR-0041）；

@@ -18,9 +18,8 @@
 pub mod core;
 pub mod handler;
 
-pub use handler::exec_edit;
-pub use handler::exec_edit_with;
-pub use handler::register;
+#[cfg(test)]
+pub(crate) use handler::{exec_edit, exec_edit_with};
 
 #[cfg(test)]
 mod tests;

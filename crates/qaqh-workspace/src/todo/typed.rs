@@ -2,21 +2,13 @@
 //!
 //! 本模块是 `todo_write` / `todo_update` / `todo_list` 的 canonical 输出结构。
 //! legacy JSON wire、HTTP service 与 timeline display 都从这里派生；生产
-//! 执行经 [`TypedToolAdapter`](crate::tool_api::TypedToolAdapter) 进入
-//! [`ErasedTool`](crate::tool_api::ErasedTool)。
-
-use std::time::Duration;
+//! 执行经 inherent `execute`（v4.9 P4-4，v2 AsyncTool 桥复用）。
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ToolRisk;
-use crate::permission::ToolCategory;
-use crate::tool_api::{
-    ToolBody, ToolContentBlock, ToolDisplay, ToolDisplayItem, ToolError, ToolErrorKind,
-    ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolError, ToolErrorKind, ToolExecutionError};
 
 use std::sync::Arc;
 
@@ -210,69 +202,6 @@ fn envelope_value<T: Serialize>(output: &T, label: &str) -> Result<Value, String
         object.insert("status".into(), Value::String("ok".into()));
     }
     Ok(value)
-}
-
-/// todo 的展示投影：除 summary 外，body 直接给结构化条目。
-///
-/// 客户端此前要复刻 `parse_todo_text`（`- [ ]|~|x|- title | desc | evidence`）
-/// 才能渲染卡片；状态词表在这里原样透传，展示层不解释、不归一化。
-fn todo_display(summary: impl Into<String>, items: &[TodoItemView]) -> ToolDisplay {
-    ToolDisplay::new(
-        ToolHeader::Other {
-            label: "todo".to_string(),
-        },
-        ToolBody::Items {
-            renderer: "todo".to_string(),
-            items: items.iter().map(todo_display_item).collect(),
-        },
-    )
-    .with_summary(summary)
-}
-
-fn todo_display_item(item: &TodoItemView) -> ToolDisplayItem {
-    ToolDisplayItem {
-        id: Some(item.id.clone()),
-        title: item.title.clone(),
-        status: status_name(&TodoStatus::from(item.status)).to_string(),
-        description: (!item.description.is_empty()).then(|| item.description.clone()),
-        evidence: item.evidence.clone(),
-    }
-}
-
-impl ToolProjection for TodoListOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.to_envelope_string().unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &Value) -> ToolDisplay {
-        todo_display(self.summary_text(), &self.items)
-    }
-}
-
-impl ToolProjection for TodoWriteOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.to_envelope_string().unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &Value) -> ToolDisplay {
-        todo_display(self.message.clone(), &self.items)
-    }
-}
-
-impl ToolProjection for TodoUpdateOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.to_envelope_string().unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &Value) -> ToolDisplay {
-        todo_display(self.message.clone(), &self.items)
-    }
 }
 
 pub fn todo_list_for_typed(
@@ -513,25 +442,15 @@ pub struct TodoWriteTool {
     pub host: Arc<dyn TodoHost>,
 }
 
-impl TypedTool for TodoWriteTool {
-    type Args = TodoWriteArgs;
-    type Output = TodoWriteOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "todo_write",
-            "Replace the whole todo list (full-replace) with one plain-text block — your per-session plan. One line per todo: `- [ ]|~|x|- title [| description [| evidence]]`; markers [ ] pending, [~] in_progress, [x] done, [-] cancelled. Titles are identities; empty list clears.",
-            ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(15),
-        )
-    }
-
-    fn run(
+impl TodoWriteTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
+    /// 经此入口复用业务逻辑。
+    #[allow(clippy::result_large_err)]
+    pub fn execute(
         &self,
         ctx: &crate::tool_api::ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: TodoWriteArgs,
+    ) -> Result<TodoWriteOutput, ToolExecutionError> {
         let args = to_args_value(&args)?;
         todo_write_for_typed(&*self.host, &ctx.session_id, &args).map_err(recoverable)
     }
@@ -542,25 +461,14 @@ pub struct TodoUpdateTool {
     pub host: Arc<dyn TodoHost>,
 }
 
-impl TypedTool for TodoUpdateTool {
-    type Args = TodoUpdateArgs;
-    type Output = TodoUpdateOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "todo_update",
-            "Set one todo item's status: {title, status, evidence?}. One item per call — loop for batches.",
-            ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(15),
-        )
-    }
-
-    fn run(
+impl TodoUpdateTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法（同 [`TodoWriteTool`]）。
+    #[allow(clippy::result_large_err)]
+    pub fn execute(
         &self,
         ctx: &crate::tool_api::ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: TodoUpdateArgs,
+    ) -> Result<TodoUpdateOutput, ToolExecutionError> {
         let args = to_args_value(&args)?;
         todo_update_for_typed(&*self.host, &ctx.session_id, &args).map_err(recoverable)
     }
