@@ -313,6 +313,9 @@ pub(crate) async fn tool_call_view(
             .transpose()?,
         interaction_id,
         effects,
+        // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+        view: None,
+        failure: None,
     })
 }
 

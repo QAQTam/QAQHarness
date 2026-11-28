@@ -45,6 +45,7 @@ pub mod handshake;
 pub mod session;
 pub mod stream;
 pub mod team;
+pub mod tool_view;
 pub mod workspace;
 
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));

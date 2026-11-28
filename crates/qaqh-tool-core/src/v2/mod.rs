@@ -43,8 +43,8 @@ pub use artifact::{
 };
 pub use dispatch::{DispatchCall, DispatchOutcome, ToolDispatcher};
 pub use failure::{
-    project_model_failure, ErrorDetail, ErrorStage, McpFaultKind, ModelToolFailure, ToolErrorCode,
-    ToolFailure,
+    project_model_failure, project_v3_failure, ErrorDetail, ErrorStage, McpFaultKind,
+    ModelToolFailure, ToolErrorCode, ToolFailure, V3ToolFailure,
 };
 pub use registry::{
     DiagnosticSeverity, EffectiveToolPolicy, FrozenToolSurface, NativeToolRegistry,
