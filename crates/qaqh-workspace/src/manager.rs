@@ -1323,8 +1323,8 @@ mod safety_e2e_tests {
 /// `tool_search` 元工具名：模型首轮即见，按需检索其余 Deferred 工具。
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
-/// `tool_search` 的 typed 参数面：schema（schemars）与 prepare 期校验共用
-/// 本类型，杜绝手写 schema 与手取字段两套事实源漂移。
+// `tool_search` 的 typed 参数面：schema（schemars）与 prepare 期校验共用
+// 本类型，杜绝手写 schema 与手取字段两套事实源漂移。
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSearchArgs {

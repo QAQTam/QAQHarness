@@ -20,7 +20,7 @@ use crate::{ToolRisk, permission::ToolCategory};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// List skills, or list one skill's internal files.
+// List skills, or list one skill's internal files.
 pub struct SkillListArgs {
     /// Skill name (exact match from the current catalog). Omit to list the whole catalog.
     pub name: Option<String>,

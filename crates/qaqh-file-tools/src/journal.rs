@@ -417,7 +417,8 @@ fn export_patches(steps: &[Step]) -> String {
     out
 }
 
-/// Query/replay session journal (SMJ): query list, export dump, replay restore.
+// Query/replay the session's append-only SMJ ledger: query list, export
+// dump, replay restore.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JournalArgs {

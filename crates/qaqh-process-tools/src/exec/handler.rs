@@ -23,7 +23,7 @@ use serde_json::Value;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// Run a shell command.
+// Run a shell command.
 pub struct ExecArgs {
     /// Shell command to run.
     #[serde(default)]

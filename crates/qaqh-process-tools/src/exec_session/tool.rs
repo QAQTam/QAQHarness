@@ -208,9 +208,11 @@ impl TypedTool for ExecCommandTool {
     type Output = ExecSessionToolOutput;
 
     fn meta(&self) -> ToolMeta {
+        // 完整使用契约（长任务长轮询、沙箱升级审批、pager 自救、解释器
+        // 归位）内化到 bundled qaqh-exec 技能与 // 注释，模型面只留电报体。
         ToolMeta::new(
             "exec_command",
-            "Run a shell command inside the OS sandbox by default. `cmd` is wrapped by the selected shell dialect (`shell`); long-running commands return an execution session id — use write_stdin to read output or provide terminal input. To wait for a long-running command, issue a single empty write_stdin with a large yield_time_ms (up to 300000): it returns as soon as the process exits. If an operation is blocked by the sandbox and genuinely requires unsandboxed access, retry with `with_escalated_permissions: true` and a concise `justification` for the user's approval card. stdout/stderr are captured as separate streams; avoid `2>&1`/`1>&2` unless merging is intentional. Pagers and git prompts/editors are disarmed via env (PAGER/GIT_PAGER/GH_PAGER=cat, GIT_TERMINAL_PROMPT=0, GIT_EDITOR=true); output ending in `:` means stuck in a pager — send `q` via write_stdin. Payload interpreters (node/bun/python/deno) are programs to run inside `cmd`, never a value for `shell`.",
+            "Run a shell command (sandboxed by default); `cmd` is wrapped by the selected shell dialect (`shell`). Long-running commands return an exec session id — read output or send input via `write_stdin`. Payload interpreters (node/bun/python/deno) run inside `cmd`, never as `shell`.",
             crate::permission::ToolCategory::Exec,
             crate::ToolRisk::Destructive,
             Duration::from_secs(30),
@@ -327,7 +329,7 @@ impl TypedTool for WriteStdinTool {
     fn meta(&self) -> ToolMeta {
         ToolMeta::new(
             "write_stdin",
-            "Read new output from an execution session, send terminal input, or interrupt it with exactly Ctrl-C. Empty chars polls for output: yield_time_ms 5000..=300000 (default 5000) — to wait for a long-running command to finish, issue one empty poll with a large yield_time_ms; it returns immediately when the process exits, delivering the terminal result and remaining output. Non-empty chars writes keystrokes: yield_time_ms 250..=30000 (default 250).",
+            "Read new output from an execution session, send terminal input, or interrupt with exactly Ctrl-C. Empty `chars` polls (yield_time_ms 5000..=300000 — one large poll waits for exit); non-empty `chars` sends keystrokes (yield_time_ms 250..=30000).",
             crate::permission::ToolCategory::Exec,
             crate::ToolRisk::Destructive,
             Duration::from_secs(310),
