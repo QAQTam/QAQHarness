@@ -8,7 +8,218 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::{ProviderUpsertDto, SessionSettingsPatch};
+// ── 命令信封词汇表(v4.8 自 v2/types.rs 迁入) ─────────────────────────────
+//
+// 这些类型是**命令/收据域**的幸存词表:SessionLoop、v3_bridge、runtime handlers
+// 仍在消费(分别在 v4.9/v4.10 物理清零)。纯 V2 线缆面(open 握手/配对/设备/
+// lease/approval/content)已随 v4.8 物理删除。
+
+pub use qaqh_types::SettingValue;
+
+/// 命令信封中的唯一目标位置。执行会话目标携带强类型 `ExecSessionId`;
+/// 整数 registry ID 与系统 PID 不是操作凭据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub enum CommandTarget {
+    Global,
+    Session { session_id: String },
+    Workspace { workspace_id: String },
+    ExecSession { id: qaqh_types::ExecSessionId },
+}
+
+/// 命令**受理前**的领域拒绝类别 —— 客户端要按码分支,不能靠 `to_string` 猜文案。
+///
+/// `code()` 是命令回执词表里的稳定字符串;传输层按变体定状态(这里是唯一一次
+/// 映射),所以 CLI/FFI 这些没有 HTTP 的调用方拿到的仍是同一条原型 + 同一份文案。
+/// 新增变体属命令面词汇表扩面 ⇒ 契约记账(规则 15)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRejection {
+    /// 有回合在飞:撤回不允许与活动回合冲突(先 `conversation.cancel`,再撤回)。
+    TurnActive,
+    /// 目标回合不存在(从未存在,或已被撤回过)。
+    TurnNotFound,
+    /// 会话已有未完成 goal:创建被拒(先 complete/clear,再创建)。ADR-0015。
+    GoalExists,
+    /// 会话没有 goal:仅改状态/预算的请求被拒。ADR-0015。
+    NoGoal,
+}
+
+impl CommandRejection {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::TurnActive => "turn_active",
+            Self::TurnNotFound => "turn_not_found",
+            Self::GoalExists => "goal_exists",
+            Self::NoGoal => "no_goal",
+        }
+    }
+}
+
+/// 命令目录代际。字段和语义变更需显式升级。
+///
+/// `-8`(2026-11-12):新增 `conversation.truncate` + `turn_active`/`turn_not_found`
+/// 拒绝码 ⇒ bump。`-9`(2026-11-13,ADR-0015):goal 命令族 + `goal_exists`/
+/// `no_goal` ⇒ bump。ADR-0033:`subagent.spawn` wire 命令删除 = 词表实变,bump。
+pub const COMMAND_CONTRACT_REVISION: &str = "ringing-commands-11";
+
+/// 会话读模型/事件词表契约代际(spec §11)。ADR-0038:ringing-session-4 → 5。
+pub const SESSION_CONTRACT_REVISION: &str = "ringing-session-5";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub struct SessionSettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<SettingValue<qaqh_types::ModelSelection>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ToolsSettingPatch>,
+    /// AgentTeam 根开关(ADR-0033 切片D additive):按根会话保存,后代继承
+    /// 存活根的模式;协作工具(task_*)按此条件注册,缺省关。仅根可改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_mode: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub struct SessionCreateResult {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub enum ToolsSettingPatch {
+    Default,
+    All,
+    None,
+    Custom { names: Vec<String> },
+    Preset { name: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub struct ProviderUpsertDto {
+    pub name: String,
+    pub base_url: String,
+    pub wire: qaqh_types::Wire,
+    pub credential: qaqh_types::CredentialSource,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub compat: Option<qaqh_types::EndpointCompat>,
+    pub api_key: SecretWrite,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub enum SecretWrite {
+    #[default]
+    Keep,
+    Set(String),
+    Clear,
+}
+
+/// 同步命令结果的 receipt 回放形状(B05):ACK 丢失后,重放原 `command_id`
+/// 或轮询 status 都能拿回首次执行承诺的 result/operation/revision。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub struct RingingV2SyncResult {
+    pub operation: String,
+    pub result: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub enum RingingV2AskOutcome {
+    Answered,
+    Dismissed,
+}
+
+/// Typed terminal payload of a command.
+///
+/// Only outcomes a client must be able to reconcile after losing an ACK are
+/// represented. The reliable `causation_id = command_id` event remains the
+/// source of truth; this payload exists so idempotent replay and status polling
+/// do not degrade to string matching on `code`/`message`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub enum RingingV2CommandResult {
+    /// ask_user interaction was resolved by the command that owns this receipt.
+    AskResolved {
+        interaction_id: String,
+        outcome: RingingV2AskOutcome,
+    },
+    /// tool permission was resolved by the command that owns this receipt.
+    PermissionResolved {
+        interaction_id: String,
+        approved: bool,
+    },
+}
+
+/// v2 command status. Superset of [`crate::RingingCommandStatus`] with the
+/// typed terminal payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub struct RingingV2CommandStatus {
+    pub command_id: String,
+    pub state: crate::envelope::RingingCommandState,
+    pub payload_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<RingingV2CommandResult>,
+    /// 同步命令结果回放(B05):succeeded 且缺失 = 引擎类命令,不携带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_result: Option<RingingV2SyncResult>,
+}
+
+/// Why a v2 submission collided with an already-recorded outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub enum RingingV2ExistingResult {
+    /// The same `command_id` was submitted again inside the receipt TTL
+    /// (typically because the first ACK was lost).
+    CommandReceipt {
+        state: crate::envelope::RingingCommandState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_event_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+        /// Typed terminal payload, when the command produced one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<RingingV2CommandResult>,
+        /// 完整同步结果回放(B05):首次执行的 result/operation/revision 原样
+        /// 恢复;`succeeded` 而此字段缺失 = 引擎类命令,不携带同步结果。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync_result: Option<RingingV2SyncResult>,
+    },
+    /// A different command answered an interaction that was already resolved
+    /// (first-answer-wins). Carries the winning verdict so the loser can
+    /// reconcile without string-matching `code`.
+    InteractionResolved { result: RingingV2CommandResult },
+}
+
+#[cfg(test)]
+mod rejection_code_tests {
+    use super::CommandRejection;
+
+    /// 撤回的两种拒绝是**命令面词汇表**:客户端按码分支(前者引导「先停止」,
+    /// 后者引导「历史已变,重读」)。改名 = 破坏用户空间契约,所以钉在这里。
+    #[test]
+    fn truncate_rejection_codes_are_stable() {
+        assert_eq!(CommandRejection::TurnActive.code(), "turn_active");
+        assert_eq!(CommandRejection::TurnNotFound.code(), "turn_not_found");
+        // ADR-0015:goal 拒绝码同属命令面词汇表,改名 = 破坏用户空间契约。
+        assert_eq!(CommandRejection::GoalExists.code(), "goal_exists");
+        assert_eq!(CommandRejection::NoGoal.code(), "no_goal");
+    }
+}
 
 /// 完整会话输入 payload。会话 owner 和 SDK 消费同一个值，不再投影成内部
 /// `LoopInput` 或 channel-specific command。

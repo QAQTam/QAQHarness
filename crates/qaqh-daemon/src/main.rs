@@ -1,8 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-mod axum_server;
 mod server;
-mod tls;
 mod v3_bridge;
 // v4.6 P3-4：RingingV3 服务端（物理隔离目录，ADR-0042 铁律 3）。
 mod v3_server;
@@ -92,37 +90,6 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("status") => status(),
         Some("stop") => stop(),
-        Some("server") => {
-            // 审计 H3：默认 loopback + 固定端口；跨端（LAN）必须显式 `--bind`
-            // 且强制显式 `--token`（明文 HTTP 上 Bearer token 可被嗅探）。
-            qaqh_runtime::cache_system_path();
-            qaqh_runtime::detect_os_info();
-            let capabilities = qaqh_sandbox::configure_from_current_exe();
-            log::info!("sandbox capabilities: {capabilities:?}");
-            let config = match server::ServerNetworkConfig::parse(&args[1..]) {
-                Ok(config) => config,
-                Err(error) => {
-                    eprintln!("qaqh-daemon: {error}");
-                    std::process::exit(2);
-                }
-            };
-            let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-            let result = runtime.block_on(async {
-                let result = server::run_with(config).await;
-                // P1-1：收尾必须在**宿主 runtime 还在被驱动**时 await。mcp/lsp
-                // 的 transport actor 现在就挂在宿主上，`block_on` 返回后再找它们
-                // 收尾等于自己等自己（旧实现靠各自的专属 runtime 才能那样写）。
-                // MCP 优雅收尾（PR-M1-5）：置闸 + 逐连接 cancel → transport close
-                // → 子进程组杀兜底；必须显式调用——进程 exit 路径不跑 Drop，
-                // 跳过则 MCP server 子进程成孤儿。
-                qaqh_mcp::shutdown_global().await;
-                result
-            });
-            if let Err(error) = result {
-                eprintln!("qaqh-daemon: {error}");
-                std::process::exit(1);
-            }
-        }
         Some("acp") => {
             // Zed 等 ACP 宿主拉起的 stdio 桥:stdout 是 JSON-RPC 协议通道,
             // 诊断一律走 stderr/文件日志,不得污染 stdout。
@@ -182,7 +149,7 @@ fn main() {
         Some("marketplace") => std::process::exit(marketplace_cli(&args[1..])),
         Some(command) => {
             eprintln!(
-                "unknown command: {command}; expected run [--acp], acp, server, status, stop, todo, mcp, or marketplace"
+                "unknown command: {command}; expected run [--acp], acp, status, stop, todo, mcp, or marketplace"
             );
             std::process::exit(2);
         }

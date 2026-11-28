@@ -35,22 +35,23 @@ members = [
     "crates/qaqh-acp",
     "crates/qaqh-mcp",
     "crates/qaqh-marketplace",
-    "crates/qaqh-ffi",
-    "crates/qaqh-harmony-napi",
     "crates/sbx-win",
     "crates/sbx-cli",
-    "tools/qaqh-contract-export",
 ]
 
 # 未接线 crate：功能源码保留，但不参与构建。
 # qaqh-import = 外部 transcript 导入（全仓 0 调用者）；
 # qaqh-ptc-* = P0-4 移出 workspace（全仓 0 外部调用者，不陪葬构建）；接线时移回 members。
+# qaqh-ffi / qaqh-harmony-napi = 移动端 FFI(27.0.0 开启 Mobile 纯 V3 联调时移回,
+# 见 V4_8_EXECUTION_PLAN §一.4);其源码仍消费已退役的 V2 客户端 API,不陪葬构建。
 exclude = [
     "crates/qaqh-import",
     "crates/qaqh-ptc-core",
     "crates/qaqh-ptc-bun",
     "crates/qaqh-ptc-sdk",
     "crates/qaqh-ptc-tools",
+    "crates/qaqh-ffi",
+    "crates/qaqh-harmony-napi",
 ]
 
 [workspace.dependencies]
@@ -82,7 +83,7 @@ windows-sys = "0.61"
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 
 [workspace.package]
-version = "4.7.100"
+version = "4.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

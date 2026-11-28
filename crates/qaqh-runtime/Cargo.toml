@@ -57,7 +57,6 @@ rmcp = { workspace = true, features = ["transport-io", "server"] }
 # 仅测试用：服务面白名单闸（`client_service_whitelist_mirrors_account_methods`）
 # 需要同时看见 daemon 方法表、两家的 `methods::ALL` 与客户端白名单。
 # 加 dev-dep 而不是正式依赖：runtime 不该依赖传输层。
-qaqh-client = { path = "../qaqh-client" }
 # 仅测试用：`ask_user_lifecycle` 直接驱动 `model_tool_plan` 的输入适配器
 # 断言 plan 冻结后的参数形状；runtime 本体不依赖 tool-core。
 # 需要 `native-tool-plan`：该子系统默认不编译（生产未接线），测试要直接驱动它。

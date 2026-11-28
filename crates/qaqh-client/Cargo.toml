@@ -2,58 +2,25 @@
 name = "qaqh-client"
 version.workspace = true
 edition = "2024"
-description = "QAQ-Harness Ringing v2 daemon client (HTTP/SSE) — shared by TUI and desktop shells"
+description = "QAQ-Harness RingingV3 daemon client (local IPC) — shared by TUI, ACP bridge and desktop shells"
 license.workspace = true
 
 [dependencies]
+# v4.8 P3-6:RingingV3 单栈极薄客户端——只依赖 core-vocab / ringing-v3 /
+# v3-transport 三件套,V2 的 reqwest/rustls/tokio-tungstenite 传递依赖图
+# (aws-lc-sys、hyper、cmake 等 30+)随栈卸载。
 bytes = "1"
-qaqh-ringing = { path = "../qaqh-ringing" }
-qaqh-ringing-contract = { path = "../qaqh-ringing-contract" }
-qaqh-types = { path = "../qaqh-types" }
-# v4.6 P3-4：RingingV3 客户端（物理隔离 `src/v3/`）。线缆形状与多路复用分层同服务端。
 qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 qaqh-v3-transport = { path = "../qaqh-v3-transport" }
 futures-util = "0.3"
 log = "0.4"
-reqwest = { version = "0.13.4", default-features = false, features = ["json", "stream", "rustls-no-provider", "query"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
-hex = { workspace = true }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 uuid = { version = "1", features = ["v4"] }
-# 用户 shell 的 ws 数据面（feature `shell-stream`，ADR-0028 §D3 裁定=候选 B）。
-# `base64` 与 qaqh-daemon / qaqh-file-tools 同版（0.23），不引入新条目。
-# `tokio-tungstenite` 与 axum 0.8 的 `ws` feature 拉进来的那条同版（0.29）；
-# `rustls-tls-webpki-roots` 只为拿到 `Connector::Rustls`——wss 一律走 `tls_pin`
-# 的指纹 pin，webpki 根在本 crate 的实际使用里不参与信任判定。
-base64 = { version = "0.23", optional = true }
-tokio-tungstenite = { version = "0.29", optional = true, features = ["rustls-tls-webpki-roots"] }
-
-[features]
-# 默认**不开**：shell 流是桌面壳（Electron 主进程经 napi）与远端设备才需要的能力，
-# TUI 不链它就不该付 ws 依赖图的代价。裁定见 ADR-0028 §切片 5 施工前置（方案 A）。
-default = []
-shell-stream = ["dep:base64", "dep:tokio-tungstenite"]
-
-# 真 daemon 的端到端探针（ADR-0028 §切片 5 行为验收）。它的存在理由写在文件头。
-[[example]]
-name = "shell_stream_e2e"
-required-features = ["shell-stream"]
-
-# TLS provider 按 target 分治（ADR-0039）：host/桌面/服务端全图单一栈 aws-lc-rs；
-# 仅 OHOS target 保留 ring——aws-lc-sys 无法在 OHOS 交叉工具链下构建（历史实测，
-# 见 src/client.rs `ensure_crypto_provider` 文档）。
-[target.'cfg(not(target_env = "ohos"))'.dependencies]
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "logging", "std", "tls12"] }
-
-[target.'cfg(target_env = "ohos")'.dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 
 [dev-dependencies]
-rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 
 [lints]
