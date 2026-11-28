@@ -28,15 +28,26 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
+pub mod agent;
 pub mod domain;
+pub mod exec;
 pub mod ids;
 pub mod tool_catalog;
 pub mod tool_mode;
 
-pub use domain::{
-    ActivityState, ContentRef, CredentialSource, GoalStatus, ModelSelection, ModelSelectionOptions,
-    PermissionGrantScope, SettingOverride, TurnPhase, TurnTerminal, UsageInfo, Wire,
+pub use agent::{
+    AgentPath, AgentPathError, InterAgentActor, InterAgentEnvelope, SubagentSpawnConfig,
+    SubagentTerminalKind, SubagentTerminalNotification, SubagentView,
 };
+pub use domain::{
+    ActorKind, ActivityState, AssistantBlockKind, ContentRef, CredentialSource, ExecOutputSource,
+    GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind, InputPurpose,
+    InteractionEndStatus, ModelSelection, ModelSelectionOptions, PermissionDecisionKind,
+    PermissionGrantScope, ProviderFinish, SessionMetadataPatch, SettingOverride, TitleSource,
+    TodoItemView, TodoListSnapshot, TurnPhase, TurnTerminal, UsageInfo, WidgetContext, WidgetRef,
+    Wire, WorktreeBindingView, WorktreeView,
+};
+pub use exec::{ExecSessionState, ExecStopReason};
 pub use ids::{
     BlockId, ContentHash, ExecSessionId, IdError, InputId, InteractionId, SessionId, ToolCallId,
     TurnId, WorkspaceId,

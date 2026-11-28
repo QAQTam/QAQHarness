@@ -215,6 +215,9 @@ pub(super) async fn map_event(
                 exec_session_id: None,
                 interaction_id: None,
                 effects: Vec::new(),
+                // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+                view: None,
+                failure: None,
             };
             tools.insert(key, view.clone());
             runtime.upsert_tool_call(view.clone());

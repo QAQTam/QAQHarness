@@ -16,7 +16,8 @@ use super::artifact::{
     FoldPolicy, InMemoryBlobStore, ToolArtifact,
 };
 use super::failure::{
-    project_model_failure, ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure,
+    project_model_failure, project_v3_failure, ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure,
+    V3ToolFailure,
 };
 use super::registry::{DiagnosticSeverity, EffectiveToolPolicy, NativeToolRegistry};
 use super::scope::{OpaqueBoundary, ResourceScope};
@@ -331,4 +332,61 @@ fn model_failure_text_excludes_internal_cause_chain() {
     assert!(!text.contains("sk-leak"), "{text}");
     assert!(text.contains("code=io_fault"), "{text}");
     assert!(text.contains("Hint: retry later"), "{text}");
+}
+
+// ── P5-0：`V3ToolFailure` 脱敏投影反证（v4.10 spec §4）──
+
+/// 带 `SECRET_TOKEN` 内部原因链的样例失败。
+fn leaking_failure() -> ToolFailure {
+    ToolFailure::new(
+        ErrorStage::Policy,
+        ToolErrorCode::policy_denied(),
+        ErrorDetail::PolicyDenied {
+            reason: "path not allowlisted".into(),
+        },
+    )
+    .as_retryable()
+    .with_hint("add the path to the allowlist")
+    .with_cause("SECRET_TOKEN")
+}
+
+/// `V3ToolFailure` 物理无 `internal_cause_chain` 字段：序列化面不含该字段名，
+/// 内部原因链文本不得外泄，五个脱敏字段必须齐全。
+#[test]
+fn tool_failure_view_struct_has_no_internal_cause_field() {
+    let failure = leaking_failure();
+    let card: V3ToolFailure = project_v3_failure(&failure);
+    let json = serde_json::to_string(&card).expect("serialize V3ToolFailure");
+    assert!(
+        !json.contains("internal_cause_chain"),
+        "脱敏错误卡物理不含审计面字段: {json}"
+    );
+    assert!(!json.contains("SECRET_TOKEN"), "内部原因链不得外泄: {json}");
+    for field in ["stage", "code", "retryable", "summary", "recovery_hint"] {
+        assert!(json.contains(field), "脱敏错误卡缺少字段 {field}: {json}");
+    }
+}
+
+/// `project_v3_failure` 精确保留 `code` / `retryable` / `recovery_hint`，
+/// `stage` 归一为稳定 snake_case，summary 保留脱敏明细但剔除内部链。
+#[test]
+fn project_v3_failure_strips_internal_causes() {
+    let card = project_v3_failure(&leaking_failure());
+    assert_eq!(card.stage, "policy");
+    assert_eq!(card.code, "policy_denied");
+    assert!(card.retryable);
+    assert_eq!(
+        card.recovery_hint.as_deref(),
+        Some("add the path to the allowlist")
+    );
+    assert!(
+        !card.summary.contains("SECRET_TOKEN"),
+        "summary 不得携带内部原因链: {}",
+        card.summary
+    );
+    assert!(
+        card.summary.contains("path not allowlisted"),
+        "summary 必须保留脱敏明细: {}",
+        card.summary
+    );
 }

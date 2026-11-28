@@ -347,6 +347,9 @@ impl SkeletonSession {
             exec_session_id: Some(exec_id.clone()),
             interaction_id: None,
             effects: Vec::new(),
+            // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+            view: None,
+            failure: None,
         };
         session.upsert_tool_call(running_view.clone());
         session.emit(SessionEvent::ToolCallUpdated {
@@ -449,6 +452,9 @@ impl SkeletonSession {
             exec_session_id: Some(exec_id),
             interaction_id: None,
             effects: Vec::new(),
+            // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+            view: None,
+            failure: None,
         };
         session.upsert_tool_call(finished_view.clone());
         session.emit(SessionEvent::ToolCallUpdated {
