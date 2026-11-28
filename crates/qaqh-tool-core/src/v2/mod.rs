@@ -27,6 +27,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod artifact;
+pub mod dispatch;
 pub mod failure;
 pub mod registry;
 pub mod scope;
@@ -40,6 +41,7 @@ pub use artifact::{
     InMemoryBlobStore, McpServerCatalog, McpToolInfo, ModelToolOutput, ToolArtifact, V3ToolView,
     ContentRef2, DEFAULT_INLINE_TEXT_LIMIT,
 };
+pub use dispatch::{DispatchCall, DispatchOutcome, ToolDispatcher};
 pub use failure::{
     project_model_failure, ErrorDetail, ErrorStage, McpFaultKind, ModelToolFailure, ToolErrorCode,
     ToolFailure,
