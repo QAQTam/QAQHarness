@@ -578,8 +578,28 @@ impl QaqhService {
         crate::session_meta::patch(&self.owners, session_id, patch)
     }
 
+    /// v4.9：首回合一旦发出，工具面与工具模式立即冻结（内存已冻结 OR 库内已有回合），
+    /// 此后所有修改工具模式/自定义工具列表的 RPC 一律 Fail-Closed 拒绝且不改 SQLite。
+    pub(crate) fn ensure_tool_surface_mutable(&self, session_id: &str) -> Result<(), String> {
+        let frozen_in_loop = self
+            .registry()
+            .ok()
+            .is_some_and(|reg| reg.is_tool_surface_frozen(session_id));
+        let has_turns = self
+            .session_meta(session_id)
+            .is_some_and(|meta| meta.turn_count > 0);
+        if frozen_in_loop || has_turns {
+            return Err(
+                "tool surface is frozen after the first turn; start a new session to change tools"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Persist a tool mode, reject an empty custom allowlist, and reload the worker.
     pub fn set_tool_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
+        self.ensure_tool_surface_mutable(session_id)?;
         crate::service::params::validate_tool_mode(mode)?;
         if mode == qaqh_types::tool_mode::CUSTOM
             && self

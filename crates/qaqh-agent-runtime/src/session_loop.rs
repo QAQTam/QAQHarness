@@ -91,9 +91,9 @@ pub type WorkspaceResolver = std::sync::Arc<dyn Fn(&str) -> Option<PathBuf> + Se
 
 /// 回合循环:一个会话一个实例;回合互斥、输入排队、交互登记都在这里。
 pub struct SessionLoop {
-    session_id: String,
-    owner: Arc<SessionOwner>,
-    port: Arc<WorkspaceToolPort>,
+    pub(crate) session_id: String,
+    pub(crate) owner: Arc<SessionOwner>,
+    pub(crate) port: Arc<WorkspaceToolPort>,
     lifecycle: qaqh_session::owner::ToolLifecycle,
     spec: RwLock<ProviderRequestSpec>,
     cwd: RwLock<PathBuf>,
@@ -245,7 +245,7 @@ impl SessionLoop {
         });
     }
 
-    fn hooks_ref(&self) -> Option<Arc<crate::session_hooks::SessionHooks>> {
+    pub(crate) fn hooks_ref(&self) -> Option<Arc<crate::session_hooks::SessionHooks>> {
         read_clone(&self.hooks)
     }
 
@@ -472,6 +472,11 @@ impl SessionLoop {
         if let Some(sender) = self.lock().asks.remove(interaction_id) {
             let _ = sender.send(AskReply::Dismissed);
         }
+    }
+
+    /// 本会话是否已完成首回合工具面冻结（`qaqh-runtime` 控制面写入闸）。
+    pub fn is_tool_surface_frozen(&self) -> bool {
+        self.port.is_surface_frozen()
     }
 
     /// 配置重载后同步 provider、工具目录与执行策略(下一轮生效)。
@@ -1147,150 +1152,21 @@ impl SessionLoop {
                                     break 'rounds;
                                 }
                             }
-                            let mut tool_messages = Vec::with_capacity(tool_uses.len());
-                            let mut handed_off = false;
-                            for (call_id, name, input) in &tool_uses {
-                                let effective_input = hook_rewrites
-                                    .get(call_id)
-                                    .cloned()
-                                    .unwrap_or_else(|| input.clone());
-                                let (ok, text, image_refs) = match self
-                                    .dispatch_tool(
-                                        &turn,
-                                        call_id,
-                                        name,
-                                        &effective_input,
-                                        &cancel_rx,
-                                        hook_denials.get(call_id).map(String::as_str),
-                                        hook_asks.get(call_id).map(String::as_str),
-                                    )
-                                    .await
-                                {
-                                    Ok(result) => result,
-                                    Err(error) => {
-                                        log::error!(
-                                            "[loop] {} tool {name} dispatch failed: {error}",
-                                            self.session_id
-                                        );
-                                        // ADR-0038:派发失败 → PostToolUseFailure 观察。
-                                        if let Some(hooks) = self.hooks_ref() {
-                                            hooks
-                                                .observe(
-                                                    qaqh_hooks::HookEventName::PostToolUseFailure,
-                                                    qaqh_hooks::HookPayload::ToolUse {
-                                                        tool_name: name.clone(),
-                                                        tool_input: effective_input.clone(),
-                                                        tool_output: None,
-                                                    },
-                                                    &hook_cwd,
-                                                    Some(turn.as_str()),
-                                                    Some(call_id),
-                                                )
-                                                .await;
-                                        }
-                                        if let LoopError::Db(db_err) = error {
-                                            self.settle_failed(
-                                                call_id,
-                                                name,
-                                                serde_json::to_string(&effective_input).ok(),
-                                                RESPONSE_PERSIST_FAILED,
-                                                &persist_failure_message(&db_err),
-                                            );
-                                            self.finish_persist_failed(
-                                                &turn,
-                                                outcome.usage.clone(),
-                                                &db_err,
-                                            )
-                                            .await;
-                                            break 'rounds;
-                                        }
-                                        (false, "tool dispatch failed".to_string(), Vec::new())
-                                    }
-                                };
-                                if name == crate::handoff::TOOL_NAME && ok {
-                                    handed_off = true;
-                                }
-                                // ctx 页脚 append 进结果正文：落库与发送共用同一份
-                                // 字节，历史即消息、零字节反转（残留读数无妨）。
-                                let text = match self.last_context() {
-                                    Some(usage) => {
-                                        let footer = crate::handoff::ctx_footer(
-                                            usage.used_tokens,
-                                            usage.window_tokens,
-                                        );
-                                        if footer.is_empty() {
-                                            text
-                                        } else {
-                                            format!("{text}{footer}")
-                                        }
-                                    }
-                                    None => text,
-                                };
-                                // ADR-0038 PostToolUse 门:替换模型可见输出、
-                                // 追加上下文与 block 反馈;替换/追加与落库同
-                                // 字节(历史即消息,零反转)。
-                                let text = if is_control_plane_tool(name) {
-                                    text
-                                } else if let Some(hooks) = self.hooks_ref() {
-                                    let gate = hooks
-                                        .post_tool_use_gate(
-                                            name,
-                                            effective_input.clone(),
-                                            &text,
-                                            &hook_cwd,
-                                        )
-                                        .await;
-                                    match gate {
-                                        None => text,
-                                        Some(gate) => {
-                                            let mut text =
-                                                gate.output_replacement.unwrap_or(text);
-                                            for context in gate.additional_context {
-                                                text.push_str(&format!("\n[hooks] {context}"));
-                                            }
-                                            for reason in gate.block_reasons {
-                                                text.push_str(&format!("\n[hooks] {reason}"));
-                                            }
-                                            text
-                                        }
-                                    }
-                                } else {
-                                    text
-                                };
-                                // ToolResult is the durable RingingV2 history fact. Keeping a
-                                // result only in this turn's in-memory request makes the next
-                                // context rebuild synthesize `missing tool result`.
-                                if let Err(error) = self
-                                    .owner
-                                    .append_block(TimelineEntry::ToolResult {
-                                        call_id: ToolCallId::new(call_id.clone()),
-                                        turn_id: Some(turn.clone()),
-                                        content: ContentValue::Inline { text: text.clone() },
-                                        images: image_refs.clone(),
-                                    })
-                                    .await
-                                {
-                                    let message = error.to_string();
-                                    log::error!(
-                                        "[loop] {} tool {name} result persistence failed: {message}",
-                                        self.session_id
-                                    );
-                                    self.finish_failed(
-                                        &turn,
-                                        outcome.usage.clone(),
-                                        "tool_result_persist_failed",
-                                        &message,
-                                    )
-                                    .await;
-                                    break 'rounds;
-                                }
-                                tool_messages.push(tool_result_message(
-                                    call_id,
-                                    &text,
-                                    ok,
-                                    &image_refs,
-                                ));
-                            }
+                            let Some((tool_messages, handed_off)) = self
+                                .execute_tool_batch(
+                                    &turn,
+                                    outcome.usage.clone(),
+                                    &tool_uses,
+                                    &cancel_rx,
+                                    &hook_cwd,
+                                    &hook_rewrites,
+                                    &hook_denials,
+                                    &hook_asks,
+                                )
+                                .await
+                            else {
+                                break 'rounds;
+                            };
                             if handed_off {
                                 // 交接即终局：本会话不再回到模型。tool_result 已作为 durable
                                 // fact 落库，交接事实由这条调用自身在 timeline 里承载。
@@ -1332,7 +1208,7 @@ impl SessionLoop {
     /// 返回 (是否成功, 回传模型的文本)。port 自身结算生命周期事件。
     /// ADR-0038:`hook_denial` = PreToolUse deny 理由(直接失败结算);
     /// `hook_ask` = hook ask 理由(策略放行也强制权限交互)。
-    async fn dispatch_tool(
+    pub(crate) async fn dispatch_tool(
         &self,
         turn: &TurnId,
         call_id: &str,
@@ -1379,7 +1255,7 @@ impl SessionLoop {
             call_id: call_id.to_string(),
             turn_id: turn.as_str().to_string(),
             tool_name: tool_name.to_string(),
-            read_only: false,
+            read_only: !self.port.is_writeish(tool_name, input),
             args: args.clone(),
         };
 
@@ -1830,7 +1706,7 @@ impl SessionLoop {
         }
     }
 
-    fn last_context(&self) -> Option<qaqh_types::ContextUsage> {
+    pub(crate) fn last_context(&self) -> Option<qaqh_types::ContextUsage> {
         self.lock().last_context
     }
 
@@ -2099,7 +1975,7 @@ impl SessionLoop {
         }
     }
 
-    fn settle_failed(
+    pub(crate) fn settle_failed(
         &self,
         call_id: &str,
         tool_name: &str,
@@ -2177,7 +2053,7 @@ impl SessionLoop {
     }
 
     /// 任务1:seal/收口写库失败即判死(`response_persist_failed`),盘满带明确提示。
-    async fn finish_persist_failed(&self, turn: &TurnId, usage: Option<UsageInfo>, error: &DbError) {
+    pub(crate) async fn finish_persist_failed(&self, turn: &TurnId, usage: Option<UsageInfo>, error: &DbError) {
         self.finish_failed(turn, usage, RESPONSE_PERSIST_FAILED, &persist_failure_message(error))
             .await;
     }
@@ -2238,7 +2114,7 @@ impl SessionLoop {
         self.settle_terminal(turn, res).await;
     }
 
-    async fn finish_failed(
+    pub(crate) async fn finish_failed(
         &self,
         turn: &TurnId,
         usage: Option<UsageInfo>,
@@ -2509,7 +2385,7 @@ fn assistant_text(message: &Message) -> String {
 
 /// 控制面工具豁免 hooks(ADR-0038):ask/handoff/session_title 不走 port
 /// 派发,同样不进 PreToolUse/PostToolUse 门。
-fn is_control_plane_tool(tool_name: &str) -> bool {
+pub(crate) fn is_control_plane_tool(tool_name: &str) -> bool {
     tool_name == "ask"
         || tool_name == crate::handoff::TOOL_NAME
         || tool_name == crate::session_title::TOOL_NAME

@@ -261,6 +261,13 @@ impl AgentRegistry {
     pub fn is_loaded(&self, session_id: &str) -> bool {
         self.instances.contains_key(session_id)
     }
+
+    /// v4.9 首回合工具面冻结状态查询（供 `QaqhService` 在改工具配置 RPC 前截断）。
+    pub fn is_tool_surface_frozen(&self, session_id: &str) -> bool {
+        self.instances
+            .get(session_id)
+            .is_some_and(|instance| instance.loop_.is_tool_surface_frozen())
+    }
 }
 
 pub struct AgentRegistry {
