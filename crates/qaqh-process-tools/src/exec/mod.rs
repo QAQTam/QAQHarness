@@ -4,19 +4,16 @@
 //! 0946afe 曾拆分为 bash/pwsh 双工具；现收敛回单一 `exec` + `command` +
 //! `shell` 参数（bash/zsh/sh/pwsh/powershell/cmd，缺省平台自动检测）。
 //! 公开工具面不再支持直接 argv，命令始终经所选 shell 包裹。
-//! 唯一对外入口为 [`register`]（`registration.rs` 调用）与 `pub(super)` handler
-//!（测试经 `super::*` 可达）。
+//! v4.9 P4-4：v1 `register`/display 投影已处决——v2 模型面由 `crate::v2`
+//! 的 `AsyncTool` 单源声明，执行引擎（run_exec）保留给 exec_session 与 v2。
 
 pub mod direct;
-pub mod display;
 pub mod env_overlay;
 pub mod handler;
 pub mod head_tail;
 pub mod pipe;
 pub mod pty_exec;
 pub mod redirect_guard;
-#[cfg(test)]
-pub(crate) mod register;
 pub mod shell;
 pub mod truncate;
 pub mod uutils;
