@@ -242,8 +242,6 @@ struct MergedDelta {
 /// 在类型层面就发生不了，而不是靠调用方记得先 flush。
 pub(crate) struct DeltaCoalescer {
     merged: Option<MergedDelta>,
-    /// 被合掉的帧数（守卫据此证明"洪峰真的被合了"，不是"恰好吃得下"）。
-    coalesced_away: u64,
 }
 
 impl DeltaCoalescer {
@@ -251,13 +249,7 @@ impl DeltaCoalescer {
     pub(crate) fn new() -> Self {
         Self {
             merged: None,
-            coalesced_away: 0,
         }
-    }
-
-    /// 被合掉的帧数。
-    pub(crate) fn coalesced_away(&self) -> u64 {
-        self.coalesced_away
     }
 
     /// 喂一帧，返回**现在就应该按序写出**的帧（可能为空）。
@@ -284,7 +276,6 @@ impl DeltaCoalescer {
         {
             merge_event(&mut merged.event, &frame.event);
             merged.meta = frame.meta;
-            self.coalesced_away += 1;
             if matches!(
                 &merged.event,
                 SessionEvent::ToolArgumentsDelta {

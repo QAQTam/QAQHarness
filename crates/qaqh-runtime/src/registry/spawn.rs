@@ -525,7 +525,6 @@ impl AgentRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::tool_hosts::SessionToolHosts;
     use std::sync::Arc;
 

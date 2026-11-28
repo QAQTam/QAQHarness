@@ -856,7 +856,7 @@ falling back to 1 (read-only)"
 #[cfg(test)]
 mod secret_tests {
     use super::*;
-    use crate::secrets::{SecretSlot, SecretStore};
+    use crate::secrets::SecretStore;
     use std::path::PathBuf;
 
     fn temp_dir() -> PathBuf {

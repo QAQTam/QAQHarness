@@ -142,7 +142,8 @@ impl ServerState {
         true
     }
 
-    /// 停机信号是否已置位。
+    /// 停机信号是否已置位(仅冒烟/不变量测试消费)。
+    #[cfg(test)]
     pub(crate) fn shutdown_requested(&self) -> bool {
         *self.shutdown.borrow()
     }

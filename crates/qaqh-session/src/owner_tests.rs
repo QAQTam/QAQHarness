@@ -1336,7 +1336,7 @@ mod tests {
             );
             let mut cursor = 0u64;
             let mut reconstructed = String::new();
-            for (source, start, end, text) in &deltas {
+            for (_source, start, end, text) in &deltas {
                 assert_eq!(*start, cursor, "delta offset 全局连续（跨 run 不留缝）");
                 assert!(
                     text.len() <= 256 * 1024,

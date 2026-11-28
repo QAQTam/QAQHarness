@@ -3216,7 +3216,6 @@ dependencies = [
  "qaqh-gate",
  "qaqh-hooks",
  "qaqh-mcp",
- "qaqh-memwatch",
  "qaqh-process-tools",
  "qaqh-profile",
  "qaqh-ringing",
@@ -3375,7 +3374,6 @@ dependencies = [
  "serde_json",
  "tiny_http",
  "tokio",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -3558,7 +3556,6 @@ name = "qaqh-ringing-runtime"
 version = "4.8.0"
 dependencies = [
  "log",
- "qaqh-memwatch",
  "qaqh-ringing",
  "qaqh-ringing-contract",
  "qaqh-session",
@@ -3647,7 +3644,6 @@ dependencies = [
  "hex",
  "log",
  "qaqh-profile",
- "qaqh-ringing",
  "qaqh-ringing-contract",
  "qaqh-tool-core",
  "qaqh-types",
@@ -3659,7 +3655,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
- "uuid",
 ]
 
 [[package]]
@@ -5283,15 +5278,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-normalization"
-version = "0.1.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
-dependencies = [
- "tinyvec",
-]
 
 [[package]]
 name = "unicode-segmentation"

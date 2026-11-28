@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use qaqh_ringing_v3::{ClientCredential, ClientHello, ClientKind, HandshakeRejectReason, RpcError};
+use qaqh_ringing_v3::{ClientCredential, ClientHello, HandshakeRejectReason, RpcError};
 use tokio::sync::watch;
 
 use super::error::denied;
@@ -56,10 +56,8 @@ pub(crate) struct ConnectionIdentity {
     pub(crate) device_id: String,
     /// 作用域。
     pub(crate) scope: Scope,
-    /// 客户端自报的实例标签（仅用于驱动权归属与日志）。
+    /// 客户端自报的实例标签（仅用于日志与附着记录）。
     pub(crate) client_instance_id: String,
-    /// 客户端种类。
-    pub(crate) client_kind: ClientKind,
     /// 吊销哨兵。
     pub(crate) revoked: watch::Receiver<bool>,
 }
@@ -90,8 +88,6 @@ pub(crate) struct DeviceSnapshot {
     pub(crate) key: DeviceKey,
     /// 展示名。
     pub(crate) label: String,
-    /// 作用域。
-    pub(crate) scope: Scope,
     /// 是否已吊销。
     pub(crate) revoked: bool,
     /// 配对时刻（毫秒）。
@@ -179,11 +175,6 @@ impl IdentityTable {
         Some(key.clone())
     }
 
-    /// 按对外设备 id 吊销：置真 + 唤醒所有持该设备哨兵的连接（**即时踢流**）。
-    pub(crate) fn revoke_device(&self, device_id: &str) -> bool {
-        self.revoke_device_with_key(device_id).is_some()
-    }
-
     /// 列出设备（**不含令牌**）。
     pub(crate) fn devices(&self) -> Vec<DeviceSnapshot> {
         lock(&self.inner)
@@ -193,7 +184,6 @@ impl IdentityTable {
                 device_id: record.id.clone(),
                 key: key.clone(),
                 label: record.label.clone(),
-                scope: record.scope,
                 revoked: record.revoked,
                 paired_at_ms: record.paired_at_ms,
             })
@@ -273,7 +263,6 @@ impl IdentityTable {
             device_id,
             scope,
             client_instance_id: hello.client_instance_id.clone(),
-            client_kind: hello.client_kind,
             revoked,
         })
     }
@@ -282,6 +271,7 @@ impl IdentityTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qaqh_ringing_v3::ClientKind;
 
     fn hello(credential: ClientCredential) -> ClientHello {
         ClientHello::new("instance-1", ClientKind::Desktop, credential)
@@ -326,7 +316,9 @@ mod tests {
                 token: "phone".into(),
             }))
             .expect("认证");
-        assert!(table.revoke_device(&identity.device_id));
+        assert!(table
+            .revoke_device_with_key(&identity.device_id)
+            .is_some());
         let revoked = table
             .authenticate(&hello(ClientCredential::PairedDevice {
                 token: "phone".into(),
@@ -355,7 +347,9 @@ mod tests {
             }))
             .expect("认证");
         assert!(!*first.revoked.borrow());
-        assert!(table.revoke_device(&first.device_id));
+        assert!(table
+            .revoke_device_with_key(&first.device_id)
+            .is_some());
         assert!(*first.revoked.borrow(), "第一连接必须被通知");
         assert!(*second.revoked.borrow(), "第二连接也必须被通知");
     }

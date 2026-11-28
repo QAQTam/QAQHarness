@@ -33,8 +33,6 @@ pub(crate) struct ShellAttach {
     pub(crate) lagged: watch::Receiver<bool>,
     /// 服务端权威输出水位。
     pub(crate) attach_offset: u64,
-    /// 请求偏移已跌出历史（必须从 `attach_offset` 全文重拉）。
-    pub(crate) gap: bool,
     /// 本观看者代际（断开时只摘自己这一代）。
     pub(crate) generation: u64,
 }
@@ -63,7 +61,8 @@ pub(crate) struct ShellHandle {
 }
 
 impl ShellHandle {
-    /// 权威输出水位。
+    /// 服务端权威输出水位(仅断联重放不变量测试消费)。
+    #[cfg(test)]
     pub(crate) fn output_offset(&self) -> u64 {
         lock(&self.inner).output_offset
     }
@@ -147,10 +146,7 @@ impl ShellHandle {
             .map(|(start, _)| *start)
             .unwrap_or(offset);
         let mut replay = Vec::new();
-        let mut gap = false;
-        if from_offset < oldest {
-            gap = true;
-        } else {
+        if from_offset >= oldest {
             for (start, chunk) in &inner.history.chunks {
                 if start + chunk.len() as u64 > from_offset {
                     replay.push((*start, chunk.clone()));
@@ -164,7 +160,6 @@ impl ShellHandle {
             live,
             lagged,
             attach_offset: offset,
-            gap,
             generation,
         }
     }
@@ -251,7 +246,8 @@ impl ShellTable {
         }
     }
 
-    /// 句柄数（守卫断言"断联不杀进程"用）。
+    /// 句柄数(仅 shell 冒烟测试消费)。
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         lock(&self.inner).len()
     }
