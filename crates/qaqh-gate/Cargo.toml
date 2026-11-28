@@ -8,11 +8,11 @@ description = "QAQ-Harness LLM API gateway — HTTP streaming, message conversio
 [features]
 # 转发 tool-core 的原生工具计划（**默认关**）。打开后 `ModelToolPlan` re-export 与
 # `chat_stream_responses_with_plan` 才存在；生产路径走 `chat_stream`（不带 plan）。
-native-tool-plan = ["qaqh-tool-core/native-tool-plan"]
+native-tool-plan = ["dep:qaqh-tool-core", "qaqh-tool-core/native-tool-plan"]
 
 [dependencies]
 # native-tool-plan feature 转发所需(optional 转发:feature 关时不进依赖图生效面)。
-qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-tool-core = { path = "../qaqh-tool-core", optional = true }
 qaqh-types = { path = "../qaqh-types" }
 mutil-ai = { workspace = true }
 serde = { version = "1", features = ["derive"] }

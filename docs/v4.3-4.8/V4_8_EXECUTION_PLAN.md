@@ -70,9 +70,10 @@
 
 ## 四、硬验收门禁（全部实测通过方可合并 `main`）
 
-1. **V2 物理清零扫描**：
+1. **V2 物理清零扫描**（与 `.github/workflows/v3-ci.yml` 口径一致：排除留待 `27.0.0` 回归的移动端 FFI crate；`.github/` 自身包含门禁正则字面量，不纳入扫描）：
    ```bash
-   ! rg -n 'axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export' crates/ .github/
+   ! rg -n 'axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export' \
+     crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**'
    ```
 2. **精准编译与测试（`-j2`）**：
    - `cargo check -j2 --workspace --all-targets`（全工作区 0 错，确认无遗漏引用方）；
@@ -83,3 +84,15 @@
    - `connect_local` 红→绿反证：写入过期指纹的 `daemon.endpoint` 且 `daemon.lock` 未被持有时，`connect_local(..., launch_if_missing=true)` 自动清陈旧文件并拉起新 daemon 成功握手；若确有活进程持锁且指纹不匹配，仍 Fail-Closed 拒绝；
    - `qaqh-client` 依赖门禁：`cargo tree -p qaqh-client -e normal -i qaqh-ringing-contract -i qaqh-types -i reqwest -i rustls` 必须全部为空；
    - 隔离 `QAQH_DATA_DIR` 下依次执行 `qaqh-daemon run` → `qaqh-daemon status` → `qaqh-gpui --probe` → `qaqh-daemon stop`，全部通过且退出后无残留 `daemon.endpoint` / `.sock` / `daemon.json`。
+
+---
+
+## 五、结项验证与 Review 收口回写（2026-11-28）
+
+- **V2 栈与 `DaemonDiscovery` 清剿**：除 §二清单外，同步物理删除遗留 `crates/qaqh-types/src/discovery.rs` 与 `daemon_discovery_path()`，`qaqh-permission` 自管理路径保护同步更新为 `daemon.endpoint` / `daemon.sock` / `daemon.lock`。
+- **Review 修复收口**：
+  - `qaqh-acp`：`attach_session` 改由 `GetSessionSnapshot.seq` 续订避免 >4096 帧后 `CursorGap` 永久失败；`PromptBlocked` 过滤历史回放（`seq > attach_seq`）；断联自动驱逐缓存 `V3Client` 并清理 `session.tools`；补齐 3 条反证测试。
+  - `qaqh-client`：`daemon_lock_held` 对非 `ErrorKind::NotFound` 的打开错误按 Fail-Closed 返回 `true`，并补单测。
+  - 清零 `sbx-win` / `qaqh-gate` / `qaqh-session` Manifest 告警，同步关闭 [ADR-0047](../adr/0047-audit-and-journal-consolidation.md) 口径。
+- **`guard_02_..._iroh` 实测**：在 `--test-threads=1` 隔离运行下，`v3_server` 45/45（含 `guard_02_backpressure_isolation_with_quantified_latency_iroh`）实测通过；`v3_bridge` 19/19 通过。
+- **未验范围（诚实登记）**：Windows Named Pipe 与 `LockFileEx` 自愈路径未在本 Linux 宿主机实测，留待 Windows 环境 / CI 核验；`qaqh-ffi` / `qaqh-harmony-napi` 仍保留源码并在根 `Cargo.toml` `exclude`，留待 `27.0.0` 回归。

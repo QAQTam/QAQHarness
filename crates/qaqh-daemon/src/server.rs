@@ -270,8 +270,6 @@ pub async fn run() -> Result<(), String> {
     service.shutdown();
     let _ = crate::v3_server::endpoint::retire(&data_root);
     let _ = std::fs::remove_file(&v3_socket);
-    // 旧栈残留清理:上一代 daemon 写下的 daemon.json 一并收走(迁移期兼容)。
-    let _ = std::fs::remove_file(qaqh_types::platform::daemon_discovery_path());
     let _ = std::fs::remove_file(qaqh_types::platform::daemon_lock_path());
     Ok(())
 }

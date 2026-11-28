@@ -10,8 +10,10 @@ use std::fs::OpenOptions;
 /// 探测 `daemon.lock` 的 OS 咨询锁持有者是否存在(`data_root/daemon.lock`,
 /// 与 daemon 的 `acquire_single_instance` 同一路径、同一把锁)。
 ///
-/// - 文件不存在 = 无 daemon(连锁文件都没建):直接 `false`,**不 create**,
+/// - 文件不存在(`NotFound`) = 无 daemon(连锁文件都没建):返回 `false`,**不 create**,
 ///   避免与正在启动的 daemon 制造空文件竞态噪音;
+/// - 其它打开失败(如权限错误/Windows 共享冲突)= 无法证明锁空闲:按 Fail-Closed
+///   保守返回 `true`,阻止误删 `daemon.endpoint`;
 /// - `try_lock` 成功 = 文件在但无人持有:旧 daemon 已死(进程死亡时内核自动
 ///   释放 flock/LockFileEx),探测即放,句柄随即 drop;
 /// - `try_lock` 失败(`WouldBlock`)= 活 daemon 持有锁。
@@ -23,10 +25,11 @@ use std::fs::OpenOptions;
 /// 存活并发布端点,自愈流程照常收口。
 pub fn daemon_lock_held(data_root: &Path) -> bool {
     let path = data_root.join("daemon.lock");
-    let Ok(file) = OpenOptions::new().write(true).open(&path) else {
-        return false;
-    };
-    file.try_lock().is_err()
+    match OpenOptions::new().write(true).open(&path) {
+        Ok(file) => file.try_lock().is_err(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
 }
 
 /// qaqh data directory(config, sessions, plans)。纯 std 复刻自
@@ -298,6 +301,18 @@ mod tests {
         assert!(daemon_lock_held(&root), "活持有者在 → 判有");
         drop(file);
         assert!(!daemon_lock_held(&root), "释放后 → 判无");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 非 NotFound 的打开失败必须 Fail-Closed（返回 true，阻止误删端点）。
+    #[test]
+    fn lock_probe_fails_closed_when_lock_path_cannot_be_opened_for_non_missing_reason() {
+        let root = temp_root("dir-as-lock");
+        std::fs::create_dir(root.join("daemon.lock")).expect("建同名目录模拟非 NotFound 失败");
+        assert!(
+            daemon_lock_held(&root),
+            "非 NotFound 打开错误必须保守判为持有（Fail-Closed）"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
