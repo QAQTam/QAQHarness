@@ -24,7 +24,10 @@ qaqh-session = { path = "../qaqh-session" }
 qaqh-types = { path = "../qaqh-types" }
 qaqh-workspace = { path = "../qaqh-workspace" }
 rusqlite = { version = "0.41", features = ["bundled"] }
-# v4.6 P3-4：RingingV3 服务端骨架（物理隔离目录 `src/v3_server/`）。
+# v4.8 P3-6:CLI(status/stop/todo)改走 `V3Client::connect_local` 本地 IPC,
+# daemon.json + /control/v1/* HTTP 控制面随 V2 栈物理退役。
+qaqh-client = { path = "../qaqh-client" }
+# v4.6 P3-4:RingingV3 服务端骨架（物理隔离目录 `src/v3_server/`）。
 # 三件套严格分层：线缆形状（ringing-v3）→ 多路复用（v3-transport）→ 门面（本 crate）。
 qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }

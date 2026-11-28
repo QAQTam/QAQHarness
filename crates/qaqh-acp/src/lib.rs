@@ -300,7 +300,7 @@ impl AcpAgent {
         let mut cancel_sent = false;
         let mut unsupported_interaction = None;
         loop {
-            if let Some(turn_id) = &turn
+            if turn.is_some()
                 && !cancel_sent
                 && (*cancellation.borrow() || unsupported_interaction.is_some())
             {

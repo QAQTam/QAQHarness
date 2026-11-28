@@ -8,7 +8,13 @@ mod v3_bridge;
 mod v3_server;
 mod zed_integration;
 
-use std::io::{Read, Write};
+use qaqh_client::discovery::data_dir;
+use qaqh_client::v3::{ClientError, V3Client};
+use qaqh_ringing_v3::{
+    ControlRequest, ControlResponse, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
+};
+// SplitFileLogger 的 `writeln!(file, ...)`(MutexGuard<File>)需要 Write trait。
+use std::io::Write as _;
 
 /// 诊断日志 sink：daemon 此前无任何 logger 初始化，agent loop（前 msgloop crate，现
 /// runtime/agent）的 [COMPACT]/[TURN] 等 log::error/warn 全部丢弃，压缩失败等原因无从追查。
@@ -183,16 +189,36 @@ fn main() {
     }
 }
 
+/// CLI 一次性 V3 连接口径:本地 IPC(`daemon.endpoint`),不拉起 daemon。
+/// V2 HTTP 控制面(daemon.json + /control/v1/*)随 v4.8 物理退役。
 fn status() {
-    match read_discovery() {
-        Ok(discovery) if discovery_reachable(&discovery) => println!(
-            "running pid={} endpoint={}",
-            discovery.pid, discovery.endpoint
-        ),
-        Ok(_) => {
-            println!("stopped (stale discovery record)");
-            std::process::exit(1);
-        }
+    let outcome = tokio::runtime::Runtime::new()
+        .map_err(|error| error.to_string())
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let client = V3Client::connect_local(
+                    &data_dir(),
+                    None,
+                    &server::daemon_channel(),
+                    &cli_instance_id(),
+                    false,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                match client
+                    .call(ControlRequest::System(SystemRequest::Health))
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    ControlResponse::System(SystemResponse::Health { uptime_ms, peers }) => {
+                        Ok(format!("running uptime_ms={uptime_ms} peers={peers}"))
+                    }
+                    other => Err(format!("unexpected health reply: {other:?}")),
+                }
+            })
+        });
+    match outcome {
+        Ok(message) => println!("{message}"),
         Err(error) => {
             println!("stopped ({error})");
             std::process::exit(1);
@@ -200,227 +226,192 @@ fn status() {
     }
 }
 
-/// 从 discovery endpoint 提取 socket 地址，兼容全部 scheme
-/// （`http(s)://`、`ws(s)://`——LAN 模式的 lan_endpoint 是 `https://`）。
-fn endpoint_socket(endpoint: &str) -> Option<std::net::SocketAddr> {
-    let host = endpoint.split("://").nth(1).unwrap_or(endpoint);
-    let address = host.split('/').next().unwrap_or(host);
-    address.parse().ok()
-}
-
-fn discovery_reachable(discovery: &qaqh_types::DaemonDiscovery) -> bool {
-    if !qaqh_types::platform::process_is_running(discovery.pid) {
-        return false;
-    }
-    let Some(address) = endpoint_socket(&discovery.endpoint) else {
-        return false;
-    };
-    std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(300)).is_ok()
-}
-
 fn stop() {
-    let discovery = match read_discovery() {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("daemon is not running: {error}");
-            return;
-        }
-    };
-    // stop 始终打 loopback endpoint（LAN 模式下 lan_endpoint 是 TLS 面，
-    // 明文 CLI 没有客户端栈；discovery.endpoint 恒为 http://127.0.0.1）。
-    let Some(socket_address) = endpoint_socket(&discovery.endpoint) else {
-        eprintln!("invalid daemon address");
-        return;
-    };
-    let address = socket_address.to_string();
-    match std::net::TcpStream::connect_timeout(&socket_address, std::time::Duration::from_secs(2)) {
-        Ok(mut stream) => {
-            let request = format!(
-                "POST /control/v1/stop HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                discovery.token
-            );
-            if stream.write_all(request.as_bytes()).is_ok() {
-                let mut response = String::new();
-                let _ = stream.read_to_string(&mut response);
-                if response.starts_with("HTTP/1.1 200") {
-                    println!("daemon stopping");
-                    return;
+    let outcome = tokio::runtime::Runtime::new()
+        .map_err(|error| error.to_string())
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let client = V3Client::connect_local(
+                    &data_dir(),
+                    None,
+                    &server::daemon_channel(),
+                    &cli_instance_id(),
+                    false,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                // daemon 回完 StopAck 即进入停机流程,连接可能抢先关闭:
+                // Transport 级失败在 stop 语义里等价于"请求已送达"。
+                match client
+                    .call(ControlRequest::System(SystemRequest::Stop {
+                        graceful: true,
+                    }))
+                    .await
+                {
+                    Ok(ControlResponse::System(SystemResponse::StopAck {
+                        accepted,
+                        reason,
+                    })) => {
+                        if accepted {
+                            Ok("daemon stopping".to_string())
+                        } else {
+                            Err(format!(
+                                "daemon rejected stop request: {}",
+                                reason.unwrap_or_default()
+                            ))
+                        }
+                    }
+                    Err(ClientError::Transport(_)) => Ok("daemon stopping".to_string()),
+                    Err(error) => Err(error.to_string()),
+                    other => Err(format!("unexpected stop reply: {other:?}")),
                 }
-            }
-            eprintln!("daemon rejected stop request");
-        }
-        Err(error) => eprintln!("cannot connect to daemon: {error}"),
+            })
+        });
+    match outcome {
+        Ok(message) => println!("{message}"),
+        Err(error) => eprintln!("{error}"),
     }
 }
 
-fn read_discovery() -> Result<qaqh_types::DaemonDiscovery, String> {
-    let content = std::fs::read_to_string(qaqh_types::platform::daemon_discovery_path())
-        .map_err(|e| e.to_string())?;
-    serde_json::from_str(&content).map_err(|e| e.to_string())
-}
-
-// ───────────────────────── todo CLI（查询走 service，写入走 RingingV2） ─────────────────────────
+// ───────────────────────── todo CLI(V3 单栈:查询走 Session 域) ─────────────────────────
 //
-// 路线：daemon.json discovery → /ringing/v2/clients/open（唯一握手）→
-// `session.attach` 建立 seed 归属 → todo.list 查询或 `/ringing/v2/commands` 写入。
-// 执行核心与 LLM 工具分发表共用（exec 系列 seed
-// 参数化变体），禁止直改 todo.json（进程内互斥/Dashboard 推送断链）。
+// 路线:`connect_local` → `SessionRequest::List`(缺省 seed 时仅一个活跃会话
+// 自动取用)→ `GetTodos` 快照。`todo set` 已随 RingingV2 命令面退役——todo
+// 写入统一走会话内 TodoWrite 工具(进程内互斥/推送链路不受 CLI 直写破坏)。
 
 fn todo_cli(args: &[String]) -> i32 {
     let Some(action) = args.first().map(String::as_str) else {
-        eprintln!("usage: qaqh-daemon todo list [--seed S] [--status ST]");
-        eprintln!(
-            "       qaqh-daemon todo set --seed S (--id T1 --status ST [--evidence E] [--title X] [--description D] | --ids T1,T2 --status ST | --json '<params>')"
-        );
+        eprintln!("usage: qaqh-daemon todo list [--seed S]");
+        eprintln!("       (`todo set` 已随 V2 栈退役;todo 写入走会话内 TodoWrite 工具)");
         return 2;
     };
-
-    let mut flags = std::collections::BTreeMap::new();
-    let mut i = 1;
-    while i < args.len() {
-        let arg = &args[i];
-        if let Some(flag) = arg.strip_prefix("--") {
-            let Some(value) = args.get(i + 1) else {
-                eprintln!("todo: --{flag} requires a value");
+    let mut seed: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--seed" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("todo: --seed requires a value");
+                    return 2;
+                };
+                seed = Some(value.clone());
+                index += 2;
+            }
+            other => {
+                eprintln!("todo: unexpected argument {other}");
                 return 2;
-            };
-            flags.insert(flag.to_string(), value.clone());
-            i += 2;
-        } else {
-            eprintln!("todo: unexpected argument {arg}");
-            return 2;
+            }
         }
     }
-    let opt = |name: &str| flags.get(name).cloned();
-
-    let discovery = match read_discovery() {
-        Ok(discovery) => discovery,
-        Err(error) => {
-            eprintln!("daemon is not running: {error}");
-            return 1;
-        }
-    };
-
-    // ── seed 解析：显式 --seed 优先；缺省时唯一会话自动取用 ──
-    let session_id = match opt("seed") {
-        Some(session_id) => session_id,
-        None => match auto_discover_session(&discovery) {
-            Ok(session_id) => session_id,
-            Err(error) => {
-                eprintln!("todo: {error}");
-                eprintln!(
-                    "hint: pass --seed explicitly (session seeds are listed by the TUI / session.list)"
-                );
-                return 1;
-            }
-        },
-    };
-
     match action {
-        "list" => {
-            let mut params = serde_json::json!({ "session_id": session_id });
-            if let Some(status) = opt("status") {
-                params["status"] = serde_json::Value::String(status);
-            }
-            run_service_call(&discovery, &session_id, "todo.list", &params)
-        }
+        "list" => todo_list(seed),
         "set" => {
-            let mut args = match opt("json") {
-                Some(raw) => {
-                    let value: serde_json::Value = match serde_json::from_str(&raw) {
-                        Ok(value @ serde_json::Value::Object(_)) => value,
-                        Ok(_) => {
-                            eprintln!("todo: --json must be a JSON object");
-                            return 2;
-                        }
-                        Err(error) => {
-                            eprintln!("todo: --json is not valid JSON: {error}");
-                            return 2;
-                        }
-                    };
-                    value
-                }
-                None => {
-                    let mut params = serde_json::json!({});
-                    if let Some(id) = opt("id") {
-                        params["id"] = serde_json::Value::String(id);
-                    }
-                    if let Some(ids) = opt("ids") {
-                        params["ids"] = serde_json::Value::Array(
-                            ids.split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                                .map(serde_json::Value::String)
-                                .collect(),
-                        );
-                    }
-                    for field in ["status", "title", "description", "evidence"] {
-                        if let Some(value) = opt(field) {
-                            params[field] = serde_json::Value::String(value);
-                        }
-                    }
-                    let has_target = params.get("id").is_some() || params.get("ids").is_some();
-                    let has_change = ["status", "title", "description", "evidence"]
-                        .iter()
-                        .any(|f| params.get(*f).is_some());
-                    if !has_target || !has_change {
-                        eprintln!(
-                            "todo: set requires a target (--id/--ids) and a change (--status/--title/--description/--evidence), or --json"
-                        );
-                        return 2;
-                    }
-                    params
-                }
-            };
-            args.as_object_mut()
-                .expect("todo set arguments were validated as an object")
-                .remove("session_id");
-            run_command_call(
-                &discovery,
-                &session_id,
-                qaqh_ringing::RingingCommand::TodoSet { args },
-            )
+            eprintln!("todo: `todo set` 已随 RingingV2 栈退役;todo 写入请走会话内 TodoWrite 工具");
+            2
         }
         other => {
-            eprintln!("todo: unknown action {other}; expected list or set");
+            eprintln!("todo: unknown action {other}; expected list");
             2
         }
     }
 }
 
-/// 缺省 --seed 时：session.list 只返回一个会话则自动取用（多/零会话报错，
-/// 绝不静默猜测写错会话的 todo.json）。
-fn auto_discover_session(discovery: &qaqh_types::DaemonDiscovery) -> Result<String, String> {
-    // 纯 v2：先开 lease（v2 open 不再接受 attach_seed），再走 v2 service。
-    let instance_id = cli_instance_id();
-    let session_id = open_lease(discovery, &instance_id)?;
-    let (_, sessions) = http_post_json(
-        discovery,
-        "/ringing/v2/service/session.list",
-        &serde_json::json!({}),
-        Some(&session_id),
-    )?;
-    let Some(entries) = sessions.as_array() else {
-        return Err("session.list returned unexpected payload".into());
-    };
-    let sessions: Vec<&str> = entries
-        .iter()
-        .filter_map(|entry| entry.get("session_id").and_then(|v| v.as_str()))
-        .collect();
-    match sessions.as_slice() {
-        [only] => Ok((*only).to_string()),
-        [] => Err("no sessions exist yet".into()),
-        many => Err(format!(
-            "multiple sessions running; specify --seed (candidates: {})",
-            many.iter()
-                .take(8)
-                .copied()
-                .collect::<Vec<&str>>()
-                .join(", ")
-        )),
+fn todo_list(seed: Option<String>) -> i32 {
+    let outcome = tokio::runtime::Runtime::new()
+        .map_err(|error| error.to_string())
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let client = V3Client::connect_local(
+                    &data_dir(),
+                    None,
+                    &server::daemon_channel(),
+                    &cli_instance_id(),
+                    false,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                let session_id = match seed {
+                    Some(seed) => seed,
+                    None => {
+                        let sessions = match client
+                            .call(ControlRequest::Session(SessionRequest::List {
+                                include_archived: false,
+                            }))
+                            .await
+                            .map_err(|error| error.to_string())?
+                        {
+                            ControlResponse::Session(SessionResponse::Sessions(list)) => list,
+                            other => {
+                                return Err(format!("unexpected session list reply: {other:?}"));
+                            }
+                        };
+                        match sessions.as_slice() {
+                            [only] => only.session_id.to_string(),
+                            [] => return Err("no sessions exist yet".to_string()),
+                            many => {
+                                let candidates = many
+                                    .iter()
+                                    .take(8)
+                                    .map(|session| session.session_id.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                return Err(format!(
+                                    "multiple sessions running; specify --seed (candidates: {candidates})"
+                                ));
+                            }
+                        }
+                    }
+                };
+                let session_id = qaqh_core_vocab::SessionId::new(session_id.as_str())
+                    .map_err(|error| error.to_string())?;
+                let todos = match client
+                    .call(ControlRequest::Session(SessionRequest::GetTodos { session_id }))
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    ControlResponse::Session(SessionResponse::Todos(snapshot)) => snapshot,
+                    other => return Err(format!("unexpected todos reply: {other:?}")),
+                };
+                print_todos(&todos);
+                Ok(())
+            })
+        });
+    match outcome {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("todo: {error}");
+            1
+        }
     }
 }
+
+fn print_todos(snapshot: &qaqh_ringing_v3::TodoListSnapshot) {
+    if snapshot.items.is_empty() {
+        println!("(no todos)");
+        return;
+    }
+    for item in &snapshot.items {
+        let marker = match item.status.as_str() {
+            "in_progress" => "~",
+            "completed" => "x",
+            "cancelled" => "-",
+            _ => " ",
+        };
+        println!("- [{marker}] {} {}", item.id, item.title);
+        if let Some(evidence) = &item.evidence {
+            println!("      evidence: {evidence}");
+        }
+    }
+    if let Some(current) = &snapshot.current_id {
+        println!("current: {current}");
+    }
+    let counts = &snapshot.counts;
+    println!(
+        "total={} pending={} in_progress={} completed={} cancelled={}",
+        counts.total, counts.pending, counts.in_progress, counts.completed, counts.cancelled
+    );
+}
+
 
 fn cli_instance_id() -> String {
     format!(
@@ -431,218 +422,6 @@ fn cli_instance_id() -> String {
             .map(|d| d.as_millis())
             .unwrap_or(0)
     )
-}
-
-/// v2 open（唯一握手）→ 返回 client_session_id。
-fn open_lease(
-    discovery: &qaqh_types::DaemonDiscovery,
-    instance_id: &str,
-) -> Result<String, String> {
-    let open_body = serde_json::json!({
-        "schema": qaqh_ringing::protocol::RINGING_SCHEMA,
-        "version": qaqh_ringing::RINGING_V2_VERSION,
-        "client_instance_id": instance_id,
-    });
-    let (status, response) =
-        http_post_json(discovery, "/ringing/v2/clients/open", &open_body, None)?;
-    if status != 200 {
-        return Err(format!("lease open rejected (HTTP {status}): {response}"));
-    }
-    response
-        .get("client_session_id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| "lease open response missing client_session_id".to_string())
-}
-
-/// v2 open 没有 attach_seed：用 RingingV2 命令建立 seed 归属。
-fn attach_session(
-    discovery: &qaqh_types::DaemonDiscovery,
-    instance_id: &str,
-    client_session_id: &str,
-    session_id: &str,
-) -> Result<(), String> {
-    let body = serde_json::to_value(
-        qaqh_ringing::RingingV2CommandEnvelope::new(
-            format!("cli-attach-{}-{session_id}", cli_instance_id()),
-            qaqh_ringing::CommandTarget::Session {
-                session_id: session_id.to_string(),
-            },
-            qaqh_ringing::RingingCommand::SessionAttach {},
-        )
-        .with_client_identity(instance_id, client_session_id),
-    )
-    .map_err(|error| format!("serialize RingingV2 attach command: {error}"))?;
-    let (status, response) = http_post_json(
-        discovery,
-        "/ringing/v2/commands",
-        &body,
-        Some(client_session_id),
-    )?;
-    if !(200..300).contains(&status) {
-        return Err(format!(
-            "session_attach rejected (HTTP {status}): {response}"
-        ));
-    }
-    Ok(())
-}
-
-/// v2 open lease → attach seed → 调 service 查询 → 打印结果。
-fn run_service_call(
-    discovery: &qaqh_types::DaemonDiscovery,
-    session_id: &str,
-    method: &str,
-    params: &serde_json::Value,
-) -> i32 {
-    let instance_id = cli_instance_id();
-    let client_session_id = match open_lease(discovery, &instance_id) {
-        Ok(session_id) => session_id,
-        Err(error) => {
-            eprintln!("todo: lease open failed: {error}");
-            return 1;
-        }
-    };
-    if let Err(error) = attach_session(discovery, &instance_id, &client_session_id, session_id) {
-        eprintln!("todo: {error}");
-        return 1;
-    }
-
-    let path = format!("/ringing/v2/service/{method}");
-    match http_post_json(discovery, &path, params, Some(&client_session_id)) {
-        Ok((status, body)) if (200..300).contains(&status) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&body).unwrap_or_default()
-            );
-            0
-        }
-        Ok((status, body)) => {
-            eprintln!("todo: {method} failed (HTTP {status}): {body}");
-            1
-        }
-        Err(error) => {
-            eprintln!("todo: {method} call failed: {error}");
-            1
-        }
-    }
-}
-
-/// v2 open lease → attach seed → 提交一个 RingingV2 命令 → 打印结果。
-fn run_command_call(
-    discovery: &qaqh_types::DaemonDiscovery,
-    session_id: &str,
-    command: qaqh_ringing::RingingCommand,
-) -> i32 {
-    let instance_id = cli_instance_id();
-    let client_session_id = match open_lease(discovery, &instance_id) {
-        Ok(session_id) => session_id,
-        Err(error) => {
-            eprintln!("command: lease open failed: {error}");
-            return 1;
-        }
-    };
-    if let Err(error) = attach_session(discovery, &instance_id, &client_session_id, session_id) {
-        eprintln!("command: {error}");
-        return 1;
-    }
-    let envelope = qaqh_ringing::RingingV2CommandEnvelope::new(
-        qaqh_ringing_contract::ulid::generate_ulid(),
-        qaqh_ringing::CommandTarget::Session {
-            session_id: session_id.to_string(),
-        },
-        command,
-    )
-    .with_client_identity(&instance_id, &client_session_id);
-    let body = match serde_json::to_value(envelope) {
-        Ok(body) => body,
-        Err(error) => {
-            eprintln!("command: serialize RingingV2 command: {error}");
-            return 1;
-        }
-    };
-    match http_post_json(
-        discovery,
-        "/ringing/v2/commands",
-        &body,
-        Some(&client_session_id),
-    ) {
-        Ok((status, body)) if (200..300).contains(&status) => {
-            let result = body.get("result").unwrap_or(&body);
-            println!(
-                "{}",
-                serde_json::to_string_pretty(result).unwrap_or_default()
-            );
-            0
-        }
-        Ok((status, body)) => {
-            eprintln!("command failed (HTTP {status}): {body}");
-            1
-        }
-        Err(error) => {
-            eprintln!("command call failed: {error}");
-            1
-        }
-    }
-}
-
-/// 极简 HTTP/1.1 客户端：Bearer token + 可选 lease 头 + JSON 体。
-/// `Connection: close` 让服务端回完即关流，读至 EOF 规避分块解析。
-/// 与 stop() 同一套本机直连假设（无 TLS；远端跨机模式不在此路线上）。
-fn http_post_json(
-    discovery: &qaqh_types::DaemonDiscovery,
-    path: &str,
-    body: &serde_json::Value,
-    session_header: Option<&str>,
-) -> Result<(u16, serde_json::Value), String> {
-    use std::io::{Read as _, Write as _};
-
-    let endpoint = discovery
-        .endpoint
-        .trim_start_matches("ws://")
-        .trim_start_matches("http://");
-    let address = endpoint.split('/').next().unwrap_or(endpoint).to_string();
-    let socket: std::net::SocketAddr = address
-        .parse()
-        .map_err(|e| format!("invalid daemon address {address}: {e}"))?;
-
-    let payload = body.to_string();
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\n\
-         Host: {address}\r\n\
-         Authorization: Bearer {}\r\n\
-         Content-Type: application/json\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n",
-        discovery.token,
-        payload.len(),
-    );
-    if let Some(session) = session_header {
-        request.push_str(&format!("x-qaqh-client-session-id: {session}\r\n"));
-    }
-    request.push_str("\r\n");
-    request.push_str(&payload);
-
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_secs(3))
-            .map_err(|e| format!("connect {address}: {e}"))?;
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|e| format!("send request: {e}"))?;
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .map_err(|e| format!("read response: {e}"))?;
-    let text = String::from_utf8_lossy(&response);
-    let (head, body_text) = text
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response".to_string())?;
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .ok_or_else(|| format!("malformed status line: {head}"))?;
-    let json = serde_json::from_str(body_text.trim()).unwrap_or(serde_json::Value::Null);
-    Ok((status, json))
 }
 
 // ───────────────────────── mcp CLI（PR-M3-2 路线 B：显式导入） ─────────────────────────
@@ -1230,32 +1009,5 @@ fn marketplace_cli(args: &[String]) -> i32 {
             eprintln!("marketplace: unknown subcommand {other:?}");
             2
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::endpoint_socket;
-
-    #[test]
-    fn endpoint_socket_parses_all_schemes() {
-        assert_eq!(
-            endpoint_socket("http://127.0.0.1:64413"),
-            "127.0.0.1:64413".parse().ok()
-        );
-        assert_eq!(
-            endpoint_socket("https://192.168.1.10:64413"),
-            "192.168.1.10:64413".parse().ok()
-        );
-        assert_eq!(
-            endpoint_socket("ws://127.0.0.1:42/control/v1"),
-            "127.0.0.1:42".parse().ok()
-        );
-        assert_eq!(
-            endpoint_socket("wss://[::1]:42/control"),
-            "[::1]:42".parse().ok()
-        );
-        assert_eq!(endpoint_socket("127.0.0.1:9"), "127.0.0.1:9".parse().ok());
-        assert_eq!(endpoint_socket("not an address"), None);
     }
 }
