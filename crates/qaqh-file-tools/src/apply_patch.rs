@@ -30,10 +30,10 @@ use crate::tool_api::{
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyPatchArgs {
+    // Canonical field name follows the Codex JSON-function convention (`input`);
+    // the old `patch` spelling stays accepted via serde alias and never appears
+    // in the model-facing schema.
     /// Codex patch text. If a hunk's context is not unique in the file, extend it with surrounding lines or anchor the chunk with '@@ <context line>'; the engine edits the FIRST match.
-    /// Canonical field name follows the Codex JSON-function convention
-    /// (`input`); the legacy in-repo spelling `patch` stays accepted via
-    /// serde alias and never appears in the model-facing schema.
     #[serde(alias = "patch")]
     pub input: String,
     /// Preview only (also reports WOULD_OVERWRITE when '*** Add File:' targets an existing path)
@@ -41,13 +41,13 @@ pub struct ApplyPatchArgs {
     pub dry_run: bool,
 }
 
-/// Model-facing preview schema. It is mapped to the existing apply_patch
-/// executor before admission; it is not a separately registered executor.
+// Model-facing preview schema. It is mapped to the existing apply_patch
+// executor before admission; it is not a separately registered executor.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyPatchPreviewArgs {
+    // Same canonical/alias split as [`ApplyPatchArgs::input`].
     /// Codex patch text to preflight without writing files.
-    /// Same canonical/alias split as [`ApplyPatchArgs::input`].
     #[serde(alias = "patch")]
     pub input: String,
 }

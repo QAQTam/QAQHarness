@@ -41,8 +41,8 @@ pub struct ReadRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// Read files (L-prefixed lines, hash+line_count). Batch via `requests` (up to 8);
-/// single-file fields are sugar for one request. Dirs -> IS_DIRECTORY.
+// Read files (L-prefixed lines, hash+line_count). Batch via `requests` (up to 8);
+// single-file fields are sugar for one request. Dirs -> IS_DIRECTORY.
 pub struct ReadArgs {
     /// Batch of 1-8 file requests; top-level path/start_line/end_line/if_hash are accepted as sugar for one request.
     #[serde(default, skip_serializing_if = "Option::is_none")]

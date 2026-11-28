@@ -1,9 +1,14 @@
 # QAQ-Harness Skills Runtime v3
 
-Status: **v3 target; P0 implemented, P1/P2 pending**. This replaces the v2
-design that described the retired `skills` aggregate tool.
+Status: **历史设计文档（已被实现与 v4.9 P4-0 超越，仅存档）**。当前唯一事实源
+是 `src/lib.rs`：无激活状态机；bundled 技能按编译期策略两派——门控微块
+（qaqh-ask/qaqh-exec）与真按需懒加载（qaqh-host-env/qaqh-mcp/qaqh-visualize，
+正文经 `skill_list` 内嵌返回）；v4.9 已物理删除 qaqh-core/qaqh-tools/
+qaqh-recovery/qaqh-manual/qaqh-subagent/qaqh-apply-patch 六个 bundled 包。
+本文描述的 `skill_activate`/required/bootstrap 等激活机制从未全部落地，
+请勿按本文实现。
 
-Last updated: 2026-10-27
+---
 
 Scope: `qaqh-skills`, the `skill_*` tools in `qaqh-workspace`, skill injection
 in `qaqh-runtime`, and daemon-startup installation of bundled skills.

@@ -1,8 +1,10 @@
 //! Agent Skills（极简运行时）：发现、frontmatter 解析、目录渲染、资源枚举。
 //!
-//! codex 式渐进披露，无激活状态机：
-//! - 会话初始化把目录（仅元数据）+ 嵌入 bundled 技能正文注入 system prompt；
-//! - 模型经 `skill_list` 列目录或列某技能的内部资源，再用标准 `read` 工具直读文件；
+//! codex 式渐进披露，无激活状态机。bundled 技能按编译期声明的注入策略分两派：
+//! - 门控微块（`qaqh-ask`/`qaqh-exec`）：门控工具在场时整段注入 KV Cache 静态区；
+//! - 真按需懒加载（`qaqh-host-env`/`qaqh-mcp`/`qaqh-visualize`）：目录仅一行元数据，
+//!   正文经 `skill_list(name)` 内嵌返回，不再启动灌入全文；
+//! - 磁盘技能按目录元数据列出；模型经 `skill_list` 列资源、read 直读文件；
 //! - 文件系统是唯一事实源，无信封、无预算回收、无跨回合激活集。
 
 use serde::Deserialize;
@@ -147,6 +149,24 @@ pub fn discover_with_home(workspace: &Path, home: Option<&Path>) -> SkillCatalog
         }
     }
     append_embedded(&mut catalog, &mut seen_names);
+    // 磁盘同名技能遮蔽 bundled：目录里磁盘条目生效，但 bundled 微块正文在
+    // KV Cache 静态区无法按 cwd 收回——给出 warning 提示命名冲突。
+    let bundled_names: std::collections::HashSet<String> = bundled_skill_files()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for skill in &catalog.skills {
+        if skill.origin != SkillOrigin::Bundled && bundled_names.contains(&skill.name) {
+            catalog.diagnostics.push(SkillDiagnostic {
+                path: skill.path.clone(),
+                severity: DiagnosticSeverity::Warning,
+                message: format!(
+                    "disk skill '{}' shadows a bundled skill of the same name",
+                    skill.name
+                ),
+            });
+        }
+    }
     catalog
 }
 
@@ -410,79 +430,33 @@ fn parse_disk_metadata(
     ))
 }
 
-/// 渲染技能目录（仅元数据）。磁盘技能按 scope 排序后列名；
-/// bundled 技能的正文已在 system section 注入，目录仅提示存在。
-pub fn render_catalog(catalog: &SkillCatalog) -> String {
-    if catalog.skills.is_empty() {
-        return String::new();
-    }
-    let mut output = format!(
-        "Skills use progressive disclosure: the catalog lists names and descriptions only.\n\
-         For a disk skill, call `{SKILL_LIST_TOOL}` with its name to list internal files, then read \
-         them with the standard read tool. Bundled skills' full text is already present below.\n\n\
-         <available_skills>\n"
-    );
-    let mut skills = catalog.skills.iter().collect::<Vec<_>>();
-    skills.sort_by(|a, b| {
-        let rank = |scope: SkillScope| match scope {
-            SkillScope::Project => 0,
-            SkillScope::User => 1,
-        };
-        rank(a.scope)
-            .cmp(&rank(b.scope))
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    let mut omitted = 0usize;
-    for skill in skills {
-        let description: String = sanitize_single_line(&skill.description)
-            .chars()
-            .take(MAX_CATALOG_DESCRIPTION_CHARS)
-            .collect();
-        let line = format!("- {}: {}\n", skill.name, description);
-        if output.chars().count() + line.chars().count() > MAX_CATALOG_CHARS {
-            omitted += 1;
-        } else {
-            output.push_str(&line);
-        }
-    }
-    if omitted > 0 {
-        output.push_str(&format!(
-            "- ... {omitted} skills omitted by catalog budget\n"
-        ));
-    }
-    output.push_str("</available_skills>");
-    output
+/// Bundled 注入策略（编译期一次性声明；渲染期按当前工具集门控）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundledPolicy {
+    /// 门控微块：门控工具在场时全文注入 KV Cache 静态区；缺席则整段缺席。
+    MicroBlock { gate: &'static str },
+    /// 真按需懒加载：目录仅一行元数据，正文经 `skill_list(name)` 内嵌返回；
+    /// `gate` 为 `Some` 时目录项仅在门控工具在场时出现。
+    Lazy { gate: Option<&'static str> },
 }
 
-/// 会话初始化注入块：`[Skills]` 目录 + 嵌入 bundled 技能正文。
-/// 无任何技能时返回空串。
-pub fn render_system_section(workspace: &Path) -> String {
-    render_system_section_with_home(workspace, home_dir().as_deref())
+fn bundled_policy(name: &str) -> BundledPolicy {
+    match name {
+        "qaqh-ask" => BundledPolicy::MicroBlock { gate: "ask" },
+        "qaqh-exec" => BundledPolicy::MicroBlock { gate: "exec_command" },
+        "qaqh-visualize" => BundledPolicy::Lazy {
+            gate: Some("visualize"),
+        },
+        // qaqh-host-env / qaqh-mcp 及未来新增 bundled 包默认懒加载。
+        _ => BundledPolicy::Lazy { gate: None },
+    }
 }
 
-pub fn render_system_section_with_home(workspace: &Path, home: Option<&Path>) -> String {
-    let catalog = discover_with_home(workspace, home);
-    let mut section = String::new();
-    let disk_catalog = SkillCatalog {
-        skills: catalog
-            .skills
-            .iter()
-            .filter(|skill| skill.origin != SkillOrigin::Bundled)
-            .cloned()
-            .collect(),
-        diagnostics: catalog.diagnostics.clone(),
-    };
-    let catalog_text = render_catalog(&disk_catalog);
-    let mut bundled_bodies = String::new();
-    // 被磁盘同名技能遮蔽的 bundled 不再注入正文，避免双份权威指令。
-    let bundled_shadowed = disk_catalog
-        .skills
-        .iter()
-        .map(|skill| skill.name.as_str())
-        .collect::<std::collections::HashSet<_>>();
+/// 收集 bundled SKILL.md 为 (name, body)，按名字稳定排序。
+fn bundled_skill_files() -> Vec<(String, String)> {
     let mut files = Vec::new();
     collect_embedded_files(&BUNDLED, &mut files);
+    let mut skills = Vec::new();
     for file in files {
         let Some(path) = file.path().to_str() else {
             continue;
@@ -496,28 +470,135 @@ pub fn render_system_section_with_home(workspace: &Path, home: Option<&Path>) ->
         let Ok((name, _)) = parse_str_metadata(raw) else {
             continue;
         };
-        if bundled_shadowed.contains(name.as_str()) {
-            continue;
-        }
         let body = split_skill_file(raw)
             .map(|(_, body)| body)
             .unwrap_or_default();
-        bundled_bodies.push_str(&format!("### skill: {name}\n\n{body}\n\n"));
+        skills.push((name, body));
     }
-    if catalog_text.is_empty() && bundled_bodies.is_empty() {
-        return section;
+    skills.sort_by(|a, b| a.0.cmp(&b.0));
+    skills
+}
+
+fn tool_present(available_tools: &[String], gate: &str) -> bool {
+    available_tools.iter().any(|name| name == gate)
+}
+
+/// KV Cache 静态区 bundled 微块：工具门控、零 IO、跨会话/工作区逐字节稳定。
+/// 仅含 `MicroBlock` 策略技能；`Lazy` 技能正文永不在此注入。
+pub fn static_bundled_section(available_tools: &[String]) -> String {
+    let mut bodies = String::new();
+    for (name, body) in bundled_skill_files() {
+        if let BundledPolicy::MicroBlock { gate } = bundled_policy(&name)
+            && tool_present(available_tools, gate)
+        {
+            bodies.push_str(&format!("### skill: {name}\n\n{body}\n\n"));
+        }
     }
-    section.push_str("\n[Skills]\n");
-    if !catalog_text.is_empty() {
-        section.push_str(&catalog_text);
-        section.push('\n');
+    if bodies.is_empty() {
+        return String::new();
     }
-    if !bundled_bodies.is_empty() {
-        section.push_str("The following bundled skills are embedded and authoritative; their full text is here, do not re-read them from disk.\n\n");
-        section.push_str(bundled_bodies.trim_end());
-        section.push('\n');
+    format!(
+        "The following bundled skills are embedded and authoritative; their full text is here, \
+         do not re-read them from disk.\n\n{}\n",
+        bodies.trim_end()
+    )
+}
+
+/// KV Cache 动态区 `[Skills]` 段：磁盘技能目录 + bundled 懒加载元数据行。
+/// 依赖 cwd 工作区内容（磁盘发现），必须放在静态边界之后。
+pub fn dynamic_skills_section(workspace: &Path, available_tools: &[String]) -> String {
+    dynamic_skills_section_with_home(workspace, available_tools, home_dir().as_deref())
+}
+
+pub fn dynamic_skills_section_with_home(
+    workspace: &Path,
+    available_tools: &[String],
+    home: Option<&Path>,
+) -> String {
+    let catalog = discover_with_home(workspace, home);
+    let disk: Vec<&SkillMetadata> = catalog
+        .skills
+        .iter()
+        .filter(|skill| skill.origin != SkillOrigin::Bundled)
+        .collect();
+    let disk_names: std::collections::HashSet<&str> = disk
+        .iter()
+        .map(|skill| skill.name.as_str())
+        .collect();
+    // bundled 懒加载条目：门控通过且未被磁盘同名技能遮蔽才出现在目录。
+    let mut bundled_lines: Vec<(String, String)> = Vec::new();
+    for (name, _) in bundled_skill_files() {
+        if let BundledPolicy::Lazy { gate } = bundled_policy(&name) {
+            if let Some(gate) = gate
+                && !tool_present(available_tools, gate)
+            {
+                continue;
+            }
+            if disk_names.contains(name.as_str()) {
+                continue;
+            }
+            if let Some(meta) = catalog
+                .skills
+                .iter()
+                .find(|skill| skill.name == name && skill.origin == SkillOrigin::Bundled)
+            {
+                bundled_lines.push((name, sanitize_single_line(&meta.description)));
+            }
+        }
     }
-    section
+    if disk.is_empty() && bundled_lines.is_empty() {
+        return String::new();
+    }
+    let mut output = format!(
+        "\n[Skills]\n\
+         Skills use progressive disclosure: the catalog lists names and descriptions only.\n\
+         For a disk skill, call `{SKILL_LIST_TOOL}` with its name to list internal files, then read \
+         them with the standard read tool. A `(bundled)` skill's full text is not preloaded — call \
+         `{SKILL_LIST_TOOL}` with its name to load it inline.\n\n\
+         <available_skills>\n"
+    );
+    let mut chars = output.chars().count();
+    let mut omitted = 0usize;
+    let mut push_line = |output: &mut String, chars: &mut usize, line: String| {
+        let line_chars = line.chars().count();
+        if *chars + line_chars > MAX_CATALOG_CHARS {
+            omitted += 1;
+        } else {
+            output.push_str(&line);
+            *chars += line_chars;
+        }
+    };
+    let mut disk_sorted = disk.clone();
+    disk_sorted.sort_by(|a, b| {
+        let rank = |scope: SkillScope| match scope {
+            SkillScope::Project => 0,
+            SkillScope::User => 1,
+        };
+        rank(a.scope)
+            .cmp(&rank(b.scope))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    for skill in disk_sorted {
+        let description: String = sanitize_single_line(&skill.description)
+            .chars()
+            .take(MAX_CATALOG_DESCRIPTION_CHARS)
+            .collect();
+        push_line(&mut output, &mut chars, format!("- {}: {}\n", skill.name, description));
+    }
+    for (name, description) in bundled_lines {
+        let description: String = description
+            .chars()
+            .take(MAX_CATALOG_DESCRIPTION_CHARS)
+            .collect();
+        push_line(&mut output, &mut chars, format!("- {name} (bundled): {description}\n"));
+    }
+    if omitted > 0 {
+        let line = format!("- ... {omitted} skills omitted by catalog budget\n");
+        output.push_str(&line);
+    }
+    output.push_str("</available_skills>\n");
+    output
 }
 
 /// 枚举一个技能的内部资源（含 SKILL.md 本身）。
@@ -677,7 +758,7 @@ mod tests {
             "BETA",
         );
         let catalog = discover_with_home(temp.path(), Some(temp.path()));
-        assert_eq!(catalog.skills.len(), 13, "2 disk skills + 11 bundled");
+        assert_eq!(catalog.skills.len(), 7, "2 disk skills + 5 bundled");
         let alpha = catalog.skills.iter().find(|s| s.name == "alpha").unwrap();
         assert!(alpha.path.to_string_lossy().contains(".qaqh"));
         assert!(
@@ -705,42 +786,92 @@ mod tests {
     }
 
     #[test]
-    fn embedded_bundled_survives_discovery_and_system_section() {
-        let temp = tempfile::tempdir().unwrap();
-        let catalog = discover_with_home(temp.path(), Some(temp.path()));
+    fn bundled_micro_block_injection_is_tool_gated() {
+        let with_ask = static_bundled_section(&["ask".to_string()]);
+        assert!(with_ask.contains("### skill: qaqh-ask"));
+        assert!(with_ask.contains("# Ask the User"));
+
+        let without_gate = static_bundled_section(&[]);
         assert!(
-            catalog
-                .skills
-                .iter()
-                .any(|s| s.name == "qaqh-core" && s.origin == SkillOrigin::Bundled),
-            "bundled pack must surface"
+            !without_gate.contains("qaqh-ask"),
+            "gated micro-block must be absent without its gate tool"
         );
-        let section = render_system_section_with_home(temp.path(), Some(temp.path()));
-        assert!(section.starts_with("\n[Skills]\n"));
-        assert!(section.contains("### skill: qaqh-core"));
+
+        let with_exec = static_bundled_section(&["exec_command".to_string()]);
+        assert!(with_exec.contains("### skill: qaqh-exec"));
+        assert!(!with_exec.contains("qaqh-ask"));
     }
 
     #[test]
-    fn disk_skill_shadows_embedded_same_name() {
+    fn lazy_bundled_skills_only_list_metadata_in_dynamic_section() {
+        let temp = tempfile::tempdir().unwrap();
+        let tools = ["ask".to_string(), "exec_command".to_string()];
+        let section = dynamic_skills_section_with_home(temp.path(), &tools, Some(temp.path()));
+        assert!(section.contains("[Skills]"));
+        assert!(section.contains("- qaqh-host-env (bundled):"));
+        assert!(section.contains("- qaqh-mcp (bundled):"));
+        // 懒加载技能正文永不进动态段（用正文标题判定，描述可合法提及术语）。
+        assert!(!section.contains("### skill:"));
+        assert!(!section.contains("# QAQHarness 环境变量缺失的排查与注入"));
+
+        // visualize 门控：工具缺席 → 目录项缺席。
+        let tools_with_viz = [
+            "visualize".to_string(),
+            "ask".to_string(),
+            "exec_command".to_string(),
+        ];
+        let with_viz =
+            dynamic_skills_section_with_home(temp.path(), &tools_with_viz, Some(temp.path()));
+        assert!(with_viz.contains("- qaqh-visualize (bundled):"));
+    }
+
+    #[test]
+    fn static_bundled_section_excludes_lazy_bodies() {
+        let tools = [
+            "ask".to_string(),
+            "exec_command".to_string(),
+            "visualize".to_string(),
+        ];
+        let section = static_bundled_section(&tools);
+        assert!(section.contains("### skill: qaqh-ask"));
+        assert!(section.contains("### skill: qaqh-exec"));
+        assert!(
+            !section.contains("[exec.env]"),
+            "lazy skill bodies must not be preloaded into the static region"
+        );
+        assert!(!section.contains("### skill: qaqh-host-env"));
+        assert!(!section.contains("### skill: qaqh-mcp"));
+    }
+
+    #[test]
+    fn disk_skill_shadowing_bundled_name_is_flagged_and_lazy_entry_hidden() {
         let temp = tempfile::tempdir().unwrap();
         write_skill(
             &temp.path().join(".qaqh/skills"),
-            "qaqh-core",
+            "qaqh-mcp",
             "user override",
             "OVERRIDE",
         );
         let catalog = discover_with_home(temp.path(), Some(temp.path()));
-        let core = catalog
+        let mcp = catalog
             .skills
             .iter()
-            .find(|s| s.name == "qaqh-core")
+            .find(|s| s.name == "qaqh-mcp")
             .unwrap();
-        assert_eq!(core.origin, SkillOrigin::Project);
-        let section = render_system_section_with_home(temp.path(), Some(temp.path()));
+        assert_eq!(mcp.origin, SkillOrigin::Project);
         assert!(
-            !section.contains("### skill: qaqh-core"),
-            "shadowed bundled body must not be injected"
+            catalog
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("shadows a bundled skill"))
         );
+        let section = dynamic_skills_section_with_home(
+            temp.path(),
+            &["ask".to_string()],
+            Some(temp.path()),
+        );
+        assert!(section.contains("- qaqh-mcp: user override"));
+        assert!(!section.contains("qaqh-mcp (bundled)"));
     }
 
     #[test]
@@ -755,7 +886,7 @@ mod tests {
         assert!(absolute_path.ends_with("SKILL.md"));
 
         let bundled =
-            skill_resources_with_home(temp.path(), "qaqh-core", Some(temp.path())).unwrap();
+            skill_resources_with_home(temp.path(), "qaqh-mcp", Some(temp.path())).unwrap();
         assert!(!bundled.is_empty());
         assert!(matches!(
             bundled[0].source,
