@@ -8,7 +8,7 @@
 //!   AgentRegistry 同名字段语义）→ 逐连接优雅关闭；`Drop` 为兜底网络。
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use qaqh_config::secrets::SecretStore;
@@ -34,11 +34,6 @@ pub struct McpManager {
     cfg: StdMutex<McpConfig>,
     settings: LifecycleSettings,
     gate: Arc<AtomicBool>,
-    /// 投影批次代数：工具缓存/配置每次变化 +1。各会话 loop 记录自己最后消费
-    /// 的代数、变化才取批次（[`crate::bridge::projection_batch`] 无副作用读，
-    /// 多会话之间互不抢批次——旧的单一 dirty 旗标是先到先得，后到的会话永远
-    /// 拿不到投影，属遗留竞态）。
-    projection_gen: Arc<AtomicU64>,
     conns: StdMutex<BTreeMap<String, Arc<ServerConnection>>>,
     /// None → 生产工厂（adapter stdio）；测试注入 in-memory。
     factory_override: Option<ConnectFactory>,
@@ -85,9 +80,6 @@ impl McpManager {
             cfg: StdMutex::new(cfg),
             settings,
             gate: Arc::new(AtomicBool::new(false)),
-            // 构造即第 1 代：装配/新建会话首轮必然看到批次（聚合工具 enabled
-            // 即在场），不再依赖连接置脏的先后顺序。
-            projection_gen: Arc::new(AtomicU64::new(1)),
             conns: StdMutex::new(BTreeMap::new()),
             factory_override,
             secret_store: secret_store.unwrap_or_else(SecretStore::default_location),
@@ -131,17 +123,6 @@ impl McpManager {
         self.lock_conns().values().cloned().collect()
     }
 
-    /// 投影批次当前代数（会话 loop 每轮比对；无副作用读）。
-    pub fn projection_generation(&self) -> u64 {
-        self.projection_gen.load(Ordering::Acquire)
-    }
-
-    /// 缓存/配置变化 bump（连接层与热重载调用；测试垫片经
-    /// `bridge_for_tests::bump_projection_gen`）。
-    pub(crate) fn bump_projection_gen(&self) {
-        self.projection_gen.fetch_add(1, Ordering::AcqRel);
-    }
-
     /// P2-1：热重载——新 `[mcp]` 配置并入运行时（免重启 daemon）。
     ///
     /// diff 语义（保连优先）：
@@ -151,8 +132,6 @@ impl McpManager {
     /// - 总闸有效值（`effective_enabled`）变化：`false` → 全部关闭（配置面保留，重开即恢复）；
     /// - `idle_shutdown_secs` 变化仅更新 manager 层（已有连接的 idle 参数待
     ///   下次自然重连后生效——文档化决策，避免全量重建）。
-    ///
-    /// 恒置脏：重载后投影批次重建（工具集/聚合名单可能变化）。
     pub async fn apply_config(self: &Arc<Self>, new_cfg: McpConfig) -> ApplyReport {
         let mut report = ApplyReport::default();
         let old_servers = self.snapshot_cfg().servers;
@@ -200,7 +179,6 @@ impl McpManager {
         }
 
         self.set_cfg(new_cfg);
-        self.bump_projection_gen();
         report
     }
 
@@ -242,7 +220,6 @@ impl McpManager {
                     cfg_snapshot.idle_shutdown_secs,
                     self.settings.clone(),
                     Arc::clone(&self.gate),
-                    Arc::clone(&self.projection_gen),
                     factory,
                 ));
                 conns.insert(server.to_owned(), Arc::clone(&conn));

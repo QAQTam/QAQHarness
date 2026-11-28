@@ -26,7 +26,7 @@ use crate::manager::McpManager;
 use crate::{McpError, McpErrorKind};
 use qaqh_tool_core::tool_api::{CancellationToken, ToolCallContext};
 use qaqh_tool_core::v2::{
-    ArtifactBlobStore, AsyncTool, BoxToolFuture, ContentRef2, ErrorDetail, ErrorStage,
+    ArtifactBlobStore, AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage,
     InMemoryBlobStore, McpServerCatalog, McpToolInfo, OpaqueBoundary, ResourceScope, ToolArtifact,
     ToolErrorCode, ToolFailure, extern_text_if_large,
 };
@@ -265,8 +265,9 @@ pub struct McpListTool {
     transport: Arc<dyn GatewayTransport>,
 }
 
-/// mcp_list 参数。
-#[derive(Debug, Deserialize)]
+// mcp_list 参数。（struct 级不用 /// doc——schemars 会投影成 parameters
+// 顶层 description，与 function.description 双份重复，P4-0 守卫 ③ 禁止。）
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpListArgs {
     /// Limit to one authorized server. Omit to list all.
@@ -367,8 +368,8 @@ pub struct McpCallTool {
     blobs: Arc<dyn ArtifactBlobStore>,
 }
 
-/// mcp_call 参数。
-#[derive(Debug, Deserialize)]
+// mcp_call 参数。（struct 级不用 /// doc，同 mcp_list 的 P4-0 守卫说明。）
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpCallArgs {
     /// Authorized MCP server name (see mcp_list).
@@ -508,6 +509,7 @@ pub fn default_blob_store() -> Arc<dyn ArtifactBlobStore> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use qaqh_tool_core::v2::ContentRef2;
 
     struct FakeTransport {
         servers: Vec<String>,
@@ -606,7 +608,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout,
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
