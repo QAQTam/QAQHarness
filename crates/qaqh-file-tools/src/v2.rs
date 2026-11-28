@@ -1,0 +1,877 @@
+//! v4.9 P4-3：文件工具面的 `AsyncTool` v2 迁移（ADR-0049 §决策四）。
+//!
+//! 每个工具在同一 struct 上实现 [`AsyncTool`]：`spec()` 单源自声明元数据、
+//! `resources()` 从强类型参数声明三态资源边界（取代 `extract_files_affected`
+//! 裸 JSON 猜路径）、`run()` 全限定复用 v1 [`TypedTool::run`] 业务逻辑并把
+//! 输出收敛为封闭 [`ToolArtifact`]（失败经 `to_v2_failure` 桥映射）。
+//!
+//! P4-4 删除 v1 trait 后，本文件成为文件工具的唯一实现面；届时 v1 `run`
+//! 体下沉为 inherent 方法，trait 块随之消亡。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use qaqh_tool_core::permission::ToolCategory;
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool};
+use qaqh_tool_core::v2::artifact::{FileOp, SearchHit};
+use qaqh_tool_core::v2::{
+    AsyncTool, BoxToolFuture, ContentRef2, ErasedAsyncTool, ResourceAccess, ResourceScope,
+    ToolArtifact, ToolDomain, ToolSpec,
+};
+use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
+
+use crate::apply_patch::ApplyPatchTool;
+use crate::confirm_apply::ConfirmApplyTool;
+use crate::copy_range::CopyRangeTool;
+use crate::edit::handler::EditTool;
+use crate::file_glob::GlobTool;
+use crate::file_mutate::{DeleteTool, WriteTool};
+use crate::file_query::ReadTool;
+use crate::grep_tool::GrepTool;
+use crate::read_image::ReadImageTool;
+use crate::FileRuntime;
+
+// ── 能力常量（与 tool_capabilities 迁移表逐项一致；守卫测试防漂移）──────
+
+/// 纯只读：可并行、幂等、workspace 绑定。
+const READ_ONLY: ToolCapabilities = ToolCapabilities {
+    concurrency: Concurrency::Parallel,
+    streaming: false,
+    cancel_grace: Duration::from_secs(1),
+    idempotent: true,
+    workspace_bound: true,
+    interactive: false,
+    image_output: false,
+};
+
+/// 纯只读且产图（read_image）。
+const READ_ONLY_IMAGE: ToolCapabilities = ToolCapabilities {
+    image_output: true,
+    ..READ_ONLY
+};
+
+/// 工作区变更：串行、非幂等。
+const MUTATING: ToolCapabilities = ToolCapabilities {
+    concurrency: Concurrency::Serial,
+    streaming: false,
+    cancel_grace: Duration::from_secs(1),
+    idempotent: false,
+    workspace_bound: true,
+    interactive: false,
+    image_output: false,
+};
+
+/// 工作区变更且可回带产图（confirm_apply 透传 pending 图像）。
+const MUTATING_IMAGE: ToolCapabilities = ToolCapabilities {
+    image_output: true,
+    ..MUTATING
+};
+
+/// spec 构造（描述沿用 v1 meta 电报体；hint 沿用 prompt.rs Layer 2 路由表）。
+#[allow(clippy::too_many_arguments)]
+fn spec_of(
+    name: &'static str,
+    domain: ToolDomain,
+    description: &'static str,
+    routing_hint: &'static str,
+    category: ToolCategory,
+    risk: ToolRisk,
+    capabilities: ToolCapabilities,
+    default_timeout: Duration,
+) -> ToolSpec {
+    ToolSpec {
+        name: ToolName::new(name).expect("static tool name must be valid"),
+        domain,
+        description: description.to_owned(),
+        routing_hint: Some(routing_hint.to_owned()),
+        category,
+        risk,
+        capabilities,
+        output_budget: OutputBudget::default(),
+        default_timeout,
+    }
+}
+
+/// v2 失败桥：v1 `ToolExecutionError` → 冻结 [`ToolFailure`]。
+fn run_v1<T: TypedTool>(
+    tool: &T,
+    ctx: &Arc<ToolCallContext>,
+    args: T::Args,
+) -> Result<T::Output, qaqh_tool_core::v2::ToolFailure> {
+    TypedTool::run(tool, ctx, args).map_err(|error: ToolExecutionError| error.to_v2_failure())
+}
+
+// ── read ────────────────────────────────────────────────────────────────
+
+fn read_requests(args: &crate::file_query::ReadArgs) -> Vec<crate::file_query::ReadRequest> {
+    args.requests.clone().unwrap_or_else(|| {
+        vec![crate::file_query::ReadRequest {
+            path: args.path.clone().unwrap_or_default(),
+            start_line: args.start_line,
+            end_line: args.end_line,
+            if_hash: args.if_hash.clone(),
+        }]
+    })
+}
+
+impl AsyncTool for ReadTool {
+    type Args = crate::file_query::ReadArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "read",
+            ToolDomain::File,
+            "Read files (L-prefixed lines, hash+line_count). Batch via `requests` (up to 8); single-file fields are sugar for one request. Dirs -> IS_DIRECTORY.",
+            "read: Read files or line ranges; batch up to 8 files in one `requests` call.",
+            ToolCategory::Read,
+            ToolRisk::ReadOnly,
+            READ_ONLY,
+            Duration::from_secs(15),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        let paths: Vec<ResourceAccess> = read_requests(args)
+            .iter()
+            .filter(|request| !request.path.is_empty())
+            .map(|request| ResourceAccess::ReadPath {
+                path: request.path.clone(),
+            })
+            .collect();
+        if paths.is_empty() {
+            ResourceScope::None
+        } else {
+            ResourceScope::Declared(paths)
+        }
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = read_artifact_of(self, &ctx, args);
+        Box::pin(std::future::ready(result))
+    }
+}
+
+/// read 事实收敛：单文件逐字段展开；批量读取以路径列表 + 拼接正文诚实表达
+/// （封闭契约暂无多文件变体，v4.10 补变体后切换）。
+fn read_artifact_of(
+    tool: &ReadTool,
+    ctx: &Arc<ToolCallContext>,
+    args: crate::file_query::ReadArgs,
+) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
+    let output = run_v1(tool, ctx, args)?;
+    let path = if output.files.len() == 1 {
+        output.files[0].path.clone()
+    } else {
+        output
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let line_count = if output.files.len() == 1 {
+        output.files[0].total_lines.map(|count| count as u64)
+    } else {
+        None
+    };
+    Ok(ToolArtifact::FileRead {
+        path,
+        content: ContentRef2::Inline {
+            text: output.body,
+        },
+        line_count,
+    })
+}
+
+// ── glob ────────────────────────────────────────────────────────────────
+
+impl AsyncTool for GlobTool {
+    type Args = crate::file_glob::GlobArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "glob",
+            ToolDomain::Search,
+            "List files by glob (gitignore-aware, native). Pattern vs rg -g.",
+            "glob: Find files by name pattern (gitignore-aware).",
+            ToolCategory::Read,
+            ToolRisk::ReadOnly,
+            READ_ONLY,
+            Duration::from_secs(30),
+        )
+    }
+
+    fn resources(&self, _args: &Self::Args) -> ResourceScope {
+        ResourceScope::None
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let query = args.pattern.clone();
+        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::SearchHits {
+                query,
+                hits: output
+                    .matches
+                    .iter()
+                    .map(|path| SearchHit {
+                        path: path.clone(),
+                        line: None,
+                        excerpt: String::new(),
+                    })
+                    .collect(),
+            total_matches: Some(output.count as u64),
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+// ── grep ────────────────────────────────────────────────────────────────
+
+impl AsyncTool for GrepTool {
+    type Args = crate::grep_tool::GrepArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "grep",
+            ToolDomain::Search,
+            "Search file contents with ripgrep regex. Returns path:line:content; filter files with glob.",
+            "grep: Search file contents by regex; filter files by glob.",
+            ToolCategory::Read,
+            ToolRisk::ReadOnly,
+            READ_ONLY,
+            Duration::from_secs(60),
+        )
+    }
+
+    fn resources(&self, _args: &Self::Args) -> ResourceScope {
+        ResourceScope::None
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let query = args.pattern.clone();
+        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::SearchHits {
+                query,
+                hits: output
+                    .matches
+                    .iter()
+                    .map(|hit| SearchHit {
+                        path: hit.path.clone(),
+                        line: Some(hit.line),
+                        excerpt: hit.content.clone(),
+                    })
+                    .collect(),
+            total_matches: Some(output.count as u64),
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+// ── edit ────────────────────────────────────────────────────────────────
+
+impl AsyncTool for EditTool {
+    type Args = crate::edit::handler::EditArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "edit",
+            ToolDomain::File,
+            "Replace an exact string in a file; 'old_string' must be unique ('replace_all' for every occurrence). Failures return a diff vs the closest match; success returns a receipt + edited-region snippet.",
+            "edit: Replace one exact string; failure returns a diff against the closest match.",
+            ToolCategory::Write,
+            ToolRisk::Write,
+            MUTATING,
+            Duration::from_secs(60),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        ResourceScope::Declared(vec![ResourceAccess::WritePath {
+            path: args.path.clone(),
+        }])
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::FileMutation {
+                path: output.path.clone(),
+                op: FileOp::Updated,
+                lines_added: output.lines_added as u64,
+                lines_removed: output.lines_removed as u64,
+                diff: ContentRef2::Inline {
+                    text: output
+                        .diff
+                        .clone()
+                        .unwrap_or_else(|| output.model_text.clone()),
+                },
+                pending_id: None,
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+// ── write ───────────────────────────────────────────────────────────────
+
+impl AsyncTool for WriteTool {
+    type Args = crate::file_mutate::WriteArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "write",
+            ToolDomain::File,
+            "Write/overwrite/append a file. dry_run previews a diff; use edit for targeted changes.",
+            "write: Create or replace a whole file; `dry_run` previews a diff.",
+            ToolCategory::Write,
+            ToolRisk::Write,
+            MUTATING,
+            Duration::from_secs(30),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        ResourceScope::Declared(vec![ResourceAccess::WritePath {
+            path: args.path.clone(),
+        }])
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = write_artifact_of(self, &ctx, args);
+        Box::pin(std::future::ready(result))
+    }
+}
+
+fn write_artifact_of(
+    tool: &WriteTool,
+    ctx: &Arc<ToolCallContext>,
+    args: crate::file_mutate::WriteArgs,
+) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
+    let output = run_v1(tool, ctx, args)?;
+    let op = if output.dry_run {
+        FileOp::Preview
+    } else if output.created {
+        FileOp::Created
+    } else {
+        FileOp::Updated
+    };
+    Ok(ToolArtifact::FileMutation {
+        path: output.path.clone(),
+        op,
+        lines_added: output.lines_added as u64,
+        lines_removed: output.lines_removed as u64,
+        diff: ContentRef2::Inline {
+            text: crate::file_mutate::mutation_change_summary(
+                &output.path,
+                output.lines_added,
+                output.lines_removed,
+            ),
+        },
+        pending_id: output.pending_id.clone(),
+    })
+}
+
+// ── delete ──────────────────────────────────────────────────────────────
+
+impl AsyncTool for DeleteTool {
+    type Args = crate::file_mutate::DeleteArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "delete",
+            ToolDomain::File,
+            "Move file to trash (.qaqh/trash/).",
+            "delete: Move a file to trash (recoverable).",
+            ToolCategory::Write,
+            ToolRisk::Destructive,
+            MUTATING,
+            Duration::from_secs(15),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        ResourceScope::Declared(vec![ResourceAccess::DeletePath {
+            path: args.path.clone(),
+        }])
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::FileMutation {
+                path: output.path.clone(),
+                op: FileOp::Deleted,
+                lines_added: 0,
+                lines_removed: 0,
+                diff: ContentRef2::Inline {
+                    text: output.trash_path.clone(),
+                },
+                pending_id: None,
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+// ── apply_patch ─────────────────────────────────────────────────────────
+
+/// 从补丁头提取目标路径（与引擎同一 header 语法，非裸 JSON 猜键）。
+/// 无可解析头时按最保守档 `Opaque`（调度独占 + 审计显式标注）。
+fn patch_scope(input: &str) -> ResourceScope {
+    let mut resources = Vec::new();
+    for line in input.lines() {
+        let Some(target) = line
+            .strip_prefix("*** Add File: ")
+            .or_else(|| line.strip_prefix("*** Update File: "))
+            .or_else(|| line.strip_prefix("*** Move to: "))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if !target.is_empty() {
+            resources.push(ResourceAccess::WritePath {
+                path: target.to_owned(),
+            });
+        }
+    }
+    for line in input.lines() {
+        if let Some(target) = line.strip_prefix("*** Delete File: ").map(str::trim) {
+            if !target.is_empty() {
+                resources.push(ResourceAccess::DeletePath {
+                    path: target.to_owned(),
+                });
+            }
+        }
+    }
+    if resources.is_empty() {
+        ResourceScope::Opaque(qaqh_tool_core::v2::OpaqueBoundary::ProgrammaticSubcalls)
+    } else {
+        ResourceScope::Declared(resources)
+    }
+}
+
+impl AsyncTool for ApplyPatchTool {
+    type Args = crate::apply_patch::ApplyPatchArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "apply_patch",
+            ToolDomain::File,
+            "Apply a Codex-format patch ('*** Begin Patch' ... '*** End Patch'). Atomic pre-check.",
+            "apply_patch: Multi-file or multi-hunk structured edits with atomic pre-check.",
+            ToolCategory::Write,
+            ToolRisk::Write,
+            MUTATING,
+            Duration::from_secs(60),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        patch_scope(&args.input)
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = patch_artifact_of(self, &ctx, args);
+        Box::pin(std::future::ready(result))
+    }
+}
+
+fn patch_artifact_of(
+    tool: &ApplyPatchTool,
+    ctx: &Arc<ToolCallContext>,
+    args: crate::apply_patch::ApplyPatchArgs,
+) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
+    let output = run_v1(tool, ctx, args)?;
+    let path = if output.touched.len() == 1 {
+        output.touched[0].clone()
+    } else {
+        output.touched.join("\n")
+    };
+    Ok(ToolArtifact::FileMutation {
+        path,
+        op: if output.dry_run {
+            FileOp::Preview
+        } else {
+            FileOp::Patched
+        },
+        lines_added: output.insertions as u64,
+        lines_removed: output.deletions as u64,
+        diff: ContentRef2::Inline {
+            text: format!(
+                "{} file(s): +{} -{}; added {:?}, modified {:?}, deleted {:?}",
+                output.files, output.insertions, output.deletions, output.added, output.modified,
+                output.deleted
+            ),
+        },
+        pending_id: output.pending_id.clone(),
+    })
+}
+
+// ── copy_range ──────────────────────────────────────────────────────────
+
+impl AsyncTool for CopyRangeTool {
+    type Args = crate::copy_range::CopyRangeArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "copy_range",
+            ToolDomain::File,
+            "Copy a line range by exact line anchors: source_start/source_end; mode=insert_after|insert_before|append|prepend.",
+            "copy_range: Copy a line range between files by exact line anchors.",
+            ToolCategory::Write,
+            ToolRisk::Write,
+            MUTATING,
+            Duration::from_secs(60),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        ResourceScope::Declared(vec![
+            ResourceAccess::ReadPath {
+                path: args.source_path.clone(),
+            },
+            ResourceAccess::WritePath {
+                path: args.target_path.clone(),
+            },
+        ])
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::FileMutation {
+                path: output.target_path.clone(),
+                op: FileOp::RangeCopy,
+                lines_added: output.lines_added as u64,
+                lines_removed: output.lines_removed as u64,
+                diff: ContentRef2::Inline {
+                    text: format!(
+                        "{} {}[{}..{}] -> {}@{}",
+                        output.mode, output.source_path, output.source_range[0],
+                        output.source_range[1], output.target_path, output.insert_at
+                    ),
+                },
+                pending_id: None,
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+// ── confirm_apply ───────────────────────────────────────────────────────
+
+impl AsyncTool for ConfirmApplyTool {
+    type Args = crate::confirm_apply::ConfirmApplyArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "confirm_apply",
+            ToolDomain::File,
+            "Apply or discard a dry_run pending_id (apply_patch/write). One-shot, 30min TTL.",
+            "confirm_apply: Apply or discard a dry_run pending_id (one-shot).",
+            ToolCategory::Write,
+            ToolRisk::Write,
+            MUTATING_IMAGE,
+            Duration::from_secs(60),
+        )
+    }
+
+    fn resources(&self, _args: &Self::Args) -> ResourceScope {
+        // 目标路径在 pending（一次性 store，取走即焚）解析前不可静态可知；
+        // 诚实标注 Opaque，调度独占由 run 侧精确失败收口。
+        ResourceScope::Opaque(qaqh_tool_core::v2::OpaqueBoundary::ProgrammaticSubcalls)
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = confirm_apply_artifact_of(self, &ctx, args);
+        Box::pin(std::future::ready(result))
+    }
+}
+
+fn confirm_apply_artifact_of(
+    tool: &ConfirmApplyTool,
+    ctx: &Arc<ToolCallContext>,
+    args: crate::confirm_apply::ConfirmApplyArgs,
+) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
+    let output = run_v1(tool, ctx, args)?;
+    if !output.applied {
+        return Ok(ToolArtifact::ControlAck {
+            tool: "confirm_apply".to_string(),
+            message: output.status,
+        });
+    }
+    let result = output.result.unwrap_or(serde_json::Value::Null);
+    let created = result
+        .get("created")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(ToolArtifact::FileMutation {
+        path: result
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        op: if created {
+            FileOp::Created
+        } else {
+            FileOp::Updated
+        },
+        lines_added: result
+            .get("lines_added")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default(),
+        lines_removed: result
+            .get("lines_removed")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default(),
+        diff: ContentRef2::Inline {
+            text: output.status,
+        },
+        pending_id: Some(output.pending_id),
+    })
+}
+
+// ── read_image ──────────────────────────────────────────────────────────
+
+impl AsyncTool for ReadImageTool {
+    type Args = crate::read_image::ReadImageArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "read_image",
+            ToolDomain::File,
+            "Load image into visual context. Provide exactly one source: path for a file, or image_index for an uploaded image. Do not supply both. Auto downscale if oversized.",
+            "read_image: Load an image file into visual context.",
+            ToolCategory::Read,
+            ToolRisk::ReadOnly,
+            READ_ONLY_IMAGE,
+            Duration::from_secs(30),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        match args.path.as_deref() {
+            Some(path) if !path.is_empty() => ResourceScope::Declared(vec![
+                ResourceAccess::ReadPath {
+                    path: path.to_owned(),
+                },
+            ]),
+            _ => ResourceScope::None,
+        }
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::ImageArtifact {
+                source: output.source.clone(),
+                image: ContentRef2::Inline {
+                    text: output
+                        .image
+                        .as_ref()
+                        .map(|image| image.data.clone())
+                        .unwrap_or_default(),
+                },
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+// ── 装配入口 ────────────────────────────────────────────────────────────
+
+/// 文件工具 v2 全量面（注册顺序与 v1 `registration.rs` 词表一致）。
+pub fn v2_tools(files: &FileRuntime) -> Vec<ErasedAsyncTool> {
+    vec![
+        ErasedAsyncTool::erase(ReadTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(GlobTool),
+        ErasedAsyncTool::erase(GrepTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(EditTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(WriteTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(DeleteTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(ApplyPatchTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(CopyRangeTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(ConfirmApplyTool {
+            files: files.clone(),
+        }),
+        ErasedAsyncTool::erase(ReadImageTool),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec};
+
+    fn ctx(root: &std::path::Path) -> Arc<ToolCallContext> {
+        Arc::new(ToolCallContext {
+            call_id: "c1".to_owned(),
+            session_id: "s1".to_owned(),
+            workspace_root: root.to_path_buf(),
+            permission_level: qaqh_tool_core::permission::PermissionLevel::WorkspaceWrite,
+            sandbox: SandboxMode::Main,
+            sandbox_spec: SandboxSpec::workspace_write(root.to_path_buf()),
+            exec_default_shell: None,
+            exec_max_output_chars: None,
+            timeout: Duration::from_secs(10),
+            cancellation: CancellationToken::new(),
+            progress: None,
+            exec_progress: None,
+            exec_host: None,
+            official_web: None,
+            source: qaqh_tool_core::tool_api::ToolCallSource::Model,
+        })
+    }
+
+    fn erased_args(tool: &ErasedAsyncTool, name: &str) {
+        assert_eq!(tool.spec().name.as_str(), name);
+        assert!(
+            tool.spec().description.chars().count() <= 280,
+            "{name} description must stay within the 280-char guard"
+        );
+        assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
+    }
+
+    #[test]
+    fn all_ten_specs_are_declared_and_match_capability_table() {
+        let files = FileRuntime::default();
+        let tools = v2_tools(&files);
+        assert_eq!(tools.len(), 10);
+        let mut names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "apply_patch", "confirm_apply", "copy_range", "delete", "edit", "glob", "grep",
+                "read", "read_image", "write",
+            ]
+        );
+        for tool in &tools {
+            let name = tool.spec().name.as_str().to_owned();
+            erased_args(tool, &name);
+            // 能力档与 v1 迁移表逐项一致（P4-4 删表后本守卫随之退役）。
+            assert_eq!(
+                Some(tool.spec().capabilities.clone()),
+                qaqh_tool_core::tool_capabilities::builtin_capabilities(&name),
+                "{name} capability drift vs tool_capabilities table"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn read_tool_decodes_runs_and_declares_read_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "hello\nworld\n").unwrap();
+        let files = FileRuntime::default();
+        let tool = ErasedAsyncTool::erase(ReadTool {
+            files: files.clone(),
+        });
+        let raw = serde_json::json!({ "path": "a.txt" });
+        let scope = tool.resources(&raw);
+        let ResourceScope::Declared(declared) = &scope else {
+            panic!("read must declare read paths");
+        };
+        assert_eq!(declared[0].key(), "a.txt");
+
+        let artifact = tool
+            .run(ctx(dir.path()), &raw)
+            .expect("decode ok")
+            .await
+            .expect("run ok");
+        let ToolArtifact::FileRead {
+            path,
+            content,
+            line_count,
+        } = artifact
+        else {
+            panic!("read must produce FileRead");
+        };
+        assert_eq!(path, dir.path().join("a.txt").to_string_lossy());
+        let ContentRef2::Inline { text } = content else {
+            panic!("small content stays inline");
+        };
+        assert!(text.contains("hello"));
+        assert_eq!(line_count, Some(2));
+    }
+
+    #[tokio::test]
+    async fn edit_mismatch_maps_to_precise_text_mismatch_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+        let tool = ErasedAsyncTool::erase(EditTool {
+            files: FileRuntime::default(),
+        });
+        let raw = serde_json::json!({ "path": "a.txt", "old_string": "nope", "new_string": "beta" });
+        let failure = tool
+            .run(ctx(dir.path()), &raw)
+            .expect("decode ok")
+            .await
+            .expect_err("mismatch must fail");
+        assert!(matches!(
+            failure.detail,
+            ErrorDetail::TextMismatch { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn write_tool_declares_write_path_and_reports_created_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ErasedAsyncTool::erase(WriteTool {
+            files: FileRuntime::default(),
+        });
+        let raw = serde_json::json!({ "path": "new.txt", "content": "hi" });
+        let ResourceScope::Declared(declared) = tool.resources(&raw) else {
+            panic!("write must declare its write path");
+        };
+        assert_eq!(declared[0].key(), "new.txt");
+
+        let artifact = tool
+            .run(ctx(dir.path()), &raw)
+            .expect("decode ok")
+            .await
+            .expect("run ok");
+        let ToolArtifact::FileMutation { path, op, .. } = artifact else {
+            panic!("write must produce FileMutation");
+        };
+        assert_eq!(path, dir.path().join("new.txt").to_string_lossy());
+        assert_eq!(op, FileOp::Created);
+    }
+
+    #[tokio::test]
+    async fn strict_args_decode_fails_closed_before_run() {
+        let tool = ErasedAsyncTool::erase(WriteTool {
+            files: FileRuntime::default(),
+        });
+        let failure = match tool.run(
+            ctx(std::env::temp_dir().as_path()),
+            &serde_json::json!({ "unexpected": true }),
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("unknown field must fail decode"),
+        };
+        assert_eq!(failure.stage, ErrorStage::ArgsDecode);
+        assert!(matches!(failure.detail, ErrorDetail::FieldViolation { .. }));
+    }
+
+    #[test]
+    fn patch_scope_extracts_header_paths_and_falls_back_opaque() {
+        let declared = patch_scope(
+            "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** Delete File: b.txt\n*** End Patch",
+        );
+        let ResourceScope::Declared(resources) = declared else {
+            panic!("header paths must be declared");
+        };
+        assert_eq!(resources.len(), 2);
+        assert_eq!(resources[0].key(), "a.txt");
+        assert_eq!(resources[1].key(), "b.txt");
+
+        assert_eq!(
+            patch_scope("no headers at all"),
+            ResourceScope::Opaque(qaqh_tool_core::v2::OpaqueBoundary::ProgrammaticSubcalls)
+        );
+    }
+}

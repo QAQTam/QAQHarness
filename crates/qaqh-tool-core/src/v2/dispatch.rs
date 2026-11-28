@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    use super::super::scope::{OpaqueBoundary, ResourceAccess};
+    use super::super::scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
     use super::super::spec::{AsyncTool, BoxToolFuture, ToolDomain, ToolSpec};
 
     /// 波次调度测试桩：可声明 scope/并发/风险/行为。
