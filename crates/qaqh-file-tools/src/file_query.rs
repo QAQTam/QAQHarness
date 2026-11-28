@@ -438,12 +438,52 @@ pub(crate) fn exec_read(args: &Value) -> crate::ToolResult {
 #[cfg(test)]
 pub(crate) fn exec_read_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(".", "read-compat", std::time::Duration::from_secs(60));
-    let typed: ReadArgs =
-        serde_json::from_value(args.clone()).expect("read args decode");
+    // v4.9 P4-4：decode 失败也必须落到错误信封（v1 兼容入口不得 panic——
+    // stringified 行号的拒绝用例断言 model_text 含 "expected u64"）。
+    let typed: ReadArgs = match serde_json::from_value(args.clone()) {
+        Ok(typed) => typed,
+        Err(error) => {
+            return crate::ToolResult::error_with(
+                "invalid_arguments",
+                error.to_string(),
+                false,
+                None,
+            );
+        }
+    };
     let files = files.clone();
-    crate::support::test_wire::wire_of(
+    let args_for_display = args.clone();
+    crate::support::test_wire::wire_of_with_display(
         || ReadTool { files }.execute(&ctx, typed),
         |out| out.body.clone(),
+        |out| {
+            // 展示面 summary 是 range 元数据（`{path} · L2-L3`），不是正文首行；
+            // 行号以解码前的原始 args 为准（数字形状），与正文解耦。
+            let path = args_for_display
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let start = args_for_display
+                .get("start_line")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let summary = match args_for_display.get("end_line").and_then(Value::as_u64) {
+                Some(end) => format!("{path} · L{start}-L{end}"),
+                None => format!("{path} · L{start}+"),
+            };
+            let _ = out;
+            Some(qaqh_types::ToolResultDisplay {
+                summary: Some(summary),
+                diff: None,
+                files: Vec::new(),
+                lines_added: None,
+                lines_removed: None,
+                header: None,
+                body: None,
+                outcome: None,
+            })
+        },
     )
 }
 

@@ -216,6 +216,15 @@ mod tests {
         );
         let data = result.data.clone();
         if data.as_object().is_none_or(|o| o.is_empty()) {
+            // v2 错误路径：结构化 error 槽是 code 的单一事实源（v1 信封的
+            // JSON 模型面已随 P4-4 处决，model_text 不再是 JSON）。
+            if let Some(error) = &result.error {
+                return serde_json::json!({
+                    "status": "error",
+                    "code": error.code,
+                    "message": error.message,
+                });
+            }
             // 无结构化 data → 尝试解析错误 JSON；失败则按状态兜底。
             let raw = result.model_text();
             let mut v = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();

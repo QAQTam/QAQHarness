@@ -328,9 +328,21 @@ pub(super) fn exec_apply_patch_in_ws(
     );
     let typed: ApplyPatchArgs =
         serde_json::from_value(args.clone()).expect("apply_patch args decode");
-    crate::support::test_wire::wire_of(
+    crate::support::test_wire::wire_of_with_display(
         || ApplyPatchTool { files: files.clone() }.execute(&ctx, typed),
         |out| out.model_text.clone(),
+        |out| {
+            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
+                summary: None,
+                diff: Some(diff),
+                files: Vec::new(),
+                lines_added: None,
+                lines_removed: None,
+                header: None,
+                body: None,
+                outcome: None,
+            })
+        },
     )
 }
 

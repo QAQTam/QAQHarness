@@ -742,9 +742,21 @@ pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> 
     let ctx = test_tool_context_in(".", "write-compat", std::time::Duration::from_secs(60));
     let typed: WriteArgs =
         serde_json::from_value(args.clone()).expect("write args decode");
-    crate::support::test_wire::wire_of(
+    crate::support::test_wire::wire_of_with_display(
         || WriteTool { files: files.clone() }.execute(&ctx, typed),
         |out| out.model_text.clone(),
+        |out| {
+            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
+                summary: None,
+                diff: Some(diff),
+                files: Vec::new(),
+                lines_added: None,
+                lines_removed: None,
+                header: None,
+                body: None,
+                outcome: None,
+            })
+        },
     )
 }
 
@@ -949,7 +961,13 @@ mod tests {
             .expect("write must not return fatal");
         assert_eq!(outcome.status, "ok");
         assert!(outcome.diff.is_some());
-        assert_eq!(outcome.model_text, outcome.diff.clone().unwrap_or_default());
+        // v4.9 P4-4：typed Output 的 model_text 是摘要回执行（`[OK] path:…`），
+        // diff 是展示面（只进 timeline，不进模型投影）——两者形状解耦。
+        assert!(
+            outcome.model_text.starts_with("[OK] "),
+            "model receipt is the summary line: {}",
+            outcome.model_text
+        );
     }
 
     #[test]
