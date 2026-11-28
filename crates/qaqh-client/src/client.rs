@@ -329,7 +329,7 @@ impl Client {
     /// This blocks the calling thread until open negotiation completes (or the
     /// start timeout elapses). For UI threads, call it from a worker thread.
     pub fn connect(options: ClientOptions) -> Result<Client> {
-        let runtime = runtime();
+        let runtime = crate::discovery::runtime();
         runtime.block_on(Self::connect_async(options))
     }
 
@@ -1056,24 +1056,6 @@ impl Client {
     pub fn close(&self) {
         let _ = self.inner.stop_tx.send(true);
     }
-}
-
-/// Global tokio runtime handle for shells that need to run client futures
-/// from non-async contexts (e.g. the WinUI bridge).
-pub fn runtime_handle() -> tokio::runtime::Handle {
-    runtime().handle().clone()
-}
-
-/// Global tokio runtime shared by all clients in this process.
-fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_name("qaqh-client")
-            .build()
-            .expect("failed to build qaqh-client runtime")
-    })
 }
 
 /// Spawn the daemon (`qaqh-daemon run`) and wait for its discovery file.

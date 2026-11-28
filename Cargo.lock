@@ -3658,10 +3658,11 @@ name = "qaqh-acp"
 version = "4.7.100"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.23.1",
  "qaqh-client",
+ "qaqh-core-vocab",
  "qaqh-profile",
- "qaqh-ringing",
- "serde",
+ "qaqh-ringing-v3",
  "serde_json",
  "tokio",
  "uuid",

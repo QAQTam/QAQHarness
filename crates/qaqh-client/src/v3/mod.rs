@@ -31,6 +31,9 @@ mod shell_output;
 pub use blob::{AssembledBlob, BlobInbox};
 pub use endpoint::{EndpointError, resolve_daemon_endpoint};
 pub use qaqh_v3_transport::FrameIoError;
+/// 本地 IPC 传输后端(`V3Client<YamuxTransport>` 的具体类型参数)。re-export 给
+/// 消费方(`qaqh-acp` 等)命名具体句柄类型,免得为写一个别名引整个 transport crate。
+pub use qaqh_v3_transport::YamuxTransport;
 pub use session_events::{SessionEventsStream, SessionStreamStats};
 pub use shell_output::{ShellOutputStream, ShellStreamStats};
 
@@ -46,7 +49,7 @@ use qaqh_ringing_v3::{
     FrameMeta, RpcError, ServerHello, StreamAttach, StreamKind, verify_handshake,
 };
 use qaqh_v3_transport::{
-    MuxError, MuxTransport, YamuxTransport, connect_local_ipc, read_frame, write_frame,
+    MuxError, MuxTransport, connect_local_ipc, read_frame, write_frame,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, watch};
