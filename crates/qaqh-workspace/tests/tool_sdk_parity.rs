@@ -19,8 +19,8 @@ fn builtin_sdk_parity_matches_registry_capabilities_and_dynamic_fallback() {
         registry, capabilities,
         "builtin registry order and capability table must match exactly"
     );
-    // 冻结数随内置工具增减手动推进：24 → 22（下线 spy 与 journal 工具面）。
-    assert_eq!(registry.len(), 22, "P3 freezes the 22 builtin tools");
+    // 冻结数随内置工具增减手动推进：24 → 22 → 20（下线 spy/journal/todo_list）。
+    assert_eq!(registry.len(), 20, "P3 freezes the 20 builtin tools");
     for definition in &defs {
         assert!(
             !definition.function.description.trim().is_empty(),
