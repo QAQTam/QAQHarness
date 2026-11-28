@@ -50,16 +50,6 @@ jobs:
           else
             tar -czf "$RUNNER_TEMP/qaqh-daemon-$TAG-$plat.tar.gz" -C "$out" .
           fi
-      - name: Export version-locked SDK contract (linux only)
-        if: runner.os == 'Linux'
-        env:
-          TAG: ${{ github.ref_name }}
-          QAQH_SOURCE_REVISION: ${{ github.sha }}
-          QAQH_SOURCE_DIRTY: '0'
-        run: |
-          set -euo pipefail
-          cargo run -p qaqh-contract-export -- export --out "$RUNNER_TEMP/qaqh-sdk-contract" --release
-          (cd "$RUNNER_TEMP/qaqh-sdk-contract" && zip -qr "$RUNNER_TEMP/qaqh-sdk-contract-$TAG.zip" .)
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets-${{ matrix.os }}
@@ -67,12 +57,6 @@ jobs:
             ${{ runner.temp }}/qaqh-daemon-*-windows-x64.zip
             ${{ runner.temp }}/qaqh-daemon-*-linux-x64.tar.gz
             ${{ runner.temp }}/qaqh-daemon-*-macos-*.tar.gz
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: release-assets-contract
-          path: ${{ runner.temp }}/qaqh-sdk-contract-*.zip
           if-no-files-found: error
 
   release:
@@ -95,7 +79,6 @@ jobs:
 
             资产说明:
             - `qaqh-daemon-*-windows-x64.zip` / `qaqh-daemon-*-linux-x64.tar.gz` / `qaqh-daemon-*-macos-arm64.tar.gz` — 后端守护进程(release 构建)+ 版本戳 + 后端版本锁
-            - `qaqh-sdk-contract-*.zip` — 版本锁定 SDK 契约导出(供 qaqh-sdk / qaqh-electron 消费)
           files: dist/*
           fail_on_unmatched_files: true
           make_latest: true

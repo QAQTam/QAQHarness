@@ -1660,7 +1660,7 @@ pub struct InteractionRow {
 /// 库内 canonical 形态:裸 64-hex,不带 `sha256:` 前缀。
 ///
 /// wire 形态 `sha256:<hex>` 只在视图边界组装(见 `canonical_content_ref`)。
-/// 存储层与查询层(含 daemon 的 `GET /ringing/v2/content/{id}`,它在入口剥前缀)
+/// 存储层与查询层(含 daemon 的内容查询面,它在入口剥前缀)
 /// 统一按裸 hex 操作;历史上执行会话终态落库曾把带前缀形态写进主键,造成
 /// 读取端永远 404(schema 6→7 迁移归一存量)。
 pub fn bare_content_id(content_id: &str) -> &str {

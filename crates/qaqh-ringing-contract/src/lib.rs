@@ -40,7 +40,7 @@ pub use gitx::{
 /// `/team` 端点 schema 判别值(契约锁定:客户端按字面量校验)。
 pub const TEAM_SCHEMA: &str = "qaqh.ringing.team/v1";
 
-/// `GET /ringing/v2/sessions/{seed}/team` 的 typed 响应:roster + inbox
+/// Team 会话面的 typed 响应:roster + inbox
 /// (`team`)与任务板(`tasks`)。ADR-0033:留言板(`board`)整体退役。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "qaqh/"))]

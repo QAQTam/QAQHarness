@@ -119,8 +119,8 @@
 
 | # | 对象 | 位置 | 事实与修复 | 归类 |
 |---|---|---|---|---|
-| L-13 | audit 锁族 fsync convoy | workspace/audit/mod.rs:38/362、v2.rs:42/45 | WRITER→{v1 APPEND, v2 APPEND→CHAIN} 单向无环；一次双写=2×fsync 全在 WRITER 内；v2 首次缓存未命中 recover_state 在 APPEND+CHAIN 双锁内整文件读（≤4MB×4 代）+截断重写（v2.rs:312→414-470）。工具链在 blocking pool，不卡 worker。**已缩边界（v4.5 P2-0 + P2-closeout）**：持 `APPEND_LOCK` 串行恢复但放开 `CHAIN` 锁再 IO，消除双锁嵌套与锁外写盘竞态 | 2 · 已修 |
-| L-14 | JOURNAL_IO | file-tools/journal.rs:68（唯一锁点 :198） | 持锁 fsync+root 变更 repair+全量重扫；**无 audit 回调**（全 crate grep 零命中）；全局 seq 是契约。可选缩边界（repair/rescan 锁外预备） | 4 |
+| L-13 | audit 锁族 fsync convoy | workspace/audit/mod.rs:38/362、v2.rs:42/45 | WRITER→{v1 APPEND, v2 APPEND→CHAIN} 单向无环；一次双写=2×fsync 全在 WRITER 内；v2 首次缓存未命中 recover_state 在 APPEND+CHAIN 双锁内整文件读（≤4MB×4 代）+截断重写（v2.rs:312→414-470）。工具链在 blocking pool，不卡 worker。**已缩边界（v4.5 P2-0 + P2-closeout）**：持 `APPEND_LOCK` 串行恢复但放开 `CHAIN` 锁再 IO，消除双锁嵌套与锁外写盘竞态。已定案，见 ADR-0047 | 2 · 已修 |
+| L-14 | JOURNAL_IO | file-tools/journal.rs:68（唯一锁点 :198） | 持锁 fsync+root 变更 repair+全量重扫；**无 audit 回调**（全 crate grep 零命中）；全局 seq 是契约。可选缩边界（repair/rescan 锁外预备）。已定案，见 ADR-0047 | 4 |
 | L-15 | FileRuntime canonicalize 锁内 | file-tools/file_state.rs:309-326（insert:80、record_grep:231 等） | 已实例化（P0-2 完成）；网络盘/断连 SMB 可卡会话锁数秒。**已修（v4.5 P2-0）**：`ledger_key` 全部挪会话锁外计算 | 4 · 已修 |
 | L-16 | REGISTRY captured_full 大 clone | process-tools/process_registry.rs:727-743 | 全局锁内 clone ≤5MB×2 文本；kill/tasklist/wait 全锁外（设计标杆）。**已修（v4.5 P2-0）**：全局锁内只取 Arc 句柄，大文本 clone 挪锁外 | 4 · 已修 |
 | L-17 | IMAGE_REGISTRY async 直达+相邻 worker 落盘 | file-tools/read_image/mod.rs:45；session_loop.rs:2601/2626/2631 | 锁本身干净（解码/读盘锁外）；**assemble_context 在 worker 做 MB 级 base64 落盘**（:2626）。IO 挪 spawn_blocking | 4 |

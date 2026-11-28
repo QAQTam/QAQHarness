@@ -1,6 +1,6 @@
-//! Attachment preview hydration shared between daemon HTTP paths.
-//! Extracted from the legacy daemon HTTP layer (now `qaqh-daemon/src/axum_server`)
-//! to avoid drift.
+//! Attachment preview hydration shared between session surfaces.
+//! Extracted from the legacy daemon HTTP layer (retired with the V2 stack in
+//! v4.8) to avoid drift.
 
 use crate::RingingHub;
 

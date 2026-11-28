@@ -60,11 +60,15 @@ pub struct Step {
 
 /// Append serialization and the last assigned sequence for the active journal.
 /// History is loaded once per root, never rescanned for every append.
+///
+/// 显式单写者是**设计而非遗留**(见 ADR-0047,已实施):JOURNAL_IO 全局 seq
+/// 是契约,append-only 文件账本不收编进 qaqh.db。
 struct JournalWriterState {
     root: Option<PathBuf>,
     last_seq: u64,
 }
 
+// 同上:单写者口径见 ADR-0047(已实施)。
 static JOURNAL_IO: Mutex<JournalWriterState> = Mutex::new(JournalWriterState {
     root: None,
     last_seq: 0,
