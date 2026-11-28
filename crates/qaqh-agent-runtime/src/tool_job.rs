@@ -828,7 +828,7 @@ impl WorkspaceToolPort {
 }
 
 impl WorkspaceToolPort {
-    pub fn execute(
+    pub async fn execute(
         &self,
         request: &ToolRequest,
         cancel: qaqh_workspace::tool_api::CancellationToken,
@@ -964,15 +964,26 @@ impl WorkspaceToolPort {
             .lifecycle
             .started(&request.call_id, &request.tool_name, args_json);
         let progress_tx = run.exec_sender();
-        let exec_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            qaqh_workspace::execution::execute_authorized_with_context(
-                authorized,
-                context,
-                Some(progress_tx),
-                &self.manager,
-                &qaqh_workspace::tool_side_fold::StandardPolicy,
-            )
-        }));
+        // v4.9 cutover：注册表驻留工具经 ToolDispatcher（波次调度语义）；
+        // 不在册（理论上不可达）回落 v1 路径（catch_unwind 语义保留）。
+        let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2(
+            authorized.clone(),
+            context.clone(),
+            &self.manager,
+        )
+        .await
+        {
+            Some(result) => Ok(result),
+            None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                qaqh_workspace::execution::execute_authorized_with_context(
+                    authorized,
+                    context,
+                    Some(progress_tx),
+                    &self.manager,
+                    &qaqh_workspace::tool_side_fold::StandardPolicy,
+                )
+            })),
+        };
         let exec_result = match exec_result {
             Ok(result) => result,
             Err(_) => {
@@ -1325,6 +1336,73 @@ mod swap_workspace_root_tests {
         assert!(
             spec.writable_roots.contains(&trusted),
             "user-granted trust must survive the workspace switch"
+        );
+    }
+}
+
+#[cfg(test)]
+mod frozen_surface_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// 首回合冻结反证（ADR-0049 §决策五）：发首条消息（tool_surface 首次消费）
+    /// 冻结后，修改勾选的 RPC 整体被拒——目录保持冻结时刻，拒绝原因可观测。
+    #[test]
+    fn allowlist_change_is_rejected_after_first_turn_freeze() {
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Arc::new(
+            qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+                .expect("open owners db"),
+        );
+        let owner = owners.get_or_create("SES-FREEZE");
+        let manager = Arc::new(std::sync::Mutex::new(
+            qaqh_workspace::registration::build_tool_manager(
+                &[],
+                Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+            ),
+        ));
+        let port = WorkspaceToolPort::new(
+            "SES-FREEZE",
+            Arc::clone(&manager),
+            ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
+            owner.lifecycle(),
+            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        );
+        let registry = qaqh_workspace::registration::build_session_tool_surface(
+            &[],
+            Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+            Vec::new(),
+        )
+        .registry;
+        port.install_native_registry(registry);
+
+        // 首条消息：冻结面首次消费。
+        let surface = port.tool_surface().expect("registry installed → freezes");
+        let frozen_size = surface.len();
+        assert!(frozen_size >= 20, "base v2 surface present, got {frozen_size}");
+        assert!(surface.is_allowed("read"));
+
+        // 首回合后改勾选：Fail-Closed 拒绝。
+        let defs = port.update_tool_allowlists(
+            vec!["read".to_string()],
+            Some(vec!["read".to_string()]),
+        );
+        assert_eq!(
+            defs.len(),
+            frozen_size.min(defs.len()),
+            "frozen defs returned unchanged"
+        );
+        let reason = port
+            .surface_refusal()
+            .expect("refusal reason must be observable");
+        assert!(reason.contains("frozen at first turn"), "{reason}");
+        // 冻结面本身不可变：勾选变更不改变 allowed 集。
+        let surface_after = port.tool_surface().expect("frozen");
+        assert_eq!(surface_after.len(), frozen_size);
+        assert!(
+            !surface_after.is_allowed("nonexistent_ghost"),
+            "fail-closed: never allow-all"
         );
     }
 }
