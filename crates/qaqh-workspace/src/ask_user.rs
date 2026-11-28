@@ -329,7 +329,7 @@ impl AskTool {
 }
 
 /// Compatibility entry retained for existing in-process tests.
-/// v4.9 P4-4：`TypedToolAdapter` 已处决——直接走 inherent execute + wire 信封。
+/// v4.9 P4-4：typed 适配壳已处决——直接走 inherent execute + wire 信封。
 #[cfg(test)]
 pub(super) fn exec_ask_user(args: &Value) -> crate::ToolResult {
     use crate::tool_api::{SandboxMode, ToolCallSource};

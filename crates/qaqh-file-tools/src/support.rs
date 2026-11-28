@@ -64,7 +64,7 @@ pub fn json_err_string(
 
 #[cfg(test)]
 pub(crate) mod test_wire {
-    //! v1 适配器的测试替身（`TypedToolAdapter` 已随 P4-4 处决）：typed Output
+    //! v1 适配器的测试替身（typed 适配壳已随 P4-4 处决）：typed Output
     //! → v1 wire 信封，让既有断言面保持 `ToolResult` 形状。
 
     use serde_json::Value;

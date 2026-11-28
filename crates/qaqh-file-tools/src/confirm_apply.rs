@@ -10,7 +10,7 @@
 //! - pending 一次性（apply 或 discard 都消费）；过期（30 分钟）或不存在 →
 //!   `PENDING_NOT_FOUND_OR_EXPIRED`。
 //!
-//! v4.9 P4-4：重放面直接走内层工具的 inherent `execute`（v1 `TypedToolAdapter`
+//! v4.9 P4-4：重放面直接走内层工具的 inherent `execute`（v1 typed 适配壳
 //! 已处决）；内层失败以精确 [`ToolExecutionError`] 上抛，不再压扁成 wire 信封。
 
 use schemars::JsonSchema;

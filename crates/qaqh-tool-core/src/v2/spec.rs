@@ -2,8 +2,8 @@
 //!
 //! 每个工具经 [`AsyncTool::spec`] 一处声明全部元数据（名称、领域分组、电报体
 //! 描述、`routing_hint`、权限、风险、并发能力、输出预算与超时），物理取代
-//! `tool_capabilities.rs` 硬编码表 / `display_projectors` 旁表 /
-//! `tool_side_fold.rs` 按名匹配 / `finalize_req` 硬编码统计这 5 张分散旁表。
+//! v4.9 之前的 5 张分散旁表（capabilities 硬编码表、展示投影旁表、
+//! 按名匹配的 fold 表、finalize 硬编码统计等，均已随 ADR-0049 P4-4 处决）。
 
 use std::future::Future;
 use std::pin::Pin;
