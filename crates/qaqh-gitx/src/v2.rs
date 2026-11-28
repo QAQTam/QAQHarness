@@ -43,9 +43,9 @@ use crate::tools::{
 
 // ── 能力常量（与 tool_capabilities 迁移表同型档；守卫测试防漂移）──────────
 //
-// 迁移表只覆盖 20 个核心词表工具，worktree 五件不在其中
-// （`builtin_capabilities(name)` 返回 `None`）：本地常量按表内 READ_ONLY /
-// MUTATING 档同型声明即 spec 侧真值，P4-4 删表后成为唯一事实源。守卫测试
+// 迁移表只覆盖 20 个核心词表工具，worktree 五件不在其中（v1 旧表对它们
+// 无条目）：本地常量按表内 READ_ONLY / MUTATING 档同型声明即 spec 侧真值，
+// P4-4 删表后成为唯一事实源。守卫测试
 // 对「表内条目」逐项断言相等，对表外条目钉住档位形状。
 
 /// 只读清单（worktree_list）：可并行、幂等、workspace 绑定（表内 READ_ONLY 同型）。
