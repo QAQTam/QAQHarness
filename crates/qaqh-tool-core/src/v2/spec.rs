@@ -22,6 +22,25 @@ use super::scope::{OpaqueBoundary, ResourceScope};
 /// 工具执行 Future：原生 `Pin<Box<dyn Future + Send>>`，零 `block_in_place`。
 pub type BoxToolFuture = Pin<Box<dyn Future<Output = Result<ToolArtifact, ToolFailure>> + Send>>;
 
+/// 把同步阻塞工具体隔离到 Tokio blocking 池执行，防止长耗时磁盘/子进程/阻塞宿主占死 async worker。
+pub fn spawn_blocking_tool<F>(work: F) -> BoxToolFuture
+where
+    F: FnOnce() -> Result<ToolArtifact, ToolFailure> + Send + 'static,
+{
+    Box::pin(async move {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(result) => result,
+            Err(join_error) => Err(ToolFailure::new(
+                ErrorStage::Execution,
+                ToolErrorCode::io_fault(),
+                ErrorDetail::IoFault {
+                    reason: format!("blocking tool worker join failed: {join_error}"),
+                },
+            )),
+        }
+    })
+}
+
 /// 领域分组（路由与审计归属；与权限类别正交）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolDomain {

@@ -191,6 +191,9 @@ pub struct McpServerCatalog {
 pub struct McpToolInfo {
     pub name: String,
     pub description: String,
+    /// 紧凑参数规则摘要（如 `"{query*: string, limit?: integer}"`）。
+    #[serde(default)]
+    pub params: Option<String>,
 }
 
 /// 封闭强类型事实枚举：工具产出的唯一事实源。
@@ -229,6 +232,9 @@ pub enum ToolArtifact {
         exit_code: Option<i32>,
         output: ContentRef2,
         exec_session_id: Option<String>,
+        /// 会话仍在后台运行（`ToolCallOutcome::Yielded`）。
+        #[serde(default)]
+        yielded: bool,
     },
     /// 子代理协作。
     SubagentOp {
@@ -236,6 +242,9 @@ pub enum ToolArtifact {
         session_id: String,
         name: Option<String>,
         summary: String,
+        /// `Spawned` 时携带任务原文，供 runtime 发出 `SubagentSpawned` effect。
+        #[serde(default)]
+        task_text: Option<String>,
     },
     /// 共享任务板。
     TaskBoardOp {
@@ -265,6 +274,9 @@ pub enum ToolArtifact {
     SkillListing {
         names: Vec<String>,
         resources: Vec<String>,
+        /// 模型可读的目录描述或技能资源正文行。
+        #[serde(default)]
+        entries: Vec<String>,
     },
     /// 可视化指令受理（visualize）。
     VisualizationAck { widget: String, message: String },
@@ -451,31 +463,59 @@ pub fn project_model(
             query,
             hits,
             total_matches,
-        } => ModelToolOutput {
-            text: format!(
+        } => {
+            let header = format!(
                 "[search {query}] {} hits{}",
                 hits.len(),
                 total_matches
                     .map(|t| format!(" / {t} total"))
                     .unwrap_or_default()
-            ),
-            external: None,
-            continuation: None,
-        },
+            );
+            let mut full = header;
+            for hit in hits {
+                full.push('\n');
+                match (hit.line, hit.excerpt.is_empty()) {
+                    (Some(line), false) => {
+                        full.push_str(&format!("{}:{line}: {}", hit.path, hit.excerpt));
+                    }
+                    (Some(line), true) => {
+                        full.push_str(&format!("{}:{line}", hit.path));
+                    }
+                    (None, false) => {
+                        full.push_str(&format!("{}: {}", hit.path, hit.excerpt));
+                    }
+                    (None, true) => {
+                        full.push_str(&hit.path);
+                    }
+                }
+            }
+            let (text, continuation) =
+                fold_text(&full, policy.model_chars, |offset_line| Continuation::ReadPath {
+                    path: "<search-hits>".to_string(),
+                    offset_line,
+                });
+            ModelToolOutput {
+                text,
+                external: None,
+                continuation,
+            }
+        }
         ToolArtifact::ExecOutput {
             exit_code,
             output,
             exec_session_id,
+            yielded,
         } => {
             let header = format!(
-                "[exec] exit={}{}",
+                "[exec] exit={}{}{}",
                 exit_code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "?".to_string()),
                 exec_session_id
                     .as_ref()
                     .map(|id| format!(" session={id}"))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                if *yielded { " (running)" } else { "" }
             );
             let (body, continuation) = match output {
                 ContentRef2::Inline { text } => fold_text(text, policy.model_chars, |_| {
@@ -495,6 +535,30 @@ pub fn project_model(
                 continuation,
             }
         }
+        ToolArtifact::WebDocument { url, content } => match content {
+            ContentRef2::Inline { text } => {
+                let full = if text.is_empty() {
+                    format!("[web] {url}")
+                } else {
+                    format!("[web] {url}\n{text}")
+                };
+                let (text, continuation) =
+                    fold_text(&full, policy.model_chars, |offset_line| Continuation::ReadPath {
+                        path: url.clone(),
+                        offset_line,
+                    });
+                ModelToolOutput {
+                    text,
+                    external: None,
+                    continuation,
+                }
+            }
+            ContentRef2::Blob { hash, len } => ModelToolOutput {
+                text: format!("[web] {url} externalized ({len} bytes); fetch by hash to read."),
+                external: Some(content.clone()),
+                continuation: Some(Continuation::FetchBlob { hash: *hash }),
+            },
+        },
         ToolArtifact::External {
             server,
             tool,
@@ -505,15 +569,23 @@ pub fn project_model(
             external: Some(payload.clone()),
             continuation: None,
         },
-        other => ModelToolOutput {
-            text: summary_line(other),
-            external: None,
-            continuation: None,
-        },
+        other => {
+            let full = summary_line(other);
+            let (text, continuation) =
+                fold_text(&full, policy.model_chars, |offset_line| Continuation::ReadPath {
+                    path: format!("<{}>", other.kind()),
+                    offset_line,
+                });
+            ModelToolOutput {
+                text,
+                external: None,
+                continuation,
+            }
+        }
     }
 }
 
-/// 非 Blob 域的模型面摘要行。
+/// 非 Blob 域的模型面文本渲染（保留模型决策所需完整事实，由 `project_model` 按预算折叠）。
 fn summary_line(artifact: &ToolArtifact) -> String {
     match artifact {
         ToolArtifact::SubagentOp {
@@ -521,6 +593,7 @@ fn summary_line(artifact: &ToolArtifact) -> String {
             session_id,
             name,
             summary,
+            ..
         } => format!(
             "[subagent {:?}] {}{}: {summary}",
             op,
@@ -547,21 +620,79 @@ fn summary_line(artifact: &ToolArtifact) -> String {
                 .unwrap_or_default()
         ),
         ToolArtifact::GoalState { status, summary } => format!("[goal {status}] {summary}"),
-        ToolArtifact::TodoSnapshot { items } => format!("[todos] {} items", items.len()),
+        ToolArtifact::TodoSnapshot { items } => {
+            let mut out = format!("[todos] {} items", items.len());
+            for item in items {
+                let marker = match item.status.as_str() {
+                    "pending" => "[ ]",
+                    "in_progress" => "[~]",
+                    "completed" => "[x]",
+                    "cancelled" => "[-]",
+                    _ => "[?]",
+                };
+                out.push_str(&format!("\n- {marker} {}", item.title));
+                if let Some(desc) = item.description.as_deref().filter(|d| !d.is_empty()) {
+                    out.push_str(&format!(" | {desc}"));
+                }
+            }
+            out
+        }
         ToolArtifact::AskCard {
             question_count,
             document_preview,
         } => format!("[ask {question_count}q] {document_preview}"),
-        ToolArtifact::WebDocument { url, .. } => format!("[web] {url} fetched"),
-        ToolArtifact::SkillListing { names, resources } => format!(
-            "[skills] {} skills / {} resources",
-            names.len(),
-            resources.len()
-        ),
+        ToolArtifact::SkillListing {
+            names,
+            resources,
+            entries,
+        } => {
+            if !entries.is_empty() {
+                entries.join("\n")
+            } else {
+                let mut out = format!(
+                    "[skills] {} skills / {} resources",
+                    names.len(),
+                    resources.len()
+                );
+                if !names.is_empty() {
+                    out.push_str(&format!("\nskills: {}", names.join(", ")));
+                }
+                if !resources.is_empty() {
+                    out.push_str(&format!("\nresources:\n{}", resources.join("\n")));
+                }
+                out
+            }
+        }
         ToolArtifact::VisualizationAck { widget, message } => {
             format!("[visualize {widget}] {message}")
         }
-        ToolArtifact::McpCatalog { servers } => format!("[mcp] {} servers", servers.len()),
+        ToolArtifact::McpCatalog { servers } => {
+            let mut out = format!("[mcp] {} servers", servers.len());
+            for server in servers {
+                out.push_str(&format!(
+                    "\n## {} ({} tools)",
+                    server.server,
+                    server.tools.len()
+                ));
+                for tool in &server.tools {
+                    let params = tool
+                        .params
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| format!(" {p}"))
+                        .unwrap_or_default();
+                    if tool.description.is_empty() {
+                        out.push_str(&format!("\n- {}/{}{}", server.server, tool.name, params));
+                    } else {
+                        out.push_str(&format!(
+                            "\n- {}/{}{}: {}",
+                            server.server, tool.name, params, tool.description
+                        ));
+                    }
+                }
+            }
+            out
+        }
         ToolArtifact::ControlAck { tool, message } => format!("[{tool}] {message}"),
         _ => artifact.kind().to_string(),
     }
@@ -685,12 +816,16 @@ pub enum V3ToolView {
         exit_code: Option<i32>,
         output: ContentRef2,
         exec_session_id: Option<String>,
+        #[serde(default)]
+        yielded: bool,
     },
     SubagentOp {
         op: SubagentOpKind,
         session_id: String,
         name: Option<String>,
         summary: String,
+        #[serde(default)]
+        task_text: Option<String>,
     },
     TaskBoardOp {
         op: TaskBoardOpKind,
@@ -721,6 +856,8 @@ pub enum V3ToolView {
     SkillListing {
         names: Vec<String>,
         resources: Vec<String>,
+        #[serde(default)]
+        entries: Vec<String>,
     },
     VisualizationAck {
         widget: String,
@@ -790,21 +927,25 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             exit_code,
             output,
             exec_session_id,
+            yielded,
         } => V3ToolView::ExecOutput {
             exit_code,
             output,
             exec_session_id,
+            yielded,
         },
         ToolArtifact::SubagentOp {
             op,
             session_id,
             name,
             summary,
+            task_text,
         } => V3ToolView::SubagentOp {
             op,
             session_id,
             name,
             summary,
+            task_text,
         },
         ToolArtifact::TaskBoardOp {
             op,
@@ -832,9 +973,14 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             document_preview,
         },
         ToolArtifact::WebDocument { url, content } => V3ToolView::WebDocument { url, content },
-        ToolArtifact::SkillListing { names, resources } => V3ToolView::SkillListing {
+        ToolArtifact::SkillListing {
             names,
             resources,
+            entries,
+        } => V3ToolView::SkillListing {
+            names,
+            resources,
+            entries,
         },
         ToolArtifact::VisualizationAck { widget, message } => {
             V3ToolView::VisualizationAck { widget, message }

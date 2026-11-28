@@ -211,7 +211,7 @@ impl ToolFailure {
         self
     }
 
-    /// 审计面完整文本（含内部链）。
+    /// **仅审计面可见**完整文本（含 `internal_cause_chain`）；严禁直返模型或 UI 面。
     pub fn audit_text(&self) -> String {
         let mut text = format!(
             "stage={:?} code={} retryable={} detail={:?}",
@@ -232,6 +232,20 @@ pub struct ModelToolFailure {
     pub retryable: bool,
     pub detail: ErrorDetail,
     pub recovery_hint: Option<String>,
+}
+
+impl ModelToolFailure {
+    /// 面向模型/前端的脱敏文本（物理不含 `internal_cause_chain`）。
+    pub fn model_text(&self) -> String {
+        let base = format!(
+            "stage={:?} code={} retryable={} detail={:?}",
+            self.stage, self.code, self.retryable, self.detail
+        );
+        match &self.recovery_hint {
+            Some(hint) if !hint.is_empty() => format!("{base}\nHint: {hint}"),
+            _ => base,
+        }
+    }
 }
 
 /// 三面分级投影：模型面。

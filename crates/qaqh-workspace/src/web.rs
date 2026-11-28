@@ -12,13 +12,11 @@
 //! 工具名必须是 canonical `search`：Responses 端点若保留该名，由 gate 的
 //! `search_function_alias` 出站改名（`qaqh-gate/src/responses_sdk.rs`）。
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::runtime::Handle;
 
 use crate::tool_api::{
     ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
@@ -44,83 +42,11 @@ pub struct WebFetchOutput {
 
 pub struct WebFetchTool;
 
-impl WebFetchTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法（同步桥路径；
-    /// v2 AsyncTool 的真异步实现不经此入口）。
-    #[allow(clippy::result_large_err)]
-    pub fn execute(
-        &self,
-        ctx: &ToolCallContext,
-        args: WebFetchArgs,
-    ) -> Result<WebFetchOutput, ToolExecutionError> {
-        let url = args.url.as_str();
-        if !url.starts_with("http") {
-            return Err(web_error(
-                ToolErrorKind::InvalidArguments,
-                "missing_url",
-                "web_fetch: 'url' (starting with http) is required; web search is handled by the model's built-in web_search tool",
-                Some("Pass a URL to fetch, or rely on the model's server-side web_search."),
-            ));
-        }
-        let content = match &ctx.official_web {
-            Some(backend) => fetch_official(ctx, backend, url, args.output.as_deref())?,
-            None => fetch_content(ctx, url, args.output.as_deref(), ctx.timeout.as_secs())?,
-        };
-        Ok(WebFetchOutput { content })
-    }
-}
-
 pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .expect("reqwest client must build")
-}
-
-fn run_async<T: Send + 'static>(
-    future: impl Future<Output = Result<T, ToolExecutionError>> + Send + 'static,
-) -> Result<T, ToolExecutionError> {
-    match Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| handle.block_on(future))
-        }
-        _ => {
-            let run = move || -> Result<T, ToolExecutionError> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|error| {
-                        web_fetch_payload_error(
-                            "fetch_error",
-                            format!("创建 HTTP runtime 失败: {error}"),
-                            "",
-                        )
-                    })?;
-                runtime.block_on(future)
-            };
-            if Handle::try_current().is_ok() {
-                std::thread::spawn(run).join().map_err(|_| {
-                    web_fetch_payload_error("fetch_error", "HTTP runtime 线程异常退出", "")
-                })?
-            } else {
-                run()
-            }
-        }
-    }
-}
-
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-fn fetch_content(
-    ctx: &ToolCallContext,
-    url: &str,
-    output: Option<&str>,
-    timeout_secs: u64,
-) -> Result<String, ToolExecutionError> {
-    let client = http_agent(timeout_secs);
-    // v1 同步面经 run_async 桥进 async 核心；v2 AsyncTool 直接 await 同一
-    // `fetch_readable`——block_in_place 与临时 runtime 只属于 v1 桥。
-    let readable = run_async(fetch_readable(client, url.to_owned()))?;
-    Ok(persist_output(ctx, output, readable))
 }
 
 /// HTTP 抓取核心（真 async；512 KiB 上限 + HTML→text）。
@@ -491,22 +417,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn official_fetch_skips_the_network_and_still_persists_output() {
+    #[tokio::test]
+    async fn official_fetch_skips_the_network_and_still_persists_output() {
+        use qaqh_tool_core::v2::{AsyncTool, ContentRef2, ToolArtifact};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let backend = std::sync::Arc::new(StubBackend::default());
-        let ctx = ctx_with_official(dir.path(), backend);
+        let ctx = std::sync::Arc::new(ctx_with_official(dir.path(), backend));
 
-        let out = WebFetchTool
-            .execute(
-                &ctx,
+        let artifact = WebFetchTool
+            .run(
+                ctx,
                 WebFetchArgs {
                     url: "https://example.test/a".to_string(),
                     output: Some("page.md".to_string()),
                 },
             )
+            .await
             .expect("official fetch");
-        let content = out.content;
+        let ToolArtifact::WebDocument {
+            content: ContentRef2::Inline { text: content },
+            ..
+        } = artifact
+        else {
+            panic!("WebDocument expected");
+        };
 
         assert!(content.starts_with("[saved to page.md]"), "{content}");
         assert!(content.contains("# Stub Title"), "{content}");
@@ -602,25 +537,23 @@ mod tests {
         assert!(text.contains("No results"), "{text}");
     }
 
-    #[test]
-    fn missing_url_preserves_legacy_code_and_hint() {
+    #[tokio::test]
+    async fn missing_url_preserves_legacy_code_and_hint() {
+        use qaqh_tool_core::v2::{AsyncTool, ErrorStage};
+
         let dir = tempfile::tempdir().expect("tempdir");
-        let error = WebFetchTool
-            .execute(
-                &ctx(dir.path()),
+        let failure = WebFetchTool
+            .run(
+                std::sync::Arc::new(ctx(dir.path())),
                 WebFetchArgs {
                     url: String::new(),
                     output: None,
                 },
             )
+            .await
             .expect_err("missing url");
-        match error {
-            ToolExecutionError::Recoverable(error) => {
-                assert_eq!(error.code.as_str(), "missing_url");
-                assert!(error.hint.is_some());
-            }
-            ToolExecutionError::Fatal(error) => panic!("unexpected fatal: {}", error.code),
-        }
+        assert_eq!(failure.stage, ErrorStage::ArgsDecode);
+        assert!(failure.recovery_hint.is_some());
     }
 
     #[test]
@@ -665,28 +598,39 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fetch_content_inside_spawn_blocking_does_not_panic() {
+    #[tokio::test]
+    async fn web_fetch_async_fetches_and_persists_without_block_in_place() {
+        use qaqh_tool_core::v2::{AsyncTool, ContentRef2, ToolArtifact};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let (url, server) = spawn_web_server("text/plain", b"hello from web".to_vec(), true);
-        let root = dir.path().to_path_buf();
-        let request_url = url.clone();
-        let content = tokio::task::spawn_blocking(move || {
-            let context = ctx(&root);
-            fetch_content(&context, &request_url, None, 2)
-        })
-        .await
-        .expect("spawn_blocking join")
-        .expect("fetch content");
-        assert_eq!(content, "hello from web");
+        let artifact = WebFetchTool
+            .run(
+                std::sync::Arc::new(ctx(dir.path())),
+                WebFetchArgs {
+                    url,
+                    output: None,
+                },
+            )
+            .await
+            .expect("web_fetch run");
+        let ToolArtifact::WebDocument {
+            content: ContentRef2::Inline { text },
+            ..
+        } = artifact
+        else {
+            panic!("WebDocument expected");
+        };
+        assert_eq!(text, "hello from web");
         server.join().expect("server join");
     }
 
-    #[test]
-    fn fetch_content_rejects_body_over_limit() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    #[tokio::test]
+    async fn web_fetch_rejects_body_over_limit() {
         let (url, _server) = spawn_web_server("text/plain", vec![b'x'; 512 * 1024 + 1], false);
-        let error = fetch_content(&ctx(dir.path()), &url, None, 2).expect_err("body limit");
+        let error = fetch_readable(http_agent(2), url)
+            .await
+            .expect_err("body limit");
         match error {
             ToolExecutionError::Recoverable(error) => {
                 assert_eq!(error.code.as_str(), "response_too_large");
