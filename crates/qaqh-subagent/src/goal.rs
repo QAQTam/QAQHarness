@@ -13,10 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_ringing_contract::state::{GoalStatus, GoalView};
-use qaqh_tool_core::tool_api::{
-    ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode, ToolErrorKind,
-    ToolExecutionError, ToolMeta, ToolProjection, TypedTool,
-};
+use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use qaqh_workspace::{ToolManager, ToolRisk};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -75,39 +72,6 @@ impl GoalToolOutput {
     }
 }
 
-impl ToolProjection for GoalToolOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: serde_json::to_string(self).unwrap_or_default(),
-        }]
-    }
-
-    fn display(&self, _args: &serde_json::Value) -> ToolDisplay {
-        let summary = match &self.goal {
-            Some(goal) => format!(
-                "goal {:?} — {} (tokens {}{})",
-                goal.status,
-                goal.objective,
-                goal.tokens_used,
-                goal.token_budget
-                    .map(|b| format!("/{b}"))
-                    .unwrap_or_default()
-            ),
-            None => "no goal".to_string(),
-        };
-        ToolDisplay::new(
-            qaqh_tool_core::tool_api::ToolHeader::Other {
-                label: "goal".to_string(),
-            },
-            qaqh_tool_core::tool_api::ToolBody::Text {
-                text: summary.clone(),
-                truncated: false,
-            },
-        )
-        .with_summary(summary)
-    }
-}
-
 // ── Args ────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -162,25 +126,14 @@ fn goal_error(
     ToolExecutionError::Recoverable(error)
 }
 
-impl TypedTool for CreateGoalTool {
-    type Args = CreateGoalArgs;
-    type Output = GoalToolOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "create_goal",
-            "Create a goal only when explicitly requested by the user or system/developer instructions; do not infer goals from ordinary tasks. Set token_budget only when an explicit token budget is requested. Fails if an unfinished goal exists; use update_goal only for status.",
-            qaqh_workspace::permission::ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(10),
-        )
-    }
-
-    fn run(
+impl CreateGoalTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: CreateGoalArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<GoalToolOutput, ToolExecutionError> {
         let objective = args.objective.trim().to_string();
         if objective.is_empty() {
             return Err(goal_error(
@@ -203,25 +156,15 @@ impl TypedTool for CreateGoalTool {
     }
 }
 
-impl TypedTool for UpdateGoalTool {
-    type Args = UpdateGoalArgs;
-    type Output = GoalToolOutput;
 
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "update_goal",
-            "Update the existing goal's status. Set `complete` only when the objective has actually been achieved and no required work remains. Set `blocked` only when the same blocking condition has repeated for at least three consecutive goal turns and you cannot make meaningful progress without user input or an external-state change; never merely because work is hard, slow, or uncertain. Set `paused` only at the user's explicit request, never on your own initiative. You cannot resume, budget-limit, or usage-limit a goal; those are controlled by the user or system. Do not mark complete merely because the budget is nearly exhausted. When marking a budgeted goal complete, report the final token usage from the tool result to the user.",
-            qaqh_workspace::permission::ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(10),
-        )
-    }
-
-    fn run(
+impl UpdateGoalTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
         args: UpdateGoalArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+    ) -> Result<GoalToolOutput, ToolExecutionError> {
         let status = match args.status {
             UpdateGoalStatus::Complete => GoalStatus::Complete,
             UpdateGoalStatus::Blocked => GoalStatus::Blocked,
@@ -244,25 +187,15 @@ impl TypedTool for UpdateGoalTool {
     }
 }
 
-impl TypedTool for GetGoalTool {
-    type Args = GetGoalArgs;
-    type Output = GoalToolOutput;
 
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "get_goal",
-            "Get the current goal for this session, including status, budgets, token and elapsed-time usage, and remaining token budget.",
-            qaqh_workspace::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(10),
-        )
-    }
-
-    fn run(
+impl GetGoalTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        _args: GetGoalArgs,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: GetGoalArgs,
+    ) -> Result<GoalToolOutput, ToolExecutionError> {
         let goal = self.host.get_goal(&ctx.session_id).map_err(|error| {
             goal_error(
                 "goal_read_failed",
@@ -274,29 +207,12 @@ impl TypedTool for GetGoalTool {
     }
 }
 
-/// 注册器:经 `SpawnInput.tool_registrars` 进入根会话(ADR-0015)。
-pub fn register(mgr: &mut ToolManager, host: Arc<dyn GoalHost>) {
-    mgr.register_typed(CreateGoalTool { host: Arc::clone(&host) });
-    mgr.register_typed(UpdateGoalTool { host: Arc::clone(&host) });
-    mgr.register_typed(GetGoalTool { host });
-}
+
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 工具面注册冒烟:三件套都在执行面,名字钉住(模型按名调用)。
-    #[test]
-    fn register_exposes_the_goal_tool_triplet() {
-        let mut manager = ToolManager::new();
-        register(&mut manager, Arc::new(StubGoalHost));
-        for name in ["create_goal", "update_goal", "get_goal"] {
-            assert!(
-                manager.builtin(name).is_some(),
-                "{name} must be on the typed execution surface"
-            );
-        }
-    }
 
     struct StubGoalHost;
     impl GoalHost for StubGoalHost {

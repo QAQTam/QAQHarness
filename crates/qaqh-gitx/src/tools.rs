@@ -379,6 +379,7 @@ impl WorktreeListTool {
             result: list_worktrees(&source)?,
         })
     }
+}
 
 
 /// 建 worktree（attach 语义：会话级绑定，不是模型的选择而是显式动作）。
@@ -408,6 +409,7 @@ impl WorktreeCreateTool {
             )?,
         })
     }
+}
 
 
 /// 绑定当前会话到 managed worktree（会话级属性，registry CAS 唯一仲裁点）。
@@ -429,6 +431,7 @@ impl WorktreeBindTool {
             binding: bind_worktree(&source, &args.worktree_id, &ctx.session_id)?,
         })
     }
+}
 
 
 /// 释放当前会话的绑定（幂等）。
@@ -450,6 +453,7 @@ impl WorktreeUnbindTool {
             result: unbind_worktree(&source, &ctx.session_id)?,
         })
     }
+}
 
 
 /// 删除 managed worktree（owner 校验 + dirty 保护）。
@@ -471,7 +475,7 @@ impl WorktreeRemoveTool {
             result: remove_worktree(&source, &args.worktree_id, args.force, Some(&ctx.session_id))?,
         })
     }
-
+}
 
 #[cfg(test)]
 mod tests {

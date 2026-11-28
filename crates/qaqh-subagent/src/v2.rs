@@ -6,7 +6,7 @@
 //! 逐字沿用 `session_agent::prompt.rs` Layer 2 路由表）、`resources()` 恒
 //! [`ResourceScope::None`]（会话图/任务板/目标状态均为纯会话内存操作，无
 //! 路径边界；写类风险由 `spec.risk = Administrative/Write` 承担调度串行）、
-//! `run()` 全限定复用 v1 [`TypedTool::run`] 业务逻辑并把输出收敛为封闭
+//! `run()` 复用 inherent `execute` 业务逻辑并把输出收敛为封闭
 //! [`ToolArtifact`]（失败经 `to_v2_failure` 桥映射）。
 //!
 //! P4-4 删除 v1 trait 后，本文件成为子代理面的唯一实现面。
@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_tool_core::permission::ToolCategory;
-use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool};
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::artifact::{SubagentOpKind, TaskBoardOpKind};
 use qaqh_tool_core::v2::{
     AsyncTool, BoxToolFuture, ErasedAsyncTool, ResourceScope, ToolArtifact, ToolDomain, ToolSpec,
@@ -83,13 +83,10 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：v1 `ToolExecutionError` → 冻结 [`ToolFailure`]。
-fn run_v1<T: TypedTool>(
-    tool: &T,
-    ctx: &Arc<ToolCallContext>,
-    args: T::Args,
-) -> Result<T::Output, qaqh_tool_core::v2::ToolFailure> {
-    TypedTool::run(tool, ctx, args).map_err(|error: ToolExecutionError| error.to_v2_failure())
+/// v2 失败桥：inherent 执行的 [`ToolExecutionError`] → 冻结
+/// [`qaqh_tool_core::v2::ToolFailure`]。
+fn to_failure(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
+    error.to_v2_failure()
 }
 
 /// snake_case 序列化（summary 用的状态词：`active`/`completed`/...）。
@@ -182,7 +179,7 @@ fn spawn_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: SpawnSubagentArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(ctx, args).map_err(to_failure)?;
     Ok(ToolArtifact::SubagentOp {
         op: SubagentOpKind::Spawned,
         session_id: output.session_id.clone(),
@@ -214,7 +211,7 @@ impl AsyncTool for SendMessageTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::SubagentOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
                 op: SubagentOpKind::Messaged,
                 session_id: output.recipient.clone(),
                 name: None,
@@ -265,7 +262,7 @@ fn wait_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: WaitAgentArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(ctx, args).map_err(to_failure)?;
     let session_id = output
         .agents
         .iter()
@@ -332,7 +329,7 @@ fn list_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: ListAgentsArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(ctx, args).map_err(to_failure)?;
     let detail = output
         .agents
         .iter()
@@ -381,7 +378,7 @@ impl AsyncTool for InterruptAgentTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::SubagentOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
                 op: SubagentOpKind::Interrupted,
                 session_id: output.recipient.clone(),
                 name: None,
@@ -414,7 +411,7 @@ impl AsyncTool for TaskCreateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::TaskBoardOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Created,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
@@ -446,7 +443,7 @@ impl AsyncTool for TaskClaimTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::TaskBoardOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Claimed,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
@@ -478,7 +475,7 @@ impl AsyncTool for TaskUpdateTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::TaskBoardOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Updated,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
@@ -510,7 +507,7 @@ impl AsyncTool for TaskCloseTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::TaskBoardOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::TaskBoardOp {
                 op: TaskBoardOpKind::Closed,
                 task_id: output.task.task_id.clone(),
                 summary: task_summary(&output.task),
@@ -554,7 +551,7 @@ fn task_list_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: TaskListArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(ctx, args).map_err(to_failure)?;
     let rows = output
         .tasks
         .iter()
@@ -599,7 +596,7 @@ impl AsyncTool for CreateGoalTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(goal_artifact);
+        let result = self.execute(&ctx, args).map_err(to_failure).map(goal_artifact);
         Box::pin(std::future::ready(result))
     }
 }
@@ -628,7 +625,7 @@ impl AsyncTool for UpdateGoalTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(goal_artifact);
+        let result = self.execute(&ctx, args).map_err(to_failure).map(goal_artifact);
         Box::pin(std::future::ready(result))
     }
 }
@@ -654,7 +651,7 @@ impl AsyncTool for GetGoalTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(goal_artifact);
+        let result = self.execute(&ctx, args).map_err(to_failure).map(goal_artifact);
         Box::pin(std::future::ready(result))
     }
 }
@@ -1083,7 +1080,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -1155,14 +1151,9 @@ mod tests {
     // ── 2. 能力守卫：13 工具均不在迁移表内 → 保守默认档 ──────────────────
 
     #[test]
-    fn capability_guard_off_table_and_conservative_default() {
-        for (name, ..) in THIRTEEN {
-            assert_eq!(
-                qaqh_tool_core::tool_capabilities::builtin_capabilities(name),
-                None,
-                "{name} must stay off the capabilities migration table (fallback = conservative default)"
-            );
-        }
+    fn capability_guard_conservative_default() {
+        // v4.9 P4-4：迁移表已处决——能力声明单源在各 spec 上，本守卫只锁
+        // 「子代理面保持保守默认档」（串行、非幂等）。
         let tools = tools_under_test();
         for tool in &tools {
             let spec = tool.spec();
