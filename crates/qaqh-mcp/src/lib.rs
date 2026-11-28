@@ -18,6 +18,7 @@
 pub mod bridge;
 pub mod connection;
 pub mod error;
+pub mod gateway;
 pub mod manager;
 pub mod projection;
 pub mod resources;
@@ -37,6 +38,10 @@ pub use connection::{
     ServerConnection,
 };
 pub use error::{McpError, McpErrorKind};
+pub use gateway::{
+    GwCallOutcome, GwToolInfo, GatewayTransport, McpCallArgs, McpCallTool, McpListArgs,
+    McpListTool, ManagerTransport, MCP_CALL_TOOL, MCP_LIST_TOOL, default_blob_store,
+};
 pub use manager::McpManager;
 pub use resources::resource_env_block;
 pub use sanitize::redact_secrets;
