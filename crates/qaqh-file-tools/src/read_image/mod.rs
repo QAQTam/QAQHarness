@@ -28,10 +28,7 @@ use serde_json::{Value, json};
 
 use crate::ToolRisk;
 use crate::file_mutate::{mutation_error, resolve_mutation_path};
-use crate::tool_api::{
-    PathOp, ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolExecutionError,
-    ToolHeader, ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
 
 /// Raw byte cap before decoding (~20 MB).
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -185,58 +182,16 @@ impl ReadImageOutput {
     }
 }
 
-impl ToolProjection for ReadImageOutput {
-    fn images(&self) -> Vec<qaqh_types::ToolImage> {
-        self.image.clone().into_iter().collect()
-    }
-
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        let header = args
-            .get("path")
-            .or_else(|| args.get("file_path"))
-            .and_then(Value::as_str)
-            .filter(|path| !path.is_empty())
-            .map(|path| ToolHeader::Path {
-                path: path.to_string(),
-                op: PathOp::Read,
-            })
-            .unwrap_or(ToolHeader::Other {
-                label: "read_image".to_string(),
-            });
-        let (text, truncated) = crate::tool_api::display::clamp_display_body(&self.model_text);
-        ToolDisplay::new(header, ToolBody::Text { text, truncated })
-            .with_summary(self.summary_text())
-    }
-}
-
 pub struct ReadImageTool;
 
-impl TypedTool for ReadImageTool {
-    type Args = ReadImageArgs;
-    type Output = ReadImageOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "read_image",
-            "Load image into visual context. Provide exactly one source: path for a file, or image_index for an uploaded image. Do not supply both. Auto downscale if oversized.",
-            crate::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl ReadImageTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: ReadImageArgs,
+    ) -> Result<ReadImageOutput, ToolExecutionError> {
         if args.image_index.is_some() == args.path.is_some()
             || args
                 .path
@@ -322,6 +277,8 @@ impl TypedTool for ReadImageTool {
             image: Some(qaqh_types::ToolImage { mime_type, data }),
         })
     }
+
+
 }
 
 #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
@@ -369,21 +326,16 @@ fn read_image_file(
     Ok((bytes, full.display().to_string()))
 }
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped) {
-    mgr.register_typed_tool(ReadImageTool);
-}
-
 /// Compatibility entry retained for existing in-process tests.
 #[cfg(test)]
 pub(super) fn handle_read_image(args: serde_json::Value) -> crate::ToolResult {
-    use crate::file_mutate::test_tool_context;
-    use crate::tool_api::{ErasedTool, TypedToolAdapter};
-
-    let call_ctx = test_tool_context("read-image-compat", Duration::from_secs(30));
-    TypedToolAdapter::new(ReadImageTool)
-        .execute(call_ctx, args)
-        .unwrap_or_else(|fatal| panic!("read_image tool fatal: {}", fatal.message))
-        .to_tool_result()
+    let call_ctx = crate::file_mutate::test_tool_context("read-image-compat", Duration::from_secs(30));
+    let typed: ReadImageArgs =
+        serde_json::from_value(args).expect("read_image args decode");
+    crate::support::test_wire::wire_of(
+        || ReadImageTool.execute(&call_ctx, typed),
+        |_| "image read".to_string(),
+    )
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -501,13 +453,6 @@ mod tests {
 
     #[test]
     fn typed_read_image_projects_attachment_without_base64_in_model_text() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        register(&mut manager);
-        assert!(
-            manager.contains("read_image"),
-            "read_image must be on the typed execution surface"
-        );
-
         let output = ReadImageOutput {
             status: "ok".to_string(),
             source: "upload #0".to_string(),
@@ -521,16 +466,11 @@ mod tests {
                 data: "AAAA".to_string(),
             }),
         };
-        let images = output.images();
+        let images = output.image.iter().cloned().collect::<Vec<_>>();
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].data, "AAAA");
-        let blocks = output.model_blocks();
-        let model_text = match &blocks[0] {
-            ToolContentBlock::Text { text } => text,
-            other => panic!("unexpected read_image model block: {other:?}"),
-        };
-        assert!(!model_text.contains("AAAA"));
-        assert!(model_text.contains("attached"));
+        assert!(!output.model_text.contains("AAAA"));
+        assert!(output.model_text.contains("attached"));
     }
 
     #[test]

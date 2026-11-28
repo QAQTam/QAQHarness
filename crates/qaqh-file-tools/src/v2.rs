@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_tool_core::permission::ToolCategory;
-use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool};
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::artifact::{FileOp, SearchHit};
 use qaqh_tool_core::v2::{
     AsyncTool, BoxToolFuture, ContentRef2, ErasedAsyncTool, ResourceAccess, ResourceScope,
@@ -92,13 +92,9 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：v1 `ToolExecutionError` → 冻结 [`ToolFailure`]。
-fn run_v1<T: TypedTool>(
-    tool: &T,
-    ctx: &Arc<ToolCallContext>,
-    args: T::Args,
-) -> Result<T::Output, qaqh_tool_core::v2::ToolFailure> {
-    TypedTool::run(tool, ctx, args).map_err(|error: ToolExecutionError| error.to_v2_failure())
+/// v2 失败桥：inherent `execute` 的 v1 错误 → 冻结 [`ToolFailure`]。
+fn to_failure(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
+    error.to_v2_failure()
 }
 
 // ── read ────────────────────────────────────────────────────────────────
@@ -158,7 +154,7 @@ fn read_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: crate::file_query::ReadArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(&ctx, args).map_err(to_failure)?;
     let path = if output.files.len() == 1 {
         output.files[0].path.clone()
     } else {
@@ -207,7 +203,7 @@ impl AsyncTool for GlobTool {
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let query = args.pattern.clone();
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::SearchHits {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
                 query,
                 hits: output
                     .matches
@@ -248,7 +244,7 @@ impl AsyncTool for GrepTool {
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let query = args.pattern.clone();
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::SearchHits {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
                 query,
                 hits: output
                     .matches
@@ -290,7 +286,7 @@ impl AsyncTool for EditTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::FileMutation {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
                 path: output.path.clone(),
                 op: FileOp::Updated,
                 lines_added: output.lines_added as u64,
@@ -342,7 +338,7 @@ fn write_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: crate::file_mutate::WriteArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(&ctx, args).map_err(to_failure)?;
     let op = if output.dry_run {
         FileOp::Preview
     } else if output.created {
@@ -391,7 +387,7 @@ impl AsyncTool for DeleteTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::FileMutation {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
                 path: output.path.clone(),
                 op: FileOp::Deleted,
                 lines_added: 0,
@@ -473,7 +469,7 @@ fn patch_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: crate::apply_patch::ApplyPatchArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(&ctx, args).map_err(to_failure)?;
     let path = if output.touched.len() == 1 {
         output.touched[0].clone()
     } else {
@@ -529,7 +525,7 @@ impl AsyncTool for CopyRangeTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::FileMutation {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::FileMutation {
                 path: output.target_path.clone(),
                 op: FileOp::RangeCopy,
                 lines_added: output.lines_added as u64,
@@ -582,7 +578,7 @@ fn confirm_apply_artifact_of(
     ctx: &Arc<ToolCallContext>,
     args: crate::confirm_apply::ConfirmApplyArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = run_v1(tool, ctx, args)?;
+    let output = tool.execute(&ctx, args).map_err(to_failure)?;
     if !output.applied {
         return Ok(ToolArtifact::ControlAck {
             tool: "confirm_apply".to_string(),
@@ -650,7 +646,7 @@ impl AsyncTool for ReadImageTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::ImageArtifact {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::ImageArtifact {
                 source: output.source.clone(),
                 mime: output
                     .image
@@ -723,7 +719,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(10),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -757,12 +752,6 @@ mod tests {
         for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
             erased_args(tool, &name);
-            // 能力档与 v1 迁移表逐项一致（P4-4 删表后本守卫随之退役）。
-            assert_eq!(
-                Some(tool.spec().capabilities.clone()),
-                qaqh_tool_core::tool_capabilities::builtin_capabilities(&name),
-                "{name} capability drift vs tool_capabilities table"
-            );
         }
     }
 

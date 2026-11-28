@@ -21,11 +21,8 @@ use serde_json::{Value, json};
 
 use crate::ToolRisk;
 use crate::apply_patch_engine::EngineError;
-use crate::file_mutate::{mutation_display, mutation_error};
-use crate::tool_api::{
-    ToolCallContext, ToolContentBlock, ToolDisplay, ToolExecutionError, ToolMeta, ToolProjection,
-    TypedTool,
-};
+use crate::file_mutate::mutation_error;
+use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -72,10 +69,10 @@ pub struct ApplyPatchOutput {
     pub pending_id: Option<String>,
     #[serde(skip)]
     #[schemars(skip)]
-    model_text: String,
+    pub(crate) model_text: String,
     #[serde(skip)]
     #[schemars(skip)]
-    first_path: Option<String>,
+    pub(crate) first_path: Option<String>,
     /// 展示面 unified diff（逐文件拼接的裸 unified 文本）。
     ///
     /// 与 `WriteOutput.diff` / `edit` 的 diff 同一出口：只供 timeline 与前端
@@ -85,49 +82,6 @@ pub struct ApplyPatchOutput {
     #[serde(skip)]
     #[schemars(skip)]
     diff: Option<String>,
-    /// 逐文件行差，与 `insertions`/`deletions` 同一次计算、同一口径。
-    #[serde(skip)]
-    #[schemars(skip)]
-    display_files: Vec<crate::tool_api::ToolDisplayFile>,
-}
-
-impl ToolProjection for ApplyPatchOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        let _ = args;
-        let summary = match self.first_path.as_deref() {
-            Some(path) if !path.is_empty() => crate::file_mutate::mutation_change_summary(
-                path,
-                self.insertions as u32,
-                self.deletions as u32,
-            ),
-            _ => format!(
-                "{} file(s) · +{} -{}",
-                self.files, self.insertions, self.deletions
-            ),
-        };
-        let display = mutation_display(
-            self.first_path.as_deref(),
-            "",
-            crate::tool_api::PathOp::Patch,
-            "apply_patch",
-            Some(summary),
-            &self.model_text,
-            self.diff.clone(),
-        )
-        .with_files(self.display_files.clone());
-        // 预览没有落盘：不出行差，于是终态也不出 code_delta——统计只说真发生过的改动。
-        if self.dry_run {
-            display
-        } else {
-            display.with_lines(self.insertions as u32, self.deletions as u32)
-        }
-    }
 }
 
 pub struct ApplyPatchTool {
@@ -135,39 +89,14 @@ pub struct ApplyPatchTool {
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for ApplyPatchTool {
-    type Args = ApplyPatchArgs;
-    type Output = ApplyPatchOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "apply_patch",
-            DESCRIPTION,
-            crate::permission::ToolCategory::Write,
-            ToolRisk::Write,
-            Duration::from_secs(60),
-        )
-        .with_native_text(
-            crate::tool_api::NativeTextRepresentation::text_tool(
-                "input",
-                json!({"dry_run": false}),
-                "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON. Matching takes the FIRST hit; disambiguate repeated context with extra lines or '@@ <context line>'. Partial multi-file application is possible; do not blindly resend the whole patch.",
-                true,
-                false,
-            )
-            .with_preview(
-                "Preview a Codex-format patch without writing. Send a JSON object with patch text; returns a pending_id for confirm_apply. Matching takes the FIRST hit; disambiguate repeated context. Confirm revalidates against current files.",
-                crate::tool_api::schema::schema_of::<ApplyPatchPreviewArgs>(),
-            ),
-        )
-    }
-
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-    fn run(
+impl ApplyPatchTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: ApplyPatchArgs,
+    ) -> Result<ApplyPatchOutput, ToolExecutionError> {
         use crate::apply_patch_engine::{apply_patch_engine, dry_run_patch_engine};
 
         if args.input.is_empty() {
@@ -205,7 +134,6 @@ impl TypedTool for ApplyPatchTool {
         let mut deletions = 0usize;
         // 逐文件行差与终态合计同一次计算、同一口径（盘上真 diff）。旧写法拿
         // `patch_stats` 从补丁文本反推第二套数字，那个数与引擎真正写出的内容可以不等。
-        let mut display_files: Vec<crate::tool_api::ToolDisplayFile> = Vec::new();
         // 展示面：把每个 delta 的 unified diff 拼成一段**裸** unified 文本
         // （`--- `/`+++ `/`@@`，不带 `diff --git` 头——与 `file_shared::unified_diff`
         // 同源，前端 `parseUnifiedDiff` 正是按这个形状切文件边界）。
@@ -230,12 +158,6 @@ impl TypedTool for ApplyPatchTool {
             };
             insertions += added;
             deletions += removed;
-            display_files.push(crate::tool_api::ToolDisplayFile {
-                path: delta.path.clone(),
-                op: operation.to_string(),
-                lines_added: u32::try_from(added).ok(),
-                lines_removed: u32::try_from(removed).ok(),
-            });
             // 统一 LF 视图再算 diff：盘上 CRLF 文件不该让整段变成「全删全加」。
             let (before, _) =
                 crate::file_shared::normalize_newlines(delta.old.as_deref().unwrap_or(""));
@@ -321,7 +243,6 @@ impl TypedTool for ApplyPatchTool {
             files,
             insertions,
             deletions,
-            display_files,
             added: outcome.affected.added,
             modified: outcome.affected.modified,
             deleted: outcome.affected.deleted,
@@ -388,12 +309,6 @@ fn error_code_and_hint(error: &EngineError) -> (&'static str, String) {
 pub(crate) const DESCRIPTION: &str = "Apply a Codex-format patch ('*** Begin Patch' ... '*** End Patch'; '*** Update File:' [optional '*** Move to:'] / '*** Add File:' / '*** Delete File:', optional '*** End of File'; lines prefixed ' '/'+'/'-'). \
      Put paths in headers (use absolute paths outside workspace). Atomic pre-check (zero writes on no_match). Matching takes the FIRST hit; disambiguate with extra context or '@@ <context line>'. dry_run previews.";
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(ApplyPatchTool {
-        files: files.clone(),
-    });
-}
-
 /// Compatibility entry retained for existing in-process tests.
 ///
 /// Production registration uses [`ApplyPatchTool`] directly; this bridge keeps
@@ -404,39 +319,32 @@ pub(super) fn exec_apply_patch_in_ws(
     workspace: &str,
     args: &Value,
 ) -> crate::ToolResult {
-    use crate::file_mutate::test_tool_context_in;
-    use crate::tool_api::{ErasedTool, TypedToolAdapter};
-
-    if args
-        .get("input")
-        .or_else(|| args.get("patch"))
-        .and_then(Value::as_str)
-        .filter(|patch| !patch.is_empty())
-        .is_none()
-    {
-        return crate::ToolResult::error(
-            json!({
-                "timeis": crate::now_utc8(),
-                "status": "error",
-                "code": "parse_error",
-                "message": "apply_patch: missing 'patch'",
-                "hint": "Provide a Codex-format patch: '*** Begin Patch' ... '*** End Patch' (see the tool description for the format).",
-            })
-            .to_string(),
-        );
-    }
-    let ctx = test_tool_context_in(workspace, "apply-patch-compat", Duration::from_secs(60));
-    TypedToolAdapter::new(ApplyPatchTool {
-        files: files.clone(),
-    })
-    .execute(ctx, args.clone())
-    .unwrap_or_else(|fatal| panic!("apply_patch tool fatal: {}", fatal.message))
-    .to_tool_result()
+    let ctx = crate::file_mutate::test_tool_context_in(
+        workspace,
+        "apply-patch-compat",
+        Duration::from_secs(60),
+    );
+    let typed: ApplyPatchArgs =
+        serde_json::from_value(args.clone()).expect("apply_patch args decode");
+    crate::support::test_wire::wire_of(
+        || ApplyPatchTool { files: files.clone() }.execute(&ctx, typed),
+        |out| out.model_text.clone(),
+    )
 }
+
 
 // ─────────────────────────────────────────────────────────────
 // Tests
 // ─────────────────────────────────────────────────────────────
+
+    #[cfg(test)]
+    fn apply_result_in(workspace: &str, patch: &str, dry_run: bool) -> crate::ToolResult {
+        let mut args = serde_json::json!({ "patch": patch });
+        if dry_run {
+            args["dry_run"] = serde_json::json!(true);
+        }
+        exec_apply_patch_in_ws(&crate::FileRuntime::default(), workspace, &args)
+    }
 
 #[cfg(test)]
 mod tests {
@@ -751,26 +659,6 @@ mod tests {
         );
     }
 
-    // ── T-3-3 / BUG-2026-09-16-11：描述里补「上下文充分性」警示 ──
-
-    #[test]
-    fn tool_description_warns_about_ambiguous_context() {
-        let mut mgr = crate::tool_api::DescriptorRegistry::default();
-        register(&mut mgr, &crate::FileRuntime::default());
-        let desc = mgr
-            .get("apply_patch")
-            .expect("apply_patch registered")
-            .description
-            .as_str();
-        assert!(
-            desc.contains("FIRST hit"),
-            "description must warn that the first match wins: {desc}"
-        );
-        assert!(
-            desc.contains("@@ <context line>"),
-            "description must tell the model to anchor with @@: {desc}"
-        );
-    }
 
     #[test]
     fn success_receipt_matches_codex_shape() {
@@ -791,64 +679,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn typed_apply_patch_registration_and_display_are_same_source() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        let files = crate::FileRuntime::default();
-        register(&mut manager, &files);
-        assert!(
-            manager.contains("apply_patch"),
-            "apply_patch must be on the typed execution surface"
-        );
-
-        let (_dir, workspace) = repo_with_commit(&[("a.txt", "old\n")]);
-        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch\n";
-        let result = exec_apply_patch_in_ws(
-            &files,
-            &workspace,
-            &serde_json::json!({"patch": patch}),
-        );
-        assert!(result.is_success(), "{}", result.model_text());
-        assert_eq!(result.data["files"], serde_json::json!(1));
-        let display = result.display().expect("typed display");
-        let display_text = match &display.body {
-            Some(qaqh_types::ToolResultDisplayBody::Text { text, .. }) => text,
-            other => panic!("unexpected apply_patch display body: {other:?}"),
-        };
-        assert_eq!(display_text, result.model_text());
-        assert_eq!(
-            (display.lines_added, display.lines_removed),
-            (Some(1), Some(1)),
-            "apply_patch 终态行差必须落到展示投影"
-        );
-        assert!(
-            display
-                .diff
-                .as_deref()
-                .is_some_and(|diff| diff.contains("+new")),
-            "展示投影必须同时带 diff 文本（前端抽屉的唯一数据源）: {:?}",
-            display.diff
-        );
-    }
-
-    // ── 展示面契约：apply_patch 的 `display.diff` ─────────────────────────────
-    //
-    // 前端 diff 抽屉（`src/diff/*`）不重算 diff，只解析后端下发的 unified 文本；
-    // `lines_added/removed` 只够画文件列表的 `+N −M` 指纹，diff 区需要原文。
-
-    /// 在指定 workspace 里跑一次 apply/dry_run，返回原始 [`crate::ToolResult`]
-    /// （`run_in` 只给 data，读不到展示面的 `diff`）。
-    fn apply_result_in(workspace: &str, patch: &str, dry_run: bool) -> crate::ToolResult {
-        exec_apply_patch_in_ws(
-            &crate::FileRuntime::default(),
-            workspace,
-            &serde_json::json!({ "patch": patch, "dry_run": dry_run }),
-        )
-    }
-
-    /// 多文件补丁一次给出**全部**文件段：裸 unified（无 `diff --git` 头），
-    /// 前端 `parseUnifiedDiff` 正是按 `--- a/x` / `+++ b/x` + 已收束 hunk 切边界。
-    /// 缺一段的表现就是抽屉里「第一个文件有图、其余文件点了是空态」。
     #[test]
     fn display_diff_lists_every_file_of_a_multi_file_patch() {
         let (_dir, workspace) =

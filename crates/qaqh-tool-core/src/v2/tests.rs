@@ -39,7 +39,6 @@ pub(crate) fn stub_context() -> ToolCallContext {
         exec_max_output_chars: None,
         timeout: Duration::from_secs(5),
         cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
         exec_progress: None,
         exec_host: None,
         official_web: None,
@@ -218,7 +217,7 @@ async fn erased_tool_runs_end_to_end_in_memory() {
             })
         }
     }
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
     struct EchoArgs {
         text: String,

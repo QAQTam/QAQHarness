@@ -108,6 +108,33 @@ impl NativeToolRegistry {
     pub fn snapshot(&self) -> &Arc<RegistrySnapshot> {
         &self.snapshot
     }
+
+    /// P4-4：模型面 defs 单源投影（spec + Args 生成 schema；取代 v1 `all_defs`）。
+    pub fn tool_defs(&self) -> Vec<qaqh_types::ToolDef> {
+        self.snapshot
+            .tools
+            .values()
+            .map(|tool| {
+                let spec = tool.spec();
+                qaqh_types::ToolDef {
+                    call_type: "function".into(),
+                    function: qaqh_types::ToolFunction {
+                        name: spec.name.as_str().to_owned(),
+                        description: spec.description.clone(),
+                        parameters: tool.input_schema().clone(),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// 按名查权限类别（权限决策单一事实源）。
+    pub fn category_of(&self, name: &str) -> Option<crate::permission::ToolCategory> {
+        self.snapshot
+            .tools
+            .get(name)
+            .map(|tool| tool.spec().category)
+    }
 }
 
 /// 会话工具面策略（None = 权威全量；Some = 自定义白名单）。

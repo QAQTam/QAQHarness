@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{
-    Concurrency, OutputBudget, ToolCapabilities, ToolName, TypedTool,
+    Concurrency, OutputBudget, ToolCapabilities, ToolName,
 };
 use qaqh_tool_core::v2::artifact::WorktreeOpKind;
 use qaqh_tool_core::v2::{
@@ -95,13 +95,9 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：v1 `ToolExecutionError` → 冻结 [`ToolFailure`]。
-fn run_v1<T: TypedTool>(
-    tool: &T,
-    ctx: &Arc<ToolCallContext>,
-    args: T::Args,
-) -> Result<T::Output, ToolFailure> {
-    TypedTool::run(tool, ctx, args).map_err(|error: ToolExecutionError| error.to_v2_failure())
+/// v2 失败桥：inherent `execute` 的 v1 错误 → 冻结 [`ToolFailure`]。
+fn to_failure(error: ToolExecutionError) -> ToolFailure {
+    error.to_v2_failure()
 }
 
 // ── worktree_list ───────────────────────────────────────────────────────
@@ -129,7 +125,7 @@ impl AsyncTool for WorktreeListTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::WorktreeOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::WorktreeOp {
             op: WorktreeOpKind::Listed,
             worktree_id: None,
             branch: None,
@@ -173,7 +169,7 @@ impl AsyncTool for WorktreeCreateTool {
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         // id/branch/path 来自输出本体，无需预捕获 args。
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::WorktreeOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::WorktreeOp {
             op: WorktreeOpKind::Created,
             worktree_id: Some(output.result.worktree.id.clone()),
             branch: Some(output.result.worktree.branch.clone()),
@@ -215,7 +211,7 @@ impl AsyncTool for WorktreeBindTool {
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         // args 随 v1 run 消费；binding 视图不含 id，先从强类型参数捕获。
         let worktree_id = args.worktree_id.clone();
-        let result = run_v1(self, &ctx, args).map(move |output| ToolArtifact::WorktreeOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(move |output| ToolArtifact::WorktreeOp {
             op: WorktreeOpKind::Bound,
             worktree_id: Some(worktree_id),
             branch: Some(output.binding.branch.clone()),
@@ -253,7 +249,7 @@ impl AsyncTool for WorktreeUnbindTool {
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let result = run_v1(self, &ctx, args).map(|output| ToolArtifact::WorktreeOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::WorktreeOp {
             op: WorktreeOpKind::Unbound,
             worktree_id: None,
             branch: None,
@@ -294,7 +290,7 @@ impl AsyncTool for WorktreeRemoveTool {
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let worktree_id = args.worktree_id.clone();
-        let result = run_v1(self, &ctx, args).map(move |_| ToolArtifact::WorktreeOp {
+        let result = self.execute(&ctx, args).map_err(to_failure).map(move |_| ToolArtifact::WorktreeOp {
             op: WorktreeOpKind::Removed,
             worktree_id: Some(worktree_id),
             branch: None,
@@ -404,7 +400,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -413,38 +408,14 @@ mod tests {
     }
 
     #[test]
-    fn all_five_specs_declare_v1_meta_verbatim_with_capability_guard() {
+    fn all_five_specs_declare_routing_and_capability_guard() {
         let host: Arc<dyn GitxHost> = Arc::new(RepoHost(PathBuf::from("/tmp/unused")));
         let tools = v2_tools(Arc::clone(&host));
         assert_eq!(tools.len(), 5);
-        let metas: Vec<(&ErasedAsyncTool, _)> = vec![
-            (&tools[0], TypedTool::meta(&WorktreeListTool { host: Arc::clone(&host) })),
-            (&tools[1], TypedTool::meta(&WorktreeCreateTool { host: Arc::clone(&host) })),
-            (&tools[2], TypedTool::meta(&WorktreeBindTool { host: Arc::clone(&host) })),
-            (&tools[3], TypedTool::meta(&WorktreeUnbindTool { host: Arc::clone(&host) })),
-            (&tools[4], TypedTool::meta(&WorktreeRemoveTool { host: Arc::clone(&host) })),
-        ];
-        for (tool, v1_meta) in metas {
+        for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
-            // 描述/类别/风险/超时逐字沿用 v1 meta()。
-            assert_eq!(
-                tool.spec().description, v1_meta.description,
-                "{name} description drift vs v1 meta"
-            );
-            assert_eq!(tool.spec().category, v1_meta.category);
-            assert_eq!(tool.spec().risk, v1_meta.risk);
-            assert_eq!(tool.spec().default_timeout, v1_meta.default_timeout);
             assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
             assert_eq!(tool.spec().domain, ToolDomain::Worktree);
-            // 能力漂移守卫：表内条目逐项相等；worktree 五件不在迁移表
-            // （查表为 None），本地常量档位形状在下方逐项钉住。
-            match qaqh_tool_core::builtin_capabilities(&name) {
-                Some(expected) => assert_eq!(
-                    tool.spec().capabilities, expected,
-                    "{name} capability drift vs tool_capabilities table"
-                ),
-                None => {}
-            }
             // 描述预算（见 KNOWN_OVER_BUDGET 注释）。
             let length = tool.spec().description.chars().count();
             if KNOWN_OVER_BUDGET.contains(&name.as_str()) {
