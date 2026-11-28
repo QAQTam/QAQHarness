@@ -283,7 +283,7 @@ pub struct AskOutput {
 }
 
 impl AskOutput {
-    fn summary_text(&self) -> String {
+    pub(crate) fn summary_text(&self) -> String {
         let count = self.questions.len();
         format!(
             "asked {count} question{}",

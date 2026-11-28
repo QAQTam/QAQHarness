@@ -40,11 +40,16 @@ pub mod skill;
 // tool_capabilities 直接 re-export（能力迁移表随 SDK 下沉）。
 pub mod tool_api;
 pub use qaqh_tool_core::tool_capabilities;
+/// v4.9：v2 契约门面 re-export（runtime 按“不直接依赖 tool-core”的架构约束
+/// 经本门面取 `ErasedAsyncTool` 等类型；只加不改）。本 crate 自身的迁移面是
+/// `crate::v2`（mod），宿主走 `tool_core_v2`。
+pub use qaqh_tool_core::v2 as tool_core_v2;
 // 进程内 Tokio 宿主选择与同步线程等待桥（P1-1）：工具执行面统一从这里取
 // runtime 句柄，禁止任何 crate 再私建常驻 runtime。
 pub use qaqh_tool_core::async_rt;
 pub mod tool_side_fold;
 mod web;
+pub mod v2;
 
 pub mod ask_user;
 

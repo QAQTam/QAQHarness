@@ -20,6 +20,7 @@ qaqh-session = { path = "../qaqh-session" }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-subagent = { path = "../qaqh-subagent" }
 qaqh-types = { path = "../qaqh-types" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-workspace = { path = "../qaqh-workspace" }
 log = "0.4"
 thiserror = "2"

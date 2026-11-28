@@ -54,10 +54,10 @@ pub struct EditOutput {
     pub first_changed_line: Option<u32>,
     #[serde(skip)]
     #[schemars(skip)]
-    model_text: String,
+    pub(crate) model_text: String,
     #[serde(skip)]
     #[schemars(skip)]
-    diff: Option<String>,
+    pub(crate) diff: Option<String>,
 }
 
 impl ToolProjection for EditOutput {

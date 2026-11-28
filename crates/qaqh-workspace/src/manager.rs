@@ -100,6 +100,8 @@ pub struct ToolManager {
     /// 独立实例，`build_tool_manager` 用统一实例覆盖后注册文件工具——
     /// 审计指纹（execution.rs before/after）与工具 handler 共享同一账本。
     file_runtime: std::sync::Arc<qaqh_file_tools::FileRuntime>,
+    /// v4.9：权威 Native 注册表（装配期注入；executor cutover 的调度源）。
+    native_registry: Option<qaqh_tool_core::v2::NativeToolRegistry>,
 }
 
 /// 动态工具名前缀（S2：`mcp__{server}__{tool}`；与内置 20 工具零碰撞）。
@@ -263,6 +265,7 @@ impl ToolManager {
             display_projectors: BTreeMap::new(),
             dynamic_dispatches: BTreeMap::new(),
             file_runtime: std::sync::Arc::new(qaqh_file_tools::FileRuntime::default()),
+            native_registry: None,
         }
     }
 
@@ -270,6 +273,7 @@ impl ToolManager {
     pub fn set_file_runtime(&mut self, files: std::sync::Arc<qaqh_file_tools::FileRuntime>) {
         self.file_runtime = files;
     }
+
 
     /// 会话私有文件运行时状态（审计 before/after 指纹与 handler 同源）。
     pub fn file_runtime(&self) -> &std::sync::Arc<qaqh_file_tools::FileRuntime> {
@@ -459,6 +463,27 @@ impl ToolManager {
     /// Independent global ceiling; Some(empty) means no tools, never all.
     pub fn set_global_allowed(&mut self, tools: Option<Vec<String>>) {
         self.global_allowed = tools;
+    }
+
+    /// v4.9：会话白名单快照（`None` = 权威全量）。冻结面用它构造
+    /// `EffectiveToolPolicy`——策略与执行共用同一份 manager 状态。
+    pub fn allowed_names(&self) -> Option<Vec<String>> {
+        self.allowed.clone()
+    }
+
+    /// v4.9：装配期注入 Native 注册表（一次）。
+    pub fn install_native_registry(
+        &mut self,
+        registry: qaqh_tool_core::v2::NativeToolRegistry,
+    ) {
+        self.native_registry = Some(registry);
+    }
+
+    /// v4.9：Native 注册表只读视图（executor cutover 的调度源）。
+    pub fn native_registry(
+        &self,
+    ) -> Option<&qaqh_tool_core::v2::NativeToolRegistry> {
+        self.native_registry.as_ref()
     }
 
     fn is_allowed(&self, name: &str) -> bool {

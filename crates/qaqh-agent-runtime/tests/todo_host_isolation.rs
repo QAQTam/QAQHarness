@@ -25,7 +25,11 @@ fn call_todo_write(port: &WorkspaceToolPort, session_id: &str, text: &str) -> St
         read_only: false,
         args: serde_json::to_vec(&serde_json::json!({ "list": text })).expect("args"),
     };
-    port.execute(&req, qaqh_workspace::tool_api::CancellationToken::new())
+tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test rt")
+        .block_on(port.execute(&req, qaqh_workspace::tool_api::CancellationToken::new()))
         .unwrap_or_else(|err| panic!("todo_write({session_id}) failed: {err:?}"))
         .text
 }

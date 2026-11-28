@@ -212,6 +212,8 @@ pub struct SpawnInput<'a> {
     pub todo_host: Arc<dyn qaqh_workspace::todo::TodoHost>,
     /// ADR-0033：回合边界 workspace 重解析钩子（registry 注入；`None` = 不解析）。
     pub workspace_resolver: Option<crate::session_loop::WorkspaceResolver>,
+    /// v4.9：宿主按会话画像注入的 v2 工具（gitx/subagent/goal/task 面）。
+    pub extra_v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool>,
 }
 
 impl<'a> SpawnInput<'a> {
@@ -241,6 +243,7 @@ impl<'a> SpawnInput<'a> {
             tool_registrars: &[],
             todo_host,
             workspace_resolver: None,
+            extra_v2_tools: Vec::new(),
         })
     }
 }
@@ -285,13 +288,29 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         tool_registrars,
         todo_host,
         workspace_resolver,
+        extra_v2_tools,
     } = input;
 
-    let mut tool_manager =
-        qaqh_workspace::registration::build_tool_manager(tool_registrars, todo_host);
-    tool_manager.set_global_allowed(global_allowed_tools);
-    tool_manager.apply_init(allowed_tools);
-    let mut provider = provider_spec(config, tool_defs(&tool_manager))?;
+    let surface = qaqh_workspace::registration::build_session_tool_surface(
+        tool_registrars,
+        todo_host,
+        extra_v2_tools,
+    );
+    let tool_manager = surface.manager;
+    {
+        let mut manager = tool_manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.set_global_allowed(global_allowed_tools);
+        manager.apply_init(allowed_tools);
+    }
+    let defs = {
+        let manager = tool_manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tool_defs(&manager)
+    };
+    let mut provider = provider_spec(config, defs)?;
     // `session_title` 是根会话的自命名工具：子代理不进会话列表，声明无意义；
     // 用户命名（客户端 create 带名 / rename 过）的会话永不声明；auto 标题保留
     // 修订能力（任务需求变化时模型可重新生成）。
@@ -311,11 +330,13 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
 
     let port = Arc::new(WorkspaceToolPort::new(
         session_id,
-        Arc::new(Mutex::new(tool_manager)),
+        Arc::clone(&tool_manager),
         policy,
         owner.lifecycle(),
         exec_sessions,
     ));
+    // v4.9：权威 Native 注册表装配期注入（首回合冻结面 + executor cutover 源）。
+    port.install_native_registry(surface.registry);
     // 会话可视化目录（widget-directive 协议 §2）：fragment 唯一合法落点。
     // 建目录失败只 warn——widget 通道 best-effort，不得阻塞会话启动。
     let widgets_dir = workspace_root

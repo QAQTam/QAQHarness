@@ -15,6 +15,8 @@ pub mod exec_session;
 #[cfg(test)]
 mod process_inspect;
 pub mod process_registry;
+// v4.9 P4-3：AsyncTool v2 迁移面（ADR-0049 §决策四）。
+pub mod v2;
 
 // ── 根 re-export：让搬移后的模块内 `crate::x` 路径保持可解析 ──
 
