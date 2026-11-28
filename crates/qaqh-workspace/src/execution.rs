@@ -255,11 +255,152 @@ fn failure(_name: &str, error: crate::ToolError) -> ToolExecResult {
 
 // ── v4.9 P4-4：ToolDispatcher 唯一执行入口 ──────────────────────────────
 
+/// 回合与冻结面因果头种子（由 `agent-runtime` 从当前 turn 与冻结状态传入）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditCausalSeed {
+    pub turn_id: Option<String>,
+    pub frozen_surface_hash: Option<String>,
+    pub policy_hash: Option<String>,
+}
+
+fn tool_origin_for(name: &str, args: &serde_json::Value) -> crate::audit::v2::ToolOrigin {
+    if name == "mcp_call" {
+        let server = args
+            .get("server")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unknown>")
+            .to_string();
+        let tool = args
+            .get("tool")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unknown>")
+            .to_string();
+        return crate::audit::v2::ToolOrigin::Mcp { server, tool };
+    }
+    crate::audit::v2::ToolOrigin::Native
+}
+
+fn effective_name_for(origin: &crate::audit::v2::ToolOrigin) -> Option<String> {
+    match origin {
+        crate::audit::v2::ToolOrigin::Native => None,
+        crate::audit::v2::ToolOrigin::Mcp { tool, .. } => Some(tool.clone()),
+    }
+}
+
+fn causal_meta_for(
+    seed: &AuditCausalSeed,
+    invocation: &ToolInvocation,
+    terminal: Option<crate::audit::v2::TerminalState>,
+    artifact_blobs: Vec<crate::audit::v2::BlobRef>,
+    resources: Vec<crate::audit::v2::ResourceAudit>,
+) -> crate::audit::v2::CausalMeta {
+    crate::audit::v2::CausalMeta {
+        turn_id: seed.turn_id.clone(),
+        tool_origin: Some(tool_origin_for(&invocation.tool_name, &invocation.args)),
+        frozen_surface_hash: seed.frozen_surface_hash.clone(),
+        policy_hash: seed.policy_hash.clone(),
+        artifact_blobs,
+        resources,
+        terminal,
+        ..Default::default()
+    }
+}
+
+fn artifact_blobs_for(
+    facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+) -> Vec<crate::audit::v2::BlobRef> {
+    facts
+        .blobs
+        .iter()
+        .map(|(hash, len)| crate::audit::v2::BlobRef {
+            hash: hash.to_hex(),
+            len: *len,
+        })
+        .collect()
+}
+
+fn resource_audits_for(
+    facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+    objects: &[crate::audit::v2::AuditObject],
+) -> Vec<crate::audit::v2::ResourceAudit> {
+    facts
+        .resources
+        .iter()
+        .map(|resource| {
+            let obj = objects.iter().find(|item| item.path == resource.key);
+            crate::audit::v2::ResourceAudit {
+                op: match resource.op {
+                    qaqh_tool_core::v2::AuditResourceOp::Read => "read",
+                    qaqh_tool_core::v2::AuditResourceOp::Write => "write",
+                    qaqh_tool_core::v2::AuditResourceOp::Delete => "delete",
+                    qaqh_tool_core::v2::AuditResourceOp::Network => "network",
+                    qaqh_tool_core::v2::AuditResourceOp::OpaqueExec => "opaque_exec",
+                }
+                .to_string(),
+                key: resource.key.clone(),
+                before_sha: obj.and_then(|item| item.before_sha.clone()),
+                after_sha: obj.and_then(|item| item.after_sha.clone()),
+            }
+        })
+        .collect()
+}
+
+/// 波次短路跳过审计（前序写/独占失败后记录 `TerminalState::Skipped`）。
+pub fn audit_batch_skipped(
+    invocation: &ToolInvocation,
+    cause_call_id: &str,
+    permission_level: Option<u8>,
+    sandbox: bool,
+    causal: AuditCausalSeed,
+) {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
+    let entry = crate::audit::AuditEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        user: "agent".into(),
+        tool: invocation.tool_name.clone(),
+        action: String::new(),
+        args_hash: crate::audit::hash_args(&invocation.args),
+        args_bytes: crate::audit::args_size(&invocation.args),
+        status: "skipped".to_string(),
+        elapsed_ms: 0,
+        kind: crate::audit::v2::AuditKind::ToolCall,
+        session: invocation.session_id.clone(),
+        call_id: invocation.call_id.clone(),
+        category: invocation.category.as_str().to_string(),
+        permission_level,
+        error_code: Some("batch_short_circuit".to_string()),
+        output_bytes: 0,
+        retry_count: 0,
+        effective_name,
+        decision: Some("terminal".to_string()),
+        decision_reason: Some(format!("skipped after write/exclusive failure in call {cause_call_id}")),
+        sandbox,
+        objects: Vec::new(),
+        causal: crate::audit::v2::CausalMeta {
+            turn_id: causal.turn_id,
+            tool_origin: Some(origin),
+            frozen_surface_hash: causal.frozen_surface_hash,
+            policy_hash: causal.policy_hash,
+            terminal: Some(crate::audit::v2::TerminalState::Skipped {
+                cause_call_id: cause_call_id.to_string(),
+            }),
+            ..Default::default()
+        },
+    };
+    if let Err(error) = crate::audit::append_audit(&entry) {
+        log::error!(
+            "audit: append skipped event for {} failed: {error}",
+            invocation.tool_name
+        );
+    }
+}
+
 /// 注册表驻留工具的 v2 执行入口（ADR-0049 §决策六）。
 ///
 /// 授权核验语义与 v1 入口逐条一致（session/workspace 资源一致性、取消），
-/// 核验失败落 `rejected` 审计；high-risk（category ∈ Write/Exec/Net，从
-/// `tool.spec().category` 取）补齐 v1 审计对等：quarantine 检查、
+/// 核验失败落 `rejected` 审计；high-risk（category ∈ Write/Exec/Net 或
+/// `tool_scope.requires_exclusive()`）补齐 v1 审计对等：quarantine 检查、
 /// `ToolIntent` durable 屏障（对象路径从声明资源取）、成功/失败落账、
 /// 账本追加失败 quarantine。返回 `None` = 注册表未注入或工具不在册
 /// （调用方按 unknown tool Fail-Closed）；`Some` = 已终态（含核验拒绝）。
@@ -268,6 +409,17 @@ pub async fn dispatch_authorized_v2(
     call: AuthorizedToolCall,
     context: ToolCallContext,
     manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
+) -> Option<ToolExecResult> {
+    dispatch_authorized_v2_with_causal(call, context, manager, AuditCausalSeed::default()).await
+}
+
+/// 携带回合/冻结面因果头种子的 v2 授权调度入口（`agent-runtime` 专用主入口）。
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_authorized_v2_with_causal(
+    call: AuthorizedToolCall,
+    context: ToolCallContext,
+    manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
+    causal: AuditCausalSeed,
 ) -> Option<ToolExecResult> {
     use qaqh_tool_core::v2::{DispatchCall, FoldPolicy, ToolDispatcher, project_model};
 
@@ -287,16 +439,19 @@ pub async fn dispatch_authorized_v2(
     let Some(tool) = registry.snapshot().get(&name) else {
         return None;
     };
-    let spec = tool.spec();
-    // v1 审计对等口径（P4-4）：high-risk 判定从 spec 声明取，不再依赖
-    // 准入侧 category——调度器是执行层单一事实源。
-    let category = spec.category;
+    let (category, risk, output_budget) = {
+        let spec = tool.spec();
+        (spec.category, spec.risk.clone(), spec.output_budget.clone())
+    };
+    // 调度器是执行层单一事实源：category ∈ {Write, Exec, Net} 或资源边界
+    // requires_exclusive()（如 mcp_call）均视为 high-risk，必须走 Intent 屏障。
+    let tool_scope = tool.resources(&invocation.args);
     let high_risk = matches!(
         category,
         qaqh_tool_core::permission::ToolCategory::Write
             | qaqh_tool_core::permission::ToolCategory::Exec
             | qaqh_tool_core::permission::ToolCategory::Net
-    );
+    ) || tool_scope.requires_exclusive();
 
     // ── 授权核验（与 v1 入口同律；拒绝路径落审计）──
     let reject = |code: &str,
@@ -311,6 +466,7 @@ pub async fn dispatch_authorized_v2(
             pre_bind_level,
             is_subagent_sandbox,
             terminal,
+            &causal,
         );
         if let Err(error) = result {
             log::error!(
@@ -318,10 +474,15 @@ pub async fn dispatch_authorized_v2(
                 invocation.tool_name
             );
         }
+        let content = if reason.starts_with("[ERROR]") {
+            reason.clone()
+        } else {
+            format!("[ERROR] {reason}")
+        };
         ToolExecResult {
-            content: format!("[ERROR] {reason}"),
+            content,
             success: false,
-            result: crate::ToolResult::error(reason),
+            result: crate::ToolResult::error_with(code, reason, false, None),
             code_delta: None,
             effects: Vec::new(),
             outcome: None,
@@ -388,20 +549,20 @@ pub async fn dispatch_authorized_v2(
     let in_workspace = crate::safety::call_in_workspace(
         &invocation.args,
         &context.workspace_root,
-        &spec.risk,
+        &risk,
         category,
     );
     if let crate::safety::SafetyVerdict::Block(reason) = crate::safety::SafetyPolicy::evaluate_tool_call(
         &name,
         &invocation.args,
         &context.workspace_root,
-        spec.risk.clone(),
+        risk,
         in_workspace,
     ) {
         let invocation = invocation.clone();
         return Some(reject(
             "safety_block",
-            format!("[ERROR] {reason}"),
+            reason,
             &invocation,
             crate::audit::v2::TerminalState::Rejected,
         ));
@@ -410,7 +571,7 @@ pub async fn dispatch_authorized_v2(
     // P4 A1（v1 对等）: high-risk 工具必须先写 durable audit intent；
     // quarantine 未解除或 intent 写失败时不得进入 handler。
     // 声明资源在 move 前快照一次（intent 与结果账本共用同一口径）。
-    let declared_resources: Vec<qaqh_tool_core::v2::ResourceAccess> = match tool.resources(&invocation.args) {
+    let declared_resources: Vec<qaqh_tool_core::v2::ResourceAccess> = match tool_scope {
         qaqh_tool_core::v2::ResourceScope::Declared(resources) => resources,
         // Opaque（exec/mcp/code-mode）与 None：无静态可解析对象，账本
         // 由 artifact facts（audit_dispatch_success）承载。
@@ -447,6 +608,8 @@ pub async fn dispatch_authorized_v2(
                 },
             ));
         }
+        let origin = tool_origin_for(&name, &invocation.args);
+        let intent_effective = effective_name_for(&origin);
         let intent = crate::audit::AuditEntry {
             ts: chrono::Utc::now().to_rfc3339(),
             user: "agent".into(),
@@ -464,15 +627,12 @@ pub async fn dispatch_authorized_v2(
             error_code: None,
             output_bytes: 0,
             retry_count: 0,
-            effective_name: None,
+            effective_name: intent_effective,
             decision: Some(grant.as_str().to_string()),
             decision_reason: None,
             sandbox: is_subagent_sandbox,
             objects: audit_objects(false),
-            causal: crate::audit::v2::CausalMeta {
-                tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-                ..Default::default()
-            },
+            causal: causal_meta_for(&causal, &invocation, None, Vec::new(), Vec::new()),
         };
         if let Err(error) = crate::audit::append_audit_intent(&intent) {
             log::error!("audit: intent barrier failed for {name}: {error}");
@@ -521,7 +681,7 @@ pub async fn dispatch_authorized_v2(
 
     match outcome.result {
         Ok(artifact) => {
-            let model = project_model(&artifact, &Default::default(), &FoldPolicy::default());
+            let model = project_model(&artifact, &output_budget, &FoldPolicy::default());
             let mut result = crate::ToolResult::ok(model.text.clone());
             if let qaqh_tool_core::v2::ToolArtifact::ImageArtifact {
                 mime,
@@ -538,6 +698,57 @@ pub async fn dispatch_authorized_v2(
             {
                 result = result.with_diff(text.clone());
             }
+            let code_delta = match &artifact {
+                qaqh_tool_core::v2::ToolArtifact::FileMutation {
+                    path,
+                    op,
+                    lines_added,
+                    lines_removed,
+                    ..
+                } if *op != qaqh_tool_core::v2::artifact::FileOp::Preview => {
+                    let timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    Some(qaqh_types::CodeDeltaRecord {
+                        timestamp,
+                        lines_added: *lines_added as usize,
+                        lines_removed: *lines_removed as usize,
+                        files_created: usize::from(
+                            *op == qaqh_tool_core::v2::artifact::FileOp::Created,
+                        ),
+                        files_deleted: usize::from(
+                            *op == qaqh_tool_core::v2::artifact::FileOp::Deleted,
+                        ),
+                        file: Some(path.clone()),
+                    })
+                }
+                _ => None,
+            };
+            let outcome_state = match &artifact {
+                qaqh_tool_core::v2::ToolArtifact::ExecOutput {
+                    yielded: true,
+                    exec_session_id: Some(id),
+                    ..
+                } => Some(qaqh_types::ToolCallOutcome::Yielded {
+                    exec_session_id: qaqh_types::ExecSessionId::new(id.clone()),
+                }),
+                _ => Some(qaqh_types::ToolCallOutcome::Completed),
+            };
+            let effects = match &artifact {
+                qaqh_tool_core::v2::ToolArtifact::SubagentOp {
+                    op: qaqh_tool_core::v2::artifact::SubagentOpKind::Spawned,
+                    session_id,
+                    name,
+                    task_text: Some(task_text),
+                    ..
+                } => vec![crate::ToolEffect::SubagentSpawned {
+                    child_session_id: session_id.clone(),
+                    name: name.clone().unwrap_or_else(|| "subagent".to_string()),
+                    task_text: task_text.clone(),
+                }],
+                _ => Vec::new(),
+            };
             let facts = qaqh_tool_core::v2::project_audit(&artifact);
             let elapsed_ms = started.elapsed().as_millis() as u64;
             // high-risk 结果账本带 before/after 内容指纹（v1 对等）；追加
@@ -551,6 +762,7 @@ pub async fn dispatch_authorized_v2(
                     is_subagent_sandbox,
                     grant.as_str(),
                     audit_objects(true),
+                    &causal,
                 )
             } else {
                 audit_dispatch_success(
@@ -559,6 +771,7 @@ pub async fn dispatch_authorized_v2(
                     pre_bind_level,
                     is_subagent_sandbox,
                     &facts,
+                    &causal,
                 )
             };
             if let Err(error) = append {
@@ -572,6 +785,7 @@ pub async fn dispatch_authorized_v2(
                         elapsed_ms,
                         pre_bind_level,
                         is_subagent_sandbox,
+                        &causal,
                     );
                     if let Err(quarantine_error) = crate::audit::quarantine(&entry, &reason) {
                         log::error!(
@@ -588,14 +802,15 @@ pub async fn dispatch_authorized_v2(
                 content: model.text.clone(),
                 success: true,
                 result,
-                code_delta: None,
-                effects: Vec::new(),
-                outcome: Some(qaqh_types::ToolCallOutcome::Completed),
+                code_delta,
+                effects,
+                outcome: outcome_state,
             })
         }
         Err(failure_v2) => {
-            // 失败模型面 = 阶段/码/明细 + 精确续作 hint（无裸 JSON 信封）。
-            let text = match &failure_v2.recovery_hint {
+            // 模型/UI 走脱敏投影（物理剔除 internal_cause_chain）；审计保留完整 causal chain。
+            let model_text = qaqh_tool_core::v2::project_model_failure(&failure_v2).model_text();
+            let audit_reason = match &failure_v2.recovery_hint {
                 Some(hint) if !hint.is_empty() => {
                     format!("{}\nHint: {hint}", failure_v2.audit_text())
                 }
@@ -616,10 +831,11 @@ pub async fn dispatch_authorized_v2(
                 &invocation,
                 started,
                 failure_v2.code.as_str(),
-                &text,
+                &audit_reason,
                 pre_bind_level,
                 is_subagent_sandbox,
                 terminal,
+                &causal,
             );
             if let Err(error) = append {
                 log::error!("audit: append failed for {name}: {error}");
@@ -632,6 +848,7 @@ pub async fn dispatch_authorized_v2(
                         elapsed_ms,
                         pre_bind_level,
                         is_subagent_sandbox,
+                        &causal,
                     );
                     if let Err(quarantine_error) = crate::audit::quarantine(&entry, &reason) {
                         log::error!(
@@ -645,9 +862,14 @@ pub async fn dispatch_authorized_v2(
                 }
             }
             Some(ToolExecResult {
-                content: text.clone(),
+                content: model_text.clone(),
                 success: false,
-                result: crate::ToolResult::error(text.clone()),
+                result: crate::ToolResult::error_with(
+                    failure_v2.code.as_str(),
+                    model_text,
+                    failure_v2.retryable,
+                    failure_v2.recovery_hint.clone(),
+                ),
                 code_delta: None,
                 effects: Vec::new(),
                 outcome: None,
@@ -666,7 +888,12 @@ fn audit_high_risk_result(
     sandbox: bool,
     decision: &str,
     objects: Vec<crate::audit::v2::AuditObject>,
+    causal: &AuditCausalSeed,
 ) -> Result<(), crate::audit::AuditError> {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
+    let blobs = artifact_blobs_for(facts);
+    let resources = resource_audits_for(facts, &objects);
     let entry = crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -684,16 +911,18 @@ fn audit_high_risk_result(
         error_code: None,
         output_bytes: facts.total_bytes,
         retry_count: 0,
-        effective_name: None,
+        effective_name,
         decision: Some(decision.to_string()),
         decision_reason: None,
         sandbox,
         objects,
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal: Some(crate::audit::v2::TerminalState::Succeeded),
-            ..Default::default()
-        },
+        causal: causal_meta_for(
+            causal,
+            invocation,
+            Some(crate::audit::v2::TerminalState::Succeeded),
+            blobs,
+            resources,
+        ),
     };
     crate::audit::append_audit(&entry)
 }
@@ -705,7 +934,10 @@ fn quarantine_entry(
     elapsed_ms: u64,
     permission_level: Option<u8>,
     sandbox: bool,
+    causal: &AuditCausalSeed,
 ) -> crate::audit::AuditEntry {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
     crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -723,18 +955,20 @@ fn quarantine_entry(
         error_code: Some("audit_unavailable".to_string()),
         output_bytes: 0,
         retry_count: 0,
-        effective_name: None,
+        effective_name,
         decision: Some("terminal".to_string()),
         decision_reason: Some(reason.chars().take(512).collect::<String>()),
         sandbox,
         objects: Vec::new(),
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal: Some(crate::audit::v2::TerminalState::Indeterminate {
+        causal: causal_meta_for(
+            causal,
+            invocation,
+            Some(crate::audit::v2::TerminalState::Indeterminate {
                 reason: "audit_append_failed".to_string(),
             }),
-            ..Default::default()
-        },
+            Vec::new(),
+            Vec::new(),
+        ),
     }
 }
 
@@ -749,7 +983,10 @@ fn audit_dispatch_terminal(
     permission_level: Option<u8>,
     sandbox: bool,
     terminal: crate::audit::v2::TerminalState,
+    causal: &AuditCausalSeed,
 ) -> Result<(), crate::audit::AuditError> {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
     let entry = crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -767,16 +1004,12 @@ fn audit_dispatch_terminal(
         error_code: Some(code.to_string()),
         output_bytes: 0,
         retry_count: 0,
-        effective_name: None,
+        effective_name,
         decision: Some("terminal".to_string()),
         decision_reason: Some(reason.chars().take(512).collect::<String>()),
         sandbox,
         objects: Vec::new(),
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal: Some(terminal),
-            ..Default::default()
-        },
+        causal: causal_meta_for(causal, invocation, Some(terminal), Vec::new(), Vec::new()),
     };
     crate::audit::append_audit(&entry)
 }
@@ -788,7 +1021,10 @@ fn audit_dispatch_success(
     permission_level: Option<u8>,
     sandbox: bool,
     facts: &qaqh_tool_core::v2::AuditArtifactFacts,
+    causal: &AuditCausalSeed,
 ) -> Result<(), crate::audit::AuditError> {
+    let origin = tool_origin_for(&invocation.tool_name, &invocation.args);
+    let effective_name = effective_name_for(&origin);
     let objects: Vec<crate::audit::v2::AuditObject> = facts
         .resources
         .iter()
@@ -806,6 +1042,8 @@ fn audit_dispatch_success(
             after_sha: None,
         })
         .collect();
+    let blobs = artifact_blobs_for(facts);
+    let resources = resource_audits_for(facts, &objects);
     let entry = crate::audit::AuditEntry {
         ts: chrono::Utc::now().to_rfc3339(),
         user: "agent".into(),
@@ -823,16 +1061,18 @@ fn audit_dispatch_success(
         error_code: None,
         output_bytes: facts.total_bytes,
         retry_count: 0,
-        effective_name: None,
+        effective_name,
         decision: Some("terminal".to_string()),
         decision_reason: None,
         sandbox,
         objects,
-        causal: crate::audit::v2::CausalMeta {
-            tool_origin: Some(crate::audit::v2::ToolOrigin::Native),
-            terminal: Some(crate::audit::v2::TerminalState::Succeeded),
-            ..Default::default()
-        },
+        causal: causal_meta_for(
+            causal,
+            invocation,
+            Some(crate::audit::v2::TerminalState::Succeeded),
+            blobs,
+            resources,
+        ),
     };
     crate::audit::append_audit(&entry)
 }
@@ -1118,5 +1358,329 @@ mod tests {
             "error: {:?}",
             result.result.error
         );
+    }
+
+    fn custom_tool(
+        name: &'static str,
+        category: qaqh_tool_core::permission::ToolCategory,
+        artifact_fn: impl Fn() -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure>
+            + Send
+            + Sync
+            + 'static,
+    ) -> ErasedAsyncTool {
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct DynArgs {
+            #[serde(default)]
+            server: Option<String>,
+            #[serde(default)]
+            tool: Option<String>,
+        }
+        struct DynTool<F> {
+            name: &'static str,
+            category: qaqh_tool_core::permission::ToolCategory,
+            artifact_fn: F,
+        }
+        impl<F> AsyncTool for DynTool<F>
+        where
+            F: Fn() -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure>
+                + Send
+                + Sync
+                + 'static,
+        {
+            type Args = DynArgs;
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new(self.name).expect("static tool name"),
+                    domain: ToolDomain::ControlPlane,
+                    description: format!("dyn tool {}", self.name),
+                    routing_hint: None,
+                    category: self.category,
+                    risk: qaqh_tool_core::ToolRisk::ReadOnly,
+                    capabilities: ToolCapabilities {
+                        concurrency: Concurrency::Parallel,
+                        streaming: false,
+                        cancel_grace: Duration::from_secs(1),
+                        idempotent: true,
+                        workspace_bound: false,
+                        interactive: false,
+                        image_output: false,
+                    },
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(10),
+                }
+            }
+            fn resources(&self, _args: &Self::Args) -> ResourceScope {
+                ResourceScope::None
+            }
+            fn run(
+                &self,
+                _ctx: Arc<ToolCallContext>,
+                _args: Self::Args,
+            ) -> BoxToolFuture {
+                let res = (self.artifact_fn)();
+                Box::pin(std::future::ready(res))
+            }
+        }
+        ErasedAsyncTool::erase(DynTool {
+            name,
+            category,
+            artifact_fn,
+        })
+    }
+
+    #[tokio::test]
+    async fn failure_model_text_hides_internal_cause_and_preserves_error_code() {
+        let manager = mgr_with(vec![custom_tool(
+            "fail_tool",
+            crate::permission::ToolCategory::Read,
+            || {
+                Err(qaqh_tool_core::v2::ToolFailure::new(
+                    qaqh_tool_core::v2::ErrorStage::Execution,
+                    qaqh_tool_core::v2::ToolErrorCode::new("permission_denied"),
+                    qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
+                        reason: "policy blocked".to_string(),
+                    },
+                )
+                .with_hint("ask user")
+                .with_cause("SECRET_INTERNAL_STACK"))
+            },
+        )]);
+        let ws = std::env::temp_dir().join("qaqh-exec-fail-model");
+        let call = invocation_for("s1", "c1", "fail_tool", serde_json::json!({}), &ws);
+        let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager)
+            .await
+            .expect("terminal failure");
+        assert!(!result.success);
+        assert!(!result.content.contains("SECRET_INTERNAL_STACK"));
+        assert!(result.content.contains("ask user"));
+        let err = result.result.error.expect("error payload");
+        assert_eq!(err.code, "permission_denied");
+        assert!(!err.message.contains("SECRET_INTERNAL_STACK"));
+    }
+
+    #[tokio::test]
+    async fn file_mutation_populates_code_delta_and_preview_does_not() {
+        let manager = mgr_with(vec![
+            custom_tool(
+                "mut_real",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::FileMutation {
+                        path: "src/lib.rs".to_string(),
+                        op: qaqh_tool_core::v2::artifact::FileOp::Created,
+                        lines_added: 12,
+                        lines_removed: 3,
+                        diff: qaqh_tool_core::v2::ContentRef2::Inline {
+                            text: "+abc".to_string(),
+                        },
+                        pending_id: None,
+                    })
+                },
+            ),
+            custom_tool(
+                "mut_preview",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::FileMutation {
+                        path: "src/lib.rs".to_string(),
+                        op: qaqh_tool_core::v2::artifact::FileOp::Preview,
+                        lines_added: 12,
+                        lines_removed: 3,
+                        diff: qaqh_tool_core::v2::ContentRef2::Inline {
+                            text: "+abc".to_string(),
+                        },
+                        pending_id: Some("p1".to_string()),
+                    })
+                },
+            ),
+        ]);
+        let ws = std::env::temp_dir().join("qaqh-exec-delta");
+        let real = dispatch_authorized_v2(
+            invocation_for("s1", "c1", "mut_real", serde_json::json!({}), &ws),
+            ctx("s1", ws.clone()),
+            &manager,
+        )
+        .await
+        .expect("real mutation");
+        let delta = real.code_delta.expect("real mutation sets code_delta");
+        assert_eq!(delta.lines_added, 12);
+        assert_eq!(delta.lines_removed, 3);
+        assert_eq!(delta.files_created, 1);
+        assert_eq!(delta.files_deleted, 0);
+        assert_eq!(delta.file.as_deref(), Some("src/lib.rs"));
+
+        let preview = dispatch_authorized_v2(
+            invocation_for("s1", "c2", "mut_preview", serde_json::json!({}), &ws),
+            ctx("s1", ws),
+            &manager,
+        )
+        .await
+        .expect("preview mutation");
+        assert!(preview.code_delta.is_none());
+    }
+
+    #[tokio::test]
+    async fn exec_output_yielded_sets_yielded_outcome_and_spawned_sets_effect() {
+        let manager = mgr_with(vec![
+            custom_tool(
+                "exec_yield",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::ExecOutput {
+                        exit_code: None,
+                        output: qaqh_tool_core::v2::ContentRef2::Inline {
+                            text: "running...".to_string(),
+                        },
+                        exec_session_id: Some("ex-42".to_string()),
+                        yielded: true,
+                    })
+                },
+            ),
+            custom_tool(
+                "spawn_colleague",
+                crate::permission::ToolCategory::Read,
+                || {
+                    Ok(ToolArtifact::SubagentOp {
+                        op: qaqh_tool_core::v2::artifact::SubagentOpKind::Spawned,
+                        session_id: "ses-child".to_string(),
+                        name: Some("reviewer".to_string()),
+                        summary: "spawned".to_string(),
+                        task_text: Some("audit code".to_string()),
+                    })
+                },
+            ),
+        ]);
+        let ws = std::env::temp_dir().join("qaqh-exec-outcomes");
+        let exec_res = dispatch_authorized_v2(
+            invocation_for("s1", "c1", "exec_yield", serde_json::json!({}), &ws),
+            ctx("s1", ws.clone()),
+            &manager,
+        )
+        .await
+        .expect("exec yield");
+        assert_eq!(
+            exec_res.outcome,
+            Some(qaqh_types::ToolCallOutcome::Yielded {
+                exec_session_id: qaqh_types::ExecSessionId::new("ex-42"),
+            })
+        );
+
+        let spawn_res = dispatch_authorized_v2(
+            invocation_for("s1", "c2", "spawn_colleague", serde_json::json!({}), &ws),
+            ctx("s1", ws),
+            &manager,
+        )
+        .await
+        .expect("spawn effect");
+        assert_eq!(spawn_res.effects.len(), 1);
+        match &spawn_res.effects[0] {
+            crate::ToolEffect::SubagentSpawned {
+                child_session_id,
+                name,
+                task_text,
+            } => {
+                assert_eq!(child_session_id, "ses-child");
+                assert_eq!(name, "reviewer");
+                assert_eq!(task_text, "audit code");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn causal_meta_and_batch_skipped_record_complete_fields() {
+        let manager = mgr_with(vec![custom_tool(
+            "mcp_call",
+            crate::permission::ToolCategory::Read,
+            || {
+                Ok(ToolArtifact::External {
+                    server: "files".to_string(),
+                    tool: "grep".to_string(),
+                    payload: qaqh_tool_core::v2::ContentRef2::Inline {
+                        text: "hit".to_string(),
+                    },
+                    preview: "hit".to_string(),
+                })
+            },
+        )]);
+        let ws = std::env::temp_dir().join("qaqh-exec-causal");
+        let seed = AuditCausalSeed {
+            turn_id: Some("turn-9".to_string()),
+            frozen_surface_hash: Some("surf-hash-1".to_string()),
+            policy_hash: Some("pol-hash-2".to_string()),
+        };
+        let call_id = format!(
+            "c-mcp-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let skip_id = format!("{call_id}-skip");
+        let call = invocation_for(
+            "s1",
+            &call_id,
+            "mcp_call",
+            serde_json::json!({ "server": "files", "tool": "grep" }),
+            &ws,
+        );
+        let res = dispatch_authorized_v2_with_causal(call, ctx("s1", ws.clone()), &manager, seed.clone())
+            .await
+            .expect("mcp_call ok");
+        assert!(res.success);
+
+        let skip_inv = ToolInvocation {
+            session_id: "s1".to_string(),
+            call_id: skip_id.clone(),
+            tool_name: "read".to_string(),
+            args: serde_json::json!({}),
+            category: crate::permission::ToolCategory::Read,
+        };
+        audit_batch_skipped(&skip_inv, &call_id, Some(3), false, seed);
+
+        let audit_path = crate::audit::audit_dir().join("v2.jsonl");
+        let raw = std::fs::read_to_string(&audit_path).expect("v2 ledger exists");
+        let records: Vec<crate::audit::v2::Record> = raw
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let mcp_rec = records
+            .iter()
+            .rfind(|r| r.actor.call_id == call_id)
+            .expect("mcp record present");
+        assert_eq!(mcp_rec.causal.turn_id.as_deref(), Some("turn-9"));
+        assert_eq!(
+            mcp_rec.causal.frozen_surface_hash.as_deref(),
+            Some("surf-hash-1")
+        );
+        assert_eq!(mcp_rec.causal.policy_hash.as_deref(), Some("pol-hash-2"));
+        assert_eq!(
+            mcp_rec.causal.tool_origin,
+            Some(crate::audit::v2::ToolOrigin::Mcp {
+                server: "files".to_string(),
+                tool: "grep".to_string(),
+            })
+        );
+        assert_eq!(
+            mcp_rec.causal.resources,
+            vec![crate::audit::v2::ResourceAudit {
+                op: "network".to_string(),
+                key: "files/grep".to_string(),
+                before_sha: None,
+                after_sha: None,
+            }]
+        );
+
+        let skip_rec = records
+            .iter()
+            .rfind(|r| r.actor.call_id == skip_id)
+            .expect("skip record present");
+        assert_eq!(
+            skip_rec.causal.terminal,
+            Some(crate::audit::v2::TerminalState::Skipped {
+                cause_call_id: call_id,
+            })
+        );
+        assert_eq!(skip_rec.causal.turn_id.as_deref(), Some("turn-9"));
     }
 }
