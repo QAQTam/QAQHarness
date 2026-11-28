@@ -1,0 +1,242 @@
+//! P4-1 红→绿反证不变量（ADR-0049 落地清单 5 组）：
+//!
+//! 1. 大载荷自动落 Blob：模型侧截断附精确续读指引，前端/审计持完整引用；
+//! 2. `ToolFailure` 模型面脱敏：`internal_cause_chain` 物理不外泄；
+//! 3. `ResourceScope::Opaque` 强制判定独占；
+//! 4. Custom 白名单含未知旧名严格 Fail-Closed 产出诊断（绝不回退全放行）;
+//! 5. 全部投影 0 `serde_json::Value`（postcard 往返即证明）。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sha2::Digest;
+
+use super::artifact::{
+    extern_text_if_large, project_audit, project_model, project_v3_view, ContentRef2,
+    FoldPolicy, InMemoryBlobStore, ToolArtifact,
+};
+use super::failure::{
+    project_model_failure, ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure,
+};
+use super::registry::{DiagnosticSeverity, EffectiveToolPolicy, NativeToolRegistry};
+use super::scope::{OpaqueBoundary, ResourceScope};
+use super::spec::{AsyncTool, ErasedAsyncTool, ToolDomain};
+use crate::tool_api::{
+    OutputBudget, ToolCallContext, ToolCapabilities, ToolName,
+};
+use crate::{ToolRisk, permission::ToolCategory};
+
+/// 测试桩上下文（字段面与生产一致；执行面不触达）。
+pub(crate) fn stub_context() -> ToolCallContext {
+    ToolCallContext {
+        call_id: "call-v2-test".to_string(),
+        session_id: "session-v2-test".to_string(),
+        workspace_root: std::path::PathBuf::from("/tmp/qaqh-tool-core-v2"),
+        permission_level: qaqh_types::policy::PermissionLevel::WorkspaceWrite,
+        sandbox: crate::tool_api::SandboxMode::Main,
+        sandbox_spec: crate::tool_api::SandboxSpec::disabled(),
+        exec_default_shell: None,
+        exec_max_output_chars: None,
+        timeout: Duration::from_secs(5),
+        cancellation: crate::tool_api::CancellationToken::new(),
+        progress: None,
+        exec_progress: None,
+        exec_host: None,
+        official_web: None,
+        source: crate::tool_api::ToolCallSource::Model,
+    }
+}
+
+/// ── 不变量 1：大载荷自动落 Blob ─────────────────────────────────────────
+#[test]
+fn big_payload_blobs_and_model_projection_carries_continuation_hint() {
+    let store = InMemoryBlobStore::default();
+    let big = "x".repeat(20 * 1024);
+    let content = extern_text_if_large(big.clone(), &store).expect("blob put");
+    let ContentRef2::Blob { hash, len } = &content else {
+        panic!("20 KiB payload must be externalized");
+    };
+    assert_eq!(*len, 20 * 1024);
+    // 内容寻址：哈希即原文 sha256。
+    assert_eq!(*hash, qaqh_core_vocab::ContentHash::from_bytes(
+        sha2::Sha256::digest(big.as_bytes()).into()
+    ));
+
+    let artifact = ToolArtifact::FileRead {
+        path: "big.txt".to_string(),
+        content: content.clone(),
+        line_count: Some(1),
+    };
+    // 模型面：截断 + 精确续读指引（取 Blob）。
+    let model = project_model(
+        &artifact,
+        &OutputBudget::default(),
+        &FoldPolicy::default(),
+    );
+    assert!(model.text.contains("externalized"), "{}", model.text);
+    assert!(matches!(
+        model.continuation,
+        Some(super::artifact::Continuation::FetchBlob { .. })
+    ));
+    // 前端面：持完整 ContentRef（V3 BlobTransfer 按需拉取）。
+    let v3 = project_v3_view(&artifact);
+    let super::artifact::V3ToolView::FileRead { content: v3_content, .. } = &v3 else {
+        panic!("v3 view kind must mirror the artifact");
+    };
+    assert_eq!(v3_content, &content);
+    // 审计面：持 content_hash + len 零拷贝存证。
+    let audit = project_audit(&artifact);
+    assert_eq!(audit.blobs.len(), 1);
+    assert_eq!(audit.total_bytes, 20 * 1024);
+    // 小文本仍内联。
+    let small = extern_text_if_large("tiny".to_string(), &store).expect("inline");
+    assert!(matches!(small, ContentRef2::Inline { .. }));
+}
+
+/// ── 不变量 2：模型面脱敏（internal_cause_chain 物理不外泄）──────────────
+#[test]
+fn model_failure_projection_never_leaks_internal_cause_chain() {
+    let failure = ToolFailure::new(
+        ErrorStage::Execution,
+        ToolErrorCode::io_fault(),
+        ErrorDetail::IoFault {
+            reason: "read failed".to_string(),
+        },
+    )
+    .with_cause("os error 13: /home/qaqtam/.config/qaqh/secrets.toml")
+    .with_cause("token=sk-secret-token-value");
+    let model = project_model_failure(&failure);
+    let serialized = serde_json::to_string(&model).expect("model view serializable");
+    assert!(
+        !serialized.contains("sk-secret-token-value"),
+        "model view must not contain internal cause chain"
+    );
+    assert!(
+        !serialized.contains("secrets.toml"),
+        "model view must not contain host paths"
+    );
+    // 审计面保留完整链供事后排障。
+    let audit_text = failure.audit_text();
+    assert!(audit_text.contains("sk-secret-token-value"));
+    assert!(audit_text.contains("os error 13"));
+}
+
+/// ── 不变量 3：Opaque 强制判定独占 ────────────────────────────────────────
+#[test]
+fn opaque_scope_forces_exclusive_scheduling() {
+    let scope = ResourceScope::Opaque(OpaqueBoundary::WorkspaceExec {
+        workdir: "/tmp".to_string(),
+    });
+    assert!(scope.requires_exclusive());
+    // Declared 写路径不独占（由 capabilities 并发档位决定）。
+    let declared = ResourceScope::Declared(vec![super::scope::ResourceAccess::WritePath {
+        path: "a.txt".to_string(),
+    }]);
+    assert!(!declared.requires_exclusive());
+    assert!(ResourceScope::None.declared().is_empty());
+}
+
+/// ── 不变量 4：Custom 白名单 Fail-Closed ──────────────────────────────────
+/// （核心反证在 `registry.rs`；此处补端到端：未授权旧名调用被面拒绝。）
+#[test]
+fn frozen_surface_rejects_retired_tool_names_fail_closed() {
+    let registry = NativeToolRegistry::build(vec![super::spec::tests::stub_tool_named("read")])
+        .expect("registry");
+    let surface =
+        EffectiveToolPolicy::allow_list(vec!["journal".to_string()]).freeze(&registry);
+    assert!(surface.is_empty());
+    assert!(!surface.is_allowed("journal"));
+    assert_eq!(surface.diagnostics().len(), 1);
+    assert_eq!(surface.diagnostics()[0].severity, DiagnosticSeverity::Error);
+    // 幽灵路由：诊断携带工具名，提示词路由条目为空。
+    assert!(surface.prompt_routing_entries().is_empty());
+}
+
+/// ── 不变量 5：全部投影 0 serde_json::Value（postcard 往返）───────────────
+#[test]
+fn projections_roundtrip_through_postcard_without_json_values() {
+    let store = InMemoryBlobStore::default();
+    let artifact = ToolArtifact::External {
+        server: "ext".to_string(),
+        tool: "query".to_string(),
+        payload: extern_text_if_large("{\"k\": 1}".to_string(), &store).expect("payload"),
+        preview: "{\"k\": 1}".to_string(),
+    };
+    let v3 = project_v3_view(&artifact);
+    let audit = project_audit(&artifact);
+    let failure = ToolFailure::new(
+        ErrorStage::Policy,
+        ToolErrorCode::policy_denied(),
+        ErrorDetail::PolicyDenied {
+            reason: "not allowlisted".to_string(),
+        },
+    );
+    let model_failure = project_model_failure(&failure);
+
+    for bytes in [
+        postcard::to_stdvec(&v3).expect("v3 view postcard"),
+        postcard::to_stdvec(&audit).expect("audit facts postcard"),
+        postcard::to_stdvec(&failure).expect("failure postcard"),
+        postcard::to_stdvec(&model_failure).expect("model failure postcard"),
+    ] {
+        assert!(!bytes.is_empty());
+    }
+    // postcard 往返保真（位置编码，无字段名逃生口）。
+    let decoded: super::artifact::V3ToolView =
+        postcard::from_bytes(&postcard::to_stdvec(&v3).unwrap()).expect("roundtrip");
+    assert_eq!(decoded, v3);
+}
+
+/// 擦除工具端到端：解码 → 资源 → 执行（内存自闭环）。
+#[tokio::test]
+async fn erased_tool_runs_end_to_end_in_memory() {
+    struct EchoTool;
+    impl AsyncTool for EchoTool {
+        type Args = EchoArgs;
+        fn spec(&self) -> super::spec::ToolSpec {
+            super::spec::ToolSpec {
+                name: ToolName::new("echo").expect("valid"),
+                domain: ToolDomain::ControlPlane,
+                description: "echo stub".to_string(),
+                routing_hint: Some("echo: repeat input".to_string()),
+                category: ToolCategory::Read,
+                risk: ToolRisk::ReadOnly,
+                capabilities: ToolCapabilities::default(),
+                output_budget: OutputBudget::default(),
+                default_timeout: Duration::from_secs(1),
+            }
+        }
+        fn resources(&self, _args: &Self::Args) -> ResourceScope {
+            ResourceScope::None
+        }
+        fn run(&self, _ctx: Arc<ToolCallContext>, args: Self::Args) -> super::spec::BoxToolFuture {
+            Box::pin(async move {
+                Ok(ToolArtifact::ControlAck {
+                    tool: "echo".to_string(),
+                    message: args.text,
+                })
+            })
+        }
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EchoArgs {
+        text: String,
+    }
+
+    let tool = ErasedAsyncTool::erase(EchoTool);
+    let future = tool
+        .run(
+            Arc::new(stub_context()),
+            &serde_json::json!({ "text": "hello v2" }),
+        )
+        .expect("decode must pass");
+    let artifact = future.await.expect("run must succeed");
+    let super::artifact::ToolArtifact::ControlAck { message, .. } = &artifact else {
+        panic!("stub yields ControlAck");
+    };
+    assert_eq!(message, "hello v2");
+    // spec 单源自声明可读。
+    assert_eq!(tool.spec().name.as_str(), "echo");
+    assert_eq!(tool.spec().domain_name(), "control_plane");
+}
