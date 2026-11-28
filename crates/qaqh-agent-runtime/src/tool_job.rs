@@ -152,6 +152,11 @@ pub struct WorkspaceToolPort {
     pub(crate) frozen: std::sync::OnceLock<Arc<FrozenSurfaceState>>,
     /// v4.9：最近一次勾选修改被冻结面拒绝的原因。
     pub(crate) surface_refusal: Mutex<Option<String>>,
+    /// v4.10 P5-3：显式信任目录库（持久 scope 批准的落盘点）。装配期注入一次
+    /// （`set_trusted_store`）；`None` = 裸装配（无宿主）——持久信任写入降级
+    /// 为 no-op（会话内 trust 保留）。
+    pub(crate) trusted_store:
+        std::sync::OnceLock<Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>>,
 }
 
 impl WorkspaceToolPort {
@@ -174,7 +179,14 @@ impl WorkspaceToolPort {
             registry: std::sync::OnceLock::new(),
             frozen: std::sync::OnceLock::new(),
             surface_refusal: Mutex::new(None),
+            trusted_store: std::sync::OnceLock::new(),
         }
+    }
+
+    /// v4.10 P5-3：装配期注入显式信任目录库（QaqhService 持有实例）。
+    /// 只许注入一次；重复注入以首次为准（幂等装配语义）。
+    pub fn set_trusted_store(&self, store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>) {
+        let _ = self.trusted_store.set(store);
     }
 
     /// Update the active policy snapshot. Any subsequent dispatch re-evaluates

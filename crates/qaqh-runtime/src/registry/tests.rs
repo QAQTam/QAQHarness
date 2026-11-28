@@ -386,34 +386,38 @@ async fn idle_unload_reaps_descendant_session_owners() {
 }
 
 #[test]
-fn shutdown_all_clears_tool_hosts_slot() {
+fn shutdown_tree_clears_tool_hosts_slot() {
     let dir = tempfile::tempdir().expect("tempdir");
     let owners = std::sync::Arc::new(
         qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
             .expect("open owners db"),
     );
     let weak_owners = std::sync::Arc::downgrade(&owners);
-    let registry = std::sync::Arc::new(std::sync::Mutex::new(AgentRegistry::new(owners.clone())));
+    // v4.10 P5-3 两段装配（与 init/shell_lock_tests 同构）：service 先以空
+    // roots 槽构造，宿主束以克隆装配（共享同一 `Arc<OnceLock>`）。
     let service = crate::service::QaqhService {
-        registry: std::sync::Arc::clone(&registry),
+        roots: std::sync::Arc::new(std::sync::OnceLock::new()),
         shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
         hub: std::sync::OnceLock::new(),
-        owners,
+        owners: owners.clone(),
         siwc: std::sync::OnceLock::new(),
         dsaccount: std::sync::OnceLock::new(),
     };
     let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
-    registry
-        .lock()
-        .expect("lock registry")
-        .set_tool_hosts(std::sync::Arc::clone(&hosts));
+    let registry = std::sync::Arc::new(std::sync::Mutex::new(AgentRegistry::new_for_tree(
+        String::new(),
+        owners,
+        std::sync::Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+        Some(std::sync::Arc::clone(&hosts)),
+    )));
     assert_eq!(std::sync::Arc::strong_count(&hosts), 2);
 
-    registry.lock().expect("lock registry").shutdown_all();
+    registry.lock().expect("lock registry").shutdown_tree();
     assert_eq!(
         std::sync::Arc::strong_count(&hosts),
         1,
-        "shutdown_all 必须清空 tool_hosts 断开 QaqhService <-> SessionToolHosts 强引用环"
+        "shutdown_tree 必须清空 tool_hosts 断开 QaqhService <-> SessionToolHosts 强引用环"
     );
     drop(hosts);
     drop(registry);

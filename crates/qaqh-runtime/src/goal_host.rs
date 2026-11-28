@@ -76,9 +76,11 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
             })
             .map_err(|error| error.to_string())?;
         publish_goal(self, session_id, Some(goals::goal_view(&row)));
-        self.registry()
-            .map_err(|error| error.to_string())?
-            .continue_goal_if_idle(session_id);
+        self.root_directory()
+            .with_tree(session_id, |registry| {
+                registry.continue_goal_if_idle(session_id);
+            })
+            .map_err(|error| error.to_string())?;
         Ok(host_view(&row))
     }
 
@@ -109,9 +111,11 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
             .ok_or_else(|| format!("session {session_id} goal changed concurrently"))?;
         publish_goal(self, session_id, Some(goals::goal_view(&row)));
         if row.status == GoalStatus::Active {
-            self.registry()
-                .map_err(|error| error.to_string())?
-                .continue_goal_if_idle(session_id);
+            self.root_directory()
+                .with_tree(session_id, |registry| {
+                    registry.continue_goal_if_idle(session_id);
+                })
+                .map_err(|error| error.to_string())?;
         }
         Ok(host_view(&row))
     }

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::tool_api::{
@@ -305,7 +306,7 @@ fn legacy_tool_call_context(
             crate::permission::PermissionLevel::from_u8(permission_level),
             true,
         )
-        .with_trusted_roots(with_global_trusted(|s| s.set().clone())),
+        .with_trusted_roots(load_persisted_trusted_folders()),
         exec_default_shell: None,
         exec_max_output_chars: None,
         timeout: Duration::ZERO,
@@ -510,31 +511,75 @@ pub fn admit_with_context(
     }
 }
 
-// ── Process-global trusted folders + single admission facade (PR-1-1 / B1) ──
+// ── 显式 TrustedFolderStore + 单一 admit 门面（PR-1-1 / B1 · v4.10 P5-3）──
+//
+// 进程级全局信任槽（懒加载单例互斥槽）已物理删除：信任目录的唯一权威是
+// `QaqhService` 持有的 `TrustedFolderStore` 实例（随 `ToolPolicySnapshot`
+// 下传给会话工具面）。同一进程可并存多份 store（不同 service/测试实例），
+// 互不串台——反证见本文件末尾 `trusted_folder_store_isolated_per_service_instance`。
 
-static GLOBAL_TRUSTED: std::sync::Mutex<Option<crate::permission::TrustedFolderSet>> =
-    std::sync::Mutex::new(None);
-
-fn with_global_trusted<R>(f: impl FnOnce(&mut crate::permission::TrustedFolderSet) -> R) -> R {
-    let mut guard = GLOBAL_TRUSTED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let set = guard.get_or_insert_with(|| {
-        // 语义与旧 `ToolEngine::new` 的 `TrustedFolderSet::load("")` 逐字一致
-        // （进程级共享信任文件）；惰性初始化，装配方零调用负担。
-        crate::permission::TrustedFolderSet::load("")
-    });
-    f(set)
+/// 显式信任目录库（v4.10 P5-3 冻结签名）：包装 [`crate::permission::TrustedFolderSet`]，
+/// `load_default()` 沿用旧进程级信任文件（`TrustedFolderSet::load("")`），
+/// `trust()` 落盘后回读校验，`snapshot()` 供 `ToolPolicySnapshot.trusted_dirs`
+/// 装配（与会话内存 trust 合并前的持久层）。
+#[derive(Clone)]
+pub struct TrustedFolderStore {
+    inner: Arc<std::sync::RwLock<crate::permission::TrustedFolderSet>>,
 }
 
-/// Runtime trust write (post-approval "remember this folder"). The loop no
-/// longer owns a `TrustedFolderSet`; it calls through here.
-pub fn trust_folder(dir: &Path) {
-    with_global_trusted(|set| set.trust(dir));
+impl Default for TrustedFolderStore {
+    fn default() -> Self {
+        Self::load_default()
+    }
 }
 
-fn trusted_snapshot() -> HashSet<PathBuf> {
-    with_global_trusted(|set| set.set().clone())
+impl std::fmt::Debug for TrustedFolderStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TrustedFolderStore")
+            .field("trusted_dirs", &self.snapshot())
+            .finish()
+    }
+}
+
+/// 纯无状态解析辅助：读旧进程级信任文件当前落盘内容。全局可变状态已删，
+/// 本函数只读不写——供旧 admit 门面的沙箱可信根装配使用。
+pub fn load_persisted_trusted_folders() -> HashSet<PathBuf> {
+    crate::permission::TrustedFolderSet::load("").set().clone()
+}
+
+impl TrustedFolderStore {
+    /// 语义与旧全局惰性初始化逐字一致：进程级共享信任文件（`load("")`）。
+    pub fn load_default() -> Self {
+        Self {
+            inner: Arc::new(std::sync::RwLock::new(
+                crate::permission::TrustedFolderSet::load(""),
+            )),
+        }
+    }
+
+    /// 当前信任目录快照（`ToolPolicySnapshot.trusted_dirs` 的持久层来源）。
+    pub fn snapshot(&self) -> HashSet<PathBuf> {
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set()
+            .clone()
+    }
+
+    /// 运行期信任写入（持久 scope 批准的 "remember this folder"）：写入内存集
+    /// 并落盘，回读确认持久化成功——落盘失败即 Err，调用方不得静默降级。
+    pub fn trust(&self, dir: &Path) -> Result<(), String> {
+        self.inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .trust(dir);
+        if load_persisted_trusted_folders().contains(&dir.to_path_buf()) {
+            Ok(())
+        } else {
+            Err(format!("persist trusted folder {} failed", dir.display()))
+        }
+    }
 }
 
 /// exec 自动放行档的会话敏感路径门禁（审计 2026-10-09 复核）。
@@ -563,30 +608,62 @@ fn exec_hits_self_administration_paths(invocation: &ToolInvocation, workspace_ro
         .any(|path| crate::permission::is_self_administration_path(&path))
 }
 
-/// Single admission facade using the caller's explicit tool context.
-///
-/// `ToolCallContext` is the source of truth for session/workspace/permission/
-/// mode/sandbox. The context's call-specific fields (`timeout`, `progress`) are
-/// not consumed by admission; execution resolves them before invoking the
-/// handler.
-pub fn authorize_call_with_context(
-    tool_name: &str,
-    args: &serde_json::Value,
-    context: &ToolCallContext,
-) -> Admission {
-    let invocation = ToolInvocation {
-        session_id: context.session_id.clone(),
-        call_id: context.call_id.clone(),
-        tool_name: tool_name.to_string(),
-        args: args.clone(),
-        category: crate::runtime::lookup_category(tool_name)
-            .unwrap_or(crate::permission::ToolCategory::Write),
-    };
-    admit_with_context(invocation, context, &trusted_snapshot())
-}
-
 #[cfg(test)]
 mod tests {
+    /// v4.10 P5-3 §4.2 反证（spec Red→Green 契约 2）：两份 `TrustedFolderStore`
+    /// 实例互不串台。旧进程级全局（懒加载单例）会让 A 的 trust 立刻出现在
+    /// B 的快照里——本用例对新实现必绿、对旧全局必红。
+    ///
+    /// `load_default()`/`trust()` 都落在 `{data_dir}/sessions//trusted_folders.json`，
+    /// 本用例串行独占 `QAQH_DATA_DIR` 隔离真实用户信任文件。
+    #[test]
+    fn trusted_folder_store_isolated_per_service_instance() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().expect("isolated data root");
+        let previous = std::env::var_os("QAQH_DATA_DIR");
+        // SAFETY: 与用例末尾的还原配对，本用例独占该变量（ENV_LOCK 串行）。
+        unsafe { std::env::set_var("QAQH_DATA_DIR", root.path().join(".qaqh")) };
+
+        let store_a = super::TrustedFolderStore::load_default();
+        let store_b = super::TrustedFolderStore::load_default();
+
+        let dir_a = std::env::temp_dir().join("qaqh-trusted-store-isolation-a");
+        std::fs::create_dir_all(&dir_a).expect("create dir_a");
+        store_a
+            .trust(&dir_a)
+            .expect("trust(dir_a) must persist and verify");
+
+        assert!(
+            store_a.snapshot().contains(&dir_a),
+            "store A must see its own trust write"
+        );
+        assert!(
+            !store_b.snapshot().contains(&dir_a),
+            "store B must never observe store A's trust decision (old GLOBAL_TRUSTED leaked across instances)"
+        );
+
+        // B 拒绝无授权访问的判据与 needs_permission 同源：快照里没有该目录
+        // 即不构成信任。这里直接断言快照口径（沙箱可信根由同一快照喂入）。
+        let dir_b = std::env::temp_dir().join("qaqh-trusted-store-isolation-b");
+        std::fs::create_dir_all(&dir_b).expect("create dir_b");
+        store_b.trust(&dir_b).expect("trust(dir_b) must persist");
+        assert!(store_b.snapshot().contains(&dir_b));
+        assert!(store_a.snapshot().contains(&dir_a));
+        assert!(!store_a.snapshot().contains(&dir_b));
+
+        match previous {
+            Some(value) => unsafe {
+                // SAFETY: 测试收尾期单线程恢复 QAQH_DATA_DIR；ENV_LOCK 已保证无并发读者。
+                std::env::set_var("QAQH_DATA_DIR", value)
+            },
+            None => unsafe {
+                // SAFETY: 同上——单线程测试内移除，恢复进场前状态。
+                std::env::remove_var("QAQH_DATA_DIR")
+            },
+        }
+    }
+
 
     /// exec 分类自动放行的前置条件：**该次 launch 计划**能解析到写强制后端。
     ///

@@ -3,6 +3,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::error::{QaqhError, QaqhResult};
 use qaqh_ringing_contract::fact::{AgentMetadata, AgentPath, SessionId};
 use qaqh_subagent::{ListedAgent, ListedAgentResidency, ListedAgentStatus};
 
@@ -227,8 +228,8 @@ fn background_command(program: &str) -> Command {
 }
 
 pub struct AgentInstance {
-    session_id: String,
-    loop_: Arc<qaqh_agent_runtime::session_loop::SessionLoop>,
+    pub(crate) session_id: String,
+    pub(crate) loop_: Arc<qaqh_agent_runtime::session_loop::SessionLoop>,
 }
 
 /// Logical identity allocated for a newly spawned subagent.
@@ -271,22 +272,34 @@ impl AgentRegistry {
 }
 
 pub struct AgentRegistry {
-    instances: HashMap<String, AgentInstance>,
+    /// 本树根会话 id（Per-Root Actor 模型 v4.10 P5-3：一树一注册表；
+    /// 空 = 独立注册表（单测/standalone），血缘守卫按「全部视为本树」放行）。
+    pub(crate) root: String,
+    pub(crate) instances: HashMap<String, AgentInstance>,
     /// 会话 owner 目录:每会话业务顺序与工具生命周期的落点。
-    owners: Arc<qaqh_session::owner::OwnerDirectory>,
-    exec_sessions: Arc<qaqh_agent_runtime::ExecSessionManager>,
+    pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
+    /// v4.10 P5-3：exec 会话管理器上移 RootDirectory（跨树共享单例），
+    /// 本字段是同一 Arc 的树内视图（spawn 装配消费）。
+    pub(crate) exec_sessions: Arc<qaqh_agent_runtime::ExecSessionManager>,
+    /// v4.10 P5-3：显式信任目录库（RootDirectory 持有权威实例；装配期
+    /// `ToolPolicySnapshot.trusted_dirs` 取本库快照）。
+    pub(crate) trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
+    /// Per-Root Actor：回指目录（跨树 ensure/投递的窄通道；Arc 环与旧
+    /// terminal_router→service 环同律，进程生命周期单例，可接受）。
+    pub(crate) directory:
+        std::sync::OnceLock<std::sync::Arc<crate::actors::directory::RootDirectory>>,
     /// daemon 正在关闭：worker 退出是预期的，禁止自动重生。
     shutting_down: bool,
     /// P2-5：daemon 级 parent/child edge 与 unload 顺序状态机。
-    supervisor: SubagentSupervisor,
+    pub(crate) supervisor: SubagentSupervisor,
     /// Subagent V2：逻辑 agent metadata；worker handle 仍由 `instances` 管理。
-    agent_catalog: AgentCatalog,
+    pub(crate) agent_catalog: AgentCatalog,
     /// Explicit residency state for logical agents. Kept separate from
     /// `instances` so `list_agents` reads lifecycle state rather than guessing
     /// from the worker table.
-    residency: HashMap<String, ListedAgentResidency>,
+    pub(crate) residency: HashMap<String, ListedAgentResidency>,
     /// P2-7：root session tree 的 durable quota owner。
-    quota_ledgers: HashMap<String, QuotaLedger>,
+    pub(crate) quota_ledgers: HashMap<String, QuotaLedger>,
     quota_limits: QuotaLimits,
     /// Subagent V2：agent 树最大深度（`/root` 的 depth 为 0）。
     ///
@@ -313,11 +326,34 @@ pub struct AgentRegistry {
 }
 
 impl AgentRegistry {
+    /// 单测/standalone 构造：自建 exec 管理器、默认信任库、无宿主束（spawn
+    /// 仍 fail-closed）、血缘守卫按「全部视为本树」放行（root 为空）。
     pub fn new(owners: Arc<qaqh_session::owner::OwnerDirectory>) -> Self {
+        Self::new_for_tree(
+            String::new(),
+            owners,
+            Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+            Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+            None,
+        )
+    }
+
+    /// v4.10 P5-3：树注册表构造（RootDirectory::ensure_tree 专用）。
+    /// exec 管理器与信任库由目录持有权威实例，这里只收同一 Arc。
+    pub(crate) fn new_for_tree(
+        root: String,
+        owners: Arc<qaqh_session::owner::OwnerDirectory>,
+        exec_sessions: Arc<qaqh_agent_runtime::ExecSessionManager>,
+        trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
+        tool_hosts: Option<std::sync::Arc<crate::tool_hosts::SessionToolHosts>>,
+    ) -> Self {
         Self {
+            root,
             instances: HashMap::new(),
             owners,
-            exec_sessions: Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+            exec_sessions,
+            trusted_folders,
+            directory: std::sync::OnceLock::new(),
             shutting_down: false,
             supervisor: SubagentSupervisor::default(),
             agent_catalog: AgentCatalog::default(),
@@ -330,12 +366,64 @@ impl AgentRegistry {
             outbound_attempts: HashMap::new(),
             terminal_router: None,
             spawn_names: None,
-            tool_hosts: None,
+            tool_hosts,
         }
     }
 
     pub fn exec_sessions(&self) -> Arc<qaqh_agent_runtime::ExecSessionManager> {
         Arc::clone(&self.exec_sessions)
+    }
+
+    /// v4.10 P5-3：目录回指注入（ensure_tree 建树时调用一次）。
+    pub(crate) fn set_directory(&mut self, directory: std::sync::Arc<crate::actors::directory::RootDirectory>) {
+        let _ = self.directory.set(directory);
+    }
+
+    /// v4.10 P5-3：血缘守卫——`session_id` 是否归属本树。独立注册表
+    /// （root 为空，单测）对所有会话放行；树注册表按 DB 血缘走根判定。
+    pub(crate) fn owns_tree_of(&self, session_id: &str) -> bool {
+        if self.root.is_empty() {
+            return true;
+        }
+        if session_id == self.root {
+            return true;
+        }
+        self.tree_root_of(session_id)
+            .is_some_and(|root| root == self.root)
+    }
+
+    /// 沿 DB 血缘把 `session_id` 走到根（环防护；读失败按未知处理）。
+    pub(crate) fn tree_root_of(&self, session_id: &str) -> Option<String> {
+        let mut current = session_id.to_string();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(current.clone()) {
+            let parent = self
+                .owners
+                .session_parent(&current)
+                .ok()
+                .flatten();
+            match parent {
+                Some(parent) => current = parent,
+                None => return Some(current),
+            }
+        }
+        None
+    }
+
+    /// 树感知装载：目标属于本树 → 直接 get_or_spawn；跨树（handoff 后继
+    /// 是新根）→ 经目录投递 EnsureLoaded 到目标树的 Actor，绝不把别的树
+    /// 的会话 spawn 进本注册表。
+    pub(crate) fn ensure_loaded_in_tree(&mut self, session_id: &str) -> QaqhResult<()> {
+        if self.owns_tree_of(session_id) {
+            return self.get_or_spawn(session_id);
+        }
+        let directory = self
+            .directory
+            .get()
+            .ok_or_else(|| QaqhError::message("cross-tree load requires the root directory"))?;
+        directory
+            .ensure_loaded(session_id)
+            .map_err(QaqhError::message)
     }
 
     /// ADR-0014：注入终态回传路由（service init 调用一次）。
@@ -346,11 +434,6 @@ impl AgentRegistry {
         self.terminal_router = router;
     }
 
-    /// v4.5 P2-1b：注入会话工具面宿主束（service init 调用一次；
-    /// `spawn_session_inprocess` 的唯一宿主来源）。
-    pub fn set_tool_hosts(&mut self, hosts: std::sync::Arc<crate::tool_hosts::SessionToolHosts>) {
-        self.tool_hosts = Some(hosts);
-    }
 }
 
 mod goal;
@@ -373,7 +456,7 @@ fn ringing_command_name(command: &qaqh_ringing::RingingCommand) -> &'static str 
 }
 
 /// Millisecond wall clock for logical agent registration.
-fn unix_ms() -> i64 {
+pub(crate) fn unix_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
@@ -381,7 +464,7 @@ fn unix_ms() -> i64 {
 }
 
 /// Broadcast 命令 id（时间戳十六进制，语义同 service.rs 的 `command_id`）。
-fn broadcast_command_id() -> String {
+pub(crate) fn broadcast_command_id() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

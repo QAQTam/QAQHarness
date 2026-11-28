@@ -476,6 +476,9 @@ impl AgentRegistry {
         if is_child {
             input.sandbox = qaqh_agent_runtime::session_agent::assembly::subagent_sandbox();
         }
+        // v4.10 P5-3：显式信任目录库随 SpawnInput 进装配（快照喂 policy，
+        // 持久 scope 批准经它落盘——进程级 static 全局已删）。
+        input.trusted_store = Some(Arc::clone(&self.trusted_folders));
         // v4.9：v2 权威面按同一画像注入（与 registrars 词表逐条对应）。
         let extra_v2_tools = hosts.v2_tools(is_child, team_mode);
         input.extra_v2_tools = extra_v2_tools;

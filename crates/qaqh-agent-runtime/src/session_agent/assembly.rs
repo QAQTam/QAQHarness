@@ -212,6 +212,11 @@ pub struct SpawnInput<'a> {
     pub workspace_resolver: Option<crate::session_loop::WorkspaceResolver>,
     /// v4.9：宿主按会话画像注入的 v2 工具（gitx/subagent/goal/task 面）。
     pub extra_v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool>,
+    /// v4.10 P5-3：显式信任目录库（QaqhService 持有；装配期取快照喂
+    /// `ToolPolicySnapshot.trusted_dirs`，持久 scope 批准经它落盘）。
+    /// `None` = 无宿主装配（裸注册表测试）——快照为空集且持久信任写入
+    /// 降级为 no-op（只保留会话内 trust）。
+    pub trusted_store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>,
 }
 
 impl<'a> SpawnInput<'a> {
@@ -241,6 +246,7 @@ impl<'a> SpawnInput<'a> {
             todo_host,
             workspace_resolver: None,
             extra_v2_tools: Vec::new(),
+            trusted_store: None,
         })
     }
 }
@@ -285,6 +291,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         todo_host,
         workspace_resolver,
         extra_v2_tools,
+        trusted_store,
     } = input;
 
     let surface = qaqh_workspace::registration::build_session_tool_surface(
@@ -315,11 +322,18 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
             crate::session_title::ensure_declared(&mut provider.tools);
         }
     }
+    // v4.10 P5-3：持久信任快照进 policy（旧实现装配期恒空集，信任只来自
+    // 运行期 trust_dir；现在持久层 `trusted_folders.snapshot()` 与会话内存
+    // trust 合并成同一 `trusted_dirs` 口径，spec §2 数据流矩阵第 3 行）。
+    let persisted_trusted_dirs = trusted_store
+        .as_ref()
+        .map(|store| store.snapshot())
+        .unwrap_or_default();
     let policy = tool_policy(
         workspace_root.clone(),
         permission_level,
         sandbox,
-        HashSet::new(),
+        persisted_trusted_dirs,
         config.sandbox.enabled,
     );
 
@@ -330,6 +344,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         owner.lifecycle(),
         exec_sessions,
     ));
+    port.set_trusted_store(trusted_store);
     // v4.9：权威 Native 注册表装配期注入（首回合冻结面 + executor cutover 源）。
     port.install_native_registry(surface.registry);
     // 会话可视化目录（widget-directive 协议 §2）：fragment 唯一合法落点。

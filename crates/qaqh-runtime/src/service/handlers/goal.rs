@@ -198,10 +198,13 @@ fn set_goal(
     publish_goal(service, session_id, Some(view.clone()));
     // Active → 续跑引擎接管(空闲开回合/忙则入队/冷则先加载)。
     if row.status == GoalStatus::Active {
+        // v4.10 P5-3：续跑走目标树访客（跨树链头由注册表树感知装载处理）。
         service
-            .registry()
-            .map_err(QaqhError::message)?
-            .continue_goal_if_idle(session_id);
+            .root_directory()
+            .with_tree(session_id, |registry| {
+                registry.continue_goal_if_idle(session_id);
+            })
+            .map_err(QaqhError::message)?;
     }
     QaqhError::to_value("goal.set", json!({ "goal": view }))
 }
