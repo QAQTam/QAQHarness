@@ -10,7 +10,9 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-fn daemon_channel() -> String {
+/// 渠道口径:`QAQH_CHANNEL` 显式指定,否则 debug=dev / release=stable。
+/// main.rs 的 CLI(status/stop/todo)与 endpoint 校验共用同一口径。
+pub(crate) fn daemon_channel() -> String {
     std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
         if cfg!(debug_assertions) {
             "dev".into()
