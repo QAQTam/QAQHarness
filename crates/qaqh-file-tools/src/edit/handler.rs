@@ -349,8 +349,20 @@ pub(crate) fn exec_edit_with(files: &crate::FileRuntime, args: &Value) -> crate:
         std::time::Duration::from_secs(60),
     );
     let typed: EditArgs = serde_json::from_value(args.clone()).expect("edit args decode");
-    crate::support::test_wire::wire_of(
+    crate::support::test_wire::wire_of_with_display(
         || EditTool { files: files.clone() }.execute(&ctx, typed),
         |out| out.model_text.clone(),
+        |out| {
+            out.diff.clone().map(|diff| qaqh_types::ToolResultDisplay {
+                summary: None,
+                diff: Some(diff),
+                files: Vec::new(),
+                lines_added: None,
+                lines_removed: None,
+                header: None,
+                body: None,
+                outcome: None,
+            })
+        },
     )
 }
