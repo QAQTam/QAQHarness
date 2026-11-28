@@ -1,147 +1,68 @@
-//! Daemon discovery: read `daemon.json` from the platform data directory and
-//! derive the HTTP base URL. The on-disk contract (`DaemonDiscovery` /
-//! `CONTROL_PROTOCOL_VERSION`) is single-sourced in `qaqh-types` (PR-3-1);
-//! this module owns only the client-side filesystem access and URL derivation.
+//! Daemon 进程托管:数据根目录解析、可执行文件定位、脱离 shell 的 daemon
+//! 拉起与进程级共享 Tokio runtime。
+//!
+//! V3 的端点发现(`daemon.endpoint` 校验)由 [`crate::v3::endpoint`] 承担;
+//! 本模块只剩这些与传输无关的进程面。V2 的 `daemon.json` 读写随栈退役。
 
-use std::net::ToSocketAddrs;
+use std::path::{Path, PathBuf};
 
-use crate::error::{ClientError, Result};
-
-pub use qaqh_types::DaemonDiscovery;
-
-/// Client-side discovery extensions: `DaemonDiscovery` 定义于 `qaqh-types`，
-/// 固有 impl 无法跨 crate 附加，故 `base_url` 推导落在本扩展 trait。
-pub trait DiscoveryExt {
-    /// HTTP base URL derived from discovery endpoint.
-    fn base_url(&self) -> Result<String>;
-}
-
-impl DiscoveryExt for DaemonDiscovery {
-    fn base_url(&self) -> Result<String> {
-        let (rest, scheme) = if let Some(r) = self.endpoint.strip_prefix("http://") {
-            (r, "http")
-        } else if let Some(r) = self.endpoint.strip_prefix("https://") {
-            (r, "https")
-        } else {
-            return Err(ClientError::Discovery(format!(
-                "unexpected endpoint: {}",
-                self.endpoint
-            )));
-        };
-        let host = rest.split('/').next().unwrap_or("");
-        if host.is_empty() {
-            return Err(ClientError::Discovery("endpoint has no host".into()));
-        }
-        Ok(format!("{scheme}://{host}"))
-    }
-}
-
-/// Platform data directory — single-sourced in `qaqh_types::platform::data_dir`
-/// (daemon and client must resolve the same data root).
-pub use qaqh_types::platform::data_dir;
-
-/// Path to the discovery file — re-export of the disk-contract helper.
-pub use qaqh_types::platform::daemon_discovery_path as discovery_path;
-
-/// Read and parse the discovery file.
-pub fn read_discovery() -> Result<DaemonDiscovery> {
-    let path = discovery_path();
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| ClientError::Discovery(format!("cannot read {}: {e}", path.display())))?;
-    let discovery: DaemonDiscovery = serde_json::from_str(&raw)
-        .map_err(|e| ClientError::Discovery(format!("invalid {}: {e}", path.display())))?;
-    Ok(discovery)
-}
-
-/// Ensure a daemon is running and publish its discovery.
-/// Synchronous (no tokio runtime needed): spawns `qaqh-daemon run` detached
-/// when no discovery file exists, then polls for up to `timeout`. Reuses an
-/// existing discovery when the daemon process is alive.
-pub fn ensure_daemon_running(timeout: std::time::Duration) -> Result<DaemonDiscovery> {
-    if let Ok(discovery) = read_discovery()
-        && discovery_is_live(&discovery)
+/// qaqh data directory(config, sessions, plans)。纯 std 复刻自
+/// `qaqh_types::platform::data_dir`(v4.8 去 qaqh-types 依赖):
+/// - `QAQH_DATA_DIR` 覆盖(测试 harness 与多实例 shell);
+/// - Windows: `%USERPROFILE%\.qaqh`;
+/// - Unix: `$XDG_CONFIG_HOME/qaqh` 或 `$HOME/.config/qaqh`。
+///
+/// daemon 经同一函数解析数据根,客户端与 daemon 必然同根。
+pub fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("QAQH_DATA_DIR")
+        && !dir.is_empty()
     {
-        return Ok(discovery);
+        return PathBuf::from(dir);
     }
-    // 已有 daemon 实例正在启动（lock 持有者存活但 discovery 尚未发布——
-    // daemon 冷启动初始化可达数十秒，discovery 延迟到 HTTP 就绪后才写）：
-    // 不重复 spawn，直接轮询等待其发布。
-    if !lock_holder_alive() {
-        spawn_daemon_detached()?;
-    }
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match read_discovery() {
-            Ok(discovery) if discovery_is_live(&discovery) => return Ok(discovery),
-            Ok(_) => {}
-            Err(_) => {}
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(ClientError::Discovery(
-                "daemon did not publish discovery in time".into(),
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(120));
+    if cfg!(windows) {
+        home_dir().join(".qaqh")
+    } else {
+        std::env::var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home_dir().join(".config"))
+            .join("qaqh")
     }
 }
 
-/// 一条 discovery 记录是否指向**真正可用**的 daemon。
-/// 两道判据缺一不可：
-/// 1. **记录的 pid 存活** —— 挡住 daemon 崩溃/被 SIGKILL/重启后留下的陈旧
-///    记录（此前非 Windows 的判活是恒 `true` 的 stub，等于完全没挡）；
-/// 2. **端点真的在监听** —— 挡住 pid 判活的两处漏网：**pid 复用**（记录里的
-///    pid 被无关进程占用）与 **daemon 活着但没在听**（启动中卡住、监听 socket
-///    已关闭）。少了这一条，客户端会拿一个死端点去连，`Connection refused`
-///    之后**不会**回退到拉起 daemon。
-/// 判据 2 是本地回环的一次 TCP 连接（≤[`ENDPOINT_PROBE_TIMEOUT`]），只在
-/// 「已有 discovery 记录」的连接路径上发生，不进热路径。
-pub(crate) fn discovery_is_live(discovery: &DaemonDiscovery) -> bool {
-    process_is_running(discovery.pid) && endpoint_reachable(discovery)
+fn home_dir() -> PathBuf {
+    if cfg!(windows) {
+        std::env::var("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    } else {
+        std::env::var("HOME").map(PathBuf::from).unwrap_or_default()
+    }
 }
 
-/// 端点探测超时。本地回环，300ms 已是极大宽限。
-const ENDPOINT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
-
-/// 端点是否连得上。**判不了就返回 `true`**——宁可放行，也不要因误判「陈旧」
-/// 而对一个其实健康的 daemon 重复拉起。
-fn endpoint_reachable(discovery: &DaemonDiscovery) -> bool {
-    // 非 http（如远端 https）不做此检查：那是另一套信任与超时模型。
-    let Some(authority) = discovery
-        .base_url()
-        .ok()
-        .and_then(|url| url.strip_prefix("http://").map(str::to_owned))
-    else {
-        return true;
-    };
-    let authority = authority.split('/').next().unwrap_or_default();
-    if authority.is_empty() {
-        return true;
+/// PATH 查找(纯 std 复刻自 `qaqh_types::platform::find_on_path`):
+/// 绝对路径按文件存在性直判;裸名按 PATH 顺序找首个存在的候选
+/// (Windows 无扩展名时补 exe/cmd/bat/com)。
+fn find_on_path(command: &str) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if path.is_absolute() {
+        return path.is_file().then(|| path.to_path_buf());
     }
-    let Ok(mut addrs) = authority.to_socket_addrs() else {
-        return true;
+    let path_var = std::env::var_os("PATH")?;
+    let base = Path::new(command);
+    let candidates: Vec<PathBuf> = if cfg!(windows) && path.extension().is_none() {
+        ["exe", "cmd", "bat", "com"]
+            .into_iter()
+            .map(|extension| base.with_extension(extension))
+            .collect()
+    } else {
+        vec![base.to_path_buf()]
     };
-    let Some(addr) = addrs.next() else {
-        return true;
-    };
-    std::net::TcpStream::connect_timeout(&addr, ENDPOINT_PROBE_TIMEOUT).is_ok()
-}
-
-/// 检查 `daemon.lock` 持有者进程是否存活（daemon 单实例锁，见
-/// `qaqh-daemon::server::acquire_single_instance`）。lock 持有者活着即
-/// 意味着有 daemon 正在启动/运行，即使 `daemon.json` 尚未发布。
-/// `pub(crate)`：`client::wait_for_daemon` 在 spawn 前据此避免重复拉起。
-pub(crate) fn lock_holder_alive() -> bool {
-    // 曾经非 Windows 直接 `false`（因为判活是恒 true 的 stub，读了也没用），
-    // 代价是「daemon 正在冷启动、discovery 尚未发布」时会被重复 spawn。判活
-    // 修好后两个平台同构，不再分叉。
-    let lock = data_dir().join("daemon.lock");
-    match std::fs::read_to_string(&lock)
-        .ok()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-    {
-        Some(pid) => process_is_running(pid),
-        None => false,
-    }
+    std::env::split_paths(&path_var).find_map(|dir| {
+        candidates
+            .iter()
+            .map(|candidate| dir.join(candidate))
+            .find(|candidate| candidate.is_file())
+    })
 }
 
 /// Resolve the daemon executable.
@@ -152,11 +73,11 @@ pub(crate) fn lock_holder_alive() -> bool {
 ///      the daemon inside the shell's resources dir; mirrors Electron sidecar)
 ///   3. `<exe_dir>/qaqh-daemon` — side-by-side layout
 ///   4. bare name (PATH lookup) — only with `QAQH_DAEMON_ALLOW_PATH=1`
-/// 审计 M5（2026-10-01）：候选序**不含当前工作目录**——在含
-/// `target/debug/qaqh-daemon` 的目录里启动客户端（如克隆的恶意仓库）时，
+/// 审计 M5(2026-10-01):候选序**不含当前工作目录**——在含
+/// `target/debug/qaqh-daemon` 的目录里启动客户端(如克隆的恶意仓库)时,
 /// 旧序会拉起被投放的伪装 daemon 并交出 token。PATH 裸名兜底同理收窄为
-/// 显式 opt-in。找不到任何候选时返回错误，绝不静默退回裸名。
-pub fn daemon_executable() -> Result<std::path::PathBuf> {
+/// 显式 opt-in。找不到任何候选时返回错误,绝不静默退回裸名。
+pub fn daemon_executable() -> Result<PathBuf, String> {
     let exe = if cfg!(windows) {
         "qaqh-daemon.exe"
     } else {
@@ -167,10 +88,7 @@ pub fn daemon_executable() -> Result<std::path::PathBuf> {
         .ok()
         .filter(|value| !value.trim().is_empty())
     {
-        let p = std::path::PathBuf::from(root)
-            .join("target")
-            .join("debug")
-            .join(exe);
+        let p = PathBuf::from(root).join("target").join("debug").join(exe);
         if p.exists() {
             return Ok(p);
         }
@@ -192,39 +110,34 @@ pub fn daemon_executable() -> Result<std::path::PathBuf> {
         .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
         .unwrap_or(false);
     if path_lookup_allowed {
-        return match qaqh_types::platform::find_on_path(exe) {
+        return match find_on_path(exe) {
             Some(found) => Ok(found),
-            None => Err(ClientError::Discovery(format!(
+            None => Err(format!(
                 "QAQH_DAEMON_ALLOW_PATH=1 is set but '{exe}' was not found on PATH"
-            ))),
+            )),
         };
     }
 
-    Err(ClientError::Discovery(
+    Err(
         "qaqh-daemon executable not found: install it next to the client (or in its \
          resources/ directory), set QAQH_BACKEND_ROOT for the dev layout, or set \
          QAQH_DAEMON_ALLOW_PATH=1 to allow a PATH lookup"
             .to_string(),
-    ))
+    )
 }
 
-/// 以「脱离当前 shell」的方式拉起 daemon 进程。**daemon 的唯一 spawn 出口**
-/// （此前 `discovery::spawn_daemon_detached` 与 `client::spawn_detached` 各写一份，
-/// 加保护极易只改一处）。
-/// **为什么必须脱离**（BUG-2026-09-15-04）：daemon 与 shell 同进程组、同会话时
-/// （实测：daemon 的 PGID == 起它的 TUI 的 PGID，PPID 即 TUI），终端一收尾——
-/// 关窗、Ctrl+C 打到前台组、父进程被 SIGTERM——daemon 会被一并收走。它来不及
-/// 清理 `daemon.json`，于是留下一条陈旧记录；判活若不可靠
-/// （BUG-2026-09-15-03），下一个 shell 就被那条记录永久卡死。设计上 daemon 本就
-/// 该跨 shell 复用（`daemon.lock` 单实例锁、`/control/v1/stop-if-idle` 都指向
-/// 这一点），原先的行为与设计相反。
-/// Unix 用 `process_group(0)` 让 daemon 自成一个进程组（pgid = 自身 pid）——终端
-/// 关闭时的 SIGHUP 只发给**前台进程组**，故此一步即足以保命；std 自带，无需引
+/// 以「脱离当前 shell」的方式拉起 daemon 进程。**daemon 的唯一 spawn 出口**。
+/// **为什么必须脱离**(BUG-2026-09-15-04):daemon 与 shell 同进程组、同会话时,
+/// 终端一收尾(关窗、Ctrl+C 打到前台组、父进程被 SIGTERM)daemon 会被一并收走,
+/// 来不及清理端点文件,下一个 shell 就可能被陈旧记录卡住。设计上 daemon 本就
+/// 该跨 shell 复用(`daemon.lock` 单实例锁)。
+/// Unix 用 `process_group(0)` 让 daemon 自成一个进程组(pgid = 自身 pid)——终端
+/// 关闭时的 SIGHUP 只发给**前台进程组**,故此一步即足以保命;std 自带,无需引
 /// libc。Windows 仍用 `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`。
 pub(crate) fn spawn_daemon_process(
     executable: &std::path::Path,
     data_root: &std::path::Path,
-) -> Result<()> {
+) -> Result<(), String> {
     log::info!("[qaqh-client] spawning daemon: {}", executable.display());
     let mut command = std::process::Command::new(executable);
     command
@@ -234,7 +147,7 @@ pub(crate) fn spawn_daemon_process(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     configure_detached(&mut command);
-    let mut child = command.spawn()?;
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
     // Keep the daemon detached while reaping it when it exits. Dropping Child
     // without wait leaves a zombie under a long-lived desktop client; the
     // stale lock then appears alive and prevents the next daemon launch.
@@ -244,7 +157,8 @@ pub(crate) fn spawn_daemon_process(
             if let Err(error) = child.wait() {
                 log::warn!("daemon wait failed: {error}");
             }
-        })?;
+        })
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -265,31 +179,8 @@ fn configure_detached(command: &mut std::process::Command) {
     }
 }
 
-fn spawn_daemon_detached() -> Result<()> {
-    let executable = daemon_executable()?;
-    spawn_daemon_process(&executable, &data_dir())
-}
-
-/// Process liveness probe — v4.5 P2-2b 起为
-/// [`qaqh_types::platform::process_is_running`] 的薄转发（全仓单源）。
-/// 这里曾经的 Windows 复制版（同款 `OpenProcess` 直查，但无 RAII、
-/// `ERROR_ACCESS_DENIED` 一律判死）在 types 实现换成原生直查后成为重复
-/// 轮子，已物理删除；判活语义统一以 types 版为准（受保护进程拒绝查询权
-/// 时判**存活**，比旧复制版的静默判死更正确）。
-/// 历史教训（勿回退）：这里曾是非 Windows 恒 `true` 的 stub（注释写
-/// 「discovery 文件存在即视为存活」）。那不是占位符无伤大雅，而是
-/// **把一个陈旧 `daemon.json` 变成永久砖**：daemon 被 SIGKILL/崩溃/重启后
-/// 记录仍在，于是 [`ensure_daemon_running`] 与 `Client::connect_async` 的
-/// 「pid 判活过滤」双双通过，客户端拿死端点去连 → `Connection refused`，
-/// **且永不回退到拉起 daemon**。任何 shell 都得手工删文件才恢复（真机复现：
-/// 记录 pid 已死、端口无人监听，TUI 仍直连该端口报错）。
-pub fn process_is_running(pid: u32) -> bool {
-    qaqh_types::platform::process_is_running(pid)
-}
-
 /// 进程级共享 Tokio runtime 的句柄(本 crate 全部客户端共用;宿主 shell 无自驱
-/// runtime 时借它 `block_on`)。原住在 `client.rs`,V2 栈退役前先迁入本保留模块,
-/// 消费方(`qaqh-gpui` 等)的导入路径不变。
+/// runtime 时借它 `block_on`)。消费方:`qaqh-gpui` 桥、`qaqh-acp` 等。
 pub fn runtime_handle() -> tokio::runtime::Handle {
     runtime().handle().clone()
 }
@@ -310,121 +201,9 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 mod tests {
     use super::*;
 
-    #[test]
-    fn base_url_accepts_current_http_forms_only() {
-        let discovery = DaemonDiscovery {
-            endpoint: "http://127.0.0.1:9101".into(),
-            token: String::new(),
-            pid: 0,
-            server_epoch: String::new(),
-            protocol_version: 1,
-            daemon_version: String::new(),
-            build_id: String::new(),
-            channel: String::new(),
-            executable: String::new(),
-            lan_endpoint: None,
-            tls_fingerprint: None,
-        };
-        assert_eq!(discovery.base_url().unwrap(), "http://127.0.0.1:9101");
-
-        let tls = DaemonDiscovery {
-            endpoint: "https://example.test:64413/path".into(),
-            ..discovery.clone()
-        };
-        assert_eq!(tls.base_url().unwrap(), "https://example.test:64413");
-
-        let old_transport = DaemonDiscovery {
-            endpoint: "ws://127.0.0.1:9101/control/v1".into(),
-            ..discovery
-        };
-        assert!(old_transport.base_url().is_err());
-    }
-
-    // ── 陈旧 discovery 判活（真机事故回归）────────────────────────────────
-    //
-    // 曾经非 Windows 的 `process_is_running` 是恒 `true` 的 stub，于是 daemon
-    // 被 SIGKILL 后留下的 `daemon.json` 成了**永久砖**：判活过滤全部放行，
-    // 客户端拿死端点去连 → `Connection refused`，且永不回退到拉起 daemon。
-    // 实测现场：记录 pid 已死、端口无人监听，TUI 仍直连该端口报错。
-
-    /// 死 pid 必须判死。stub 恒 `true` 时这条会红。
-    #[test]
-    fn process_is_running_is_false_for_a_reaped_child() {
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .expect("spawn sh");
-        let pid = child.id();
-        child.wait().expect("wait child");
-        assert!(
-            !process_is_running(pid),
-            "已回收的子进程 pid {pid} 必须判死"
-        );
-    }
-
-    #[test]
-    fn process_is_running_is_true_for_self() {
-        assert!(process_is_running(std::process::id()));
-    }
-
-    fn discovery_at(endpoint: String, pid: u32) -> DaemonDiscovery {
-        DaemonDiscovery {
-            endpoint,
-            token: String::new(),
-            pid,
-            server_epoch: String::new(),
-            protocol_version: 1,
-            daemon_version: String::new(),
-            build_id: String::new(),
-            channel: String::new(),
-            executable: String::new(),
-            lan_endpoint: None,
-            tls_fingerprint: None,
-        }
-    }
-
-    /// 取一个「刚被释放、几乎必然无人在听」的回环端口。
-    fn free_port() -> u16 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.local_addr().expect("local_addr").port()
-    }
-
-    /// pid 判活的漏网之一：**端口没人听**（daemon 启动中卡住、监听已关）。
-    /// 只判 pid 会让客户端拿死端点去连且不回退。
-    #[test]
-    fn discovery_is_dead_when_endpoint_refuses() {
-        let port = free_port();
-        let d = discovery_at(format!("http://127.0.0.1:{port}"), std::process::id());
-        assert!(
-            !discovery_is_live(&d),
-            "端口 {port} 无人监听，即便 pid 存活也必须判死"
-        );
-    }
-
-    /// pid 判活的漏网之二：**pid 复用**——记录里的 pid 被无关进程占用。
-    /// 这里用「stub 恒 true 时唯一会放行的组合」来逼近：存活 pid + 死端口。
-    #[test]
-    fn discovery_is_dead_when_pid_is_gone_even_if_endpoint_listens() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("local_addr").port();
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .expect("spawn sh");
-        let pid = child.id();
-        child.wait().expect("wait child");
-        let d = discovery_at(format!("http://127.0.0.1:{port}"), pid);
-        assert!(
-            !discovery_is_live(&d),
-            "记录里的 pid 已死 → 判死（这正是真机那条）"
-        );
-    }
-
-    /// BUG-2026-09-15-04：daemon 必须**自成进程组**，否则终端收尾时会被连同
-    /// shell 的前台进程组一起收走（实测：修复前 daemon 的 PGID == 起它的 TUI 的
-    /// PGID，shell 退出后 daemon 消失并留下陈旧 `daemon.json`）。
-    /// 限定 Linux：读 `/proc/<pid>/stat` 的 pgrp 字段。
-    /// 破坏验证：去掉 `configure_detached` 里的 `process_group(0)` → 本测试红。
+    /// BUG-2026-09-15-04:daemon 必须**自成进程组**,否则终端收尾时会被连同
+    /// shell 的前台进程组一起收走。限定 Linux:读 `/proc/<pid>/stat` 的 pgrp 字段。
+    /// 破坏验证:去掉 `configure_detached` 里的 `process_group(0)` → 本测试红。
     #[cfg(target_os = "linux")]
     #[test]
     fn detached_spawn_lands_in_its_own_process_group() {
@@ -434,8 +213,8 @@ mod tests {
         let mut child = command.spawn().expect("spawn sleep");
         let pid = child.id();
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("read stat");
-        // `pid (comm) state ppid pgrp session ...`；comm 可能含空格与括号，
-        // 故从 `) ` 之后开始数：state / ppid / pgrp。
+        // `pid (comm) state ppid pgrp session ...`;comm 可能含空格与括号,
+        // 故从 `) ` 之后开始数:state / ppid / pgrp。
         let pgrp: u32 = stat
             .rsplit_once(") ")
             .expect("comm 以 `) ` 收尾")
@@ -447,15 +226,6 @@ mod tests {
             .expect("pgrp 是数字");
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(pgrp, pid, "daemon 必须自成一个进程组（pgid == 自身 pid）");
-    }
-
-    /// 反向闸：健康的 daemon 不能被误判为陈旧，否则会对在跑的实例重复拉起。
-    #[test]
-    fn healthy_discovery_is_live() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("local_addr").port();
-        let d = discovery_at(format!("http://127.0.0.1:{port}"), std::process::id());
-        assert!(discovery_is_live(&d), "有人在听 + pid 存活 → 判活");
+        assert_eq!(pgrp, pid, "daemon 必须自成一个进程组(pgid == 自身 pid)");
     }
 }
