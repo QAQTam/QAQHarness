@@ -212,7 +212,12 @@ pub enum ToolArtifact {
         pending_id: Option<String>,
     },
     /// 图片（read_image；原始字节恒外置）。
-    ImageArtifact { source: String, image: ContentRef2 },
+    ImageArtifact {
+        source: String,
+        /// 媒体类型（read_image 的 v1 事实；P4-3 迁移期补齐的契约缺口）。
+        mime: String,
+        image: ContentRef2,
+    },
     /// 检索命中（grep/glob）。
     SearchHits {
         query: String,
@@ -437,7 +442,7 @@ pub fn project_model(
                 continuation,
             }
         }
-        ToolArtifact::ImageArtifact { source, image } => ModelToolOutput {
+        ToolArtifact::ImageArtifact { source, image, .. } => ModelToolOutput {
             text: format!("[image {source} loaded into visual context]"),
             external: Some(image.clone()),
             continuation: None,
@@ -668,6 +673,7 @@ pub enum V3ToolView {
     },
     ImageArtifact {
         source: String,
+        mime: String,
         image: ContentRef2,
     },
     SearchHits {
@@ -762,7 +768,15 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             diff,
             pending_id,
         },
-        ToolArtifact::ImageArtifact { source, image } => V3ToolView::ImageArtifact { source, image },
+        ToolArtifact::ImageArtifact {
+            source,
+            mime,
+            image,
+        } => V3ToolView::ImageArtifact {
+            source,
+            mime,
+            image,
+        },
         ToolArtifact::SearchHits {
             query,
             hits,
