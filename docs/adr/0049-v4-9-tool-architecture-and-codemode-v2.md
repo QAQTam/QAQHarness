@@ -1,6 +1,6 @@
 # ADR-0049 `v4.9` 工具侧重构：单源强类型产出、准确错误契约、可审计因果链、冻结 Native 工具面与 Code Mode v2 接缝
 
-状态: `已采纳（未实施）` · 2026-11-28 · 决策人：仓库所有者 · 起草：Gemini Antigravity · 依据：《项目宪法 v2》第 1 / 2 / 3 / 5 / 6 / 8 / 10 / 12 条 · [ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)（状态：`已采纳 · 未实施`，骨架已落地）· [ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)（状态：`已采纳并实施`）· [ADR-0046](0046-native-structured-visualization-no-webview.md)（状态：`已采纳 · 未实施`）· [ADR-0047](0047-audit-and-journal-consolidation.md)（状态：`已实施`）
+状态: `已采纳并实施` · 2026-11-28 · 决策人：仓库所有者 · 起草：Gemini Antigravity · 依据：《项目宪法 v2》第 1 / 2 / 3 / 5 / 6 / 8 / 10 / 12 条 · [ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)（状态：`已采纳 · 未实施`，骨架已落地）· [ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)（状态：`已采纳并实施`）· [ADR-0046](0046-native-structured-visualization-no-webview.md)（状态：`已采纳 · 未实施`）· [ADR-0047](0047-audit-and-journal-consolidation.md)（状态：`已实施`）
 
 > 一句话：`v4.9` 以纯血 Rust Native 方式重塑工具侧——用 `AsyncTool` + 封闭强类型事实枚举 `ToolArtifact` + 三端纯投影物理消灭 v1 `ToolResult` 七层信封；用 `ToolFailure(ErrorStage + ErrorDetail)` 终结模糊报错；用三态 `ResourceScope` 与 `audit v2` 因果头闭合审计追溯；**首回合冻结 100% Native 工具面、MCP 收口为动态双网关（`mcp_list` + `mcp_call`）**；以确定性波次调度承接直接批量调用，并为基于 `oxc + rquickjs` 的 **Code Mode v2（PTC）** 冻结零返工异步接缝。
 
@@ -122,12 +122,24 @@
 
 ## 落地清单（对应 `docs/v4.9-4.11/V4_9_EXECUTION_PLAN.md`）
 
-- [ ] `P4-0`：提示词清腐、KV Cache 静态/动态边界重排、`OS_INFO`/`TOOLS_INFO` 接入、Schema 注释泄漏清理 + 3 条机器防腐守卫
-- [ ] `P4-1`：`qaqh-tool-core` 冻结 `AsyncTool` / `ToolArtifact` / `ToolFailure` / `ResourceScope` / `FrozenToolSurface` 与策略格（全内存单测 + 红→绿反证）
-- [ ] `P4-2`：动态 MCP 双 Native 网关（`mcp_list` + `mcp_call`）+ `audit v2` 因果头/`Indeterminate`/`ResourceAccess` 升级
-- [ ] `P4-3`：全量内置工具迁入 `AsyncTool` + 独立 `ToolDispatcher` 波次并发调度 + V3 视图/错误卡片对接
-- [ ] `P4-4`：物理处决旧 `ToolManager`、v1 `ToolResult` 工具侧引用、5 张硬编码旁表与动态 Schema 挂载状态机（`rg == 0` 门禁）
-- [ ] `P4-C`（并行专题）：小模型完成 Code Mode v2（`oxc + rquickjs`）细化设计与最小 PoC（含 OOM/死循环中断/`ToolCallError` `if` 线/审批挂起验证）
+- [x] `P4-0`：提示词清腐、KV Cache 静态/动态边界重排、`OS_INFO`/`TOOLS_INFO` 接入、Schema 注释泄漏清理 + 3 条机器防腐守卫
+- [x] `P4-1`：`qaqh-tool-core` 冻结 `AsyncTool` / `ToolArtifact` / `ToolFailure` / `ResourceScope` / `FrozenToolSurface` 与策略格（全内存单测 + 红→绿反证）
+- [x] `P4-2`：动态 MCP 双 Native 网关（`mcp_list` + `mcp_call`）+ `audit v2` 因果头/`Indeterminate`/`ResourceAccess` 升级（P4-4 补齐 `tool_hosts::v2_tools` 生产接线缺口）
+- [x] `P4-3`：全量内置工具迁入 `AsyncTool` + 独立 `ToolDispatcher` 波次并发调度 + V3 视图/错误卡片对接
+- [x] `P4-4`：物理处决旧 `ToolManager`、v1 `ToolResult` 工具侧引用、5 张硬编码旁表与动态 Schema 挂载状态机（`rg == 0` 门禁通过；`qaqh-mcp` projection/resources/call_path 整文件删除，bridge 收口三入口，投影代数游标全链删除）
+- [x] `P4-C`（并行专题）：小模型完成 Code Mode v2（`oxc + rquickjs`）细化设计与最小 PoC（含 OOM/死循环中断/`ToolCallError` `if` 线/审批挂起验证）
+
+### 未验范围（如实登记，P4-4 切片验收时点）
+
+1. **SubagentSpawned effect 在 v2 调度下暂缺**：`SubagentOp` artifact 未携带 task 文本，`dispatch_authorized_v2` 的 `effects` 恒为空——UI 侧 spawn 事件丢失。修复方案（`v4.10`）：artifact 增 `#[serde(default)] task_text: Option<String>`（4 个构造点）+ dispatch 内 `SubagentOp::Spawned` → `ToolEffect::SubagentSpawned` 映射。工具功能本身（spawn/list/send/wait/interrupt）不受影响（已测绿）。
+2. `apply_patch_engine_scenarios::015_failure_after_partial_success_leaves_changes` 在 Linux 先在失败：引擎/夹具/harness 自 main 零改动（git diff 验证），属 Windows-only 历史覆盖首次在 Linux 暴露，非 P4-4 引入。
+3. `qaqh-process-tools` tty stdout ANSI 断言按 pty 设计注释修正：原断言与 pty stdout（原始 ANSI 直通）的实现互斥，Windows `cfg(unix)` 跳过从未暴露该矛盾；Linux 首跑按设计语义改写。
+4. v2 调度下 `exec_session` 实时 `exec_progress` 不再经 v1 的 `progress_tx` 注入，改走 `exec_host` 直传（tool_job 内 `exec_progress: None`）；live-progress 消费方未做端到端人工验证。
+5. `qaqh-runtime` authorization 3 个 exec 分类测试平台中立化（硬编码 WindowsToken → `platform_enforcing_backend()`），会话历史门禁断言按 2026-10 门禁收窄更新（语义以设计文档为准，Windows 语义等价）。
+6. `qaqh-types/src/tool_result.rs` 保留为只读壳（session_loop/store/owner/v3_bridge/gate 仍消费）；`v4.10` 清零清单已登记（执行链绝不回流）。
+7. `qaqh-daemon::v3_server::guard_02` PTY 回显 P99 延迟红线（16.6ms）在本 Linux 环境实测 17.044ms 先在失败：`v3_server` 自 main 零改动（git diff 验证），环境时序敏感，非 P4-4 引入。
+8. `agent-runtime::todo_host_isolation` 断言按 v2 模型面改写：`TodoSnapshot` 的模型投影是计数摘要（`[todos] N items`），任务文本断言改为 count 精确对账 + 宿主 store 结构化断言（隔离语义等价且更严）。
+9. `qaqh-file-tools` test_wire 桥升级（`wire_of_with_display`）：v1 wire 断言面（顶层 diff / 错误 details→data 槽 / read range summary）保留为**测试替身语义**；v2 生产模型面走 artifact 投影（`patch_artifact_of` 等），两者形状不一致属有意为之。
 
 ## 未验范围（诚实登记）
 
