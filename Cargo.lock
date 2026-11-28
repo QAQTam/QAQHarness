@@ -3435,6 +3435,7 @@ dependencies = [
  "qaqh-workspace",
  "reqwest",
  "rmcp",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

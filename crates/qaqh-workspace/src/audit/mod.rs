@@ -99,6 +99,8 @@ pub struct AuditEntry {
     pub sandbox: bool,
     /// 操作对象（路径 + before/after 指纹）。
     pub objects: Vec<v2::AuditObject>,
+    /// v4.9 因果头（parent/turn/origin/冻结面/Blob/强类型资源/终态闭集）。
+    pub causal: v2::CausalMeta,
 }
 
 impl AuditEntry {
@@ -161,6 +163,7 @@ impl AuditEntry {
                 }),
             },
             objects: self.objects.clone(),
+            causal: self.causal.clone(),
         }
     }
 }
@@ -514,6 +517,7 @@ mod tests {
                 before_sha: None,
                 after_sha: Some("a1".to_string()),
             }],
+            causal: v2::CausalMeta::default(),
         }
     }
 

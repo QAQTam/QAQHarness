@@ -41,6 +41,7 @@ process-wrap = { version = "10.0", default-features = false, features = [
 # rt + rt-multi-thread（bridge 专属 runtime：rmcp 客户端 actor 宿主，设计 §3）
 tokio = { version = "1", features = ["sync", "time", "process", "rt", "rt-multi-thread"] }
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]

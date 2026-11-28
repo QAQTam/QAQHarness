@@ -35,9 +35,9 @@ pub mod spec;
 mod tests;
 
 pub use artifact::{
-    project_audit, project_model, project_v3_view, ArtifactBlobStore, AuditArtifactFacts,
-    AuditResource, AuditResourceOp, Continuation, FoldPolicy, InMemoryBlobStore,
-    McpServerCatalog, McpToolInfo, ModelToolOutput, ToolArtifact, V3ToolView,
+    extern_text_if_large, project_audit, project_model, project_v3_view, ArtifactBlobStore,
+    AuditArtifactFacts, AuditResource, AuditResourceOp, Continuation, FoldPolicy,
+    InMemoryBlobStore, McpServerCatalog, McpToolInfo, ModelToolOutput, ToolArtifact, V3ToolView,
     ContentRef2, DEFAULT_INLINE_TEXT_LIMIT,
 };
 pub use failure::{
