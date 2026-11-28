@@ -9,10 +9,7 @@ use serde_json::{Value, json};
 
 use super::file_shared::{LineIndex, content_hash, is_binary_read_error, normalize_newlines};
 use crate::ToolRisk;
-use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorCode,
-    ToolErrorKind, ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -101,18 +98,6 @@ pub struct ReadOutput {
     pub(crate) body: String,
 }
 
-impl ToolProjection for ReadOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.body.clone(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        read_display(args, &self.body)
-    }
-}
-
 struct ReadPart {
     metadata: ReadFileMetadata,
     body: String,
@@ -123,25 +108,14 @@ pub struct ReadTool {
     pub files: crate::FileRuntime,
 }
 
-impl TypedTool for ReadTool {
-    type Args = ReadArgs;
-    type Output = ReadOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "read",
-            "Read files (L-prefixed lines, hash+line_count). Batch via `requests` (up to 8); single-file fields are sugar for one request. Dirs -> IS_DIRECTORY.",
-            crate::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(15),
-        )
-    }
-
-    fn run(
+impl ReadTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: ReadArgs,
+    ) -> Result<ReadOutput, ToolExecutionError> {
         let requests = args.requests.unwrap_or_else(|| {
             vec![ReadRequest {
                 path: args.path.unwrap_or_default(),
@@ -181,6 +155,8 @@ impl TypedTool for ReadTool {
             body: bodies.join("\n\n---\n\n"),
         })
     }
+
+
 }
 
 #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
@@ -438,65 +414,6 @@ fn resolve_read_path(ctx: &ToolCallContext, raw_path: &str) -> String {
         .to_string()
 }
 
-fn read_display(args: &Value, output: &str) -> ToolDisplay {
-    let paths = if let Some(requests) = args.get("requests").and_then(Value::as_array) {
-        let paths = requests
-            .iter()
-            .filter_map(crate::support::arg_path)
-            .filter(|path| !path.trim().is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        match paths.as_slice() {
-            [] => None,
-            [path] => Some(path.clone()),
-            _ => Some(paths.join(", ")),
-        }
-    } else {
-        crate::support::arg_path(args)
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(str::to_string)
-    };
-    match paths {
-        Some(path) => {
-            let request = args
-                .get("requests")
-                .and_then(Value::as_array)
-                .and_then(|requests| requests.first())
-                .unwrap_or(args);
-            let start = request
-                .get("start_line")
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            let summary = match request.get("end_line").and_then(Value::as_u64) {
-                Some(end) => format!("{path} · L{start}-L{end}"),
-                None => format!("{path} · L{start}+"),
-            };
-            let mut display = ToolDisplay::new(
-                ToolHeader::Path {
-                    path,
-                    op: crate::tool_api::PathOp::Read,
-                },
-                ToolBody::Text {
-                    text: output.to_string(),
-                    truncated: false,
-                },
-            );
-            display.summary = Some(summary);
-            display
-        }
-        None => ToolDisplay::new(
-            ToolHeader::Other {
-                label: "read".to_string(),
-            },
-            ToolBody::Text {
-                text: output.to_string(),
-                truncated: false,
-            },
-        ),
-    }
-}
-
 fn read_error(
     code: &str,
     message: impl Into<String>,
@@ -512,47 +429,26 @@ fn read_error(
     ToolExecutionError::Recoverable(error)
 }
 
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped, files: &crate::FileRuntime) {
-    mgr.register_typed_tool(ReadTool {
-        files: files.clone(),
-    });
-}
-
 #[cfg(test)]
 pub(crate) fn exec_read(args: &Value) -> crate::ToolResult {
-    // 单次调用用例：独立 FileRuntime 即可（账本状态不跨调用）。
     exec_read_with(&crate::FileRuntime::default(), args)
 }
+
 
 /// 跨调用共享账本的变体：行号修正/防漂移用例用一个 FileRuntime 串起
 /// read → record_edit → read 全链（P0-2：账本实例化，无进程级全局可依赖）。
 #[cfg(test)]
 pub(crate) fn exec_read_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
-    use crate::tool_api::ErasedTool;
-    let ctx = ToolCallContext {
-        call_id: "read-test".to_string(),
-        session_id: "read-test-session".to_string(),
-        workspace_root: PathBuf::from("."),
-        permission_level: crate::permission::PermissionLevel::ReadOnly,
-        sandbox: crate::tool_api::SandboxMode::Main,
-        sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(PathBuf::from(".")),
-        exec_default_shell: None,
-        exec_max_output_chars: None,
-        timeout: Duration::from_secs(15),
-        cancellation: crate::tool_api::CancellationToken::new(),
-        progress: None,
-        exec_progress: None,
-        exec_host: None,
-        official_web: None,
-        source: crate::tool_api::ToolCallSource::Model,
-    };
-    crate::tool_api::TypedToolAdapter::new(ReadTool {
-        files: files.clone(),
-    })
-    .execute(ctx, args.clone())
-    .expect("read must not return fatal")
-    .to_tool_result()
+    let ctx = crate::file_mutate::test_tool_context_in(".", "read-compat", std::time::Duration::from_secs(60));
+    let typed: ReadArgs =
+        serde_json::from_value(args.clone()).expect("read args decode");
+    let files = files.clone();
+    crate::support::test_wire::wire_of(
+        || ReadTool { files }.execute(&ctx, typed),
+        |out| out.body.clone(),
+    )
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -717,57 +613,29 @@ fn out_of_range_start_still_rejects() {
 }
 
 #[test]
-fn read_registration_is_typed_and_schema_is_type_generated() {
-    let mut manager = crate::tool_api::DescriptorRegistry::default();
-    register(&mut manager, &crate::FileRuntime::default());
-    let registered = manager.get("read").expect("read registered");
-    assert_eq!(
-        registered.name.as_str(),
-        "read",
-        "read must be on the typed execution surface"
-    );
-    assert_eq!(
-        registered.input_schema["additionalProperties"],
-        serde_json::json!(false)
-    );
-    // v2：schema 由 ReadArgs 类型生成——聚合形态不再手写 oneOf 判别。
+fn read_schema_is_type_generated() {
+    // v4.9 P4-4：schema 由 ReadArgs 类型生成（取代 v1 注册面 descriptor）。
+    let schema = crate::tool_api::schema::schema_of::<ReadArgs>();
+    assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     assert!(
-        registered.input_schema.get("oneOf").is_none(),
+        schema.get("oneOf").is_none(),
         "generated schema must not carry oneOf"
     );
-    assert!(registered.input_schema["properties"]["requests"].is_object());
-    // 糖字段必须在模型面可见且带单类型：description 一直在教模型用它们，
-    // 藏出 schema 只会让「教用的形状」与「据以容错的形状」分叉（见下条测试）。
-    let properties = &registered.input_schema["properties"];
+    assert!(schema["properties"]["requests"].is_object());
+    let properties = &schema["properties"];
     assert_eq!(properties["path"]["type"], serde_json::json!("string"));
-    assert_eq!(
-        properties["start_line"]["type"],
-        serde_json::json!("integer")
-    );
+    assert_eq!(properties["start_line"]["type"], serde_json::json!("integer"));
     assert_eq!(properties["end_line"]["type"], serde_json::json!("integer"));
-    // `Option<u64>` 经 schemars 会产 `["integer","null"]`；折叠后必须是单类型，
-    // 且可选性只由「不在 required 里」表达。
     assert!(!properties["end_line"]["type"].is_array(), "{properties}");
     assert_eq!(properties["if_hash"]["type"], serde_json::json!("string"));
-    // 可选性由「字段不在 required 里」表达；schemars 在无必填字段时整个不发
-    // 该键，糖字段不得被写成必填。
-    let required: Vec<&serde_json::Value> = registered
-        .input_schema
+    let required: Vec<&serde_json::Value> = schema
         .get("required")
         .and_then(Value::as_array)
         .map(|items| items.iter().collect())
         .unwrap_or_default();
     assert!(required.is_empty(), "糖字段不得进 required：{required:?}");
-    assert_eq!(registered.output_schema["type"], "object");
 }
 
-/// 顶层 sugar 与 `requests[]` 两条形状都必须接受字符串形态的行号。
-///
-/// 真实回归：sugar 字段曾带 `#[schemars(skip)]`，schema 驱动的
-/// [`qaqh_tool_core::tool_api::coerce`] 结构上看不见它们，provider 把数字降级成
-/// 字符串后就是 `invalid arguments: invalid type: string "220", expected u64`
-/// ——而 schema 可见的 `requests[].end_line` 同一次调用里却是好的。补两层：
-/// 字段回到 schema（可见即可归一）+ 类型级 `lenient::opt_u64`（schema 缺席也兜得住）。
 #[test]
 fn read_accepts_stringified_line_ranges_in_both_shapes() {
     let dir = tempfile::tempdir().unwrap();

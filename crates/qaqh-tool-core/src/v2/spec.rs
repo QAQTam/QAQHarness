@@ -104,6 +104,8 @@ pub trait AsyncTool: Send + Sync + 'static {
 /// `ArgsDecode / FieldViolation`，绝不让半解码参数进入执行器。
 pub struct ErasedAsyncTool {
     spec: ToolSpec,
+    /// 参数 schema（v4.9 P4-4：由 `Args` 类型生成的单一事实源；取代 v1 meta 手拼）。
+    input_schema: serde_json::Value,
     run: ErasedRun,
     resources: ErasedResources,
 }
@@ -117,8 +119,13 @@ type ErasedResources = Arc<dyn Fn(&serde_json::Value) -> ResourceScope + Send + 
 
 impl ErasedAsyncTool {
     /// 从强类型工具擦除构造。
-    pub fn erase<T: AsyncTool>(tool: T) -> Self {
+    ///
+    /// P4-4：`Args: JsonSchema` 成为擦除边界约束——参数 schema 在擦除期由类型
+    /// 一次性生成（`tool_api::schema::schema_of`），注册面 defs 由此单源投影，
+    /// v1 `TypedTool::meta` 手拼路径物理消失。
+    pub fn erase<T: AsyncTool<Args: schemars::JsonSchema>>(tool: T) -> Self {
         let spec = tool.spec();
+        let input_schema = crate::tool_api::schema::schema_of::<T::Args>();
         let tool = Arc::new(tool);
         let run: ErasedRun = {
             let tool = Arc::clone(&tool);
@@ -138,6 +145,7 @@ impl ErasedAsyncTool {
         };
         Self {
             spec,
+            input_schema,
             run,
             resources,
         }
@@ -146,6 +154,11 @@ impl ErasedAsyncTool {
     /// 静态元数据视图。
     pub fn spec(&self) -> &ToolSpec {
         &self.spec
+    }
+
+    /// 参数 schema（`Args` 类型生成；模型面 defs 与授权校验共用）。
+    pub fn input_schema(&self) -> &serde_json::Value {
+        &self.input_schema
     }
 
     /// 资源边界声明（wire 参数形态）。
@@ -256,7 +269,7 @@ pub(crate) mod tests {
                 })
             }
         }
-        #[derive(serde::Deserialize)]
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
         #[serde(deny_unknown_fields)]
         struct StrictArgs {
             #[allow(dead_code)]

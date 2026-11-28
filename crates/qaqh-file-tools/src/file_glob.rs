@@ -24,10 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ToolRisk;
-use crate::tool_api::{
-    ToolBody, ToolCallContext, ToolContentBlock, ToolDisplay, ToolError, ToolErrorKind,
-    ToolExecutionError, ToolHeader, ToolMeta, ToolProjection, TypedTool,
-};
+use crate::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
 use crate::walk_limit::{WalkLimit, WalkStop};
 
 /// 默认返回上限：防超大仓库结果爆炸（`rg --files` 语义下的熔断）。
@@ -111,39 +108,16 @@ impl GlobOutput {
     }
 }
 
-impl ToolProjection for GlobOutput {
-    fn model_blocks(&self) -> Vec<ToolContentBlock> {
-        vec![ToolContentBlock::Text {
-            text: self.model_text(),
-        }]
-    }
-
-    fn display(&self, args: &Value) -> ToolDisplay {
-        glob_display(args, self)
-    }
-}
-
 pub struct GlobTool;
 
-impl TypedTool for GlobTool {
-    type Args = GlobArgs;
-    type Output = GlobOutput;
-
-    fn meta(&self) -> ToolMeta {
-        ToolMeta::new(
-            "glob",
-            "List files by glob (gitignore-aware, native). Pattern vs rg -g.",
-            crate::permission::ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            Duration::from_secs(30),
-        )
-    }
-
-    fn run(
+impl GlobTool {
+    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
+    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+    pub fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, ToolExecutionError> {
+        args: GlobArgs,
+    ) -> Result<GlobOutput, ToolExecutionError> {
         let pattern = args.pattern.trim();
         if pattern.is_empty() {
             return Err(glob_error(
@@ -245,6 +219,7 @@ impl TypedTool for GlobTool {
             cancelled_hit: cancelled_hit.load(Ordering::Relaxed),
         })
     }
+
 }
 
 fn glob_root(ctx: &ToolCallContext, raw_path: Option<&str>) -> PathBuf {
@@ -267,57 +242,11 @@ fn glob_root(ctx: &ToolCallContext, raw_path: Option<&str>) -> PathBuf {
     }
 }
 
-fn glob_display(args: &Value, output: &GlobOutput) -> ToolDisplay {
-    let (glob_body, glob_body_truncated) =
-        crate::tool_api::display::clamp_display_body(&output.model_text());
-    let pattern = args
-        .get("pattern")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let root = args
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let path = match (root, pattern) {
-        (Some(root), Some(pattern)) => format!("{root}:{pattern}"),
-        (Some(root), None) => root.to_string(),
-        (None, Some(pattern)) => pattern.to_string(),
-        (None, None) => {
-            return ToolDisplay::new(
-                ToolHeader::Other {
-                    label: "glob".to_string(),
-                },
-                ToolBody::Text {
-                    text: glob_body.clone(),
-                    truncated: glob_body_truncated,
-                },
-            );
-        }
-    };
-    ToolDisplay::new(
-        ToolHeader::Path {
-            path,
-            op: crate::tool_api::PathOp::List,
-        },
-        ToolBody::Text {
-            text: glob_body,
-            truncated: glob_body_truncated,
-        },
-    )
-    .with_summary(output.display_summary())
-}
-
 fn glob_error(message: impl Into<String>) -> ToolExecutionError {
     ToolExecutionError::Recoverable(ToolError::new(ToolErrorKind::Execution, message))
 }
 
 // ── Registration ──
-
-pub fn register(mgr: &mut impl qaqh_tool_core::tool_api::RegistersTyped) {
-    mgr.register_typed_tool(GlobTool);
-}
 
 #[cfg(test)]
 mod tests {
@@ -353,7 +282,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: crate::tool_api::CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -374,7 +302,7 @@ mod tests {
                 serde_json::json!(root.to_string_lossy().to_string()),
             );
         }
-        GlobTool.run(&ctx(root), parse_args(args))
+        GlobTool.execute(&ctx(root), parse_args(args))
     }
 
     fn lines(output: &GlobOutput) -> Vec<String> {
@@ -442,7 +370,7 @@ mod tests {
 
         // No `path` argument at all → search the explicit session workspace.
         let output = GlobTool
-            .run(
+            .execute(
                 &tool_ctx,
                 parse_args(serde_json::json!({ "pattern": "src/a.rs" })),
             )
@@ -455,7 +383,7 @@ mod tests {
         // Explicit relative path still resolves against the workspace;
         // results are printed relative to the search root.
         let relative = GlobTool
-            .run(
+            .execute(
                 &tool_ctx,
                 parse_args(serde_json::json!({ "pattern": "a.rs", "path": "src" })),
             )
@@ -474,7 +402,7 @@ mod tests {
         assert_eq!(error_code(invalid), "execution");
 
         let missing = GlobTool
-            .run(&ctx(dir.path()), parse_args(serde_json::json!({})))
+            .execute(&ctx(dir.path()), parse_args(serde_json::json!({})))
             .expect_err("missing pattern must error");
         assert_eq!(error_code(missing), "execution");
 
@@ -520,66 +448,20 @@ mod tests {
     }
 
     #[test]
-    fn glob_registration_is_typed_and_schema_is_type_generated() {
-        let mut manager = crate::tool_api::DescriptorRegistry::default();
-        register(&mut manager);
-        let registered = manager.get("glob").expect("glob registered");
-        assert_eq!(
-            registered.name.as_str(),
-            "glob",
-            "glob must be on the typed execution surface"
-        );
-        // v2：schema 由 GlobArgs 类型生成——pattern 带 serde(default)，不再是 required。
+    fn glob_schema_is_type_generated() {
+        // v4.9 P4-4：schema 由 GlobArgs 类型生成（取代 v1 注册面 descriptor）。
+        let schema = crate::tool_api::schema::schema_of::<GlobArgs>();
         assert!(
-            registered.input_schema["properties"]["pattern"].is_object(),
+            schema["properties"]["pattern"].is_object(),
             "generated input schema must carry pattern"
         );
         assert!(
-            registered.input_schema["properties"]["max_results"].is_object(),
+            schema["properties"]["max_results"].is_object(),
             "generated input schema must carry max_results"
         );
-        assert_eq!(
-            registered.input_schema["additionalProperties"],
-            serde_json::json!(false)
-        );
-        assert_eq!(registered.output_schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     }
 
-    #[test]
-    fn glob_typed_output_and_display_share_the_same_text() {
-        let output = GlobOutput {
-            matches: vec!["src/a.rs".to_string()],
-            truncated: false,
-            count: 1,
-            ..Default::default()
-        };
-        let model = match output.model_blocks().into_iter().next() {
-            Some(ToolContentBlock::Text { text }) => text,
-            _ => panic!("glob output must have a text model block"),
-        };
-        assert_eq!(model, "src/a.rs");
-        let display = output.display(&serde_json::json!({"pattern": "**/*.rs"}));
-        assert_eq!(display.summary.as_deref(), Some("1 match"));
-        assert_ne!(
-            display.summary.as_deref(),
-            Some(model.lines().next().unwrap_or_default()),
-            "glob summary must be metadata, not the body's first line"
-        );
-        assert_eq!(
-            display.header,
-            ToolHeader::Path {
-                path: "**/*.rs".to_string(),
-                op: crate::tool_api::PathOp::List,
-            }
-        );
-        assert_eq!(
-            display.body,
-            ToolBody::Text {
-                text: model,
-                truncated: false,
-            }
-        );
-    }
 
     /// 2026-11-17 复盘护栏：deadline/取消必须能在 walk 中途真正掐停，
     /// 返回部分结果 + INCOMPLETE 提示，而不是无限跑或谎报 "no files match"。
@@ -590,7 +472,7 @@ mod tests {
         let mut tool_ctx = ctx(dir.path());
         tool_ctx.timeout = Duration::from_nanos(1);
         let output = GlobTool
-            .run(&tool_ctx, parse_args(serde_json::json!({ "pattern": "**/*" })))
+            .execute(&tool_ctx, parse_args(serde_json::json!({ "pattern": "**/*" })))
             .expect("deadline stop is a partial result, not an error");
         assert!(output.deadline_hit, "1ns deadline must trip");
         assert!(output.model_text().contains("deadline"));
@@ -599,7 +481,7 @@ mod tests {
         let tool_ctx = ctx(dir.path());
         tool_ctx.cancellation.cancel();
         let output = GlobTool
-            .run(&tool_ctx, parse_args(serde_json::json!({ "pattern": "**/*" })))
+            .execute(&tool_ctx, parse_args(serde_json::json!({ "pattern": "**/*" })))
             .expect("cancelled stop is a partial result, not an error");
         assert!(output.cancelled_hit);
         assert!(output.model_text().contains("cancelled"));

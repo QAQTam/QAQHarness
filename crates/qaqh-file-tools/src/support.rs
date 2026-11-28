@@ -61,3 +61,37 @@ pub fn json_err_string(
     })
     .to_string()
 }
+
+#[cfg(test)]
+pub(crate) mod test_wire {
+    //! v1 适配器的测试替身（`TypedToolAdapter` 已随 P4-4 处决）：typed Output
+    //! → v1 wire 信封，让既有断言面保持 `ToolResult` 形状。
+
+    use serde_json::Value;
+
+    use crate::tool_api::ToolExecutionError;
+
+    pub(crate) fn wire_of<T: serde::Serialize>(
+        run: impl FnOnce() -> Result<T, ToolExecutionError>,
+        model_text: impl FnOnce(&T) -> String,
+    ) -> crate::ToolResult {
+        match run() {
+            Ok(output) => {
+                let data = serde_json::to_value(&output).unwrap_or(Value::Null);
+                crate::ToolResult::ok_data(data, model_text(&output))
+            }
+            Err(ToolExecutionError::Recoverable(error)) => crate::ToolResult::error_with(
+                error.code.as_str(),
+                error.detail.clone(),
+                error.retryable,
+                error.hint.clone(),
+            ),
+            Err(ToolExecutionError::Fatal(fatal)) => crate::ToolResult::error_with(
+                "tool_fatal",
+                fatal.message,
+                false,
+                None,
+            ),
+        }
+    }
+}

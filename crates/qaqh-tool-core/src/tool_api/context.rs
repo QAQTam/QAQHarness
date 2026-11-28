@@ -11,7 +11,6 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::Duration;
 
 use super::official_web::OfficialWebBackend;
-use super::progress::ProgressSink;
 use crate::permission::PermissionLevel;
 pub use qaqh_types::policy::SandboxSpec;
 use qaqh_types::{ExecSessionId, ToolCallOutcome};
@@ -214,12 +213,10 @@ pub struct ToolCallContext {
     pub timeout: Duration,
     /// 取消信号（只读）。
     pub cancellation: CancellationToken,
-    /// 进度出口（`capabilities.streaming == true` 且宿主启用时非空）。
-    pub progress: Option<ProgressSink>,
     /// exec 直通进度出口（v2.1 client-tools `Progress` 帧的宿主侧生产点）。
     ///
-    /// runtime 在执行入口把 exec 进度通道 sender 注入；exec handler 优先
-    /// 直用，`progress`（ProgressSink → v1 进度桥）退为兜底。非 exec 工具忽略。
+    /// runtime 在执行入口把 exec 进度通道 sender 注入；exec handler 直用。
+    /// 非 exec 工具忽略。
     pub exec_progress: Option<crate::ExecProgressSender>,
     /// Session-owned execution manager injected by the runtime for exec tools.
     pub exec_host: Option<Arc<dyn ExecSessionHost>>,
@@ -267,7 +264,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,
@@ -293,7 +289,6 @@ mod tests {
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
             cancellation: CancellationToken::new(),
-            progress: None,
             exec_progress: None,
             exec_host: None,
             official_web: None,

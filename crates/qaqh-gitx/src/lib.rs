@@ -22,7 +22,7 @@ pub mod v2;
 
 pub use error::{GitxError, Result};
 pub use registry::WorktreeRecord;
-pub use tools::{GitxHost, register};
+pub use tools::GitxHost;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
