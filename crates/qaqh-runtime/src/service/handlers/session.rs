@@ -26,18 +26,14 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
             // 单条与 `session.list` 的条目**同一个形状**（G2）：同样的
             // `SessionMeta` + 运行期字段。此前这里也是手拼 `value["running"]`，
             // 且不带 `workspace_id`——同一个形状两处各拼一次，正是漂移的温床。
-            // P1-0b（L-01.2 同律）：`registry` 锁只圈住这一次内存查找，guard
-            // 出表达式即释放；`session_run_status` 的 DB 兜底与下面
-            // `workspace_of` 的 `read_blocking` 都在锁外。旧实现的 guard
-            // 一路活到 `read_blocking` 之后，把单条查询也变成了持锁 IO。
-            let (loaded, fallback) = {
-                let registry = service.registry().map_err(QaqhError::message)?;
-                let loaded = registry.is_running(&meta.session_id);
-                let fallback = registry
-                    .activity(&meta.session_id)
-                    .map(|activity| activity.state);
-                (loaded, fallback)
-            };
+            // P1-0b（L-01.2 同律）：运行态只做一次纯内存读（v4.10 P5-3 后是
+            // 活动快照聚合，零 IO 零消息往返）；`session_run_status` 的 DB 兜底
+            // 与下面 `workspace_of` 的 `read_blocking` 与该读完全解耦。
+            let loaded = service.root_directory().is_loaded(&meta.session_id);
+            let fallback = service
+                .root_directory()
+                .activity(&meta.session_id)
+                .map(|activity| activity.state);
             let entry = qaqh_types::SessionListEntry {
                 status: service.session_run_status(loaded, fallback, &meta.session_id),
                 workspace_id: service
@@ -52,7 +48,7 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
             QaqhError::to_value("session meta", entry)
         }
         SessionCommand::SessionActivity(_) => {
-            let activities = service.registry().map_err(QaqhError::message)?.activities();
+            let activities = service.activity_snapshot().1;
             QaqhError::to_value("session activity", activities)
         }
         SessionCommand::SessionGetActivity(args) => QaqhError::to_value(
@@ -256,10 +252,10 @@ fn create_session(
         let _ = service.owners().delete_session_resources(&session_id);
     })
     .map_err(QaqhError::message)?;
+    // v4.10 P5-3：新根会话 → 目录 EnsureLoaded（建树 + Actor 内 spawn）。
     service
-        .registry()
-        .map_err(QaqhError::message)?
-        .spawn_new(&session_id)
+        .root_directory()
+        .ensure_loaded(&session_id)
         .map_err(QaqhError::message)?;
     Ok(SessionCreateResult { session_id })
 }

@@ -116,8 +116,11 @@ impl QaqhService {
             _ => qaqh_core_vocab::ToolMode::Standard,
         };
         self.resume_session(session_id)?;
-        self.registry()?
-            .tool_catalog(session_id, mode, &effective.capabilities)
+        // v4.10 P5-3：工具目录从目标树访客读（树锁内纯内存）。
+        self.root_directory()
+            .with_tree_read(session_id, |registry| {
+                registry.tool_catalog(session_id, mode, &effective.capabilities)
+            })?
             .map_err(QaqhError::message)
     }
 

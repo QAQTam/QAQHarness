@@ -14,6 +14,7 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
 
 mod agent_catalog;
+pub mod actors;
 pub mod error;
 mod gitx_host;
 mod goal_host;

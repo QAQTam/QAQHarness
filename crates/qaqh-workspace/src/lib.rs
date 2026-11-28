@@ -75,9 +75,12 @@ pub use manager::ToolManager;
 pub use manager::catalog::project_tool_catalog;
 // PR-1-1 / B1: authorization & permission vocabulary at the crate root —
 // loop-side references stay `qaqh_workspace::X` without naming submodules.
+// v4.10 P5-3：进程级全局信任函数（trust_folder / authorize_call_with_context）
+// 已随进程级全局信任槽物理删除；信任目录的唯一权威是
+// `TrustedFolderStore`（QaqhService 持有，随 ToolPolicySnapshot 下传）。
 pub use authorization::{
-    Admission, ApprovalError, AuthorizedToolCall, PermissionChallenge, ToolInvocation, admit,
-    admit_with_context, authorize_call_with_context, trust_folder,
+    Admission, ApprovalError, AuthorizedToolCall, PermissionChallenge, ToolInvocation,
+    TrustedFolderStore, admit, admit_with_context, load_persisted_trusted_folders,
 };
 pub use permission::{
     PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory, TrustedFolderSet,

@@ -93,11 +93,13 @@ impl AgentRegistry {
             let provider =
                 qaqh_agent_runtime::session_agent::assembly::provider_spec(&config, Vec::new())?;
             let workspace_root = super::spawn::ensure_session_workspace(&self.owners, session_id)?;
+            // v4.10 P5-3：ToolPolicySnapshot.trusted_dirs = 持久信任库快照
+            // （QaqhService 持有的 TrustedFolderStore；spec §2 数据流矩阵）。
             let policy = qaqh_agent_runtime::session_agent::assembly::tool_policy(
                 workspace_root,
                 config.permission_level,
                 role,
-                std::collections::HashSet::new(),
+                self.trusted_folders.snapshot(),
                 config.sandbox.enabled,
             );
             Ok::<_, String>((provider, policy, allowed_tools, global_allowed_tools))

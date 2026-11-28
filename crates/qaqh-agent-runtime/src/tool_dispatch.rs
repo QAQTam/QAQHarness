@@ -250,15 +250,31 @@ impl SessionLoop {
                                     };
                                     self.port.trust_dir(dir_to_trust.clone());
                                     if effective_scope == PermissionGrantScope::Persistent {
-                                        // L-29(P1-0d):trust_folder 同步读写全局
-                                        // trust 落盘文件,不得压在 async worker 上。
-                                        // 闭包 panic 即缺陷,按同步原语义向外传播。
-                                        let trusted = dir_to_trust.clone();
-                                        tokio::task::spawn_blocking(move || {
-                                            qaqh_workspace::trust_folder(&trusted)
-                                        })
-                                        .await
-                                        .expect("trust_folder blocking task must not panic");
+                                        // v4.10 P5-3：持久信任写入改走 QaqhService 持有的
+                                        // `TrustedFolderStore`（进程级 static 全局已删）。
+                                        // L-29(P1-0d)：落盘是同步磁盘 IO，不得压在
+                                        // async worker 上；闭包 panic 即缺陷，按同步
+                                        // 原语义向外传播。落盘失败（trust 返回 Err）
+                                        // 只告警不降级——本回合的会话内 trust 已生效。
+                                        if let Some(store) = self
+                                            .port
+                                            .trusted_store
+                                            .get()
+                                            .cloned()
+                                            .flatten()
+                                        {
+                                            let trusted = dir_to_trust.clone();
+                                            tokio::task::spawn_blocking(move || {
+                                                store.trust(&trusted)
+                                            })
+                                            .await
+                                            .expect("trust_folder blocking task must not panic")
+                                            .unwrap_or_else(|error| {
+                                                log::warn!(
+                                                    "[permission] persistent trust write failed: {error}"
+                                                )
+                                            });
+                                        }
                                     }
                                 }
                             }

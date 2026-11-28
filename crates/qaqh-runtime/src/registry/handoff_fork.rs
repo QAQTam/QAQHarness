@@ -16,40 +16,33 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qaqh_agent_runtime::handoff::FORK_DELAY_MS;
-use qaqh_core_vocab::{ContentRef, SessionId, TurnId};
-use qaqh_ringing::ConversationSendMessage;
-use qaqh_ringing_v3::SessionEvent;
-use qaqh_ringing_contract::fact::InputPurpose;
-use qaqh_ringing_contract::ulid::generate_ulid;
 use qaqh_session::db::handoff::{self, HandoffCallTrace};
-use qaqh_session::db::sessions::{self, NewSession};
-
-use super::AgentRegistry;
+use qaqh_session::db::sessions;
 
 /// 后继会话标题上限（与前端 `handoffTitle` 同口径：摘要优先、首行回退、72 字截断）。
 const SUCCESSOR_TITLE_CHARS: usize = 72;
 
 /// fork 的全部输入：封箱行回放 + 封箱调用的交接文档。
-struct ForkSnapshot {
+/// （v4.10 P5-3：fork 编排上移 RootDirectory，本结构改目录层消费。）
+pub(crate) struct ForkSnapshot {
     /// 链根（事件与 goal 挂靠点；`handoff_from` 写的是直接前驱 `sealed`）。
-    root: String,
+    pub(crate) root: String,
     /// 封箱会话（直接前驱，后继行的 `handoff_from_session_id`）。
-    sealed: String,
+    pub(crate) sealed: String,
     /// 封箱调用所在回合（文档投递的 message_id 溯源用）。
-    turn_id: String,
+    pub(crate) turn_id: String,
     /// 交接文档正文（模型亲手写的 `handoff_doc`）。
-    doc: String,
+    pub(crate) doc: String,
     /// 一句话工作简述（`work_summary`，可为空）。
-    work_summary: String,
+    pub(crate) work_summary: String,
     /// 封箱行回放的继承四项。
-    cwd: Option<String>,
-    model_selection: Option<qaqh_core_vocab::ModelSelection>,
-    tool_mode: Option<String>,
-    custom_tools: Option<Vec<String>>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) model_selection: Option<qaqh_core_vocab::ModelSelection>,
+    pub(crate) tool_mode: Option<String>,
+    pub(crate) custom_tools: Option<Vec<String>>,
 }
 
-fn now_unix_ms() -> i64 {
+pub(crate) fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
@@ -57,7 +50,7 @@ fn now_unix_ms() -> i64 {
 }
 
 /// 后继标题：摘要优先，空则回退文档首个非空行；72 字截断加省略号。
-fn successor_title(work_summary: &str, doc: &str) -> String {
+pub(crate) fn successor_title(work_summary: &str, doc: &str) -> String {
     let summary = work_summary
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -127,231 +120,53 @@ fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
     fallback
 }
 
-impl AgentRegistry {
-    /// ADR-0016 切片 1：把封箱会话 fork 出后继并投递交接文档。幂等：链上已有
-    /// 后继（链头已前进）→ `Ok(None)`；未封箱或找不到封箱调用 → `Ok(None)` /
-    /// `Err`。成功返回后继会话 id。
-    pub fn fork_handoff_successor(
-        &mut self,
-        sealed_session_id: &str,
-    ) -> Result<Option<String>, String> {
-        let Some(snapshot) = self.fork_snapshot(sealed_session_id)? else {
-            return Ok(None);
-        };
-        // 建行 + 血缘 + 幂等闸（一个写锁闭包，见 handoff::create_handoff_successor）。
-        let successor_id = format!("ses_{}", generate_ulid());
-        let title = successor_title(&snapshot.work_summary, &snapshot.doc);
-        let row = NewSession {
-            session_id: successor_id.clone(),
-            parent_session_id: None,
-            title,
-            // 内核 fork 是机器命名：`auto` 保住 B 的自动重命名权（前端路径写
-            // `user` 会把 `session_title` 工具永久锁死，ADR-0016 §决策 2）。
-            title_source: Some("auto".to_string()),
-            cwd: snapshot.cwd.clone(),
-            model: snapshot
-                .model_selection
-                .as_ref()
-                .map(|selection| selection.model_id.clone()),
-            tool_mode: snapshot.tool_mode.clone(),
-            model_selection: snapshot.model_selection.clone(),
-            custom_tools: snapshot.custom_tools.clone(),
-            frozen_annotation: None,
-            ephemeral: false,
-        };
-        let created = self
-            .owners
-            .db()
-            .write_blocking({
-                let from_session = snapshot.sealed.clone();
-                let chain_root = snapshot.root.clone();
-                move |conn| handoff::create_handoff_successor(conn, &row, &from_session, &chain_root)
-            })
-            .map_err(|error| error.to_string())?;
-        if !created {
-            // 链头已前进（定时任务与 sweep 撞车，或用户已在后继上续推）。
-            return Ok(None);
-        }
-        // 装载后继；起不来就删行回滚——链头退回封箱会话，sweep 稍后重试。
-        if let Err(error) = self.spawn_new(&successor_id) {
-            let rolled_back = self
-                .owners
-                .db()
-                .write_blocking({
-                    let successor = successor_id.clone();
-                    move |conn| {
-                        sessions::delete_session_tree(conn, &successor)?;
-                        Ok::<_, qaqh_session::db::DbError>(())
-                    }
-                })
-                .is_ok();
-            return Err(format!(
-                "handoff fork spawn failed for {successor_id} (row rolled back: {rolled_back}): {error}"
-            ));
-        }
-        // 文档先行（ADR-0016 §被否 3：goal 续跑只能排队跟在交接文档之后）。
-        // BUG-2026-11-15-03：文档是后继会话的**首条**输入。曾以 as_system 投递
-        // （actor=system → 上下文重建 role:"system" → messages 线投影吸进顶层
-        // system 参数 → messages 数组为空），Anthropic 协议与智谱网关都要求
-        // messages 非空——6/6 handoff 后继首轮 400「[1214] messages 参数非法」
-        // （官方线同样会拒）。同一份文档以 user 形态重发立即成功，故改走
-        // user 注入。goal 续跑/exec 终态仍走 as_system：落库保持 system actor
-        // （UI/审计口径），重建层已把模型面角色统一给成 user——中段 system 这个
-        // 异形在角色映射层根除，本 bug 整类不再依赖投递侧绕开。
-        let input = ConversationSendMessage {
-            text: snapshot.doc,
-            images: vec![],
-            attachments: None,
-            message_id: Some(format!(
-                "handoff-doc:{}:{}",
-                snapshot.sealed, snapshot.turn_id
-            )),
-            input_purpose: InputPurpose::TriggerTurn,
-            as_system: false,
-            inter_agent: None,
-            subagent_terminal: None,
-            widget_context: None,
-        };
-        if let Err(error) = self.deliver_input(&successor_id, input) {
-            log::error!(
-                "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
-            );
-        }
-        // 权威广播：链根（封箱线）与后继线各一条。V3 事件自带 `session_id`
-        // (所属流),双发时各自带上本线会话 id;ids 内核生成,构造即校验失败
-        // 视为不变量破坏(fail-fast)。
-        let sealed_session_id = SessionId::new(snapshot.sealed.clone())
-            .expect("sealed session id is kernel-generated");
-        let successor_session_id =
-            SessionId::new(successor_id.clone()).expect("successor id is kernel-generated");
-        let turn_id = TurnId::new(snapshot.turn_id).expect("sealing turn id is kernel-generated");
-        let summary = ContentRef::Inline {
-            text: snapshot.work_summary,
-        };
-        let at_ms = now_unix_ms().max(0) as u64;
-        let make_event = |session_id: &SessionId| SessionEvent::HandoffSealed {
-            session_id: session_id.clone(),
-            sealed_session_id: sealed_session_id.clone(),
-            successor_session_id: successor_session_id.clone(),
-            turn_id: turn_id.clone(),
-            summary: summary.clone(),
-            at_ms,
-        };
-        self.owners
-            .get_or_create(&snapshot.sealed)
-            .publish(make_event(&sealed_session_id));
-        self.owners
-            .get_or_create(&successor_id)
-            .publish(make_event(&successor_session_id));
-        log::info!(
-            "[handoff-fork] {} forked successor {} (chain root {})",
-            snapshot.sealed,
-            successor_id,
-            snapshot.root
-        );
-        Ok(Some(successor_id))
-    }
-
-    /// ADR-0016 切片 3：兜底扫描——封箱超窗（`sealed + FORK_DELAY_MS ≤ now`）
-    /// 且链头未前进的链立即补 fork。覆盖：定时任务失败 / 丢失、daemon 在阅读
-    /// 窗内重启。返回本次 fork 出的后继 id。
-    pub fn sweep_handoff_forks(&mut self) -> Vec<String> {
-        let now = now_unix_ms();
-        let due = self
-            .owners
-            .db()
-            .read_blocking(|conn| {
-                Ok::<_, qaqh_session::db::DbError>(
-                    handoff::sealed_handoff_sessions(conn)?
-                        .into_iter()
-                        .filter(|(_, sealed_at_ms)| sealed_at_ms + FORK_DELAY_MS as i64 <= now)
-                        .map(|(session_id, _)| session_id)
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .unwrap_or_else(|error| {
-                log::warn!("[handoff-fork] sealed scan failed: {error}");
-                Vec::new()
-            });
-        let mut forked = Vec::new();
-        for sealed in due {
-            match self.fork_handoff_successor(&sealed) {
-                Ok(Some(successor)) => {
-                    log::info!("[handoff-fork] sweep forked {sealed} → {successor}");
-                    forked.push(successor);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    log::warn!("[handoff-fork] sweep fork for {sealed} failed: {error}")
-                }
+/// 读封箱行回放 + 挑封箱调用（v4.10 P5-3：目录层 fork 编排消费的自由函数）。
+/// 未封箱 / 行不存在 → `Ok(None)`。
+pub(crate) fn fork_snapshot(
+    owners: &qaqh_session::owner::OwnerDirectory,
+    sealed_session_id: &str,
+) -> Result<Option<ForkSnapshot>, String> {
+    let found = owners
+        .db()
+        .read_blocking({
+            let sealed = sealed_session_id.to_string();
+            move |conn| {
+                let row = sessions::session_row(conn, &sealed)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let sealed_flag = handoff::session_handed_off(conn, &sealed)?;
+                let calls = handoff::recent_handoff_calls(conn, &sealed, 8)?;
+                let root = handoff::handoff_chain_root(conn, &sealed)?;
+                Ok::<_, qaqh_session::db::DbError>(Some((row, sealed_flag, calls, root)))
             }
-        }
-        forked
+        })
+        .map_err(|error| error.to_string())?;
+    let Some((row, sealed_flag, calls, root)) = found else {
+        return Ok(None);
+    };
+    if !sealed_flag {
+        return Ok(None);
     }
-
-    /// ADR-0016：向（必要时装载的）会话注入一条 canonical 输入。fork 投递
-    /// 交接文档用；与 goal 续跑的投递同款装载语义。
-    pub fn deliver_input(
-        &mut self,
-        session_id: &str,
-        input: ConversationSendMessage,
-    ) -> Result<(), String> {
-        self.ensure_loaded_for_command(session_id)
-            .map_err(|error| error.to_string())?;
-        let Some(instance) = self.instances.get(session_id) else {
-            return Err(format!("session {session_id} not loaded after ensure"));
-        };
-        instance
-            .loop_
-            .send_input(input)
-            .map_err(|error| error.to_string())
-    }
-
-    /// 读封箱行回放 + 挑封箱调用。未封箱 / 行不存在 → `Ok(None)`。
-    fn fork_snapshot(&self, sealed_session_id: &str) -> Result<Option<ForkSnapshot>, String> {
-        let found = self
-            .owners
-            .db()
-            .read_blocking({
-                let sealed = sealed_session_id.to_string();
-                move |conn| {
-                    let row = sessions::session_row(conn, &sealed)?;
-                    let Some(row) = row else {
-                        return Ok(None);
-                    };
-                    let sealed_flag = handoff::session_handed_off(conn, &sealed)?;
-                    let calls = handoff::recent_handoff_calls(conn, &sealed, 8)?;
-                    let root = handoff::handoff_chain_root(conn, &sealed)?;
-                    Ok::<_, qaqh_session::db::DbError>(Some((row, sealed_flag, calls, root)))
-                }
-            })
-            .map_err(|error| error.to_string())?;
-        let Some((row, sealed_flag, calls, root)) = found else {
-            return Ok(None);
-        };
-        if !sealed_flag {
-            return Ok(None);
-        }
-        let Some(sealing) = pick_sealing_call(&calls) else {
-            // 封箱但找不到任何带正文的 handoff 调用 = 存量不一致（fail-closed，
-            // 宪法 5）：不猜文档，不 fork，sweep 每轮显式告警。
-            log::error!(
-                "[handoff-fork] sealed session {sealed_session_id} has no handoff call with a doc; fork stalled"
-            );
-            return Ok(None);
-        };
-        Ok(Some(ForkSnapshot {
-            root,
-            sealed: sealed_session_id.to_string(),
-            turn_id: sealing.turn_id,
-            doc: sealing.doc,
-            work_summary: sealing.work_summary,
-            cwd: row.cwd,
-            model_selection: row.model_selection,
-            tool_mode: row.tool_mode,
-            custom_tools: Some(row.custom_tools),
-        }))
-    }
+    let Some(sealing) = pick_sealing_call(&calls) else {
+        // 封箱但找不到任何带正文的 handoff 调用 = 存量不一致（fail-closed，
+        // 宪法 5）：不猜文档，不 fork，sweep 每轮显式告警。
+        log::error!(
+            "[handoff-fork] sealed session {sealed_session_id} has no handoff call with a doc; fork stalled"
+        );
+        return Ok(None);
+    };
+    Ok(Some(ForkSnapshot {
+        root,
+        sealed: sealed_session_id.to_string(),
+        turn_id: sealing.turn_id,
+        doc: sealing.doc,
+        work_summary: sealing.work_summary,
+        cwd: row.cwd,
+        model_selection: row.model_selection,
+        tool_mode: row.tool_mode,
+        custom_tools: Some(row.custom_tools),
+    }))
 }
 
 #[cfg(test)]

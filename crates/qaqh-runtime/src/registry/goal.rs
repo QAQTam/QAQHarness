@@ -99,13 +99,6 @@ impl AgentRegistry {
             log::info!("[goal] chain head {head} is sealed (handoff); awaiting successor session");
             return;
         }
-        if let Err(error) = self.ensure_loaded_for_command(&head) {
-            log::warn!("[goal] continuation load for {head} failed: {error}");
-            return;
-        }
-        let Some(instance) = self.instances.get(&head) else {
-            return;
-        };
         let input = ConversationSendMessage {
             text: continuation_prompt(goal),
             images: vec![],
@@ -120,6 +113,36 @@ impl AgentRegistry {
             inter_agent: None,
             subagent_terminal: None,
             widget_context: None,
+        };
+        // v4.10 P5-3：handoff 后继是新根（跨树）。跨树头经目录投递
+        // （EnsureLoaded + SendRinging 都落在目标树 Actor 内），绝不把
+        // 别的树的会话 spawn 进本注册表。
+        if !self.owns_tree_of(&head) {
+            let Some(directory) = self.directory.get() else {
+                log::warn!("[goal] cross-tree continuation for {head} requires the root directory");
+                return;
+            };
+            let env = qaqh_ringing::RingingWorkerCommandEnvelope::new(
+                &head,
+                format!("goal-cont-deliver:{}", goal.goal_id),
+                qaqh_ringing::RingingCommand::ConversationSendMessage(input),
+            );
+            match directory.send_ringing(&head, &env) {
+                Ok(()) => log::info!(
+                    "[goal] continuation delivered cross-tree to {head} (goal={}, chain root={})",
+                    goal.goal_id,
+                    goal.session_id
+                ),
+                Err(error) => log::warn!("[goal] continuation to {head} failed: {error}"),
+            }
+            return;
+        }
+        if let Err(error) = self.ensure_loaded_for_command(&head) {
+            log::warn!("[goal] continuation load for {head} failed: {error}");
+            return;
+        }
+        let Some(instance) = self.instances.get(&head) else {
+            return;
         };
         match instance.loop_.send_input(input) {
             Ok(()) => log::info!(
@@ -329,23 +352,15 @@ impl AgentRegistry {
         }
     }
 
-    /// daemon 周期扫描(ADR-0015 切片 E/F):DB 中 Active goal 跨 idle 卸载/重启
-    /// 存活。续跑目标是链头;链头已加载且忙(或有排队输入)跳过——终态钩子会续跑。
-    /// 链头封箱(handoff 后继未建)时 deliver_continuation 自行跳过,下轮再探。
-    pub fn sweep_active_goals(&mut self) -> Vec<String> {
+    /// daemon 周期扫描的树侧执行体（v4.10 P5-3：全库 Active goal 扫描上移
+    /// RootDirectory，目录按 goal 根把行分组路由到本树）。忙判定对跨树
+    /// 链头（handoff 后继）经目录读活动快照，与旧中央注册表同语义。
+    pub fn sweep_active_goals(&mut self, goals: &[GoalRow]) -> Vec<String> {
         if self.shutting_down || !goals_enabled() {
             return Vec::new();
         }
-        let active = self
-            .owners
-            .db()
-            .read_blocking(|conn| goals::active_goals(conn))
-            .unwrap_or_else(|error| {
-                log::warn!("[goal] active goal scan failed: {error}");
-                Vec::new()
-            });
         let mut continued = Vec::new();
-        for goal in active {
+        for goal in goals {
             let head = self
                 .owners
                 .db()
@@ -354,15 +369,20 @@ impl AgentRegistry {
                     move |conn| qaqh_session::db::handoff::handoff_chain_head(conn, &root)
                 })
                 .unwrap_or_else(|_| goal.session_id.clone());
-            if let Some(instance) = self.instances.get(&head) {
-                let busy = instance.loop_.activity_state()
-                    != qaqh_core_vocab::ActivityState::Idle
-                    || instance.loop_.pending_inputs() > 0;
-                if busy {
-                    continue;
-                }
+            let busy = if self.owns_tree_of(&head) {
+                self.instances.get(&head).is_some_and(|instance| {
+                    instance.loop_.activity_state() != qaqh_core_vocab::ActivityState::Idle
+                        || instance.loop_.pending_inputs() > 0
+                })
+            } else {
+                self.directory
+                    .get()
+                    .is_some_and(|directory| directory.session_is_busy(&head))
+            };
+            if busy {
+                continue;
             }
-            self.deliver_continuation(&goal);
+            self.deliver_continuation(goal);
             continued.push(goal.session_id.clone());
         }
         continued
