@@ -25,7 +25,7 @@ use crate::host::{
     SpawnedSubagent, SubagentHost, TaskBoardHost, TaskBoardTask, TaskCreateRequest, TaskListPage,
 };
 use crate::task_tools::{TaskCreateArgs, TaskCreateTool};
-use crate::{SpawnSubagentArgs, SpawnSubagentTool};
+use crate::SpawnSubagentArgs;
 
 fn ctx(session: &str) -> ToolCallContext {
     ToolCallContext {

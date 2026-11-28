@@ -27,7 +27,6 @@ use std::time::Duration;
 
 use qaqh_ringing_contract::fact::InterAgentDelivery;
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
-use qaqh_workspace::{ToolManager, ToolRisk};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
