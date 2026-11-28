@@ -429,16 +429,41 @@ impl V3Client<YamuxTransport> {
                     }
                 }
                 Err(error) => {
-                    let missing = matches!(
+                    // 端点被拒后的处置:缺失 → 直接拉起;陈旧残留(指纹/修订/
+                    // 渠道/构建失配、坏帧)→ 用 daemon.lock 判活分辨「活 daemon
+                    // 在跑」与「崩溃残留」,后者主动清残留再拉起,前者 Fail-Closed。
+                    match endpoint_recovery(
                         &error,
-                        EndpointError::Rejected(EndpointReject::Unreadable(_))
-                    );
-                    if !launch_if_missing || !missing {
-                        return Err(error.into());
-                    }
-                    if !launched {
-                        launch_daemon(data_root)?;
-                        launched = true;
+                        launch_if_missing,
+                        crate::discovery::daemon_lock_held(data_root),
+                    ) {
+                        None => return Err(error.into()),
+                        Some(EndpointRecovery::FailClosed) => {
+                            return Err(ClientError::Protocol(format!(
+                                "`daemon.endpoint` 与本端不匹配,且确有 daemon 正在运行\
+                                 ({error});请重启旧 daemon,或以匹配构建重连"
+                            )));
+                        }
+                        Some(EndpointRecovery::Heal) => {
+                            if !launched {
+                                // 锁无人持有 = 旧 daemon 已死,磁盘只剩崩溃残留:
+                                // 清端点与 socket(unix;Windows 管道随进程消亡),
+                                // 再拉起当前构建。
+                                let _ = std::fs::remove_file(data_root.join(
+                                    qaqh_ringing_v3::DAEMON_ENDPOINT_FILE,
+                                ));
+                                #[cfg(not(windows))]
+                                let _ = std::fs::remove_file(data_root.join("daemon.sock"));
+                                launch_daemon(data_root)?;
+                                launched = true;
+                            }
+                        }
+                        Some(EndpointRecovery::Launch) => {
+                            if !launched {
+                                launch_daemon(data_root)?;
+                                launched = true;
+                            }
+                        }
                     }
                 }
             }
@@ -467,6 +492,38 @@ fn launch_daemon(data_root: &Path) -> Result<(), ClientError> {
         .map_err(|error| ClientError::DaemonLaunch(error.to_string()))?;
     crate::discovery::spawn_daemon_process(&executable, data_root)
         .map_err(|error| ClientError::DaemonLaunch(error.to_string()))
+}
+
+/// 端点被拒后的处置决策(纯函数,便于单测)。
+enum EndpointRecovery {
+    /// 直接拉起 daemon(端点缺失,既有行为)。
+    Launch,
+    /// 清陈旧残留后拉起(端点在但被拒,且锁无人持有 = 崩溃残留)。
+    Heal,
+    /// Fail-Closed:活 daemon 持锁且端点不匹配,提示重启旧进程。
+    FailClosed,
+}
+
+/// 返回 `None` = 原样把错误抛给调用方(不拉起、不自愈)。
+fn endpoint_recovery(
+    error: &EndpointError,
+    launch_if_missing: bool,
+    lock_held: bool,
+) -> Option<EndpointRecovery> {
+    if !launch_if_missing {
+        return None;
+    }
+    match error {
+        EndpointError::Rejected(EndpointReject::Unreadable(_)) => Some(EndpointRecovery::Launch),
+        // 其余拒绝 = 端点文件在但与期望不符:陈旧残留或配置漂移。
+        EndpointError::Rejected(_) | EndpointError::BuildIdMismatch { .. } => {
+            if lock_held {
+                Some(EndpointRecovery::FailClosed)
+            } else {
+                Some(EndpointRecovery::Heal)
+            }
+        }
+    }
 }
 
 impl From<qaqh_ringing_v3::FrameError> for ClientError {
@@ -662,5 +719,96 @@ mod tests {
             ClientError::Endpoint(EndpointError::BuildIdMismatch { .. })
         ));
         assert!(dir.join(DAEMON_ENDPOINT_FILE).exists());
+    }
+
+    /// 陈旧端点(构建失配)+ 锁无人持有 = 崩溃残留:自愈清理端点并尝试拉起。
+    /// 测试环境没有可执行 daemon,故拉起必然以 `DaemonLaunch` 收场——但这恰好
+    /// 证明清理与拉起路径已触发(端点文件被移走)。
+    #[tokio::test]
+    async fn stale_endpoint_with_vacant_lock_is_healed_and_launch_is_attempted() {
+        if std::env::var("QAQH_BACKEND_ROOT").is_ok() {
+            // dev 布局会把真 daemon 喂给 launch:环境不确定,跳过本环境断言。
+            return;
+        }
+        let dir = temp_dir("heal-stale");
+        let socket = local_ipc_path(&dir, "heal-stale");
+        endpoint(&dir, "old-build", &socket);
+        // 空锁文件 = 上个 daemon 已死(无人持有)。
+        std::fs::write(dir.join("daemon.lock"), "31337\n").expect("写残留锁");
+
+        let error =
+            match V3Client::connect_local(&dir, Some("new-build"), "dev", "client-1", true).await {
+                Ok(_) => panic!("测试环境无 daemon,不应握手成功"),
+                Err(error) => error,
+            };
+        assert!(
+            matches!(error, ClientError::DaemonLaunch(_)),
+            "自愈应走到拉起(测试环境无 daemon → DaemonLaunch),实际 {error:?}"
+        );
+        assert!(
+            !dir.join(DAEMON_ENDPOINT_FILE).exists(),
+            "陈旧端点必须被自愈清理"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 陈旧端点 + 活 daemon 持锁 = Fail-Closed:拒连并提示重启,绝不清文件。
+    #[tokio::test]
+    async fn stale_endpoint_with_a_live_lock_holder_fails_closed() {
+        let dir = temp_dir("fail-closed");
+        let socket = local_ipc_path(&dir, "fail-closed");
+        endpoint(&dir, "old-build", &socket);
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("daemon.lock"))
+            .expect("开锁");
+        lock.try_lock().expect("测试进程持有锁(扮演活 daemon)");
+
+        let error =
+            match V3Client::connect_local(&dir, Some("new-build"), "dev", "client-1", true).await {
+                Ok(_) => panic!("活 daemon 持锁时必须 Fail-Closed"),
+                Err(error) => error,
+            };
+        match &error {
+            ClientError::Protocol(message) => {
+                assert!(message.contains("正在运行"), "须提示重启旧进程:{message}");
+            }
+            other => panic!("应为 Protocol 提示,实际 {other:?}"),
+        }
+        assert!(
+            dir.join(DAEMON_ENDPOINT_FILE).exists(),
+            "Fail-Closed 不得清理端点文件"
+        );
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端点缺失 + launch=true → 直接拉起(既有行为);launch=false → 原样抛错;
+    /// 失配 + 锁无人持有 → 自愈;失配 + 锁被持有 → Fail-Closed。
+    #[test]
+    fn endpoint_recovery_decision_table() {
+        let missing = EndpointError::Rejected(EndpointReject::Unreadable(
+            "daemon.endpoint".to_string(),
+        ));
+        let mismatch = EndpointError::BuildIdMismatch {
+            found: "old".into(),
+            expected: "new".into(),
+        };
+        assert!(matches!(
+            endpoint_recovery(&missing, true, false),
+            Some(EndpointRecovery::Launch)
+        ));
+        assert!(matches!(
+            endpoint_recovery(&mismatch, true, false),
+            Some(EndpointRecovery::Heal)
+        ));
+        assert!(matches!(
+            endpoint_recovery(&mismatch, true, true),
+            Some(EndpointRecovery::FailClosed)
+        ));
+        assert!(endpoint_recovery(&missing, false, false).is_none());
+        assert!(endpoint_recovery(&mismatch, false, false).is_none());
     }
 }
