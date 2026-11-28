@@ -45,6 +45,7 @@ pub use qaqh_tool_core::tool_capabilities;
 pub use qaqh_tool_core::async_rt;
 pub mod tool_side_fold;
 mod web;
+pub mod v2;
 
 pub mod ask_user;
 

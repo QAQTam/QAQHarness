@@ -41,7 +41,7 @@ pub struct WebFetchArgs {
 pub struct WebFetchOutput {
     #[serde(skip)]
     #[schemars(skip)]
-    content: String,
+    pub(crate) content: String,
 }
 
 impl ToolProjection for WebFetchOutput {
@@ -125,7 +125,7 @@ impl TypedTool for WebFetchTool {
     }
 }
 
-fn http_agent(timeout_secs: u64) -> reqwest::Client {
+pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
@@ -171,63 +171,72 @@ fn fetch_content(
     output: Option<&str>,
     timeout_secs: u64,
 ) -> Result<String, ToolExecutionError> {
-    const MAX_WEB_BODY_BYTES: u64 = 512 * 1024;
     let client = http_agent(timeout_secs);
-    let request = client.get(url).header(
+    // v1 同步面经 run_async 桥进 async 核心；v2 AsyncTool 直接 await 同一
+    // `fetch_readable`——block_in_place 与临时 runtime 只属于 v1 桥。
+    let readable = run_async(fetch_readable(client, url.to_owned()))?;
+    Ok(persist_output(ctx, output, readable))
+}
+
+/// HTTP 抓取核心（真 async；512 KiB 上限 + HTML→text）。
+#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+pub(crate) async fn fetch_readable(
+    client: reqwest::Client,
+    url: String,
+) -> Result<String, ToolExecutionError> {
+    const MAX_WEB_BODY_BYTES: u64 = 512 * 1024;
+    let request = client.get(&url).header(
         "User-Agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
     );
-    let readable = run_async(async move {
-        let mut response = request
-            .send()
-            .await
-            .map_err(|error| web_fetch_payload_error("fetch_error", format!("{error}"), ""))?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_WEB_BODY_BYTES)
-        {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|error| web_fetch_payload_error("fetch_error", format!("{error}"), ""))?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_WEB_BODY_BYTES)
+    {
+        return Err(web_fetch_payload_error(
+            "response_too_large",
+            format!("Response exceeds the {MAX_WEB_BODY_BYTES} byte limit"),
+            "Fetch a narrower URL or use a source with a paginated API.",
+        ));
+    }
+    let is_html = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("html"));
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        web_fetch_payload_error(
+            "read_error",
+            "Response could not be read within the body limit",
+            "Fetch a narrower URL or use a source with a paginated API.",
+        )
+    })? {
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_WEB_BODY_BYTES {
             return Err(web_fetch_payload_error(
                 "response_too_large",
                 format!("Response exceeds the {MAX_WEB_BODY_BYTES} byte limit"),
                 "Fetch a narrower URL or use a source with a paginated API.",
             ));
         }
-        let is_html = response
-            .headers()
-            .get("Content-Type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.contains("html"));
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| {
-            web_fetch_payload_error(
-                "read_error",
-                "Response could not be read within the body limit",
-                "Fetch a narrower URL or use a source with a paginated API.",
-            )
-        })? {
-            if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_WEB_BODY_BYTES {
-                return Err(web_fetch_payload_error(
-                    "response_too_large",
-                    format!("Response exceeds the {MAX_WEB_BODY_BYTES} byte limit"),
-                    "Fetch a narrower URL or use a source with a paginated API.",
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let body = String::from_utf8(bytes).map_err(|_| {
-            web_fetch_payload_error(
-                "read_error",
-                "Response could not be read within the body limit",
-                "Fetch a narrower URL or use a source with a paginated API.",
-            )
-        })?;
-        Ok(if is_html || body.trim_start().starts_with('<') {
-            html2text::from_read(body.as_bytes(), body.len().min(120_000)).unwrap_or(body)
-        } else {
-            body
-        })
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8(bytes).map_err(|_| {
+        web_fetch_payload_error(
+            "read_error",
+            "Response could not be read within the body limit",
+            "Fetch a narrower URL or use a source with a paginated API.",
+        )
     })?;
-    Ok(persist_output(ctx, output, readable))
+    Ok(if is_html || body.trim_start().starts_with('<') {
+        html2text::from_read(body.as_bytes(), body.len().min(120_000)).unwrap_or(body)
+    } else {
+        body
+    })
 }
 
 /// 官方抓取路径的正文上限（字符）：官方 `content` 是整页 Markdown，不做上限
@@ -239,7 +248,7 @@ const MAX_SEARCH_HIT_CHARS: usize = 4_000;
 
 /// 官方抓取：正文已是 Markdown，跳过 `html2text`；其余（落盘/journal）与自实现共用。
 #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
-fn fetch_official(
+pub(crate) fn fetch_official(
     ctx: &ToolCallContext,
     backend: &crate::tool_api::OfficialWebBackend,
     url: &str,
@@ -267,7 +276,7 @@ fn fetch_official(
 }
 
 /// 落盘 + journal 记录 + `[saved to …]` 前缀（两条抓取路径共用一份实现）。
-fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readable: String) -> String {
+pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readable: String) -> String {
     let Some(output) = output else {
         return readable;
     };
@@ -317,7 +326,7 @@ pub struct WebSearchArgs {
 pub struct WebSearchOutput {
     #[serde(skip)]
     #[schemars(skip)]
-    text: String,
+    pub(crate) text: String,
 }
 
 impl ToolProjection for WebSearchOutput {
