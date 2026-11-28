@@ -15,6 +15,10 @@ pub mod async_rt;
 pub mod permission;
 pub mod tool_api;
 pub mod tool_capabilities;
+// v4.9 v2 契约（ADR-0049）：AsyncTool / ToolArtifact / ToolFailure /
+// ResourceScope / FrozenToolSurface。与 v1 tool_api 物理隔离，P4-3 全量
+// 迁移、P4-4 处决 v1 前共存。
+pub mod v2;
 
 pub use tool_api::{
     Concurrency, DescriptorError, ErasedTool, FatalToolError, Namespace, NativeTextRepresentation,
