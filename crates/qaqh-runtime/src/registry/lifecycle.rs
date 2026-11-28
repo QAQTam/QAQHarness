@@ -23,10 +23,7 @@ impl AgentRegistry {
         self.instances
             .get(session_id)
             .map(|instance| {
-                instance
-                    .loop_
-                    .tool_catalog(mode, capabilities)
-                    .map_err(|error| error.to_string())
+                Ok(instance.loop_.tool_catalog(mode, capabilities))
             })
             .unwrap_or_else(|| Err(format!("session {session_id} is not loaded")))
     }

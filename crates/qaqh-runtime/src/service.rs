@@ -124,7 +124,7 @@ impl QaqhService {
         // 独立 init_tools，本进程只提供注册表快照，不参与工具执行）。
         // 不带会话工具注册器：spawn_subagent 等属于会话工具面，不在 daemon
         // 查询注册表里。todo 宿主用同一 service 实现（真实 DB 单事务 RMW）。
-        qaqh_workspace::runtime::init_tools("daemon", &[], vec![], Arc::clone(&tool_hosts.todo));
+        qaqh_workspace::runtime::init_tools(vec![], Arc::clone(&tool_hosts.todo));
         service
     }
 
