@@ -13,13 +13,15 @@
 //! 失败时**只重发未生效的部分**——已生效的 hunk 已落在盘上，重发完整 patch
 //! 会对它们二次 `NO_MATCH`（失败响应会列出「已生效 / 未生效」两份路径）。
 
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
+#[cfg(test)]
+use serde_json::Value;
+#[cfg(test)]
+use std::time::Duration;
 
-use crate::ToolRisk;
 use crate::apply_patch_engine::EngineError;
 use crate::file_mutate::mutation_error;
 use crate::tool_api::{ToolCallContext, ToolExecutionError};

@@ -26,7 +26,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use qaqh_ringing_contract::{
     GitxWorktreeCreateResult, GitxWorktreeListResult, GitxWorktreeRemoveResult,
@@ -483,6 +482,7 @@ mod tests {
 
     use super::*;
     use std::process::Command;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     /// 建一个带单次提交的真实 git 仓库（与 lib.rs 测试同一前提：根 `.gitignore`

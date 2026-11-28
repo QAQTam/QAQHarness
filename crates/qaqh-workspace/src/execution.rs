@@ -242,7 +242,7 @@ fn audit_rejected(
     }
 }
 
-fn failure(name: &str, error: crate::ToolError) -> ToolExecResult {
+fn failure(_name: &str, error: crate::ToolError) -> ToolExecResult {
     ToolExecResult {
         content: error.to_string(),
         success: false,
@@ -269,7 +269,7 @@ pub async fn dispatch_authorized_v2(
     context: ToolCallContext,
     manager: &std::sync::Arc<std::sync::Mutex<crate::ToolManager>>,
 ) -> Option<ToolExecResult> {
-    use qaqh_tool_core::v2::{DispatchCall, FoldPolicy, ResourceScope, ToolDispatcher, project_model};
+    use qaqh_tool_core::v2::{DispatchCall, FoldPolicy, ToolDispatcher, project_model};
 
     let started = Instant::now();
     let (invocation, mut authorized_resources, authorized_workspace, grant) = call.into_parts();

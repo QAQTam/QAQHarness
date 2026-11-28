@@ -1,14 +1,12 @@
 //! Query tools: file read, diff.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::file_shared::{LineIndex, content_hash, is_binary_read_error, normalize_newlines};
-use crate::ToolRisk;
 use crate::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

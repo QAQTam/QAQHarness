@@ -1,13 +1,10 @@
 //! handler — 三字段 str_replace 入口（`path` / `old_str` / `new_str`）。
 
-use std::path::PathBuf;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ToolRisk;
 use crate::edit::core::{
     ReplaceError, count_lf, render_ambiguous, render_not_found, render_success_snippet, run_replace,
 };
