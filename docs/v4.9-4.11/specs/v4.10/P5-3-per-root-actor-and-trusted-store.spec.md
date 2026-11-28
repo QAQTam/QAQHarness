@@ -40,7 +40,7 @@ pub enum RootMsg {
 ```
 
 - **单根串行不变量**：一棵根会话树（root + 所有子代）仅归属一个 `RootActor` Tokio task；父子血缘、配额 `QuotaLedger`、子代理回传路由与后序 unload 在该 Actor 内部无锁推进；不同根树之间 **0 共享互斥锁**。
-- **跨层解耦**：[crates/qaqh-runtime/src/service.rs](../../../crates/qaqh-runtime/src/service.rs) 移除 `registry: Arc<Mutex<AgentRegistry>>` 字段，替换为 `roots: Arc<RootDirectory>`；除读/写 SQLite 外，任意跨 root RPC 不得阻塞另一棵 root。
+- **跨层解耦**：[crates/qaqh-runtime/src/service.rs](../../../../crates/qaqh-runtime/src/service.rs) 移除 `registry: Arc<Mutex<AgentRegistry>>` 字段，替换为 `roots: Arc<RootDirectory>`；除读/写 SQLite 外，任意跨 root RPC 不得阻塞另一棵 root。
 
 ### 1.2 显式 `TrustedFolderStore`（取代 `static GLOBAL_TRUSTED`）
 

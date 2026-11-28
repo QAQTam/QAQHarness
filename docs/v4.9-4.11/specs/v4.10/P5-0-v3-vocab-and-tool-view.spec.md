@@ -144,7 +144,7 @@ pub struct ToolFailureView {
 }
 ```
 
-并在 `ToolCallView`（[crates/qaqh-ringing-v3/src/stream.rs](../../../crates/qaqh-ringing-v3/src/stream.rs)）末尾新增两个强类型字段（**禁用 `#[serde(default)]` / `skip_serializing_if`**）：
+并在 `ToolCallView`（[crates/qaqh-ringing-v3/src/stream.rs](../../../../crates/qaqh-ringing-v3/src/stream.rs)）末尾新增两个强类型字段（**禁用 `#[serde(default)]` / `skip_serializing_if`**）：
 ```rust
     /// 工具产出的结构化前端消费视图（`v4.10` 起替代前端文本解析）。
     pub view: Option<ToolArtifactView>,
@@ -152,7 +152,7 @@ pub struct ToolFailureView {
     pub failure: Option<ToolFailureView>,
 ```
 
-同步更新 [crates/qaqh-ringing-v3/protocol_rev.txt](../../../crates/qaqh-ringing-v3/protocol_rev.txt) 数值 `+1`（触发 `PROTOCOL_REV` 与 `PROTOCOL_FINGERPRINT` 同步演进）。
+同步更新 [crates/qaqh-ringing-v3/protocol_rev.txt](../../../../crates/qaqh-ringing-v3/protocol_rev.txt) 数值 `+1`（触发 `PROTOCOL_REV` 与 `PROTOCOL_FINGERPRINT` 同步演进）。
 
 ### 1.3 `crates/qaqh-tool-core/src/v2/failure.rs` 补齐 V3 投影入口
 
