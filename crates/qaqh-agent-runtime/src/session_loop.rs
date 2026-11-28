@@ -1579,14 +1579,7 @@ impl SessionLoop {
                 }
             });
         }
-        let port = Arc::clone(&self.port);
-        let joined = tokio::task::spawn_blocking(move || port.execute(&request, cancellation))
-            .await
-            .unwrap_or_else(|error| {
-                Err(ToolFailure::AfterStart(format!(
-                    "tool worker join failed: {error}"
-                )))
-            });
+        let joined = self.port.execute(&request, cancellation).await;
         Ok(match joined {
             Ok(output) => {
                 // 工具图外置落盘（A-2 L0）：内容寻址幂等，失败丢弃该图并留痕

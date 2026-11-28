@@ -73,6 +73,7 @@ impl GrantKind {
 ///
 /// Fields and construction stay private to this crate. External callers can
 /// only obtain a proof through [`admit`] or [`PermissionChallenge::approve`].
+#[derive(Clone)]
 pub struct AuthorizedToolCall {
     invocation: ToolInvocation,
     resources: Vec<PathBuf>,
