@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::sync::{
-    Arc, Barrier, Mutex,
+    Arc, Barrier,
 };
 
 use qaqh_agent_runtime::ExecSessionManager;
@@ -91,10 +91,7 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
                 let owner = owners.get_or_create(&session_id);
                 let port = WorkspaceToolPort::new(
                     &session_id,
-                    Arc::new(Mutex::new(qaqh_workspace::registration::build_tool_manager(
-                        &[],
-                        todo_host.clone(),
-                    ))),
+                    qaqh_workspace::registration::build_tool_manager(todo_host.clone()),
                     ToolPolicySnapshot::workspace_write(&ws),
                     owner.lifecycle(),
                     exec_sessions,

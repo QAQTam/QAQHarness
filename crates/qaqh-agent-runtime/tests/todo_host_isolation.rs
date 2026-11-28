@@ -62,23 +62,24 @@ fn two_todo_hosts_never_cross_contaminate() {
                 let owner = owners.get_or_create(&session_id);
                 let port = WorkspaceToolPort::new(
                     &session_id,
-                    Arc::new(std::sync::Mutex::new(
-                        qaqh_workspace::registration::build_tool_manager(&[], Arc::clone(&host)),
-                    )),
+                    qaqh_workspace::registration::build_tool_manager(Arc::clone(&host)),
                     ToolPolicySnapshot::workspace_write(&ws),
                     owner.lifecycle(),
                     exec_sessions,
                 );
                 barrier.wait();
                 for round in 0..6 {
-                    let out = call_todo_write(
-                        &port,
-                        &session_id,
-                        &format!("- [ ] {session_id} task {round}"),
-                    );
+                    // v4.9 P4-4：v2 模型面 content 是 TodoSnapshot 计数摘要
+                    // （artifact project），任务文本不再出现在 content。宿主
+                    // 隔离改由 count 精确对账——每轮写入 round+1 行，串台时
+                    // 对方会话的条目会汇入同一清单使 count 偏离。
+                    let lines: Vec<String> = (0..=round)
+                        .map(|i| format!("- [ ] {session_id} task {i}"))
+                        .collect();
+                    let out = call_todo_write(&port, &session_id, &lines.join("\n"));
                     assert!(
-                        out.contains(&format!("{session_id} task {round}")),
-                        "输出必须携带本会话宿主的清单: {out}"
+                        out.contains(&format!("[todos] {} items", round + 1)),
+                        "输出必须反映本会话宿主的清单规模: {out}"
                     );
                 }
             }));
@@ -90,10 +91,18 @@ fn two_todo_hosts_never_cross_contaminate() {
 
     let store_a = qaqh_workspace::todo::load_todo_for(&*host_a, "iso-A").expect("load A");
     let store_b = qaqh_workspace::todo::load_todo_for(&*host_b, "iso-B").expect("load B");
-    assert_eq!(store_a.items.len(), 1, "todo_write 全量覆写：A 只剩最后一轮");
-    assert_eq!(store_a.items[0].title, "iso-A task 5");
-    assert_eq!(store_b.items.len(), 1);
-    assert_eq!(store_b.items[0].title, "iso-B task 5");
+    assert_eq!(store_a.items.len(), 6, "todo_write 全量覆写：A 只剩最后一轮的 6 行");
+    assert!(
+        store_a.items.iter().all(|item| item.title.starts_with("iso-A ")),
+        "A 宿主不得混入对方条目: {:?}",
+        store_a.items
+    );
+    assert_eq!(store_b.items.len(), 6);
+    assert!(
+        store_b.items.iter().all(|item| item.title.starts_with("iso-B ")),
+        "B 宿主不得混入对方条目: {:?}",
+        store_b.items
+    );
     // 旧全局槽串台的直接判据：任一宿主里都不得出现对方的会话键。
     assert!(
         host_b.load_todo("iso-A").expect("probe B/A").is_none(),

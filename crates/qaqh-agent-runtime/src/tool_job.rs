@@ -511,7 +511,7 @@ impl WorkspaceToolPort {
         &self,
         mode: qaqh_core_vocab::ToolMode,
         capabilities: &qaqh_types::ModelCapabilities,
-    ) -> Result<qaqh_core_vocab::ToolCatalog, qaqh_workspace::CatalogError> {
+    ) -> qaqh_core_vocab::ToolCatalog {
         let manager = self
             .manager
             .lock()
@@ -526,34 +526,6 @@ impl WorkspaceToolPort {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .workspace_root
             .clone()
-    }
-
-    /// 回合边界动态层投影（设计 §5.3；旧 `engine_turn.rs` 接线的复活点）。
-    ///
-    /// 目标是本会话 port 的 ToolManager——模型面目录与执行器
-    /// （`ToolExecutionScope::with_manager`）是同一实例，注册即同时打通
-    /// 可见与执行，不经过任何 thread-local 中转。
-    /// `mcp_batch=Some` 全量重建动态层；返回重过滤后的模型面目录。
-    pub fn apply_dynamic_projection(
-        &self,
-        mcp_batch: Option<Vec<(String, qaqh_workspace::DynamicTool)>>,
-    ) -> Vec<qaqh_types::ToolDef> {
-        let mut manager = self
-            .manager
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(batch) = mcp_batch {
-            manager.clear_dynamic();
-            for (name, tool) in batch {
-                if manager.register_dynamic(name.clone(), tool).is_err() {
-                    log::warn!("[TOOLS] dynamic registration rejected (collision): {name:?}");
-                }
-            }
-        }
-        // 与 runtime::replace_dynamic_tools 同款收口：custom/minimal 白名单
-        // 含 MCP 工具名时，投影换名后不得静默失效。
-        manager.reapply_allowed_after_dynamic_change();
-        manager.filtered_defs()
     }
 
     /// 会话沙箱角色（目录重建时决定控制面工具是否在场）。
@@ -756,7 +728,6 @@ impl WorkspaceToolPort {
             exec_max_output_chars: None,
             timeout: Duration::ZERO,
             cancellation,
-            progress: None,
             exec_progress: None,
             exec_host: Some(exec_host),
             official_web: None,
@@ -963,54 +934,32 @@ impl WorkspaceToolPort {
         let run = self
             .lifecycle
             .started(&request.call_id, &request.tool_name, args_json);
-        let progress_tx = run.exec_sender();
-        // v4.9 cutover：注册表驻留工具经 ToolDispatcher（波次调度语义）；
-        // 不在册（理论上不可达）回落 v1 路径（catch_unwind 语义保留）。
+        // v4.9 P4-4：v2 唯一执行入口。None = 注册表未注入或工具不在册——
+        // Fail-Closed 按 NotStarted 收口（v1 catch_unwind 回落已随 v1 SDK 处决；
+        // 工具 panic 在调度器内被 tokio JoinError 捕获并收敛为 tool_panicked 终态）。
         let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2(
-            authorized.clone(),
-            context.clone(),
+            authorized,
+            context,
             &self.manager,
         )
         .await
         {
-            Some(result) => Ok(result),
-            None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                qaqh_workspace::execution::execute_authorized_with_context(
-                    authorized,
-                    context,
-                    Some(progress_tx),
-                    &self.manager,
-                    &qaqh_workspace::tool_side_fold::StandardPolicy,
-                )
-            })),
-        };
-        let exec_result = match exec_result {
-            Ok(result) => result,
-            Err(_) => {
-                let inflight_cleared = self
-                    .manager
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .fail_inflight_after_panic(&request.call_id);
-                if inflight_cleared {
-                    log::warn!(
-                        "[tool-job] cleared in-flight registration after panic for {}",
-                        request.call_id
-                    );
-                }
+            Some(result) => result,
+            None => {
                 let metrics = run_metrics(&run);
                 self.lifecycle.finished(
                     run,
                     failed_settlement(
-                        "tool_panicked",
-                        "tool handler panicked; side-effect status is unknown",
+                        "unknown_tool",
+                        &format!("[ERROR] Unknown tool: {}", request.tool_name),
                         None,
                         Some(metrics),
                     ),
                 );
-                return Err(ToolFailure::AfterStart(
-                    "tool handler panicked; side-effect status is unknown".into(),
-                ));
+                return Err(ToolFailure::NotStarted(format!(
+                    "[ERROR] Unknown tool: {}",
+                    request.tool_name
+                )));
             }
         };
 
@@ -1280,11 +1229,8 @@ mod swap_workspace_root_tests {
         let owner = owners.get_or_create("SES-SWAP");
         WorkspaceToolPort::new(
             "SES-SWAP",
-            Arc::new(std::sync::Mutex::new(
-                qaqh_workspace::registration::build_tool_manager(
-                    &[],
-                    Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
-                ),
+            qaqh_workspace::registration::build_tool_manager(Arc::new(
+                qaqh_workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(root),
             owner.lifecycle(),
@@ -1356,11 +1302,8 @@ mod frozen_surface_tests {
                 .expect("open owners db"),
         );
         let owner = owners.get_or_create("SES-FREEZE");
-        let manager = Arc::new(std::sync::Mutex::new(
-            qaqh_workspace::registration::build_tool_manager(
-                &[],
-                Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
-            ),
+        let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
+            qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
         let port = WorkspaceToolPort::new(
             "SES-FREEZE",
@@ -1370,7 +1313,6 @@ mod frozen_surface_tests {
             Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
         );
         let registry = qaqh_workspace::registration::build_session_tool_surface(
-            &[],
             Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
             Vec::new(),
         )
