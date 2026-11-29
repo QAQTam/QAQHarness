@@ -1,6 +1,6 @@
 # ADR-0054: v4.12 斩断同步跳床与 V2 幽灵中转——`QaqhService` 纯异步化、`qaqh-ringing`/`async_rt` 物理处决与 `SessionId` 对称内部命令
 
-状态: `已采纳（未实施 · 排期 v4.12 P6-0..P6-4）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、7、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §四 · **决策人：仓库所有者**
+状态: `已采纳并实施（v4.12 P6-0..P6-4 全部落地并合入 main）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、7、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §四 · **决策人：仓库所有者**
 
 > 一句话：在 `v4.11` 双仓封板基线（`main @ 5738e310`）上，通过 `P6-0`–`P6-4` 五个严密受控切片，**物理清零** V2 幽灵分发层（`qaqh-ringing`、`qaqh-runtime/src/ringing/`、`service/handlers/`、`RealBackend::json_call`）、僵尸目录与化石（`qaqh-ptc-*`、`docs/api-surface/`）、以及 `async → RealBackend::blocking → QaqhService(sync) → async_rt::block_on_host` 三明治跳床，同时保证 **`qaqh-core-vocab` / `qaqh-ringing-v3` 零改动（`PROTOCOL_REV = 2` 与封板指纹零漂移）**，并为 `27.0.0-alpha.1`（ADR-0053）锁死 `SessionId` 对称内部命令接缝。
 
@@ -82,14 +82,57 @@
 2. **`QaqhService::delete_session` 释放锁与 flush 的时序**：拆锁后必须通过红→绿并发反证保证「关闭会话树 → 刷新所有待落库写入 → 删除 DB 行 → 释放资源」的屏障不变量不被并发写打破。
 3. **`v4.12.0` 版本位联动**：`P6-4` 根 `Cargo.toml` 由 `4.11.0` 递增至 `4.12.0` 后，需在同窗同步核验 `../qaqh-gpui/Cargo.lock`（path 依赖版本位随动）以保 `--locked` 绿灯。
 
+**实施后回看（2026-11-30）**：风险 1 已按 `P6-3` 落地兑现——裸 `#[test]` 测试全部升级为 `#[tokio::test]`，全仓仅余 `crates/qaqh-gate/tests/{gate_test,response_stream_limits}.rs` 各 1 处 `static TEST_RT: LazyLock<tokio::runtime::Runtime>`（`v4.10 P5-4` 既有测试二进制基建，不是库内私建 runtime），按既有口径登记为 test-only 豁免；风险 2 由 `crates/qaqh-runtime/tests/cross_root_isolation.rs` 的红→绿并发反证覆盖（恢复 spec §4.1 的 `HOLD_MS=300` 真实停摆窗口，三探针各 < 20ms）；风险 3 由 `P6-4` 的 `cargo update --workspace`（31 个 workspace 成员版本位成对刷新、零第三方漂移）+ `cargo metadata --locked` 绿灯 + 姐妹仓 `../qaqh-gpui/Cargo.lock` 同窗刷新闭环。
+
 ---
 
 ## 五、落地清单与切片规格
 
 所有切片规格统一落于 `docs/v4.12-4.15/specs/v4.12/`，执行严格遵循 `handoff` 一会话一切片协议：
 
-- [ ] `P6-0`：[P6-0-zombies-fossils-and-warnings.spec.md](../v4.12-4.15/specs/v4.12/P6-0-zombies-fossils-and-warnings.spec.md)
-- [ ] `P6-1`：[P6-1-eliminate-json-call-and-command-detour.spec.md](../v4.12-4.15/specs/v4.12/P6-1-eliminate-json-call-and-command-detour.spec.md)
-- [ ] `P6-2`：[P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md](../v4.12-4.15/specs/v4.12/P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md)
-- [ ] `P6-3`：[P6-3-async-qaqh-service-and-kill-async-rt.spec.md](../v4.12-4.15/specs/v4.12/P6-3-async-qaqh-service-and-kill-async-rt.spec.md)
-- [ ] `P6-4`：[P6-4-v4120-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.12/P6-4-v4120-seal-and-reviewer-gate.spec.md)
+- [x] `P6-0`：[P6-0-zombies-fossils-and-warnings.spec.md](../v4.12-4.15/specs/v4.12/P6-0-zombies-fossils-and-warnings.spec.md) — 已落地（`e7c3ac8a`）
+- [x] `P6-1`：[P6-1-eliminate-json-call-and-command-detour.spec.md](../v4.12-4.15/specs/v4.12/P6-1-eliminate-json-call-and-command-detour.spec.md) — 已落地（`316d83a9`）
+- [x] `P6-2`：[P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md](../v4.12-4.15/specs/v4.12/P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md) — 已落地（`f53db9ae`，并入 main `761beb91`）
+- [x] `P6-3`：[P6-3-async-qaqh-service-and-kill-async-rt.spec.md](../v4.12-4.15/specs/v4.12/P6-3-async-qaqh-service-and-kill-async-rt.spec.md) — 已落地（`a565ab99`，台账 `fee3c72d`）
+- [x] `P6-4`：[P6-4-v4120-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.12/P6-4-v4120-seal-and-reviewer-gate.spec.md) — 已落地（`4.12.0` 封板提交见 §六）
+
+---
+
+## 六、实施实测数据（2026-11-30 收官复核）
+
+> 全部数字均由本节末列出的机器命令实测产出，未做人工估算。
+
+1. **规模**：`git diff --shortstat main..<v4.12 分支>` 实测 **2,064 文件变更 / `+5,095` / `−62,200`**（净删 57,105 行；含 `docs/api-surface/` 8.2 MiB 化石与 5 个僵尸 crate 目录）。
+2. **上帝文件**：`crates/qaqh-runtime/src/service.rs` 总行数 `1,455 → 1,283`，生产行数（截到 `#[cfg(test)]`）`1,235 → 1,129`，净行数只减不增达标（宪法 #8）。`crates/qaqh-mcp/src/connection.rs` 生产行数 `1,040 → 1,039`。
+3. **新增生产文件**：`git diff --diff-filter=A` 共 13 个新增生产 `.rs`，全部 `< 600` 生产行（最大 `service/session_ops.rs` 349 行、`service/accounts/mod.rs` 308 行）。
+4. **幽灵与跳床归零**（订正正则 `qaqh[-_]ringing(?![-_a-zA-Z0-9/])|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK`，豁免 `crates/qaqh-ffi/**`、`crates/qaqh-harmony-napi/**`）：**0 命中**。`git diff -U0` 侧实测 `-RealBackend::blocking` 68、`-block_on_host` 20、`-runtime_handle()` 20、`-get_prompt_blocking` 7，`+` 侧全为 0。
+5. **物理删除目标**：`crates/qaqh-ringing`、`crates/qaqh-import`、`crates/qaqh-ptc-{core,bun,sdk,tools,qjs}`、`crates/qaqh-tool-core/src/async_rt.rs`、`crates/qaqh-runtime/src/ringing/`、`service/handlers/`、`service/{command,params}.rs`、`qaqh-ringing-runtime/src/attachment.rs`、`docs/api-surface/` 共 14 个路径 `test -e` 全部不存在。
+6. **协议零漂移**：`crates/qaqh-core-vocab` 与 `crates/qaqh-ringing-v3` 对 `main` **零 diff**；`4.12.0` 构建期由 `build.rs` 生成的契约常量为 `PROTOCOL_REV = 2`、`PROTOCOL_FINGERPRINT = 345f5823e3e63ab1a5180ff89b44839247845c4e271e0da337e39a489b59128d`（与 `v4.11` 封板指纹逐字节一致）。V3 CI 源码红线（`axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export`）与依赖树红线（`qaqh-core-vocab`/`qaqh-ringing-v3`/`qaqh-v3-transport` 依赖树无 `serde_json`/`iroh`；`qaqh-daemon` 无 `iroh`）均 0 命中。
+7. **编译与测试**（命令见本节末「复核命令」）：`RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins` **0 告警**；`cargo check --locked -j2 --workspace --all-targets` **0 error**（仅余 `qaqh-subagent` 2 / `qaqh-workspace` 2 / `qaqh-process-tools` 1 条既有 test-only 未用告警，与 `v4.11` 封板基线同源，非本版引入）。
+8. **未验范围（诚实登记，宪法 #13）**：
+   - **Windows 路径未验**：宿主机 `rustup target list --installed` 无 `x86_64-pc-windows-msvc`，`cargo check --target x86_64-pc-windows-msvc` **未执行**；本版 Linux `check` 结论**不覆盖** `cfg(windows)` 分支。
+   - **`crates/qaqh-ffi` / `crates/qaqh-harmony-napi` 未编译**：二者在根 `Cargo.toml` `exclude` 中，`--workspace` 不构建，其 `qaqh-ringing` 引用按 spec §1 豁免归 `27.0.0` Mobile 窗口处理。
+   - **GPUI 真窗口**：本版只核验 `../qaqh-gpui/Cargo.lock` 与 `qaqh-gpui-wire` `--locked` 编译，未做实机窗口联调（归 `v4.11` 已登记的 W-01..W-12 未验项与 `v4.15` `HS-05`）。
+
+9. **封板门禁暴露并根治的 3 处 `P6-3` 测试面缺口**（`40839b0d`，零生产代码改动）：`P6-4` 首次把 spec §2 的全量 `cargo test` 七个 crate 套件跑穿，暴露 `P6-3` 切片未覆盖的集成 target 红灯——正是 §四.1 预判的「移除 `static FALLBACK` 后裸 `#[test]` 线程 panic」：① `qaqh-agent-runtime/tests/concurrent_tool_ports_p0_2.rs` 与 ② `tests/todo_host_isolation.rs` 在 8/2 个裸 `std::thread` 里直接 `owners.get_or_create()`，`SessionOwner::new` 的 `Handle::current()` 报 `there is no reactor running`；③ `qaqh-runtime` lib 的 `wait_agent_does_not_settle_while_child_turn_is_inflight` 在等待面改为 `tokio::time::sleep` 后失去旧 `thread::sleep` 的「钉死 runtime」副作用，1s 观察窗与子代理回合收口时间赛跑（连跑 3 次 2 绿 1 红，红跑 0.99s 正常收口）。修法：①② 测试内显式建共享 multi-thread runtime 并在各 worker `enter()`，泵任务落在真实宿主 runtime；③ 把上游首个 500 响应推迟 1.5s，使「在飞」在 1s 观察窗内成为确定性事实（连续 5 跑全绿）。三者均为测试面修正，未放宽任何断言、未改生产语义。
+
+**复核命令**（`P6-4` spec §2 与本 ADR 数字的唯一来源，宿主机 `CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-backend/target`、全程 `-j2`）：
+
+```bash
+# 规模 / 上帝文件 / 新增文件
+git diff --shortstat main..HEAD
+git diff --diff-filter=A --name-only main..HEAD -- crates/
+# 幽灵与跳床扫描（订正正则，见 §2.5 与 §五 P6-2 行）
+rg -nP 'qaqh[-_]ringing(?![-_a-zA-Z0-9/])|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK' \
+  crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**' --glob '!crates/qaqh-ringing-v3/Cargo.toml'
+# 协议常量（4.12.0 构建期真值）
+grep -o 'PROTOCOL_REV: u32 = [0-9]*' "$CARGO_TARGET_DIR"/debug/build/qaqh-ringing-v3/*/out/contract.rs
+# 编译与测试
+RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins
+cargo check --locked -j2 --workspace --all-targets
+cargo test --locked -j2 -p qaqh-core-vocab -p qaqh-ringing-v3 -p qaqh-v3-transport \
+  -p qaqh-tool-core -p qaqh-session -p qaqh-agent-runtime -p qaqh-runtime
+cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon -- --test-threads=1
+cargo test --locked -j2 -p qaqh-runtime --lib shell_lock_tests -- --test-threads=1
+cargo test --locked -j2 -p qaqh-runtime --test cross_root_isolation -- --nocapture
+```
