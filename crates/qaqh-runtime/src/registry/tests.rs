@@ -499,9 +499,14 @@ fn assemble_loop_for_test(
 
 /// 路由测试的 provider 目录 DTO(catalog API 形状,见 provider_catalog_cas)。
 fn qaqh_runtime_provider_dto() -> qaqh_ringing::ProviderUpsertDto {
+    qaqh_runtime_provider_dto_at("http://127.0.0.1:1")
+}
+
+/// 指定 base_url 的变体（活动快照反证指向本测试 sse 服务器）。
+fn qaqh_runtime_provider_dto_at(base_url: &str) -> qaqh_ringing::ProviderUpsertDto {
     qaqh_ringing::ProviderUpsertDto {
         name: "Route Test Provider".to_string(),
-        base_url: "http://127.0.0.1:1".to_string(),
+        base_url: base_url.to_string(),
         wire: qaqh_types::Wire::Chat,
         credential: qaqh_types::CredentialSource::ApiKey,
         headers: Default::default(),
@@ -1086,4 +1091,176 @@ fn input_for(text: &str) -> qaqh_ringing::ConversationSendMessage {
         subagent_terminal: None,
         widget_context: None,
     }
+}
+
+/// D1-1 §2 反证：活动快照事件驱动单权威。真实 spawn 路径（`get_or_spawn`）
+/// 注入 `ActivityEmit` → RootHandle cells；`directory.activities()` 与 cells
+/// 同源、seq 严格单调、turn_id 全程携带；卸载回收后 cells 无残留。
+/// 旧实现（查询时刻派生、seq 恒 0、Running 恒 turn_id=None）必红。
+#[tokio::test]
+async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
+    use crate::ringing::views::SessionActivityState;
+
+    install_stderr_logger();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    // 配置门:权威配置 + 可解析选择(与 cancelled_child 同律;ENV_LOCK 串行,
+    // 默认选择覆盖无并发竞争)。sse 首响应延迟 400ms 给取消留窗。
+    let provider_url = sse_stop_server(400);
+    let mut revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_upsert(
+            "activity-provider",
+            &qaqh_runtime_provider_dto_at(&provider_url),
+            Some(revision),
+        )
+        .expect("provider");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_model_upsert(
+            "activity-provider",
+            "activity-model",
+            Some(revision),
+            qaqh_profile::ModelDef::default(),
+        )
+        .expect("model");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .set_default_model_selection(
+            Some(revision),
+            qaqh_profile::ModelSelection {
+                provider_id: "activity-provider".into(),
+                model_id: "activity-model".into(),
+                options: Default::default(),
+            },
+        )
+        .expect("default selection");
+
+    let root = "ses-activity-root".to_string();
+    service
+        .owners
+        .ensure_session(&root, None, false)
+        .expect("root row");
+    let handle = service
+        .root_directory()
+        .ensure_tree(&root)
+        .expect("ensure tree");
+    let tree = service
+        .root_directory()
+        .tree_registry(&root)
+        .expect("tree registry");
+    {
+        let mut registry = tree.lock().expect("tree lock");
+        registry
+            .register_root_agent(&root, unix_ms())
+            .expect("root meta");
+        // 真实 spawn 路径:活动出口注入发生在 spawn_session_inprocess。
+        registry.get_or_spawn(&root).expect("real spawn");
+    }
+    let loop_ = {
+        let registry = tree.lock().expect("tree lock");
+        registry.instances.get(&root).expect("spawned").loop_.clone()
+    };
+
+    // 回合 1:Running → Idle(200 stop 秒回;轮询以终态收口,seq 累计两迁)。
+    loop_.send_input(input_for("活动快照第一回合")).expect("send");
+    let mut idle_seen = false;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Idle
+            && act.seq >= 2
+        {
+            idle_seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        idle_seen,
+        "回合 1 必须以事件驱动 Idle 收口且 seq>=2(旧实现 seq 恒 0,必红)"
+    );
+
+    // 回合 2:Running → Cancelling → Idle(取消落在 400ms 响应窗内)。
+    loop_.send_input(input_for("第二回合开跑即取消")).expect("send 2");
+    let mut running2 = false;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Running
+        {
+            running2 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(running2, "回合 2 Running 必须可见(首响应延迟 400ms)");
+    assert!(loop_.cancel_turn(None), "取消必须命中活动回合");
+    let mut cancelling_seq = None;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Cancelling
+        {
+            cancelling_seq = Some(act.seq);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let cancelling_seq =
+        cancelling_seq.expect("Cancelling 必须先于 Idle 可见(cancel_turn 同步发射)");
+    let mut idle2 = false;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Idle
+            && act.seq > cancelling_seq
+        {
+            idle2 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(idle2, "回合 2 必须以 Idle 收口(seq > Cancelling)");
+
+    // 同源断言:activities() 读数与 cells 单权威逐字段一致。
+    let acts = service.root_directory().activities();
+    let act = acts
+        .iter()
+        .find(|act| act.session_id == root)
+        .expect("root listed");
+    let cells = handle
+        .cells
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cell = cells.get(&root).expect("activity cell");
+    assert_eq!(act.seq, cell.seq, "seq 同源");
+    assert_eq!(act.state, cell.state, "state 同源");
+    assert_eq!(act.turn_id, cell.turn_id, "turn_id 同源");
+    assert_eq!(act.updated_at, cell.updated_at_ms, "updated_at 同源");
+    assert!(act.seq >= 5, "五次迁移(Running/Idle/Running/Cancelling/Idle)单调计数");
+    assert!(act.turn_id.is_some(), "turn_id 全程携带");
+    drop(cells);
+
+    // 卸载回收:实例摘除 + refresh_activity → cells 无残留(防长驻泄漏)。
+    tree.lock()
+        .expect("tree lock")
+        .instances
+        .remove(&root);
+    crate::actors::root_actor::refresh_activity(&handle, &tree);
+    assert!(
+        !handle
+            .cells
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&root),
+        "卸载会话不得残留 cells"
+    );
 }

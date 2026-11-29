@@ -21,6 +21,10 @@ use crate::provider_job::ProviderOutcome;
 use crate::session_loop::{SessionLoop, TurnTerminalNotice};
 use crate::session_persist::{self, InterruptReason, inject_failed_tool_results};
 
+/// D1-1 §2：活动快照事件出口——`(state, turn_id)` 纯内存转发（无 IO、无
+/// Actor 消息往返；qaqh-runtime 侧写 RootHandle cells 单权威，亚微秒临界区）。
+pub type ActivityEmit = dyn Fn(ActivityState, Option<&TurnId>) + Send + Sync;
+
 impl SessionSink for SessionLoop {
     fn start_turn(&self, turn_id: &TurnId, input_id: &InputId) -> BoxFuture<'_, Result<(), DbError>> {
         let owner = Arc::clone(&self.owner);
@@ -206,9 +210,18 @@ impl SessionSink for SessionLoop {
         self.owner.provider_retrying(attempt, max_attempts, delay_secs, error);
     }
 
-    fn emit_activity(&self, _state: ActivityState, _turn_id: Option<&TurnId>) {
-        // owner 在开/收回合自带 `ActivityChanged` 广播(turns.rs 泵内单点);
-        // 本口为 P5-3/P5-4 的会话外活动投影预留,当前 no-op。
+    fn emit_activity(&self, state: ActivityState, turn_id: Option<&TurnId>) {
+        // D1-1 §2：事件驱动活动快照——转发给装配期注入的出口（None = 独立
+        // 测试装配保持现语义：owner 泵自带 ActivityChanged 广播）。先克隆
+        // Arc 释放读锁再调用，回调内部持 cells 写锁，不嵌套本锁。
+        let out = self
+            .activity_out
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(out) = out {
+            out(state, turn_id);
+        }
     }
 }
 

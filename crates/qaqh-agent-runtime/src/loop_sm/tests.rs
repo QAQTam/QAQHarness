@@ -89,7 +89,8 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
         matches!(&effects[0], LoopEffect::EmitTurnPhase { phase: qaqh_core_vocab::TurnPhase::Cancelling, .. }),
         "先公告 Cancelling 阶段: {effects:?}"
     );
-    let LoopEffect::FinishTurn { terminal, .. } = &effects[1] else {
+    let LoopEffect::FinishTurn { terminal, .. } = &effects[2] else {
+        // D1-1:[1] 现为 EmitActivity(Cancelling) 活动同步,终态效果移至 [2]。
         panic!("取消必须立即出终态效果: {effects:?}");
     };
     assert!(matches!(terminal, TurnTerminal::Cancelled { .. }));

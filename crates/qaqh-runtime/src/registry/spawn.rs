@@ -487,6 +487,20 @@ impl AgentRegistry {
         if let Some(router) = &self.terminal_router {
             loop_.set_terminal_port(router.clone());
         }
+        // D1-1 §2：事件驱动活动快照接线——闭包捕获本树 RootHandle，写 cells
+        // 单权威（亚微秒纯内存转发，无 IO、无 Actor 消息往返）。无目录回指的
+        // 独立注册表（单测/standalone）保持 None = 派生回退语义。
+        if let Some(directory) = self.directory.get()
+            && let Some(handle) = directory.tree_handle(&self.root)
+        {
+            let session_id = session_id.to_string();
+            loop_.set_activity_out(Some(std::sync::Arc::new(
+                move |state: qaqh_core_vocab::ActivityState,
+                      turn_id: Option<&qaqh_core_vocab::TurnId>| {
+                    handle.note_activity(&session_id, state, turn_id);
+                },
+            )));
+        }
         // ADR-0041：回合边界 workspace 重解析——绑定会话的下一回合自动落到
         // worktree 根（或解绑/移除后回到源工作区），无需 AgentReloadConfig 广播。
         loop_.set_workspace_resolver(workspace_resolver(std::sync::Arc::clone(&self.owners)));

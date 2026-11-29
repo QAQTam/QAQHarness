@@ -31,6 +31,37 @@ pub struct RootHandle {
     /// 纯内存只读活动快照（供 `session.activity` / `is_loaded` /
     /// `is_tool_surface_frozen` 无阻塞亚毫秒读）。
     pub(crate) activity: Arc<RwLock<RootActivitySnapshot>>,
+    /// D1-1 §2：事件驱动活动快照 cells 单权威（SessionLoop `EmitActivity`
+    /// 事件单写，`directory.activities()` 无锁读；已卸载会话由
+    /// `refresh_activity` 回收）。
+    pub(crate) cells: ActivityCells,
+}
+
+/// 会话活动快照单元（D1-1 §2.2 冻结签名）：事件发射驱动，非查询时刻派生。
+#[derive(Debug, Clone)]
+pub(crate) struct SessionActivityCell {
+    pub(crate) state: crate::ringing::views::SessionActivityState,
+    pub(crate) turn_id: Option<String>,
+    pub(crate) seq: u64,
+    pub(crate) updated_at_ms: u64,
+}
+
+/// `session_id → SessionActivityCell` 共享映射（RootHandle 持有；spawn 装配
+/// 经 `Arc` 克隆进 `ActivityEmit` 闭包，观测面读同一份）。
+pub(crate) type ActivityCells = Arc<RwLock<HashMap<String, SessionActivityCell>>>;
+
+/// `qaqh_core_vocab::ActivityState` → 线上 `SessionActivityState` 投影。
+fn map_activity_state(state: qaqh_core_vocab::ActivityState) -> crate::ringing::views::SessionActivityState {
+    match state {
+        qaqh_core_vocab::ActivityState::Idle => crate::ringing::views::SessionActivityState::Idle,
+        qaqh_core_vocab::ActivityState::Running => crate::ringing::views::SessionActivityState::Running,
+        qaqh_core_vocab::ActivityState::WaitingUser => {
+            crate::ringing::views::SessionActivityState::WaitingUser
+        }
+        qaqh_core_vocab::ActivityState::Cancelling => {
+            crate::ringing::views::SessionActivityState::Cancelling
+        }
+    }
 }
 
 pub enum RootMsg {
@@ -88,6 +119,7 @@ impl RootHandle {
                 sessions: HashMap::new(),
                 tree: registry,
             })),
+            cells: Arc::new(RwLock::new(HashMap::new())),
         };
         (handle, rx)
     }
@@ -95,6 +127,27 @@ impl RootHandle {
     /// 该树根会话 id。
     pub fn root_id(&self) -> &str {
         self.root_id.as_str()
+    }
+
+    /// D1-1 §2.2：事件发射单写口（亚微秒临界区，无 IO、无锁嵌套）。seq 为
+    /// 该会话活动迁移的单调计数（首次发射即 ≥ 1），updated_at 取发射墙钟。
+    pub(crate) fn note_activity(
+        &self,
+        session_id: &str,
+        state: qaqh_core_vocab::ActivityState,
+        turn_id: Option<&qaqh_core_vocab::TurnId>,
+    ) {
+        let mut cells = self.cells.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cell = cells.entry(session_id.to_string()).or_insert(SessionActivityCell {
+            state: crate::ringing::views::SessionActivityState::Idle,
+            turn_id: None,
+            seq: 0,
+            updated_at_ms: 0,
+        });
+        cell.seq += 1;
+        cell.state = map_activity_state(state);
+        cell.turn_id = turn_id.map(|turn| turn.as_str().to_string());
+        cell.updated_at_ms = crate::registry::unix_ms().max(0) as u64;
     }
 
     /// 快照中已加载的会话 id（加载判定与活动观测共用）。
@@ -315,6 +368,12 @@ pub(crate) fn refresh_activity(handle: &RootHandle, registry: &Arc<TreeRegistryL
         }
         sessions
     };
+    {
+        // D1-1 §2.2：回收已卸载会话的活动 cells（防长驻 daemon 泄漏）；
+        // 其余槽位不重置（cells 是事件发射的单权威，不随快照重建清零）。
+        let mut cells = handle.cells.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cells.retain(|session_id, _| sessions.contains_key(session_id));
+    }
     let snapshot = RootActivitySnapshot {
         sessions,
         tree: Arc::clone(registry),

@@ -88,8 +88,9 @@ fn on_send_input(state: &mut LoopState, queued: QueuedTurnInput) -> Vec<LoopEffe
     .expect("input id is kernel-generated non-empty text");
     state.active_turn = Some(ActiveTurnState::start(queued, turn_id.clone(), input_id.clone()));
     vec![
-        LoopEffect::PersistStartTurn { turn_id, input_id },
-        LoopEffect::EmitActivity { state: ActivityState::Running, turn_id: None },
+        LoopEffect::PersistStartTurn { turn_id: turn_id.clone(), input_id },
+        // D1-1 §2.3：回合开跑携带当前 turn（cells 单权威靠它去重/排序）。
+        LoopEffect::EmitActivity { state: ActivityState::Running, turn_id: Some(turn_id) },
     ]
 }
 
@@ -104,17 +105,26 @@ fn on_cancel_turn(state: &mut LoopState, turn_id: Option<TurnId>) -> Vec<LoopEff
     }
     let turn = active.turn_id.clone();
     let active = state.active_turn.as_mut().expect("active turn checked above");
+    // D1-1:终态已裁决(收口期)的取消是迟到空操作——provider 完成竞态下
+    // finish_turn 先行,严禁再发 Cancelling 覆盖 cells 的 Idle 终态。
+    if active.finishing {
+        return Vec::new();
+    }
     active.cancel_requested = true;
     let cancelling =
         LoopEffect::EmitTurnPhase { turn_id: turn.clone(), phase: TurnPhase::Cancelling };
+    // D1-1 §2.3：取消发起同步进活动快照（cells 单权威接管 Cancelling 态）。
+    let activity_cancel =
+        LoopEffect::EmitActivity { state: ActivityState::Cancelling, turn_id: Some(turn.clone()) };
     // AwaitingInteraction 没有在飞的 provider/批次产出可等待：立即出取消终态
     // （在飞交互的清理由驱动器随取消信号收口，先于本效果执行）。
     if matches!(state.phase, LoopPhase::AwaitingInteraction { .. }) && !active.finishing {
         return std::iter::once(cancelling)
+            .chain(std::iter::once(activity_cancel))
             .chain(finish_cancelled(state, turn))
             .collect();
     }
-    vec![cancelling]
+    vec![cancelling, activity_cancel]
 }
 
 fn on_turn_started(state: &mut LoopState, turn_id: TurnId, _input_id: InputId) -> Vec<LoopEffect> {
