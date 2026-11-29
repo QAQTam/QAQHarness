@@ -32,6 +32,7 @@ sbx-win = { path = "../sbx-win" }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 

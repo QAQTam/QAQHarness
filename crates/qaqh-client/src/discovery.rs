@@ -199,7 +199,7 @@ fn systemd_user_run_available() -> bool {
 /// D1-2 层 1：收集需显式透传给瞬态 service 的调用方环境变量。systemd --user
 /// 瞬态 service 继承的是 user manager 激活环境而非调用方 shell 环境，必须
 /// 显式 `--setenv`：QAQH_DATA_DIR（权威覆盖）+ 全部 `QAQH_*` + PATH（含
-/// fnm 等用户态工具链，防 mcp/node ENOENT）+ 代理与日志变量。
+/// fnm 等用户态工具链，防 mcp/node ENOENT）+ 代理与日志变量 + 模型 provider 凭据白名单。
 #[cfg(target_os = "linux")]
 fn collect_daemon_passthrough_env(data_root: &Path) -> Vec<(String, String)> {
     let passthrough_keys = [
@@ -214,6 +214,19 @@ fn collect_daemon_passthrough_env(data_root: &Path) -> Vec<(String, String)> {
         "no_proxy",
         "RUST_LOG",
         "RUST_BACKTRACE",
+        // 模型 provider 凭据与端点覆盖（固定白名单，不扫无关变量）
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+        "GROQ_API_KEY",
+        "MOONSHOT_API_KEY",
+        "GATEWAY_API_KEY",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_BASE_URL",
     ];
     let mut out = Vec::new();
     out.push(("QAQH_DATA_DIR".to_string(), data_root.display().to_string()));
@@ -294,6 +307,28 @@ fn daemon_systemd_run_argv(
     argv
 }
 
+#[cfg(target_os = "linux")]
+fn try_launch_transient_service(argv: &[String]) -> Result<(), String> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err("empty systemd-run command".to_string());
+    };
+    let output = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        Err(format!("exited with {}", output.status))
+    } else {
+        Err(format!("exited with {}: {detail}", output.status))
+    }
+}
+
 pub(crate) fn spawn_daemon_process(
     executable: &std::path::Path,
     data_root: &std::path::Path,
@@ -301,8 +336,8 @@ pub(crate) fn spawn_daemon_process(
     log::info!("[qaqh-client] spawning daemon: {}", executable.display());
     // D1-2 层 1（ADR-0051）：Linux 且 systemd 用户态可用时，daemon 以瞬态
     // user service 拉起（启动即返回、生命周期与前端解耦、OOMPolicy=continue
-    // + KillMode=process 防连坐）。启动失败回退直接 spawn——回退是显式设计
-    // 语义（宪法 #14 资源守卫），warn 留痕非静默。
+    // + KillMode=process 防连坐）。`systemd-run --user`（无 --scope）提交完
+    // unit 即返回退出码，非零/spawn 失败均记 warn 并回退直接 spawn。
     #[cfg(target_os = "linux")]
     if let Some(argv) = build_daemon_systemd_run_command(
         executable,
@@ -314,26 +349,8 @@ pub(crate) fn spawn_daemon_process(
             "[qaqh-client] launching daemon as transient user service: {}",
             argv.first().unwrap_or(&String::new())
         );
-        let mut command = std::process::Command::new(argv[0].clone());
-        command
-            .args(&argv[1..])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        configure_detached(&mut command);
-        match command.spawn() {
-            Ok(mut child) => {
-                // systemd-run 短命进程仍需 reap（既有 reaper 线程语义保留）。
-                std::thread::Builder::new()
-                    .name("qaqh-daemon-reaper".into())
-                    .spawn(move || {
-                        if let Err(error) = child.wait() {
-                            log::warn!("daemon systemd-run wait failed: {error}");
-                        }
-                    })
-                    .map_err(|error| error.to_string())?;
-                return Ok(());
-            }
+        match try_launch_transient_service(&argv) {
+            Ok(()) => return Ok(()),
             Err(error) => {
                 log::warn!(
                     "[qaqh-client] systemd-run daemon launch failed ({error}); falling back to direct spawn"
@@ -553,7 +570,10 @@ mod discovery_oom_guard_tests {
     #[test]
     fn collect_daemon_passthrough_env_covers_data_dir_and_qaqh_vars() {
         // SAFETY: 测试进程内单次设置；本模块测试间无并发改写同键。
-        unsafe { std::env::set_var("QAQH_TEST_PASSTHROUGH_MARKER", "1") };
+        unsafe {
+            std::env::set_var("QAQH_TEST_PASSTHROUGH_MARKER", "1");
+            std::env::set_var("OPENAI_API_KEY", "sk-test-passthrough");
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let collected = collect_daemon_passthrough_env(dir.path());
         assert!(collected.iter().any(|(k, _)| k == "QAQH_DATA_DIR"));
@@ -561,10 +581,25 @@ mod discovery_oom_guard_tests {
             collected.iter().any(|(k, _)| k == "QAQH_TEST_PASSTHROUGH_MARKER"),
             "调用方 QAQH_* 必须显式透传"
         );
+        assert!(
+            collected.iter().any(|(k, _)| k == "OPENAI_API_KEY"),
+            "模型 provider 凭据白名单必须透传"
+        );
         assert!(collected.iter().any(|(k, _)| k == "PATH"), "PATH 必须透传（防 mcp/node ENOENT）");
         assert!(
             collected.iter().all(|(k, _)| k != "HOME"),
             "不扫无关变量（固定白名单）"
         );
+    }
+
+    #[test]
+    fn systemd_run_nonzero_exit_triggers_fallback_error() {
+        let argv = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo unit conflict >&2; exit 1".to_string(),
+        ];
+        let err = try_launch_transient_service(&argv).unwrap_err();
+        assert!(err.contains("unit conflict"), "非零退出必须保留 stderr 供 warn 回退: {err}");
     }
 }

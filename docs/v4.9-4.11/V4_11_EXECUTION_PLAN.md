@@ -1,6 +1,6 @@
 # V4.11 执行计划：电脑端前后端真实桌面联调、OS 级 OOM 免疫护栏与 v4 桌面封板
 
-> **状态**：`已定稿（待实施）` · 2026-11-29 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[V4_10_TO_V4_11_HANDOFF.md](V4_10_TO_V4_11_HANDOFF.md)
+> **状态**：`代码与机器验收已收官（真窗口 W-01..W-12 待实机联调）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[V4_10_TO_V4_11_HANDOFF.md](V4_10_TO_V4_11_HANDOFF.md)
 >
 > **工程定位**：`v4.x` 线的最终桌面封板版本——不引入新大架构，集中完成 Linux / Windows 电脑端（`../qaqh-gpui` + 新内核 `qaqh-daemon`）全流程真窗口联调、`v4.10` 交接遗留收口，以及针对 8 GiB 宿主机实测暴露的 **Linux cgroup OOM 连坐灭门 GPUI 问题** 落地 OS 级进程树隔离与资源护栏；封板后按 [V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) 进入 `v4.12`–`v4.15` 反腐清场与硬标准铁闸，随后按 [V27_0_ALPHA_1_PLAN.md](../v27.0/V27_0_ALPHA_1_PLAN.md) 正式进入 `27.0.0-alpha.1`（Agent Teammate 平等队友体系 → PTC → 远端 QUIC + Mobile）。
 
@@ -159,6 +159,6 @@ cargo check --manifest-path ../qaqh-gpui/Cargo.toml --locked -j2 -p qaqh-gpui-wi
 | 切片 | 状态 | 后端提交 SHA | GPUI 提交 SHA | 备注 |
 |---|---|---|---|---|
 | `D1-0` 双仓基线对齐与最小联通 | 🟩 后端/GPUI 代码收官（真窗口冒烟留待联调） | `3a52e534` | `9748490` | 旧库 Fail-Closed 实测 exit 78 + 机器码 + 中文指引；daemon 握手证据归 D1-3 机器脚本；GPUI `--locked` 全仓 check + capabilities 绿 |
-| `D1-1` `ToolArtifactView`/`ToolFailureView` 接入与遗留收口 | 🟩 双仓收官（EmitActivity / TodoItemView 四合一 / rename_all / 015 / 三处止血 / GPUI 直通消费） | `bf46a257` · `aef97d34` | `112d141` | 验收日志 D1-1-1..6 全 PASS；TS 重生成未执行（ADR-0050 收口对照表如实登记，去向 v4.12） |
-| `D1-2` OS 级 OOM 免疫与 `exec` 资源护栏 | 🟩 后端收官（三层全绿；Windows Job 仅编译面，实机归 D1-3 W-12） | `e0f7ae73` | — | `systemd-run --user`（层 1 cgroup 逃逸）+ `oom_score_adj`（层 2a）+ scope `MemoryHigh`/`MemoryMax`/`MemorySwapMax`（层 2b）+ Job Limit + `[resource]` 按需遥测（层 3）+ `resource_oom_killed` 失败卡；反证 4 条全绿；实机校准三补强（绝对路径 / bus 透传 / MemoryHigh 活锁病理）登记于 ADR-0051 实施记录 |
-| `D1-3` Linux/Windows 全清单真窗口验收与 `4.11.0` 封板 | 🟨 机器脚本全绿（M-01..M-12）+ `4.11.0` 递增封板；真窗口 W-01..W-12 实测项如实登记未验（需真窗口人工联调） | 合入 `e50f0984`（封板 `29466a09`）| 合入 `f9d0cf3`（封板 `398f0d0`） | 机器套件 11+1 步全绿（M-08 guard_02 抖动留痕见验收日志）；封板指纹 `ae12671c…f453` @ PROTOCOL_REV=2；ADR-0050 收口对照 + ADR-0051 → 已实施；封板后切入 `v4.12`–`v4.15` |
+| `D1-1` `ToolArtifactView`/`ToolFailureView` 接入与遗留收口 | 🟩 双仓收官（EmitActivity / TodoItemView 四合一 / rename_all / 015 / 三处止血 / GPUI 直通消费） | `bf46a257` · `aef97d34` · `a35b90dd` | `112d141` | 验收日志 D1-1-1..6 全 PASS；TS 重生成未执行（ADR-0050 收口对照表如实登记，去向 v4.12） |
+| `D1-2` OS 级 OOM 免疫与 `exec` 资源护栏 | 🟩 后端收官（三层全绿；Windows Job 交叉编译面绿，实机归 D1-3 W-12） | `e0f7ae73` | — | `systemd-run --user`（层 1 cgroup 逃逸 + 非零退出回退 + provider 凭据透传）+ `oom_score_adj`（层 2a）+ scope `MemoryHigh`/`MemoryMax`/`MemorySwapMax` + spawn 回退（层 2b）+ Job Limit + `[resource]` 按需遥测（层 3）+ `resource_oom_killed` 失败卡 + `[exec.resource_guard]` 持久化/启动初始化；实机校准登记于 ADR-0051 实施记录 |
+| `D1-3` Linux/Windows 全清单真窗口验收与 `4.11.0` 封板 | 🟨 机器脚本全绿（M-01..M-12）+ `4.11.0` 递增；真窗口 W-01..W-12 实测项如实登记未验（需真窗口人工联调） | 合入 `e50f0984`（封板 `29466a09`）| 合入 `f9d0cf3`（封板 `398f0d0`） | 机器套件全绿 + 复审整改回归绿；封板指纹 `345f5823…128d` @ PROTOCOL_REV=2；ADR-0050 收口对照 + ADR-0051 → 已实施；真窗口待实机联调 |

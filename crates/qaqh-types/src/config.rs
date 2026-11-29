@@ -100,6 +100,27 @@ pub struct PersistentExecConfig {
     /// 顺序确定（同键后写覆盖先写）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
+    /// D1-2 层 2（ADR-0051）：`[exec.resource_guard]` 段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_guard: Option<PersistentResourceGuardConfig>,
+}
+
+/// Persistence-friendly `[exec.resource_guard]` config (ADR-0051).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PersistentResourceGuardConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_high_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_max_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_swap_max_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_quota_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oom_score_adj: Option<i32>,
 }
 
 /// Persistence-friendly goal-mode config(ADR-0015)。全 Option 字段,

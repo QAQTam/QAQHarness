@@ -82,6 +82,7 @@ impl QaqhService {
         // process-tools 覆盖层，exec/PTY 各 spawn 组装点消费）；热重载订阅在
         // 下方 tokio 守卫内接线。
         apply_exec_env_overlay(&config);
+        apply_exec_resource_guard(&config);
         // P2-1：热重载接线——①重载器：订阅 watch 单写口广播，[mcp] 段变化
         // → 外部配置重扫（Codex/Claude 用户级）→ apply_config diff 保连；
         // ②文件轮询器：手改 config.toml（不经单写口）→ mtime 检测 →
@@ -1052,6 +1053,21 @@ fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
     true
 }
 
+/// `[exec.resource_guard]` → 进程级护栏配置快照（启动初始化与热重载共用）。
+fn apply_exec_resource_guard(config: &qaqh_config::Config) {
+    let guard = config.exec.resource_guard.clone().sanitized();
+    qaqh_process_tools::exec_session::resource_guard::set_process_config(
+        qaqh_process_tools::exec_session::resource_guard::ResourceGuardConfig {
+            enabled: guard.enabled,
+            memory_high_bytes: guard.memory_high_bytes,
+            memory_max_bytes: guard.memory_max_bytes,
+            memory_swap_max_bytes: guard.memory_swap_max_bytes,
+            cpu_quota_percent: guard.cpu_quota_percent,
+            oom_score_adj: guard.oom_score_adj,
+        },
+    );
+}
+
 /// `[exec.env]` 热重载器（P2-1 同款订阅）：config 快照发布 → 重解析 → 全量
 /// 替换覆盖层。全量替换幂等，无需段级 diff；`load` 已 fail-fast 校验引用名，
 /// 运行期解析失败（secret 被删）只告警保留旧层。
@@ -1062,7 +1078,7 @@ fn spawn_exec_env_reloader() {
             // P1-0a：`${secret:name}` 解析是现读现解密 + 同步磁盘 IO（secrets.toml），
             // 覆盖层重解析整体迁阻塞池，不在 Tokio worker 上同步读盘。
             let env_keys = published.exec.env.len();
-            let guard = published.exec.resource_guard.clone().sanitized();
+            let for_guard = published.clone();
             let applied = tokio::task::spawn_blocking(move || apply_exec_env_overlay(&published))
                 .await
                 .expect("exec env overlay task must not panic");
@@ -1070,16 +1086,7 @@ fn spawn_exec_env_reloader() {
                 log::info!("[exec] env overlay hot-reload applied ({env_keys} keys)");
             }
             // D1-2 层 2：资源护栏快照随同一配置单写口刷新（新会话生效）。
-            qaqh_process_tools::exec_session::resource_guard::set_process_config(
-                qaqh_process_tools::exec_session::resource_guard::ResourceGuardConfig {
-                    enabled: guard.enabled,
-                    memory_high_bytes: guard.memory_high_bytes,
-                    memory_max_bytes: guard.memory_max_bytes,
-                    memory_swap_max_bytes: guard.memory_swap_max_bytes,
-                    cpu_quota_percent: guard.cpu_quota_percent,
-                    oom_score_adj: guard.oom_score_adj,
-                },
-            );
+            apply_exec_resource_guard(&for_guard);
         })
         .await;
         log::warn!("[exec] env-overlay watcher channel closed; exiting");

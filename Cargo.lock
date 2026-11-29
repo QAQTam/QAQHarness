@@ -3278,7 +3278,6 @@ version = "4.11.0"
 dependencies = [
  "hex",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
 ]
 

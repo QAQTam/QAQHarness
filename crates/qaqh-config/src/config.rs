@@ -658,6 +658,8 @@ impl Config {
                     (!shell.is_empty() && shell != "auto").then_some(shell)
                 });
                 cfg.exec.env = exec.env.unwrap_or_default();
+                cfg.exec.resource_guard =
+                    crate::resource_guard::from_persistent(exec.resource_guard.as_ref());
             }
 
             // ── Multimodal (vision) ──
@@ -792,6 +794,7 @@ falling back to 1 (read-only)"
                     })
                     .cloned(),
                 env: (!self.exec.env.is_empty()).then(|| self.exec.env.clone()),
+                resource_guard: self.exec.resource_guard.to_persistent(),
             }),
             permission_tier: Some(self.permission_level),
             // 旧键不再写出:防止数字 3 在新三档下被再次当成旧 WorkspaceFree
@@ -996,6 +999,28 @@ mod c3_migration_tests {
         let reloaded =
             Config::load_from_paths_with(store, secrets).expect("reload normalized config");
         assert_eq!(reloaded.exec.default_shell, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exec_resource_guard_loads_clamps_and_roundtrips() {
+        let (dir, store, secrets) = setup(
+            "exec-resource-guard",
+            "[exec.resource_guard]\nenabled = false\nmemory_max_bytes = 2147483648\nmemory_swap_max_bytes = 0\ncpu_quota_percent = 200\noom_score_adj = 999\n",
+        );
+        let cfg = Config::load_from_paths_with(store.clone(), secrets.clone()).expect("load");
+        assert!(!cfg.exec.resource_guard.enabled);
+        assert_eq!(cfg.exec.resource_guard.memory_max_bytes, Some(2_147_483_648));
+        assert_eq!(cfg.exec.resource_guard.memory_swap_max_bytes, Some(0));
+        assert_eq!(cfg.exec.resource_guard.cpu_quota_percent, Some(100));
+        assert_eq!(cfg.exec.resource_guard.oom_score_adj, 700);
+
+        cfg.save_with(&store, &secrets).expect("save");
+        let text = std::fs::read_to_string(dir.join("config.toml")).expect("read back");
+        assert!(text.contains("[exec.resource_guard]"), "{text}");
+
+        let reloaded = Config::load_from_paths_with(store, secrets).expect("reload");
+        assert_eq!(reloaded.exec.resource_guard, cfg.exec.resource_guard);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

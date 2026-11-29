@@ -14,6 +14,7 @@
 //! 层 3 归因；护栏失败仅 warn 留痕，不静默吞错也不 Fail-Closed 阻断 exec。
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -93,7 +94,20 @@ pub(crate) fn host_meminfo() -> Option<(u64, u64)> {
         };
         Some((field("MemTotal:")?, field("MemAvailable:")?))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: dwLength 已按 Win32 契约初始化，仅写入栈上 MEMORYSTATUSEX。
+        unsafe {
+            let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+            status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut status) == 0 || status.ullTotalPhys == 0 {
+                return None;
+            }
+            Some((status.ullTotalPhys, status.ullAvailPhys))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
@@ -157,9 +171,12 @@ fn recovery_hint_for(command: &str) -> String {
 /// 单会话护栏句柄（scope unit 名 + 靶标 pid + 会话内峰值自跟踪）。
 struct GuardHandle {
     unit_name: Option<String>,
+    #[cfg(target_os = "linux")]
     pid: Option<u32>,
     /// `memory.peak` 不可用（kernel < 5.19）或无 scope 时的会话内自跟踪峰值。
     peak_rss_bytes: Option<u64>,
+    /// 仅非零退出或异常终态时为 true，控制 `release()` 是否需要调 `reset-failed`。
+    should_reset_failed: bool,
     /// Windows Job 句柄（RAII 关闭即 KILL_ON_JOB_CLOSE）。
     #[cfg(windows)]
     job: Option<crate::exec_session::resource_guard_windows::JobHandle>,
@@ -216,15 +233,22 @@ impl ResourceGuardRegistry {
         #[cfg(windows)]
         let handle = GuardHandle {
             unit_name,
-            pid: Some(pid),
             peak_rss_bytes: None,
+            should_reset_failed: false,
             job,
         };
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), target_os = "linux"))]
         let handle = GuardHandle {
             unit_name,
             pid: Some(pid),
             peak_rss_bytes: None,
+            should_reset_failed: false,
+        };
+        #[cfg(all(not(windows), not(target_os = "linux")))]
+        let handle = GuardHandle {
+            unit_name,
+            peak_rss_bytes: None,
+            should_reset_failed: false,
         };
         self.handles
             .lock()
@@ -239,69 +263,104 @@ impl ResourceGuardRegistry {
         exit_code: Option<i32>,
         command: &str,
     ) -> Option<OomKillFact> {
-        let mut handles = self
-            .handles
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(handle) = handles.get_mut(exec_session_id) else {
+        // 正常 exit 0 绝不可能是 OOM 击杀，且不触发任何 systemctl 子进程查询。
+        if exit_code == Some(0) {
             return None;
-        };
-        // Linux（有 scope unit 且 exit_code 为 137 或非零）：优先查
-        // `systemctl --user show <unit> -p Result -p MemoryPeak --value`。
-        let mut systemd_result: Option<String> = None;
-        if handle.unit_name.is_some() {
-            let (result, peak) = systemd_scope_fact(handle.unit_name.as_deref().unwrap_or(""));
-            systemd_result = result;
-            if handle.peak_rss_bytes.is_none() {
-                handle.peak_rss_bytes = peak;
-            }
         }
-        let job_limit_hit = {
+        #[cfg(windows)]
+        let mut job_limit_hit = false;
+        #[cfg(not(windows))]
+        let job_limit_hit = false;
+        #[cfg(windows)]
+        let mut job_peak = None;
+
+        let unit_name = {
+            let mut handles = self
+                .handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let handle = handles.get_mut(exec_session_id)?;
             #[cfg(windows)]
-            {
-                handle
-                    .job
-                    .as_ref()
-                    .is_some_and(|job| job.memory_limit_hit())
+            if let Some(job) = handle.job.as_ref() {
+                job_limit_hit = job.memory_limit_hit(exit_code);
+                job_peak = job.peak_memory_bytes();
+                if let Some(peak) = job_peak
+                    && handle.peak_rss_bytes.is_none_or(|prev| peak > prev)
+                {
+                    handle.peak_rss_bytes = Some(peak);
+                }
             }
-            #[cfg(not(windows))]
-            {
-                false
+            if handle.unit_name.is_some() {
+                handle.should_reset_failed = true;
+            }
+            handle.unit_name.clone()
+        };
+
+        // 脱锁调用 systemctl（避免持全局 handles 锁执行外部子进程）。
+        #[cfg(target_os = "linux")]
+        let (systemd_result, scope_peak) = if let Some(ref unit) = unit_name {
+            systemd_scope_fact(unit)
+        } else {
+            (None, None)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (systemd_result, scope_peak): (Option<String>, Option<u64>) = (None, None);
+
+        let peak_rss_bytes = {
+            let mut handles = self
+                .handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(handle) = handles.get_mut(exec_session_id) {
+                if let Some(peak) = scope_peak
+                    && handle.peak_rss_bytes.is_none_or(|prev| peak > prev)
+                {
+                    handle.peak_rss_bytes = Some(peak);
+                }
+                #[cfg(windows)]
+                if let Some(peak) = job_peak
+                    && handle.peak_rss_bytes.is_none_or(|prev| peak > prev)
+                {
+                    handle.peak_rss_bytes = Some(peak);
+                }
+                handle.peak_rss_bytes
+            } else {
+                scope_peak
             }
         };
+
         let source = classify_oom(exit_code, systemd_result.as_deref(), job_limit_hit)?;
-        let scope = handle
-            .unit_name
-            .clone()
-            .unwrap_or_else(|| match source {
-                OomKillSource::JobMemoryLimit => "job".to_string(),
-                _ => "process".to_string(),
-            });
+        let scope = unit_name.unwrap_or_else(|| match source {
+            OomKillSource::JobMemoryLimit => "job".to_string(),
+            _ => "process".to_string(),
+        });
         Some(OomKillFact {
             source,
             scope,
-            peak_rss_bytes: handle.peak_rss_bytes,
+            peak_rss_bytes,
             recovery_hint: recovery_hint_for(command),
         })
     }
 
-    /// finalize 尾调用：释放句柄；Linux 若曾登记 scope unit 且处于 failed/oom
-    /// 状态，执行 `systemctl --user reset-failed <unit>`（静默忽略已自动卸除
-    /// 的正常 unit）。
+    /// finalize 尾调用：释放句柄；Linux 仅在非零/失败退出登记过 scope unit
+    /// 时执行 `systemctl --user reset-failed <unit>`（正常退出由 systemd 自动卸除）。
     pub fn release(&self, exec_session_id: &str) {
-        let unit = self
+        let reset_unit = self
             .handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(exec_session_id)
-            .and_then(|handle| handle.unit_name);
-        if let Some(unit) = unit {
+            .and_then(|handle| handle.should_reset_failed.then_some(handle.unit_name).flatten());
+        #[cfg(target_os = "linux")]
+        if let Some(unit) = reset_unit {
             let _ = std::process::Command::new("systemctl")
                 .arg("--user")
                 .arg("reset-failed")
                 .arg(&unit)
                 .output();
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = reset_unit;
     }
 
     /// 层 3 按需遥测：读一次进程树 RSS 与宿主可用内存（仅在 exec 返回 LLM
@@ -312,15 +371,27 @@ impl ResourceGuardRegistry {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let handle = handles.get_mut(exec_session_id)?;
-        let pid = handle.pid?;
-        let tree_rss = tree_rss_bytes(pid)?;
+        #[cfg(target_os = "linux")]
+        let (tree_rss, observed_peak) = {
+            let pid = handle.pid?;
+            tree_memory_bytes(pid, handle.unit_name.as_deref())?
+        };
+        #[cfg(windows)]
+        let (tree_rss, observed_peak) = {
+            let peak = handle.job.as_ref()?.peak_memory_bytes()?;
+            (peak, Some(peak))
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let (tree_rss, observed_peak): (u64, Option<u64>) = return None;
+
+        let candidate_peak = observed_peak.map_or(tree_rss, |peak| peak.max(tree_rss));
         if handle
             .peak_rss_bytes
-            .is_none_or(|peak| tree_rss > peak)
+            .is_none_or(|prev| candidate_peak > prev)
         {
-            handle.peak_rss_bytes = Some(tree_rss);
+            handle.peak_rss_bytes = Some(candidate_peak);
         }
-        let peak = handle.peak_rss_bytes.unwrap_or(tree_rss);
+        let peak = handle.peak_rss_bytes.unwrap_or(candidate_peak);
         let host_avail = host_meminfo().map(|(_, available)| available)?;
         Some(TelemetrySample {
             tree_rss_bytes: tree_rss,
@@ -386,8 +457,8 @@ pub fn set_process_config(config: ResourceGuardConfig) {
 
 /// exec 资源护栏运行时（Manager 持有单例；配置读进程级单元）。
 pub struct ExecResourceGuard {
-    config: std::sync::RwLock<ResourceGuardConfig>,
     /// 层 2b 能力探测结果缓存（None = 未探测）。
+    #[cfg(target_os = "linux")]
     systemd_scope_available: OnceLock<bool>,
     registry: Arc<ResourceGuardRegistry>,
 }
@@ -400,14 +471,14 @@ impl std::fmt::Debug for ExecResourceGuard {
 
 impl Default for ExecResourceGuard {
     fn default() -> Self {
-        Self::new(ResourceGuardConfig::default())
+        Self::new()
     }
 }
 
 impl ExecResourceGuard {
-    pub fn new(config: ResourceGuardConfig) -> Self {
+    pub fn new() -> Self {
         Self {
-            config: std::sync::RwLock::new(config),
+            #[cfg(target_os = "linux")]
             systemd_scope_available: OnceLock::new(),
             registry: Arc::new(ResourceGuardRegistry::default()),
         }
@@ -433,27 +504,21 @@ impl ExecResourceGuard {
     /// systemd scope 探测（与 discovery 层 1 同律：不能仅查 --version）。
     /// 同时要求 `systemd-run` 可按绝对路径解析——exec 子进程是剥离环境
     /// （无 PATH），裸名字在 PTY spawn 的 PATH 解析下必失败。
+    #[cfg(target_os = "linux")]
     fn scope_available(&self) -> bool {
         *self.systemd_scope_available.get_or_init(|| {
-            #[cfg(target_os = "linux")]
-            {
-                if systemd_run_path().is_none() {
-                    return false;
-                }
-                let Ok(output) = std::process::Command::new("systemctl")
-                    .arg("--user")
-                    .arg("is-system-running")
-                    .output()
-                else {
-                    return false;
-                };
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                !stderr.contains("Failed to connect") && !stderr.contains("not booted with")
+            if systemd_run_path().is_none() {
+                return false;
             }
-            #[cfg(not(target_os = "linux"))]
-            {
-                false
-            }
+            let Ok(output) = std::process::Command::new("systemctl")
+                .arg("--user")
+                .arg("is-system-running")
+                .output()
+            else {
+                return false;
+            };
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            !stderr.contains("Failed to connect") && !stderr.contains("not booted with")
         })
     }
 
@@ -477,8 +542,15 @@ impl ExecResourceGuard {
             let Some(total) = host_total_bytes() else {
                 return (argv.to_vec(), None);
             };
-            let high = config.memory_high_bytes.unwrap_or_else(|| config.memory_high_auto(total));
             let max = config.memory_max_bytes.unwrap_or_else(|| config.memory_max_auto(total));
+            // 仅显式配置 MemoryHigh 或双自动模式时下发 MemoryHigh（且恒 ≤ MemoryMax）；
+            // 当调用方仅显式指定 MemoryMax（memory_high_bytes=None）时故意不设 High，
+            // 避免自动 High（~4.6 GiB）高于显式 Max 或导致纯匿名页回收活锁。
+            let high: Option<u64> = match (config.memory_high_bytes, config.memory_max_bytes) {
+                (Some(h), _) => Some(h.min(max)),
+                (None, None) => Some(config.memory_high_auto(total).min(max)),
+                (None, Some(_)) => None,
+            };
             let swap = config.memory_swap_max_bytes.unwrap_or(512 * 1024 * 1024);
             let unit = format!("qaqh-exec-{}.scope", exec_session_id);
             // 绝对路径启动：exec 子进程环境无 PATH（PTY spawn 按名字解析必败）。
@@ -489,13 +561,17 @@ impl ExecResourceGuard {
                 "--scope".to_string(),
                 "--quiet".to_string(),
                 format!("--unit={unit}"),
-                "-p".to_string(),
-                format!("MemoryHigh={high}"),
+            ];
+            if let Some(high) = high {
+                wrapped.push("-p".to_string());
+                wrapped.push(format!("MemoryHigh={high}"));
+            }
+            wrapped.extend([
                 "-p".to_string(),
                 format!("MemoryMax={max}"),
                 "-p".to_string(),
                 format!("MemorySwapMax={swap}"),
-            ];
+            ]);
             if let Some(percent) = config.cpu_quota_percent {
                 wrapped.push("-p".to_string());
                 wrapped.push(format!("CPUQuota={percent}%"));
@@ -504,12 +580,13 @@ impl ExecResourceGuard {
             wrapped.extend(argv.iter().cloned());
             return (wrapped, Some(unit));
         }
-        #[cfg(windows)]
+        #[cfg(not(target_os = "linux"))]
         {
+            #[cfg(windows)]
             // Windows：scope 不适用；Job Object 挂载在 attach_child 阶段。
             let _ = (config, exec_session_id);
+            (argv.to_vec(), None)
         }
-        (argv.to_vec(), None)
     }
 
     /// spawn 后挂载子进程靶标（层 2a 靶标 + Windows Job）。
@@ -559,6 +636,7 @@ impl ExecResourceGuard {
 
 /// `systemd-run` 绝对路径（OnceLock 单次探测；exec 子进程环境无 PATH，
 /// PTY spawn 的按名解析必失败——护栏包装必须自带确定性启动路径）。
+#[cfg(target_os = "linux")]
 fn systemd_run_path() -> Option<&'static str> {
     static PATH: OnceLock<Option<&'static str>> = OnceLock::new();
     PATH.get_or_init(|| {
@@ -644,56 +722,71 @@ fn systemd_scope_fact(unit: &str) -> (Option<String>, Option<u64>) {
     (result, peak)
 }
 
-/// 进程树 RSS 聚合：自 `<pid>` 沿 ppid 收集（读 `statm` RSS）。
-/// Linux 直读；scope 存活期间也可读 cgroup `memory.current`，但 statm 聚合
-/// 对 pipe 回退模式同样成立（数据源优先级见 spec §3；peak 依赖 kernel ≥ 5.19
-/// 的降级路径为会话内自跟踪）。
+/// 进程树内存读数 `(current_bytes, peak_bytes)`：
+/// 仅当本次会话**确实启用了独立 scope unit** 且 `/proc/<pid>/cgroup` 落在
+/// 该 unit 路径下时直读 cgroup `memory.current` 与 `memory.peak`（防止回退模式
+/// 误读 `qaqh-daemon` 自身 service cgroup，把整个 daemon + 所有并发会话的
+/// 总内存算成单命令 RSS）；否则回退 `/proc` 全后代进程树聚合（`rsplit_once`）。
 #[cfg(target_os = "linux")]
-fn tree_rss_bytes(root_pid: u32) -> Option<u64> {
-    // scope 存活时优先直读确定性路径 cgroup `memory.current`；无 scope 回退
-    // /proc 树聚合（根 + 直接子进程一层近似——瞬态编译树足够，spec §3）。
-    let root = format!("/proc/{root_pid}/cgroup");
-    if let Ok(cgroup) = std::fs::read_to_string(&root) {
-        if let Some(unit_path) = cgroup
+fn tree_memory_bytes(root_pid: u32, unit_name: Option<&str>) -> Option<(u64, Option<u64>)> {
+    if let Some(unit) = unit_name
+        && let Ok(cgroup) = std::fs::read_to_string(format!("/proc/{root_pid}/cgroup"))
+        && let Some(unit_path) = cgroup
             .lines()
-            .find_map(|line| line.split("::").nth(1).map(str::to_string))
+            .find_map(|line| line.split("::").nth(1).map(str::trim))
+            .filter(|path| path.trim_end_matches('/').ends_with(unit))
+    {
+        let cgroup_dir = format!(
+            "/sys/fs/cgroup{}{}",
+            if unit_path.starts_with('/') { "" } else { "/" },
+            unit_path
+        );
+        let cgroup_dir = std::path::PathBuf::from(cgroup_dir);
+        if let Ok(value) = std::fs::read_to_string(cgroup_dir.join("memory.current"))
+            && let Ok(current) = value.trim().parse::<u64>()
         {
-            let current = format!(
-                "/sys/fs/cgroup{}{}",
-                if unit_path.starts_with('/') { "" } else { "/" },
-                unit_path
-            );
-            let current = std::path::PathBuf::from(current);
-            if let Ok(value) = std::fs::read_to_string(current.join("memory.current")) {
-                if let Ok(bytes) = value.trim().parse::<u64>() {
-                    return Some(bytes);
-                }
+            let peak = std::fs::read_to_string(cgroup_dir.join("memory.peak"))
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok());
+            return Some((current, peak));
+        }
+    }
+    proc_tree_rss_bytes(root_pid).map(|rss| (rss, None))
+}
+
+#[cfg(target_os = "linux")]
+fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
+    // `pid (comm) state ppid ...`：comm 可含空格或 `)`，必须从最后一个 `) ` 切分。
+    let (_, after) = stat.rsplit_once(") ")?;
+    after.split_whitespace().nth(1)?.parse::<u32>().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn proc_tree_rss_bytes(root_pid: u32) -> Option<u64> {
+    let root_rss = statm_rss_bytes(root_pid)?;
+    let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                && let Some(ppid) = parse_proc_stat_ppid(&stat)
+            {
+                children_by_ppid.entry(ppid).or_default().push(pid);
             }
         }
     }
-    // 回退：/proc 树聚合（仅根进程 + 直接子进程一层近似——瞬态编译树足够）。
-    let mut total = statm_rss_bytes(root_pid)?;
-    let children = std::fs::read_dir("/proc").ok()?;
-    for entry in children.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.is_empty() {
-            continue;
-        }
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if pid == root_pid {
-            continue;
-        }
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            // ppid 是第 4 个字段；字段含空格需从最后一个 ')' 后切分。
-            let Some(after) = stat.split_once(") ") else {
-                continue;
-            };
-            let fields: Vec<&str> = after.1.split_whitespace().collect();
-            let ppid = fields.get(1).and_then(|v| v.parse::<u32>().ok());
-            if ppid == Some(root_pid) {
-                total += statm_rss_bytes(pid).unwrap_or(0);
+    let mut total = root_rss;
+    let mut visited = std::collections::HashSet::from([root_pid]);
+    let mut queue = std::collections::VecDeque::from([root_pid]);
+    while let Some(parent) = queue.pop_front() {
+        if let Some(children) = children_by_ppid.get(&parent) {
+            for &child in children {
+                if visited.insert(child) {
+                    total += statm_rss_bytes(child).unwrap_or(0);
+                    queue.push_back(child);
+                }
             }
         }
     }
@@ -719,7 +812,7 @@ fn page_size() -> u64 {
 }
 
 /// D1-2 反证测试公共支撑（进程级 `PROCESS_CONFIG` 单例的串行化与恢复）。
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod guard_test_support {
     use super::{set_process_config, ResourceGuardConfig};
     use std::sync::{Mutex, MutexGuard};
@@ -876,5 +969,92 @@ pub(crate) mod resource_guard_tests {
     fn systemd_gate_probe_returns_bool() {
         // 只断言探测函数不 panic 且返回确定布尔（探测质量由层 B 测试承接）。
         let _available = systemd_user_scope_available();
+    }
+
+    #[test]
+    fn wrap_argv_omits_memory_high_when_only_max_is_explicit() {
+        if !systemd_user_scope_available() {
+            return;
+        }
+        let guard = ExecResourceGuard::default();
+        let argv = vec!["/bin/true".to_string()];
+        {
+            let _cfg = ConfigGuard::set(ResourceGuardConfig {
+                enabled: true,
+                memory_high_bytes: None,
+                memory_max_bytes: Some(64 * 1024 * 1024),
+                memory_swap_max_bytes: Some(0),
+                cpu_quota_percent: None,
+                oom_score_adj: 600,
+            });
+            let (wrapped, unit) = guard.wrap_argv("test-explicit-max", &argv);
+            assert!(unit.is_some());
+            assert!(
+                !wrapped.iter().any(|arg| arg.starts_with("MemoryHigh=")),
+                "仅设 MemoryMax 时不得下发自动 MemoryHigh: {wrapped:?}"
+            );
+            assert!(wrapped.iter().any(|arg| arg == "MemoryMax=67108864"));
+        }
+        {
+            let _cfg = ConfigGuard::set(ResourceGuardConfig::default());
+            let (wrapped, unit) = guard.wrap_argv("test-default", &argv);
+            assert!(unit.is_some());
+            let high: u64 = wrapped
+                .iter()
+                .find_map(|arg| arg.strip_prefix("MemoryHigh="))
+                .and_then(|v| v.parse().ok())
+                .expect("default config emits MemoryHigh");
+            let max: u64 = wrapped
+                .iter()
+                .find_map(|arg| arg.strip_prefix("MemoryMax="))
+                .and_then(|v| v.parse().ok())
+                .expect("default config emits MemoryMax");
+            assert!(high <= max, "MemoryHigh ({high}) must be <= MemoryMax ({max})");
+        }
+    }
+
+    #[test]
+    fn oom_fact_skips_exit_zero_and_marks_reset_only_on_nonzero() {
+        let registry = ResourceGuardRegistry::default();
+        registry.attach_child(
+            "exit-zero-id",
+            std::process::id(),
+            Some("qaqh-exec-nonexistent-zero.scope".to_string()),
+        );
+        assert!(registry.oom_fact("exit-zero-id", Some(0), "echo ok").is_none());
+        let handles = registry.handles.lock().unwrap();
+        assert!(
+            !handles.get("exit-zero-id").unwrap().should_reset_failed,
+            "exit 0 不得标记 should_reset_failed"
+        );
+        drop(handles);
+        registry.release("exit-zero-id");
+    }
+
+    #[test]
+    fn proc_stat_ppid_uses_rsplit_for_comm_with_parens_and_spaces() {
+        let sample = "12345 (foo ) bar) S 6789 12345 12345 0 -1 4194304";
+        assert_eq!(parse_proc_stat_ppid(sample), Some(6789));
+    }
+
+    #[test]
+    fn tree_memory_without_scope_does_not_read_parent_cgroup() {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("sleep 5 & wait")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn sh with child sleep");
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let pid = child.id();
+        let (rss, peak) = tree_memory_bytes(pid, None).expect("proc tree rss");
+        assert!(peak.is_none(), "无 scope 时不得读 cgroup memory.peak");
+        // 测试进程树自身 RSS 极小（< 50 MiB），若误读外层 cgroup 会达数百 MiB+。
+        assert!(
+            rss < 50 * 1024 * 1024,
+            "无 scope 不得误读外层 cgroup，实测 rss={rss}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
