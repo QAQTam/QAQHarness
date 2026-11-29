@@ -1017,7 +1017,12 @@ async fn assemble_wait_agent_test_harness(
 async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
     use qaqh_subagent::SubagentHost;
 
-    let provider_url = sse_stop_server(0);
+    // v4.12 P6-4：等待面改 `tokio::time::sleep` 后，驱动器不再被 `thread::sleep` 钉死，
+    // 子代理回合可以在 1s 观察窗内真正收口——那样 `Settled` 是**正确**返回而非假醒，
+    // 断言会退化成「回合必须慢于 1s」的时序赌博（实测 3 跑 2 绿 1 红）。
+    // 故把上游首个 500 响应显式推迟到 1.5s：整个 1s 观察窗内回合必然在飞，
+    // `TimedOut` 变成确定性判据，反证力度不降反升。
+    let provider_url = sse_stop_server(1_500);
     let (_dir, service, child_loop) = assemble_wait_agent_test_harness(&provider_url).await;
     // 触发第二回合:同步置内存活动槽,DB 仍呈 Idle(落库空窗)。
     // v4.12 P6-3 起等待面是 `tokio::time::sleep`（不再钉死驱动器），因此
