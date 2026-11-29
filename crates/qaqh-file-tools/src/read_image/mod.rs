@@ -170,16 +170,7 @@ pub struct ReadImageOutput {
     pub base64_bytes: usize,
     #[serde(skip)]
     #[schemars(skip)]
-    pub(crate) model_text: String,
-    #[serde(skip)]
-    #[schemars(skip)]
     pub(crate) image: Option<qaqh_types::ToolImage>,
-}
-
-impl ReadImageOutput {
-    fn summary_text(&self) -> String {
-        format!("{}x{} · {}", self.width, self.height, self.mime_type)
-    }
 }
 
 pub struct ReadImageTool;
@@ -260,12 +251,6 @@ impl ReadImageTool {
         })?;
         let mime_type = normalized.mime.to_string();
         let data = image_utils::encode_base64(&normalized.bytes);
-        let model_text = format!(
-            "Image read successfully: {display} ({mime_type}, {}×{}, {} bytes base64 after normalization). The image is attached to this tool result.",
-            normalized.width,
-            normalized.height,
-            data.len()
-        );
         Ok(ReadImageOutput {
             status: "ok".to_string(),
             source: display,
@@ -273,7 +258,6 @@ impl ReadImageTool {
             width: normalized.width,
             height: normalized.height,
             base64_bytes: data.len(),
-            model_text,
             image: Some(qaqh_types::ToolImage { mime_type, data }),
         })
     }
@@ -452,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_read_image_projects_attachment_without_base64_in_model_text() {
+    fn typed_read_image_keeps_base64_out_of_the_serialized_wire() {
         let output = ReadImageOutput {
             status: "ok".to_string(),
             source: "upload #0".to_string(),
@@ -460,7 +444,6 @@ mod tests {
             width: 1,
             height: 1,
             base64_bytes: 4,
-            model_text: "Image read successfully: upload #0 (image/png, 1×1, 4 bytes base64 after normalization). The image is attached to this tool result and visible to you.".to_string(),
             image: Some(qaqh_types::ToolImage {
                 mime_type: "image/png".to_string(),
                 data: "AAAA".to_string(),
@@ -469,8 +452,13 @@ mod tests {
         let images = output.image.iter().cloned().collect::<Vec<_>>();
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].data, "AAAA");
-        assert!(!output.model_text.contains("AAAA"));
-        assert!(output.model_text.contains("attached"));
+        // 图片字节只走 `image` 槽（`serde(skip)`），绝不进入 wire 序列化面。
+        let wire = serde_json::to_value(&output).expect("serialize read_image output");
+        assert!(
+            !wire.to_string().contains("AAAA"),
+            "base64 must not leak into the serialized output: {wire}"
+        );
+        assert_eq!(wire["base64_bytes"], serde_json::json!(4));
     }
 
     #[test]

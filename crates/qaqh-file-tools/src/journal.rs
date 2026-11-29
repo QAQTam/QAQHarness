@@ -378,40 +378,6 @@ pub fn replay_to_path(
     Ok(content)
 }
 
-/// Render journal steps as a re-appliable patch collection.
-fn export_patches(steps: &[Step]) -> String {
-    let mut out = String::new();
-    for step in steps {
-        let before = step
-            .before_sha
-            .as_deref()
-            .and_then(|hash| read_blob(hash).ok());
-        let after = step
-            .after_sha
-            .as_deref()
-            .and_then(|hash| read_blob(hash).ok());
-        match (before, after) {
-            (Some(before), Some(after)) => {
-                if before != after {
-                    out.push_str(&crate::file_shared::unified_diff(
-                        &before, &after, &step.file,
-                    ));
-                    out.push('\n');
-                }
-            }
-            (None, Some(after)) => {
-                out.push_str(&format!("=== Add File: {} ===\n{}\n", step.file, after));
-            }
-            (Some(before), None) => {
-                out.push_str(&format!("=== Delete File: {} ===\n{}\n", step.file, before));
-            }
-            (None, None) => {}
-        }
-    }
-    out
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,38 +469,6 @@ mod tests {
                 replay_file("a.txt", Some(2)).expect("replay"),
                 Some("hello world\n".to_string())
             );
-        });
-    }
-
-    /// Tool-entry `out` must resolve against the workspace root BEFORE the
-    /// write, matching the permission layer's resolve_target_path anchoring.
-    #[test]
-    fn export_patches_contains_unified_diff() {
-        with_temp_journal(|| {
-            record_change(
-                "s1",
-                "c1",
-                "write",
-                "a.txt",
-                "overwrite",
-                None,
-                Some("hello\n"),
-                "ok",
-            );
-            record_change(
-                "s1",
-                "c2",
-                "edit",
-                "a.txt",
-                "replace",
-                Some("hello\n"),
-                Some("hello world\n"),
-                "ok",
-            );
-            let patches = export_patches(&query(Some("s1"), None, None));
-            assert!(patches.contains("--- a/a.txt"), "got: {patches}");
-            assert!(patches.contains("+++ b/a.txt"), "got: {patches}");
-            assert!(patches.contains("+hello world"), "got: {patches}");
         });
     }
 

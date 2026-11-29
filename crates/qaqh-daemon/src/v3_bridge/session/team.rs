@@ -14,7 +14,8 @@ pub(super) async fn team(
 ) -> Result<TeamOverview, RpcError> {
     let service = backend.service.clone();
     let raw = session_id.as_str().to_string();
-    let (children, names, envelopes, tasks) = RealBackend::blocking({
+    // 团队总览是纯 SQLite 读叶子（血缘/花名/投递记录/任务板）：就地阻塞池。
+    let (children, names, envelopes, tasks) = tokio::task::spawn_blocking({
         let raw = raw.clone();
         move || {
             let children = service
@@ -41,7 +42,9 @@ pub(super) async fn team(
             Ok::<_, String>((children, names, envelopes, tasks))
         }
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("team overview task: {error}")))?
+    .map_err(internal)?;
     let mut agents = vec![team_agent(backend, &session_id, "/root", None, None).await?];
     for child in children {
         let child = SessionId::new(child).map_err(|error| internal(error.to_string()))?;
@@ -200,7 +203,8 @@ async fn team_agent(
 ) -> Result<TeamAgentSnapshot, RpcError> {
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
-    let (status, loaded) = RealBackend::blocking(move || {
+    // 运行态是 owner 业务库直读（纯 SQLite 叶子）：就地阻塞池。
+    let (status, loaded) = tokio::task::spawn_blocking(move || {
         let status = match service
             .owners()
             .session_run_state(&raw)
@@ -219,7 +223,9 @@ async fn team_agent(
                 .map_err(|error| error.to_string())?,
         ))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("team agent status task: {error}")))?
+    .map_err(internal)?;
     Ok(TeamAgentSnapshot {
         agent_id: id.clone(),
         agent_path: path.into(),

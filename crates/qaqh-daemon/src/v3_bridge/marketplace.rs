@@ -12,6 +12,7 @@ use qaqh_marketplace::{installer, manifest, registry};
 use qaqh_ringing_v3::{MarketplaceItem, MarketplaceRequest, MarketplaceResponse, RpcError};
 
 use super::bad_request;
+use super::internal;
 use super::{CallContext, RealBackend};
 
 static MARKETPLACE_MUTATION: Mutex<()> = Mutex::new(());
@@ -25,14 +26,19 @@ pub(super) async fn handle(
     match request {
         MarketplaceRequest::Search { query, limit } => {
             let home = home_dir()?;
-            let catalog = RealBackend::blocking(move || load_catalog(&home)).await?;
+            // 市场目录是磁盘扫叶子：就地阻塞池。
+            let catalog = tokio::task::spawn_blocking(move || load_catalog(&home))
+                .await
+                .map_err(|error| internal(format!("marketplace catalog task: {error}")))??;
             Ok(MarketplaceResponse::Items(search_items(
                 &catalog, &query, limit,
             )))
         }
         MarketplaceRequest::Installed => {
             let home = home_dir()?;
-            let items = RealBackend::blocking(move || installed_items(&home)).await?;
+            let items = tokio::task::spawn_blocking(move || installed_items(&home))
+                .await
+                .map_err(|error| internal(format!("marketplace installed task: {error}")))??;
             Ok(MarketplaceResponse::Items(items))
         }
         MarketplaceRequest::Install { id, version } => {
@@ -41,13 +47,14 @@ pub(super) async fn handle(
             let marketplace = marketplace.to_string();
             let plugin = plugin.to_string();
             let home = home_dir()?;
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 let _guard = MARKETPLACE_MUTATION
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 install(&home, &marketplace, &plugin, version.as_deref())
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("marketplace install task: {error}")))??;
             Ok(MarketplaceResponse::Ack)
         }
         MarketplaceRequest::Uninstall { id } => {
@@ -56,13 +63,14 @@ pub(super) async fn handle(
             let marketplace = marketplace.to_string();
             let plugin = plugin.to_string();
             let home = home_dir()?;
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 let _guard = MARKETPLACE_MUTATION
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 uninstall(&home, &marketplace, &plugin)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("marketplace uninstall task: {error}")))??;
             Ok(MarketplaceResponse::Ack)
         }
     }

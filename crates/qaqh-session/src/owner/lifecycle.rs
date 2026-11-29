@@ -56,7 +56,10 @@ impl SessionOwner {
             replay: Arc::clone(&replay),
             exec_progress: crate::exec_progress::ExecProgressGate::default(),
         });
-        let pump_task = qaqh_tool_core::async_rt::runtime_handle()
+        // D6-3：泵任务直接落宿主 runtime（`SessionOwner::new` 只在异步装配面
+        // 被调用；CLI 入口须在 `main` 里显式建 `Runtime`，库内不再自建兜底
+        // runtime —— 全进程一套被驱动的 runtime 是唯一不变量）。
+        let pump_task = tokio::runtime::Handle::current()
             .spawn(super::run_pump_loop(Arc::clone(&pump), lifecycle_rx));
         SessionOwner {
             session_id,

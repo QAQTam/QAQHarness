@@ -572,8 +572,8 @@ mod swap_workspace_root_tests {
 
     /// ADR-0041：workspace 热切换必须连沙箱 spec 一起重派生——writable_roots
     /// 跟随新根，否则 exec 沙箱仍锚定旧根（切换等于没切）。
-    #[test]
-    fn swap_replaces_root_and_rederives_sandbox_spec() {
+    #[tokio::test]
+    async fn swap_replaces_root_and_rederives_sandbox_spec() {
         let dir = tempfile::tempdir().unwrap();
         let old_root = dir.path().join("ws-old");
         let new_root = dir.path().join("ws-new");
@@ -599,8 +599,8 @@ mod swap_workspace_root_tests {
     }
 
     /// trusted_dirs 是用户明确的信任决定：workspace 切换不得把它抖掉。
-    #[test]
-    fn swap_keeps_trusted_dirs_writable() {
+    #[tokio::test]
+    async fn swap_keeps_trusted_dirs_writable() {
         let dir = tempfile::tempdir().unwrap();
         let old_root = dir.path().join("ws-old");
         let new_root = dir.path().join("ws-new");
@@ -629,8 +629,8 @@ mod frozen_surface_tests {
 
     /// 首回合冻结反证（ADR-0049 §决策五）：发首条消息（tool_surface 首次消费）
     /// 冻结后，修改勾选的 RPC 整体被拒——目录保持冻结时刻，拒绝原因可观测。
-    #[test]
-    fn allowlist_change_is_rejected_after_first_turn_freeze() {
+    #[tokio::test]
+    async fn allowlist_change_is_rejected_after_first_turn_freeze() {
         let dir = tempfile::tempdir().unwrap();
         let owners = Arc::new(
             qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))

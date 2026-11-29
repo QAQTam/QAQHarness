@@ -549,39 +549,36 @@ mod tests {
     // 断言只看词表，不触达执行路径）。
     struct StubSubagent;
     impl qaqh_subagent::SubagentHost for StubSubagent {
-        fn spawn_subagent(
-            &self,
-            _r: qaqh_subagent::SpawnSubagentRequest<'_>,
-        ) -> Result<qaqh_subagent::SpawnedSubagent, String> {
-            Err("stub".into())
+        fn spawn_subagent<'a>(
+            &'a self,
+            _r: qaqh_subagent::SpawnSubagentRequest<'a>,
+        ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::SpawnedSubagent, String>> {
+            Box::pin(async { Err("stub".into()) })
         }
-        fn list_agents(
-            &self,
-            _c: &str,
-            _p: &str,
-        ) -> Result<Vec<qaqh_subagent::ListedAgent>, String> {
-            Err("stub".into())
+        fn list_agents<'a>(
+            &'a self,
+            _c: &'a str,
+            _p: &'a str,
+        ) -> qaqh_subagent::HostFuture<'a, Result<Vec<qaqh_subagent::ListedAgent>, String>> {
+            Box::pin(async { Err("stub".into()) })
         }
-        fn send_agent_message(
-            &self,
-            _r: qaqh_subagent::SendAgentMessageRequest<'_>,
-        ) -> Result<qaqh_subagent::SentAgentMessage, String> {
-            Err("stub".into())
+        fn send_agent_message<'a>(
+            &'a self,
+            _r: qaqh_subagent::SendAgentMessageRequest<'a>,
+        ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::SentAgentMessage, String>> {
+            Box::pin(async { Err("stub".into()) })
         }
-        fn wait_agent(
-            &self,
-            _r: qaqh_subagent::WaitAgentRequest<'_>,
-        ) -> Result<qaqh_subagent::WaitAgentOutcome, String> {
-            Err("stub".into())
+        fn wait_agent<'a>(
+            &'a self,
+            _r: qaqh_subagent::WaitAgentRequest<'a>,
+        ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::WaitAgentOutcome, String>> {
+            Box::pin(async { Err("stub".into()) })
         }
-        fn interrupt_agent(
-            &self,
-            _r: qaqh_subagent::InterruptAgentRequest<'_>,
-        ) -> Result<qaqh_subagent::InterruptedAgent, String> {
-            Err("stub".into())
-        }
-        fn send_ringing(&self, _s: &str, _c: qaqh_ringing::RingingCommand) -> Result<(), String> {
-            Err("stub".into())
+        fn interrupt_agent<'a>(
+            &'a self,
+            _r: qaqh_subagent::InterruptAgentRequest<'a>,
+        ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::InterruptedAgent, String>> {
+            Box::pin(async { Err("stub".into()) })
         }
     }
 

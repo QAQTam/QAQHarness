@@ -65,6 +65,17 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
     let exec_sessions = Arc::new(ExecSessionManager::new());
     let barrier = Arc::new(Barrier::new(8));
 
+    // D6-3 契约：`SessionOwner::new` 的泵任务必须落在**宿主 runtime** 上，库内已不再
+    // 自建兜底 runtime。本测试用裸 `std::thread` 并发，`Handle::current()` 在这些线程
+    // 里没有环境 runtime 会直接 panic（刻意响法），故显式建一套共享 runtime，并在每个
+    // worker 线程 `enter()`，让 owner 泵落在真实宿主上而不是被测试偷偷借来的进程级兜底。
+    let owner_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("owner runtime");
+    let owner_handle = owner_rt.handle().clone();
+
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(8);
         for idx in 0..8usize {
@@ -73,7 +84,9 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
             let barrier = Arc::clone(&barrier);
             let root = temp_root.path().to_path_buf();
             let todo_host = Arc::clone(&todo_host);
+            let owner_handle = owner_handle.clone();
             handles.push(scope.spawn(move || {
+                let _entered = owner_handle.enter();
                 let session_id = format!("p02-concurrent-{idx}");
                 let ws = root.join(format!("ws-{idx}"));
                 std::fs::create_dir_all(&ws).expect("mkdir ws");

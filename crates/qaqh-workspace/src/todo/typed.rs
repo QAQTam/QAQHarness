@@ -161,22 +161,15 @@ pub struct TodoUpdateOutput {
 }
 
 impl TodoListOutput {
-    pub fn summary_text(&self) -> String {
-        format!(
-            "{} task(s) · {} in progress",
-            self.counts.total, self.counts.in_progress
-        )
+    /// service 查询面(`todo.list`)的纯快照:不加工具信封的 timeis/status
+    /// 键——那是工具输出的遗留,不属于查询结果契约(B08 权威 DTO)。
+    pub fn to_snapshot_value(&self) -> Result<Value, String> {
+        serde_json::to_value(self).map_err(|error| format!("todo.list: {error}"))
     }
 
     /// service/wire 共用的成功信封（保留 timeis/status 字段）。
     pub fn to_envelope_value(&self) -> Result<Value, String> {
         envelope_value(self, "todo.list")
-    }
-
-    /// service 查询面(`todo.list`)的纯快照:不加工具信封的 timeis/status
-    /// 键——那是工具输出的遗留,不属于查询结果契约(B08 权威 DTO)。
-    pub fn to_snapshot_value(&self) -> Result<Value, String> {
-        serde_json::to_value(self).map_err(|error| format!("todo.list: {error}"))
     }
 
     pub fn to_envelope_string(&self) -> Result<String, String> {
@@ -185,25 +178,9 @@ impl TodoListOutput {
     }
 }
 
-impl TodoWriteOutput {
-    pub fn to_envelope_value(&self) -> Result<Value, String> {
-        envelope_value(self, "todo.write")
-    }
-
-    pub fn to_envelope_string(&self) -> Result<String, String> {
-        serde_json::to_string(&self.to_envelope_value()?)
-            .map_err(|error| format!("todo.write: {error}"))
-    }
-}
-
 impl TodoUpdateOutput {
     pub fn to_envelope_value(&self) -> Result<Value, String> {
         envelope_value(self, "todo.update")
-    }
-
-    pub fn to_envelope_string(&self) -> Result<String, String> {
-        serde_json::to_string(&self.to_envelope_value()?)
-            .map_err(|error| format!("todo.update: {error}"))
     }
 }
 

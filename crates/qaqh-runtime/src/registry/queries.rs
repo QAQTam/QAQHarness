@@ -388,7 +388,7 @@ impl AgentRegistry {
         Ok(())
     }
 
-    pub fn activities(&self) -> Vec<crate::ringing::views::SessionActivity> {
+    pub fn activities(&self) -> Vec<crate::activity::SessionActivity> {
         let now = unix_ms().max(0) as u64;
         self.instances
             .values()
@@ -396,7 +396,7 @@ impl AgentRegistry {
             .collect()
     }
 
-    pub fn activity(&self, session_id: &str) -> Option<crate::ringing::views::SessionActivity> {
+    pub fn activity(&self, session_id: &str) -> Option<crate::activity::SessionActivity> {
         let instance = self.instances.get(session_id)?;
         Some(self.activity_of(instance, unix_ms().max(0) as u64))
     }
@@ -405,25 +405,25 @@ impl AgentRegistry {
         &self,
         instance: &AgentInstance,
         now: u64,
-    ) -> crate::ringing::views::SessionActivity {
+    ) -> crate::activity::SessionActivity {
         let loop_ = &instance.loop_;
         let state = if loop_.waiting_user() {
-            crate::ringing::views::SessionActivityState::WaitingUser
+            qaqh_core_vocab::ActivityState::WaitingUser
         } else {
             match loop_.activity_state() {
                 qaqh_core_vocab::ActivityState::Running => {
-                    crate::ringing::views::SessionActivityState::Running
+                    qaqh_core_vocab::ActivityState::Running
                 }
                 qaqh_core_vocab::ActivityState::WaitingUser => {
-                    crate::ringing::views::SessionActivityState::WaitingUser
+                    qaqh_core_vocab::ActivityState::WaitingUser
                 }
                 qaqh_core_vocab::ActivityState::Cancelling => {
-                    crate::ringing::views::SessionActivityState::Cancelling
+                    qaqh_core_vocab::ActivityState::Cancelling
                 }
-                _ => crate::ringing::views::SessionActivityState::Idle,
+                _ => qaqh_core_vocab::ActivityState::Idle,
             }
         };
-        crate::ringing::views::SessionActivity {
+        crate::activity::SessionActivity {
             session_id: instance.session_id.clone(),
             state,
             turn_id: loop_.active_turn(),
@@ -443,7 +443,7 @@ impl AgentRegistry {
     /// 值与原逐行重扫 `activities().find(..).map(|a| a.state)` 同源
     /// （`activities()` 本就由 `instances.values()` 全量派生），因此语义逐字不变。
     /// 同时把 `list_sessions` 原先 O(行×实例) 的锁内全表重扫降为一趟快照。
-    pub fn run_state_snapshot(&self) -> HashMap<String, crate::ringing::views::SessionActivityState> {
+    pub fn run_state_snapshot(&self) -> HashMap<String, qaqh_core_vocab::ActivityState> {
         self.activities()
             .into_iter()
             .map(|activity| (activity.session_id, activity.state))

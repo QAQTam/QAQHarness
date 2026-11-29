@@ -17,7 +17,6 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 #[cfg(test)]
 use std::time::Duration;
@@ -87,9 +86,6 @@ pub struct GrepOutput {
     pub matches: Vec<GrepMatch>,
     pub truncated: bool,
     pub count: usize,
-    #[serde(skip)]
-    #[schemars(skip)]
-    lines: Vec<MatchLine>,
     /// walk 因 tool deadline 提前停走——结果不完整。非 wire（skip）。
     #[serde(skip)]
     #[schemars(skip)]
@@ -106,93 +102,6 @@ pub struct GrepOutput {
     #[serde(skip)]
     #[schemars(skip)]
     pub files_searched: usize,
-}
-
-impl GrepOutput {
-    fn stop_note(&self) -> Option<&'static str> {
-        if self.cancelled_hit {
-            Some("... stopped: call cancelled — results are INCOMPLETE")
-        } else if self.deadline_hit {
-            Some(
-                "... stopped: walk deadline exceeded — results are INCOMPLETE (narrow `paths`/`glob`, or use exec rg on huge unignored trees)",
-            )
-        } else {
-            None
-        }
-    }
-
-    fn model_text(&self) -> String {
-        let mut text = String::new();
-        if self.lines.is_empty() {
-            for matched in &self.matches {
-                text.push_str(&format!(
-                    "{}:{}:{}\n",
-                    matched.path, matched.line, matched.content
-                ));
-            }
-        } else {
-            for matched in &self.lines {
-                if matched.is_context {
-                    text.push_str(&format!(
-                        "{}-{}-{}\n",
-                        matched.path, matched.line, matched.content
-                    ));
-                } else {
-                    text.push_str(&format!(
-                        "{}:{}:{}\n",
-                        matched.path, matched.line, matched.content
-                    ));
-                }
-            }
-        }
-        if self.truncated {
-            text.push_str(&format!(
-                "... truncated at {} matches (narrow the pattern, add glob filters, or set a higher max_results)\n",
-                self.count
-            ));
-        }
-        if let Some(note) = self.stop_note() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(note);
-            text.push('\n');
-        } else if text.is_empty() {
-            // 2026-11-17 假阴性复盘：必须区分"真的无匹配"与"-g 过滤器把可见
-            // 文件全筛没了"——后者谎报 no matches 会把模型引向"代码不存在"。
-            text = if self.files_searched == 0 && self.files_scanned > 0 {
-                format!(
-                    "(no matches — the glob filter(s) excluded all {} files scanned; drop or widen `glob`)\n",
-                    self.files_scanned
-                )
-            } else {
-                "(no matches)\n".to_string()
-            };
-        }
-        text
-    }
-    fn display_summary(&self) -> String {
-        let files = self
-            .matches
-            .iter()
-            .map(|matched| matched.path.as_str())
-            .collect::<BTreeSet<_>>()
-            .len();
-        let mut summary = format!(
-            "{} match{} · {} file{}",
-            self.count,
-            if self.count == 1 { "" } else { "es" },
-            files,
-            if files == 1 { "" } else { "s" }
-        );
-        if self.truncated {
-            summary.push_str(" · truncated");
-        }
-        if self.stop_note().is_some() {
-            summary.push_str(" · incomplete");
-        }
-        summary
-    }
 }
 
 pub struct GrepTool {
@@ -456,7 +365,6 @@ impl GrepTool {
             matches,
             truncated,
             count: match_count,
-            lines: kept,
             deadline_hit: state.deadline_hit.load(Ordering::Relaxed),
             cancelled_hit: state.cancelled_hit.load(Ordering::Relaxed),
             files_scanned: state.scanned.load(Ordering::Relaxed),
@@ -710,7 +618,7 @@ mod tests {
         .expect("grep");
         assert_eq!(output.count, 5);
         assert!(output.truncated);
-        assert!(output.model_text().contains("truncated at 5 matches"));
+        assert_eq!(output.matches.len(), 5);
     }
 
     #[test]
@@ -719,7 +627,7 @@ mod tests {
         let output = run(&root, serde_json::json!({ "pattern": "zzz" })).expect("grep");
         assert_eq!(output.status, "ok");
         assert_eq!(output.count, 0);
-        assert_eq!(output.model_text(), "(no matches)\n");
+        assert!(output.matches.is_empty());
     }
 
     #[test]
@@ -733,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn context_lines_are_in_model_text_but_not_canonical_matches() {
+    fn context_lines_never_leak_into_canonical_matches() {
         let (_dir, root) = setup(&[("f.txt", "a\nTARGET\nc\n")]);
         let output = run(
             &root,
@@ -743,10 +651,16 @@ mod tests {
         assert_eq!(output.count, 1);
         assert_eq!(output.matches.len(), 1);
         assert_eq!(output.matches[0].line, 2);
-        let text = output.model_text();
-        assert!(text.contains("f.txt-1-a\n"), "got: {text}");
-        assert!(text.contains("f.txt:2:TARGET\n"), "got: {text}");
-        assert!(text.contains("f.txt-3-c\n"), "got: {text}");
+        assert_eq!(output.matches[0].content, "TARGET");
+        // 上下文行（a / c）只服务渲染面，绝不混进 canonical 命中表。
+        assert!(
+            output
+                .matches
+                .iter()
+                .all(|hit| hit.content != "a" && hit.content != "c"),
+            "context lines leaked into matches: {:?}",
+            output.matches
+        );
     }
 
     #[test]
@@ -835,8 +749,9 @@ mod tests {
         )
         .expect("grep");
         assert_eq!(output.count, 0);
-        let text = output.model_text();
-        assert!(text.contains("glob filter(s) excluded"), "got: {text}");
+        // 「过滤器筛空一切」的机器信号：扫过文件但一个都没进内容搜索。
+        assert!(output.files_scanned > 0, "walk must have scanned files");
+        assert_eq!(output.files_searched, 0, "glob filter must exclude every file");
     }
 
     /// deadline/取消必须掐停并行 walker，返回部分结果 + INCOMPLETE 标记。
@@ -855,7 +770,6 @@ mod tests {
         )
         .expect("deadline stop returns partial results, not an error");
         assert!(output.deadline_hit, "1ns deadline must trip");
-        assert!(output.model_text().contains("deadline"));
 
         let tool_ctx = ctx(root.as_path());
         tool_ctx.cancellation.cancel();
@@ -868,6 +782,5 @@ mod tests {
         )
         .expect("cancelled stop returns partial results, not an error");
         assert!(output.cancelled_hit);
-        assert!(output.model_text().contains("cancelled"));
     }
 }

@@ -16,15 +16,15 @@ pub(crate) async fn handle(
             peers: u32::try_from(backend.state.peers.load(Ordering::Relaxed)).unwrap_or(u32::MAX),
         }),
         SystemRequest::Activity => {
-            let service = backend.service.clone();
-            let (_, sessions) =
-                RealBackend::blocking(move || Ok::<_, String>(service.activity_snapshot())).await?;
+            // v4.12 P6-3：活动快照是各树快照的纯内存聚合（无 IO、无 Actor
+            // 往返），直接同步读——不为它绕一圈阻塞池。
+            let (_, sessions) = backend.service.activity_snapshot();
             let active_sessions = sessions
                 .iter()
                 .filter(|session| {
                     !matches!(
                         session.state,
-                        qaqh_runtime::ringing::views::SessionActivityState::Idle
+                        qaqh_core_vocab::ActivityState::Idle
                     )
                 })
                 .count();
@@ -52,9 +52,7 @@ pub(crate) async fn handle(
         }
         SystemRequest::StopIfIdle => {
             context.identity.require_owner("System::StopIfIdle")?;
-            let service = backend.service.clone();
-            let busy =
-                RealBackend::blocking(move || Ok::<_, String>(service.has_active_work())).await?;
+            let busy = backend.service.has_active_work();
             if busy {
                 return Ok(SystemResponse::StopAck {
                     accepted: false,

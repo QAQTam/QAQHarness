@@ -38,7 +38,7 @@ fn typed_write(
     args: Value,
 ) -> Result<serde_json::Value, serde_json::Value> {
     super::typed::todo_write_for_typed(host, session_id, &args)
-        .and_then(|out| out.to_envelope_value())
+        .and_then(|out| serde_json::to_value(&out).map_err(|error| format!("todo.write: {error}")))
         .map_err(|error| parse_error_envelope(&error))
 }
 

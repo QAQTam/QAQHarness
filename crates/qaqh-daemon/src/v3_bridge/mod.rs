@@ -45,42 +45,6 @@ use crate::v3_server::identity::Scope;
 use crate::v3_server::session_runtime::SessionRuntime;
 use crate::v3_server::state::ServerState;
 
-#[derive(Debug)]
-enum BlockingError {
-    Rpc(RpcError),
-    Message(String),
-}
-
-impl From<RpcError> for BlockingError {
-    fn from(error: RpcError) -> Self {
-        Self::Rpc(error)
-    }
-}
-
-impl From<String> for BlockingError {
-    fn from(error: String) -> Self {
-        Self::Message(error)
-    }
-}
-
-impl From<qaqh_runtime::QaqhError> for BlockingError {
-    fn from(error: qaqh_runtime::QaqhError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-impl From<qaqh_config::ConfigError> for BlockingError {
-    fn from(error: qaqh_config::ConfigError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-impl From<qaqh_session::db::DbError> for BlockingError {
-    fn from(error: qaqh_session::db::DbError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
 type ProjectorTask = (JoinHandle<()>, watch::Receiver<bool>);
 type ShellSession = (String, Option<SessionId>);
 
@@ -163,9 +127,16 @@ impl RealBackend {
 
     async fn sync_sessions(&self) -> Result<(), String> {
         let service = self.service.clone();
-        let sessions = Self::blocking(move || service.list_sessions(true))
-            .await
-            .map_err(|error| error.message)?;
+        // `list_sessions` 是同步组合（内存快照 + 两次 SQLite read_blocking），
+        // 属纯磁盘叶子面：就地 spawn_blocking，不经任何通用包装壳。
+        let joined = tokio::task::spawn_blocking(move || {
+            service
+                .list_sessions(true)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| format!("session snapshot task: {error}"))?;
+        let sessions = joined?;
         let owner = format!("os:{}", self.state.identity.os_user());
         for entry in sessions {
             let session_id = SessionId::new(entry.meta.session_id)
@@ -271,21 +242,6 @@ impl RealBackend {
         Ok(())
     }
 
-    async fn blocking<T, E, F>(operation: F) -> Result<T, RpcError>
-    where
-        T: Send + 'static,
-        E: Into<BlockingError> + Send + 'static,
-        F: FnOnce() -> Result<T, E> + Send + 'static,
-    {
-        tokio::task::spawn_blocking(operation)
-            .await
-            .map_err(|error| internal(format!("blocking backend task: {error}")))?
-            .map_err(|error| match error.into() {
-                BlockingError::Rpc(error) => error,
-                BlockingError::Message(message) => internal(message),
-            })
-    }
-
     pub(crate) fn shell_session(&self, shell_id: &str) -> Option<ShellSession> {
         self.shell_sessions
             .lock()
@@ -311,20 +267,6 @@ impl RealBackend {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(shell_id);
-    }
-
-    pub(crate) async fn json_call(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcError> {
-        let service = self.service.clone();
-        let method = method.to_string();
-        Self::blocking(move || {
-            qaqh_runtime::ringing::service_methods::dispatch(&service, &method, &params)
-                .map_err(|error| error.to_string())
-        })
-        .await
     }
 
     pub(crate) async fn put_blob(

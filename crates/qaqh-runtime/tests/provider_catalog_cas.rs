@@ -4,9 +4,12 @@
 //! 覆盖:revision 0 首次写、冲突拒绝、provider/model 删除的引用守卫、
 //! legacy profile 生命周期(平铺 create / delete 摘除文件条目)。
 //! 同一进程共享 providers.toml,revision 断言一律从当前目录读出,不假设初值。
+//!
+//! v4.12 P6-3：目录写面已原生异步（`QaqhService` 单写口 + 广播 reload），
+//! 本文件随之进 Tokio；`CATALOG_LOCK` 仍在用例体内串行化目录写。
 
-use qaqh_ringing::{ProviderUpsertDto, SecretWrite};
 use qaqh_runtime::QaqhService;
+use qaqh_runtime::service::providers::types::{ProviderUpsertDto, SecretWrite};
 
 static SERVICE: std::sync::OnceLock<QaqhService> = std::sync::OnceLock::new();
 /// 同一进程共享 providers.toml:目录写测试必须串行,否则 CAS 断言互踩。
@@ -58,8 +61,8 @@ fn catalog_revision() -> u64 {
         .expect("revision")
 }
 
-#[test]
-fn revision_zero_is_a_valid_first_write_not_a_skip() {
+#[tokio::test]
+async fn revision_zero_is_a_valid_first_write_not_a_skip() {
     let _guard = catalog_guard();
     let service = service();
     // 全新 provider id:先读当前目录 revision,再以**同值**为前置写入——
@@ -68,6 +71,7 @@ fn revision_zero_is_a_valid_first_write_not_a_skip() {
     let current = catalog_revision();
     let upserted = service
         .provider_upsert("acme-zero", &provider_dto("Acme Zero"), Some(current))
+        .await
         .expect("CAS hit write");
     assert_eq!(
         upserted["revision"].as_u64(),
@@ -76,24 +80,28 @@ fn revision_zero_is_a_valid_first_write_not_a_skip() {
     );
 
     // 旧 revision 复用 → 冲突。
-    let conflict = service.provider_upsert("acme-zero", &provider_dto("Acme"), Some(current));
+    let conflict = service
+        .provider_upsert("acme-zero", &provider_dto("Acme"), Some(current))
+        .await;
     assert!(
         matches!(conflict, Err(qaqh_runtime::QaqhError::Conflict { .. })),
         "stale revision must conflict, got {conflict:?}"
     );
 }
 
-#[test]
-fn stale_revision_is_rejected_and_catalog_stays_consistent() {
+#[tokio::test]
+async fn stale_revision_is_rejected_and_catalog_stays_consistent() {
     let _guard = catalog_guard();
     let service = service();
     let current = catalog_revision();
-    let stale = service.provider_model_upsert(
-        "acme-zero",
-        "m-conflict",
-        Some(current.wrapping_sub(1)),
-        model(),
-    );
+    let stale = service
+        .provider_model_upsert(
+            "acme-zero",
+            "m-conflict",
+            Some(current.wrapping_sub(1)),
+            model(),
+        )
+        .await;
     assert!(matches!(
         stale,
         Err(qaqh_runtime::QaqhError::Conflict { .. })
@@ -101,17 +109,19 @@ fn stale_revision_is_rejected_and_catalog_stays_consistent() {
     assert_eq!(catalog_revision(), current, "冲突后目录 revision 不变");
 }
 
-#[test]
-fn referenced_provider_and_model_cannot_be_deleted() {
+#[tokio::test]
+async fn referenced_provider_and_model_cannot_be_deleted() {
     let _guard = catalog_guard();
     let service = service();
     let current = catalog_revision();
     service
         .provider_upsert("acme-guard", &provider_dto("Acme Guard"), Some(current))
+        .await
         .expect("provider");
     let revision = catalog_revision();
     service
         .provider_model_upsert("acme-guard", "m-guard", Some(revision), model())
+        .await
         .expect("model");
     let revision = catalog_revision();
     service
@@ -123,16 +133,19 @@ fn referenced_provider_and_model_cannot_be_deleted() {
                 options: Default::default(),
             },
         )
+        .await
         .expect("default selection");
 
     // 模型被 default selection 引用 → 拒绝。
-    let model_conflict = service.provider_model_delete("acme-guard", "m-guard", None);
+    let model_conflict = service
+        .provider_model_delete("acme-guard", "m-guard", None)
+        .await;
     assert!(
         model_conflict.is_err(),
         "referenced model must not be deletable"
     );
     // provider 被 default selection 引用 → 拒绝。
-    let provider_conflict = service.provider_delete("acme-guard", None);
+    let provider_conflict = service.provider_delete("acme-guard", None).await;
     assert!(
         provider_conflict.is_err(),
         "referenced provider must not be deletable"
@@ -145,6 +158,7 @@ fn referenced_provider_and_model_cannot_be_deleted() {
             &provider_dto("Acme Repoint"),
             Some(catalog_revision()),
         )
+        .await
         .expect("repoint provider");
     service
         .provider_model_upsert(
@@ -153,6 +167,7 @@ fn referenced_provider_and_model_cannot_be_deleted() {
             Some(catalog_revision()),
             model(),
         )
+        .await
         .expect("repoint model");
     let latest = catalog_revision();
     service
@@ -164,14 +179,16 @@ fn referenced_provider_and_model_cannot_be_deleted() {
                 options: Default::default(),
             },
         )
+        .await
         .expect("repoint default");
     service
         .provider_delete("acme-guard", None)
+        .await
         .expect("delete after unreference");
 }
 
-#[test]
-fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_origin() {
+#[tokio::test]
+async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_origin() {
     let _guard = catalog_guard();
     let service = service();
     let mut bad_wire = provider_dto("DeepSeek OAuth Bad Wire");
@@ -181,6 +198,7 @@ fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_origin(
     assert!(
         service
             .provider_upsert("ds-bad-wire", &bad_wire, None)
+            .await
             .is_err(),
         "DeepseekAccount 走 Chat wire 必须在提交侧被拒绝"
     );
@@ -192,6 +210,7 @@ fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_origin(
     assert!(
         service
             .provider_upsert("ds-bad-origin", &bad_origin, None)
+            .await
             .is_err(),
         "DeepseekAccount 指向非官方推理 origin 必须在提交侧被拒绝"
     );
@@ -202,8 +221,10 @@ fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_origin(
     valid.credential = qaqh_types::CredentialSource::DeepseekAccount;
     service
         .provider_upsert("ds-valid-test", &valid, None)
+        .await
         .expect("合法 DeepseekAccount 配置必须放行");
     service
         .provider_delete("ds-valid-test", None)
+        .await
         .expect("cleanup");
 }

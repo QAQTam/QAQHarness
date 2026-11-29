@@ -18,7 +18,7 @@ pub(crate) mod provider_port;
 pub(crate) mod provider_stream;
 pub(crate) mod tool_execute;
 pub(crate) mod tool_settlement;
-pub(crate) mod session_input;
+pub mod session_input;
 pub(crate) mod session_sink;
 
 pub mod agent;

@@ -16,19 +16,6 @@ use crate::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, 
 
 // ── Shared helpers ──
 
-/// 成功摘要行：模型视角默认不回传 diff 正文（省上下文），只给可验证的
-/// 变更统计（路径、首行、+N -M，真实增减行数）。需要预览时用 dry_run=true 单独请求。
-fn format_write_result(
-    prefix: &str,
-    path: &str,
-    added: u32,
-    removed: u32,
-    first_line: u32,
-    label: &str,
-) -> String {
-    format!("[{prefix}] {path}:{first_line} +{added} -{removed} | {label}")
-}
-
 /// write 失败消息：按 io 错误种类给针对性 hint（模型可直接执行，不猜测）。
 fn write_error(path: &str, error: &std::io::Error) -> String {
     use std::io::ErrorKind;
@@ -202,12 +189,6 @@ pub struct WriteOutput {
     pub dry_run: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_id: Option<String>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    model_text: String,
-    #[serde(skip)]
-    #[schemars(skip)]
-    diff: Option<String>,
 }
 
 pub struct WriteTool {
@@ -304,7 +285,6 @@ impl WriteTool {
         };
         let (new_norm, _) = normalize_newlines(&preview);
         let diff = unified_diff(&old_norm, &new_norm, &path);
-        let diff_text = (!diff.trim().is_empty()).then(|| diff.trim_end().to_string());
         let no_changes = old_content.is_some() && diff.is_empty();
 
         if dry_run {
@@ -319,32 +299,11 @@ impl WriteTool {
                 json!(content_hash(&normalized_old)),
             );
             let pending_id = crate::pending::store("write", &Value::Object(pending_args));
-            let hint = format!(
-                "\npending_id={pending_id} — confirm with confirm_apply {{\"pending_id\":\"{pending_id}\",\"action\":\"apply\"}}"
-            );
-            let (lines_added, lines_removed, first_changed_line, model_text) = if diff.is_empty() {
-                (
-                    0,
-                    0,
-                    None,
-                    format!(
-                        "[DRY RUN] {path} — {} bytes, {} lines (no changes would be made){hint}",
-                        content.len(),
-                        lines
-                    ),
-                )
+            let (lines_added, lines_removed, first_changed_line) = if diff.is_empty() {
+                (0, 0, None)
             } else {
                 let (added, removed, first_line) = diff_stats_between(&old_norm, &new_norm);
-                (
-                    added,
-                    removed,
-                    Some(first_line),
-                    format!(
-                        "{}\n\n{}{hint}",
-                        format_write_result("DRY RUN", &path, added, removed, first_line, "write"),
-                        diff.trim_end()
-                    ),
-                )
+                (added, removed, Some(first_line))
             };
             return Ok(WriteOutput {
                 status: "ok".to_string(),
@@ -359,8 +318,6 @@ impl WriteTool {
                 no_changes,
                 dry_run: true,
                 pending_id: Some(pending_id),
-                model_text,
-                diff: diff_text,
             });
         }
 
@@ -392,7 +349,7 @@ impl WriteTool {
                         Some(&full),
                         "ok",
                     );
-                    let (lines_added, first_changed_line, model_text) = match &old_content {
+                    let (lines_added, first_changed_line) = match &old_content {
                         Some(old) => {
                             let old_line_count = old.lines().count();
                             let first_line = if old_line_count == 0 {
@@ -400,28 +357,9 @@ impl WriteTool {
                             } else {
                                 old_line_count as u32 + 1
                             };
-                            (
-                                lines as u32,
-                                Some(first_line),
-                                format_write_result(
-                                    "OK",
-                                    &path,
-                                    lines as u32,
-                                    0,
-                                    first_line,
-                                    "write",
-                                ),
-                            )
+                            (lines as u32, Some(first_line))
                         }
-                        None => (
-                            lines as u32,
-                            Some(1),
-                            format!(
-                                "[OK] {path} — {} bytes, {} lines (new file)",
-                                content.len(),
-                                lines
-                            ),
-                        ),
+                        None => (lines as u32, Some(1)),
                     };
                     return Ok(WriteOutput {
                         status: "ok".to_string(),
@@ -436,8 +374,6 @@ impl WriteTool {
                         no_changes,
                         dry_run: false,
                         pending_id: None,
-                        model_text,
-                        diff: diff_text,
                     });
                 }
                 Err(error) => return Err(write_io_error(&path, &error)),
@@ -457,44 +393,19 @@ impl WriteTool {
                     Some(&content),
                     "ok",
                 );
-                let (lines_added, lines_removed, first_changed_line, model_text) =
+                let (lines_added, lines_removed, first_changed_line) =
                     if let Some(ref old) = old_content {
                         let (old_norm, _) = normalize_newlines(old);
                         let (new_norm, _) = normalize_newlines(&content);
                         if old_norm == new_norm {
-                            (
-                                0,
-                                0,
-                                None,
-                                format!(
-                                    "[OK] {path} — {} bytes, {} lines (no changes)",
-                                    content.len(),
-                                    lines
-                                ),
-                            )
+                            (0, 0, None)
                         } else {
                             let (added, removed, first_line) =
                                 diff_stats_between(&old_norm, &new_norm);
-                            (
-                                added,
-                                removed,
-                                Some(first_line),
-                                format_write_result(
-                                    "OK", &path, added, removed, first_line, "write",
-                                ),
-                            )
+                            (added, removed, Some(first_line))
                         }
                     } else {
-                        (
-                            lines as u32,
-                            0,
-                            Some(1),
-                            format!(
-                                "[OK] {path} — {} bytes, {} lines (new file)",
-                                content.len(),
-                                lines
-                            ),
-                        )
+                        (lines as u32, 0, Some(1))
                     };
                 Ok(WriteOutput {
                     status: "ok".to_string(),
@@ -509,8 +420,6 @@ impl WriteTool {
                     no_changes,
                     dry_run: false,
                     pending_id: None,
-                    model_text,
-                    diff: diff_text,
                 })
             }
             Err(error) => Err(write_io_error(&path, &error)),
@@ -535,15 +444,6 @@ pub struct DeleteOutput {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
-    /// 展示面 unified diff（`删除前 → 空`）。
-    ///
-    /// 与 `write`/`edit`/`apply_patch` 同一个出口：只供 timeline 与前端 diff 抽屉
-    /// 消费，绝不进模型投影。删除的语义就是整份内容被移出，所以这里是全 `-` 行
-    /// （与 git 对删除的表示一致）。此前该槽恒为 `None`，抽屉里对删除只能显示
-    /// 「没有可展示的对比内容」——文件列表有 `+0 −N` 指纹，点进去是空的。
-    #[serde(skip)]
-    #[schemars(skip)]
-    diff: Option<String>,
 }
 
 pub struct DeleteTool {
@@ -619,14 +519,6 @@ impl DeleteTool {
             let _ = std::fs::create_dir_all(parent);
         }
         let journal_before = std::fs::read_to_string(&path).ok();
-        // 展示面 diff：删除 = 整份内容移出，unified 视角就是全 `-` 行。
-        // 盘上有可能是 CRLF，先归一到 LF 再算，否则整段会被渲染成「换行符差异」。
-        // 读不出文本（二进制/权限）就不造假 diff，留空态。
-        let diff = journal_before.as_deref().and_then(|before| {
-            let (lf, _) = normalize_newlines(before);
-            let text = unified_diff(&lf, "", &raw_path);
-            (!text.trim().is_empty()).then(|| text.trim_end().to_string())
-        });
 
         match std::fs::rename(source, &trash_path) {
             Ok(_) => {
@@ -653,7 +545,6 @@ impl DeleteTool {
                         path
                     )),
                     trash_path,
-                    diff: diff.clone(),
                 })
             }
             Err(_error) => {
@@ -701,7 +592,6 @@ impl DeleteTool {
                                 path
                             )),
                             trash_path,
-                            diff,
                         })
                     }
                     Err(error) => Err(mutation_error(
@@ -742,10 +632,9 @@ pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> 
     let ctx = test_tool_context_in(".", "write-compat", std::time::Duration::from_secs(60));
     let typed: WriteArgs =
         serde_json::from_value(args.clone()).expect("write args decode");
-    crate::support::test_wire::wire_of_with_diff(
+    crate::support::test_wire::wire_of(
         || WriteTool { files: files.clone() }.execute(&ctx, typed),
-        |out| out.model_text.clone(),
-        |out| out.diff.clone(),
+        |out| format!("[OK] {} +{} -{}", out.path, out.lines_added, out.lines_removed),
     )
 }
 
@@ -840,7 +729,12 @@ mod tests {
         });
     }
 
-    fn write(args: Value) -> String {
+    /// 成功面读 typed 输出（wire 载荷），失败面读模型/展示文本（错误通道仍是活的）。
+    fn write(args: Value) -> Value {
+        exec_write_file(&args).output.clone()
+    }
+
+    fn write_error_text(args: Value) -> String {
         exec_write_file(&args).model_text().to_string()
     }
 
@@ -877,7 +771,12 @@ mod tests {
         let typed: WriteArgs = serde_json::from_value(args).expect("write args decode");
         crate::support::test_wire::wire_of(
             || WriteTool { files: files.clone() }.execute(&test_ctx(root), typed),
-            |out| out.model_text.clone(),
+            |out| {
+                format!(
+                    "[OK] {} +{} -{}",
+                    out.path, out.lines_added, out.lines_removed
+                )
+            },
         )
     }
 
@@ -894,11 +793,7 @@ mod tests {
         let typed: DeleteArgs = serde_json::from_value(args).expect("delete args decode");
         crate::support::test_wire::wire_of(
             || DeleteTool { files: files.clone() }.execute(&test_ctx(root), typed),
-            |out| {
-                out.diff
-                    .clone()
-                    .unwrap_or_else(|| format!("deleted {}", out.path))
-            },
+            |out| format!("deleted {}", out.path),
         )
     }
 
@@ -919,19 +814,21 @@ mod tests {
     }
 
     #[test]
-    fn overwrite_returns_summary_without_diff_body() {
+    fn overwrite_reports_the_line_delta_without_echoing_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "line1\nline2\nline3\n").unwrap();
         let out = write(json!({
             "path": path, "content": "line1\nCHANGED\nline3\n"
         }));
-        assert!(out.starts_with("[OK] "), "got: {out}");
-        assert!(out.contains("+1 -1"), "got: {out}");
-        assert!(out.contains("| write"), "got: {out}");
-        assert!(!out.contains("--- "), "diff body leaked: {out}");
-        assert!(!out.contains("+++ "), "diff body leaked: {out}");
-        assert!(!out.contains("CHANGED"), "content echo leaked: {out}");
+        assert_eq!(out["status"], json!("ok"), "got: {out}");
+        assert_eq!(out["operation"], json!("overwrite"));
+        assert_eq!(out["lines_added"], json!(1));
+        assert_eq!(out["lines_removed"], json!(1));
+        assert_eq!(out["first_changed_line"], json!(2));
+        assert_eq!(out["created"], json!(false));
+        // wire 面只回统计，不回正文（内容/diff 都不入序列化载荷）。
+        assert!(!out.to_string().contains("CHANGED"), "content echo leaked: {out}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "line1\nCHANGED\nline3\n"
@@ -939,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_write_output_drives_model_receipt() {
+    fn typed_write_output_reports_the_line_delta() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("typed.txt");
         std::fs::write(&path, "old\n").unwrap();
@@ -949,52 +846,49 @@ mod tests {
             .execute(&test_ctx(dir.path()), typed)
             .expect("write must not return fatal");
         assert_eq!(outcome.status, "ok");
-        assert!(outcome.diff.is_some());
-        // v4.9 P4-4：typed Output 的 model_text 是摘要回执行（`[OK] path:…`），
-        // diff 是展示面（只进 timeline，不进模型投影）——两者形状解耦。
-        assert!(
-            outcome.model_text.starts_with("[OK] "),
-            "model receipt is the summary line: {}",
-            outcome.model_text
-        );
+        assert_eq!(outcome.operation, "overwrite");
+        assert_eq!(outcome.lines_added, 1);
+        assert_eq!(outcome.lines_removed, 1);
+        assert_eq!(outcome.first_changed_line, Some(1));
+        assert!(!outcome.created);
     }
 
     #[test]
-    fn dry_run_previews_diff_without_writing() {
+    fn dry_run_reports_a_preview_without_writing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("b.txt");
         std::fs::write(&path, "old\n").unwrap();
         let out = write(json!({
             "path": path, "content": "new\n", "dry_run": true
         }));
-        assert!(out.starts_with("[DRY RUN] "), "got: {out}");
-        let header_path = path.to_string_lossy();
+        assert_eq!(out["dry_run"], json!(true), "got: {out}");
+        assert_eq!(out["operation"], json!("dry_run"));
+        assert_eq!(out["lines_added"], json!(1));
+        assert_eq!(out["lines_removed"], json!(1));
         assert!(
-            out.contains(&format!("--- {header_path}")),
-            "dry_run must include diff: {out}"
-        );
-        assert!(
-            out.contains(&format!("+++ {header_path}")),
-            "dry_run must include diff: {out}"
-        );
-        assert!(
-            !out.contains("a//") && !out.contains("b//"),
-            "diff header must not double-slash absolute paths: {out}"
+            out["pending_id"].as_str().is_some_and(|id| !id.is_empty()),
+            "dry_run must expose a pending_id: {out}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
     }
 
     #[test]
-    fn append_returns_summary_without_content_echo() {
+    fn append_reports_the_added_count_without_content_echo() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.txt");
         std::fs::write(&path, "a\nb\n").unwrap();
         let out = write(json!({
             "path": path, "content": "appended-line\n", "append": true
         }));
-        assert!(out.starts_with("[OK] "), "got: {out}");
-        assert!(out.contains("+1 -0"), "got: {out}");
-        assert!(!out.contains("appended-line"), "content echo leaked: {out}");
+        assert_eq!(out["status"], json!("ok"), "got: {out}");
+        assert_eq!(out["operation"], json!("append"));
+        assert_eq!(out["lines_added"], json!(1));
+        assert_eq!(out["lines_removed"], json!(0));
+        assert_eq!(out["first_changed_line"], json!(3));
+        assert!(
+            !out.to_string().contains("appended-line"),
+            "content echo leaked: {out}"
+        );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "a\nb\nappended-line\n"
@@ -1027,7 +921,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub");
         std::fs::create_dir(&path).unwrap();
-        let out = write(json!({
+        let out = write_error_text(json!({
             "path": path.to_string_lossy(), "content": "x"
         }));
         assert!(out.starts_with("[ERROR]"), "got: {out}");
@@ -1059,7 +953,7 @@ mod tests {
         std::fs::write(&target, "hello\n").unwrap();
         let link = dir.path().join("link.txt");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let out = write(json!({"path": link, "content": "WORLD\n"}));
+        let out = write_error_text(json!({"path": link, "content": "WORLD\n"}));
         assert!(out.contains("symbolic link"), "got: {out}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello\n");
         assert!(
@@ -1083,7 +977,7 @@ mod tests {
         assert_eq!(outcome.status, "ok");
         let result = crate::support::test_wire::wire_of(
             || Ok::<_, crate::tool_api::ToolExecutionError>(outcome),
-            |out| out.diff.clone().unwrap_or_else(|| format!("deleted {}", out.path)),
+            |out| format!("deleted {}", out.path),
         );
         assert!(result.is_success());
         assert_eq!(result.output["status"], json!("ok"));
@@ -1116,11 +1010,10 @@ mod tests {
         );
     }
 
-    /// 展示面契约：删除必须下发 `display.diff`。语义是「整份内容被移出」，
-    /// 所以在 unified 视角里是全 `-` 行（与 `git diff` 对删除的表示一致）。
-    /// 缺这一段，抽屉对删除就只能显示「没有可展示的对比内容」。
+    /// 删除的语义是「整份内容移出」：原件必须逐字节进 trash（含 CRLF 原样保留），
+    /// 且删除本身不往 wire 里回正文。
     #[test]
-    fn delete_ships_a_diff_of_the_removed_content() {
+    fn delete_moves_the_original_bytes_to_trash() {
         let _guard = DELETE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone.txt");
@@ -1129,13 +1022,20 @@ mod tests {
         let outcome = DeleteTool { files: crate::FileRuntime::default() }
             .execute(&test_ctx(dir.path()), typed)
             .expect("delete must not return fatal");
-        let diff = outcome.diff.clone().expect("delete 必须下发 diff");
-        // CRLF 盘面规整成 LF 再算：删除就是两行 `-`，不该变成换行符差异。
-        assert!(diff.contains("-keep"), "got: {diff}");
-        assert!(diff.contains("-bye"), "got: {diff}");
-        assert!(diff.contains("+0,0"), "删除用 @@ … +0,0 表达: {diff}");
-        assert!(!diff.contains("\r"), "diff 必须是 LF 视图: {diff}");
-        assert!(!diff.contains("diff --git"), "不给 git 头: {diff}");
+        assert_eq!(outcome.status, "ok");
+        assert!(!path.exists());
+        let trash_copy = dir.path().join(&outcome.trash_path);
+        assert_eq!(
+            std::fs::read_to_string(&trash_copy).expect("trash copy must exist"),
+            "keep\r\nbye\r\n",
+            "原件必须逐字节保留在 trash：{}",
+            outcome.trash_path
+        );
+        let wire = serde_json::to_string(&outcome).expect("serialize delete output");
+        assert!(
+            !wire.contains("keep"),
+            "删除结果不得把正文回带进 wire: {wire}"
+        );
     }
 
     /// `QAQH_TRASH_DIR` 生效时备份必须完全落在工作区之外——这是"我愿意承担跨卷
@@ -1153,7 +1053,7 @@ mod tests {
         let typed: DeleteArgs = serde_json::from_value(json!({ "path": path })).expect("delete args decode");
         let result = crate::support::test_wire::wire_of(
             || DeleteTool { files: crate::FileRuntime::default() }.execute(&test_ctx(dir.path()), typed),
-            |out| out.diff.clone().unwrap_or_else(|| format!("deleted {}", out.path)),
+            |out| format!("deleted {}", out.path),
         );
         // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
         unsafe { std::env::remove_var("QAQH_TRASH_DIR") };

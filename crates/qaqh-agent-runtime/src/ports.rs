@@ -238,14 +238,14 @@ pub struct TurnTerminalNotice {
 /// 终态通知端口:装配后由 registry 注入(`set_terminal_port`)。
 pub type TurnTerminalPort = Arc<dyn Fn(TurnTerminalNotice) + Send + Sync>;
 
-/// 回合任务统一 spawn 口:daemon 在 tokio 上下文里直接 spawn;CLI/测试等
-/// 同步调用方回落进程级共享运行时(L-33 收敛:宿主 ambient 句柄单源)。
+/// 回合任务统一 spawn 口:只在宿主 tokio 上下文里调用(CLI/测试须自建
+/// `Runtime`;库内不再有兜底 runtime——L-33 收敛:宿主 ambient 句柄单源)。
 pub(crate) fn spawn_task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    qaqh_workspace::async_rt::runtime_handle().spawn(future)
+    tokio::runtime::Handle::current().spawn(future)
 }
 
 pub(crate) fn read_clone<T: Clone>(lock: &RwLock<T>) -> T {

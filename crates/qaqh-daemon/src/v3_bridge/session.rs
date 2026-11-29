@@ -5,22 +5,20 @@ mod mappings;
 mod team;
 mod views;
 
+use qaqh_agent_runtime::session_input::{InputImage, SessionTurnInput};
 use qaqh_core_vocab::ContentRef;
-use qaqh_types::execution_contract::SessionContentRef as StoredContentRef;
 use qaqh_ringing_v3::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
-    SessionResponse, SkillsCatalogView, ToolCatalogRequest, ToolCatalogResponse,
+    SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
+use qaqh_runtime::actors::InternalSessionCommand;
 
 use super::{RealBackend, bad_request, internal};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::identity::Scope;
 
-use commands::{
-    CreateSession, command_value, create, list, patch_settings, respond_interaction, send,
-    stop_exec,
-};
-use mappings::{goal_status_to_stored, runtime_mode};
+use commands::{CreateSession, create, dispatch, list, patch_settings, respond_interaction, stop_exec};
+use mappings::runtime_mode;
 use team::team;
 use views::{page, snapshot};
 
@@ -78,25 +76,30 @@ pub(crate) async fn handle_session(
         }
         SessionRequest::Rename { session_id, title } => {
             let runtime = backend.session_for(context, &session_id).await?;
-            let (service, id, next) = (
-                backend.service.clone(),
-                session_id.as_str().to_string(),
-                title.clone(),
-            );
-            RealBackend::blocking(move || service.rename_session(&id, &next)).await?;
+            backend
+                .service
+                .rename_session(session_id.as_str(), &title)
+                .await
+                .map_err(internal)?;
             runtime.rename(title);
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Archive { session_id } => {
             backend.session_for(context, &session_id).await?;
-            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
-            RealBackend::blocking(move || service.archive_session(&id, None)).await?;
+            backend
+                .service
+                .archive_session(session_id.as_str(), None)
+                .await
+                .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Unarchive { session_id } => {
             backend.session_for(context, &session_id).await?;
-            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
-            RealBackend::blocking(move || service.unarchive_session(&id)).await?;
+            backend
+                .service
+                .unarchive_session(session_id.as_str())
+                .await
+                .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Delete { session_id } => {
@@ -127,10 +130,10 @@ pub(crate) async fn handle_session(
             turn_id,
         } => {
             backend.session_for(context, &session_id).await?;
-            send(
+            dispatch(
                 &backend.service,
                 &session_id,
-                qaqh_ringing::RingingCommand::ConversationTruncate {
+                InternalSessionCommand::Truncate {
                     turn_id: turn_id.as_str().to_string(),
                 },
             )
@@ -144,39 +147,45 @@ pub(crate) async fn handle_session(
             token_budget,
         } => {
             backend.session_for(context, &session_id).await?;
-            command_value(
-                &backend.service,
-                &session_id,
-                qaqh_ringing::RingingCommand::GoalSet {
-                    objective: Some(objective),
-                    status: status.map(goal_status_to_stored),
-                    token_budget: Some(token_budget),
-                },
-            )
-            .await?;
+            // goal 行写是纯 SQLite 叶子：就地阻塞池。
+            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
+            tokio::task::spawn_blocking(move || {
+                service
+                    .set_goal(&id, Some(&objective), status, Some(token_budget))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| internal(format!("goal set task: {error}")))?
+            .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::ClearGoal { session_id } => {
             backend.session_for(context, &session_id).await?;
-            command_value(
-                &backend.service,
-                &session_id,
-                qaqh_ringing::RingingCommand::GoalClear {},
-            )
-            .await?;
+            // goal 行删除是纯 SQLite 叶子：就地阻塞池。
+            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
+            tokio::task::spawn_blocking(move || {
+                service
+                    .clear_goal(&id)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| internal(format!("goal clear task: {error}")))?
+            .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::GetTodos { session_id } => {
             backend.session_for(context, &session_id).await?;
-            let value = backend
-                .json_call(
-                    "todo.list",
-                    serde_json::json!({"session_id": session_id.as_str()}),
-                )
-                .await?;
-            let todos =
-                serde_json::from_value::<v3::TodoListSnapshot>(value)
-                    .map_err(|error| internal(format!("decode todo snapshot: {error}")))?;
+            // `.qaqh/` 待办快照是磁盘读叶子：就地阻塞池。
+            let service = backend.service.clone();
+            let id = session_id.as_str().to_string();
+            let todos = tokio::task::spawn_blocking(move || {
+                service.list_todos(&id).map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| internal(format!("todo list task: {error}")))?
+            .map_err(internal)?;
             Ok(SessionResponse::Todos(todos))
         }
         SessionRequest::GetTeam { session_id } => {
@@ -188,12 +197,12 @@ pub(crate) async fn handle_session(
         SessionRequest::GetSkillsCatalog { cwd } => skills_catalog(backend, context, cwd).await,
         SessionRequest::SetToolMode { session_id, mode } => {
             let runtime = backend.session_for(context, &session_id).await?;
-            let (service, id, name) = (
-                backend.service.clone(),
-                session_id.as_str().to_string(),
-                runtime_mode(mode).to_string(),
-            );
-            RealBackend::blocking(move || service.set_tool_mode(&id, &name)).await?;
+            let name = runtime_mode(mode);
+            backend
+                .service
+                .set_tool_mode(session_id.as_str(), &name)
+                .await
+                .map_err(internal)?;
             runtime.set_tool_mode(mode);
             runtime.emit(v3::SessionEvent::CatalogChanged { session_id });
             Ok(SessionResponse::Ack)
@@ -240,9 +249,8 @@ pub(crate) async fn handle_command(
                 let ContentRef::Blob { hash, .. } = attachment else {
                     return Err(bad_request("附件必须是已上传的 Blob 引用"));
                 };
-                stored.push(StoredContentRef::new(qaqh_types::execution_contract::ContentHash::new(
-                    format!("sha256:{}", hash.to_hex()),
-                )));
+                // 载荷在 blob 通道、由消费端按哈希取；`len` 不随引用传递（落 0）。
+                stored.push(ContentRef::Blob { hash, len: 0 });
             }
             let mut image_blocks = Vec::with_capacity(images.len());
             for image in images {
@@ -261,38 +269,33 @@ pub(crate) async fn handle_command(
                     return Err(bad_request("图片 MIME 类型与载荷头不匹配"));
                 }
                 use base64::Engine as _;
-                image_blocks.push(qaqh_ringing::ImageBlock {
+                image_blocks.push(InputImage {
                     mime_type: detected.to_string(),
                     data: base64::engine::general_purpose::STANDARD.encode(&entry.bytes),
                 });
             }
             backend.ensure_projector_ready(&session_id).await?;
-            send(
+            dispatch(
                 &backend.service,
                 &session_id,
-                qaqh_ringing::RingingCommand::ConversationSendMessage(
-                    qaqh_ringing::ConversationSendMessage {
-                        text,
-                        images: image_blocks,
-                        attachments: Some(stored),
-                        message_id: Some(input_id.as_str().to_string()),
-                        input_purpose: qaqh_ringing::InputPurpose::TriggerTurn,
-                        as_system: false,
-                        inter_agent: None,
-                        subagent_terminal: None,
-                        widget_context: None,
-                    },
-                ),
+                InternalSessionCommand::SendInput(SessionTurnInput {
+                    text,
+                    images: image_blocks,
+                    attachments: stored,
+                    message_id: Some(input_id.as_str().to_string()),
+                    input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+                    ..SessionTurnInput::default()
+                }),
             )
             .await?;
             Ok(CommandResponse::Accepted { input_id })
         }
         CommandRequest::CancelTurn { session_id } => {
             backend.session_for(context, &session_id).await?;
-            send(
+            dispatch(
                 &backend.service,
                 &session_id,
-                qaqh_ringing::RingingCommand::ConversationCancel { turn_id: None },
+                InternalSessionCommand::CancelTurn { turn_id: None },
             )
             .await?;
             Ok(CommandResponse::CancelAccepted)
@@ -333,14 +336,11 @@ pub(crate) async fn handle_catalog(
 ) -> Result<ToolCatalogResponse, RpcError> {
     let ToolCatalogRequest::Get { session_id } = request;
     backend.session_for(context, &session_id).await?;
-    let service = backend.service.clone();
-    let id = session_id.as_str().to_string();
-    let catalog = RealBackend::blocking(move || {
-        service
-            .session_tool_catalog(&id)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
+    let catalog = backend
+        .service
+        .session_tool_catalog(session_id.as_str())
+        .await
+        .map_err(|error| internal(error.to_string()))?;
     Ok(ToolCatalogResponse::Catalog(Box::new(catalog)))
 }
 
@@ -356,27 +356,29 @@ async fn skills_catalog(
             ));
         };
         let requested = std::path::PathBuf::from(cwd.to_string());
-        let requested = RealBackend::blocking(move || {
-            std::fs::canonicalize(requested)
-                .map_err(|error| bad_request(format!("skills cwd is not accessible: {error}")))
-        })
-        .await?;
+        let requested = tokio::task::spawn_blocking(move || std::fs::canonicalize(requested))
+            .await
+            .map_err(|error| internal(format!("skills cwd task: {error}")))?
+            .map_err(|error| bad_request(format!("skills cwd is not accessible: {error}")))?;
         let mut allowed = false;
         for session in backend.state.sessions() {
             if !session.can_access(&context.identity.device) {
                 continue;
             }
+            // 会话工作区解析（DB 读）+ 规范化（FS）都是叶子：就地阻塞池。
             let service = backend.service.clone();
             let id = session.id.as_str().to_string();
-            let root = RealBackend::blocking(move || {
+            let root = tokio::task::spawn_blocking(move || {
                 super::workspace::effective_session_workspace(&service, &id).map_err(internal)
             })
-            .await?;
-            let root = RealBackend::blocking(move || {
-                std::fs::canonicalize(root)
-                    .map_err(|error| internal(format!("canonicalize session workspace: {error}")))
-            })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("session workspace task: {error}")))??;
+            let root = tokio::task::spawn_blocking(move || std::fs::canonicalize(root))
+                .await
+                .map_err(|error| internal(format!("workspace canonicalize task: {error}")))?
+                .map_err(|error| {
+                    internal(format!("canonicalize session workspace: {error}"))
+                })?;
             if super::workspace::path_is_within(&requested, &root) {
                 allowed = true;
                 break;
@@ -388,37 +390,17 @@ async fn skills_catalog(
             ));
         }
     }
-    let params = match cwd {
-        Some(cwd) => serde_json::json!({"cwd": cwd}),
-        None => serde_json::json!({}),
-    };
-    let value = backend.json_call("skills.catalog", params).await?;
-    let skills = serde_json::from_value::<
-        qaqh_runtime::ringing::service_methods::SkillsCatalogResult,
-    >(value)
-    .map_err(|error| internal(format!("decode skills catalog: {error}")))?;
-    Ok(SessionResponse::Skills(SkillsCatalogView {
-        skills: skills
-            .skills
-            .into_iter()
-            .map(|skill| v3::SkillCatalogEntry {
-                name: skill.name,
-                description: skill.description,
-                scope: skill.scope,
-                origin: skill.origin,
-                path: skill.path,
-            })
-            .collect(),
-        diagnostics: skills
-            .diagnostics
-            .into_iter()
-            .map(|diagnostic| v3::SkillCatalogDiagnostic {
-                severity: diagnostic.severity,
-                path: diagnostic.path,
-                message: diagnostic.message,
-            })
-            .collect(),
-    }))
+    // skills 扫描是磁盘叶子：就地阻塞池。
+    let service = backend.service.clone();
+    let catalog = tokio::task::spawn_blocking(move || {
+        service
+            .skills_catalog(cwd.as_deref())
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| internal(format!("skills catalog task: {error}")))?
+    .map_err(internal)?;
+    Ok(SessionResponse::Skills(catalog))
 }
 
 fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {

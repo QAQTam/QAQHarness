@@ -14,10 +14,12 @@
 //!   同一把**树内**锁——跨树绝不嵌套持有两把树锁（现核：无任何消息处理
 //!   器在持锁时向其他树发请求并等待其树锁；跨树等待只经消息通道回执）。
 
+pub mod command;
 pub mod directory;
 mod directory_sweeps;
 pub mod root_actor;
 
+pub use command::InternalSessionCommand;
 pub use directory::RootDirectory;
 pub use root_actor::{
     RootActivitySnapshot, RootHandle, RootMsg, SessionActivityEntry, SubagentSpawnRequest,

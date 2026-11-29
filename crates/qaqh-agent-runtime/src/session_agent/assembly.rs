@@ -460,8 +460,10 @@ mod tests {
         assert!(provider.responses_compat.apply_patch_freeform);
     }
 
-    #[test]
-    fn for_session_takes_the_allowlist_only_when_it_is_enabled() {
+    // v4.12 P6-3：`test_owner()` 建 owner 时在宿主 runtime 上挂泵任务，
+    // 裸 `#[test]` 没有 reactor——本用例升 `#[tokio::test]`。
+    #[tokio::test]
+    async fn for_session_takes_the_allowlist_only_when_it_is_enabled() {
         let mut config = qaqh_config::Config::default();
         config.permission_level = 2;
         config.tool_allowlist = vec!["read".into(), "exec_command".into()];

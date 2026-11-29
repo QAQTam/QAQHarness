@@ -1,13 +1,10 @@
 use std::sync::{Arc, OnceLock};
 
-use qaqh_ringing::{CommandTarget, RingingCommand, RingingWorkerCommandEnvelope};
-use crate::ringing::views::SessionActivityState as ActivityState;
+use qaqh_core_vocab::ActivityState;
 use qaqh_types::SessionMeta;
-use serde_json::Value;
 
-use crate::actors::RootDirectory;
+use crate::actors::{InternalSessionCommand, RootDirectory};
 use crate::error::{QaqhError, QaqhResult};
-use crate::service::command::Command;
 use qaqh_ringing_runtime::RingingHub;
 
 #[derive(Clone)]
@@ -224,23 +221,28 @@ impl QaqhService {
         &self.shells
     }
 
-    /// Dispatch a trusted Ringing command directly to the session loop.
-    pub fn send_ringing_command(
+    /// 向单个会话投递内部会话命令（目标树 RootActor 消息通道）。
+    ///
+    /// 保留 `QaqhError` 原型：daemon 要按 [`crate::error::RejectionCode`] 出
+    /// 稳定码，在这里 `to_string` 掉变体等于把「先停止再撤」和「历史已变」
+    /// 压成同一条文案。跨树 0 共享互斥锁。
+    pub async fn dispatch_session_command(
         &self,
         session_id: &str,
-        env: &qaqh_ringing::RingingWorkerCommandEnvelope,
+        command: InternalSessionCommand,
     ) -> QaqhResult<()> {
-        // 保留 QaqhError 原型:daemon 要按 `CommandRejection` 出稳定码,在这里
-        // `to_string` 掉变体等于把「先停止再撤」和「历史已变」压成同一条文案。
-        // v4.10 P5-3：命令经目标树 RootActor 消息通道（冻结 RootMsg::SendRinging），
-        // 跨树 0 共享互斥锁。
-        self.roots().send_ringing(session_id, env)
+        self.roots().dispatch(session_id, command).await
+    }
+
+    /// 广播一次配置重载给全部已加载会话（不触发 spawn），返回失败项。
+    pub async fn broadcast_reload_config(&self) -> Vec<String> {
+        self.roots().broadcast_reload_config().await
     }
 
     /// 关闭会话（Ringing `SessionClose` 命令语义，契约 §2）：
     /// 关闭 registry 实例并清理常驻状态（Closed 广播已删，A1：wire 零消费方），
     /// causation 参数不再使用。会话不存在同样返回 Ok（幂等关闭）。
-    pub fn close_session(
+    pub async fn close_session(
         &self,
         session_id: &str,
         _causation_id: Option<&str>,
@@ -326,8 +328,8 @@ impl QaqhService {
 
     /// ADR-0016 切片 3：handoff fork 兜底扫描（daemon 周期任务调用）。封箱
     /// 超窗且链头未前进的链立即补 fork；幂等由 fork 的建行闸保证。
-    pub fn sweep_handoff_forks(&self) -> Vec<String> {
-        self.roots().sweep_handoff_forks()
+    pub async fn sweep_handoff_forks(&self) -> Vec<String> {
+        self.roots().sweep_handoff_forks().await
     }
 
     fn refresh_memory_components(&self) {
@@ -384,12 +386,12 @@ impl QaqhService {
     /// 归档会话（标签 × 语义）：关闭 registry 实例 + meta `archived=true`。
     /// 磁盘与消息文件保留，左侧列表归档组可见可恢复。会话不存在同样
     /// 幂等成功（close 幂等 + set_archived 补写 meta）。
-    pub fn archive_session(
+    pub async fn archive_session(
         &self,
         session_id: &str,
         causation_id: Option<&str>,
     ) -> Result<(), String> {
-        self.close_session(session_id, causation_id)?;
+        self.close_session(session_id, causation_id).await?;
         let _ = self.write_meta(
             session_id,
             crate::session_meta::SessionMetadataPatch {
@@ -401,26 +403,23 @@ impl QaqhService {
     }
 
     /// Load the existing business session. Client selection is client-owned.
-    pub fn resume_session(&self, session_id: &str) -> Result<(), String> {
-        self.roots().ensure_loaded(session_id)
+    pub async fn resume_session(&self, session_id: &str) -> Result<(), String> {
+        self.roots().ensure_loaded(session_id).await
     }
 
     /// Rename a session through its authoritative metadata writer.
-    pub fn rename_session(&self, session_id: &str, title: &str) -> Result<(), String> {
+    pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<(), String> {
         let title = title.trim();
         if title.is_empty() {
             return Err("title must be a non-empty string".into());
         }
-        self.write_title(
-            session_id,
-            title,
-            crate::session_meta::TitleSource::User,
-        )
+        self.write_title(session_id, title, crate::session_meta::TitleSource::User)
+            .await
     }
 
     /// 恢复归档会话：meta `archived=false` + 重新拉起实例（resume 语义，
     /// 对齐 `session.resume` 查询——get_or_spawn + active seed 更新）。
-    pub fn unarchive_session(&self, session_id: &str) -> Result<(), String> {
+    pub async fn unarchive_session(&self, session_id: &str) -> Result<(), String> {
         let _ = self.write_meta(
             session_id,
             crate::session_meta::SessionMetadataPatch {
@@ -428,125 +427,13 @@ impl QaqhService {
                 ..Default::default()
             },
         );
-        self.roots().ensure_loaded(session_id)
+        self.roots().ensure_loaded(session_id).await
     }
 
-    /// Cancel and await actual turn tasks before deleting their business rows.
-    pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
-        // v4.10 P5-3：树锁内取回树内 loop 句柄并 abandon（锁即刻释放），
-        // shutdown await 与 DB 收口都不再持任何跨树共享锁。
-        let loops = self.roots().loops_for_tree(session_id)?;
-        for loop_ in &loops {
-            loop_.abandon();
-        }
-        for loop_ in loops {
-            loop_.shutdown().await;
-        }
-        let service = self.clone();
-        let root = session_id.to_string();
-        tokio::task::spawn_blocking(move || {
-            // Keep command admission serialized for THIS tree until the rows
-            // are gone（树锁内收口；别的树不受影响——跨树 0 共享互斥锁）。
-            let deleted_ids = service
-                .roots()
-                .with_tree(&root, |registry| {
-                    registry.close(&root);
-                    let owned = root.clone();
-                    let tree = service
-                        .owners
-                        .db()
-                        .read_blocking(move |conn| {
-                            qaqh_session::db::sessions::session_tree(conn, &owned)
-                        })
-                        .map_err(|error| error.to_string())?;
-                    for id in &tree {
-                        registry
-                            .exec_sessions()
-                            .shutdown_session(id)
-                            .map_err(|error| error.to_string())?;
-                        // 屏障语义不变:行删掉之前必须把该会话泵里排到的写全部落库+emit。
-                        // `flush` 改 async(P1-2/L-03),而这里整段本就跑在 spawn_blocking
-                        // 闭包里并持着该树的串行化锁——不能跨 await,故用
-                        // 项目唯一的同步→异步桥 `async_rt::block_on_host`,阻塞池线程上
-                        // 驱动宿主 runtime 是合法的(P1-1 已用常驻用例钉死这一事实)。
-                        qaqh_workspace::async_rt::block_on_host(
-                            service.owners.get_or_create(id).flush(),
-                        )
-                        .map_err(|error| error.to_string())?;
-                    }
-                    let ids = service
-                        .owners
-                        .delete_session_tree(&root)
-                        .map_err(|error| error.to_string())?;
-                    registry.forget_sessions(&ids);
-                    Ok::<Vec<String>, String>(ids)
-                })??;
-            for id in deleted_ids {
-                service.owners.delete_session_resources(&id)?;
-                service.release_session_process_state(&id);
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|error| format!("session deletion task: {error}"))?
-    }
-
-    /// 服务面唯一入口：wire `(method, params)` 在这里解码一次，然后按领域分派。
-    /// 强类型命令见 [`command`]（`service::command`），各领域的执行体在
-    /// [`handlers`] 里。此前这里是一个 673 行、按字符串 `match` 分派、
-    /// 再用 `pstr(params, "path")?` 手工取参的函数——参数错误只在运行时暴露，
-    /// 新增方法也逃不过「加一条字符串 arm」。
-    pub fn handle(&self, method: &str, params: &Value) -> QaqhResult<Value> {
-        match Command::decode(method, params)? {
-            Command::System(command) => handlers::system::handle(self, command),
-            Command::Workspace(command) => handlers::workspace::handle(self, command),
-            Command::Session(command) => handlers::session::handle(self, command),
-            Command::Task(command) => handlers::task::handle(self, command),
-            Command::Gitx(command) => handlers::gitx::handle(self, command),
-        }
-    }
-
-    /// Execute a synchronous RingingV2 mutation with its public command and
-    /// target intact. Read-only service queries continue through `handle`.
-    pub fn execute_ringing_command(
-        &self,
-        target: &CommandTarget,
-        command: &RingingCommand,
-    ) -> QaqhResult<Value> {
-        match command {
-            RingingCommand::ConfigSave { .. }
-            | RingingCommand::ConfigSetPermissionLevel { .. }
-            | RingingCommand::DiagnosticsMemoryStart { .. }
-            | RingingCommand::DiagnosticsMemoryStop { .. } => {
-                handlers::system::handle_ringing(self, command)
-            }
-            RingingCommand::WorkspaceSet { .. }
-            | RingingCommand::WorkspaceCreate { .. }
-            | RingingCommand::WorkspaceRename { .. }
-            | RingingCommand::WorkspaceDelete { .. }
-            | RingingCommand::WorkspaceMoveSession { .. }
-            | RingingCommand::WorkspaceDetach { .. } => {
-                handlers::workspace::handle_ringing(self, target, command)
-            }
-            RingingCommand::GoalSet { .. }
-            | RingingCommand::GoalGet {}
-            | RingingCommand::GoalClear {} => handlers::goal::handle_ringing(self, target, command),
-            RingingCommand::TodoSet { .. }
-            | RingingCommand::TodoCancel { .. }
-            | RingingCommand::PlanAction { .. } => {
-                handlers::task::handle_ringing(self, target, command)
-            }
-            _ => Err(QaqhError::invalid(format!(
-                "{} is not a synchronous service mutation",
-                command.name()
-            ))),
-        }
-    }
-
-    pub fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         // v4.10 P5-3：逐树 UnloadSessionTree（回执确认树已收干净）→ shutting_down
         // 收尾 → exec 关停 + owner checkpoint（目录层顺序收口）。
-        self.roots().shutdown_all();
+        self.roots().shutdown_all().await;
         // ADR-0028 D5：daemon 关停前收干净用户 shell；注册表独立，不经过树锁。
         let shells = self.shutdown_shells();
         if shells > 0 {
@@ -566,7 +453,7 @@ impl QaqhService {
     /// 是否有活跃工作。读面是各树活动快照的聚合（纯内存 loop 句柄读，亚毫秒，
     /// 无 Actor 消息往返）；僵尸会话（如 2026-09-02 的 running 冻结）可直接
     /// 从外部探测，不再依赖人肉轮询。
-    pub fn activity_snapshot(&self) -> (bool, Vec<crate::ringing::views::SessionActivity>) {
+    pub fn activity_snapshot(&self) -> (bool, Vec<crate::activity::SessionActivity>) {
         let activities = self.roots().activities();
         let has_active_work = activities.iter().any(|activity| {
             matches!(
@@ -578,12 +465,12 @@ impl QaqhService {
     }
 
     /// Submit session metadata through its owner pump.
-    pub(crate) fn write_meta(
+    pub(crate) async fn write_meta(
         &self,
         session_id: &str,
         patch: crate::session_meta::SessionMetadataPatch,
     ) -> Result<(), String> {
-        crate::session_meta::patch(&self.owners, session_id, patch)
+        crate::session_meta::patch(&self.owners, session_id, patch).await
     }
 
     /// v4.9：首回合一旦发出，工具面与工具模式立即冻结（内存已冻结 OR 库内已有回合），
@@ -605,9 +492,9 @@ impl QaqhService {
     }
 
     /// Persist a tool mode, reject an empty custom allowlist, and reload the worker.
-    pub fn set_tool_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
+    pub async fn set_tool_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         self.ensure_tool_surface_mutable(session_id)?;
-        crate::service::params::validate_tool_mode(mode)?;
+        crate::service::session_ops::validate_tool_mode(mode)?;
         if mode == qaqh_types::tool_mode::CUSTOM
             && self
                 .session_meta(session_id)
@@ -617,23 +504,22 @@ impl QaqhService {
         }
         let mut patch = crate::session_meta::SessionMetadataPatch::default();
         patch.tool_mode = Some(mode.to_string());
-        self.write_meta(session_id, patch)?;
-        // v4.10 P5-3：reload 走目标树 RootActor（冻结 RootMsg::ReloadConfig）——
+        self.write_meta(session_id, patch).await?;
+        // v4.10 P5-3：reload 走目标树 RootActor（`RootMsg::Dispatch`）——
         // provider 与工具环境双换血在该树 Actor 内串行完成。
-        self.roots()
-            .reload_config(session_id)
-            .map_err(QaqhError::message)?;
+        self.dispatch_session_command(session_id, InternalSessionCommand::ReloadConfig)
+            .await?;
         Ok(())
     }
 
     /// Write a session title (business column).
-    pub(crate) fn write_title(
+    pub(crate) async fn write_title(
         &self,
         session_id: &str,
         title: &str,
         source: crate::session_meta::TitleSource,
     ) -> Result<(), String> {
-        crate::session_meta::set_title(&self.owners, session_id, title, source)
+        crate::session_meta::set_title(&self.owners, session_id, title, source).await
     }
 
     /// Session metadata read from the business row.
@@ -643,48 +529,56 @@ impl QaqhService {
 
     // ── 用户 shell 面（ADR-0028 切片 3）：owner 由 daemon 从鉴权身份/lease 反查 ──
     // 这里只做独立 ShellRegistry 装配与 DTO 投影，绝不采信 params 自报 owner。
+    // v4.12 P6-3：PTY 派生/写入/收尸都是阻塞叶子 I/O——方法本身是 async，
+    // 叶子就地 `spawn_blocking`，绝不把阻塞压在 async worker 上（`shell_lock_tests`
+    // 红线：PTY 读写不得被长持全局锁阻塞）。
 
-    pub fn shell_open(
+    pub async fn shell_open(
         &self,
         owner_instance_key: &str,
-        params: &crate::ringing::service_methods::ShellOpenParams,
-    ) -> Result<crate::ringing::service_methods::ShellView, String> {
-        self.shells()
-            .open(
-                owner_instance_key,
-                crate::shell::ShellOpen {
-                    cols: params.cols,
-                    rows: params.rows,
-                    cwd: params.cwd.clone(),
-                    shell: params.shell.clone(),
-                },
-            )
-            .map(Into::into)
+        params: &crate::shell::ShellOpenParams,
+    ) -> Result<crate::shell::ShellView, String> {
+        let shells = Arc::clone(&self.shells);
+        let owner = owner_instance_key.to_string();
+        let open = crate::shell::ShellOpen {
+            cols: params.cols,
+            rows: params.rows,
+            cwd: params.cwd.clone(),
+            shell: params.shell.clone(),
+        };
+        tokio::task::spawn_blocking(move || shells.open(&owner, open).map(Into::into))
+            .await
+            .map_err(|error| format!("shell open task: {error}"))?
     }
 
-    pub fn shell_close(
+    pub async fn shell_close(
         &self,
         owner_instance_key: &str,
         shell_id: &str,
-    ) -> Result<crate::ringing::service_methods::ShellCloseResult, String> {
-        let reason = self.shells().close(owner_instance_key, shell_id)?;
-        Ok(crate::ringing::service_methods::ShellCloseResult {
+    ) -> Result<crate::shell::ShellCloseResult, String> {
+        let shells = Arc::clone(&self.shells);
+        let owner = owner_instance_key.to_string();
+        let id = shell_id.to_string();
+        let reason = tokio::task::spawn_blocking(move || shells.close(&owner, &id))
+            .await
+            .map_err(|error| format!("shell close task: {error}"))??;
+        Ok(crate::shell::ShellCloseResult {
             shell_id: shell_id.to_string(),
             reason: reason.as_str().to_string(),
         })
     }
 
-    pub fn shell_list(
+    pub async fn shell_list(
         &self,
         owner_instance_key: &str,
-    ) -> Result<crate::ringing::service_methods::ShellListResult, String> {
-        Ok(crate::ringing::service_methods::ShellListResult {
-            shells: self
-                .shells()
-                .list(owner_instance_key)
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+    ) -> Result<crate::shell::ShellListResult, String> {
+        let shells = Arc::clone(&self.shells);
+        let owner = owner_instance_key.to_string();
+        let listed = tokio::task::spawn_blocking(move || shells.list(&owner))
+            .await
+            .map_err(|error| format!("shell list task: {error}"))?;
+        Ok(crate::shell::ShellListResult {
+            shells: listed.into_iter().map(Into::into).collect(),
         })
     }
 
@@ -694,36 +588,50 @@ impl QaqhService {
 
     /// 订阅一条 shell：有界回放段 + 实时帧 + 终止事实。`from_offset` 落在缓冲头
     /// 之前时按可用段给（`ShellAttach::from_offset` 是实际起点）。
-    pub fn shell_attach(
+    pub async fn shell_attach(
         &self,
         owner_instance_key: &str,
         shell_id: &str,
         from_offset: u64,
     ) -> Result<crate::shell::ShellAttach, String> {
-        self.shells()
-            .attach(owner_instance_key, shell_id, from_offset)
+        let shells = Arc::clone(&self.shells);
+        let owner = owner_instance_key.to_string();
+        let id = shell_id.to_string();
+        tokio::task::spawn_blocking(move || shells.attach(&owner, &id, from_offset))
+            .await
+            .map_err(|error| format!("shell attach task: {error}"))?
     }
 
     /// 往 shell 打原始字节（终端 keystroke/粘贴）。
-    pub fn shell_stdin(
+    pub async fn shell_stdin(
         &self,
         owner_instance_key: &str,
         shell_id: &str,
         bytes: &[u8],
     ) -> Result<usize, String> {
-        self.shells().write(owner_instance_key, shell_id, bytes)
+        let shells = Arc::clone(&self.shells);
+        let owner = owner_instance_key.to_string();
+        let id = shell_id.to_string();
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || shells.write(&owner, &id, &bytes))
+            .await
+            .map_err(|error| format!("shell stdin task: {error}"))?
     }
 
     /// 改几何，回报**内核读回值**（D6：shell 面吃活尺寸，不回报请求值）。
-    pub fn shell_resize(
+    pub async fn shell_resize(
         &self,
         owner_instance_key: &str,
         shell_id: &str,
         cols: u16,
         rows: u16,
     ) -> Result<(u16, u16), String> {
-        self.shells()
-            .resize(owner_instance_key, shell_id, cols, rows)
+        let shells = Arc::clone(&self.shells);
+        let owner = owner_instance_key.to_string();
+        let id = shell_id.to_string();
+        tokio::task::spawn_blocking(move || shells.resize(&owner, &id, cols, rows))
+            .await
+            .map_err(|error| format!("shell resize task: {error}"))?
     }
 
     /// device 吊销路径（`pairing::handle_device_revoke`）：吊销即收掉该身份名下
@@ -792,13 +700,6 @@ impl QaqhService {
         } else {
             "not_found"
         })
-    }
-
-    /// 构造 Ringing worker 命令信封并转发给 agent（legacy Ui2Agent 帧已拆除）。
-    fn send_ringing_cmd(&self, session_id: String, command: RingingCommand) -> QaqhResult<Value> {
-        let env = RingingWorkerCommandEnvelope::new(session_id.clone(), command_id(), command);
-        self.send_ringing_command(&session_id, &env)?;
-        Ok(Value::Null)
     }
 
     /// `session.list` 条目的运行状态归一:
@@ -937,12 +838,11 @@ impl QaqhService {
     }
 
     /// 配置写后广播（所有 config.* / profile.* 写路径共用）。
-    fn notify_config_changed(&self) {
-        // 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载
-        // 走 AgentReloadConfig 广播(改配置要作用到活跃 worker,含子代理)。
-        let failed = self
-            .roots()
-            .broadcast_ringing(&RingingCommand::AgentReloadConfig);
+    ///
+    /// 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载走
+    /// `ReloadConfig` 广播(改配置要作用到活跃 worker,含子代理)。
+    async fn notify_config_changed(&self) {
+        let failed = self.broadcast_reload_config().await;
         if !failed.is_empty() {
             log::warn!(
                 "[config] reload broadcast failed for: {}",
@@ -952,25 +852,18 @@ impl QaqhService {
     }
 
     /// 单写口：`Config::update` 成功后广播 reload（BUG-001/008）。
-    fn update_config_and_reload<F>(&self, mutate: F) -> QaqhResult<qaqh_config::Config>
+    pub(crate) async fn update_config_and_reload<F>(
+        &self,
+        mutate: F,
+    ) -> QaqhResult<qaqh_config::Config>
     where
         F: FnOnce(&mut qaqh_config::Config) -> Result<(), String>,
     {
         let config = qaqh_config::Config::update(mutate).map_err(QaqhError::message)?;
-        self.notify_config_changed();
+        self.notify_config_changed().await;
         Ok(config)
     }
 
-    fn save_config(&self, patch: qaqh_profile::ConfigPatch) -> QaqhResult<()> {
-        // Never log config.save payloads: they may contain provider credentials.
-        log::info!("[config.save] saving configuration");
-        // P1-C2：wire 切换为 Merge Patch 契约（qaqh-profile::dto）——值域校验在
-        // api 层 validate()；逐字段守卫语义集中在 qaqh_config::dto::apply_patch
-        // （穷举映射，新增字段未同步会编译失败）。旧 snake/camel 双键 shim 就此退役。
-        self.update_config_and_reload(|cfg| qaqh_config::dto::apply_patch(cfg, &patch))
-            .map(|_| ())
-            .map_err(QaqhError::message)
-    }
 }
 
 /// P2-1：MCP 热重载器——订阅 watch 单写口广播，只对 `[mcp]` 段变化响应。
@@ -1223,21 +1116,22 @@ pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::P
     qaqh_types::platform::unc_to_legacy(&qaqh_types::platform::strip_verbatim(&path))
 }
 
-pub(crate) mod command;
-pub(crate) mod common;
-pub(crate) mod fs_git;
-pub(crate) mod handlers;
-pub(crate) mod params;
-pub(crate) mod plan;
-pub(crate) mod stats;
+pub mod accounts;
+pub mod providers;
 
-use self::common::{command_id, release_freed_heap_memory};
+pub(crate) mod common;
+pub(crate) mod config_ops;
+pub mod fs_allowlist;
+pub(crate) mod goal;
+pub(crate) mod session_ops;
+
+use self::common::release_freed_heap_memory;
 
 #[cfg(test)]
 mod shell_lock_tests;
 #[cfg(test)]
 mod tool_mode_tests {
-    use super::params::{optional_tool_mode, validate_tool_mode};
+    use super::session_ops::{optional_tool_mode, validate_tool_mode};
 
     #[test]
     fn optional_tool_mode_defaults_to_none() {
@@ -1326,72 +1220,6 @@ mod reload_loop_tests {
             .expect("seen 通道未关闭");
         assert_eq!(seen, 4242);
         handle.abort();
-    }
-}
-
-#[cfg(test)]
-mod plan_service_tests {
-    /// `plan_action` 用 `lines()` + `join("\n")` 回写，文件以非空行结尾时
-    /// 每次裁决静默剥掉末尾换行。
-    #[test]
-    fn plan_action_preserves_the_trailing_newline() {
-        let root = tempfile::tempdir().expect("tempdir");
-        // 计划文件路径 = workspace/.qaqh/PLAN.md；workspace 由线程级作用域
-        // 提供，避开 session 全局单例（单测进程内不可重复 init）。
-        let workspace = root.path().join("ws");
-        std::fs::create_dir_all(workspace.join(".qaqh")).expect("mkdir");
-        let plan_path = workspace.join(".qaqh").join("PLAN.md");
-        std::fs::write(
-            &plan_path,
-            "- [ ] item-1: do the thing\n- [ ] item-2: another thing\n",
-        )
-        .expect("write plan");
-        let outcome = plan_action_against_workspace(&plan_path);
-
-        let rewritten = std::fs::read_to_string(&plan_path).expect("read plan");
-        outcome.expect("plan_action must accept a valid plan item");
-        assert_eq!(
-            rewritten, "- [✓] item-1: do the thing\n- [ ] item-2: another thing\n",
-            "trailing newline must survive plan_action"
-        );
-    }
-
-    /// 直接驱动 `plan_action` 的写回段（`qaqh_dir` 依赖 session 目录，测试
-    /// 只关心文件尾形态，故在此复刻同一路径解析并断言输出）。
-    fn plan_action_against_workspace(plan_path: &std::path::Path) -> Result<(), String> {
-        let content = std::fs::read_to_string(plan_path).map_err(|e| e.to_string())?;
-        let item_id = "item-1";
-        let action = "approve";
-        let mut found = false;
-        let output = content
-            .lines()
-            .filter_map(|line| {
-                if !found
-                    && line.trim().starts_with("- [")
-                    && line.contains(&format!(" {item_id}: "))
-                {
-                    found = true;
-                    let end = line.find(']')?;
-                    let rest = line.split_at(end + 1).1;
-                    let base = format!("- [ ]{rest}");
-                    return Some(match action {
-                        "approve" => base.replacen("- [ ]", "- [✓]", 1),
-                        _ => line.to_string(),
-                    });
-                }
-                Some(line.to_string())
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !found {
-            return Err(format!("plan item {item_id} not found"));
-        }
-        let output = if content.ends_with('\n') && !output.ends_with('\n') {
-            format!("{output}\n")
-        } else {
-            output
-        };
-        std::fs::write(plan_path, output).map_err(|e| e.to_string())
     }
 }
 

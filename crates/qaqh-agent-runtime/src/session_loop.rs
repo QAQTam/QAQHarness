@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use qaqh_core_vocab::{ActivityState, ToolMode, TurnId};
-use qaqh_ringing::ConversationSendMessage;
 use qaqh_session::owner::SessionOwner;
 use tokio::sync::mpsc;
 
@@ -27,7 +26,9 @@ use crate::ports::{AskReply, HooksCell};
 use crate::ports::SessionSink as _;
 use crate::provider_job::ProviderRequestSpec;
 pub use crate::session_input::InterAgentDelivery;
-use crate::session_input::{map_input_purpose, owner_input_block, queued_turn_input_from, unix_now_ms};
+use crate::session_input::{
+    SessionTurnInput, owner_input_block, queued_turn_input_from, unix_now_ms,
+};
 use crate::tool_job::WorkspaceToolPort;
 
 pub use crate::ports::{LoopError, TurnTerminalNotice, TurnTerminalPort, WorkspaceResolver};
@@ -321,10 +322,11 @@ impl SessionLoop {
 
     /// 输入入口:空闲开回合;活动中 Transcript 立即落块,Steer/Interject
     /// 合并进下一轮,其余入队(下一回合)。
-    pub fn send_input(self: &Arc<Self>, input: ConversationSendMessage) -> Result<(), LoopError> {
-        let purpose = map_input_purpose(&input.input_purpose);
-        let merges_into_round =
-            matches!(purpose, qaqh_ringing_v3::InputPurpose::Steer | qaqh_ringing_v3::InputPurpose::Interject);
+    pub fn send_input(self: &Arc<Self>, input: SessionTurnInput) -> Result<(), LoopError> {
+        let merges_into_round = matches!(
+            input.input_purpose,
+            qaqh_ringing_v3::InputPurpose::Steer | qaqh_ringing_v3::InputPurpose::Interject
+        );
         let config = self.turn_config();
         let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if sm.is_closed() {
@@ -365,7 +367,7 @@ impl SessionLoop {
             return Ok(());
         }
         let trigger = if input.subagent_terminal.is_none() {
-            crate::session_input::local_envelope_from(&input)
+            input.inter_agent.clone()
         } else {
             None
         };
@@ -428,13 +430,11 @@ impl SessionLoop {
     /// 「每回合最多一次」的节流缓存,留着会指向一条已不存在的回合;`last_context`
     /// 是上一次 provider 反馈的占用,历史变短后它高估上下文,宁可等下次反馈重算,
     /// 也不拿旧值去算 handoff 压力。
-    pub fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
-        // `truncate_from_turn` 改 async(P1-2/L-03)。调用链
-        // `command.rs(Route::Engine) → send_ringing_command → 目标树 RootActor
-        // （SendRinging 消息,树内串行）→ 本函数` 整段在阻塞池
-        // 上且跨不过 await,故走项目唯一的同步→异步桥;在 worker 上误用会当场
-        // panic,不会像旧实现那样静默把 worker 钉在 `rx.recv()` + fsync 上。
-        qaqh_workspace::async_rt::block_on_host(self.owner.truncate_from_turn(turn_id))?;
+    pub async fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
+        // v4.12 P6-3：`truncate_from_turn` 是 owner 泵上的异步写。调用链
+        // `命令层 → 目标树 RootActor → 本函数` 现在全程在宿主 runtime 上，
+        // 树锁在进入本函数前已释放，直接 await（同步→异步桥已物理拆除）。
+        self.owner.truncate_from_turn(turn_id).await?;
         self.sm
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

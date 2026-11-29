@@ -9,12 +9,15 @@ build = "build.rs"
 [dependencies]
 qaqh-acp = { path = "../qaqh-acp" }
 qaqh-config = { path = "../qaqh-config" }
-qaqh-ringing = { path = "../qaqh-ringing" }
 qaqh-ringing-runtime = { path = "../qaqh-ringing-runtime" }
 ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp" }
 qaqh-marketplace = { path = "../qaqh-marketplace" }
 qaqh-runtime = { path = "../qaqh-runtime" }
+# v4.12 P6-2：命令面强类型化后，桥层直接构造 agent-runtime 的会话输入载荷
+# （`SessionTurnInput`）与 `qaqh-profile` 的配置 patch，不再经 V2 契约 crate 中转。
+qaqh-agent-runtime = { path = "../qaqh-agent-runtime" }
+qaqh-profile = { path = "../qaqh-profile" }
 qaqh-sandbox = { path = "../qaqh-sandbox" }
 qaqh-process-tools = { path = "../qaqh-process-tools" }
 qaqh-subagent = { path = "../qaqh-subagent" }

@@ -3,7 +3,9 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 
 use crate::edit::core::{
     ReplaceError, count_lf, render_ambiguous, render_not_found, render_success_snippet, run_replace,
@@ -282,58 +284,6 @@ fn splice_raw(raw: &str, new_lf: &str, matches: &[(usize, usize)], endings: Line
         out.replace_range(start..end, &replacement);
     }
     out
-}
-
-/// Malformed-call 前置闸：保持 legacy `PARSE_ERROR` 形状（合法调用复用 typed 实现）。
-fn legacy_parse_error(args: &Value) -> Option<crate::ToolOutputPayload> {
-    let fail = |code: &str, message: String, hint: &str| {
-        crate::ToolOutputPayload::error_with(code, message, false, Some(hint.to_string()))
-    };
-    // 与 [`EditArgs`] 的 serde rename/alias 同源：canonical 是 Claude 标准拼写
-    // （`file_path` / `old_string` / `new_string`），旧拼写（`path` / `old_str` /
-    // `new_str`）照样认，否则这条兼容路径会比 typed 入口窄一档。
-    let field = |primary: &str, alias: &str| {
-        args.get(primary)
-            .or_else(|| args.get(alias))
-            .and_then(Value::as_str)
-    };
-    let Some(raw_path) = field("file_path", "path").filter(|path| !path.is_empty()) else {
-        return Some(fail(
-            "parse_error",
-            "edit: missing 'file_path'".to_string(),
-            "Supply the workspace-relative or absolute file path.",
-        ));
-    };
-    let Some(old_arg) = field("old_string", "old_str") else {
-        return Some(fail(
-            "parse_error",
-            "edit: missing 'old_string'".to_string(),
-            "Provide the exact current text to replace; use read to obtain it.",
-        ));
-    };
-    let Some(new_arg) = field("new_string", "new_str") else {
-        return Some(fail(
-            "parse_error",
-            "edit: missing 'new_string'".to_string(),
-            "Provide the replacement text.",
-        ));
-    };
-    if old_arg.is_empty() {
-        return Some(fail(
-            "parse_error",
-            "edit: 'old_string' must be non-empty (use write to create a file)".to_string(),
-            "To create a new file, call write with the full content instead.",
-        ));
-    }
-    if old_arg == new_arg {
-        return Some(fail(
-            "parse_error",
-            "edit: 'old_string' and 'new_string' are identical".to_string(),
-            "No-op edit rejected: change 'new_string' to something different, or skip the call.",
-        ));
-    }
-    let _ = raw_path;
-    None
 }
 
 #[cfg(test)]

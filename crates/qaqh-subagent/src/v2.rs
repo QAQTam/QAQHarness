@@ -183,18 +183,18 @@ impl AsyncTool for SpawnSubagentTool {
         let tool = SpawnSubagentTool {
             host: Arc::clone(&self.host),
         };
-        qaqh_tool_core::v2::spawn_blocking_tool(move || spawn_artifact_of(&tool, &ctx, args))
+        Box::pin(async move { spawn_artifact_of(&tool, &ctx, args).await })
     }
 }
 
 /// spawn 事实收敛：session_id/name 结构化（模型面寻址权威），content 全句进
 /// summary，同时保留 `task_text` 供 runtime 发出 `SubagentSpawned` effect。
-fn spawn_artifact_of(
+async fn spawn_artifact_of(
     tool: &SpawnSubagentTool,
     ctx: &Arc<ToolCallContext>,
     args: SpawnSubagentArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = tool.execute(ctx, args).map_err(to_failure)?;
+    let output = tool.execute(ctx, args).await.map_err(to_failure)?;
     Ok(ToolArtifact::SubagentOp {
         op: SubagentOpKind::Spawned,
         session_id: output.session_id.clone(),
@@ -230,18 +230,20 @@ impl AsyncTool for SendMessageTool {
         let tool = SendMessageTool {
             host: Arc::clone(&self.host),
         };
-        qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
-                op: SubagentOpKind::Messaged,
-                session_id: output.recipient.clone(),
-                name: None,
-                // message_id 是 v1 结构化字段，收敛进 summary 文本保审计可溯。
-                summary: format!(
-                    "{} (message_id={})",
-                    output.summary_text(),
-                    output.message_id
-                ),
-                task_text: None,
+        Box::pin(async move {
+            tool.execute(&ctx, args).await.map_err(to_failure).map(|output| {
+                ToolArtifact::SubagentOp {
+                    op: SubagentOpKind::Messaged,
+                    session_id: output.recipient.clone(),
+                    name: None,
+                    // message_id 是 v1 结构化字段，收敛进 summary 文本保审计可溯。
+                    summary: format!(
+                        "{} (message_id={})",
+                        output.summary_text(),
+                        output.message_id
+                    ),
+                    task_text: None,
+                }
             })
         })
     }
@@ -274,17 +276,17 @@ impl AsyncTool for WaitAgentTool {
         let tool = WaitAgentTool {
             host: Arc::clone(&self.host),
         };
-        qaqh_tool_core::v2::spawn_blocking_tool(move || wait_artifact_of(&tool, &ctx, args))
+        Box::pin(async move { wait_artifact_of(&tool, &ctx, args).await })
     }
 }
 
 /// wait 事实收敛：保留子代理完整终态答案（由 `project_model` 按输出预算裁剪）。
-fn wait_artifact_of(
+async fn wait_artifact_of(
     tool: &WaitAgentTool,
     ctx: &Arc<ToolCallContext>,
     args: WaitAgentArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = tool.execute(ctx, args).map_err(to_failure)?;
+    let output = tool.execute(ctx, args).await.map_err(to_failure)?;
     let session_id = output
         .agents
         .iter()
@@ -343,18 +345,18 @@ impl AsyncTool for ListAgentsTool {
         let tool = ListAgentsTool {
             host: Arc::clone(&self.host),
         };
-        qaqh_tool_core::v2::spawn_blocking_tool(move || list_artifact_of(&tool, &ctx, args))
+        Box::pin(async move { list_artifact_of(&tool, &ctx, args).await })
     }
 }
 
 /// list 事实收敛：无单值 session_id（多条目），逐条路径+状态+终态收敛进
 /// summary（PARTIAL 登记）。
-fn list_artifact_of(
+async fn list_artifact_of(
     tool: &ListAgentsTool,
     ctx: &Arc<ToolCallContext>,
     args: ListAgentsArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = tool.execute(ctx, args).map_err(to_failure)?;
+    let output = tool.execute(ctx, args).await.map_err(to_failure)?;
     let detail = output
         .agents
         .iter()
@@ -407,13 +409,15 @@ impl AsyncTool for InterruptAgentTool {
         let tool = InterruptAgentTool {
             host: Arc::clone(&self.host),
         };
-        qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SubagentOp {
-                op: SubagentOpKind::Interrupted,
-                session_id: output.recipient.clone(),
-                name: None,
-                summary: output.summary_text(),
-                task_text: None,
+        Box::pin(async move {
+            tool.execute(&ctx, args).await.map_err(to_failure).map(|output| {
+                ToolArtifact::SubagentOp {
+                    op: SubagentOpKind::Interrupted,
+                    session_id: output.recipient.clone(),
+                    name: None,
+                    summary: output.summary_text(),
+                    task_text: None,
+                }
             })
         })
     }
@@ -900,40 +904,36 @@ mod tests {
     /// spec/decode 面桩：绝不触达真实宿主。
     struct NoopSubagentHost;
     impl SubagentHost for NoopSubagentHost {
-        fn spawn_subagent(
-            &self,
-            _request: SpawnSubagentRequest<'_>,
-        ) -> Result<SpawnedSubagent, String> {
-            Err("stub".to_string())
+        fn spawn_subagent<'a>(
+            &'a self,
+            _request: SpawnSubagentRequest<'a>,
+        ) -> crate::host::HostFuture<'a, Result<SpawnedSubagent, String>> {
+            Box::pin(async { Err("stub".to_string()) })
         }
-        fn list_agents(
-            &self,
-            _caller_session_id: &str,
-            _path_prefix: &str,
-        ) -> Result<Vec<crate::host::ListedAgent>, String> {
-            Err("stub".to_string())
+        fn list_agents<'a>(
+            &'a self,
+            _caller_session_id: &'a str,
+            _path_prefix: &'a str,
+        ) -> crate::host::HostFuture<'a, Result<Vec<crate::host::ListedAgent>, String>> {
+            Box::pin(async { Err("stub".to_string()) })
         }
-        fn send_agent_message(
-            &self,
-            _request: SendAgentMessageRequest<'_>,
-        ) -> Result<SentAgentMessage, String> {
-            Err("stub".to_string())
+        fn send_agent_message<'a>(
+            &'a self,
+            _request: SendAgentMessageRequest<'a>,
+        ) -> crate::host::HostFuture<'a, Result<SentAgentMessage, String>> {
+            Box::pin(async { Err("stub".to_string()) })
         }
-        fn wait_agent(&self, _request: WaitAgentRequest<'_>) -> Result<WaitAgentOutcome, String> {
-            Err("stub".to_string())
+        fn wait_agent<'a>(
+            &'a self,
+            _request: WaitAgentRequest<'a>,
+        ) -> crate::host::HostFuture<'a, Result<WaitAgentOutcome, String>> {
+            Box::pin(async { Err("stub".to_string()) })
         }
-        fn interrupt_agent(
-            &self,
-            _request: InterruptAgentRequest<'_>,
-        ) -> Result<InterruptedAgent, String> {
-            Err("stub".to_string())
-        }
-        fn send_ringing(
-            &self,
-            _session_id: &str,
-            _command: qaqh_ringing::RingingCommand,
-        ) -> Result<(), String> {
-            Err("stub".to_string())
+        fn interrupt_agent<'a>(
+            &'a self,
+            _request: InterruptAgentRequest<'a>,
+        ) -> crate::host::HostFuture<'a, Result<InterruptedAgent, String>> {
+            Box::pin(async { Err("stub".to_string()) })
         }
     }
 
