@@ -96,7 +96,8 @@ cargo check --locked -j2 --workspace --all-targets
   2. **深查“假异步”**：抽查 `QaqhService` 与 `v3_bridge` 的关键方法（`session.rs`、`config_account.rs`、`workspace.rs`、`gitx.rs`），确认是真正 `.await` `RootActor`/`SessionOwner`/`Db`，而不是换了个名字把 `RealBackend::blocking` 藏进 `qaqh-runtime` 内部；
   3. **深查“小号 `RingingCommand` 复活”**：确认 `qaqh-ringing`、`service_methods.rs`、`service/handlers/` 被删后，没有在 `qaqh-runtime` 里新建另一套字符串方法名分发器或 `serde_json::from_value` 字段校验绕路；
   4. **深查并发隔离无回退**：空载单独复跑 `cargo test --locked -j2 -p qaqh-runtime --test cross_root_isolation` 与 `shell_lock_tests`；
-  5. **收官核验**：`Cargo.toml` == `4.12.0`、`Cargo.lock` 同步、蓝图 §九 `P6-0..P6-4` 全部回写精确 SHA、触及 crate 0 warnings。
+  5. **面向 `27.0.0-alpha.1` 防焊死抽查（[ADR-0053](../adr/0053-agent-teammate-peer-model.md)）**：确认 `P6-2` 新建的强类型内部命令枚举按 `SessionId` 对称设计，未把 `AgentPath` 或“仅 root 允许用户直聊”写死进命令签名；
+  6. **收官核验**：`Cargo.toml` == `4.12.0`、`Cargo.lock` 同步、蓝图 §九 `P6-0..P6-4` 全部回写精确 SHA、触及 crate 0 warnings。
 
 ### 2. 审阅 `v4.13`（第二刀：拆二道泵、清轮询、多胞胎与 Loop 树干剥权）
 - **必查项**：
@@ -110,7 +111,8 @@ cargo check --locked -j2 --workspace --all-targets
      - 人工打开 `crates/qaqh-agent-runtime/src/turn_engine/` 目录全部文件：确认确实只剩状态机、薄驱动器与端口 Trait，总非测试行数 `<= 1,500`，核心结构体字段 `<= 8`；
      - 确认 `RetryLayer` / `ContinuationLayer` 真在调用链上生效（有红→绿重试与续写测试），而不是留空壳；
      - 确认 `"handoff"` / `"session_title"` / `"ask_user"` 经统一 `AsyncTool` + `TurnDirective` 跑通端到端测试（`handoff_tests` 全部不弱化且全绿）；
-  5. **收官核验**：`Cargo.toml` == `4.13.0`、蓝图 §九 `P7-0..P7-4` 全部回写。
+  5. **面向 `27.0.0-alpha.1` 接缝抽查**：确认 `InteractionBroker` 按任意 `SessionId` 键控（无 root-only 假设），且 `Handoff` 续推钩子位于 `turn_engine/` 之外；
+  6. **收官核验**：`Cargo.toml` == `4.13.0`、蓝图 §九 `P7-0..P7-4` 全部回写。
 
 ### 3. 审阅 `v4.14`（第三刀：Crate 机构大合并与去黑话改名）
 - **必查项**：
@@ -121,7 +123,8 @@ cargo check --locked -j2 --workspace --all-targets
      - 核对原 `mutil-ai` 的安全/归一化/超时/重试测试与 `qaqh-gate` 四端点（Responses/Messages/Chat/Gemini）测试全部随迁并跑绿，**测试用例总数不得大幅缩水**；
   3. **深查协议层纯净度**：`qaqh-protocol` 与 `qaqh-transport` 的 `cargo tree --locked -e normal,build` 恒零 `serde_json` / `iroh`，源码（含注释）零逃生属性与禁词；`.github/workflows/v3-ci.yml`（或 `ci.yml`）已同步更新 crate 名；
   4. **深查跨仓 `../qaqh-gpui` 同步**：`../qaqh-gpui` 依赖路径已切到 `qaqh-protocol` / `qaqh-transport`，`Cargo.lock` 已刷新，`check-capabilities.py` 与 `cargo check --locked -p qaqh-gpui-wire` 全绿；
-  5. **收官核验**：活跃 crate `<= 18`、`Cargo.toml` == `4.14.0`、蓝图 §九 `P8-0..P8-5` 全部回写。
+  5. **面向 `27.0.0-alpha.1` 边界抽查**：确认 `qaqh-subagent` 未把即将退役的 `AgentPath` / `subagent_supervisor` 反向暴露为 `qaqh-engine` 公共契约，且 `SandboxMode` 收敛在单处边界；
+  6. **收官核验**：活跃 crate `<= 18`、`Cargo.toml` == `4.14.0`、蓝图 §九 `P8-0..P8-5` 全部回写。
 
 ### 4. 审阅 `v4.15`（硬标准测试铁闸与 `27.0.0` 准入签发）
 - **必查项**：
@@ -131,7 +134,7 @@ cargo check --locked -j2 --workspace --all-targets
   4. **核查 `HS-02` / `HS-03` / `HS-06` 真实性**：
      - `HS-02` 必须经真实 `QaqhService` → `V3Server` → UDS/Pipe → `V3Client` 校验中文多帧流式真增量与 `ToolArtifactView` / 脱敏 `ToolFailureView`；
      - `HS-03` 32 MiB 洪峰压测必须有真实 RSS 读数与日志完整性断言；
-     - `HS-06` 外部工具扩展契约测试必须证明外部 `AsyncTool` + `ToolLayer` 可零修改 `turn_engine/` 接入并发波次；
+     - `HS-06` 外部工具扩展与 Teammate 对称契约测试必须证明：① 外部 `AsyncTool` + `ToolLayer` 可零修改 `turn_engine/` 接入并发波次；② `InteractionBroker` / `SessionOwner` / `SessionCommand` 按任意 `SessionId` 对称工作（无 root-only 隐式假设）；
   5. **收官核验**：`docs/v4.12-4.15/PRE_27_0_0_SIGN_OFF.md` 已按实签发、`Cargo.toml` == `4.15.0`、蓝图 §九全部勾选。
 
 ---
