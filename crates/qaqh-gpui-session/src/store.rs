@@ -29,7 +29,8 @@ use qaqh_profile::ProfilesDocument;
 use qaqh_ringing_v3::{
     AccountRequest, AskAnswer, BlockKind, BlockView, CompactionSummary, ExecSessionSnapshot,
     GoalView, ImageRefView, InteractionView, SessionEventFrame, SessionRequest, SessionSummary,
-    SessionSettingsPatch, SubagentSummary, ToolCallView, TurnSummary, WorkspaceEntry,
+    SessionSettingsPatch, SubagentSummary, ToolArtifactView, ToolCallView, TurnSummary,
+    WorkspaceEntry,
 };
 
 /// 单会话事件流状态(由 V3 `StreamProgress` 映射,避免 store 依赖传输细节)。
@@ -1688,11 +1689,18 @@ pub struct TodoRow {
 }
 
 pub fn todos_from(value: &qaqh_ringing_v3::TodoListSnapshot) -> Vec<TodoRow> {
+    // D1-1 §6.4：TodoItemView 收敛后 status 为 TodoStatus 强类型（snake_case
+    // wire 值与旧字符串词表逐字节一致）。
     value.items.iter()
         .map(|item| TodoRow {
             title: item.title.clone(),
             description: item.description.clone(),
-            status: item.status.clone(),
+            status: match item.status {
+                qaqh_ringing_v3::TodoStatus::Pending => "pending".to_string(),
+                qaqh_ringing_v3::TodoStatus::InProgress => "in_progress".to_string(),
+                qaqh_ringing_v3::TodoStatus::Completed => "completed".to_string(),
+                qaqh_ringing_v3::TodoStatus::Cancelled => "cancelled".to_string(),
+            },
             evidence: item.evidence.clone(),
         })
         .collect()
@@ -1762,6 +1770,22 @@ fn collect_blob_hashes(
     for tool in tools {
         for content in [&tool.args, &tool.output, &tool.diff].into_iter().flatten() {
             if let ContentRef::Blob { hash, .. } = content {
+                wanted.push(*hash);
+            }
+        }
+        // D1-1 §6：补扫 `tool.view` 内嵌 Blob（结构化视图取代文本猜测解析后，
+        // 大载荷/工具图经此拉取，防图片与全文不显示）。
+        if let Some(view) = &tool.view {
+            let embedded = match view {
+                ToolArtifactView::FileRead { content, .. } => Some(content),
+                ToolArtifactView::FileMutation { diff, .. } => Some(diff),
+                ToolArtifactView::ImageArtifact { image, .. } => Some(image),
+                ToolArtifactView::ExecOutput { output, .. } => Some(output),
+                ToolArtifactView::WebDocument { content, .. } => Some(content),
+                ToolArtifactView::External { payload, .. } => Some(payload),
+                _ => None,
+            };
+            if let Some(ContentRef::Blob { hash, .. }) = embedded {
                 wanted.push(*hash);
             }
         }

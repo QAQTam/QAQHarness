@@ -25,7 +25,7 @@ use qaqh_core_vocab::{
 use qaqh_ringing_v3::{
     BlockActor, BlockKind, BlockView, ChoiceTone, CommandInteractionResolution,
     ExecSessionStateView, InputPurpose, InteractionDecisionKind, InteractionKind, ToolCallStatus,
-    ToolCallView,
+    ToolCallView, ToolArtifactView,
 };
 
 use qaqh_gpui_kit::icons::{AppIcon, command_icon, render_app_icon};
@@ -1031,6 +1031,8 @@ fn tool_summary(name: &str, status: ToolCallStatus) -> Option<&'static str> {
         "create_goal" => ("正在设定目标", "已设定目标"),
         "update_goal" => ("正在更新目标", "已更新目标"),
         "get_goal" => ("正在读取目标", "已读取目标"),
+        "mcp_list" => ("正在列出 MCP 工具", "已列出 MCP 工具"),
+        "mcp_call" => ("正在调用 MCP 工具", "已调用 MCP 工具"),
         _ => return None,
     };
     match status {
@@ -1053,13 +1055,14 @@ fn tool_category_icon(name: &str, is_exec: bool) -> IconName {
         | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
         "spawn_subagent" | "send_message" | "wait_agent" | "list_agents"
         | "interrupt_agent" => IconName::Bot,
+        "mcp_list" | "mcp_call" => IconName::Blocks,
         _ => IconName::Wrench,
     }
 }
 
 fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
-    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut others) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for &idx in indices {
         let Some(call_id) = store
             .entries
@@ -1090,6 +1093,8 @@ fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
             || name.starts_with("board_")
         {
             agents += 1;
+        } else if name.starts_with("mcp_") {
+            mcp += 1;
         } else {
             others += 1;
         }
@@ -1109,6 +1114,9 @@ fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
     }
     if agents > 0 {
         parts.push(format!("协作 ×{agents}"));
+    }
+    if mcp > 0 {
+        parts.push(format!("扩展 ×{mcp}"));
     }
     if others > 0 {
         parts.push(format!("工具 ×{others}"));
@@ -1403,6 +1411,30 @@ fn todo_card_data(store: &SessionStore, tool: &ToolCallView) -> Option<TodoCardD
     }
     if tool.status != ToolCallStatus::Succeeded {
         return None;
+    }
+    // D1-1 §6.4:优先消费结构化 `tool.view` TodoSnapshot(6 字段权威形状,
+    // status 为 TodoStatus 强类型)——文本猜测解析仅作无视图时的回退。
+    if let Some(ToolArtifactView::TodoSnapshot { items }) = tool.view.as_ref()
+        && !items.is_empty()
+    {
+        let mapped: Vec<TodoCardItem> = items
+            .iter()
+            .map(|item| TodoCardItem {
+                title: item.title.clone(),
+                status: match item.status {
+                    qaqh_ringing_v3::TodoStatus::Pending => "pending",
+                    qaqh_ringing_v3::TodoStatus::InProgress => "in_progress",
+                    qaqh_ringing_v3::TodoStatus::Completed => "completed",
+                    qaqh_ringing_v3::TodoStatus::Cancelled => "cancelled",
+                },
+                description: (!item.description.is_empty()).then(|| item.description.clone()),
+                evidence: item.evidence.clone(),
+            })
+            .collect();
+        return Some(TodoCardData::List {
+            items: mapped,
+            omitted: 0,
+        });
     }
     let args = tool_args(store, tool)?;
     let args = args.as_object()?;
@@ -1738,6 +1770,184 @@ fn render_inline_todo_card(
     }
 }
 
+/// D1-1 §6.1：优先消费结构化 `tool.view`（ToolArtifactView）携带的权威文本
+/// 内容——文本猜测解析（serde_json 信封探测）的替代数据源。
+fn tool_view_output_text(store: &SessionStore, tool: &ToolCallView) -> Option<String> {
+    let view = tool.view.as_ref()?;
+    let content = match view {
+        ToolArtifactView::FileRead { content, .. } => Some(content),
+        ToolArtifactView::FileMutation { diff, .. } => Some(diff),
+        ToolArtifactView::ExecOutput { output, .. } => Some(output),
+        ToolArtifactView::WebDocument { content, .. } => Some(content),
+        ToolArtifactView::External { payload, .. } => Some(payload),
+        _ => None,
+    }?;
+    Some(store.content_text(content))
+}
+
+/// D1-1 §6.1：5 字段脱敏失败卡（stage / code / retryable / summary /
+/// recovery_hint）——物理无内部原因链字段，直接投影，零文本猜测。
+fn tool_failure_body(tool: &ToolCallView, t: &Palette) -> Option<Div> {
+    let failure = tool.failure.as_ref()?;
+    let retryable = if failure.retryable { "可重试" } else { "不可重试" };
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_2p5()
+        .py_1p5()
+        .rounded(px(RADIUS_CONTROL))
+        .border_1()
+        .border_color(t.border_subtle)
+        .bg(t.surface_subtle);
+    card = card.child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(RADIUS_CHIP))
+                    .bg(t.bad)
+                    .text_xs()
+                    .text_color(t.card)
+                    .child(SharedString::from(failure.stage.clone())),
+            )
+            .child(
+                div()
+                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child(SharedString::from(failure.code.clone())),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.faint)
+                    .child(SharedString::from(retryable)),
+            ),
+    );
+    card = card.child(
+        div()
+            .text_xs()
+            .text_color(t.dim)
+            .child(SharedString::from(failure.summary.clone())),
+    );
+    if let Some(hint) = failure
+        .recovery_hint
+        .as_deref()
+        .filter(|hint| !hint.is_empty())
+    {
+        card = card.child(
+            div()
+                .text_xs()
+                .text_color(t.accent)
+                .child(SharedString::from(format!("恢复提示: {hint}"))),
+        );
+    }
+    Some(card)
+}
+
+/// D1-1 §6.1：17 变体结构化明细行（键值对投影；正文类内容由输出区/既有
+/// 卡面承载，这里只补结构化元数据，替代文本猜测）。
+fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
+    let Some(view) = tool.view.as_ref() else {
+        return Vec::new();
+    };
+    let mut lines: Vec<(String, String)> = Vec::new();
+    match view {
+        ToolArtifactView::FileRead { path, line_count, .. } => {
+            lines.push(("文件".into(), path.clone()));
+            if let Some(count) = line_count {
+                lines.push(("行数".into(), count.to_string()));
+            }
+        }
+        ToolArtifactView::FileMutation { path, op, lines_added, lines_removed, .. } => {
+            lines.push(("文件".into(), path.clone()));
+            lines.push(("操作".into(), format!("{op:?}")));
+            lines.push(("变更".into(), format!("+{lines_added} / -{lines_removed}")));
+        }
+        ToolArtifactView::ImageArtifact { source, mime, .. } => {
+            lines.push(("来源".into(), source.clone()));
+            lines.push(("类型".into(), mime.clone()));
+        }
+        ToolArtifactView::SearchHits { query, hits, total_matches } => {
+            lines.push(("查询".into(), query.clone()));
+            let total = total_matches.map(|n| n.to_string()).unwrap_or_else(|| hits.len().to_string());
+            lines.push(("命中".into(), format!("{} 条（共 {total}）", hits.len())));
+        }
+        ToolArtifactView::ExecOutput { exit_code, yielded, .. } => {
+            if let Some(code) = exit_code {
+                lines.push(("退出码".into(), code.to_string()));
+            }
+            if *yielded {
+                lines.push(("状态".into(), "已交还模型（长驻命令）".into()));
+            }
+        }
+        ToolArtifactView::SubagentOp { op, session_id, name, summary, .. } => {
+            lines.push(("动作".into(), format!("{op:?}")));
+            lines.push(("子代理".into(), name.clone().unwrap_or_else(|| session_id.clone())));
+            lines.push(("摘要".into(), summary.clone()));
+        }
+        ToolArtifactView::TaskBoardOp { op, task_id, summary } => {
+            lines.push(("动作".into(), format!("{op:?}")));
+            lines.push(("任务".into(), task_id.clone()));
+            lines.push(("摘要".into(), summary.clone()));
+        }
+        ToolArtifactView::WorktreeOp { op, worktree_id, branch, summary } => {
+            lines.push(("动作".into(), format!("{op:?}")));
+            if let Some(id) = worktree_id {
+                lines.push(("worktree".into(), id.clone()));
+            }
+            if let Some(branch) = branch {
+                lines.push(("分支".into(), branch.clone()));
+            }
+            lines.push(("摘要".into(), summary.clone()));
+        }
+        ToolArtifactView::GoalState { status, summary } => {
+            lines.push(("目标".into(), format!("{status} — {summary}")));
+        }
+        ToolArtifactView::AskCard { question_count, document_preview } => {
+            lines.push(("问题".into(), question_count.to_string()));
+            if !document_preview.is_empty() {
+                lines.push(("预览".into(), document_preview.clone()));
+            }
+        }
+        ToolArtifactView::WebDocument { url, .. } => {
+            lines.push(("URL".into(), url.clone()));
+        }
+        ToolArtifactView::SkillListing { names, resources, entries } => {
+            lines.push((
+                "技能".into(),
+                format!("{} 项 · 资源 {} · 条目 {}", names.len(), resources.len(), entries.len()),
+            ));
+        }
+        ToolArtifactView::VisualizationAck { widget, message } => {
+            lines.push(("widget".into(), widget.clone()));
+            lines.push(("回执".into(), message.clone()));
+        }
+        ToolArtifactView::McpCatalog { servers } => {
+            lines.push(("MCP 服务".into(), format!("{} 个", servers.len())));
+        }
+        ToolArtifactView::ControlAck { tool, message } => {
+            lines.push(("工具".into(), tool.clone()));
+            lines.push(("回执".into(), message.clone()));
+        }
+        ToolArtifactView::External { server, tool: ext_tool, preview, .. } => {
+            lines.push(("来源".into(), format!("{server} / {ext_tool}")));
+            if !preview.is_empty() {
+                lines.push(("预览".into(), preview.clone()));
+            }
+        }
+        ToolArtifactView::TodoSnapshot { items } => {
+            lines.push(("清单".into(), format!("{} 项", items.len())));
+        }
+    }
+    lines
+}
+
 fn tool_card(
     cx: &gpui_kit::App,
     store: &SessionStore,
@@ -1831,6 +2041,37 @@ fn tool_card(
         );
 
     let mut body = div().flex().flex_col().gap_2().p_3().min_w_0();
+    // D1-1 §6.1:失败卡优先(5 字段脱敏投影),其后是结构化明细行。
+    if let Some(failure_card) = tool_failure_body(tool, t) {
+        body = body.child(failure_card);
+    }
+    let detail_lines = tool_view_detail_lines(tool);
+    if !detail_lines.is_empty() {
+        let mut details = div().flex().flex_col().gap_0p5();
+        for (label, value) in detail_lines {
+            details = details.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .min_w_16()
+                            .text_color(t.faint)
+                            .child(SharedString::from(label)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(t.dim)
+                            .child(SharedString::from(value)),
+                    ),
+            );
+        }
+        body = body.child(details);
+    }
     if !is_exec && let Some(args) = &args {
         body = body.children(args_summary(args).map(|summary| {
             div()
@@ -1869,16 +2110,9 @@ fn tool_card(
             .map(|(_, tail)| tail.clone())
             .unwrap_or_default()
     };
-    let result = if is_exec && exec.is_none() {
-        serde_json::from_str::<serde_json::Value>(&raw_output).ok()
-    } else {
-        None
-    };
-    let output = result
-        .as_ref()
-        .and_then(|result| result.get("output")?.as_str())
-        .map(str::to_owned)
-        .unwrap_or(raw_output);
+    // D1-1 §6.1:优先消费结构化 tool.view 的权威内容,彻底删除输出信封的
+    // serde_json 文本猜测解析(RingingV3 初心:前端只做薄投影)。
+    let output = tool_view_output_text(store, tool).unwrap_or(raw_output);
     let (output, truncated) = utf8_tail(&output, tail_max);
     if !output.is_empty() {
         body = body.child(
@@ -2178,14 +2412,16 @@ fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) -> &'static s
         || name.starts_with("board_")
     {
         "agent"
+    } else if name.starts_with("mcp_") {
+        "mcp"
     } else {
         "other"
     }
 }
 
 fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bool) -> String {
-    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut others) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut reasonings, mut retracted_answers) = (0usize, 0usize);
 
     let mut bump_tool = |bucket: &str| match bucket {
@@ -2194,6 +2430,7 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
         "search" => searches += 1,
         "todo" => todos += 1,
         "agent" => agents += 1,
+        "mcp" => mcp += 1,
         _ => others += 1,
     };
 
@@ -2248,6 +2485,9 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
     }
     if agents > 0 {
         parts.push(format!("协作 ×{agents}"));
+    }
+    if mcp > 0 {
+        parts.push(format!("扩展 ×{mcp}"));
     }
     if others > 0 {
         parts.push(format!("工具 ×{others}"));
