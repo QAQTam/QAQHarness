@@ -350,6 +350,12 @@ impl AgentRegistry {
             .as_ref()
             .and_then(|names| names.get(session_id).cloned())
             .unwrap_or_else(|| {
+                // D1-1 止血 1 配套：fallback 名必须收敛到合法 segment 词表
+                // （[a-z0-9_]）——会话 id 含 ULID 大写，原实现产出的
+                // `sub_ses_01M8KT…` 令父权会话的冷投影（handoff 后继 fork
+                // 后的 ensure_loaded）当场 spawn 失败。无 spawn 效果记录的
+                // 会话只可能是 fork 后继/孤儿投影，名字稳定即可；正式的
+                // 成员名继承归 27.0.0-alpha.1（ADR-0053 TeamMember.name）。
                 format!(
                     "sub_{}",
                     session_id
@@ -358,6 +364,7 @@ impl AgentRegistry {
                         .take(12)
                         .collect::<String>()
                 )
+                .to_ascii_lowercase()
             });
         let child_path = parent_meta
             .agent_path

@@ -1,6 +1,6 @@
 # ADR-0050: v4.10 内核重构——`SessionLoop` Effect 状态机、纯血 SQLite、Per-Root Actor 与 `qaqh-ringing-contract` 清零
 
-状态: `已采纳并实施（P5-0..P5-4 落地于 refactor/v4.10-kernel-pure-v3，含 reviewer 审计整改与版本 4.10.0 同步，待合入 main）` · 2026-11-28 采纳 · 2026-11-29 实施收官 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)、[ADR-0046](0046-native-structured-visualization-no-webview.md)、[ADR-0047](0047-audit-and-journal-consolidation.md)、[ADR-0048](0048-permanently-abolish-session-driver-seat.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)
+状态: `已采纳并实施（P5-0..P5-4 已合入 main @ c015187e；v4.11 D1-1 遗留收口见文末附录）` · 2026-11-28 采纳 · 2026-11-29 实施收官 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)、[ADR-0046](0046-native-structured-visualization-no-webview.md)、[ADR-0047](0047-audit-and-journal-consolidation.md)、[ADR-0048](0048-permanently-abolish-session-driver-seat.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)
 
 ---
 
@@ -96,3 +96,40 @@
 - `TodoItemView` 双形状分歧（P5-1 遗留：v3 直通版与宿主 snapshot 版字段集不同）在 `v4.11` 收敛；
 - `qaqh-core-vocab` 枚举面为 postcard 设计、个别 JSON 面缺 `rename_all` 的 snake_case 遗漏清单见 P5-0 验收记录，`v4.11` 统一收敛；
 - `windows-latest` CI 矩阵与 Linux 桌面真机联调留待对应平台 / `v4.11` 桌面封板阶段验证。
+
+---
+
+## 附录（v4.11 D1-1 遗留收口留痕，2026-11-29）
+
+### A. `qaqh-core-vocab` 枚举 JSON 面 snake_case 收敛（spec §4）
+
+28 枚举补 `#[serde(rename_all = "snake_case")]`（`domain.rs` 17 + `exec.rs` 2 +
+`tool_catalog.rs` 6 + `tool_mode.rs` 1 + `agent.rs` 2，另 `TodoStatus` 随四合一
+自带）：`ActivityState` / `TurnTerminal` / `ContentRef` / `PermissionGrantScope` /
+`GoalStatus` / `TurnPhase` / `CredentialSource` / `ExecOutputSource` /
+`InteractionEndStatus` / `HookRunStatus` / `ProviderFinish` / `AssistantBlockKind` /
+`PermissionDecisionKind` / `ActorKind` / `InputPurpose` / `InputKind` / `TitleSource` /
+`ExecSessionState` / `ExecStopReason` / `ToolGroup` / `ToolRiskLevel` /
+`ToolConcurrency` / `ToolOrigin` / `ToolAvailability` / `ToolUnavailableReason` /
+`ToolMode` / `InterAgentActor` / `SubagentTerminalKind`。豁免：纯内存错误族
+（`IdError` / `AgentPathError` / `AgentPathSegmentError` / `ToolModeError`）与
+`SettingOverride<T>` / `Wire` 不动。
+
+**SQLite 存量影响（诚实留痕）**：`qaqh-session/src/db/{schema.rs,exec_sessions.rs}`
+以 `serde_json` 将 `ExecSessionState` 等落 `schema=20` 列——加 `rename_all` 后既有
+`v4.10.0` 开发机本库旧 PascalCase 行将 Fail-Closed 拒绝反序列化（严禁
+`serde(alias)` / `migrate-on-read`，宪法 #2/#6）。处置：**联调前删本机旧库重跑**
+（`v4.10.0` 仅本机内部流转，尚未桌面封板外发）。反证：
+`qaqh-core-vocab::tests::json_face_vocab_enums_are_snake_case`（golden 表驱动 31 断言）；
+`cargo tree -e normal,build -p qaqh-core-vocab` 恒零 `serde_json`（serde_json 仅
+dev-deps，不进线缆依赖树）。
+
+### B. apply_patch scenario 015 差异决断归档（spec §5，被否决方案留痕）
+
+**决断**：保留 QAQH Fail-Closed 全量预检语义（任何 `no_match` 失败保证 0 副作用），
+**否决**上游「部分成功残留」语义。理由：残留状态对模型/用户呈现"补丁半途而废"的
+不一致文件系统视图，且重试不可幂等。fixture 更名
+`015_failure_after_partial_success_leaves_changes` →
+`015_fails_before_partial_success_zero_side_effects`（`expected/` 置空），runner
+零改动（名字含 `fails` 命中既有 `expects_error` 判定）；差异登记于
+`fixtures/apply_patch_scenarios/README.md`「QAQH Fail-Closed divergence」小节。

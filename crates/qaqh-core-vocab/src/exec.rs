@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// 执行会话生命周期状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExecSessionState {
     /// 运行中（可能在后台产出增量）。
     Running,
@@ -35,6 +36,7 @@ pub enum ExecSessionState {
 
 /// 执行会话主动停止原因（封闭枚举，禁止裸字符串）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExecStopReason {
     /// 用户显式停止。
     UserStop,

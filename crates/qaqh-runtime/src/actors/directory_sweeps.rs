@@ -138,9 +138,16 @@ impl RootDirectory {
             &snapshot.work_summary,
             &snapshot.doc,
         );
+        // D1-1 子代理止血（ADR-0053 §2.3）：封箱会话有父（子代理 handoff）时,
+        // 后继保持原 parent_session_id——防叛逃为顶层 Main 会话逃逸沙箱并
+        // 污染顶层会话列表;主代理 handoff（父 None）维持新根树语义不变。
+        let sealed_parent = self
+            .owners
+            .session_parent(&snapshot.sealed)
+            .map_err(|error| error.to_string())?;
         let row = qaqh_session::db::sessions::NewSession {
             session_id: successor_id.clone(),
-            parent_session_id: None,
+            parent_session_id: sealed_parent,
             title,
             // 内核 fork 是机器命名：`auto` 保住 B 的自动重命名权（ADR-0016 §决策 2）。
             title_source: Some("auto".to_string()),
