@@ -73,3 +73,8 @@ pub fn display_path(abs_path: &str, workspace: &str) -> String {
     // Not under workspace — return normalised path with forward slashes
     norm_str.replace('\\', "/")
 }
+
+#[cfg(test)]
+mod permission_collab_tests;
+#[cfg(test)]
+mod permission_w3_w7_tests;

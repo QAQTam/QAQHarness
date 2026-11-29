@@ -1,5 +1,29 @@
 use super::*;
 
+/// 测试 stderr logger:route_turn_terminal 的 warn(投递失败原因)无 daemon
+/// 日志管道可见,测试内直连捕获。
+struct StderrLogger;
+impl log::Log for StderrLogger {
+    fn enabled(&self, _metadata: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        eprintln!("[{}] {}", record.level(), record.args());
+    }
+    fn flush(&self) {}
+}
+
+static STDERR_LOGGER: StderrLogger = StderrLogger;
+
+fn install_stderr_logger() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: 测试进程单线程串行(RUST_TEST_THREADS=1),首次安装无竞争。
+        let _ = log::set_logger(&STDERR_LOGGER);
+        log::set_max_level(log::LevelFilter::Info);
+    });
+}
+
 /// 正常路径：探测命令秒回，输出拿得到。
 #[cfg(unix)] // Windows 无 sh：存量环境失败，与探测逻辑无关
 #[test]
@@ -427,4 +451,573 @@ fn shutdown_tree_clears_tool_hosts_slot() {
         0,
         "断开环后 OwnerDirectory 与 QaqhService 必须可被完整释放"
     );
+}
+
+// ── 子代理死点修复反证(2026-11-29) ────────────────────────────────────────
+
+/// 测试装配:provider 指向必败端口(回合只在让出线程后快速失败收口),
+/// 与 `idle_unload_reaps_descendant_session_owners` 的 assemble_test_loop 同构。
+fn assemble_loop_for_test(
+    owners: &std::sync::Arc<qaqh_session::owner::OwnerDirectory>,
+    dir: &std::path::Path,
+    session_id: &str,
+    base_url: &str,
+) -> std::sync::Arc<qaqh_agent_runtime::session_loop::SessionLoop> {
+    use qaqh_agent_runtime::provider_job::ProviderRequestSpec;
+    use qaqh_agent_runtime::session_loop::SessionLoop;
+    use qaqh_agent_runtime::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
+
+    let owner = owners.get_or_create(session_id);
+    let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
+        qaqh_workspace::todo::MemoryTodoHost::default(),
+    ));
+    let port = std::sync::Arc::new(WorkspaceToolPort::new(
+        session_id,
+        manager,
+        ToolPolicySnapshot::workspace_write(dir.join("ws")),
+        owner.lifecycle(),
+        std::sync::Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+    ));
+    let provider = qaqh_gate::ProviderConfig::chat(
+        base_url,
+        "sk-test",
+        "test-model",
+        None,
+        None,
+        qaqh_types::ThinkingParamMode::OpenAi,
+        qaqh_types::CacheTokenField::PromptCacheHitTokens,
+        true,
+        None,
+    );
+    let spec = ProviderRequestSpec::new(provider, 1024);
+    SessionLoop::new(session_id, owner, port, spec, dir.to_path_buf())
+}
+
+/// 路由测试的 provider 目录 DTO(catalog API 形状,见 provider_catalog_cas)。
+fn qaqh_runtime_provider_dto() -> qaqh_ringing::ProviderUpsertDto {
+    qaqh_ringing::ProviderUpsertDto {
+        name: "Route Test Provider".to_string(),
+        base_url: "http://127.0.0.1:1".to_string(),
+        wire: qaqh_types::Wire::Chat,
+        credential: qaqh_types::CredentialSource::ApiKey,
+        headers: Default::default(),
+        compat: None,
+        api_key: qaqh_ringing::SecretWrite::Set("sk-route-test".to_string()),
+    }
+}
+
+/// SSE 服务器:首响应 500(可延迟),其后恒应 200 stop 文本轮。取消语义
+/// 对齐驱动器:干净的 200-stop 是 Terminal evidence,收口不落在飞取消;
+/// 500 是 StartedUnknown 瞬态失败——取消落在等待/退避窗口内时终态必为
+/// Cancelled。线程常驻到进程结束,与 agent-runtime 测试 harness 同律。
+fn sse_stop_server(first_failure_delay_ms: u64) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", server.server_addr());
+    std::thread::spawn(move || {
+        let header = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
+            .expect("header");
+        let payload = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        for (index, request) in server.incoming_requests().enumerate() {
+            let mut request = request;
+            let _ = request.as_reader().read_to_string(&mut String::new());
+            if index == 0 {
+                if first_failure_delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(first_failure_delay_ms));
+                }
+                let _ = request.respond(tiny_http::Response::from_string("upstream unavailable"));
+                continue;
+            }
+            let _ = request.respond(
+                tiny_http::Response::from_string(payload)
+                    .with_status_code(200)
+                    .with_header(header.clone()),
+            );
+        }
+    });
+    url
+}
+
+/// 等待回合收口(active_turn 清空);收口即终态通知已捕获(sink.finish_turn
+/// 先于 clear_active)。
+async fn wait_turn_settled(
+    loop_: &qaqh_agent_runtime::session_loop::SessionLoop,
+) {
+    for _ in 0..400 {
+        if loop_.active_turn().is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("回合未在时限内收口");
+}
+
+/// inter-agent 触发消息(信封字段与 lifecycle.rs 的生产构造一比一)。
+fn inter_agent_trigger(
+    root: &str,
+    message_id: &str,
+) -> qaqh_ringing::ConversationSendMessage {
+    qaqh_ringing::ConversationSendMessage {
+        text: "审查任务".to_string(),
+        images: vec![],
+        attachments: None,
+        message_id: Some(message_id.to_string()),
+        input_purpose: qaqh_ringing::command_values::InputPurpose::TriggerTurn,
+        as_system: false,
+        inter_agent: Some(qaqh_ringing::command_values::InterAgentEnvelope {
+            message_id: message_id.to_string(),
+            root_session_id: root.to_string(),
+            author: "/root".to_string(),
+            recipient: "/root/sub".to_string(),
+            other_recipients: vec![],
+            task_id: None,
+            reply_to: None,
+            causation_id: None,
+            delivery: qaqh_ringing::command_values::InterAgentDelivery::Trigger,
+            created_at_ms: 0,
+        }),
+        subagent_terminal: None,
+        widget_context: None,
+    }
+}
+
+/// 反证(修复 3·2026-11-29):被取消的子代理终态不得唤醒父会话。修复前
+/// route_turn_terminal 仍以空正文 TriggerTurn 投递——空闲父会话被唤醒开出
+/// 一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部悬空),本用例必红;
+/// 修复后取消路径早退,父会话保持空闲。对照组:Failed 终态照旧回传唤醒
+/// (自动回调支柱不破)。
+/// 路由测试的隔离数据根(QAQH_DATA_DIR 重定向;进程级 set-once,泄漏至测试
+/// 进程结束,与 provider_catalog_cas 同律)。
+static ROUTE_DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+static ROUTE_SERVICE: std::sync::OnceLock<crate::service::QaqhService> = std::sync::OnceLock::new();
+
+#[tokio::test]
+async fn cancelled_child_terminal_does_not_retrigger_parent() {
+    install_stderr_logger();
+    let dir = tempfile::tempdir().expect("tempdir");
+    // 配置门(registry.send_ringing → session_effective_config)要求权威配置
+    // 与可解析选择:重定向数据根后经 provider 目录 API 注入 provider 与默认
+    // 选择——零用户污染,与 provider_catalog_cas 同律。
+    let data_root = ROUTE_DATA_ROOT.get_or_init(|| {
+        let tmp = tempfile::tempdir().expect("isolated data root");
+        // SAFETY: OnceLock 初始化窗口内的单次进程级设置,此后只读。
+        unsafe { std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh")) };
+        tmp
+    });
+    let service = ROUTE_SERVICE.get_or_init(|| {
+        let service = crate::service::QaqhService::init(qaqh_types::platform::data_dir());
+        let revision = service
+            .provider_catalog()
+            .expect("catalog")["revision"]
+            .as_u64()
+            .expect("revision");
+        service
+            .provider_upsert(
+                "route-test-provider",
+                &qaqh_runtime_provider_dto(),
+                Some(revision),
+            )
+            .expect("provider");
+        let revision = service
+            .provider_catalog()
+            .expect("catalog")["revision"]
+            .as_u64()
+            .expect("revision");
+        service
+            .provider_model_upsert(
+                "route-test-provider",
+                "route-test-model",
+                Some(revision),
+                qaqh_profile::ModelDef::default(),
+            )
+            .expect("model");
+        let revision = service
+            .provider_catalog()
+            .expect("catalog")["revision"]
+            .as_u64()
+            .expect("revision");
+        service
+            .set_default_model_selection(
+                Some(revision),
+                qaqh_profile::ModelSelection {
+                    provider_id: "route-test-provider".into(),
+                    model_id: "route-test-model".into(),
+                    options: Default::default(),
+                },
+            )
+            .expect("default selection");
+        service
+    });
+    let owners = service.owners.clone();
+    let parent = "ses-route-parent".to_string();
+    let child = "ses-route-child".to_string();
+    owners.ensure_session(&parent, None, false).expect("parent row");
+    owners.ensure_session(&child, Some(&parent), true).expect("child row");
+
+    let notices: std::sync::Arc<std::sync::Mutex<Vec<qaqh_agent_runtime::session_loop::TurnTerminalNotice>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture: qaqh_agent_runtime::session_loop::TurnTerminalPort = {
+        let notices = std::sync::Arc::clone(&notices);
+        std::sync::Arc::new(move |notice| notices.lock().expect("notices").push(notice))
+    };
+
+    let provider_url = sse_stop_server(400);
+    let parent_loop = assemble_loop_for_test(&owners, dir.path(), &parent, &provider_url);
+    parent_loop.set_terminal_port(std::sync::Arc::clone(&capture));
+    let child_loop = assemble_loop_for_test(&owners, dir.path(), &child, &provider_url);
+    child_loop.set_terminal_port(capture);
+
+    service
+        .root_directory()
+        .ensure_tree(&parent)
+        .expect("ensure tree");
+    let tree = service
+        .root_directory()
+        .tree_registry(&parent)
+        .expect("tree registry");
+    {
+        let mut registry = tree.lock().expect("tree lock");
+        // register_root_agent 已建 /root 目录项,父会话无需再注册(重注册 =
+        // DuplicateAgentPath)。
+        registry.register_root_agent(&parent, unix_ms()).expect("root meta");
+        registry
+            .agent_catalog
+            .register(AgentMetadata {
+                root_session_id: parent.clone(),
+                agent_id: child.clone(),
+                agent_path: AgentPath::parse("/root/sub").expect("child path"),
+                parent_agent_path: Some(AgentPath::root()),
+                nickname: None,
+                role: Some("sub".to_string()),
+                created_at_ms: unix_ms(),
+            })
+            .expect("child catalog");
+        for (session_id, loop_) in [(&parent, &parent_loop), (&child, &child_loop)] {
+            registry.instances.insert(
+                session_id.to_string(),
+                AgentInstance {
+                    session_id: session_id.to_string(),
+                    loop_: std::sync::Arc::clone(loop_),
+                },
+            );
+        }
+    }
+    let _ = data_root;
+
+    // 子代理真实回合:inter-agent 触发 → 立即取消 → Cancelled 终态回捕。
+    child_loop
+        .send_input(inter_agent_trigger(&parent, "msg-trig-1"))
+        .expect("child trigger");
+    assert!(child_loop.cancel_turn(None), "cancel accepted");
+    wait_turn_settled(&child_loop).await;
+    let cancelled_notice = {
+        let notices = notices.lock().expect("notices");
+        let notice = notices.first().expect("cancelled notice captured");
+        assert!(
+            notice.trigger.is_some(),
+            "inter-agent 触发的回合终态必须携带触发信封"
+        );
+        assert!(
+            matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Cancelled { .. }),
+            "首捕获终态应为 Cancelled: {:?}",
+            notice.terminal
+        );
+        qaqh_agent_runtime::session_loop::TurnTerminalNotice {
+            session_id: notice.session_id.clone(),
+            turn_id: notice.turn_id.clone(),
+            terminal: notice.terminal.clone(),
+            error: notice.error.clone(),
+            trigger: notice.trigger.clone(),
+        }
+    };
+    assert!(parent_loop.active_turn().is_none(), "前置:父会话必须空闲");
+    tree
+        .lock()
+        .expect("tree lock")
+        .route_turn_terminal(cancelled_notice);
+    assert!(
+        parent_loop.active_turn().is_none(),
+        "被取消的子代理终态不得唤醒父会话"
+    );
+
+    // 对照:Completed 终态照旧回传,父会话被唤醒开回合(自动回调支柱不破)。
+    child_loop
+        .send_input(inter_agent_trigger(&parent, "msg-trig-2"))
+        .expect("second child trigger");
+    wait_turn_settled(&child_loop).await;
+    let completed_notice = {
+        let notices = notices.lock().expect("notices");
+        let notice = notices.last().expect("failed notice captured");
+        assert!(
+            matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Completed),
+            "对照终态应为 Completed: {:?}",
+            notice.terminal
+        );
+        qaqh_agent_runtime::session_loop::TurnTerminalNotice {
+            session_id: notice.session_id.clone(),
+            turn_id: notice.turn_id.clone(),
+            terminal: notice.terminal.clone(),
+            error: notice.error.clone(),
+            trigger: notice.trigger.clone(),
+        }
+    };
+    tree
+        .lock()
+        .expect("tree lock")
+        .route_turn_terminal(completed_notice);
+    assert!(
+        parent_loop.active_turn().is_some(),
+        "非取消终态必须照旧回传唤醒父会话"
+    );
+}
+
+/// 反证(修复 2b·2026-11-29):listing 的状态/outcome 必须读最近回合终态
+/// 权威(ADR-0018 outcome 面:Completed→终答,Failed→Errored+exit 1,
+/// Cancelled→Interrupted 无答案)。修复前 loaded 一律 Running、outcome 恒
+/// None——wait_agent 在子代理收工后永远拿到 running+无答案,本用例必红。
+#[tokio::test]
+async fn listed_agents_project_last_terminal_and_answer() {
+    let owners = test_owner_dir();
+    let root = owners.allocate_session();
+    let now = unix_ms();
+
+    let mut registry = AgentRegistry::new(owners.clone());
+    registry.register_root_agent(&root, now).expect("register root metadata");
+
+    let sessions = [
+        ("ses-list-completed", "/root/done", "全部通过"),
+        ("ses-list-failed", "/root/broken", ""),
+        ("ses-list-cancelled", "/root/stopped", ""),
+    ];
+    for (session_id, path, answer) in sessions {
+        owners.ensure_session(session_id, Some(&root), true).expect("child row");
+        registry
+            .agent_catalog
+            .register(AgentMetadata {
+                root_session_id: root.clone(),
+                agent_id: session_id.to_string(),
+                agent_path: AgentPath::parse(path).expect("child path"),
+                parent_agent_path: Some(AgentPath::root()),
+                nickname: None,
+                role: None,
+                created_at_ms: now,
+            })
+            .expect("register child metadata");
+        registry
+            .residency
+            .insert(session_id.to_string(), ListedAgentResidency::Unloaded);
+        let owner = owners.get_or_create(session_id);
+        let turn_id = format!("turn-{session_id}");
+        owner
+            .start_turn(&turn_id, Some(format!("input-{session_id}")))
+            .await
+            .expect("turn row");
+        if !answer.is_empty() {
+            owner
+                .append_block(answer_block(session_id, &turn_id, answer))
+                .await
+                .expect("answer block");
+        }
+        let terminal = match session_id {
+            "ses-list-completed" => qaqh_core_vocab::TurnTerminal::Completed,
+            "ses-list-failed" => qaqh_core_vocab::TurnTerminal::Failed {
+                code: "provider_failed".to_string(),
+                message: "上游断连".to_string(),
+            },
+            _ => qaqh_core_vocab::TurnTerminal::Cancelled {
+                code: "turn_cancelled".to_string(),
+            },
+        };
+        owner
+            .finish_turn(&turn_id, terminal, None)
+            .await
+            .expect("finish turn");
+    }
+
+    let listed = registry
+        .list_agents_with_state_for_caller(&root, "/root")
+        .expect("list agents with state");
+    let by_path = |path: &str| {
+        listed
+            .iter()
+            .find(|agent| agent.agent_path == path)
+            .unwrap_or_else(|| panic!("listing for {path}"))
+    };
+    let completed = by_path("/root/done");
+    assert_eq!(completed.status, ListedAgentStatus::Completed);
+    let outcome = completed.outcome.as_ref().expect("completed outcome");
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(outcome.answer.as_deref(), Some("全部通过"));
+
+    let failed = by_path("/root/broken");
+    assert_eq!(failed.status, ListedAgentStatus::Errored);
+    let outcome = failed.outcome.as_ref().expect("failed outcome");
+    assert_eq!(outcome.exit_code, 1);
+    assert_eq!(outcome.answer.as_deref(), Some("上游断连"));
+
+    let cancelled = by_path("/root/stopped");
+    assert_eq!(cancelled.status, ListedAgentStatus::Interrupted);
+    assert!(cancelled.outcome.is_none(), "取消没有结论,不造答案");
+}
+
+/// answer 块(turn_answer_text 的读回形状)。
+fn answer_block(session: &str, turn: &str, text: &str) -> qaqh_ringing_v3::BlockView {
+    qaqh_ringing_v3::BlockView {
+        block_id: qaqh_core_vocab::BlockId::new(format!("block-{session}-{turn}"))
+            .expect("block id"),
+        turn_id: Some(qaqh_core_vocab::TurnId::new(turn.to_string()).expect("turn id")),
+        ord: 1,
+        kind: qaqh_ringing_v3::BlockKind::Answer,
+        content: qaqh_core_vocab::ContentRef::Inline {
+            text: text.to_string(),
+        },
+        tool_call_id: None,
+        created_at_ms: 0,
+        actor: Some(qaqh_ringing_v3::BlockActor::Subagent),
+        purpose: None,
+        model: None,
+        usage: None,
+        generated_ms: None,
+        images: vec![],
+        attachments: vec![],
+        inter_agent: None,
+        subagent_terminal: None,
+    }
+}
+
+/// 反证(修复 2c·2026-11-29):wait_agent 的 settled 判据必须叠加内存在飞面。
+/// `send_input` 同步置内存活动槽、`PersistStartTurn` 经驱动器异步落库——
+/// 单看 DB 的 Idle 在「子代理已有回合史」时存在落库空窗:刚触发的第二回合
+/// 会被误判 Settled。本用例:子代理有 1 轮历史(DB 呈 Idle),触发第二回合后
+/// 立即 wait_agent。修复前第一拍即 Settled(子代理明明在跑),必红;修复后
+/// 等到超时,回合收口后才 Settled。
+#[tokio::test]
+async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
+    use qaqh_subagent::SubagentHost;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owners = std::sync::Arc::new(
+        qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+            .expect("open owners db"),
+    );
+    owners.ensure_session("ses-wait-root", None, false).expect("root row");
+    owners
+        .ensure_session("ses-wait-child", Some("ses-wait-root"), true)
+        .expect("child row");
+
+    // 子代理第 1 轮历史:开回合 → 收口(Completed)。此后 DB 呈 Idle。
+    let child_owner = owners.get_or_create("ses-wait-child");
+    child_owner
+        .start_turn("turn-wait-1", Some("input-wait-1".to_string()))
+        .await
+        .expect("turn row");
+    child_owner
+        .finish_turn(
+            "turn-wait-1",
+            qaqh_core_vocab::TurnTerminal::Completed,
+            None,
+        )
+        .await
+        .expect("finish turn");
+
+    // 组装 QaqhService + RootDirectory(与 shutdown_tree_clears_tool_hosts_slot 同构)。
+    let provider_url = sse_stop_server(0);
+    let service = crate::service::QaqhService {
+        roots: std::sync::Arc::new(std::sync::OnceLock::new()),
+        shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
+        hub: std::sync::OnceLock::new(),
+        owners: owners.clone(),
+        siwc: std::sync::OnceLock::new(),
+        dsaccount: std::sync::OnceLock::new(),
+    };
+    let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
+    let directory = std::sync::Arc::new(crate::actors::directory::RootDirectory::new(
+        owners.clone(),
+        std::sync::Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+        hosts,
+    ));
+    if service.roots.set(std::sync::Arc::clone(&directory)).is_err() {
+        panic!("roots slot");
+    }
+    directory.ensure_tree("ses-wait-root").expect("ensure tree");
+    let tree = directory
+        .tree_registry("ses-wait-root")
+        .expect("tree registry");
+
+    {
+        let mut registry = tree.lock().expect("tree lock");
+        registry
+            .register_root_agent("ses-wait-root", unix_ms())
+            .expect("root meta");
+        registry
+            .agent_catalog
+            .register(AgentMetadata {
+                root_session_id: "ses-wait-root".to_string(),
+                agent_id: "ses-wait-child".to_string(),
+                agent_path: AgentPath::parse("/root/sub").expect("child path"),
+                parent_agent_path: Some(AgentPath::root()),
+                nickname: None,
+                role: Some("sub".to_string()),
+                created_at_ms: unix_ms(),
+            })
+            .expect("child meta");
+        registry.instances.insert(
+            "ses-wait-child".to_string(),
+            AgentInstance {
+                session_id: "ses-wait-child".to_string(),
+                loop_: assemble_loop_for_test(&owners, dir.path(), "ses-wait-child", &provider_url),
+            },
+        );
+    }
+
+    let child_loop = tree
+        .lock()
+        .expect("tree lock")
+        .loop_for("ses-wait-child")
+        .expect("child loop");
+    // 触发第二回合:同步置内存活动槽,DB 仍呈 Idle(落库空窗)。current_thread
+    // 单线程运行时:首个 wait_agent 内部的 thread::sleep 会阻塞驱动器任务,
+    // 在飞态全程保持,判定确定。
+    child_loop
+        .send_input(input_for("第二回合"))
+        .expect("second turn triggered");
+
+    let first = service.wait_agent(qaqh_subagent::WaitAgentRequest {
+        caller_session_id: "ses-wait-root",
+        timeout: std::time::Duration::from_secs(1),
+        should_cancel: &|| false,
+        targets: &["ses-wait-child".to_string()],
+    });
+    assert!(
+        matches!(first, Ok(qaqh_subagent::WaitAgentOutcome::TimedOut)),
+        "子代理在飞时不得假醒 Settled: {first:?}"
+    );
+
+    // 让出线程:驱动器落库 → provider 必败 → 回合收口(Failed 终态)。
+    wait_turn_settled(&child_loop).await;
+    let second = service.wait_agent(qaqh_subagent::WaitAgentRequest {
+        caller_session_id: "ses-wait-root",
+        timeout: std::time::Duration::from_secs(5),
+        should_cancel: &|| false,
+        targets: &["ses-wait-child".to_string()],
+    });
+    assert!(
+        matches!(second, Ok(qaqh_subagent::WaitAgentOutcome::Settled)),
+        "回合收口后必须 Settled: {second:?}"
+    );
+}
+
+/// registry 测试用的用户输入构造。
+fn input_for(text: &str) -> qaqh_ringing::ConversationSendMessage {
+    qaqh_ringing::ConversationSendMessage {
+        text: text.to_string(),
+        images: vec![],
+        attachments: None,
+        message_id: Some(format!("in-{text}")),
+        input_purpose: qaqh_ringing::command_values::InputPurpose::TriggerTurn,
+        as_system: false,
+        inter_agent: None,
+        subagent_terminal: None,
+        widget_context: None,
+    }
 }
