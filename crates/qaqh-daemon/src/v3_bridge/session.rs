@@ -9,7 +9,7 @@ use qaqh_core_vocab::ContentRef;
 use qaqh_types::execution_contract::SessionContentRef as StoredContentRef;
 use qaqh_ringing_v3::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
-    SessionResponse, SkillsCatalogView, ToolCatalogRequest, ToolCatalogResponse,
+    SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
 
 use super::{RealBackend, bad_request, internal};
@@ -168,15 +168,9 @@ pub(crate) async fn handle_session(
         }
         SessionRequest::GetTodos { session_id } => {
             backend.session_for(context, &session_id).await?;
-            let value = backend
-                .json_call(
-                    "todo.list",
-                    serde_json::json!({"session_id": session_id.as_str()}),
-                )
-                .await?;
-            let todos =
-                serde_json::from_value::<v3::TodoListSnapshot>(value)
-                    .map_err(|error| internal(format!("decode todo snapshot: {error}")))?;
+            let service = backend.service.clone();
+            let id = session_id.as_str().to_string();
+            let todos = RealBackend::blocking(move || service.list_todos(&id)).await?;
             Ok(SessionResponse::Todos(todos))
         }
         SessionRequest::GetTeam { session_id } => {
@@ -388,37 +382,9 @@ async fn skills_catalog(
             ));
         }
     }
-    let params = match cwd {
-        Some(cwd) => serde_json::json!({"cwd": cwd}),
-        None => serde_json::json!({}),
-    };
-    let value = backend.json_call("skills.catalog", params).await?;
-    let skills = serde_json::from_value::<
-        qaqh_runtime::ringing::service_methods::SkillsCatalogResult,
-    >(value)
-    .map_err(|error| internal(format!("decode skills catalog: {error}")))?;
-    Ok(SessionResponse::Skills(SkillsCatalogView {
-        skills: skills
-            .skills
-            .into_iter()
-            .map(|skill| v3::SkillCatalogEntry {
-                name: skill.name,
-                description: skill.description,
-                scope: skill.scope,
-                origin: skill.origin,
-                path: skill.path,
-            })
-            .collect(),
-        diagnostics: skills
-            .diagnostics
-            .into_iter()
-            .map(|diagnostic| v3::SkillCatalogDiagnostic {
-                severity: diagnostic.severity,
-                path: diagnostic.path,
-                message: diagnostic.message,
-            })
-            .collect(),
-    }))
+    let service = backend.service.clone();
+    let catalog = RealBackend::blocking(move || service.skills_catalog(cwd.as_deref())).await?;
+    Ok(SessionResponse::Skills(catalog))
 }
 
 fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {

@@ -2,13 +2,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_client::v3::V3Client;
-use qaqh_core_vocab::{BlockId, GoalStatus, SessionId, TurnId};
+use qaqh_core_vocab::{BlockId, GoalStatus, JsonText, SessionId, TurnId};
 use qaqh_ringing_runtime::{
     DeviceRegistry, PendingCommandStore, RingingHub, pairing::PairingTable,
 };
 use qaqh_ringing_v3::{
-    AccountRequest, AccountResponse, BlockKind, ControlRequest, ControlResponse, SessionEvent,
-    SessionRequest, SessionResponse,
+    AccountRequest, AccountResponse, BlockKind, ConfigRequest, ConfigResponse, ConfigSection,
+    ControlRequest, ControlResponse, ErrorCode, SessionEvent, SessionRequest, SessionResponse,
 };
 use qaqh_runtime::QaqhService;
 use qaqh_session::db::sessions::{NewSession, create_session};
@@ -18,6 +18,7 @@ use qaqh_v3_transport::bind_local_ipc;
 use tokio::sync::watch;
 
 use super::RealBackend;
+use crate::v3_server::facade::CallContext;
 use crate::v3_server::state::{ServerConfig, ServerState};
 
 fn insert_session(service: &QaqhService, session_id: &str, title: &str, cwd: &str) {
@@ -1036,4 +1037,244 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     drop(client);
     server.await.expect("server task").expect("server loop");
     crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}
+
+// ── v4.12 P6-1：`json_call` 绕路拔除后的行为回归 ───────────────────────────
+
+/// 造一套真 `RealBackend`（不绑 IPC：本组测试直接驱动层内 handler）。
+async fn typed_service_backend(service: &QaqhService) -> (RealBackend, Arc<ServerState>) {
+    let hub = Arc::new(RingingHub::with_database(
+        "typed-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let config = ServerConfig {
+        build_id: "typed-service-test".to_string(),
+        server_instance_id: "typed-service-instance".to_string(),
+        channel: "dev".to_string(),
+        ..Default::default()
+    };
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let state = ServerState::new(config, os_user);
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        hub,
+        Arc::new(Mutex::new(PairingTable::new())),
+        devices,
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+    (backend, state)
+}
+
+/// 主设备上下文（与本机 IPC 同一条 `LocalOsUser` 认证路径）。
+fn typed_owner_context(state: &ServerState) -> CallContext {
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let identity = state
+        .identity
+        .authenticate(&qaqh_ringing_v3::ClientHello::new(
+            "typed-service-window",
+            qaqh_ringing_v3::ClientKind::Desktop,
+            qaqh_ringing_v3::ClientCredential::LocalOsUser { user: os_user },
+        ))
+        .expect("owner identity");
+    let (blob_pushes, _blob_rx) = tokio::sync::mpsc::unbounded_channel();
+    CallContext {
+        identity: Arc::new(identity),
+        blob_pushes,
+        attached_sessions: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
+    }
+}
+
+/// P6-1 行为回归：`config.load` / `config.get(tools)` / `todo.list` /
+/// `skills.catalog` / `provider.model.upsert` 改走强类型服务方法后，对外
+/// 行为必须逐项等价——且值来自真实服务面（不是空壳转发）。
+#[tokio::test]
+async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let session_id = "01JTYPEDSERVICE0000000000";
+    insert_session(&service, session_id, "typed service", &cwd);
+
+    // 项目级技能落盘：`skills.catalog` 必须真扫到它。
+    let skill_dir = temp
+        .path()
+        .join(".qaqh")
+        .join("skills")
+        .join("p6-1-probe");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: p6-1-probe\ndescription: typed catalog probe\n---\n\nbody\n",
+    )
+    .expect("write skill");
+
+    // 待办种子：`todo.list` 必须直出权威快照（items/current_id/counts）。
+    {
+        use qaqh_workspace::todo::{TodoHost, TodoItem, TodoStatus as StoredTodoStatus, TodoStore};
+        TodoHost::mutate_todo(
+            &service,
+            session_id,
+            Box::new(|store: &mut TodoStore| {
+                store.items = vec![
+                    TodoItem {
+                        id: "写测试".into(),
+                        title: "写测试".into(),
+                        description: String::new(),
+                        status: StoredTodoStatus::InProgress,
+                        evidence: None,
+                    },
+                    TodoItem {
+                        id: "跑门禁".into(),
+                        title: "跑门禁".into(),
+                        description: String::new(),
+                        status: StoredTodoStatus::Pending,
+                        evidence: None,
+                    },
+                ];
+                store.current_id = Some("写测试".to_string());
+                Ok(serde_json::Value::Null)
+            }),
+        )
+        .expect("seed todos");
+    }
+
+    let (backend, state) = typed_service_backend(&service).await;
+    let context = typed_owner_context(&state);
+
+    // 1. config.load：ConfigDto 的 camelCase 键仍在。
+    let full = super::config_account::handle_config(&backend, &context, ConfigRequest::LoadFull)
+        .await
+        .expect("config.load");
+    let ConfigResponse::FullDocument { raw } = full else {
+        panic!("config.load 必须返回全量文档，实际 {full:?}");
+    };
+    let full: serde_json::Value = serde_json::from_str(raw.as_str()).expect("config json");
+    assert!(
+        full.get("toolAllowlistEnabled").is_some(),
+        "config.load 必须保留 ConfigDto 的 camelCase 键，实际键：{:?}",
+        full.as_object()
+            .map(|object| object.keys().cloned().collect::<Vec<_>>())
+    );
+
+    // 2. GetSection(Tools)：仍只暴露那两个键（原 json_call 路径的切片口径）。
+    let tools = super::config_account::handle_config(
+        &backend,
+        &context,
+        ConfigRequest::Get {
+            section: ConfigSection::Tools,
+        },
+    )
+    .await
+    .expect("config tools");
+    let ConfigResponse::Value { value, .. } = tools else {
+        panic!("config.get 必须返回值，实际 {tools:?}");
+    };
+    let tools: serde_json::Value = serde_json::from_str(value.as_str()).expect("tools json");
+    assert!(tools.get("toolAllowlistEnabled").is_some());
+    assert!(tools.get("toolAllowlist").is_some());
+
+    // 3. todo.list：强类型快照直出（计数与 current_id 和种子一致）。
+    let todos = super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::GetTodos {
+            session_id: SessionId::new(session_id).expect("valid id"),
+        },
+    )
+    .await
+    .expect("todo.list");
+    let SessionResponse::Todos(snapshot) = todos else {
+        panic!("todo.list 必须返回 Todos 快照，实际 {todos:?}");
+    };
+    assert_eq!(snapshot.items.len(), 2);
+    assert_eq!(snapshot.items[0].title, "写测试");
+    assert_eq!(
+        snapshot.items[0].status,
+        qaqh_core_vocab::TodoStatus::InProgress
+    );
+    assert_eq!(snapshot.current_id.as_deref(), Some("写测试"));
+    assert_eq!(snapshot.counts.total, 2);
+    assert_eq!(snapshot.counts.in_progress, 1);
+    assert_eq!(snapshot.counts.pending, 1);
+    assert_eq!(snapshot.counts.completed, 0);
+    assert_eq!(snapshot.counts.cancelled, 0);
+
+    // 4. skills.catalog：强类型视图直出，且真的扫到了落盘的项目级技能。
+    let skills = super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::GetSkillsCatalog {
+            cwd: Some(cwd.clone()),
+        },
+    )
+    .await
+    .expect("skills.catalog");
+    let SessionResponse::Skills(view) = skills else {
+        panic!("skills.catalog 必须返回 Skills 视图，实际 {skills:?}");
+    };
+    let probe = view
+        .skills
+        .iter()
+        .find(|skill| skill.name == "p6-1-probe")
+        .unwrap_or_else(|| {
+            panic!(
+                "项目级技能必须被发现，实际技能：{:?}",
+                view.skills
+                    .iter()
+                    .map(|skill| skill.name.as_str())
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(probe.scope, "project");
+    assert_eq!(probe.origin, "project");
+    assert_eq!(probe.description, "typed catalog probe");
+    assert!(probe.path.ends_with("SKILL.md"));
+
+    // 5. provider.model.upsert：非法载体一律 Fail-Closed，且拒绝发生在写盘前。
+    let missing_id = super::config_account::handle_config(
+        &backend,
+        &context,
+        ConfigRequest::UpsertProviderModel {
+            provider_id: "probe".to_string(),
+            model: JsonText::new(serde_json::json!({ "displayName": "no id" }).to_string()),
+            expected_revision: 0,
+        },
+    )
+    .await
+    .expect_err("缺 id 必须拒绝");
+    assert_eq!(missing_id.code, ErrorCode::BadRequest);
+    assert!(
+        missing_id.message.contains("ModelDef requires id"),
+        "实际错误：{}",
+        missing_id.message
+    );
+
+    let bad_field = super::config_account::handle_config(
+        &backend,
+        &context,
+        ConfigRequest::UpsertProviderModel {
+            provider_id: "probe".to_string(),
+            model: JsonText::new(
+                serde_json::json!({ "id": "m1", "max_output_tokens": "not-a-number" }).to_string(),
+            ),
+            expected_revision: 0,
+        },
+    )
+    .await
+    .expect_err("非法 ModelDef 字段必须拒绝");
+    assert_eq!(bad_field.code, ErrorCode::BadRequest);
+    assert!(
+        bad_field.message.contains("invalid provider model"),
+        "实际错误：{}",
+        bad_field.message
+    );
 }
