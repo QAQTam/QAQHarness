@@ -33,6 +33,8 @@ pub struct ExecSessionManager {
 #[derive(Default)]
 struct ManagerInner {
     state: Mutex<ManagerState>,
+    /// D1-2 层 2/3（ADR-0051）：exec 资源护栏（wrap_argv + 靶标挂载 + 归因）。
+    guard: Arc<super::resource_guard::ExecResourceGuard>,
 }
 
 impl std::fmt::Debug for ManagerInner {
@@ -79,6 +81,8 @@ struct ManagedSession {
     input_write_in_flight: Arc<AtomicBool>,
     #[cfg(any(unix, windows))]
     process: Mutex<ProcessControl>,
+    /// D1-2：本会话的护栏（consume/telemetry 路径读用）。
+    guard: Option<Arc<super::resource_guard::ExecResourceGuard>>,
 }
 
 struct SessionCore {
@@ -96,6 +100,9 @@ struct SessionCore {
     stream_dropped_bytes: u64,
     /// tty 会话的模型侧重排重建器（ConPTY 行重排签名跨读持有）；pipe 为 None。
     model_reflower: Option<crate::exec::truncate::ConptyReflower>,
+    /// D1-2 层 3：finalize 阶段缓存的 OOM 归因（消除 finalize 先于 poll 的
+    /// 竞态——result_from_core 只读本缓存）。
+    resource_oom: Option<super::resource_guard::OomKillFact>,
 }
 
 #[cfg(any(unix, windows))]
@@ -109,6 +116,17 @@ enum ProcessControl {
 
 #[cfg(any(unix, windows))]
 impl ProcessControl {
+    /// 靶标挂载用 pid（Sbx 沙箱会话护栏不适用——spec §2.1 边界，返回 None）。
+    fn guard_pid(&self) -> Option<u32> {
+        match self {
+            #[cfg(any(unix, windows))]
+            Self::Pty(process) => Some(process.pid),
+            Self::Pipe(process) => Some(process.pid),
+            #[cfg(windows)]
+            Self::Sbx(_) => None,
+        }
+    }
+
     fn try_wait(&mut self) -> std::io::Result<Option<qaqh_pty::SessionExit>> {
         match self {
             #[cfg(any(unix, windows))]
@@ -167,7 +185,10 @@ impl ProcessControl {
 impl ExecSessionManager {
     pub fn new() -> Self {
         let manager = Self {
-            inner: Arc::new(ManagerInner::default()),
+            inner: Arc::new(ManagerInner {
+                state: Mutex::default(),
+                guard: Arc::new(super::resource_guard::ExecResourceGuard::default()),
+            }),
         };
         let weak = Arc::downgrade(&manager.inner);
         std::thread::Builder::new()
@@ -183,6 +204,12 @@ impl ExecSessionManager {
             })
             .expect("start execution session retention worker");
         manager
+    }
+
+    /// D1-2 层 2：护栏配置热重载通道（service 侧 config 重载后刷新快照；
+    /// 在飞会话不中断，新会话生效）。
+    pub fn update_resource_guard(&self, config: super::resource_guard::ResourceGuardConfig) {
+        self.inner.guard.update_config(config);
     }
 
     pub fn start(
@@ -217,9 +244,13 @@ impl ExecSessionManager {
         let max_output_bytes = request.max_output_bytes;
         let cancellation = Arc::clone(&request.cancellation);
         let id = ExecSessionId::new(format!("execs_{}", ulid::Ulid::generate()));
+        // D1-2 层 2b：argv 包装（per-exec systemd scope；探测不可用/未启用
+        // 原样返回）。Sbx 沙箱会话护栏不适用（spec §2.1 边界），其 spawn 仍
+        // 用原始 request.argv。
+        let (argv, guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
         let spec = qaqh_pty::SessionSpec {
-            argv: request.argv.clone(),
-            env: request.env.clone(),
+            argv: argv.clone(),
+            env: super::resource_guard::augment_child_env(request.env.clone(), guard_unit.is_some()),
             cwd: request.cwd.as_deref().map(std::path::PathBuf::from),
             cols: 160,
             rows: 24,
@@ -385,6 +416,7 @@ impl ExecSessionManager {
                 stream_dropped_bytes: 0,
                 model_reflower: uses_conpty_reflower
                     .then(|| crate::exec::truncate::ConptyReflower::new(spec.cols)),
+                resource_oom: None,
             }),
             changed: Condvar::new(),
             interaction: Mutex::new(()),
@@ -392,12 +424,16 @@ impl ExecSessionManager {
             #[cfg(windows)]
             input_write_in_flight: Arc::new(AtomicBool::new(false)),
             process: Mutex::new(process),
+            guard: Some(Arc::clone(&self.inner.guard)),
         });
 
         {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             state.sessions.insert(id.to_string(), Arc::clone(&session));
         }
+        // D1-2 层 2a：spawn 后挂载子进程靶标（oom_score_adj / Job）。
+        let guard_pid = session.process.lock().unwrap_or_else(|e| e.into_inner()).guard_pid();
+        self.inner.guard.attach_after_spawn(id.as_str(), guard_pid, guard_unit);
         session.publisher.upsert(session.view());
 
         for (reader, source) in readers {
@@ -422,6 +458,7 @@ impl ExecSessionManager {
             .unwrap_or_else(|e| e.into_inner());
         Ok(wait_for_call(
             &session,
+            Some(&self.inner.guard),
             yield_window,
             max_output_bytes,
             Some(&cancellation),
@@ -464,6 +501,7 @@ impl ExecSessionManager {
             )?;
             let result = wait_for_call(
                 &session,
+                Some(&self.inner.guard),
                 Duration::from_millis(request.yield_time_ms as u64),
                 request.max_output_bytes,
                 Some(&request.cancellation),
@@ -480,6 +518,7 @@ impl ExecSessionManager {
         }
         Ok(wait_for_call(
             &session,
+            Some(&self.inner.guard),
             Duration::from_millis(request.yield_time_ms as u64),
             request.max_output_bytes,
             Some(&request.cancellation),
@@ -753,7 +792,8 @@ impl ManagedSession {
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let read = core.capture.take_model_pending(max_output_bytes);
         result_from_core(
-            &self.id,
+            self,
+            self.guard.as_deref(),
             &mut core,
             read,
             starting_call,
@@ -763,6 +803,7 @@ impl ManagedSession {
 
     fn cancelled_without_consuming(&self) -> ExecSessionResult {
         ExecSessionResult {
+            resource_oom: None,
             outcome: ToolCallOutcome::Cancelled {
                 reason: ToolCancellationReason::TurnCancel,
             },
@@ -779,12 +820,14 @@ impl ManagedSession {
 }
 
 fn result_from_core(
-    id: &ExecSessionId,
+    session: &ManagedSession,
+    guard: Option<&super::resource_guard::ExecResourceGuard>,
     core: &mut SessionCore,
     read: ModelRead,
     starting_call: bool,
     input_bytes_written: Option<usize>,
 ) -> ExecSessionResult {
+    let id = &session.id;
     let raw_output = read
         .chunks
         .iter()
@@ -849,7 +892,7 @@ fn result_from_core(
             },
         }
     };
-    ExecSessionResult {
+    let mut result = ExecSessionResult {
         outcome,
         exec_session_id: Some(id.clone()),
         output,
@@ -859,11 +902,31 @@ fn result_from_core(
         timed_out,
         cancelled,
         input_bytes_written,
+        resource_oom: None,
+    };
+    // D1-2 层 3：OOM 终态事实（finalize 缓存直读）；未命中且护栏在场时按
+    // 冻结触发条件追加一次按需 `[resource]` 遥测行（零后台轮询线程——读与
+    // 写都只发生在本返回瞬间）。
+    if let Some(fact) = core.resource_oom.clone() {
+        result.resource_oom = Some(qaqh_tool_core::tool_api::ResourceOomFact {
+            scope: fact.scope,
+            peak_rss_bytes: fact.peak_rss_bytes,
+            recovery_hint: fact.recovery_hint,
+        });
+    } else if let Some(sample) =
+        guard.and_then(|guard| guard.registry().on_demand_telemetry(id.as_str()))
+        && sample.should_emit(matches!(result.outcome, ToolCallOutcome::Yielded { .. }))
+    {
+        let elapsed = (now_ms() - session.started_at_ms).max(0) as u64 / 1000;
+        result.output.push('\n');
+        result.output.push_str(&sample.format_line(elapsed));
     }
+    result
 }
 
 fn wait_for_call(
     session: &Arc<ManagedSession>,
+    guard: Option<&super::resource_guard::ExecResourceGuard>,
     window: Duration,
     max_output_bytes: usize,
     cancellation: Option<&Arc<AtomicBool>>,
@@ -874,7 +937,7 @@ fn wait_for_call(
     loop {
         if core.terminal.is_some() {
             let read = core.capture.take_model_pending(max_output_bytes);
-            return result_from_core(&session.id, &mut core, read, starting_call, None);
+            return result_from_core(session, guard, &mut core, read, starting_call, None);
         }
         if cancellation.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             drop(core);
@@ -889,7 +952,7 @@ fn wait_for_call(
         let now = Instant::now();
         if now >= deadline {
             let read = core.capture.take_model_pending(max_output_bytes);
-            return result_from_core(&session.id, &mut core, read, starting_call, None);
+            return result_from_core(session, guard, &mut core, read, starting_call, None);
         }
         let slice = deadline
             .saturating_duration_since(now)
@@ -1213,6 +1276,14 @@ fn finalize_session(
             return;
         }
         core.exit = exit.clone().or(core.exit.clone());
+        // D1-2 层 3：OOM 终态归因——必须在 `core.terminal` 发布之前完成
+        // （systemctl 子进程查询耗时可观；poll 拿到 terminal 的瞬间要求
+        // publisher.finish 也已就绪，否则层上测试面会出现终态/回执竞态）。
+        let oom_fact = inner.guard.registry().oom_fact(
+            session.id.as_str(),
+            core.exit.as_ref().and_then(|exit| exit.code),
+            &session.command,
+        );
         let complete = core.eof_sources == core.expected_sources;
         for source in [
             OutputSource::Terminal,
@@ -1253,6 +1324,7 @@ fn finalize_session(
         core.state = report_state(output);
         core.finished_at_ms = Some(now_ms());
         core.finalized = true;
+        core.resource_oom = oom_fact;
         let snapshot = core.capture.snapshot();
         let mut transcript = snapshot
             .transcript_head
@@ -1299,6 +1371,9 @@ fn finalize_session(
         .publisher
         .finish(view, std::mem::take(&mut transcript), truncated);
     session.changed.notify_all();
+    // 护栏句柄释放（含 `systemctl reset-failed` 子进程调用）放在终态回执
+    // 之后——生命周期收尾不得阻塞 poll 端的 terminal→finish 可见性。
+    inner.guard.registry().release(session.id.as_str());
     if release_slot {
         release_active(&inner, &session.owner_session_id);
     }
@@ -1773,6 +1848,301 @@ mod tests {
             result.outcome,
             ToolCallOutcome::Failed { ref error } if error.code == "timed_out"
         ));
+        manager.shutdown();
+    }
+
+    // ── D1-2 反证 3 分层 B / 反证 4 ────────────────────────────────────────
+
+    /// 把真实 `ExecSessionManager` 桥成 `ExecSessionHost`——反证 3 分层 B 经
+    /// v2 擦除面端到端驱动（真实 scope → OOM 击杀 → `resource_oom` 事实 →
+    /// `ToolFailure::resource_oom` 失败卡），不是假桩。
+    #[derive(Debug)]
+    struct ManagerExecHost {
+        manager: Arc<ExecSessionManager>,
+    }
+
+    impl ManagerExecHost {
+        fn to_core_result(result: ExecSessionResult) -> qaqh_tool_core::tool_api::ExecCommandResult {
+            qaqh_tool_core::tool_api::ExecCommandResult {
+                outcome: result.outcome,
+                exec_session_id: result.exec_session_id,
+                output: result.output,
+                output_truncated: result.output_truncated,
+                omitted_bytes: result.omitted_bytes,
+                exit_code: result.exit_code,
+                timed_out: result.timed_out,
+                cancelled: result.cancelled,
+                input_bytes_written: result.input_bytes_written,
+                resource_oom: result.resource_oom.map(|fact| {
+                    qaqh_tool_core::tool_api::ResourceOomFact {
+                        scope: fact.scope,
+                        peak_rss_bytes: fact.peak_rss_bytes,
+                        recovery_hint: fact.recovery_hint,
+                    }
+                }),
+            }
+        }
+    }
+
+    impl qaqh_tool_core::tool_api::ExecSessionHost for ManagerExecHost {
+        fn exec_command(
+            &self,
+            context: &qaqh_tool_core::ToolCallContext,
+            request: qaqh_tool_core::tool_api::ExecCommandRequest,
+        ) -> Result<qaqh_tool_core::tool_api::ExecCommandResult, qaqh_tool_core::tool_api::ToolError>
+        {
+            self.manager
+                .start(
+                    ExecSessionStart {
+                        owner_session_id: context.session_id.clone(),
+                        origin_turn_id: "TURN-GUARD".into(),
+                        origin_call_id: "CALL-GUARD".into(),
+                        command: request.command,
+                        cwd: request.cwd,
+                        argv: request.argv,
+                        env: request.env,
+                        tty: request.tty,
+                        timeout_ms: request.timeout_ms,
+                        yield_time_ms: request.yield_time_ms,
+                        max_output_bytes: request.max_output_chars as usize * 4,
+                        cancellation: Arc::new(AtomicBool::new(false)),
+                        sandbox_spec: request.sandbox_spec,
+                    },
+                    Arc::new(RecordingPublisher::default()),
+                )
+                .map(Self::to_core_result)
+                .map_err(|error| {
+                    qaqh_tool_core::tool_api::ToolError::new(
+                        qaqh_tool_core::tool_api::ToolErrorKind::Execution,
+                        error.message,
+                    )
+                })
+        }
+
+        fn write_stdin(
+            &self,
+            context: &qaqh_tool_core::ToolCallContext,
+            request: qaqh_tool_core::tool_api::WriteStdinRequest,
+        ) -> Result<qaqh_tool_core::tool_api::ExecCommandResult, qaqh_tool_core::tool_api::ToolError>
+        {
+            self.manager
+                .poll(ExecSessionPoll {
+                    exec_session_id: request.exec_session_id,
+                    owner_session_id: context.session_id.clone(),
+                    chars: request.chars,
+                    yield_time_ms: request.yield_time_ms,
+                    max_output_bytes: request.max_output_chars as usize * 4,
+                    cancellation: Arc::new(AtomicBool::new(false)),
+                })
+                .map(Self::to_core_result)
+                .map_err(|error| {
+                    qaqh_tool_core::tool_api::ToolError::new(
+                        qaqh_tool_core::tool_api::ToolErrorKind::Execution,
+                        error.message,
+                    )
+                })
+        }
+    }
+
+    /// 反证 3 分层 B（`systemd --user` 可用的实机必跑；不可用 gate 跳过并
+    /// 打印如实登记）：`MemoryMax=64 MiB` + `MemorySwapMax=0` + 无
+    /// `--collect` 的显式 scope 跑故意超限分配子进程 → 仅子进程被杀（宿主
+    /// 与 manager 存活且能继续执行普通命令）、`systemctl --user show` 归因
+    /// 命中 `Result=oom-kill`（经 `resource_oom` 事实承载）、v2 出口产出
+    /// `ToolFailure(Resource / resource_oom_killed)`、`release()` 后
+    /// `reset-failed` 无残留失败 unit。
+    /// 红证明：拆掉 `v2.rs` 的 `resource_oom` 分支或给 scope 误加
+    /// `--collect`（unit 属性被 GC 成 `Result=success`）→ 本测试必红。
+    #[tokio::test]
+    async fn exec_memory_limit_kills_only_child_and_reports_oom_failure_card() {
+        use crate::exec_session::resource_guard::guard_test_support::ConfigGuard;
+        use crate::exec_session::resource_guard::ResourceGuardConfig;
+        use qaqh_tool_core::permission::PermissionLevel;
+        use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+        use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
+
+        if !super::super::resource_guard::guard_test_support::systemd_user_scope_available() {
+            eprintln!(
+                "SKIP(gate): systemd --user 不可用——反证 3 分层 B 属实机必跑项，\
+                 本环境如实登记跳过（见验收日志）"
+            );
+            return;
+        }
+        // 残留断言取前后差集（机器上可能有历史遗留失败 unit，与本测试无关）。
+        let failed_units_before = failed_qaqh_exec_units();
+        let mib = 1024 * 1024;
+        // 注意：本反证刻意**不设 MemoryHigh**——MemoryHigh 节流会让匿名页
+        // （无 swap 可回收）陷入直接回收活锁、永远到不了 MemoryMax（实测
+        // 复现）；MemoryMax 硬斩杀路径必须无阻冲线才能确定性触达。
+        let _config = ConfigGuard::set(ResourceGuardConfig {
+            enabled: true,
+            memory_high_bytes: None,
+            memory_max_bytes: Some(64 * mib),
+            memory_swap_max_bytes: Some(0),
+            cpu_quota_percent: None,
+            oom_score_adj: 600,
+        });
+        let manager = Arc::new(ExecSessionManager::new());
+        let context = Arc::new(qaqh_tool_core::ToolCallContext {
+            call_id: "c-guard".into(),
+            session_id: "SES-GUARD".into(),
+            workspace_root: std::env::temp_dir(),
+            permission_level: PermissionLevel::WorkspaceWrite,
+            sandbox: SandboxMode::Main,
+            sandbox_spec: SandboxSpec::disabled(),
+            exec_default_shell: None,
+            exec_max_output_chars: None,
+            timeout: Duration::from_secs(60),
+            cancellation: CancellationToken::new(),
+            exec_progress: None,
+            exec_host: Some(Arc::new(ManagerExecHost {
+                manager: manager.clone(),
+            })),
+            official_web: None,
+            source: ToolCallSource::Model,
+        });
+        // 故意超限分配：192 MiB 物化进 shell 变量（64 MiB MemoryMax 必触发）。
+        let failure = qaqh_tool_core::v2::ErasedAsyncTool::erase(crate::exec_session::ExecCommandTool)
+            .run(
+                context.clone(),
+                &serde_json::json!({
+                    "cmd": "X=$(dd if=/dev/zero bs=1048576 count=192 2>/dev/null | tr '\\0' 'x'); sleep 30",
+                    "tty": false,
+                    "yield_time_ms": 10000,
+                }),
+            )
+            .expect("args decode ok")
+            .await
+            .expect_err("OOM kill must surface as a v2 resource failure card");
+        assert_eq!(failure.stage, ErrorStage::Resource);
+        assert_eq!(failure.code.as_str(), "resource_oom_killed");
+        assert!(failure.retryable, "OOM 击杀必须标记可重试");
+        assert!(
+            matches!(&failure.detail, ErrorDetail::ResourceOom { scope, peak_rss_bytes }
+                if scope.starts_with("qaqh-exec-")
+                    && peak_rss_bytes.is_some_and(|peak| peak >= 63 * mib)),
+            "归因必须指向本会话 scope 且峰值达限，实测 {:?}",
+            failure.detail
+        );
+        assert!(
+            failure
+                .recovery_hint
+                .as_deref()
+                .is_some_and(|hint| hint.contains("OOM-killed")),
+            "失败卡必须携带降级建议，实测 {:?}",
+            failure.recovery_hint
+        );
+        // 仅子进程被杀：同一 manager/host 立即再跑一条普通命令必须完好返回。
+        let survivor = qaqh_tool_core::v2::ErasedAsyncTool::erase(crate::exec_session::ExecCommandTool)
+            .run(
+                context,
+                &serde_json::json!({ "cmd": "printf alive", "tty": false, "yield_time_ms": 1000 }),
+            )
+            .expect("args decode ok")
+            .await
+            .expect("host and manager must survive the OOM kill");
+        assert!(
+            matches!(&survivor, qaqh_tool_core::v2::ToolArtifact::ExecOutput { output: qaqh_tool_core::v2::ContentRef2::Inline { text }, .. }
+                if text.contains("alive")),
+            "幸存命令输出异常: {survivor:?}"
+        );
+        // release() 后 reset-failed：不得残留本测试新建的失败 unit。
+        let residue = failed_qaqh_exec_units();
+        let stale: Vec<&String> = residue
+            .iter()
+            .filter(|unit| !failed_units_before.contains(unit))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "release() 后不得残留 qaqh-exec-* 失败 unit: {stale:?}"
+        );
+        manager.shutdown();
+    }
+
+    /// 当前 failed 状态的 qaqh-exec-* unit 集合。
+    fn failed_qaqh_exec_units() -> Vec<String> {
+        let Ok(output) = std::process::Command::new("systemctl")
+            .arg("--user")
+            .arg("list-units")
+            .arg("--failed")
+            .arg("--no-legend")
+            .output()
+        else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|unit| unit.starts_with("qaqh-exec-"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// 反证 4：长跑 `sleep` 轮询返回含冻结格式 `[resource] tree_rss=`（GiB
+    /// 两位小数）遥测行；线程守卫 `/proc/self/task/*/comm` 在 start/poll
+    /// 前后除既有 `exec-watch-*`/`exec-read-*` 外零新增线程名。
+    /// 红证明：改成后台轮询线程实现 → 线程守卫红。
+    #[test]
+    fn exec_poll_appends_on_demand_resource_telemetry_without_polling_thread() {
+        use super::super::resource_guard::resource_guard_tests::task_thread_names;
+        let manager = ExecSessionManager::new();
+        let before = task_thread_names();
+        let initial = manager
+            .start(
+                request("sleep 3", 250, None),
+                Arc::new(RecordingPublisher::default()),
+            )
+            .expect("start long-run command");
+        let exec_session_id = match initial.outcome {
+            ToolCallOutcome::Yielded { exec_session_id } => exec_session_id,
+            outcome => panic!("expected yielded outcome, got {outcome:?}"),
+        };
+        let after_start = task_thread_names();
+        let polled = manager
+            .poll(ExecSessionPoll {
+                exec_session_id,
+                owner_session_id: "SES-EXEC-TEST".into(),
+                chars: String::new(),
+                yield_time_ms: 1000,
+                max_output_bytes: 4096,
+                cancellation: Arc::new(AtomicBool::new(false)),
+            })
+            .expect("poll long-run command");
+        assert!(matches!(polled.outcome, ToolCallOutcome::Yielded { .. }));
+        let combined = format!("{}{}", initial.output, polled.output);
+        let telemetry = regex::Regex::new(
+            r"\[resource\] tree_rss=\d+\.\d{2}GiB \(peak=\d+\.\d{2}GiB, host_avail=\d+\.\d{2}GiB\) elapsed=\d+s",
+        )
+        .unwrap();
+        assert!(
+            telemetry.is_match(&combined),
+            "遥测行缺失或格式漂移: {combined:?}"
+        );
+        let after_poll = task_thread_names();
+        // 线程守卫：剥掉既有 watch/read 线程（名字含会话 ULID）后，前后集合
+        // 必须恒等——任何「后台遥测轮询线程」实现都会在这里现形。
+        let persistent = |names: &std::collections::HashSet<String>| {
+            names
+                .iter()
+                .filter(|name| {
+                    !name.starts_with("exec-watch-") && !name.starts_with("exec-read-")
+                })
+                .cloned()
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let before = persistent(&before);
+        let after_start = persistent(&after_start);
+        let after_poll = persistent(&after_poll);
+        assert_eq!(
+            before, after_start,
+            "start 引入了非 exec-watch-*/exec-read-* 线程: {:?}",
+            after_start.difference(&before).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            before, after_poll,
+            "poll 引入了非 exec-watch-*/exec-read-* 线程（后台轮询实现必红）: {:?}",
+            after_poll.difference(&before).collect::<Vec<_>>()
+        );
         manager.shutdown();
     }
 }

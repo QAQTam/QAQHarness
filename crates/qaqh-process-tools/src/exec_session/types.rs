@@ -43,6 +43,9 @@ pub struct ExecSessionResult {
     pub timed_out: bool,
     pub cancelled: bool,
     pub input_bytes_written: Option<usize>,
+    /// D1-2 层 3：资源护栏 OOM 终态事实（finalize 阶段归因缓存，经
+    /// result_from_core 透传；未命中恒 None）。
+    pub resource_oom: Option<qaqh_tool_core::tool_api::ResourceOomFact>,
 }
 
 #[derive(Debug, Clone)]

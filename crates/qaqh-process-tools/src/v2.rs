@@ -111,10 +111,19 @@ impl AsyncTool for ExecCommandTool {
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            ExecCommandTool
-                .execute(&ctx, args)
-                .map_err(to_failure)
-                .map(|output| exec_session_artifact(&output))
+            ExecCommandTool.execute(&ctx, args).map_err(to_failure).and_then(|output| {
+                // D1-2 层 3：资源护栏 OOM 命中 → 直接返回纯净结构化失败卡
+                // （5 字段 ToolFailureView 经 project_v3_failure 抵达前端与
+                // 模型面；不拼接退出前输出或遥测行——产品取舍冻结 2026-11-29）。
+                if let Some(fact) = output.resource_oom.as_ref() {
+                    return Err(qaqh_tool_core::v2::ToolFailure::resource_oom(
+                        &fact.scope,
+                        fact.peak_rss_bytes,
+                        &fact.recovery_hint,
+                    ));
+                }
+                Ok(exec_session_artifact(&output))
+            })
         })
     }
 }
@@ -147,10 +156,18 @@ impl AsyncTool for WriteStdinTool {
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            WriteStdinTool
-                .execute(&ctx, args)
-                .map_err(to_failure)
-                .map(|output| exec_session_artifact(&output))
+            WriteStdinTool.execute(&ctx, args).map_err(to_failure).and_then(|output| {
+                // D1-2 层 3：write_stdin 轮询路径同律（护栏归因必须覆盖
+                // `!starting_call` 的轮询出口）。
+                if let Some(fact) = output.resource_oom.as_ref() {
+                    return Err(qaqh_tool_core::v2::ToolFailure::resource_oom(
+                        &fact.scope,
+                        fact.peak_rss_bytes,
+                        &fact.recovery_hint,
+                    ));
+                }
+                Ok(exec_session_artifact(&output))
+            })
         })
     }
 }
@@ -316,5 +333,110 @@ mod tests {
             .expect_err("missing exec host must fail");
         assert_eq!(failure.stage, ErrorStage::Execution);
         assert_eq!(failure.code.as_str(), "io_fault");
+    }
+
+    // ── D1-2 反证 3 分层 A：resource_oom 命中 → 纯净结构化失败卡 ──────────
+
+    /// 返回携带 `resource_oom` 事实的宿主桩（真实现由反证 3 分层 B 经真实
+    /// scope 承载；本桩聚焦 v2 出口映射的纯度契约）。
+    #[derive(Debug)]
+    struct OomFactHost;
+
+    fn oom_host_result() -> qaqh_tool_core::tool_api::ExecCommandResult {
+        qaqh_tool_core::tool_api::ExecCommandResult {
+            outcome: qaqh_types::ToolCallOutcome::Completed,
+            exec_session_id: Some(qaqh_types::ExecSessionId::new(
+                VALID_SESSION_ID.to_owned(),
+            )),
+            output: String::new(),
+            output_truncated: false,
+            omitted_bytes: 0,
+            exit_code: Some(137),
+            timed_out: false,
+            cancelled: false,
+            input_bytes_written: None,
+            resource_oom: Some(qaqh_tool_core::tool_api::ResourceOomFact {
+                scope: format!("qaqh-exec-{VALID_SESSION_ID}.scope"),
+                peak_rss_bytes: Some(192 * 1024 * 1024),
+                recovery_hint:
+                    "process tree was OOM-killed; retry with cargo -j1 (or reduced -j)"
+                        .to_owned(),
+            }),
+        }
+    }
+
+    impl qaqh_tool_core::tool_api::ExecSessionHost for OomFactHost {
+        fn exec_command(
+            &self,
+            _context: &ToolCallContext,
+            _request: qaqh_tool_core::tool_api::ExecCommandRequest,
+        ) -> Result<qaqh_tool_core::tool_api::ExecCommandResult, qaqh_tool_core::tool_api::ToolError>
+        {
+            Ok(oom_host_result())
+        }
+
+        fn write_stdin(
+            &self,
+            _context: &ToolCallContext,
+            _request: qaqh_tool_core::tool_api::WriteStdinRequest,
+        ) -> Result<qaqh_tool_core::tool_api::ExecCommandResult, qaqh_tool_core::tool_api::ToolError>
+        {
+            Ok(oom_host_result())
+        }
+    }
+
+    fn ctx_with_host(root: &std::path::Path) -> Arc<ToolCallContext> {
+        let mut context = (*ctx(root)).clone();
+        context.exec_host = Some(Arc::new(OomFactHost));
+        Arc::new(context)
+    }
+
+    /// 红证明：拆掉 `run()` 的 `resource_oom` 分支 → 工具会把 OOM 击杀包装
+    /// 成成功 `ExecOutput`（exit_code=137 的伪绿卡），本测试必红。
+    #[tokio::test]
+    async fn exec_command_oom_fact_bridges_to_pure_resource_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let failure = ErasedAsyncTool::erase(ExecCommandTool)
+            .run(
+                ctx_with_host(dir.path()),
+                &serde_json::json!({ "cmd": "cargo build", "tty": false }),
+            )
+            .expect("decode ok")
+            .await
+            .expect_err("resource_oom hit must yield a failure card");
+        assert_eq!(failure.stage, ErrorStage::Resource);
+        assert_eq!(failure.code.as_str(), "resource_oom_killed");
+        assert!(failure.retryable, "OOM 击杀必须标记可重试");
+        assert!(matches!(
+            &failure.detail,
+            ErrorDetail::ResourceOom { scope, peak_rss_bytes: Some(_) }
+                if scope.starts_with("qaqh-exec-")
+        ));
+        assert_eq!(
+            failure.recovery_hint.as_deref(),
+            Some("process tree was OOM-killed; retry with cargo -j1 (or reduced -j)")
+        );
+    }
+
+    /// write_stdin 轮询出口同律：`!starting_call` 的轮询路径命中
+    /// `resource_oom` 同样必须返回纯净失败卡（不拼接轮询输出）。
+    #[tokio::test]
+    async fn write_stdin_oom_fact_bridges_to_pure_resource_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let failure = ErasedAsyncTool::erase(WriteStdinTool)
+            .run(
+                ctx_with_host(dir.path()),
+                &serde_json::json!({ "exec_session_id": VALID_SESSION_ID }),
+            )
+            .expect("decode ok")
+            .await
+            .expect_err("resource_oom hit must yield a failure card");
+        assert_eq!(failure.stage, ErrorStage::Resource);
+        assert_eq!(failure.code.as_str(), "resource_oom_killed");
+        assert!(failure.retryable);
+        assert!(matches!(
+            &failure.detail,
+            ErrorDetail::ResourceOom { .. }
+        ));
     }
 }

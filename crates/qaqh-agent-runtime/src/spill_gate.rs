@@ -405,6 +405,7 @@ mod tests {
             timed_out: false,
             cancelled: false,
             input_bytes_written: None,
+            resource_oom: None,
         }
     }
 

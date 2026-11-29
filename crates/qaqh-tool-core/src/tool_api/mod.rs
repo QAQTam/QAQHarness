@@ -27,6 +27,7 @@ pub mod schema;
 pub use args::{CommandArgs, OffsetLimit, PathArg, PatternArg};
 pub use capabilities::{Concurrency, ToolCapabilities};
 pub use context::{
+    ResourceOomFact,
     CancellationToken, ExecCommandRequest, ExecCommandResult, ExecSessionHost, SandboxMode,
     SandboxSpec, ToolCallContext, ToolCallSource, WriteStdinRequest,
 };
