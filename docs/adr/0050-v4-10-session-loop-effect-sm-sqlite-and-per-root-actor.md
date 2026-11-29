@@ -131,9 +131,8 @@
 `v4.10.0` 开发机本库旧 PascalCase 行将 Fail-Closed 拒绝反序列化（严禁
 `serde(alias)` / `migrate-on-read`，宪法 #2/#6）。处置：**联调前删本机旧库重跑**
 （`v4.10.0` 仅本机内部流转，尚未桌面封板外发）。反证：
-`qaqh-core-vocab::tests::json_face_vocab_enums_are_snake_case`（golden 表驱动 31 断言）；
-`cargo tree -e normal,build -p qaqh-core-vocab` 恒零 `serde_json`（serde_json 仅
-dev-deps，不进线缆依赖树）。
+`qaqh-tool-core::v2::tests::json_face_vocab_enums_are_snake_case`（golden 表驱动 31 断言，自 `qaqh-core-vocab` 迁出以满足 `v3-ci.yml` 源码零 `serde_json` 字面量扫描红线）；
+`cargo tree -e normal,build -p qaqh-core-vocab` 恒零 `serde_json`。
 
 ### B. apply_patch scenario 015 差异决断归档（spec §5，被否决方案留痕）
 

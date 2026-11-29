@@ -35,9 +35,6 @@ pub mod ids;
 pub mod tool_catalog;
 pub mod tool_mode;
 
-#[cfg(test)]
-mod tests;
-
 pub use agent::{
     AgentPath, AgentPathError, InterAgentActor, InterAgentEnvelope, SubagentSpawnConfig,
     SubagentTerminalKind, SubagentTerminalNotification, SubagentView,

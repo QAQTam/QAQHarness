@@ -396,3 +396,89 @@ fn project_v3_failure_strips_internal_causes() {
         card.summary
     );
 }
+
+// ── D1-1 §4：qaqh-core-vocab JSON 面 enum snake_case golden 反证 ─────────
+// 迁出自 qaqh-core-vocab（v3-ci.yml 静态红线严禁该目录出现任何 serde_json 字面量）。
+
+fn assert_snake_case(json: &str, snake_tag: &str, pascal_variant: &str) {
+    assert!(
+        json.contains(&format!("\"{snake_tag}\"")),
+        "期望 snake_case tag `{snake_tag}`: {json}"
+    );
+    assert!(
+        !json.contains(pascal_variant),
+        "禁止 PascalCase 变体名 `{pascal_variant}` 残留: {json}"
+    );
+}
+
+#[test]
+fn json_face_vocab_enums_are_snake_case() {
+    use qaqh_core_vocab::*;
+    use serde_json::to_string;
+
+    // domain.rs
+    assert_snake_case(&to_string(&ActivityState::WaitingUser).unwrap(), "waiting_user", "WaitingUser");
+    assert_snake_case(&to_string(&ActivityState::Running).unwrap(), "running", "Running");
+    assert_snake_case(&to_string(&TurnTerminal::Completed).unwrap(), "completed", "Completed");
+    assert_snake_case(
+        &to_string(&TurnTerminal::Cancelled { code: "turn_cancelled".into() }).unwrap(),
+        "cancelled",
+        "Cancelled",
+    );
+    assert_snake_case(
+        &to_string(&ContentRef::Inline { text: "x".into() }).unwrap(),
+        "inline",
+        "Inline",
+    );
+    assert_snake_case(
+        &to_string(&ContentRef::Blob { hash: ContentHash::from_bytes([0u8; 32]), len: 1 }).unwrap(),
+        "blob",
+        "Blob",
+    );
+    assert_snake_case(&to_string(&PermissionGrantScope::Persistent).unwrap(), "persistent", "Persistent");
+    assert_snake_case(&to_string(&GoalStatus::UsageLimited).unwrap(), "usage_limited", "UsageLimited");
+    assert_snake_case(&to_string(&TurnPhase::WaitingUser).unwrap(), "waiting_user", "WaitingUser");
+    assert_snake_case(&to_string(&CredentialSource::ChatgptPlan).unwrap(), "chatgpt_plan", "ChatgptPlan");
+    assert_snake_case(&to_string(&ExecOutputSource::Stderr).unwrap(), "stderr", "Stderr");
+    assert_snake_case(&to_string(&InteractionEndStatus::Resolved).unwrap(), "resolved", "Resolved");
+    assert_snake_case(&to_string(&HookRunStatus::Succeeded).unwrap(), "succeeded", "Succeeded");
+    assert_snake_case(&to_string(&ProviderFinish::MaxTokens).unwrap(), "max_tokens", "MaxTokens");
+    assert_snake_case(&to_string(&AssistantBlockKind::Reasoning).unwrap(), "reasoning", "Reasoning");
+    assert_snake_case(
+        &to_string(&PermissionDecisionKind::ApprovedForSession).unwrap(),
+        "approved_for_session",
+        "ApprovedForSession",
+    );
+    assert_snake_case(&to_string(&ActorKind::Subagent).unwrap(), "subagent", "Subagent");
+    assert_snake_case(&to_string(&InputPurpose::TriggerTurn).unwrap(), "trigger_turn", "TriggerTurn");
+    assert_snake_case(&to_string(&InputPurpose::QueueOnly).unwrap(), "queue_only", "QueueOnly");
+    assert_snake_case(&to_string(&TitleSource::Auto).unwrap(), "auto", "Auto");
+    assert_snake_case(&to_string(&TodoStatus::InProgress).unwrap(), "in_progress", "InProgress");
+    // exec.rs
+    assert_snake_case(&to_string(&ExecSessionState::TimedOut).unwrap(), "timed_out", "TimedOut");
+    assert_snake_case(&to_string(&ExecStopReason::TurnCancelled).unwrap(), "turn_cancelled", "TurnCancelled");
+    // tool_catalog.rs
+    assert_snake_case(&to_string(&ToolGroup::Exec).unwrap(), "exec", "Exec");
+    assert_snake_case(&to_string(&ToolRiskLevel::ReadOnly).unwrap(), "read_only", "ReadOnly");
+    assert_snake_case(&to_string(&ToolConcurrency::Parallel).unwrap(), "parallel", "Parallel");
+    assert_snake_case(&to_string(&ToolOrigin::DynamicMcp { server: "srv".into() }).unwrap(), "dynamic_mcp", "DynamicMcp");
+    assert_snake_case(
+        &to_string(&ToolAvailability::Unavailable { reason: ToolUnavailableReason::ExcludedByToolMode }).unwrap(),
+        "unavailable",
+        "Unavailable",
+    );
+    assert_snake_case(
+        &to_string(&ToolUnavailableReason::ModelLacksToolCalls).unwrap(),
+        "model_lacks_tool_calls",
+        "ModelLacksToolCalls",
+    );
+    // tool_mode.rs
+    assert_snake_case(&to_string(&ToolMode::Standard).unwrap(), "standard", "Standard");
+    // agent.rs
+    assert_snake_case(&to_string(&InterAgentActor::User).unwrap(), "user", "User");
+    assert_snake_case(
+        &to_string(&SubagentTerminalKind::Completed).unwrap(),
+        "completed",
+        "Completed",
+    );
+}

@@ -50,6 +50,40 @@ impl ResourceGuardConfigDto {
             oom_score_adj: self.oom_score_adj.clamp(500, 700),
         }
     }
+
+    /// 转换为持久化 DTO；全缺省返回 `None` 避免污染未声明配置的 `config.toml`。
+    pub fn to_persistent(&self) -> Option<qaqh_types::PersistentResourceGuardConfig> {
+        let sanitized = self.clone().sanitized();
+        if sanitized == Self::default() {
+            return None;
+        }
+        Some(qaqh_types::PersistentResourceGuardConfig {
+            enabled: (!sanitized.enabled).then_some(false),
+            memory_high_bytes: sanitized.memory_high_bytes,
+            memory_max_bytes: sanitized.memory_max_bytes,
+            memory_swap_max_bytes: sanitized.memory_swap_max_bytes,
+            cpu_quota_percent: sanitized.cpu_quota_percent,
+            oom_score_adj: (sanitized.oom_score_adj != 600).then_some(sanitized.oom_score_adj),
+        })
+    }
+}
+
+/// 持久化 `[exec.resource_guard]` → 运行时配置 DTO（含缺省合并与装载期 clamp）。
+pub fn from_persistent(
+    persisted: Option<&qaqh_types::PersistentResourceGuardConfig>,
+) -> ResourceGuardConfigDto {
+    let Some(persisted) = persisted else {
+        return ResourceGuardConfigDto::default();
+    };
+    ResourceGuardConfigDto {
+        enabled: persisted.enabled.unwrap_or(true),
+        memory_high_bytes: persisted.memory_high_bytes,
+        memory_max_bytes: persisted.memory_max_bytes,
+        memory_swap_max_bytes: persisted.memory_swap_max_bytes,
+        cpu_quota_percent: persisted.cpu_quota_percent,
+        oom_score_adj: persisted.oom_score_adj.unwrap_or(600),
+    }
+    .sanitized()
 }
 
 #[cfg(test)]
@@ -89,5 +123,7 @@ mod resource_guard_config_tests {
         let raw = "[exec.resource_guard]\nnope = 1\n";
         let parsed: Result<ResourceGuardConfigDto, _> = toml::from_str(raw);
         assert!(parsed.is_err(), "deny_unknown_fields 必须拒绝未知键");
+        let full: Result<qaqh_types::PersistentConfig, _> = toml::from_str(raw);
+        assert!(full.is_err(), "PersistentConfig [exec.resource_guard] 必须拒绝未知键");
     }
 }

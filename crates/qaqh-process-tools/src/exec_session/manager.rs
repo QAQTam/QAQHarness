@@ -247,14 +247,16 @@ impl ExecSessionManager {
         // D1-2 层 2b：argv 包装（per-exec systemd scope；探测不可用/未启用
         // 原样返回）。Sbx 沙箱会话护栏不适用（spec §2.1 边界），其 spawn 仍
         // 用原始 request.argv。
-        let (argv, guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
-        let spec = qaqh_pty::SessionSpec {
-            argv: argv.clone(),
-            env: super::resource_guard::augment_child_env(request.env.clone(), guard_unit.is_some()),
+        let (argv, mut guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
+        let build_spec = |argv: Vec<String>, wrapped: bool| qaqh_pty::SessionSpec {
+            argv,
+            env: super::resource_guard::augment_child_env(request.env.clone(), wrapped),
             cwd: request.cwd.as_deref().map(std::path::PathBuf::from),
             cols: 160,
             rows: 24,
         };
+        let spec_cols = 160u16;
+        let spec = build_spec(argv, guard_unit.is_some());
         #[cfg(windows)]
         let use_windows_sbx = match request.sandbox_spec.as_ref() {
             Some(sbx_spec) => match qaqh_sandbox::sbx_map::resolve_windows_backend(sbx_spec) {
@@ -271,124 +273,62 @@ impl ExecSessionManager {
             },
             None => None,
         };
-
-        #[cfg(windows)]
-        let (process, writer, readers, expected_sources, uses_conpty_reflower) =
-            if let Some(sbx_spec) = use_windows_sbx {
-                let (sbx_session, stdin_file, stdout_file, stderr_file) =
-                    crate::exec::sbx_bypass::spawn_sbx_interactive(
-                        &request.argv,
-                        &request.env,
-                        request.cwd.as_deref(),
-                        sbx_spec,
-                        &request.command,
-                        &request.origin_call_id,
-                    )
-                    .map_err(|error| {
-                        self.release_reservation(&request.owner_session_id);
-                        manager_error(
-                            ExecManagerErrorKind::Spawn,
-                            format!("spawn sandboxed command (sbx-win): {error}"),
-                            0,
-                        )
-                    })?;
-                let writer: Box<dyn Write + Send> = Box::new(stdin_file);
-                let readers: Vec<(Box<dyn Read + Send>, OutputSource)> = vec![
-                    (Box::new(stdout_file), OutputSource::Stdout),
-                    (Box::new(stderr_file), OutputSource::Stderr),
-                ];
-                (ProcessControl::Sbx(sbx_session), writer, readers, 2, false)
-            } else if request.tty {
-                let process = qaqh_pty::spawn_pty(&spec).map_err(|error| {
-                    self.release_reservation(&request.owner_session_id);
-                    manager_error(
-                        ExecManagerErrorKind::Spawn,
-                        format!("spawn PTY command: {error}"),
-                        0,
-                    )
-                })?;
-                let (io, process) = process.into_parts();
-                (
-                    ProcessControl::Pty(process),
-                    io.writer,
-                    vec![(io.reader, OutputSource::Terminal)],
-                    1,
-                    true,
-                )
-            } else {
-                let process = qaqh_pty::spawn_pipe_split(&spec).map_err(|error| {
-                    self.release_reservation(&request.owner_session_id);
-                    manager_error(
-                        ExecManagerErrorKind::Spawn,
-                        format!("spawn pipe command: {error}"),
-                        0,
-                    )
-                })?;
-                let (io, process) = process.into_parts();
-                (
-                    ProcessControl::Pipe(process),
-                    io.writer,
-                    vec![
-                        (io.stdout, OutputSource::Stdout),
-                        (io.stderr, OutputSource::Stderr),
-                    ],
-                    2,
-                    false,
-                )
-            };
-
         #[cfg(not(windows))]
-        let (process, writer, readers, expected_sources, uses_conpty_reflower) = if request.tty {
-            let process = qaqh_pty::spawn_pty(&spec).map_err(|error| {
-                self.release_reservation(&request.owner_session_id);
-                manager_error(
-                    ExecManagerErrorKind::Spawn,
-                    format!("spawn PTY command: {error}"),
-                    0,
+        let use_windows_sbx: Option<&qaqh_tool_core::tool_api::SandboxSpec> = None;
+
+        let spawned = {
+            #[cfg(windows)]
+            if let Some(sbx_spec) = use_windows_sbx {
+                crate::exec::sbx_bypass::spawn_sbx_interactive(
+                    &request.argv,
+                    &request.env,
+                    request.cwd.as_deref(),
+                    sbx_spec,
+                    &request.command,
+                    &request.origin_call_id,
                 )
-            })?;
-            #[cfg(unix)]
-            let process = {
-                let mut process = process;
-                if let Err(error) = process.set_pty_writer_nonblocking() {
-                    let _ = process.kill_group();
-                    self.release_reservation(&request.owner_session_id);
-                    return Err(manager_error(
+                .map(|(sbx_session, stdin_file, stdout_file, stderr_file)| {
+                    let writer: Box<dyn Write + Send> = Box::new(stdin_file);
+                    let readers: Vec<(Box<dyn Read + Send>, OutputSource)> = vec![
+                        (Box::new(stdout_file), OutputSource::Stdout),
+                        (Box::new(stderr_file), OutputSource::Stderr),
+                    ];
+                    (ProcessControl::Sbx(sbx_session), writer, readers, 2, false)
+                })
+                .map_err(|error| {
+                    manager_error(
                         ExecManagerErrorKind::Spawn,
-                        format!("configure PTY input: {error}"),
+                        format!("spawn sandboxed command (sbx-win): {error}"),
                         0,
-                    ));
+                    )
+                })
+            } else {
+                spawn_pty_or_pipe(request.tty, &spec)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = use_windows_sbx;
+                match spawn_pty_or_pipe(request.tty, &spec) {
+                    Ok(ok) => Ok(ok),
+                    Err(error) if guard_unit.is_some() => {
+                        log::warn!(
+                            "[resource-guard] scope-wrapped spawn failed ({}); falling back to unwrapped argv",
+                            error.message
+                        );
+                        guard_unit = None;
+                        let fallback_spec = build_spec(request.argv.clone(), false);
+                        spawn_pty_or_pipe(request.tty, &fallback_spec)
+                    }
+                    Err(error) => Err(error),
                 }
-                process
-            };
-            let (io, process) = process.into_parts();
-            (
-                ProcessControl::Pty(process),
-                io.writer,
-                vec![(io.reader, OutputSource::Terminal)],
-                1,
-                true,
-            )
-        } else {
-            let process = qaqh_pty::spawn_pipe_split(&spec).map_err(|error| {
+            }
+        };
+        let (process, writer, readers, expected_sources, uses_conpty_reflower) = match spawned {
+            Ok(parts) => parts,
+            Err(error) => {
                 self.release_reservation(&request.owner_session_id);
-                manager_error(
-                    ExecManagerErrorKind::Spawn,
-                    format!("spawn pipe command: {error}"),
-                    0,
-                )
-            })?;
-            let (io, process) = process.into_parts();
-            (
-                ProcessControl::Pipe(process),
-                io.writer,
-                vec![
-                    (io.stdout, OutputSource::Stdout),
-                    (io.stderr, OutputSource::Stderr),
-                ],
-                2,
-                false,
-            )
+                return Err(error);
+            }
         };
 
         let session = Arc::new(ManagedSession {
@@ -415,7 +355,7 @@ impl ExecSessionManager {
                 finished_at_ms: None,
                 stream_dropped_bytes: 0,
                 model_reflower: uses_conpty_reflower
-                    .then(|| crate::exec::truncate::ConptyReflower::new(spec.cols)),
+                    .then(|| crate::exec::truncate::ConptyReflower::new(spec_cols)),
                 resource_oom: None,
             }),
             changed: Condvar::new(),
@@ -1264,26 +1204,96 @@ fn force_shutdown_finalize(inner: Arc<ManagerInner>, session: &Arc<ManagedSessio
     finalize_session(inner, session, observed_exit, watch_failed);
 }
 
+fn spawn_pty_or_pipe(
+    tty: bool,
+    spec: &qaqh_pty::SessionSpec,
+) -> Result<
+    (
+        ProcessControl,
+        Box<dyn Write + Send>,
+        Vec<(Box<dyn Read + Send>, OutputSource)>,
+        usize,
+        bool,
+    ),
+    ExecManagerError,
+> {
+    if tty {
+        let process = qaqh_pty::spawn_pty(spec).map_err(|error| {
+            manager_error(
+                ExecManagerErrorKind::Spawn,
+                format!("spawn PTY command: {error}"),
+                0,
+            )
+        })?;
+        #[cfg(unix)]
+        let process = {
+            let mut process = process;
+            if let Err(error) = process.set_pty_writer_nonblocking() {
+                let _ = process.kill_group();
+                return Err(manager_error(
+                    ExecManagerErrorKind::Spawn,
+                    format!("configure PTY input: {error}"),
+                    0,
+                ));
+            }
+            process
+        };
+        let (io, process) = process.into_parts();
+        Ok((
+            ProcessControl::Pty(process),
+            io.writer,
+            vec![(io.reader, OutputSource::Terminal)],
+            1,
+            true,
+        ))
+    } else {
+        let process = qaqh_pty::spawn_pipe_split(spec).map_err(|error| {
+            manager_error(
+                ExecManagerErrorKind::Spawn,
+                format!("spawn pipe command: {error}"),
+                0,
+            )
+        })?;
+        let (io, process) = process.into_parts();
+        Ok((
+            ProcessControl::Pipe(process),
+            io.writer,
+            vec![
+                (io.stdout, OutputSource::Stdout),
+                (io.stderr, OutputSource::Stderr),
+            ],
+            2,
+            false,
+        ))
+    }
+}
+
 fn finalize_session(
     inner: Arc<ManagerInner>,
     session: &ManagedSession,
     exit: Option<qaqh_pty::SessionExit>,
     watch_failed: bool,
 ) {
-    let (view, mut transcript, truncated, release_slot) = {
+    // 脱锁采集 OOM 事实：exit 0 零开销跳过；非零退出时在持 session.core 锁之外
+    // 调 systemctl，防止双锁同步阻塞 poll 路径。
+    let effective_exit_code = {
         let mut core = session.core.lock().unwrap_or_else(|e| e.into_inner());
         if core.finalized {
             return;
         }
         core.exit = exit.clone().or(core.exit.clone());
-        // D1-2 层 3：OOM 终态归因——必须在 `core.terminal` 发布之前完成
-        // （systemctl 子进程查询耗时可观；poll 拿到 terminal 的瞬间要求
-        // publisher.finish 也已就绪，否则层上测试面会出现终态/回执竞态）。
-        let oom_fact = inner.guard.registry().oom_fact(
-            session.id.as_str(),
-            core.exit.as_ref().and_then(|exit| exit.code),
-            &session.command,
-        );
+        core.exit.as_ref().and_then(|exit| exit.code)
+    };
+    let oom_fact = inner.guard.registry().oom_fact(
+        session.id.as_str(),
+        effective_exit_code,
+        &session.command,
+    );
+    let (view, mut transcript, truncated, release_slot) = {
+        let mut core = session.core.lock().unwrap_or_else(|e| e.into_inner());
+        if core.finalized {
+            return;
+        }
         let complete = core.eof_sources == core.expected_sources;
         for source in [
             OutputSource::Terminal,
