@@ -338,7 +338,7 @@ bash scripts/hard-standard-gpui-bridge.sh
 | 版本 | 切片 | 状态 | 提交 SHA | 备注 |
 |---|---|---|---|---|
 | **v4.12** | `P6-0` 清僵尸 crate / `docs/api-surface` / 死代码 | ✅ 完成 | `e7c3ac8a` | 1,948 文件变更 / 净删 52,915 行；21 条存量告警归零（`--lib --bins` 0 告警）；`qaqh-core-vocab`/`qaqh-ringing-v3` 零改动；诚实登记：`--all-targets` 仍有 v4.9/v4.10 遗留 test-only 告警，且 v4.9 P4-4 遗留的 v1 渲染面（Codex 收据/Multi-file unified diff/grep 上下文行/INCOMPLETE 提示）已无生产消费者，随本切片物理删除并登记缺口 |
-| | `P6-1` 拔除 `v3_bridge` 5 处 `json_call` 与伪装校验 | ⬜ 待启动 | — | — |
+| | `P6-1` 拔除 `v3_bridge` 5 处 `json_call` 与伪装校验 | ✅ 完成 | `316d83a9` | `rg 'json_call\('` / daemon `ProviderModelUpsert` / daemon `account_call(` 全 0；新增 `service/{config_ops,session_ops}.rs` 与 `service/accounts/mod.rs`（308 行）承接 config.load / todo.list / skills.catalog / 18 条账号方法，`service.rs` 仅 +3 行 mod；`json_call` 与 `RingingCommand` JSON 伪装物理删除，`service_methods/accounts.rs` 降为转发（`P6-2` 整文件处决）；`-D warnings` check 0 告警、`--workspace --all-targets` 绿、runtime lib 74/74、v3_bridge 18/18（含新增 5 面行为回归）；诚实登记：`siwc.refresh` 在旧方法表中并不存在（spec 表列项无对应实现，未丢能力）；daemon 全量 69/70，`guard_02…_iroh` PTY P99 实测 20.58ms 超 16.6ms 红线——与 `V4_11_ACCEPTANCE_LOG` §M-08 / ADR-0049 同一已知环境抖动，本切片零触碰传输/PTY 路径 |
 | | `P6-2` 物理处决 `qaqh-ringing` / `service_methods` / `handlers` | ⬜ 待启动 | — | — |
 | | `P6-3` `QaqhService` 纯异步化 + 删 `blocking` & `async_rt` | ⬜ 待启动 | — | — |
 | | `P6-4` `v4.12` 收官与 `4.12.0` 合入 | ⬜ 待启动 | — | — |
