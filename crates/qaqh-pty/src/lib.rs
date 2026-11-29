@@ -55,22 +55,6 @@ pub enum SessionKind {
     Pipe,
 }
 
-/// exec 面 PTY 几何口径（ADR-0028 D6 修订：80 → 180）。
-///
-/// 这份列数是**三方共用的唯一真值**，不是"窗口多宽"的显示参数：
-/// 1. 内核 PTY 尺寸（程序据此自折行 / ConPTY 据此发重排签名）；
-/// 2. 模型侧出口 `ConptyReflower` / `clean_pty_model_text` 的签名判据
-///    （重建条件是"CUP 列参数 == 终端列数"，两处都吃 `spec.cols`，改这一处即同步）；
-/// 3. 前端解析器网格——exec 会话的 UI 面拿到的是**原样 ANSI**（净化只在模型出口），
-///    所以网格列数必须由 [`ExecSessionView`] 的 cols 携带回前端，不许前端自估。
-///
-/// 180 = cargo/tsc/eslint 诊断框与长路径基本不再折行，同时抽屉面板
-/// （`min(94vw, 1560px)`，11px 等宽 ≈6.6px/列）能整行装下，无需横向滚动读日志。
-/// 用户 shell 面不吃这个默认值：`ShellRegistry::open` 用 UI 实测显式覆盖。
-pub const DEFAULT_COLS: u16 = 180;
-/// exec 面 PTY 行数口径（变宽只会减少折行，行数不需要跟着动）。
-pub const DEFAULT_ROWS: u16 = 24;
-
 /// 会话启动参数。`env` 是**完整替换**的环境表（调用方负责 env_clear +
 /// 白名单语义，与 direct_exec 的审计 M1 约定一致）。
 #[derive(Debug, Clone)]
@@ -78,9 +62,9 @@ pub struct SessionSpec {
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
-    /// PTY 初始列数（默认 [`DEFAULT_COLS`]）。
+    /// PTY 初始列数（默认 80）。
     pub cols: u16,
-    /// PTY 初始行数（默认 [`DEFAULT_ROWS`]）。
+    /// PTY 初始行数（默认 24）。
     pub rows: u16,
 }
 
@@ -90,8 +74,8 @@ impl SessionSpec {
             argv,
             env: Vec::new(),
             cwd: None,
-            cols: DEFAULT_COLS,
-            rows: DEFAULT_ROWS,
+            cols: 80,
+            rows: 24,
         }
     }
 }
@@ -348,13 +332,11 @@ impl SpawnedSession {
     /// `master_fd` 上打 `TIOCSWINSZ`。**pipe 后端没有终端几何**，显式拒绝而不是
     /// 静默 no-op（宪法 5：不能工作就报错，不许装成能工作）。
     ///
-    /// 纪律：这条**只服务用户 shell**。agent exec 面的尺寸是常量
-    /// [`DEFAULT_COLS`]×[`DEFAULT_ROWS`]（现 180×24）且**从不 resize**——那是模型侧
-    /// ConPTY 重排签名的口径（`qaqh-process-tools/src/exec/truncate.rs` 判据
-    /// 「CUP 列参数 == 终端列数」，两处 reflower 都吃 `spec.cols`，所以口径只有
-    /// 这一处常量可改）。两边不许「顺手统一」：让 exec 跟着窗口变宽而不让签名判据
-    /// 同步，就是 `truncate.rs` 记的那类「字符串随机损坏，first diff 恒在列边界」
-    /// （取证时口径 80，故原文写作「第 80 列」）。
+    /// 纪律：这条**只服务用户 shell**。agent exec 面的尺寸仍钉死 80×24 —— 那是
+    /// 模型侧 ConPTY 重排签名的口径（`qaqh-process-tools/src/exec/truncate.rs`
+    /// 判据「CUP 列参数 == 终端列数」），两边不许「顺手统一」：让 exec 跟着窗口
+    /// 变宽而不重播种 reflower，就是 `truncate.rs:131` 记的那类「字符串随机损坏，
+    /// first diff 恒在第 80 列」。
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         if cols < 2 || rows < 2 {
             return Err(std::io::Error::new(

@@ -69,9 +69,6 @@ struct ManagedSession {
     command: String,
     cwd: Option<String>,
     tty: bool,
-    /// 会话是否真跑在 PTY 上,即 `spec.cols/rows` 是否为其输出的真实几何。
-    /// pipe 与 sbx-win 旁路是文件/管道,没有"列"这个概念 → false,不许谎报。
-    pty_backed: bool,
     started_at_ms: i64,
     publisher: Arc<dyn ExecSessionPublisher>,
     core: Mutex<SessionCore>,
@@ -244,13 +241,6 @@ impl ExecSessionManager {
             None => None,
         };
 
-        // 终端几何的判定放在分支之前、从 `use_windows_sbx` 直接取,不从 spawn 返回值
-        // 反推:sbx-win 旁路同样"是 tty",但它拿到的是三个临时文件,没有列的概念。
-        #[cfg(windows)]
-        let pty_backed = request.tty && use_windows_sbx.is_none();
-        #[cfg(not(windows))]
-        let pty_backed = request.tty;
-
         #[cfg(windows)]
         let (process, writer, readers, expected_sources, uses_conpty_reflower) =
             if let Some(sbx_spec) = use_windows_sbx {
@@ -378,7 +368,6 @@ impl ExecSessionManager {
             command: request.command,
             cwd: request.cwd,
             tty: request.tty,
-            pty_backed,
             started_at_ms: now_ms(),
             publisher,
             core: Mutex::new(SessionCore {
@@ -734,8 +723,6 @@ impl ManagedSession {
             origin_call_id: Some(self.origin_call_id.clone()),
             state: core.state.clone(),
             tty: self.tty,
-            cols: self.pty_backed.then_some(qaqh_pty::DEFAULT_COLS),
-            rows: self.pty_backed.then_some(qaqh_pty::DEFAULT_ROWS),
             command: self.command.clone(),
             cwd: self.cwd.clone(),
             started_at_ms: self.started_at_ms,
@@ -803,9 +790,8 @@ fn result_from_core(
         .iter()
         .map(|chunk| chunk.text.as_str())
         .collect::<String>();
-    // tty 会话的模型侧出口：先重建 ConPTY 行重排（exec 会话 ID / repo 名在终端列
-    // 边界被 `CRLF+CSI+重发字符` 撕裂的根源——取证时口径还是 80，签名判据一直吃
-    // `spec.cols`，跨读尾巴由 reflower 持有；
+    // tty 会话的模型侧出口：先重建 ConPTY 行重排（exec 会话 ID / repo 名在
+    // 80 列边界被 `CRLF+CSI+重发字符` 撕裂的根源，跨读尾巴由 reflower 持有；
     // EOF 后 flush 未决尾巴），再剥控制序列并规范化换行（与 exec::pty_exec
     // 的 clean_pty_model_text 契约同形）：pwsh 在 ConPTY 下会注入 DEC 私有
     // 模式（?9001/?1004/?25）、OSC 标题与彩色表格帧，pipe 会话里原生程序
@@ -1295,8 +1281,6 @@ fn finalize_session(
             origin_call_id: Some(session.origin_call_id.clone()),
             state: core.state.clone(),
             tty: session.tty,
-            cols: session.pty_backed.then_some(qaqh_pty::DEFAULT_COLS),
-            rows: session.pty_backed.then_some(qaqh_pty::DEFAULT_ROWS),
             command: session.command.clone(),
             cwd: session.cwd.clone(),
             started_at_ms: session.started_at_ms,

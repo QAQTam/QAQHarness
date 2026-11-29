@@ -88,11 +88,9 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 /// ConPTY（Windows）对超过终端列数的逻辑行按重绘流发出
 /// `行片段 \r\n CSI row;cols H 边界字符(重发) 其余片段`：对真实终端渲染幂等
 /// （重发字符覆写边界格），对纯文本消费者 = 边界字符重复 + 逻辑行被 CRLF
-/// 拦腰截断——exec 会话 ID / repo 名恰好在终端列边界断裂变形，即模型侧
-/// 「字符串随机损坏」的根源。取证时口径 80（复现行 54/60 各 +3 字符，first diff
-/// 恒在第 80 列），现为 `qaqh_pty::DEFAULT_COLS` = 180。判据吃 `cols` 参数，两处
-/// 调用方都传 `spec.cols`，所以改常量不会让签名判据掉队——这也是宽度只允许存在
-/// 一处常量的理由。
+/// 拦腰截断——exec 会话 ID / repo 名恰好在 80 列边界断裂变形，即模型侧
+/// 「字符串随机损坏」的根源（取证：复现行 54/60 各 +3 字符，first diff 恒在
+/// 第 80 列）。
 ///
 /// 重建判定（全部成立才动刀，其余字节一律原样透传）：
 /// 1. `\r\n` 紧跟 `CSI r;{cols}H`（列参数 == 终端列数）；
@@ -291,8 +289,7 @@ mod tests {
         assert_eq!(strip_ansi(leaked), "Mode textHILITE");
     }
 
-    /// 取证回归钉：ConPTY 80×24 重排签名（按 80 造签名 = 取证当时的形态；判据
-    /// 参数化后与现口径无关）——strip_ansi 只剥 CSI，重复字符与
+    /// 取证回归钉：ConPTY 80×24 重排签名——strip_ansi 只剥 CSI，重复字符与
     /// 截断 CRLF 会漏进模型侧。重建必须还原逻辑行。
     #[test]
     fn clean_pty_model_text_rejoins_conpty_wrap_signature() {
