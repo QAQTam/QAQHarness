@@ -1276,7 +1276,7 @@ fn about(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Di
             "桌面壳与协议",
             vec![
                 setting_row("应用版本", "", engine_value, t),
-                setting_row("RingingV2 契约", "", rev_value, t),
+                setting_row("RingingV3 契约", "", rev_value, t),
                 setting_row("运行平台", "", arch_value, t),
                 setting_row("Daemon 连接", &conn_text, div().into_any_element(), t),
             ],

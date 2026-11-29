@@ -1,6 +1,6 @@
 //! 后台执行观察窗(electron ExecSessionDrawer / ReadOnlyTerminal 的 GPUI 演进版)。
 //!
-//! 数据面 = RingingV2 exec session(后端 PTY 捕获流,协议最高准则,零转换层):
+//! 数据面 = RingingV3 exec session(后端 PTY 捕获流,协议最高准则,零转换层):
 //! - live:exec_output_tail 增量(有 slot 时更鲜)否则 ExecSessionSnapshot.output_preview
 //!   尾窗,offset 口径 = preview_start_offset / next_offset / slot end_offset;
 //! - 终态:权威 output 全量 rehydrate(electron finalSnapshot 同口径);
