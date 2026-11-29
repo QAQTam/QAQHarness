@@ -1,6 +1,6 @@
 # V4.12–V4.15 反腐清场、机构改革、树干锁死与硬标准测试执行蓝图（27.0.0 准入定版）
 
-> **状态**：`已定稿（未实施；ADR-0051/0052/0053 已分别落档 OOM 护栏 / 子代理死点 / 27.0 Teammate，本蓝图如需补记 ADR 顺延至 ADR-0054）` · 2026-11-29（同日补充面向 `27.0.0-alpha.1` 的前置接缝约束） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)
+> **状态**：`已定稿（未实施；v4.12 ADR-0054 与 P6-0..P6-4 切片规格已于 2026-11-30 定稿落档，v4.13–v4.15 切片规格随前置版本收官补齐）` · 2026-11-29（2026-11-30 落档 v4.12 ADR-0054 与刚性切片规格） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)、[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)
 >
 > **所有者拍板锁定**：
 > 1. **不 fork Codex**，坚定延续 QAQHarness 自有护城河（RingingV3 纯血二进制多路流 + `qaqh-gpui` + 四端点平等网关 + `sbx-win` + Per-Root Actor + SQLite 单权威）；
@@ -90,17 +90,28 @@
 ## 四、`v4.12`（第一刀）：斩断同步跳床与 V2 幽灵中转
 
 > **版本目标**：消灭**老虎 1**（`async → spawn_blocking → block_on_host` 三明治跳床）与**老虎 2**（`qaqh-ringing` + `service_methods` + `service/handlers` V2 幽灵分发层），同步清扫 6 个僵尸 crate 与 `docs/api-surface/` 化石。
+> **架构 ADR**：[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)（已采纳 · 未实施）
+
+### `v4.12` 刚性切片规格（2026-11-30 定稿，接力施工与审阅以此为准）
+
+| 切片 | 设计规格 |
+|---|---|
+| `P6-0` | [specs/v4.12/P6-0-zombies-fossils-and-warnings.spec.md](specs/v4.12/P6-0-zombies-fossils-and-warnings.spec.md) |
+| `P6-1` | [specs/v4.12/P6-1-eliminate-json-call-and-command-detour.spec.md](specs/v4.12/P6-1-eliminate-json-call-and-command-detour.spec.md) |
+| `P6-2` | [specs/v4.12/P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md](specs/v4.12/P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md) |
+| `P6-3` | [specs/v4.12/P6-3-async-qaqh-service-and-kill-async-rt.spec.md](specs/v4.12/P6-3-async-qaqh-service-and-kill-async-rt.spec.md) |
+| `P6-4` | [specs/v4.12/P6-4-v4120-seal-and-reviewer-gate.spec.md](specs/v4.12/P6-4-v4120-seal-and-reviewer-gate.spec.md) |
 
 | 切片 | 核心职责 | 允许修改白名单 | 物理清零 / 验收红线 |
 |---|---|---|---|
-| **P6-0** | **物理清扫僵尸 crate、V2 化石与 v4.9 死代码** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-ptc-*`、`docs/api-surface/`、`crates/qaqh-file-tools/src/**`、`crates/qaqh-workspace/src/**`、`crates/qaqh-subagent/src/**`、`crates/qaqh-runtime/src/registry/mod.rs` | 物理删除 `qaqh-ptc-{core,bun,sdk,tools}`、`docs/api-surface/`（8.2 MiB；`crates/qaqh-import` 已提前清零，当前活跃 crate = 35）；`qaqh-ptc-qjs` 移出 `crates/`（归档或删除，待 `27.0.0-alpha.2` 正式立项）；清零存量 `dead_code` / `unused_imports` 警告（含 `legacy_parse_error`、`ensure_loaded_in_tree`） |
-| **P6-1** | **消灭 `v3_bridge` 全部 5 处 `json_call` 与 `RingingCommand` 伪装校验** | `crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-runtime/src/service.rs`、`crates/qaqh-runtime/src/service/**` | 为 `skills_catalog`、`config_load`、`account_*`、`provider_model_upsert` 在 `QaqhService` 提供直接强类型 Rust 方法；物理删除 `RealBackend::json_call` 与 `config_account.rs:167` 的 `json!({ "type": "provider.model.upsert" })` 绕路；`rg 'json_call\(' crates/` == 0 |
-| **P6-2** | **物理处决 `qaqh-ringing`、`service_methods.rs`、`ringing/views.rs` 与 `service/handlers/`** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-ringing/**`、`crates/qaqh-runtime/**`、`crates/qaqh-agent-runtime/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-subagent/**`、`crates/qaqh-ringing-runtime/**` | `RootActor` / `registry/messaging.rs` / `v3_bridge/session.rs` 直接消费强类型内部命令枚举（复用 `qaqh-core-vocab` / `qaqh-ringing-v3` 原语），不再经 `RingingCommand`；**物理删除** `crates/qaqh-ringing/`、`crates/qaqh-runtime/src/ringing/`、`crates/qaqh-runtime/src/service/handlers/`、`crates/qaqh-runtime/src/service/command.rs`、`crates/qaqh-runtime/src/service/params.rs` |
-| **P6-3** | **`QaqhService` 全量异步化 + 消灭 64 处 `RealBackend::blocking` 与 `async_rt`** | `crates/qaqh-runtime/src/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-agent-runtime/src/**`、`crates/qaqh-session/src/**`、`crates/qaqh-mcp/src/**`、`crates/qaqh-tool-core/src/async_rt.rs`、`crates/qaqh-tool-core/src/lib.rs` | `QaqhService` 面向 `v3_bridge` 的全部方法改为 `pub async fn`（直接 `.await` `RootActor`、`SessionOwner`、`Db`）；物理删除 `RealBackend::blocking`（64 处归零）与 `crates/qaqh-tool-core/src/async_rt.rs`（`block_on_host` + `FALLBACK` runtime 归零）；仅纯阻塞 OS/FS 局部调用内部使用 `tokio::task::spawn_blocking` |
-| **P6-4** | **`v4.12` 收官验收、版本 `4.12.0` 与合入门禁** | 根 `Cargo.toml`、`Cargo.lock`、`docs/v4.12-4.15/**`、`docs/adr/**` | 全仓 `--all-targets` 0 error；触及 crate 0 warnings；`v3-ci.yml` + `v4.12` 机器脚本全绿；bump `4.12.0` |
+| **P6-0** | **物理清扫僵尸 crate、V2 化石与 v4.9 死代码** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-ptc-*`、`docs/api-surface/`、`crates/qaqh-file-tools/src/**`、`crates/qaqh-workspace/src/**`、`crates/qaqh-subagent/{Cargo.toml,src/**}`、`crates/qaqh-gitx/Cargo.toml`、`crates/qaqh-runtime/src/registry/**` | 物理删除 `qaqh-ptc-{core,bun,sdk,tools,qjs}`、`docs/api-surface/`（8.2 MiB；`crates/qaqh-import` 已提前清零）；清零全仓存量 21 条 `dead_code` / `unused_imports` / manifest 警告（严禁 `#[allow(dead_code)]` 盖盖子） |
+| **P6-1** | **消灭 `v3_bridge` 全部 5 处 `json_call` 与 `RingingCommand` 伪装校验** | `crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-runtime/src/service.rs`、`crates/qaqh-runtime/src/service/{config_ops.rs,session_ops.rs,accounts/**}` | 为 `config_load`、`todo.list`、`skills_catalog`、`account_*`、`provider_model_upsert` 在 `QaqhService` 域模块提供直接强类型 Rust 方法（`service.rs` 不膨胀）；物理删除 `RealBackend::json_call` 与 `config_account.rs:167` 的 `json!({ "type": "provider.model.upsert" })` 绕路；`rg 'json_call\(' crates/` == 0 |
+| **P6-2** | **物理处决 `qaqh-ringing`、`service_methods.rs`、`ringing/views.rs` 与 `service/handlers/`** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-ringing/**`、`crates/qaqh-runtime/**`、`crates/qaqh-agent-runtime/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-subagent/**`、`crates/qaqh-ringing-runtime/**` | `RootActor` / `registry/messaging.rs` / `v3_bridge/session.rs` 直接消费 `SessionId` 对称强类型内部命令（零触碰 `qaqh-core-vocab`/`qaqh-ringing-v3`）；**物理删除** `crates/qaqh-ringing/`、`crates/qaqh-runtime/src/ringing/`、`crates/qaqh-runtime/src/service/handlers/`、`crates/qaqh-runtime/src/service/command.rs`、`crates/qaqh-runtime/src/service/params.rs`、`crates/qaqh-ringing-runtime/src/attachment.rs` |
+| **P6-3** | **`QaqhService` 全量异步化 + 消灭 64 处 `RealBackend::blocking` 与 `async_rt`** | `crates/qaqh-runtime/src/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-agent-runtime/src/**`、`crates/qaqh-session/src/**`、`crates/qaqh-mcp/src/**`、`crates/qaqh-tool-core/src/async_rt.rs`、`crates/qaqh-tool-core/src/lib.rs`、`crates/qaqh-workspace/src/lib.rs` | `QaqhService` 面向 `v3_bridge` 的全部方法改为 `pub async fn`（直接 `.await` `RootActor`、`SessionOwner`、`Db`）；物理删除 `RealBackend::blocking`（64 处归零）与 `crates/qaqh-tool-core/src/async_rt.rs`（`block_on_host` + `FALLBACK` runtime 归零）；仅纯阻塞 OS/FS 局部调用内部使用 `tokio::task::spawn_blocking` |
+| **P6-4** | **`v4.12` 收官验收、版本 `4.12.0` 与合入门禁** | 根 `Cargo.toml`、`Cargo.lock`、`docs/v4.12-4.15/**`、`docs/adr/**` | 全仓 `--all-targets` 0 error；触及 crate 0 warnings；`v3-ci.yml` + `v4.12` 机器脚本全绿；bump `4.12.0`（同步 `../qaqh-gpui/Cargo.lock`） |
 
 ### `v4.12` 越界停机条件
-1. 删除 `qaqh-ringing` 时发现 `qaqh-acp` 或 `../qaqh-gpui` 存在未预料的直接引用；
+1. 删除 `qaqh-ringing` 时发现 `qaqh-acp` 或 `../qaqh-gpui` 存在未预料的直接引用（2026-11-30 实码核查均为 0；已 exclude 的 `qaqh-ffi` 按 `v3-ci.yml` 豁免，禁止触碰）；
 2. 异步化 `QaqhService` 导致 `shell_lock_tests` 或 `cross_root_isolation`（L-01 `< 20ms`）退化；
 3. 删除 `async_rt` 时发现某同步 CLI 入口确实在 Tokio runtime 外调用异步逻辑——必须在入口显式构建单次 runtime，禁止偷偷重建全局 `static FALLBACK`。
 
@@ -110,12 +121,16 @@ set -euo pipefail
 export CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-backend/target
 
 for p in crates/qaqh-ringing crates/qaqh-import crates/qaqh-ptc-core crates/qaqh-ptc-bun \
-         crates/qaqh-ptc-sdk crates/qaqh-ptc-tools crates/qaqh-tool-core/src/async_rt.rs \
-         crates/qaqh-runtime/src/ringing crates/qaqh-runtime/src/service/handlers docs/api-surface; do
+         crates/qaqh-ptc-sdk crates/qaqh-ptc-tools crates/qaqh-ptc-qjs \
+         crates/qaqh-tool-core/src/async_rt.rs crates/qaqh-runtime/src/ringing \
+         crates/qaqh-runtime/src/service/handlers crates/qaqh-runtime/src/service/command.rs \
+         crates/qaqh-runtime/src/service/params.rs crates/qaqh-ringing-runtime/src/attachment.rs \
+         docs/api-surface; do
   test ! -e "$p"
 done
 
-! rg -n 'qaqh[-_]ringing\b|RingingCommand|RingingWorkerCommandEnvelope|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK' crates/
+! rg -n 'qaqh[-_]ringing\b|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK' \
+  crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**'
 
 cargo check --locked -j2 --workspace --all-targets
 cargo test --locked -j2 -p qaqh-core-vocab -p qaqh-ringing-v3 -p qaqh-v3-transport -p qaqh-tool-core -p qaqh-session -p qaqh-agent-runtime -p qaqh-runtime
