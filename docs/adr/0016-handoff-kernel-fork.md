@@ -207,3 +207,14 @@ ADR-0014 subagent-as-session。
 在途改动（另一会话所有）。本 ADR 新增本文件 + 改动 `session_loop.rs::run_handoff`
 区域（goal 切片 F 所有区域）；未触碰 widget 相关文件。`origin/LTS-v3.0` 不存在
 （远端仅 main），无 LTS 分叉撞车。
+
+## 事故复盘留痕（2026-11-30）
+
+`v4.10 P5-3`（`4286ff84`）将 `fork_handoff_successor` 迁至 `RootDirectory` 后，
+`handoff_fork_schedule.rs` 遗漏 `spawn_blocking` 导致 10s 定时任务在 Tokio worker
+上触发 `block_on_host` panic、留下空后继并堵死 60s sweep，叠加 `qaqh-gpui`
+`detect_open_source` 宽松兜底将普通用户输入误包进开箱交接卡。详见
+[postmortem-2026-11-30-handoff-worker-panic-and-open-card-misattribution.md](../postmortem-2026-11-30-handoff-worker-panic-and-open-card-misattribution.md)
+与 [Reviewer 审阅手册 §二 #9](../v4.12-4.15/V4_12_TO_V4_15_REVIEWER_GUIDE.md)（已于
+`qaqh-backend @ ab036660`、`qaqh-gpui @ da09a0e` 修复并补齐红→绿反证；`v4.12 P6-3`
+将物理移除 `block_on_host` 彻底根治）。
