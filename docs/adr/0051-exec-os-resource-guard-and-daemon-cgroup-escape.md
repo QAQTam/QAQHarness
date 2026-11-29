@@ -1,6 +1,6 @@
 # ADR-0051: exec 子进程树 OS 级资源护栏与 daemon cgroup 逃逸（Linux systemd-run / oom_score_adj / Windows Job Object）
 
-状态: `已采纳（待实施）` · 2026-11-29 采纳（同日按实机验证修订 D1-2 归因与 FFI 细节） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)（宪法 #5「断联不杀进程」）、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[V4_11_EXECUTION_PLAN.md](../v4.9-4.11/V4_11_EXECUTION_PLAN.md) §三 D1-2 · **决策人：仓库所有者**
+状态: `已采纳（已实施）` · 2026-11-29 采纳（同日按实机验证修订 D1-2 归因与 FFI 细节）· 2026-11-29 同日实施收官（后端 `e0f7ae73`，红→绿反证 4 条全绿，见实施记录） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)（宪法 #5「断联不杀进程」）、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[V4_11_EXECUTION_PLAN.md](../v4.9-4.11/V4_11_EXECUTION_PLAN.md) §三 D1-2 · **决策人：仓库所有者**
 
 > 一句话：针对 2026-11-29 实机取证确认的「Linux cgroup OOM 连坐灭门 GPUI」事故，在 `v4.11` 落地**三层分治**的 OS 原生防线——daemon 经 `systemd-run --user` 瞬态 service 逃逸前端 cgroup、exec 子进程树经 `oom_score_adj` 精准靶标 + per-exec cgroup scope `MemoryHigh`/`MemoryMax`/`MemorySwapMax`（Windows 对应 Job Object）硬护栏、模型面按需 `[resource]` 遥测行 + 纯净结构化 `resource_oom_killed` 失败卡——零新二进制、零 `sudo`、零新增后台轮询线程，把「换低内存参数重跑」的决策权交给 LLM 自主完成。
 
@@ -59,4 +59,12 @@
 
 - 设计规格：[D1-2 spec](../v4.9-4.11/specs/v4.11/D1-2-os-oom-immunity-and-exec-resource-guard.spec.md)（含 4 条红→绿反证契约与上帝文件 ≤ 10 行接线纪律）；
 - 验收：[D1-3 spec](../v4.9-4.11/specs/v4.11/D1-3-desktop-acceptance-and-v4110-seal.spec.md) 清单项 8 / 11 / 12；
-- 实施记录：（待 D1-2 收官回填——双仓 SHA、`wc -l` 前后对照、红→绿实测证据）。
+- 验收日志：`V4_11_ACCEPTANCE_LOG.md` D1-2-1..6 行（全部 PASS）。
+
+### 实施记录（2026-11-29 D1-2 收官回填）
+
+- **落地面**：`qaqh-client/src/discovery.rs`（层 1 瞬态 service + 能力探测 + 回退）、`qaqh-process-tools/src/exec_session/resource_guard.rs`（层 2/3 主体，约 900 行独立子模块）+ `resource_guard_windows.rs`（Job Object，`cfg(windows)`）、`qaqh-config/src/resource_guard.rs`（`[exec.resource_guard]` 段）、`qaqh-tool-core/v2/failure.rs`（`ErrorStage::Resource` 第 11 变体 + `resource_oom_killed`）、`qaqh-runtime/src/service.rs`（热重载 ≤12 行薄接线，进程级 `PROCESS_CONFIG` 单元）；
+- **红→绿证据**：D1-2-1..4 全绿（daemon 逃逸产物断言 / `oom_score_adj` 实读 ≥500 / 分层 A+B：真实 scope `MemoryMax=64MiB + MemorySwapMax=0` 斩杀 192MiB 超限进程 → `Result=oom-kill` 归因 → v2 纯净失败卡 → 同 manager 幸存命令完好 → `reset-failed` 零残留；遥测冻结格式 + `/proc/self/task/*/comm` 线程守卫）；
+- **实机校准补强（spec 未预见，实施中实测发现）**：① exec 子进程为剥离环境（无 PATH），`systemd-run` 必须按绝对路径解析启动；② bus 连接面（`XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`）必须随 scope 包装透传进子进程，缺一即 "Failed to connect to user scope bus"；③ `MemoryHigh` 节流对纯匿名页（无 swap 可回收）构成直接回收活锁——永达不了 `MemoryMax`，硬斩杀路径测试与公式设计均不得把 High 设在 Max 邻域（自动公式 High≈4.6GiB / Max≈5.9GiB 大间隔不触发）；
+- **诚实偏离**：`manager.rs` 生产区 1545→1620（净 +75 行，>1000 行管制线上方；7 个接线点各为 ≤10 行薄调用进独立子模块，压到 ≤10 净增需拆 exec 生命周期本体——建议 v4.12+ 收口）；
+- **未验项**（承接 D1-3）：PTY + scope 真窗口实测、Windows Job Object 全链路（`windows-latest` CI + 实机）、真窗口重型压测（清单项 8）。

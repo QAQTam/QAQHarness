@@ -97,6 +97,17 @@
 - `qaqh-core-vocab` 枚举面为 postcard 设计、个别 JSON 面缺 `rename_all` 的 snake_case 遗漏清单见 P5-0 验收记录，`v4.11` 统一收敛；
 - `windows-latest` CI 矩阵与 Linux 桌面真机联调留待对应平台 / `v4.11` 桌面封板阶段验证。
 
+**v4.11 D1-3 收口对照（2026-11-29，逐项关闭说明；关闭 = 验收日志条目引用）**：
+
+| 未验项 | 关闭说明 | 去向 |
+|---|---|---|
+| GPUI `ToolArtifactView`/`ToolFailureView` 渲染交互 | 消费面已实施（timeline 17 变体 + 失败卡直投） | 关闭于 D1-1-6；真窗口交互 → W-01..W-06（如实登记） |
+| TS 导出目录重生成 | **未执行**（`cargo test --features ts` 未跑，本收官窗口无 TS 消费面变更验证需求） | 保持登记，去向 v4.12 反腐清场首项 |
+| `EmitActivity` no-op 透传 | 已接通（cells 单权威 + seq 单调 + cancel 路径发射） | 关闭于 D1-1-1 |
+| `TodoItemView` 双形状分歧 | 四合一单形状收敛（core-vocab 唯一权威） | 关闭于 D1-1-2 |
+| 枚举 snake_case 遗漏清单 | 28 枚举 golden 表驱动收敛 | 关闭于 D1-1-3 |
+| `windows-latest` CI + Linux 真机 | 本机无 Windows 实机；CI 结论与实机项如实登记 | 去向 D1-3 W-12 / W-01..W-11 |
+
 ---
 
 ## 附录（v4.11 D1-1 遗留收口留痕，2026-11-29）
