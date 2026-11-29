@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use qaqh_core_vocab::{
-    ExecSessionId, ExecStopReason, InteractionId, ModelSelection, SessionId, SettingOverride,
-    ToolMode,
+    ExecSessionId, InteractionId, ModelSelection, SessionId, SettingOverride, ToolMode,
 };
 use qaqh_ringing_v3::{
     CommandInteractionResolution, CommandResponse, RpcError, SessionResponse, SessionSettingsPatch,

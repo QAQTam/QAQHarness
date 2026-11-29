@@ -182,7 +182,7 @@ pub enum CredentialSource {
 }
 
 // ── P5-0 冻结：工具/会话共用稳定枚举与视图（自旧公共契约 crate 归口，
-//    一次性归口进本 crate；零 serde_json、零跳过空值属性）──
+//    一次性归口进本 crate；零动态 JSON 值、零跳过空值属性）──
 
 /// 执行会话输出块来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

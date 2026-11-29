@@ -96,12 +96,7 @@ pub(crate) async fn run_driver(
             break;
         };
         match msg {
-            DriverMsg::Shutdown => break,
             DriverMsg::Effects(effects) => execute_effects(&loop_, effects).await,
-            DriverMsg::Input(input) => {
-                let effects = loop_.step_sm(*input);
-                execute_effects(&loop_, effects).await;
-            }
         }
     }
 }

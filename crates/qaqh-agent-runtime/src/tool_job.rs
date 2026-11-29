@@ -683,3 +683,101 @@ mod frozen_surface_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod settlement_failure_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// 红→绿反证（P5-4 审计阻断项 #2）：`WorkspaceToolPort::execute` 必须把
+    /// `ToolExecResult.failure`（`project_v3_failure` 脱敏失败卡）原样透传到
+    /// `ToolSettlement.failure`，不得由 `exec_error_terminal` 退化成
+    /// `ErrorStage::Execution + IoFault` 抹平真实 `stage` / `retryable` / `recovery_hint`。
+    #[tokio::test]
+    async fn execute_preserves_v2_failure_card_from_tool_execute() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_root = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let owners = Arc::new(
+            qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+                .expect("open owners db"),
+        );
+        let session_id = "SES-FAIL-CARD";
+        let cwd_str = ws_root.display().to_string();
+        owners
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::sessions::create_session(
+                    conn,
+                    &qaqh_session::db::sessions::NewSession {
+                        session_id: session_id.to_string(),
+                        parent_session_id: None,
+                        title: "failure card test".to_string(),
+                        title_source: Some("user".to_string()),
+                        cwd: Some(cwd_str),
+                        model: None,
+                        tool_mode: Some("standard".to_string()),
+                        model_selection: None,
+                        custom_tools: None,
+                        frozen_annotation: None,
+                        ephemeral: false,
+                    },
+                )
+            })
+            .expect("create session row");
+        let owner = owners.get_or_create(session_id);
+        owner
+            .start_turn("turn-fail-card", None)
+            .await
+            .expect("start turn");
+
+        let port = WorkspaceToolPort::new(
+            session_id,
+            qaqh_workspace::registration::build_tool_manager(Arc::new(
+                qaqh_workspace::todo::MemoryTodoHost::default(),
+            )),
+            ToolPolicySnapshot::workspace_write(&ws_root),
+            owner.lifecycle(),
+            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        );
+        let cancel = qaqh_workspace::tool_api::CancellationToken::new();
+        let req = ToolRequest {
+            execution_id: "exec-bad-args".to_string(),
+            call_id: "call-bad-args".to_string(),
+            turn_id: "turn-fail-card".to_string(),
+            tool_name: "read".to_string(),
+            read_only: true,
+            // 故意传非法参数类型，触发 v2 参数校验（ArgsDecode）失败卡。
+            args: br#"{"path":"foo.txt","start_line":"not_an_integer"}"#.to_vec(),
+        };
+        let err = port
+            .execute(&req, cancel)
+            .await
+            .expect_err("invalid args must fail");
+        assert!(matches!(err, ToolFailure::TerminalError(_)), "{err:?}");
+
+        owner.flush().await.expect("flush owner");
+        let snapshot = owner.snapshot().await.expect("snapshot");
+        let call = snapshot
+            .tool_calls
+            .iter()
+            .find(|c| c.tool_call_id.as_str() == "call-bad-args")
+            .expect("settled tool call must exist in snapshot");
+        let failure = call.failure.as_ref().expect("failure card must be populated");
+        assert_eq!(
+            failure.stage, "args_decode",
+            "v2 ArgsDecode stage must survive tool_execute -> ToolSettlement: {failure:?}"
+        );
+        assert_eq!(failure.code, "field_violation", "{failure:?}");
+        assert!(!failure.retryable, "{failure:?}");
+        assert!(
+            failure.recovery_hint.is_some(),
+            "v2 recovery_hint must be preserved: {failure:?}"
+        );
+        assert!(
+            !failure.summary.starts_with("io fault:"),
+            "must not fall back to generic IoFault summary: {failure:?}"
+        );
+    }
+}

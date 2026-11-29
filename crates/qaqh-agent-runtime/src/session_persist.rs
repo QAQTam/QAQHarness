@@ -34,7 +34,7 @@ pub(crate) const RESPONSE_PERSIST_FAILED: &str = "response_persist_failed";
 /// 其余变体保留为完整词表,供后续中断路径接入。
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
-pub(crate) enum InterruptReason {
+pub enum InterruptReason {
     Crash,
     Restart,
     CancelBeforeSeal,

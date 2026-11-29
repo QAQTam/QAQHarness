@@ -59,6 +59,9 @@ pub(crate) fn v3_failure(stage: ErrorStage, code: &str, message: &str) -> ToolFa
 }
 
 /// 执行期错误 → 业务终态:错误进脱敏失败卡,正文保留完整输出。
+/// 优先透传 `dispatch_authorized_v2_with_causal` 产出的脱敏失败卡(`result.failure`),
+/// 保留真实 `ErrorStage`/`retryable`/`recovery_hint`/脱敏摘要;仅当本地路径未产
+/// 失败卡时回落 [`v3_failure`]。
 pub(crate) fn exec_error_terminal(
     run: &ToolRun,
     result: &qaqh_workspace::execution::ToolExecResult,
@@ -69,12 +72,16 @@ pub(crate) fn exec_error_terminal(
         .as_ref()
         .map(|e| e.code.as_str().to_string())
         .unwrap_or_else(|| "tool_failed".into());
-    failed_settlement(
+    let mut settlement = failed_settlement(
         &code,
         &result.content,
         Some(result.content.clone()),
         Some(run_metrics(run)),
-    )
+    );
+    if let Some(failure) = result.failure.clone() {
+        settlement.failure = Some(failure_view(failure));
+    }
+    settlement
 }
 
 /// 已确认取消(只读工具/调度前):取消原因按回合取消记录。

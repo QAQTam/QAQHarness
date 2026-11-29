@@ -525,6 +525,7 @@ impl SessionLoop {
     /// 从 SQLite blocks/turns 组装 provider 消息流(测试/诊断面;驱动器在
     /// 开回合执行点经 SessionSink::snapshot + session_input::assemble_messages
     /// 走同一投影)。
+    #[cfg(test)]
     pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_types::Message>, LoopError> {
         let snapshot = self.owner.snapshot().await?;
         Ok(crate::session_input::assemble_messages(&self.session_id, &snapshot))

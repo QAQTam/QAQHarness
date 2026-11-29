@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use qaqh_core_vocab::{BlockId, ContentRef, ToolCallId, TurnId};
 use qaqh_ringing_v3::{BlockKind, BlockView, ImageRefView};
+#[cfg(test)]
 use qaqh_types::{Message, UsageInfo};
 use tokio::sync::watch;
 
@@ -61,6 +62,7 @@ pub(crate) fn tool_result_block(
 
 /// 测试直调面(与 v4.9 签名一致):持久化失败折叠为 `None`,终态由测试外
 /// 场景自行裁决。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 impl SessionLoop {
     pub(crate) async fn execute_tool_batch(
@@ -83,7 +85,10 @@ impl SessionLoop {
         }
         Some((outcome.model_messages, outcome.handed_off))
     }
+}
 
+#[allow(clippy::too_many_arguments)]
+impl SessionLoop {
     /// 执行一轮助手消息声明的全部工具调用(驱动器入口:hook 改写已应用)。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_tool_batch_outcome(

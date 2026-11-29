@@ -1,5 +1,5 @@
 use qaqh_core_vocab::{ActivityState, GoalStatus, ModelSelection, ToolMode, WorkspaceId};
-use qaqh_ringing_v3::{GoalView, RpcError, SessionSummary};
+use qaqh_ringing_v3::{RpcError, SessionSummary};
 
 use super::super::internal;
 use qaqh_core_vocab::SessionId;
