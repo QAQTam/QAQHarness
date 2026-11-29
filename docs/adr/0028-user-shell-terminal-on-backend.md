@@ -149,31 +149,7 @@
 
 **D5 生命周期与 exec 面同律 + 一条 shell 独有 idle 回收。** kill 只有三条显式路（`shell.close` / device revoke / daemon shutdown），断联不 kill。无人观看超 TTL 才回收，实现为既有 60s 任务里新增一次 `ShellRegistry::sweep_idle(ttl)`（切片 2 已提供该函数），配置项 `shell_idle_reap_secs`（缺省 600，0=关）与 `session_idle_unload_secs` 同纪律；**有观看者时 sweep 绝不动手**（切片 2 已测）。
 
-**D6 尺寸纪律：两边不许统一（口径 2026-11-26 修订：exec 面 80×24 → 180×24）。**
-exec 面的几何是**一处常量、三方共用**：`qaqh_pty::DEFAULT_COLS = 180` / `DEFAULT_ROWS = 24`
-（`qaqh-pty/src/lib.rs`，`SessionSpec::new` 的唯一默认值）。修订前两处字面量分头写死
-（`exec/pty_exec.rs:84` 不覆盖、`exec_session/manager.rs:318-319` 字面量——本 ADR 原记
-331-332，行号已随文件缩动漂移），现在 manager 也吃同一常量，字面量归零。
-为什么宽度必须跟着 `spec.cols` 走：模型侧 ConPTY 重排判据是"CUP 列参数 == 终端列数"，
-`ConptyReflower::new(spec.cols)`（`exec_session/manager.rs`）与
-`clean_pty_model_text(.., session_spec.cols)`（`exec/pty_exec.rs`）都是单源自 spec，
-所以改常量即同步；脱钩才会退回 `exec/truncate.rs` 取证记过的"first diff 恒在第 80 列"
-字符串损坏（那批取证钉死 80 的回归测试直接传参，不受口径变更影响）。
-
-为什么是 180：80 列下 unix 真 PTY 无重排器兜底，cargo/tsc/eslint 诊断框与长路径被程序
-自己折行；而 180 是**前端抽屉能整行装下的档位**——`--fs-tool-out: 11px` × 0.6 ≈ 6.6px/列
-⇒ 1188px，配 `.exec-drawer-panel` 上限 1560px 减去 300px 列表栏与 20px padding 正好放下，
-不需要横向滚动读日志。300 列需要 ≥2450px 窗口，且与 shell 面既有的 200 列封顶口径
-（`ShellTerminal.tsx` `MAX_COLS`）正面冲突；220 不是任何终端标准档（谱系 80/120/132/160/200），
-只是破封顶换 10% 宽度，两者一并否掉。
-
-新增的硬约束：**exec 的 UI 面拿到的是原样 ANSI**（`strip_ansi` 只发生在模型出口
-`result_from_core`），所以后端宽度一旦不再是 80，前端解析器网格就不能再自估——
-`ExecSessionView` 因此新增 `cols`/`rows`（`tty=false` 的 pipe 会话、Windows sbx-win 旁路、
-以及 schema ≤13 的存量行都是 `NULL`，消费方对 `NULL` 只能回落老口径 80×24，不得凭猜测
-resize）。DB 侧 schema 13 → 14 落 `exec_sessions.pty_cols/pty_rows` 两列，与会话同生死、
-`upsert` 的 DO UPDATE 不覆写（settle 重放带 NULL 会把出身擦掉）。
-shell 面照旧吃 UI 测量 + 活 resize，并**完全绕开** `ConptyReflower`/`clean_pty_model_text`。
+**D6 尺寸纪律：两边不许统一。** exec 面继续硬编码 80×24（实测三处：`qaqh-pty/src/lib.rs:77-78`、`exec/pty_exec.rs:84` 不覆盖、`exec_session/manager.rs:331-332` 字面量），因为模型侧 ConPTY 重排判据是"CUP 列参数 == 终端列数"，脱钩即退回 `exec/truncate.rs:131` 记过的"first diff 恒在第 80 列"字符串损坏。shell 面吃 UI 测量 + 活 resize，并**完全绕开** `ConptyReflower`/`clean_pty_model_text`。
 
 ## 落地切片与实测
 
