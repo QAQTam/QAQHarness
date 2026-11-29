@@ -162,7 +162,7 @@ mod tests {
 
     async fn wait_permission_card(owners: &OwnerDirectory) {
         wait_for(owners, |v| {
-            v["activity"] == "WaitingUser"
+            v["activity"] == "waiting_user"
                 && v["pending_interactions"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
@@ -236,7 +236,7 @@ mod tests {
         );
 
         // 4) 回合正常继续到下一轮(拿到 STOP 结尾),交互卡已解决。
-        assert_eq!(settled["activity"], "Idle");
+        assert_eq!(settled["activity"], "idle");
         assert!(
             settled["pending_interactions"]
                 .as_array()
@@ -297,7 +297,7 @@ mod tests {
         assert!(!delivered, "清扫后的拒绝应答应无处投递");
 
         let settled = wait_for(&owners, |v| {
-            v["turns"][0]["terminal"]["Cancelled"].is_object()
+            v["turns"][0]["terminal"]["cancelled"].is_object()
         })
         .await;
         // 事实层:只有"取消",没有"拒绝"的任何痕迹。

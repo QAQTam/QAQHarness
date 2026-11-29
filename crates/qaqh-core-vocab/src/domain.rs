@@ -19,6 +19,7 @@ use crate::tool_mode::ToolMode;
 /// 变体集合刻意与 V2 事实层同构（`Idle` / `Running` / `WaitingUser` / `Cancelling`）：
 /// 状态机没变，只是表达换成了二进制强类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivityState {
     /// 无回合在跑。
     #[default]
@@ -33,6 +34,7 @@ pub enum ActivityState {
 
 /// 回合终态（**终态一旦成立不可回退**；失败携带可诊断的错误码与文案）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnTerminal {
     /// 正常完成。
     Completed,
@@ -70,6 +72,7 @@ pub struct UsageInfo {
 /// 这与 V2 的 `ContentRef` 同精神但不共享类型——V3 的 blob 以 [`ContentHash`]
 /// 定址，天然内容寻址、天然去重。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ContentRef {
     /// 内联全文（小内容；上限由投影方按帧预算把关）。
     Inline { text: String },
@@ -85,6 +88,7 @@ pub enum ContentRef {
 
 /// 权限审批授予作用范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionGrantScope {
     /// 仅本次调用生效（单次凭证）。
     #[default]
@@ -97,6 +101,7 @@ pub enum PermissionGrantScope {
 
 /// 会话持久目标状态机（六态同构）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GoalStatus {
     /// 活跃中（允许自动续跑）。
     Active,
@@ -114,6 +119,7 @@ pub enum GoalStatus {
 
 /// 回合执行子阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnPhase {
     /// 执行中（流式产出或工具运行）。
     Running,
@@ -171,6 +177,7 @@ pub enum Wire {
 
 /// 端点凭据来源类别。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CredentialSource {
     /// 常规 BYOK API 密钥。
     #[default]
@@ -186,6 +193,7 @@ pub enum CredentialSource {
 
 /// 执行会话输出块来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExecOutputSource {
     /// 标准输出。
     Stdout,
@@ -195,6 +203,7 @@ pub enum ExecOutputSource {
 
 /// 交互（审批/Ask）结束状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InteractionEndStatus {
     /// 已处置（批准/拒绝/回答）。
     Resolved,
@@ -206,6 +215,7 @@ pub enum InteractionEndStatus {
 
 /// Hook 运行结果状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HookRunStatus {
     /// 执行成功且未拦截。
     Succeeded,
@@ -217,6 +227,7 @@ pub enum HookRunStatus {
 
 /// Provider 侧回合收尾原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderFinish {
     /// 正常收尾，内容完整。
     Stop,
@@ -232,6 +243,7 @@ pub enum ProviderFinish {
 
 /// 助手消息块类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AssistantBlockKind {
     /// 可见回答文本。
     Text,
@@ -241,6 +253,7 @@ pub enum AssistantBlockKind {
 
 /// 权限决策类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionDecisionKind {
     /// 单次批准。
     Approved,
@@ -256,6 +269,7 @@ pub enum PermissionDecisionKind {
 
 /// 时间线参与方类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActorKind {
     /// 人类用户。
     User,
@@ -269,6 +283,7 @@ pub enum ActorKind {
 
 /// 待处理输入的目的地。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InputPurpose {
     /// 立即触发一个回合。
     TriggerTurn,
@@ -278,6 +293,7 @@ pub enum InputPurpose {
 
 /// 输入类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InputKind {
     /// 普通文本输入。
     Text,
@@ -291,6 +307,7 @@ pub enum InputKind {
 
 /// 会话标题来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TitleSource {
     /// 自动生成。
     Auto,

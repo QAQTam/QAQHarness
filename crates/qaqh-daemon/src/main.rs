@@ -358,11 +358,11 @@ fn print_todos(snapshot: &qaqh_ringing_v3::TodoListSnapshot) {
         return;
     }
     for item in &snapshot.items {
-        let marker = match item.status.as_str() {
-            "in_progress" => "~",
-            "completed" => "x",
-            "cancelled" => "-",
-            _ => " ",
+        let marker = match item.status {
+            qaqh_core_vocab::TodoStatus::InProgress => "~",
+            qaqh_core_vocab::TodoStatus::Completed => "x",
+            qaqh_core_vocab::TodoStatus::Cancelled => "-",
+            qaqh_core_vocab::TodoStatus::Pending => " ",
         };
         println!("- [{marker}] {} {}", item.id, item.title);
         if let Some(evidence) = &item.evidence {

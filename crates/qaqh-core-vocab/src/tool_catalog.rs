@@ -46,6 +46,7 @@ impl JsonText {
 /// 刻意**不发明**第二套职责分类（"文件/网络/代理/…"）：那种分类在 V2 里不存在，
 /// 新造一套只会让同一件事有两个名字，UI 与权限判定迟早对不上。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolGroup {
     /// 无副作用读取。
     Read,
@@ -59,6 +60,7 @@ pub enum ToolGroup {
 
 /// 风险档位（与权限审批强度同源）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolRiskLevel {
     /// 只读。
     ReadOnly,
@@ -72,6 +74,7 @@ pub enum ToolRiskLevel {
 
 /// 并发档（批次调度输入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolConcurrency {
     /// 可与同批任意工具并行。
     Parallel,
@@ -103,6 +106,7 @@ pub struct ToolCapabilityConstraints {
 
 /// 工具来源（动态 MCP 必须有显式标识，前端才能分组与降级）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolOrigin {
     /// 内置工具。
     Builtin,
@@ -114,6 +118,7 @@ pub enum ToolOrigin {
 
 /// 可用性（Fail-Closed：没被明确标为可用，就是不可用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolAvailability {
     /// 本次会话可用。
     Available,
@@ -123,6 +128,7 @@ pub enum ToolAvailability {
 
 /// 不可用原因（全部来自真实存在的判定源，没有"其它"这种垃圾桶）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolUnavailableReason {
     /// 模型不具备工具调用能力（`ModelCapabilities::tool_calls == false`）：
     /// 整个工具面都不可用（协议面前提缺失，不是单个工具的问题）。

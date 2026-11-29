@@ -39,10 +39,10 @@
 | # | 清单项 | 日期 | 环境 | 证据 | 结论 |
 |---|---|---|---|---|---|
 | D1-1-1 | `activity_snapshot_is_event_driven_with_monotonic_seq` | 2026-11-29 | 后端 worktree @ `bf46a257` | 红→绿全绿：registry 级（真实 spawn 路径，cells 单权威/seq 单调/卸载无残留，旧实现 seq 恒 0 必红）+ session_loop 级 7 迁移全序列（Running/WaitingUser/Running/Idle/Running/Cancelling/Idle，旧实现无 WaitingUser/Cancelling 发射点必红）；`qaqh-agent-runtime --lib` 102 绿 + `qaqh-runtime --lib` 71 绿。诚实偏离：spec ≤10 行薄接线口径，session_loop.rs 实增 33 行（589→622，千行内），超出的 ~7 行为 cancel_turn 内联 EmitActivity 正确性修复（Cancelling 不得排在终态 Idle 之后），理由见提交 `bf46a257` | PASS |
-| D1-1-2 | `todo_item_view_single_shape_end_to_end` + `rg "struct TodoItemView" crates/` 仅 core-vocab 一处 | — | — | — | ⬜ |
-| D1-1-3 | `json_face_vocab_enums_are_snake_case` + core-vocab 零 `serde_json` | — | — | — | ⬜ |
-| D1-1-4 | `apply_patch_engine_scenarios` 全绿（015 归档） | — | — | — | ⬜ |
-| D1-1-5 | 子代理两处止血红→绿（handoff 保 `parent_session_id` + `unload_idle_sessions` 跳过非 Idle 子代） | — | — | — | ⬜ |
+| D1-1-2 | `todo_item_view_single_shape_end_to_end` + `rg "struct TodoItemView" crates/` 仅 core-vocab 一处 | 2026-11-29 | worktree @ `aef97d34` | rg 实测仅 `qaqh-core-vocab/src/domain.rs:344` 一处；v3_view 直通反证 + ringing-v3 postcard round_trip 绿；四处重复定义物理清剿 | PASS |
+| D1-1-3 | `json_face_vocab_enums_are_snake_case` + core-vocab 零 `serde_json` | 2026-11-29 | worktree（28 枚举 rename_all） | golden 表驱动 31 断言绿；`cargo tree -e normal,build -p qaqh-core-vocab` 恒零 serde_json（dev-deps 不入线缆树）。诚实留痕：JSON 面值变更为仓内同窗更新（V2 路由表已不存在于代码，全 JSON 消费面均在仓内）；SQLite 旧 PascalCase 行 Fail-Closed 拒绝——**联调前删本机旧库重跑**（ADR-0050 附录 A） | PASS |
+| D1-1-4 | `apply_patch_engine_scenarios` 全绿（015 归档） | 2026-11-29 | worktree | fixture 更名 + expected/ 置空 + runner 零改动（`fails` 命中既有 expects_error）；差异登记 README「QAQH Fail-Closed divergence」+ ADR-0050 附录 B（否决上游部分成功残留语义） | PASS |
+| D1-1-5 | 子代理三处止血红→绿（fork 保 `parent_session_id` + sealed 子会话跳过早熟 Completed 推送 + `unload_idle_sessions` 跳过在飞子代） | 2026-11-29 | worktree | `subagent_handoff_successor_stays_under_parent` / `sealed_child_completed_does_not_retrigger_parent`（含未封箱对照） / `unload_idle_parent_with_running_child_skips_unload`（含双侧闲置恢复对照）全绿。配套修复：registry 冷投影 fallback 名 lowercase（ULID 大写非法 segment，handoff 后继 spawn 当场失败）。旧实现三处必红 | PASS |
 | D1-1-6 | GPUI 消费 `tool.view`/`tool.failure` + `collect_blob_hashes` 补扫 | — | — | — | ⬜ |
 
 ## 四、D1-2 OS 级 OOM 免疫
