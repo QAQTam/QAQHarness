@@ -111,6 +111,50 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
     assert!(effects.is_empty(), "finishing 后完成型输入无效: {effects:?}");
 }
 
+/// 取消请求与 provider 完成的竞态：provider 在飞时 CancelTurn 只置位
+/// `cancel_requested` 并公告 Cancelling，不立即收口；随后 ProviderCompleted
+/// 到达——终态必须按 Cancelled 收口，绝不以 Completed 抢跑（终态真值错误
+/// + 以完成身份回传父会话双重病害）。旧实现先 match finish → Stop 走
+/// finish_completed，本用例必红。
+#[test]
+fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
+    let mut state = LoopState::new();
+    step(&mut state, LoopInput::SendInput(input("hi")));
+    let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
+    let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    let round = state.active_turn.as_ref().expect("active").round;
+
+    // 取消请求：仅置位 + 公告 Cancelling（在飞 provider 有产出可等）。
+    let effects = step(&mut state, LoopInput::CancelTurn { turn_id: Some(turn_id.clone()) });
+    assert!(
+        matches!(
+            &effects[0],
+            LoopEffect::EmitTurnPhase { phase: qaqh_core_vocab::TurnPhase::Cancelling, .. }
+        ),
+        "在飞取消只公告 Cancelling，不收口: {effects:?}"
+    );
+    assert!(
+        state.active_turn.as_ref().expect("active").cancel_requested,
+        "取消请求必须已置位"
+    );
+
+    // 竞态收口：provider 随后正常返回 Stop——必须按 Cancelled 终态收口。
+    let effects = step(&mut state, LoopInput::ProviderCompleted {
+        round,
+        finish: ProviderFinish::Stop,
+        usage: usage(10),
+        tool_uses: Vec::new(),
+    });
+    let LoopEffect::FinishTurn { terminal, .. } = &effects[0] else {
+        panic!("取消竞态必须立即出终态: {effects:?}");
+    };
+    assert!(
+        matches!(terminal, TurnTerminal::Cancelled { .. }),
+        "cancel_requested 后 provider Stop 不得以 Completed 抢跑: {terminal:?}"
+    );
+}
+
 /// spec §4.1-2：上下文压力折叠一次，二次仍压线判死（handoff_missing）。
 #[test]
 fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {

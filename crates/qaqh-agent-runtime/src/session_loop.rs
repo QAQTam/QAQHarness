@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use qaqh_core_vocab::{ActivityState, ToolMode, TurnId};
@@ -59,6 +59,9 @@ pub struct SessionLoop {
     pub(crate) last_occupancy: Mutex<Option<qaqh_types::ContextUsage>>,
     /// 最近一次回合活动的毫秒时钟(idle 卸载的判据)。
     last_activity_ms: AtomicU64,
+    /// 回合收口→排水衔接窗口:清掉 active_turn 到 ScheduleNextQueuedTurn/drain_next
+    /// 消费队首之前保持为 true,消除跨回合空窗假醒,同时不把空闲 QueueOnly 误判在飞。
+    pub(crate) draining: AtomicBool,
     /// ADR-0014:终态通知端口(registry 注入;未注入 = 不回传)。
     terminal_port: RwLock<Option<TurnTerminalPort>>,
     /// ADR-0038:生命周期 hooks(None = 无 hook 声明,零开销直通)。
@@ -95,6 +98,7 @@ impl SessionLoop {
             effects_tx,
             driver: Mutex::new(None),
             last_activity_ms: AtomicU64::new(unix_now_ms().max(0) as u64),
+            draining: AtomicBool::new(false),
             terminal_port: RwLock::new(None),
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
@@ -240,6 +244,12 @@ impl SessionLoop {
             || !self.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
     }
 
+    /// 当前是否有回合在飞(含驱动器收口→排水衔接窗口;空闲态显式 QueueOnly
+    /// 只入队不触发回合,不计入在飞)。
+    pub fn turn_inflight(&self) -> bool {
+        self.active_turn().is_some() || self.draining.load(Ordering::Acquire)
+    }
+
     /// 距最近一次回合活动(开回合/收尾)的秒数,idle 卸载判据。
     pub fn idle_secs(&self) -> u64 {
         let last = self.last_activity_ms.load(Ordering::Acquire) as i64;
@@ -271,6 +281,7 @@ impl SessionLoop {
     pub fn abandon(&self) {
         let effects = {
             let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.draining.store(false, Ordering::Release);
             loop_sm_step(&mut sm, LoopInput::Abandon)
         };
         // 同步可执行面:取消信号 + 交互槽清空(与 v4.9 abandon 同序)。
@@ -333,14 +344,18 @@ impl SessionLoop {
         }
         // 空闲开回合:同步步进状态机(PersistStartTurn 交给驱动器执行),
         // 取消 watch 与运行态槽先建——cancel_turn 在驱动器开工前必须可信号。
+        let effects = loop_sm_step(&mut sm, LoopInput::SendInput(queued));
+        drop(sm);
+        // 空闲态 QueueOnly 只入队不开回合:不分配悬空 TurnRuntime,也不刷新活动时钟。
+        if effects.is_empty() {
+            return Ok(());
+        }
         let trigger = if input.subagent_terminal.is_none() {
             crate::session_input::local_envelope_from(&input)
         } else {
             None
         };
-        let effects = loop_sm_step(&mut sm, LoopInput::SendInput(queued));
-        drop(sm);
-        let (runtime, _) = TurnRuntime::new(trigger);
+        let runtime = TurnRuntime::new(trigger);
         *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
         self.last_activity_ms
             .store(unix_now_ms().max(0) as u64, Ordering::Release);

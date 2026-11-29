@@ -611,6 +611,81 @@ fn default_spawn_name_skips_taken_siblings() {
     assert_eq!(second.name, "sub_3", "连续无名 spawn 不得复用同名路径");
 }
 
+/// `/morpheus` 命名空间下省略 `agent_name` 时应回退查询 `/morpheus` 并正确顺延，
+/// 不因 `/root` 越界拒绝而退回重名 `"sub"`。
+#[test]
+fn default_spawn_name_falls_back_to_morpheus_namespace() {
+    struct MorpheusHost {
+        children: Vec<ListedAgent>,
+    }
+    impl SubagentHost for MorpheusHost {
+        fn spawn_subagent(
+            &self,
+            request: SpawnSubagentRequest<'_>,
+        ) -> Result<SpawnedSubagent, String> {
+            Ok(SpawnedSubagent {
+                session_id: format!("child-{}", request.requested_name),
+                child_session_id: format!("child-{}", request.requested_name),
+                parent_agent_path: "/morpheus".to_string(),
+                child_agent_path: format!("/morpheus/{}", request.requested_name),
+            })
+        }
+        fn list_agents(
+            &self,
+            _caller_session_id: &str,
+            path_prefix: &str,
+        ) -> Result<Vec<ListedAgent>, String> {
+            if path_prefix == "/root" {
+                return Err("path prefix /root crosses agent namespaces from /morpheus".to_string());
+            }
+            assert_eq!(path_prefix, "/morpheus");
+            Ok(self.children.clone())
+        }
+        fn send_agent_message(
+            &self,
+            request: SendAgentMessageRequest<'_>,
+        ) -> Result<SentAgentMessage, String> {
+            Ok(SentAgentMessage {
+                message_id: "msg-m1".to_string(),
+                recipient: request.target.to_string(),
+                delivery: request.delivery,
+            })
+        }
+        fn wait_agent(&self, _: WaitAgentRequest<'_>) -> Result<WaitAgentOutcome, String> {
+            Err("stub".to_string())
+        }
+        fn interrupt_agent(
+            &self,
+            _: InterruptAgentRequest<'_>,
+        ) -> Result<InterruptedAgent, String> {
+            Err("stub".to_string())
+        }
+        fn send_ringing(&self, _: &str, _: qaqh_ringing::RingingCommand) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let host = Arc::new(MorpheusHost {
+        children: vec![
+            DeliverySpyHost::child_listing("morph-1", "/morpheus", None),
+            DeliverySpyHost::child_listing("child-sub", "/morpheus/sub", Some("/morpheus")),
+        ],
+    });
+    let tool = SpawnSubagentTool { host };
+    let out = tool
+        .execute(
+            &collab_ctx("morph-1"),
+            SpawnSubagentArgs {
+                task_description: "work".to_string(),
+                agent_name: None,
+                context: None,
+                mode: None,
+            },
+        )
+        .expect("spawn in morpheus");
+    assert_eq!(out.name, "sub_2");
+}
+
 /// 显式名字原样透传，不做去重——显式重名就是错误（spawn 侧拒绝）。
 #[test]
 fn explicit_spawn_name_passes_through_untouched() {

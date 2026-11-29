@@ -28,6 +28,9 @@ pub(crate) struct TurnRuntime {
     pub trigger: Option<crate::session_input::InterAgentEnvelope>,
     /// 回合取消信号(驱动器与 port 面共用)。
     pub cancel: watch::Sender<bool>,
+    /// 保活初始 receiver:防止 `provider_phase` 尚未 subscribe 前 `cancel.send(true)`
+    /// 因零接收者被 tokio::watch 静默丢弃。
+    _cancel_rx: watch::Receiver<bool>,
     /// 上一次 provider 结果(重发形态素材:B 路注入/A 路 seed)。
     pub last_outcome: Option<crate::provider_job::ProviderOutcome>,
     /// 下一次 CallProvider 是重发(重发形态分派 + 退避)。
@@ -44,28 +47,26 @@ pub(crate) struct TurnRuntime {
 }
 
 impl TurnRuntime {
-    pub(crate) fn new(trigger: Option<crate::session_input::InterAgentEnvelope>) -> (Self, watch::Receiver<bool>) {
+    pub(crate) fn new(trigger: Option<crate::session_input::InterAgentEnvelope>) -> Self {
         let (cancel, cancel_rx) = watch::channel(false);
-        (
-            Self {
-                messages: Vec::new(),
-                text_seed: None,
-                stop_hook_active: false,
-                steers: Vec::new(),
-                widget_contexts: Vec::new(),
-                attempt_no: 0,
-                side_usage: None,
-                trigger,
-                cancel,
-                last_outcome: None,
-                retry: None,
-                blocks: None,
-                incomplete_reason: None,
-                hook_context: Vec::new(),
-                pending_assistant: None,
-            },
-            cancel_rx,
-        )
+        Self {
+            messages: Vec::new(),
+            text_seed: None,
+            stop_hook_active: false,
+            steers: Vec::new(),
+            widget_contexts: Vec::new(),
+            attempt_no: 0,
+            side_usage: None,
+            trigger,
+            cancel,
+            _cancel_rx: cancel_rx,
+            last_outcome: None,
+            retry: None,
+            blocks: None,
+            incomplete_reason: None,
+            hook_context: Vec::new(),
+            pending_assistant: None,
+        }
     }
 }
 
@@ -160,28 +161,8 @@ async fn execute_effects(loop_: &Arc<SessionLoop>, effects: Vec<LoopEffect>) {
             LoopEffect::ScheduleNextQueuedTurn => {
                 // 队首输入直接开新回合(不经 send_input:已在队内,续接即
                 // 处理)。运行态槽在驱动器侧补建;新效果续入本队列。
-                if let Some(mut queued) = loop_.pop_queued_input() {
-                    // 排水即回合边界:队首在此成为下一回合。QueueOnly 只相对
-                    // 「运行中回合」有意义(边界合流);出队时边界已到,升格为
-                    // 触发开回合——弹回队列会让它永远沉睡,还阻塞队内后继
-                    // 输入(2026-11-29 排查结论)。
-                    if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
-                        queued.purpose = qaqh_ringing_v3::InputPurpose::TriggerTurn;
-                    }
-                    if loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
-                        let trigger = if queued.subagent_terminal.is_none() {
-                            queued.inter_agent.clone()
-                        } else {
-                            None
-                        };
-                        let (runtime, _) = TurnRuntime::new(trigger);
-                        *loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
-                    }
-                    loop_.touch_activity();
-                    let effects = loop_.step_sm(LoopInput::SendInput(queued));
-                    for effect in effects {
-                        queue.push_back(effect);
-                    }
+                for effect in start_next_queued_turn(loop_) {
+                    queue.push_back(effect);
                 }
             }
         }
@@ -216,8 +197,7 @@ async fn persist_start_turn(
     {
         let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if runtime.is_none() {
-            let (slot, _) = TurnRuntime::new(None);
-            *runtime = Some(slot);
+            *runtime = Some(TurnRuntime::new(None));
         }
     }
     let pending = {
@@ -511,11 +491,13 @@ async fn finish_turn_phase(
         other => other,
     };
     sink.finish_turn(turn_id, terminal, merged).await;
-    loop_
-        .sm
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clear_active(turn_id);
+    {
+        let mut sm = loop_.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !sm.queued_inputs.is_empty() {
+            loop_.draining.store(true, std::sync::atomic::Ordering::Release);
+        }
+        sm.clear_active(turn_id);
+    }
     *loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     loop_.touch_activity();
 }
@@ -540,20 +522,26 @@ async fn fail_turn_driver(loop_: &Arc<SessionLoop>, turn_id: &TurnId, code: &str
 
 /// 开回合持久化失败:撤销活动槽 + 清运行态(无终态事实)。
 fn abort_pending_start(loop_: &Arc<SessionLoop>, _turn_id: &TurnId) {
-    loop_
-        .sm
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .abort_pending_start();
+    {
+        let mut sm = loop_.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !sm.queued_inputs.is_empty() {
+            loop_.draining.store(true, std::sync::atomic::Ordering::Release);
+        }
+        sm.abort_pending_start();
+    }
     *loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-/// 排水:队首输入直接开新回合(与 v4.9 finish_active 同构)。
-async fn drain_next(loop_: &Arc<SessionLoop>) {
+/// 排水出队首条输入并升格启动下一回合(ScheduleNextQueuedTurn 与 drain_next 共用)。
+fn start_next_queued_turn(loop_: &Arc<SessionLoop>) -> Vec<LoopEffect> {
     let Some(mut queued) = loop_.pop_queued_input() else {
-        return;
+        loop_.draining.store(false, std::sync::atomic::Ordering::Release);
+        return Vec::new();
     };
-    // 排水即回合边界:QueueOnly 出队时升格为触发(同 ScheduleNextQueuedTurn)。
+    // 排水即回合边界:队首在此成为下一回合。QueueOnly 只相对
+    // 「运行中回合」有意义(边界合流);出队时边界已到,升格为
+    // 触发开回合——弹回队列会让它永远沉睡,还阻塞队内后继
+    // 输入(2026-11-29 排查结论)。
     if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
         queued.purpose = qaqh_ringing_v3::InputPurpose::TriggerTurn;
     }
@@ -563,11 +551,20 @@ async fn drain_next(loop_: &Arc<SessionLoop>) {
         } else {
             None
         };
-        let (runtime, _) = TurnRuntime::new(trigger);
+        let runtime = TurnRuntime::new(trigger);
         *loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
     }
     loop_.touch_activity();
     let effects = loop_.step_sm(LoopInput::SendInput(queued));
-    execute_effects(loop_, effects).await;
+    loop_.draining.store(false, std::sync::atomic::Ordering::Release);
+    effects
+}
+
+/// 排水:队首输入直接开新回合(与 v4.9 finish_active 同构)。
+async fn drain_next(loop_: &Arc<SessionLoop>) {
+    let effects = start_next_queued_turn(loop_);
+    if !effects.is_empty() {
+        execute_effects(loop_, effects).await;
+    }
 }
 

@@ -28,7 +28,10 @@ fn isolated_service() -> (tempfile::TempDir, QaqhService) {
         dsaccount: OnceLock::new(),
     };
     let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
-    let trusted_folders = Arc::new(qaqh_workspace::TrustedFolderStore::load_default());
+    let trusted_folders = {
+        let _guard = crate::test_env::ENV_LOCK.blocking_lock();
+        Arc::new(qaqh_workspace::TrustedFolderStore::load_default())
+    };
     let directory = Arc::new(crate::actors::RootDirectory::new(
         owners,
         Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
