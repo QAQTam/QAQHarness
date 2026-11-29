@@ -7,13 +7,13 @@
 //! - [`InteractionPort`](crate::ports::InteractionPort) 的会话内实现落在本
 //!   类型上,工具执行器经 trait 视图调用。
 
-use qaqh_core_vocab::{InteractionId, ToolCallId, TurnId};
+use qaqh_core_vocab::{ActivityState, InteractionId, ToolCallId, TurnId};
 use qaqh_ringing_v3::PermissionRequestView;
 use qaqh_ringing_v3::InteractionResolution;
 use qaqh_session::db::DbError;
 use tokio::sync::{oneshot, watch};
 
-use crate::ports::{AskReply, BoxFuture, InteractionPort, PermissionAnswer};
+use crate::ports::{AskReply, BoxFuture, InteractionPort, PermissionAnswer, SessionSink};
 use crate::session_loop::SessionLoop;
 use crate::tool_dispatch::{settle_cancelled, settle_failed, settle_finished_text};
 
@@ -76,14 +76,32 @@ impl SessionLoop {
         interaction_id: InteractionId,
         call_id: ToolCallId,
     ) {
-        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        sm.enter_awaiting_interaction(interaction_id, call_id);
+        let turn_id = {
+            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            sm.enter_awaiting_interaction(interaction_id, call_id);
+            sm.active_turn.as_ref().map(|active| active.turn_id.clone())
+        };
+        // D1-1 §2.3:交互等待(ask 卡 / 权限审批)同步进活动快照。
+        self.emit_activity(ActivityState::WaitingUser, turn_id.as_ref());
     }
 
     /// 状态机阶段助手:交互收口,回到工具批次执行态。
     pub(crate) fn exit_awaiting_phase(&self) {
-        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        sm.exit_awaiting_interaction();
+        let (turn_id, resumed) = {
+            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            sm.exit_awaiting_interaction();
+            // D1-1 §2.3:取消竞态下不回发 Running(Cancelling 已由 reducer 发射,
+            // 终态 Idle 由 finish_turn 承接);正常恢复才发 Running。
+            let cancel_requested = sm
+                .active_turn
+                .as_ref()
+                .is_some_and(|active| active.cancel_requested);
+            let turn_id = sm.active_turn.as_ref().map(|active| active.turn_id.clone());
+            (turn_id, !cancel_requested)
+        };
+        if resumed {
+            self.emit_activity(ActivityState::Running, turn_id.as_ref());
+        }
     }
 
     /// 权限交互:登记 oneshot、升起交互、等待应答。Ok(None) = 回合取消。
