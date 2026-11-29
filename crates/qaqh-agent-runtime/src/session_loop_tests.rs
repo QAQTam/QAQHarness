@@ -2501,18 +2501,24 @@ mod handoff_tests {
             "[完整度] seal 全文 = {seal_text:?} / 首个 ToolCallUpdated seq = {tool_declared_seq:?}"
         );
 
-        // 替换语义的终值必须等于上游完整回答，不能停在半句等 seal 事后补。
+        // V3 增量语义下，所有 AnswerDelta 拼接终值必须逐字等于上游完整回答
+        // （既不得停在半句等 seal 事后补，也不得发送累计全文导致重复叠加）。
+        let assembled_answer: String = answer_deltas.iter().map(|(_, t)| *t).collect();
         assert_eq!(
-            answer_deltas.last().map(|(_, t)| *t),
-            Some(expected.as_str()),
-            "AnswerDelta 终值停在半句 → 前端先显示半句、工具卡片插队、完整文本事后才补"
+            assembled_answer,
+            expected,
+            "AnswerDelta 拼接终值不等于完整回答（丢尾或累计重复）"
         );
         if let Some(seq) = tool_declared_seq {
-            assert!(
-                answer_deltas
-                    .iter()
-                    .any(|(s, t)| *t == expected && *s < seq),
-                "完整回答帧必须先于工具声明（seq {seq}）到达出站口"
+            let before_tool: String = answer_deltas
+                .iter()
+                .filter(|(s, _)| *s < seq)
+                .map(|(_, t)| *t)
+                .collect();
+            assert_eq!(
+                before_tool,
+                expected,
+                "完整回答的所有增量帧必须先于工具声明（seq {seq}）到达出站口"
             );
         }
 

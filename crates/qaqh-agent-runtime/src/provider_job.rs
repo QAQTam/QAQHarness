@@ -455,4 +455,121 @@ mod tests {
             "换体重发后旧标记作废，未闭合的正文不得抢发"
         );
     }
+
+    /// 红→绿反证（2026-11-29 录屏 O(n²) 流式复读根因）：
+    /// V3 `AnswerDelta` / `ReasoningDelta` / `ToolArgumentsDelta` 均为纯增量契约
+    /// （`v3_server/bus.rs` 合帧与 `qaqh-gpui` 均做 `push_str` 追加）。
+    /// 多次发布同一 block/call 时，收到的所有增量帧拼接后必须逐字等于最终全文，
+    /// 绝不允许发送累计全文导致 `我是` → `我是我是运行在...` 反复叠加。
+    #[tokio::test]
+    async fn streaming_deltas_are_true_increments_across_answer_reasoning_and_tool_args() {
+        use std::sync::Arc;
+        use qaqh_ringing_v3::SessionEvent;
+        use crate::progress::{AttemptBlocks, ProgressBlockKind, ProgressStream};
+        use crate::provider_display::{
+            flush_tool_input_tails, publish_text_if_grown, publish_tool_input,
+        };
+        use crate::provider_port::OwnerSink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owners = Arc::new(
+            qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+                .expect("open owners db"),
+        );
+        let session_id = "SES-DELTA-INC";
+        owners
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::sessions::create_session(
+                    conn,
+                    &qaqh_session::db::sessions::NewSession {
+                        session_id: session_id.to_string(),
+                        parent_session_id: None,
+                        title: "delta increment".to_string(),
+                        title_source: Some("user".to_string()),
+                        cwd: None,
+                        model: None,
+                        tool_mode: None,
+                        model_selection: None,
+                        custom_tools: None,
+                        frozen_annotation: None,
+                        ephemeral: false,
+                    },
+                )
+            })
+            .expect("create session row");
+        let owner = owners.get_or_create(session_id);
+        let mut attach = owner.attach_after(None);
+
+        let display = ProgressStream {
+            sink: Arc::new(OwnerSink::new(Arc::clone(&owner))),
+            blocks: AttemptBlocks::new("turn-inc", "test-model"),
+        };
+
+        // 1) 正文与思考：多帧累计成长（含多字节中文字符）
+        let mut answer = String::new();
+        let mut pub_answer = 0usize;
+        for chunk in ["我是", "运行在你工作区里的", "编程代理。"] {
+            answer.push_str(chunk);
+            assert!(publish_text_if_grown(
+                &display,
+                ProgressBlockKind::Answer,
+                &answer,
+                &mut pub_answer,
+            ));
+        }
+        // 未成长时不重复发帧
+        assert!(!publish_text_if_grown(
+            &display,
+            ProgressBlockKind::Answer,
+            &answer,
+            &mut pub_answer,
+        ));
+
+        let mut reasoning = String::new();
+        let mut pub_reasoning = 0usize;
+        for chunk in ["先分析", "问题根因"] {
+            reasoning.push_str(chunk);
+            assert!(publish_text_if_grown(
+                &display,
+                ProgressBlockKind::Reasoning,
+                &reasoning,
+                &mut pub_reasoning,
+            ));
+        }
+
+        // 2) 工具参数：JSON 增量 + 途中 rebind + 流末补尾
+        let mut tool_args = std::collections::HashMap::new();
+        let mut json_stream = ToolInputStream::new("call_inc_1".to_string(), false);
+        json_stream.rebind("edit".to_string());
+        json_stream.push_fragment(r#"{"file_path":"a.rs","#);
+        publish_tool_input(&display, &mut json_stream);
+        // 若 provider 途中触发 rebind，已发布前缀不得重发
+        json_stream.rebind("edit".to_string());
+        json_stream.push_fragment(r#""old_string":"x","new_string":"y"}"#);
+        let _ = json_stream.mark_complete();
+        tool_args.insert(0usize, json_stream);
+        flush_tool_input_tails(&Some(display.clone()), &mut tool_args);
+
+        owner.flush().await.expect("flush owner");
+
+        let mut reassembled_answer = String::new();
+        let mut reassembled_reasoning = String::new();
+        let mut reassembled_args = String::new();
+        while let Ok(frame) = attach.receiver.try_recv() {
+            match frame.event {
+                SessionEvent::AnswerDelta { text, .. } => reassembled_answer.push_str(&text),
+                SessionEvent::ReasoningDelta { text, .. } => reassembled_reasoning.push_str(&text),
+                SessionEvent::ToolArgumentsDelta { delta, .. } => reassembled_args.push_str(&delta),
+                _ => {}
+            }
+        }
+
+        assert_eq!(reassembled_answer, "我是运行在你工作区里的编程代理。");
+        assert_eq!(reassembled_reasoning, "先分析问题根因");
+        assert_eq!(
+            reassembled_args,
+            r#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#
+        );
+    }
 }

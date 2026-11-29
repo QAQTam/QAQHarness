@@ -2,8 +2,10 @@
 //!
 //! Fragments here are display only. They never become facts, never authorize a
 //! tool and never feed the model context: the durable truth is still the sealed
-//! response and tool result. Updates carry the cumulative value for one stable
-//! identity, so a dropped frame self-heals and a duplicate is idempotent.
+//! response and tool result. Text/args payloads carry true incremental deltas
+//! aligned with RingingV3 (`AnswerDelta` / `ReasoningDelta` / `ToolArgumentsDelta`),
+//! while metadata snapshots (`lines_*`, `target_files`, `args_complete`) carry
+//! the latest estimate.
 
 use std::sync::Arc;
 
@@ -14,7 +16,7 @@ pub enum ProgressBlockKind {
     Answer,
 }
 
-/// One cumulative assistant block update.
+/// One incremental assistant block delta.
 pub struct AssistantProgress<'a> {
     pub turn_id: &'a str,
     pub block_id: &'a str,
@@ -23,7 +25,7 @@ pub struct AssistantProgress<'a> {
     pub text: &'a str,
 }
 
-/// One cumulative tool-argument update.
+/// One incremental tool-argument delta (with latest cumulative metadata estimates).
 pub struct ToolInputProgress<'a> {
     pub turn_id: &'a str,
     pub call_id: &'a str,
