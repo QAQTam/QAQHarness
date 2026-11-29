@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod manager;
 mod tool;
+mod types;
 
 pub use manager::{
     ExecManagerError, ExecManagerErrorKind, ExecSessionManager, ExecSessionPoll,

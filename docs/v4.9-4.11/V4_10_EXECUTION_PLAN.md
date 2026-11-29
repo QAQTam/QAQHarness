@@ -110,3 +110,18 @@
   - [specs/v4.10/P5-2-session-loop-effect-sm.spec.md](specs/v4.10/P5-2-session-loop-effect-sm.spec.md)
   - [specs/v4.10/P5-3-per-root-actor-and-trusted-store.spec.md](specs/v4.10/P5-3-per-root-actor-and-trusted-store.spec.md)
   - [specs/v4.10/P5-4-demolish-contract-and-projection.spec.md](specs/v4.10/P5-4-demolish-contract-and-projection.spec.md)
+
+---
+
+## 六、实施进度（按实回写，2026-11-29 收官）
+
+| 切片 | 状态 | 提交 |
+|---|---|---|
+| P5-0 | ✅ 完成 | `82b00a71` |
+| P5-1 | ✅ 完成 | `cdb6f748` |
+| P5-2 | ✅ 完成 | `c6591092` |
+| P5-3 | ✅ 完成 | `4286ff84` |
+| P5-4 | ✅ 完成 | `87765994` + 审计整改收官提交（worktree `../qaqh-wt-v4.10`，分支 `refactor/v4.10-kernel-pure-v3`） |
+
+- 收官验收与审计整改：修复 `qaqh-core-vocab/src/domain.rs` 注释触发 `v3-ci.yml` 静态门禁的问题、接通 `ToolExecResult.failure` 经 `tool_execute`/`tool_settlement` 直达 `ToolCallView.failure`（附红→绿反证 `execute_preserves_v2_failure_card_from_tool_execute`）、拆出 `exec_session/types.rs` 与 `execution_audit.rs` 实现超千行文件净减、清理编译警告并递增 workspace 版本至 `4.10.0`。
+- `v4.10 → v4.11` 交接要点（GPUI/TS 对齐清单）见 ADR-0050「未验范围」：`PROTOCOL_REV` 同步、`ToolCallView`/`ToolOutputPayload` 换型后的 TS 导出重生成、`EmitActivity` 接通、`TodoItemView` 双形状收敛、vocab 枚举 JSON 面 snake_case 遗漏清单。

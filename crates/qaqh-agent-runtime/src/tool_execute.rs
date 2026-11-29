@@ -7,7 +7,7 @@ use qaqh_session::owner::ToolSettlement;
 use crate::tool_job::{PreparedCall, ToolExecOutput, ToolFailure, ToolRequest, WorkspaceToolPort};
 use crate::tool_settlement::{
     cancelled_settlement, code_delta_of, diff_of, effect_infos, exec_error_terminal,
-    failed_settlement, outcome_status_and_failure, run_metrics, v3_view,
+    failed_settlement, failure_view, outcome_status_and_failure, run_metrics, v3_view,
 };
 
 impl WorkspaceToolPort {
@@ -183,7 +183,12 @@ impl WorkspaceToolPort {
         let contract_outcome = exec_result.outcome.clone();
         if let Some(outcome) = &contract_outcome {
             let metrics = run_metrics(&run);
-            let (status, failure) = outcome_status_and_failure(outcome);
+            let (status, outcome_failure) = outcome_status_and_failure(outcome);
+            let failure = exec_result
+                .failure
+                .clone()
+                .map(failure_view)
+                .or(outcome_failure);
             self.lifecycle.finished(
                 run,
                 ToolSettlement {

@@ -19,7 +19,7 @@ use qaqh_session::db::DbError;
 use qaqh_types::Message;
 use tokio::sync::watch;
 
-use crate::loop_sm::{DeclaredToolUse, LoopInput, SettledToolOutcome};
+use crate::loop_sm::{DeclaredToolUse, SettledToolOutcome};
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
 use crate::session_persist::InterruptReason;
@@ -204,14 +204,10 @@ pub trait SessionSink: Send + Sync {
     fn emit_activity(&self, state: qaqh_core_vocab::ActivityState, turn_id: Option<&TurnId>);
 }
 
-/// 驱动器消息：同步控制面预扣的效果 / 异步完成回灌 / hook 门控输入。
+/// 驱动器消息：同步控制面预扣的效果。
 pub(crate) enum DriverMsg {
     /// 控制面已步进状态机，效果待执行。
     Effects(Vec<crate::loop_sm::LoopEffect>),
-    /// 异步完成回灌（provider/批次/交互）。
-    Input(Box<LoopInput>),
-    /// 关停驱动任务（abandon 语义已由 Effects 侧完成）。
-    Shutdown,
 }
 
 // ── 回合循环公共类型(session_loop 门面路径经 re-export 保持兼容) ───────────

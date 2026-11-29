@@ -231,14 +231,6 @@ fn on_provider_failed(
     finish_failed(state, turn, code, &message)
 }
 
-/// 取消旗标读取(独立 borrow 作用域)。
-fn active_is_cancel_requested(state: &LoopState) -> bool {
-    state
-        .active_turn
-        .as_ref()
-        .is_some_and(|active| active.cancel_requested)
-}
-
 fn on_tool_batch_settled(state: &mut LoopState, _round: u32, handed_off: bool) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {
         return Vec::new();

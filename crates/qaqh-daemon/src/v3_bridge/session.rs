@@ -9,8 +9,7 @@ use qaqh_core_vocab::ContentRef;
 use qaqh_types::execution_contract::SessionContentRef as StoredContentRef;
 use qaqh_ringing_v3::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
-    SessionResponse, SkillsCatalogView, TodoItemView, TodoListSnapshot, ToolCatalogRequest,
-    ToolCatalogResponse,
+    SessionResponse, SkillsCatalogView, ToolCatalogRequest, ToolCatalogResponse,
 };
 
 use super::{RealBackend, bad_request, internal};

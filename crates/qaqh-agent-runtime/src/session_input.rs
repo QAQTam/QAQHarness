@@ -163,29 +163,6 @@ fn subagent_terminal_view(input: &ConversationSendMessage) -> Option<SubagentTer
     })
 }
 
-/// 旧命令层上传图(base64) → 内容寻址 `ImageRefView`:字节外置落盘,块只带
-/// 引用。外置失败 = 该图不入块(记 error 留痕,不静默)。
-pub(crate) fn externalize_images(input: &ConversationSendMessage) -> Vec<ImageRefView> {
-    let mut refs = Vec::with_capacity(input.images.len());
-    for image in &input.images {
-        match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
-            Ok(sha256) => {
-                if let Ok(hash) = qaqh_core_vocab::ContentHash::from_hex(&sha256) {
-                    refs.push(ImageRefView {
-                        hash,
-                        len: image.data.len() as u64,
-                        mime_type: image.mime_type.clone(),
-                    });
-                } else {
-                    log::error!("[loop] input image hash invalid: {sha256}");
-                }
-            }
-            Err(error) => log::error!("[loop] input image externalize failed: {error}"),
-        }
-    }
-    refs
-}
-
 /// 命令层输入 → 状态机纯数据输入（控制面 send_input / 驱动器排水共用）。
 pub(crate) fn queued_turn_input_from(
     input: &ConversationSendMessage,
@@ -266,7 +243,7 @@ pub(crate) fn owner_input_block(turn_id: &TurnId, input: &QueuedTurnInput) -> Bl
 /// 上传图的纯数据投影(命令层 ImageBlock 的字段访问映射;不在本 crate
 /// 引回旧契约类型路径)。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InputImage {
+pub struct InputImage {
     pub data: String,
     pub mime_type: String,
 }

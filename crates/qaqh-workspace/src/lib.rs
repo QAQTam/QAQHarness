@@ -20,6 +20,7 @@ pub mod authorization;
 pub mod compact_anchors;
 pub use qaqh_file_tools::edit;
 pub mod execution;
+mod execution_audit;
 pub use qaqh_file_tools::file_glob;
 pub use qaqh_file_tools::file_mutate;
 pub use qaqh_file_tools::file_query;
