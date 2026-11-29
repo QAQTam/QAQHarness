@@ -244,12 +244,6 @@ pub struct WaitAgentTarget {
     pub outcome: Option<AgentOutcome>,
 }
 
-impl WaitAgentOutput {
-    fn summary_text(&self) -> String {
-        self.message.clone()
-    }
-}
-
 pub struct WaitAgentTool {
     pub host: Arc<dyn SubagentHost>,
 }

@@ -102,7 +102,7 @@
 | 未验项 | 关闭说明 | 去向 |
 |---|---|---|
 | GPUI `ToolArtifactView`/`ToolFailureView` 渲染交互 | 消费面已实施（timeline 17 变体 + 失败卡直投） | 关闭于 D1-1-6；真窗口交互 → W-01..W-06（如实登记） |
-| TS 导出目录重生成 | **未执行**（`cargo test --features ts` 未跑，本收官窗口无 TS 消费面变更验证需求） | 保持登记，去向 v4.12 反腐清场首项 |
+| TS 导出目录重生成 | 随 V2 金标准化石退役关闭：`docs/api-surface/`（`v4.0`/`v4.1`/`v4.2`，1,902 文件 / 8.2 MiB）已由 ADR-0054 `P6-0` 物理删除，全仓 0 活跃消费端，重生成待办失去客体 | 关闭于 ADR-0054 `P6-0`（v4.12） |
 | `EmitActivity` no-op 透传 | 已接通（cells 单权威 + seq 单调 + cancel 路径发射） | 关闭于 D1-1-1 |
 | `TodoItemView` 双形状分歧 | 四合一单形状收敛（core-vocab 唯一权威） | 关闭于 D1-1-2 |
 | 枚举 snake_case 遗漏清单 | 28 枚举 golden 表驱动收敛 | 关闭于 D1-1-3 |

@@ -69,21 +69,6 @@ pub struct ApplyPatchOutput {
     pub touched: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_id: Option<String>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub(crate) model_text: String,
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub(crate) first_path: Option<String>,
-    /// 展示面 unified diff（逐文件拼接的裸 unified 文本）。
-    ///
-    /// 与 `WriteOutput.diff` / `edit` 的 diff 同一出口：只供 timeline 与前端
-    /// diff 抽屉消费，绝不进入模型投影。此前这里是死 `None`，于是
-    /// `TimelineToolDisplay.diff` 永远缺席——交付卡片「修改结果」与审查抽屉
-    /// 只剩 `lines_added/removed` 指纹，diff 区只能是空态。
-    #[serde(skip)]
-    #[schemars(skip)]
-    diff: Option<String>,
 }
 
 pub struct ApplyPatchTool {
@@ -136,11 +121,6 @@ impl ApplyPatchTool {
         let mut deletions = 0usize;
         // 逐文件行差与终态合计同一次计算、同一口径（盘上真 diff）。旧写法拿
         // `patch_stats` 从补丁文本反推第二套数字，那个数与引擎真正写出的内容可以不等。
-        // 展示面：把每个 delta 的 unified diff 拼成一段**裸** unified 文本
-        // （`--- `/`+++ `/`@@`，不带 `diff --git` 头——与 `file_shared::unified_diff`
-        // 同源，前端 `parseUnifiedDiff` 正是按这个形状切文件边界）。
-        // 一次补丁可命中多个文件，抽屉按文件过滤要靠这段里的全部文件段。
-        let mut diff_text = String::new();
         for delta in &outcome.deltas {
             let operation = if delta.old.is_none() {
                 "add"
@@ -160,16 +140,6 @@ impl ApplyPatchTool {
             };
             insertions += added;
             deletions += removed;
-            // 统一 LF 视图再算 diff：盘上 CRLF 文件不该让整段变成「全删全加」。
-            let (before, _) =
-                crate::file_shared::normalize_newlines(delta.old.as_deref().unwrap_or(""));
-            let (after, _) =
-                crate::file_shared::normalize_newlines(delta.new.as_deref().unwrap_or(""));
-            let piece = crate::file_shared::unified_diff(&before, &after, &delta.path);
-            if !piece.trim().is_empty() {
-                diff_text.push_str(piece.trim_end());
-                diff_text.push('\n');
-            }
             // 账本同步：引擎直接写盘，touched 文件的最新内容登记进 file_state，
             // 否则后续 edit 盲定位防漂移会误报。
             if !dry_run {
@@ -203,36 +173,8 @@ impl ApplyPatchTool {
         } else {
             Vec::new()
         };
-        let first_path = outcome.deltas.first().map(|delta| delta.path.clone());
-
-        let mut model_text = if dry_run {
-            format!(
-                "[DRY RUN] apply_patch — patch parses: {files} file(s), +{insertions} -{deletions}; engine pre-checked every hunk against current file contents (a real apply may still differ)\n"
-            )
-        } else {
-            // Codex-compatible model-facing receipt. The structured fields below
-            // remain the UI/statistics source; this text is what the model sees.
-            let mut text = String::from("Success. Updated the following files:\n");
-            for path in &outcome.affected.added {
-                text.push_str(&format!("A {path}\n"));
-            }
-            for path in &outcome.affected.modified {
-                text.push_str(&format!("M {path}\n"));
-            }
-            for path in &outcome.affected.deleted {
-                text.push_str(&format!("D {path}\n"));
-            }
-            for warn in &outcome.ambiguity_warnings {
-                text.push_str(&format!("WARNING: {warn}\n"));
-            }
-            text
-        };
         let pending_id = if dry_run {
-            let pending_id = crate::pending::store("apply_patch", &json!({"input": patch}));
-            model_text.push_str(&format!(
-                "\npending_id={pending_id} — confirm with confirm_apply {{\"pending_id\":\"{pending_id}\",\"action\":\"apply\"}}"
-            ));
-            Some(pending_id)
+            Some(crate::pending::store("apply_patch", &json!({"input": patch})))
         } else {
             None
         };
@@ -251,9 +193,6 @@ impl ApplyPatchTool {
             overwritten,
             touched,
             pending_id,
-            model_text,
-            first_path,
-            diff: (!diff_text.trim().is_empty()).then(|| diff_text.trim_end().to_string()),
         })
     }
 }
@@ -306,11 +245,6 @@ fn error_code_and_hint(error: &EngineError) -> (&'static str, String) {
     }
 }
 
-/// 工具描述。**必须**保留「重复上下文取首个命中」的警示：匹配器按首命中应用
-/// （并在出现多处匹配时附带告警），上下文不够时提醒模型用额外行或 `@@ <context line>` 锚定。
-pub(crate) const DESCRIPTION: &str = "Apply a Codex-format patch ('*** Begin Patch' ... '*** End Patch'; '*** Update File:' [optional '*** Move to:'] / '*** Add File:' / '*** Delete File:', optional '*** End of File'; lines prefixed ' '/'+'/'-'). \
-     Put paths in headers (use absolute paths outside workspace). Atomic pre-check (zero writes on no_match). Matching takes the FIRST hit; disambiguate with extra context or '@@ <context line>'. dry_run previews.";
-
 /// Compatibility entry retained for existing in-process tests.
 ///
 /// Production registration uses [`ApplyPatchTool`] directly; this bridge keeps
@@ -330,8 +264,13 @@ pub(super) fn exec_apply_patch_in_ws(
         serde_json::from_value(args.clone()).expect("apply_patch args decode");
     crate::support::test_wire::wire_of_with_diff(
         || ApplyPatchTool { files: files.clone() }.execute(&ctx, typed),
-        |out| out.model_text.clone(),
-        |out| out.diff.clone(),
+        |out| {
+            format!(
+                "{} file(s): +{} -{}; added {:?}, modified {:?}, deleted {:?}",
+                out.files, out.insertions, out.deletions, out.added, out.modified, out.deleted
+            )
+        },
+        |_| None,
     )
 }
 
@@ -664,8 +603,8 @@ mod tests {
 
 
     #[test]
-    fn success_receipt_matches_codex_shape() {
-        let (_dir, workspace) = repo_with_commit(&[]);
+    fn created_file_is_reported_in_the_affected_sets() {
+        let (dir, workspace) = repo_with_commit(&[]);
         let patch = "*** Begin Patch\n*** Add File: codex-receipt.txt\n+hello\n*** End Patch\n";
         let result = exec_apply_patch_in_ws(
             &crate::FileRuntime::default(),
@@ -673,18 +612,21 @@ mod tests {
             &serde_json::json!({"patch": patch}),
         );
         assert!(result.is_success(), "{}", result.model_text());
-        assert!(
-            result
-                .model_text()
-                .starts_with("Success. Updated the following files:\nA codex-receipt.txt\n"),
-            "model-facing receipt must match Codex: {}",
-            result.model_text()
+        assert_eq!(result.output["files"], serde_json::json!(1));
+        assert_eq!(result.output["insertions"], serde_json::json!(1));
+        assert_eq!(
+            result.output["added"],
+            serde_json::json!(["codex-receipt.txt"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("codex-receipt.txt")).unwrap(),
+            "hello\n"
         );
     }
 
     #[test]
-    fn display_diff_lists_every_file_of_a_multi_file_patch() {
-        let (_dir, workspace) =
+    fn multi_file_patch_reports_and_applies_every_file() {
+        let (dir, workspace) =
             repo_with_commit(&[("a.txt", "line1\nline2\nline3\n"), ("c.txt", "gone\n")]);
         let patch = "\
 *** Begin Patch
@@ -699,45 +641,41 @@ mod tests {
 ";
         let result = apply_result_in(&workspace, patch, false);
         assert!(result.is_success(), "{}", result.model_text());
-        let diff = result
-            .payload.diff
-            .clone()
-            .expect("apply_patch 必须下发 display.diff");
-        assert!(
-            !diff.contains("diff --git"),
-            "交付给前端的必须是裸 unified（不带 git 头）: {diff}"
+        assert_eq!(
+            result.output["added"],
+            serde_json::json!(["b.txt"]),
+            "got: {}",
+            result.output
         );
-        for path in ["a.txt", "b.txt", "c.txt"] {
-            assert!(
-                diff.contains(&format!("--- a/{path}")),
-                "{path} 缺旧侧头: {diff}"
-            );
-            assert!(
-                diff.contains(&format!("+++ b/{path}")),
-                "{path} 缺新侧头: {diff}"
-            );
-        }
-        assert!(diff.contains("+LINE2"), "改动的加行必须在: {diff}");
-        assert!(diff.contains("+fresh"), "新增文件的内容必须在: {diff}");
-        assert!(diff.contains("-gone"), "删除文件的旧行必须在: {diff}");
-        // 新建用 `-0,0`、删除用 `+0,0` 表达（前端据此判 added/deleted 徽标）。
-        assert!(diff.contains("-0,0"), "新增文件必须用 @@ -0,0 表达: {diff}");
-        assert!(diff.contains("+0,0"), "删除文件必须用 @@ +0,0 表达: {diff}");
-        let hunks = diff.lines().filter(|line| line.starts_with("@@ ")).count();
-        assert_eq!(hunks, 3, "每个文件段各一个 hunk: {diff}");
+        assert_eq!(result.output["modified"], serde_json::json!(["a.txt"]));
+        assert_eq!(result.output["deleted"], serde_json::json!(["c.txt"]));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "line1\nLINE2\nline3\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+            "fresh\n"
+        );
+        assert!(
+            !dir.path().join("c.txt").exists(),
+            "delete must remove c.txt"
+        );
     }
 
-    /// dry_run 预览也要有 diff：`confirm_apply` 之前用户看的就是这一屏。
+    /// dry_run 预览必须零落盘，并回带可确认的 `pending_id`。
     #[test]
-    fn dry_run_preview_carries_the_diff() {
+    fn dry_run_preview_writes_nothing_and_returns_a_pending_id() {
         let (dir, workspace) = repo_with_commit(&[("a.txt", "line1\nline2\n")]);
         let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-line2\n+LINE2\n*** End Patch\n";
         let result = apply_result_in(&workspace, patch, true);
         assert!(result.is_success(), "{}", result.model_text());
-        let diff = result.payload.diff.clone().expect("dry_run 也要下发 display.payload.diff");
         assert!(
-            diff.contains("-line2") && diff.contains("+LINE2"),
-            "got: {diff}"
+            result.output["pending_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "dry_run must expose a pending_id: {}",
+            result.output
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
@@ -746,17 +684,17 @@ mod tests {
         );
     }
 
-    /// CRLF 文件不许因为换行符差异把整段渲染成「全删全加」。
+    /// LF 视图匹配不得破坏盘上原有 CRLF 行尾。
     #[test]
-    fn display_diff_compares_on_the_lf_view() {
-        let (_dir, workspace) = repo_with_commit(&[("w.txt", "line1\r\nline2\r\nline3\r\n")]);
+    fn crlf_file_keeps_its_line_endings_and_only_the_edited_line_changes() {
+        let (dir, workspace) = repo_with_commit(&[("w.txt", "line1\r\nline2\r\nline3\r\n")]);
         let patch = "*** Begin Patch\n*** Update File: w.txt\n@@\n-line2\n+LINE2\n*** End Patch\n";
         let result = apply_result_in(&workspace, patch, false);
         assert!(result.is_success(), "{}", result.model_text());
-        let diff = result.payload.diff.clone().expect("display.payload.diff");
-        assert!(
-            !diff.contains("-line1") && !diff.contains("+line1"),
-            "未改动的行不该出现在 diff 里: {diff}"
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("w.txt")).unwrap(),
+            "line1\r\nLINE2\r\nline3\r\n",
+            "只有被编辑的那一行变化，行尾保持 CRLF"
         );
     }
 

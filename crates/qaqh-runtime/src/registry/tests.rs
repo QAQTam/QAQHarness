@@ -1102,7 +1102,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     use crate::ringing::views::SessionActivityState;
 
     install_stderr_logger();
-    let dir = tempfile::tempdir().expect("tempdir");
+    let _dir = tempfile::tempdir().expect("tempdir");
     let _env_guard = crate::test_env::ENV_LOCK.lock().await;
     let service = crate::test_env::isolated_service(&_env_guard);
     // 配置门:权威配置 + 可解析选择(与 cancelled_child 同律;ENV_LOCK 串行,
@@ -1273,7 +1273,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
 #[tokio::test]
 async fn subagent_handoff_successor_stays_under_parent() {
     install_stderr_logger();
-    let dir = tempfile::tempdir().expect("tempdir");
+    let _dir = tempfile::tempdir().expect("tempdir");
     let _env_guard = crate::test_env::ENV_LOCK.lock().await;
     let service = crate::test_env::isolated_service(&_env_guard);
     // fork 的 ensure_loaded 走真实 spawn：默认模型选择必须可解析。

@@ -3,7 +3,6 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::error::{QaqhError, QaqhResult};
 pub(crate) use crate::agent_catalog::AgentMetadata;
 use qaqh_core_vocab::AgentPath;
 use qaqh_subagent::{ListedAgent, ListedAgentResidency, ListedAgentStatus};
@@ -409,22 +408,6 @@ impl AgentRegistry {
             }
         }
         None
-    }
-
-    /// 树感知装载：目标属于本树 → 直接 get_or_spawn；跨树（handoff 后继
-    /// 是新根）→ 经目录投递 EnsureLoaded 到目标树的 Actor，绝不把别的树
-    /// 的会话 spawn 进本注册表。
-    pub(crate) fn ensure_loaded_in_tree(&mut self, session_id: &str) -> QaqhResult<()> {
-        if self.owns_tree_of(session_id) {
-            return self.get_or_spawn(session_id);
-        }
-        let directory = self
-            .directory
-            .get()
-            .ok_or_else(|| QaqhError::message("cross-tree load requires the root directory"))?;
-        directory
-            .ensure_loaded(session_id)
-            .map_err(QaqhError::message)
     }
 
     /// ADR-0014：注入终态回传路由（service init 调用一次）。
