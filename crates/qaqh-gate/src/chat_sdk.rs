@@ -911,7 +911,7 @@ mod tests {
         let tool = |id: &str, img: bool| {
             let mut content = vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
-                result: qaqh_types::ToolResult::ok("ran"),
+                result: qaqh_types::ToolOutputPayload::ok("ran"),
             }];
             if img {
                 content.push(ContentBlock::image("image/png", "Zm9v"));
@@ -962,7 +962,7 @@ mod tests {
                 vec![
                     ContentBlock::ToolResult {
                         tool_use_id: id.into(),
-                        result: qaqh_types::ToolResult::ok("image attached"),
+                        result: qaqh_types::ToolOutputPayload::ok("image attached"),
                     },
                     ContentBlock::ImageRef {
                         sha256: sha.clone(),

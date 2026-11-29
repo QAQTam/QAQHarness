@@ -54,11 +54,7 @@ impl PairingTable {
 
     pub fn issue(&mut self, scope: Scope, device_name: String, platform: String) -> String {
         self.purge();
-        let token = format!(
-            "{}{}",
-            qaqh_ringing_contract::ulid::generate_ulid(),
-            qaqh_ringing_contract::ulid::generate_ulid()
-        );
+        let token = format!("{}{}", device_registry::new_ulid(), device_registry::new_ulid());
         let digest = device_registry::token_digest(&token);
         self.grants.insert(
             digest,

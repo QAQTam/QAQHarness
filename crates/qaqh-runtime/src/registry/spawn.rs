@@ -25,7 +25,7 @@ pub(crate) fn session_cwd(
     let owned = session_id.to_string();
     owners
         .db()
-        .read_blocking(move |conn| qaqh_session::db::store::session_row(conn, &owned))
+        .read_blocking(move |conn| qaqh_session::db::sessions::session_row(conn, &owned))
         .ok()
         .flatten()
         .and_then(|row| row.cwd)
@@ -121,7 +121,7 @@ impl AgentRegistry {
             .map_err(QaqhError::message)?;
         self.agent_catalog
             .register_root_with_alias(
-                SessionId::new(session_id.to_string()),
+                session_id.to_string(),
                 Some(session_id),
                 created_at_ms,
             )
@@ -133,7 +133,7 @@ impl AgentRegistry {
         if !self
             .owners
             .db()
-            .read_blocking(move |conn| qaqh_session::db::store::session_exists(conn, &owned))
+            .read_blocking(move |conn| qaqh_session::db::sessions::session_exists(conn, &owned))
             .map_err(QaqhError::message)?
         {
             return Err(QaqhError::not_found(format!(
@@ -239,16 +239,19 @@ impl AgentRegistry {
         let parent_row_selection = self
             .owners
             .db()
-            .read_blocking(move |conn| qaqh_session::db::store::session_row(conn, &parent_id))
+            .read_blocking(move |conn| qaqh_session::db::sessions::session_row(conn, &parent_id))
             .map_err(QaqhError::message)?
             .ok_or_else(|| QaqhError::not_found("subagent parent session not found"))?
             .model_selection;
         // 显式指定的 selection 优先；否则子会话行继承父会话行的选择。
+        // v4.10 P5-1:业务行 model_selection 改存 vocab 类型,落库前统一升格为
+        // `SettingOverride::Use`(显式绑定)。
         let child_selection = options
             .selection
             .cloned()
+            .map(crate::session_meta::model_selection_to_vocab)
             .or(parent_row_selection)
-            .map(|value| qaqh_types::SettingValue::Use { value });
+            .map(qaqh_core_vocab::SettingOverride::Use);
         // 业务权威先行:子会话行落 SQLite(血缘 = 父会话, cwd 一并落库)。
         self.owners
             .ensure_session(session_id, Some(parent_session_id), options.ephemeral)
@@ -271,10 +274,10 @@ impl AgentRegistry {
             .write_blocking({
                 let owned = session_id.to_string();
                 move |conn| {
-                    qaqh_session::db::store::update_session_columns(
+                    qaqh_session::db::sessions::update_session_columns(
                         conn,
                         &owned,
-                        &qaqh_session::db::store::SessionColumnPatch {
+                        &qaqh_session::db::sessions::SessionColumnPatch {
                             title: None,
                             title_source: None,
                             cwd: Some(cwd),
@@ -302,7 +305,7 @@ impl AgentRegistry {
                 .owners
                 .db()
                 .write_blocking(move |conn| {
-                    qaqh_session::db::store::fork_session_prefix(conn, &parent, &child)
+                    qaqh_session::db::fork::fork_session_prefix(conn, &parent, &child)
                 })
                 .map_err(|error| format!("fork seed for {session_id}: {error}"))?;
             log::info!("[subagent] fork seeded {seeded} completed turn(s) into {session_id}");
@@ -313,11 +316,11 @@ impl AgentRegistry {
             session_id,
             parent_session_id,
             identity,
-            SessionId::new(session_id.to_string()),
+            session_id.to_string(),
             options.ephemeral,
         )?;
         Ok(SpawnedSubagentInfo {
-            child_session_id: SessionId::new(session_id.to_string()),
+            child_session_id: session_id.to_string(),
             parent_agent_path: parent.agent_path,
             child_agent_path: child_path,
         })
@@ -328,7 +331,7 @@ impl AgentRegistry {
         session_id: &str,
         parent_session: &str,
         identity: Option<(AgentMetadata, AgentPath)>,
-        child_session_id: SessionId,
+        child_session_id: String,
         ephemeral: bool,
     ) -> QaqhResult<()> {
         if self.instances.contains_key(session_id) {
@@ -464,7 +467,7 @@ impl AgentRegistry {
             .read_blocking({
                 let root = root_session_id.clone();
                 move |conn| {
-                    Ok::<_, qaqh_session::db::DbError>(qaqh_session::db::store::session_team_mode(
+                    Ok::<_, qaqh_session::db::DbError>(qaqh_session::db::sessions::session_team_mode(
                         &conn, &root,
                     ))
                 }
@@ -473,6 +476,9 @@ impl AgentRegistry {
         if is_child {
             input.sandbox = qaqh_agent_runtime::session_agent::assembly::subagent_sandbox();
         }
+        // v4.10 P5-3：显式信任目录库随 SpawnInput 进装配（快照喂 policy，
+        // 持久 scope 批准经它落盘——进程级 static 全局已删）。
+        input.trusted_store = Some(Arc::clone(&self.trusted_folders));
         // v4.9：v2 权威面按同一画像注入（与 registrars 词表逐条对应）。
         let extra_v2_tools = hosts.v2_tools(is_child, team_mode);
         input.extra_v2_tools = extra_v2_tools;
@@ -613,20 +619,20 @@ mod tests {
             _s: &str,
             _o: &str,
             _b: Option<u64>,
-        ) -> Result<qaqh_ringing_contract::state::GoalView, String> {
+        ) -> Result<qaqh_subagent::goal::GoalView, String> {
             Err("stub".into())
         }
         fn update_goal_status(
             &self,
             _s: &str,
-            _st: qaqh_ringing_contract::state::GoalStatus,
-        ) -> Result<qaqh_ringing_contract::state::GoalView, String> {
+            _st: qaqh_core_vocab::GoalStatus,
+        ) -> Result<qaqh_subagent::goal::GoalView, String> {
             Err("stub".into())
         }
         fn get_goal(
             &self,
             _s: &str,
-        ) -> Result<Option<qaqh_ringing_contract::state::GoalView>, String> {
+        ) -> Result<Option<qaqh_subagent::goal::GoalView>, String> {
             Ok(None)
         }
     }

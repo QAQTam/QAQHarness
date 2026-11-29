@@ -8,7 +8,8 @@
 
 use qaqh_ringing::{SessionSettingsPatch, ToolsSettingPatch};
 use qaqh_runtime::{QaqhError, QaqhService};
-use qaqh_session::db::store;
+use qaqh_session::db::sessions as store;
+use qaqh_session::db::turns;
 
 static SERVICE: std::sync::OnceLock<QaqhService> = std::sync::OnceLock::new();
 
@@ -99,7 +100,7 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
         .owners()
         .db()
         .write_blocking(move |conn| {
-            store::start_turn(conn, "TURN-1", session_id, Some("IN-1"))
+            turns::start_turn(conn, "TURN-1", session_id, Some("IN-1"))
                 .map_err(qaqh_session::db::DbError::from)
         })
         .expect("start_turn succeeds");

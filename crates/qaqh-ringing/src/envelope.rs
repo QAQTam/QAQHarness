@@ -1,7 +1,7 @@
 //! Ringing envelope：命令 ack 与命令状态。
 //!
 //! The session event stream is defined by `SessionEventFrame` in
-//! `qaqh-ringing-contract`; this module only owns command acknowledgements and status.
+//! the command directory in `crate::command_values`; this module only owns command acknowledgements and status.
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]

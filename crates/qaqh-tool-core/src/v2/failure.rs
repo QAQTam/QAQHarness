@@ -258,3 +258,78 @@ pub fn project_model_failure(failure: &ToolFailure) -> ModelToolFailure {
         recovery_hint: failure.recovery_hint.clone(),
     }
 }
+
+// ── P5-0 冻结：V3 前端面脱敏错误卡（v4.10 spec §1.3）──
+
+/// V3 前端面脱敏错误卡（与 `qaqh-ringing-v3::stream::ToolFailureView` 同型，
+/// 供下游逐字段直填线缆 DTO；物理无 `internal_cause_chain`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct V3ToolFailure {
+    /// 失败阶段（稳定 snake_case，如 `policy`）。
+    pub stage: String,
+    /// 稳定机器码。
+    pub code: String,
+    /// 是否值得重试。
+    pub retryable: bool,
+    /// 脱敏摘要（由 `ErrorDetail` 生成，物理排除内部原因链）。
+    pub summary: String,
+    /// 面向恢复的提示。
+    pub recovery_hint: Option<String>,
+}
+
+/// `ErrorStage` → 稳定 snake_case（显式枚举映射，不依赖 `Debug` 的派生稳定性）。
+fn stage_code(stage: ErrorStage) -> &'static str {
+    match stage {
+        ErrorStage::Registry => "registry",
+        ErrorStage::Policy => "policy",
+        ErrorStage::ArgsDecode => "args_decode",
+        ErrorStage::Permission => "permission",
+        ErrorStage::Sandbox => "sandbox",
+        ErrorStage::Scheduler => "scheduler",
+        ErrorStage::Execution => "execution",
+        ErrorStage::Timeout => "timeout",
+        ErrorStage::Cancelled => "cancelled",
+        ErrorStage::Transport => "transport",
+    }
+}
+
+/// `ErrorDetail` → 脱敏摘要文本。明细载荷本就是模型面安全内容
+/// （`project_model_failure` 同源），内部原因链在类型上不可达。
+fn detail_summary(detail: &ErrorDetail) -> String {
+    match detail {
+        ErrorDetail::FieldViolation { field, reason } => {
+            format!("field violation `{field}`: {reason}")
+        }
+        ErrorDetail::TextMismatch { path, reason } => {
+            format!("text anchor mismatch at {path}: {reason}")
+        }
+        ErrorDetail::PathOutsideWorkspace { path } => format!("path outside workspace: {path}"),
+        ErrorDetail::SandboxBlocked { reason } => format!("sandbox blocked: {reason}"),
+        ErrorDetail::PolicyDenied { reason } => format!("denied by permission policy: {reason}"),
+        ErrorDetail::ProcessExited { exit_code } => format!("process exited with code {exit_code}"),
+        ErrorDetail::SkippedAfterFailure { cause_call_id } => {
+            format!("skipped after failure of call {cause_call_id}")
+        }
+        ErrorDetail::McpFault {
+            server,
+            tool,
+            kind,
+        } => format!("mcp fault at {server}/{tool}: {kind:?}"),
+        ErrorDetail::BlobStoreFault { reason } => format!("blob store fault: {reason}"),
+        ErrorDetail::ResourceMissing { path } => format!("resource missing: {path}"),
+        ErrorDetail::IoFault { reason } => format!("io fault: {reason}"),
+    }
+}
+
+/// V3 前端面投影（纯函数）：从模型面 [`ModelToolFailure`] 生成脱敏摘要，
+/// **物理排除** `internal_cause_chain`（仅审计面可见）。
+pub fn project_v3_failure(failure: &ToolFailure) -> V3ToolFailure {
+    let model = project_model_failure(failure);
+    V3ToolFailure {
+        stage: stage_code(model.stage).to_owned(),
+        code: model.code.as_str().to_owned(),
+        retryable: model.retryable,
+        summary: detail_summary(&model.detail),
+        recovery_hint: model.recovery_hint,
+    }
+}

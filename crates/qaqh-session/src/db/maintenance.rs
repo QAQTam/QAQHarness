@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, Transaction};
 
-use super::{DbError, store};
+use super::DbError;
 
 /// WAL 高水位上限(修复单 §二.3.1):16 MiB。
 pub const WAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
@@ -118,9 +118,9 @@ pub(crate) fn checkpoint_after_delete(conn: &mut Connection, session_id: &str) {
 }
 
 /// 撤回前收集被删行引用的 BLOB 候选(修复单 §二.2.2):被撤回合的
-/// `tool_calls.output_ref` / `tool_calls.diff_ref` 与被撤回合的
-/// `exec_sessions.output_content_id`,经 [`store::bare_content_id`] 归一为
-/// 裸 64-hex 并去重。**必须在删除三表之前调用**(删除后引用就查不到了)。
+/// `tool_calls.output_content_id`(schema 20 起 diff 无外置列)与被撤回合的
+/// `exec_sessions.output_content_id`,经 [`super::contents::bare_content_id`]
+/// 归一为裸 64-hex 并去重。**必须在删除三表之前调用**(删除后引用就查不到)。
 pub(crate) fn collect_dangling_candidates(
     tx: &Transaction<'_>,
     session_id: &str,
@@ -130,22 +130,16 @@ pub(crate) fn collect_dangling_candidates(
     let mut candidates: HashSet<String> = HashSet::new();
     {
         let mut stmt = tx.prepare(&format!(
-            "SELECT output_ref, diff_ref FROM tool_calls
+            "SELECT output_content_id FROM tool_calls
              WHERE session_id = ?1 AND turn_id IN {doomed}"
         ))?;
-        let rows = stmt.query_map(rusqlite::params![session_id, target_seq], |row| {
-            Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, Option<String>>(1)?,
-            ))
-        })?;
+        let rows =
+            stmt.query_map(rusqlite::params![session_id, target_seq], |row| {
+                row.get::<_, Option<String>>(0)
+            })?;
         for row in rows {
-            let (output_ref, diff_ref) = row?;
-            if let Some(reference) = output_ref {
-                candidates.insert(store::bare_content_id(&reference).to_string());
-            }
-            if let Some(reference) = diff_ref {
-                candidates.insert(store::bare_content_id(&reference).to_string());
+            if let Some(reference) = row? {
+                candidates.insert(super::contents::bare_content_id(&reference).to_string());
             }
         }
     }
@@ -159,7 +153,7 @@ pub(crate) fn collect_dangling_candidates(
         })?;
         for row in rows {
             if let Some(reference) = row? {
-                candidates.insert(store::bare_content_id(&reference).to_string());
+                candidates.insert(super::contents::bare_content_id(&reference).to_string());
             }
         }
     }
@@ -168,7 +162,7 @@ pub(crate) fn collect_dangling_candidates(
 
 /// 撤回删除 `tool_calls` / `exec_sessions` / `blocks` / `turns` 之后、同事务内
 /// 清理孤儿 BLOB(修复单 §二.2.2):候选集合内、且**不再被**该会话剩余
-/// `tool_calls.output_ref` / `tool_calls.diff_ref` / `exec_sessions.output_content_id`
+/// `tool_calls.output_content_id` / `exec_sessions.output_content_id`
 /// 或保留回合 `blocks.payload_json`(如用户上传附件)引用的行才删除——
 /// 保留回合与被撤回合共用的同一 `content_id` 绝不误删。
 /// 返回删除的行数。
@@ -189,7 +183,7 @@ pub(crate) fn delete_orphan_session_contents(
                  AND NOT EXISTS (
                      SELECT 1 FROM tool_calls tc
                      WHERE tc.session_id = ?1
-                       AND ({out} = ?2 OR {diff} = ?2)
+                       AND {out} = ?2
                  )
                  AND NOT EXISTS (
                      SELECT 1 FROM exec_sessions es
@@ -199,8 +193,7 @@ pub(crate) fn delete_orphan_session_contents(
                      SELECT 1 FROM blocks b
                      WHERE b.session_id = ?1 AND instr(b.payload_json, ?2) > 0
                  )",
-                out = BARE_REF.replace("{col}", "tc.output_ref"),
-                diff = BARE_REF.replace("{col}", "tc.diff_ref"),
+                out = BARE_REF.replace("{col}", "tc.output_content_id"),
                 content = BARE_REF.replace("{col}", "es.output_content_id"),
             ),
             rusqlite::params![session_id, content_id],
@@ -247,7 +240,7 @@ mod tests {
         owners
             .db()
             .write_blocking(move |conn| {
-                store::put_session_content(
+                crate::db::contents::put_session_content(
                     conn,
                     "SES-BIG",
                     &"a".repeat(64),

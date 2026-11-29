@@ -328,7 +328,7 @@ fn read_image_file(
 
 /// Compatibility entry retained for existing in-process tests.
 #[cfg(test)]
-pub(super) fn handle_read_image(args: serde_json::Value) -> crate::ToolResult {
+pub(super) fn handle_read_image(args: serde_json::Value) -> crate::support::test_wire::TestToolResult {
     let call_ctx = crate::file_mutate::test_tool_context("read-image-compat", Duration::from_secs(30));
     let typed: ReadImageArgs =
         serde_json::from_value(args).expect("read_image args decode");
@@ -485,7 +485,7 @@ mod tests {
     fn conflicting_sources_fail_before_registry_lookup() {
         let result = handle_read_image(json!({"image_index":0,"path":"image.png"}));
         assert!(!result.is_success());
-        let text = serde_json::to_string(&result).unwrap();
+        let text = serde_json::to_string(&result.payload).unwrap();
         assert!(text.contains("exactly one"), "{text}");
         assert!(!text.contains("not found in session"), "{text}");
     }

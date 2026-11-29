@@ -5,27 +5,66 @@
 //! - 负责 `seal_response` / `seal_partial` / `seal_assistant_blocks` 与
 //!   `persist_completed` / `persist_cancelled` / `persist_failed` 全部落库收口;
 //! - 当 `owner.finish_turn` 落库失败时,经 `owner.emit_turn_persist_failed`
-//!   向前端事件流广播 `TurnEnded(Failed)` + `ActivityChanged(Idle)`,防止 UI 挂死;
+//!   向前端事件流广播 `TurnFinished(Failed)` + `ActivityChanged(Idle)`,防止 UI 挂死;
 //! - 本模块**严禁越权调用 `notify_terminal`**,只返回 [`TurnTerminalResolution`]
 //!   交由调用方单点触发一次 `notify_terminal` (消除双重触发)。
+//!
+//! v4.10 P5-1:回合终态由 vocab [`TurnTerminal`] 强类型表达
+//! (Completed / Failed{code,message} / Cancelled{code} / Interrupted{code}),
+//! 不再有 status 字符串与 `TurnOutcome` 中转;时间线块全部是 V3 [`BlockView`]。
 
-use qaqh_hooks::HookEventName;
-use qaqh_ringing_contract::fact::{
-    AssistantBlockKind, BlockId, ContentValue, InterruptReason, ToolCallId, TurnError, TurnId,
-    TurnTerminal,
+use qaqh_core_vocab::{
+    AssistantBlockKind, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal, UsageInfo,
 };
-use qaqh_ringing_contract::state::{TimelineEntry, TurnOutcome};
-use qaqh_ringing_contract::ulid::generate_ulid;
+use qaqh_hooks::HookEventName;
+use qaqh_ringing_v3::{BlockKind, BlockView};
 use qaqh_session::db::DbError;
 use qaqh_session::owner::SessionOwner;
-use qaqh_types::{ContentBlock, Message, UsageInfo};
+use qaqh_types::{ContentBlock, Message};
 
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
-use crate::session_loop::tool_result_message;
+use crate::session_input::tool_result_message;
 
 /// 持久化失败统一错误码(修复单 §二.1.2 / §二.1.4)。
 pub(crate) const RESPONSE_PERSIST_FAILED: &str = "response_persist_failed";
+
+/// 中断原因(v4.10 P5-1 本地词表,自旧 ringing-contract fact 下放;
+/// `Interrupted` 终态的 `code` 由此映射)。当前调用面只产生 `Crash`;
+/// 其余变体保留为完整词表,供后续中断路径接入。
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub enum InterruptReason {
+    Crash,
+    Restart,
+    CancelBeforeSeal,
+    UnknownFact,
+}
+
+impl InterruptReason {
+    /// 稳定 snake_case 机器码(`Interrupted{code}` 的载荷)。
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Crash => "crash",
+            Self::Restart => "restart",
+            Self::CancelBeforeSeal => "cancel_before_seal",
+            Self::UnknownFact => "unknown_fact",
+        }
+    }
+}
+
+/// 回合级用量(`qaqh_types` 网关口径) → vocab 用量(V3 wire 口径)。
+/// 缓存命中只在上游真实上报过缓存字段时携带;推理 token 未报告/为零都不造数。
+pub(crate) fn usage_to_vocab(usage: &qaqh_types::UsageInfo) -> UsageInfo {
+    UsageInfo {
+        input_tokens: u64::from(usage.prompt_tokens),
+        output_tokens: u64::from(usage.completion_tokens),
+        cached_input_tokens: (usage.cache_usage_reported == Some(true))
+            .then(|| u64::from(usage.prompt_cache_hit_tokens)),
+        reasoning_tokens: (usage.reasoning_tokens > 0)
+            .then(|| u64::from(usage.reasoning_tokens)),
+    }
+}
 
 /// 持久化收口结果:交由 `SessionLoop` 单点观测 stop hook 与触发一次 `notify_terminal`。
 pub(crate) struct TurnTerminalResolution {
@@ -89,12 +128,12 @@ pub(crate) async fn seal_response(
         outcome,
         reasoning,
         answer,
-        outcome.opaque_items.clone(),
+        outcome.usage.as_ref().map(usage_to_vocab),
     )
     .await
 }
 
-/// 中断路径的 seal:只保留已流出文本,无 opaque 锚点。
+/// 中断路径的 seal:只保留已流出文本,无用量。
 pub(crate) async fn seal_partial(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -108,15 +147,14 @@ pub(crate) async fn seal_partial(
         outcome,
         outcome.partial_reasoning.clone().unwrap_or_default(),
         outcome.partial_text.clone().unwrap_or_default(),
-        Vec::new(),
+        None,
     )
     .await
 }
 
 /// 两条 seal 的共同落库体(任务1 消重)。纯工具调用轮 answer 恒空:空文本且
-/// 无 opaque 锚点时不 seal,否则每个工具轮都落库并广播一个空 assistant 块
-/// (UI 冒空气泡,快照 bootstrap 也原样携带)。opaque 是 Responses 回放锚点,
-/// 非空必须照常落库。
+/// 无模型标注时不 seal,否则每个工具轮都落库并广播一个空 assistant 块
+/// (UI 冒空气泡,快照 bootstrap 也原样携带)。
 async fn seal_assistant_blocks(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -124,65 +162,91 @@ async fn seal_assistant_blocks(
     outcome: &ProviderOutcome,
     reasoning: String,
     answer: String,
-    opaque: Vec<serde_json::Value>,
+    usage: Option<UsageInfo>,
 ) -> Result<(), DbError> {
     if !reasoning.is_empty() {
         owner
-            .append_block(TimelineEntry::AssistantBlock {
-                block_id: BlockId::new(blocks.reasoning_block_id.clone()),
-                turn_id: turn.clone(),
-                ord: 0,
-                block_kind: AssistantBlockKind::Reasoning,
-                content: ContentValue::Inline { text: reasoning },
-                model: blocks.model.clone(),
-                usage: None,
-                generated_ms: None,
-                opaque: vec![],
-            })
+            .append_block(assistant_block(
+                blocks.reasoning_block_id.clone(),
+                turn.clone(),
+                AssistantBlockKind::Reasoning,
+                reasoning,
+                blocks.model.clone(),
+                None,
+                None,
+            ))
             .await?;
     }
-    if !answer.is_empty() || !opaque.is_empty() {
+    if !answer.is_empty() {
         owner
-            .append_block(TimelineEntry::AssistantBlock {
-                block_id: BlockId::new(blocks.answer_block_id.clone()),
-                turn_id: turn.clone(),
-                ord: 0,
-                block_kind: AssistantBlockKind::Answer,
-                content: ContentValue::Inline { text: answer },
-                model: blocks.model.clone(),
-                usage: outcome.usage.clone(),
-                generated_ms: outcome.generated_ms,
-                opaque,
-            })
+            .append_block(assistant_block(
+                blocks.answer_block_id.clone(),
+                turn.clone(),
+                AssistantBlockKind::Text,
+                answer,
+                blocks.model.clone(),
+                usage,
+                outcome.generated_ms,
+            ))
             .await?;
     }
     Ok(())
 }
 
-fn finished_outcome(
-    terminal: TurnTerminal,
+/// 助手块构造单点:V3 `BlockView` 的必填字段一次给齐,`ord=0` 由 owner 落库回填。
+fn assistant_block(
+    block_id: String,
+    turn_id: TurnId,
+    kind: AssistantBlockKind,
+    text: String,
+    model: String,
     usage: Option<UsageInfo>,
-    error: Option<TurnError>,
-) -> TurnOutcome {
-    TurnOutcome::Finished {
-        terminal,
+    generated_ms: Option<u64>,
+) -> BlockView {
+    let kind = match kind {
+        AssistantBlockKind::Reasoning => BlockKind::Reasoning,
+        AssistantBlockKind::Text => BlockKind::Answer,
+    };
+    BlockView {
+        block_id: BlockId::new(block_id).expect("block id is kernel-generated ulid text"),
+        turn_id: Some(turn_id),
+        ord: 0,
+        kind,
+        content: ContentRef::Inline { text },
+        tool_call_id: None,
+        created_at_ms: now_ms_u64(),
+        actor: None,
+        purpose: None,
+        model: Some(model),
         usage,
-        error,
+        generated_ms,
+        images: Vec::new(),
+        attachments: Vec::new(),
+        inter_agent: None,
+        subagent_terminal: None,
     }
 }
 
+fn now_ms_u64() -> u64 {
+    qaqh_session::db::util::now_ms().max(0) as u64
+}
+
 /// 统一回合终态落库与 Fail-Closed 内存广播:
-/// 落库失败时响亮记日志、强制向前端事件流广播 `TurnEnded(Failed)` + `Idle`,
+/// 落库失败时响亮记日志、强制向前端事件流广播 `TurnFinished(Failed)` + `Idle`,
 /// 并合并原失败原因与持久化失败提示供上层单次上报 `terminal_port`。
+/// 用量一律是 vocab 口径（驱动器在回灌输入前经 `usage_to_vocab` 换算）。
 async fn persist_turn_or_emit_failure(
     owner: &SessionOwner,
     turn: &TurnId,
-    status: &'static str,
-    outcome: TurnOutcome,
+    terminal: TurnTerminal,
     usage: Option<UsageInfo>,
     original_failure: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    if let Err(error) = owner.finish_turn(turn.as_ref(), status, outcome).await {
+    let usage_vocab = usage;
+    if let Err(error) = owner
+        .finish_turn(turn.as_str(), terminal, usage_vocab.clone())
+        .await
+    {
         log::error!("[session] finish_turn persist failed: {error}");
         let persist_msg = persist_failure_message(&error);
         let merged_msg = match original_failure {
@@ -194,8 +258,8 @@ async fn persist_turn_or_emit_failure(
         };
         owner
             .emit_turn_persist_failed(
-                turn.as_ref(),
-                usage,
+                turn.as_str(),
+                usage_vocab,
                 RESPONSE_PERSIST_FAILED,
                 merged_msg.clone(),
             )
@@ -210,8 +274,15 @@ pub(crate) async fn persist_completed(
     turn: &TurnId,
     usage: Option<UsageInfo>,
 ) -> TurnTerminalResolution {
-    let outcome = finished_outcome(TurnTerminal::Completed, usage.clone(), None);
-    match persist_turn_or_emit_failure(owner, turn, "finished", outcome, usage, None).await {
+    match persist_turn_or_emit_failure(
+        owner,
+        turn,
+        TurnTerminal::Completed,
+        usage,
+        None,
+    )
+    .await
+    {
         Ok(()) => TurnTerminalResolution {
             terminal: TurnTerminal::Completed,
             error: None,
@@ -220,7 +291,10 @@ pub(crate) async fn persist_completed(
         Err(merged_msg) => {
             let detail = format!("{RESPONSE_PERSIST_FAILED}: {merged_msg}");
             TurnTerminalResolution {
-                terminal: TurnTerminal::Failed,
+                terminal: TurnTerminal::Failed {
+                    code: RESPONSE_PERSIST_FAILED.to_string(),
+                    message: detail.clone(),
+                },
                 error: Some(detail.clone()),
                 stop_hook: Some((HookEventName::StopFailure, detail)),
             }
@@ -233,17 +307,31 @@ pub(crate) async fn persist_cancelled(
     turn: &TurnId,
     usage: Option<UsageInfo>,
 ) -> TurnTerminalResolution {
-    let outcome = finished_outcome(TurnTerminal::Cancelled, usage.clone(), None);
-    match persist_turn_or_emit_failure(owner, turn, "finished", outcome, usage, None).await {
+    match persist_turn_or_emit_failure(
+        owner,
+        turn,
+        TurnTerminal::Cancelled {
+            code: "turn_cancelled".to_string(),
+        },
+        usage,
+        None,
+    )
+    .await
+    {
         Ok(()) => TurnTerminalResolution {
-            terminal: TurnTerminal::Cancelled,
+            terminal: TurnTerminal::Cancelled {
+                code: "turn_cancelled".to_string(),
+            },
             error: None,
             stop_hook: Some((HookEventName::StopCancelled, "cancelled".to_string())),
         },
         Err(merged_msg) => {
             let detail = format!("{RESPONSE_PERSIST_FAILED}: {merged_msg}");
             TurnTerminalResolution {
-                terminal: TurnTerminal::Failed,
+                terminal: TurnTerminal::Failed {
+                    code: RESPONSE_PERSIST_FAILED.to_string(),
+                    message: detail.clone(),
+                },
                 error: Some(detail.clone()),
                 stop_hook: Some((HookEventName::StopFailure, detail)),
             }
@@ -258,21 +346,13 @@ pub(crate) async fn persist_failed(
     code: &str,
     message: &str,
 ) -> TurnTerminalResolution {
-    let outcome = finished_outcome(
-        TurnTerminal::Failed,
-        usage.clone(),
-        Some(TurnError {
-            code: code.to_string(),
-            message: message.to_string(),
-            retryable: false,
-            details_ref: None,
-        }),
-    );
     let detail = match persist_turn_or_emit_failure(
         owner,
         turn,
-        "finished",
-        outcome,
+        TurnTerminal::Failed {
+            code: code.to_string(),
+            message: message.to_string(),
+        },
         usage,
         Some((code, message)),
     )
@@ -282,7 +362,10 @@ pub(crate) async fn persist_failed(
         Err(merged_msg) => format!("{RESPONSE_PERSIST_FAILED}: {merged_msg}"),
     };
     TurnTerminalResolution {
-        terminal: TurnTerminal::Failed,
+        terminal: TurnTerminal::Failed {
+            code: RESPONSE_PERSIST_FAILED.to_string(),
+            message: detail.clone(),
+        },
         error: Some(detail.clone()),
         stop_hook: Some((HookEventName::StopFailure, detail)),
     }
@@ -290,7 +373,7 @@ pub(crate) async fn persist_failed(
 
 /// 中断路径 Fail-Closed 收口（v4.6 P3-0）：
 /// 若此前清理挂起交互已失败则直接按 `response_persist_failed` 判死；否则写入
-/// `Interrupted` 终态，写库失败时广播 `TurnEnded(Failed)` + `Idle` 并单点返回
+/// `Interrupted` 终态，写库失败时广播 `TurnFinished(Failed)` + `Idle` 并单点返回
 /// 供调用方触发一次 `notify_terminal`。
 pub(crate) async fn persist_interrupted(
     owner: &SessionOwner,
@@ -298,31 +381,36 @@ pub(crate) async fn persist_interrupted(
     reason: InterruptReason,
     interaction_error: Option<DbError>,
 ) -> TurnTerminalResolution {
-    let detail = format!("{reason:?}");
+    let detail = reason.code();
     if let Some(error) = interaction_error {
         let merged = format!("interrupted: {detail}; {}", persist_failure_message(&error));
         return persist_failed(owner, turn, None, RESPONSE_PERSIST_FAILED, &merged).await;
     }
-    let outcome = TurnOutcome::Interrupted { reason };
     match persist_turn_or_emit_failure(
         owner,
         turn,
-        "interrupted",
-        outcome,
+        TurnTerminal::Interrupted {
+            code: detail.to_string(),
+        },
         None,
-        Some(("interrupted", &detail)),
+        Some(("interrupted", detail)),
     )
     .await
     {
         Ok(()) => TurnTerminalResolution {
-            terminal: TurnTerminal::Failed,
+            terminal: TurnTerminal::Interrupted {
+                code: detail.to_string(),
+            },
             error: Some(format!("interrupted: {detail}")),
-            stop_hook: Some((HookEventName::StopCancelled, detail)),
+            stop_hook: Some((HookEventName::StopCancelled, detail.to_string())),
         },
         Err(merged_msg) => {
             let detail = format!("{RESPONSE_PERSIST_FAILED}: {merged_msg}");
             TurnTerminalResolution {
-                terminal: TurnTerminal::Failed,
+                terminal: TurnTerminal::Failed {
+                    code: RESPONSE_PERSIST_FAILED.to_string(),
+                    message: detail.clone(),
+                },
                 error: Some(detail.clone()),
                 stop_hook: Some((HookEventName::StopFailure, detail)),
             }
@@ -339,15 +427,34 @@ pub(crate) async fn declare_tool_call(
     tool_name: &str,
     input: &serde_json::Value,
 ) -> Result<(), DbError> {
-    let call = ToolCallId::new(call_id);
     owner
-        .declare_tool_call(&call, turn, tool_name, Some(input.clone()))
+        .declare_tool_call(call_id, turn.as_str(), tool_name, Some(input.clone()))
         .await
         .inspect_err(|error| log::error!("[loop] declare {call_id} failed: {error}"))?;
     owner
-        .append_block(TimelineEntry::ToolCall {
-            call_id: call,
+        .append_block(BlockView {
+            block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
+                .expect("block id is kernel-generated ulid text"),
             turn_id: Some(turn.clone()),
+            ord: 0,
+            kind: BlockKind::ToolCall,
+            content: ContentRef::Inline {
+                text: String::new(),
+            },
+            tool_call_id: Some(
+                ToolCallId::new(call_id.to_string())
+                    .expect("tool call id is caller-supplied non-empty text"),
+            ),
+            created_at_ms: now_ms_u64(),
+            actor: None,
+            purpose: None,
+            model: None,
+            usage: None,
+            generated_ms: None,
+            images: Vec::new(),
+            attachments: Vec::new(),
+            inter_agent: None,
+            subagent_terminal: None,
         })
         .await
         .inspect_err(|error| {
@@ -373,19 +480,15 @@ pub(crate) async fn inject_failed_tool_results(
     if let Some(prefix) = &prefix {
         // 前缀是被截断消息的已产出部分，下一 attempt 的新消息不含它。
         owner
-            .append_block(TimelineEntry::AssistantBlock {
-                block_id: BlockId::new(format!("block_{}", generate_ulid())),
-                turn_id: turn.clone(),
-                ord: 0,
-                block_kind: AssistantBlockKind::Answer,
-                content: ContentValue::Inline {
-                    text: prefix.clone(),
-                },
-                model: blocks.model.clone(),
-                usage: None,
-                generated_ms: outcome.generated_ms,
-                opaque: vec![],
-            })
+            .append_block(assistant_block(
+                format!("block_{}", ulid::Ulid::generate()),
+                turn.clone(),
+                AssistantBlockKind::Text,
+                prefix.clone(),
+                blocks.model.clone(),
+                None,
+                outcome.generated_ms,
+            ))
             .await
             .inspect_err(|error| {
                 log::error!("[loop] inject partial prefix append_block failed: {error}");
@@ -410,13 +513,29 @@ pub(crate) async fn inject_failed_tool_results(
             tool.args_text.len()
         );
         owner
-            .append_block(TimelineEntry::ToolResult {
-                call_id: ToolCallId::new(tool.call_id.clone()),
+            .append_block(BlockView {
+                block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
+                    .expect("block id is kernel-generated ulid text"),
                 turn_id: Some(turn.clone()),
-                content: ContentValue::Inline {
+                ord: 0,
+                kind: BlockKind::ToolResult,
+                content: ContentRef::Inline {
                     text: failure.clone(),
                 },
+                tool_call_id: Some(
+                    ToolCallId::new(tool.call_id.clone())
+                        .expect("tool call id is caller-supplied non-empty text"),
+                ),
+                created_at_ms: now_ms_u64(),
+                actor: None,
+                purpose: None,
+                model: None,
+                usage: None,
+                generated_ms: None,
                 images: Vec::new(),
+                attachments: Vec::new(),
+                inter_agent: None,
+                subagent_terminal: None,
             })
             .await
             .inspect_err(|error| {
@@ -465,5 +584,23 @@ mod tests {
             persist_failure_message(&error),
             "corrupt business row: bad row"
         );
+    }
+
+    /// 网关用量 → vocab 用量:缓存命中只在上游真实上报过缓存字段时携带。
+    #[test]
+    fn usage_mapping_keeps_reported_cache_only() {
+        let mut usage = qaqh_types::UsageInfo::default();
+        usage.prompt_tokens = 10;
+        usage.completion_tokens = 5;
+        usage.prompt_cache_hit_tokens = 7;
+        let mapped = usage_to_vocab(&usage);
+        assert_eq!(mapped.input_tokens, 10);
+        assert_eq!(mapped.output_tokens, 5);
+        assert_eq!(mapped.cached_input_tokens, None, "未上报缓存字段不得造数");
+        usage.cache_usage_reported = Some(true);
+        let mapped = usage_to_vocab(&usage);
+        assert_eq!(mapped.cached_input_tokens, Some(7));
+        usage.reasoning_tokens = 3;
+        assert_eq!(usage_to_vocab(&usage).reasoning_tokens, Some(3));
     }
 }

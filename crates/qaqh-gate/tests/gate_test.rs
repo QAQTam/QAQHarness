@@ -6,7 +6,7 @@ mod common;
 use common::mock_server::{self, MockServer, SseChunk};
 
 use qaqh_gate::{ProviderConfig, RetryPolicy, StreamEvent};
-use qaqh_types::{ContentBlock, Message, ToolDef, ToolFunction, ToolResult};
+use qaqh_types::{ContentBlock, Message, ToolDef, ToolFunction, ToolOutputPayload};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1673,7 +1673,7 @@ fn tool_result_image_ref_is_lowered_to_data_uri() {
         content: vec![
             ContentBlock::ToolResult {
                 tool_use_id: "call-1".to_string(),
-                result: ToolResult::ok("image attached"),
+                result: ToolOutputPayload::ok("image attached"),
             },
             ContentBlock::ImageRef {
                 sha256: sha,

@@ -77,7 +77,7 @@ fn native_plan_declaration_admission_and_replay() {
     );
     let messages = vec![
         qa_msg("assistant", blocks),
-        Message::tool_result("call_1", qaqh_types::ToolResult::ok("done")),
+        Message::tool_result("call_1", qaqh_types::ToolOutputPayload::ok("done")),
     ];
     let projected = project_responses_messages(&messages, &ResponsesCompat::default());
     assert!(matches!(&projected[0].parts[0], Part::NativeToolCall(c) if c == &call));
@@ -278,14 +278,14 @@ fn assistant_text_never_sits_between_a_call_and_its_output() {
             "tool",
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call_a".into(),
-                result: qaqh_types::ToolResult::ok("a"),
+                result: qaqh_types::ToolOutputPayload::ok("a"),
             }],
         ),
         qa_msg(
             "tool",
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call_b".into(),
-                result: qaqh_types::ToolResult::ok("b"),
+                result: qaqh_types::ToolOutputPayload::ok("b"),
             }],
         ),
     ];
@@ -427,7 +427,7 @@ fn native_read_image_tool_result_precedes_its_image_attachment() {
             vec![
                 ContentBlock::ToolResult {
                     tool_use_id: "call_read_image".into(),
-                    result: qaqh_types::ToolResult::ok("Image read successfully."),
+                    result: qaqh_types::ToolOutputPayload::ok("Image read successfully."),
                 },
                 ContentBlock::Image {
                     mime_type: "image/png".into(),
@@ -475,7 +475,7 @@ fn stale_tool_images_are_stubbed_across_user_boundary() {
             vec![
                 ContentBlock::ToolResult {
                     tool_use_id: id.into(),
-                    result: qaqh_types::ToolResult::ok("image attached"),
+                    result: qaqh_types::ToolOutputPayload::ok("image attached"),
                 },
                 ContentBlock::ImageRef {
                     sha256: sha.clone(),
@@ -1347,7 +1347,7 @@ fn parallel_tool_calls_with_read_image_place_attachments_after_all_tool_results(
             vec![
                 ContentBlock::ToolResult {
                     tool_use_id: "call_img".into(),
-                    result: qaqh_types::ToolResult::ok("ok"),
+                    result: qaqh_types::ToolOutputPayload::ok("ok"),
                 },
                 ContentBlock::Image {
                     mime_type: "image/png".into(),
@@ -1359,7 +1359,7 @@ fn parallel_tool_calls_with_read_image_place_attachments_after_all_tool_results(
             "tool",
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call_patch".into(),
-                result: qaqh_types::ToolResult::ok("patched"),
+                result: qaqh_types::ToolOutputPayload::ok("patched"),
             }],
         ),
     ];
@@ -1429,7 +1429,7 @@ fn incomplete_custom_tool_and_freeform_retry_roundtrip_passes_normalize() {
                 input: serde_json::json!({}),
             }],
         ),
-        Message::tool_result("c_patch", qaqh_types::ToolResult::error("cut off")),
+        Message::tool_result("c_patch", qaqh_types::ToolOutputPayload::error("cut off")),
     ];
     let projected = project_responses_messages(&history, &compat);
     assert!(matches!(
@@ -1459,7 +1459,7 @@ fn native_call_replay_strips_unprefixed_item_id() {
                 }),
             }],
         ),
-        Message::tool_result("call_1", qaqh_types::ToolResult::ok("ok")),
+        Message::tool_result("call_1", qaqh_types::ToolOutputPayload::ok("ok")),
     ];
     let projected = project_responses_messages(&history, &compat);
     assert!(matches!(
@@ -1540,8 +1540,8 @@ fn assistant_replay_preserves_tool_use_order_across_function_and_custom_calls() 
                 },
             ],
         ),
-        Message::tool_result("call_1", qaqh_types::ToolResult::ok("1")),
-        Message::tool_result("call_2", qaqh_types::ToolResult::ok("patched")),
+        Message::tool_result("call_1", qaqh_types::ToolOutputPayload::ok("1")),
+        Message::tool_result("call_2", qaqh_types::ToolOutputPayload::ok("patched")),
     ];
 
     let projected = project_responses_messages(&history, &compat);

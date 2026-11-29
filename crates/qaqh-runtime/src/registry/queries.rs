@@ -98,7 +98,7 @@ impl AgentRegistry {
             .agent_path
             .resolve(path_prefix)
             .map_err(|error| format!("invalid path prefix {path_prefix:?}: {error}"))?;
-        if prefix.namespace() != caller.agent_path.namespace() {
+        if prefix.is_morpheus() != caller.agent_path.is_morpheus() {
             return Err(format!(
                 "path prefix {prefix} crosses agent namespaces from {}",
                 caller.agent_path
@@ -207,7 +207,7 @@ impl AgentRegistry {
                 .db()
                 .read_blocking({
                     let target = target.to_string();
-                    move |conn| qaqh_session::db::store::session_exists(conn, &target)
+                    move |conn| qaqh_session::db::sessions::session_exists(conn, &target)
                 })
                 .map_err(QaqhError::message)?;
             if exists {
@@ -228,7 +228,7 @@ impl AgentRegistry {
             .agent_path
             .resolve(target)
             .map_err(|error| format!("invalid target agent path {target:?}: {error}"))?;
-        if target_path.namespace() != caller.agent_path.namespace() {
+        if target_path.is_morpheus() != caller.agent_path.is_morpheus() {
             return Err(format!(
                 "target {target_path} crosses agent namespaces from {}",
                 caller.agent_path
@@ -290,7 +290,7 @@ impl AgentRegistry {
             .map_err(|error| format!("invalid projected child name {name:?}: {error}"))?;
         let metadata = AgentMetadata {
             root_session_id: parent_meta.root_session_id.clone(),
-            agent_id: SessionId::new(session_id.to_string()),
+            agent_id: session_id.to_string(),
             agent_path: child_path,
             parent_agent_path: Some(parent_meta.agent_path.clone()),
             nickname: None,
@@ -306,7 +306,7 @@ impl AgentRegistry {
         Ok(())
     }
 
-    pub fn activities(&self) -> Vec<qaqh_ringing_contract::SessionActivity> {
+    pub fn activities(&self) -> Vec<crate::ringing::views::SessionActivity> {
         let now = unix_ms().max(0) as u64;
         self.instances
             .values()
@@ -314,7 +314,7 @@ impl AgentRegistry {
             .collect()
     }
 
-    pub fn activity(&self, session_id: &str) -> Option<qaqh_ringing_contract::SessionActivity> {
+    pub fn activity(&self, session_id: &str) -> Option<crate::ringing::views::SessionActivity> {
         let instance = self.instances.get(session_id)?;
         Some(self.activity_of(instance, unix_ms().max(0) as u64))
     }
@@ -323,25 +323,25 @@ impl AgentRegistry {
         &self,
         instance: &AgentInstance,
         now: u64,
-    ) -> qaqh_ringing_contract::SessionActivity {
+    ) -> crate::ringing::views::SessionActivity {
         let loop_ = &instance.loop_;
         let state = if loop_.waiting_user() {
-            qaqh_ringing_contract::SessionActivityState::WaitingUser
+            crate::ringing::views::SessionActivityState::WaitingUser
         } else {
             match loop_.activity_state() {
-                qaqh_ringing_contract::fact::ActivityState::Running => {
-                    qaqh_ringing_contract::SessionActivityState::Running
+                qaqh_core_vocab::ActivityState::Running => {
+                    crate::ringing::views::SessionActivityState::Running
                 }
-                qaqh_ringing_contract::fact::ActivityState::WaitingUser => {
-                    qaqh_ringing_contract::SessionActivityState::WaitingUser
+                qaqh_core_vocab::ActivityState::WaitingUser => {
+                    crate::ringing::views::SessionActivityState::WaitingUser
                 }
-                qaqh_ringing_contract::fact::ActivityState::Cancelling => {
-                    qaqh_ringing_contract::SessionActivityState::Cancelling
+                qaqh_core_vocab::ActivityState::Cancelling => {
+                    crate::ringing::views::SessionActivityState::Cancelling
                 }
-                _ => qaqh_ringing_contract::SessionActivityState::Idle,
+                _ => crate::ringing::views::SessionActivityState::Idle,
             }
         };
-        qaqh_ringing_contract::SessionActivity {
+        crate::ringing::views::SessionActivity {
             session_id: instance.session_id.clone(),
             state,
             turn_id: loop_.active_turn(),
@@ -361,7 +361,7 @@ impl AgentRegistry {
     /// 值与原逐行重扫 `activities().find(..).map(|a| a.state)` 同源
     /// （`activities()` 本就由 `instances.values()` 全量派生），因此语义逐字不变。
     /// 同时把 `list_sessions` 原先 O(行×实例) 的锁内全表重扫降为一趟快照。
-    pub fn run_state_snapshot(&self) -> HashMap<String, qaqh_ringing_contract::SessionActivityState> {
+    pub fn run_state_snapshot(&self) -> HashMap<String, crate::ringing::views::SessionActivityState> {
         self.activities()
             .into_iter()
             .map(|activity| (activity.session_id, activity.state))

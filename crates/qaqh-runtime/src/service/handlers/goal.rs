@@ -6,8 +6,9 @@
 
 use serde_json::{Value, json};
 
+use qaqh_core_vocab::GoalStatus;
 use qaqh_ringing::{CommandRejection, CommandTarget, RingingCommand};
-use qaqh_ringing_contract::state::{GoalStatus, GoalView};
+use qaqh_ringing_v3::GoalView;
 use qaqh_session::db::goals::{self, GoalUpdate};
 
 use crate::error::{QaqhError, QaqhResult};
@@ -33,7 +34,7 @@ pub(crate) fn handle_ringing(
             service,
             session_id,
             objective.as_deref(),
-            *status,
+            status.map(status_to_vocab),
             *token_budget,
         ),
         RingingCommand::GoalGet {} => get_goal(service, session_id),
@@ -52,11 +53,28 @@ pub(crate) fn goals_config() -> qaqh_config::config::GoalsConfig {
         .unwrap_or_default()
 }
 
+/// 契约命令面的 goal 状态 → vocab 六态(P5-1:DB 权威列改存 vocab;wire 词表
+/// 未变,逐变体搬运)。
+fn status_to_vocab(status: qaqh_ringing::GoalStatus) -> GoalStatus {
+    match status {
+        qaqh_ringing::GoalStatus::Active => GoalStatus::Active,
+        qaqh_ringing::GoalStatus::Paused => GoalStatus::Paused,
+        qaqh_ringing::GoalStatus::Blocked => GoalStatus::Blocked,
+        qaqh_ringing::GoalStatus::UsageLimited => GoalStatus::UsageLimited,
+        qaqh_ringing::GoalStatus::BudgetLimited => GoalStatus::BudgetLimited,
+        qaqh_ringing::GoalStatus::Complete => GoalStatus::Complete,
+    }
+}
+
 pub(crate) fn publish_goal(service: &QaqhService, session_id: &str, goal: Option<GoalView>) {
     service
         .owners()
         .get_or_create(session_id)
-        .publish(qaqh_ringing_contract::events::SessionEvent::GoalUpdated { goal });
+        .publish(qaqh_ringing_v3::SessionEvent::GoalUpdated {
+            session_id: qaqh_core_vocab::SessionId::new(session_id.to_string())
+                .expect("registry session ids are kernel-generated"),
+            goal,
+        });
 }
 
 fn db_error(operation: &'static str, error: qaqh_session::db::DbError) -> QaqhError {
@@ -117,7 +135,7 @@ fn set_goal(
                 None => db
                     .read_blocking({
                         let session_id = session_id.to_string();
-                        move |conn| qaqh_session::db::store::handoff_chain_root(conn, &session_id)
+                        move |conn| qaqh_session::db::handoff::handoff_chain_root(conn, &session_id)
                     })
                     .map_err(|error| db_error("goal.set", error))?,
             };
@@ -134,7 +152,7 @@ fn set_goal(
             let outcome = db
                 .write_blocking(move |conn| {
                     if expected.is_none() {
-                        let goal_id = qaqh_ringing_contract::ulid::generate_ulid();
+                        let goal_id = crate::generate_ulid();
                         goals::create_goal(conn, &session, &goal_id, &objective, create_budget)
                             .map(Some)
                     } else {
@@ -180,10 +198,13 @@ fn set_goal(
     publish_goal(service, session_id, Some(view.clone()));
     // Active → 续跑引擎接管(空闲开回合/忙则入队/冷则先加载)。
     if row.status == GoalStatus::Active {
+        // v4.10 P5-3：续跑走目标树访客（跨树链头由注册表树感知装载处理）。
         service
-            .registry()
-            .map_err(QaqhError::message)?
-            .continue_goal_if_idle(session_id);
+            .root_directory()
+            .with_tree(session_id, |registry| {
+                registry.continue_goal_if_idle(session_id);
+            })
+            .map_err(QaqhError::message)?;
     }
     QaqhError::to_value("goal.set", json!({ "goal": view }))
 }
@@ -211,7 +232,7 @@ fn clear_goal(service: &QaqhService, session_id: &str) -> QaqhResult<Value> {
         .write_blocking({
             let session_id = session_id.to_string();
             move |conn| {
-                let root = qaqh_session::db::store::handoff_chain_root(conn, &session_id)?;
+                let root = qaqh_session::db::handoff::handoff_chain_root(conn, &session_id)?;
                 goals::delete_goal(conn, &root)
             }
         })

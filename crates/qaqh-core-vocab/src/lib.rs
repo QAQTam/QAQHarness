@@ -16,7 +16,7 @@
 //!    是协议腐化的开端）。
 //! 3. **零版本前缀、零旧代际兼容前缀**：业务域类型永久不带 `V3` 前缀；
 //!    只有线缆封装（下一层的 `qaqh-ringing-v3`）才带版本。
-//! 4. **不碰 V2 冰封面**：`qaqh-types` / `qaqh-ringing-contract` 一行不动，
+//! 4. **不碰 V2 冰封面**：`qaqh-types` 一行不动，
 //!    也不给它们留空壳 re-export（`1C′` 纪律：不留兼容壳，v4.9 物理处决 V2）。
 //!
 //! ## 模块
@@ -28,15 +28,26 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
+pub mod agent;
 pub mod domain;
+pub mod exec;
 pub mod ids;
 pub mod tool_catalog;
 pub mod tool_mode;
 
-pub use domain::{
-    ActivityState, ContentRef, CredentialSource, GoalStatus, ModelSelection, ModelSelectionOptions,
-    PermissionGrantScope, SettingOverride, TurnPhase, TurnTerminal, UsageInfo, Wire,
+pub use agent::{
+    AgentPath, AgentPathError, InterAgentActor, InterAgentEnvelope, SubagentSpawnConfig,
+    SubagentTerminalKind, SubagentTerminalNotification, SubagentView,
 };
+pub use domain::{
+    ActorKind, ActivityState, AssistantBlockKind, ContentRef, CredentialSource, ExecOutputSource,
+    GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind, InputPurpose,
+    InteractionEndStatus, ModelSelection, ModelSelectionOptions, PermissionDecisionKind,
+    PermissionGrantScope, ProviderFinish, SessionMetadataPatch, SettingOverride, TitleSource,
+    TodoItemView, TodoListSnapshot, TurnPhase, TurnTerminal, UsageInfo, WidgetContext, WidgetRef,
+    Wire, WorktreeBindingView, WorktreeView,
+};
+pub use exec::{ExecSessionState, ExecStopReason};
 pub use ids::{
     BlockId, ContentHash, ExecSessionId, IdError, InputId, InteractionId, SessionId, ToolCallId,
     TurnId, WorkspaceId,

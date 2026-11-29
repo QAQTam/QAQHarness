@@ -27,10 +27,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use qaqh_ringing_contract::{
-    GitxWorktreeCreateResult, GitxWorktreeListResult, GitxWorktreeRemoveResult,
-    GitxWorktreeUnbindResult, WorktreeBindingView, WorktreeCreateParams,
-};
 use qaqh_tool_core::tool_api::{
     ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
 };
@@ -38,6 +34,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::GitxError;
+use crate::wire::{
+    GitxWorktreeCreateResult, GitxWorktreeListResult, GitxWorktreeRemoveResult,
+    GitxWorktreeUnbindResult, WorktreeBindingView, WorktreeCreateParams,
+};
 use crate::WorktreeManager;
 
 // ── 宿主（daemon 装配期注入）────────────────────────────────────────────────

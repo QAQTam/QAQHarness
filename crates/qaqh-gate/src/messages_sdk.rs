@@ -1043,7 +1043,7 @@ mod tests {
         let b64 = "Zm9vYmFy";
         let sha =
             qaqh_types::image_store::store_image_b64(b64, "image/png").expect("store image b64");
-        let result = qaqh_types::ToolResult::ok("image attached").with_image("image/png", b64);
+        let result = qaqh_types::ToolOutputPayload::ok("image attached").with_image("image/png", b64);
         let msgs = vec![
             Message::user("look"),
             qa_msg(
@@ -1099,7 +1099,7 @@ mod tests {
             vec![
                 ContentBlock::ToolResult {
                     tool_use_id: id.into(),
-                    result: qaqh_types::ToolResult::ok("image attached"),
+                    result: qaqh_types::ToolOutputPayload::ok("image attached"),
                 },
                 ContentBlock::ImageRef {
                     sha256: sha.clone(),
@@ -1186,7 +1186,7 @@ mod tests {
                 vec![
                     ContentBlock::ToolResult {
                         tool_use_id: "toolu_1".into(),
-                        result: qaqh_types::ToolResult::ok("image attached"),
+                        result: qaqh_types::ToolOutputPayload::ok("image attached"),
                     },
                     ContentBlock::ImageRef {
                         sha256: sha,
@@ -1343,14 +1343,14 @@ mod tests {
                 "tool",
                 vec![ContentBlock::ToolResult {
                     tool_use_id: "toolu_1".into(),
-                    result: qaqh_types::ToolResult::ok("ran1"),
+                    result: qaqh_types::ToolOutputPayload::ok("ran1"),
                 }],
             ),
             qa_msg(
                 "tool",
                 vec![ContentBlock::ToolResult {
                     tool_use_id: "toolu_2".into(),
-                    result: qaqh_types::ToolResult::ok("ran2"),
+                    result: qaqh_types::ToolOutputPayload::ok("ran2"),
                 }],
             ),
             qa_msg(
@@ -1392,7 +1392,7 @@ mod tests {
                 "tool",
                 vec![ContentBlock::ToolResult {
                     tool_use_id: "toolu_9".into(),
-                    result: qaqh_types::ToolResult::ok("contents"),
+                    result: qaqh_types::ToolOutputPayload::ok("contents"),
                 }],
             ),
         ];
@@ -1430,7 +1430,7 @@ mod tests {
                 "tool",
                 vec![ContentBlock::ToolResult {
                     tool_use_id: String::new(),
-                    result: qaqh_types::ToolResult::ok("done"),
+                    result: qaqh_types::ToolOutputPayload::ok("done"),
                 }],
             ),
         ];

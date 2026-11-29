@@ -11,14 +11,20 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_ringing_contract::fact::InputPurpose;
-    use qaqh_session::db::store;
+    use qaqh_core_vocab::PermissionGrantScope;
+    use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::{PermissionAnswer, SessionLoop};
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
     use qaqh_ringing::ConversationSendMessage;
+
+    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
+    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
+    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
+        serde_json::from_value(value).expect("conversation send message")
+    }
 
     const STOP_SSE: &str = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],",
@@ -78,7 +84,7 @@ mod tests {
     ) -> (Arc<SessionLoop>, Arc<OwnerDirectory>) {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-REJECT".into(),
                 parent_session_id: None,
                 title: "reject-verify".into(),
@@ -128,17 +134,10 @@ mod tests {
 
     async fn send_trigger(loop_: &Arc<SessionLoop>, text: &str) {
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some(format!("IN-{text}")),
-                text: text.to_string(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": text,
+                "message_id": format!("IN-{text}"),
+            })))
             .expect("send input");
     }
 
@@ -163,8 +162,8 @@ mod tests {
 
     async fn wait_permission_card(owners: &OwnerDirectory) {
         wait_for(owners, |v| {
-            v["activity"] == "waiting_user"
-                && v["interactions"]
+            v["activity"] == "WaitingUser"
+                && v["pending_interactions"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
         })
@@ -191,7 +190,7 @@ mod tests {
             PermissionAnswer {
                 approved: false,
                 trust_folder: false,
-                scope: qaqh_ringing_contract::PermissionGrantScope::Once,
+                scope: PermissionGrantScope::Once,
             },
         );
         assert!(delivered, "pending 权限必须接住拒绝应答");
@@ -200,20 +199,26 @@ mod tests {
             v["turns"].as_array().is_some_and(|turns| {
                 turns
                     .first()
-                    .and_then(|t| t["outcome"]["data"]["terminal"].as_str())
-                    .is_some()
+                    .is_some_and(|t| !t["terminal"].is_null())
             })
         })
         .await;
 
-        // 1) 工具结算 = Failed{permission_denied,"denied by user"},不是 cancelled。
-        let outcome = &settled["tools"][0]["state"]["outcome"];
-        assert_eq!(outcome["kind"], "failed", "拒绝必须按失败结算: {outcome}");
-        assert_eq!(outcome["error"]["code"], "permission_denied");
-        assert_eq!(outcome["error"]["message"], "denied by user");
-        assert_ne!(
-            settled["turns"][0]["outcome"]["data"]["terminal"], "cancelled",
-            "用户拒绝 ≠ 回合取消"
+        // 1) 工具结算 = Failed(脱敏失败卡 code=permission_denied),不是 Cancelled。
+        let call = &settled["tool_calls"][0];
+        assert_eq!(call["status"], "Failed", "拒绝必须按失败结算: {call}");
+        assert_eq!(call["failure"]["code"], "permission_denied");
+        assert!(
+            call["failure"]["summary"]
+                .as_str()
+                .is_some_and(|summary| summary.contains("denied by user")),
+            "拒绝原因必须进入脱敏失败卡: {}",
+            call["failure"]
+        );
+        assert!(
+            settled["turns"][0]["terminal"].get("Cancelled").is_none(),
+            "用户拒绝 ≠ 回合取消: {}",
+            settled["turns"][0]["terminal"]
         );
 
         // 2) 命令从未执行:侧效文件不存在。
@@ -231,9 +236,9 @@ mod tests {
         );
 
         // 4) 回合正常继续到下一轮(拿到 STOP 结尾),交互卡已解决。
-        assert_eq!(settled["activity"], "idle");
+        assert_eq!(settled["activity"], "Idle");
         assert!(
-            settled["interactions"]
+            settled["pending_interactions"]
                 .as_array()
                 .is_none_or(|items| items.is_empty()),
             "拒绝后交互不得残留 pending"
@@ -254,16 +259,29 @@ mod tests {
         send_trigger(&loop_, "需要执行命令").await;
         wait_permission_card(&owners).await;
 
-        let turn_id =
-            wait_for(&owners, |v| v["current_turn_id"].as_str().is_some()).await["current_turn_id"]
-                .as_str()
-                .expect("active turn id")
-                .to_string();
+        // 活跃回合 = 终态为空的最后一个回合(P5-1 快照不再携带 current_turn_id)。
+        let active_state = wait_for(&owners, |v| {
+            v["turns"]
+                .as_array()
+                .is_some_and(|turns| turns.iter().any(|turn| turn["terminal"].is_null()))
+        })
+        .await;
+        let turn_id = active_state["turns"]
+            .as_array()
+            .expect("turns")
+            .iter()
+            .rev()
+            .find(|turn| turn["terminal"].is_null())
+            .and_then(|turn| turn["turn_id"].as_str())
+            .expect("active turn id")
+            .to_string();
 
         // 取消先落地:清扫把挂起交互按 Cancelled 结算、丢弃 oneshot。
         assert!(loop_.cancel_turn(Some(&turn_id)));
         wait_for(&owners, |v| {
-            v["tools"][0]["state"]["outcome"]["kind"] == "cancelled"
+            v["tool_calls"].as_array().is_some_and(|calls| {
+                calls.iter().any(|call| call["status"] == "Cancelled")
+            })
         })
         .await;
 
@@ -273,18 +291,20 @@ mod tests {
             PermissionAnswer {
                 approved: false,
                 trust_folder: false,
-                scope: qaqh_ringing_contract::PermissionGrantScope::Once,
+                scope: PermissionGrantScope::Once,
             },
         );
         assert!(!delivered, "清扫后的拒绝应答应无处投递");
 
         let settled = wait_for(&owners, |v| {
-            v["turns"][0]["outcome"]["data"]["terminal"] == "cancelled"
+            v["turns"][0]["terminal"]["Cancelled"].is_object()
         })
         .await;
         // 事实层:只有"取消",没有"拒绝"的任何痕迹。
+        // (弱化说明:v3 ToolCallView 不再携带取消原因,原 `reason == "turn_cancel"`
+        // 断言随旧契约形状退役,以 status == Cancelled 等价承载。)
         assert_eq!(
-            settled["tools"][0]["state"]["outcome"]["reason"], "turn_cancel",
+            settled["tool_calls"][0]["status"], "Cancelled",
             "拒绝被记成取消——前后不一的记录缺陷"
         );
         assert!(

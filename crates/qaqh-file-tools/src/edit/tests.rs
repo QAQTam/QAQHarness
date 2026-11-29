@@ -1,13 +1,12 @@
 use super::core::{ReplaceError, find_occurrences, nearest_match, run_replace};
 use super::exec_edit;
-use crate::ToolResult;
 use serde_json::json;
 
-fn call(path: &str, old: &str, new: &str) -> ToolResult {
+fn call(path: &str, old: &str, new: &str) -> crate::support::test_wire::TestToolResult {
     exec_edit(&json!({"file_path": path, "old_string": old, "new_string": new}))
 }
 
-fn call_all(path: &str, old: &str, new: &str, replace_all: bool) -> ToolResult {
+fn call_all(path: &str, old: &str, new: &str, replace_all: bool) -> crate::support::test_wire::TestToolResult {
     exec_edit(&json!({
         "file_path": path,
         "old_string": old,
@@ -17,7 +16,7 @@ fn call_all(path: &str, old: &str, new: &str, replace_all: bool) -> ToolResult {
 }
 
 /// 共享账本的变体：edit→correct_line 链路用同一份 FileRuntime（P0-2）。
-fn call_with(files: &crate::FileRuntime, path: &str, old: &str, new: &str) -> ToolResult {
+fn call_with(files: &crate::FileRuntime, path: &str, old: &str, new: &str) -> crate::support::test_wire::TestToolResult {
     super::exec_edit_with(
         files,
         &json!({"file_path": path, "old_string": old, "new_string": new}),
@@ -30,7 +29,7 @@ fn call_all_with(
     old: &str,
     new: &str,
     replace_all: bool,
-) -> ToolResult {
+) -> crate::support::test_wire::TestToolResult {
     super::exec_edit_with(
         files,
         &json!({
@@ -52,7 +51,8 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-fn code(result: &ToolResult) -> &str {
+fn code(result: &crate::support::test_wire::TestToolResult) -> &str {
+    let result = &result.payload;
     result.error.as_ref().map(|e| e.code.as_str()).unwrap_or("")
 }
 
@@ -69,7 +69,7 @@ fn canonical_claude_field_names_are_accepted() {
         "old_string": "let x = 1;",
         "new_string": "let x = 2;"
     }));
-    assert!(out.error.is_none(), "canonical 调用不得失败: {out:?}");
+    assert!(out.payload.error.is_none(), "canonical 调用不得失败: {out:?}");
     assert_eq!(read(&path), "let x = 2;\n");
 }
 
@@ -84,7 +84,7 @@ fn legacy_field_names_are_still_accepted() {
         "old_str": "let x = 1;",
         "new_str": "let x = 2;"
     }));
-    assert!(out.error.is_none(), "旧拼写不得失败: {out:?}");
+    assert!(out.payload.error.is_none(), "旧拼写不得失败: {out:?}");
     assert_eq!(read(&path), "let x = 2;\n");
 }
 
@@ -261,6 +261,7 @@ fn exec_replaces_and_returns_compact_pass() {
     // diff 只走展示面。
     assert!(
         result
+            .payload
             .diff
             .as_deref()
             .is_some_and(|d| d.contains("+prefix: AAA"))
@@ -339,7 +340,8 @@ fn exec_ambiguous_lists_occurrences_and_leaves_file_untouched() {
     let result = call(&path, "x", "y");
     assert!(!result.is_success());
     assert_eq!(code(&result), "ambiguous_match");
-    assert_eq!(result.data["match_count"], 2);
+    // 结构化计数在错误 details（to_v2_failure 的 live 面），模型 wire 不携带。
+    assert_eq!(result.details["match_count"], 2);
     let text = result.model_text();
     assert!(text.contains("matches 2 locations"), "{text}");
     assert!(text.contains("set replace_all=true"), "{text}");
@@ -398,7 +400,7 @@ fn exec_empty_old_str_is_rejected() {
     assert_eq!(code(&result), "parse_error");
     assert!(result.model_text().contains("must be non-empty"));
     let hint = result
-        .error
+        .payload.error
         .as_ref()
         .unwrap()
         .hint
@@ -413,7 +415,7 @@ fn exec_identical_old_and_new_is_rejected() {
     assert_eq!(code(&result), "parse_error");
     assert!(result.model_text().contains("identical"));
     let hint = result
-        .error
+        .payload.error
         .as_ref()
         .unwrap()
         .hint
@@ -429,6 +431,7 @@ fn exec_missing_file_does_not_create() {
     let result = call(&path, "a", "b");
     assert_eq!(code(&result), "file_not_found");
     let hint = result
+        .payload
         .error
         .as_ref()
         .unwrap()
@@ -447,6 +450,7 @@ fn exec_binary_file_is_rejected() {
     let result = call(&path.to_string_lossy(), "a", "b");
     assert_eq!(code(&result), "not_utf8_text");
     let hint = result
+        .payload
         .error
         .as_ref()
         .unwrap()

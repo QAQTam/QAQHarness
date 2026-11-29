@@ -93,11 +93,13 @@ impl AgentRegistry {
             let provider =
                 qaqh_agent_runtime::session_agent::assembly::provider_spec(&config, Vec::new())?;
             let workspace_root = super::spawn::ensure_session_workspace(&self.owners, session_id)?;
+            // v4.10 P5-3：ToolPolicySnapshot.trusted_dirs = 持久信任库快照
+            // （QaqhService 持有的 TrustedFolderStore；spec §2 数据流矩阵）。
             let policy = qaqh_agent_runtime::session_agent::assembly::tool_policy(
                 workspace_root,
                 config.permission_level,
                 role,
-                std::collections::HashSet::new(),
+                self.trusted_folders.snapshot(),
                 config.sandbox.enabled,
             );
             Ok::<_, String>((provider, policy, allowed_tools, global_allowed_tools))
@@ -159,11 +161,23 @@ impl AgentRegistry {
                     trust_folder,
                     scope,
                 } => {
-                    let effective_scope = scope.unwrap_or(if *trust_folder {
+                    // v4.10 P5-1:agent-runtime 的 PermissionAnswer.scope 已取
+                    // vocab 词表;命令面仍给契约枚举,逐变体搬运。
+                    let effective_scope = match scope.unwrap_or(if *trust_folder {
                         qaqh_ringing::PermissionGrantScope::Persistent
                     } else {
                         qaqh_ringing::PermissionGrantScope::Once
-                    });
+                    }) {
+                        qaqh_ringing::PermissionGrantScope::Once => {
+                            qaqh_core_vocab::PermissionGrantScope::Once
+                        }
+                        qaqh_ringing::PermissionGrantScope::Session => {
+                            qaqh_core_vocab::PermissionGrantScope::Session
+                        }
+                        qaqh_ringing::PermissionGrantScope::Persistent => {
+                            qaqh_core_vocab::PermissionGrantScope::Persistent
+                        }
+                    };
                     loop_.respond_permission(
                         tool_call_id,
                         PermissionAnswer {

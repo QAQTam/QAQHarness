@@ -55,6 +55,22 @@ impl AgentRegistry {
         self.supervisor.unlink(session_id);
     }
 
+    /// v4.10 P5-3：UnloadSessionTree 的树内执行体——close 本树根 + 全部子代
+    /// 并同步摘掉 owner 目录引用（与 idle 卸载的引用释放同律；业务行与
+    /// SQLite 权威不动）。
+    pub(crate) fn unload_own_tree(&mut self) {
+        if self.root.is_empty() {
+            // 独立注册表（单测）无树可卸。
+            return;
+        }
+        let root = self.root.clone();
+        let descendants = self.supervisor.descendants_postorder(&root);
+        self.close(&root);
+        for id in descendants.iter().chain(std::iter::once(&root)) {
+            self.owners.take_session(id);
+        }
+    }
+
     /// Detach the loop and request cancellation; its turn settles through the owner.
     pub(super) fn finish_for_unload(&mut self, session_id: &str) {
         self.set_agent_residency(session_id, ListedAgentResidency::Unloaded);
@@ -98,7 +114,7 @@ impl AgentRegistry {
             .iter()
             .filter_map(|(session_id, instance)| {
                 let loop_ = &instance.loop_;
-                (loop_.activity_state() == qaqh_ringing_contract::fact::ActivityState::Idle
+                (loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
                     && loop_.idle_secs() >= idle_secs)
                     .then(|| session_id.clone())
             })
@@ -131,7 +147,10 @@ impl AgentRegistry {
         unloaded
     }
 
-    pub fn shutdown_all(&mut self) {
+    /// v4.10 P5-3：树级停机收口（RootDirectory::shutdown_all 对每棵树调用）。
+    /// 原 `shutdown_all` 的 exec 管理器关停与 owner checkpoint 上移到目录层
+    /// 一次性执行；本方法只收本树的 loop 与宿主束引用环。
+    pub fn shutdown_tree(&mut self) {
         self.shutting_down = true;
         // Unload descendants before their parent loops.
         let mut roots: Vec<String> = self
@@ -148,13 +167,9 @@ impl AgentRegistry {
         for session_id in roots {
             self.close(&session_id);
         }
-        self.exec_sessions.shutdown();
-        // 断开 QaqhService -> AgentRegistry -> SessionToolHosts -> QaqhService
-        // 强引用环，确保服务停机后 OwnerDirectory 与 QaqhService 可被完整析构。
+        // 断开 AgentRegistry -> SessionToolHosts -> QaqhService 强引用环，
+        // 确保服务停机后 OwnerDirectory 与 QaqhService 可被完整析构。
         self.tool_hosts = None;
-        // v4.5.1 任务3:正常停机收口路径执行一次 `checkpoint_truncate`,封顶截断
-        // `-wal`(失败由 OwnerDirectory 响亮记日志,不阻断停机)。
-        self.owners.shutdown_checkpoint();
     }
 
     /// ADR-0014：回合终态路由——子会话的 inter-agent 触发回合终态时，向父
@@ -165,10 +180,11 @@ impl AgentRegistry {
         notice: qaqh_agent_runtime::session_loop::TurnTerminalNotice,
     ) {
         use qaqh_ringing::ConversationSendMessage;
-        use qaqh_ringing_contract::commands::{
+        use qaqh_core_vocab::TurnTerminal;
+        use qaqh_ringing::command_values::{
             InterAgentEnvelope, SubagentTerminalKind, SubagentTerminalNotification,
         };
-        use qaqh_ringing_contract::fact::{InputPurpose, InterAgentDelivery, TurnTerminal};
+        use qaqh_ringing::command_values::{InputPurpose, InterAgentDelivery};
 
         // ADR-0015：goal 记账/续跑先于 inter-agent 判定——用户触发的回合也要记账。
         self.route_goal_terminal(&notice);
@@ -198,8 +214,12 @@ impl AgentRegistry {
 
         let (kind, state_tag, exit) = match notice.terminal {
             TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
-            TurnTerminal::Cancelled => (SubagentTerminalKind::Cancelled, "cancelled", 0),
-            TurnTerminal::Failed => (SubagentTerminalKind::Failed, "error", 1),
+            // Interrupted(守护进程重启/执行丢失)不是子代理自身的结论,与
+            // Cancelled 同律:不注入正文,防复活父会话。
+            TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
+                (SubagentTerminalKind::Cancelled, "cancelled", 0)
+            }
+            TurnTerminal::Failed { .. } => (SubagentTerminalKind::Failed, "error", 1),
         };
         let name = child.role.clone().unwrap_or_else(|| {
             child

@@ -173,7 +173,7 @@ impl ConfirmApplyTool {
 }
 
 #[cfg(test)]
-fn exec_confirm_apply_in(workspace: &str, args: &Value) -> crate::ToolResult {
+fn exec_confirm_apply_in(workspace: &str, args: &Value) -> crate::support::test_wire::TestToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(
         workspace,
         "confirm-apply-compat",
@@ -188,12 +188,12 @@ fn exec_confirm_apply_in(workspace: &str, args: &Value) -> crate::ToolResult {
 }
 
 #[cfg(test)]
-fn exec_confirm_apply(args: &Value) -> crate::ToolResult {
+fn exec_confirm_apply(args: &Value) -> crate::support::test_wire::TestToolResult {
     exec_confirm_apply_in(".", args)
 }
 
 #[cfg(test)]
-fn confirm_with_ctx(ctx: &crate::tool_api::ToolCallContext, args: &Value) -> crate::ToolResult {
+fn confirm_with_ctx(ctx: &crate::tool_api::ToolCallContext, args: &Value) -> crate::support::test_wire::TestToolResult {
     let typed: ConfirmApplyArgs =
         serde_json::from_value(args.clone()).expect("confirm_apply args decode");
     crate::support::test_wire::wire_of(
@@ -214,11 +214,11 @@ mod tests {
                 "action": action,
             }),
         );
-        let data = result.data.clone();
+        let data = result.output.clone();
         if data.as_object().is_none_or(|o| o.is_empty()) {
             // v2 错误路径：结构化 error 槽是 code 的单一事实源（v1 信封的
             // JSON 模型面已随 P4-4 处决，model_text 不再是 JSON）。
-            if let Some(error) = &result.error {
+            if let Some(error) = &result.payload.error {
                 return serde_json::json!({
                     "status": "error",
                     "code": error.code,
@@ -230,7 +230,7 @@ mod tests {
             let mut v = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
             if v.get("code").is_none() {
                 v["status"] =
-                    serde_json::json!(if matches!(result.status, crate::ToolStatus::Ok) {
+                    serde_json::json!(if matches!(result.payload.status, crate::ToolStatus::Ok) {
                         "ok"
                     } else {
                         "error"
@@ -259,7 +259,7 @@ mod tests {
             "content": "new content\n",
             "dry_run": true,
         }));
-        let data = dry.data.clone();
+        let data = dry.output.clone();
         let pending_id = data["pending_id"].as_str().expect("pending_id").to_string();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("w.txt")).unwrap(),
@@ -291,7 +291,7 @@ mod tests {
                 "dry_run": true,
             }),
         );
-        let data = dry.data.clone();
+        let data = dry.output.clone();
         let pending_id = data["pending_id"].as_str().expect("pending_id").to_string();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
@@ -329,7 +329,7 @@ mod tests {
             |out| out.model_text.clone(),
         );
         assert!(dry.is_success(), "dry-run: {dry:?}");
-        let id = dry.data["pending_id"].as_str().expect("pending id");
+        let id = dry.output["pending_id"].as_str().expect("pending id");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
         std::fs::write(&path, "changed externally\n").expect("external change");
         let args = serde_json::json!({"pending_id": id, "action": "apply"});
@@ -345,7 +345,7 @@ mod tests {
         let second = confirm_with_ctx(&ctx, &args);
         assert!(!second.is_success());
         assert_eq!(
-            second.error.as_ref().map(|e| e.code.as_str()),
+            second.payload.error.as_ref().map(|e| e.code.as_str()),
             Some("pending_not_found_or_expired")
         );
         assert_eq!(
@@ -377,14 +377,14 @@ mod tests {
             |out| out.model_text.clone(),
         );
         assert!(preview.is_success());
-        let id = preview.data["pending_id"].as_str().expect("pending id");
+        let id = preview.output["pending_id"].as_str().expect("pending id");
         let discarded =
             confirm_with_ctx(&ctx, &serde_json::json!({"pending_id": id, "action":"discard"}));
         assert!(discarded.is_success());
         let replay = confirm_with_ctx(&ctx, &serde_json::json!({"pending_id": id, "action":"apply"}));
         assert!(!replay.is_success());
         assert_eq!(
-            replay.error.as_ref().map(|e| e.code.as_str()),
+            replay.payload.error.as_ref().map(|e| e.code.as_str()),
             Some("pending_not_found_or_expired")
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "old\n");

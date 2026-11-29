@@ -2,7 +2,7 @@
 //!
 //! ADR-0030 前端实时性不变:泵仍按 `20ms / 256KiB` 合帧推送
 //! `SessionEvent::ExecSessionOutputDelta`,`append_exec_log` 完整日志文件追加仍按
-//! 原频率及时落盘。只有 `store::update_exec_session_progress` 的落库按
+//! 原频率及时落盘。只有 `exec_sessions::update_exec_session_progress` 的落库按
 //! `exec_session_id` 维度节流到 ≥500ms,把全局唯一写线程 `qaqh-db-writer` 从高频
 //! `fsync` 的队头阻塞里解放出来(`synchronous = FULL` 下每条进度写都是一次 fsync)。
 //!
@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::db::{Db, DbError, store};
+use crate::db::{Db, DbError, exec_sessions};
 
 /// DB 进度落库最小间隔(修复单 §二.4.2:≥ 500ms)。
 pub(crate) const EXEC_PROGRESS_DB_MIN_INTERVAL: Duration = Duration::from_millis(500);
@@ -225,7 +225,7 @@ async fn write_progress(
     let capture_omitted_bytes = snapshot.capture_omitted_bytes;
     let stream_dropped_bytes = snapshot.stream_dropped_bytes;
     db.write(move |conn| {
-        store::update_exec_session_progress(
+        exec_sessions::update_exec_session_progress(
             conn,
             &row_id,
             next_offset,

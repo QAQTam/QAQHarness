@@ -5,7 +5,7 @@ mod config_account;
 mod fs;
 mod gitx;
 mod marketplace;
-mod projection;
+mod projector;
 mod receipts;
 mod session;
 mod shell;
@@ -190,7 +190,7 @@ impl RealBackend {
             .service
             .owners()
             .db()
-            .read(move |conn| qaqh_session::db::store::session_row(conn, &raw))
+            .read(move |conn| qaqh_session::db::sessions::session_row(conn, &raw))
             .await
             .map_err(|error| internal(format!("lookup persisted session `{session_id}`: {error}")))?;
         let Some(row) = row else {
@@ -239,11 +239,10 @@ impl RealBackend {
         let session_id = session_id.clone();
         let service = self.service.clone();
         let state = Arc::clone(&self.state);
-        let hub = Arc::clone(&self.hub);
         let task_session_id = session_id.clone();
         let (ready, ready_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
-            if let Err(error) = projection::run(service, state, hub, &task_session_id, ready).await
+            if let Err(error) = projector::run(service, state, &task_session_id, ready).await
             {
                 log::error!("v3 projector {task_session_id} stopped: {error}");
             }

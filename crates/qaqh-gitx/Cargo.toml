@@ -6,9 +6,10 @@ license.workspace = true
 description = "QAQ-Harness git 域：worktree 会话隔离与 git 快照消费（ADR-0033）"
 
 [dependencies]
-# wire 类型唯一来源（依赖方向：实现 crate → 契约 crate，ADR-0033 决策 1）。
-# schema feature：worktree_* 模型工具的 Output schema 从契约类型派生（ADR-0008）。
-qaqh-ringing-contract = { path = "../qaqh-ringing-contract", features = ["schema"] }
+# wire 类型来源（v4.10 P5-1 依赖清零）：最小消费面（GitSnapshot / GitFileStatus）
+# 取自核心词表；其余 `/gitx` wire 类型在本地 `wire` 模块同名字段兼容定义，
+# worktree_* 模型工具的 Output schema 由本地类型派生（ADR-0008）。
+qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 # 模型工具面（ADR-0033 切片 2）：TypedTool 契约与注册入口。
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-workspace = { path = "../qaqh-workspace" }

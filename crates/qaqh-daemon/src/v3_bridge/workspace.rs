@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use qaqh_core_vocab::{SessionId, WorkspaceId};
 use qaqh_ringing_v3::{RpcError, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse};
 use qaqh_runtime::QaqhService;
-use qaqh_session::db::{DbError, store, workspace};
+use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
 use super::{CallContext, RealBackend};
@@ -101,7 +101,7 @@ pub(super) async fn handle(
                     .owners()
                     .db()
                     .write_blocking(move |conn| {
-                        if !store::session_exists(conn, &session_id)? {
+                        if !sessions::session_exists(conn, &session_id)? {
                             return Err(DbError::SessionNotFound {
                                 session_id: session_id.clone(),
                             });
@@ -130,7 +130,7 @@ pub(super) fn effective_session_workspace(
     let cwd = service
         .owners()
         .db()
-        .read_blocking(move |conn| store::session_row(conn, &owned))
+        .read_blocking(move |conn| sessions::session_row(conn, &owned))
         .map_err(|error| error.to_string())?
         .and_then(|row| row.cwd)
         .filter(|cwd| !cwd.is_empty() && cwd != ".");
@@ -174,7 +174,9 @@ pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-fn map_entry(entry: qaqh_ringing_contract::WorkspaceEntry) -> Result<WorkspaceEntry, RpcError> {
+// v4.10 P5-1:WorkspaceMeta/Entry 自旧契约迁入 `db::workspace`(同形 DTO),
+// 本映射只做 id 校验 + 类型搬运。
+fn map_entry(entry: qaqh_session::db::workspace::WorkspaceEntry) -> Result<WorkspaceEntry, RpcError> {
     let id = WorkspaceId::new(entry.id)
         .map_err(|error| bad_request(format!("invalid persisted workspace id: {error}")))?;
     let session_ids = entry

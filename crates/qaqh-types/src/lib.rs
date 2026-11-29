@@ -25,7 +25,7 @@ pub mod session;
 pub mod state;
 pub mod tool_def;
 pub mod tool_mode;
-pub mod tool_result;
+pub mod tool_payload;
 
 // Unified arg parsing (shared across qaqh crates)
 pub mod arg;
@@ -61,13 +61,7 @@ pub use provider::{
 pub use session::{SessionListEntry, SessionMeta, SessionRunStatus};
 pub use state::DebugLevel;
 pub use tool_def::{ToolDef, ToolFunction};
-pub use tool_result::{
-    ContentRef, TOOL_MODEL_MAX_CHARS, TOOL_SUMMARY_MAX_CHARS, ToolContinuation, ToolError,
-    ToolImage, ToolModelPayload, ToolResult, ToolResultDisplay, ToolResultDisplayBody,
-    ToolResultDisplayFile, ToolResultDisplayHeader, ToolResultDisplayItem,
-    ToolResultDisplayOutcome, ToolResultDisplayOutcomeState, ToolResultDisplayPathOp,
-    ToolResultMetrics, ToolStatus,
-};
+pub use tool_payload::{ToolError, ToolImage, ToolOutputPayload, ToolStatus};
 
 // ── Policy vocabulary（平铺 re-export，同本 crate 惯例）──
 pub use policy::{

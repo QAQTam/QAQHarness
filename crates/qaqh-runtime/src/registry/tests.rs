@@ -65,14 +65,14 @@ async fn spawn_failure_preserves_the_session_baseline() {
         .expect("business row");
     owners
         .get_or_create("strict-model")
-        .update_metadata(qaqh_session::db::store::SessionColumnPatch {
-            model_selection: Some(qaqh_types::SettingValue::Use {
-                value: qaqh_types::ModelSelection {
+        .update_metadata(qaqh_session::db::sessions::SessionColumnPatch {
+            model_selection: Some(qaqh_core_vocab::SettingOverride::Use(
+                qaqh_core_vocab::ModelSelection {
                     provider_id: "missing-provider-for-regression".into(),
                     model_id: "missing-model".into(),
                     options: Default::default(),
                 },
-            }),
+            )),
             ..Default::default()
         })
         // P1-2:`update_metadata` 改 async。本用例是 `#[tokio::test]`
@@ -96,8 +96,8 @@ async fn spawn_failure_preserves_the_session_baseline() {
 #[test]
 fn list_agents_reports_residency_and_canonical_status() {
     let root = test_owner_dir().allocate_session();
-    let child = SessionId::new("0198f1a0-0000-7000-8000-000000000011");
-    let child_path = AgentPath::parse_absolute("/root/review").expect("child path");
+    let child = "0198f1a0-0000-7000-8000-000000000011".to_string();
+    let child_path = AgentPath::parse("/root/review").expect("child path");
     let now = unix_ms();
 
     let mut registry = AgentRegistry::new(test_owner_dir());
@@ -112,7 +112,7 @@ fn list_agents_reports_residency_and_canonical_status() {
     registry
         .agent_catalog
         .register(AgentMetadata {
-            root_session_id: SessionId::new(root.clone()),
+            root_session_id: root.clone(),
             agent_id: child.clone(),
             agent_path: child_path.clone(),
             parent_agent_path: Some(AgentPath::root()),
@@ -191,10 +191,6 @@ fn test_owner_dir() -> std::sync::Arc<qaqh_session::owner::OwnerDirectory> {
 /// 本测试变红。
 #[tokio::test]
 async fn cancelled_goal_turn_defers_audit_and_retrigger() {
-    use qaqh_ringing_contract::fact::{
-        ActorKind, ActorRef, BlockId, ContentValue, InputPurpose, TurnId, TurnTerminal,
-    };
-    use qaqh_ringing_contract::state::{TimelineEntry, TurnOutcome};
 
     let owners = test_owner_dir();
     let session_id = "ses-cancel-audit";
@@ -222,34 +218,36 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
         .await
         .expect("turn row");
     owner
-        .append_block(TimelineEntry::Input {
-            block_id: BlockId::new("block-goal-cont-1".to_string()),
-            turn_id: Some(TurnId::new(turn_id.to_string())),
-            purpose: InputPurpose::TriggerTurn,
-            content: ContentValue::Inline {
+        .append_block(qaqh_ringing_v3::BlockView {
+            block_id: qaqh_core_vocab::BlockId::new("block-goal-cont-1".to_string())
+                .expect("block id"),
+            turn_id: Some(
+                qaqh_core_vocab::TurnId::new(turn_id.to_string()).expect("turn id"),
+            ),
+            ord: 0,
+            kind: qaqh_ringing_v3::BlockKind::User,
+            content: qaqh_core_vocab::ContentRef::Inline {
                 text: "<qaqh_goal_continuation goal_id=\"goal-cancel-1\">Continue working toward the active goal</qaqh_goal_continuation>".to_string(),
             },
-            attachments: vec![],
+            tool_call_id: None,
+            created_at_ms: 0,
+            actor: Some(qaqh_ringing_v3::BlockActor::System),
+            purpose: Some(qaqh_ringing_v3::InputPurpose::TriggerTurn),
+            model: None,
+            usage: None,
+            generated_ms: None,
             images: vec![],
+            attachments: vec![],
             inter_agent: None,
             subagent_terminal: None,
-            actor: ActorRef {
-                kind: ActorKind::System,
-                id: "system".into(),
-                display_name: None,
-            },
         })
         .await
         .expect("goal-cont input block");
     owner
         .finish_turn(
             turn_id,
-            "finished",
-            TurnOutcome::Finished {
-                terminal: TurnTerminal::Cancelled,
-                usage: None,
-                error: None,
-            },
+            qaqh_core_vocab::TurnTerminal::Cancelled { code: "cancelled".to_string() },
+            None,
         )
         .await
         .expect("finish cancelled turn");
@@ -258,7 +256,9 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
     registry.route_goal_terminal(&qaqh_agent_runtime::session_loop::TurnTerminalNotice {
         session_id: session_id.to_string(),
         turn_id: turn_id.to_string(),
-        terminal: TurnTerminal::Cancelled,
+        terminal: qaqh_core_vocab::TurnTerminal::Cancelled {
+            code: "cancelled".to_string(),
+        },
         error: None,
         trigger: None,
     });
@@ -270,7 +270,7 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
         .expect("goal row");
     assert_eq!(
         row.status,
-        qaqh_ringing_contract::state::GoalStatus::Active,
+        qaqh_core_vocab::GoalStatus::Active,
         "单次取消不得封 goal"
     );
     assert_eq!(row.empty_turns, 0, "Cancelled 不计入空回复");
@@ -386,34 +386,38 @@ async fn idle_unload_reaps_descendant_session_owners() {
 }
 
 #[test]
-fn shutdown_all_clears_tool_hosts_slot() {
+fn shutdown_tree_clears_tool_hosts_slot() {
     let dir = tempfile::tempdir().expect("tempdir");
     let owners = std::sync::Arc::new(
         qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
             .expect("open owners db"),
     );
     let weak_owners = std::sync::Arc::downgrade(&owners);
-    let registry = std::sync::Arc::new(std::sync::Mutex::new(AgentRegistry::new(owners.clone())));
+    // v4.10 P5-3 两段装配（与 init/shell_lock_tests 同构）：service 先以空
+    // roots 槽构造，宿主束以克隆装配（共享同一 `Arc<OnceLock>`）。
     let service = crate::service::QaqhService {
-        registry: std::sync::Arc::clone(&registry),
+        roots: std::sync::Arc::new(std::sync::OnceLock::new()),
         shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
         hub: std::sync::OnceLock::new(),
-        owners,
+        owners: owners.clone(),
         siwc: std::sync::OnceLock::new(),
         dsaccount: std::sync::OnceLock::new(),
     };
     let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
-    registry
-        .lock()
-        .expect("lock registry")
-        .set_tool_hosts(std::sync::Arc::clone(&hosts));
+    let registry = std::sync::Arc::new(std::sync::Mutex::new(AgentRegistry::new_for_tree(
+        String::new(),
+        owners,
+        std::sync::Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+        Some(std::sync::Arc::clone(&hosts)),
+    )));
     assert_eq!(std::sync::Arc::strong_count(&hosts), 2);
 
-    registry.lock().expect("lock registry").shutdown_all();
+    registry.lock().expect("lock registry").shutdown_tree();
     assert_eq!(
         std::sync::Arc::strong_count(&hosts),
         1,
-        "shutdown_all 必须清空 tool_hosts 断开 QaqhService <-> SessionToolHosts 强引用环"
+        "shutdown_tree 必须清空 tool_hosts 断开 QaqhService <-> SessionToolHosts 强引用环"
     );
     drop(hosts);
     drop(registry);

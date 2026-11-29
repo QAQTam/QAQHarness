@@ -326,7 +326,6 @@ async fn evicted_owners_reclaim_pump_tasks() {
 async fn pump_db_wait_yields_the_host_worker() {
     use std::time::Instant;
 
-    use qaqh_ringing_contract::fact::ToolCallOutcome;
     use qaqh_session::owner::ToolSettlement;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -363,13 +362,18 @@ async fn pump_db_wait_yields_the_host_worker() {
         ToolSettlement {
             call_id: "call-yield".into(),
             tool_name: "probe".into(),
-            outcome: ToolCallOutcome::Completed,
+            args_json: None,
+            status: "succeeded",
             output_text: None,
             output_truncated: false,
             diff_text: None,
             metrics: None,
             code_delta: None,
             effects: vec![],
+            view: None,
+            failure: None,
+            exec_session_id: None,
+            interaction_id: None,
         },
     );
 
@@ -397,9 +401,9 @@ async fn pump_db_wait_yields_the_host_worker() {
     let state = owner.snapshot().await.expect("snapshot");
     assert!(
         state
-            .tools
+            .tool_calls
             .iter()
-            .any(|call| call.call_id.as_ref() == "call-yield"),
+            .any(|call| call.tool_call_id.as_str() == "call-yield"),
         "让出 worker 后泵仍须完成 Settle 落库"
     );
 }

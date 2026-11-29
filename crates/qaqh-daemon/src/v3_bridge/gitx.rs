@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use qaqh_core_vocab::SessionId;
 use qaqh_gitx::{GitxError, WorktreeManager};
 use qaqh_ringing_v3::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
-use qaqh_session::db::{DbError, store, workspace};
+use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
 use super::{CallContext, RealBackend};
@@ -93,7 +93,7 @@ pub(super) async fn handle(
 
 fn list_worktrees(
     service: &qaqh_runtime::QaqhService,
-) -> Result<Vec<qaqh_ringing_contract::WorktreeView>, RpcError> {
+) -> Result<Vec<qaqh_gitx::WorktreeView>, RpcError> {
     let roots = service
         .owners()
         .db()
@@ -104,7 +104,7 @@ fn list_worktrees(
                     roots.insert(workspace.path);
                 }
             }
-            for session in store::list_sessions(conn, true, u32::MAX)? {
+            for session in sessions::list_sessions(conn, true, u32::MAX)? {
                 if let Some(cwd) = session.cwd.filter(|cwd| !cwd.is_empty() && cwd != ".") {
                     roots.insert(cwd);
                 }
@@ -118,7 +118,7 @@ fn list_worktrees(
 
 fn list_worktrees_in_roots(
     roots: Vec<PathBuf>,
-) -> Result<Vec<qaqh_ringing_contract::WorktreeView>, RpcError> {
+) -> Result<Vec<qaqh_gitx::WorktreeView>, RpcError> {
     let mut seen = BTreeSet::new();
     let mut worktrees = Vec::new();
     for root in roots {
@@ -150,7 +150,7 @@ fn canonical_key(path: &Path) -> Result<String, RpcError> {
         })
 }
 
-fn map_worktree(worktree: qaqh_ringing_contract::WorktreeView) -> Result<WorktreeView, RpcError> {
+fn map_worktree(worktree: qaqh_gitx::WorktreeView) -> Result<WorktreeView, RpcError> {
     let session_id = worktree
         .owner_session_id
         .map(|id| {
@@ -209,7 +209,7 @@ mod tests {
 
         WorktreeManager::new(repo.path())
             .create(
-                &qaqh_ringing_contract::WorktreeCreateParams {
+                &qaqh_gitx::WorktreeCreateParams {
                     branch_name: "wt-1".to_string(),
                     base_ref: None,
                     attach: false,

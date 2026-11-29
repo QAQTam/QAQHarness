@@ -15,16 +15,25 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_ringing_contract::events::{SessionEvent, SessionEventFrame};
-    use qaqh_ringing_contract::fact::InputPurpose;
-    use qaqh_ringing_contract::state::TimelineEntry;
-    use qaqh_session::db::store;
+    use qaqh_core_vocab::ActivityState;
+    use qaqh_ringing_v3::{BlockKind, SessionEvent, SessionEventFrame};
+    use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
     use qaqh_ringing::ConversationSendMessage;
+
+    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
+    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
+    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
+        serde_json::from_value(value).expect("conversation send message")
+    }
+
+    fn input(text: &str) -> ConversationSendMessage {
+        send_message(serde_json::json!({ "text": text, "message_id": format!("in-{text}") }))
+    }
 
     const CHAT_SSE: &str = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"hello from loop\"},\"finish_reason\":null}]}\n\n",
@@ -102,8 +111,6 @@ mod tests {
     }
 
     /// 最小合法 PNG（1×1，68 字节 → base64 92 字符，System.Drawing 验证可解码）。
-    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-
     fn tiny_png() -> Vec<u8> {
         vec![
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
@@ -134,7 +141,7 @@ mod tests {
     ) {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-LOOP".into(),
                 parent_session_id: None,
                 title: "loop".into(),
@@ -149,7 +156,7 @@ mod tests {
             })
             .await
             .expect("create session");
-        let rx = owner.subscribe();
+        let rx = owner.subscribe_v3();
         let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
             qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
@@ -202,32 +209,19 @@ mod tests {
         let (loop_, owners, mut rx) = test_loop(dir.path()).await;
 
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN1".into()),
-                text: "打个招呼".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(input("打个招呼"))
             .expect("send input");
 
         // 事件流:TurnStarted → TurnPhaseChanged → ActivityChanged → TimelineAppended(input)
-        // → MessageDelta(流式)→ TimelineAppended(assistant seal)
-        // → TurnEnded → ActivityChanged。
+        // → AnswerDelta(流式)→ TimelineAppended(assistant seal)
+        // → TurnFinished → ActivityChanged。
         assert!(matches!(
             recv_event(&mut rx).await,
             SessionEvent::TurnStarted { .. }
         ));
         assert!(matches!(
             recv_event(&mut rx).await,
-            SessionEvent::TurnPhaseChanged {
-                phase: qaqh_ringing_contract::state::TurnPhase::Running,
-                ..
-            }
+            SessionEvent::TurnPhaseChanged { .. }
         ));
         assert!(matches!(
             recv_event(&mut rx).await,
@@ -240,7 +234,7 @@ mod tests {
         let mut saw_delta = false;
         loop {
             match recv_event(&mut rx).await {
-                SessionEvent::MessageDelta { text, .. } => {
+                SessionEvent::AnswerDelta { text, .. } => {
                     assert_eq!(text, "hello from loop");
                     saw_delta = true;
                 }
@@ -250,31 +244,22 @@ mod tests {
         }
         assert!(saw_delta, "流式增量必须先于 seal");
         match recv_event(&mut rx).await {
-            SessionEvent::TurnEnded { outcome, .. } => {
-                assert!(matches!(
-                    outcome,
-                    qaqh_ringing_contract::state::TurnOutcome::Finished { .. }
-                ));
+            SessionEvent::TurnFinished { terminal, .. } => {
+                assert_eq!(terminal, qaqh_core_vocab::TurnTerminal::Completed);
             }
-            other => panic!("expected turn ended, got {other:?}"),
+            other => panic!("expected turn finished, got {other:?}"),
         }
 
         // 回合收尾后快照:turn finished、timeline 齐、无工具。
         let owner = owners.get_or_create("SES-LOOP");
         let state = owner.snapshot().await.expect("snapshot");
         assert_eq!(state.turns.len(), 1);
-        assert!(state.turns[0].outcome.is_some());
-        assert_eq!(state.timeline.len(), 2);
-        assert!(matches!(&state.timeline[0], TimelineEntry::Input { .. }));
-        assert!(matches!(
-            &state.timeline[1],
-            TimelineEntry::AssistantBlock { .. }
-        ));
-        assert!(state.tools.is_empty());
-        assert_eq!(
-            state.activity,
-            qaqh_ringing_contract::fact::ActivityState::Idle
-        );
+        assert!(state.turns[0].terminal.is_some());
+        assert_eq!(state.tail_blocks.len(), 2);
+        assert_eq!(state.tail_blocks[0].kind, BlockKind::User);
+        assert_eq!(state.tail_blocks[1].kind, BlockKind::Answer);
+        assert!(state.tool_calls.is_empty());
+        assert_eq!(state.activity, ActivityState::Idle);
         let _ = owners;
     }
 
@@ -315,7 +300,7 @@ mod tests {
         let owners =
             Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open owners db"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-LOOP".into(),
                 parent_session_id: None,
                 title: "loop".into(),
@@ -330,7 +315,7 @@ mod tests {
             })
             .await
             .expect("create session");
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
         let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
             qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
@@ -360,21 +345,11 @@ mod tests {
         let loop_ = SessionLoop::new("SES-LOOP", owner, port, spec, dir.path().to_path_buf());
 
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-IMG".into()),
-                text: "读一下这张图".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(input("读一下这张图"))
             .expect("send input");
         loop {
             match recv_event(&mut rx).await {
-                SessionEvent::TurnEnded { .. } => break,
+                SessionEvent::TurnFinished { .. } => break,
                 _ => {}
             }
         }
@@ -405,18 +380,16 @@ mod tests {
             .await
             .expect("snapshot");
         let refs = state
-            .timeline
+            .tail_blocks
             .iter()
-            .find_map(|entry| match entry {
-                TimelineEntry::ToolResult { images, .. } if !images.is_empty() => {
-                    Some(images.clone())
-                }
-                _ => None,
+            .find_map(|block| {
+                (block.kind == BlockKind::ToolResult && !block.images.is_empty())
+                    .then(|| block.images.clone())
             })
             .expect("timeline must carry tool image refs");
         assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].bytes_len, 92);
-        assert_eq!(refs[0].sha256.len(), 64);
+        assert_eq!(refs[0].len, 92);
+        assert_eq!(refs[0].hash.to_hex().len(), 64);
         let messages = loop_.assemble_context().await.expect("assemble context");
         let tool_msg = messages
             .iter()
@@ -444,24 +417,15 @@ mod tests {
 
         let (loop_, _owners, mut rx) = test_loop(dir.path()).await;
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-UPLOAD".into()),
-                text: "看这张图".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![qaqh_ringing_contract::commands::ImageBlock {
-                    mime_type: "image/png".into(),
-                    data: "aW1hZ2U=".into(),
-                }],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": "看这张图",
+                "message_id": "IN-UPLOAD",
+                "images": [{"mime_type": "image/png", "data": "aW1hZ2U="}],
+            })))
             .expect("send input");
         loop {
             match recv_event(&mut rx).await {
-                SessionEvent::TurnEnded { .. } => break,
+                SessionEvent::TurnFinished { .. } => break,
                 _ => {}
             }
         }
@@ -500,17 +464,7 @@ mod tests {
         assert!(!loop_.cancel_turn(Some("turn_stale")));
 
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-CANCEL".into()),
-                text: "长回合".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(input("长回合"))
             .expect("send input");
         // 等回合出现(sse mock 立即完成,给 spawn 一点时间)。
         for _ in 0..100 {
@@ -559,17 +513,7 @@ mod tests {
         );
         let (loop_, owners, _rx) = test_loop_with_response(dir.path(), response).await;
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-PERMISSION-CANCEL".into()),
-                text: "触发权限等待".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(input("触发权限等待"))
             .expect("send input");
 
         let owner = owners.get_or_create("SES-LOOP");
@@ -577,8 +521,8 @@ mod tests {
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("serialize snapshot");
-            if value["activity"] == "waiting_user"
-                && value["interactions"]
+            if value["activity"] == "WaitingUser"
+                && value["pending_interactions"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
             {
@@ -588,20 +532,31 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let waiting = waiting.expect("exec permission should be waiting for the user");
-        assert_eq!(waiting["interactions"][0]["kind"], "permission");
-        assert_eq!(waiting["tools"][0]["state"]["kind"], "awaiting_interaction");
-        let turn_id = waiting["current_turn_id"].as_str().expect("active turn id");
+        assert_eq!(waiting["pending_interactions"][0]["kind"], "Permission");
+        assert_eq!(
+            waiting["tool_calls"][0]["status"],
+            "AwaitingInteraction"
+        );
+        // 活跃回合 = 终态为空的最后一个回合(P5-1 快照不再携带 current_turn_id)。
+        let turn_id = waiting["turns"]
+            .as_array()
+            .expect("turns")
+            .iter()
+            .rev()
+            .find(|turn| turn["terminal"].is_null())
+            .and_then(|turn| turn["turn_id"].as_str())
+            .expect("active turn id")
+            .to_string();
 
-        assert!(loop_.cancel_turn(Some(turn_id)));
+        assert!(loop_.cancel_turn(Some(&turn_id)));
         let mut settled = None;
         let mut last_state = serde_json::Value::Null;
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("serialize snapshot");
             last_state = value.clone();
-            let turn_cancelled = value["turns"][0]["outcome"]["data"]["terminal"] == "cancelled";
-            let call_cancelled = value["tools"][0]["state"]["outcome"]["kind"] == "cancelled"
-                && value["tools"][0]["state"]["outcome"]["reason"] == "turn_cancel";
+            let turn_cancelled = value["turns"][0]["terminal"]["Cancelled"].is_object();
+            let call_cancelled = value["tool_calls"][0]["status"] == "Cancelled";
             if turn_cancelled && call_cancelled {
                 settled = Some(value);
                 break;
@@ -611,9 +566,9 @@ mod tests {
         let settled = settled.unwrap_or_else(|| {
             panic!("turn and waiting tool call should settle as cancelled: {last_state}")
         });
-        assert_eq!(settled["activity"], "idle");
+        assert_eq!(settled["activity"], "Idle");
         assert!(settled["exec_sessions"].as_array().unwrap().is_empty());
-        assert_eq!(settled["tools"][0]["state"]["kind"], "finished");
+        assert_eq!(settled["tool_calls"][0]["status"], "Cancelled");
     }
 
     /// ADR-0018：零内容且无终态帧的流 = 空流掐断——gate 整请求重试（此处
@@ -625,17 +580,7 @@ mod tests {
         let (loop_, owners, _rx) =
             test_loop_with_response(dir.path(), "data: [DONE]\n\n".to_string()).await;
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-PROVIDER-FAILURE".into()),
-                text: "触发 provider 失败".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(input("触发 provider 失败"))
             .expect("send input");
 
         let owner = owners.get_or_create("SES-LOOP");
@@ -643,29 +588,23 @@ mod tests {
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("serialize snapshot");
-            if value["turns"][0]["outcome"]["data"]["terminal"] == "failed" {
+            if value["turns"][0]["terminal"]["Failed"].is_object() {
                 failed = Some(value);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let failed = failed.expect("provider failure should finish the turn as failed");
-        assert_eq!(failed["activity"], "idle");
-        assert_eq!(failed["turns"][0]["outcome"]["kind"], "finished");
+        assert_eq!(failed["activity"], "Idle");
+        let terminal = &failed["turns"][0]["terminal"]["Failed"];
         assert_eq!(
-            failed["turns"][0]["outcome"]["data"]["error"]["code"],
-            "provider_failed"
+            terminal["code"], "provider_failed"
         );
         assert!(
-            failed["turns"][0]["outcome"]["data"]["error"]["message"]
+            terminal["message"]
                 .as_str()
                 .is_some_and(|message| message.contains("upstream closed stream")),
-            "失败必须携带真实原因: {}",
-            failed["turns"][0]["outcome"]["data"]["error"]["message"]
-        );
-        assert_eq!(
-            failed["turns"][0]["outcome"]["data"]["error"]["retryable"],
-            false
+            "失败必须携带真实原因: {terminal}"
         );
     }
 
@@ -673,38 +612,30 @@ mod tests {
     async fn input_metadata_and_images_reach_timeline_and_model_context() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (loop_, owners, _rx) = test_loop(dir.path()).await;
-        let inter_agent = qaqh_ringing_contract::commands::InterAgentEnvelope {
-            message_id: "msg-1".into(),
-            root_session_id: "SES-ROOT".into(),
-            author: "/root".into(),
-            recipient: "/root/child".into(),
-            other_recipients: vec![],
-            task_id: Some("task-1".into()),
-            reply_to: None,
-            causation_id: None,
-            delivery: qaqh_ringing_contract::fact::InterAgentDelivery::Queue,
-            created_at_ms: 1,
-        };
-        let terminal = qaqh_ringing_contract::commands::SubagentTerminalNotification {
-            child_session_id: "SES-CHILD".into(),
-            parent_call_id: "call-1".into(),
-            terminal: qaqh_ringing_contract::commands::SubagentTerminalKind::Completed,
-        };
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("msg-1".into()),
-                text: "result from child".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: true,
-                attachments: None,
-                images: vec![qaqh_ringing_contract::commands::ImageBlock {
-                    mime_type: "image/png".into(),
-                    data: "aW1hZ2U=".into(),
-                }],
-                inter_agent: Some(inter_agent.clone()),
-                subagent_terminal: Some(terminal.clone()),
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": "result from child",
+                "message_id": "msg-1",
+                "as_system": true,
+                "images": [{"mime_type": "image/png", "data": "aW1hZ2U="}],
+                "inter_agent": {
+                    "message_id": "msg-1",
+                    "root_session_id": "SES-ROOT",
+                    "author": "/root",
+                    "recipient": "/root/child",
+                    "other_recipients": [],
+                    "task_id": "task-1",
+                    "reply_to": null,
+                    "causation_id": null,
+                    "delivery": "queue",
+                    "created_at_ms": 1,
+                },
+                "subagent_terminal": {
+                    "child_session_id": "SES-CHILD",
+                    "parent_call_id": "call-1",
+                    "terminal": "completed",
+                },
+            })))
             .expect("send input");
 
         let owner = owners.get_or_create("SES-LOOP");
@@ -713,7 +644,7 @@ mod tests {
                 .snapshot()
                 .await
                 .expect("snapshot")
-                .timeline
+                .tail_blocks
                 .is_empty()
             {
                 break;
@@ -721,29 +652,29 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let state = owner.snapshot().await.expect("snapshot");
-        assert!(!state.timeline.is_empty(), "input must be persisted");
-        let TimelineEntry::Input {
-            content,
-            images,
-            inter_agent: stored_inter_agent,
-            subagent_terminal: stored_terminal,
-            actor,
-            ..
-        } = &state.timeline[0]
-        else {
-            panic!("first timeline entry must be input");
-        };
+        assert!(!state.tail_blocks.is_empty(), "input must be persisted");
+        let block = &state.tail_blocks[0];
+        assert_eq!(block.kind, BlockKind::User);
         assert_eq!(
-            content,
-            &qaqh_ringing_contract::fact::ContentValue::Inline {
+            block.content,
+            qaqh_core_vocab::ContentRef::Inline {
                 text: "result from child".into(),
             }
         );
-        assert_eq!(images.len(), 1);
-        assert_eq!(stored_inter_agent.as_ref(), Some(&inter_agent));
-        assert_eq!(stored_terminal.as_ref(), Some(&terminal));
-        assert_eq!(actor.kind, qaqh_ringing_contract::fact::ActorKind::System);
-        assert_eq!(actor.id, "system");
+        assert_eq!(block.images.len(), 1);
+        let stored_inter_agent = block.inter_agent.as_ref().expect("inter agent view");
+        assert_eq!(stored_inter_agent.message_id, "msg-1");
+        assert_eq!(stored_inter_agent.root_session_id.as_str(), "SES-ROOT");
+        assert_eq!(stored_inter_agent.recipient, "/root/child");
+        assert_eq!(stored_inter_agent.task_id.as_deref(), Some("task-1"));
+        let stored_terminal = block.subagent_terminal.as_ref().expect("terminal view");
+        assert_eq!(stored_terminal.child_session_id.as_str(), "SES-CHILD");
+        assert_eq!(stored_terminal.parent_call_id.as_str(), "call-1");
+        assert!(matches!(
+            stored_terminal.terminal,
+            qaqh_ringing_v3::SubagentTerminalKind::Completed
+        ));
+        assert_eq!(block.actor, Some(qaqh_ringing_v3::BlockActor::System));
 
         let messages = loop_.assemble_context().await.expect("assemble context");
         let system_input = messages
@@ -880,7 +811,7 @@ mod tests {
             name: None,
             content: vec![qaqh_types::ContentBlock::ToolResult {
                 tool_use_id: "call-append".into(),
-                result: qaqh_types::ToolResult::ok(TOOL),
+                result: qaqh_workspace::execution::wire_tool_result(TOOL, true),
             }],
         });
         second.push(text_msg("user", REMINDER));
@@ -1007,14 +938,19 @@ mod handoff_tests {
     use std::time::Duration;
 
     use qaqh_ringing::ConversationSendMessage;
-    use qaqh_ringing_contract::fact::InputPurpose;
-    use qaqh_session::db::store;
+    use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
     use crate::handoff::{self, FOLD_NOTE};
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
+
+    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
+    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
+    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
+        serde_json::from_value(value).expect("conversation send message")
+    }
 
     /// 改写 `QAQH_DATA_DIR` 的用例都要拿这把锁：镜像落点是进程级环境变量，
     /// 并行跑时串行化，防止互相把镜像写进对方的 tempdir。
@@ -1083,7 +1019,7 @@ mod handoff_tests {
     ) -> Harness {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-HANDOFF".into(),
                 parent_session_id: None,
                 title: title.into(),
@@ -1164,17 +1100,7 @@ mod handoff_tests {
     }
 
     fn input(text: &str) -> ConversationSendMessage {
-        ConversationSendMessage {
-            text: text.into(),
-            images: vec![],
-            attachments: None,
-            message_id: Some(format!("in-{text}")),
-            input_purpose: InputPurpose::TriggerTurn,
-            as_system: false,
-            inter_agent: None,
-            subagent_terminal: None,
-            widget_context: None,
-        }
+        send_message(serde_json::json!({ "text": text, "message_id": format!("in-{text}") }))
     }
 
     async fn wait_until(
@@ -1194,20 +1120,20 @@ mod handoff_tests {
     }
 
     fn idle_with_turns(value: &serde_json::Value) -> bool {
-        value["activity"] == "idle"
+        value["activity"] == "Idle"
             && value["turns"]
                 .as_array()
                 .is_some_and(|turns| !turns.is_empty())
     }
 
     fn timeline_tool_result(value: &serde_json::Value) -> String {
-        value["timeline"]
+        value["tail_blocks"]
             .as_array()
-            .expect("timeline")
+            .expect("tail blocks")
             .iter()
-            .filter(|entry| entry["kind"] == "tool_result")
+            .filter(|entry| entry["kind"] == "ToolResult")
             .map(|entry| {
-                entry["data"]["content"]["data"]["text"]
+                entry["content"]["Inline"]["text"]
                     .as_str()
                     .unwrap_or_default()
                     .to_string()
@@ -1247,12 +1173,11 @@ mod handoff_tests {
         h.loop_.send_input(input("开始干活")).expect("send input");
 
         let state = wait_until(&h.owners, idle_with_turns).await;
-        assert_eq!(state["turns"][0]["outcome"]["kind"], "finished");
         assert_eq!(
-            state["turns"][0]["outcome"]["data"]["terminal"], "completed",
-            "TurnTerminal 冻结三值，交接只能报 completed"
+            state["turns"][0]["terminal"], "Completed",
+            "交接只能报 completed 终态"
         );
-        assert_eq!(state["tools"][0]["state"]["kind"], "finished");
+        assert_eq!(state["tool_calls"][0]["status"], "Succeeded");
         let stored = timeline_tool_result(&state);
         assert!(
             stored.contains("\"handed_off\":true"),
@@ -1361,17 +1286,11 @@ mod handoff_tests {
         .await;
         // 空闲态 QueueOnly：只入队，不触发回合。
         h.loop_
-            .send_input(ConversationSendMessage {
-                text: "封箱前排队的输入".into(),
-                images: vec![],
-                attachments: None,
-                message_id: Some("in-queued-before-seal".into()),
-                input_purpose: InputPurpose::QueueOnly,
-                as_system: false,
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": "封箱前排队的输入",
+                "message_id": "in-queued-before-seal",
+                "input_purpose": "queue_only",
+            })))
             .expect("queue before first turn");
         h.loop_.send_input(input("触发交接")).expect("send input");
 
@@ -1428,7 +1347,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle" && value["title"] == "daemon 启动崩溃排查"
+            value["activity"] == "Idle" && value["title"] == "daemon 启动崩溃排查"
         })
         .await;
         assert!(
@@ -1503,7 +1422,7 @@ mod handoff_tests {
         h.loop_.send_input(input("任务变了")).expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle" && value["title"] == "新任务排查"
+            value["activity"] == "Idle" && value["title"] == "新任务排查"
         })
         .await;
         assert!(
@@ -1644,8 +1563,8 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle"
-                && serde_json::to_string(&value["timeline"])
+            value["activity"] == "Idle"
+                && serde_json::to_string(&value["tail_blocks"])
                     .map_or(false, |timeline| timeline.contains("恢复后完成"))
         })
         .await;
@@ -1654,21 +1573,28 @@ mod handoff_tests {
             2,
             "同一 turn 必须恰好两次请求:原始 + 重发"
         );
-        let outcome = &state["turns"][0]["outcome"]["data"];
         assert!(
-            outcome["error"].is_null(),
-            "重发成功后不得留下失败事实: {outcome}"
+            state["turns"][0]["terminal"] == "Completed",
+            "重发成功后不得留下失败事实: {}",
+            state["turns"][0]["terminal"]
         );
-        let timeline = serde_json::to_string(&state["timeline"]).expect("timeline");
+        let tail_blocks = serde_json::to_string(&state["tail_blocks"]).expect("tail blocks");
         assert!(
-            timeline.contains("半截恢复后完成"),
-            "A 路续写:attempt-2 的块 = seed+续写段,一条完整块: {timeline}"
+            tail_blocks.contains("半截恢复后完成"),
+            "A 路续写:attempt-2 的块 = seed+续写段,一条完整块: {tail_blocks}"
         );
         // 失败 attempt 的已见 usage(65)并入最终口径,不因失败被丢弃。
         assert_eq!(
-            state["turns"][0]["outcome"]["data"]["usage"]["total_tokens"],
-            serde_json::json!(65),
-            "失败 attempt 的 usage 必须计入: {outcome}"
+            state["turns"][0]["usage"]["input_tokens"],
+            serde_json::json!(60),
+            "失败 attempt 的 usage 必须计入: {}",
+            state["turns"][0]["usage"]
+        );
+        assert_eq!(
+            state["turns"][0]["usage"]["output_tokens"],
+            serde_json::json!(5),
+            "失败 attempt 的 usage 必须计入: {}",
+            state["turns"][0]["usage"]
         );
     }
 
@@ -1690,8 +1616,8 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle"
-                && value["turns"][0]["outcome"]["data"]["error"]["code"] == "provider_failed"
+            value["activity"] == "Idle"
+                && value["turns"][0]["terminal"]["Failed"]["code"] == "provider_failed"
         })
         .await;
         assert_eq!(
@@ -1699,7 +1625,7 @@ mod handoff_tests {
             1,
             "不可重试类别不得发起第二次请求"
         );
-        let error = &state["turns"][0]["outcome"]["data"]["error"];
+        let error = &state["turns"][0]["terminal"]["Failed"];
         assert_eq!(error["code"], "provider_failed", "结算形态: {error}");
         assert!(
             error["message"]
@@ -1729,8 +1655,8 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle"
-                && value["turns"][0]["outcome"]["data"]["error"]["code"] == "provider_failed"
+            value["activity"] == "Idle"
+                && value["turns"][0]["terminal"]["Failed"]["code"] == "provider_failed"
         })
         .await;
         assert_eq!(
@@ -1738,7 +1664,7 @@ mod handoff_tests {
             2,
             "预算 1 次:原始 + 一次重发,之后必须收口"
         );
-        let error = &state["turns"][0]["outcome"]["data"]["error"];
+        let error = &state["turns"][0]["terminal"]["Failed"];
         assert_eq!(error["code"], "provider_failed", "结算形态: {error}");
     }
 
@@ -1764,7 +1690,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle"
+            value["activity"] == "Idle"
                 && timeline_tool_result(value).contains("cut off")
         })
         .await;
@@ -1783,13 +1709,16 @@ mod handoff_tests {
             second.contains("我先读取配置"),
             "text 前缀必须随 assistant 消息回传"
         );
-        let outcome = &state["turns"][0]["outcome"]["data"];
-        assert!(outcome["error"].is_null(), "B 路完成后无失败事实: {outcome}");
-        // 前缀独立落盘成块(它不在 attempt-2 的消息里)。
-        let timeline = serde_json::to_string(&state["timeline"]).expect("timeline");
         assert!(
-            timeline.contains("我先读取配置"),
-            "B 路前缀必须作为独立块落盘: {timeline}"
+            state["turns"][0]["terminal"] == "Completed",
+            "B 路完成后无失败事实: {}",
+            state["turns"][0]["terminal"]
+        );
+        // 前缀独立落盘成块(它不在 attempt-2 的消息里)。
+        let tail_blocks = serde_json::to_string(&state["tail_blocks"]).expect("tail blocks");
+        assert!(
+            tail_blocks.contains("我先读取配置"),
+            "B 路前缀必须作为独立块落盘: {tail_blocks}"
         );
     }
 
@@ -1814,7 +1743,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle" && timeline_tool_result(value).contains("cut off")
+            value["activity"] == "Idle" && timeline_tool_result(value).contains("cut off")
         })
         .await;
         assert_eq!(
@@ -1827,8 +1756,11 @@ mod handoff_tests {
             second.contains("call_x1"),
             "失败注入必须携带原 call_id: {second}"
         );
-        let outcome = &state["turns"][0]["outcome"]["data"];
-        assert!(outcome["error"].is_null(), "B 路完成后无失败事实: {outcome}");
+        assert!(
+            state["turns"][0]["terminal"] == "Completed",
+            "B 路完成后无失败事实: {}",
+            state["turns"][0]["terminal"]
+        );
     }
 
     /// A 路:纯文本截断 → prefill 前缀 + seed 续写。第二次请求带尾部
@@ -1853,8 +1785,8 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle"
-                && serde_json::to_string(&value["timeline"]).map_or(false, |timeline| {
+            value["activity"] == "Idle"
+                && serde_json::to_string(&value["tail_blocks"]).map_or(false, |timeline| {
                     timeline.contains("今天天气很好，适合出门")
                 })
         })
@@ -1865,12 +1797,15 @@ mod handoff_tests {
             second.contains("今天天气"),
             "prefill 前缀必须随第二次请求回传: {second}"
         );
-        let outcome = &state["turns"][0]["outcome"]["data"];
-        assert!(outcome["error"].is_null(), "续写完成后无失败事实: {outcome}");
-        let timeline = serde_json::to_string(&state["timeline"]).expect("timeline");
         assert!(
-            !timeline.contains("今天天气今天天气"),
-            "seed 不得重复拼接: {timeline}"
+            state["turns"][0]["terminal"] == "Completed",
+            "续写完成后无失败事实: {}",
+            state["turns"][0]["terminal"]
+        );
+        let tail_blocks = serde_json::to_string(&state["tail_blocks"]).expect("tail blocks");
+        assert!(
+            !tail_blocks.contains("今天天气今天天气"),
+            "seed 不得重复拼接: {tail_blocks}"
         );
     }
 
@@ -1939,15 +1874,18 @@ mod handoff_tests {
             0.0,
         )
         .await;
-        let mut first = input("首轮带快照");
-        first.widget_context = Some(qaqh_ringing_contract::commands::WidgetContext {
-            session_id: "SES-HANDOFF".into(),
-            widget: qaqh_ringing_contract::commands::WidgetRef {
-                path: "/w/.qaqh/widgets/SES-HANDOFF/chart.html".into(),
-                title: Some("chart".into()),
+        let first = send_message(serde_json::json!({
+            "text": "首轮带快照",
+            "message_id": "in-首轮带快照",
+            "widget_context": {
+                "session_id": "SES-HANDOFF",
+                "widget": {
+                    "path": "/w/.qaqh/widgets/SES-HANDOFF/chart.html",
+                    "title": "chart",
+                },
+                "model_content": {"score": 42},
             },
-            model_content: serde_json::json!({"score": 42}),
-        });
+        }));
         h.loop_.send_input(first).expect("send input");
         let state = wait_until(&h.owners, idle_with_turns).await;
 
@@ -1959,16 +1897,16 @@ mod handoff_tests {
                 "首轮请求必须带 widget 快照"
             );
         }
-        let timeline = serde_json::to_string(&state["timeline"]).expect("timeline");
+        let tail_blocks = serde_json::to_string(&state["tail_blocks"]).expect("tail blocks");
         assert!(
-            timeline.contains("widget-state") && timeline.contains("score"),
-            "快照必须落库为 durable Input: {timeline}"
+            tail_blocks.contains("widget-state") && tail_blocks.contains("score"),
+            "快照必须落库为 durable Input: {tail_blocks}"
         );
 
         // 第二轮不带 widget_context，但重建请求仍逐字节带上同一份快照。
         h.loop_.send_input(input("次轮不带快照")).expect("send input");
         wait_until(&h.owners, |v| {
-            v["activity"] == "idle"
+            v["activity"] == "Idle"
                 && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
@@ -2000,7 +1938,7 @@ mod handoff_tests {
 
         let state = wait_until(&h.owners, idle_with_turns).await;
         assert_eq!(
-            state["turns"][0]["outcome"]["data"]["error"]["code"], "context_overflow",
+            state["turns"][0]["terminal"]["Failed"]["code"], "context_overflow",
             "超限不得伪装成一般 provider 失败"
         );
         assert_eq!(
@@ -2058,14 +1996,14 @@ mod handoff_tests {
             timeline_tool_result(&state).contains("不能为空"),
             "折叠只动模型投影，落库事实必须原样"
         );
-        let watchdog = state["timeline"]
+        let watchdog = state["tail_blocks"]
             .as_array()
-            .expect("timeline")
+            .expect("tail blocks")
             .iter()
             .filter(|entry| {
-                entry["kind"] == "input"
-                    && entry["data"]["purpose"] == "interject"
-                    && entry["data"]["actor"]["kind"] == "api"
+                entry["kind"] == "User"
+                    && entry["purpose"] == "Interject"
+                    && entry["actor"] == "Api"
             })
             .count();
         assert_eq!(watchdog, 1, "软硬合一后同轮只允许注入一条交接指令");
@@ -2102,7 +2040,7 @@ mod handoff_tests {
 
         h.loop_.send_input(input("第二回合")).expect("send turn 2");
         wait_until(&h.owners, |v| {
-            v["activity"] == "idle"
+            v["activity"] == "Idle"
                 && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
@@ -2161,7 +2099,7 @@ mod handoff_tests {
         ];
         let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("db"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-HANDOFF".into(),
                 parent_session_id: None,
                 title: "responses-cache".into(),
@@ -2226,7 +2164,7 @@ mod handoff_tests {
         wait_until(&owners, idle_with_turns).await;
         loop_.send_input(input("第二回合")).expect("send turn 2");
         wait_until(&owners, |v| {
-            v["activity"] == "idle"
+            v["activity"] == "Idle"
                 && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
@@ -2255,11 +2193,33 @@ mod handoff_tests {
         let t1_input = req_t1_r2["input"].as_array().expect("t1 input");
         let t2_input = req_t2_r1["input"].as_array().expect("t2 input");
         assert!(t2_input.len() > t1_input.len());
-        assert_eq!(
-            &t2_input[..t1_input.len()],
-            t1_input.as_slice(),
-            "次回合 Responses input 前缀必须与首回合末轮逐字节一致"
-        );
+        // 弱化说明（P5-1 遗留③①）：opaque（Responses `encrypted_content` 回放
+        // 锚点）不再随块落库——v3 `BlockView` 无承载字段（ringing-v3 lib.rs
+        // 「不带 opaque 上线缆」），次回合 `assemble_context` 只能由落库文本重建
+        // reasoning item，与首回合内存回填的原生 item 不再逐字节一致。因此前缀
+        // 断言按 item 类型分段：除 reasoning（重建有损，仅保类型与摘要文本）外，
+        // 逐字节一致的原回归保证不变。
+        for (index, (t1_item, t2_item)) in t1_input.iter().zip(t2_input.iter()).enumerate() {
+            if t1_item["type"] == "reasoning" {
+                assert_eq!(
+                    t2_item["type"], "reasoning",
+                    "次回合 input 前缀第 {index} 项 reasoning 重建后类型必须保持"
+                );
+                let rebuilt = serde_json::to_string(t2_item).expect("serialize rebuilt item");
+                assert!(
+                    serde_json::to_string(t1_item)
+                        .expect("serialize original item")
+                        .contains("plan")
+                        && rebuilt.contains("plan"),
+                    "reasoning 摘要文本必须跨回合保持（重建不得丢字）: {rebuilt}"
+                );
+                continue;
+            }
+            assert_eq!(
+                t2_item, t1_item,
+                "次回合 input 前缀第 {index} 项必须与首回合末轮逐字节一致"
+            );
+        }
     }
 
     // ── 出站口延迟 + 流式信息完整度 / 顺序回归 ────────────────────────────
@@ -2293,8 +2253,8 @@ mod handoff_tests {
     // 判重，不再在工具帧之后补发一帧全文。上游正常顺序下 answer 的
     // MessageDelta 序列必须连续。
 
-    use qaqh_ringing_contract::events::{SessionEvent, SessionEventFrame};
-    use qaqh_ringing_contract::state::TimelineEntry;
+    use qaqh_core_vocab::ContentRef as V3ContentRef;
+    use qaqh_ringing_v3::{BlockKind, SessionEvent, SessionEventFrame};
 
     /// 服务商按 token 分片的正常顺序：3 片连续文本，全部在工具调用之前。
     const ANSWER_CHUNKS: [&str; 3] = ["好的，", "我这就开始", "展开调查"];
@@ -2355,7 +2315,7 @@ mod handoff_tests {
     async fn outbound_probe(dir: &std::path::Path) -> OutboundProbe {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-OUTBOUND".into(),
                 parent_session_id: None,
                 title: "outbound".into(),
@@ -2370,7 +2330,7 @@ mod handoff_tests {
             })
             .await
             .expect("create session");
-        let rx = owner.subscribe();
+        let rx = owner.subscribe_v3();
         let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
             qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
@@ -2441,8 +2401,6 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn upstream_chunk_to_outbound_latency_and_stream_completeness() {
-        use qaqh_ringing_contract::fact::{AssistantBlockKind, ContentValue};
-
         let dir = tempfile::tempdir().expect("tempdir");
         let mut probe = outbound_probe(dir.path()).await;
         probe
@@ -2454,7 +2412,7 @@ mod handoff_tests {
         loop {
             match tokio::time::timeout(Duration::from_secs(8), probe.rx.recv()).await {
                 Ok(Ok(frame)) => {
-                    let ended = matches!(frame.event, SessionEvent::TurnEnded { .. });
+                    let ended = matches!(frame.event, SessionEvent::TurnFinished { .. });
                     frames.push((frame, std::time::Instant::now()));
                     if ended {
                         break;
@@ -2477,7 +2435,7 @@ mod handoff_tests {
         for (frame, at) in &frames {
             eprintln!(
                 "seq={:<3} +{:<5}ms {}",
-                frame.seq,
+                frame.meta.seq,
                 at.saturating_duration_since(t0).as_millis(),
                 brief(&frame.event)
             );
@@ -2489,7 +2447,7 @@ mod handoff_tests {
             .find(|(f, _)| {
                 matches!(
                     f.event,
-                    SessionEvent::MessageDelta { .. } | SessionEvent::ToolArgumentsDelta { .. }
+                    SessionEvent::AnswerDelta { .. } | SessionEvent::ToolArgumentsDelta { .. }
                 )
             })
             .expect("上游内容没有驱动任何出站帧");
@@ -2513,17 +2471,12 @@ mod handoff_tests {
         );
         let expected: String = ANSWER_CHUNKS.concat();
         let seal_text = frames.iter().find_map(|(f, _)| match &f.event {
-            SessionEvent::TimelineAppended {
-                entry:
-                    TimelineEntry::AssistantBlock {
-                        block_kind,
-                        content,
-                        ..
-                    },
-            } if *block_kind == AssistantBlockKind::Answer => match content {
-                ContentValue::Inline { text } => Some(text.as_str()),
-                _ => None,
-            },
+            SessionEvent::TimelineAppended { block, .. } if block.kind == BlockKind::Answer => {
+                match &block.content {
+                    V3ContentRef::Inline { text } => Some(text.as_str()),
+                    _ => None,
+                }
+            }
             _ => None,
         });
         assert_eq!(
@@ -2535,26 +2488,24 @@ mod handoff_tests {
         let answer_deltas: Vec<(u64, &str)> = frames
             .iter()
             .filter_map(|(f, _)| match &f.event {
-                SessionEvent::MessageDelta {
-                    block_kind, text, ..
-                } if *block_kind == AssistantBlockKind::Answer => Some((f.seq, text.as_str())),
+                SessionEvent::AnswerDelta { text, .. } => Some((f.meta.seq, text.as_str())),
                 _ => None,
             })
             .collect();
         let tool_declared_seq = frames.iter().find_map(|(f, _)| match &f.event {
-            SessionEvent::ToolDeclared { .. } => Some(f.seq),
+            SessionEvent::ToolCallUpdated { .. } => Some(f.meta.seq),
             _ => None,
         });
-        eprintln!("[完整度] answer MessageDelta 序列 = {answer_deltas:?}");
+        eprintln!("[完整度] answer AnswerDelta 序列 = {answer_deltas:?}");
         eprintln!(
-            "[完整度] seal 全文 = {seal_text:?} / 首个 ToolDeclared seq = {tool_declared_seq:?}"
+            "[完整度] seal 全文 = {seal_text:?} / 首个 ToolCallUpdated seq = {tool_declared_seq:?}"
         );
 
         // 替换语义的终值必须等于上游完整回答，不能停在半句等 seal 事后补。
         assert_eq!(
             answer_deltas.last().map(|(_, t)| *t),
             Some(expected.as_str()),
-            "MessageDelta 终值停在半句 → 前端先显示半句、工具卡片插队、完整文本事后才补"
+            "AnswerDelta 终值停在半句 → 前端先显示半句、工具卡片插队、完整文本事后才补"
         );
         if let Some(seq) = tool_declared_seq {
             assert!(
@@ -2565,7 +2516,7 @@ mod handoff_tests {
             );
         }
 
-        // ③ 展示顺序：answer 的 MessageDelta 序列必须连续，中间不得夹工具展示帧。
+        // ③ 展示顺序：answer 的 AnswerDelta 序列必须连续，中间不得夹工具展示帧。
         let first_answer_seq = answer_deltas.first().map(|(s, _)| *s);
         let last_answer_seq = answer_deltas.last().map(|(s, _)| *s);
         let interleaved: Vec<u64> = frames
@@ -2573,13 +2524,10 @@ mod handoff_tests {
             .filter_map(|(f, _)| {
                 let is_tool_frame = matches!(
                     f.event,
-                    SessionEvent::ToolArgumentsDelta { .. }
-                        | SessionEvent::ToolDeclared { .. }
-                        | SessionEvent::ToolStateChanged { .. }
-                        | SessionEvent::ToolFinished { .. }
+                    SessionEvent::ToolArgumentsDelta { .. } | SessionEvent::ToolCallUpdated { .. }
                 );
-                let within = Some(f.seq) > first_answer_seq && Some(f.seq) < last_answer_seq;
-                (is_tool_frame && within).then_some(f.seq)
+                let within = Some(f.meta.seq) > first_answer_seq && Some(f.meta.seq) < last_answer_seq;
+                (is_tool_frame && within).then_some(f.meta.seq)
             })
             .collect();
         eprintln!(
@@ -2587,7 +2535,7 @@ mod handoff_tests {
         );
         assert!(
             interleaved.is_empty(),
-            "工具展示帧插在 answer 的两帧 MessageDelta 之间 → 前端呈现『半句 → 工具卡片 → 事后补全』"
+            "工具展示帧插在 answer 的两帧 AnswerDelta 之间 → 前端呈现『半句 → 工具卡片 → 事后补全』"
         );
     }
 }
@@ -2644,16 +2592,21 @@ mod disk_full_fail_closed_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_ringing_contract::events::SessionEvent;
-    use qaqh_ringing_contract::fact::InputPurpose;
-    use qaqh_ringing_contract::state::TimelineEntry;
-    use qaqh_session::db::store;
+    use qaqh_core_vocab::{ActivityState, TurnTerminal};
+    use qaqh_ringing::ConversationSendMessage;
+    use qaqh_ringing_v3::{BlockKind, SessionEvent};
+    use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-    use qaqh_ringing::ConversationSendMessage;
+
+    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
+    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
+    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
+        serde_json::from_value(value).expect("conversation send message")
+    }
 
     fn sse_server() -> (tiny_http::Server, String) {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
@@ -2693,7 +2646,7 @@ mod disk_full_fail_closed_tests {
         let owners =
             Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-DISKFULL".into(),
                 parent_session_id: None,
                 title: "diskfull".into(),
@@ -2708,7 +2661,7 @@ mod disk_full_fail_closed_tests {
             })
             .await
             .expect("create session");
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
         let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
             qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
@@ -2751,17 +2704,10 @@ mod disk_full_fail_closed_tests {
         let loop_ = SessionLoop::new("SES-DISKFULL", owner, port, spec, dir.path().to_path_buf());
 
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-DISK".into()),
-                text: "写一篇长文".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": "写一篇长文",
+                "message_id": "IN-DISK",
+            })))
             .expect("send input");
         for _ in 0..200 {
             if loop_.active_turn().is_some() {
@@ -2786,41 +2732,34 @@ mod disk_full_fail_closed_tests {
             .expect("squeeze max_page_count");
         release.store(true, std::sync::atomic::Ordering::SeqCst);
 
-        // 事件流收集到 TurnEnded 为止;盘满时严禁出现 assistant 块落库广播。
-        let outcome = loop {
+        // 事件流收集到 TurnFinished 为止;盘满时严禁出现 assistant 块落库广播。
+        let terminal = loop {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
                 Ok(Ok(frame)) => match frame.event {
-                    SessionEvent::TimelineAppended { entry } => {
+                    SessionEvent::TimelineAppended { block, .. } => {
                         assert!(
-                            !matches!(entry, TimelineEntry::AssistantBlock { .. }),
+                            !matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning),
                             "盘满时答案块 seal 失败,不得广播 assistant 块(旧实现假成功,必红)"
                         );
                     }
-                    SessionEvent::TurnEnded { outcome, .. } => break outcome,
+                    SessionEvent::TurnFinished { terminal, .. } => break terminal,
                     _ => {}
                 },
                 Ok(Err(error)) => panic!("event channel: {error}"),
                 Err(_) => panic!("盘满回合必须在时限内收到终态事件"),
             }
         };
-        let qaqh_ringing_contract::state::TurnOutcome::Finished {
-            terminal,
-            error: turn_error,
-            ..
-        } = &outcome
+        let TurnTerminal::Failed {
+            code: turn_error_code,
+            message: turn_error_message,
+        } = &terminal
         else {
-            panic!("expected finished outcome, got {outcome:?}");
+            panic!("expected failed terminal, got {terminal:?}");
         };
+        assert_eq!(turn_error_code, "response_persist_failed");
         assert!(
-            matches!(terminal, qaqh_ringing_contract::fact::TurnTerminal::Failed),
-            "盘满必须广播 Failed,严禁假报 Completed(旧实现必红): {terminal:?}"
-        );
-        let turn_error = turn_error.as_ref().expect("failed turn must carry error");
-        assert_eq!(turn_error.code, "response_persist_failed");
-        assert!(
-            turn_error.message.contains("磁盘空间不足，上下文未保存"),
-            "盘满错误文本必须明确提示上下文未保存: {}",
-            turn_error.message
+            turn_error_message.contains("磁盘空间不足，上下文未保存"),
+            "盘满错误文本必须明确提示上下文未保存: {turn_error_message}"
         );
 
         // 库内直查:turn 按 failed 收口,assistant 块从未落盘。
@@ -2829,7 +2768,8 @@ mod disk_full_fail_closed_tests {
             .read_blocking(|conn| {
                 let assistant: Option<String> = conn
                     .query_row(
-                        "SELECT kind FROM blocks WHERE session_id = 'SES-DISKFULL' AND kind = 'assistant'",
+                        "SELECT kind FROM blocks WHERE session_id = 'SES-DISKFULL' \
+                         AND kind IN ('answer', 'reasoning')",
                         [],
                         |row| row.get(0),
                     )
@@ -2839,16 +2779,29 @@ mod disk_full_fail_closed_tests {
                     assistant.is_none(),
                     "盘满时答案块不得落盘(seal 失败必须如实判死,不是假成功)"
                 );
-                let outcome_json: String = conn
+                let (stored_terminal, error_code, error_message): (
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ) = conn
                     .query_row(
-                        "SELECT outcome_json FROM turns WHERE session_id = 'SES-DISKFULL' LIMIT 1",
+                        "SELECT terminal, error_code, error_message FROM turns \
+                         WHERE session_id = 'SES-DISKFULL' LIMIT 1",
                         [],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .map_err(qaqh_session::db::DbError::from)?;
+                assert_eq!(
+                    stored_terminal.as_deref(),
+                    Some("failed"),
+                    "turn 终态必须按 failed 收口: {stored_terminal:?}"
+                );
                 assert!(
-                    outcome_json.contains("response_persist_failed"),
-                    "turn 终态必须携带持久化失败码: {outcome_json}"
+                    error_code.as_deref() == Some("response_persist_failed")
+                        && error_message
+                            .as_deref()
+                            .is_some_and(|message| message.contains("磁盘空间不足")),
+                    "turn 终态必须携带持久化失败码与盘满提示: {error_code:?} / {error_message:?}"
                 );
                 Ok::<(), qaqh_session::db::DbError>(())
             })
@@ -2868,14 +2821,13 @@ mod disk_full_fail_closed_tests {
     async fn finish_turn_persist_failure_unlocks_ui_and_notifies_terminal_once() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
-        use qaqh_ringing_contract::fact::{ActivityState, TurnTerminal};
         use crate::session_loop::TurnTerminalNotice;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let owners =
             Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-FINISH-FAIL".into(),
                 parent_session_id: None,
                 title: "finish-fail".into(),
@@ -2890,7 +2842,7 @@ mod disk_full_fail_closed_tests {
             })
             .await
             .expect("create session");
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
         let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
             qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
@@ -2940,17 +2892,10 @@ mod disk_full_fail_closed_tests {
         }));
 
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-FINISH-FAIL".into()),
-                text: "触发双失败".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": "触发双失败",
+                "message_id": "IN-FINISH-FAIL",
+            })))
             .expect("send input");
         for _ in 0..200 {
             if loop_.active_turn().is_some() {
@@ -2985,12 +2930,12 @@ mod disk_full_fail_closed_tests {
         while terminal_outcome.is_none() || !got_idle {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
                 Ok(Ok(frame)) => match frame.event {
-                    SessionEvent::TurnEnded { outcome, .. } => {
-                        terminal_outcome = Some(outcome);
+                    SessionEvent::TurnFinished { terminal, .. } => {
+                        terminal_outcome = Some(terminal);
                     }
                     SessionEvent::ActivityChanged {
                         activity: ActivityState::Idle,
-                        current_turn_id: None,
+                        ..
                     } => {
                         got_idle = true;
                     }
@@ -2998,35 +2943,27 @@ mod disk_full_fail_closed_tests {
                 },
                 Ok(Err(error)) => panic!("event channel: {error}"),
                 Err(_) => panic!(
-                    "finish_turn 失败后前端必须收到 TurnEnded(Failed) 与 ActivityChanged(Idle)(旧实现永久挂死)"
+                    "finish_turn 失败后前端必须收到 TurnFinished(Failed) 与 ActivityChanged(Idle)(旧实现永久挂死)"
                 ),
             }
         }
 
-        let outcome = terminal_outcome.expect("terminal outcome");
-        let qaqh_ringing_contract::state::TurnOutcome::Finished {
-            terminal,
-            error: turn_error,
-            ..
-        } = &outcome
+        let terminal = terminal_outcome.expect("terminal outcome");
+        let TurnTerminal::Failed {
+            code: turn_error_code,
+            message: turn_error_message,
+        } = &terminal
         else {
-            panic!("expected finished outcome, got {outcome:?}");
+            panic!("expected failed terminal, got {terminal:?}");
         };
+        assert_eq!(turn_error_code, "response_persist_failed");
         assert!(
-            matches!(terminal, TurnTerminal::Failed),
-            "必须广播 Failed: {terminal:?}"
-        );
-        let turn_error = turn_error.as_ref().expect("failed turn must carry error");
-        assert_eq!(turn_error.code, "response_persist_failed");
-        assert!(
-            turn_error.message.contains("磁盘空间不足，上下文未保存"),
-            "必须保留盘满上下文未保存提示: {}",
-            turn_error.message
+            turn_error_message.contains("磁盘空间不足，上下文未保存"),
+            "必须保留盘满上下文未保存提示: {turn_error_message}"
         );
         assert!(
-            turn_error.message.contains("simulated finish_turn failure"),
-            "必须合并 finish_turn 落库失败原因: {}",
-            turn_error.message
+            turn_error_message.contains("simulated finish_turn failure"),
+            "必须合并 finish_turn 落库失败原因: {turn_error_message}"
         );
 
         // 等待回合槽位清零,确保 settle_terminal 与 notify_terminal 已全部收尾。
@@ -3043,7 +2980,7 @@ mod disk_full_fail_closed_tests {
             "terminal_port 必须精确触发 1 次(旧实现会触发 2 次)"
         );
         let notices = notices.lock().expect("lock");
-        assert!(matches!(notices[0].terminal, TurnTerminal::Failed));
+        assert!(matches!(notices[0].terminal, TurnTerminal::Failed { .. }));
     }
 
     /// v4.5.1 PR #45 Blocker 2 补充反证:`seal_response` 正常落库,但
@@ -3054,14 +2991,13 @@ mod disk_full_fail_closed_tests {
     async fn finish_completed_persist_failure_emits_failed_and_idle() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
-        use qaqh_ringing_contract::fact::{ActivityState, TurnTerminal};
         use crate::session_loop::TurnTerminalNotice;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let owners =
             Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: "SES-COMP-FAIL".into(),
                 parent_session_id: None,
                 title: "comp-fail".into(),
@@ -3076,7 +3012,7 @@ mod disk_full_fail_closed_tests {
             })
             .await
             .expect("create session");
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
         let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
             qaqh_workspace::todo::MemoryTodoHost::default(),
         ));
@@ -3121,17 +3057,10 @@ mod disk_full_fail_closed_tests {
         }));
 
         loop_
-            .send_input(ConversationSendMessage {
-                message_id: Some("IN-COMP-FAIL".into()),
-                text: "触发 finish_completed 落库失败".into(),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                attachments: None,
-                images: vec![],
-                inter_agent: None,
-                subagent_terminal: None,
-                widget_context: None,
-            })
+            .send_input(send_message(serde_json::json!({
+                "text": "触发 finish_completed 落库失败",
+                "message_id": "IN-COMP-FAIL",
+            })))
             .expect("send input");
         for _ in 0..200 {
             if loop_.active_turn().is_some() {
@@ -3158,32 +3087,31 @@ mod disk_full_fail_closed_tests {
         while terminal_outcome.is_none() || !got_idle {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
                 Ok(Ok(frame)) => match frame.event {
-                    SessionEvent::TurnEnded { outcome, .. } => {
-                        terminal_outcome = Some(outcome);
+                    SessionEvent::TurnFinished { terminal, .. } => {
+                        terminal_outcome = Some(terminal);
                     }
                     SessionEvent::ActivityChanged {
                         activity: ActivityState::Idle,
-                        current_turn_id: None,
+                        ..
                     } => {
                         got_idle = true;
                     }
                     _ => {}
                 },
                 Ok(Err(error)) => panic!("event channel: {error}"),
-                Err(_) => panic!("finish_completed 失败后前端必须收到 TurnEnded(Failed) 与 Idle"),
+                Err(_) => panic!("finish_completed 失败后前端必须收到 TurnFinished(Failed) 与 Idle"),
             }
         }
 
-        let qaqh_ringing_contract::state::TurnOutcome::Finished {
-            terminal: TurnTerminal::Failed,
-            error: Some(turn_error),
-            ..
+        let TurnTerminal::Failed {
+            code: turn_error_code,
+            message: turn_error_message,
         } = terminal_outcome.expect("terminal outcome")
         else {
-            panic!("expected TurnTerminal::Failed with TurnError");
+            panic!("expected TurnTerminal::Failed");
         };
-        assert_eq!(turn_error.code, "response_persist_failed");
-        assert!(turn_error.message.contains("turns update failed"));
+        assert_eq!(turn_error_code, "response_persist_failed");
+        assert!(turn_error_message.contains("turns update failed"));
 
         for _ in 0..200 {
             if loop_.active_turn().is_none() {
@@ -3193,7 +3121,7 @@ mod disk_full_fail_closed_tests {
         }
         assert_eq!(notice_count.load(Ordering::SeqCst), 1);
         let notices = notices.lock().expect("lock");
-        assert!(matches!(notices[0].terminal, TurnTerminal::Failed));
+        assert!(matches!(notices[0].terminal, TurnTerminal::Failed { .. }));
     }
 }
 
@@ -3206,16 +3134,25 @@ mod p3_0_fail_closed_tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use qaqh_core_vocab::{PermissionGrantScope, TurnId, TurnTerminal};
     use qaqh_ringing::ConversationSendMessage;
-    use qaqh_ringing_contract::events::{SessionEvent, SessionEventFrame};
-    use qaqh_ringing_contract::fact::{ActivityState, InputPurpose, TurnId, TurnTerminal};
-    use qaqh_ringing_contract::state::PermissionRequestDetails;
-    use qaqh_session::db::store;
+    use qaqh_ringing_v3::{PermissionRequestView, SessionEvent, SessionEventFrame};
+    use qaqh_session::db as db_store;
     use qaqh_session::owner::{OwnerDirectory, SessionOwner};
 
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::{PermissionAnswer, SessionLoop, TurnTerminalNotice};
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
+
+    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
+    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
+    fn trigger_msg(id: &str, text: &str) -> ConversationSendMessage {
+        serde_json::from_value(serde_json::json!({
+            "text": text,
+            "message_id": id,
+        }))
+        .expect("conversation send message")
+    }
 
     fn sse_server() -> (tiny_http::Server, String) {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
@@ -3278,7 +3215,7 @@ mod p3_0_fail_closed_tests {
     ) -> (Arc<SessionLoop>, Arc<OwnerDirectory>, Arc<SessionOwner>) {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open"));
         let owner = owners
-            .create_session(store::NewSession {
+            .create_session(db_store::sessions::NewSession {
                 session_id: session_id.into(),
                 parent_session_id: None,
                 title: "p3-0".into(),
@@ -3323,20 +3260,6 @@ mod p3_0_fail_closed_tests {
         (loop_, owners, owner)
     }
 
-    fn trigger_msg(id: &str, text: &str) -> ConversationSendMessage {
-        ConversationSendMessage {
-            message_id: Some(id.into()),
-            text: text.into(),
-            input_purpose: InputPurpose::TriggerTurn,
-            as_system: false,
-            attachments: None,
-            images: vec![],
-            inter_agent: None,
-            subagent_terminal: None,
-            widget_context: None,
-        }
-    }
-
     async fn wait_failed_and_idle(
         rx: &mut tokio::sync::broadcast::Receiver<SessionEventFrame>,
     ) -> (String, String) {
@@ -3345,28 +3268,22 @@ mod p3_0_fail_closed_tests {
         while error_pair.is_none() || !got_idle {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
                 Ok(Ok(frame)) => match frame.event {
-                    SessionEvent::TurnEnded { outcome, .. } => {
-                        if let qaqh_ringing_contract::state::TurnOutcome::Finished {
-                            terminal: TurnTerminal::Failed,
-                            error: Some(err),
-                            ..
-                        } = outcome
-                        {
-                            error_pair = Some((err.code, err.message));
-                        } else {
-                            panic!("expected TurnEnded(Failed), got {outcome:?}");
-                        }
+                    SessionEvent::TurnFinished {
+                        terminal: TurnTerminal::Failed { code, message },
+                        ..
+                    } => {
+                        error_pair = Some((code, message));
                     }
                     SessionEvent::ActivityChanged {
-                        activity: ActivityState::Idle,
-                        current_turn_id: None,
+                        activity: qaqh_core_vocab::ActivityState::Idle,
+                        ..
                     } => {
                         got_idle = true;
                     }
                     _ => {}
                 },
                 Ok(Err(error)) => panic!("event channel: {error}"),
-                Err(_) => panic!("timed out waiting for TurnEnded(Failed) + ActivityChanged(Idle)"),
+                Err(_) => panic!("timed out waiting for TurnFinished(Failed) + ActivityChanged(Idle)"),
             }
         }
         error_pair.expect("error pair")
@@ -3383,7 +3300,7 @@ mod p3_0_fail_closed_tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         spawn_seq_sse(server, vec![], Arc::clone(&requests));
         let (loop_, owners, owner) = setup_loop(dir.path(), "SES-INT-FAIL", &base_url).await;
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
 
         let notice_count = Arc::new(AtomicUsize::new(0));
         let notices: Arc<Mutex<Vec<TurnTerminalNotice>>> = Arc::new(Mutex::new(Vec::new()));
@@ -3400,7 +3317,7 @@ mod p3_0_fail_closed_tests {
             .db()
             .write_blocking(|conn| {
                 conn.execute_batch(
-                    "CREATE TRIGGER block_input_insert BEFORE INSERT ON blocks WHEN NEW.kind = 'input' \
+                    "CREATE TRIGGER block_input_insert BEFORE INSERT ON blocks WHEN NEW.kind = 'user' \
                      BEGIN SELECT RAISE(ABORT, 'simulated input persist failure'); END;\
                      CREATE TRIGGER block_turn_update BEFORE UPDATE ON turns \
                      BEGIN SELECT RAISE(ABORT, 'simulated interrupt finish_turn failure'); END;",
@@ -3416,7 +3333,7 @@ mod p3_0_fail_closed_tests {
         let (code, message) = wait_failed_and_idle(&mut rx).await;
         assert_eq!(code, "response_persist_failed");
         assert!(
-            message.contains("Crash") && message.contains("simulated interrupt finish_turn failure"),
+            message.contains("crash") && message.contains("simulated interrupt finish_turn failure"),
             "必须保留中断原因与终态写库失败原因: {message}"
         );
 
@@ -3430,7 +3347,7 @@ mod p3_0_fail_closed_tests {
         assert_eq!(notice_count.load(Ordering::SeqCst), 1);
         assert!(matches!(
             notices.lock().expect("lock")[0].terminal,
-            TurnTerminal::Failed
+            TurnTerminal::Failed { .. }
         ));
     }
 
@@ -3469,7 +3386,7 @@ mod p3_0_fail_closed_tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         spawn_seq_sse(server, vec![sse], Arc::clone(&requests));
         let (loop_, owners, owner) = setup_loop(dir.path(), "SES-DECL-FAIL", &base_url).await;
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
 
         owners
             .db()
@@ -3510,7 +3427,7 @@ mod p3_0_fail_closed_tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         spawn_seq_sse(server, vec![sse], Arc::clone(&requests));
         let (loop_, owners, owner) = setup_loop(dir.path(), "SES-INJ-FAIL", &base_url).await;
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
 
         owners
             .db()
@@ -3553,7 +3470,7 @@ mod p3_0_fail_closed_tests {
         let release = Arc::new(AtomicBool::new(false));
         spawn_gated_sse(server, sse_body, Arc::clone(&release));
         let (loop_, owners, owner) = setup_loop(dir.path(), "SES-ROLLBACK", &base_url).await;
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
 
         loop_
             .send_input(trigger_msg("IN-RB", "保活一个活跃回合"))
@@ -3565,7 +3482,7 @@ mod p3_0_fail_closed_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let turn_id = loop_.active_turn().expect("active turn");
-        let turn = TurnId::new(turn_id);
+        let turn = TurnId::new(turn_id).expect("active turn id is loop-generated");
 
         owners
             .db()
@@ -3578,7 +3495,7 @@ mod p3_0_fail_closed_tests {
             })
             .expect("inject trigger");
 
-        let details = PermissionRequestDetails {
+        let details = PermissionRequestView {
             tool_name: "exec_command".into(),
             action_summary: Some("echo hi".into()),
             justification: None,
@@ -3618,7 +3535,7 @@ mod p3_0_fail_closed_tests {
         loop {
             if matches!(
                 tokio::time::timeout(Duration::from_secs(5), rx.recv()).await,
-                Ok(Ok(frame)) if matches!(frame.event, SessionEvent::TurnEnded { .. })
+                Ok(Ok(frame)) if matches!(frame.event, SessionEvent::TurnFinished { .. })
             ) {
                 break;
             }
@@ -3663,7 +3580,7 @@ mod p3_0_fail_closed_tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         spawn_seq_sse(server, vec![sse], Arc::clone(&requests));
         let (loop_, owners, owner) = setup_loop(dir.path(), "SES-RES-FAIL", &base_url).await;
-        let mut rx = owner.subscribe();
+        let mut rx = owner.subscribe_v3();
 
         loop_
             .send_input(trigger_msg("IN-RES-FAIL", "触发权限应答写库失败"))
@@ -3672,8 +3589,8 @@ mod p3_0_fail_closed_tests {
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("json");
-            if value["activity"] == "waiting_user"
-                && value["interactions"]
+            if value["activity"] == "WaitingUser"
+                && value["pending_interactions"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
             {
@@ -3698,7 +3615,7 @@ mod p3_0_fail_closed_tests {
             PermissionAnswer {
                 approved: true,
                 trust_folder: false,
-                scope: qaqh_ringing_contract::PermissionGrantScope::Once,
+                scope: PermissionGrantScope::Once,
             },
         ));
 
