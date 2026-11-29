@@ -20,6 +20,9 @@ pub struct ExecConfig {
     /// `${secret:name}` 占位符在此不解析（mcp env 同纪律），由 daemon
     /// 应用覆盖层时经 [`interpolate_secret_placeholders`] 求值。
     pub env: std::collections::BTreeMap<String, String>,
+    /// D1-2 层 2（ADR-0051）：exec 资源护栏（`[exec.resource_guard]`），
+    /// 解析与校验在 [`qaqh_config::resource_guard`]。
+    pub resource_guard: crate::resource_guard::ResourceGuardConfigDto,
 }
 
 /// Goal 模式配置(ADR-0015)。`enabled` 缺省 true(Codex Stable 同律);
@@ -985,6 +988,7 @@ mod c3_migration_tests {
             exec: ExecConfig {
                 default_shell: Some("auto".into()),
                 env: Default::default(),
+                resource_guard: Default::default(),
             },
             ..Default::default()
         };

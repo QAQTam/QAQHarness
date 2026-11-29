@@ -160,11 +160,187 @@ pub fn daemon_executable() -> Result<PathBuf, String> {
 /// Unix 用 `process_group(0)` 让 daemon 自成一个进程组(pgid = 自身 pid)——终端
 /// 关闭时的 SIGHUP 只发给**前台进程组**,故此一步即足以保命;std 自带,无需引
 /// libc。Windows 仍用 `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`。
+/// D1-2 层 1 反证用进程级探测熔断：首次探测失败后恒走直接 spawn，
+/// 避免容器/无 user D-Bus 环境反复无效 spawn。
+#[cfg(target_os = "linux")]
+static SYSTEMD_USER_UNAVAILABLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// D1-2 层 1（ADR-0051）：探测用户态 `systemd --user` 与 `systemd-run`
+/// 可用性。不能仅查 `--version`——容器/无 user D-Bus 环境也会返回 0；
+/// 校验 user manager 可达（`systemctl --user is-system-running` 非连接报错），
+/// 并以进程级缓存记录首次失败熔断。
+#[cfg(target_os = "linux")]
+fn systemd_user_run_available() -> bool {
+    use std::sync::atomic::Ordering;
+    if SYSTEMD_USER_UNAVAILABLE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Ok(output) = std::process::Command::new("systemctl")
+        .arg("--user")
+        .arg("is-system-running")
+        .output()
+    else {
+        // 命令本身不存在/无法执行：无 systemd 用户态。
+        SYSTEMD_USER_UNAVAILABLE.store(true, Ordering::Relaxed);
+        return false;
+    };
+    // is-system-running 的退出码语义：0 running / 1 degraded / 失联非 0。
+    // 连接失败时 stderr 含 "Failed to connect"——那是不可用；degraded 也算
+    // 可用（manager 活着，能接管瞬态 service）。
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let available = !stderr.contains("Failed to connect") && !stderr.contains("not booted with");
+    if !available {
+        SYSTEMD_USER_UNAVAILABLE.store(true, Ordering::Relaxed);
+    }
+    available
+}
+
+/// D1-2 层 1：收集需显式透传给瞬态 service 的调用方环境变量。systemd --user
+/// 瞬态 service 继承的是 user manager 激活环境而非调用方 shell 环境，必须
+/// 显式 `--setenv`：QAQH_DATA_DIR（权威覆盖）+ 全部 `QAQH_*` + PATH（含
+/// fnm 等用户态工具链，防 mcp/node ENOENT）+ 代理与日志变量。
+#[cfg(target_os = "linux")]
+fn collect_daemon_passthrough_env(data_root: &Path) -> Vec<(String, String)> {
+    let passthrough_keys = [
+        "PATH",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "RUST_LOG",
+        "RUST_BACKTRACE",
+    ];
+    let mut out = Vec::new();
+    out.push(("QAQH_DATA_DIR".to_string(), data_root.display().to_string()));
+    for (key, value) in std::env::vars_os() {
+        let Ok(key) = key.into_string() else {
+            continue;
+        };
+        let Ok(value) = value.into_string() else {
+            continue;
+        };
+        if key.starts_with("QAQH_") && key != "QAQH_DATA_DIR" {
+            out.push((key, value));
+        }
+    }
+    for key in passthrough_keys {
+        if let Ok(value) = std::env::var(key) {
+            out.push((key.to_string(), value));
+        }
+    }
+    out
+}
+
+/// D1-2 层 1（纯函数，反证核心）：构造 daemon 瞬态 user service 拉起命令。
+/// 语义冻结（ADR-0051 §2.1）：
+/// - **非 `--scope`**：瞬态 service 启动即返回，生命周期与前端彻底解耦
+///   （关 GPUI 窗口不再连坐 daemon，兑现宪法 #5「断联不杀进程」）；
+/// - `--property=OOMPolicy=continue`：本 unit 内 OOM 不停整个 service；
+/// - `--property=KillMode=process`：停止单元只杀主进程，不连坐进程组；
+/// - `--collect`：daemon 不依赖 scope 归因，正常退出自动卸除 unit；
+/// - unit 名 = `qaqh-daemon-<root8>-<nonce8>`（root8 = data_root 规范化
+///   路径哈希前 8 hex；nonce8 = uuid 片段）。
+/// 返回 `None` = 环境不可用（探测失败），调用方走直接 spawn 回退。
+#[cfg(target_os = "linux")]
+fn build_daemon_systemd_run_command(
+    executable: &Path,
+    data_root: &Path,
+    nonce: &str,
+    passthrough_env: &[(String, String)],
+) -> Option<Vec<String>> {
+    if !systemd_user_run_available() {
+        return None;
+    }
+    Some(daemon_systemd_run_argv(executable, data_root, nonce, passthrough_env))
+}
+
+/// 纯 argv 构造器（反证核心，不依赖真 systemd）。
+#[cfg(target_os = "linux")]
+fn daemon_systemd_run_argv(
+    executable: &Path,
+    data_root: &Path,
+    nonce: &str,
+    passthrough_env: &[(String, String)],
+) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    let canonical = std::fs::canonicalize(data_root).unwrap_or_else(|_| data_root.to_path_buf());
+    let root8 = format!(
+        "{:08x}",
+        Sha256::digest(canonical.display().to_string().as_bytes())[0..4]
+            .iter()
+            .fold(0u32, |acc, byte| (acc << 8) | *byte as u32)
+    );
+    let nonce8: String = nonce.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    let mut argv = vec![
+        "systemd-run".to_string(),
+        "--user".to_string(),
+        "--quiet".to_string(),
+        format!("--unit=qaqh-daemon-{root8}-{nonce8}"),
+        "--property=OOMPolicy=continue".to_string(),
+        "--property=KillMode=process".to_string(),
+        "--collect".to_string(),
+    ];
+    for (key, value) in passthrough_env {
+        argv.push(format!("--setenv={key}={value}"));
+    }
+    argv.push("--".to_string());
+    argv.push(executable.display().to_string());
+    argv.push("run".to_string());
+    argv
+}
+
 pub(crate) fn spawn_daemon_process(
     executable: &std::path::Path,
     data_root: &std::path::Path,
 ) -> Result<(), String> {
     log::info!("[qaqh-client] spawning daemon: {}", executable.display());
+    // D1-2 层 1（ADR-0051）：Linux 且 systemd 用户态可用时，daemon 以瞬态
+    // user service 拉起（启动即返回、生命周期与前端解耦、OOMPolicy=continue
+    // + KillMode=process 防连坐）。启动失败回退直接 spawn——回退是显式设计
+    // 语义（宪法 #14 资源守卫），warn 留痕非静默。
+    #[cfg(target_os = "linux")]
+    if let Some(argv) = build_daemon_systemd_run_command(
+        executable,
+        data_root,
+        &uuid::Uuid::new_v4().simple().to_string(),
+        &collect_daemon_passthrough_env(data_root),
+    ) {
+        log::info!(
+            "[qaqh-client] launching daemon as transient user service: {}",
+            argv.first().unwrap_or(&String::new())
+        );
+        let mut command = std::process::Command::new(argv[0].clone());
+        command
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_detached(&mut command);
+        match command.spawn() {
+            Ok(mut child) => {
+                // systemd-run 短命进程仍需 reap（既有 reaper 线程语义保留）。
+                std::thread::Builder::new()
+                    .name("qaqh-daemon-reaper".into())
+                    .spawn(move || {
+                        if let Err(error) = child.wait() {
+                            log::warn!("daemon systemd-run wait failed: {error}");
+                        }
+                    })
+                    .map_err(|error| error.to_string())?;
+                return Ok(());
+            }
+            Err(error) => {
+                log::warn!(
+                    "[qaqh-client] systemd-run daemon launch failed ({error}); falling back to direct spawn"
+                );
+            }
+        }
+    }
     let mut command = std::process::Command::new(executable);
     command
         .arg("run")
@@ -314,5 +490,81 @@ mod tests {
             "非 NotFound 打开错误必须保守判为持有（Fail-Closed）"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod discovery_oom_guard_tests {
+    use super::*;
+
+    /// D1-2 层 1 反证（spec §7.1）：systemd 瞬态 service 拉起命令必须含
+    /// `--user`/`--quiet`/确定性 unit 名/`OOMPolicy=continue`/`KillMode=process`
+    /// /`--setenv=QAQH_DATA_DIR=*`/`--setenv=PATH=*` 且**不含** `--scope`
+    /// （scope 生命周期跟随调用方 = 要消除的耦合）；探测不可用 → None →
+    /// 调用方直 spawn 回退。红证明：拆掉 systemd-run 分支 → 退化为直 spawn。
+    #[test]
+    fn linux_daemon_launch_escapes_parent_cgroup_when_systemd_available() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("qaqh-daemon");
+        let passthrough = vec![
+            ("QAQH_DATA_DIR".to_string(), dir.path().display().to_string()),
+            ("QAQH_CHANNEL".to_string(), "test".to_string()),
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ("RUST_LOG".to_string(), "info".to_string()),
+        ];
+        let argv = daemon_systemd_run_argv(&exe, dir.path(), "abc123XY", &passthrough);
+        let text = argv.join("\u{1f}");
+        for required in [
+            "systemd-run",
+            "--user",
+            "--quiet",
+            "--unit=qaqh-daemon-",
+            "--property=OOMPolicy=continue",
+            "--property=KillMode=process",
+            "--setenv=QAQH_DATA_DIR=",
+            "--setenv=PATH=",
+            "--setenv=QAQH_CHANNEL=",
+        ] {
+            assert!(text.contains(required), "缺 {required}: {argv:?}");
+        }
+        assert!(!text.contains("--scope"), "严禁 --scope（生命周期耦合）: {argv:?}");
+        assert_eq!(argv.last().unwrap(), "run");
+        let unit = argv.iter().find(|arg| arg.starts_with("--unit=qaqh-daemon-")).unwrap();
+        assert!(unit.ends_with("-abc123XY"), "确定性 unit 名含 nonce: {unit}");
+        // 探测不可用 → None → 调用方回退直 spawn；本机 systemd 可用 → Some。
+        let built = build_daemon_systemd_run_command(
+            &exe,
+            dir.path(),
+            "abc123XY",
+            &passthrough,
+        );
+        if systemd_user_run_available() {
+            assert!(
+                built.is_some(),
+                "systemd 用户态可用的实机必须产出瞬态 service 命令"
+            );
+        } else {
+            assert!(built.is_none(), "探测不可用必须返回 None 走回退");
+        }
+    }
+
+    /// passthrough 透传面：QAQH_DATA_DIR 权威覆盖恒在场，且调用方全部
+    /// `QAQH_*` 与代理/PATH 变量显式透传（user manager 不继承 shell 环境）。
+    #[test]
+    fn collect_daemon_passthrough_env_covers_data_dir_and_qaqh_vars() {
+        // SAFETY: 测试进程内单次设置；本模块测试间无并发改写同键。
+        unsafe { std::env::set_var("QAQH_TEST_PASSTHROUGH_MARKER", "1") };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let collected = collect_daemon_passthrough_env(dir.path());
+        assert!(collected.iter().any(|(k, _)| k == "QAQH_DATA_DIR"));
+        assert!(
+            collected.iter().any(|(k, _)| k == "QAQH_TEST_PASSTHROUGH_MARKER"),
+            "调用方 QAQH_* 必须显式透传"
+        );
+        assert!(collected.iter().any(|(k, _)| k == "PATH"), "PATH 必须透传（防 mcp/node ENOENT）");
+        assert!(
+            collected.iter().all(|(k, _)| k != "HOME"),
+            "不扫无关变量（固定白名单）"
+        );
     }
 }

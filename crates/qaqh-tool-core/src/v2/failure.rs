@@ -32,6 +32,8 @@ pub enum ErrorStage {
     Cancelled,
     /// 传输层失败（MCP/网络传输）。
     Transport,
+    /// 资源护栏击杀（systemd scope MemoryMax / Job Object / oom_score_adj 靶标）。
+    Resource,
 }
 
 /// 稳定机器码（`^[a-z][a-z0-9_]*$`，≤ 48 字符；P4-C JS 契约的 `code: string`）。
@@ -93,6 +95,10 @@ impl ToolErrorCode {
     }
     pub fn resource_missing() -> Self {
         Self::new("resource_missing")
+    }
+    /// 资源护栏击杀（D1-2 层 3 / ADR-0051）。
+    pub fn resource_oom_killed() -> Self {
+        Self::new("resource_oom_killed")
     }
     pub fn io_fault() -> Self {
         Self::new("io_fault")
@@ -158,6 +164,13 @@ pub enum ErrorDetail {
     ResourceMissing { path: String },
     /// 一般 IO 故障。
     IoFault { reason: String },
+    /// 资源护栏击杀（D1-2 层 3：scope unit / Job / oom_score_adj 靶标）。
+    ResourceOom {
+        /// scope unit 名 / job 标识 / `"process"`。
+        scope: String,
+        /// 峰值 RSS（kernel ≥ 5.19 memory.peak 或会话自跟踪）。
+        peak_rss_bytes: Option<u64>,
+    },
 }
 
 /// 准确失败契约。终态产出（`Err` 通道）唯一形态。
@@ -192,6 +205,21 @@ impl ToolFailure {
 
     /// 标记可重试。
     #[must_use]
+    /// D1-2 层 3：资源护栏 OOM 失败卡构造（恒 retryable，recovery_hint 给
+    /// 降级建议——把「换招重跑」交给 LLM 自主完成）。
+    pub fn resource_oom(scope: &str, peak: Option<u64>, hint: &str) -> Self {
+        Self::new(
+            ErrorStage::Resource,
+            ToolErrorCode::resource_oom_killed(),
+            ErrorDetail::ResourceOom {
+                scope: scope.to_owned(),
+                peak_rss_bytes: peak,
+            },
+        )
+        .as_retryable()
+        .with_hint(hint)
+    }
+
     pub fn as_retryable(mut self) -> Self {
         self.retryable = true;
         self
@@ -290,6 +318,7 @@ fn stage_code(stage: ErrorStage) -> &'static str {
         ErrorStage::Timeout => "timeout",
         ErrorStage::Cancelled => "cancelled",
         ErrorStage::Transport => "transport",
+        ErrorStage::Resource => "resource",
     }
 }
 
@@ -317,6 +346,12 @@ fn detail_summary(detail: &ErrorDetail) -> String {
         } => format!("mcp fault at {server}/{tool}: {kind:?}"),
         ErrorDetail::BlobStoreFault { reason } => format!("blob store fault: {reason}"),
         ErrorDetail::ResourceMissing { path } => format!("resource missing: {path}"),
+        ErrorDetail::ResourceOom { scope, peak_rss_bytes } => {
+            let peak = peak_rss_bytes
+                .map(|bytes| format!(" (peak {:.2} GiB)", bytes as f64 / (1024.0 * 1024.0 * 1024.0)))
+                .unwrap_or_default();
+            format!("process tree exceeded memory limit (scope={scope}){peak}")
+        }
         ErrorDetail::IoFault { reason } => format!("io fault: {reason}"),
     }
 }

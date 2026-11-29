@@ -173,6 +173,7 @@ fn exec_result_to_tool_core(
         timed_out: result.timed_out,
         cancelled: result.cancelled,
         input_bytes_written: result.input_bytes_written,
+        resource_oom: result.resource_oom,
     }
 }
 
