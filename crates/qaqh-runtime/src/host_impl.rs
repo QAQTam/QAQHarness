@@ -691,9 +691,11 @@ impl TaskBoardHost for QaqhService {
 impl QaqhService {
     /// Wait until every target session's canonical run state is settled.
     ///
-    /// ADR-0014：独立结果面退役——终态判据 = 会话运行态（无活动回合且非
-    /// never-started）。`wait_agent(targets=...)` 路径；root 等无回合会话
-    /// 永不满足判据，调用返回 `TimedOut`。
+    /// ADR-0014：终态判据 = 会话运行态（无活动回合且非 never-started），
+    /// 并叠加内存在飞面：`send_input` 同步置内存活动槽、`PersistStartTurn`
+    /// 经驱动器异步落库，DB 的 Idle 存在落库空窗——单看 DB 会在刚触发
+    /// （尤其已有回合史的子代理）时假醒。`wait_agent(targets=...)` 路径；
+    /// root 等无回合会话永不满足判据，调用返回 `TimedOut`。
     fn wait_for_agent_outcomes(
         &self,
         caller_session_id: &str,
@@ -729,7 +731,11 @@ impl QaqhService {
                 matches!(
                     self.owners.session_run_state(id),
                     Ok(qaqh_session::owner::SessionRunState::Idle)
-                )
+                ) && !self
+                    .root_directory()
+                    .with_tree_read(id, |registry| registry.session_inflight(id))
+                    // 无树 = 无在驻 loop = 无在飞;Err 只出现在该形态。
+                    .unwrap_or(false)
             });
             if all_finished {
                 return Ok(WaitAgentOutcome::Settled);

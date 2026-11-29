@@ -158,9 +158,16 @@ async fn execute_effects(loop_: &Arc<SessionLoop>, effects: Vec<LoopEffect>) {
                 finish_turn_phase(loop_, &turn_id, terminal, usage).await;
             }
             LoopEffect::ScheduleNextQueuedTurn => {
-                // 队首输入直接开新回合(不经 send_input:QueueOnly 项已在队内,
-                // 续接即处理)。运行态槽在驱动器侧补建;新效果续入本队列。
-                if let Some(queued) = loop_.pop_queued_input() {
+                // 队首输入直接开新回合(不经 send_input:已在队内,续接即
+                // 处理)。运行态槽在驱动器侧补建;新效果续入本队列。
+                if let Some(mut queued) = loop_.pop_queued_input() {
+                    // 排水即回合边界:队首在此成为下一回合。QueueOnly 只相对
+                    // 「运行中回合」有意义(边界合流);出队时边界已到,升格为
+                    // 触发开回合——弹回队列会让它永远沉睡,还阻塞队内后继
+                    // 输入(2026-11-29 排查结论)。
+                    if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
+                        queued.purpose = qaqh_ringing_v3::InputPurpose::TriggerTurn;
+                    }
                     if loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
                         let trigger = if queued.subagent_terminal.is_none() {
                             queued.inter_agent.clone()
@@ -543,9 +550,13 @@ fn abort_pending_start(loop_: &Arc<SessionLoop>, _turn_id: &TurnId) {
 
 /// 排水:队首输入直接开新回合(与 v4.9 finish_active 同构)。
 async fn drain_next(loop_: &Arc<SessionLoop>) {
-    let Some(queued) = loop_.pop_queued_input() else {
+    let Some(mut queued) = loop_.pop_queued_input() else {
         return;
     };
+    // 排水即回合边界:QueueOnly 出队时升格为触发(同 ScheduleNextQueuedTurn)。
+    if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
+        queued.purpose = qaqh_ringing_v3::InputPurpose::TriggerTurn;
+    }
     if loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
         let trigger = if queued.subagent_terminal.is_none() {
             queued.inter_agent.clone()

@@ -176,23 +176,32 @@ pub fn turn_tool_count(conn: &Connection, turn_id: &str) -> Result<i64, DbError>
 }
 
 /// 子代理终态判定:读子会话最新回合的终态权威(ADR-0018)。仍在跑/从未开回合
-/// → None(运行中,不是终态)。
+/// → None(运行中,不是终态);有终态 → (turn_id, 终态)——turn_id 供答复文本
+/// 回读(listing / wait_agent 的 outcome 面)。
 pub fn last_turn_terminal(
     conn: &Connection,
     session_id: &str,
-) -> Result<Option<TurnTerminal>, DbError> {
-    let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
+) -> Result<Option<(String, TurnTerminal)>, DbError> {
+    let row: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT terminal, error_code, error_message FROM turns
+            "SELECT turn_id, terminal, error_code, error_message FROM turns
              WHERE session_id = ?1 AND terminal IS NOT NULL
              ORDER BY seq DESC LIMIT 1",
             [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((Some(terminal_text), error_code, error_message)) = row else {
+    let Some((turn_id, Some(terminal_text), error_code, error_message)) = row else {
         return Ok(None);
     };
     let who = format!("session {session_id} last turn");
-    terminal_from_columns(&who, &terminal_text, error_code, error_message).map(Some)
+    terminal_from_columns(&who, &terminal_text, error_code, error_message)
+        .map(|terminal| Some((turn_id, terminal)))
 }
