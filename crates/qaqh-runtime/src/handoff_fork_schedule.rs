@@ -14,6 +14,18 @@ use crate::actors::directory::RootDirectory;
 use qaqh_agent_runtime::handoff::FORK_DELAY_MS;
 
 pub(crate) fn schedule_after_terminal(directory: &Arc<RootDirectory>, session_id: &str) {
+    let _ = schedule_after_terminal_with_delay(
+        directory,
+        session_id,
+        Duration::from_millis(FORK_DELAY_MS),
+    );
+}
+
+pub(crate) fn schedule_after_terminal_with_delay(
+    directory: &Arc<RootDirectory>,
+    session_id: &str,
+    delay: Duration,
+) -> Option<tokio::task::JoinHandle<()>> {
     let eligible = directory
         .owners()
         .db()
@@ -31,23 +43,34 @@ pub(crate) fn schedule_after_terminal(directory: &Arc<RootDirectory>, session_id
             false
         });
     if !eligible {
-        return;
+        return None;
     }
     if tokio::runtime::Handle::try_current().is_err() {
         // 没有 runtime 上下文就起不了延时任务：兜底扫描（切片 3）会补上。
         log::warn!("[handoff-fork] no tokio runtime; fork for {session_id} deferred to sweep");
-        return;
+        return None;
     }
     let directory = Arc::clone(directory);
     let sealed = session_id.to_string();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(FORK_DELAY_MS)).await;
-        match directory.fork_handoff_successor(&sealed) {
-            Ok(Some(successor)) => log::info!("[handoff-fork] {sealed} → {successor}"),
-            Ok(None) => {}
-            Err(error) => {
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        // `fork_handoff_successor` 内部 `ensure_loaded` / `send_ringing` 走
+        // `RootHandle::request` → `block_on_host` 同步桥，必须切入阻塞池；
+        // 直接在 Tokio worker 上调用会当场 panic，留下无交接文档的空后继行。
+        let sealed_for_task = sealed.clone();
+        match tokio::task::spawn_blocking(move || {
+            directory.fork_handoff_successor(&sealed_for_task)
+        })
+        .await
+        {
+            Ok(Ok(Some(successor))) => log::info!("[handoff-fork] {sealed} → {successor}"),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => {
                 log::warn!("[handoff-fork] fork for {sealed} failed (sweep will retry): {error}")
             }
+            Err(error) => {
+                log::error!("[handoff-fork] fork task for {sealed} aborted: {error}")
+            }
         }
-    });
+    }))
 }
