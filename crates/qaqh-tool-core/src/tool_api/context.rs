@@ -74,6 +74,21 @@ pub struct ExecCommandResult {
     pub timed_out: bool,
     pub cancelled: bool,
     pub input_bytes_written: Option<usize>,
+    /// D1-2 层 3：资源护栏 OOM 终态事实（命中时 v2 出口转纯净
+    /// `ToolFailure::resource_oom`；未命中恒 None）。
+    pub resource_oom: Option<ResourceOomFact>,
+}
+
+/// 资源护栏 OOM 纯值事实（跨 crate 透传的单源形状；源自
+/// `qaqh-process-tools` 层 3 归因，物理无内部原因链）。
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct ResourceOomFact {
+    /// scope unit 名 / job 标识 / `"process"`。
+    pub scope: String,
+    /// 峰值 RSS（kernel ≥ 5.19 memory.peak 或会话自跟踪）。
+    pub peak_rss_bytes: Option<u64>,
+    /// 降级建议（模型面可见的 recovery_hint）。
+    pub recovery_hint: String,
 }
 
 /// Per-call bridge to the session-owned execution manager.

@@ -1062,12 +1062,24 @@ fn spawn_exec_env_reloader() {
             // P1-0a：`${secret:name}` 解析是现读现解密 + 同步磁盘 IO（secrets.toml），
             // 覆盖层重解析整体迁阻塞池，不在 Tokio worker 上同步读盘。
             let env_keys = published.exec.env.len();
+            let guard = published.exec.resource_guard.clone().sanitized();
             let applied = tokio::task::spawn_blocking(move || apply_exec_env_overlay(&published))
                 .await
                 .expect("exec env overlay task must not panic");
             if applied {
                 log::info!("[exec] env overlay hot-reload applied ({env_keys} keys)");
             }
+            // D1-2 层 2：资源护栏快照随同一配置单写口刷新（新会话生效）。
+            qaqh_process_tools::exec_session::resource_guard::set_process_config(
+                qaqh_process_tools::exec_session::resource_guard::ResourceGuardConfig {
+                    enabled: guard.enabled,
+                    memory_high_bytes: guard.memory_high_bytes,
+                    memory_max_bytes: guard.memory_max_bytes,
+                    memory_swap_max_bytes: guard.memory_swap_max_bytes,
+                    cpu_quota_percent: guard.cpu_quota_percent,
+                    oom_score_adj: guard.oom_score_adj,
+                },
+            );
         })
         .await;
         log::warn!("[exec] env-overlay watcher channel closed; exiting");
