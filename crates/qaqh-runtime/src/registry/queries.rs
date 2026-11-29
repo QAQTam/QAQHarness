@@ -5,6 +5,12 @@ use super::*;
 
 use crate::error::{QaqhError, QaqhResult};
 
+/// 空白答复不造 `Some`(取消/空回合没有结论,Outcome.answer 缺席才是诚实面)。
+fn non_empty_answer(text: String) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 impl AgentRegistry {
     /// Bounded-cardinality logical memory gauges for the daemon diagnostic API.
     pub fn memory_components(&self) -> Vec<qaqh_memwatch::ComponentMemory> {
@@ -125,7 +131,7 @@ impl AgentRegistry {
         let mut listed = Vec::with_capacity(agents.len());
         for agent in agents {
             let residency = self.agent_residency(agent.agent_id.as_str());
-            let status = self.listed_agent_status(&agent, residency)?;
+            let (status, outcome) = self.listed_agent_status(&agent, residency)?;
             listed.push(ListedAgent {
                 root_session_id: agent.root_session_id.as_str().to_string(),
                 agent_id: agent.agent_id.as_str().to_string(),
@@ -139,9 +145,9 @@ impl AgentRegistry {
                 status,
                 residency,
                 created_at_ms: agent.created_at_ms,
-                // ADR-0014：独立结果面退役；终态由 canonical 回合状态承载
-                // （工具面切片 D 改读会话投影）。
-                outcome: None,
+                // ADR-0014 终态由 canonical 回合状态承载;outcome 是该状态的
+                // 只读投影(最近终态 + answer 块),wait_agent 的结果面据此取答。
+                outcome,
             });
         }
         Ok(listed)
@@ -162,30 +168,98 @@ impl AgentRegistry {
         &self,
         agent: &AgentMetadata,
         residency: ListedAgentResidency,
-    ) -> QaqhResult<ListedAgentStatus> {
+    ) -> QaqhResult<(ListedAgentStatus, Option<qaqh_subagent::AgentOutcome>)> {
         if residency == ListedAgentResidency::Loaded
             && let Some(instance) = self.instances.get(agent.agent_id.as_str())
         {
             let loop_ = &instance.loop_;
-            return Ok(if loop_.waiting_user() {
-                ListedAgentStatus::WaitingUser
-            } else {
-                // 回合结束不改变 agent 生命周期,loaded 会话保持 Running。
-                ListedAgentStatus::Running
-            });
+            if loop_.waiting_user() {
+                return Ok((ListedAgentStatus::WaitingUser, None));
+            }
+            if loop_.active_turn().is_some() {
+                return Ok((ListedAgentStatus::Running, None));
+            }
+            // 装载且空闲:回合事实统一以业务库最近终态为权威(与卸载路径
+            // 同源,内存态不另立口径——旧「loaded 恒 Running」让 wait_agent
+            // 在子代理收工后永远读到 running)。
         }
 
-        // 未加载:业务库直读。
+        // 未加载/装载空闲:业务库直读。运行相位优先;回合历史读最近终态。
         match self.owners.session_run_state(agent.agent_id.as_str()) {
-            Ok(qaqh_session::owner::SessionRunState::Running) => Ok(ListedAgentStatus::Running),
-            Ok(qaqh_session::owner::SessionRunState::Waiting) => Ok(ListedAgentStatus::WaitingUser),
-            Ok(qaqh_session::owner::SessionRunState::Cancelling) => Ok(ListedAgentStatus::Running),
-            Ok(qaqh_session::owner::SessionRunState::Idle) => Ok(ListedAgentStatus::Running),
+            Ok(qaqh_session::owner::SessionRunState::Running) => {
+                Ok((ListedAgentStatus::Running, None))
+            }
+            Ok(qaqh_session::owner::SessionRunState::Waiting) => {
+                Ok((ListedAgentStatus::WaitingUser, None))
+            }
+            Ok(qaqh_session::owner::SessionRunState::Cancelling) => {
+                Ok((ListedAgentStatus::Running, None))
+            }
             Ok(qaqh_session::owner::SessionRunState::NeverStarted) => {
-                Ok(ListedAgentStatus::PendingInit)
+                Ok((ListedAgentStatus::PendingInit, None))
+            }
+            Ok(qaqh_session::owner::SessionRunState::Idle) => {
+                self.last_terminal_projection(agent.agent_id.as_str())
             }
             Err(error) => Err(format!("business status for {}: {error}", agent.agent_id).into()),
         }
+    }
+
+    /// 最近终态权威投影(ADR-0018 outcome 面):状态 = 最近终态,outcome =
+    /// 终答(answer 块)+ 退出码。Cancelled/Interrupted 不造答案(取消没有
+    /// 结论);有回合史但终态行缺失按 PendingInit 如实呈现,不猜。
+    fn last_terminal_projection(
+        &self,
+        session_id: &str,
+    ) -> QaqhResult<(ListedAgentStatus, Option<qaqh_subagent::AgentOutcome>)> {
+        let session = session_id.to_string();
+        let row = self
+            .owners
+            .db()
+            .read_blocking(move |conn| {
+                let Some((turn_id, terminal)) =
+                    qaqh_session::db::turns::last_turn_terminal(conn, &session)?
+                else {
+                    return Ok(None);
+                };
+                let answer = qaqh_session::db::view::turn_answer_text(conn, &session, &turn_id)?;
+                Ok::<_, qaqh_session::db::DbError>(Some((terminal, answer)))
+            })
+            .map_err(|error| format!("terminal projection for {session_id}: {error}"))?;
+        Ok(match row {
+            None => (ListedAgentStatus::PendingInit, None),
+            Some((qaqh_core_vocab::TurnTerminal::Completed, answer)) => (
+                ListedAgentStatus::Completed,
+                Some(qaqh_subagent::AgentOutcome {
+                    answer: non_empty_answer(answer),
+                    exit_code: 0,
+                }),
+            ),
+            Some((qaqh_core_vocab::TurnTerminal::Failed { message, .. }, answer)) => (
+                ListedAgentStatus::Errored,
+                Some(qaqh_subagent::AgentOutcome {
+                    answer: non_empty_answer(answer).or(Some(message)),
+                    exit_code: 1,
+                }),
+            ),
+            Some(
+                (
+                    qaqh_core_vocab::TurnTerminal::Cancelled { .. }
+                    | qaqh_core_vocab::TurnTerminal::Interrupted { .. },
+                    _,
+                ),
+            ) => (ListedAgentStatus::Interrupted, None),
+        })
+    }
+
+    /// 目标会话内存面在飞判定(无 IO):活动回合或待处理输入任一存在即在飞。
+    /// wait_agent 的 settled 判据必须叠加本面:`send_input` 同步置内存活动槽,
+    /// `PersistStartTurn` 经驱动器异步落库,DB 的 Idle 存在落库空窗——单看
+    /// DB 会在子代理刚被触发时假醒(Settled)。
+    pub fn session_inflight(&self, session_id: &str) -> bool {
+        self.instances.get(session_id).is_some_and(|instance| {
+            instance.loop_.active_turn().is_some() || instance.loop_.pending_inputs() > 0
+        })
     }
 
     /// Resolve a caller-relative or absolute target path within the caller's

@@ -266,7 +266,7 @@ pub fn load_subagents(conn: &Connection, session_id: &str) -> Result<Vec<Subagen
 
 /// 子会话终态 → TeamAgentStatus(ADR-0018:outcome 权威,不猜)。
 fn child_team_status(conn: &Connection, child_session_id: &str) -> Result<TeamAgentStatus, DbError> {
-    let terminal = turns::last_turn_terminal(conn, child_session_id)?;
+    let terminal = turns::last_turn_terminal(conn, child_session_id)?.map(|(_, terminal)| terminal);
     Ok(match terminal {
         None => TeamAgentStatus::Running,
         Some(TurnTerminal::Completed) => TeamAgentStatus::Completed,

@@ -1320,6 +1320,54 @@ mod handoff_tests {
         }
     }
 
+    /// 反证（修复 1b·2026-11-29）：排水即回合边界——队首 QueueOnly 出队时
+    /// 必须升格为触发开回合。修复前 `ScheduleNextQueuedTurn`/`drain_next`
+    /// 把队首 QueueOnly 弹回队列并遗留悬空 TurnRuntime：第二回合永不发生
+    /// （模型请求数恒 1），本用例必红；修复后 queue_only 输入成为第二回合。
+    /// 空闲态 QueueOnly「只入队不触发」的契约语义不变（见上方封箱反证）。
+    #[tokio::test]
+    async fn drained_queue_only_head_opens_the_next_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 脚本第 2 条只有升格后的排水回合会请求到。
+        let h = harness(
+            dir.path(),
+            vec![
+                (200, text_body("第一回合完成")),
+                (200, text_body("排水的 queue_only 输入跑到我这里")),
+            ],
+            vec![],
+            10_000,
+            0.0,
+        )
+        .await;
+        // 空闲态 QueueOnly：只入队，不触发回合（契约语义，保持不变）。
+        h.loop_
+            .send_input(send_message(serde_json::json!({
+                "text": "排队等待回合边界的输入",
+                "message_id": "in-queue-only-drain",
+                "input_purpose": "queue_only",
+            })))
+            .expect("queue-only before first turn");
+        h.loop_.send_input(input("触发第一回合")).expect("send input");
+
+        let value = wait_until(&h.owners, |value| {
+            value["activity"] == "Idle"
+                && value["turns"].as_array().is_some_and(|turns| turns.len() >= 2)
+        })
+        .await;
+        assert_eq!(
+            h.requests.lock().unwrap().len(),
+            2,
+            "排水的 queue_only 队首必须升格开第二回合: {value}"
+        );
+        assert!(
+            serde_json::to_string(&value)
+                .expect("serialize snapshot")
+                .contains("排队等待回合边界的输入"),
+            "queue_only 文本必须作为第二回合输入落库"
+        );
+    }
+
     #[tokio::test]
     async fn session_title_sets_business_row_and_stays_declared_for_revision() {
         // 模型自命名:业务行落 title + title_source=auto,快照带新题;

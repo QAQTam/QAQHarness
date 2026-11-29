@@ -230,24 +230,31 @@ impl AgentRegistry {
                 .unwrap_or("subagent")
                 .to_string()
         });
-        // T-1-2：被取消的终态不注入正文（防复活已取消的父会话）。
-        let text = if matches!(kind, SubagentTerminalKind::Cancelled) {
-            String::new()
+        // T-1-2：被取消的终态不回传父会话——空正文 + TriggerTurn 会在空闲
+        // 父会话开出一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部
+        // 悬空)。取消事实由 list/wait 的状态面承载(查询式,不推送);终答
+        // 仍可从子会话 DB 回读。彻底贯彻「防复活已取消的父会话」不变量。
+        if matches!(kind, SubagentTerminalKind::Cancelled) {
+            log::info!(
+                "[subagent] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",
+                notice.session_id,
+                notice.turn_id
+            );
+            return;
+        }
+        let header = if matches!(kind, SubagentTerminalKind::Failed) {
+            format!("subagent '{name}' failed (exit={exit})")
         } else {
-            let header = if matches!(kind, SubagentTerminalKind::Failed) {
-                format!("subagent '{name}' failed (exit={exit})")
-            } else {
-                format!("subagent '{name}' completed")
-            };
-            let body = if answer.trim().is_empty() {
-                notice.error.clone().unwrap_or_default()
-            } else {
-                answer
-            };
-            format!(
-                "<qaqh_subagent_result name=\"{name}\" state=\"{state_tag}\" exit=\"{exit}\">\n{header}\n{body}\n</qaqh_subagent_result>"
-            )
+            format!("subagent '{name}' completed")
         };
+        let body = if answer.trim().is_empty() {
+            notice.error.clone().unwrap_or_default()
+        } else {
+            answer
+        };
+        let text = format!(
+            "<qaqh_subagent_result name=\"{name}\" state=\"{state_tag}\" exit=\"{exit}\">\n{header}\n{body}\n</qaqh_subagent_result>"
+        );
         let message_id = format!("subagent-result:{}:{}", notice.session_id, notice.turn_id);
         let envelope = InterAgentEnvelope {
             message_id: message_id.clone(),
