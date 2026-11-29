@@ -27,8 +27,8 @@
 | # | 清单项 | 日期 | 环境 | 证据 | 结论 |
 |---|---|---|---|---|---|
 | D0-1 | 流式真增量热修已合入（`main @ 677ca1cf`，spec §1 勘察） | 2026-11-29 | 后端 main | spec §1 基线表留痕 | PASS |
-| D0-2 | 旧库（`schema < 20`）daemon Fail-Closed 拒绝：非零退出 + `QAQH_DB_UNSUPPORTED_SCHEMA` + 中文重建指引 + 旧库不篡改 | — | — | 红→绿：`qaqh-session --test schema_v11_to_v12` 文案断言（旧英文短句必红）；daemon 实测待登记 | ⬜ |
-| D0-3 | GPUI `check-capabilities.py`（PROTOCOL_REV=2 + 12 域） | — | GPUI worktree | `protocol_rev=2, domains=12, bridge.rs=462 lines` | ⬜（待重跑留痕日期） |
+| D0-2 | 旧库（`schema < 20`）daemon Fail-Closed 拒绝：非零退出 + `QAQH_DB_UNSUPPORTED_SCHEMA` + 中文重建指引 + 旧库不篡改 | 2026-11-29 | Linux 本机，`qaqh-daemon run` @ `3a52e534` 构建 | 实测：fixture `schema_version=13` → stderr 原文 `[QAQH_DB_UNSUPPORTED_SCHEMA] schema version 13 is not supported (expected 20); 旧版本数据库不兼容，请删除该数据库文件后重新初始化（Fail-Closed，拒绝自动迁移）: delete the database file to recreate it`，退出码 `78`；旧库行级完好（`SELECT MAX(version)` 仍 `13`，sqlite_master 零 DDL）。**诚实附注**：文件字节级有 WAL 头部翻转（被拒打开的 `PRAGMA journal_mode=WAL` 副作用，无任何行/DDL 变更）；字节级不可变需只读预检，超出 D1-0 白名单（`db/mod.rs` 仅文案），登记为观察项。红→绿：`qaqh-session --test schema_v11_to_v12` 文案断言（旧英文短句必红） | PASS |
+| D0-3 | GPUI `check-capabilities.py`（PROTOCOL_REV=2 + 12 域） | 2026-11-29 | GPUI worktree `feat/v4.11-v410-sync-and-desktop-seal` | `V3 capability gate passed: protocol_rev=2, domains=12 (System, Session, Command, Shell, Marketplace, Config, Account, Pairing, Gitx, Fs, ToolCatalog, Workspace), bridge.rs=462 lines` | PASS |
 | D0-4 | GPUI `cargo check --locked -j2` 全绿 + Cargo.lock 提交（后端 path 依赖 4.10.0） | — | — | — | ⬜ |
 | D0-5 | `timeline.rs` 补 `mcp_list`/`mcp_call` 中文摘要、图标（Blocks）、扩展分桶 | — | — | — | ⬜（编译验证中） |
 | D0-6 | `settings_ui.rs` `"RingingV2 契约"` → `"RingingV3 契约"` + `terminal.rs`/`terminal_panel.rs` 注释同步 | — | — | `rg RingingV2 crates/` == 0 | ⬜（编译验证中） |
@@ -38,7 +38,7 @@
 
 | # | 清单项 | 日期 | 环境 | 证据 | 结论 |
 |---|---|---|---|---|---|
-| D1-1-1 | `activity_snapshot_is_event_driven_with_monotonic_seq` | — | — | — | ⬜ |
+| D1-1-1 | `activity_snapshot_is_event_driven_with_monotonic_seq` | 2026-11-29 | 后端 worktree @ `bf46a257` | 红→绿全绿：registry 级（真实 spawn 路径，cells 单权威/seq 单调/卸载无残留，旧实现 seq 恒 0 必红）+ session_loop 级 7 迁移全序列（Running/WaitingUser/Running/Idle/Running/Cancelling/Idle，旧实现无 WaitingUser/Cancelling 发射点必红）；`qaqh-agent-runtime --lib` 102 绿 + `qaqh-runtime --lib` 71 绿。诚实偏离：spec ≤10 行薄接线口径，session_loop.rs 实增 33 行（589→622，千行内），超出的 ~7 行为 cancel_turn 内联 EmitActivity 正确性修复（Cancelling 不得排在终态 Idle 之后），理由见提交 `bf46a257` | PASS |
 | D1-1-2 | `todo_item_view_single_shape_end_to_end` + `rg "struct TodoItemView" crates/` 仅 core-vocab 一处 | — | — | — | ⬜ |
 | D1-1-3 | `json_face_vocab_enums_are_snake_case` + core-vocab 零 `serde_json` | — | — | — | ⬜ |
 | D1-1-4 | `apply_patch_engine_scenarios` 全绿（015 归档） | — | — | — | ⬜ |

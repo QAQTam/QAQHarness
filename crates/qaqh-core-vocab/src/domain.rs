@@ -327,14 +327,31 @@ pub struct SessionMetadataPatch {
     pub handoff_sealed_at_ms: Option<u64>,
 }
 
-/// todo 单项视图。
+/// todo 状态（JSON 面 snake_case；与原 `status: String` 词表逐字节一致，
+/// postcard 按序号编码不受影响）。全仓唯一权威（D1-1 §3.1 四合一收敛）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
+/// todo 单项视图（全仓唯一权威形状；workspace / ringing-v3 / tool-core
+/// 三处重复定义已物理清剿，统一 `pub use` 本定义）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoItemView {
+    /// 稳定条目 id（workspace TodoStore 主键，前端渲染 key / 血缘跳转锚）。
+    pub id: String,
     /// 条目标题。
     pub title: String,
-    /// 状态（pending / in_progress / completed / cancelled）。
-    pub status: String,
-    /// 归属者（多代理团队场景；单代理为 `None`）。
+    /// 明细描述（可为空串，保持字段恒在场避免前端 Option 分支）。
+    pub description: String,
+    pub status: TodoStatus,
+    /// 完成证据（可选）。
+    pub evidence: Option<String>,
+    /// 多代理团队归属者（单代理为 `None`）。
     pub owner: Option<String>,
 }
 

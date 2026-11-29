@@ -44,7 +44,8 @@ pub use domain::{
     GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind, InputPurpose,
     InteractionEndStatus, ModelSelection, ModelSelectionOptions, PermissionDecisionKind,
     PermissionGrantScope, ProviderFinish, SessionMetadataPatch, SettingOverride, TitleSource,
-    TodoItemView, TodoListSnapshot, TurnPhase, TurnTerminal, UsageInfo, WidgetContext, WidgetRef,
+    TodoItemView, TodoListSnapshot, TodoStatus, TurnPhase, TurnTerminal, UsageInfo,
+    WidgetContext, WidgetRef,
     Wire, WorktreeBindingView, WorktreeView,
 };
 pub use exec::{ExecSessionState, ExecStopReason};
