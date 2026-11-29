@@ -10,10 +10,8 @@
 
 use std::time::{Duration, Instant};
 
-use qaqh_ringing::{
-    command_values::{InputPurpose, InterAgentDelivery, InterAgentEnvelope},
-    RingingWorkerCommandEnvelope,
-};
+use qaqh_agent_runtime::session_input::{InterAgentDelivery, InterAgentEnvelope};
+use qaqh_ringing_v3::InputPurpose;
 use qaqh_subagent::{
     InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest, SentAgentMessage,
     SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost,
@@ -230,22 +228,20 @@ impl SubagentHost for QaqhService {
             }
             qaqh_subagent::InterAgentDelivery::Interrupt => unreachable!(),
         };
-        self.send_ringing(
-            target.agent_id.as_str(),
-            qaqh_ringing::RingingCommand::ConversationSendMessage(
-                qaqh_ringing::ConversationSendMessage {
-                    text: request.text.to_string(),
-                    images: vec![],
-                    attachments: None,
-                    message_id: Some(message_id.clone()),
-                    input_purpose,
-                    as_system: false,
-                    inter_agent: Some(envelope),
-                    subagent_terminal: None,
-                    widget_context: None,
-                },
-            ),
-        )?;
+        self.root_directory()
+            .dispatch(
+                target.agent_id.as_str(),
+                crate::actors::InternalSessionCommand::SendInput(
+                    qaqh_agent_runtime::session_input::SessionTurnInput {
+                        text: request.text.to_string(),
+                        message_id: Some(message_id.clone()),
+                        input_purpose,
+                        inter_agent: Some(envelope),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .map_err(|error| error.to_string())?;
         Ok(SentAgentMessage {
             message_id,
             recipient: target.agent_path.as_str().to_string(),
@@ -306,10 +302,10 @@ impl SubagentHost for QaqhService {
                 let previous_status = registry
                     .activity(target_id)
                     .map(|activity| match activity.state {
-                        crate::ringing::views::SessionActivityState::Idle => "idle",
-                        crate::ringing::views::SessionActivityState::Running => "running",
-                        crate::ringing::views::SessionActivityState::WaitingUser => "waiting_user",
-                        crate::ringing::views::SessionActivityState::Cancelling => "cancelling",
+                        qaqh_core_vocab::ActivityState::Idle => "idle",
+                        qaqh_core_vocab::ActivityState::Running => "running",
+                        qaqh_core_vocab::ActivityState::WaitingUser => "waiting_user",
+                        qaqh_core_vocab::ActivityState::Cancelling => "cancelling",
                     })
                     .unwrap_or("running")
                     .to_string();
@@ -327,14 +323,11 @@ impl SubagentHost for QaqhService {
                 previous_status,
             });
         }
-        let command_id = format!("interrupt-{:x}", nanos());
-        let env = RingingWorkerCommandEnvelope::new(
-            target_id,
-            command_id,
-            qaqh_ringing::RingingCommand::ConversationCancel { turn_id: None },
-        );
         self.root_directory()
-            .send_ringing(target_id, &env)
+            .dispatch(
+                target_id,
+                crate::actors::InternalSessionCommand::CancelTurn { turn_id: None },
+            )
             .map_err(|error| error.to_string())?;
         Ok(InterruptedAgent {
             recipient: target.agent_path.as_str().to_string(),
@@ -342,17 +335,6 @@ impl SubagentHost for QaqhService {
         })
     }
 
-    fn send_ringing(
-        &self,
-        session_id: &str,
-        command: qaqh_ringing::RingingCommand,
-    ) -> Result<(), String> {
-        let id = format!("host-{:x}", nanos());
-        let env = RingingWorkerCommandEnvelope::new(session_id, id, command);
-        self.root_directory()
-            .send_ringing(session_id, &env)
-            .map_err(|error| error.to_string())
-    }
 }
 
 const MAX_TASKS_PER_ROOT: usize = 1024;

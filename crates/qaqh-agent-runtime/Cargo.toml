@@ -11,7 +11,6 @@ qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-profile = { path = "../qaqh-profile" }
 qaqh-dsaccount = { path = "../qaqh-dsaccount" }
 qaqh-gate = { path = "../qaqh-gate" }
-qaqh-ringing = { path = "../qaqh-ringing" }
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 qaqh-hooks = { path = "../qaqh-hooks" }
 qaqh-process-tools = { path = "../qaqh-process-tools" }

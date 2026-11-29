@@ -6,7 +6,6 @@ license.workspace = true
 description = "Ringing daemon transport/projection/queue layer (split out of qaqh-runtime)"
 
 [dependencies]
-qaqh-ringing = { path = "../qaqh-ringing" }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-types = { path = "../qaqh-types" }
 ulid = { workspace = true }

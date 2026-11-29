@@ -35,9 +35,6 @@ impl SubagentHost for StubHost {
     ) -> Result<InterruptedAgent, String> {
         Err("stub".to_string())
     }
-    fn send_ringing(&self, _session_id: &str, _command: qaqh_ringing::RingingCommand) -> Result<(), String> {
-        Err("stub".to_string())
-    }
 }
 
 fn stub_subagent_host() -> Arc<dyn SubagentHost> {
@@ -515,14 +512,6 @@ impl SubagentHost for DeliverySpyHost {
     ) -> Result<InterruptedAgent, String> {
         Err("stub".to_string())
     }
-
-    fn send_ringing(
-        &self,
-        _session_id: &str,
-        _command: qaqh_ringing::RingingCommand,
-    ) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 fn collab_ctx(session: &str) -> ToolCallContext {
@@ -659,9 +648,6 @@ fn default_spawn_name_falls_back_to_morpheus_namespace() {
             _: InterruptAgentRequest<'_>,
         ) -> Result<InterruptedAgent, String> {
             Err("stub".to_string())
-        }
-        fn send_ringing(&self, _: &str, _: qaqh_ringing::RingingCommand) -> Result<(), String> {
-            Ok(())
         }
     }
 

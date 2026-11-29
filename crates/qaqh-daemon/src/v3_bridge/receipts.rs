@@ -1,4 +1,4 @@
-use qaqh_ringing::RingingV2SyncResult;
+use qaqh_ringing_runtime::SyncCommandResult;
 use qaqh_ringing_v3::{ControlReply, ErrorCode, RpcError};
 
 use super::RealBackend;
@@ -107,7 +107,7 @@ pub(crate) async fn persist(
         let mut receipts = receipts.lock().unwrap_or_else(|error| error.into_inner());
         receipts.mark_terminal_sync(
             &key,
-            RingingV2SyncResult {
+            SyncCommandResult {
                 operation: OPERATION.to_string(),
                 result,
                 revision: None,

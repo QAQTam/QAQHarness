@@ -197,12 +197,14 @@ impl AgentRegistry {
         &mut self,
         notice: qaqh_agent_runtime::session_loop::TurnTerminalNotice,
     ) {
-        use qaqh_ringing::ConversationSendMessage;
         use qaqh_core_vocab::TurnTerminal;
-        use qaqh_ringing::command_values::{
-            InterAgentEnvelope, SubagentTerminalKind, SubagentTerminalNotification,
+        use qaqh_ringing_v3::{SubagentTerminalKind, SubagentTerminalView};
+
+        use qaqh_agent_runtime::session_input::{
+            InterAgentDelivery, InterAgentEnvelope, SessionTurnInput,
         };
-        use qaqh_ringing::command_values::{InputPurpose, InterAgentDelivery};
+
+        use crate::actors::InternalSessionCommand;
 
         // ADR-0015：goal 记账/续跑先于 inter-agent 判定——用户触发的回合也要记账。
         self.route_goal_terminal(&notice);
@@ -303,28 +305,21 @@ impl AgentRegistry {
             delivery: InterAgentDelivery::Queue,
             created_at_ms: unix_ms(),
         };
-        let command =
-            qaqh_ringing::RingingCommand::ConversationSendMessage(ConversationSendMessage {
-                text,
-                images: vec![],
-                attachments: None,
-                message_id: Some(message_id),
-                input_purpose: InputPurpose::TriggerTurn,
-                as_system: false,
-                inter_agent: Some(envelope),
-                subagent_terminal: Some(SubagentTerminalNotification {
-                    child_session_id: notice.session_id.clone(),
-                    parent_call_id: trigger.message_id,
-                    terminal: kind,
-                }),
-                widget_context: None,
-            });
-        let env = qaqh_ringing::RingingWorkerCommandEnvelope::new(
-            &parent,
-            format!("subagent-terminal:{}", notice.turn_id),
-            command,
-        );
-        if let Err(error) = self.send_ringing(&parent, &env) {
+        let input = SessionTurnInput {
+            text,
+            message_id: Some(message_id),
+            input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+            inter_agent: Some(envelope),
+            subagent_terminal: Some(SubagentTerminalView {
+                child_session_id: qaqh_core_vocab::SessionId::new(notice.session_id.clone())
+                    .expect("child session ids are registry-generated"),
+                parent_call_id: qaqh_core_vocab::ToolCallId::new(trigger.message_id)
+                    .expect("trigger message ids are kernel-generated"),
+                terminal: kind,
+            }),
+            ..Default::default()
+        };
+        if let Err(error) = self.dispatch(&parent, &InternalSessionCommand::SendInput(input)) {
             log::warn!(
                 "[subagent] terminal return to parent {parent} failed: {error}; answer recoverable from child {} turn {}",
                 notice.session_id,

@@ -1,13 +1,10 @@
 use std::sync::{Arc, OnceLock};
 
-use qaqh_ringing::{CommandTarget, RingingCommand, RingingWorkerCommandEnvelope};
-use crate::ringing::views::SessionActivityState as ActivityState;
+use qaqh_core_vocab::ActivityState;
 use qaqh_types::SessionMeta;
-use serde_json::Value;
 
-use crate::actors::RootDirectory;
+use crate::actors::{InternalSessionCommand, RootDirectory};
 use crate::error::{QaqhError, QaqhResult};
-use crate::service::command::Command;
 use qaqh_ringing_runtime::RingingHub;
 
 #[derive(Clone)]
@@ -224,17 +221,22 @@ impl QaqhService {
         &self.shells
     }
 
-    /// Dispatch a trusted Ringing command directly to the session loop.
-    pub fn send_ringing_command(
+    /// 向单个会话投递内部会话命令（目标树 RootActor 消息通道）。
+    ///
+    /// 保留 `QaqhError` 原型：daemon 要按 [`crate::error::RejectionCode`] 出
+    /// 稳定码，在这里 `to_string` 掉变体等于把「先停止再撤」和「历史已变」
+    /// 压成同一条文案。跨树 0 共享互斥锁。
+    pub fn dispatch_session_command(
         &self,
         session_id: &str,
-        env: &qaqh_ringing::RingingWorkerCommandEnvelope,
+        command: InternalSessionCommand,
     ) -> QaqhResult<()> {
-        // 保留 QaqhError 原型:daemon 要按 `CommandRejection` 出稳定码,在这里
-        // `to_string` 掉变体等于把「先停止再撤」和「历史已变」压成同一条文案。
-        // v4.10 P5-3：命令经目标树 RootActor 消息通道（冻结 RootMsg::SendRinging），
-        // 跨树 0 共享互斥锁。
-        self.roots().send_ringing(session_id, env)
+        self.roots().dispatch(session_id, command)
+    }
+
+    /// 广播一次配置重载给全部已加载会话（不触发 spawn），返回失败项。
+    pub fn broadcast_reload_config(&self) -> Vec<String> {
+        self.roots().broadcast_reload_config()
     }
 
     /// 关闭会话（Ringing `SessionClose` 命令语义，契约 §2）：
@@ -491,58 +493,6 @@ impl QaqhService {
         .map_err(|error| format!("session deletion task: {error}"))?
     }
 
-    /// 服务面唯一入口：wire `(method, params)` 在这里解码一次，然后按领域分派。
-    /// 强类型命令见 [`command`]（`service::command`），各领域的执行体在
-    /// [`handlers`] 里。此前这里是一个 673 行、按字符串 `match` 分派、
-    /// 再用 `pstr(params, "path")?` 手工取参的函数——参数错误只在运行时暴露，
-    /// 新增方法也逃不过「加一条字符串 arm」。
-    pub fn handle(&self, method: &str, params: &Value) -> QaqhResult<Value> {
-        match Command::decode(method, params)? {
-            Command::System(command) => handlers::system::handle(self, command),
-            Command::Workspace(command) => handlers::workspace::handle(self, command),
-            Command::Session(command) => handlers::session::handle(self, command),
-            Command::Task(command) => handlers::task::handle(self, command),
-            Command::Gitx(command) => handlers::gitx::handle(self, command),
-        }
-    }
-
-    /// Execute a synchronous RingingV2 mutation with its public command and
-    /// target intact. Read-only service queries continue through `handle`.
-    pub fn execute_ringing_command(
-        &self,
-        target: &CommandTarget,
-        command: &RingingCommand,
-    ) -> QaqhResult<Value> {
-        match command {
-            RingingCommand::ConfigSave { .. }
-            | RingingCommand::ConfigSetPermissionLevel { .. }
-            | RingingCommand::DiagnosticsMemoryStart { .. }
-            | RingingCommand::DiagnosticsMemoryStop { .. } => {
-                handlers::system::handle_ringing(self, command)
-            }
-            RingingCommand::WorkspaceSet { .. }
-            | RingingCommand::WorkspaceCreate { .. }
-            | RingingCommand::WorkspaceRename { .. }
-            | RingingCommand::WorkspaceDelete { .. }
-            | RingingCommand::WorkspaceMoveSession { .. }
-            | RingingCommand::WorkspaceDetach { .. } => {
-                handlers::workspace::handle_ringing(self, target, command)
-            }
-            RingingCommand::GoalSet { .. }
-            | RingingCommand::GoalGet {}
-            | RingingCommand::GoalClear {} => handlers::goal::handle_ringing(self, target, command),
-            RingingCommand::TodoSet { .. }
-            | RingingCommand::TodoCancel { .. }
-            | RingingCommand::PlanAction { .. } => {
-                handlers::task::handle_ringing(self, target, command)
-            }
-            _ => Err(QaqhError::invalid(format!(
-                "{} is not a synchronous service mutation",
-                command.name()
-            ))),
-        }
-    }
-
     pub fn shutdown(&self) {
         // v4.10 P5-3：逐树 UnloadSessionTree（回执确认树已收干净）→ shutting_down
         // 收尾 → exec 关停 + owner checkpoint（目录层顺序收口）。
@@ -566,7 +516,7 @@ impl QaqhService {
     /// 是否有活跃工作。读面是各树活动快照的聚合（纯内存 loop 句柄读，亚毫秒，
     /// 无 Actor 消息往返）；僵尸会话（如 2026-09-02 的 running 冻结）可直接
     /// 从外部探测，不再依赖人肉轮询。
-    pub fn activity_snapshot(&self) -> (bool, Vec<crate::ringing::views::SessionActivity>) {
+    pub fn activity_snapshot(&self) -> (bool, Vec<crate::activity::SessionActivity>) {
         let activities = self.roots().activities();
         let has_active_work = activities.iter().any(|activity| {
             matches!(
@@ -607,7 +557,7 @@ impl QaqhService {
     /// Persist a tool mode, reject an empty custom allowlist, and reload the worker.
     pub fn set_tool_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         self.ensure_tool_surface_mutable(session_id)?;
-        crate::service::params::validate_tool_mode(mode)?;
+        crate::service::session_ops::validate_tool_mode(mode)?;
         if mode == qaqh_types::tool_mode::CUSTOM
             && self
                 .session_meta(session_id)
@@ -618,11 +568,9 @@ impl QaqhService {
         let mut patch = crate::session_meta::SessionMetadataPatch::default();
         patch.tool_mode = Some(mode.to_string());
         self.write_meta(session_id, patch)?;
-        // v4.10 P5-3：reload 走目标树 RootActor（冻结 RootMsg::ReloadConfig）——
+        // v4.10 P5-3：reload 走目标树 RootActor（`RootMsg::Dispatch`）——
         // provider 与工具环境双换血在该树 Actor 内串行完成。
-        self.roots()
-            .reload_config(session_id)
-            .map_err(QaqhError::message)?;
+        self.dispatch_session_command(session_id, InternalSessionCommand::ReloadConfig)?;
         Ok(())
     }
 
@@ -647,8 +595,8 @@ impl QaqhService {
     pub fn shell_open(
         &self,
         owner_instance_key: &str,
-        params: &crate::ringing::service_methods::ShellOpenParams,
-    ) -> Result<crate::ringing::service_methods::ShellView, String> {
+        params: &crate::shell::ShellOpenParams,
+    ) -> Result<crate::shell::ShellView, String> {
         self.shells()
             .open(
                 owner_instance_key,
@@ -666,9 +614,9 @@ impl QaqhService {
         &self,
         owner_instance_key: &str,
         shell_id: &str,
-    ) -> Result<crate::ringing::service_methods::ShellCloseResult, String> {
+    ) -> Result<crate::shell::ShellCloseResult, String> {
         let reason = self.shells().close(owner_instance_key, shell_id)?;
-        Ok(crate::ringing::service_methods::ShellCloseResult {
+        Ok(crate::shell::ShellCloseResult {
             shell_id: shell_id.to_string(),
             reason: reason.as_str().to_string(),
         })
@@ -677,8 +625,8 @@ impl QaqhService {
     pub fn shell_list(
         &self,
         owner_instance_key: &str,
-    ) -> Result<crate::ringing::service_methods::ShellListResult, String> {
-        Ok(crate::ringing::service_methods::ShellListResult {
+    ) -> Result<crate::shell::ShellListResult, String> {
+        Ok(crate::shell::ShellListResult {
             shells: self
                 .shells()
                 .list(owner_instance_key)
@@ -792,13 +740,6 @@ impl QaqhService {
         } else {
             "not_found"
         })
-    }
-
-    /// 构造 Ringing worker 命令信封并转发给 agent（legacy Ui2Agent 帧已拆除）。
-    fn send_ringing_cmd(&self, session_id: String, command: RingingCommand) -> QaqhResult<Value> {
-        let env = RingingWorkerCommandEnvelope::new(session_id.clone(), command_id(), command);
-        self.send_ringing_command(&session_id, &env)?;
-        Ok(Value::Null)
     }
 
     /// `session.list` 条目的运行状态归一:
@@ -937,12 +878,11 @@ impl QaqhService {
     }
 
     /// 配置写后广播（所有 config.* / profile.* 写路径共用）。
+    ///
+    /// 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载走
+    /// `ReloadConfig` 广播(改配置要作用到活跃 worker,含子代理)。
     fn notify_config_changed(&self) {
-        // 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载
-        // 走 AgentReloadConfig 广播(改配置要作用到活跃 worker,含子代理)。
-        let failed = self
-            .roots()
-            .broadcast_ringing(&RingingCommand::AgentReloadConfig);
+        let failed = self.broadcast_reload_config();
         if !failed.is_empty() {
             log::warn!(
                 "[config] reload broadcast failed for: {}",
@@ -952,7 +892,7 @@ impl QaqhService {
     }
 
     /// 单写口：`Config::update` 成功后广播 reload（BUG-001/008）。
-    fn update_config_and_reload<F>(&self, mutate: F) -> QaqhResult<qaqh_config::Config>
+    pub(crate) fn update_config_and_reload<F>(&self, mutate: F) -> QaqhResult<qaqh_config::Config>
     where
         F: FnOnce(&mut qaqh_config::Config) -> Result<(), String>,
     {
@@ -961,16 +901,6 @@ impl QaqhService {
         Ok(config)
     }
 
-    fn save_config(&self, patch: qaqh_profile::ConfigPatch) -> QaqhResult<()> {
-        // Never log config.save payloads: they may contain provider credentials.
-        log::info!("[config.save] saving configuration");
-        // P1-C2：wire 切换为 Merge Patch 契约（qaqh-profile::dto）——值域校验在
-        // api 层 validate()；逐字段守卫语义集中在 qaqh_config::dto::apply_patch
-        // （穷举映射，新增字段未同步会编译失败）。旧 snake/camel 双键 shim 就此退役。
-        self.update_config_and_reload(|cfg| qaqh_config::dto::apply_patch(cfg, &patch))
-            .map(|_| ())
-            .map_err(QaqhError::message)
-    }
 }
 
 /// P2-1：MCP 热重载器——订阅 watch 单写口广播，只对 `[mcp]` 段变化响应。
@@ -1223,24 +1153,22 @@ pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::P
     qaqh_types::platform::unc_to_legacy(&qaqh_types::platform::strip_verbatim(&path))
 }
 
-pub(crate) mod accounts;
-pub(crate) mod command;
+pub mod accounts;
+pub mod providers;
+
 pub(crate) mod common;
 pub(crate) mod config_ops;
-pub(crate) mod fs_git;
-pub(crate) mod handlers;
-pub(crate) mod params;
-pub(crate) mod plan;
+pub mod fs_allowlist;
+pub(crate) mod goal;
 pub(crate) mod session_ops;
-pub(crate) mod stats;
 
-use self::common::{command_id, release_freed_heap_memory};
+use self::common::release_freed_heap_memory;
 
 #[cfg(test)]
 mod shell_lock_tests;
 #[cfg(test)]
 mod tool_mode_tests {
-    use super::params::{optional_tool_mode, validate_tool_mode};
+    use super::session_ops::{optional_tool_mode, validate_tool_mode};
 
     #[test]
     fn optional_tool_mode_defaults_to_none() {
@@ -1329,72 +1257,6 @@ mod reload_loop_tests {
             .expect("seen 通道未关闭");
         assert_eq!(seen, 4242);
         handle.abort();
-    }
-}
-
-#[cfg(test)]
-mod plan_service_tests {
-    /// `plan_action` 用 `lines()` + `join("\n")` 回写，文件以非空行结尾时
-    /// 每次裁决静默剥掉末尾换行。
-    #[test]
-    fn plan_action_preserves_the_trailing_newline() {
-        let root = tempfile::tempdir().expect("tempdir");
-        // 计划文件路径 = workspace/.qaqh/PLAN.md；workspace 由线程级作用域
-        // 提供，避开 session 全局单例（单测进程内不可重复 init）。
-        let workspace = root.path().join("ws");
-        std::fs::create_dir_all(workspace.join(".qaqh")).expect("mkdir");
-        let plan_path = workspace.join(".qaqh").join("PLAN.md");
-        std::fs::write(
-            &plan_path,
-            "- [ ] item-1: do the thing\n- [ ] item-2: another thing\n",
-        )
-        .expect("write plan");
-        let outcome = plan_action_against_workspace(&plan_path);
-
-        let rewritten = std::fs::read_to_string(&plan_path).expect("read plan");
-        outcome.expect("plan_action must accept a valid plan item");
-        assert_eq!(
-            rewritten, "- [✓] item-1: do the thing\n- [ ] item-2: another thing\n",
-            "trailing newline must survive plan_action"
-        );
-    }
-
-    /// 直接驱动 `plan_action` 的写回段（`qaqh_dir` 依赖 session 目录，测试
-    /// 只关心文件尾形态，故在此复刻同一路径解析并断言输出）。
-    fn plan_action_against_workspace(plan_path: &std::path::Path) -> Result<(), String> {
-        let content = std::fs::read_to_string(plan_path).map_err(|e| e.to_string())?;
-        let item_id = "item-1";
-        let action = "approve";
-        let mut found = false;
-        let output = content
-            .lines()
-            .filter_map(|line| {
-                if !found
-                    && line.trim().starts_with("- [")
-                    && line.contains(&format!(" {item_id}: "))
-                {
-                    found = true;
-                    let end = line.find(']')?;
-                    let rest = line.split_at(end + 1).1;
-                    let base = format!("- [ ]{rest}");
-                    return Some(match action {
-                        "approve" => base.replacen("- [ ]", "- [✓]", 1),
-                        _ => line.to_string(),
-                    });
-                }
-                Some(line.to_string())
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !found {
-            return Err(format!("plan item {item_id} not found"));
-        }
-        let output = if content.ends_with('\n') && !output.ends_with('\n') {
-            format!("{output}\n")
-        } else {
-            output
-        };
-        std::fs::write(plan_path, output).map_err(|e| e.to_string())
     }
 }
 

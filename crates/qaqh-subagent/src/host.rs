@@ -5,9 +5,10 @@
 //! 回连自己——直接调用宿主（daemon 进程内 AgentRegistry + RingingHub +
 //! SessionManager）提供的 actor 句柄即可。
 //!
-//! 本 trait 只依赖 Ringing 命令（`RingingCommand`，取自 qaqh-ringing）与本地
-//! inter-agent 词表（[`InterAgentDelivery`]），不引用 qaqh-runtime 任何类型，
-//! 保证依赖方向 `runtime → subagent` 不回环。
+//! 本 trait 只依赖本地 inter-agent 词表（[`InterAgentDelivery`]）与
+//! `qaqh-core-vocab` 原语，不引用 qaqh-runtime 任何类型，也不承载命令层信封
+//! （v4.12 P6-2：跨代命令类型已随 V2 契约 crate 物理拆除），保证依赖方向
+//! `runtime → subagent` 不回环。
 //!
 //! 注入：v4.5 P2-1b 起宿主由**注册期显式传入**——daemon 装配
 //! （`QaqhService::init`）把实现打包进 `AgentRegistry` 的
@@ -18,7 +19,6 @@
 
 use std::time::Duration;
 
-use qaqh_ringing::RingingCommand;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -432,10 +432,6 @@ pub trait SubagentHost: Send + Sync {
         &self,
         request: InterruptAgentRequest<'_>,
     ) -> Result<InterruptedAgent, String>;
-
-    /// 进程内直接向指定 seed 的 actor 命令队列发送一条 Ringing 命令
-    /// （等价 HTTP attach + send_command，但进程内无 lease/owns 语义）。
-    fn send_ringing(&self, session_id: &str, command: RingingCommand) -> Result<(), String>;
 }
 
 // v4.5 P2-1b：原 `static HOST / static TASK_HOST`（OnceLock 动态宿主槽）

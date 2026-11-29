@@ -433,27 +433,12 @@ impl AgentInstance {
     }
 }
 
-/// Stable name for a command the thin actor does not implement. Returning an
-/// error instead of `Ok(())` keeps entry acceptance from lying about execution.
-fn ringing_command_name(command: &qaqh_ringing::RingingCommand) -> &'static str {
-    command.name()
-}
-
 /// Millisecond wall clock for logical agent registration.
 pub(crate) fn unix_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or_default()
-}
-
-/// Broadcast 命令 id（时间戳十六进制，语义同 service.rs 的 `command_id`）。
-pub(crate) fn broadcast_command_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("bcast-{nanos:x}")
 }
 
 #[cfg(test)]

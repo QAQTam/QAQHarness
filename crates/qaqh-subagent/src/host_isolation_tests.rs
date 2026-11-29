@@ -104,13 +104,6 @@ impl SubagentHost for TaggedSubagentHost {
             previous_status: "idle".to_string(),
         })
     }
-    fn send_ringing(
-        &self,
-        _session_id: &str,
-        _command: qaqh_ringing::RingingCommand,
-    ) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 struct TaggedTaskHost {

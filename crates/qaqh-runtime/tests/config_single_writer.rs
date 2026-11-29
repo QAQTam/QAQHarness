@@ -30,23 +30,13 @@ fn daemon_config_actions_share_one_write_port() {
     // 端点族字段（baseUrl/maxTokens）已随统一模型配置退役（ConfigPatch
     // 刻意不含，写了也不生效）；子代理段亦随 ADR-0018 退役。改用仍属全局
     // 策略的 sessionIdleUnloadSecs 验证单写口语义。
-    service
-        .execute_ringing_command(
-            &qaqh_ringing::CommandTarget::Global,
-            &qaqh_ringing::RingingCommand::ConfigSave {
-                patch: json!({
-                "sessionIdleUnloadSecs": 240,
-                }),
-            },
-        )
-        .expect("config.save");
+    let patch: qaqh_profile::ConfigPatch = serde_json::from_value(json!({
+        "sessionIdleUnloadSecs": 240,
+    }))
+    .expect("valid config patch");
+    service.save_config_patch(patch).expect("config.save");
 
-    service
-        .execute_ringing_command(
-            &qaqh_ringing::CommandTarget::Global,
-            &qaqh_ringing::RingingCommand::ConfigSetPermissionLevel { level: 2 },
-        )
-        .expect("permission update");
+    service.set_permission_level(2).expect("permission update");
 
     let cfg = qaqh_config::Config::load().expect("reload config");
     assert_eq!(cfg.permission_level, 2);

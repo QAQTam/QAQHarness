@@ -1,6 +1,6 @@
 //! SIWC / DeepSeek 账号服务面（强类型直连）。
 //!
-//! v4.12 P6-1：原 `ringing::service_methods::accounts::dispatch` 以
+//! v4.12 P6-1：原账号方法分发表以
 //! `(&str, Value)` 做字符串路由，`v3_bridge` 还要先 `json!({...})` 再
 //! `serde_json::from_value` 二次解码。这里把每条方法收口成
 //! `QaqhService` 上的**强类型方法**：入参是 Rust 类型，出参是 `qaqh-siwc`
@@ -17,15 +17,10 @@
 //! 状态（那是它们自己的边界，不在本切片改造范围）；本模块在**边界处**一次
 //! 解码成强类型 DTO，之后一路类型化。
 
-use qaqh_dsaccount::service::{
-    DsAccountBalanceResult, DsAccountBonus, DsAccountFlowState, DsAccountModel,
-    DsAccountSignInStartResult, DsAccountSignInStatusResult, DsAccountStatusFlow,
-    DsAccountStatusResult, DsAccountTotalCost, DsAccountVerifyResult, DsAccountWallet,
-};
-use qaqh_siwc::service::{
-    SiwcModel, SiwcProfilesResult, SiwcSignInStartResult, SiwcSignInStatusResult,
-    SiwcSignOutResult, SiwcStatusResult,
-};
+// DTO 真源就在这两个 crate（本模块只做 `&str` → 强类型路由与边界解码）；
+// 逐字再导出，让 `v3_bridge` 只依赖一道门面而不必重复声明同样 18 个类型。
+pub use qaqh_dsaccount::service::*;
+pub use qaqh_siwc::service::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 

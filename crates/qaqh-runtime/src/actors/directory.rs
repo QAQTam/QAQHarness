@@ -12,8 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use qaqh_ringing::{RingingCommand, RingingWorkerCommandEnvelope};
-
+use crate::actors::command::InternalSessionCommand;
 use crate::actors::root_actor::{self, RootHandle, SubagentSpawnRequest};
 use crate::actors::TreeRegistryLock;
 use crate::error::{QaqhError, QaqhResult};
@@ -224,23 +223,22 @@ impl RootDirectory {
 
     // ── 命令面（冻结 RootMsg 的消息化入口） ──────────────────────────────
 
-    /// 可信命令投递。冷会话/未知会话的判定与旧中央注册表逐字同序：
-    /// SendMessage/Truncate 冷会话先装载；AgentReloadConfig/Cancel/Shutdown
-    /// 未装载恒 Ok；其余未装载 not_found（未知会话不建树，防垃圾 id 泄漏）。
-    pub(crate) fn send_ringing(
+    /// 内部会话命令投递。冷会话/未知会话的判定与旧中央注册表逐字同序：
+    /// SendInput/Truncate 冷会话先装载；ReloadConfig/CancelTurn 未装载恒 Ok；
+    /// 其余未装载 not_found（未知会话不建树，防垃圾 id 泄漏）。
+    pub(crate) fn dispatch(
         self: &Arc<Self>,
         session_id: &str,
-        env: &RingingWorkerCommandEnvelope,
+        command: InternalSessionCommand,
     ) -> QaqhResult<()> {
         let root = self.root_of(session_id)?;
         if !self.has_tree(&root) {
             let cold_ok = matches!(
-                &env.command,
-                RingingCommand::ConversationSendMessage(_)
-                    | RingingCommand::ConversationTruncate { .. }
-                    | RingingCommand::AgentReloadConfig
-                    | RingingCommand::ConversationCancel { .. }
-                    | RingingCommand::SessionShutdown
+                command,
+                InternalSessionCommand::SendInput(_)
+                    | InternalSessionCommand::Truncate { .. }
+                    | InternalSessionCommand::ReloadConfig
+                    | InternalSessionCommand::CancelTurn { .. }
             );
             if !cold_ok {
                 let exists = self
@@ -259,7 +257,7 @@ impl RootDirectory {
             }
         }
         self.ensure_tree(&root)?
-            .send_ringing(session_id, env)
+            .dispatch(session_id, command)
     }
 
     /// 会话装载（resume / fork 后继 / goal 链头）。
@@ -294,14 +292,6 @@ impl RootDirectory {
         })
     }
 
-    /// 会话级配置重载（provider + 工具环境双换血）。
-    pub(crate) fn reload_config(self: &Arc<Self>, session_id: &str) -> Result<(), String> {
-        let root = self.root_of(session_id)?;
-        self.ensure_tree(&root)
-            .map_err(|error| error.to_string())?
-            .reload_config(session_id)
-    }
-
     /// 卸载以 `root_session_id` 为根的整棵树（P5-3 冻结 `UnloadSessionTree`
     /// 的目录入口；P5-4 暂停-恢复/会话外投影接线时消费，本切片暂无调用方）。
     #[allow(dead_code)]
@@ -311,17 +301,15 @@ impl RootDirectory {
         Ok(())
     }
 
-    /// 广播同一条 Ringing 命令给全部已加载会话（不触发 spawn）。
-    pub(crate) fn broadcast_ringing(self: &Arc<Self>, command: &RingingCommand) -> Vec<String> {
+    /// 广播一次配置重载给全部已加载会话（不触发 spawn）。
+    pub(crate) fn broadcast_reload_config(self: &Arc<Self>) -> Vec<String> {
         let mut failed = Vec::new();
         for (handle, _) in self.all_trees() {
             for session_id in handle.loaded_sessions() {
-                let env = RingingWorkerCommandEnvelope::new(
+                if let Err(error) = self.dispatch(
                     &session_id,
-                    crate::registry::broadcast_command_id(),
-                    command.clone(),
-                );
-                if let Err(error) = self.send_ringing(&session_id, &env) {
+                    InternalSessionCommand::ReloadConfig,
+                ) {
                     failed.push(format!("{session_id}: {error}"));
                 }
             }
@@ -334,7 +322,7 @@ impl RootDirectory {
     /// 只读活动快照（/activity 观测端点语义）：逐会话活动状态。
     /// 读**快照**（handle.activity RwLock）而非树锁——快照条目携带 loop 句柄，
     /// 状态读是 loop 上的纯内存读：任何树的树锁被挂起都钉不住观测面（L-01）。
-    pub(crate) fn activities(&self) -> Vec<crate::ringing::views::SessionActivity> {
+    pub(crate) fn activities(&self) -> Vec<crate::activity::SessionActivity> {
         let now = crate::registry::unix_ms().max(0) as u64;
         let mut out = Vec::new();
         for (handle, _) in self.all_trees() {
@@ -350,7 +338,7 @@ impl RootDirectory {
                 if let Some(cell) = cells.get(session_id) {
                     // D1-1 §2.2：cells 单权威——事件发射驱动的 (state, turn_id,
                     // seq, updated_at)，非查询时刻派生。
-                    out.push(crate::ringing::views::SessionActivity {
+                    out.push(crate::activity::SessionActivity {
                         session_id: session_id.clone(),
                         state: cell.state.clone(),
                         turn_id: cell.turn_id.clone(),
@@ -363,22 +351,22 @@ impl RootDirectory {
                 // 服务，seq=0）；首条 EmitActivity 到达后由 cells 单权威接管。
                 let loop_ = &entry.loop_;
                 let state = if loop_.waiting_user() {
-                    crate::ringing::views::SessionActivityState::WaitingUser
+                    qaqh_core_vocab::ActivityState::WaitingUser
                 } else {
                     match loop_.activity_state() {
                         qaqh_core_vocab::ActivityState::Running => {
-                            crate::ringing::views::SessionActivityState::Running
+                            qaqh_core_vocab::ActivityState::Running
                         }
                         qaqh_core_vocab::ActivityState::WaitingUser => {
-                            crate::ringing::views::SessionActivityState::WaitingUser
+                            qaqh_core_vocab::ActivityState::WaitingUser
                         }
                         qaqh_core_vocab::ActivityState::Cancelling => {
-                            crate::ringing::views::SessionActivityState::Cancelling
+                            qaqh_core_vocab::ActivityState::Cancelling
                         }
-                        _ => crate::ringing::views::SessionActivityState::Idle,
+                        _ => qaqh_core_vocab::ActivityState::Idle,
                     }
                 };
-                out.push(crate::ringing::views::SessionActivity {
+                out.push(crate::activity::SessionActivity {
                     session_id: session_id.clone(),
                     state,
                     turn_id: loop_.active_turn(),
@@ -390,20 +378,10 @@ impl RootDirectory {
         out
     }
 
-    /// 单会话活动（`session.meta` 运行期字段）。
-    pub(crate) fn activity(
-        self: &Arc<Self>,
-        session_id: &str,
-    ) -> Option<crate::ringing::views::SessionActivity> {
-        self.activities()
-            .into_iter()
-            .find(|activity| activity.session_id == session_id)
-    }
-
     /// 运行态值快照（L-01.2 同口径：零 IO，供调用方在锁外做 DB 读写）。
     pub(crate) fn run_state_snapshot(
         &self,
-    ) -> HashMap<String, crate::ringing::views::SessionActivityState> {
+    ) -> HashMap<String, qaqh_core_vocab::ActivityState> {
         self.activities()
             .into_iter()
             .map(|activity| (activity.session_id, activity.state))
@@ -443,9 +421,9 @@ impl RootDirectory {
         self.activities().iter().any(|activity| {
             matches!(
                 activity.state,
-                crate::ringing::views::SessionActivityState::Running
-                    | crate::ringing::views::SessionActivityState::WaitingUser
-                    | crate::ringing::views::SessionActivityState::Cancelling
+                qaqh_core_vocab::ActivityState::Running
+                    | qaqh_core_vocab::ActivityState::WaitingUser
+                    | qaqh_core_vocab::ActivityState::Cancelling
             )
         })
     }

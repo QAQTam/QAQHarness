@@ -1,4 +1,4 @@
-use qaqh_core_vocab::{ActivityState, GoalStatus, ModelSelection, ToolMode, WorkspaceId};
+use qaqh_core_vocab::{ActivityState, ModelSelection, ToolMode, WorkspaceId};
 use qaqh_ringing_v3::{RpcError, SessionSummary};
 
 use super::super::internal;
@@ -56,19 +56,6 @@ pub(super) fn runtime_mode(mode: ToolMode) -> String {
         ToolMode::Core => "minimal".into(),
         ToolMode::Standard => "standard".into(),
         ToolMode::Custom => "custom".into(),
-    }
-}
-
-pub(super) fn goal_status_to_stored(
-    status: GoalStatus,
-) -> qaqh_ringing::GoalStatus {
-    match status {
-        GoalStatus::Active => qaqh_ringing::GoalStatus::Active,
-        GoalStatus::Paused => qaqh_ringing::GoalStatus::Paused,
-        GoalStatus::Blocked => qaqh_ringing::GoalStatus::Blocked,
-        GoalStatus::UsageLimited => qaqh_ringing::GoalStatus::UsageLimited,
-        GoalStatus::BudgetLimited => qaqh_ringing::GoalStatus::BudgetLimited,
-        GoalStatus::Complete => qaqh_ringing::GoalStatus::Complete,
     }
 }
 

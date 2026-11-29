@@ -48,7 +48,7 @@ fn shell_write_remains_responsive_while_registry_lock_is_held() {
     let shell = service
         .shell_open(
             OWNER,
-            &crate::ringing::service_methods::ShellOpenParams::default(),
+            &crate::shell::ShellOpenParams::default(),
         )
         .expect("open shell before taking the tree lock");
 

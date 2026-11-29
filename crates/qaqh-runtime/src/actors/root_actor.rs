@@ -12,8 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use qaqh_ringing::RingingWorkerCommandEnvelope;
-
+use crate::actors::command::InternalSessionCommand;
 use crate::actors::TreeRegistryLock;
 use crate::error::{QaqhError, QaqhResult};
 use crate::registry::{AgentRegistry, SpawnedSubagentInfo, SubagentSpawnOptions};
@@ -40,7 +39,7 @@ pub struct RootHandle {
 /// 会话活动快照单元（D1-1 §2.2 冻结签名）：事件发射驱动，非查询时刻派生。
 #[derive(Debug, Clone)]
 pub(crate) struct SessionActivityCell {
-    pub(crate) state: crate::ringing::views::SessionActivityState,
+    pub(crate) state: qaqh_core_vocab::ActivityState,
     pub(crate) turn_id: Option<String>,
     pub(crate) seq: u64,
     pub(crate) updated_at_ms: u64,
@@ -51,25 +50,24 @@ pub(crate) struct SessionActivityCell {
 pub(crate) type ActivityCells = Arc<RwLock<HashMap<String, SessionActivityCell>>>;
 
 /// `qaqh_core_vocab::ActivityState` → 线上 `SessionActivityState` 投影。
-fn map_activity_state(state: qaqh_core_vocab::ActivityState) -> crate::ringing::views::SessionActivityState {
+fn map_activity_state(state: qaqh_core_vocab::ActivityState) -> qaqh_core_vocab::ActivityState {
     match state {
-        qaqh_core_vocab::ActivityState::Idle => crate::ringing::views::SessionActivityState::Idle,
-        qaqh_core_vocab::ActivityState::Running => crate::ringing::views::SessionActivityState::Running,
+        qaqh_core_vocab::ActivityState::Idle => qaqh_core_vocab::ActivityState::Idle,
+        qaqh_core_vocab::ActivityState::Running => qaqh_core_vocab::ActivityState::Running,
         qaqh_core_vocab::ActivityState::WaitingUser => {
-            crate::ringing::views::SessionActivityState::WaitingUser
+            qaqh_core_vocab::ActivityState::WaitingUser
         }
         qaqh_core_vocab::ActivityState::Cancelling => {
-            crate::ringing::views::SessionActivityState::Cancelling
+            qaqh_core_vocab::ActivityState::Cancelling
         }
     }
 }
 
 pub enum RootMsg {
     EnsureLoaded { session_id: String, reply: tokio::sync::oneshot::Sender<Result<(), String>> },
-    SendRinging { session_id: String, env: RingingWorkerCommandEnvelope, reply: tokio::sync::oneshot::Sender<QaqhResult<()>> },
+    Dispatch { session_id: String, command: InternalSessionCommand, reply: tokio::sync::oneshot::Sender<QaqhResult<()>> },
     SpawnSubagent { opts: SubagentSpawnRequest, reply: tokio::sync::oneshot::Sender<QaqhResult<SpawnedSubagentInfo>> },
     OnTurnTerminal(qaqh_agent_runtime::session_loop::TurnTerminalNotice),
-    ReloadConfig { session_id: String, reply: tokio::sync::oneshot::Sender<Result<(), String>> },
     UnloadSessionTree { reply: tokio::sync::oneshot::Sender<()> },
     Shutdown,
 }
@@ -139,7 +137,7 @@ impl RootHandle {
     ) {
         let mut cells = self.cells.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         let cell = cells.entry(session_id.to_string()).or_insert(SessionActivityCell {
-            state: crate::ringing::views::SessionActivityState::Idle,
+            state: qaqh_core_vocab::ActivityState::Idle,
             turn_id: None,
             seq: 0,
             updated_at_ms: 0,
@@ -188,16 +186,15 @@ impl RootHandle {
         .and_then(|outcome| outcome)
     }
 
-    /// 可信命令投递（Ringing worker 命令信封）。
-    pub(crate) fn send_ringing(
+    /// 内部会话命令投递（`InternalSessionCommand`）。
+    pub(crate) fn dispatch(
         &self,
         session_id: &str,
-        env: &RingingWorkerCommandEnvelope,
+        command: InternalSessionCommand,
     ) -> QaqhResult<()> {
-        let env = env.clone();
-        match self.request(|reply| RootMsg::SendRinging {
+        match self.request(|reply| RootMsg::Dispatch {
             session_id: session_id.to_string(),
-            env,
+            command,
             reply,
         }) {
             Ok(outcome) => outcome,
@@ -214,15 +211,6 @@ impl RootHandle {
             Ok(outcome) => outcome,
             Err(error) => Err(QaqhError::message(error)),
         }
-    }
-
-    /// 会话级配置重载（provider + 工具环境双换血）。
-    pub(crate) fn reload_config(&self, session_id: &str) -> Result<(), String> {
-        self.request(|reply| RootMsg::ReloadConfig {
-            session_id: session_id.to_string(),
-            reply,
-        })
-        .and_then(|outcome| outcome)
     }
 
     /// 卸载整棵根会话树（close + owner 引用释放）。带回执：调用方可以此
@@ -290,26 +278,14 @@ fn process_root_msg(registry: &mut AgentRegistry, msg: RootMsg) {
             let outcome = registry.get_or_spawn(&session_id).map_err(|error| error.to_string());
             let _ = reply.send(outcome);
         }
-        RootMsg::SendRinging { session_id, env, reply } => {
-            let _ = reply.send(registry.send_ringing(&session_id, &env));
+        RootMsg::Dispatch { session_id, command, reply } => {
+            let _ = reply.send(registry.dispatch(&session_id, &command));
         }
         RootMsg::SpawnSubagent { opts, reply } => {
             let _ = reply.send(spawn_subagent_from_request(registry, &opts));
         }
         RootMsg::OnTurnTerminal(notice) => {
             registry.route_turn_terminal(notice);
-        }
-        RootMsg::ReloadConfig { session_id, reply } => {
-            let env = RingingWorkerCommandEnvelope::new(
-                &session_id,
-                "reload-config",
-                qaqh_ringing::RingingCommand::AgentReloadConfig,
-            );
-            let outcome = registry
-                .send_ringing(&session_id, &env)
-                .map(|_| ())
-                .map_err(|error| error.to_string());
-            let _ = reply.send(outcome);
         }
         RootMsg::UnloadSessionTree { reply } => {
             registry.unload_own_tree();

@@ -5,22 +5,20 @@ mod mappings;
 mod team;
 mod views;
 
+use qaqh_agent_runtime::session_input::{InputImage, SessionTurnInput};
 use qaqh_core_vocab::ContentRef;
-use qaqh_types::execution_contract::SessionContentRef as StoredContentRef;
 use qaqh_ringing_v3::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
     SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
+use qaqh_runtime::actors::InternalSessionCommand;
 
 use super::{RealBackend, bad_request, internal};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::identity::Scope;
 
-use commands::{
-    CreateSession, command_value, create, list, patch_settings, respond_interaction, send,
-    stop_exec,
-};
-use mappings::{goal_status_to_stored, runtime_mode};
+use commands::{CreateSession, create, dispatch, list, patch_settings, respond_interaction, stop_exec};
+use mappings::runtime_mode;
 use team::team;
 use views::{page, snapshot};
 
@@ -127,10 +125,10 @@ pub(crate) async fn handle_session(
             turn_id,
         } => {
             backend.session_for(context, &session_id).await?;
-            send(
+            dispatch(
                 &backend.service,
                 &session_id,
-                qaqh_ringing::RingingCommand::ConversationTruncate {
+                InternalSessionCommand::Truncate {
                     turn_id: turn_id.as_str().to_string(),
                 },
             )
@@ -144,25 +142,25 @@ pub(crate) async fn handle_session(
             token_budget,
         } => {
             backend.session_for(context, &session_id).await?;
-            command_value(
-                &backend.service,
-                &session_id,
-                qaqh_ringing::RingingCommand::GoalSet {
-                    objective: Some(objective),
-                    status: status.map(goal_status_to_stored),
-                    token_budget: Some(token_budget),
-                },
-            )
+            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
+            RealBackend::blocking(move || {
+                service
+                    .set_goal(&id, Some(&objective), status, Some(token_budget))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
             .await?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::ClearGoal { session_id } => {
             backend.session_for(context, &session_id).await?;
-            command_value(
-                &backend.service,
-                &session_id,
-                qaqh_ringing::RingingCommand::GoalClear {},
-            )
+            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
+            RealBackend::blocking(move || {
+                service
+                    .clear_goal(&id)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
             .await?;
             Ok(SessionResponse::Ack)
         }
@@ -234,9 +232,8 @@ pub(crate) async fn handle_command(
                 let ContentRef::Blob { hash, .. } = attachment else {
                     return Err(bad_request("附件必须是已上传的 Blob 引用"));
                 };
-                stored.push(StoredContentRef::new(qaqh_types::execution_contract::ContentHash::new(
-                    format!("sha256:{}", hash.to_hex()),
-                )));
+                // 载荷在 blob 通道、由消费端按哈希取；`len` 不随引用传递（落 0）。
+                stored.push(ContentRef::Blob { hash, len: 0 });
             }
             let mut image_blocks = Vec::with_capacity(images.len());
             for image in images {
@@ -255,38 +252,33 @@ pub(crate) async fn handle_command(
                     return Err(bad_request("图片 MIME 类型与载荷头不匹配"));
                 }
                 use base64::Engine as _;
-                image_blocks.push(qaqh_ringing::ImageBlock {
+                image_blocks.push(InputImage {
                     mime_type: detected.to_string(),
                     data: base64::engine::general_purpose::STANDARD.encode(&entry.bytes),
                 });
             }
             backend.ensure_projector_ready(&session_id).await?;
-            send(
+            dispatch(
                 &backend.service,
                 &session_id,
-                qaqh_ringing::RingingCommand::ConversationSendMessage(
-                    qaqh_ringing::ConversationSendMessage {
-                        text,
-                        images: image_blocks,
-                        attachments: Some(stored),
-                        message_id: Some(input_id.as_str().to_string()),
-                        input_purpose: qaqh_ringing::InputPurpose::TriggerTurn,
-                        as_system: false,
-                        inter_agent: None,
-                        subagent_terminal: None,
-                        widget_context: None,
-                    },
-                ),
+                InternalSessionCommand::SendInput(SessionTurnInput {
+                    text,
+                    images: image_blocks,
+                    attachments: stored,
+                    message_id: Some(input_id.as_str().to_string()),
+                    input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+                    ..SessionTurnInput::default()
+                }),
             )
             .await?;
             Ok(CommandResponse::Accepted { input_id })
         }
         CommandRequest::CancelTurn { session_id } => {
             backend.session_for(context, &session_id).await?;
-            send(
+            dispatch(
                 &backend.service,
                 &session_id,
-                qaqh_ringing::RingingCommand::ConversationCancel { turn_id: None },
+                InternalSessionCommand::CancelTurn { turn_id: None },
             )
             .await?;
             Ok(CommandResponse::CancelAccepted)

@@ -68,7 +68,7 @@ pub struct TurnConfig {
     pub max_turn_retries: u32,
 }
 
-/// 排队/活跃回合的输入载荷：`ConversationSendMessage` 的纯数据投影，
+/// 排队/活跃回合的输入载荷：`SessionTurnInput` 的纯数据投影，
 /// 命令层映射（purpose/信封/子代理终态/附件）已在入队前完成。
 #[derive(Debug, Clone)]
 pub struct QueuedTurnInput {

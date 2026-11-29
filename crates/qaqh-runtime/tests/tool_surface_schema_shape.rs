@@ -47,13 +47,6 @@ impl qaqh_subagent::SubagentHost for NullSubagentHost {
     ) -> Result<qaqh_subagent::InterruptedAgent, String> {
         Err("stub".to_string())
     }
-    fn send_ringing(
-        &self,
-        _session_id: &str,
-        _command: qaqh_ringing::RingingCommand,
-    ) -> Result<(), String> {
-        Err("stub".to_string())
-    }
 }
 
 struct NullTaskBoardHost;
