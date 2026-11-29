@@ -188,11 +188,6 @@ fn exec_confirm_apply_in(workspace: &str, args: &Value) -> crate::support::test_
 }
 
 #[cfg(test)]
-fn exec_confirm_apply(args: &Value) -> crate::support::test_wire::TestToolResult {
-    exec_confirm_apply_in(".", args)
-}
-
-#[cfg(test)]
 fn confirm_with_ctx(ctx: &crate::tool_api::ToolCallContext, args: &Value) -> crate::support::test_wire::TestToolResult {
     let typed: ConfirmApplyArgs =
         serde_json::from_value(args.clone()).expect("confirm_apply args decode");
@@ -326,7 +321,12 @@ mod tests {
                 crate::apply_patch::ApplyPatchTool { files: crate::FileRuntime::default() }
                     .execute(&ctx, typed)
             },
-            |out| out.model_text.clone(),
+            |out| {
+                format!(
+                    "{} file(s): +{} -{}; added {:?}, modified {:?}, deleted {:?}",
+                    out.files, out.insertions, out.deletions, out.added, out.modified, out.deleted
+                )
+            },
         );
         assert!(dry.is_success(), "dry-run: {dry:?}");
         let id = dry.output["pending_id"].as_str().expect("pending id");
@@ -374,7 +374,12 @@ mod tests {
                 crate::apply_patch::ApplyPatchTool { files: crate::FileRuntime::default() }
                     .execute(&ctx, typed)
             },
-            |out| out.model_text.clone(),
+            |out| {
+                format!(
+                    "{} file(s): +{} -{}; added {:?}, modified {:?}, deleted {:?}",
+                    out.files, out.insertions, out.deletions, out.added, out.modified, out.deleted
+                )
+            },
         );
         assert!(preview.is_success());
         let id = preview.output["pending_id"].as_str().expect("pending id");

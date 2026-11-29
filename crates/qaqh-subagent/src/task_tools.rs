@@ -98,15 +98,6 @@ pub struct TaskOutput {
     pub task: TaskBoardTask,
 }
 
-impl TaskOutput {
-    fn summary_text(&self) -> String {
-        format!(
-            "{} [{}] epoch={}",
-            self.task.task_id, self.task.state, self.task.claim_epoch
-        )
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TaskListOutput {
     pub tasks: Vec<TaskBoardTask>,

@@ -6,15 +6,6 @@ fn call(path: &str, old: &str, new: &str) -> crate::support::test_wire::TestTool
     exec_edit(&json!({"file_path": path, "old_string": old, "new_string": new}))
 }
 
-fn call_all(path: &str, old: &str, new: &str, replace_all: bool) -> crate::support::test_wire::TestToolResult {
-    exec_edit(&json!({
-        "file_path": path,
-        "old_string": old,
-        "new_string": new,
-        "replace_all": replace_all
-    }))
-}
-
 /// 共享账本的变体：edit→correct_line 链路用同一份 FileRuntime（P0-2）。
 fn call_with(files: &crate::FileRuntime, path: &str, old: &str, new: &str) -> crate::support::test_wire::TestToolResult {
     super::exec_edit_with(

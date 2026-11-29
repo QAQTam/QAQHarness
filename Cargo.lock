@@ -3687,7 +3687,6 @@ name = "qaqh-subagent"
 version = "4.11.0"
 dependencies = [
  "log",
- "qaqh-config",
  "qaqh-core-vocab",
  "qaqh-ringing",
  "qaqh-tool-core",
