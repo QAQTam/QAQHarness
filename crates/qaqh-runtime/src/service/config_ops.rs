@@ -38,15 +38,16 @@ impl QaqhService {
     /// 会编译失败）。单写口 `Config::update` 成功后广播 reload（BUG-001/008）。
     ///
     /// 永不记录 payload：其中可能含 provider 凭据。
-    pub fn save_config_patch(&self, patch: qaqh_profile::ConfigPatch) -> QaqhResult<()> {
+    pub async fn save_config_patch(&self, patch: qaqh_profile::ConfigPatch) -> QaqhResult<()> {
         log::info!("[config.save] saving configuration");
         self.update_config_and_reload(|cfg| qaqh_config::dto::apply_patch(cfg, &patch))
+            .await
             .map(|_| ())
             .map_err(QaqhError::message)
     }
 
     /// 权限档位（1=只读 / 2=工作区写 / 3=跳过权限 / 4=OS 沙箱）。
-    pub fn set_permission_level(&self, level: u8) -> QaqhResult<()> {
+    pub async fn set_permission_level(&self, level: u8) -> QaqhResult<()> {
         if !(1..=4).contains(&level) {
             return Err(QaqhError::invalid(format!(
                 "invalid permission level {level} (must be 1-4: 1=read-only, 2=workspace-write, 3=skip-permissions, 4=os-sandbox)"
@@ -55,7 +56,8 @@ impl QaqhService {
         self.update_config_and_reload(|cfg| {
             cfg.permission_level = level;
             Ok(())
-        })?;
+        })
+        .await?;
         log::info!("[config] permission level set to {level}");
         Ok(())
     }

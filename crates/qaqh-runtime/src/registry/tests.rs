@@ -595,6 +595,53 @@ fn inter_agent_trigger(
 /// 仅测试首回传 provider 配置种子（在 `crate::test_env::ENV_LOCK` 保护下只播一次）。
 static ROUTE_PROVIDER_SEEDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
+/// 首回传 provider 配置种子（route 系列用例共用；`ENV_LOCK` 下串行播种）。
+async fn seed_route_provider(service: &crate::QaqhService) {
+    let revision = service
+        .provider_catalog()
+        .expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_upsert(
+            "route-test-provider",
+            &qaqh_runtime_provider_dto(),
+            Some(revision),
+        )
+        .await
+        .expect("provider");
+    let revision = service
+        .provider_catalog()
+        .expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_model_upsert(
+            "route-test-provider",
+            "route-test-model",
+            Some(revision),
+            qaqh_profile::ModelDef::default(),
+        )
+        .await
+        .expect("model");
+    let revision = service
+        .provider_catalog()
+        .expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .set_default_model_selection(
+            Some(revision),
+            qaqh_profile::ModelSelection {
+                provider_id: "route-test-provider".into(),
+                model_id: "route-test-model".into(),
+                options: Default::default(),
+            },
+        )
+        .await
+        .expect("default selection");
+}
+
 #[tokio::test]
 async fn cancelled_child_terminal_does_not_retrigger_parent() {
     install_stderr_logger();
@@ -604,48 +651,10 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
     // 消除与同二进制内其它 --lib 测试的 QAQH_DATA_DIR 竞争。
     let _env_guard = crate::test_env::ENV_LOCK.lock().await;
     let service = crate::test_env::isolated_service(&_env_guard);
-    ROUTE_PROVIDER_SEEDED.get_or_init(|| {
-        let revision = service
-            .provider_catalog()
-            .expect("catalog")["revision"]
-            .as_u64()
-            .expect("revision");
-        service
-            .provider_upsert(
-                "route-test-provider",
-                &qaqh_runtime_provider_dto(),
-                Some(revision),
-            )
-            .expect("provider");
-        let revision = service
-            .provider_catalog()
-            .expect("catalog")["revision"]
-            .as_u64()
-            .expect("revision");
-        service
-            .provider_model_upsert(
-                "route-test-provider",
-                "route-test-model",
-                Some(revision),
-                qaqh_profile::ModelDef::default(),
-            )
-            .expect("model");
-        let revision = service
-            .provider_catalog()
-            .expect("catalog")["revision"]
-            .as_u64()
-            .expect("revision");
-        service
-            .set_default_model_selection(
-                Some(revision),
-                qaqh_profile::ModelSelection {
-                    provider_id: "route-test-provider".into(),
-                    model_id: "route-test-model".into(),
-                    options: Default::default(),
-                },
-            )
-            .expect("default selection");
-    });
+    if ROUTE_PROVIDER_SEEDED.get().is_none() {
+        seed_route_provider(&service).await;
+        let _ = ROUTE_PROVIDER_SEEDED.set(());
+    }
     let owners = service.owners.clone();
     let parent = "ses-route-parent".to_string();
     let child = "ses-route-child".to_string();
@@ -1010,19 +1019,21 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
 
     let provider_url = sse_stop_server(0);
     let (_dir, service, child_loop) = assemble_wait_agent_test_harness(&provider_url).await;
-    // 触发第二回合:同步置内存活动槽,DB 仍呈 Idle(落库空窗)。current_thread
-    // 单线程运行时:首个 wait_agent 内部的 thread::sleep 会阻塞驱动器任务,
-    // 在飞态全程保持,判定确定。
+    // 触发第二回合:同步置内存活动槽,DB 仍呈 Idle(落库空窗)。
+    // v4.12 P6-3 起等待面是 `tokio::time::sleep`（不再钉死驱动器），因此
+    // 「在飞」窗口由 fixture 的 500→重试→200 节奏保证：首拍仍是 TimedOut。
     child_loop
         .send_input(input_for("第二回合"))
         .expect("second turn triggered");
 
-    let first = service.wait_agent(qaqh_subagent::WaitAgentRequest {
-        caller_session_id: "ses-wait-root",
-        timeout: std::time::Duration::from_secs(1),
-        should_cancel: &|| false,
-        targets: &["ses-wait-child".to_string()],
-    });
+    let first = service
+        .wait_agent(qaqh_subagent::WaitAgentRequest {
+            caller_session_id: "ses-wait-root",
+            timeout: std::time::Duration::from_secs(1),
+            should_cancel: &|| false,
+            targets: &["ses-wait-child".to_string()],
+        })
+        .await;
     assert!(
         matches!(first, Ok(qaqh_subagent::WaitAgentOutcome::TimedOut)),
         "子代理在飞时不得假醒 Settled: {first:?}"
@@ -1030,12 +1041,14 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
 
     // 让出线程:驱动器落库 → provider 500 重试 → 200 stop 收口(Completed 终态)。
     wait_turn_settled(&child_loop).await;
-    let second = service.wait_agent(qaqh_subagent::WaitAgentRequest {
-        caller_session_id: "ses-wait-root",
-        timeout: std::time::Duration::from_secs(5),
-        should_cancel: &|| false,
-        targets: &["ses-wait-child".to_string()],
-    });
+    let second = service
+        .wait_agent(qaqh_subagent::WaitAgentRequest {
+            caller_session_id: "ses-wait-root",
+            timeout: std::time::Duration::from_secs(5),
+            should_cancel: &|| false,
+            targets: &["ses-wait-child".to_string()],
+        })
+        .await;
     assert!(
         matches!(second, Ok(qaqh_subagent::WaitAgentOutcome::Settled)),
         "回合收口后必须 Settled: {second:?}"
@@ -1054,18 +1067,21 @@ async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
     queued.input_purpose = qaqh_ringing_v3::InputPurpose::QueueOnly;
     child_loop.send_input(queued).expect("queue-only accepted");
 
-    let outcome = service.wait_agent(qaqh_subagent::WaitAgentRequest {
-        caller_session_id: "ses-wait-root",
-        timeout: std::time::Duration::from_millis(200),
-        should_cancel: &|| false,
-        targets: &["ses-wait-child".to_string()],
-    });
+    let outcome = service
+        .wait_agent(qaqh_subagent::WaitAgentRequest {
+            caller_session_id: "ses-wait-root",
+            timeout: std::time::Duration::from_millis(200),
+            should_cancel: &|| false,
+            targets: &["ses-wait-child".to_string()],
+        })
+        .await;
     assert!(
         matches!(outcome, Ok(qaqh_subagent::WaitAgentOutcome::Settled)),
         "空闲子代理收到显式 QueueOnly 后 wait_agent 不得死等超时: {outcome:?}"
     );
     let listed = service
         .list_agents("ses-wait-root", "/root")
+        .await
         .expect("list agents");
     let child = listed
         .iter()
@@ -1106,6 +1122,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
             &qaqh_runtime_provider_dto_at(&provider_url),
             Some(revision),
         )
+        .await
         .expect("provider");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1117,6 +1134,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
             Some(revision),
             qaqh_profile::ModelDef::default(),
         )
+        .await
         .expect("model");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1130,6 +1148,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
                 options: Default::default(),
             },
         )
+        .await
         .expect("default selection");
 
     let root = "ses-activity-root".to_string();
@@ -1275,6 +1294,7 @@ async fn subagent_handoff_successor_stays_under_parent() {
             &qaqh_runtime_provider_dto_at("http://127.0.0.1:1"),
             Some(revision),
         )
+        .await
         .expect("provider");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1286,6 +1306,7 @@ async fn subagent_handoff_successor_stays_under_parent() {
             Some(revision),
             qaqh_profile::ModelDef::default(),
         )
+        .await
         .expect("model");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1299,6 +1320,7 @@ async fn subagent_handoff_successor_stays_under_parent() {
                 options: Default::default(),
             },
         )
+        .await
         .expect("default selection");
 
     let parent = "ses-fork-root".to_string();
@@ -1345,17 +1367,14 @@ async fn subagent_handoff_successor_stays_under_parent() {
         })
         .expect("seal fixture");
 
-    // fork → ensure_loaded 走 block_on_host 桥:只能在阻塞线程上调用
-    // （async_rt 模块注:runtime worker 内误用当场 panic）。
+    // v4.12 P6-3：fork 本体已是原生 async（ensure_loaded / 文档投递都 await），
+    // 直接调用——不再借阻塞池绕同步桥。
     let directory = std::sync::Arc::clone(service.root_directory());
-    let child_for_fork = child.clone();
-    let successor = tokio::task::spawn_blocking(move || {
-        directory.fork_handoff_successor(&child_for_fork)
-    })
-    .await
-    .expect("fork join")
-    .expect("fork")
-    .expect("fork produced successor");
+    let successor = directory
+        .fork_handoff_successor(&child)
+        .await
+        .expect("fork")
+        .expect("fork produced successor");
 
     let successor_parent: Option<String> = service
         .owners
@@ -1391,6 +1410,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
             &qaqh_runtime_provider_dto_at(&stop_url),
             Some(revision),
         )
+        .await
         .expect("provider");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1402,6 +1422,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
             Some(revision),
             qaqh_profile::ModelDef::default(),
         )
+        .await
         .expect("model");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1415,6 +1436,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
                 options: Default::default(),
             },
         )
+        .await
         .expect("default selection");
 
     let parent = "ses-seal-parent".to_string();
@@ -1651,11 +1673,13 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
     );
 }
 
-/// 回归反证（2026-11-30）：`handoff_fork_schedule::schedule_after_terminal` 在
-/// `tokio::spawn`（Tokio worker 线程）里直接调用 `fork_handoff_successor` 时，
-/// `ensure_loaded` 内部的 `RootHandle::request` → `block_on_host` 会当场 panic
-/// （Cannot start a runtime from within a runtime），留下空后继行且永不投递
-/// `handoff-doc:`。旧实现必红，迁入 `spawn_blocking` 后变绿。
+/// 回归反证（2026-11-30，v4.12 P6-3 复述）：`handoff_fork_schedule::
+/// schedule_after_terminal` 在 `tokio::spawn`（Tokio worker 线程）里调度后继
+/// fork 时必须不 panic 且把 `handoff-doc:` 投递出去。v4.12 之前 `ensure_loaded`
+/// 经 `RootHandle::request` 的同步阻塞桥回跳，worker 上会当场 panic（Cannot
+/// start a runtime from within a runtime），留下空后继行且永不投递。P6-3 把该
+/// 桥物理拆除、端口全改原生 `.await` 后本路径已无阻塞跳床，本用例守护「不
+/// 回归到同步桥」。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc() {
     install_stderr_logger();
@@ -1671,6 +1695,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
             &qaqh_runtime_provider_dto_at(&stop_url),
             Some(revision),
         )
+        .await
         .expect("provider");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1682,6 +1707,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
             Some(revision),
             qaqh_profile::ModelDef::default(),
         )
+        .await
         .expect("model");
     revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1695,6 +1721,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
                 options: Default::default(),
             },
         )
+        .await
         .expect("default selection");
 
     let sealed = "ses-sched-fork-src".to_string();
@@ -1824,7 +1851,5 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
     );
 
     // 清理本用例挂入共享 isolated_service 的根树，避免污染后续复用单实例的测试。
-    let dir_cleanup = std::sync::Arc::clone(&directory);
-    let successor_cleanup = successor.clone();
-    let _ = tokio::task::spawn_blocking(move || dir_cleanup.unload_tree_of(&successor_cleanup)).await;
+    let _ = directory.unload_tree_of(&successor).await;
 }

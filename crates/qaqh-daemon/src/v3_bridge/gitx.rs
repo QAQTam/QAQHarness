@@ -9,6 +9,7 @@ use qaqh_ringing_v3::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeVi
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
+use super::internal;
 use super::{CallContext, RealBackend};
 
 /// Handle one Gitx RPC.
@@ -22,12 +23,14 @@ pub(super) async fn handle(
             backend.session_for(context, &session_id).await?;
             let service = backend.service.clone();
             let session = session_id.as_str().to_string();
-            let status = RealBackend::blocking(move || {
+            // 纯 git2 叶子（工作区解析 + status）：就地阻塞池。
+            let status = tokio::task::spawn_blocking(move || {
                 let root = super::workspace::effective_session_workspace(&service, &session)
                     .map_err(bad_request)?;
                 WorktreeManager::new(root).status().map_err(map_gitx_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("gitx status task: {error}")))??;
             Ok(GitxResponse::Status(GitStatus {
                 branch: status.branch.unwrap_or_else(|| {
                     if status.detached {
@@ -45,14 +48,16 @@ pub(super) async fn handle(
             backend.session_for(context, &session_id).await?;
             let service = backend.service.clone();
             let session = session_id.as_str().to_string();
-            let diff = RealBackend::blocking(move || {
+            // 纯 git2 叶子（工作区解析 + diff）：就地阻塞池。
+            let diff = tokio::task::spawn_blocking(move || {
                 let root = super::workspace::effective_session_workspace(&service, &session)
                     .map_err(bad_request)?;
                 WorktreeManager::new(root)
                     .diff(path.as_deref())
                     .map_err(map_gitx_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("gitx diff task: {error}")))??;
             Ok(GitxResponse::Diff(
                 backend.content_ref_for_text(&session_id, diff).await?,
             ))
@@ -68,21 +73,25 @@ pub(super) async fn handle(
             }
             let service = backend.service.clone();
             let session = session_id.as_str().to_string();
-            let commit = RealBackend::blocking(move || {
+            // 纯 git2 叶子（工作区解析 + commit）：就地阻塞池。
+            let commit = tokio::task::spawn_blocking(move || {
                 let root = super::workspace::effective_session_workspace(&service, &session)
                     .map_err(bad_request)?;
                 WorktreeManager::new(root)
                     .commit(&message)
                     .map_err(map_gitx_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("gitx commit task: {error}")))??;
             Ok(GitxResponse::Committed { commit })
         }
         GitxRequest::Worktrees => {
             context.identity.require_owner("Gitx::Worktrees")?;
             let service = backend.service.clone();
-            let worktrees = RealBackend::blocking(move || list_worktrees(&service))
-                .await?
+            // 纯 git2 叶子（工作区枚举 + worktree 列表）：就地阻塞池。
+            let worktrees = tokio::task::spawn_blocking(move || list_worktrees(&service))
+                .await
+                .map_err(|error| internal(format!("gitx worktrees task: {error}")))??
                 .into_iter()
                 .map(map_worktree)
                 .collect::<Result<Vec<_>, _>>()?;

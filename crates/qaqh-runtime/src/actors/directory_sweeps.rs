@@ -87,7 +87,7 @@ impl RootDirectory {
     }
 
     /// ADR-0016 切片 3：handoff fork 兜底扫描（封箱超窗且链头未前进的链）。
-    pub(crate) fn sweep_handoff_forks(self: &Arc<Self>) -> Vec<String> {
+    pub(crate) async fn sweep_handoff_forks(self: &Arc<Self>) -> Vec<String> {
         let now = crate::registry::handoff_fork::now_unix_ms();
         let due = self
             .owners
@@ -109,7 +109,7 @@ impl RootDirectory {
             });
         let mut forked = Vec::new();
         for sealed in due {
-            match self.fork_handoff_successor(&sealed) {
+            match self.fork_handoff_successor(&sealed).await {
                 Ok(Some(successor)) => {
                     log::info!("[handoff-fork] sweep forked {sealed} → {successor}");
                     forked.push(successor);
@@ -124,7 +124,7 @@ impl RootDirectory {
     /// ADR-0016 切片 1：把封箱会话 fork 出后继并投递交接文档（目录编排形态：
     /// 后继是新根 → 建新树 Actor → EnsureLoaded 装载 → SendRinging 投递文档；
     /// 建行/血缘/幂等闸与回滚语义与旧 registry 版逐字一致）。
-    pub(crate) fn fork_handoff_successor(
+    pub(crate) async fn fork_handoff_successor(
         self: &Arc<Self>,
         sealed_session_id: &str,
     ) -> Result<Option<String>, String> {
@@ -177,7 +177,7 @@ impl RootDirectory {
             return Ok(None);
         }
         // 装载后继；起不来就删行回滚——链头退回封箱会话，sweep 稍后重试。
-        if let Err(error) = self.ensure_loaded(&successor_id) {
+        if let Err(error) = self.ensure_loaded(&successor_id).await {
             let rolled_back = self
                 .owners
                 .db()
@@ -202,7 +202,10 @@ impl RootDirectory {
             as_system: false,
             ..Default::default()
         };
-        if let Err(error) = self.dispatch(&successor_id, InternalSessionCommand::SendInput(input)) {
+        if let Err(error) = self
+            .dispatch(&successor_id, InternalSessionCommand::SendInput(input))
+            .await
+        {
             log::error!(
                 "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
             );
@@ -255,9 +258,9 @@ impl RootDirectory {
     /// daemon 关停：先逐树 UnloadSessionTree（回执 = 树已收干净），再置
     /// shutting_down 收尾 Actor；最后 exec 关停 + owner checkpoint（顺序与
     /// 旧 `AgentRegistry::shutdown_all` 一致）。
-    pub(crate) fn shutdown_all(&self) {
+    pub(crate) async fn shutdown_all(&self) {
         for (handle, _) in self.all_trees() {
-            handle.unload_tree();
+            handle.unload_tree().await;
             let _ = handle.tx.try_send(RootMsg::Shutdown);
         }
         self.exec_sessions.shutdown();

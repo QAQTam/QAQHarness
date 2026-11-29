@@ -19,7 +19,7 @@ pub(crate) async fn lookup(
     let key = storage_key(device, command_id);
     let fingerprint = fingerprint.to_string();
     let owner = device.to_string();
-    RealBackend::blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let receipts = receipts.lock().unwrap_or_else(|error| error.into_inner());
         let Some(status) = receipts.v2_status_for_session(&key, &owner) else {
             return Ok(None);
@@ -54,6 +54,7 @@ pub(crate) async fn lookup(
             })
     })
     .await
+    .map_err(|error| super::internal(format!("receipt store task: {error}")))?
 }
 
 pub(crate) async fn reserve(
@@ -66,7 +67,7 @@ pub(crate) async fn reserve(
     let key = storage_key(device, command_id);
     let fingerprint = fingerprint.to_string();
     let owner = device.to_string();
-    RealBackend::blocking(move || {
+    tokio::task::spawn_blocking(move || {
         match receipts
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -86,6 +87,7 @@ pub(crate) async fn reserve(
         }
     })
     .await
+    .map_err(|error| super::internal(format!("receipt store task: {error}")))?
 }
 
 pub(crate) async fn persist(
@@ -98,7 +100,7 @@ pub(crate) async fn persist(
     let key = storage_key(device, command_id);
     let owner = device.to_string();
     let reply = reply.clone();
-    RealBackend::blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let result = serde_json::to_value(&reply).map_err(|error| RpcError {
             code: ErrorCode::Internal,
             message: format!("序列化 V3 回执失败：{error}"),
@@ -127,4 +129,5 @@ pub(crate) async fn persist(
         Ok(())
     })
     .await
+    .map_err(|error| super::internal(format!("receipt store task: {error}")))?
 }

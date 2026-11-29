@@ -250,12 +250,12 @@ impl QaqhService {
     ///
     /// 首次观测到 `SignedIn` 时补一次远端目录同步——这条副作用是旧实现的
     /// 语义，删了前端就再也拉不到账号模型目录。
-    pub fn ds_login_poll(&self) -> QaqhResult<DsAccountSignInStatusResult> {
+    pub async fn ds_login_poll(&self) -> QaqhResult<DsAccountSignInStatusResult> {
         let flow: DsAccountSignInStatusResult = account_dto(self.dsaccount()?.sign_in_status())?;
         if matches!(flow.state, DsAccountFlowState::SignedIn)
             && mark_ds_attempt_reconciled(flow.attempt_id.as_deref())
         {
-            self.sync_dsaccount_catalog_best_effort();
+            self.sync_dsaccount_catalog_best_effort().await;
         }
         Ok(flow)
     }
@@ -282,7 +282,7 @@ impl QaqhService {
     }
 
     /// `dsaccount.models`；成功取回后把目录原子收敛进 `providers.toml`。
-    pub fn ds_models(&self) -> QaqhResult<Vec<DsAccountModel>> {
+    pub async fn ds_models(&self) -> QaqhResult<Vec<DsAccountModel>> {
         let manager = self.dsaccount()?;
         let catalog = manager
             .models()
@@ -292,7 +292,8 @@ impl QaqhService {
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new()));
         let models: Vec<DsAccountModel> = account_dto(data)?;
-        self.reconcile_dsaccount_catalog(&manager.config().inference_origin, &models);
+        self.reconcile_dsaccount_catalog(&manager.config().inference_origin, &models)
+            .await;
         Ok(models)
     }
 

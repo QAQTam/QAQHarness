@@ -30,14 +30,10 @@ pub(super) async fn snapshot(
         .map_err(|error| internal(error.to_string()))?;
     // residency 是进程内存事实,DB 投影恒 Unloaded;这里按 registry 现态覆写。
     for subagent in &mut state.subagents {
-        let child = subagent.session_id.as_str().to_string();
-        let service = backend.service.clone();
-        let loaded = RealBackend::blocking(move || {
-            service
-                .agent_residency_loaded(&child)
-                .map_err(|error| error.to_string())
-        })
-        .await?;
+        let loaded = backend
+            .service
+            .agent_residency_loaded(subagent.session_id.as_str())
+            .map_err(|error| internal(error.to_string()))?;
         subagent.residency = if loaded {
             TeamAgentResidency::Loaded
         } else {

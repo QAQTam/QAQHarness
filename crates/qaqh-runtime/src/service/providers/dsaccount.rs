@@ -19,7 +19,7 @@ use crate::service::providers::catalog::{load_catalog, refresh_config};
 impl QaqhService {
     /// 把 DeepSeek 账号模型目录原子收敛进 `providers.toml`。
     /// 失败只记日志，不阻断 `dsaccount.models` / `dsaccount.sign_in.status` 正常返回。
-    pub(crate) fn reconcile_dsaccount_catalog(
+    pub(crate) async fn reconcile_dsaccount_catalog(
         &self,
         inference_origin: &str,
         models: &[DsAccountModel],
@@ -35,7 +35,7 @@ impl QaqhService {
         {
             Ok(true) => {
                 let revision = store.document().revision;
-                if let Err(error) = refresh_config(self, revision) {
+                if let Err(error) = refresh_config(self, revision).await {
                     log::warn!("[providers] refresh config after dsaccount reconcile failed: {error:?}");
                 }
             }
@@ -48,7 +48,7 @@ impl QaqhService {
 
     /// best-effort 拉取 DeepSeek 账号远端 `/models` 并原子收敛目录；
     /// 即使远端拉取失败，仍保证 `DeepseekAccount` Provider 骨架先落盘。
-    pub(crate) fn sync_dsaccount_catalog_best_effort(&self) {
+    pub(crate) async fn sync_dsaccount_catalog_best_effort(&self) {
         let Ok(manager) = self.dsaccount() else {
             return;
         };
@@ -72,7 +72,7 @@ impl QaqhService {
                 Vec::new()
             }
         };
-        self.reconcile_dsaccount_catalog(&origin, &models);
+        self.reconcile_dsaccount_catalog(&origin, &models).await;
     }
 }
 

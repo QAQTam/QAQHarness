@@ -14,7 +14,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #[cfg(feature = "native-tool-plan")]
 pub mod model_tool_plan;
-pub mod async_rt;
 pub mod permission;
 pub mod tool_api;
 // v4.9 v2 契约（ADR-0049）：AsyncTool / ToolArtifact / ToolFailure /

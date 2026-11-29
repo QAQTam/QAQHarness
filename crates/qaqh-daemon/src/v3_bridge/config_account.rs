@@ -51,7 +51,10 @@ pub(crate) async fn handle_config(
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::Reload => {
-            RealBackend::blocking(qaqh_config::Config::load).await?;
+            tokio::task::spawn_blocking(qaqh_config::Config::load)
+                .await
+                .map_err(|error| internal(format!("config load task: {error}")))?
+                .map_err(|error| internal(error.to_string()))?;
             Ok(ConfigResponse::Reloaded)
         }
         ConfigRequest::LoadFull => {
@@ -75,7 +78,12 @@ pub(crate) async fn handle_config(
         }
         ConfigRequest::ListProviderPresets => {
             let service = backend.service.clone();
-            let presets = RealBackend::blocking(move || service.provider_presets()).await?;
+            let presets = tokio::task::spawn_blocking(move || {
+                service.provider_presets().map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| internal(format!("provider presets task: {error}")))?
+            .map_err(internal)?;
             let entries = presets
                 .as_array()
                 .ok_or_else(|| internal("provider presets must be an array"))?;
@@ -129,29 +137,30 @@ pub(crate) async fn handle_config(
             expected_revision,
         } => {
             let provider: Value = parse_json(&provider, "ProviderUpsertDto")?;
-            let service = backend.service.clone();
-            let provider = RealBackend::blocking(move || {
-                let id = provider
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "ProviderUpsertDto requires id".to_string())?;
-                let dto = serde_json::from_value(provider.clone())
-                    .map_err(|error| format!("invalid ProviderUpsertDto: {error}"))?;
-                service.provider_upsert(id, &dto, Some(expected_revision))
-            })
-            .await?;
-            let _ = provider;
+            let id = provider
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad_request("ProviderUpsertDto requires id"))?
+                .to_string();
+            let dto = serde_json::from_value(provider)
+                .map_err(|error| bad_request(format!("invalid ProviderUpsertDto: {error}")))?;
+            backend
+                .service
+                .provider_upsert(&id, &dto, Some(expected_revision))
+                .await
+                .map_err(|error| internal(error.to_string()))?;
+            let _ = id;
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::DeleteProvider {
             provider_id,
             expected_revision,
         } => {
-            let service = backend.service.clone();
-            RealBackend::blocking(move || {
-                service.provider_delete(&provider_id, Some(expected_revision))
-            })
-            .await?;
+            backend
+                .service
+                .provider_delete(&provider_id, Some(expected_revision))
+                .await
+                .map_err(|error| internal(error.to_string()))?;
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::UpsertProviderModel {
@@ -166,23 +175,16 @@ pub(crate) async fn handle_config(
                 .and_then(Value::as_str)
                 .ok_or_else(|| bad_request("ModelDef requires id"))?
                 .to_string();
-            let service = backend.service.clone();
-            RealBackend::blocking(move || -> Result<Value, RpcError> {
-                // `ModelDef` 的权威定义在 `qaqh-profile`（daemon 只持有线缆
-                // JSON，不为解析再引一条依赖）；目标类型由
-                // `provider_model_upsert` 的形参单点推断。
-                let model = serde_json::from_value(value)
-                    .map_err(|error| bad_request(format!("invalid provider model: {error}")))?;
-                service
-                    .provider_model_upsert(
-                        &provider_id,
-                        &model_id,
-                        Some(expected_revision),
-                        model,
-                    )
-                    .map_err(|error| internal(error.to_string()))
-            })
-            .await?;
+            // `ModelDef` 的权威定义在 `qaqh-profile`（daemon 只持有线缆
+            // JSON，不为解析再引一条依赖）；目标类型由
+            // `provider_model_upsert` 的形参单点推断。
+            let model = serde_json::from_value(value)
+                .map_err(|error| bad_request(format!("invalid provider model: {error}")))?;
+            backend
+                .service
+                .provider_model_upsert(&provider_id, &model_id, Some(expected_revision), model)
+                .await
+                .map_err(|error| internal(error.to_string()))?;
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::DeleteProviderModel {
@@ -190,11 +192,11 @@ pub(crate) async fn handle_config(
             model_id,
             expected_revision,
         } => {
-            let service = backend.service.clone();
-            RealBackend::blocking(move || {
-                service.provider_model_delete(&provider_id, &model_id, Some(expected_revision))
-            })
-            .await?;
+            backend
+                .service
+                .provider_model_delete(&provider_id, &model_id, Some(expected_revision))
+                .await
+                .map_err(|error| internal(error.to_string()))?;
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::SetDefaultModel {
@@ -202,24 +204,23 @@ pub(crate) async fn handle_config(
             expected_revision,
         } => {
             let selection = super::session::model_selection_stored(selection);
-            let service = backend.service.clone();
-            RealBackend::blocking(move || {
-                service.set_default_model_selection(Some(expected_revision), selection)
-            })
-            .await?;
+            backend
+                .service
+                .set_default_model_selection(Some(expected_revision), selection)
+                .await
+                .map_err(|error| internal(error.to_string()))?;
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::ReloadAgents => {
             for session in backend.state.sessions() {
-                let service = backend.service.clone();
-                let session_id = session.id.as_str().to_string();
-                RealBackend::blocking(move || {
-                    service.dispatch_session_command(
-                        &session_id,
+                backend
+                    .service
+                    .dispatch_session_command(
+                        session.id.as_str(),
                         qaqh_runtime::actors::InternalSessionCommand::ReloadConfig,
                     )
-                })
-                .await?;
+                    .await
+                    .map_err(|error| internal(error.to_string()))?;
             }
             Ok(ConfigResponse::Reloaded)
         }
@@ -227,14 +228,22 @@ pub(crate) async fn handle_config(
 }
 
 async fn provider_catalog(backend: &RealBackend) -> Result<Value, RpcError> {
+    // providers.toml 磁盘读叶子：就地阻塞池。
     let service = backend.service.clone();
-    RealBackend::blocking(move || service.provider_catalog()).await
+    tokio::task::spawn_blocking(move || service.provider_catalog().map_err(|error| error.to_string()))
+        .await
+        .map_err(|error| internal(format!("provider catalog task: {error}")))?
+        .map_err(internal)
 }
 
 /// `config.load` 的强类型直连（v4.12 P6-1：不再经 `json_call` 绕道）。
 async fn load_config(backend: &RealBackend) -> Result<Value, RpcError> {
+    // config.toml 磁盘读叶子：就地阻塞池。
     let service = backend.service.clone();
-    RealBackend::blocking(move || service.load_config_json()).await
+    tokio::task::spawn_blocking(move || service.load_config_json().map_err(|error| error.to_string()))
+        .await
+        .map_err(|error| internal(format!("config load task: {error}")))?
+        .map_err(internal)
 }
 
 async fn config_section(backend: &RealBackend, section: ConfigSection) -> Result<Value, RpcError> {
@@ -254,11 +263,13 @@ async fn config_section(backend: &RealBackend, section: ConfigSection) -> Result
             "theme": &full["theme"], "notificationsEnabled": &full["notificationsEnabled"]
         })),
         ConfigSection::Hooks => {
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 let config = qaqh_config::Config::load().map_err(|error| error.to_string())?;
                 serde_json::to_value(config.hooks).map_err(|error| error.to_string())
             })
             .await
+            .map_err(|error| internal(format!("config hooks task: {error}")))?
+            .map_err(internal)
         }
     }
 }
@@ -280,7 +291,7 @@ async fn set_config_section(
             save_patch(backend, value).await.map(|_| ())
         }
         ConfigSection::Ui | ConfigSection::Hooks => {
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 qaqh_config::Config::update(|config| {
                     if section == ConfigSection::Ui {
                         apply_ui(config, &value)?;
@@ -294,6 +305,8 @@ async fn set_config_section(
                 .map_err(|error| error.to_string())
             })
             .await
+            .map_err(|error| internal(format!("config update task: {error}")))?
+            .map_err(internal)
         }
     }
 }
@@ -328,14 +341,19 @@ fn apply_ui(config: &mut qaqh_config::Config, value: &Value) -> Result<(), Strin
 }
 
 async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcError> {
+    let patch: qaqh_profile::ConfigPatch = serde_json::from_value(patch)
+        .map_err(|error| bad_request(format!("invalid config.save payload: {error}")))?;
+    backend
+        .service
+        .save_config_patch(patch)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    // config.toml 回读是磁盘读叶子：就地阻塞池。
     let service = backend.service.clone();
-    RealBackend::blocking(move || {
-        let patch: qaqh_profile::ConfigPatch = serde_json::from_value(patch)
-            .map_err(|error| format!("invalid config.save payload: {error}"))?;
-        service.save_config_patch(patch)?;
-        service.load_config_json()
-    })
-    .await
+    tokio::task::spawn_blocking(move || service.load_config_json().map_err(|error| error.to_string()))
+        .await
+        .map_err(|error| internal(format!("config reload task: {error}")))?
+        .map_err(internal)
 }
 
 #[rustfmt::skip]
@@ -393,9 +411,11 @@ pub(crate) async fn handle_account(
             .await?,
         )),
         AccountRequest::DsSignInPoll { attempt_id } => {
-            let status =
-                account_op(backend, "dsaccount.sign_in.status", |service| service.ds_login_poll())
-                    .await?;
+            let status = backend
+                .service
+                .ds_login_poll()
+                .await
+                .map_err(|error| internal(format!("account operation dsaccount.sign_in.status: {error}")))?;
             account_map::ds_sign_in_poll(status, &attempt_id)
         }
         AccountRequest::DsSignInCancel { attempt_id } => {
@@ -425,11 +445,13 @@ pub(crate) async fn handle_account(
             .await?;
             Ok(AccountResponse::Ack)
         }
-        AccountRequest::DsModels => {
-            account_map::ds_models(
-                account_op(backend, "dsaccount.models", |service| service.ds_models()).await?,
-            )
-        }
+        AccountRequest::DsModels => account_map::ds_models(
+            backend
+                .service
+                .ds_models()
+                .await
+                .map_err(|error| internal(format!("account operation dsaccount.models: {error}")))?,
+        ),
     }
 }
 
@@ -447,10 +469,13 @@ where
     T: Send + 'static,
     F: FnOnce(&QaqhService) -> qaqh_runtime::QaqhResult<T> + Send + 'static,
 {
+    // 账号面方法本身是同步网络/磁盘叶子（SIWC / DeepSeek 远端 + 凭据文件），
+    // 由本域入口统一切阻塞池——不是 `QaqhService` 异步逻辑的包装壳。
     let service = backend.service.clone();
-    RealBackend::blocking(move || operation(&service).map_err(|error| error.to_string()))
+    tokio::task::spawn_blocking(move || operation(&service).map_err(|error| error.to_string()))
         .await
-        .map_err(|error| internal(format!("account operation {label}: {}", error.message)))
+        .map_err(|error| internal(format!("account operation {label}: task join: {error}")))?
+        .map_err(|error| internal(format!("account operation {label}: {error}")))
 }
 
 #[rustfmt::skip]

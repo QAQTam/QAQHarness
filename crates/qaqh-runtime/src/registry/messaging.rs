@@ -13,13 +13,54 @@ use crate::error::{QaqhError, QaqhResult};
 
 use qaqh_agent_runtime::session_loop::PermissionAnswer;
 
+/// 撤回的延后写（v4.12 P6-3）：`truncate_from_turn` 是 owner 泵上的 `async fn`，
+/// 树 Actor 必须在**释放树锁之后**才 await 它——本结构是锁内 → 锁外交接的
+/// 唯一凭据（`dispatch` 返回它就是「本命令还没执行完」）。
+pub struct TruncateWrite {
+    pub(crate) loop_: Arc<qaqh_agent_runtime::session_loop::SessionLoop>,
+    pub(crate) turn_id: String,
+}
+
+/// 撤回失败的稳定错误原型：在飞冲突（「先停止再撤」）与回合不存在
+/// （「历史已变，重读快照」）是两种不同的客户端动作，压成一条字符串
+/// 等于逼前端 grep 文案。
+pub(crate) fn map_truncate_error(
+    error: qaqh_agent_runtime::session_loop::LoopError,
+) -> QaqhError {
+    use qaqh_agent_runtime::session_loop::LoopError;
+    use qaqh_session::db::DbError;
+    match error {
+        LoopError::Db(DbError::TruncateConflict {
+            session_id,
+            turn_id,
+        }) => QaqhError::rejected(
+            crate::error::RejectionCode::TurnActive,
+            format!(
+                "session {session_id} has an active turn {turn_id}; cancel it before truncating"
+            ),
+        ),
+        LoopError::Db(DbError::TurnNotFound {
+            session_id,
+            turn_id,
+        }) => QaqhError::rejected(
+            crate::error::RejectionCode::TurnNotFound,
+            format!("turn {turn_id} not found in session {session_id}"),
+        ),
+        other => QaqhError::context("conversation.truncate", other),
+    }
+}
+
 impl AgentRegistry {
     /// Deliver an internal session command to the native session loop.
+    ///
+    /// 返回 `Some(..)` 表示命令还差一次**锁外** await：`Truncate` 的落库写在
+    /// owner 泵上异步执行，调用方（树 Actor）释放树锁后调
+    /// [`SessionLoop::truncate_turn`] 并在那里回执。
     pub fn dispatch(
         &mut self,
         session_id: &str,
         command: &InternalSessionCommand,
-    ) -> QaqhResult<()> {
+    ) -> QaqhResult<Option<TruncateWrite>> {
         if let Some(metadata) = self.agent_catalog.get_by_id(session_id)
             && !metadata.agent_path.is_root()
             && matches!(
@@ -41,7 +82,7 @@ impl AgentRegistry {
                     self.ensure_loaded_for_command(session_id)?;
                 }
                 InternalSessionCommand::ReloadConfig
-                | InternalSessionCommand::CancelTurn { .. } => return Ok(()),
+                | InternalSessionCommand::CancelTurn { .. } => return Ok(None),
                 _ => {
                     return Err(QaqhError::not_found(format!(
                         "session {session_id} is not loaded"
@@ -55,6 +96,16 @@ impl AgentRegistry {
                 session_id,
             )
             .map_err(QaqhError::message)?;
+        }
+        // 撤回只做资格校验：树锁内绝不 await（见 `TruncateWrite` 文档）。
+        if let InternalSessionCommand::Truncate { turn_id } = command {
+            let instance = self.instances.get(session_id).ok_or_else(|| {
+                QaqhError::not_found(format!("session {session_id} is not loaded"))
+            })?;
+            return Ok(Some(TruncateWrite {
+                loop_: Arc::clone(&instance.loop_),
+                turn_id: turn_id.clone(),
+            }));
         }
         // A config reload replaces the provider *and* the tool environment:
         // the provider swap alone leaves the loop running the new model against
@@ -112,30 +163,11 @@ impl AgentRegistry {
                     Ok(())
                 }
                 InternalSessionCommand::Truncate { turn_id } => {
-                    // 拒绝理由保留原型:在飞冲突与回合不存在是两种不同的客户端动作
-                    // (前者「先停止再撤」,后者「历史已变,重读快照」),压成一条字符串
-                    // 等于逼前端 grep 文案。
-                    loop_.truncate_turn(turn_id).map_err(|error| match error {
-                        qaqh_agent_runtime::session_loop::LoopError::Db(
-                            qaqh_session::db::DbError::TruncateConflict {
-                                session_id,
-                                turn_id: active,
-                            },
-                        ) => QaqhError::rejected(
-                            crate::error::RejectionCode::TurnActive,
-                            format!("session {session_id} has an active turn {active}; cancel it before truncating"),
-                        ),
-                        qaqh_agent_runtime::session_loop::LoopError::Db(
-                            qaqh_session::db::DbError::TurnNotFound {
-                                session_id,
-                                turn_id,
-                            },
-                        ) => QaqhError::rejected(
-                            crate::error::RejectionCode::TurnNotFound,
-                            format!("turn {turn_id} not found in session {session_id}"),
-                        ),
-                        other => QaqhError::context("conversation.truncate", other),
-                    })
+                    // 上方已提前返回；同步面永不执行撤回（值仅占位，保持穷尽）。
+                    let _ = turn_id;
+                    Err(QaqhError::message(
+                        "truncate must be awaited outside the tree lock",
+                    ))
                 }
                 InternalSessionCommand::RespondAsk {
                     interaction_id,
@@ -187,7 +219,7 @@ impl AgentRegistry {
         if matches!(command, InternalSessionCommand::CancelTurn { .. }) {
             self.cancel_subagent_children(session_id);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// 向所有活跃 worker（含子代理）广播一次配置重载。
@@ -196,8 +228,12 @@ impl AgentRegistry {
         let sessions: Vec<String> = self.instances.keys().cloned().collect();
         let mut failed = Vec::new();
         for session_id in sessions {
-            if let Err(error) = self.dispatch(&session_id, &InternalSessionCommand::ReloadConfig) {
-                failed.push(format!("{session_id}: {error}"));
+            match self.dispatch(&session_id, &InternalSessionCommand::ReloadConfig) {
+                Ok(None) => {}
+                Ok(Some(_)) => failed.push(format!(
+                    "{session_id}: reload config must complete synchronously"
+                )),
+                Err(error) => failed.push(format!("{session_id}: {error}")),
             }
         }
         failed

@@ -5,9 +5,9 @@
 //! 无阻塞亚毫秒读——快照条目携带该树的 loop 句柄，状态读是 loop 上的纯内存
 //! 读，既不阻塞在 Actor 消息上，也没有跨消息的陈旧窗口）。
 //!
-//! 同步调用方（daemon 全部经 `spawn_blocking`、测试裸线程）经
-//! `async_rt::block_on_host` 等待回执；该桥在 Tokio worker 上误用会当场
-//! panic——刻意的响法（与 `qaqh_tool_core::async_rt` 模块注一致）。
+//! 请求-回执是**原生 async**（v4.12 P6-3）：调用方直接 `.await`
+//! [`RootHandle::request`]，进程内不再有同步→异步桥。树锁仍由 Actor 独占，
+//! 需要异步收尾的命令（`Truncate`）在锁外完成。
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -159,35 +159,33 @@ impl RootHandle {
             .collect()
     }
 
-    /// 请求-回执统一桥：`block_on_host` 在 spawn_blocking / 裸线程上合法，
-    /// 在 Tokio worker 上当场 panic（宁可炸在调用点也不钉死 worker）。
-    fn request<T>(
+    /// 请求-回执统一桥：投递消息并等待回执，全程在宿主 runtime 上。
+    async fn request<T>(
         &self,
         build: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> RootMsg,
     ) -> Result<T, String> {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        qaqh_workspace::async_rt::block_on_host(async move {
-            self.tx
-                .send(build(reply_tx))
-                .await
-                .map_err(|_| "root actor channel closed".to_string())?;
-            reply_rx
-                .await
-                .map_err(|_| "root actor dropped the reply".to_string())
-        })
+        self.tx
+            .send(build(reply_tx))
+            .await
+            .map_err(|_| "root actor channel closed".to_string())?;
+        reply_rx
+            .await
+            .map_err(|_| "root actor dropped the reply".to_string())
     }
 
     /// 冷/热会话装载（`session.resume` / 冷命令 ensure-load 的消息形态）。
-    pub(crate) fn ensure_loaded(&self, session_id: &str) -> Result<(), String> {
+    pub(crate) async fn ensure_loaded(&self, session_id: &str) -> Result<(), String> {
         self.request(|reply| RootMsg::EnsureLoaded {
             session_id: session_id.to_string(),
             reply,
         })
+        .await
         .and_then(|outcome| outcome)
     }
 
     /// 内部会话命令投递（`InternalSessionCommand`）。
-    pub(crate) fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         session_id: &str,
         command: InternalSessionCommand,
@@ -196,18 +194,20 @@ impl RootHandle {
             session_id: session_id.to_string(),
             command,
             reply,
-        }) {
+        })
+        .await
+        {
             Ok(outcome) => outcome,
             Err(error) => Err(QaqhError::message(error)),
         }
     }
 
     /// 子代理 spawn（身份分配在树内 Actor 里，与旧 host_impl 同序）。
-    pub(crate) fn spawn_subagent(
+    pub(crate) async fn spawn_subagent(
         &self,
         opts: SubagentSpawnRequest,
     ) -> QaqhResult<SpawnedSubagentInfo> {
-        match self.request(|reply| RootMsg::SpawnSubagent { opts, reply }) {
+        match self.request(|reply| RootMsg::SpawnSubagent { opts, reply }).await {
             Ok(outcome) => outcome,
             Err(error) => Err(QaqhError::message(error)),
         }
@@ -215,8 +215,8 @@ impl RootHandle {
 
     /// 卸载整棵根会话树（close + owner 引用释放）。带回执：调用方可以此
     /// 确认树已收干净（daemon 停机先于 exec 关停/owner checkpoint 的顺序闸）。
-    pub(crate) fn unload_tree(&self) {
-        let _ = self.request(|reply| RootMsg::UnloadSessionTree { reply });
+    pub(crate) async fn unload_tree(&self) {
+        let _ = self.request(|reply| RootMsg::UnloadSessionTree { reply }).await;
     }
 
     /// 回合终态通知（fire-and-forget）。路由闭包可能跑在回合驱动的 async
@@ -229,7 +229,7 @@ impl RootHandle {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(notice)) => {
                 let tx = self.tx.clone();
-                qaqh_workspace::async_rt::runtime_handle().spawn(async move {
+                tokio::spawn(async move {
                     let _ = tx.try_send(notice);
                 });
             }
@@ -252,17 +252,49 @@ pub(crate) async fn run(
 ) {
     while let Some(msg) = rx.recv().await {
         let shutdown = matches!(msg, RootMsg::Shutdown);
-        let reg = Arc::clone(&registry);
-        let outcome = tokio::task::spawn_blocking(move || {
-            let mut guard = reg.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            process_root_msg(&mut guard, msg);
-        })
-        .await;
-        if let Err(error) = outcome {
-            log::warn!(
-                "[root-actor] tree {} message handler failed: {error}",
-                handle.root_id
-            );
+        match msg {
+            // v4.12 P6-3 §2.1：撤回的落库写在 owner 泵上异步执行。这里只让
+            // 锁内做完资格校验与冷装载，**先释放树锁**再 await 截断本身——
+            // 树锁绝不跨 `.await`。
+            RootMsg::Dispatch {
+                session_id,
+                command: InternalSessionCommand::Truncate { turn_id },
+                reply,
+            } => {
+                let reg = Arc::clone(&registry);
+                let prepared = tokio::task::spawn_blocking(move || {
+                    let mut guard = reg.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.dispatch(&session_id, &InternalSessionCommand::Truncate { turn_id })
+                })
+                .await;
+                let outcome = match prepared {
+                    Ok(Ok(Some(write))) => write
+                        .loop_
+                        .truncate_turn(&write.turn_id)
+                        .await
+                        .map_err(crate::registry::map_truncate_error),
+                    Ok(Ok(None)) => Err(QaqhError::message(
+                        "truncate completed inside the tree lock",
+                    )),
+                    Ok(Err(error)) => Err(error),
+                    Err(error) => Err(QaqhError::context("conversation.truncate", error)),
+                };
+                let _ = reply.send(outcome);
+            }
+            other => {
+                let reg = Arc::clone(&registry);
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let mut guard = reg.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    process_root_msg(&mut guard, other);
+                })
+                .await;
+                if let Err(error) = outcome {
+                    log::warn!(
+                        "[root-actor] tree {} message handler failed: {error}",
+                        handle.root_id
+                    );
+                }
+            }
         }
         refresh_activity(&handle, &registry);
         if shutdown {
@@ -279,7 +311,15 @@ fn process_root_msg(registry: &mut AgentRegistry, msg: RootMsg) {
             let _ = reply.send(outcome);
         }
         RootMsg::Dispatch { session_id, command, reply } => {
-            let _ = reply.send(registry.dispatch(&session_id, &command));
+            let _ = reply.send(match registry.dispatch(&session_id, &command) {
+                Ok(None) => Ok(()),
+                // `Truncate` 由 `run` 在树锁外拦截；同步面拿到延后写说明命令
+                // 前提被破坏，明说而不是静默当成成功。
+                Ok(Some(_)) => Err(QaqhError::message(
+                    "truncate must be awaited outside the tree lock",
+                )),
+                Err(error) => Err(error),
+            });
         }
         RootMsg::SpawnSubagent { opts, reply } => {
             let _ = reply.send(spawn_subagent_from_request(registry, &opts));

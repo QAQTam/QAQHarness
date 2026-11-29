@@ -21,8 +21,9 @@ use qaqh_workspace::PermissionLevel;
 
 use crate::goal::{CreateGoalArgs, CreateGoalTool, GoalHost, GoalView};
 use crate::host::{
-    InterruptAgentRequest, InterruptedAgent, ListedAgent, SentAgentMessage, SpawnSubagentRequest,
-    SpawnedSubagent, SubagentHost, TaskBoardHost, TaskBoardTask, TaskCreateRequest, TaskListPage,
+    HostFuture, InterruptAgentRequest, InterruptedAgent, ListedAgent, SentAgentMessage,
+    SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardHost, TaskBoardTask,
+    TaskCreateRequest, TaskListPage,
 };
 use crate::task_tools::{TaskCreateArgs, TaskCreateTool};
 use crate::SpawnSubagentArgs;
@@ -66,42 +67,55 @@ impl TaggedSubagentHost {
 }
 
 impl SubagentHost for TaggedSubagentHost {
-    fn spawn_subagent(&self, _request: SpawnSubagentRequest<'_>) -> Result<SpawnedSubagent, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(SpawnedSubagent {
-            session_id: format!("child-{}", self.tag),
-            child_session_id: format!("child-{}", self.tag),
-            parent_agent_path: "/root".to_string(),
-            child_agent_path: format!("/root/worker-{}", self.tag),
+    fn spawn_subagent<'a>(
+        &'a self,
+        _request: SpawnSubagentRequest<'a>,
+    ) -> HostFuture<'a, Result<SpawnedSubagent, String>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SpawnedSubagent {
+                session_id: format!("child-{}", self.tag),
+                child_session_id: format!("child-{}", self.tag),
+                parent_agent_path: "/root".to_string(),
+                child_agent_path: format!("/root/worker-{}", self.tag),
+            })
         })
     }
-    fn list_agents(&self, _caller: &str, _prefix: &str) -> Result<Vec<ListedAgent>, String> {
-        Ok(Vec::new())
+    fn list_agents<'a>(
+        &'a self,
+        _caller: &'a str,
+        _prefix: &'a str,
+    ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
+        Box::pin(async move { Ok(Vec::new()) })
     }
-    fn send_agent_message(
-        &self,
-        request: crate::host::SendAgentMessageRequest<'_>,
-    ) -> Result<SentAgentMessage, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(SentAgentMessage {
-            message_id: format!("msg-{}", self.tag),
-            recipient: request.target.to_string(),
-            delivery: request.delivery,
+    fn send_agent_message<'a>(
+        &'a self,
+        request: crate::host::SendAgentMessageRequest<'a>,
+    ) -> HostFuture<'a, Result<SentAgentMessage, String>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SentAgentMessage {
+                message_id: format!("msg-{}", self.tag),
+                recipient: request.target.to_string(),
+                delivery: request.delivery,
+            })
         })
     }
-    fn wait_agent(
-        &self,
-        _request: crate::host::WaitAgentRequest<'_>,
-    ) -> Result<crate::host::WaitAgentOutcome, String> {
-        Ok(crate::host::WaitAgentOutcome::Settled)
+    fn wait_agent<'a>(
+        &'a self,
+        _request: crate::host::WaitAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<crate::host::WaitAgentOutcome, String>> {
+        Box::pin(async move { Ok(crate::host::WaitAgentOutcome::Settled) })
     }
-    fn interrupt_agent(
-        &self,
-        _request: InterruptAgentRequest<'_>,
-    ) -> Result<InterruptedAgent, String> {
-        Ok(InterruptedAgent {
-            recipient: "n/a".to_string(),
-            previous_status: "idle".to_string(),
+    fn interrupt_agent<'a>(
+        &'a self,
+        _request: InterruptAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
+        Box::pin(async move {
+            Ok(InterruptedAgent {
+                recipient: "n/a".to_string(),
+                previous_status: "idle".to_string(),
+            })
         })
     }
 }
@@ -227,8 +241,8 @@ fn task_text(out: &crate::task_tools::TaskOutput) -> String {
 
 // ── 反证主体 ───────────────────────────────────────────────────────────────
 
-#[test]
-fn two_host_sets_route_concurrently_without_cross_contamination() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_host_sets_route_concurrently_without_cross_contamination() {
     let a = TaggedSubagentHost::new("A");
     let b = TaggedSubagentHost::new("B");
     // 两套 v2 工具面各装配各的宿主（v2_tools(host) 按参数注入，结构性隔离）——
@@ -251,39 +265,40 @@ fn two_host_sets_route_concurrently_without_cross_contamination() {
         assert!(names(&tools_a).iter().any(|n| n == name), "v2 surface missing {name}");
     }
 
-    let workers: Vec<_> = ["A", "B"]
-        .iter()
-        .map(|tag| {
-            let host: Arc<dyn SubagentHost> = if *tag == "A" {
-                Arc::clone(&a) as Arc<dyn SubagentHost>
-            } else {
-                Arc::clone(&b) as Arc<dyn SubagentHost>
-            };
-            std::thread::spawn(move || {
-                let tool = crate::SpawnSubagentTool { host };
-                for i in 0..8 {
-                    let out = tool
-                        .execute(
-                            &ctx(&format!("ses-{tag}-{i}")),
-                            SpawnSubagentArgs {
-                                task_description: "focused task".to_string(),
-                                agent_name: None,
-                                context: None,
-                                mode: None,
-                            },
-                        )
-                        .expect("tagged host spawn must succeed");
-                    assert_eq!(
-                        out.session_id,
-                        format!("child-{tag}"),
-                        "工具实例必须只回自己宿主的数据"
-                    );
-                }
-            })
-        })
-        .collect();
+    // 并发主体：两套宿主各自跑满 8 次 spawn（宿主端口异步后必须真并发等待，
+    // 而不是靠 std::thread 各建一套 runtime）。
+    let mut workers = Vec::new();
+    for tag in ["A", "B"] {
+        let host: Arc<dyn SubagentHost> = if tag == "A" {
+            Arc::clone(&a) as Arc<dyn SubagentHost>
+        } else {
+            Arc::clone(&b) as Arc<dyn SubagentHost>
+        };
+        workers.push(tokio::spawn(async move {
+            let tool = crate::SpawnSubagentTool { host };
+            for i in 0..8 {
+                let out = tool
+                    .execute(
+                        &ctx(&format!("ses-{tag}-{i}")),
+                        SpawnSubagentArgs {
+                            task_description: "focused task".to_string(),
+                            agent_name: None,
+                            context: None,
+                            mode: None,
+                        },
+                    )
+                    .await
+                    .expect("tagged host spawn must succeed");
+                assert_eq!(
+                    out.session_id,
+                    format!("child-{tag}"),
+                    "工具实例必须只回自己宿主的数据"
+                );
+            }
+        }));
+    }
     for worker in workers {
-        worker.join().expect("worker");
+        worker.await.expect("worker");
     }
     // spawn 8 次 + 任务投递 send 8 次 = 每套宿主恰好 16 次调用，零串台。
     assert_eq!(a.take(), 16, "host A must serve only its own tool instances");

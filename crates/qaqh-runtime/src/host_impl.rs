@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use qaqh_agent_runtime::session_input::{InterAgentDelivery, InterAgentEnvelope};
 use qaqh_ringing_v3::InputPurpose;
 use qaqh_subagent::{
-    InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest, SentAgentMessage,
+    HostFuture, InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest,
+    SentAgentMessage,
     SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost,
     TaskBoardTask, TaskClaimAction, TaskClaimRequest, TaskCloseAction, TaskCloseRequest,
     TaskCreateRequest, TaskListPage, TaskListRequest, TaskUpdateAction, TaskUpdateRequest,
@@ -63,275 +64,296 @@ impl QaqhService {
 }
 
 impl SubagentHost for QaqhService {
-    fn spawn_subagent(&self, request: SpawnSubagentRequest<'_>) -> Result<SpawnedSubagent, String> {
-        let SpawnSubagentRequest {
-            parent_session_id,
-            requested_name,
-            tools,
-            selection,
-            workspace,
-            fork,
-        } = request;
-        // BUG-2026-09-13-24 + BETA-01：子代理也先分配 canonical identity，
-        // 目录名与 `child_session_id` 必须是同一个 UUID。身份分配与 spawn
-        // 都在目标树 RootActor 内执行（v4.10 P5-3 SpawnSubagent 消息）。
-        let spawned = self
-            .root_directory()
-            .spawn_subagent(
+    fn spawn_subagent<'a>(
+        &'a self,
+        request: SpawnSubagentRequest<'a>,
+    ) -> HostFuture<'a, Result<SpawnedSubagent, String>> {
+        Box::pin(async move {
+            let SpawnSubagentRequest {
                 parent_session_id,
                 requested_name,
                 tools,
                 selection,
                 workspace,
                 fork,
-            )
-            .map_err(|error| error.to_string())?;
-        let session_id = spawned.child_session_id.as_str().to_string();
-        log::info!(
-            "[SUBAGENT-HOST] spawned subagent seed={session_id} path={} tools={}",
-            spawned.child_agent_path,
-            tools.len()
-        );
-        Ok(SpawnedSubagent {
-            session_id,
-            child_session_id: spawned.child_session_id.as_str().to_string(),
-            parent_agent_path: spawned.parent_agent_path.as_str().to_string(),
-            child_agent_path: spawned.child_agent_path.as_str().to_string(),
+            } = request;
+            // BUG-2026-09-13-24 + BETA-01：子代理也先分配 canonical identity，
+            // 目录名与 `child_session_id` 必须是同一个 UUID。身份分配与 spawn
+            // 都在目标树 RootActor 内执行（v4.10 P5-3 SpawnSubagent 消息）。
+            let spawned = self
+                .root_directory()
+                .spawn_subagent(
+                    parent_session_id,
+                    requested_name,
+                    tools,
+                    selection,
+                    workspace,
+                    fork,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            let session_id = spawned.child_session_id.as_str().to_string();
+            log::info!(
+                "[SUBAGENT-HOST] spawned subagent seed={session_id} path={} tools={}",
+                spawned.child_agent_path,
+                tools.len()
+            );
+            Ok(SpawnedSubagent {
+                session_id,
+                child_session_id: spawned.child_session_id.as_str().to_string(),
+                parent_agent_path: spawned.parent_agent_path.as_str().to_string(),
+                child_agent_path: spawned.child_agent_path.as_str().to_string(),
+            })
         })
     }
 
-    fn list_agents(
-        &self,
-        caller_session_id: &str,
-        path_prefix: &str,
-    ) -> Result<Vec<ListedAgent>, String> {
-        // 调用方树访客：catalog/residency 是调用方树的内存态（跨树各自在册）。
-        self.root_directory()
-            .with_tree(caller_session_id, |registry| {
-                registry.list_agents_with_state_for_caller(caller_session_id, path_prefix)
-            })?
-            .map_err(|error| error.to_string())
+    fn list_agents<'a>(
+        &'a self,
+        caller_session_id: &'a str,
+        path_prefix: &'a str,
+    ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
+        Box::pin(async move {
+            // 调用方树访客：catalog/residency 是调用方树的内存态（跨树各自在册）。
+            self.root_directory()
+                .with_tree(caller_session_id, |registry| {
+                    registry.list_agents_with_state_for_caller(caller_session_id, path_prefix)
+                })?
+                .map_err(|error| error.to_string())
+        })
     }
 
-    fn send_agent_message(
-        &self,
-        request: SendAgentMessageRequest<'_>,
-    ) -> Result<SentAgentMessage, String> {
-        if request.text.trim().is_empty() {
-            return Err("agent message text must not be empty".to_string());
-        }
-        let target_ref = request.target.trim();
-        if target_ref.starts_with('@') {
-            return Err(format!(
-                "broadcast target {target_ref:?} is not supported; send to one agent at a time"
-            ));
-        }
-        if request.delivery == qaqh_subagent::InterAgentDelivery::Interrupt {
-            return Err("interrupt delivery is not implemented yet".to_string());
-        }
-        // ADR-0014：caller/target 解析走调用方树访客（跨 root UUID 目标由
-        // DB 血缘投影，与旧中央注册表同语义）。
-        let (caller, target) = self
-            .root_directory()
-            .with_tree(request.caller_session_id, |registry| {
-                let target =
-                    registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
-                let caller = registry
-                    .agent_metadata(request.caller_session_id)
-                    .ok_or_else(|| {
-                        format!(
-                            "caller agent metadata missing for {}",
-                            request.caller_session_id
-                        )
-                    })?;
-                Ok((caller, target))
-            })?
-            .map_err(|error: String| error.to_string())?;
-        if caller.agent_id == target.agent_id {
-            return Err("cannot send an agent message to self".to_string());
-        }
-        // ADR-0014：root 路径特权退役——跨会话聊天对任意会话开放；活动
-        // 回合的保护由 loop 的忙则入队语义表达，配额阀 below 不变。
+    fn send_agent_message<'a>(
+        &'a self,
+        request: SendAgentMessageRequest<'a>,
+    ) -> HostFuture<'a, Result<SentAgentMessage, String>> {
+        Box::pin(async move {
+            if request.text.trim().is_empty() {
+                return Err("agent message text must not be empty".to_string());
+            }
+            let target_ref = request.target.trim();
+            if target_ref.starts_with('@') {
+                return Err(format!(
+                    "broadcast target {target_ref:?} is not supported; send to one agent at a time"
+                ));
+            }
+            if request.delivery == qaqh_subagent::InterAgentDelivery::Interrupt {
+                return Err("interrupt delivery is not implemented yet".to_string());
+            }
+            // ADR-0014：caller/target 解析走调用方树访客（跨 root UUID 目标由
+            // DB 血缘投影，与旧中央注册表同语义）。
+            let (caller, target) = self
+                .root_directory()
+                .with_tree(request.caller_session_id, |registry| {
+                    let target =
+                        registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
+                    let caller = registry
+                        .agent_metadata(request.caller_session_id)
+                        .ok_or_else(|| {
+                            format!(
+                                "caller agent metadata missing for {}",
+                                request.caller_session_id
+                            )
+                        })?;
+                    Ok((caller, target))
+                })?
+                .map_err(|error: String| error.to_string())?;
+            if caller.agent_id == target.agent_id {
+                return Err("cannot send an agent message to self".to_string());
+            }
+            // ADR-0014：root 路径特权退役——跨会话聊天对任意会话开放；活动
+            // 回合的保护由 loop 的忙则入队语义表达，配额阀 below 不变。
 
-        // Phase 3 quota: in-flight is derived from the target's canonical
-        // mailbox; outbound attempts are a runtime safety-valve counter.
-        let in_flight = self.count_in_flight_messages(
-            target.agent_id.as_str(),
-            caller.agent_path.as_str(),
-            target.agent_path.as_str(),
-        )?;
-        {
-            let caller_root = caller.root_session_id.as_str().to_string();
-            let author_path = caller.agent_path.as_str().to_string();
+            // Phase 3 quota: in-flight is derived from the target's canonical
+            // mailbox; outbound attempts are a runtime safety-valve counter.
+            let in_flight = self.count_in_flight_messages(
+                target.agent_id.as_str(),
+                caller.agent_path.as_str(),
+                target.agent_path.as_str(),
+            )?;
+            {
+                let caller_root = caller.root_session_id.as_str().to_string();
+                let author_path = caller.agent_path.as_str().to_string();
+                self.root_directory()
+                    .with_tree(&caller_root, |registry| {
+                        registry.admit_outbound_message(&caller_root, &author_path, in_flight)
+                    })?
+                    .map_err(|error| error.to_string())?;
+            }
+
+            let message_id = format!("msg_{}", crate::generate_ulid());
+            // ADR-0014：跨 root 投递以 session id 署名（path 的 namespace 是
+            // root 相对的，跨 root 会歧义）；同 root 保持 path 署名。
+            let cross_root = caller.root_session_id != target.root_session_id;
+            // v4.10 P5-1:subagent 宿主面 delivery 已本地化;命令层信封仍走契约
+            // 词表(逐变体搬运,P5-4 随契约面拆除)。
+            let command_delivery = match request.delivery {
+                qaqh_subagent::InterAgentDelivery::Queue => {
+                    InterAgentDelivery::Queue
+                }
+                qaqh_subagent::InterAgentDelivery::Trigger => {
+                    InterAgentDelivery::Trigger
+                }
+                qaqh_subagent::InterAgentDelivery::Steer => {
+                    InterAgentDelivery::Steer
+                }
+                qaqh_subagent::InterAgentDelivery::Interject => {
+                    InterAgentDelivery::Interject
+                }
+                qaqh_subagent::InterAgentDelivery::Interrupt => {
+                    InterAgentDelivery::Interrupt
+                }
+            };
+            let envelope = InterAgentEnvelope {
+                message_id: message_id.clone(),
+                root_session_id: target.root_session_id.as_str().to_string(),
+                author: if cross_root {
+                    caller.agent_id.as_str().to_string()
+                } else {
+                    caller.agent_path.as_str().to_string()
+                },
+                recipient: if cross_root {
+                    target.agent_id.as_str().to_string()
+                } else {
+                    target.agent_path.as_str().to_string()
+                },
+                other_recipients: vec![],
+                task_id: None,
+                reply_to: None,
+                causation_id: None,
+                delivery: command_delivery,
+                created_at_ms: (nanos() / 1_000_000) as i64,
+            };
+            let input_purpose = match request.delivery {
+                qaqh_subagent::InterAgentDelivery::Queue => {
+                    InputPurpose::QueueOnly
+                }
+                qaqh_subagent::InterAgentDelivery::Trigger => {
+                    InputPurpose::TriggerTurn
+                }
+                qaqh_subagent::InterAgentDelivery::Steer => {
+                    InputPurpose::Steer
+                }
+                qaqh_subagent::InterAgentDelivery::Interject => {
+                    InputPurpose::Interject
+                }
+                qaqh_subagent::InterAgentDelivery::Interrupt => unreachable!(),
+            };
             self.root_directory()
-                .with_tree(&caller_root, |registry| {
-                    registry.admit_outbound_message(&caller_root, &author_path, in_flight)
+                .dispatch(
+                    target.agent_id.as_str(),
+                    crate::actors::InternalSessionCommand::SendInput(
+                        qaqh_agent_runtime::session_input::SessionTurnInput {
+                            text: request.text.to_string(),
+                            message_id: Some(message_id.clone()),
+                            input_purpose,
+                            inter_agent: Some(envelope),
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(SentAgentMessage {
+                message_id,
+                recipient: target.agent_path.as_str().to_string(),
+                delivery: request.delivery,
+            })
+        })
+    }
+
+    fn wait_agent<'a>(
+        &'a self,
+        request: WaitAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<WaitAgentOutcome, String>> {
+        Box::pin(async move {
+            let WaitAgentRequest {
+                caller_session_id,
+                timeout,
+                should_cancel,
+                targets,
+            } = request;
+            if targets.is_empty() {
+                // ADR-0033：wait 单语义（只等目标终态）。mailbox 水位模式与其
+                // 50ms 内存轮询退役——消息到达由回合边界合流承载，无需显式等待。
+                return Err("wait_agent requires at least one target session id".to_string());
+            }
+            self
+                .wait_for_agent_outcomes(caller_session_id, timeout, should_cancel, targets)
+                .await
+        })
+    }
+
+    fn interrupt_agent<'a>(
+        &'a self,
+        request: InterruptAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
+        Box::pin(async move {
+            // v4.10 P5-3：caller/target 解析 + 在册判定走调用方树访客；投递经
+            // 目标树 SendRinging 消息。
+            let (target, previous_status) = self
+                .root_directory()
+                .with_tree(request.caller_session_id, |registry| {
+                    let caller = registry
+                        .list_agents_for_caller(request.caller_session_id, "/root")?
+                        .into_iter()
+                        .find(|agent| agent.agent_id.as_str() == request.caller_session_id)
+                        .ok_or_else(|| {
+                            format!(
+                                "caller agent metadata missing for {}",
+                                request.caller_session_id
+                            )
+                        })?;
+                    let target =
+                        registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
+                    if caller.agent_id == target.agent_id {
+                        return Err("cannot interrupt self".to_string());
+                    }
+                    if target.agent_path.is_root() {
+                        return Err("cannot interrupt the root agent".to_string());
+                    }
+
+                    let target_id = target.agent_id.as_str();
+                    if !registry.is_running(target_id) {
+                        return Ok((
+                            target,
+                            Some("unloaded".to_string()),
+                        ));
+                    }
+                    let previous_status = registry
+                        .activity(target_id)
+                        .map(|activity| match activity.state {
+                            qaqh_core_vocab::ActivityState::Idle => "idle",
+                            qaqh_core_vocab::ActivityState::Running => "running",
+                            qaqh_core_vocab::ActivityState::WaitingUser => "waiting_user",
+                            qaqh_core_vocab::ActivityState::Cancelling => "cancelling",
+                        })
+                        .unwrap_or("running")
+                        .to_string();
+                    Ok((target, Some(previous_status)))
                 })?
                 .map_err(|error| error.to_string())?;
-        }
 
-        let message_id = format!("msg_{}", crate::generate_ulid());
-        // ADR-0014：跨 root 投递以 session id 署名（path 的 namespace 是
-        // root 相对的，跨 root 会歧义）；同 root 保持 path 署名。
-        let cross_root = caller.root_session_id != target.root_session_id;
-        // v4.10 P5-1:subagent 宿主面 delivery 已本地化;命令层信封仍走契约
-        // 词表(逐变体搬运,P5-4 随契约面拆除)。
-        let command_delivery = match request.delivery {
-            qaqh_subagent::InterAgentDelivery::Queue => {
-                InterAgentDelivery::Queue
+            let target_id = target.agent_id.as_str();
+            let Some(previous_status) = previous_status else {
+                unreachable!("interrupt resolution always yields a status");
+            };
+            if previous_status == "unloaded" {
+                return Ok(InterruptedAgent {
+                    recipient: target.agent_path.as_str().to_string(),
+                    previous_status,
+                });
             }
-            qaqh_subagent::InterAgentDelivery::Trigger => {
-                InterAgentDelivery::Trigger
-            }
-            qaqh_subagent::InterAgentDelivery::Steer => {
-                InterAgentDelivery::Steer
-            }
-            qaqh_subagent::InterAgentDelivery::Interject => {
-                InterAgentDelivery::Interject
-            }
-            qaqh_subagent::InterAgentDelivery::Interrupt => {
-                InterAgentDelivery::Interrupt
-            }
-        };
-        let envelope = InterAgentEnvelope {
-            message_id: message_id.clone(),
-            root_session_id: target.root_session_id.as_str().to_string(),
-            author: if cross_root {
-                caller.agent_id.as_str().to_string()
-            } else {
-                caller.agent_path.as_str().to_string()
-            },
-            recipient: if cross_root {
-                target.agent_id.as_str().to_string()
-            } else {
-                target.agent_path.as_str().to_string()
-            },
-            other_recipients: vec![],
-            task_id: None,
-            reply_to: None,
-            causation_id: None,
-            delivery: command_delivery,
-            created_at_ms: (nanos() / 1_000_000) as i64,
-        };
-        let input_purpose = match request.delivery {
-            qaqh_subagent::InterAgentDelivery::Queue => {
-                InputPurpose::QueueOnly
-            }
-            qaqh_subagent::InterAgentDelivery::Trigger => {
-                InputPurpose::TriggerTurn
-            }
-            qaqh_subagent::InterAgentDelivery::Steer => {
-                InputPurpose::Steer
-            }
-            qaqh_subagent::InterAgentDelivery::Interject => {
-                InputPurpose::Interject
-            }
-            qaqh_subagent::InterAgentDelivery::Interrupt => unreachable!(),
-        };
-        self.root_directory()
-            .dispatch(
-                target.agent_id.as_str(),
-                crate::actors::InternalSessionCommand::SendInput(
-                    qaqh_agent_runtime::session_input::SessionTurnInput {
-                        text: request.text.to_string(),
-                        message_id: Some(message_id.clone()),
-                        input_purpose,
-                        inter_agent: Some(envelope),
-                        ..Default::default()
-                    },
-                ),
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(SentAgentMessage {
-            message_id,
-            recipient: target.agent_path.as_str().to_string(),
-            delivery: request.delivery,
-        })
-    }
-
-    fn wait_agent(&self, request: WaitAgentRequest<'_>) -> Result<WaitAgentOutcome, String> {
-        let WaitAgentRequest {
-            caller_session_id,
-            timeout,
-            should_cancel,
-            targets,
-        } = request;
-        if targets.is_empty() {
-            // ADR-0033：wait 单语义（只等目标终态）。mailbox 水位模式与其
-            // 50ms 内存轮询退役——消息到达由回合边界合流承载，无需显式等待。
-            return Err("wait_agent requires at least one target session id".to_string());
-        }
-        self.wait_for_agent_outcomes(caller_session_id, timeout, should_cancel, targets)
-    }
-
-    fn interrupt_agent(
-        &self,
-        request: InterruptAgentRequest<'_>,
-    ) -> Result<InterruptedAgent, String> {
-        // v4.10 P5-3：caller/target 解析 + 在册判定走调用方树访客；投递经
-        // 目标树 SendRinging 消息。
-        let (target, previous_status) = self
-            .root_directory()
-            .with_tree(request.caller_session_id, |registry| {
-                let caller = registry
-                    .list_agents_for_caller(request.caller_session_id, "/root")?
-                    .into_iter()
-                    .find(|agent| agent.agent_id.as_str() == request.caller_session_id)
-                    .ok_or_else(|| {
-                        format!(
-                            "caller agent metadata missing for {}",
-                            request.caller_session_id
-                        )
-                    })?;
-                let target =
-                    registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
-                if caller.agent_id == target.agent_id {
-                    return Err("cannot interrupt self".to_string());
-                }
-                if target.agent_path.is_root() {
-                    return Err("cannot interrupt the root agent".to_string());
-                }
-
-                let target_id = target.agent_id.as_str();
-                if !registry.is_running(target_id) {
-                    return Ok((
-                        target,
-                        Some("unloaded".to_string()),
-                    ));
-                }
-                let previous_status = registry
-                    .activity(target_id)
-                    .map(|activity| match activity.state {
-                        qaqh_core_vocab::ActivityState::Idle => "idle",
-                        qaqh_core_vocab::ActivityState::Running => "running",
-                        qaqh_core_vocab::ActivityState::WaitingUser => "waiting_user",
-                        qaqh_core_vocab::ActivityState::Cancelling => "cancelling",
-                    })
-                    .unwrap_or("running")
-                    .to_string();
-                Ok((target, Some(previous_status)))
-            })?
-            .map_err(|error| error.to_string())?;
-
-        let target_id = target.agent_id.as_str();
-        let Some(previous_status) = previous_status else {
-            unreachable!("interrupt resolution always yields a status");
-        };
-        if previous_status == "unloaded" {
-            return Ok(InterruptedAgent {
+            self.root_directory()
+                .dispatch(
+                    target_id,
+                    crate::actors::InternalSessionCommand::CancelTurn { turn_id: None },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(InterruptedAgent {
                 recipient: target.agent_path.as_str().to_string(),
                 previous_status,
-            });
-        }
-        self.root_directory()
-            .dispatch(
-                target_id,
-                crate::actors::InternalSessionCommand::CancelTurn { turn_id: None },
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(InterruptedAgent {
-            recipient: target.agent_path.as_str().to_string(),
-            previous_status,
+            })
         })
     }
 
@@ -678,11 +700,11 @@ impl QaqhService {
     /// 经驱动器异步落库，DB 的 Idle 存在落库空窗——单看 DB 会在刚触发
     /// （尤其已有回合史的子代理）时假醒。`wait_agent(targets=...)` 路径；
     /// root 等无回合会话永不满足判据，调用返回 `TimedOut`。
-    fn wait_for_agent_outcomes(
+    async fn wait_for_agent_outcomes(
         &self,
         caller_session_id: &str,
         timeout: std::time::Duration,
-        should_cancel: &dyn Fn() -> bool,
+        should_cancel: &(dyn Fn() -> bool + Sync),
         targets: &[String],
     ) -> Result<WaitAgentOutcome, String> {
         let agent_ids = {
@@ -726,11 +748,14 @@ impl QaqhService {
             if now >= deadline {
                 return Ok(WaitAgentOutcome::TimedOut);
             }
-            std::thread::sleep(
+            // v4.12 P6-3：等待面已全异步——`thread::sleep` 会钉死 Tokio
+            // worker（单线程测试 runtime 直接死锁），改 `tokio::time::sleep`。
+            tokio::time::sleep(
                 deadline
                     .saturating_duration_since(now)
                     .min(Duration::from_millis(25)),
-            );
+            )
+            .await;
         }
     }
 

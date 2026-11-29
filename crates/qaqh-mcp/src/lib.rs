@@ -27,9 +27,7 @@ pub mod sanitize;
 #[doc(hidden)]
 pub mod adapter;
 
-pub use bridge::{
-    runtime_handle, shutdown_global,
-};
+pub use bridge::shutdown_global;
 
 pub use connection::{
     CallGuard, ClientService, ConnStatus, ConnectFactory, ConnectFuture, LifecycleSettings,
@@ -42,14 +40,6 @@ pub use gateway::{
 };
 pub use manager::McpManager;
 pub use sanitize::redact_secrets;
-
-/// 集成测试垫片（doc(hidden)）：把桥接的可测形态暴露给集成测试。
-/// 非公共 API 契约，升级可能变动；生产代码不得使用。
-#[doc(hidden)]
-pub mod bridge_for_tests {
-    #[doc(hidden)]
-    pub use crate::bridge::get_prompt_blocking;
-}
 
 /// M0 起保留的 crate 用途标识。
 pub const CRATE_PURPOSE: &str = "QAQ-Harness MCP client support";

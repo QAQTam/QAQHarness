@@ -118,14 +118,33 @@ impl AgentRegistry {
                 log::warn!("[goal] cross-tree continuation for {head} requires the root directory");
                 return;
             };
-            match directory.dispatch(&head, InternalSessionCommand::SendInput(input)) {
-                Ok(()) => log::info!(
-                    "[goal] continuation delivered cross-tree to {head} (goal={}, chain root={})",
-                    goal.goal_id,
-                    goal.session_id
-                ),
-                Err(error) => log::warn!("[goal] continuation to {head} failed: {error}"),
-            }
+            // v4.12 P6-3：本函数恒在树锁内（Actor 消息处理器 / 周期扫描），
+            // 不能 await 另一棵树的 Actor——投递改成锁外任务。目标是 Active
+            // goal，投递失败只是本轮不动，下一轮周期扫描会再探（fail-closed
+            // 且可重试，不会丢 goal）。
+            let directory = std::sync::Arc::clone(directory);
+            let head_for_task = head.clone();
+            let goal_id = goal.goal_id.clone();
+            let chain_root = goal.session_id.clone();
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                log::warn!(
+                    "[goal] cross-tree continuation for {head} needs the daemon runtime; next sweep retries"
+                );
+                return;
+            };
+            runtime.spawn(async move {
+                match directory
+                    .dispatch(&head_for_task, InternalSessionCommand::SendInput(input))
+                    .await
+                {
+                    Ok(()) => log::info!(
+                        "[goal] continuation delivered cross-tree to {head_for_task} (goal={goal_id}, chain root={chain_root})"
+                    ),
+                    Err(error) => {
+                        log::warn!("[goal] continuation to {head_for_task} failed: {error}")
+                    }
+                }
+            });
             return;
         }
         if let Err(error) = self.ensure_loaded_for_command(&head) {
