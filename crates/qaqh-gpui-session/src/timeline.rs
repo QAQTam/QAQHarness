@@ -1031,6 +1031,8 @@ fn tool_summary(name: &str, status: ToolCallStatus) -> Option<&'static str> {
         "create_goal" => ("正在设定目标", "已设定目标"),
         "update_goal" => ("正在更新目标", "已更新目标"),
         "get_goal" => ("正在读取目标", "已读取目标"),
+        "mcp_list" => ("正在列出 MCP 工具", "已列出 MCP 工具"),
+        "mcp_call" => ("正在调用 MCP 工具", "已调用 MCP 工具"),
         _ => return None,
     };
     match status {
@@ -1053,13 +1055,14 @@ fn tool_category_icon(name: &str, is_exec: bool) -> IconName {
         | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
         "spawn_subagent" | "send_message" | "wait_agent" | "list_agents"
         | "interrupt_agent" => IconName::Bot,
+        "mcp_list" | "mcp_call" => IconName::Blocks,
         _ => IconName::Wrench,
     }
 }
 
 fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
-    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut others) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for &idx in indices {
         let Some(call_id) = store
             .entries
@@ -1090,6 +1093,8 @@ fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
             || name.starts_with("board_")
         {
             agents += 1;
+        } else if name.starts_with("mcp_") {
+            mcp += 1;
         } else {
             others += 1;
         }
@@ -1109,6 +1114,9 @@ fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
     }
     if agents > 0 {
         parts.push(format!("协作 ×{agents}"));
+    }
+    if mcp > 0 {
+        parts.push(format!("扩展 ×{mcp}"));
     }
     if others > 0 {
         parts.push(format!("工具 ×{others}"));
@@ -2178,14 +2186,16 @@ fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) -> &'static s
         || name.starts_with("board_")
     {
         "agent"
+    } else if name.starts_with("mcp_") {
+        "mcp"
     } else {
         "other"
     }
 }
 
 fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bool) -> String {
-    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut others) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut reasonings, mut retracted_answers) = (0usize, 0usize);
 
     let mut bump_tool = |bucket: &str| match bucket {
@@ -2194,6 +2204,7 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
         "search" => searches += 1,
         "todo" => todos += 1,
         "agent" => agents += 1,
+        "mcp" => mcp += 1,
         _ => others += 1,
     };
 
@@ -2248,6 +2259,9 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
     }
     if agents > 0 {
         parts.push(format!("协作 ×{agents}"));
+    }
+    if mcp > 0 {
+        parts.push(format!("扩展 ×{mcp}"));
     }
     if others > 0 {
         parts.push(format!("工具 ×{others}"));

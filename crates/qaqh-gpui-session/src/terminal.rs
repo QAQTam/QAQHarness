@@ -2,7 +2,7 @@
 //!
 //! 只使用 `Term<T>` + `vte::ansi::Processor` 做 VT100 / xterm / ConPTY 状态机模拟、
 //! 回滚历史与鼠标选区,不创建本地 PTY;所有字节流与 resize 都由上层直接绑定到
-//! `RingingV2` 的 WebSocket `ShellStream` 或只读 `exec_sessions` 捕获流。
+//! `RingingV3` 的 WebSocket `ShellStream` 或只读 `exec_sessions` 捕获流。
 
 use std::sync::{Arc, Mutex};
 
