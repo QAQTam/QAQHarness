@@ -23,16 +23,14 @@ mod tests {
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-    use qaqh_ringing::ConversationSendMessage;
+    use crate::session_input::{InputImage, InterAgentDelivery, InterAgentEnvelope, SessionTurnInput};
 
-    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
-    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
-    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
-        serde_json::from_value(value).expect("conversation send message")
-    }
-
-    fn input(text: &str) -> ConversationSendMessage {
-        send_message(serde_json::json!({ "text": text, "message_id": format!("in-{text}") }))
+    fn input(text: &str) -> SessionTurnInput {
+        SessionTurnInput {
+            text: text.to_string(),
+            message_id: Some(format!("in-{text}")),
+            ..Default::default()
+        }
     }
 
     const CHAT_SSE: &str = concat!(
@@ -417,11 +415,15 @@ mod tests {
 
         let (loop_, _owners, mut rx) = test_loop(dir.path()).await;
         loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "看这张图",
-                "message_id": "IN-UPLOAD",
-                "images": [{"mime_type": "image/png", "data": "aW1hZ2U="}],
-            })))
+            .send_input(SessionTurnInput {
+                text: "看这张图".to_string(),
+                message_id: Some("IN-UPLOAD".to_string()),
+                images: vec![InputImage {
+                    mime_type: "image/png".to_string(),
+                    data: "aW1hZ2U=".to_string(),
+                }],
+                ..Default::default()
+            })
             .expect("send input");
         loop {
             match recv_event(&mut rx).await {
@@ -613,29 +615,35 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (loop_, owners, _rx) = test_loop(dir.path()).await;
         loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "result from child",
-                "message_id": "msg-1",
-                "as_system": true,
-                "images": [{"mime_type": "image/png", "data": "aW1hZ2U="}],
-                "inter_agent": {
-                    "message_id": "msg-1",
-                    "root_session_id": "SES-ROOT",
-                    "author": "/root",
-                    "recipient": "/root/child",
-                    "other_recipients": [],
-                    "task_id": "task-1",
-                    "reply_to": null,
-                    "causation_id": null,
-                    "delivery": "queue",
-                    "created_at_ms": 1,
-                },
-                "subagent_terminal": {
-                    "child_session_id": "SES-CHILD",
-                    "parent_call_id": "call-1",
-                    "terminal": "completed",
-                },
-            })))
+            .send_input(SessionTurnInput {
+                text: "result from child".to_string(),
+                message_id: Some("msg-1".to_string()),
+                as_system: true,
+                images: vec![InputImage {
+                    mime_type: "image/png".to_string(),
+                    data: "aW1hZ2U=".to_string(),
+                }],
+                inter_agent: Some(InterAgentEnvelope {
+                    message_id: "msg-1".to_string(),
+                    root_session_id: "SES-ROOT".to_string(),
+                    author: "/root".to_string(),
+                    recipient: "/root/child".to_string(),
+                    other_recipients: vec![],
+                    task_id: Some("task-1".to_string()),
+                    reply_to: None,
+                    causation_id: None,
+                    delivery: InterAgentDelivery::Queue,
+                    created_at_ms: 1,
+                }),
+                subagent_terminal: Some(qaqh_ringing_v3::SubagentTerminalView {
+                    child_session_id: qaqh_core_vocab::SessionId::new("SES-CHILD")
+                        .expect("child session id"),
+                    parent_call_id: qaqh_core_vocab::ToolCallId::new("call-1")
+                        .expect("parent call id"),
+                    terminal: qaqh_ringing_v3::SubagentTerminalKind::Completed,
+                }),
+                ..Default::default()
+            })
             .expect("send input");
 
         let owner = owners.get_or_create("SES-LOOP");
@@ -937,7 +945,7 @@ mod handoff_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use qaqh_ringing::ConversationSendMessage;
+    use crate::session_input::SessionTurnInput;
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
@@ -945,12 +953,6 @@ mod handoff_tests {
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-
-    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
-    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
-    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
-        serde_json::from_value(value).expect("conversation send message")
-    }
 
     /// 改写 `QAQH_DATA_DIR` 的用例都要拿这把锁：镜像落点是进程级环境变量，
     /// 并行跑时串行化，防止互相把镜像写进对方的 tempdir。
@@ -1099,8 +1101,12 @@ mod handoff_tests {
         }
     }
 
-    fn input(text: &str) -> ConversationSendMessage {
-        send_message(serde_json::json!({ "text": text, "message_id": format!("in-{text}") }))
+    fn input(text: &str) -> SessionTurnInput {
+        SessionTurnInput {
+            text: text.to_string(),
+            message_id: Some(format!("in-{text}")),
+            ..Default::default()
+        }
     }
 
     /// D1-1 §2.3 反证：活动发射点全覆盖——Running(开回合) → WaitingUser
@@ -1443,11 +1449,12 @@ mod handoff_tests {
         .await;
         // 空闲态 QueueOnly：只入队，不触发回合。
         h.loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "封箱前排队的输入",
-                "message_id": "in-queued-before-seal",
-                "input_purpose": "queue_only",
-            })))
+            .send_input(SessionTurnInput {
+                text: "封箱前排队的输入".to_string(),
+                message_id: Some("in-queued-before-seal".to_string()),
+                input_purpose: qaqh_ringing_v3::InputPurpose::QueueOnly,
+                ..Default::default()
+            })
             .expect("queue before first turn");
         h.loop_.send_input(input("触发交接")).expect("send input");
 
@@ -1500,11 +1507,12 @@ mod handoff_tests {
         // 空闲态 QueueOnly：只入队，不触发回合（契约语义，保持不变），
         // 且不得分配悬空 TurnRuntime 或被 turn_inflight 误判为在飞。
         h.loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "排队等待回合边界的输入",
-                "message_id": "in-queue-only-drain",
-                "input_purpose": "queue_only",
-            })))
+            .send_input(SessionTurnInput {
+                text: "排队等待回合边界的输入".to_string(),
+                message_id: Some("in-queue-only-drain".to_string()),
+                input_purpose: qaqh_ringing_v3::InputPurpose::QueueOnly,
+                ..Default::default()
+            })
             .expect("queue-only before first turn");
         assert!(
             h.loop_.runtime.lock().unwrap().is_none(),
@@ -2088,18 +2096,19 @@ mod handoff_tests {
             0.0,
         )
         .await;
-        let first = send_message(serde_json::json!({
-            "text": "首轮带快照",
-            "message_id": "in-首轮带快照",
-            "widget_context": {
+        let first = SessionTurnInput {
+            text: "首轮带快照".to_string(),
+            message_id: Some("in-首轮带快照".to_string()),
+            widget_context: Some(serde_json::json!({
                 "session_id": "SES-HANDOFF",
                 "widget": {
                     "path": "/w/.qaqh/widgets/SES-HANDOFF/chart.html",
                     "title": "chart",
                 },
                 "model_content": {"score": 42},
-            },
-        }));
+            })),
+            ..Default::default()
+        };
         h.loop_.send_input(first).expect("send input");
         let state = wait_until(&h.owners, idle_with_turns).await;
 
@@ -2813,7 +2822,7 @@ mod disk_full_fail_closed_tests {
     use std::time::Duration;
 
     use qaqh_core_vocab::{ActivityState, TurnTerminal};
-    use qaqh_ringing::ConversationSendMessage;
+    use crate::session_input::SessionTurnInput;
     use qaqh_ringing_v3::{BlockKind, SessionEvent};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
@@ -2821,12 +2830,6 @@ mod disk_full_fail_closed_tests {
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-
-    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
-    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
-    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
-        serde_json::from_value(value).expect("conversation send message")
-    }
 
     fn sse_server() -> (tiny_http::Server, String) {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
@@ -2924,10 +2927,11 @@ mod disk_full_fail_closed_tests {
         let loop_ = SessionLoop::new("SES-DISKFULL", owner, port, spec, dir.path().to_path_buf());
 
         loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "写一篇长文",
-                "message_id": "IN-DISK",
-            })))
+            .send_input(SessionTurnInput {
+                text: "写一篇长文".to_string(),
+                message_id: Some("IN-DISK".to_string()),
+                ..Default::default()
+            })
             .expect("send input");
         for _ in 0..200 {
             if loop_.active_turn().is_some() {
@@ -3112,10 +3116,11 @@ mod disk_full_fail_closed_tests {
         }));
 
         loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "触发双失败",
-                "message_id": "IN-FINISH-FAIL",
-            })))
+            .send_input(SessionTurnInput {
+                text: "触发双失败".to_string(),
+                message_id: Some("IN-FINISH-FAIL".to_string()),
+                ..Default::default()
+            })
             .expect("send input");
         for _ in 0..200 {
             if loop_.active_turn().is_some() {
@@ -3277,10 +3282,11 @@ mod disk_full_fail_closed_tests {
         }));
 
         loop_
-            .send_input(send_message(serde_json::json!({
-                "text": "触发 finish_completed 落库失败",
-                "message_id": "IN-COMP-FAIL",
-            })))
+            .send_input(SessionTurnInput {
+                text: "触发 finish_completed 落库失败".to_string(),
+                message_id: Some("IN-COMP-FAIL".to_string()),
+                ..Default::default()
+            })
             .expect("send input");
         for _ in 0..200 {
             if loop_.active_turn().is_some() {
@@ -3355,7 +3361,7 @@ mod p3_0_fail_closed_tests {
     use std::time::Duration;
 
     use qaqh_core_vocab::{PermissionGrantScope, TurnId, TurnTerminal};
-    use qaqh_ringing::ConversationSendMessage;
+    use crate::session_input::SessionTurnInput;
     use qaqh_ringing_v3::{PermissionRequestView, SessionEvent, SessionEventFrame};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::{OwnerDirectory, SessionOwner};
@@ -3364,14 +3370,12 @@ mod p3_0_fail_closed_tests {
     use crate::session_loop::{PermissionAnswer, SessionLoop, TurnTerminalNotice};
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
 
-    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
-    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
-    fn trigger_msg(id: &str, text: &str) -> ConversationSendMessage {
-        serde_json::from_value(serde_json::json!({
-            "text": text,
-            "message_id": id,
-        }))
-        .expect("conversation send message")
+    fn trigger_msg(id: &str, text: &str) -> SessionTurnInput {
+        SessionTurnInput {
+            text: text.to_string(),
+            message_id: Some(id.to_string()),
+            ..Default::default()
+        }
     }
 
     fn sse_server() -> (tiny_http::Server, String) {

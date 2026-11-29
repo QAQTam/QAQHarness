@@ -1,7 +1,7 @@
 //! `AgentRegistry::goal` —— goal 续跑引擎(ADR-0015 切片 C)。
 //!
 //! 只借用父模块既有定义与状态,不新增字段。机构全部复用 ADR-0014 遗产:
-//! 续跑 = canonical `ConversationSendMessage`(`as_system` + `TriggerTurn`,
+//! 续跑 = canonical `SessionTurnInput`(`as_system` + `TriggerTurn`,
 //! exec-exit 唤醒同款先例);记账读 `turns` 终态列(`terminal`/`usage_blob`)权威事实;
 //! 空回复审计靠输入块的 `<qaqh_goal_continuation>` 标记识别自动续跑轮。
 //! goal 状态与计数的唯一权威是 `session_goals` 表(跨 idle 卸载/重启存活)。
@@ -10,10 +10,10 @@ use super::*;
 
 use qaqh_agent_runtime::session_loop::TurnTerminalNotice;
 use qaqh_core_vocab::GoalStatus;
-use qaqh_ringing::ConversationSendMessage;
 use qaqh_core_vocab::TurnTerminal;
-use qaqh_ringing::InputPurpose;
 use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
+
+use crate::actors::InternalSessionCommand;
 
 /// 续跑消息的特征标记:输入块落库后,终态审计据此识别自动续跑轮。
 pub(crate) const GOAL_CONTINUATION_MARKER: &str = "<qaqh_goal_continuation";
@@ -99,20 +99,16 @@ impl AgentRegistry {
             log::info!("[goal] chain head {head} is sealed (handoff); awaiting successor session");
             return;
         }
-        let input = ConversationSendMessage {
+        let input = qaqh_agent_runtime::session_input::SessionTurnInput {
             text: continuation_prompt(goal),
-            images: vec![],
-            attachments: None,
             message_id: Some(format!(
                 "goal-cont:{}:{}",
                 goal.goal_id,
                 crate::generate_ulid()
             )),
-            input_purpose: InputPurpose::TriggerTurn,
+            input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
             as_system: true,
-            inter_agent: None,
-            subagent_terminal: None,
-            widget_context: None,
+            ..Default::default()
         };
         // v4.10 P5-3：handoff 后继是新根（跨树）。跨树头经目录投递
         // （EnsureLoaded + SendRinging 都落在目标树 Actor 内），绝不把
@@ -122,12 +118,7 @@ impl AgentRegistry {
                 log::warn!("[goal] cross-tree continuation for {head} requires the root directory");
                 return;
             };
-            let env = qaqh_ringing::RingingWorkerCommandEnvelope::new(
-                &head,
-                format!("goal-cont-deliver:{}", goal.goal_id),
-                qaqh_ringing::RingingCommand::ConversationSendMessage(input),
-            );
-            match directory.send_ringing(&head, &env) {
+            match directory.dispatch(&head, InternalSessionCommand::SendInput(input)) {
                 Ok(()) => log::info!(
                     "[goal] continuation delivered cross-tree to {head} (goal={}, chain root={})",
                     goal.goal_id,

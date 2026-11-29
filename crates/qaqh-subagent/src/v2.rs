@@ -928,13 +928,6 @@ mod tests {
         ) -> Result<InterruptedAgent, String> {
             Err("stub".to_string())
         }
-        fn send_ringing(
-            &self,
-            _session_id: &str,
-            _command: qaqh_ringing::RingingCommand,
-        ) -> Result<(), String> {
-            Err("stub".to_string())
-        }
     }
 
     /// 内存任务板（真实状态机的最小同构：open→claimed→completed + 分页）。

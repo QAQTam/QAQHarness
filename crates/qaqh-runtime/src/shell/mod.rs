@@ -649,6 +649,10 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+mod types;
+
+pub use types::{ShellCloseResult, ShellListResult, ShellOpenParams, ShellView};
+
 #[cfg(test)]
 mod tests;
 

@@ -4,7 +4,7 @@
 //! 创建时 revision 恒为 0,这里才能钉死 0 值边界(共享进程的 CAS 测试在
 //! `provider_catalog_cas.rs`,那里只能验证命中/冲突路径)。
 
-use qaqh_ringing::{ProviderUpsertDto, SecretWrite};
+use qaqh_runtime::service::providers::types::{ProviderUpsertDto, SecretWrite};
 use qaqh_runtime::QaqhService;
 
 static SERVICE: std::sync::OnceLock<QaqhService> = std::sync::OnceLock::new();

@@ -1,20 +1,19 @@
 //! 命令层映射与模型上下文组装（自 `session_loop.rs` 拆出的纯数据/纯投影层）。
 //!
 //! 职责边界：
-//! - `ConversationSendMessage`（qaqh-ringing 命令层）→ 状态机纯数据输入
-//!   [`QueuedTurnInput`] 的映射单点；旧词表只经字段访问与 serde 字符串值
-//!   搬运，不在本 crate 引回旧契约路径；
+//! - [`SessionTurnInput`]（进程内会话输入载荷，原生 Rust 强类型）→ 状态机
+//!   纯数据输入 [`QueuedTurnInput`] 的映射单点；v4.12 P6-2 起不再经 V2 JSON
+//!   词表往返（旧 V2 命令层消息类型已随 V2 契约 crate 物理拆除）；
 //! - 从会话快照组装 provider 消息流（分组规则与 Fail-Closed 语义与 v4.9
 //!   `assemble_context` 一致）；
 //! - 工具结果消息构造与折叠助手（模型投影口径）。
 
 use std::collections::HashMap;
 
-use qaqh_core_vocab::{BlockId, ContentRef, ToolCallId, TurnId};
-use qaqh_ringing::ConversationSendMessage;
+use qaqh_core_vocab::{BlockId, ContentRef, TurnId};
 use qaqh_ringing_v3::{
-    BlockActor, BlockKind, BlockView, ImageRefView, InputPurpose as V3InputPurpose,
-    InterAgentView, SessionSnapshot, SubagentTerminalKind, SubagentTerminalView,
+    BlockActor, BlockKind, BlockView, ImageRefView, InputPurpose,
+    InterAgentView, SessionSnapshot, SubagentTerminalView,
 };
 use qaqh_types::{ContentBlock, Message};
 
@@ -64,53 +63,49 @@ pub struct InterAgentEnvelope {
     pub created_at_ms: i64,
 }
 
-// ── 旧命令层词表 → V3/本地词表的映射单点 ─────────────────────────────────────
+// ── 进程内会话输入载荷（v4.12 P6-2：原生 Rust 强类型，零 V2 JSON 词表） ──────
 
-/// 旧 `input_purpose` 值 → V3 `InputPurpose`。
-pub(crate) fn map_input_purpose(purpose: impl serde::Serialize) -> V3InputPurpose {
-    match serde_json::to_string(&purpose).unwrap_or_default().as_str() {
-        "\"queue_only\"" => V3InputPurpose::QueueOnly,
-        "\"steer\"" => V3InputPurpose::Steer,
-        "\"interject\"" => V3InputPurpose::Interject,
-        _ => V3InputPurpose::TriggerTurn,
-    }
+/// 发往单个会话的输入载荷。
+///
+/// 只保留 `session_loop` / `session_input` / `registry::messaging` 真实读取的
+/// 字段，且全部是原生 Rust 类型：旧 V2 命令层消息的 serde tag 面
+/// （`InputPurpose` 字符串值、`SubagentTerminalKind` 字符串值、`sha256:` 透明
+/// 串附件引用、旧 inter-agent 信封镜像）都在构造点就地收敛，本结构体不再承载
+/// 任何线缆形状。
+#[derive(Debug, Clone)]
+pub struct SessionTurnInput {
+    pub text: String,
+    /// 上传图（base64 原始字节投影；内容寻址外置在驱动器执行点落盘）。
+    pub images: Vec<InputImage>,
+    /// 会话附件引用（已解析为内容寻址 Blob；长度引用里不带，落 0）。
+    pub attachments: Vec<ContentRef>,
+    /// 稳定消息身份（`None` = 驱动器生成 `input_{ulid}`）。
+    pub message_id: Option<String>,
+    pub input_purpose: InputPurpose,
+    /// 可信边界系统输入（goal 续跑/交接文档等）；永不来自公共 JSON。
+    pub as_system: bool,
+    /// 跨代理信封（队列/触发语义由驱动器消费）。
+    pub inter_agent: Option<InterAgentEnvelope>,
+    /// 子代理终态通知（自动唤醒回合）。
+    pub subagent_terminal: Option<SubagentTerminalView>,
+    /// widget-directive §4：随输入到达的 modelContent 快照（已序列化值形态，
+    /// 与 [`QueuedTurnInput::widget_context`] 同型，避免二次编解码漂移）。
+    pub widget_context: Option<serde_json::Value>,
 }
 
-/// 旧 `delivery` 值 → 本地 `InterAgentDelivery`。
-fn map_delivery(delivery: impl serde::Serialize) -> InterAgentDelivery {
-    match serde_json::to_string(&delivery).unwrap_or_default().as_str() {
-        "\"trigger\"" => InterAgentDelivery::Trigger,
-        "\"interrupt\"" => InterAgentDelivery::Interrupt,
-        "\"steer\"" => InterAgentDelivery::Steer,
-        "\"interject\"" => InterAgentDelivery::Interject,
-        _ => InterAgentDelivery::Queue,
-    }
-}
-
-/// 旧命令层信封(字段访问) → 本地同形信封。
-pub(crate) fn local_envelope_from(input: &ConversationSendMessage) -> Option<InterAgentEnvelope> {
-    let envelope = input.inter_agent.as_ref()?;
-    Some(InterAgentEnvelope {
-        message_id: envelope.message_id.clone(),
-        root_session_id: envelope.root_session_id.clone(),
-        author: envelope.author.clone(),
-        recipient: envelope.recipient.clone(),
-        other_recipients: envelope.other_recipients.clone(),
-        task_id: envelope.task_id.clone(),
-        reply_to: envelope.reply_to.clone(),
-        causation_id: envelope.causation_id.clone(),
-        delivery: map_delivery(&envelope.delivery),
-        created_at_ms: envelope.created_at_ms,
-    })
-}
-
-/// 旧 `SubagentTerminalKind` 值 → V3 种类。
-fn map_subagent_terminal(terminal: impl serde::Serialize) -> SubagentTerminalKind {
-    match serde_json::to_string(&terminal).unwrap_or_default().as_str() {
-        "\"failed\"" => SubagentTerminalKind::Failed,
-        "\"cancelled\"" => SubagentTerminalKind::Cancelled,
-        "\"timed_out\"" => SubagentTerminalKind::TimedOut,
-        _ => SubagentTerminalKind::Completed,
+impl Default for SessionTurnInput {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+            message_id: None,
+            input_purpose: InputPurpose::TriggerTurn,
+            as_system: false,
+            inter_agent: None,
+            subagent_terminal: None,
+            widget_context: None,
+        }
     }
 }
 
@@ -129,64 +124,21 @@ fn inter_agent_view(envelope: &InterAgentEnvelope) -> InterAgentView {
     }
 }
 
-/// 旧命令层附件引用(`SessionContentRef` = "sha256:<64hex>" 透明串) →
-/// V3 `ContentRef::Blob`。长度引用里不带,落 0(附件按需拉取,长度不参与
-/// 定位);hex 非法跳过并记 error(不静默)。
-fn map_attachments(input: &ConversationSendMessage) -> Vec<qaqh_core_vocab::ContentRef> {
-    input
-        .attachments
-        .as_ref()
-        .into_iter()
-        .flatten()
-        .filter_map(|attachment| {
-            let hex = attachment.0.as_str().trim_start_matches("sha256:");
-            match qaqh_core_vocab::ContentHash::from_hex(hex) {
-                Ok(hash) => Some(qaqh_core_vocab::ContentRef::Blob { hash, len: 0 }),
-                Err(error) => {
-                    log::error!("[loop] attachment ref invalid: {error}");
-                    None
-                }
-            }
-        })
-        .collect()
-}
-
-/// 旧命令层子代理终态通知(字段访问) → V3 `SubagentTerminalView`。
-fn subagent_terminal_view(input: &ConversationSendMessage) -> Option<SubagentTerminalView> {
-    let terminal = input.subagent_terminal.as_ref()?;
-    Some(SubagentTerminalView {
-        child_session_id: qaqh_core_vocab::SessionId::new(terminal.child_session_id.clone())
-            .expect("child session id is registry-supplied non-empty text"),
-        parent_call_id: ToolCallId::new(terminal.parent_call_id.clone())
-            .expect("parent call id is registry-supplied non-empty text"),
-        terminal: map_subagent_terminal(&terminal.terminal),
-    })
-}
-
-/// 命令层输入 → 状态机纯数据输入（控制面 send_input / 驱动器排水共用）。
+/// 会话输入载荷 → 状态机纯数据输入（控制面 send_input / 驱动器排水共用）。
 pub(crate) fn queued_turn_input_from(
-    input: &ConversationSendMessage,
+    input: &SessionTurnInput,
     turn_config: TurnConfig,
 ) -> QueuedTurnInput {
     QueuedTurnInput {
         text: input.text.clone(),
         message_id: input.message_id.clone(),
         as_system: input.as_system,
-        purpose: map_input_purpose(input.input_purpose),
-        widget_context: input.widget_context.as_ref().and_then(|context| {
-            serde_json::to_value(context).ok()
-        }),
-        images: input
-            .images
-            .iter()
-            .map(|image| InputImage {
-                data: image.data.clone(),
-                mime_type: image.mime_type.clone(),
-            })
-            .collect(),
-        attachments: map_attachments(input),
-        inter_agent: local_envelope_from(input),
-        subagent_terminal: subagent_terminal_view(input),
+        purpose: input.input_purpose,
+        widget_context: input.widget_context.clone(),
+        images: input.images.clone(),
+        attachments: input.attachments.clone(),
+        inter_agent: input.inter_agent.clone(),
+        subagent_terminal: input.subagent_terminal.clone(),
         turn_config,
     }
 }

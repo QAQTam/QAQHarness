@@ -14,7 +14,6 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::json;
 
 use qaqh_runtime::{QaqhError, QaqhService};
 
@@ -76,28 +75,24 @@ fn seed_session(service: &QaqhService, session_id: &str) {
 fn probe_session_list(service: &QaqhService) -> Duration {
     let started = Instant::now();
     service
-        .handle("session.list", &json!({ "include_archived": true }))
+        .list_sessions(true)
         .expect("session.list probe");
     started.elapsed()
 }
 
 fn probe_session_activity(service: &QaqhService) -> Duration {
     let started = Instant::now();
-    service
-        .handle("session.activity", &json!({}))
-        .expect("session.activity probe");
+    let _ = service.activity_snapshot();
     started.elapsed()
 }
 
-fn probe_send_ringing(service: &QaqhService, session_id: &str) -> Duration {
-    let env = qaqh_ringing::RingingWorkerCommandEnvelope::new(
-        session_id,
-        "cross-root-probe-cancel",
-        qaqh_ringing::RingingCommand::ConversationCancel { turn_id: None },
-    );
+fn probe_dispatch_cancel(service: &QaqhService, session_id: &str) -> Duration {
     let started = Instant::now();
-    let outcome: Result<(), QaqhError> = service.send_ringing_command(session_id, &env);
-    outcome.expect("send ringing probe");
+    let outcome: Result<(), QaqhError> = service.dispatch_session_command(
+        session_id,
+        qaqh_runtime::actors::InternalSessionCommand::CancelTurn { turn_id: None },
+    );
+    outcome.expect("session cancel probe");
     started.elapsed()
 }
 
@@ -129,7 +124,7 @@ fn cross_root_isolation_root_a_blocking_never_stalls_root_b() {
     // 期间打 Root B 的三个探针。
     let list_elapsed = probe_session_list(service);
     let activity_elapsed = probe_session_activity(service);
-    let ringing_elapsed = probe_send_ringing(service, "ses-isolation-root-b");
+    let cancel_elapsed = probe_dispatch_cancel(service, "ses-isolation-root-b");
 
     drop(blocked);
     let _ = ensure_handle.join().expect("blocked ensure must finish");
@@ -143,8 +138,8 @@ fn cross_root_isolation_root_a_blocking_never_stalls_root_b() {
         "L-01 回归：session.activity 被 Root A 的停摆拖住（{activity_elapsed:?} / 上限 {PROBE_MAX_MS}ms）"
     );
     assert!(
-        ringing_elapsed < Duration::from_millis(PROBE_MAX_MS),
-        "L-01 回归：Root B 的 SendRinging 被 Root A 的停摆拖住（{ringing_elapsed:?} / 上限 {PROBE_MAX_MS}ms）"
+        cancel_elapsed < Duration::from_millis(PROBE_MAX_MS),
+        "L-01 回归：Root B 的 Dispatch(CancelTurn) 被 Root A 的停摆拖住（{cancel_elapsed:?} / 上限 {PROBE_MAX_MS}ms）"
     );
 
     // 反证装置失效闸：确认 Root A 的装载确实因缺模型配置而失败——

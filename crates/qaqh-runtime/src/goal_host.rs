@@ -10,7 +10,7 @@ use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
 use qaqh_subagent::goal::GoalView;
 
 use crate::service::QaqhService;
-use crate::service::handlers::goal::{goals_config, publish_goal};
+use crate::service::goal::{goals_config, publish_goal};
 
 /// goal 行 → 模型工具面读模型(P5-1:`qaqh_subagent::goal::GoalView` 已本地化,
 /// `session_id` 保持 String;DB 行同形,逐字段搬运)。

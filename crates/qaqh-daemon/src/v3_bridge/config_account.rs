@@ -214,12 +214,10 @@ pub(crate) async fn handle_config(
                 let service = backend.service.clone();
                 let session_id = session.id.as_str().to_string();
                 RealBackend::blocking(move || {
-                    let envelope = qaqh_ringing::RingingWorkerCommandEnvelope::new(
-                        session_id.clone(),
-                        ulid::Ulid::generate().to_string(),
-                        qaqh_ringing::RingingCommand::AgentReloadConfig,
-                    );
-                    service.send_ringing_command(&session_id, &envelope)
+                    service.dispatch_session_command(
+                        &session_id,
+                        qaqh_runtime::actors::InternalSessionCommand::ReloadConfig,
+                    )
                 })
                 .await?;
             }
@@ -332,10 +330,10 @@ fn apply_ui(config: &mut qaqh_config::Config, value: &Value) -> Result<(), Strin
 async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcError> {
     let service = backend.service.clone();
     RealBackend::blocking(move || {
-        service.execute_ringing_command(
-            &qaqh_ringing::CommandTarget::Global,
-            &qaqh_ringing::RingingCommand::ConfigSave { patch },
-        )
+        let patch: qaqh_profile::ConfigPatch = serde_json::from_value(patch)
+            .map_err(|error| format!("invalid config.save payload: {error}"))?;
+        service.save_config_patch(patch)?;
+        service.load_config_json()
     })
     .await
 }

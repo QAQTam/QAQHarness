@@ -498,20 +498,20 @@ fn assemble_loop_for_test(
 }
 
 /// 路由测试的 provider 目录 DTO(catalog API 形状,见 provider_catalog_cas)。
-fn qaqh_runtime_provider_dto() -> qaqh_ringing::ProviderUpsertDto {
+fn qaqh_runtime_provider_dto() -> crate::service::providers::types::ProviderUpsertDto {
     qaqh_runtime_provider_dto_at("http://127.0.0.1:1")
 }
 
 /// 指定 base_url 的变体（活动快照反证指向本测试 sse 服务器）。
-fn qaqh_runtime_provider_dto_at(base_url: &str) -> qaqh_ringing::ProviderUpsertDto {
-    qaqh_ringing::ProviderUpsertDto {
+fn qaqh_runtime_provider_dto_at(base_url: &str) -> crate::service::providers::types::ProviderUpsertDto {
+    crate::service::providers::types::ProviderUpsertDto {
         name: "Route Test Provider".to_string(),
         base_url: base_url.to_string(),
         wire: qaqh_types::Wire::Chat,
         credential: qaqh_types::CredentialSource::ApiKey,
         headers: Default::default(),
         compat: None,
-        api_key: qaqh_ringing::SecretWrite::Set("sk-route-test".to_string()),
+        api_key: crate::service::providers::types::SecretWrite::Set("sk-route-test".to_string()),
     }
 }
 
@@ -566,15 +566,12 @@ async fn wait_turn_settled(
 fn inter_agent_trigger(
     root: &str,
     message_id: &str,
-) -> qaqh_ringing::ConversationSendMessage {
-    qaqh_ringing::ConversationSendMessage {
+) -> qaqh_agent_runtime::session_input::SessionTurnInput {
+    qaqh_agent_runtime::session_input::SessionTurnInput {
         text: "审查任务".to_string(),
-        images: vec![],
-        attachments: None,
         message_id: Some(message_id.to_string()),
-        input_purpose: qaqh_ringing::command_values::InputPurpose::TriggerTurn,
-        as_system: false,
-        inter_agent: Some(qaqh_ringing::command_values::InterAgentEnvelope {
+        input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+        inter_agent: Some(qaqh_agent_runtime::session_input::InterAgentEnvelope {
             message_id: message_id.to_string(),
             root_session_id: root.to_string(),
             author: "/root".to_string(),
@@ -583,11 +580,10 @@ fn inter_agent_trigger(
             task_id: None,
             reply_to: None,
             causation_id: None,
-            delivery: qaqh_ringing::command_values::InterAgentDelivery::Trigger,
+            delivery: qaqh_agent_runtime::session_input::InterAgentDelivery::Trigger,
             created_at_ms: 0,
         }),
-        subagent_terminal: None,
-        widget_context: None,
+        ..Default::default()
     }
 }
 
@@ -1055,7 +1051,7 @@ async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
 
     let (_dir, service, child_loop) = assemble_wait_agent_test_harness("http://127.0.0.1:1").await;
     let mut queued = input_for("待下轮消费的排队输入");
-    queued.input_purpose = qaqh_ringing::command_values::InputPurpose::QueueOnly;
+    queued.input_purpose = qaqh_ringing_v3::InputPurpose::QueueOnly;
     child_loop.send_input(queued).expect("queue-only accepted");
 
     let outcome = service.wait_agent(qaqh_subagent::WaitAgentRequest {
@@ -1079,17 +1075,11 @@ async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
 }
 
 /// registry 测试用的用户输入构造。
-fn input_for(text: &str) -> qaqh_ringing::ConversationSendMessage {
-    qaqh_ringing::ConversationSendMessage {
+fn input_for(text: &str) -> qaqh_agent_runtime::session_input::SessionTurnInput {
+    qaqh_agent_runtime::session_input::SessionTurnInput {
         text: text.to_string(),
-        images: vec![],
-        attachments: None,
         message_id: Some(format!("in-{text}")),
-        input_purpose: qaqh_ringing::command_values::InputPurpose::TriggerTurn,
-        as_system: false,
-        inter_agent: None,
-        subagent_terminal: None,
-        widget_context: None,
+        ..Default::default()
     }
 }
 
@@ -1099,7 +1089,6 @@ fn input_for(text: &str) -> qaqh_ringing::ConversationSendMessage {
 /// 旧实现（查询时刻派生、seq 恒 0、Running 恒 turn_id=None）必红。
 #[tokio::test]
 async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
-    use crate::ringing::views::SessionActivityState;
 
     install_stderr_logger();
     let _dir = tempfile::tempdir().expect("tempdir");
@@ -1175,7 +1164,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == SessionActivityState::Idle
+            && act.state == qaqh_core_vocab::ActivityState::Idle
             && act.seq >= 2
         {
             idle_seen = true;
@@ -1194,7 +1183,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == SessionActivityState::Running
+            && act.state == qaqh_core_vocab::ActivityState::Running
         {
             running2 = true;
             break;
@@ -1207,7 +1196,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == SessionActivityState::Cancelling
+            && act.state == qaqh_core_vocab::ActivityState::Cancelling
         {
             cancelling_seq = Some(act.seq);
             break;
@@ -1220,7 +1209,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == SessionActivityState::Idle
+            && act.state == qaqh_core_vocab::ActivityState::Idle
             && act.seq > cancelling_seq
         {
             idle2 = true;

@@ -580,9 +580,6 @@ mod tests {
         ) -> Result<qaqh_subagent::InterruptedAgent, String> {
             Err("stub".into())
         }
-        fn send_ringing(&self, _s: &str, _c: qaqh_ringing::RingingCommand) -> Result<(), String> {
-            Err("stub".into())
-        }
     }
 
     struct StubTask;

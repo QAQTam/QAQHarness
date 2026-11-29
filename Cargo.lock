@@ -3219,7 +3219,6 @@ dependencies = [
  "qaqh-hooks",
  "qaqh-process-tools",
  "qaqh-profile",
- "qaqh-ringing",
  "qaqh-ringing-v3",
  "qaqh-session",
  "qaqh-skills",
@@ -3292,6 +3291,7 @@ dependencies = [
  "jsonc-parser",
  "log",
  "qaqh-acp",
+ "qaqh-agent-runtime",
  "qaqh-client",
  "qaqh-config",
  "qaqh-core-vocab",
@@ -3299,7 +3299,7 @@ dependencies = [
  "qaqh-marketplace",
  "qaqh-mcp",
  "qaqh-process-tools",
- "qaqh-ringing",
+ "qaqh-profile",
  "qaqh-ringing-runtime",
  "qaqh-ringing-v3",
  "qaqh-runtime",
@@ -3537,22 +3537,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-ringing"
-version = "4.11.0"
-dependencies = [
- "qaqh-profile",
- "qaqh-types",
- "serde",
- "serde_json",
- "ts-rs",
-]
-
-[[package]]
 name = "qaqh-ringing-runtime"
 version = "4.11.0"
 dependencies = [
  "log",
- "qaqh-ringing",
  "qaqh-session",
  "qaqh-types",
  "serde",
@@ -3594,7 +3582,6 @@ dependencies = [
  "qaqh-process-tools",
  "qaqh-profile",
  "qaqh-pty",
- "qaqh-ringing",
  "qaqh-ringing-runtime",
  "qaqh-ringing-v3",
  "qaqh-sandbox",
@@ -3688,7 +3675,6 @@ version = "4.11.0"
 dependencies = [
  "log",
  "qaqh-core-vocab",
- "qaqh-ringing",
  "qaqh-tool-core",
  "qaqh-types",
  "qaqh-workspace",

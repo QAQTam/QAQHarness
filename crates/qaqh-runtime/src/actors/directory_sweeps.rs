@@ -7,8 +7,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing::{RingingCommand, RingingWorkerCommandEnvelope};
-
+use crate::actors::command::InternalSessionCommand;
 use crate::actors::directory::RootDirectory;
 use crate::actors::root_actor::RootMsg;
 use crate::error::QaqhResult;
@@ -196,23 +195,14 @@ impl RootDirectory {
         }
         // 文档先行（goal 续跑只能排队跟在交接文档之后）。以 user 形态投递
         // （BUG-2026-11-15-03：as_system 投递在协议侧 messages 非空闸前倒下）。
-        let input = qaqh_ringing::ConversationSendMessage {
+        let input = qaqh_agent_runtime::session_input::SessionTurnInput {
             text: snapshot.doc,
-            images: vec![],
-            attachments: None,
             message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
-            input_purpose: qaqh_ringing::InputPurpose::TriggerTurn,
+            input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
             as_system: false,
-            inter_agent: None,
-            subagent_terminal: None,
-            widget_context: None,
+            ..Default::default()
         };
-        let env = RingingWorkerCommandEnvelope::new(
-            &successor_id,
-            format!("handoff-doc-deliver:{}", snapshot.turn_id),
-            RingingCommand::ConversationSendMessage(input),
-        );
-        if let Err(error) = self.send_ringing(&successor_id, &env) {
+        if let Err(error) = self.dispatch(&successor_id, InternalSessionCommand::SendInput(input)) {
             log::error!(
                 "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
             );

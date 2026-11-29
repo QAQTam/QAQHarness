@@ -5,7 +5,7 @@
 //! legacy profile 生命周期(平铺 create / delete 摘除文件条目)。
 //! 同一进程共享 providers.toml,revision 断言一律从当前目录读出,不假设初值。
 
-use qaqh_ringing::{ProviderUpsertDto, SecretWrite};
+use qaqh_runtime::service::providers::types::{ProviderUpsertDto, SecretWrite};
 use qaqh_runtime::QaqhService;
 
 static SERVICE: std::sync::OnceLock<QaqhService> = std::sync::OnceLock::new();

@@ -6,7 +6,7 @@
 //!    SQLite `tool_mode` / `custom_tools` 保持冻结前原文不变；
 //! 3. 仅改 `model_selection`（`tools == None`）不触发工具面冻结拒绝。
 
-use qaqh_ringing::{SessionSettingsPatch, ToolsSettingPatch};
+use qaqh_ringing_v3::{SessionSettingsPatch, ToolsSettingPatch};
 use qaqh_runtime::{QaqhError, QaqhService};
 use qaqh_session::db::sessions as store;
 use qaqh_session::db::turns;
@@ -83,7 +83,7 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
             SessionSettingsPatch {
                 model_selection: None,
                 tools: Some(ToolsSettingPatch::Custom {
-                    names: vec!["read".to_string()],
+                    tools: vec!["read".to_string()],
                 }),
                 team_mode: None,
             },
@@ -117,7 +117,7 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
             session_id,
             SessionSettingsPatch {
                 model_selection: None,
-                tools: Some(ToolsSettingPatch::Default),
+                tools: Some(ToolsSettingPatch::Standard),
                 team_mode: None,
             },
             rev2,
@@ -141,7 +141,7 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
         .patch_session_settings(
             session_id,
             SessionSettingsPatch {
-                model_selection: Some(qaqh_types::SettingValue::Inherit),
+                model_selection: Some(qaqh_core_vocab::SettingOverride::Inherit),
                 tools: None,
                 team_mode: None,
             },

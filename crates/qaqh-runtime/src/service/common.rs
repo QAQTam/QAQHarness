@@ -1,9 +1,5 @@
 //! service::common — handle 与各路由组共用的微型 helper。
 
-pub(crate) fn err(error: impl std::fmt::Display) -> String {
-    error.to_string()
-}
-
 pub(crate) fn release_freed_heap_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -15,12 +11,4 @@ pub(crate) fn release_freed_heap_memory() {
             log::debug!("[memory] malloc_trim(0): freed heap pages returned to OS");
         }
     }
-}
-
-pub(crate) fn command_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("svc-{nanos:x}")
 }

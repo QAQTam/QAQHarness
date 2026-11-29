@@ -30,7 +30,7 @@ pub(crate) async fn handle(
             }
             let cwd = resolve_shell_cwd(backend, session_id.as_ref(), cwd).await?;
             let owner = context.identity.device_id.clone();
-            let params = qaqh_runtime::ringing::service_methods::ShellOpenParams {
+            let params = qaqh_runtime::ShellOpenParams {
                 cols: Some(cols),
                 rows: Some(rows),
                 cwd,
@@ -168,7 +168,7 @@ async fn resolve_shell_cwd(
     Ok(Some(candidate.to_string_lossy().into_owned()))
 }
 
-fn view(shell: qaqh_runtime::ringing::service_methods::ShellView) -> ShellView {
+fn view(shell: qaqh_runtime::ShellView) -> ShellView {
     ShellView {
         shell_id: shell.id,
         pid: shell.pid,
