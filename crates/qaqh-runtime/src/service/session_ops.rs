@@ -101,7 +101,9 @@ struct CreateSessionInput {
     handoff_from: Option<String>,
 }
 
-fn create_session(
+/// 落业务行（纯同步：模型目录磁盘读 + SQLite 单写者）。装载由异步入口点
+/// [`QaqhService::create_session_command`] 在 `spawn_blocking` 之后 await。
+fn create_session_row(
     service: &QaqhService,
     input: CreateSessionInput,
 ) -> QaqhResult<qaqh_core_vocab::SessionId> {
@@ -141,18 +143,91 @@ fn create_session(
         let _ = service.owners().delete_session_resources(&session_id);
     })
     .map_err(QaqhError::message)?;
-    // v4.10 P5-3：新根会话 → 目录 EnsureLoaded（建树 + Actor 内 spawn）。
-    service
-        .root_directory()
-        .ensure_loaded(&session_id)
-        .map_err(QaqhError::message)?;
     Ok(qaqh_core_vocab::SessionId::new(session_id)
         .expect("owners.allocate_session yields canonical ids"))
 }
 
 impl QaqhService {
+    /// 删除整棵会话树（`session.delete`）：撤回/等待在飞回合 → 锁外 flush 屏障
+    /// → 短持锁删行 → 锁外清磁盘资源。
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        // v4.10 P5-3：树锁内取回树内 loop 句柄并 abandon（锁即刻释放），
+        // shutdown await 与 DB 收口都不再持任何跨树共享锁。
+        let loops = self.roots().loops_for_tree(session_id)?;
+        for loop_ in &loops {
+            loop_.abandon();
+        }
+        for loop_ in loops {
+            loop_.shutdown().await;
+        }
+        let service = self.clone();
+        let root = session_id.to_string();
+        // ① 短持树锁：关整棵树（阻止新回合派发）+ 取 DB 树内 id + 关附属 exec。
+        //    Keep command admission serialized for THIS tree until the rows are
+        //    gone（别的树不受影响——跨树 0 共享互斥锁）。
+        let tree_ids = {
+            let service = service.clone();
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || {
+                service.roots().with_tree(&root, |registry| {
+                    registry.close(&root);
+                    let owned = root.clone();
+                    let tree = service
+                        .owners
+                        .db()
+                        .read_blocking(move |conn| {
+                            qaqh_session::db::sessions::session_tree(conn, &owned)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    for id in &tree {
+                        registry
+                            .exec_sessions()
+                            .shutdown_session(id)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok::<Vec<String>, String>(tree)
+                })
+            })
+            .await
+            .map_err(|error| format!("session deletion task: {error}"))???
+        };
+        // ② 锁外 flush 屏障：行删掉之前，该树所有会话泵里排到的写必须全部
+        //    落库 + emit。树锁此刻已释放，`.await` 不跨任何守卫。
+        for id in &tree_ids {
+            service
+                .owners
+                .get_or_create(id)
+                .flush()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        // ③ 再短持一次树锁：删 DB 会话树行 + 忘掉树内实例。
+        let deleted_ids = {
+            let service = service.clone();
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || {
+                service.roots().with_tree(&root, |registry| {
+                    let ids = service
+                        .owners
+                        .delete_session_tree(&root)
+                        .map_err(|error| error.to_string())?;
+                    registry.forget_sessions(&ids);
+                    Ok::<Vec<String>, String>(ids)
+                })
+            })
+            .await
+            .map_err(|error| format!("session deletion task: {error}"))???
+        };
+        // ④ 锁外清理磁盘资源与进程态。
+        for id in deleted_ids {
+            service.owners.delete_session_resources(&id)?;
+            service.release_session_process_state(&id);
+        }
+        Ok(())
+    }
+
     /// `session.create` 的强类型入口（V3 桥直连）。
-    pub fn create_session_command(
+    pub async fn create_session_command(
         &self,
         cwd: Option<String>,
         title: Option<String>,
@@ -161,17 +236,29 @@ impl QaqhService {
         custom_tools: Option<Vec<String>>,
         handoff_from: Option<String>,
     ) -> QaqhResult<qaqh_core_vocab::SessionId> {
-        create_session(
-            self,
-            CreateSessionInput {
-                cwd,
-                title,
-                tool_mode,
-                custom_tools,
-                model_selection,
-                handoff_from,
-            },
-        )
+        // 模型目录读 + 业务行写是阻塞叶子：先落到阻塞池，再回异步面装载。
+        let service = self.clone();
+        let session_id = tokio::task::spawn_blocking(move || {
+            create_session_row(
+                &service,
+                CreateSessionInput {
+                    cwd,
+                    title,
+                    tool_mode,
+                    custom_tools,
+                    model_selection,
+                    handoff_from,
+                },
+            )
+        })
+        .await
+        .map_err(|error| QaqhError::context("session.create", format!("task join: {error}")))??;
+        // v4.10 P5-3：新根会话 → 目录 EnsureLoaded（建树 + Actor 内 spawn）。
+        self.root_directory()
+            .ensure_loaded(session_id.as_str())
+            .await
+            .map_err(QaqhError::message)?;
+        Ok(session_id)
     }
 }
 

@@ -2771,8 +2771,11 @@ mod handoff_tests {
 
 /// ADR-0033：回合边界 workspace 重解析——resolver 落新根时端口快照与环境块
 /// cwd 一并热切换（沙箱 writable roots 跟随）；None / 同根解析保持现状。
-#[test]
-fn effective_workspace_follows_resolver_at_turn_boundary() {
+///
+/// v4.12 P6-3：`OwnerDirectory::get_or_create` 的泵任务落宿主 runtime，
+/// 裸 `#[test]` 线程没有 reactor——本用例升 `#[tokio::test]`。
+#[tokio::test]
+async fn effective_workspace_follows_resolver_at_turn_boundary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ws = dir.path().join("ws");
     let owners =

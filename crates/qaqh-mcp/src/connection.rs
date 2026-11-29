@@ -33,7 +33,6 @@ use rmcp::{RoleClient, ServiceError};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::task::JoinHandle;
 
-use crate::bridge;
 use crate::error::{McpError, McpErrorKind};
 use qaqh_config::config::McpServerConfig;
 
@@ -624,7 +623,7 @@ impl ServerConnection {
             return;
         };
         let reason = reason.to_owned();
-        bridge::runtime_handle().spawn(async move {
+        tokio::spawn(async move {
             // SAFETY: killpg 为纯信号系统调用；pgid 是本 daemon spawn 的
             // 独立进程组（不含自身组），目标进程均以 daemon 用户运行。
             let probe = unsafe { libc::killpg(pgid as libc::pid_t, 0) };
@@ -789,7 +788,7 @@ impl ServerConnection {
             return;
         }
         let conn = Arc::clone(self);
-        bridge::runtime_handle().spawn(async move {
+        tokio::spawn(async move {
             conn.refresh_tools_cache().await;
             conn.refresh_resources_cache().await;
             log::info!(
@@ -921,7 +920,7 @@ impl ServerConnection {
             return;
         };
         let reason = reason.to_owned();
-        bridge::runtime_handle().spawn(async move {
+        tokio::spawn(async move {
             let notification = rmcp::model::ClientNotification::CancelledNotification(
                 rmcp::model::Notification::new(rmcp::model::CancelledNotificationParam::new(
                     None,

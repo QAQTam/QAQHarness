@@ -19,7 +19,10 @@ serde_json = "1"
 url = "2"
 # HTTP 机械层：同步外观 + 异步 reqwest，严禁启用 blocking。
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-tokio = { version = "1", features = ["rt"] }
+# `rt-multi-thread` 不是冗余：`http::run_async` 的同步外观依赖
+# `block_in_place`（仅多线程 runtime 可用）。v4.12 P6-3 拆除 qaqh-tool-core 的
+# `async_rt` 后，本 crate 不再能靠特性合并从别处借到该面，必须自报。
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 log = "0.4"
 base64 = { workspace = true }
 tempfile = { workspace = true }

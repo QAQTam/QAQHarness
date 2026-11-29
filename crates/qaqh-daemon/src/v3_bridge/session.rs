@@ -76,25 +76,30 @@ pub(crate) async fn handle_session(
         }
         SessionRequest::Rename { session_id, title } => {
             let runtime = backend.session_for(context, &session_id).await?;
-            let (service, id, next) = (
-                backend.service.clone(),
-                session_id.as_str().to_string(),
-                title.clone(),
-            );
-            RealBackend::blocking(move || service.rename_session(&id, &next)).await?;
+            backend
+                .service
+                .rename_session(session_id.as_str(), &title)
+                .await
+                .map_err(internal)?;
             runtime.rename(title);
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Archive { session_id } => {
             backend.session_for(context, &session_id).await?;
-            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
-            RealBackend::blocking(move || service.archive_session(&id, None)).await?;
+            backend
+                .service
+                .archive_session(session_id.as_str(), None)
+                .await
+                .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Unarchive { session_id } => {
             backend.session_for(context, &session_id).await?;
-            let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
-            RealBackend::blocking(move || service.unarchive_session(&id)).await?;
+            backend
+                .service
+                .unarchive_session(session_id.as_str())
+                .await
+                .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Delete { session_id } => {
@@ -142,33 +147,45 @@ pub(crate) async fn handle_session(
             token_budget,
         } => {
             backend.session_for(context, &session_id).await?;
+            // goal 行写是纯 SQLite 叶子：就地阻塞池。
             let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 service
                     .set_goal(&id, Some(&objective), status, Some(token_budget))
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("goal set task: {error}")))?
+            .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::ClearGoal { session_id } => {
             backend.session_for(context, &session_id).await?;
+            // goal 行删除是纯 SQLite 叶子：就地阻塞池。
             let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 service
                     .clear_goal(&id)
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("goal clear task: {error}")))?
+            .map_err(internal)?;
             Ok(SessionResponse::Ack)
         }
         SessionRequest::GetTodos { session_id } => {
             backend.session_for(context, &session_id).await?;
+            // `.qaqh/` 待办快照是磁盘读叶子：就地阻塞池。
             let service = backend.service.clone();
             let id = session_id.as_str().to_string();
-            let todos = RealBackend::blocking(move || service.list_todos(&id)).await?;
+            let todos = tokio::task::spawn_blocking(move || {
+                service.list_todos(&id).map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| internal(format!("todo list task: {error}")))?
+            .map_err(internal)?;
             Ok(SessionResponse::Todos(todos))
         }
         SessionRequest::GetTeam { session_id } => {
@@ -180,12 +197,12 @@ pub(crate) async fn handle_session(
         SessionRequest::GetSkillsCatalog { cwd } => skills_catalog(backend, context, cwd).await,
         SessionRequest::SetToolMode { session_id, mode } => {
             let runtime = backend.session_for(context, &session_id).await?;
-            let (service, id, name) = (
-                backend.service.clone(),
-                session_id.as_str().to_string(),
-                runtime_mode(mode).to_string(),
-            );
-            RealBackend::blocking(move || service.set_tool_mode(&id, &name)).await?;
+            let name = runtime_mode(mode);
+            backend
+                .service
+                .set_tool_mode(session_id.as_str(), &name)
+                .await
+                .map_err(internal)?;
             runtime.set_tool_mode(mode);
             runtime.emit(v3::SessionEvent::CatalogChanged { session_id });
             Ok(SessionResponse::Ack)
@@ -319,14 +336,11 @@ pub(crate) async fn handle_catalog(
 ) -> Result<ToolCatalogResponse, RpcError> {
     let ToolCatalogRequest::Get { session_id } = request;
     backend.session_for(context, &session_id).await?;
-    let service = backend.service.clone();
-    let id = session_id.as_str().to_string();
-    let catalog = RealBackend::blocking(move || {
-        service
-            .session_tool_catalog(&id)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
+    let catalog = backend
+        .service
+        .session_tool_catalog(session_id.as_str())
+        .await
+        .map_err(|error| internal(error.to_string()))?;
     Ok(ToolCatalogResponse::Catalog(Box::new(catalog)))
 }
 
@@ -342,27 +356,29 @@ async fn skills_catalog(
             ));
         };
         let requested = std::path::PathBuf::from(cwd.to_string());
-        let requested = RealBackend::blocking(move || {
-            std::fs::canonicalize(requested)
-                .map_err(|error| bad_request(format!("skills cwd is not accessible: {error}")))
-        })
-        .await?;
+        let requested = tokio::task::spawn_blocking(move || std::fs::canonicalize(requested))
+            .await
+            .map_err(|error| internal(format!("skills cwd task: {error}")))?
+            .map_err(|error| bad_request(format!("skills cwd is not accessible: {error}")))?;
         let mut allowed = false;
         for session in backend.state.sessions() {
             if !session.can_access(&context.identity.device) {
                 continue;
             }
+            // 会话工作区解析（DB 读）+ 规范化（FS）都是叶子：就地阻塞池。
             let service = backend.service.clone();
             let id = session.id.as_str().to_string();
-            let root = RealBackend::blocking(move || {
+            let root = tokio::task::spawn_blocking(move || {
                 super::workspace::effective_session_workspace(&service, &id).map_err(internal)
             })
-            .await?;
-            let root = RealBackend::blocking(move || {
-                std::fs::canonicalize(root)
-                    .map_err(|error| internal(format!("canonicalize session workspace: {error}")))
-            })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("session workspace task: {error}")))??;
+            let root = tokio::task::spawn_blocking(move || std::fs::canonicalize(root))
+                .await
+                .map_err(|error| internal(format!("workspace canonicalize task: {error}")))?
+                .map_err(|error| {
+                    internal(format!("canonicalize session workspace: {error}"))
+                })?;
             if super::workspace::path_is_within(&requested, &root) {
                 allowed = true;
                 break;
@@ -374,8 +390,16 @@ async fn skills_catalog(
             ));
         }
     }
+    // skills 扫描是磁盘叶子：就地阻塞池。
     let service = backend.service.clone();
-    let catalog = RealBackend::blocking(move || service.skills_catalog(cwd.as_deref())).await?;
+    let catalog = tokio::task::spawn_blocking(move || {
+        service
+            .skills_catalog(cwd.as_deref())
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| internal(format!("skills catalog task: {error}")))?
+    .map_err(internal)?;
     Ok(SessionResponse::Skills(catalog))
 }
 

@@ -27,7 +27,7 @@ use crate::session_meta::SessionMetadataPatch;
 impl QaqhService {
     /// 会话设置 patch（§8.1）：model_selection / mode / tools 一次提交；
     /// 落 meta 后定向 reload 目标会话，worker 下一轮应用。空 patch 拒绝。
-    pub fn patch_session_settings(
+    pub async fn patch_session_settings(
         &self,
         session_id: &str,
         patch: SessionSettingsPatch,
@@ -106,6 +106,7 @@ impl QaqhService {
             meta,
             expected_revision,
         )
+        .await
         .map_err(|error| match error {
             crate::session_meta::MetadataPatchError::NotFound { session_id } => {
                 QaqhError::not_found(format!("session {session_id} not found"))
@@ -122,10 +123,11 @@ impl QaqhService {
             }
         })?;
         // 定向重载（只影响目标会话）；worker 下一轮按 meta 的新选择装配请求。
-        self.root_directory().dispatch(
+        self.dispatch_session_command(
             session_id,
             crate::actors::InternalSessionCommand::ReloadConfig,
-        )?;
+        )
+        .await?;
         Ok(revision)
     }
 }

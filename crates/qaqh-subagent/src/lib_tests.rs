@@ -7,33 +7,36 @@ use super::*;
 /// 反证在 `src/host_isolation_tests.rs`）。
 struct StubHost;
 impl SubagentHost for StubHost {
-    fn spawn_subagent(
-        &self,
-        _request: SpawnSubagentRequest<'_>,
-    ) -> Result<SpawnedSubagent, String> {
-        Err("stub".to_string())
+    fn spawn_subagent<'a>(
+        &'a self,
+        _request: SpawnSubagentRequest<'a>,
+    ) -> HostFuture<'a, Result<SpawnedSubagent, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
-    fn list_agents(
-        &self,
-        _caller_session_id: &str,
-        _path_prefix: &str,
-    ) -> Result<Vec<ListedAgent>, String> {
-        Err("stub".to_string())
+    fn list_agents<'a>(
+        &'a self,
+        _caller_session_id: &'a str,
+        _path_prefix: &'a str,
+    ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
-    fn send_agent_message(
-        &self,
-        _request: SendAgentMessageRequest<'_>,
-    ) -> Result<SentAgentMessage, String> {
-        Err("stub".to_string())
+    fn send_agent_message<'a>(
+        &'a self,
+        _request: SendAgentMessageRequest<'a>,
+    ) -> HostFuture<'a, Result<SentAgentMessage, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
-    fn wait_agent(&self, _request: WaitAgentRequest<'_>) -> Result<WaitAgentOutcome, String> {
-        Err("stub".to_string())
+    fn wait_agent<'a>(
+        &'a self,
+        _request: WaitAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<WaitAgentOutcome, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
-    fn interrupt_agent(
-        &self,
-        _request: InterruptAgentRequest<'_>,
-    ) -> Result<InterruptedAgent, String> {
-        Err("stub".to_string())
+    fn interrupt_agent<'a>(
+        &'a self,
+        _request: InterruptAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
 }
 
@@ -243,8 +246,8 @@ fn typed_output_model_and_display_share_the_same_payload() {
     );
 }
 
-#[test]
-fn missing_task_keeps_the_legacy_error_code() {
+#[tokio::test]
+async fn missing_task_keeps_the_legacy_error_code() {
     let ctx = ToolCallContext {
         call_id: "call-subagent".to_string(),
         session_id: "parent-seed".to_string(),
@@ -273,6 +276,7 @@ fn missing_task_keeps_the_legacy_error_code() {
                 mode: None,
             },
         )
+        .await
         .expect_err("empty task must fail before host lookup");
     match error {
         ToolExecutionError::Recoverable(error) => {
@@ -451,66 +455,70 @@ impl DeliverySpyHost {
 }
 
 impl SubagentHost for DeliverySpyHost {
-    fn spawn_subagent(
-        &self,
-        request: SpawnSubagentRequest<'_>,
-    ) -> Result<SpawnedSubagent, String> {
-        let name = request.requested_name.to_string();
-        self.spawn_names
-            .lock()
-            .expect("spawn names")
-            .push(name.clone());
-        self.children
-            .lock()
-            .expect("children")
-            .push(Self::child_listing(
-                &format!("child-{name}"),
-                &format!("/root/{name}"),
-                Some("/root"),
-            ));
-        Ok(SpawnedSubagent {
-            session_id: format!("child-{name}"),
-            child_session_id: format!("child-{name}"),
-            parent_agent_path: "/root".to_string(),
-            child_agent_path: format!("/root/{name}"),
+    fn spawn_subagent<'a>(
+        &'a self,
+        request: SpawnSubagentRequest<'a>,
+    ) -> HostFuture<'a, Result<SpawnedSubagent, String>> {
+        Box::pin(async move {
+            let name = request.requested_name.to_string();
+            self.spawn_names
+                .lock()
+                .expect("spawn names")
+                .push(name.clone());
+            self.children
+                .lock()
+                .expect("children")
+                .push(Self::child_listing(
+                    &format!("child-{name}"),
+                    &format!("/root/{name}"),
+                    Some("/root"),
+                ));
+            Ok(SpawnedSubagent {
+                session_id: format!("child-{name}"),
+                child_session_id: format!("child-{name}"),
+                parent_agent_path: "/root".to_string(),
+                child_agent_path: format!("/root/{name}"),
+            })
         })
     }
 
-    fn list_agents(
-        &self,
-        _caller_session_id: &str,
-        _path_prefix: &str,
-    ) -> Result<Vec<ListedAgent>, String> {
-        Ok(self.children.lock().expect("children").clone())
+    fn list_agents<'a>(
+        &'a self,
+        _caller_session_id: &'a str,
+        _path_prefix: &'a str,
+    ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
+        Box::pin(async move { Ok(self.children.lock().expect("children").clone()) })
     }
 
-    fn send_agent_message(
-        &self,
-        request: SendAgentMessageRequest<'_>,
-    ) -> Result<SentAgentMessage, String> {
-        self.deliveries
-            .lock()
-            .expect("deliveries")
-            .push(request.delivery);
-        Ok(SentAgentMessage {
-            message_id: "msg-1".to_string(),
-            recipient: request.target.to_string(),
-            delivery: request.delivery,
+    fn send_agent_message<'a>(
+        &'a self,
+        request: SendAgentMessageRequest<'a>,
+    ) -> HostFuture<'a, Result<SentAgentMessage, String>> {
+        Box::pin(async move {
+            self.deliveries
+                .lock()
+                .expect("deliveries")
+                .push(request.delivery);
+            Ok(SentAgentMessage {
+                message_id: "msg-1".to_string(),
+                recipient: request.target.to_string(),
+                delivery: request.delivery,
+            })
         })
     }
 
-    fn wait_agent(
-        &self,
-        _request: WaitAgentRequest<'_>,
-    ) -> Result<WaitAgentOutcome, String> {
-        Err("stub".to_string())
+    fn wait_agent<'a>(
+        &'a self,
+        _request: WaitAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<WaitAgentOutcome, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
 
-    fn interrupt_agent(
-        &self,
-        _request: InterruptAgentRequest<'_>,
-    ) -> Result<InterruptedAgent, String> {
-        Err("stub".to_string())
+    fn interrupt_agent<'a>(
+        &'a self,
+        _request: InterruptAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
+        Box::pin(async move { Err("stub".to_string()) })
     }
 }
 
@@ -537,8 +545,8 @@ fn collab_ctx(session: &str) -> ToolCallContext {
 /// 把空闲队友的消息沉睡在队列里（reducer 只入队不发效果），必须再发一条
 /// 触发消息才醒——与 Team policy「让队友行动」直接矛盾。修复前本用例
 /// 必红（delivery == "queue"）。
-#[test]
-fn send_message_defaults_to_trigger_delivery() {
+#[tokio::test]
+async fn send_message_defaults_to_trigger_delivery() {
     let host = DeliverySpyHost::with_children(Vec::new());
     let tool = SendMessageTool { host: host.clone() };
     let output = tool
@@ -550,6 +558,7 @@ fn send_message_defaults_to_trigger_delivery() {
                 mode: None,
             },
         )
+        .await
         .expect("send");
     assert_eq!(output.delivery, "trigger");
     assert_eq!(
@@ -559,8 +568,8 @@ fn send_message_defaults_to_trigger_delivery() {
 }
 
 /// 修复 1a 不许矫枉过正：显式 queue 保留「投递但不唤醒」语义。
-#[test]
-fn send_message_explicit_queue_mode_is_preserved() {
+#[tokio::test]
+async fn send_message_explicit_queue_mode_is_preserved() {
     let host = DeliverySpyHost::with_children(Vec::new());
     let tool = SendMessageTool { host };
     let output = tool
@@ -572,6 +581,7 @@ fn send_message_explicit_queue_mode_is_preserved() {
                 mode: Some("queue".to_string()),
             },
         )
+        .await
         .expect("send");
     assert_eq!(output.delivery, "queue");
 }
@@ -579,8 +589,8 @@ fn send_message_explicit_queue_mode_is_preserved() {
 /// 反证（修复 5·2026-11-29）：省略 `agent_name` 连续两次 spawn，第二次
 /// 自动落到 sub_3（首用 sub_2）。旧实现固定回落 "sub"，第二次撞
 /// /root/sub 被 spawn 侧 Fail-Closed 拒绝，本用例修复前必红。
-#[test]
-fn default_spawn_name_skips_taken_siblings() {
+#[tokio::test]
+async fn default_spawn_name_skips_taken_siblings() {
     let host = DeliverySpyHost::with_children(vec![
         DeliverySpyHost::child_listing("root-1", "/root", None),
         DeliverySpyHost::child_listing("child-sub", "/root/sub", Some("/root")),
@@ -594,60 +604,77 @@ fn default_spawn_name_skips_taken_siblings() {
         context: None,
         mode: None,
     };
-    let first = tool.execute(&collab_ctx("root-1"), args()).expect("first spawn");
+    let first = tool
+        .execute(&collab_ctx("root-1"), args())
+        .await
+        .expect("first spawn");
     assert_eq!(first.name, "sub_2", "兄弟已占用 sub,默认名顺延");
-    let second = tool.execute(&collab_ctx("root-1"), args()).expect("second spawn");
+    let second = tool
+        .execute(&collab_ctx("root-1"), args())
+        .await
+        .expect("second spawn");
     assert_eq!(second.name, "sub_3", "连续无名 spawn 不得复用同名路径");
 }
 
 /// `/morpheus` 命名空间下省略 `agent_name` 时应回退查询 `/morpheus` 并正确顺延，
 /// 不因 `/root` 越界拒绝而退回重名 `"sub"`。
-#[test]
-fn default_spawn_name_falls_back_to_morpheus_namespace() {
+#[tokio::test]
+async fn default_spawn_name_falls_back_to_morpheus_namespace() {
     struct MorpheusHost {
         children: Vec<ListedAgent>,
     }
     impl SubagentHost for MorpheusHost {
-        fn spawn_subagent(
-            &self,
-            request: SpawnSubagentRequest<'_>,
-        ) -> Result<SpawnedSubagent, String> {
-            Ok(SpawnedSubagent {
-                session_id: format!("child-{}", request.requested_name),
-                child_session_id: format!("child-{}", request.requested_name),
-                parent_agent_path: "/morpheus".to_string(),
-                child_agent_path: format!("/morpheus/{}", request.requested_name),
+        fn spawn_subagent<'a>(
+            &'a self,
+            request: SpawnSubagentRequest<'a>,
+        ) -> HostFuture<'a, Result<SpawnedSubagent, String>> {
+            Box::pin(async move {
+                Ok(SpawnedSubagent {
+                    session_id: format!("child-{}", request.requested_name),
+                    child_session_id: format!("child-{}", request.requested_name),
+                    parent_agent_path: "/morpheus".to_string(),
+                    child_agent_path: format!("/morpheus/{}", request.requested_name),
+                })
             })
         }
-        fn list_agents(
-            &self,
-            _caller_session_id: &str,
-            path_prefix: &str,
-        ) -> Result<Vec<ListedAgent>, String> {
-            if path_prefix == "/root" {
-                return Err("path prefix /root crosses agent namespaces from /morpheus".to_string());
-            }
-            assert_eq!(path_prefix, "/morpheus");
-            Ok(self.children.clone())
-        }
-        fn send_agent_message(
-            &self,
-            request: SendAgentMessageRequest<'_>,
-        ) -> Result<SentAgentMessage, String> {
-            Ok(SentAgentMessage {
-                message_id: "msg-m1".to_string(),
-                recipient: request.target.to_string(),
-                delivery: request.delivery,
+        fn list_agents<'a>(
+            &'a self,
+            _caller_session_id: &'a str,
+            path_prefix: &'a str,
+        ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
+            Box::pin(async move {
+                if path_prefix == "/root" {
+                    return Err(
+                        "path prefix /root crosses agent namespaces from /morpheus".to_string()
+                    );
+                }
+                assert_eq!(path_prefix, "/morpheus");
+                Ok(self.children.clone())
             })
         }
-        fn wait_agent(&self, _: WaitAgentRequest<'_>) -> Result<WaitAgentOutcome, String> {
-            Err("stub".to_string())
+        fn send_agent_message<'a>(
+            &'a self,
+            request: SendAgentMessageRequest<'a>,
+        ) -> HostFuture<'a, Result<SentAgentMessage, String>> {
+            Box::pin(async move {
+                Ok(SentAgentMessage {
+                    message_id: "msg-m1".to_string(),
+                    recipient: request.target.to_string(),
+                    delivery: request.delivery,
+                })
+            })
         }
-        fn interrupt_agent(
-            &self,
-            _: InterruptAgentRequest<'_>,
-        ) -> Result<InterruptedAgent, String> {
-            Err("stub".to_string())
+        fn wait_agent<'a>(
+            &'a self,
+            _: WaitAgentRequest<'a>,
+        ) -> HostFuture<'a, Result<WaitAgentOutcome, String>> {
+            Box::pin(async move { Err("stub".to_string()) })
+        }
+        fn interrupt_agent<'a>(
+            &'a self,
+            _: InterruptAgentRequest<'a>,
+        ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
+            Box::pin(async move { Err("stub".to_string()) })
         }
     }
 
@@ -668,13 +695,14 @@ fn default_spawn_name_falls_back_to_morpheus_namespace() {
                 mode: None,
             },
         )
+        .await
         .expect("spawn in morpheus");
     assert_eq!(out.name, "sub_2");
 }
 
 /// 显式名字原样透传，不做去重——显式重名就是错误（spawn 侧拒绝）。
-#[test]
-fn explicit_spawn_name_passes_through_untouched() {
+#[tokio::test]
+async fn explicit_spawn_name_passes_through_untouched() {
     let host = DeliverySpyHost::with_children(vec![
         DeliverySpyHost::child_listing("root-1", "/root", None),
         DeliverySpyHost::child_listing("child-sub", "/root/sub", Some("/root")),
@@ -690,6 +718,7 @@ fn explicit_spawn_name_passes_through_untouched() {
                 mode: None,
             },
         )
+        .await
         .expect("spawn");
     assert_eq!(output.name, "worker");
 }

@@ -44,21 +44,20 @@ pub(super) async fn create(
     if tool_mode != Some(ToolMode::Custom) && custom_tools.is_some() {
         return Err(bad_request("custom_tools 仅在 Custom 工具模式下有效"));
     }
-    let service = backend.service.clone();
-    let created = RealBackend::blocking(move || {
-        service
-            .create_session_command(
-                cwd,
-                title,
-                model_selection.map(model_selection_stored),
-                tool_mode.map(runtime_mode),
-                custom_tools,
-                handoff_from.map(|id| id.as_str().to_string()),
-            )
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    let id = created;
+    // v4.12 P6-3：`create_session_command` 是原生 async（内部已把目录读与
+    // 业务行写落到阻塞池），这里直接 await。
+    let id = backend
+        .service
+        .create_session_command(
+            cwd,
+            title,
+            model_selection.map(model_selection_stored),
+            tool_mode.map(runtime_mode),
+            custom_tools,
+            handoff_from.map(|id| id.as_str().to_string()),
+        )
+        .await
+        .map_err(|error| internal(error.to_string()))?;
     let runtime = backend.state.register_session(
         id.clone(),
         &format!("os:{}", backend.state.identity.os_user()),
@@ -106,7 +105,8 @@ pub(super) async fn list(
     include_archived: bool,
 ) -> Result<SessionResponse, RpcError> {
     let service = backend.service.clone();
-    let (sessions, mut extras) = RealBackend::blocking(move || {
+    // 纯 SQLite 叶子读（行快照 + 补充列）：就地阻塞池，不压 async worker。
+    let (sessions, mut extras) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(include_archived)
             .map_err(|error| error.to_string())?;
@@ -117,7 +117,9 @@ pub(super) async fn list(
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((sessions, extras))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("session list task: {error}")))?
+    .map_err(internal)?;
     let mut visible = Vec::new();
     for entry in sessions {
         let id = SessionId::new(entry.meta.session_id.clone())
@@ -139,7 +141,8 @@ pub(super) async fn summary(
 ) -> Result<SessionSummary, RpcError> {
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
-    let (sessions, row) = RealBackend::blocking(move || {
+    // 纯 SQLite 叶子读（行快照 + 单行）：就地阻塞池。
+    let (sessions, row) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(true)
             .map_err(|error| error.to_string())?;
@@ -150,7 +153,9 @@ pub(super) async fn summary(
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((sessions, row))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("session summary task: {error}")))?
+    .map_err(internal)?;
     let entry = sessions
         .into_iter()
         .find(|entry| entry.meta.session_id == id.as_str())
@@ -169,13 +174,11 @@ pub(super) async fn patch_settings(
     patch: SessionSettingsPatch,
     expected_revision: u64,
 ) -> Result<(), RpcError> {
-    let (service, id) = (backend.service.clone(), runtime.id.as_str().to_string());
-    RealBackend::blocking(move || {
-        service
-            .patch_session_settings(&id, patch, expected_revision)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
+    backend
+        .service
+        .patch_session_settings(runtime.id.as_str(), patch, expected_revision)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
     runtime.emit(qaqh_ringing_v3::SessionEvent::CatalogChanged {
         session_id: runtime.id.clone(),
     });
@@ -191,7 +194,8 @@ pub(super) async fn respond_interaction(
     let service = backend.service.clone();
     let raw = session_id.as_str().to_string();
     let wanted = interaction_id.as_str().to_string();
-    let interaction = RealBackend::blocking(move || {
+    // 纯 SQLite 叶子读（待处置交互行）：就地阻塞池。
+    let interaction = tokio::task::spawn_blocking(move || {
         let interactions = service
             .owners()
             .db()
@@ -202,7 +206,9 @@ pub(super) async fn respond_interaction(
             .find(|row| row.interaction_id == wanted)
             .ok_or_else(|| format!("interaction not found: {wanted}"))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("interaction lookup task: {error}")))?
+    .map_err(internal)?;
     let call_id = interaction.call_id.clone();
     let command = match (interaction.kind.as_str(), resolution) {
         ("permission", CommandInteractionResolution::Approve { scope }) => {
@@ -241,22 +247,21 @@ pub(super) async fn stop_exec(
     id: &ExecSessionId,
     reason: qaqh_core_vocab::ExecStopReason,
 ) -> Result<CommandResponse, RpcError> {
-    let service = backend.service.clone();
-    let raw = id.as_str().to_string();
-    let owner = RealBackend::blocking(move || {
-        service.exec_session_owner(&qaqh_types::ExecSessionId::new(raw))
-    })
-    .await?
-    .ok_or_else(|| crate::v3_server::error::not_found(format!("执行会话 `{id}` 不存在")))?;
+    let owner = backend
+        .service
+        .exec_session_owner(&qaqh_types::ExecSessionId::new(id.as_str().to_string()))
+        .map_err(|error| internal(error.to_string()))?
+        .ok_or_else(|| crate::v3_server::error::not_found(format!("执行会话 `{id}` 不存在")))?;
     let session_id = SessionId::new(owner).map_err(|error| internal(error.to_string()))?;
     backend.session_for(context, &session_id).await?;
-    let (service, owner, id) = (
-        backend.service.clone(),
-        session_id.as_str().to_string(),
-        qaqh_types::ExecSessionId::new(id.as_str()),
-    );
-    RealBackend::blocking(move || service.stop_exec_session(&owner, &id, reason).map(|_| ()))
-        .await?;
+    backend
+        .service
+        .stop_exec_session(
+            session_id.as_str(),
+            &qaqh_types::ExecSessionId::new(id.as_str()),
+            reason,
+        )
+        .map_err(|error| internal(error.to_string()))?;
     Ok(CommandResponse::CancelAccepted)
 }
 
@@ -266,12 +271,8 @@ pub(super) async fn dispatch(
     session_id: &SessionId,
     command: InternalSessionCommand,
 ) -> Result<(), RpcError> {
-    let service = service.clone();
-    let id = session_id.as_str().to_string();
-    RealBackend::blocking(move || {
-        service
-            .dispatch_session_command(&id, command)
-            .map_err(|error| error.to_string())
-    })
-    .await
+    service
+        .dispatch_session_command(session_id.as_str(), command)
+        .await
+        .map_err(|error| internal(error.to_string()))
 }

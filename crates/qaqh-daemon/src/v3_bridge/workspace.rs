@@ -8,6 +8,7 @@ use qaqh_runtime::QaqhService;
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
+use super::internal;
 use super::{CallContext, RealBackend};
 
 /// Handle one Workspace RPC.
@@ -20,7 +21,8 @@ pub(super) async fn handle(
         WorkspaceRequest::List => {
             context.identity.require_owner("Workspace::List")?;
             let service = backend.service.clone();
-            let entries = RealBackend::blocking(move || {
+            // 纯 SQLite 叶子（工作区清单）：就地阻塞池。
+            let entries = tokio::task::spawn_blocking(move || {
                 service
                     .owners()
                     .db()
@@ -30,7 +32,8 @@ pub(super) async fn handle(
                     .map(map_entry)
                     .collect::<Result<Vec<_>, _>>()
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("workspace list task: {error}")))??;
             Ok(WorkspaceResponse::List(entries))
         }
         WorkspaceRequest::Create { path } => {
@@ -40,14 +43,15 @@ pub(super) async fn handle(
                 return Err(bad_request("workspace path must not be empty"));
             }
             let service = backend.service.clone();
-            let created = RealBackend::blocking(move || {
+            let created = tokio::task::spawn_blocking(move || {
                 service
                     .owners()
                     .db()
                     .write_blocking(move |conn| workspace::create(conn, &path))
                     .map_err(map_db_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("workspace create task: {error}")))??;
             Ok(WorkspaceResponse::Created(map_entry(created.entry(false))?))
         }
         WorkspaceRequest::Rename {
@@ -61,7 +65,7 @@ pub(super) async fn handle(
             }
             let workspace_id = workspace_id.as_str().to_string();
             let service = backend.service.clone();
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 service
                     .owners()
                     .db()
@@ -69,14 +73,15 @@ pub(super) async fn handle(
                     .map(|_| ())
                     .map_err(map_db_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("workspace rename task: {error}")))??;
             Ok(WorkspaceResponse::Ack)
         }
         WorkspaceRequest::Delete { workspace_id } => {
             context.identity.require_owner("Workspace::Delete")?;
             let workspace_id = workspace_id.as_str().to_string();
             let service = backend.service.clone();
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 service
                     .owners()
                     .db()
@@ -84,7 +89,8 @@ pub(super) async fn handle(
                     .map(|_| ())
                     .map_err(map_db_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("workspace delete task: {error}")))??;
             Ok(WorkspaceResponse::Ack)
         }
         WorkspaceRequest::MoveSession {
@@ -96,7 +102,7 @@ pub(super) async fn handle(
             let session_id = session_id.as_str().to_string();
             let workspace_id = workspace_id.as_str().to_string();
             let service = backend.service.clone();
-            RealBackend::blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 service
                     .owners()
                     .db()
@@ -111,7 +117,8 @@ pub(super) async fn handle(
                     .map(|_| ())
                     .map_err(map_db_error)
             })
-            .await?;
+            .await
+            .map_err(|error| internal(format!("workspace move-session task: {error}")))??;
             Ok(WorkspaceResponse::Ack)
         }
     }

@@ -68,10 +68,10 @@ impl StreamFacade for RealBackend {
             return;
         }
         let owner = identity.device_id.clone();
-        let service = self.service.clone();
-        let id = shell_id.clone();
-        let attached =
-            RealBackend::blocking(move || service.shell_attach(&owner, &id, from_offset)).await;
+        let attached = self
+            .service
+            .shell_attach(&owner, &shell_id, from_offset)
+            .await;
         let Ok(attached) = attached else {
             return;
         };

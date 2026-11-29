@@ -22,6 +22,12 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// 宿主端口回执的异步形态（v4.12 P6-3）：实现侧要跨树 Actor 消息通道完成
+/// 投递，同步阻塞桥会钉死 Tokio worker——端口因此是异步的，调用方（工具
+/// 执行面）本来就在 async 上下文里。
+pub type HostFuture<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// inter-agent 投递方式（ADR-0014：queue 在回合边界合流；trigger/interrupt
 /// 开新/打断当前回合；steer/interject 并入运行中回合）。
 ///
@@ -153,7 +159,9 @@ pub struct WaitAgentRequest<'a> {
     pub timeout: Duration,
     /// Cooperative cancellation probe. The host polls this between reads so a
     /// cancelled turn does not remain blocked until the wait deadline.
-    pub should_cancel: &'a dyn Fn() -> bool,
+    /// `Sync` 是异步端口的硬要求：请求要跨 `.await` 存活（`HostFuture`
+    /// 必须 `Send`，v4.12 P6-3）。
+    pub should_cancel: &'a (dyn Fn() -> bool + Sync),
     /// Session ids (primary) or paths of the colleagues to wait on.
     ///
     /// Required: the wait ends once every target's canonical session run state
@@ -401,37 +409,43 @@ pub trait SubagentHost: Send + Sync {
     /// 与 daemon `subagent.spawn` action 等价：继承 workspace（写入
     /// SessionMeta.cwd）、应用 subagent 工具白名单。返回生成的 seed 与
     /// canonical path；本方法不发送任务。
-    fn spawn_subagent(&self, request: SpawnSubagentRequest<'_>) -> Result<SpawnedSubagent, String>;
+    fn spawn_subagent<'a>(
+        &'a self,
+        request: SpawnSubagentRequest<'a>,
+    ) -> HostFuture<'a, Result<SpawnedSubagent, String>>;
 
     /// List logical agents at or below `path_prefix` in the caller's root tree.
     ///
     /// Relative prefixes resolve below the caller's `AgentPath`; absolute
     /// prefixes may select any path in the same root tree. Listing never
     /// starts or reloads an agent.
-    fn list_agents(
-        &self,
-        caller_session_id: &str,
-        path_prefix: &str,
-    ) -> Result<Vec<ListedAgent>, String>;
+    fn list_agents<'a>(
+        &'a self,
+        caller_session_id: &'a str,
+        path_prefix: &'a str,
+    ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>>;
 
     /// Deliver a canonical inter-agent message to a loaded target agent.
-    fn send_agent_message(
-        &self,
-        request: SendAgentMessageRequest<'_>,
-    ) -> Result<SentAgentMessage, String>;
+    fn send_agent_message<'a>(
+        &'a self,
+        request: SendAgentMessageRequest<'a>,
+    ) -> HostFuture<'a, Result<SentAgentMessage, String>>;
 
     /// Wait until every target colleague's session run state settles.
     ///
     /// ADR-0033：单语义——targets 必填；返回只报 Settled/TimedOut/Cancelled，
     /// 各目标的状态与终态摘要由工具层快照回读。
-    fn wait_agent(&self, request: WaitAgentRequest<'_>) -> Result<WaitAgentOutcome, String>;
+    fn wait_agent<'a>(
+        &'a self,
+        request: WaitAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<WaitAgentOutcome, String>>;
 
     /// Interrupt the target agent's current turn without unloading or deleting
     /// its logical identity. Root and self interrupts are rejected.
-    fn interrupt_agent(
-        &self,
-        request: InterruptAgentRequest<'_>,
-    ) -> Result<InterruptedAgent, String>;
+    fn interrupt_agent<'a>(
+        &'a self,
+        request: InterruptAgentRequest<'a>,
+    ) -> HostFuture<'a, Result<InterruptedAgent, String>>;
 }
 
 // v4.5 P2-1b：原 `static HOST / static TASK_HOST`（OnceLock 动态宿主槽）

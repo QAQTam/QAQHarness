@@ -54,22 +54,13 @@ pub(crate) fn schedule_after_terminal_with_delay(
     let sealed = session_id.to_string();
     Some(tokio::spawn(async move {
         tokio::time::sleep(delay).await;
-        // `fork_handoff_successor` 内部 `ensure_loaded` / `send_ringing` 走
-        // `RootHandle::request` → `block_on_host` 同步桥，必须切入阻塞池；
-        // 直接在 Tokio worker 上调用会当场 panic，留下无交接文档的空后继行。
-        let sealed_for_task = sealed.clone();
-        match tokio::task::spawn_blocking(move || {
-            directory.fork_handoff_successor(&sealed_for_task)
-        })
-        .await
-        {
-            Ok(Ok(Some(successor))) => log::info!("[handoff-fork] {sealed} → {successor}"),
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                log::warn!("[handoff-fork] fork for {sealed} failed (sweep will retry): {error}")
-            }
+        // v4.12 P6-3：fork 本体（ensure_loaded / SendRinging）已是原生 async，
+        // 直接 await——不再借阻塞池绕同步桥。
+        match directory.fork_handoff_successor(&sealed).await {
+            Ok(Some(successor)) => log::info!("[handoff-fork] {sealed} → {successor}"),
+            Ok(None) => {}
             Err(error) => {
-                log::error!("[handoff-fork] fork task for {sealed} aborted: {error}")
+                log::warn!("[handoff-fork] fork for {sealed} failed (sweep will retry): {error}")
             }
         }
     }))

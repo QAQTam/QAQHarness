@@ -77,9 +77,10 @@ fn check_revision(store: &ProfilesStore, expected: Option<u64>) -> QaqhResult<()
 
 /// 目录变更后的统一收口：Config 单写口重载（内部重新装载 providers.toml →
 /// `profiles_catalog`/`default_model_selection`），并广播所有 worker 重读。
-pub(crate) fn refresh_config(service: &QaqhService, revision: u64) -> QaqhResult<()> {
+pub(crate) async fn refresh_config(service: &QaqhService, revision: u64) -> QaqhResult<()> {
     service
         .update_config_and_reload(|_cfg| Ok(()))
+        .await
         .map_err(QaqhError::message)?;
     log::info!("[providers] catalog updated, revision={revision}");
     Ok(())
@@ -88,7 +89,7 @@ pub(crate) fn refresh_config(service: &QaqhService, revision: u64) -> QaqhResult
 impl QaqhService {
     /// 会话实时工具目录：模型能力从权威 provider 目录解析，工具视图来自
     /// 该会话自己的 `WorkspaceToolPort`，不重建第二份注册表。
-    pub fn session_tool_catalog(
+    pub async fn session_tool_catalog(
         &self,
         session_id: &str,
     ) -> QaqhResult<qaqh_core_vocab::ToolCatalog> {
@@ -107,7 +108,7 @@ impl QaqhService {
             "custom" => qaqh_core_vocab::ToolMode::Custom,
             _ => qaqh_core_vocab::ToolMode::Standard,
         };
-        self.resume_session(session_id)?;
+        self.resume_session(session_id).await?;
         // v4.10 P5-3：工具目录从目标树访客读（树锁内纯内存）。
         self.root_directory()
             .with_tree_read(session_id, |registry| {
@@ -131,7 +132,7 @@ impl QaqhService {
     }
 
     /// 新增或整体替换一个 Provider，目录 revision 由调用方携带。
-    pub fn provider_upsert(
+    pub async fn provider_upsert(
         &self,
         id: &str,
         dto: &ProviderUpsertDto,
@@ -197,12 +198,12 @@ impl QaqhService {
             .upsert_provider(id.to_string(), def)
             .map_err(QaqhError::message)?;
         let revision = store.document().revision;
-        refresh_config(self, revision)?;
+        refresh_config(self, revision).await?;
         Ok(json!({ "revision": revision }))
     }
 
     /// 删除 Provider（目录守卫：被 profile 或 default_model_selection 引用时拒绝）。
-    pub fn provider_delete(&self, id: &str, expected_revision: Option<u64>) -> QaqhResult<Value> {
+    pub async fn provider_delete(&self, id: &str, expected_revision: Option<u64>) -> QaqhResult<Value> {
         validate_provider_id(id)?;
         let mut store = load_catalog()?;
         check_revision(&store, expected_revision)?;
@@ -214,12 +215,12 @@ impl QaqhService {
             log::warn!("[providers] secret cleanup for provider {id:?} skipped: {error}");
         }
         let revision = store.document().revision;
-        refresh_config(self, revision)?;
+        refresh_config(self, revision).await?;
         Ok(json!({ "revision": revision }))
     }
 
     /// 新增/替换一个模型定义（挂在指定 Provider 下）。
-    pub fn provider_model_upsert(
+    pub async fn provider_model_upsert(
         &self,
         provider_id: &str,
         model_id: &str,
@@ -242,12 +243,12 @@ impl QaqhService {
             .upsert_model(provider_id, model_id, model)
             .map_err(QaqhError::message)?;
         let revision = store.document().revision;
-        refresh_config(self, revision)?;
+        refresh_config(self, revision).await?;
         Ok(json!({ "revision": revision }))
     }
 
     /// 删除模型定义（被 profile/default_model_selection 引用时目录守卫拒绝）。
-    pub fn provider_model_delete(
+    pub async fn provider_model_delete(
         &self,
         provider_id: &str,
         model_id: &str,
@@ -259,13 +260,13 @@ impl QaqhService {
             .delete_model(provider_id, model_id)
             .map_err(QaqhError::message)?;
         let revision = store.document().revision;
-        refresh_config(self, revision)?;
+        refresh_config(self, revision).await?;
         Ok(json!({ "revision": revision }))
     }
 
     /// 设置全局默认模型选择。落盘前先做一次权威解析（fail-fast：不存在的
     /// provider/model、禁用模型、非法档位在提交侧即拒绝，不留脏默认值）。
-    pub fn set_default_model_selection(
+    pub async fn set_default_model_selection(
         &self,
         expected_revision: Option<u64>,
         selection: ModelSelection,
@@ -278,7 +279,7 @@ impl QaqhService {
             .set_default_model_selection(selection)
             .map_err(QaqhError::message)?;
         let revision = store.document().revision;
-        refresh_config(self, revision)?;
+        refresh_config(self, revision).await?;
         Ok(json!({ "revision": revision }))
     }
 }

@@ -315,8 +315,8 @@ mod tests {
     }
 
     /// park/unpark 版一次性执行器：给 [`CancellationToken::cancelled`] 一个
-    /// waker，让当前线程只被「取消」唤醒。不引 tokio 依赖（本 crate 的 runtime
-    /// 依赖只有 async_rt 的 rt 面），也不睡轮询。
+    /// waker，让当前线程只被「取消」唤醒。不借 tokio 执行器（`async_rt` 已在
+    /// v4.12 P6-3 物理拆除），也不睡轮询。
     struct ParkWaker(std::thread::Thread);
 
     impl std::task::Wake for ParkWaker {

@@ -427,6 +427,8 @@ mod messaging;
 mod queries;
 pub(crate) mod spawn;
 
+pub(crate) use messaging::map_truncate_error;
+
 impl AgentInstance {
     fn shutdown(self) {
         self.loop_.abandon();

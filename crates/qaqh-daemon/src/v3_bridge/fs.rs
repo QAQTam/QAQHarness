@@ -13,6 +13,7 @@ use bytes::Bytes;
 use qaqh_ringing_v3::{ErrorCode, FsEntry, FsKind, FsRequest, FsResponse, RpcError};
 
 use super::bad_request;
+use super::internal;
 use super::{CallContext, RealBackend};
 
 /// Handle one Fs RPC.
@@ -24,16 +25,20 @@ pub(super) async fn handle(
     match request {
         FsRequest::Stat { session_id, path } => {
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
-            RealBackend::blocking(move || {
+            // 纯 FS 叶子（stat）：就地阻塞池。
+            tokio::task::spawn_blocking(move || {
                 let metadata = fs::symlink_metadata(&safe.joined)
                     .map_err(|error| map_io("stat", &path, error))?;
                 Ok::<_, RpcError>(FsResponse::Stat(entry_from_metadata(&safe, metadata)?))
             })
             .await
+            .map_err(|error| internal(format!("fs stat task: {error}")))?
         }
         FsRequest::List { session_id, path } => {
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
-            RealBackend::blocking(move || list_entries(&safe, &path).map(FsResponse::Entries)).await
+            tokio::task::spawn_blocking(move || list_entries(&safe, &path).map(FsResponse::Entries))
+                .await
+                .map_err(|error| internal(format!("fs list task: {error}")))?
         }
         FsRequest::ReadRange {
             session_id,
@@ -48,7 +53,8 @@ pub(super) async fn handle(
                 )));
             }
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
-            RealBackend::blocking(move || {
+            // 纯 FS 叶子（区间读）：就地阻塞池。
+            tokio::task::spawn_blocking(move || {
                 let mut file =
                     fs::File::open(&safe.resolved).map_err(|error| map_io("read", &path, error))?;
                 let metadata = file
@@ -75,6 +81,7 @@ pub(super) async fn handle(
                 })
             })
             .await
+            .map_err(|error| internal(format!("fs read task: {error}")))?
         }
         FsRequest::Write {
             session_id,
@@ -84,7 +91,9 @@ pub(super) async fn handle(
             context.identity.require_owner("Fs::Write")?;
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
             let written =
-                RealBackend::blocking(move || atomic_write(&safe, bytes.as_ref())).await?;
+                tokio::task::spawn_blocking(move || atomic_write(&safe, bytes.as_ref()))
+                    .await
+                    .map_err(|error| internal(format!("fs write task: {error}")))??;
             Ok(FsResponse::Written {
                 bytes_written: written,
             })
@@ -142,12 +151,16 @@ async fn resolve_request_path(
     backend.session_for(context, session_id).await?;
     let service = backend.service.clone();
     let session = session_id.as_str().to_string();
-    let root = RealBackend::blocking(move || {
+    // 会话工作区解析（DB 读）+ 路径规范化（FS）都是叶子：就地阻塞池。
+    let root = tokio::task::spawn_blocking(move || {
         super::workspace::effective_session_workspace(&service, &session).map_err(bad_request)
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("fs workspace task: {error}")))??;
     let path = path.to_string();
-    RealBackend::blocking(move || resolve_session_path(&root, &path)).await
+    tokio::task::spawn_blocking(move || resolve_session_path(&root, &path))
+        .await
+        .map_err(|error| internal(format!("fs path task: {error}")))?
 }
 
 fn resolve_session_path(root: &Path, raw: &str) -> Result<SafePath, RpcError> {

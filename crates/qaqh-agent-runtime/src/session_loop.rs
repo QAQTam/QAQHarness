@@ -430,13 +430,11 @@ impl SessionLoop {
     /// 「每回合最多一次」的节流缓存,留着会指向一条已不存在的回合;`last_context`
     /// 是上一次 provider 反馈的占用,历史变短后它高估上下文,宁可等下次反馈重算,
     /// 也不拿旧值去算 handoff 压力。
-    pub fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
-        // `truncate_from_turn` 改 async(P1-2/L-03)。调用链
-        // `命令层(Route::Engine) → 内部命令投递 → 目标树 RootActor
-        // （树内串行）→ 本函数` 整段在阻塞池
-        // 上且跨不过 await,故走项目唯一的同步→异步桥;在 worker 上误用会当场
-        // panic,不会像旧实现那样静默把 worker 钉在 `rx.recv()` + fsync 上。
-        qaqh_workspace::async_rt::block_on_host(self.owner.truncate_from_turn(turn_id))?;
+    pub async fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
+        // v4.12 P6-3：`truncate_from_turn` 是 owner 泵上的异步写。调用链
+        // `命令层 → 目标树 RootActor → 本函数` 现在全程在宿主 runtime 上，
+        // 树锁在进入本函数前已释放，直接 await（同步→异步桥已物理拆除）。
+        self.owner.truncate_from_turn(turn_id).await?;
         self.sm
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

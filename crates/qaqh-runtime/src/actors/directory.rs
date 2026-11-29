@@ -133,7 +133,7 @@ impl RootDirectory {
             .set_terminal_router(Some(router));
         roots.insert(root_id, handle.clone());
         drop(roots);
-        qaqh_workspace::async_rt::runtime_handle().spawn(root_actor::run(
+        tokio::runtime::Handle::current().spawn(root_actor::run(
             handle.clone(),
             Arc::clone(&registry),
             rx,
@@ -226,7 +226,7 @@ impl RootDirectory {
     /// 内部会话命令投递。冷会话/未知会话的判定与旧中央注册表逐字同序：
     /// SendInput/Truncate 冷会话先装载；ReloadConfig/CancelTurn 未装载恒 Ok；
     /// 其余未装载 not_found（未知会话不建树，防垃圾 id 泄漏）。
-    pub(crate) fn dispatch(
+    pub(crate) async fn dispatch(
         self: &Arc<Self>,
         session_id: &str,
         command: InternalSessionCommand,
@@ -258,18 +258,20 @@ impl RootDirectory {
         }
         self.ensure_tree(&root)?
             .dispatch(session_id, command)
+            .await
     }
 
     /// 会话装载（resume / fork 后继 / goal 链头）。
-    pub(crate) fn ensure_loaded(self: &Arc<Self>, session_id: &str) -> Result<(), String> {
+    pub(crate) async fn ensure_loaded(self: &Arc<Self>, session_id: &str) -> Result<(), String> {
         let root = self.root_of(session_id)?;
         self.ensure_tree(&root)
             .map_err(|error| error.to_string())?
             .ensure_loaded(session_id)
+            .await
     }
 
     /// 子代理 spawn（身份分配在目标树 Actor 内，与旧 host_impl 同序）。
-    pub(crate) fn spawn_subagent(
+    pub(crate) async fn spawn_subagent(
         self: &Arc<Self>,
         parent_session_id: &str,
         requested_name: &str,
@@ -279,37 +281,39 @@ impl RootDirectory {
         fork: bool,
     ) -> QaqhResult<crate::registry::SpawnedSubagentInfo> {
         let root = self.root_of(parent_session_id)?;
-        self.ensure_tree(&root)?.spawn_subagent(SubagentSpawnRequest {
-            parent_session_id: parent_session_id.to_string(),
-            requested_name: requested_name.to_string(),
-            tools: tools.to_vec(),
-            selection: selection.cloned(),
-            workspace: workspace
-                .filter(|workspace| !workspace.is_empty() && *workspace != ".")
-                .map(str::to_string),
-            ephemeral: false,
-            fork,
-        })
+        self.ensure_tree(&root)?
+            .spawn_subagent(SubagentSpawnRequest {
+                parent_session_id: parent_session_id.to_string(),
+                requested_name: requested_name.to_string(),
+                tools: tools.to_vec(),
+                selection: selection.cloned(),
+                workspace: workspace
+                    .filter(|workspace| !workspace.is_empty() && *workspace != ".")
+                    .map(str::to_string),
+                ephemeral: false,
+                fork,
+            })
+            .await
     }
 
     /// 卸载以 `root_session_id` 为根的整棵树（P5-3 冻结 `UnloadSessionTree`
     /// 的目录入口；P5-4 暂停-恢复/会话外投影接线时消费，本切片暂无调用方）。
     #[allow(dead_code)]
-    pub(crate) fn unload_tree_of(self: &Arc<Self>, root_session_id: &str) -> QaqhResult<()> {
+    pub(crate) async fn unload_tree_of(self: &Arc<Self>, root_session_id: &str) -> QaqhResult<()> {
         let root = self.root_of(root_session_id)?;
-        self.ensure_tree(&root)?.unload_tree();
+        self.ensure_tree(&root)?.unload_tree().await;
         Ok(())
     }
 
     /// 广播一次配置重载给全部已加载会话（不触发 spawn）。
-    pub(crate) fn broadcast_reload_config(self: &Arc<Self>) -> Vec<String> {
+    pub(crate) async fn broadcast_reload_config(self: &Arc<Self>) -> Vec<String> {
         let mut failed = Vec::new();
         for (handle, _) in self.all_trees() {
             for session_id in handle.loaded_sessions() {
-                if let Err(error) = self.dispatch(
-                    &session_id,
-                    InternalSessionCommand::ReloadConfig,
-                ) {
+                if let Err(error) = self
+                    .dispatch(&session_id, InternalSessionCommand::ReloadConfig)
+                    .await
+                {
                     failed.push(format!("{session_id}: {error}"));
                 }
             }

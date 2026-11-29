@@ -86,25 +86,30 @@ fn probe_session_activity(service: &QaqhService) -> Duration {
     started.elapsed()
 }
 
-fn probe_dispatch_cancel(service: &QaqhService, session_id: &str) -> Duration {
+async fn probe_dispatch_cancel(service: &QaqhService, session_id: &str) -> Duration {
     let started = Instant::now();
-    let outcome: Result<(), QaqhError> = service.dispatch_session_command(
-        session_id,
-        qaqh_runtime::actors::InternalSessionCommand::CancelTurn { turn_id: None },
-    );
+    let outcome: Result<(), QaqhError> = service
+        .dispatch_session_command(
+            session_id,
+            qaqh_runtime::actors::InternalSessionCommand::CancelTurn { turn_id: None },
+        )
+        .await;
     outcome.expect("session cancel probe");
     started.elapsed()
 }
 
-#[test]
-fn cross_root_isolation_root_a_blocking_never_stalls_root_b() {
+/// v4.12 P6-3：装载/投递已原生异步，本用例随之进 Tokio（多线程 flavor：
+/// 树锁被测试体持有时，阻塞池里的 Actor 处理器占住一条 blocking 线程，
+/// Root B 的探针仍需在 worker 上跑完 < 20ms）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_root_isolation_root_a_blocking_never_stalls_root_b() {
     let service = service();
     seed_session(service, "ses-isolation-root-a");
     seed_session(service, "ses-isolation-root-b");
 
     // 两棵树都在册（resume 失败无妨：树 + Actor 已建，spawn 败在缺模型配置）。
-    let _ = service.resume_session("ses-isolation-root-a");
-    let _ = service.resume_session("ses-isolation-root-b");
+    let _ = service.resume_session("ses-isolation-root-a").await;
+    let _ = service.resume_session("ses-isolation-root-b").await;
     let tree_a = service
         .root_directory()
         .tree_registry("ses-isolation-root-a")
@@ -116,18 +121,19 @@ fn cross_root_isolation_root_a_blocking_never_stalls_root_b() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let service_for_block = service.clone();
-    let ensure_handle = std::thread::spawn(move || {
-        service_for_block.resume_session("ses-isolation-root-a")
-    });
-    std::thread::sleep(Duration::from_millis(50));
+    let ensure_handle =
+        tokio::spawn(async move { service_for_block.resume_session("ses-isolation-root-a").await });
+    // spec §4.1 的停摆窗口：树锁至少被测试体持有 HOLD_MS，EnsureLoaded 处理器
+    // 全程卡在阻塞池上（Root A Actor 停摆），探针必须在这段窗口内跑完。
+    tokio::time::sleep(Duration::from_millis(HOLD_MS)).await;
 
     // 期间打 Root B 的三个探针。
     let list_elapsed = probe_session_list(service);
     let activity_elapsed = probe_session_activity(service);
-    let cancel_elapsed = probe_dispatch_cancel(service, "ses-isolation-root-b");
+    let cancel_elapsed = probe_dispatch_cancel(service, "ses-isolation-root-b").await;
 
     drop(blocked);
-    let _ = ensure_handle.join().expect("blocked ensure must finish");
+    let _ = ensure_handle.await.expect("blocked ensure must finish");
 
     assert!(
         list_elapsed < Duration::from_millis(PROBE_MAX_MS),
@@ -145,7 +151,7 @@ fn cross_root_isolation_root_a_blocking_never_stalls_root_b() {
     // 反证装置失效闸：确认 Root A 的装载确实因缺模型配置而失败——
     // 断言只关心「返回了错误」而非「装载成功」（树锁持有路径存在性由
     // 上方 <20ms 探针断言独立证明）。
-    let blocked_outcome = service.resume_session("ses-isolation-root-a");
+    let blocked_outcome = service.resume_session("ses-isolation-root-a").await;
     assert!(
         blocked_outcome.is_err(),
         "反证装置失效：Root A 装载应当因缺模型配置而失败（树锁持有路径未被触发）"

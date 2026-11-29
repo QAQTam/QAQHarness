@@ -16,36 +16,36 @@ use qaqh_workspace::registration::build_tool_manager;
 /// 与生产会话面一致的 stub 宿主：只服务于注册面 schema 断言，不触达执行。
 struct NullSubagentHost;
 impl qaqh_subagent::SubagentHost for NullSubagentHost {
-    fn spawn_subagent(
-        &self,
-        _request: qaqh_subagent::SpawnSubagentRequest<'_>,
-    ) -> Result<qaqh_subagent::SpawnedSubagent, String> {
-        Err("stub".to_string())
+    fn spawn_subagent<'a>(
+        &'a self,
+        _request: qaqh_subagent::SpawnSubagentRequest<'a>,
+    ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::SpawnedSubagent, String>> {
+        Box::pin(async { Err("stub".to_string()) })
     }
-    fn list_agents(
-        &self,
-        _caller_session_id: &str,
-        _path_prefix: &str,
-    ) -> Result<Vec<qaqh_subagent::ListedAgent>, String> {
-        Err("stub".to_string())
+    fn list_agents<'a>(
+        &'a self,
+        _caller_session_id: &'a str,
+        _path_prefix: &'a str,
+    ) -> qaqh_subagent::HostFuture<'a, Result<Vec<qaqh_subagent::ListedAgent>, String>> {
+        Box::pin(async { Err("stub".to_string()) })
     }
-    fn send_agent_message(
-        &self,
-        _request: qaqh_subagent::SendAgentMessageRequest<'_>,
-    ) -> Result<qaqh_subagent::SentAgentMessage, String> {
-        Err("stub".to_string())
+    fn send_agent_message<'a>(
+        &'a self,
+        _request: qaqh_subagent::SendAgentMessageRequest<'a>,
+    ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::SentAgentMessage, String>> {
+        Box::pin(async { Err("stub".to_string()) })
     }
-    fn wait_agent(
-        &self,
-        _request: qaqh_subagent::WaitAgentRequest<'_>,
-    ) -> Result<qaqh_subagent::WaitAgentOutcome, String> {
-        Err("stub".to_string())
+    fn wait_agent<'a>(
+        &'a self,
+        _request: qaqh_subagent::WaitAgentRequest<'a>,
+    ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::WaitAgentOutcome, String>> {
+        Box::pin(async { Err("stub".to_string()) })
     }
-    fn interrupt_agent(
-        &self,
-        _request: qaqh_subagent::InterruptAgentRequest<'_>,
-    ) -> Result<qaqh_subagent::InterruptedAgent, String> {
-        Err("stub".to_string())
+    fn interrupt_agent<'a>(
+        &'a self,
+        _request: qaqh_subagent::InterruptAgentRequest<'a>,
+    ) -> qaqh_subagent::HostFuture<'a, Result<qaqh_subagent::InterruptedAgent, String>> {
+        Box::pin(async { Err("stub".to_string()) })
     }
 }
 

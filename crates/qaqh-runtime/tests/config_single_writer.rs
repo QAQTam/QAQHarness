@@ -15,8 +15,8 @@ fn temp_root() -> PathBuf {
     root
 }
 
-#[test]
-fn daemon_config_actions_share_one_write_port() {
+#[tokio::test]
+async fn daemon_config_actions_share_one_write_port() {
     let root = temp_root();
     // SAFETY: integration-test process is single-purpose; the env is read by
     // ConfigStore::default_location during the test and reset by process exit.
@@ -34,9 +34,15 @@ fn daemon_config_actions_share_one_write_port() {
         "sessionIdleUnloadSecs": 240,
     }))
     .expect("valid config patch");
-    service.save_config_patch(patch).expect("config.save");
+    service
+        .save_config_patch(patch)
+        .await
+        .expect("config.save");
 
-    service.set_permission_level(2).expect("permission update");
+    service
+        .set_permission_level(2)
+        .await
+        .expect("permission update");
 
     let cfg = qaqh_config::Config::load().expect("reload config");
     assert_eq!(cfg.permission_level, 2);
