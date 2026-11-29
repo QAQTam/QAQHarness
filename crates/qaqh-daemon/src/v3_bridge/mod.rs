@@ -313,20 +313,6 @@ impl RealBackend {
             .remove(shell_id);
     }
 
-    pub(crate) async fn json_call(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcError> {
-        let service = self.service.clone();
-        let method = method.to_string();
-        Self::blocking(move || {
-            qaqh_runtime::ringing::service_methods::dispatch(&service, &method, &params)
-                .map_err(|error| error.to_string())
-        })
-        .await
-    }
-
     pub(crate) async fn put_blob(
         &self,
         session_id: &SessionId,

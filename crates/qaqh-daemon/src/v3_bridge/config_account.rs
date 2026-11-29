@@ -5,6 +5,7 @@ use qaqh_ringing_v3::{
     AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse, ConfigSection,
     DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
 };
+use qaqh_runtime::QaqhService;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -54,7 +55,7 @@ pub(crate) async fn handle_config(
             Ok(ConfigResponse::Reloaded)
         }
         ConfigRequest::LoadFull => {
-            let value = backend.json_call("config.load", json!({})).await?;
+            let value = load_config(backend).await?;
             Ok(ConfigResponse::FullDocument {
                 raw: json_text(&redact(value))?,
             })
@@ -158,30 +159,28 @@ pub(crate) async fn handle_config(
             model,
             expected_revision,
         } => {
-            let model: Value = parse_json(&model, "ModelDef")?;
-            let model_id = model
+            // `id` 只作模型名：`ModelDef` 无此字段，旧路径同样忽略它。
+            let value: Value = parse_json(&model, "ModelDef")?;
+            let model_id = value
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| bad_request("ModelDef requires id"))?
                 .to_string();
-            let command: qaqh_ringing::RingingCommand = serde_json::from_value(json!({
-                "type": "provider.model.upsert",
-                "provider_id": provider_id,
-                "model_id": model_id,
-                "model": model
-            }))
-            .map_err(|error| bad_request(format!("invalid provider model: {error}")))?;
-            let qaqh_ringing::RingingCommand::ProviderModelUpsert { model, .. } = command else {
-                unreachable!()
-            };
             let service = backend.service.clone();
-            RealBackend::blocking(move || {
-                service.provider_model_upsert(
-                    &provider_id,
-                    &model_id,
-                    Some(expected_revision),
-                    model,
-                )
+            RealBackend::blocking(move || -> Result<Value, RpcError> {
+                // `ModelDef` 的权威定义在 `qaqh-profile`（daemon 只持有线缆
+                // JSON，不为解析再引一条依赖）；目标类型由
+                // `provider_model_upsert` 的形参单点推断。
+                let model = serde_json::from_value(value)
+                    .map_err(|error| bad_request(format!("invalid provider model: {error}")))?;
+                service
+                    .provider_model_upsert(
+                        &provider_id,
+                        &model_id,
+                        Some(expected_revision),
+                        model,
+                    )
+                    .map_err(|error| internal(error.to_string()))
             })
             .await?;
             Ok(ConfigResponse::Stored)
@@ -234,11 +233,17 @@ async fn provider_catalog(backend: &RealBackend) -> Result<Value, RpcError> {
     RealBackend::blocking(move || service.provider_catalog()).await
 }
 
+/// `config.load` 的强类型直连（v4.12 P6-1：不再经 `json_call` 绕道）。
+async fn load_config(backend: &RealBackend) -> Result<Value, RpcError> {
+    let service = backend.service.clone();
+    RealBackend::blocking(move || service.load_config_json()).await
+}
+
 async fn config_section(backend: &RealBackend, section: ConfigSection) -> Result<Value, RpcError> {
     if section == ConfigSection::Providers {
         return provider_catalog(backend).await;
     }
-    let full = backend.json_call("config.load", json!({})).await?;
+    let full = load_config(backend).await?;
     match section {
         ConfigSection::Providers => unreachable!(),
         ConfigSection::Tools => Ok(json!({
@@ -346,64 +351,108 @@ pub(crate) async fn handle_account(
         AccountRequest::List | AccountRequest::Current | AccountRequest::Select { .. } | AccountRequest::Logout { .. } => {
             Err(rpc(ErrorCode::Unavailable, "generic account manager does not exist; use provider-specific SIWC/DeepSeek account operations"))
         }
-        AccountRequest::SiwcStatus => Ok(account_map::siwc_status(account_decode(backend, "siwc.status", json!({})).await?)),
-        AccountRequest::SiwcProfiles => Ok(account_map::siwc_profiles(account_decode(backend, "siwc.profiles", json!({})).await?)),
-        AccountRequest::SiwcModels => Ok(account_map::siwc_models(account_decode(backend, "siwc.models", json!({})).await?)),
-        AccountRequest::SiwcSignInStart => Ok(account_map::siwc_sign_in_start(account_decode(backend, "siwc.sign_in.start", json!({})).await?)),
-        AccountRequest::SiwcSignInPoll { flow_id } => {
-            Ok(account_map::siwc_sign_in_poll(account_decode(backend, "siwc.sign_in.status", json!({"flow_id": flow_id})).await?))
-        }
+        AccountRequest::SiwcStatus => Ok(account_map::siwc_status(
+            account_op(backend, "siwc.status", |service| service.siwc_status()).await?,
+        )),
+        AccountRequest::SiwcProfiles => Ok(account_map::siwc_profiles(
+            account_op(backend, "siwc.profiles", |service| service.siwc_profiles()).await?,
+        )),
+        AccountRequest::SiwcModels => Ok(account_map::siwc_models(
+            account_op(backend, "siwc.models", |service| service.siwc_models(None)).await?,
+        )),
+        AccountRequest::SiwcSignInStart => Ok(account_map::siwc_sign_in_start(
+            account_op(backend, "siwc.sign_in.start", |service| {
+                service.siwc_login_start(None, false, None, false)
+            })
+            .await?,
+        )),
+        AccountRequest::SiwcSignInPoll { flow_id } => Ok(account_map::siwc_sign_in_poll(
+            account_op(backend, "siwc.sign_in.status", move |service| {
+                service.siwc_login_poll(&flow_id)
+            })
+            .await?,
+        )),
         AccountRequest::SiwcSignInCancel { flow_id } => {
-            account_call(backend, "siwc.sign_in.cancel", json!({"flow_id": flow_id})).await?;
+            account_op(backend, "siwc.sign_in.cancel", move |service| {
+                service.siwc_login_cancel(&flow_id)
+            })
+            .await?;
             Ok(AccountResponse::Ack)
         }
-        AccountRequest::SiwcSignOut { profile_id } => {
-            Ok(account_map::siwc_sign_out(account_decode(backend, "siwc.sign_out", json!({"profile_id": profile_id})).await?))
-        }
-        AccountRequest::DsStatus => Ok(account_map::ds_status(account_decode(backend, "dsaccount.status", json!({})).await?)),
-        AccountRequest::DsSignInStart { locale } => {
-            Ok(account_map::ds_sign_in_start(account_decode(backend, "dsaccount.sign_in.start", json!({"locale": locale})).await?))
-        }
+        AccountRequest::SiwcSignOut { profile_id } => Ok(account_map::siwc_sign_out(
+            account_op(backend, "siwc.sign_out", move |service| {
+                service.siwc_logout(profile_id.as_deref())
+            })
+            .await?,
+        )),
+        AccountRequest::DsStatus => Ok(account_map::ds_status(
+            account_op(backend, "dsaccount.status", |service| service.ds_status()).await?,
+        )),
+        AccountRequest::DsSignInStart { locale } => Ok(account_map::ds_sign_in_start(
+            account_op(backend, "dsaccount.sign_in.start", move |service| {
+                service.ds_login_start(Some(locale.as_str()), None)
+            })
+            .await?,
+        )),
         AccountRequest::DsSignInPoll { attempt_id } => {
-            let status = account_decode(backend, "dsaccount.sign_in.status", json!({})).await?;
+            let status =
+                account_op(backend, "dsaccount.sign_in.status", |service| service.ds_login_poll())
+                    .await?;
             account_map::ds_sign_in_poll(status, &attempt_id)
         }
         AccountRequest::DsSignInCancel { attempt_id } => {
-            account_call(backend, "dsaccount.sign_in.cancel", json!({"attempt_id": attempt_id})).await?;
+            account_op(backend, "dsaccount.sign_in.cancel", move |service| {
+                service.ds_login_cancel(&attempt_id)
+            })
+            .await?;
             Ok(AccountResponse::Ack)
         }
         AccountRequest::DsSignOut => {
-            account_call(backend, "dsaccount.sign_out", json!({})).await?;
+            account_op(backend, "dsaccount.sign_out", |service| service.ds_logout()).await?;
             Ok(AccountResponse::Ack)
         }
-        AccountRequest::DsVerify => Ok(account_map::ds_verify(account_decode(backend, "dsaccount.verify", json!({})).await?)),
-        AccountRequest::DsBalance => Ok(account_map::ds_balance(account_decode(backend, "dsaccount.balance", json!({})).await?)),
-        AccountRequest::DsBonuses => Ok(account_map::ds_bonuses(account_decode(backend, "dsaccount.bonuses", json!({})).await?)),
+        AccountRequest::DsVerify => Ok(account_map::ds_verify(
+            account_op(backend, "dsaccount.verify", |service| service.ds_verify()).await?,
+        )),
+        AccountRequest::DsBalance => Ok(account_map::ds_balance(
+            account_op(backend, "dsaccount.balance", |service| service.ds_balance()).await?,
+        )),
+        AccountRequest::DsBonuses => Ok(account_map::ds_bonuses(
+            account_op(backend, "dsaccount.bonuses", |service| service.ds_bonuses()).await?,
+        )),
         AccountRequest::DsAckBonus { order_id } => {
-            account_call(backend, "dsaccount.bonus.ack", json!({"order_id": order_id})).await?;
+            account_op(backend, "dsaccount.bonus.ack", move |service| {
+                service.ds_bonus_ack(&order_id)
+            })
+            .await?;
             Ok(AccountResponse::Ack)
         }
-        AccountRequest::DsModels => account_map::ds_models(account_decode(backend, "dsaccount.models", json!({})).await?),
+        AccountRequest::DsModels => {
+            account_map::ds_models(
+                account_op(backend, "dsaccount.models", |service| service.ds_models()).await?,
+            )
+        }
     }
 }
 
-async fn account_call(
+/// 账号方法的统一执行入口：把 `QaqhService` 的强类型方法搬到阻塞线程池。
+///
+/// `label` 只用于错误文案（沿用原 `account_call` 的
+/// `account operation {method}: …` 口径），**不是方法路由**——每条 RPC
+/// 变体都静态绑定到自己的服务方法，没有字符串分发。
+async fn account_op<T, F>(
     backend: &RealBackend,
-    method: &str,
-    params: Value,
-) -> Result<Value, RpcError> {
-    backend
-        .json_call(method, params)
+    label: &'static str,
+    operation: F,
+) -> Result<T, RpcError>
+where
+    T: Send + 'static,
+    F: FnOnce(&QaqhService) -> qaqh_runtime::QaqhResult<T> + Send + 'static,
+{
+    let service = backend.service.clone();
+    RealBackend::blocking(move || operation(&service).map_err(|error| error.to_string()))
         .await
-        .map_err(|error| internal(format!("account operation {method}: {}", error.message)))
-}
-
-async fn account_decode<T: DeserializeOwned>(
-    backend: &RealBackend,
-    method: &str,
-    params: Value,
-) -> Result<T, RpcError> {
-    decode(account_call(backend, method, params).await?, method)
+        .map_err(|error| internal(format!("account operation {label}: {}", error.message)))
 }
 
 #[rustfmt::skip]
@@ -535,10 +584,6 @@ pub(crate) async fn handle_pairing(
 fn parse_json<T: DeserializeOwned>(text: &JsonText, what: &str) -> Result<T, RpcError> {
     serde_json::from_str(text.as_str())
         .map_err(|error| bad_request(format!("invalid {what}: {error}")))
-}
-
-fn decode<T: DeserializeOwned>(value: Value, what: &str) -> Result<T, RpcError> {
-    serde_json::from_value(value).map_err(|error| internal(format!("decode {what}: {error}")))
 }
 
 fn revision(value: &Value) -> Result<u64, RpcError> {

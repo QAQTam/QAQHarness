@@ -1223,12 +1223,15 @@ pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::P
     qaqh_types::platform::unc_to_legacy(&qaqh_types::platform::strip_verbatim(&path))
 }
 
+pub(crate) mod accounts;
 pub(crate) mod command;
 pub(crate) mod common;
+pub(crate) mod config_ops;
 pub(crate) mod fs_git;
 pub(crate) mod handlers;
 pub(crate) mod params;
 pub(crate) mod plan;
+pub(crate) mod session_ops;
 pub(crate) mod stats;
 
 use self::common::{command_id, release_freed_heap_memory};
