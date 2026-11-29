@@ -138,8 +138,8 @@ impl SessionOwner {
 
     // ---- 流式展示(同步 API:provider 阻塞线程直接调用;不落库) ----
 
-    /// 模型文本流式片段:同一 block_id 的后续事件替换已展示内容。
-    /// V3 按 block kind 分流为 `AnswerDelta` / `ReasoningDelta`。
+    /// 模型文本流式真增量片段（V3 契约：`AnswerDelta` / `ReasoningDelta` 均由
+    /// 消费端与合帧总线按到达序 `push_str` 追加，调用方不得传入累计全文）。
     pub fn message_delta(&self, block_id: &str, block_kind: AssistantBlockKind, text: &str) {
         let block_id = match BlockId::new(block_id.to_string()) {
             Ok(id) => id,

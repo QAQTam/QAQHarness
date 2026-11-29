@@ -36,8 +36,9 @@ pub(crate) fn publish_block(display: &ProgressStream, kind: ProgressBlockKind, t
     });
 }
 
-/// 累积正文/思考只增不减；按已发布长度判重。流末兜底因此不会在工具帧之后
-/// 重复发一帧全文——那正是把 answer 的 MessageDelta 序列劈成两半的病灶。
+/// 累积正文/思考只增不减；按已发布长度切出真增量再发 V3 `AnswerDelta` /
+/// `ReasoningDelta`。流末兜底因此不会在工具帧之后重复发一帧——既守住 V3
+/// 增量契约（`bus.rs` 与前端均做 `push_str` 追加），又保持正文帧序列连续。
 pub(crate) fn publish_text_if_grown(
     display: &ProgressStream,
     kind: ProgressBlockKind,
@@ -47,7 +48,8 @@ pub(crate) fn publish_text_if_grown(
     if text.is_empty() || text.len() <= *published_len {
         return false;
     }
-    publish_block(display, kind, text);
+    let delta = &text[*published_len..];
+    publish_block(display, kind, delta);
     *published_len = text.len();
     true
 }
@@ -80,19 +82,21 @@ pub(crate) fn publish_tool_input(display: &ProgressStream, entry: &mut ToolInput
     // 没建估算器 = 这个工具没有行数概念：出 null，让客户端画「正在生成参数」
     // 而不是替它编一个 +0 −0。
     let estimate = entry.estimate_lines();
-    let args = entry.text.clone();
+    // V3 `ToolArgumentsDelta.delta` 为真增量片段（`lines_*`/`target_files`/
+    // `args_complete` 仍为最新估算快照）；仅切出本次未发布的新尾巴。
+    let delta = entry.text.get(entry.published_len..).unwrap_or("").to_string();
     let target_files = entry.target_files();
     display.sink.tool_input(ToolInputProgress {
         turn_id: &display.blocks.turn_id,
         call_id: &entry.call_id,
         tool_name: &entry.name,
-        args: &args,
+        args: &delta,
         lines_added: estimate.map(|estimate| estimate.lines_added),
         lines_removed: estimate.map(|estimate| estimate.lines_removed),
         target_files,
         args_complete: entry.completed,
     });
-    entry.published_len = args.len();
+    entry.published_len = entry.text.len();
 }
 
 /// 补齐被节流窗吞掉的参数尾巴。
@@ -155,21 +159,26 @@ impl ToolInputStream {
     }
 
     /// 声明名换值（首帧起才有名字，或 provider 改写了名字）：估算键跟着换，并
-    /// 立刻拿已累计文本重数一遍——读数不许因为改名倒退成 0。
+    /// 立刻拿已累计文本重数一遍——读数不许因为改名倒退成 0；正文本身未换代，
+    /// 不得清零 `published_len` 以免重复发送已发布的增量前缀。
     pub(crate) fn rebind(&mut self, name: String) {
         self.name = name;
-        self.reseed();
+        self.rebuild_estimator();
     }
 
-    pub(crate) fn reseed(&mut self) {
+    fn rebuild_estimator(&mut self) {
         self.estimator = Estimator::new(&self.name, self.native);
-        // 正文换代（改名或 provider 重发不同快照）：长度与"已吐完"都要作废，
-        // 否则新正文的补齐会被旧值判成「不欠帧」。
-        self.published_len = 0;
-        self.completed = false;
         if let Some(estimator) = &mut self.estimator {
             estimator.push_fragment(&self.text);
         }
+    }
+
+    pub(crate) fn reseed(&mut self) {
+        self.rebuild_estimator();
+        // 正文换代（provider 重发不同快照）：长度与"已吐完"都要作废，
+        // 否则新正文的补齐会被旧值判成「不欠帧」。
+        self.published_len = 0;
+        self.completed = false;
     }
 
     /// 投喂**新到达的片段**：累计串与计数同步前进。
