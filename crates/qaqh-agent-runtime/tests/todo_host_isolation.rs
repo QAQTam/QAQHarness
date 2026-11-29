@@ -42,6 +42,16 @@ fn two_todo_hosts_never_cross_contaminate() {
     );
     let exec_sessions = Arc::new(ExecSessionManager::new());
 
+    // 同 `concurrent_tool_ports_p0_2`：D6-3 契约要求 `SessionOwner::new` 在宿主 runtime
+    // 上起泵任务，库内不再自建兜底 runtime；裸 `std::thread` 里必须显式 `enter()` 一套
+    // 共享 runtime，否则 `Handle::current()` 直接 panic。
+    let owner_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("owner runtime");
+    let owner_handle = owner_rt.handle().clone();
+
     let host_a: Arc<dyn TodoHost> = Arc::new(MemoryTodoHost::default());
     let host_b: Arc<dyn TodoHost> = Arc::new(MemoryTodoHost::default());
     let barrier = Arc::new(Barrier::new(2));
@@ -56,7 +66,9 @@ fn two_todo_hosts_never_cross_contaminate() {
             let exec_sessions = Arc::clone(&exec_sessions);
             let barrier = Arc::clone(&barrier);
             let root = temp_root.path().to_path_buf();
+            let owner_handle = owner_handle.clone();
             handles.push(scope.spawn(move || {
+                let _entered = owner_handle.enter();
                 let ws = root.join(format!("ws-{session_id}"));
                 std::fs::create_dir_all(&ws).expect("mkdir ws");
                 let owner = owners.get_or_create(&session_id);
