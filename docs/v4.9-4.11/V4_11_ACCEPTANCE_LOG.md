@@ -49,10 +49,12 @@
 
 | # | 清单项 | 日期 | 环境 | 证据 | 结论 |
 |---|---|---|---|---|---|
-| D1-2-1 | `linux_daemon_launch_escapes_parent_cgroup_when_systemd_available` | — | — | — | ⬜ |
-| D1-2-2 | `linux_exec_child_raises_oom_score_adj_without_root` | — | — | — | ⬜ |
-| D1-2-3 | `exec_memory_limit_kills_only_child_and_reports_oom_failure_card`（分层 A/B） | — | — | — | ⬜ |
-| D1-2-4 | `exec_poll_appends_on_demand_resource_telemetry_without_polling_thread` | — | — | — | ⬜ |
+| D1-2-1 | `linux_daemon_launch_escapes_parent_cgroup_when_systemd_available` | 2026-11-29 | 后端 worktree（systemd 用户会话实机） | discovery 级红→绿：产物断言 `--user`/`--quiet`/`--unit=qaqh-daemon-*`/`OOMPolicy=continue`/`KillMode=process`/`--setenv=QAQH_DATA_DIR=*`/`--setenv=PATH=*` 且不含 `--scope`；探测不可用 → `None` → 直接 spawn 回退（拆掉 `systemd-run` 分支必红）。配套实机修复：`systemd-run` 绝对路径解析（exec 子进程剥离环境无 PATH）+ `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` bus 透传（缺一即 "Failed to connect to user scope bus"，实测复现后根治）。`qaqh-client --lib` 28 绿 | PASS |
+| D1-2-2 | `linux_exec_child_raises_oom_score_adj_without_root` | 2026-11-29 | 后端 worktree | 真实派生 `sleep 30` 子进程 + `attach_child` → 实读 `/proc/<pid>/oom_score_adj` ≥500（继承值断言 <500 红证明前提）；拆掉 `raise_oom_score_adj` 必红；零 sudo | PASS |
+| D1-2-3 | `exec_memory_limit_kills_only_child_and_reports_oom_failure_card`（分层 A/B） | 2026-11-29 | 后端 worktree（实机 systemd） | 分层 A：`classify_oom` 表驱动红→绿（4 无证据组必 None + 3 归因闭集）+ v2 `ExecCommandTool`/`WriteStdinTool` OOM fact → 纯净 `Err(ToolFailure{Resource, resource_oom_killed, retryable, ResourceOom detail, recovery_hint})`（拆掉 v2 分支必红）。分层 B：真实 scope（MemoryMax=64MiB + MemorySwapMax=0 + 无 `--collect`）跑 192MiB 超限分配 → 仅子进程被杀（同 manager 幸存命令 `printf alive` 完好）+ `systemctl show` 归因 `Result=oom-kill`/峰值达限 + v2 出口真实失败卡 + `release()` 后 `reset-failed` 零新增残留（差集断言）。实测留痕：MemoryHigh 节流使匿名页（无 swap 可回收）陷入直接回收活锁、永达不了 MemoryMax——反证刻意不设 High；bash 命令替换丢弃 null 字节——`tr` 转非零后确定性触达 | PASS |
+| D1-2-4 | `exec_poll_appends_on_demand_resource_telemetry_without_polling_thread` | 2026-11-29 | 后端 worktree | 长跑 `sleep 3` 轮询返回含冻结格式 `[resource] tree_rss=N.NNGiB (peak=…, host_avail=…) elapsed=Ns`（正则校验 GiB 两位小数）；线程守卫 `/proc/self/task/*/comm` start/poll 前后剥除既有 `exec-watch-*`/`exec-read-*` 后集合恒等（后台轮询线程实现必红）；`TelemetrySample::format_line`/`should_emit` 触发闭集单测（Yielded 必发/高水位发/地板发/常态静默） | PASS |
+| D1-2-5 | 机器验证套件（spec §9） | 2026-11-29 | worktree @ D1-2 提交 | `cargo test --locked -j2`：qaqh-client 28 绿 / qaqh-process-tools 94 绿（含 6 条 D1-2 反证）/ qaqh-config 21 绿 / qaqh-tool-core 61 绿 / qaqh-agent-runtime 103 绿；`cargo check --workspace` EXIT=0 | PASS |
+| D1-2-6 | 上帝文件纪律核算（诚实偏离登记） | 2026-11-29 | — | `manager.rs` 生产区 1545→1620（净 +75，>1000 行管制线上方）。偏离理由：D1-2 接线点共 7 处（wrap/attach/telemetry/fact/release/热重载/env 增强），每处均为 ≤10 行薄调用进 `resource_guard.rs` 独立子模块（约 900 行）；压到 ≤10 净增需拆分 exec 生命周期本体（建议 v4.12+ 收口）。配套修复波及 `spill_gate.rs`（`resource_oom` 字段补 None）、`config.rs`（DTO 首值 Default）等初始化面 | PASS（偏离已登记） |
 
 ## 五、D1-3 真窗口端到端清单
 

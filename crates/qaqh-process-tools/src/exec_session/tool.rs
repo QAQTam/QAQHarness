@@ -125,6 +125,9 @@ pub struct ExecSessionToolOutput {
     pub error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    /// D1-2 层 3：资源护栏 OOM 事实（命中时 v2 出口转纯净 ToolFailure）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_oom: Option<qaqh_tool_core::tool_api::ResourceOomFact>,
 }
 
 impl From<ExecCommandResult> for ExecSessionToolOutput {
@@ -160,6 +163,7 @@ impl From<ExecCommandResult> for ExecSessionToolOutput {
             input_bytes_written: result.input_bytes_written,
             error_code,
             error_message,
+            resource_oom: result.resource_oom,
         }
     }
 }

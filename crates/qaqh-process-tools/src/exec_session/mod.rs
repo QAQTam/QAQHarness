@@ -2,6 +2,10 @@
 
 pub mod capture;
 pub mod manager;
+// D1-2 层 2/层 3（ADR-0051）：exec 子进程树 OS 级资源护栏与按需遥测。
+pub mod resource_guard;
+#[cfg(windows)]
+pub mod resource_guard_windows;
 mod tool;
 mod types;
 
