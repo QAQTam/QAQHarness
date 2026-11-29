@@ -24,8 +24,8 @@ use qaqh_core_vocab::{
 };
 use qaqh_ringing_v3::{
     BlockActor, BlockKind, BlockView, ChoiceTone, CommandInteractionResolution,
-    ExecSessionStateView, InputPurpose, InteractionDecisionKind, InteractionKind, ToolCallStatus,
-    ToolCallView, ToolArtifactView,
+    ExecSessionStateView, ImageRefView, InputPurpose, InteractionDecisionKind, InteractionKind,
+    ToolCallStatus, ToolCallView, ToolArtifactView,
 };
 
 use qaqh_gpui_kit::icons::{AppIcon, command_icon, render_app_icon};
@@ -2071,6 +2071,22 @@ fn tool_card(
             );
         }
         body = body.child(details);
+    }
+    if let Some(ToolArtifactView::ImageArtifact {
+        mime,
+        image: ContentRef::Blob { hash, len },
+        ..
+    }) = tool.view.as_ref()
+    {
+        let image_ref = ImageRefView {
+            hash: *hash,
+            len: *len,
+            mime_type: mime.clone(),
+        };
+        body = body.child(qaqh_gpui_render::media::preview(
+            &image_ref,
+            store.blobs.get(hash),
+        ));
     }
     if !is_exec && let Some(args) = &args {
         body = body.children(args_summary(args).map(|summary| {
