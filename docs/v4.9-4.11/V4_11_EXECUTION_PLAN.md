@@ -30,6 +30,15 @@
   [D1-3] Linux/Windows 真窗口全清单验收 + 8 GiB 压测 + 版本 4.11.0 桌面封板
 ```
 
+### 切片设计规格（2026-11-29 定稿，实施以规格为准）
+
+| 切片 | 设计规格 | 架构 ADR |
+|---|---|---|
+| `D1-0` | [specs/v4.11/D1-0-baseline-alignment-and-minimal-link.spec.md](specs/v4.11/D1-0-baseline-alignment-and-minimal-link.spec.md) | — |
+| `D1-1` | [specs/v4.11/D1-1-tool-view-consumption-and-handoff-closeout.spec.md](specs/v4.11/D1-1-tool-view-consumption-and-handoff-closeout.spec.md) | [ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md) 附录 |
+| `D1-2` | [specs/v4.11/D1-2-os-oom-immunity-and-exec-resource-guard.spec.md](specs/v4.11/D1-2-os-oom-immunity-and-exec-resource-guard.spec.md) | [ADR-0051](../adr/0051-exec-os-resource-guard-and-daemon-cgroup-escape.md) |
+| `D1-3` | [specs/v4.11/D1-3-desktop-acceptance-and-v4110-seal.spec.md](specs/v4.11/D1-3-desktop-acceptance-and-v4110-seal.spec.md) | — |
+
 ---
 
 ## 三、分切片详细规格
