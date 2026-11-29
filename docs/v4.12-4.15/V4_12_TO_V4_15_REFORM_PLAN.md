@@ -337,7 +337,7 @@ bash scripts/hard-standard-gpui-bridge.sh
 
 | 版本 | 切片 | 状态 | 提交 SHA | 备注 |
 |---|---|---|---|---|
-| **v4.12** | `P6-0` 清僵尸 crate / `docs/api-surface` / 死代码 | ⬜ 待启动 | — | — |
+| **v4.12** | `P6-0` 清僵尸 crate / `docs/api-surface` / 死代码 | ✅ 完成 | `e7c3ac8a` | 1,948 文件变更 / 净删 52,915 行；21 条存量告警归零（`--lib --bins` 0 告警）；`qaqh-core-vocab`/`qaqh-ringing-v3` 零改动；诚实登记：`--all-targets` 仍有 v4.9/v4.10 遗留 test-only 告警，且 v4.9 P4-4 遗留的 v1 渲染面（Codex 收据/Multi-file unified diff/grep 上下文行/INCOMPLETE 提示）已无生产消费者，随本切片物理删除并登记缺口 |
 | | `P6-1` 拔除 `v3_bridge` 5 处 `json_call` 与伪装校验 | ⬜ 待启动 | — | — |
 | | `P6-2` 物理处决 `qaqh-ringing` / `service_methods` / `handlers` | ⬜ 待启动 | — | — |
 | | `P6-3` `QaqhService` 纯异步化 + 删 `blocking` & `async_rt` | ⬜ 待启动 | — | — |
