@@ -86,6 +86,7 @@ pub enum SessionNavEvent {
     OpenAccess,
     /// 交接分叉:壳层建会话并在 `Created` 回执后投递首条 `SendPrompt`(交接文档)。
     HandoffFork {
+        from_session_id: SessionId,
         title: Option<String>,
         doc: String,
     },
@@ -316,6 +317,18 @@ impl BlobCache {
     }
 }
 
+/// 新建会话后等待快照落定再投递的首条消息。
+#[derive(Debug, Clone)]
+pub enum PendingFirstMessage {
+    /// 启动页用户输入:经 composer 走普通 `inp_*` 投递。
+    UserPrompt(String),
+    /// 手动交接分叉文档:直发权威指纹 `handoff-doc:<来源会话>:manual`,绝不经过用户输入框。
+    HandoffDoc {
+        from_session_id: SessionId,
+        doc: String,
+    },
+}
+
 pub struct SessionStore {
     pub snapshot_pending: bool,
     pub buffered_frames: Vec<SessionEventFrame>,
@@ -323,7 +336,7 @@ pub struct SessionStore {
     /// 与 `outbox` 成对的输入载荷(重试/回填用)。
     pub pending_send: Option<PendingSend>,
     /// 新会话的首条消息(交接文档/启动页输入):快照落定后自动投递。
-    pub pending_first_message: Option<String>,
+    pub pending_first_message: Option<PendingFirstMessage>,
     pub images: Vec<ImageRefView>,
     pub attachments: Vec<ContentRef>,
     pub attachment_pending: bool,
@@ -695,6 +708,46 @@ provider_retry: None,
             self.outbox = None;
             self.pending_send = None;
             return Some("草稿未能保存，消息尚未发送");
+        }
+        self.retry_message();
+        None
+    }
+
+    /// 投递手动交接分叉文档:直发权威 `handoff-doc:<parent>:manual` 指纹,不经过用户输入框。
+    pub fn send_handoff_doc(
+        &mut self,
+        from_session_id: &SessionId,
+        doc: String,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        if let Some(reason) = self.send_block_reason() {
+            return Some(reason);
+        }
+        let text = doc.trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let command_id = qaqh_gpui_wire::ids::new_id("cmd");
+        let input_id = match InputId::new(format!("handoff-doc:{}:manual", from_session_id.as_str()))
+        {
+            Ok(input_id) => input_id,
+            Err(error) => {
+                self.operation_error = Some(format!("交接输入 id 生成失败：{error}"));
+                return Some("交接文档未能发送");
+            }
+        };
+        self.pending_send = Some(PendingSend {
+            input_id,
+            text,
+            attachments: Vec::new(),
+            images: Vec::new(),
+        });
+        self.outbox = Some(qaqh_gpui_wire::delivery::Outbox::new(command_id));
+        if let Err(error) = self.persist_draft(cx) {
+            self.operation_error = Some(format!("发送前保存失败：{error}"));
+            self.outbox = None;
+            self.pending_send = None;
+            return Some("草稿未能保存，交接文档尚未发送");
         }
         self.retry_message();
         None
@@ -1126,6 +1179,7 @@ provider_retry: None,
         // V3 的 `Create` 不带首消息:交接文档作为新会话的第一条 `SendPrompt`,
         // 由壳层在 `Created` 回执后投递(`SessionNavEvent::HandoffFork`)。
         cx.emit(SessionNavEvent::HandoffFork {
+            from_session_id: self.session_id.clone(),
             title: summary,
             doc,
         });

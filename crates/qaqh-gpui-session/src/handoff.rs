@@ -1,6 +1,6 @@
 //! 封箱 / 开箱全套 UI 与原生 GPU 矢量动效（对齐 qaqh-electron ADR-016）：
 //! - A 侧 `HandoffCard`：工作简述、上下文占用率、涉及文件数、阅读窗倒计时与「取消自动 / 立即继续 / 打开后继」、可折叠 Markdown 交接文档；
-//! - B 侧 `HandoffOpenCard`：三源开箱判定（`HandoffSealed` / `handoff-doc:` 指纹 / 目录血缘 `handoff_from_session_id`）+「去源头」反向跳转 + 折叠/展开 + 原文切换；
+//! - B 侧 `HandoffOpenCard`：仅认权威投递指纹 `handoff-doc:`（绝不把用户手动输入误判为开箱交接；元信息优先取 `HandoffSealed` 双发）+「去源头」反向跳转 + 折叠/展开 + 原文切换；
 //! - 三套 GPU 矢量动画（24×24 Lucide 描线坐标系 + `MotionLevel` 门控 + 基态=终态）：
 //!   1. `box_seal_icon` / `box_open_icon`（卡头动态铰链盒子）；
 //!   2. `seal_ritual_overlay`（2.45s 纸入盒→合盖→描勾→飞入卡头）与 `open_ritual_overlay`（1.80s 勾淡→掀盖→纸升起）；
@@ -123,6 +123,9 @@ pub fn handoff_doc_source(input_id: &str) -> Option<String> {
 }
 
 /// B 侧开箱判定（仅作用于会话时间线中第一条 Input）。
+///
+/// 严格 Fail-Closed：只认携带权威 `handoff-doc:<来源会话>` 投递指纹的首条回合，
+/// 严禁把后继空会话里用户在输入框键入的普通消息（`inp_*`）按血缘兜底误判为开箱交接。
 pub fn detect_open_source(store: &SessionStore, entry_index: usize) -> Option<HandoffOpenSource> {
     let first_input = store
         .entries
@@ -133,7 +136,9 @@ pub fn detect_open_source(store: &SessionStore, entry_index: usize) -> Option<Ha
     }
     let BlockView {
         kind: BlockKind::User,
-        turn_id, content, ..
+        turn_id,
+        content,
+        ..
     } = store.entries.get(entry_index)?
     else {
         return None;
@@ -141,39 +146,47 @@ pub fn detect_open_source(store: &SessionStore, entry_index: usize) -> Option<Ha
     if crate::timeline::content_text(store, content).trim().is_empty() {
         return None;
     }
-
-    if let Some(incoming) = &store.handoff_incoming
-        && incoming.parent_session_id != store.session_id
-    {
-        return Some(incoming.clone());
-    }
-
-    let from_input_id = turn_id.as_ref().and_then(|tid| {
+    let turn_input_id = turn_id.as_ref().and_then(|tid| {
         store
             .turns
             .iter()
             .find(|turn| &turn.turn_id == tid)
             .and_then(|turn| turn.input_id.as_ref().map(|id| id.as_str()))
-            .and_then(handoff_doc_source)
     });
+    resolve_open_source(
+        &store.session_id,
+        turn_input_id,
+        store.handoff_incoming.as_ref(),
+        store.title.as_deref(),
+        store.session_created_at_ms,
+    )
+}
 
-    let parent = from_input_id
-        .and_then(|raw| qaqh_core_vocab::SessionId::new(raw).ok())
-        .or_else(|| store.handoff_from_session_id.clone())?;
-    if parent == store.session_id {
+fn resolve_open_source(
+    session_id: &qaqh_core_vocab::SessionId,
+    turn_input_id: Option<&str>,
+    incoming: Option<&HandoffOpenSource>,
+    title: Option<&str>,
+    session_created_at_ms: u64,
+) -> Option<HandoffOpenSource> {
+    let parent_raw = turn_input_id.and_then(handoff_doc_source)?;
+    let parent = qaqh_core_vocab::SessionId::new(parent_raw).ok()?;
+    if &parent == session_id {
         return None;
     }
-
+    if let Some(incoming) = incoming
+        && incoming.parent_session_id == parent
+    {
+        return Some(incoming.clone());
+    }
     Some(HandoffOpenSource {
         parent_session_id: parent,
-        work_summary: store
-            .title
-            .as_deref()
+        work_summary: title
             .map(str::trim)
             .filter(|title| !title.is_empty() && !title.starts_with("ses_"))
             .unwrap_or_default()
             .to_owned(),
-        at_ms: store.session_created_at_ms,
+        at_ms: session_created_at_ms,
     })
 }
 
@@ -1331,4 +1344,76 @@ pub fn render_open_card(
     }
 
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qaqh_core_vocab::SessionId;
+
+    #[test]
+    fn normal_user_input_in_handoff_successor_is_never_classified_as_open_card() {
+        let parent = SessionId::new("ses_01M8M4CGJZ433RDRXTTN9J3K1N").unwrap();
+        let child = SessionId::new("ses_01M8M5RNYNV7XRT8KSMA20PTNB").unwrap();
+        let incoming = HandoffOpenSource {
+            parent_session_id: parent.clone(),
+            work_summary: "v4.12 P6-0 已封箱".into(),
+            at_ms: 1795973470166,
+        };
+        // 用户在空后继会话输入框键入 "1"（input_id 为普通 inp_*）：
+        // 即使存在 handoff_incoming / handoff_from_session_id，也绝不能被包装成开箱交接卡。
+        assert!(
+            resolve_open_source(
+                &child,
+                Some("inp_01M8M5SM2W001YHZH3RCYR2D1A"),
+                Some(&incoming),
+                Some("v4.12 P6-0 已封箱"),
+                1795973470166,
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_open_source(
+                &child,
+                None,
+                Some(&incoming),
+                Some("v4.12 P6-0 已封箱"),
+                1795973470166,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn authoritative_handoff_doc_input_id_opens_card_for_auto_and_manual_fork() {
+        let parent = SessionId::new("ses_01M8M4CGJZ433RDRXTTN9J3K1N").unwrap();
+        let child = SessionId::new("ses_01M8M5RNYNV7XRT8KSMA20PTNB").unwrap();
+        let incoming = HandoffOpenSource {
+            parent_session_id: parent.clone(),
+            work_summary: "权威摘要".into(),
+            at_ms: 1795973470166,
+        };
+        let auto = resolve_open_source(
+            &child,
+            Some("handoff-doc:ses_01M8M4CGJZ433RDRXTTN9J3K1N:turn_01M8M4CH"),
+            Some(&incoming),
+            Some("标题回退"),
+            100,
+        )
+        .expect("auto handoff-doc must open");
+        assert_eq!(auto.parent_session_id, parent);
+        assert_eq!(auto.work_summary, "权威摘要");
+
+        let manual = resolve_open_source(
+            &child,
+            Some("handoff-doc:ses_01M8M4CGJZ433RDRXTTN9J3K1N:manual"),
+            None,
+            Some("手动分叉摘要"),
+            1795973470166,
+        )
+        .expect("manual handoff-doc must open");
+        assert_eq!(manual.parent_session_id, parent);
+        assert_eq!(manual.work_summary, "手动分叉摘要");
+        assert_eq!(manual.at_ms, 1795973470166);
+    }
 }
