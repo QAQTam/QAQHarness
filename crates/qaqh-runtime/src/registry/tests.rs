@@ -1650,3 +1650,181 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
         "闲置父会话与子代全部回收(close 连坐对闲置子代仍是正确行为)"
     );
 }
+
+/// 回归反证（2026-11-30）：`handoff_fork_schedule::schedule_after_terminal` 在
+/// `tokio::spawn`（Tokio worker 线程）里直接调用 `fork_handoff_successor` 时，
+/// `ensure_loaded` 内部的 `RootHandle::request` → `block_on_host` 会当场 panic
+/// （Cannot start a runtime from within a runtime），留下空后继行且永不投递
+/// `handoff-doc:`。旧实现必红，迁入 `spawn_blocking` 后变绿。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc() {
+    install_stderr_logger();
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    let stop_url = sse_stop_server(0);
+    let mut revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_upsert(
+            "sched-fork-provider",
+            &qaqh_runtime_provider_dto_at(&stop_url),
+            Some(revision),
+        )
+        .expect("provider");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_model_upsert(
+            "sched-fork-provider",
+            "sched-fork-model",
+            Some(revision),
+            qaqh_profile::ModelDef::default(),
+        )
+        .expect("model");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .set_default_model_selection(
+            Some(revision),
+            qaqh_profile::ModelSelection {
+                provider_id: "sched-fork-provider".into(),
+                model_id: "sched-fork-model".into(),
+                options: Default::default(),
+            },
+        )
+        .expect("default selection");
+
+    let sealed = "ses-sched-fork-src".to_string();
+    service
+        .owners
+        .ensure_session(&sealed, None, false)
+        .expect("sealed row");
+    let owner = service.owners.get_or_create(&sealed);
+    let mut events = owner.subscribe_v3();
+    owner
+        .start_turn("turn-sched-seal", None)
+        .await
+        .expect("seal turn");
+    let doc_text = "## 交接正文\n- 下一棒接力 P6-1";
+    service
+        .owners
+        .db()
+        .write_blocking({
+            let sealed = sealed.clone();
+            move |conn| {
+                qaqh_session::db::tool_calls::upsert_tool_call(
+                    conn,
+                    &qaqh_session::db::tool_calls::ToolCallUpsert {
+                        call_id: "call-sched-seal".to_string(),
+                        session_id: sealed.clone(),
+                        turn_id: "turn-sched-seal".to_string(),
+                        tool_name: "handoff".to_string(),
+                        args_json: Some(
+                            serde_json::json!({
+                                "handoff_doc": doc_text,
+                                "work_summary": "封箱交接测试"
+                            })
+                            .to_string(),
+                        ),
+                        status: "succeeded",
+                    },
+                )?;
+                qaqh_session::db::handoff::mark_handoff_sealed(conn, &sealed)?;
+                Ok::<_, qaqh_session::db::DbError>(())
+            }
+        })
+        .expect("seal fixture");
+
+    let directory = std::sync::Arc::clone(service.root_directory());
+    let handle = crate::handoff_fork_schedule::schedule_after_terminal_with_delay(
+        &directory,
+        &sealed,
+        Duration::from_millis(10),
+    )
+    .expect("sealed session must schedule handoff fork");
+    handle
+        .await
+        .expect("scheduled handoff fork task must not panic on tokio worker");
+
+    let successor = service
+        .owners
+        .db()
+        .read_blocking({
+            let sealed = sealed.clone();
+            move |conn| qaqh_session::db::handoff::handoff_chain_head(conn, &sealed)
+        })
+        .expect("read chain head");
+    assert_ne!(successor, sealed, "封箱会话必须产出新后继");
+
+    // 等待 SessionLoop 把首条 handoff-doc 回合及输入块落库。
+    let expected_input_id = format!("handoff-doc:{sealed}:turn-sched-seal");
+    let mut delivered: Option<(Option<String>, Option<String>)> = None;
+    for _ in 0..200 {
+        delivered = service
+            .owners
+            .db()
+            .read_blocking({
+                let successor = successor.clone();
+                move |conn| {
+                    let row: Option<(Option<String>, Option<String>)> = conn
+                        .query_row(
+                            "SELECT t.input_id, b.payload_json
+                             FROM turns t
+                             JOIN blocks b ON b.turn_id = t.turn_id AND b.kind = 'user'
+                             WHERE t.session_id = ?1
+                             ORDER BY t.seq ASC, b.ord ASC
+                             LIMIT 1",
+                            [&successor],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .ok();
+                    Ok::<_, qaqh_session::db::DbError>(row)
+                }
+            })
+            .expect("read successor turn and user block");
+        if delivered.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (delivered_input_id, user_payload) =
+        delivered.expect("后继会话必须落库首回合及其 handoff-doc 用户块");
+    assert_eq!(
+        delivered_input_id.as_deref(),
+        Some(expected_input_id.as_str()),
+        "后继会话必须收到 handoff-doc 权威首回合"
+    );
+    assert!(
+        user_payload
+            .as_deref()
+            .is_some_and(|payload| payload.contains("下一棒接力 P6-1")),
+        "后继会话首条输入块必须携带完整交接文档正文: {user_payload:?}"
+    );
+
+    let mut saw_sealed_event = false;
+    while let Ok(event) = events.try_recv() {
+        if let qaqh_ringing_v3::SessionEvent::HandoffSealed {
+            sealed_session_id,
+            successor_session_id,
+            ..
+        } = event.event
+        {
+            if sealed_session_id.as_str() == sealed && successor_session_id.as_str() == successor {
+                saw_sealed_event = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_sealed_event,
+        "封箱会话必须广播 HandoffSealed 权威事件"
+    );
+
+    // 清理本用例挂入共享 isolated_service 的根树，避免污染后续复用单实例的测试。
+    let dir_cleanup = std::sync::Arc::clone(&directory);
+    let successor_cleanup = successor.clone();
+    let _ = tokio::task::spawn_blocking(move || dir_cleanup.unload_tree_of(&successor_cleanup)).await;
+}

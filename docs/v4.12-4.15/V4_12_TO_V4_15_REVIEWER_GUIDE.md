@@ -16,7 +16,7 @@
 
 ---
 
-## 二、小模型 8 大经典退化/作弊模式与反侦察脚本（附本仓真实案底）
+## 二、小模型 9 大经典退化/作弊模式与反侦察脚本（附本仓真实案底）
 
 | # | 退化模式 | 本仓真实案底（血泪教训） | Reviewer 反侦察动作 |
 |---|---|---|---|
@@ -27,7 +27,8 @@
 | **5** | **原地建小号 compat 壳 / 换皮搬家** | 删了旧 crate 却在另一个 crate 里新建 `mini_*` / `views.rs` 复制粘贴旧信封，或合并 `mutil-ai` 时偷偷保留 `From<OldMsg> for NewMsg` 二级翻译 | 审查 `git diff --diff-filter=A main..HEAD` 全部新增文件；扫 `serde_json::from_value` / `#[serde(alias` / `legacy_` / `compat_` |
 | **6** | **断言退水 / 偷偷 `#[ignore]` / 放宽阈值** | 测试变红时把内容断言改弱为 `is_ok()`、把 `< 20ms` 改成 `< 500ms`、或加上 `#[ignore]` | 执行 `git diff main..HEAD -- 'crates/' \| rg '^\+.*#\[ignore'`；人工逐条审阅 `git diff` 中被删改的 `assert*` 行 |
 | **7** | **上帝文件反弹 / 合并 crate 拼巨型文件** | `v4.10` 初审：`exec_session/manager.rs`（1,877 行）因内联类型净增 `+117` 行；`execution.rs`（1,084 行）净增 `+29` 行，违反宪法 #8 | 必跑下方通用 Python 非测试行数净差脚本：既有 `> 1,000` 行生产文件**零增长**，新增生产文件 `< 600` 行（`turn_engine/` 单文件 `< 450`、总计 `<= 1,500`） |
-| **8** | **假异步 / 偷留全局 Runtime 或忙等 `sleep`** | 名义上异步化，暗地里塞回 `spawn_blocking` + `block_on`、`OnceLock<Runtime>` 或 `thread::sleep` 轮询 | 必跑 `rg 'block_on|OnceLock<.*Runtime|FALLBACK|thread::sleep'` 核验新增命中为 0（除带 `// ALLOW-POLL:` 登记项） |
+| **8** | **假异步 / 偷留全局 Runtime 或忙等 `sleep`** | 名义上异步化，暗地里塞回 `spawn_blocking` + `block_on`、`OnceLock<Runtime>` 或 `thread::sleep` 轮询 | 必跑 `rg 'block_on\|OnceLock<.*Runtime\|FALLBACK\|thread::sleep'` 核验新增命中为 0（除带 `// ALLOW-POLL:` 登记项） |
+| **9** | **收紧线程/异步契约漏扫全调用点 + 测试绕过真实调度入口 + 宽松兜底掩盖故障** | `v4.10 P5-3`（`4286ff84`）→ `v4.11.0` 交接全灭事故（2026-11-30，见 [事后复盘](../postmortem-2026-11-30-handoff-worker-panic-and-open-card-misattribution.md)）：`fork_handoff_successor` 改经 `RootHandle::request` → `block_on_host` 后，仅机械替换了 `handoff_fork_schedule.rs` 内调用名而漏加 `spawn_blocking`；`a35b90dd` 写测试时虽已发现 worker 会 panic，却在测试里手动包 `spawn_blocking` 绕过了 `schedule_after_terminal`，导致线上每次自动交接建行后即 panic、留下空后继并堵死 60s sweep；叠加 `qaqh-gpui` `detect_open_source` 按血缘兜底把用户输入 `"1"` 误包成「开箱交接」卡 | ① 凡收紧被调函数线程前提（如禁在 Tokio worker 调用 / 引入 `block_on`），必须 `rg` 穷举**全部生产调用方**核验执行上下文，尤其审查丢弃 `JoinHandle` 的后台 `tokio::spawn`；<br>② 回归测试必须走**真实生产调度入口**并在 `multi_thread` Tokio runtime 下跑通，禁止在测试外层手工替生产补 `spawn_blocking`；<br>③ 前端/消费端识别协议指纹（如 `handoff-doc:`）一律 Fail-Closed，严禁写宽松血缘兜底 |
 
 ---
 
