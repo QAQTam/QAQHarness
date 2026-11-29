@@ -46,3 +46,15 @@
 ## 5. 宪法第 8 条同窗整改
 
 `qaqh-subagent/src/lib.rs`（1068→686）与 `qaqh-permission/src/permission.rs`（1247→1060）均超 1000 行受管制：本次修复的同提交将内联测试模块整体迁出为 `lib_tests.rs` / `permission_collab_tests.rs` / `permission_w3_w7_tests.rs`（断言语义与归属不变），两文件净行数大幅下降。
+
+## 6. 追加修复（2026-11-30 · 合并后复审收官）
+
+主提交合入后的全链路复审发现以下边缘缺陷，同窗修复（每项给出反证或机制级证据）：
+
+1. **收口→排水衔接窗口假醒（`draining`）**：`finish_turn_phase` 清活动槽到驱动器排水出队之间存在无回合空窗，`wait_agent` 在跨回合边界假醒。新增 `SessionLoop::draining`（AtomicBool：收口时队非空置位；出队为空 / `abandon` 清位），`turn_inflight()` = 活动回合 ∥ draining；空闲态显式 `QueueOnly` 只入队，不再被 `pending_inputs` 误判在飞。反证：`registry::tests::wait_agent_settles_when_idle_child_has_only_explicit_queue_input`（旧实现死等超时必红）+ `session_loop_tests` 空闲 QueueOnly 不分配悬空 `TurnRuntime` 断言。
+2. **空闲 QueueOnly 悬空运行时槽**：空闲态 `QueueOnly` 经 `send_input` 步进后效果为空，旧实现仍分配 `TurnRuntime`（悬空取消通道 + 刷新活动时钟）。现效果为空即早退。反证：`handoff_tests` 断言 runtime 槽保持 `None` 且 `turn_inflight() == false`。
+3. **取消请求后 provider 完成的竞态收口**：`on_provider_completed` 在 `cancel_requested` 置位时提前 `finish_cancelled`，杜绝取消竞态下 `Completed` 抢跑。反证：`loop_sm::tests::sm_cancel_requested_then_provider_stop_settles_cancelled`（旧实现走 `finish_completed` 必红）。
+4. **取消信号 watch 零接收者丢失**：tokio `watch::Sender::send` 在 `receiver_count == 0` 时返回 `Err` 且**不存值**（源码级核实），provider phase 尚未 subscribe 前的 `cancel.send(true)` 被静默丢弃。`TurnRuntime` 增持 `_cancel_rx` 保活 receiver（机制级证据：tokio `watch.rs:1082-1090`），取消语义由既有取消套件回归覆盖。
+5. **`route_turn_terminal` 取消/中断早退前移**：Cancelled/Interrupted 在读取子会话 DB 终答前直接返回（同语义、省 IO；取消事实本就不回传），行为由 `cancelled_child_terminal_does_not_retrigger_parent` 回归覆盖。
+6. **非 root 命名空间默认名顺延**：`list_agents` 快照与默认命名去重在调用方位于 `/morpheus` 等非 root 命名空间时回退查询调用方命名空间（旧实现 `/root` 越界拒绝 → 花名册空 → 重名 `sub`）。反证：`subagent::lib_tests::default_spawn_name_falls_back_to_morpheus_namespace`。
+7. **同二进制测试环境共享锁**：`qaqh-runtime` lib 测试进程级 `QAQH_DATA_DIR`/`HOME` 并发 `set_var` 数据竞争与 tempdir 互踩，统一收口 `test_env::ENV_LOCK` + `isolated_service`；`listed_agents_project_last_terminal_and_answer` 扩展 loaded/unloaded 双驻留对偶断言。

@@ -1340,7 +1340,8 @@ mod handoff_tests {
             0.0,
         )
         .await;
-        // 空闲态 QueueOnly：只入队，不触发回合（契约语义，保持不变）。
+        // 空闲态 QueueOnly：只入队，不触发回合（契约语义，保持不变），
+        // 且不得分配悬空 TurnRuntime 或被 turn_inflight 误判为在飞。
         h.loop_
             .send_input(send_message(serde_json::json!({
                 "text": "排队等待回合边界的输入",
@@ -1348,6 +1349,14 @@ mod handoff_tests {
                 "input_purpose": "queue_only",
             })))
             .expect("queue-only before first turn");
+        assert!(
+            h.loop_.runtime.lock().unwrap().is_none(),
+            "空闲 QueueOnly 不得分配悬空 TurnRuntime"
+        );
+        assert!(
+            !h.loop_.turn_inflight(),
+            "空闲 QueueOnly 不得把回合循环标成在飞"
+        );
         h.loop_.send_input(input("触发第一回合")).expect("send input");
 
         let value = wait_until(&h.owners, |value| {

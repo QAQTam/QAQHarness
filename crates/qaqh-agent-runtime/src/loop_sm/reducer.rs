@@ -166,6 +166,9 @@ fn on_provider_completed(
     }
     add_usage(&mut active.accrued_usage, usage);
     let turn = active.turn_id.clone();
+    if active.cancel_requested {
+        return finish_cancelled(state, turn);
+    }
     match finish {
         // Stop 终态：不评估折叠（旧实现 Stop 直接收口，下一轮检查从未发生）。
         ProviderFinish::Stop => finish_completed(state, turn),

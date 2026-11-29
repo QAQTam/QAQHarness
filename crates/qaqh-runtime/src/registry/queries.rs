@@ -176,7 +176,7 @@ impl AgentRegistry {
             if loop_.waiting_user() {
                 return Ok((ListedAgentStatus::WaitingUser, None));
             }
-            if loop_.active_turn().is_some() {
+            if loop_.turn_inflight() {
                 return Ok((ListedAgentStatus::Running, None));
             }
             // 装载且空闲:回合事实统一以业务库最近终态为权威(与卸载路径
@@ -252,14 +252,15 @@ impl AgentRegistry {
         })
     }
 
-    /// 目标会话内存面在飞判定(无 IO):活动回合或待处理输入任一存在即在飞。
-    /// wait_agent 的 settled 判据必须叠加本面:`send_input` 同步置内存活动槽,
-    /// `PersistStartTurn` 经驱动器异步落库,DB 的 Idle 存在落库空窗——单看
-    /// DB 会在子代理刚被触发时假醒(Settled)。
+    /// 目标会话内存面在飞判定(无 IO):活动回合或收口→排水衔接窗口任一存在即
+    /// 在飞。wait_agent 的 settled 判据必须叠加本面:`send_input` 同步置内存
+    /// 活动槽,`PersistStartTurn` 经驱动器异步落库,DB 的 Idle 存在落库空窗——
+    /// 单看 DB 会在子代理刚被触发时假醒(Settled);同时不把空闲态显式
+    /// `mode="queue"` (`QueueOnly`) 入队误判为在飞。
     pub fn session_inflight(&self, session_id: &str) -> bool {
-        self.instances.get(session_id).is_some_and(|instance| {
-            instance.loop_.active_turn().is_some() || instance.loop_.pending_inputs() > 0
-        })
+        self.instances
+            .get(session_id)
+            .is_some_and(|instance| instance.loop_.turn_inflight())
     }
 
     /// Resolve a caller-relative or absolute target path within the caller's

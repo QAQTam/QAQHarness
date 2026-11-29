@@ -1518,31 +1518,6 @@ mod tests {
         assert_eq!(scope_session_param_value(&serde_json::json!({})), None);
     }
 
-    // SessionManager 是全局单例，同一测试进程只能 init 一次；
-    // 用 OnceLock 共享一个 service 实例（并行测试也不会重复初始化）。
-    static SERVICE: std::sync::OnceLock<QaqhService> = std::sync::OnceLock::new();
-
-    fn service() -> &'static QaqhService {
-        SERVICE.get_or_init(|| {
-            // 隔离 data root：lib 单测不读/不写真实用户根（sessions/、
-            // workspace SQLite rows），与其他测试二进制同一纪律。
-            static ISOLATED_DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> =
-                std::sync::OnceLock::new();
-            let tmp = ISOLATED_DATA_ROOT.get_or_init(|| {
-                let tmp = tempfile::tempdir().expect("isolated data root tempdir");
-                // SAFETY: OnceLock 初始化窗口内的单次进程级设置，此后只读。
-                unsafe {
-                    std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
-                    std::env::set_var("HOME", tmp.path());
-                    std::env::set_var("USERPROFILE", tmp.path());
-                }
-                tmp
-            });
-            let _ = tmp;
-            QaqhService::init(qaqh_types::platform::data_dir())
-        })
-    }
-
     #[test]
     fn todo_mutations_are_commands_and_queries_stay_read_only() {
         let list = lookup("todo.list").expect("todo.list registered");
@@ -1565,7 +1540,9 @@ mod tests {
 
     #[test]
     fn session_list_returns_array() {
-        let result = dispatch(service(), "session.list", &serde_json::json!({})).expect("list");
+        let _guard = crate::test_env::ENV_LOCK.blocking_lock();
+        let service = crate::test_env::isolated_service(&_guard);
+        let result = dispatch(service, "session.list", &serde_json::json!({})).expect("list");
         assert!(result.is_array());
     }
 
@@ -1577,7 +1554,9 @@ mod tests {
     /// 锁住（那份不依赖任何数据）。这里补的是「产出方真的发的是那个形状」。
     #[test]
     fn session_list_entries_are_typed_at_the_boundary() {
-        let wire = dispatch(service(), "session.list", &serde_json::json!({})).expect("list");
+        let _guard = crate::test_env::ENV_LOCK.blocking_lock();
+        let service = crate::test_env::isolated_service(&_guard);
+        let wire = dispatch(service, "session.list", &serde_json::json!({})).expect("list");
         let entries: Vec<qaqh_types::SessionListEntry> =
             serde_json::from_value(wire.clone()).expect("G2：条目必须能被权威类型解析");
         assert_eq!(entries.len(), wire.as_array().unwrap().len());
@@ -1595,8 +1574,10 @@ mod tests {
     /// SQLite remains the authoritative workspace directory.
     #[test]
     fn workspace_list_entries_are_typed_at_the_boundary() {
+        let _guard = crate::test_env::ENV_LOCK.blocking_lock();
+        let service = crate::test_env::isolated_service(&_guard);
         let dir = tempfile::tempdir().expect("workspace dir");
-        let created = service()
+        let created = service
             .execute_ringing_command(
                 &qaqh_ringing::CommandTarget::Global,
                 &qaqh_ringing::RingingCommand::WorkspaceCreate {
@@ -1604,7 +1585,7 @@ mod tests {
                 },
             )
             .expect("create workspace");
-        let wire = dispatch(service(), "workspace.list", &serde_json::json!({})).expect("list");
+        let wire = dispatch(service, "workspace.list", &serde_json::json!({})).expect("list");
         let entries: Vec<qaqh_session::db::workspace::WorkspaceEntry> =
             serde_json::from_value(wire.clone()).expect("条目必须能被权威类型解析");
         assert_eq!(entries.len(), wire.as_array().unwrap().len());

@@ -1371,17 +1371,15 @@ mod plan_service_tests {
 mod exec_env_overlay_tests {
     use super::apply_exec_env_overlay;
 
-    /// QAQH_DATA_DIR 是进程级全局：串行锁独占（session_loop_tests 同款口径）。
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// `[exec.env]` → 覆盖层：占位符解析注入 + 解析失败保留旧层。
-    /// QAQH_DATA_DIR 重定向到 tempdir 隔离真实用户 secrets.toml。
+    /// QAQH_DATA_DIR 重定向到 tempdir 隔离真实用户 secrets.toml；
+    /// 与同二进制内其它单测共用 `crate::test_env::ENV_LOCK`。
     #[test]
     fn exec_env_overlay_resolves_placeholders_and_keeps_old_on_failure() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::ENV_LOCK.blocking_lock();
         let root = tempfile::tempdir().expect("tempdir");
         let previous = std::env::var_os("QAQH_DATA_DIR");
-        // SAFETY: 与用例末尾的还原配对，本用例独占该变量（ENV_LOCK 串行）。
+        // SAFETY: 与用例末尾的还原配对，本用例持 ENV_LOCK 独占该变量。
         unsafe { std::env::set_var("QAQH_DATA_DIR", root.path().join(".qaqh")) };
 
         let secrets = qaqh_config::secrets::SecretStore::default_location();
@@ -1417,11 +1415,11 @@ mod exec_env_overlay_tests {
         qaqh_process_tools::exec::env_overlay::apply(&std::collections::BTreeMap::new());
         match previous {
             Some(value) => unsafe {
-                // SAFETY: 测试收尾期单线程恢复 QAQH_DATA_DIR；该测试进程内无并发 env 读者。
+                // SAFETY: 仍持有 `crate::test_env::ENV_LOCK`，安全恢复 QAQH_DATA_DIR。
                 std::env::set_var("QAQH_DATA_DIR", value)
             },
             None => unsafe {
-                // SAFETY: 同上——单线程测试内移除，恢复进场前状态。
+                // SAFETY: 同上——仍持有 `ENV_LOCK`，移除以恢复进场前状态。
                 std::env::remove_var("QAQH_DATA_DIR")
             },
         }

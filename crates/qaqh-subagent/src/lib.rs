@@ -325,6 +325,16 @@ impl WaitAgentTool {
 }
 
 
+/// 在调用方所属命名空间根（`/root` 或 `/morpheus`）列出代理；读失败退化为空切片。
+fn list_agents_in_caller_namespace(
+    host: &dyn SubagentHost,
+    caller_session_id: &str,
+) -> Vec<ListedAgent> {
+    host.list_agents(caller_session_id, "/root")
+        .or_else(|_| host.list_agents(caller_session_id, "/morpheus"))
+        .unwrap_or_default()
+}
+
 /// `targets` 模式的快照：一次 `list_agents` 读，读失败退化为空快照。
 fn wait_agent_snapshot(
     host: &dyn SubagentHost,
@@ -334,9 +344,7 @@ fn wait_agent_snapshot(
     if targets.is_empty() {
         return Vec::new();
     }
-    let listed = host
-        .list_agents(caller_session_id, "/root")
-        .unwrap_or_default();
+    let listed = list_agents_in_caller_namespace(host, caller_session_id);
     wait_targets_from_listing(&listed, targets)
 }
 
@@ -514,9 +522,7 @@ fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> Str
 /// 省略 `agent_name` 时的默认名:在调用方的既有子代理中取第一个空闲序号。
 /// 花名册读失败退回裸 `sub`(spawn 侧对重名 Fail-Closed,不吞错)。
 fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> String {
-    let listed = host
-        .list_agents(&ctx.session_id, "/root")
-        .unwrap_or_default();
+    let listed = list_agents_in_caller_namespace(host, &ctx.session_id);
     let caller_path = listed
         .iter()
         .find(|agent| agent.agent_id == ctx.session_id)

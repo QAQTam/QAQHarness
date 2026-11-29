@@ -428,11 +428,15 @@ fn shutdown_tree_clears_tool_hosts_slot() {
         dsaccount: std::sync::OnceLock::new(),
     };
     let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
+    let trusted_folders = {
+        let _guard = crate::test_env::ENV_LOCK.blocking_lock();
+        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default())
+    };
     let registry = std::sync::Arc::new(std::sync::Mutex::new(AgentRegistry::new_for_tree(
         String::new(),
         owners,
         std::sync::Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
-        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+        trusted_folders,
         Some(std::sync::Arc::clone(&hosts)),
     )));
     assert_eq!(std::sync::Arc::strong_count(&hosts), 2);
@@ -524,7 +528,9 @@ fn sse_stop_server(first_failure_delay_ms: u64) -> String {
                 if first_failure_delay_ms > 0 {
                     std::thread::sleep(Duration::from_millis(first_failure_delay_ms));
                 }
-                let _ = request.respond(tiny_http::Response::from_string("upstream unavailable"));
+                let _ = request.respond(
+                    tiny_http::Response::from_string("upstream unavailable").with_status_code(500),
+                );
                 continue;
             }
             let _ = request.respond(
@@ -585,26 +591,19 @@ fn inter_agent_trigger(
 /// 一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部悬空),本用例必红;
 /// 修复后取消路径早退,父会话保持空闲。对照组:Failed 终态照旧回传唤醒
 /// (自动回调支柱不破)。
-/// 路由测试的隔离数据根(QAQH_DATA_DIR 重定向;进程级 set-once,泄漏至测试
-/// 进程结束,与 provider_catalog_cas 同律)。
-static ROUTE_DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-static ROUTE_SERVICE: std::sync::OnceLock<crate::service::QaqhService> = std::sync::OnceLock::new();
+/// 仅测试首回传 provider 配置种子（在 `crate::test_env::ENV_LOCK` 保护下只播一次）。
+static ROUTE_PROVIDER_SEEDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
 #[tokio::test]
 async fn cancelled_child_terminal_does_not_retrigger_parent() {
     install_stderr_logger();
     let dir = tempfile::tempdir().expect("tempdir");
     // 配置门(registry.send_ringing → session_effective_config)要求权威配置
-    // 与可解析选择:重定向数据根后经 provider 目录 API 注入 provider 与默认
-    // 选择——零用户污染,与 provider_catalog_cas 同律。
-    let data_root = ROUTE_DATA_ROOT.get_or_init(|| {
-        let tmp = tempfile::tempdir().expect("isolated data root");
-        // SAFETY: OnceLock 初始化窗口内的单次进程级设置,此后只读。
-        unsafe { std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh")) };
-        tmp
-    });
-    let service = ROUTE_SERVICE.get_or_init(|| {
-        let service = crate::service::QaqhService::init(qaqh_types::platform::data_dir());
+    // 与可解析选择:持有进程级共享 ENV_LOCK 复用隔离数据根与 QaqhService,
+    // 消除与同二进制内其它 --lib 测试的 QAQH_DATA_DIR 竞争。
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    ROUTE_PROVIDER_SEEDED.get_or_init(|| {
         let revision = service
             .provider_catalog()
             .expect("catalog")["revision"]
@@ -645,7 +644,6 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
                 },
             )
             .expect("default selection");
-        service
     });
     let owners = service.owners.clone();
     let parent = "ses-route-parent".to_string();
@@ -701,7 +699,6 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
             );
         }
     }
-    let _ = data_root;
 
     // 子代理真实回合:inter-agent 触发 → 立即取消 → Cancelled 终态回捕。
     child_loop
@@ -776,19 +773,24 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
 /// None——wait_agent 在子代理收工后永远拿到 running+无答案,本用例必红。
 #[tokio::test]
 async fn listed_agents_project_last_terminal_and_answer() {
+    let dir = tempfile::tempdir().expect("tempdir");
     let owners = test_owner_dir();
     let root = owners.allocate_session();
     let now = unix_ms();
+    let dummy_url = "http://127.0.0.1:1";
 
     let mut registry = AgentRegistry::new(owners.clone());
     registry.register_root_agent(&root, now).expect("register root metadata");
 
     let sessions = [
-        ("ses-list-completed", "/root/done", "全部通过"),
-        ("ses-list-failed", "/root/broken", ""),
-        ("ses-list-cancelled", "/root/stopped", ""),
+        ("ses-list-unloaded-completed", "/root/done_unloaded", "全部通过", ListedAgentResidency::Unloaded),
+        ("ses-list-unloaded-failed", "/root/broken_unloaded", "", ListedAgentResidency::Unloaded),
+        ("ses-list-unloaded-cancelled", "/root/stopped_unloaded", "", ListedAgentResidency::Unloaded),
+        ("ses-list-loaded-completed", "/root/done_loaded", "全部通过", ListedAgentResidency::Loaded),
+        ("ses-list-loaded-failed", "/root/broken_loaded", "", ListedAgentResidency::Loaded),
+        ("ses-list-loaded-cancelled", "/root/stopped_loaded", "", ListedAgentResidency::Loaded),
     ];
-    for (session_id, path, answer) in sessions {
+    for (session_id, path, answer, residency) in sessions {
         owners.ensure_session(session_id, Some(&root), true).expect("child row");
         registry
             .agent_catalog
@@ -802,9 +804,16 @@ async fn listed_agents_project_last_terminal_and_answer() {
                 created_at_ms: now,
             })
             .expect("register child metadata");
-        registry
-            .residency
-            .insert(session_id.to_string(), ListedAgentResidency::Unloaded);
+        registry.residency.insert(session_id.to_string(), residency);
+        if residency == ListedAgentResidency::Loaded {
+            registry.instances.insert(
+                session_id.to_string(),
+                AgentInstance {
+                    session_id: session_id.to_string(),
+                    loop_: assemble_loop_for_test(&owners, dir.path(), session_id, dummy_url),
+                },
+            );
+        }
         let owner = owners.get_or_create(session_id);
         let turn_id = format!("turn-{session_id}");
         owner
@@ -817,15 +826,17 @@ async fn listed_agents_project_last_terminal_and_answer() {
                 .await
                 .expect("answer block");
         }
-        let terminal = match session_id {
-            "ses-list-completed" => qaqh_core_vocab::TurnTerminal::Completed,
-            "ses-list-failed" => qaqh_core_vocab::TurnTerminal::Failed {
+        let terminal = if path.contains("done_") {
+            qaqh_core_vocab::TurnTerminal::Completed
+        } else if path.contains("broken_") {
+            qaqh_core_vocab::TurnTerminal::Failed {
                 code: "provider_failed".to_string(),
                 message: "上游断连".to_string(),
-            },
-            _ => qaqh_core_vocab::TurnTerminal::Cancelled {
+            }
+        } else {
+            qaqh_core_vocab::TurnTerminal::Cancelled {
                 code: "turn_cancelled".to_string(),
-            },
+            }
         };
         owner
             .finish_turn(&turn_id, terminal, None)
@@ -842,21 +853,23 @@ async fn listed_agents_project_last_terminal_and_answer() {
             .find(|agent| agent.agent_path == path)
             .unwrap_or_else(|| panic!("listing for {path}"))
     };
-    let completed = by_path("/root/done");
-    assert_eq!(completed.status, ListedAgentStatus::Completed);
-    let outcome = completed.outcome.as_ref().expect("completed outcome");
-    assert_eq!(outcome.exit_code, 0);
-    assert_eq!(outcome.answer.as_deref(), Some("全部通过"));
+    for suffix in ["unloaded", "loaded"] {
+        let completed = by_path(&format!("/root/done_{suffix}"));
+        assert_eq!(completed.status, ListedAgentStatus::Completed, "{suffix}");
+        let outcome = completed.outcome.as_ref().expect("completed outcome");
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.answer.as_deref(), Some("全部通过"));
 
-    let failed = by_path("/root/broken");
-    assert_eq!(failed.status, ListedAgentStatus::Errored);
-    let outcome = failed.outcome.as_ref().expect("failed outcome");
-    assert_eq!(outcome.exit_code, 1);
-    assert_eq!(outcome.answer.as_deref(), Some("上游断连"));
+        let failed = by_path(&format!("/root/broken_{suffix}"));
+        assert_eq!(failed.status, ListedAgentStatus::Errored, "{suffix}");
+        let outcome = failed.outcome.as_ref().expect("failed outcome");
+        assert_eq!(outcome.exit_code, 1);
+        assert_eq!(outcome.answer.as_deref(), Some("上游断连"));
 
-    let cancelled = by_path("/root/stopped");
-    assert_eq!(cancelled.status, ListedAgentStatus::Interrupted);
-    assert!(cancelled.outcome.is_none(), "取消没有结论,不造答案");
+        let cancelled = by_path(&format!("/root/stopped_{suffix}"));
+        assert_eq!(cancelled.status, ListedAgentStatus::Interrupted, "{suffix}");
+        assert!(cancelled.outcome.is_none(), "取消没有结论,不造答案 ({suffix})");
+    }
 }
 
 /// answer 块(turn_answer_text 的读回形状)。
@@ -884,16 +897,15 @@ fn answer_block(session: &str, turn: &str, text: &str) -> qaqh_ringing_v3::Block
     }
 }
 
-/// 反证(修复 2c·2026-11-29):wait_agent 的 settled 判据必须叠加内存在飞面。
-/// `send_input` 同步置内存活动槽、`PersistStartTurn` 经驱动器异步落库——
-/// 单看 DB 的 Idle 在「子代理已有回合史」时存在落库空窗:刚触发的第二回合
-/// 会被误判 Settled。本用例:子代理有 1 轮历史(DB 呈 Idle),触发第二回合后
-/// 立即 wait_agent。修复前第一拍即 Settled(子代理明明在跑),必红;修复后
-/// 等到超时,回合收口后才 Settled。
-#[tokio::test]
-async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
-    use qaqh_subagent::SubagentHost;
-
+/// `wait_agent` 系列反证共用装配：根+子代理已完成 1 轮历史（DB 呈 Idle），
+/// 子代理 loop 在驻内存。
+async fn assemble_wait_agent_test_harness(
+    provider_url: &str,
+) -> (
+    tempfile::TempDir,
+    crate::service::QaqhService,
+    std::sync::Arc<qaqh_agent_runtime::session_loop::SessionLoop>,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let owners = std::sync::Arc::new(
         qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
@@ -920,7 +932,6 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
         .expect("finish turn");
 
     // 组装 QaqhService + RootDirectory(与 shutdown_tree_clears_tool_hosts_slot 同构)。
-    let provider_url = sse_stop_server(0);
     let service = crate::service::QaqhService {
         roots: std::sync::Arc::new(std::sync::OnceLock::new()),
         shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
@@ -930,10 +941,14 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
         dsaccount: std::sync::OnceLock::new(),
     };
     let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
+    let trusted_folders = {
+        let _guard = crate::test_env::ENV_LOCK.lock().await;
+        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default())
+    };
     let directory = std::sync::Arc::new(crate::actors::directory::RootDirectory::new(
         owners.clone(),
         std::sync::Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
-        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+        trusted_folders,
         hosts,
     ));
     if service.roots.set(std::sync::Arc::clone(&directory)).is_err() {
@@ -961,11 +976,15 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
                 created_at_ms: unix_ms(),
             })
             .expect("child meta");
+        registry.residency.insert(
+            "ses-wait-child".to_string(),
+            ListedAgentResidency::Loaded,
+        );
         registry.instances.insert(
             "ses-wait-child".to_string(),
             AgentInstance {
                 session_id: "ses-wait-child".to_string(),
-                loop_: assemble_loop_for_test(&owners, dir.path(), "ses-wait-child", &provider_url),
+                loop_: assemble_loop_for_test(&owners, dir.path(), "ses-wait-child", provider_url),
             },
         );
     }
@@ -975,6 +994,21 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
         .expect("tree lock")
         .loop_for("ses-wait-child")
         .expect("child loop");
+    (dir, service, child_loop)
+}
+
+/// 反证(修复 2c·2026-11-29):wait_agent 的 settled 判据必须叠加内存在飞面。
+/// `send_input` 同步置内存活动槽、`PersistStartTurn` 经驱动器异步落库——
+/// 单看 DB 的 Idle 在「子代理已有回合史」时存在落库空窗:刚触发的第二回合
+/// 会被误判 Settled。本用例:子代理有 1 轮历史(DB 呈 Idle),触发第二回合后
+/// 立即 wait_agent。修复前第一拍即 Settled(子代理明明在跑),必红;修复后
+/// 等到超时,回合收口后才 Settled。
+#[tokio::test]
+async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
+    use qaqh_subagent::SubagentHost;
+
+    let provider_url = sse_stop_server(0);
+    let (_dir, service, child_loop) = assemble_wait_agent_test_harness(&provider_url).await;
     // 触发第二回合:同步置内存活动槽,DB 仍呈 Idle(落库空窗)。current_thread
     // 单线程运行时:首个 wait_agent 内部的 thread::sleep 会阻塞驱动器任务,
     // 在飞态全程保持,判定确定。
@@ -993,7 +1027,7 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
         "子代理在飞时不得假醒 Settled: {first:?}"
     );
 
-    // 让出线程:驱动器落库 → provider 必败 → 回合收口(Failed 终态)。
+    // 让出线程:驱动器落库 → provider 500 重试 → 200 stop 收口(Completed 终态)。
     wait_turn_settled(&child_loop).await;
     let second = service.wait_agent(qaqh_subagent::WaitAgentRequest {
         caller_session_id: "ses-wait-root",
@@ -1005,6 +1039,38 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
         matches!(second, Ok(qaqh_subagent::WaitAgentOutcome::Settled)),
         "回合收口后必须 Settled: {second:?}"
     );
+}
+
+/// 反证(边缘缺陷 1):已有回合史且空闲的子代理收到显式 `mode="queue"`
+/// (`QueueOnly`) 后,`wait_agent` 不得误判在飞并死等至超时——应与
+/// `list_agents` (`Completed`) 口径一致立即 `Settled`。
+#[tokio::test]
+async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
+    use qaqh_subagent::SubagentHost;
+
+    let (_dir, service, child_loop) = assemble_wait_agent_test_harness("http://127.0.0.1:1").await;
+    let mut queued = input_for("待下轮消费的排队输入");
+    queued.input_purpose = qaqh_ringing::command_values::InputPurpose::QueueOnly;
+    child_loop.send_input(queued).expect("queue-only accepted");
+
+    let outcome = service.wait_agent(qaqh_subagent::WaitAgentRequest {
+        caller_session_id: "ses-wait-root",
+        timeout: std::time::Duration::from_millis(200),
+        should_cancel: &|| false,
+        targets: &["ses-wait-child".to_string()],
+    });
+    assert!(
+        matches!(outcome, Ok(qaqh_subagent::WaitAgentOutcome::Settled)),
+        "空闲子代理收到显式 QueueOnly 后 wait_agent 不得死等超时: {outcome:?}"
+    );
+    let listed = service
+        .list_agents("ses-wait-root", "/root")
+        .expect("list agents");
+    let child = listed
+        .iter()
+        .find(|agent| agent.agent_id == "ses-wait-child")
+        .expect("child listed");
+    assert_eq!(child.status, ListedAgentStatus::Completed);
 }
 
 /// registry 测试用的用户输入构造。

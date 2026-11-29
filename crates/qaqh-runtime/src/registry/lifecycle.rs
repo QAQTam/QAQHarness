@@ -202,6 +202,24 @@ impl AgentRegistry {
             return;
         };
 
+        let (kind, state_tag, exit) = match notice.terminal {
+            TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
+            // Interrupted(守护进程重启/执行丢失)不是子代理自身的结论,与
+            // Cancelled 同律:不注入正文,防复活父会话。
+            // T-1-2：被取消的终态不回传父会话——空正文 + TriggerTurn 会在空闲
+            // 父会话开出一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部
+            // 悬空)。取消事实由 list/wait 的状态面承载(查询式,不推送);终答
+            // 仍可从子会话 DB 回读。彻底贯彻「防复活已取消的父会话」不变量。
+            TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
+                log::info!(
+                    "[subagent] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",
+                    notice.session_id,
+                    notice.turn_id
+                );
+                return;
+            }
+            TurnTerminal::Failed { .. } => (SubagentTerminalKind::Failed, "error", 1),
+        };
         let answer = self
             .owners
             .db()
@@ -211,16 +229,6 @@ impl AgentRegistry {
                 move |conn| qaqh_session::db::view::turn_answer_text(conn, &session_id, &turn_id)
             })
             .unwrap_or_default();
-
-        let (kind, state_tag, exit) = match notice.terminal {
-            TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
-            // Interrupted(守护进程重启/执行丢失)不是子代理自身的结论,与
-            // Cancelled 同律:不注入正文,防复活父会话。
-            TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
-                (SubagentTerminalKind::Cancelled, "cancelled", 0)
-            }
-            TurnTerminal::Failed { .. } => (SubagentTerminalKind::Failed, "error", 1),
-        };
         let name = child.role.clone().unwrap_or_else(|| {
             child
                 .agent_path
@@ -230,18 +238,6 @@ impl AgentRegistry {
                 .unwrap_or("subagent")
                 .to_string()
         });
-        // T-1-2：被取消的终态不回传父会话——空正文 + TriggerTurn 会在空闲
-        // 父会话开出一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部
-        // 悬空)。取消事实由 list/wait 的状态面承载(查询式,不推送);终答
-        // 仍可从子会话 DB 回读。彻底贯彻「防复活已取消的父会话」不变量。
-        if matches!(kind, SubagentTerminalKind::Cancelled) {
-            log::info!(
-                "[subagent] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",
-                notice.session_id,
-                notice.turn_id
-            );
-            return;
-        }
         let header = if matches!(kind, SubagentTerminalKind::Failed) {
             format!("subagent '{name}' failed (exit={exit})")
         } else {
