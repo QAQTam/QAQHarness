@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use qaqh_core_vocab::{
-    ExecSessionId, InteractionId, ModelSelection, SessionId, SettingOverride, ToolMode,
-};
+use qaqh_core_vocab::{ExecSessionId, InteractionId, ModelSelection, SessionId, ToolMode};
 use qaqh_ringing_v3::{
     CommandInteractionResolution, CommandResponse, RpcError, SessionResponse, SessionSettingsPatch,
-    SessionSummary, ToolsSettingPatch,
+    SessionSummary,
 };
+use qaqh_runtime::actors::InternalSessionCommand;
 use qaqh_runtime::QaqhService;
 
 use super::super::{RealBackend, bad_request, internal};
@@ -45,22 +44,20 @@ pub(super) async fn create(
     if tool_mode != Some(ToolMode::Custom) && custom_tools.is_some() {
         return Err(bad_request("custom_tools 仅在 Custom 工具模式下有效"));
     }
-    let service = backend.service.clone();
-    let created = RealBackend::blocking(move || {
-        service
-            .create_session_command(
-                cwd,
-                title,
-                model_selection.map(model_selection_stored),
-                tool_mode.map(runtime_mode),
-                custom_tools,
-                handoff_from.map(|id| id.as_str().to_string()),
-            )
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    let id = SessionId::new(created.session_id)
-        .map_err(|error| internal(format!("invalid created session id: {error}")))?;
+    // v4.12 P6-3：`create_session_command` 是原生 async（内部已把目录读与
+    // 业务行写落到阻塞池），这里直接 await。
+    let id = backend
+        .service
+        .create_session_command(
+            cwd,
+            title,
+            model_selection.map(model_selection_stored),
+            tool_mode.map(runtime_mode),
+            custom_tools,
+            handoff_from.map(|id| id.as_str().to_string()),
+        )
+        .await
+        .map_err(|error| internal(error.to_string()))?;
     let runtime = backend.state.register_session(
         id.clone(),
         &format!("os:{}", backend.state.identity.os_user()),
@@ -108,7 +105,8 @@ pub(super) async fn list(
     include_archived: bool,
 ) -> Result<SessionResponse, RpcError> {
     let service = backend.service.clone();
-    let (sessions, mut extras) = RealBackend::blocking(move || {
+    // 纯 SQLite 叶子读（行快照 + 补充列）：就地阻塞池，不压 async worker。
+    let (sessions, mut extras) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(include_archived)
             .map_err(|error| error.to_string())?;
@@ -119,7 +117,9 @@ pub(super) async fn list(
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((sessions, extras))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("session list task: {error}")))?
+    .map_err(internal)?;
     let mut visible = Vec::new();
     for entry in sessions {
         let id = SessionId::new(entry.meta.session_id.clone())
@@ -141,7 +141,8 @@ pub(super) async fn summary(
 ) -> Result<SessionSummary, RpcError> {
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
-    let (sessions, row) = RealBackend::blocking(move || {
+    // 纯 SQLite 叶子读（行快照 + 单行）：就地阻塞池。
+    let (sessions, row) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(true)
             .map_err(|error| error.to_string())?;
@@ -152,7 +153,9 @@ pub(super) async fn summary(
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((sessions, row))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("session summary task: {error}")))?
+    .map_err(internal)?;
     let entry = sessions
         .into_iter()
         .find(|entry| entry.meta.session_id == id.as_str())
@@ -171,31 +174,11 @@ pub(super) async fn patch_settings(
     patch: SessionSettingsPatch,
     expected_revision: u64,
 ) -> Result<(), RpcError> {
-    let old = qaqh_ringing::SessionSettingsPatch {
-        model_selection: patch.model_selection.map(|value| match value {
-            SettingOverride::Use(value) => qaqh_ringing::SettingValue::Use {
-                value: model_selection_stored(value),
-            },
-            SettingOverride::Inherit => qaqh_ringing::SettingValue::Inherit,
-        }),
-        tools: patch.tools.map(|tools| match tools {
-            ToolsSettingPatch::Core => qaqh_ringing::ToolsSettingPatch::Preset {
-                name: "minimal".into(),
-            },
-            ToolsSettingPatch::Standard => qaqh_ringing::ToolsSettingPatch::All,
-            ToolsSettingPatch::Custom { tools } => {
-                qaqh_ringing::ToolsSettingPatch::Custom { names: tools }
-            }
-        }),
-        team_mode: patch.team_mode,
-    };
-    let (service, id) = (backend.service.clone(), runtime.id.as_str().to_string());
-    RealBackend::blocking(move || {
-        service
-            .patch_session_settings(&id, old, expected_revision)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
+    backend
+        .service
+        .patch_session_settings(runtime.id.as_str(), patch, expected_revision)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
     runtime.emit(qaqh_ringing_v3::SessionEvent::CatalogChanged {
         session_id: runtime.id.clone(),
     });
@@ -211,7 +194,8 @@ pub(super) async fn respond_interaction(
     let service = backend.service.clone();
     let raw = session_id.as_str().to_string();
     let wanted = interaction_id.as_str().to_string();
-    let interaction = RealBackend::blocking(move || {
+    // 纯 SQLite 叶子读（待处置交互行）：就地阻塞池。
+    let interaction = tokio::task::spawn_blocking(move || {
         let interactions = service
             .owners()
             .db()
@@ -222,47 +206,38 @@ pub(super) async fn respond_interaction(
             .find(|row| row.interaction_id == wanted)
             .ok_or_else(|| format!("interaction not found: {wanted}"))
     })
-    .await?;
+    .await
+    .map_err(|error| internal(format!("interaction lookup task: {error}")))?
+    .map_err(internal)?;
     let call_id = interaction.call_id.clone();
     let command = match (interaction.kind.as_str(), resolution) {
         ("permission", CommandInteractionResolution::Approve { scope }) => {
-            qaqh_ringing::RingingCommand::ToolPermissionRespond {
-                tool_call_id: call_id
-                    .ok_or_else(|| internal("permission interaction 缺 call_id"))?,
+            InternalSessionCommand::RespondPermission {
+                call_id: call_id.ok_or_else(|| internal("permission interaction 缺 call_id"))?,
                 approved: true,
-                trust_folder: scope == qaqh_core_vocab::PermissionGrantScope::Persistent,
-                scope: Some(permission_scope(scope)),
+                scope,
             }
         }
         ("permission", CommandInteractionResolution::Reject { .. }) => {
-            qaqh_ringing::RingingCommand::ToolPermissionRespond {
-                tool_call_id: call_id
-                    .ok_or_else(|| internal("permission interaction 缺 call_id"))?,
+            InternalSessionCommand::RespondPermission {
+                call_id: call_id.ok_or_else(|| internal("permission interaction 缺 call_id"))?,
                 approved: false,
-                trust_folder: false,
-                scope: None,
+                // 拒绝不授予任何作用域：`Once` 是不落信任库的最小值。
+                scope: qaqh_core_vocab::PermissionGrantScope::Once,
             }
         }
         ("ask", CommandInteractionResolution::Answer { answers }) => {
-            qaqh_ringing::RingingCommand::InteractionAskRespond {
+            InternalSessionCommand::RespondAsk {
                 interaction_id: interaction_id.as_str().to_string(),
-                answers: answers
-                    .into_iter()
-                    .map(|answer| qaqh_ringing::AskAnswer {
-                        question_id: answer.question_id,
-                        answer: answer.answer,
-                    })
-                    .collect(),
+                answers,
             }
         }
-        ("ask", CommandInteractionResolution::Dismiss) => {
-            qaqh_ringing::RingingCommand::InteractionAskDismiss {
-                interaction_id: interaction_id.as_str().to_string(),
-            }
-        }
+        ("ask", CommandInteractionResolution::Dismiss) => InternalSessionCommand::DismissAsk {
+            interaction_id: interaction_id.as_str().to_string(),
+        },
         (kind, _) => return Err(bad_request(format!("交互种类 `{kind}` 不支持该处置"))),
     };
-    send(&backend.service, session_id, command).await?;
+    dispatch(&backend.service, session_id, command).await?;
     Ok(CommandResponse::InteractionAccepted)
 }
 
@@ -272,76 +247,32 @@ pub(super) async fn stop_exec(
     id: &ExecSessionId,
     reason: qaqh_core_vocab::ExecStopReason,
 ) -> Result<CommandResponse, RpcError> {
-    let service = backend.service.clone();
-    let raw = id.as_str().to_string();
-    let owner = RealBackend::blocking(move || {
-        service.exec_session_owner(&qaqh_types::ExecSessionId::new(raw))
-    })
-    .await?
-    .ok_or_else(|| crate::v3_server::error::not_found(format!("执行会话 `{id}` 不存在")))?;
+    let owner = backend
+        .service
+        .exec_session_owner(&qaqh_types::ExecSessionId::new(id.as_str().to_string()))
+        .map_err(|error| internal(error.to_string()))?
+        .ok_or_else(|| crate::v3_server::error::not_found(format!("执行会话 `{id}` 不存在")))?;
     let session_id = SessionId::new(owner).map_err(|error| internal(error.to_string()))?;
     backend.session_for(context, &session_id).await?;
-    let (service, owner, id) = (
-        backend.service.clone(),
-        session_id.as_str().to_string(),
-        qaqh_types::ExecSessionId::new(id.as_str()),
-    );
-    RealBackend::blocking(move || service.stop_exec_session(&owner, &id, reason).map(|_| ()))
-        .await?;
+    backend
+        .service
+        .stop_exec_session(
+            session_id.as_str(),
+            &qaqh_types::ExecSessionId::new(id.as_str()),
+            reason,
+        )
+        .map_err(|error| internal(error.to_string()))?;
     Ok(CommandResponse::CancelAccepted)
 }
 
-pub(super) async fn send(
+/// 投递一个内部会话命令（跨树 0 共享互斥锁，命令自带目标 `SessionId`）。
+pub(super) async fn dispatch(
     service: &QaqhService,
     session_id: &SessionId,
-    command: qaqh_ringing::RingingCommand,
+    command: InternalSessionCommand,
 ) -> Result<(), RpcError> {
-    let service = service.clone();
-    let id = session_id.as_str().to_string();
-    let envelope = qaqh_ringing::RingingWorkerCommandEnvelope::new(
-        id.clone(),
-        format!("v3-{}", ulid::Ulid::generate().to_string()),
-        command,
-    );
-    RealBackend::blocking(move || {
-        service
-            .send_ringing_command(&id, &envelope)
-            .map_err(|error| error.to_string())
-    })
-    .await
-}
-
-pub(super) async fn command_value(
-    service: &QaqhService,
-    session_id: &SessionId,
-    command: qaqh_ringing::RingingCommand,
-) -> Result<(), RpcError> {
-    let service = service.clone();
-    let id = session_id.as_str().to_string();
-    RealBackend::blocking(move || {
-        service
-            .execute_ringing_command(
-                &qaqh_ringing::CommandTarget::Session { session_id: id },
-                &command,
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    })
-    .await
-}
-
-fn permission_scope(
-    scope: qaqh_core_vocab::PermissionGrantScope,
-) -> qaqh_ringing::PermissionGrantScope {
-    match scope {
-        qaqh_core_vocab::PermissionGrantScope::Once => {
-            qaqh_ringing::PermissionGrantScope::Once
-        }
-        qaqh_core_vocab::PermissionGrantScope::Session => {
-            qaqh_ringing::PermissionGrantScope::Session
-        }
-        qaqh_core_vocab::PermissionGrantScope::Persistent => {
-            qaqh_ringing::PermissionGrantScope::Persistent
-        }
-    }
+    service
+        .dispatch_session_command(session_id.as_str(), command)
+        .await
+        .map_err(|error| internal(error.to_string()))
 }

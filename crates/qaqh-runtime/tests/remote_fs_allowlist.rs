@@ -1,15 +1,14 @@
-//! T-2-1 回归：`fs.list` / `fs.read` 路径白名单（安全审查 P0-1）。
+//! T-2-1 回归：远端文件浏览的路径白名单（安全审查 P0-1）。
 //!
-//! 入口是 `QaqhService::handle`——服务面方法的唯一
-//! 分发点——因此这里覆盖的是真实服务路径，而不是 `fs_git` 的私有函数。
+//! v4.12 P6-2：V2 `handle("fs.list"/"fs.read")` 字符串分发面已物理拆除，
+//! 白名单保留为 `QaqhService::{list_remote_directory, read_remote_file}` 两个
+//! 强类型方法——本测试直连它们，覆盖的仍是真实服务路径而不是私有函数。
 //!
 //! 隔离：整个用例把 `QAQH_DATA_DIR` 指向临时目录（`SessionManager::init`
 //! 与 `data_dir()` 同源），绝不触达用户真实 `~/.qaqh`。二进制内测试按
 //! `.cargo/config.toml` 单线程执行，`set_var` 不会与其它用例竞争。
 
 use std::sync::OnceLock;
-
-use serde_json::json;
 
 static SERVICE: OnceLock<qaqh_runtime::QaqhService> = OnceLock::new();
 static WORKSPACE: OnceLock<std::path::PathBuf> = OnceLock::new();
@@ -71,19 +70,21 @@ fn service() -> &'static qaqh_runtime::QaqhService {
     })
 }
 
-fn read(path: &str) -> qaqh_runtime::QaqhResult<serde_json::Value> {
-    service().handle("fs.read", &json!({ "path": path }))
+const MAX_BYTES: u64 = 256 * 1024;
+
+fn read(path: &str) -> qaqh_runtime::QaqhResult<qaqh_runtime::service::fs_allowlist::FsReadResult> {
+    service().read_remote_file(path, MAX_BYTES, None)
 }
 
-fn list(path: &str) -> qaqh_runtime::QaqhResult<serde_json::Value> {
-    service().handle("fs.list", &json!({ "path": path }))
+fn list(path: &str) -> qaqh_runtime::QaqhResult<Vec<qaqh_runtime::service::fs_allowlist::FsEntry>> {
+    service().list_remote_directory(path, None)
 }
 
-fn read_scoped(path: &str, session_id: &str) -> qaqh_runtime::QaqhResult<serde_json::Value> {
-    service().handle(
-        "fs.read",
-        &json!({ "path": path, "scope_session_id": session_id }),
-    )
+fn read_scoped(
+    path: &str,
+    session_id: &str,
+) -> qaqh_runtime::QaqhResult<qaqh_runtime::service::fs_allowlist::FsReadResult> {
+    service().read_remote_file(path, MAX_BYTES, Some(session_id))
 }
 
 /// 反向：会话工作区（允许根之一）必须仍可浏览，白名单不能收得过窄。
@@ -92,7 +93,10 @@ fn fs_list_allows_session_workspace() {
     std::fs::write(workspace().join("hello.txt"), "hi\n").expect("seed file");
     let entries = list(workspace().to_str().expect("utf8 workspace"))
         .expect("session workspace must stay listable");
-    assert!(entries.is_array(), "{entries}");
+    assert!(
+        entries.iter().any(|entry| entry.name == "hello.txt"),
+        "seeded file must be listed"
+    );
 }
 
 /// 反向：工作区内的普通文件必须仍可读。
@@ -100,7 +104,7 @@ fn fs_list_allows_session_workspace() {
 fn fs_read_allows_workspace_file() {
     let file = workspace().join("hello.txt");
     let value = read(file.to_str().expect("utf8 file")).expect("workspace file must stay readable");
-    assert_eq!(value["content"], json!("hi\n"));
+    assert_eq!(value.content, "hi\n");
 }
 
 /// `..` 逃逸不得借允许根前缀混过去。
@@ -125,7 +129,7 @@ fn fs_read_scope_allows_only_active_session_workspace() {
     let file = workspace().join("hello.txt");
     let value =
         read_scoped(file.to_str().expect("utf8 file"), seed()).expect("active seed file must read");
-    assert_eq!(value["content"], json!("hi\n"));
+    assert_eq!(value.content, "hi\n");
 }
 
 /// 其它会话的 cwd 即使存在于全局 allowed_roots，也不能越过 active session scope。

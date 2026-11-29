@@ -1,43 +1,88 @@
 //! `AgentRegistry::messaging` —— 只借用父模块（`super`）的既有定义与状态，
 //! 不在这里新增字段。
+//!
+//! v4.12 P6-2：命令面从 V2 字符串命令枚举收敛为
+//! [`InternalSessionCommand`]（7 个单会话变体）。分支语义逐条保留：
+//! 冷会话装载顺序、子代理直聊闸、reload 的 provider+工具环境双换血、
+//! 撤回两种拒绝原型、取消后连带撤子代理。
 
 use super::*;
 
+use crate::actors::InternalSessionCommand;
 use crate::error::{QaqhError, QaqhResult};
 
 use qaqh_agent_runtime::session_loop::PermissionAnswer;
 
+/// 撤回的延后写（v4.12 P6-3）：`truncate_from_turn` 是 owner 泵上的 `async fn`，
+/// 树 Actor 必须在**释放树锁之后**才 await 它——本结构是锁内 → 锁外交接的
+/// 唯一凭据（`dispatch` 返回它就是「本命令还没执行完」）。
+pub struct TruncateWrite {
+    pub(crate) loop_: Arc<qaqh_agent_runtime::session_loop::SessionLoop>,
+    pub(crate) turn_id: String,
+}
+
+/// 撤回失败的稳定错误原型：在飞冲突（「先停止再撤」）与回合不存在
+/// （「历史已变，重读快照」）是两种不同的客户端动作，压成一条字符串
+/// 等于逼前端 grep 文案。
+pub(crate) fn map_truncate_error(
+    error: qaqh_agent_runtime::session_loop::LoopError,
+) -> QaqhError {
+    use qaqh_agent_runtime::session_loop::LoopError;
+    use qaqh_session::db::DbError;
+    match error {
+        LoopError::Db(DbError::TruncateConflict {
+            session_id,
+            turn_id,
+        }) => QaqhError::rejected(
+            crate::error::RejectionCode::TurnActive,
+            format!(
+                "session {session_id} has an active turn {turn_id}; cancel it before truncating"
+            ),
+        ),
+        LoopError::Db(DbError::TurnNotFound {
+            session_id,
+            turn_id,
+        }) => QaqhError::rejected(
+            crate::error::RejectionCode::TurnNotFound,
+            format!("turn {turn_id} not found in session {session_id}"),
+        ),
+        other => QaqhError::context("conversation.truncate", other),
+    }
+}
+
 impl AgentRegistry {
-    /// Deliver a trusted Ringing command to the native session loop.
-    pub fn send_ringing(
+    /// Deliver an internal session command to the native session loop.
+    ///
+    /// 返回 `Some(..)` 表示命令还差一次**锁外** await：`Truncate` 的落库写在
+    /// owner 泵上异步执行，调用方（树 Actor）释放树锁后调
+    /// [`SessionLoop::truncate_turn`] 并在那里回执。
+    pub fn dispatch(
         &mut self,
         session_id: &str,
-        env: &qaqh_ringing::RingingWorkerCommandEnvelope,
-    ) -> QaqhResult<()> {
+        command: &InternalSessionCommand,
+    ) -> QaqhResult<Option<TruncateWrite>> {
         if let Some(metadata) = self.agent_catalog.get_by_id(session_id)
             && !metadata.agent_path.is_root()
             && matches!(
-                &env.command,
-                qaqh_ringing::RingingCommand::ConversationSendMessage(input)
-                if input.inter_agent.is_none()
+                command,
+                InternalSessionCommand::SendInput(input) if input.inter_agent.is_none()
             )
         {
             return Err(format!(
-                "parent-owned agent {} rejects direct ConversationSendMessage without inter-agent metadata",
+                "parent-owned agent {} rejects direct user input without inter-agent metadata",
                 metadata.agent_path
             ).into());
         }
         if !self.instances.contains_key(session_id) {
-            match &env.command {
-                qaqh_ringing::RingingCommand::ConversationSendMessage(_)
-                | qaqh_ringing::RingingCommand::ConversationTruncate { .. } => {
+            match command {
+                InternalSessionCommand::SendInput(_)
+                | InternalSessionCommand::Truncate { .. } => {
                     // 撤回与发消息同源:冷会话先拉起再执行,否则「历史在库里、
                     // owner 泵不在」的不对称会让撤回对未加载的会话静默失效。
                     self.ensure_loaded_for_command(session_id)?;
                 }
-                qaqh_ringing::RingingCommand::AgentReloadConfig
-                | qaqh_ringing::RingingCommand::ConversationCancel { .. }
-                | qaqh_ringing::RingingCommand::SessionShutdown => return Ok(()),
+                InternalSessionCommand::ReloadConfig
+                | InternalSessionCommand::CancelTurn { .. } => return Ok(None),
                 _ => {
                     return Err(QaqhError::not_found(format!(
                         "session {session_id} is not loaded"
@@ -45,25 +90,28 @@ impl AgentRegistry {
                 }
             }
         }
-        if matches!(
-            &env.command,
-            qaqh_ringing::RingingCommand::ConversationSendMessage(_)
-        ) {
+        if matches!(command, InternalSessionCommand::SendInput(_)) {
             qaqh_agent_runtime::agent::session_config::session_effective_config(
                 &self.owners,
                 session_id,
             )
             .map_err(QaqhError::message)?;
         }
+        // 撤回只做资格校验：树锁内绝不 await（见 `TruncateWrite` 文档）。
+        if let InternalSessionCommand::Truncate { turn_id } = command {
+            let instance = self.instances.get(session_id).ok_or_else(|| {
+                QaqhError::not_found(format!("session {session_id} is not loaded"))
+            })?;
+            return Ok(Some(TruncateWrite {
+                loop_: Arc::clone(&instance.loop_),
+                turn_id: turn_id.clone(),
+            }));
+        }
         // A config reload replaces the provider *and* the tool environment:
         // the provider swap alone leaves the loop running the new model against
         // the old working directory / sandbox switch (report 2026-10-31 §11.4
         // F11). Both are resolved here, before the write closure.
-        let reload = matches!(
-            &env.command,
-            qaqh_ringing::RingingCommand::AgentReloadConfig
-        )
-        .then(|| {
+        let reload = matches!(command, InternalSessionCommand::ReloadConfig).then(|| {
             let config = qaqh_agent_runtime::agent::session_config::session_effective_config(
                 &self.owners,
                 session_id,
@@ -106,41 +154,22 @@ impl AgentRegistry {
         });
         let write = |instance: &AgentInstance| -> QaqhResult<()> {
             let loop_ = &instance.loop_;
-            match &env.command {
-                qaqh_ringing::RingingCommand::ConversationSendMessage(input) => loop_
+            match command {
+                InternalSessionCommand::SendInput(input) => loop_
                     .send_input(input.clone())
                     .map_err(|e| format!("loop input error: {e}").into()),
-                qaqh_ringing::RingingCommand::ConversationCancel { turn_id } => {
+                InternalSessionCommand::CancelTurn { turn_id } => {
                     loop_.cancel_turn(turn_id.as_deref());
                     Ok(())
                 }
-                qaqh_ringing::RingingCommand::ConversationTruncate { turn_id } => {
-                    // 拒绝理由保留原型:在飞冲突与回合不存在是两种不同的客户端动作
-                    // (前者「先停止再撤」,后者「历史已变,重读快照」),压成一条字符串
-                    // 等于逼前端 grep 文案。
-                    loop_.truncate_turn(turn_id).map_err(|error| match error {
-                        qaqh_agent_runtime::session_loop::LoopError::Db(
-                            qaqh_session::db::DbError::TruncateConflict {
-                                session_id,
-                                turn_id: active,
-                            },
-                        ) => QaqhError::rejected(
-                            qaqh_ringing::CommandRejection::TurnActive,
-                            format!("session {session_id} has an active turn {active}; cancel it before truncating"),
-                        ),
-                        qaqh_agent_runtime::session_loop::LoopError::Db(
-                            qaqh_session::db::DbError::TurnNotFound {
-                                session_id,
-                                turn_id,
-                            },
-                        ) => QaqhError::rejected(
-                            qaqh_ringing::CommandRejection::TurnNotFound,
-                            format!("turn {turn_id} not found in session {session_id}"),
-                        ),
-                        other => QaqhError::context("conversation.truncate", other),
-                    })
+                InternalSessionCommand::Truncate { turn_id } => {
+                    // 上方已提前返回；同步面永不执行撤回（值仅占位，保持穷尽）。
+                    let _ = turn_id;
+                    Err(QaqhError::message(
+                        "truncate must be awaited outside the tree lock",
+                    ))
                 }
-                qaqh_ringing::RingingCommand::InteractionAskRespond {
+                InternalSessionCommand::RespondAsk {
                     interaction_id,
                     answers,
                 } => {
@@ -151,48 +180,30 @@ impl AgentRegistry {
                     loop_.respond_interaction(interaction_id, ans);
                     Ok(())
                 }
-                qaqh_ringing::RingingCommand::InteractionAskDismiss { interaction_id } => {
+                InternalSessionCommand::DismissAsk { interaction_id } => {
                     loop_.dismiss_ask(interaction_id);
                     Ok(())
                 }
-                qaqh_ringing::RingingCommand::ToolPermissionRespond {
-                    tool_call_id,
+                InternalSessionCommand::RespondPermission {
+                    call_id,
                     approved,
-                    trust_folder,
                     scope,
                 } => {
-                    // v4.10 P5-1:agent-runtime 的 PermissionAnswer.scope 已取
-                    // vocab 词表;命令面仍给契约枚举,逐变体搬运。
-                    let effective_scope = match scope.unwrap_or(if *trust_folder {
-                        qaqh_ringing::PermissionGrantScope::Persistent
-                    } else {
-                        qaqh_ringing::PermissionGrantScope::Once
-                    }) {
-                        qaqh_ringing::PermissionGrantScope::Once => {
-                            qaqh_core_vocab::PermissionGrantScope::Once
-                        }
-                        qaqh_ringing::PermissionGrantScope::Session => {
-                            qaqh_core_vocab::PermissionGrantScope::Session
-                        }
-                        qaqh_ringing::PermissionGrantScope::Persistent => {
-                            qaqh_core_vocab::PermissionGrantScope::Persistent
-                        }
-                    };
                     loop_.respond_permission(
-                        tool_call_id,
+                        call_id,
                         PermissionAnswer {
                             approved: *approved,
-                            trust_folder: *trust_folder,
-                            scope: effective_scope,
+                            // 持久信任 == 目录级常驻批准；其余作用域不落信任库。
+                            trust_folder: matches!(
+                                scope,
+                                qaqh_core_vocab::PermissionGrantScope::Persistent
+                            ),
+                            scope: *scope,
                         },
                     );
                     Ok(())
                 }
-                qaqh_ringing::RingingCommand::SessionShutdown => {
-                    loop_.abandon();
-                    Ok(())
-                }
-                qaqh_ringing::RingingCommand::AgentReloadConfig => {
+                InternalSessionCommand::ReloadConfig => {
                     let (provider, policy, allowed_tools, global_allowed_tools) = reload
                         .clone()
                         .ok_or_else(|| format!("reload config unavailable for {session_id}"))?
@@ -202,36 +213,27 @@ impl AgentRegistry {
                     loop_.reload_runtime(provider, policy, allowed_tools, global_allowed_tools);
                     Ok(())
                 }
-                other => Err(format!(
-                    "session loop for {session_id} does not implement command {}",
-                    ringing_command_name(other)
-                )
-                .into()),
             }
         };
         write(self.instances.get(session_id).expect("loaded instance"))?;
-        if matches!(
-            &env.command,
-            qaqh_ringing::RingingCommand::ConversationCancel { .. }
-        ) {
+        if matches!(command, InternalSessionCommand::CancelTurn { .. }) {
             self.cancel_subagent_children(session_id);
         }
-        Ok(())
+        Ok(None)
     }
 
-    /// 向所有活跃 worker（含子代理）广播同一条 Ringing 命令。
+    /// 向所有活跃 worker（含子代理）广播一次配置重载。
     /// 只发给已运行的实例，不触发 spawn。返回失败项列表（seed: error）。
-    pub fn broadcast_ringing(&mut self, command: &qaqh_ringing::RingingCommand) -> Vec<String> {
+    pub fn broadcast_reload_config(&mut self) -> Vec<String> {
         let sessions: Vec<String> = self.instances.keys().cloned().collect();
         let mut failed = Vec::new();
         for session_id in sessions {
-            let env = qaqh_ringing::RingingWorkerCommandEnvelope::new(
-                &session_id,
-                broadcast_command_id(),
-                command.clone(),
-            );
-            if let Err(error) = self.send_ringing(&session_id, &env) {
-                failed.push(format!("{session_id}: {error}"));
+            match self.dispatch(&session_id, &InternalSessionCommand::ReloadConfig) {
+                Ok(None) => {}
+                Ok(Some(_)) => failed.push(format!(
+                    "{session_id}: reload config must complete synchronously"
+                )),
+                Err(error) => failed.push(format!("{session_id}: {error}")),
             }
         }
         failed

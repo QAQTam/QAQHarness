@@ -1,6 +1,6 @@
 //! prompts/get 桥接语义验收（v4.9 P4-4 后从 resources.rs 迁出：聚合资源工具
 //! 随 v1 动态投影处决；prompts/get 不是 `tools/call`、无 v2 工具面对应物，
-//! 阻塞桥 `bridge_for_tests::get_prompt_blocking` 保留）。
+//! 连接层 `ServerConnection::get_prompt` 即唯一入口——v4.12 P6-3 起无阻塞桥）。
 //!
 //! 用例映射（in-memory mock，显式注入连接——不触碰全局槽位，用例可并行）：
 //!
@@ -181,15 +181,12 @@ async fn get_prompt_holds_the_inflight_guard() {
     conn.arm_idle_reclaim_for_tests(Duration::ZERO);
 
     // fixture 的 slow_prompt 睡 3s：在飞窗口内 inflight 必须 > 0。
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let conn_task = Arc::clone(&conn);
-    std::thread::spawn(move || {
-        let outcome = qaqh_mcp::bridge_for_tests::get_prompt_blocking(
-            &conn_task,
-            "slow_prompt",
-            None,
-            Duration::from_secs(5),
-        );
+    tokio::spawn(async move {
+        let outcome = conn_task
+            .get_prompt("slow_prompt", None, Duration::from_secs(5))
+            .await;
         let _ = tx.send(outcome.is_ok());
     });
 
@@ -210,7 +207,7 @@ async fn get_prompt_holds_the_inflight_guard() {
          observed inflight = {observed}"
     );
     // 守卫归还后连接仍在（未被 idle watchdog 撕掉）。
-    let _ = rx.recv_timeout(Duration::from_secs(10));
+    let _ = rx.await;
     assert!(
         matches!(conn.status(), qaqh_mcp::ConnStatus::Connected { .. }),
         "connection must survive a prompt call: {:?}",
@@ -227,9 +224,7 @@ async fn get_prompt_times_out_and_frees_the_service_lock() {
     let timeout = Duration::from_millis(250);
 
     let started = Instant::now();
-    let result = tokio::task::block_in_place(|| {
-        qaqh_mcp::bridge_for_tests::get_prompt_blocking(&conn, "hang", None, timeout)
-    });
+    let result = conn.get_prompt("hang", None, timeout).await;
     let elapsed = started.elapsed();
     let error = result.expect_err("hung prompt must not succeed");
     assert_eq!(error.kind.code(), "mcp_timeout", "{error:?}");
@@ -239,9 +234,7 @@ async fn get_prompt_times_out_and_frees_the_service_lock() {
     );
 
     // service 锁已释放：下一次 RPC 不被钉住。
-    let ok = tokio::task::block_in_place(|| {
-        qaqh_mcp::bridge_for_tests::get_prompt_blocking(&conn, "greet", None, timeout)
-    });
+    let ok = conn.get_prompt("greet", None, timeout).await;
     assert!(
         ok.is_ok(),
         "service lock must be free after timeout: {ok:?}"

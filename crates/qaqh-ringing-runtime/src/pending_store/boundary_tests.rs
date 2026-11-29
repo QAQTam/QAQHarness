@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use super::{PendingCommandStore, RECEIPT_POLICY};
 use crate::pending_store::receipts;
-use qaqh_ringing::{RingingCommandState, RingingV2CommandResult, RingingV2ExistingResult};
+use crate::receipt::{CommandReceiptResult, CommandReceiptState};
 use qaqh_session::db::Db;
 
 const COMMAND: &str = "92455601-b53a-4f25-8df5-94124676055b";
@@ -105,7 +105,7 @@ fn concurrent_same_id_has_one_reservation_and_replays_the_rest() {
             .v2_status_for_session(COMMAND, OWNER)
             .unwrap()
             .state,
-        RingingCommandState::Accepted
+        CommandReceiptState::Accepted
     );
 }
 
@@ -148,29 +148,29 @@ fn concurrent_conflicting_payloads_cannot_both_reserve_same_id() {
 #[test]
 fn lost_ack_status_and_replay_preserve_each_known_outcome() {
     for state in [
-        RingingCommandState::Accepted,
-        RingingCommandState::Running,
-        RingingCommandState::Succeeded,
-        RingingCommandState::Failed,
-        RingingCommandState::Rejected,
+        CommandReceiptState::Accepted,
+        CommandReceiptState::Running,
+        CommandReceiptState::Succeeded,
+        CommandReceiptState::Failed,
+        CommandReceiptState::Rejected,
     ] {
         let (_dir, _db, mut store) = new_store();
         assert!(reserve(&mut store));
         let terminal = !matches!(
             state,
-            RingingCommandState::Accepted | RingingCommandState::Running
+            CommandReceiptState::Accepted | CommandReceiptState::Running
         );
-        let result = terminal.then(|| RingingV2CommandResult::PermissionResolved {
+        let result = terminal.then(|| CommandReceiptResult::PermissionResolved {
             interaction_id: "interaction-synthetic".into(),
             approved: false,
         });
         let event_id = terminal.then(|| "terminal-event-synthetic".to_string());
         let error = matches!(
             state,
-            RingingCommandState::Failed | RingingCommandState::Rejected
+            CommandReceiptState::Failed | CommandReceiptState::Rejected
         )
         .then(|| "synthetic_failure".to_string());
-        if state == RingingCommandState::Running {
+        if state == CommandReceiptState::Running {
             store.mark_running(COMMAND);
         } else if terminal {
             store.mark_terminal_with_result(
@@ -190,16 +190,13 @@ fn lost_ack_status_and_replay_preserve_each_known_outcome() {
         assert_eq!(status.result, result);
         let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
         assert_eq!(replay.payload_fingerprint, status.payload_fingerprint);
-        assert_eq!(
-            replay.into_existing(),
-            RingingV2ExistingResult::CommandReceipt {
-                state,
-                terminal_event_id: status.terminal_event_id,
-                error_code: status.error_code,
-                result: status.result,
-                sync_result: status.sync_result,
-            }
-        );
+        // 回执重放与 status 轮询必须同源（v4.12 P6-2：不再经跨代转发类型，
+        // 直接逐字段对账，断言强度不降）。
+        assert_eq!(replay.state, status.state);
+        assert_eq!(replay.terminal_event_id, status.terminal_event_id);
+        assert_eq!(replay.error_code, status.error_code);
+        assert_eq!(replay.result, status.result);
+        assert_eq!(replay.sync_result, status.sync_result);
         assert!(
             store
                 .record_fingerprint_for_session(COMMAND, "changed-guard-or-payload", OWNER)
@@ -214,7 +211,7 @@ fn receipts_reconcile_across_reopen_for_same_identity_but_not_other_identities()
     assert!(reserve(&mut store));
     store.mark_terminal(
         COMMAND,
-        RingingCommandState::Succeeded,
+        CommandReceiptState::Succeeded,
         Some("event".into()),
         None,
     );
@@ -245,7 +242,7 @@ fn capacity_eviction_means_unknown_and_allows_a_new_reservation() {
     assert!(reserve(&mut store));
     store.mark_terminal(
         COMMAND,
-        RingingCommandState::Succeeded,
+        CommandReceiptState::Succeeded,
         Some("event".into()),
         None,
     );
@@ -262,7 +259,7 @@ fn capacity_eviction_means_unknown_and_allows_a_new_reservation() {
     assert!(reserve(&mut store));
     assert_eq!(
         store.v2_status_for_session(COMMAND, OWNER).unwrap().state,
-        RingingCommandState::Accepted
+        CommandReceiptState::Accepted
     );
 }
 
@@ -292,7 +289,7 @@ fn updates_retain_original_age_instead_of_extending_ttl() {
     let mut store = store_on(&db);
     assert_eq!(
         store.v2_status_for_session(COMMAND, OWNER).unwrap().state,
-        RingingCommandState::Running
+        CommandReceiptState::Running
     );
     assert!(!reserve(&mut store));
     store.mark_running(COMMAND); // Flush through the same persistence path.
@@ -317,25 +314,25 @@ fn restart_keeps_nonterminal_receipts_nonterminal_and_terminal_payloads_replayab
     let (_dir, db, _store0) = new_store();
     let mut store = store_on(&db);
     for (id, state) in [
-        ("accepted", RingingCommandState::Accepted),
-        ("running", RingingCommandState::Running),
-        (COMMAND, RingingCommandState::Failed),
+        ("accepted", CommandReceiptState::Accepted),
+        ("running", CommandReceiptState::Running),
+        (COMMAND, CommandReceiptState::Failed),
     ] {
         assert!(
             store
                 .record_fingerprint_for_session(id, FINGERPRINT, OWNER)
                 .unwrap()
         );
-        if state == RingingCommandState::Running {
+        if state == CommandReceiptState::Running {
             store.mark_running(id);
         }
-        if state == RingingCommandState::Failed {
+        if state == CommandReceiptState::Failed {
             store.mark_terminal_with_result(
                 id,
                 state,
                 Some("event".into()),
                 Some("failure".into()),
-                Some(RingingV2CommandResult::PermissionResolved {
+                Some(CommandReceiptResult::PermissionResolved {
                     interaction_id: "permission-synthetic".into(),
                     approved: false,
                 }),
@@ -348,8 +345,8 @@ fn restart_keeps_nonterminal_receipts_nonterminal_and_terminal_payloads_replayab
     assert_eq!(reloaded.v2_status_for_session(COMMAND, OWNER).unwrap(), before);
     assert!(!reserve(&mut reloaded));
     for (id, state) in [
-        ("accepted", RingingCommandState::Accepted),
-        ("running", RingingCommandState::Running),
+        ("accepted", CommandReceiptState::Accepted),
+        ("running", CommandReceiptState::Running),
     ] {
         assert_eq!(
             reloaded.v2_status_for_session(id, OWNER).unwrap().state,
@@ -405,10 +402,10 @@ fn reservation_is_durable_immediately_after_commit() {
 
 // ── B05:同步命令结果的保存与重放 ─────────────────────────────────────────
 
-use qaqh_ringing::RingingV2SyncResult;
+use crate::SyncCommandResult;
 
-fn sync_sample() -> RingingV2SyncResult {
-    RingingV2SyncResult {
+fn sync_sample() -> SyncCommandResult {
+    SyncCommandResult {
         operation: "session.create".into(),
         result: serde_json::json!({ "session_id": "0199a0f0-0000-7000-8000-000000000001" }),
         revision: None,
@@ -425,18 +422,16 @@ fn lost_sync_ack_restores_original_result_via_replay_and_status() {
     // 同 ID 同指纹重放:不新建执行,existing 携带原 result/operation/revision。
     assert!(!reserve(&mut store), "replay must not re-execute");
     let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
-    assert_eq!(replay.state, RingingCommandState::Succeeded);
+    assert_eq!(replay.state, CommandReceiptState::Succeeded);
     assert_eq!(
         replay.sync_result.as_ref(),
         Some(&sample),
         "重放必须恢复首次执行的完整同步结果"
     );
-    match replay.into_existing() {
-        RingingV2ExistingResult::CommandReceipt { sync_result, .. } => {
-            assert_eq!(sync_result.as_ref(), Some(&sample));
-        }
-        other => panic!("expected command receipt, got {other:?}"),
-    }
+    assert_eq!(
+        replay.result, None,
+        "窗口内未落终态载荷的命令不得伪造 result"
+    );
 
     // status 轮询同样恢复原结果。
     let status = store.v2_status_for_session(COMMAND, OWNER).unwrap();
@@ -447,7 +442,7 @@ fn lost_sync_ack_restores_original_result_via_replay_and_status() {
 fn engine_succeeded_without_sync_result_is_not_fabricated() {
     let (_dir, _db, mut store) = new_store();
     assert!(reserve(&mut store));
-    store.mark_terminal(COMMAND, RingingCommandState::Succeeded, None, None);
+    store.mark_terminal(COMMAND, CommandReceiptState::Succeeded, None, None);
     let status = store.v2_status_for_session(COMMAND, OWNER).unwrap();
     assert_eq!(
         status.sync_result, None,

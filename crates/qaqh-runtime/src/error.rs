@@ -17,6 +17,34 @@
 
 use serde_json::Value;
 
+/// 命令受理前的领域拒绝类别 —— 客户端要按码分支，不能靠 `to_string` 猜文案。
+///
+/// v4.12 P6-2：自 V2 契约 crate 的 `CommandRejection` 原样内化（同名同码同
+/// `Display` 拼法）。`code()` 是命令回执词表里的稳定字符串；改名属命令面
+/// 词汇表实变。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectionCode {
+    /// 有回合在飞:撤回不允许与活动回合冲突(先取消,再撤回)。
+    TurnActive,
+    /// 目标回合不存在(从未存在,或已被撤回过)。
+    TurnNotFound,
+    /// 会话已有未完成 goal:创建被拒(先 complete/clear,再创建)。ADR-0015。
+    GoalExists,
+    /// 会话没有 goal:仅改状态/预算的请求被拒。ADR-0015。
+    NoGoal,
+}
+
+impl RejectionCode {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::TurnActive => "turn_active",
+            Self::TurnNotFound => "turn_not_found",
+            Self::GoalExists => "goal_exists",
+            Self::NoGoal => "no_goal",
+        }
+    }
+}
+
 /// 服务面 / 运行时统一的错误分类。
 #[derive(Debug, thiserror::Error)]
 pub enum QaqhError {
@@ -40,12 +68,12 @@ pub enum QaqhError {
     Conflict { message: String },
 
     /// 命令受理前的领域拒绝，**自带协议词汇表里的稳定码**
-    /// （`qaqh_ringing::CommandRejection`）。与 `Conflict`/`NotFound` 的分工：那两个
+    /// （[`RejectionCode`]）。与 `Conflict`/`NotFound` 的分工：那两个
     /// 只说 HTTP 语义档、码由传输层定；这一条的码属于命令面，调用方（daemon / CLI /
     /// FFI）拿到的都是同一原型，不再靠 `to_string` 把结构压成文案让客户端猜。
     #[error("{}: {message}", .code.code())]
     Rejected {
-        code: qaqh_ringing::CommandRejection,
+        code: RejectionCode,
         message: String,
     },
 
@@ -92,7 +120,7 @@ impl QaqhError {
     }
 
     /// 领域拒绝 + 命令面稳定码（客户端按码分支）。
-    pub fn rejected(code: qaqh_ringing::CommandRejection, message: impl Into<String>) -> Self {
+    pub fn rejected(code: RejectionCode, message: impl Into<String>) -> Self {
         Self::Rejected {
             code,
             message: message.into(),
@@ -134,7 +162,7 @@ pub type QaqhResult<T> = Result<T, QaqhError>;
 /// 边界转换：`String` → [`QaqhError::Invalid`]。
 ///
 /// registry / agent 层仍有不少 `Result<_, String>` 的辅助函数，也仍要与
-/// `qaqh-session` / `qaqh-ringing` 等下游的字符串错误打交道。有了这条转换，
+/// `qaqh-session` 等下游的字符串错误打交道。有了这条转换，
 /// `?` 与 `ok_or_else` 可以原样把它们抬进本类型，**文案一字不变**。
 ///
 /// 这是**单向收口点**：新代码不要再构造 `String` 错误，只需在跨旧接口时

@@ -4,7 +4,7 @@
 //! 创建时 revision 恒为 0,这里才能钉死 0 值边界(共享进程的 CAS 测试在
 //! `provider_catalog_cas.rs`,那里只能验证命中/冲突路径)。
 
-use qaqh_ringing::{ProviderUpsertDto, SecretWrite};
+use qaqh_runtime::service::providers::types::{ProviderUpsertDto, SecretWrite};
 use qaqh_runtime::QaqhService;
 
 static SERVICE: std::sync::OnceLock<QaqhService> = std::sync::OnceLock::new();
@@ -27,8 +27,8 @@ fn service() -> &'static QaqhService {
     })
 }
 
-#[test]
-fn fresh_catalog_writes_at_revision_zero_and_conflicts_after() {
+#[tokio::test]
+async fn fresh_catalog_writes_at_revision_zero_and_conflicts_after() {
     let service = service();
     // 全新目录:catalog revision = 0,显式携带 0 必须命中。
     let catalog = service.provider_catalog().expect("catalog");
@@ -44,11 +44,14 @@ fn fresh_catalog_writes_at_revision_zero_and_conflicts_after() {
     };
     let upserted = service
         .provider_upsert("fresh-provider", &dto, Some(0))
+        .await
         .expect("revision 0 first write must succeed");
     assert_eq!(upserted["revision"].as_u64(), Some(1));
 
     // 0 已过期 → 冲突,而非静默通过。
-    let conflict = service.provider_upsert("fresh-provider", &dto, Some(0));
+    let conflict = service
+        .provider_upsert("fresh-provider", &dto, Some(0))
+        .await;
     assert!(
         matches!(conflict, Err(qaqh_runtime::QaqhError::Conflict { .. })),
         "stale revision 0 must conflict"
@@ -61,5 +64,6 @@ fn fresh_catalog_writes_at_revision_zero_and_conflicts_after() {
             Some(1),
             qaqh_profile::ModelDef::default(),
         )
+        .await
         .expect("revision 1 write");
 }

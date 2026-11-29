@@ -58,55 +58,6 @@ pub struct GlobOutput {
     pub cancelled_hit: bool,
 }
 
-impl GlobOutput {
-    fn stop_note(&self) -> Option<&'static str> {
-        if self.cancelled_hit {
-            Some("... stopped: call cancelled — results are INCOMPLETE")
-        } else if self.deadline_hit {
-            Some(
-                "... stopped: walk deadline exceeded — results are INCOMPLETE (narrow `path`, or use exec rg on huge unignored trees)",
-            )
-        } else {
-            None
-        }
-    }
-
-    fn model_text(&self) -> String {
-        let mut text = self.matches.join("\n");
-        if self.truncated {
-            text.push_str(&format!(
-                "\n... truncated at {} matches",
-                self.matches.len()
-            ));
-        }
-        if let Some(note) = self.stop_note() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(note);
-        }
-        if text.is_empty() {
-            text = "(no files match the pattern)".to_string();
-        }
-        text
-    }
-
-    fn display_summary(&self) -> String {
-        let mut summary = format!(
-            "{} match{}",
-            self.count,
-            if self.count == 1 { "" } else { "es" }
-        );
-        if self.truncated {
-            summary.push_str(" · truncated");
-        }
-        if self.stop_note().is_some() {
-            summary.push_str(" · incomplete");
-        }
-        summary
-    }
-}
-
 pub struct GlobTool;
 
 impl GlobTool {
@@ -304,10 +255,6 @@ mod tests {
         GlobTool.execute(&ctx(root), parse_args(args))
     }
 
-    fn lines(output: &GlobOutput) -> Vec<String> {
-        output.model_text().lines().map(String::from).collect()
-    }
-
     fn error_code(error: ToolExecutionError) -> String {
         match error {
             ToolExecutionError::Recoverable(error) => error.code.as_str().to_string(),
@@ -320,13 +267,13 @@ mod tests {
         let dir = fixture();
         let output = run(dir.path(), serde_json::json!({ "pattern": "src/**/*.rs" }))
             .expect("glob succeeds");
-        let list = lines(&output);
+        let list = &output.matches;
         assert!(list.contains(&"src/a.rs".to_string()));
         assert!(list.contains(&"src/sub/b.rs".to_string()));
         // `*` 不跨 `/`：单星不匹配子目录。
         let single =
             run(dir.path(), serde_json::json!({ "pattern": "src/*.rs" })).expect("glob succeeds");
-        let single_list = lines(&single);
+        let single_list = &single.matches;
         assert!(single_list.contains(&"src/a.rs".to_string()));
         assert!(!single_list.contains(&"src/sub/b.rs".to_string()));
     }
@@ -337,7 +284,7 @@ mod tests {
         fs::write(dir.path().join(".gitignore"), "data.txt\n").expect("gitignore");
         let output =
             run(dir.path(), serde_json::json!({ "pattern": "**/*" })).expect("glob succeeds");
-        let list = lines(&output);
+        let list = &output.matches;
         assert!(list.contains(&"src/a.rs".to_string()));
         assert!(
             !list.contains(&"src/.hidden.rs".to_string()),
@@ -357,7 +304,7 @@ mod tests {
             serde_json::json!({ "pattern": "crates/{qaqh-a,qaqh-b}/src/lib.rs" }),
         )
         .expect("glob succeeds");
-        let list = lines(&output);
+        let list = &output.matches;
         assert!(list.contains(&"crates/qaqh-a/src/lib.rs".to_string()));
         assert!(!list.contains(&"README.md".to_string()));
     }
@@ -375,7 +322,7 @@ mod tests {
             )
             .expect("glob succeeds");
         assert!(
-            lines(&output).contains(&"src/a.rs".to_string()),
+            output.matches.contains(&"src/a.rs".to_string()),
             "empty path must search the session workspace"
         );
 
@@ -387,7 +334,7 @@ mod tests {
                 parse_args(serde_json::json!({ "pattern": "a.rs", "path": "src" })),
             )
             .expect("glob succeeds");
-        assert!(lines(&relative).contains(&"a.rs".to_string()));
+        assert!(relative.matches.contains(&"a.rs".to_string()));
     }
 
     #[test]
@@ -407,11 +354,8 @@ mod tests {
 
         let none = run(dir.path(), serde_json::json!({ "pattern": "*.toml" }))
             .expect("empty match is success");
-        assert!(
-            lines(&none)
-                .iter()
-                .any(|line| line.contains("no files match"))
-        );
+        assert!(none.matches.is_empty(), "no match must yield an empty list");
+        assert_eq!(none.count, 0);
     }
 
     #[test]
@@ -438,12 +382,9 @@ mod tests {
             serde_json::json!({ "pattern": "**/*", "max_results": 2 }),
         )
         .expect("glob succeeds");
-        let text = output.model_text();
-        assert!(text.contains("truncated"));
-        let path_lines = text.lines().filter(|line| !line.starts_with("...")).count();
-        assert_eq!(path_lines, 2);
-        assert_eq!(output.count, 2);
         assert!(output.truncated);
+        assert_eq!(output.matches.len(), 2);
+        assert_eq!(output.count, 2);
     }
 
     #[test]
@@ -474,8 +415,6 @@ mod tests {
             .execute(&tool_ctx, parse_args(serde_json::json!({ "pattern": "**/*" })))
             .expect("deadline stop is a partial result, not an error");
         assert!(output.deadline_hit, "1ns deadline must trip");
-        assert!(output.model_text().contains("deadline"));
-        assert!(!output.model_text().contains("no files match"));
 
         let tool_ctx = ctx(dir.path());
         tool_ctx.cancellation.cancel();
@@ -483,6 +422,5 @@ mod tests {
             .execute(&tool_ctx, parse_args(serde_json::json!({ "pattern": "**/*" })))
             .expect("cancelled stop is a partial result, not an error");
         assert!(output.cancelled_hit);
-        assert!(output.model_text().contains("cancelled"));
     }
 }

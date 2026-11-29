@@ -20,7 +20,6 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
 
 use qaqh_runtime::QaqhService;
 
@@ -82,7 +81,7 @@ fn list_sessions_does_not_hold_registry_lock_across_db_io() {
     let service = service();
     // 预热：首次调用带懒装配（config / provider 目录），排除在计时窗口之外。
     service
-        .handle("session.list", &json!({ "include_archived": true }))
+        .list_sessions(true)
         .expect("warmup session.list");
 
     let db = Arc::clone(service.owners().db());
@@ -97,7 +96,7 @@ fn list_sessions_does_not_hold_registry_lock_across_db_io() {
     let list_service = service.clone();
     let list = std::thread::spawn(move || {
         let started = Instant::now();
-        let result = list_service.handle("session.list", &json!({ "include_archived": true }));
+        let result = list_service.list_sessions(true);
         (started.elapsed(), result)
     });
 
@@ -106,9 +105,7 @@ fn list_sessions_does_not_hold_registry_lock_across_db_io() {
 
     // 快路径：`session.activity` 只读 registry 内存态，应当亚毫秒返回。
     let probe_started = Instant::now();
-    service
-        .handle("session.activity", &json!({}))
-        .expect("session.activity");
+    let _ = service.activity_snapshot();
     let probe_elapsed = probe_started.elapsed();
 
     let (list_elapsed, list_result) = list.join().expect("session.list thread panicked");

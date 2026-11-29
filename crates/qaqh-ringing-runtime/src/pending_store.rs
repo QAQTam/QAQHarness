@@ -16,9 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qaqh_session::db::{Db, receipts};
 
-use qaqh_ringing::{
-    RingingCommandState, RingingCommandStatus, RingingV2CommandResult, RingingV2CommandStatus,
-    RingingV2ExistingResult, RingingV2SyncResult,
+use crate::receipt::{
+    CommandReceiptDetail, CommandReceiptResult, CommandReceiptState, CommandReceiptStatus,
+    SyncCommandResult,
 };
 
 /// Retention metadata for `PendingCommandStore::new()` and persistent stores.
@@ -90,7 +90,7 @@ impl std::fmt::Debug for PendingCommandStore {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleRunningReceipt {
     pub command_id: String,
-    pub state: RingingCommandState,
+    pub state: CommandReceiptState,
     pub age_secs: u64,
     pub client_session_id: Option<String>,
 }
@@ -98,24 +98,12 @@ pub struct StaleRunningReceipt {
 /// v2 command 的已有 receipt 视图（含指纹，供重放时做 payload 校验）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingCommandReceipt {
-    pub state: RingingCommandState,
+    pub state: CommandReceiptState,
     pub payload_fingerprint: String,
     pub terminal_event_id: Option<String>,
     pub error_code: Option<String>,
-    pub result: Option<RingingV2CommandResult>,
-    pub sync_result: Option<RingingV2SyncResult>,
-}
-
-impl ExistingCommandReceipt {
-    pub fn into_existing(self) -> RingingV2ExistingResult {
-        RingingV2ExistingResult::CommandReceipt {
-            state: self.state,
-            terminal_event_id: self.terminal_event_id,
-            error_code: self.error_code,
-            result: self.result,
-            sync_result: self.sync_result,
-        }
-    }
+    pub result: Option<CommandReceiptResult>,
+    pub sync_result: Option<SyncCommandResult>,
 }
 
 impl PendingCommandStore {
@@ -133,23 +121,23 @@ impl PendingCommandStore {
         now_ms.saturating_sub(RECEIPT_TTL.as_millis() as u64) as i64
     }
 
-    fn state_to_db(state: RingingCommandState) -> &'static str {
+    fn state_to_db(state: CommandReceiptState) -> &'static str {
         match state {
-            RingingCommandState::Accepted => "accepted",
-            RingingCommandState::Running => "running",
-            RingingCommandState::Succeeded => "succeeded",
-            RingingCommandState::Failed => "failed",
-            RingingCommandState::Rejected => "rejected",
+            CommandReceiptState::Accepted => "accepted",
+            CommandReceiptState::Running => "running",
+            CommandReceiptState::Succeeded => "succeeded",
+            CommandReceiptState::Failed => "failed",
+            CommandReceiptState::Rejected => "rejected",
         }
     }
 
-    fn state_from_db(raw: &str) -> Option<RingingCommandState> {
+    fn state_from_db(raw: &str) -> Option<CommandReceiptState> {
         match raw {
-            "accepted" => Some(RingingCommandState::Accepted),
-            "running" => Some(RingingCommandState::Running),
-            "succeeded" => Some(RingingCommandState::Succeeded),
-            "failed" => Some(RingingCommandState::Failed),
-            "rejected" => Some(RingingCommandState::Rejected),
+            "accepted" => Some(CommandReceiptState::Accepted),
+            "running" => Some(CommandReceiptState::Running),
+            "succeeded" => Some(CommandReceiptState::Succeeded),
+            "failed" => Some(CommandReceiptState::Failed),
+            "rejected" => Some(CommandReceiptState::Rejected),
             _ => None,
         }
     }
@@ -160,7 +148,7 @@ impl PendingCommandStore {
         let state = Self::state_from_db(&row.state)?;
         let result = match row.result_json.as_deref() {
             None => None,
-            Some(raw) => match serde_json::from_str::<RingingV2CommandResult>(raw) {
+            Some(raw) => match serde_json::from_str::<CommandReceiptResult>(raw) {
                 Ok(result) => Some(result),
                 Err(error) => {
                     log::error!("[receipt] corrupt result_json for {}: {error}", row.command_id);
@@ -170,7 +158,7 @@ impl PendingCommandStore {
         };
         let sync_result = match row.sync_result_json.as_deref() {
             None => None,
-            Some(raw) => match serde_json::from_str::<RingingV2SyncResult>(raw) {
+            Some(raw) => match serde_json::from_str::<SyncCommandResult>(raw) {
                 Ok(result) => Some(result),
                 Err(error) => {
                     log::error!(
@@ -262,7 +250,7 @@ impl PendingCommandStore {
                 command_id: command_id.clone(),
                 fingerprint,
                 client_session_id: owner,
-                state: Self::state_to_db(RingingCommandState::Accepted).to_string(),
+                state: Self::state_to_db(CommandReceiptState::Accepted).to_string(),
                 terminal_event_id: None,
                 error_code: None,
                 result_json: None,
@@ -332,7 +320,7 @@ impl PendingCommandStore {
     pub fn mark_terminal(
         &mut self,
         command_id: &str,
-        state: RingingCommandState,
+        state: CommandReceiptState,
         event_id: Option<String>,
         error_code: Option<String>,
     ) {
@@ -343,10 +331,10 @@ impl PendingCommandStore {
     pub fn mark_terminal_with_result(
         &mut self,
         command_id: &str,
-        state: RingingCommandState,
+        state: CommandReceiptState,
         event_id: Option<String>,
         error_code: Option<String>,
-        result: Option<RingingV2CommandResult>,
+        result: Option<CommandReceiptResult>,
     ) {
         let command_id = command_id.to_string();
         let state = Self::state_to_db(state).to_string();
@@ -370,7 +358,7 @@ impl PendingCommandStore {
     /// 同步命令终态（B05）：完整 result/operation/revision 落 receipt，
     /// ACK 丢失后重放原 command_id 或轮询 status 都能恢复原结果。
     /// `succeeded` 且不调用此方法 = 引擎类命令（无同步结果，不伪造）。
-    pub fn mark_terminal_sync(&mut self, command_id: &str, sync_result: RingingV2SyncResult) {
+    pub fn mark_terminal_sync(&mut self, command_id: &str, sync_result: SyncCommandResult) {
         let command_id = command_id.to_string();
         let sync_json = match serde_json::to_string(&sync_result) {
             Ok(json) => json,
@@ -379,7 +367,7 @@ impl PendingCommandStore {
                 return;
             }
         };
-        let state = Self::state_to_db(RingingCommandState::Succeeded).to_string();
+        let state = Self::state_to_db(CommandReceiptState::Succeeded).to_string();
         let write = self.db.write_blocking(move |conn| {
             receipts::update_state(
                 conn,
@@ -473,9 +461,9 @@ impl PendingCommandStore {
         &self,
         command_id: &str,
         client_session_id: &str,
-    ) -> Option<RingingCommandStatus> {
+    ) -> Option<CommandReceiptStatus> {
         let existing = self.existing_row(command_id, client_session_id)?;
-        Some(RingingCommandStatus {
+        Some(CommandReceiptStatus {
             command_id: command_id.to_string(),
             state: existing.state,
             payload_fingerprint: existing.payload_fingerprint,
@@ -489,9 +477,9 @@ impl PendingCommandStore {
         &self,
         command_id: &str,
         client_session_id: &str,
-    ) -> Option<RingingV2CommandStatus> {
+    ) -> Option<CommandReceiptDetail> {
         let existing = self.existing_row(command_id, client_session_id)?;
-        Some(RingingV2CommandStatus {
+        Some(CommandReceiptDetail {
             command_id: command_id.to_string(),
             state: existing.state,
             payload_fingerprint: existing.payload_fingerprint,
@@ -634,7 +622,7 @@ mod tests {
         let first = store.warn_stale_running(Duration::ZERO, Duration::from_secs(60));
         assert_eq!(first.len(), 1, "stale receipt must be reported once");
         assert_eq!(first[0].command_id, "cmd-stuck");
-        assert_eq!(first[0].state, RingingCommandState::Accepted);
+        assert_eq!(first[0].state, CommandReceiptState::Accepted);
         // 限频：重复间隔内再次巡检不再报告。
         let second = store.warn_stale_running(Duration::ZERO, Duration::from_secs(60));
         assert!(
@@ -645,7 +633,7 @@ mod tests {
         let third = store.warn_stale_running(Duration::ZERO, Duration::ZERO);
         assert_eq!(third.len(), 1, "repeat_interval=0 re-warns");
         // 终态折叠后不再告警。
-        store.mark_terminal("cmd-stuck", RingingCommandState::Succeeded, None, None);
+        store.mark_terminal("cmd-stuck", CommandReceiptState::Succeeded, None, None);
         let fourth = store.warn_stale_running(Duration::ZERO, Duration::ZERO);
         assert!(fourth.is_empty(), "terminal receipts are never stale");
     }

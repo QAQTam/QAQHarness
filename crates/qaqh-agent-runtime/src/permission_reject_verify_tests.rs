@@ -18,13 +18,7 @@ mod tests {
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::{PermissionAnswer, SessionLoop};
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-    use qaqh_ringing::ConversationSendMessage;
-
-    /// ConversationSendMessage 的命令层字段仍是旧词表(P5-1 只清 agent-runtime
-    /// 引用);测试经 serde JSON 构造,不引旧契约类型路径。
-    fn send_message(value: serde_json::Value) -> ConversationSendMessage {
-        serde_json::from_value(value).expect("conversation send message")
-    }
+    use crate::session_input::SessionTurnInput;
 
     const STOP_SSE: &str = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],",
@@ -134,10 +128,11 @@ mod tests {
 
     async fn send_trigger(loop_: &Arc<SessionLoop>, text: &str) {
         loop_
-            .send_input(send_message(serde_json::json!({
-                "text": text,
-                "message_id": format!("IN-{text}"),
-            })))
+            .send_input(SessionTurnInput {
+                text: text.to_string(),
+                message_id: Some(format!("IN-{text}")),
+                ..Default::default()
+            })
             .expect("send input");
     }
 

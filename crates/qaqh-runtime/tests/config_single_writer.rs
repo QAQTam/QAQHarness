@@ -15,8 +15,8 @@ fn temp_root() -> PathBuf {
     root
 }
 
-#[test]
-fn daemon_config_actions_share_one_write_port() {
+#[tokio::test]
+async fn daemon_config_actions_share_one_write_port() {
     let root = temp_root();
     // SAFETY: integration-test process is single-purpose; the env is read by
     // ConfigStore::default_location during the test and reset by process exit.
@@ -30,22 +30,18 @@ fn daemon_config_actions_share_one_write_port() {
     // 端点族字段（baseUrl/maxTokens）已随统一模型配置退役（ConfigPatch
     // 刻意不含，写了也不生效）；子代理段亦随 ADR-0018 退役。改用仍属全局
     // 策略的 sessionIdleUnloadSecs 验证单写口语义。
+    let patch: qaqh_profile::ConfigPatch = serde_json::from_value(json!({
+        "sessionIdleUnloadSecs": 240,
+    }))
+    .expect("valid config patch");
     service
-        .execute_ringing_command(
-            &qaqh_ringing::CommandTarget::Global,
-            &qaqh_ringing::RingingCommand::ConfigSave {
-                patch: json!({
-                "sessionIdleUnloadSecs": 240,
-                }),
-            },
-        )
+        .save_config_patch(patch)
+        .await
         .expect("config.save");
 
     service
-        .execute_ringing_command(
-            &qaqh_ringing::CommandTarget::Global,
-            &qaqh_ringing::RingingCommand::ConfigSetPermissionLevel { level: 2 },
-        )
+        .set_permission_level(2)
+        .await
         .expect("permission update");
 
     let cfg = qaqh_config::Config::load().expect("reload config");

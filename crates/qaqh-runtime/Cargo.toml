@@ -11,7 +11,6 @@ qaqh-ringing-runtime = { path = "../qaqh-ringing-runtime" }
 qaqh-config = { path = "../qaqh-config" }
 qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-ringing = { path = "../qaqh-ringing" }
 # v4.10 P5-1：owner 事件面已直产 V3(GoalUpdated/HandoffSealed 等)。
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 # gitx 服务面（ADR-0033）：worktree 命令 handler + workspace 派生的绑定 fallback。

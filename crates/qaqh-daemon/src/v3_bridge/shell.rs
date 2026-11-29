@@ -5,6 +5,7 @@ use qaqh_ringing_v3::{RpcError, ShellRequest, ShellResponse, ShellView};
 
 use super::RealBackend;
 use super::bad_request as v3_bad_request;
+use super::internal;
 use crate::v3_server::error::{denied, not_found};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::identity::ConnectionIdentity;
@@ -30,26 +31,28 @@ pub(crate) async fn handle(
             }
             let cwd = resolve_shell_cwd(backend, session_id.as_ref(), cwd).await?;
             let owner = context.identity.device_id.clone();
-            let params = qaqh_runtime::ringing::service_methods::ShellOpenParams {
+            let params = qaqh_runtime::ShellOpenParams {
                 cols: Some(cols),
                 rows: Some(rows),
                 cwd,
                 shell,
             };
-            let service = backend.service.clone();
-            let shell_owner = owner.clone();
-            let opened =
-                RealBackend::blocking(move || service.shell_open(&shell_owner, &params)).await?;
+            let opened = backend
+                .service
+                .shell_open(&owner, &params)
+                .await
+                .map_err(internal)?;
             backend.set_shell_session(owner, opened.id.clone(), session_id);
             Ok(ShellResponse::Opened(view(opened)))
         }
         ShellRequest::Write { shell_id, bytes } => {
             authorize_shell(backend, &context.identity, &shell_id).await?;
             let owner = context.identity.device_id.clone();
-            let service = backend.service.clone();
-            let id = shell_id.clone();
-            let written =
-                RealBackend::blocking(move || service.shell_stdin(&owner, &id, &bytes)).await?;
+            let written = backend
+                .service
+                .shell_stdin(&owner, &shell_id, &bytes)
+                .await
+                .map_err(internal)?;
             Ok(ShellResponse::Written {
                 bytes_written: written as u64,
             })
@@ -61,17 +64,21 @@ pub(crate) async fn handle(
         } => {
             authorize_shell(backend, &context.identity, &shell_id).await?;
             let owner = context.identity.device_id.clone();
-            let service = backend.service.clone();
-            let id = shell_id.clone();
-            RealBackend::blocking(move || service.shell_resize(&owner, &id, cols, rows)).await?;
+            backend
+                .service
+                .shell_resize(&owner, &shell_id, cols, rows)
+                .await
+                .map_err(internal)?;
             Ok(ShellResponse::Resized)
         }
         ShellRequest::Close { shell_id } => {
             authorize_shell(backend, &context.identity, &shell_id).await?;
             let owner = context.identity.device_id.clone();
-            let service = backend.service.clone();
-            let id = shell_id.clone();
-            RealBackend::blocking(move || service.shell_close(&owner, &id)).await?;
+            backend
+                .service
+                .shell_close(&owner, &shell_id)
+                .await
+                .map_err(internal)?;
             backend.remove_shell_session(&shell_id);
             Ok(ShellResponse::Closed)
         }
@@ -80,9 +87,11 @@ pub(crate) async fn handle(
                 backend.session_for(context, session_id).await?;
             }
             let owner = context.identity.device_id.clone();
-            let service = backend.service.clone();
-            let shells = RealBackend::blocking(move || service.shell_list(&owner))
-                .await?
+            let shells = backend
+                .service
+                .shell_list(&owner)
+                .await
+                .map_err(internal)?
                 .shells;
             let shells = shells
                 .into_iter()
@@ -129,8 +138,14 @@ async fn resolve_shell_cwd(
     let Some(session_id) = session_id else {
         return Ok(requested);
     };
+    // 会话行快照是纯 SQLite 叶子：就地阻塞池。
     let service = backend.service.clone();
-    let sessions = RealBackend::blocking(move || service.list_sessions(true)).await?;
+    let sessions = tokio::task::spawn_blocking(move || {
+        service.list_sessions(true).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| internal(format!("shell cwd session list task: {error}")))?
+    .map_err(internal)?;
     let session = sessions
         .into_iter()
         .find(|entry| entry.meta.session_id == session_id.as_str())
@@ -141,12 +156,16 @@ async fn resolve_shell_cwd(
         .as_ref()
         .map(PathBuf::from)
         .ok_or_else(|| v3_bad_request("session has no workspace for shell open"))?;
-    let root = std::fs::canonicalize(&root).map_err(|error| {
-        v3_bad_request(format!(
-            "canonicalize session workspace {}: {error}",
-            root.display()
-        ))
-    })?;
+    let canonical = root.clone();
+    let root = tokio::task::spawn_blocking(move || std::fs::canonicalize(&canonical))
+        .await
+        .map_err(|error| internal(format!("shell cwd canonicalize task: {error}")))?
+        .map_err(|error| {
+            v3_bad_request(format!(
+                "canonicalize session workspace {}: {error}",
+                root.display()
+            ))
+        })?;
     let Some(requested) = requested else {
         return Ok(Some(root.to_string_lossy().into_owned()));
     };
@@ -168,7 +187,7 @@ async fn resolve_shell_cwd(
     Ok(Some(candidate.to_string_lossy().into_owned()))
 }
 
-fn view(shell: qaqh_runtime::ringing::service_methods::ShellView) -> ShellView {
+fn view(shell: qaqh_runtime::ShellView) -> ShellView {
     ShellView {
         shell_id: shell.id,
         pid: shell.pid,

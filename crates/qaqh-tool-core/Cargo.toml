@@ -25,15 +25,19 @@ log = "0.4"
 # 冻结面指纹（frozen_surface_hash / policy_hash）。
 sha2 = { workspace = true }
 hex = { workspace = true }
-# 进程内 Tokio 宿主选择与同步线程等待桥（async_rt，v4.4 P1-1）：工具执行面是
-# 同步的，MCP/LSP 的 async actor 必须落到某个被驱动的 runtime 上。
-tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+# v4.12 P6-3：`async_rt`（进程级兜底 runtime + 同步阻塞桥）已物理拆除。
+# 生产面只留 `spawn_blocking`/`JoinSet`（rt）与超时 `sleep`（time）；
+# `#[tokio::test]`（macros）只在 `#[cfg(test)]` 里出现，下沉到 dev-deps。
+# 多线程 runtime 不再需要。
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 qaqh-permission = { path = "../qaqh-permission" }
 tempfile = "3"
 # v2 投影面唯一编码器（0 serde_json::Value 直通 V3 边界）。
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+# 单测的 `#[tokio::test]`（仅测试目标需要 macros）。
+tokio = { version = "1", features = ["macros"] }
 
 [lints]
 workspace = true

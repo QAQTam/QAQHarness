@@ -368,12 +368,6 @@ pub struct CopyRangeOutput {
     pub lines_removed: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_changed_line: Option<u32>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    model_text: String,
-    #[serde(skip)]
-    #[schemars(skip)]
-    diff: Option<String>,
 }
 
 pub struct CopyRangeTool {
@@ -443,30 +437,9 @@ impl CopyRangeTool {
         }
 
         let copied_lines = result.copied.len();
-        let mut model_text = format!(
-            "[OK] copy_range — {copied_lines} line(s) L{}-L{} copied: {source_path} → {target_path} ({})\n",
-            result.range.0,
-            result.range.1,
-            match result.mode {
-                Mode::InsertAfter => format!("after line {}", result.insert_at),
-                Mode::InsertBefore => format!("before line {}", result.insert_at + 1),
-                Mode::Append => "append".to_string(),
-                Mode::Prepend => "prepend".to_string(),
-            }
-        );
-        if let Some(anchor) = &args.target_anchor {
-            model_text = format!(
-                "[OK] copy_range — {copied_lines} line(s) L{}-L{} copied: {source_path} → {target_path} ({} {anchor:?})\n",
-                result.range.0,
-                result.range.1,
-                result.mode.name(),
-            );
-        }
-
         let (before_lf, _) = crate::file_shared::normalize_newlines(&result.target_before);
         let (after_lf, _) = crate::file_shared::normalize_newlines(&result.target_after);
-        let diff_text = crate::file_shared::unified_diff(&before_lf, &after_lf, &target_path);
-        let has_diff = !diff_text.is_empty();
+        let has_diff = before_lf != after_lf;
         let (lines_added, lines_removed, first_line) =
             crate::file_shared::diff_stats_between(&before_lf, &after_lf);
 
@@ -482,8 +455,6 @@ impl CopyRangeTool {
             lines_added,
             lines_removed,
             first_changed_line: has_diff.then_some(first_line),
-            model_text,
-            diff: has_diff.then_some(diff_text),
         })
     }
 }
@@ -507,7 +478,18 @@ fn exec_copy_range_with_ws(
         serde_json::from_value(args.clone()).expect("copy_range args decode");
     crate::support::test_wire::wire_of(
         || CopyRangeTool { files: files.clone() }.execute(&ctx, typed),
-        |out| out.model_text.clone(),
+        |out| {
+            format!(
+                "[OK] copy_range — {} line(s) L{}-L{} copied: {} → {} ({} @{})",
+                out.copied_lines,
+                out.source_range[0],
+                out.source_range[1],
+                out.source_path,
+                out.target_path,
+                out.mode,
+                out.insert_at
+            )
+        },
     )
 }
 

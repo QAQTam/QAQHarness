@@ -6,7 +6,7 @@
 //!    SQLite `tool_mode` / `custom_tools` 保持冻结前原文不变；
 //! 3. 仅改 `model_selection`（`tools == None`）不触发工具面冻结拒绝。
 
-use qaqh_ringing::{SessionSettingsPatch, ToolsSettingPatch};
+use qaqh_ringing_v3::{SessionSettingsPatch, ToolsSettingPatch};
 use qaqh_runtime::{QaqhError, QaqhService};
 use qaqh_session::db::sessions as store;
 use qaqh_session::db::turns;
@@ -41,8 +41,8 @@ fn read_session(service: &QaqhService, session_id: &str) -> (store::SessionRow, 
         .expect("session row exists")
 }
 
-#[test]
-fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn() {
+#[tokio::test]
+async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn() {
     let service = service();
     let session_id = "SES-FREEZE-RPC";
     service
@@ -72,6 +72,7 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
     // 1. turn_count == 0: set_tool_mode 与 patch_session_settings(tools) 均可修改。
     service
         .set_tool_mode(session_id, qaqh_types::tool_mode::MINIMAL)
+        .await
         .expect("pre-turn set_tool_mode must succeed");
     let (row, turns) = read_session(service, session_id);
     assert_eq!(turns, 0);
@@ -83,12 +84,13 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
             SessionSettingsPatch {
                 model_selection: None,
                 tools: Some(ToolsSettingPatch::Custom {
-                    names: vec!["read".to_string()],
+                    tools: vec!["read".to_string()],
                 }),
                 team_mode: None,
             },
             row.settings_revision,
         )
+        .await
         .expect("pre-turn patch tools must succeed");
     let (row, _) = read_session(service, session_id);
     assert_eq!(row.tool_mode.as_deref(), Some(qaqh_types::tool_mode::CUSTOM));
@@ -109,6 +111,7 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
 
     let mode_err = service
         .set_tool_mode(session_id, qaqh_types::tool_mode::STANDARD)
+        .await
         .expect_err("post-turn set_tool_mode must fail closed");
     assert!(mode_err.contains("frozen after the first turn"), "{mode_err}");
 
@@ -117,11 +120,12 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
             session_id,
             SessionSettingsPatch {
                 model_selection: None,
-                tools: Some(ToolsSettingPatch::Default),
+                tools: Some(ToolsSettingPatch::Standard),
                 team_mode: None,
             },
             rev2,
         )
+        .await
         .expect_err("post-turn patch tools must fail closed");
     assert!(
         matches!(patch_err, QaqhError::Conflict { ref message } if message.contains("frozen after the first turn")),
@@ -141,12 +145,13 @@ fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_first_turn
         .patch_session_settings(
             session_id,
             SessionSettingsPatch {
-                model_selection: Some(qaqh_types::SettingValue::Inherit),
+                model_selection: Some(qaqh_core_vocab::SettingOverride::Inherit),
                 tools: None,
                 team_mode: None,
             },
             rev2,
         )
+        .await
         .expect("model_selection patch without tools must remain allowed");
     assert_eq!(rev3, rev2 + 1);
 }

@@ -84,35 +84,27 @@ pub async fn run() -> Result<(), String> {
                         // ADR-0015:goal 周期扫描——DB 中 Active goal 跨 idle
                         // 卸载/daemon 存活;忙会话跳过(终态钩子负责续跑)。
                         {
-                            let service = service.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                let continued = service.sweep_active_goals();
-                                if !continued.is_empty() {
-                                    log::info!(
-                                        "[daemon] goal sweep continued {} session(s): {:?}",
-                                        continued.len(),
-                                        continued
-                                    );
-                                }
-                            })
-                            .await;
+                            let continued = service.sweep_active_goals();
+                            if !continued.is_empty() {
+                                log::info!(
+                                    "[daemon] goal sweep continued {} session(s): {:?}",
+                                    continued.len(),
+                                    continued
+                                );
+                            }
                         }
                         // ADR-0016 切片 3:handoff fork 兜底扫描——封箱超窗
                         // (FORK_DELAY_MS) 且链头未前进的链立即补 fork,覆盖
                         // 定时任务失败/丢失与 daemon 窗口内重启。
                         {
-                            let service = service.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                let forked = service.sweep_handoff_forks();
-                                if !forked.is_empty() {
-                                    log::info!(
-                                        "[daemon] handoff sweep forked {} session(s): {:?}",
-                                        forked.len(),
-                                        forked
-                                    );
-                                }
-                            })
-                            .await;
+                            let forked = service.sweep_handoff_forks().await;
+                            if !forked.is_empty() {
+                                log::info!(
+                                    "[daemon] handoff sweep forked {} session(s): {:?}",
+                                    forked.len(),
+                                    forked
+                                );
+                            }
                         }
                         // ADR-0028 D5:用户 shell 的 idle 回收挂在**同一条** 60s 任务里
                         //(与 goal/exec-notify/handoff 同律同址),不新造第三种生命
@@ -267,7 +259,7 @@ pub async fn run() -> Result<(), String> {
     if let Err(error) = v3_task.await {
         log::error!("v3 local IPC task failed during shutdown: {error}");
     }
-    service.shutdown();
+    service.shutdown().await;
     let _ = crate::v3_server::endpoint::retire(&data_root);
     let _ = std::fs::remove_file(&v3_socket);
     let _ = std::fs::remove_file(qaqh_types::platform::daemon_lock_path());

@@ -33,13 +33,6 @@ pub struct WebFetchArgs {
     pub output: Option<String>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct WebFetchOutput {
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub(crate) content: String,
-}
-
 pub struct WebFetchTool;
 
 pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
@@ -554,18 +547,6 @@ mod tests {
             .expect_err("missing url");
         assert_eq!(failure.stage, ErrorStage::ArgsDecode);
         assert!(failure.recovery_hint.is_some());
-    }
-
-    #[test]
-    fn success_output_keeps_legacy_empty_canonical_wire() {
-        let output = WebFetchOutput {
-            content: "page text\n".to_string(),
-        };
-        // wire 序列化仍是空对象（content 是 skip 字段，正文只走模型文本）。
-        assert_eq!(
-            serde_json::to_value(&output).expect("serialize"),
-            serde_json::json!({})
-        );
     }
 
     #[test]

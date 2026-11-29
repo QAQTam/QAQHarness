@@ -36,12 +36,12 @@ pub mod v2;
 #[cfg(test)]
 mod host_isolation_tests;
 pub use host::{
-    AgentOutcome, InterAgentDelivery, InterruptAgentRequest, InterruptedAgent, ListedAgent,
-    ListedAgentResidency, ListedAgentStatus, SendAgentMessageRequest, SentAgentMessage,
-    SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost,
-    TaskBoardTask, TaskClaimAction, TaskClaimRequest, TaskCloseAction, TaskCloseRequest,
-    TaskCreateRequest, TaskListPage, TaskListRequest, TaskUpdateAction, TaskUpdateRequest,
-    WaitAgentOutcome, WaitAgentRequest, normalize_write_scope,
+    AgentOutcome, HostFuture, InterAgentDelivery, InterruptAgentRequest, InterruptedAgent,
+    ListedAgent, ListedAgentResidency, ListedAgentStatus, SendAgentMessageRequest,
+    SentAgentMessage, SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact,
+    TaskBoardHost, TaskBoardTask, TaskClaimAction, TaskClaimRequest, TaskCloseAction,
+    TaskCloseRequest, TaskCreateRequest, TaskListPage, TaskListRequest, TaskUpdateAction,
+    TaskUpdateRequest, WaitAgentOutcome, WaitAgentRequest, normalize_write_scope,
     task_is_ready, write_scope_warnings,
 };
 
@@ -122,7 +122,7 @@ pub struct ListAgentsTool {
 impl ListAgentsTool {
     /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
     #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
-    pub fn execute(
+    pub async fn execute(
         &self,
         ctx: &ToolCallContext,
         args: ListAgentsArgs,
@@ -136,6 +136,7 @@ impl ListAgentsTool {
         let host = self.host.as_ref();
         let agents = host
             .list_agents(&ctx.session_id, path_prefix)
+            .await
             .map_err(|error| {
                 subagent_error(
                     "list_error",
@@ -189,7 +190,7 @@ pub struct SendMessageTool {
 impl SendMessageTool {
     /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
     #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
-    pub fn execute(
+    pub async fn execute(
         &self,
         ctx: &ToolCallContext,
         args: AgentMessageArgs,
@@ -210,7 +211,7 @@ impl SendMessageTool {
                 ));
             }
         };
-        handle_agent_message(&*self.host, ctx, args, delivery)
+        handle_agent_message(&*self.host, ctx, args, delivery).await
     }
 }
 
@@ -244,12 +245,6 @@ pub struct WaitAgentTarget {
     pub outcome: Option<AgentOutcome>,
 }
 
-impl WaitAgentOutput {
-    fn summary_text(&self) -> String {
-        self.message.clone()
-    }
-}
-
 pub struct WaitAgentTool {
     pub host: Arc<dyn SubagentHost>,
 }
@@ -257,7 +252,7 @@ pub struct WaitAgentTool {
 impl WaitAgentTool {
     /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
     #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
-    pub fn execute(
+    pub async fn execute(
         &self,
         ctx: &ToolCallContext,
         args: WaitAgentArgs,
@@ -292,6 +287,7 @@ impl WaitAgentTool {
                 should_cancel: &should_cancel,
                 targets: &targets,
             })
+            .await
             .map_err(|error| {
                 subagent_error(
                     "wait_rejected",
@@ -300,7 +296,7 @@ impl WaitAgentTool {
                 )
             })? {
             WaitAgentOutcome::Settled => {
-                let agents = wait_agent_snapshot(host, &ctx.session_id, &targets);
+                let agents = wait_agent_snapshot(host, &ctx.session_id, &targets).await;
                 Ok(WaitAgentOutput {
                     message: format!("Wait completed: {} target(s) finished.", agents.len()),
                     timed_out: false,
@@ -308,7 +304,7 @@ impl WaitAgentTool {
                 })
             }
             WaitAgentOutcome::TimedOut => {
-                let agents = wait_agent_snapshot(host, &ctx.session_id, &targets);
+                let agents = wait_agent_snapshot(host, &ctx.session_id, &targets).await;
                 Ok(WaitAgentOutput {
                     message: "Wait timed out.".to_string(),
                     timed_out: true,
@@ -326,17 +322,22 @@ impl WaitAgentTool {
 
 
 /// 在调用方所属命名空间根（`/root` 或 `/morpheus`）列出代理；读失败退化为空切片。
-fn list_agents_in_caller_namespace(
+async fn list_agents_in_caller_namespace(
     host: &dyn SubagentHost,
     caller_session_id: &str,
 ) -> Vec<ListedAgent> {
-    host.list_agents(caller_session_id, "/root")
-        .or_else(|_| host.list_agents(caller_session_id, "/morpheus"))
-        .unwrap_or_default()
+    let listed = host.list_agents(caller_session_id, "/root").await;
+    match listed {
+        Ok(listed) => listed,
+        Err(_) => host
+            .list_agents(caller_session_id, "/morpheus")
+            .await
+            .unwrap_or_default(),
+    }
 }
 
 /// `targets` 模式的快照：一次 `list_agents` 读，读失败退化为空快照。
-fn wait_agent_snapshot(
+async fn wait_agent_snapshot(
     host: &dyn SubagentHost,
     caller_session_id: &str,
     targets: &[String],
@@ -344,7 +345,7 @@ fn wait_agent_snapshot(
     if targets.is_empty() {
         return Vec::new();
     }
-    let listed = list_agents_in_caller_namespace(host, caller_session_id);
+    let listed = list_agents_in_caller_namespace(host, caller_session_id).await;
     wait_targets_from_listing(&listed, targets)
 }
 
@@ -397,7 +398,7 @@ pub struct InterruptAgentTool {
 impl InterruptAgentTool {
     /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
     #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
-    pub fn execute(
+    pub async fn execute(
         &self,
         ctx: &ToolCallContext,
         args: InterruptAgentArgs,
@@ -415,6 +416,7 @@ impl InterruptAgentTool {
                 caller_session_id: &ctx.session_id,
                 target: args.target.trim(),
             })
+            .await
             .map_err(|error| {
                 subagent_error(
                     "interrupt_rejected",
@@ -430,7 +432,7 @@ impl InterruptAgentTool {
 }
 
 
-fn handle_agent_message(
+async fn handle_agent_message(
     host: &dyn SubagentHost,
     ctx: &ToolCallContext,
     args: AgentMessageArgs,
@@ -457,6 +459,7 @@ fn handle_agent_message(
             text: &args.message,
             delivery,
         })
+        .await
         .map_err(|error| {
             subagent_error(
                 "send_rejected",
@@ -485,12 +488,12 @@ pub struct SpawnSubagentTool {
 impl SpawnSubagentTool {
     /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
     #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
-    pub fn execute(
+    pub async fn execute(
         &self,
         ctx: &ToolCallContext,
         args: SpawnSubagentArgs,
     ) -> Result<SpawnSubagentOutput, ToolExecutionError> {
-        handle_spawn_subagent(&*self.host, ctx, args)
+        handle_spawn_subagent(&*self.host, ctx, args).await
     }
 }
 
@@ -521,8 +524,8 @@ fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> Str
 
 /// 省略 `agent_name` 时的默认名:在调用方的既有子代理中取第一个空闲序号。
 /// 花名册读失败退回裸 `sub`(spawn 侧对重名 Fail-Closed,不吞错)。
-fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> String {
-    let listed = list_agents_in_caller_namespace(host, &ctx.session_id);
+async fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> String {
+    let listed = list_agents_in_caller_namespace(host, &ctx.session_id).await;
     let caller_path = listed
         .iter()
         .find(|agent| agent.agent_id == ctx.session_id)
@@ -542,7 +545,7 @@ fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> St
         .expect("candidate space is unbounded")
 }
 
-fn handle_spawn_subagent(
+async fn handle_spawn_subagent(
     host: &dyn SubagentHost,
     ctx: &ToolCallContext,
     args: SpawnSubagentArgs,
@@ -558,7 +561,7 @@ fn handle_spawn_subagent(
         // validate_agent_name 只收 [a-z0-9_],后缀用下划线),连续无名的
         // spawn 不再撞同一路径。显式传入的名字不去重——显式重名就是错误
         // (spawn 侧 Fail-Closed 拒绝,见 registry/spawn.rs)。
-        None => first_free_default_name(host, ctx),
+        None => first_free_default_name(host, ctx).await,
     };
     validate_agent_name(&name)?;
     let task = args.task_description;
@@ -597,6 +600,7 @@ fn handle_spawn_subagent(
             workspace: workspace.as_deref(),
             fork,
         })
+        .await
         .map_err(|error| {
             subagent_error(
                 "spawn_error",
@@ -632,6 +636,7 @@ fn handle_spawn_subagent(
         text: &task_text,
         delivery: InterAgentDelivery::Trigger,
     })
+    .await
     .map_err(|error| {
         subagent_error(
             "send_error",
