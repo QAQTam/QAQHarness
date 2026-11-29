@@ -1,13 +1,13 @@
 # V4.12–V4.15 反腐清场、机构改革、树干锁死与硬标准测试执行蓝图（27.0.0 准入定版）
 
-> **状态**：`已定稿（未实施，待按需补记 ADR-0051）` · 2026-11-29 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)
+> **状态**：`已定稿（未实施；ADR-0051/0052/0053 已分别落档 OOM 护栏 / 子代理死点 / 27.0 Teammate，本蓝图如需补记 ADR 顺延至 ADR-0054）` · 2026-11-29（同日补充面向 `27.0.0-alpha.1` 的前置接缝约束） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)
 >
 > **所有者拍板锁定**：
 > 1. **不 fork Codex**，坚定延续 QAQHarness 自有护城河（RingingV3 纯血二进制多路流 + `qaqh-gpui` + 四端点平等网关 + `sbx-win` + Per-Root Actor + SQLite 单权威）；
-> 2. **严守四版本止损线（绝不扩到 `v4.16–4.20`）**：`v4.11` 桌面封板后，仅用 `v4.12`–`v4.15` 四个版本完成三刀历史包袱卸载 + Loop 轻量化树干剥权 + 一条硬标准测试线，随后立刻进入 **`27.0.0`（PTC / Code Mode v2 正式接线 + 远端 QUIC + Mobile 适配）**；
+> 2. **严守四版本止损线（绝不扩到 `v4.16–4.20`）**：`v4.11` 桌面封板后，仅用 `v4.12`–`v4.15` 四个版本完成三刀历史包袱卸载 + Loop 轻量化树干剥权 + 一条硬标准测试线，随后立刻进入 **`27.0.0` 系列（`27.0.0-alpha.1` Agent Teammate 平等队友体系 → `alpha.2` PTC / Code Mode v2 → `alpha.3` 远端 QUIC → `beta.1`/`27.0.0` Mobile 适配，见 [V27_0_ALPHA_1_PLAN.md](../v27.0/V27_0_ALPHA_1_PLAN.md)）**；
 > 3. **`mutil-ai` 不再独立发布**，于 `v4.14 P8-4` 与 `qaqh-gate` 物理合并为统一基础设施 `qaqh-llm`。
 >
-> **配套文档**：前置桌面联调蓝图 [V4_11_EXECUTION_PLAN.md](../v4.9-4.11/V4_11_EXECUTION_PLAN.md) · 强模型 / 人工验收手册 [V4_12_TO_V4_15_REVIEWER_GUIDE.md](V4_12_TO_V4_15_REVIEWER_GUIDE.md)
+> **配套文档**：前置桌面联调蓝图 [V4_11_EXECUTION_PLAN.md](../v4.9-4.11/V4_11_EXECUTION_PLAN.md) · 强模型 / 人工验收手册 [V4_12_TO_V4_15_REVIEWER_GUIDE.md](V4_12_TO_V4_15_REVIEWER_GUIDE.md) · 下游里程碑 [V27_0_ALPHA_1_PLAN.md](../v27.0/V27_0_ALPHA_1_PLAN.md)
 
 ---
 
@@ -93,7 +93,7 @@
 
 | 切片 | 核心职责 | 允许修改白名单 | 物理清零 / 验收红线 |
 |---|---|---|---|
-| **P6-0** | **物理清扫僵尸 crate、V2 化石与 v4.9 死代码** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-import`、`crates/qaqh-ptc-*`、`docs/api-surface/`、`crates/qaqh-file-tools/src/**`、`crates/qaqh-workspace/src/**`、`crates/qaqh-subagent/src/**`、`crates/qaqh-runtime/src/registry/mod.rs` | 物理删除 `qaqh-import`、`qaqh-ptc-{core,bun,sdk,tools}`、`docs/api-surface/`（8.2 MiB）；`qaqh-ptc-qjs` 移出 `crates/`（归档或删除，待 `27.0.0` 正式立项）；清零 19 条既有 `dead_code` 警告（含 `legacy_parse_error`、`ensure_loaded_in_tree`） |
+| **P6-0** | **物理清扫僵尸 crate、V2 化石与 v4.9 死代码** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-ptc-*`、`docs/api-surface/`、`crates/qaqh-file-tools/src/**`、`crates/qaqh-workspace/src/**`、`crates/qaqh-subagent/src/**`、`crates/qaqh-runtime/src/registry/mod.rs` | 物理删除 `qaqh-ptc-{core,bun,sdk,tools}`、`docs/api-surface/`（8.2 MiB；`crates/qaqh-import` 已提前清零，当前活跃 crate = 35）；`qaqh-ptc-qjs` 移出 `crates/`（归档或删除，待 `27.0.0-alpha.2` 正式立项）；清零存量 `dead_code` / `unused_imports` 警告（含 `legacy_parse_error`、`ensure_loaded_in_tree`） |
 | **P6-1** | **消灭 `v3_bridge` 全部 5 处 `json_call` 与 `RingingCommand` 伪装校验** | `crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-runtime/src/service.rs`、`crates/qaqh-runtime/src/service/**` | 为 `skills_catalog`、`config_load`、`account_*`、`provider_model_upsert` 在 `QaqhService` 提供直接强类型 Rust 方法；物理删除 `RealBackend::json_call` 与 `config_account.rs:167` 的 `json!({ "type": "provider.model.upsert" })` 绕路；`rg 'json_call\(' crates/` == 0 |
 | **P6-2** | **物理处决 `qaqh-ringing`、`service_methods.rs`、`ringing/views.rs` 与 `service/handlers/`** | 根 `Cargo.toml`、`Cargo.lock`、`crates/qaqh-ringing/**`、`crates/qaqh-runtime/**`、`crates/qaqh-agent-runtime/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-subagent/**`、`crates/qaqh-ringing-runtime/**` | `RootActor` / `registry/messaging.rs` / `v3_bridge/session.rs` 直接消费强类型内部命令枚举（复用 `qaqh-core-vocab` / `qaqh-ringing-v3` 原语），不再经 `RingingCommand`；**物理删除** `crates/qaqh-ringing/`、`crates/qaqh-runtime/src/ringing/`、`crates/qaqh-runtime/src/service/handlers/`、`crates/qaqh-runtime/src/service/command.rs`、`crates/qaqh-runtime/src/service/params.rs` |
 | **P6-3** | **`QaqhService` 全量异步化 + 消灭 64 处 `RealBackend::blocking` 与 `async_rt`** | `crates/qaqh-runtime/src/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-agent-runtime/src/**`、`crates/qaqh-session/src/**`、`crates/qaqh-mcp/src/**`、`crates/qaqh-tool-core/src/async_rt.rs`、`crates/qaqh-tool-core/src/lib.rs` | `QaqhService` 面向 `v3_bridge` 的全部方法改为 `pub async fn`（直接 `.await` `RootActor`、`SessionOwner`、`Db`）；物理删除 `RealBackend::blocking`（64 处归零）与 `crates/qaqh-tool-core/src/async_rt.rs`（`block_on_host` + `FALLBACK` runtime 归零）；仅纯阻塞 OS/FS 局部调用内部使用 `tokio::task::spawn_blocking` |
@@ -265,7 +265,7 @@ python3 ../qaqh-gpui/scripts/check-capabilities.py
 | **3. 并发、背压与 8 GiB 资源红线** | `HS-03` | ① **Per-Root 零阻塞（L-01）**：Root A 树锁卡死 300ms 时，Root B 全探针 `< 20ms`；<br>② **四流隔离与原子回放尾**：`guard_01..06` 全量通过；<br>③ **32 MiB exec 洪峰泄洪闸**：真实大输出洪峰触发模型面泄洪，进程 RSS 增量有界（`< 128 MiB`）且日志原文完整；<br>④ **并发工具波次与短路**：只读工具真并发、写工具串行互斥、取消/失败波次确定性短路。 | `crates/qaqh-daemon/tests/hard_standard_concurrency.rs` |
 | **4. 故障注入与 Fail-Closed 安全红线** | `HS-04` | ① SQLite 旧库（`schema <= 13`）与未知未来版本拒绝打开；<br>② 协议版本/指纹失配握手直接拒绝；<br>③ 断联不杀在飞进程、重连按 `since_seq` 无缝补帧、命令幂等回执不重复执行；<br>④ 越权路径/符号链接逃逸/权限拒绝/Hook `Blocked`/Provider 中途掐流全部 Fail-Closed 收口（无静默降级、无僵尸 `Running` 状态）。 | `crates/qaqh-daemon/tests/hard_standard_faults.rs` |
 | **5. 跨仓前端联动契约闸（`qaqh-gpui`）** | `HS-05` | 在同一脚本中联动校验 `../qaqh-gpui`：<br>① `check-capabilities.py` 绿；<br>② `cargo check --locked -j2 -p qaqh-gpui-wire` 绿；<br>③ `qaqh-gpui-wire` 交付语义测试与真实 `qaqh-daemon` 握手联通测试全绿。 | `scripts/hard-standard-gpui-bridge.sh` |
-| **6. 27.0.0 PTC & Mobile 准入基线闸** | `HS-06` | ① 验证 `qaqh-tool-core` 契约零泄漏运行时内部细节，外部工具包可直接实现 `AsyncTool` + `ToolLayer` 接入并发波次、权限审批与 V3 `ToolArtifactView`，**零改动 `turn_engine/`**；<br>② 签发 `docs/v4.12-4.15/PRE_27_0_0_SIGN_OFF.md` 准入报告（含实测延迟/RSS/通过数与未验范围）。 | `crates/qaqh-engine/tests/hard_standard_extensibility.rs` + 准入报告 |
+| **6. 27.0.0 Teammate / PTC / Mobile 准入基线闸** | `HS-06` | ① **PTC 零侵入闸**：验证 `qaqh-tool-core` 契约零泄漏运行时内部细节，外部工具包可直接实现 `AsyncTool` + `ToolLayer` 接入并发波次、权限审批与 V3 `ToolArtifactView`，**零改动 `turn_engine/`**；<br>② **Teammate 对称性前置闸（[ADR-0053](../adr/0053-agent-teammate-peer-model.md)）**：验证 `InteractionBroker`、`SessionOwner` 与内部 `SessionCommand::SendInput` 均按任意 `SessionId` 对称工作（无 root-only 隐式假设），且 `HandoffSuccessorHook` 位于 `turn_engine/` 之外；<br>③ 签发 `docs/v4.12-4.15/PRE_27_0_0_SIGN_OFF.md` 准入报告（含实测延迟/RSS/通过数与未验范围）。 | `crates/qaqh-engine/tests/hard_standard_extensibility.rs` + 准入报告 |
 
 ### `v4.15` 切片拆分
 
@@ -289,6 +289,22 @@ cargo test --locked -j2 -p qaqh-daemon --test hard_standard_concurrency -- --tes
 cargo test --locked -j2 -p qaqh-engine --test hard_standard_extensibility
 bash scripts/hard-standard-gpui-bridge.sh
 ```
+
+---
+
+### 面向 `27.0.0-alpha.1`（Agent Teammate 平等队友体系 · [ADR-0053](../adr/0053-agent-teammate-peer-model.md)）的前置接缝纪律（贯穿 `v4.12`–`v4.15`）
+
+> 目的：**绝不把 `27.0.0-alpha.1` 的新功能偷塞进 `v4.12`–`v4.15`**，但必须在清债与机构改革时避免把旧「parent-owned 子代理树」假设二次焊死进新架构，确保跨入 `27.0.0-alpha.1` 时零返工：
+>
+> 1. **`v4.12`（`P6-2` / `P6-3`）**：替换 `RingingCommand` 为强类型内部命令枚举时，内部 `SessionCommand::SendInput` 与 `QaqhService` 异步门面按 `SessionId` 对称设计——**禁止把 `AgentPath` 或“仅 root 可收用户直聊”写进新内部命令类型签名**；保持 `SubagentHost`/`TaskBoardHost` 桥接为薄适配，不在 `RootActor` 新增只能服务单父树的硬耦合字段。
+> 2. **`v4.13`（`P7-3` 树干剥权）**：
+>    - `InteractionBroker` 剥离出 `SessionLoop` 后，**按任意 `SessionId` 键控权限审批与 Ask 挂起槽**，不得隐含“只有 root 会话能发起交互审批”的假设（供 `27.0.0-alpha.1` `InteractionPolicy::Interactive` 队友直接复用）；
+>    - `Handoff` 落盘与续推归位 `qaqh-session` / 引擎外层时，暴露薄接缝（如后继创建元数据钩子），使 `27.0.0-alpha.1` 接入“推进 `team_members.head_session_id` + 继承 `team_id`/`interaction_policy`”时**零侵入 `turn_engine/`**。
+> 3. **`v4.14`（`P8-1`–`P8-4` 机构合并）**：
+>    - `qaqh-subagent` 维持为独立薄工具包，**不要在 `v4.14` 把即将于 `27.0.0-alpha.1` 物理退役的 `AgentPath` / `subagent_supervisor` 反向焊死进 `qaqh-engine` 公共 API**；
+>    - `P8-4` 拆空 `qaqh-types` 归位策略词表时，把 `SandboxMode` 收敛在单处清晰边界内（便于 `27.0.0-alpha.1` 演进为显式 `InteractionPolicy`），禁止继续在多 crate 散落 `matches!(sandbox, SandboxMode::Subagent)` 判断；
+>    - `P8-3` `qaqh-protocol/src/team.rs` 暂保持兼容，但在模块头显式登记 `AgentPath` 与 `TeamAgentSnapshot.parent_agent_path` 为 `27.0.0-alpha.1` 退场目标。
+> 4. **`v4.15`（`P9-2` / `HS-06`）**：在 `HS-06` 准入套件中同步钉住 `InteractionBroker` / `SessionOwner` / `SessionCommand` 的非 root 会话对称性，连同 PTC 零侵入契约一并签发 `27.0.0-alpha.1` 开工绿灯。
 
 ---
 

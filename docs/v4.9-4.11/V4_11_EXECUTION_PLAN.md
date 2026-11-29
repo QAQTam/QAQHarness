@@ -2,7 +2,7 @@
 
 > **状态**：`已定稿（待实施）` · 2026-11-29 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[V4_10_TO_V4_11_HANDOFF.md](V4_10_TO_V4_11_HANDOFF.md)
 >
-> **工程定位**：`v4.x` 线的最终桌面封板版本——不引入新大架构，集中完成 Linux / Windows 电脑端（`../qaqh-gpui` + 新内核 `qaqh-daemon`）全流程真窗口联调、`v4.10` 交接遗留收口，以及针对 8 GiB 宿主机实测暴露的 **Linux cgroup OOM 连坐灭门 GPUI 问题** 落地 OS 级进程树隔离与资源护栏；封板后按 [V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) 进入 `v4.12`–`v4.15` 反腐清场与硬标准铁闸，最终迈入 `27.0.0`（PTC + 远端 QUIC + Mobile）。
+> **工程定位**：`v4.x` 线的最终桌面封板版本——不引入新大架构，集中完成 Linux / Windows 电脑端（`../qaqh-gpui` + 新内核 `qaqh-daemon`）全流程真窗口联调、`v4.10` 交接遗留收口，以及针对 8 GiB 宿主机实测暴露的 **Linux cgroup OOM 连坐灭门 GPUI 问题** 落地 OS 级进程树隔离与资源护栏；封板后按 [V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) 进入 `v4.12`–`v4.15` 反腐清场与硬标准铁闸，随后按 [V27_0_ALPHA_1_PLAN.md](../v27.0/V27_0_ALPHA_1_PLAN.md) 正式进入 `27.0.0-alpha.1`（Agent Teammate 平等队友体系 → PTC → 远端 QUIC + Mobile）。
 
 ---
 
@@ -63,6 +63,11 @@
      - 收敛 `TodoItemView` 双形状分歧（v3 直通版与宿主 `TodoListSnapshot` 版统一单形状）；
      - 核对并统一 `qaqh-core-vocab` 枚举在 JSON/TS 面的序列化命名（消除 `snake_case` vs `PascalCase` 隐性假设），同步重生成 TS 导出目录 `qaqh/`；
      - 复核并修复 `apply_patch` 存量 scenario 015 失败（或在 ADR-0050 明确归档原因）。
+  3. **面向 `27.0.0-alpha.1`（[ADR-0053](../adr/0053-agent-teammate-peer-model.md)）的旧子代理最小安全止血与防新债纪律（不改 schema、不扩协议）**：
+     - **严禁继续向旧 `parent-owned` 子代理树追加新特性或让 `../qaqh-gpui` 硬编码 `/root/...` `AgentPath` 解析**：前端 Team/子代理消费只认 `session_id` 与后端投影快照，避免 `27.0.0-alpha.1` 退役 `AgentPath` 时二次返工；
+     - **两处高危生命周期止血（可选同窗随 `D1-1` 落地，≤ 40 行）**：
+       1. 堵住子代理 `handoff` 沙箱逃逸与空正文假完成：`fork_handoff_successor` 对存在 `parent_session_id` 的封箱会话保持原 `parent_session_id`（防止子代理 handoff 后逃逸到 `SandboxMode::Main` 并污染顶层会话列表），且 `route_turn_terminal` 命中已封箱子会话时跳过早熟 `Completed` 推送；
+       2. 堵住 `unload_idle_sessions` 连坐强杀仍在运行的子代理：父会话存在任一非 `Idle` 子代时跳过本轮空闲卸载。
 
 ### `D1-2`：OS 级 OOM 免疫与 `exec` 资源护栏（新增核心防线）
 - **背景事故（2026-11-29 实机取证）**：
