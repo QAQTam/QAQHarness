@@ -171,13 +171,9 @@ pub enum WorktreeOpKind {
     Removed,
 }
 
-/// todo 单项视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TodoItemView {
-    pub status: String,
-    pub title: String,
-    pub description: Option<String>,
-}
+// D1-1 §3.1 四合一收敛:自有 TodoItemView 定义已物理删除,改用 core-vocab
+// 唯一权威形状(6 字段 + TodoStatus 强类型),零字段丢弃与二次拷贝。
+pub use qaqh_core_vocab::{TodoItemView, TodoStatus};
 
 /// MCP Server 工具清单（`mcp_list` 产出）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -623,16 +619,15 @@ fn summary_line(artifact: &ToolArtifact) -> String {
         ToolArtifact::TodoSnapshot { items } => {
             let mut out = format!("[todos] {} items", items.len());
             for item in items {
-                let marker = match item.status.as_str() {
-                    "pending" => "[ ]",
-                    "in_progress" => "[~]",
-                    "completed" => "[x]",
-                    "cancelled" => "[-]",
-                    _ => "[?]",
+                let marker = match item.status {
+                    TodoStatus::Pending => "[ ]",
+                    TodoStatus::InProgress => "[~]",
+                    TodoStatus::Completed => "[x]",
+                    TodoStatus::Cancelled => "[-]",
                 };
                 out.push_str(&format!("\n- {marker} {}", item.title));
-                if let Some(desc) = item.description.as_deref().filter(|d| !d.is_empty()) {
-                    out.push_str(&format!(" | {desc}"));
+                if !item.description.is_empty() {
+                    out.push_str(&format!(" | {}", item.description));
                 }
             }
             out

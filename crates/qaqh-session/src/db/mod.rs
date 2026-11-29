@@ -73,7 +73,7 @@ pub enum DbError {
         found: String,
         required: (u32, u32, u32),
     },
-    #[error("schema version {found} is not supported (expected {expected}); delete the database to recreate it")]
+    #[error("[QAQH_DB_UNSUPPORTED_SCHEMA] schema version {found} is not supported (expected {expected}); 旧版本数据库不兼容，请删除该数据库文件后重新初始化（Fail-Closed，拒绝自动迁移）: delete the database file to recreate it")]
     UnsupportedSchema { found: u32, expected: u32 },
     #[error("timeline cursor is stale: expected epoch {expected}, found {found}")]
     StaleCursor { expected: u64, found: u64 },

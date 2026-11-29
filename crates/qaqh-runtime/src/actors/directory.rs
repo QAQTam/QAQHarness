@@ -215,6 +215,13 @@ impl RootDirectory {
         })
     }
 
+    /// D1-1 §2：按根 id 取树句柄（活动快照事件出口接线用；不建树）。
+    pub(crate) fn tree_handle(&self, root_session_id: &str) -> Option<crate::actors::RootHandle> {
+        let root_id = qaqh_core_vocab::SessionId::new(root_session_id).ok()?;
+        let roots = self.roots.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        roots.get(&root_id).cloned()
+    }
+
     // ── 命令面（冻结 RootMsg 的消息化入口） ──────────────────────────────
 
     /// 可信命令投递。冷会话/未知会话的判定与旧中央注册表逐字同序：
@@ -335,7 +342,25 @@ impl RootDirectory {
                 .activity
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let cells = handle
+                .cells
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for (session_id, entry) in &snapshot.sessions {
+                if let Some(cell) = cells.get(session_id) {
+                    // D1-1 §2.2：cells 单权威——事件发射驱动的 (state, turn_id,
+                    // seq, updated_at)，非查询时刻派生。
+                    out.push(crate::ringing::views::SessionActivity {
+                        session_id: session_id.clone(),
+                        state: cell.state.clone(),
+                        turn_id: cell.turn_id.clone(),
+                        seq: cell.seq,
+                        updated_at: cell.updated_at_ms,
+                    });
+                    continue;
+                }
+                // 回退：未发射过的已加载会话按实时派生（仅为「未开回合」初态
+                // 服务，seq=0）；首条 EmitActivity 到达后由 cells 单权威接管。
                 let loop_ = &entry.loop_;
                 let state = if loop_.waiting_user() {
                     crate::ringing::views::SessionActivityState::WaitingUser

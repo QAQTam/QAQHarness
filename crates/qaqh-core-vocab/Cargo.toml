@@ -15,5 +15,10 @@ thiserror = "2"
 # ContentHash 的 hex 编解码（`workspace` 单源，v4.5 P2-2a 起全仓不再手写 hex）。
 hex = { workspace = true }
 
+# 测试专用（宪法红线只锁 normal/build 依赖面；dev-deps 不进线缆依赖树）：
+# JSON 面 golden 表驱动反证需要 serde_json 断言。
+[dev-dependencies]
+serde_json = "1"
+
 [lints]
 workspace = true

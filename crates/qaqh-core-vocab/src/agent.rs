@@ -322,6 +322,7 @@ impl<'de> Deserialize<'de> for AgentPath {
 
 /// 跨代理消息的发起方 / 接收方。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InterAgentActor {
     /// 人类用户。
     User,
@@ -344,6 +345,7 @@ pub struct InterAgentEnvelope {
 
 /// 子代理终态类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SubagentTerminalKind {
     /// 正常完成。
     Completed,

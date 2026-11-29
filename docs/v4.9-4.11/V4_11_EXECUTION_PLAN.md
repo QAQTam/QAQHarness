@@ -158,7 +158,7 @@ cargo check --manifest-path ../qaqh-gpui/Cargo.toml --locked -j2 -p qaqh-gpui-wi
 
 | 切片 | 状态 | 后端提交 SHA | GPUI 提交 SHA | 备注 |
 |---|---|---|---|---|
-| `D1-0` 双仓基线对齐与最小联通 | ⬜ 待启动 | — | — | 含流式真增量热修实测 |
-| `D1-1` `ToolArtifactView`/`ToolFailureView` 接入与遗留收口 | ⬜ 待启动 | — | — | 含 Blob 预取、`EmitActivity`、`TodoItemView` |
+| `D1-0` 双仓基线对齐与最小联通 | 🟩 后端/GPUI 代码收官（真窗口冒烟留待联调） | `3a52e534` | `9748490` | 旧库 Fail-Closed 实测 exit 78 + 机器码 + 中文指引；daemon 握手证据归 D1-3 机器脚本；GPUI `--locked` 全仓 check + capabilities 绿 |
+| `D1-1` `ToolArtifactView`/`ToolFailureView` 接入与遗留收口 | 🟨 后端收官（EmitActivity / TodoItemView 四合一 / rename_all / 015 / 三处止血）；GPUI 消费面待做 | `bf46a257` · `aef97d34` | — | 验收日志 D1-1-1..5 全 PASS；TS 重生成 + GPUI 直通消费随 GPUI 切片落地 |
 | `D1-2` OS 级 OOM 免疫与 `exec` 资源护栏 | ⬜ 待启动 | — | — | `systemd-run --user` + `oom_score_adj` + `MemoryHigh`/`MemoryMax` + Job Limit + `[resource]` 遥测 + `resource_oom_killed` |
 | `D1-3` Linux/Windows 全清单真窗口验收与 `4.11.0` 封板 | ⬜ 待启动 | — | — | 封板后切入 `v4.12`–`v4.15` |

@@ -90,7 +90,7 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
         "turn_id": null,
         "ord": 2,
         "kind": "System",
-        "content": { "Inline": { "text": "pinned summary" } },
+        "content": { "inline": { "text": "pinned summary" } },
         "tool_call_id": null,
         "created_at_ms": 0,
         "actor": null,

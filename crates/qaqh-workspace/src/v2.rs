@@ -284,21 +284,10 @@ impl AsyncTool for AskTool {
 
 // ── todo_write / todo_update ────────────────────────────────────────────
 
+// D1-1 §3.1 四合一收敛:typed 输出与工具卡视图同持 core-vocab 权威形状,
+// 字段丢弃与二次拷贝清零,直接克隆透传。
 fn todo_items_view(items: &[crate::todo::typed::TodoItemView]) -> Vec<TodoItemView> {
-    items
-        .iter()
-        .map(|item| TodoItemView {
-            status: match &item.status {
-                crate::todo::typed::TodoStatusView::Pending => "pending",
-                crate::todo::typed::TodoStatusView::InProgress => "in_progress",
-                crate::todo::typed::TodoStatusView::Completed => "completed",
-                crate::todo::typed::TodoStatusView::Cancelled => "cancelled",
-            }
-            .to_owned(),
-            title: item.title.clone(),
-            description: (!item.description.is_empty()).then(|| item.description.clone()),
-        })
-        .collect()
+    items.iter().cloned().collect()
 }
 
 impl AsyncTool for TodoWriteTool {
@@ -700,8 +689,8 @@ mod tests {
             panic!("todo_write must produce TodoSnapshot");
         };
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].status, "pending");
-        assert_eq!(items[1].status, "in_progress");
+        assert_eq!(items[0].status, qaqh_core_vocab::TodoStatus::Pending);
+        assert_eq!(items[1].status, qaqh_core_vocab::TodoStatus::InProgress);
         assert_eq!(items[0].title, "alpha");
     }
 

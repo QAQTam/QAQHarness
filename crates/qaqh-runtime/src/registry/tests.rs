@@ -499,9 +499,14 @@ fn assemble_loop_for_test(
 
 /// 路由测试的 provider 目录 DTO(catalog API 形状,见 provider_catalog_cas)。
 fn qaqh_runtime_provider_dto() -> qaqh_ringing::ProviderUpsertDto {
+    qaqh_runtime_provider_dto_at("http://127.0.0.1:1")
+}
+
+/// 指定 base_url 的变体（活动快照反证指向本测试 sse 服务器）。
+fn qaqh_runtime_provider_dto_at(base_url: &str) -> qaqh_ringing::ProviderUpsertDto {
     qaqh_ringing::ProviderUpsertDto {
         name: "Route Test Provider".to_string(),
-        base_url: "http://127.0.0.1:1".to_string(),
+        base_url: base_url.to_string(),
         wire: qaqh_types::Wire::Chat,
         credential: qaqh_types::CredentialSource::ApiKey,
         headers: Default::default(),
@@ -1086,4 +1091,573 @@ fn input_for(text: &str) -> qaqh_ringing::ConversationSendMessage {
         subagent_terminal: None,
         widget_context: None,
     }
+}
+
+/// D1-1 §2 反证：活动快照事件驱动单权威。真实 spawn 路径（`get_or_spawn`）
+/// 注入 `ActivityEmit` → RootHandle cells；`directory.activities()` 与 cells
+/// 同源、seq 严格单调、turn_id 全程携带；卸载回收后 cells 无残留。
+/// 旧实现（查询时刻派生、seq 恒 0、Running 恒 turn_id=None）必红。
+#[tokio::test]
+async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
+    use crate::ringing::views::SessionActivityState;
+
+    install_stderr_logger();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    // 配置门:权威配置 + 可解析选择(与 cancelled_child 同律;ENV_LOCK 串行,
+    // 默认选择覆盖无并发竞争)。sse 首响应延迟 400ms 给取消留窗。
+    let provider_url = sse_stop_server(400);
+    let mut revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_upsert(
+            "activity-provider",
+            &qaqh_runtime_provider_dto_at(&provider_url),
+            Some(revision),
+        )
+        .expect("provider");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_model_upsert(
+            "activity-provider",
+            "activity-model",
+            Some(revision),
+            qaqh_profile::ModelDef::default(),
+        )
+        .expect("model");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .set_default_model_selection(
+            Some(revision),
+            qaqh_profile::ModelSelection {
+                provider_id: "activity-provider".into(),
+                model_id: "activity-model".into(),
+                options: Default::default(),
+            },
+        )
+        .expect("default selection");
+
+    let root = "ses-activity-root".to_string();
+    service
+        .owners
+        .ensure_session(&root, None, false)
+        .expect("root row");
+    let handle = service
+        .root_directory()
+        .ensure_tree(&root)
+        .expect("ensure tree");
+    let tree = service
+        .root_directory()
+        .tree_registry(&root)
+        .expect("tree registry");
+    {
+        let mut registry = tree.lock().expect("tree lock");
+        registry
+            .register_root_agent(&root, unix_ms())
+            .expect("root meta");
+        // 真实 spawn 路径:活动出口注入发生在 spawn_session_inprocess。
+        registry.get_or_spawn(&root).expect("real spawn");
+    }
+    let loop_ = {
+        let registry = tree.lock().expect("tree lock");
+        registry.instances.get(&root).expect("spawned").loop_.clone()
+    };
+
+    // 回合 1:Running → Idle(200 stop 秒回;轮询以终态收口,seq 累计两迁)。
+    loop_.send_input(input_for("活动快照第一回合")).expect("send");
+    let mut idle_seen = false;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Idle
+            && act.seq >= 2
+        {
+            idle_seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        idle_seen,
+        "回合 1 必须以事件驱动 Idle 收口且 seq>=2(旧实现 seq 恒 0,必红)"
+    );
+
+    // 回合 2:Running → Cancelling → Idle(取消落在 400ms 响应窗内)。
+    loop_.send_input(input_for("第二回合开跑即取消")).expect("send 2");
+    let mut running2 = false;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Running
+        {
+            running2 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(running2, "回合 2 Running 必须可见(首响应延迟 400ms)");
+    assert!(loop_.cancel_turn(None), "取消必须命中活动回合");
+    let mut cancelling_seq = None;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Cancelling
+        {
+            cancelling_seq = Some(act.seq);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let cancelling_seq =
+        cancelling_seq.expect("Cancelling 必须先于 Idle 可见(cancel_turn 同步发射)");
+    let mut idle2 = false;
+    for _ in 0..500 {
+        let acts = service.root_directory().activities();
+        if let Some(act) = acts.iter().find(|act| act.session_id == root)
+            && act.state == SessionActivityState::Idle
+            && act.seq > cancelling_seq
+        {
+            idle2 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(idle2, "回合 2 必须以 Idle 收口(seq > Cancelling)");
+
+    // 同源断言:activities() 读数与 cells 单权威逐字段一致。
+    let acts = service.root_directory().activities();
+    let act = acts
+        .iter()
+        .find(|act| act.session_id == root)
+        .expect("root listed");
+    let cells = handle
+        .cells
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cell = cells.get(&root).expect("activity cell");
+    assert_eq!(act.seq, cell.seq, "seq 同源");
+    assert_eq!(act.state, cell.state, "state 同源");
+    assert_eq!(act.turn_id, cell.turn_id, "turn_id 同源");
+    assert_eq!(act.updated_at, cell.updated_at_ms, "updated_at 同源");
+    assert!(act.seq >= 5, "五次迁移(Running/Idle/Running/Cancelling/Idle)单调计数");
+    assert!(act.turn_id.is_some(), "turn_id 全程携带");
+    drop(cells);
+
+    // 卸载回收:实例摘除 + refresh_activity → cells 无残留(防长驻泄漏)。
+    tree.lock()
+        .expect("tree lock")
+        .instances
+        .remove(&root);
+    crate::actors::root_actor::refresh_activity(&handle, &tree);
+    assert!(
+        !handle
+            .cells
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&root),
+        "卸载会话不得残留 cells"
+    );
+}
+
+// ── D1-1 子代理止血三连反证（ADR-0053 §2.3 · plan §D1-1.3） ────────────────
+
+/// 止血 1 反证：子代理（有父）handoff 封箱后，`fork_handoff_successor` 的
+/// 后继必须保持原 `parent_session_id`——不得叛逃为顶层 Main 会话逃逸
+/// 沙箱并污染顶层列表。旧实现硬编码 `parent_session_id: None`，本用例必红。
+#[tokio::test]
+async fn subagent_handoff_successor_stays_under_parent() {
+    install_stderr_logger();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    // fork 的 ensure_loaded 走真实 spawn：默认模型选择必须可解析。
+    let mut revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_upsert(
+            "fork-provider",
+            &qaqh_runtime_provider_dto_at("http://127.0.0.1:1"),
+            Some(revision),
+        )
+        .expect("provider");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_model_upsert(
+            "fork-provider",
+            "fork-model",
+            Some(revision),
+            qaqh_profile::ModelDef::default(),
+        )
+        .expect("model");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .set_default_model_selection(
+            Some(revision),
+            qaqh_profile::ModelSelection {
+                provider_id: "fork-provider".into(),
+                model_id: "fork-model".into(),
+                options: Default::default(),
+            },
+        )
+        .expect("default selection");
+
+    let parent = "ses-fork-root".to_string();
+    let child = "ses-fork-child".to_string();
+    service
+        .owners
+        .ensure_session(&parent, None, false)
+        .expect("root row");
+    service
+        .owners
+        .ensure_session(&child, Some(&parent), false)
+        .expect("child row");
+    service.root_directory().ensure_tree(&parent).expect("ensure tree");
+
+    // 封箱子代理 + 种入真实封箱调用（fork_snapshot 的 fail-closed 读面）。
+    let owner = service.owners.get_or_create(&child);
+    owner.start_turn("turn-seal", None).await.expect("seal turn");
+    service
+        .owners
+        .db()
+        .write_blocking({
+            let child = child.clone();
+            move |conn| {
+                qaqh_session::db::tool_calls::upsert_tool_call(
+                    conn,
+                    &qaqh_session::db::tool_calls::ToolCallUpsert {
+                        call_id: "call-seal".to_string(),
+                        session_id: child.clone(),
+                        turn_id: "turn-seal".to_string(),
+                        tool_name: "handoff".to_string(),
+                        args_json: Some(
+                            serde_json::json!({
+                                "handoff_doc": "## 待决\n- 后继接管",
+                                "work_summary": "子代理交接"
+                            })
+                            .to_string(),
+                        ),
+                        status: "succeeded",
+                    },
+                )?;
+                qaqh_session::db::handoff::mark_handoff_sealed(conn, &child)?;
+                Ok::<_, qaqh_session::db::DbError>(())
+            }
+        })
+        .expect("seal fixture");
+
+    // fork → ensure_loaded 走 block_on_host 桥:只能在阻塞线程上调用
+    // （async_rt 模块注:runtime worker 内误用当场 panic）。
+    let directory = std::sync::Arc::clone(service.root_directory());
+    let child_for_fork = child.clone();
+    let successor = tokio::task::spawn_blocking(move || {
+        directory.fork_handoff_successor(&child_for_fork)
+    })
+    .await
+    .expect("fork join")
+    .expect("fork")
+    .expect("fork produced successor");
+
+    let successor_parent: Option<String> = service
+        .owners
+        .db()
+        .read_blocking(move |conn| {
+            let value = qaqh_session::db::sessions::session_parent(&conn, &successor)?;
+            Ok::<_, qaqh_session::db::DbError>(value)
+        })
+        .expect("read successor parent");
+    assert_eq!(
+        successor_parent.as_deref(),
+        Some(parent.as_str()),
+        "子代理 handoff 后继必须保持原 parent_session_id（旧实现 None 叛逃顶层，必红）"
+    );
+}
+
+/// 止血 2 反证：已封箱（handoff）子会话的收口回合不得向父会话推送早熟
+/// `Completed`（封箱回合无 Answer 块 → 空正文假完成 + wait_agent 假醒）。
+/// 对照组：未封箱子会话的 Completed 照旧回传（自动回调支柱不破）。
+#[tokio::test]
+async fn sealed_child_completed_does_not_retrigger_parent() {
+    install_stderr_logger();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    let stop_url = sse_stop_server(0);
+    let mut revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_upsert(
+            "seal-provider",
+            &qaqh_runtime_provider_dto_at(&stop_url),
+            Some(revision),
+        )
+        .expect("provider");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .provider_model_upsert(
+            "seal-provider",
+            "seal-model",
+            Some(revision),
+            qaqh_profile::ModelDef::default(),
+        )
+        .expect("model");
+    revision = service.provider_catalog().expect("catalog")["revision"]
+        .as_u64()
+        .expect("revision");
+    service
+        .set_default_model_selection(
+            Some(revision),
+            qaqh_profile::ModelSelection {
+                provider_id: "seal-provider".into(),
+                model_id: "seal-model".into(),
+                options: Default::default(),
+            },
+        )
+        .expect("default selection");
+
+    let parent = "ses-seal-parent".to_string();
+    let child = "ses-seal-child".to_string();
+    service.owners.ensure_session(&parent, None, false).expect("parent row");
+    service
+        .owners
+        .ensure_session(&child, Some(&parent), false)
+        .expect("child row");
+    service.root_directory().ensure_tree(&parent).expect("ensure tree");
+    let tree = service
+        .root_directory()
+        .tree_registry(&parent)
+        .expect("tree registry");
+    // 父循环带 retry=1 装配（dummy URL 必败,默认 5 次退避会拖垮收口窗）。
+    let owner_p = service.owners.get_or_create(&parent);
+    let manager_p = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
+        qaqh_workspace::todo::MemoryTodoHost::default(),
+    ));
+    let port_p = std::sync::Arc::new(qaqh_agent_runtime::tool_job::WorkspaceToolPort::new(
+        &parent,
+        manager_p,
+        qaqh_agent_runtime::tool_job::ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
+        owner_p.lifecycle(),
+        std::sync::Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+    ));
+    let mut provider_p = qaqh_gate::ProviderConfig::chat(
+        "http://127.0.0.1:1",
+        "sk-test",
+        "test-model",
+        None,
+        None,
+        qaqh_types::ThinkingParamMode::OpenAi,
+        qaqh_types::CacheTokenField::PromptCacheHitTokens,
+        true,
+        None,
+    );
+    provider_p.retry = Some(qaqh_types::RetrySpec { max_retries: 1, ..Default::default() });
+    let parent_loop = qaqh_agent_runtime::session_loop::SessionLoop::new(
+        &parent,
+        owner_p,
+        port_p,
+        qaqh_agent_runtime::provider_job::ProviderRequestSpec::new(provider_p, 1024),
+        dir.path().to_path_buf(),
+    );
+    let child_loop = assemble_loop_for_test(&service.owners, dir.path(), &child, &stop_url);
+    // 终态通知经捕获端口手动路由（与 build_terminal_router 生产链路同构）。
+    let notices: std::sync::Arc<std::sync::Mutex<Vec<qaqh_agent_runtime::session_loop::TurnTerminalNotice>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    child_loop.set_terminal_port({
+        let notices = std::sync::Arc::clone(&notices);
+        std::sync::Arc::new(move |notice| notices.lock().expect("notices").push(notice))
+    });
+    {
+        let mut registry = tree.lock().expect("tree lock");
+        registry
+            .register_root_agent(&parent, unix_ms())
+            .expect("root meta");
+        registry
+            .agent_catalog
+            .register(AgentMetadata {
+                root_session_id: parent.clone(),
+                agent_id: child.clone(),
+                agent_path: AgentPath::parse("/root/sub").expect("child path"),
+                parent_agent_path: Some(AgentPath::root()),
+                nickname: None,
+                role: Some("sub".to_string()),
+                created_at_ms: unix_ms(),
+            })
+            .expect("child catalog");
+        registry.instances.insert(
+            parent.clone(),
+            AgentInstance {
+                session_id: parent.clone(),
+                loop_: std::sync::Arc::clone(&parent_loop),
+            },
+        );
+    }
+
+    // 对照组（未封箱）：Completed 回传 → 空闲父会话被唤醒开回合。
+    child_loop
+        .send_input(inter_agent_trigger(&parent, "msg-trig-1"))
+        .expect("child trigger 1");
+    wait_turn_settled(&child_loop).await;
+    let notice = {
+        let mut guard = notices.lock().expect("notices");
+        let notice = guard.pop().expect("notice 1");
+        assert!(
+            matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Completed),
+            "对照终态应为 Completed: {:?}",
+            notice.terminal
+        );
+        notice
+    };
+    tree.lock().expect("tree lock").route_turn_terminal(notice);
+    let mut delivered = false;
+    for _ in 0..300 {
+        if parent_loop.turn_inflight() {
+            delivered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        delivered,
+        "对照组:未封箱子会话 Completed 必须照常回传唤醒父会话(自动回调支柱)"
+    );
+    // 父回合收口(重试一次的失败收口在数秒内);延长轮询窗避开 4s 共享上限。
+    for _ in 0..1500 {
+        if !parent_loop.turn_inflight() && parent_loop.active_turn().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !parent_loop.turn_inflight(),
+        "对照组父回合必须先收口,再进入封箱组断言"
+    );
+
+    // 封箱组：mark sealed → 再一轮回合 → Completed 严禁早熟推送。
+    service
+        .owners
+        .db()
+        .write_blocking({
+            let child = child.clone();
+            move |conn| {
+                qaqh_session::db::handoff::mark_handoff_sealed(conn, &child)
+                    .map_err(qaqh_session::db::DbError::from)
+            }
+        })
+        .expect("seal child");
+    child_loop
+        .send_input(inter_agent_trigger(&parent, "msg-trig-2"))
+        .expect("child trigger 2");
+    wait_turn_settled(&child_loop).await;
+    let notice = {
+        let mut guard = notices.lock().expect("notices");
+        let notice = guard.pop().expect("notice 2");
+        assert!(matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Completed));
+        notice
+    };
+    tree.lock().expect("tree lock").route_turn_terminal(notice);
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !parent_loop.turn_inflight(),
+        "已封箱子会话的 Completed 不得推送父会话(旧实现空正文假完成,必红)"
+    );
+}
+
+/// 止血 3 反证：空闲父会话存在非 Idle / 在飞子代时，`unload_idle_sessions`
+/// 必须跳过本轮卸载——close 的 postorder 连坐不得 abandon() 仍在运行的
+/// 子代理。旧实现只判父会话自身状态，本用例必红。
+#[tokio::test]
+async fn unload_idle_parent_with_running_child_skips_unload() {
+    install_stderr_logger();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owners = std::sync::Arc::new(
+        qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+            .expect("open owners db"),
+    );
+    let parent = "ses-unload-parent".to_string();
+    let child = "ses-unload-child".to_string();
+    owners.ensure_session(&parent, None, false).expect("parent row");
+    owners.ensure_session(&child, Some(&parent), false).expect("child row");
+
+    let parent_loop = assemble_loop_for_test(&owners, dir.path(), &parent, "http://127.0.0.1:1");
+    // 父循环先装配并等过 1s 阈值；子循环随后装配并进入长跑（首响应延迟）。
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let sse_url = sse_stop_server(1500);
+    let child_loop = assemble_loop_for_test(&owners, dir.path(), &child, &sse_url);
+
+    let mut registry = AgentRegistry::new(owners.clone());
+    for (id, loop_) in [(&parent, &parent_loop), (&child, &child_loop)] {
+        registry.instances.insert(
+            id.to_string(),
+            AgentInstance {
+                session_id: id.to_string(),
+                loop_: std::sync::Arc::clone(loop_),
+            },
+        );
+    }
+    registry
+        .link_subagent(&parent, &child)
+        .expect("link lineage");
+
+    child_loop.send_input(input_for("长跑任务")).expect("child turn");
+    let mut busy = false;
+    for _ in 0..300 {
+        if child_loop.turn_inflight() {
+            busy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(busy, "子代理回合必须在飞");
+
+    let unloaded = registry.unload_idle_sessions(1);
+    assert!(
+        unloaded.is_empty(),
+        "父会话存在在飞子代时严禁卸载(连坐强杀,旧实现必红): {unloaded:?}"
+    );
+    assert!(registry.instances.contains_key(&parent), "父会话仍在驻");
+    assert!(registry.instances.contains_key(&child), "子代理未被强杀");
+
+    // 收尾：子代理回合落定后双侧闲置，恢复既有卸载语义（不回退）。
+    wait_turn_settled(&child_loop).await;
+    for _ in 0..400 {
+        let all_idle = [&parent, &child].iter().all(|id| {
+            registry
+                .instances
+                .get(*id)
+                .is_some_and(|instance| {
+                    instance.loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
+                        && instance.loop_.idle_secs() >= 1
+                })
+        });
+        if all_idle {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let unloaded = registry.unload_idle_sessions(1);
+    assert_eq!(
+        unloaded.len(),
+        2,
+        "双侧闲置后各自达到阈值,均可卸载(恢复既有语义): {unloaded:?}"
+    );
+    assert!(
+        registry.instances.get(&parent).is_none()
+            && registry.instances.get(&child).is_none(),
+        "闲置父会话与子代全部回收(close 连坐对闲置子代仍是正确行为)"
+    );
 }

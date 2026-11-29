@@ -521,7 +521,7 @@ mod tests {
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("serialize snapshot");
-            if value["activity"] == "WaitingUser"
+            if value["activity"] == "waiting_user"
                 && value["pending_interactions"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
@@ -555,7 +555,7 @@ mod tests {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("serialize snapshot");
             last_state = value.clone();
-            let turn_cancelled = value["turns"][0]["terminal"]["Cancelled"].is_object();
+            let turn_cancelled = value["turns"][0]["terminal"]["cancelled"].is_object();
             let call_cancelled = value["tool_calls"][0]["status"] == "Cancelled";
             if turn_cancelled && call_cancelled {
                 settled = Some(value);
@@ -566,7 +566,7 @@ mod tests {
         let settled = settled.unwrap_or_else(|| {
             panic!("turn and waiting tool call should settle as cancelled: {last_state}")
         });
-        assert_eq!(settled["activity"], "Idle");
+        assert_eq!(settled["activity"], "idle");
         assert!(settled["exec_sessions"].as_array().unwrap().is_empty());
         assert_eq!(settled["tool_calls"][0]["status"], "Cancelled");
     }
@@ -588,15 +588,15 @@ mod tests {
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("serialize snapshot");
-            if value["turns"][0]["terminal"]["Failed"].is_object() {
+            if value["turns"][0]["terminal"]["failed"].is_object() {
                 failed = Some(value);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let failed = failed.expect("provider failure should finish the turn as failed");
-        assert_eq!(failed["activity"], "Idle");
-        let terminal = &failed["turns"][0]["terminal"]["Failed"];
+        assert_eq!(failed["activity"], "idle");
+        let terminal = &failed["turns"][0]["terminal"]["failed"];
         assert_eq!(
             terminal["code"], "provider_failed"
         );
@@ -1103,6 +1103,163 @@ mod handoff_tests {
         send_message(serde_json::json!({ "text": text, "message_id": format!("in-{text}") }))
     }
 
+    /// D1-1 §2.3 反证：活动发射点全覆盖——Running(开回合) → WaitingUser
+    /// (权限等待) → Running(交互恢复) → Idle(终态) → 第二回合 Running →
+    /// Cancelling(取消发起) → Idle，turn_id 全程携带且逐回合一致。
+    /// 旧实现 Running 恒 turn_id=None 且无 WaitingUser / Cancelling 发射点，
+    /// 本用例必红。
+    #[tokio::test]
+    async fn activity_emissions_cover_running_waitinguser_cancelling_idle() {
+        use qaqh_core_vocab::{ActivityState, PermissionGrantScope};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 请求 1:exec_command(escalated) 工具调用 → 权限等待;请求 2:stop 收官。
+        let tool_call = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call-permission-cancel",
+                        "type": "function",
+                        "function": {
+                            "name": "exec_command",
+                            "arguments": serde_json::json!({
+                                "cmd": "echo activity-emission-smoke",
+                                "with_escalated_permissions": true,
+                                "justification": "activity emission coverage"
+                            }).to_string()
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        });
+        let tool_calls_done = serde_json::json!({
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
+        });
+        let first_round = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            tool_call, tool_calls_done
+        );
+        let h = harness(
+            dir.path(),
+            // 第 3 条起(第二回合)恒 500:provider 进入重试退避窗口,取消在
+            // 退避内落地(与 registry 侧 sse_stop_server 取消语义同律)。
+            vec![(200, first_round), (200, text_body("首轮收官")), (500, "upstream unavailable".to_string())],
+            Vec::new(),
+            10_000,
+            0.5,
+        )
+        .await;
+
+        let events: Arc<std::sync::Mutex<Vec<(ActivityState, Option<String>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        h.loop_.set_activity_out(Some({
+            let events = Arc::clone(&events);
+            Arc::new(move |state: ActivityState, turn_id: Option<&qaqh_core_vocab::TurnId>| {
+                events
+                    .lock()
+                    .unwrap()
+                    .push((state, turn_id.map(|turn| turn.as_str().to_string())));
+            })
+        }));
+        h.loop_.send_input(input("触发权限等待")).expect("send input");
+
+        // 等 WaitingUser（权限等待发射；旧实现无此发射点，必红）。
+        let mut turn1: Option<String> = None;
+        for _ in 0..500 {
+            let snapshot = events.lock().unwrap().clone();
+            if let Some((_, Some(tid))) = snapshot
+                .iter()
+                .rev()
+                .find(|(state, _)| *state == ActivityState::WaitingUser)
+            {
+                turn1 = Some(tid.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let turn1 = turn1.expect("WaitingUser 必须被发射");
+        assert!(
+            h.loop_.respond_permission(
+                "call-permission-cancel",
+                crate::session_loop::PermissionAnswer {
+                    approved: true,
+                    trust_folder: false,
+                    scope: PermissionGrantScope::Once,
+                },
+            ),
+            "权限应答槽必须在场"
+        );
+
+        // 等第一回合 Idle（工具执行 → 第二轮 provider stop → 终态）。
+        for _ in 0..500 {
+            let snapshot = events.lock().unwrap().clone();
+            if matches!(snapshot.last(), Some((ActivityState::Idle, Some(tid))) if *tid == turn1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // 第二回合:等 Running 在场后取消(provider 500 重试退避窗口内),
+        // Cancelling 经 cancel_turn 同步发射,先于终态 Idle。
+        h.loop_.send_input(input("第二轮开跑即取消")).expect("send input 2");
+        let mut turn2: Option<String> = None;
+        for _ in 0..500 {
+            let snapshot = events.lock().unwrap().clone();
+            if let Some((ActivityState::Running, Some(tid))) = snapshot.iter().rev().find(
+                |(state, tid)| {
+                    *state == ActivityState::Running && tid.as_deref() != Some(turn1.as_str())
+                },
+            ) {
+                turn2 = Some(tid.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let turn2 = turn2.expect("第二回合 Running 必须携带新 turn_id");
+        assert!(h.loop_.cancel_turn(Some(&turn2)), "第二回合取消必须命中");
+        for _ in 0..500 {
+            let snapshot = events.lock().unwrap().clone();
+            if snapshot.len() >= 7 && matches!(snapshot.last(), Some((ActivityState::Idle, _))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // 完整序列断言:每个迁移 turn_id 在场且逐回合一致。
+        let seq = events.lock().unwrap().clone();
+        let states: Vec<ActivityState> = seq.iter().map(|(state, _)| *state).collect();
+        assert_eq!(
+            states,
+            vec![
+                ActivityState::Running,
+                ActivityState::WaitingUser,
+                ActivityState::Running,
+                ActivityState::Idle,
+                ActivityState::Running,
+                ActivityState::Cancelling,
+                ActivityState::Idle,
+            ],
+            "活动迁移序列必须完整: {seq:?}"
+        );
+        assert!(
+            seq.iter().all(|(_, tid)| tid.is_some()),
+            "turn_id 全程在场: {seq:?}"
+        );
+        for (idx, (state, tid)) in seq.iter().enumerate() {
+            let expected = if idx < 4 { &turn1 } else { &turn2 };
+            assert_eq!(
+                tid.as_deref(),
+                Some(expected.as_str()),
+                "迁移 {idx} ({state:?}) turn_id 与所属回合一致"
+            );
+        }
+    }
+
+
     async fn wait_until(
         owners: &OwnerDirectory,
         pred: impl Fn(&serde_json::Value) -> bool,
@@ -1120,7 +1277,7 @@ mod handoff_tests {
     }
 
     fn idle_with_turns(value: &serde_json::Value) -> bool {
-        value["activity"] == "Idle"
+        value["activity"] == "idle"
             && value["turns"]
                 .as_array()
                 .is_some_and(|turns| !turns.is_empty())
@@ -1133,7 +1290,7 @@ mod handoff_tests {
             .iter()
             .filter(|entry| entry["kind"] == "ToolResult")
             .map(|entry| {
-                entry["content"]["Inline"]["text"]
+                entry["content"]["inline"]["text"]
                     .as_str()
                     .unwrap_or_default()
                     .to_string()
@@ -1174,7 +1331,7 @@ mod handoff_tests {
 
         let state = wait_until(&h.owners, idle_with_turns).await;
         assert_eq!(
-            state["turns"][0]["terminal"], "Completed",
+            state["turns"][0]["terminal"], "completed",
             "交接只能报 completed 终态"
         );
         assert_eq!(state["tool_calls"][0]["status"], "Succeeded");
@@ -1360,7 +1517,7 @@ mod handoff_tests {
         h.loop_.send_input(input("触发第一回合")).expect("send input");
 
         let value = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle"
+            value["activity"] == "idle"
                 && value["turns"].as_array().is_some_and(|turns| turns.len() >= 2)
         })
         .await;
@@ -1404,7 +1561,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle" && value["title"] == "daemon 启动崩溃排查"
+            value["activity"] == "idle" && value["title"] == "daemon 启动崩溃排查"
         })
         .await;
         assert!(
@@ -1479,7 +1636,7 @@ mod handoff_tests {
         h.loop_.send_input(input("任务变了")).expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle" && value["title"] == "新任务排查"
+            value["activity"] == "idle" && value["title"] == "新任务排查"
         })
         .await;
         assert!(
@@ -1620,7 +1777,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle"
+            value["activity"] == "idle"
                 && serde_json::to_string(&value["tail_blocks"])
                     .map_or(false, |timeline| timeline.contains("恢复后完成"))
         })
@@ -1631,7 +1788,7 @@ mod handoff_tests {
             "同一 turn 必须恰好两次请求:原始 + 重发"
         );
         assert!(
-            state["turns"][0]["terminal"] == "Completed",
+            state["turns"][0]["terminal"] == "completed",
             "重发成功后不得留下失败事实: {}",
             state["turns"][0]["terminal"]
         );
@@ -1673,8 +1830,8 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle"
-                && value["turns"][0]["terminal"]["Failed"]["code"] == "provider_failed"
+            value["activity"] == "idle"
+                && value["turns"][0]["terminal"]["failed"]["code"] == "provider_failed"
         })
         .await;
         assert_eq!(
@@ -1682,7 +1839,7 @@ mod handoff_tests {
             1,
             "不可重试类别不得发起第二次请求"
         );
-        let error = &state["turns"][0]["terminal"]["Failed"];
+        let error = &state["turns"][0]["terminal"]["failed"];
         assert_eq!(error["code"], "provider_failed", "结算形态: {error}");
         assert!(
             error["message"]
@@ -1712,8 +1869,8 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle"
-                && value["turns"][0]["terminal"]["Failed"]["code"] == "provider_failed"
+            value["activity"] == "idle"
+                && value["turns"][0]["terminal"]["failed"]["code"] == "provider_failed"
         })
         .await;
         assert_eq!(
@@ -1721,7 +1878,7 @@ mod handoff_tests {
             2,
             "预算 1 次:原始 + 一次重发,之后必须收口"
         );
-        let error = &state["turns"][0]["terminal"]["Failed"];
+        let error = &state["turns"][0]["terminal"]["failed"];
         assert_eq!(error["code"], "provider_failed", "结算形态: {error}");
     }
 
@@ -1747,7 +1904,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle"
+            value["activity"] == "idle"
                 && timeline_tool_result(value).contains("cut off")
         })
         .await;
@@ -1767,7 +1924,7 @@ mod handoff_tests {
             "text 前缀必须随 assistant 消息回传"
         );
         assert!(
-            state["turns"][0]["terminal"] == "Completed",
+            state["turns"][0]["terminal"] == "completed",
             "B 路完成后无失败事实: {}",
             state["turns"][0]["terminal"]
         );
@@ -1800,7 +1957,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle" && timeline_tool_result(value).contains("cut off")
+            value["activity"] == "idle" && timeline_tool_result(value).contains("cut off")
         })
         .await;
         assert_eq!(
@@ -1814,7 +1971,7 @@ mod handoff_tests {
             "失败注入必须携带原 call_id: {second}"
         );
         assert!(
-            state["turns"][0]["terminal"] == "Completed",
+            state["turns"][0]["terminal"] == "completed",
             "B 路完成后无失败事实: {}",
             state["turns"][0]["terminal"]
         );
@@ -1842,7 +1999,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "Idle"
+            value["activity"] == "idle"
                 && serde_json::to_string(&value["tail_blocks"]).map_or(false, |timeline| {
                     timeline.contains("今天天气很好，适合出门")
                 })
@@ -1855,7 +2012,7 @@ mod handoff_tests {
             "prefill 前缀必须随第二次请求回传: {second}"
         );
         assert!(
-            state["turns"][0]["terminal"] == "Completed",
+            state["turns"][0]["terminal"] == "completed",
             "续写完成后无失败事实: {}",
             state["turns"][0]["terminal"]
         );
@@ -1963,7 +2120,7 @@ mod handoff_tests {
         // 第二轮不带 widget_context，但重建请求仍逐字节带上同一份快照。
         h.loop_.send_input(input("次轮不带快照")).expect("send input");
         wait_until(&h.owners, |v| {
-            v["activity"] == "Idle"
+            v["activity"] == "idle"
                 && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
@@ -1995,7 +2152,7 @@ mod handoff_tests {
 
         let state = wait_until(&h.owners, idle_with_turns).await;
         assert_eq!(
-            state["turns"][0]["terminal"]["Failed"]["code"], "context_overflow",
+            state["turns"][0]["terminal"]["failed"]["code"], "context_overflow",
             "超限不得伪装成一般 provider 失败"
         );
         assert_eq!(
@@ -2097,7 +2254,7 @@ mod handoff_tests {
 
         h.loop_.send_input(input("第二回合")).expect("send turn 2");
         wait_until(&h.owners, |v| {
-            v["activity"] == "Idle"
+            v["activity"] == "idle"
                 && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
@@ -2221,7 +2378,7 @@ mod handoff_tests {
         wait_until(&owners, idle_with_turns).await;
         loop_.send_input(input("第二回合")).expect("send turn 2");
         wait_until(&owners, |v| {
-            v["activity"] == "Idle"
+            v["activity"] == "idle"
                 && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
@@ -3652,7 +3809,7 @@ mod p3_0_fail_closed_tests {
         for _ in 0..500 {
             let state = owner.snapshot().await.expect("snapshot");
             let value = serde_json::to_value(state).expect("json");
-            if value["activity"] == "WaitingUser"
+            if value["activity"] == "waiting_user"
                 && value["pending_interactions"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())

@@ -114,9 +114,27 @@ impl AgentRegistry {
             .iter()
             .filter_map(|(session_id, instance)| {
                 let loop_ = &instance.loop_;
-                (loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
+                if !(loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
                     && loop_.idle_secs() >= idle_secs)
-                    .then(|| session_id.clone())
+                {
+                    return None;
+                }
+                // D1-1 子代理止血（ADR-0053 §2.3）：父会话存在任一非 Idle /
+                // 在飞子代时跳过本轮空闲卸载——close 的 postorder 连坐会
+                // abandon() 仍在运行的子代理（旧 parent-owned 树上这是强杀
+                // 在飞任务）。
+                let busy_child = self
+                    .supervisor
+                    .descendants_postorder(session_id)
+                    .into_iter()
+                    .any(|child| {
+                        self.instances.get(&child).is_some_and(|instance| {
+                            instance.loop_.activity_state()
+                                != qaqh_core_vocab::ActivityState::Idle
+                                || instance.loop_.turn_inflight()
+                        })
+                    });
+                (!busy_child).then(|| session_id.clone())
             })
             .collect();
         let mut unloaded = Vec::new();
@@ -202,6 +220,27 @@ impl AgentRegistry {
             return;
         };
 
+        // D1-1 子代理止血（ADR-0053 §2.3）：已封箱（handoff）子会话的收口回合
+        // 不是任务结论——封箱回合无 Answer 块,照常推送 Completed 会让父会话
+        // 立刻收到空正文「假完成」且 wait_agent 提前 Settled;后继 C' 接管后
+        // 才真正回传。终答仍可从子会话 DB 回读（查询式）。
+        if matches!(notice.terminal, TurnTerminal::Completed) {
+            let sealed = self
+                .owners
+                .db()
+                .read_blocking(|conn| {
+                    qaqh_session::db::handoff::session_handed_off(conn, &notice.session_id)
+                })
+                .unwrap_or(false);
+            if sealed {
+                log::info!(
+                    "[subagent] child {} turn {} sealed by handoff; successor owns continuation, no premature Completed push",
+                    notice.session_id,
+                    notice.turn_id
+                );
+                return;
+            }
+        }
         let (kind, state_tag, exit) = match notice.terminal {
             TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
             // Interrupted(守护进程重启/执行丢失)不是子代理自身的结论,与
