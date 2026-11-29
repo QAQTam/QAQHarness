@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::ToolResult;
+use crate::ToolOutputPayload;
 use crate::memory::MemoryUsageEstimate;
 
 // ── OpenAI-native content blocks ──
@@ -72,7 +72,7 @@ pub enum ContentBlock {
         /// Matches the `id` from the corresponding `ToolUse` block.
         tool_use_id: String,
         /// Canonical structured result. `status` is the only execution truth.
-        result: ToolResult,
+        result: ToolOutputPayload,
     },
     /// An image (upload or tool-produced attachment).
     /// `mime_type` is the MIME type (e.g. "image/png", "image/jpeg").
@@ -298,15 +298,15 @@ impl Message {
     /// Create a tool result message, feeding tool output back to the model.
     pub fn tool(tool_call_id: &str, result: &str, success: bool) -> Self {
         let result = if success {
-            ToolResult::ok(result)
+            ToolOutputPayload::ok(result)
         } else {
-            ToolResult::error(result)
+            ToolOutputPayload::error(result)
         };
         Self::tool_result(tool_call_id, result)
     }
 
     /// Create a tool result message with the canonical structured result.
-    pub fn tool_result(tool_call_id: &str, result: ToolResult) -> Self {
+    pub fn tool_result(tool_call_id: &str, result: ToolOutputPayload) -> Self {
         Self {
             msg_id: None,
             role: Self::ROLE_TOOL.into(),

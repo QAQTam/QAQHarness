@@ -97,17 +97,17 @@ impl qaqh_subagent::goal::GoalHost for NullGoalHost {
         _session_id: &str,
         _objective: &str,
         _token_budget: Option<u64>,
-    ) -> Result<qaqh_ringing_contract::state::GoalView, String> {
+    ) -> Result<qaqh_subagent::goal::GoalView, String> {
         Err("stub".to_string())
     }
     fn update_goal_status(
         &self,
         _session_id: &str,
-        _status: qaqh_ringing_contract::state::GoalStatus,
-    ) -> Result<qaqh_ringing_contract::state::GoalView, String> {
+        _status: qaqh_core_vocab::GoalStatus,
+    ) -> Result<qaqh_subagent::goal::GoalView, String> {
         Err("stub".to_string())
     }
-    fn get_goal(&self, _session_id: &str) -> Result<Option<qaqh_ringing_contract::state::GoalView>, String> {
+    fn get_goal(&self, _session_id: &str) -> Result<Option<qaqh_subagent::goal::GoalView>, String> {
         Err("stub".to_string())
     }
 }

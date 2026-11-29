@@ -1,18 +1,7 @@
 //! service::stats — dashboard/activity/config/context_stats 查询函数。
 
-use serde_json::Value;
-
 use super::common::err;
 use crate::ringing::service_methods::SessionToolActivity;
-
-/// `tool_calls` 终态行的查询投影。
-struct ToolActivityRow {
-    tool_name: String,
-    args_json: Option<String>,
-    status: String,
-    error_json: Option<String>,
-    finished_at_ms: Option<i64>,
-}
 
 /// `session.dashboard`:任务卡来自 todo 状态投影,recent_edits 来自
 /// SQLite 工具结果的代码变更投影(最近优先)。handler 直出
@@ -43,14 +32,23 @@ pub(crate) fn dashboard(
     let edits = owners
         .db()
         .read_blocking(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT json_extract(code_delta_json, '$.file') AS file FROM tool_calls \
-             WHERE session_id = ?1 AND code_delta_json IS NOT NULL \
-             AND json_extract(code_delta_json, '$.file') IS NOT NULL \
-             GROUP BY file ORDER BY MAX(finished_at_ms) DESC LIMIT 10",
-            )?;
-            stmt.query_map([owned], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()
+            // v4.10 P5-1:`code_delta_json` 列退役,净变更改存 `code_delta_blob`
+            // (postcard `CodeDeltaView`);读面统一走 `tool_calls::recent_tool_calls`,
+            // 同文件保留最近一次(新→旧扫描首见)。
+            let rows = qaqh_session::db::tool_calls::recent_tool_calls(conn, &owned, 200)?;
+            let mut seen = std::collections::HashSet::new();
+            let mut files = Vec::new();
+            for row in rows {
+                if let Some(file) = row.code_delta.and_then(|delta| delta.file)
+                    && seen.insert(file.clone())
+                {
+                    files.push(file);
+                    if files.len() >= 10 {
+                        break;
+                    }
+                }
+            }
+            Ok::<_, qaqh_session::db::DbError>(files)
         })
         .map_err(|error| error.to_string())?;
     Ok(SessionDashboard {
@@ -63,44 +61,27 @@ pub(crate) fn activity(
     owners: &qaqh_session::owner::OwnerDirectory,
     session_id: &str,
 ) -> Result<Vec<SessionToolActivity>, String> {
-    // 终态工具调用直查业务表:最近 50 条,新→旧。
+    // 终态工具调用直查业务表:最近 50 条,新→旧。v4.10 P5-1:tool_calls 改
+    // 结构化状态 + V3 视图 postcard,旧 `error_json` 列与 'finished' 状态词
+    // 一并退役;摘要取 `failure_postcard` 的脱敏 `summary`。
     let owned = session_id.to_string();
     let rows = owners
         .db()
         .read_blocking(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT tool_name, args_json, status, error_json, finished_at_ms
-                 FROM tool_calls
-                 WHERE session_id = ?1 AND finished_at_ms IS NOT NULL
-                 ORDER BY finished_at_ms DESC LIMIT 50",
-            )?;
-            let rows = stmt.query_map([&owned], |row| {
-                Ok(ToolActivityRow {
-                    tool_name: row.get(0)?,
-                    args_json: row.get(1)?,
-                    status: row.get(2)?,
-                    error_json: row.get(3)?,
-                    finished_at_ms: row.get(4)?,
-                })
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()
+            qaqh_session::db::tool_calls::recent_tool_calls(conn, &owned, 50)
         })
         .map_err(|error| error.to_string())?;
-    let result: Vec<SessionToolActivity> = rows
+    let mut result: Vec<SessionToolActivity> = rows
         .into_iter()
+        .filter(|row| row.finished_at_ms.is_some())
         .map(|row| {
             let status = match row.status.as_str() {
-                "finished" => qaqh_types::ToolStatus::Ok,
+                "succeeded" => qaqh_types::ToolStatus::Ok,
                 "failed" => qaqh_types::ToolStatus::Error,
                 "cancelled" => qaqh_types::ToolStatus::Cancelled,
                 _ => qaqh_types::ToolStatus::Backgrounded,
             };
-            let summary = row
-                .error_json
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<Value>(json).ok())
-                .and_then(|error| error.get("message")?.as_str().map(str::to_string))
-                .unwrap_or_default();
+            let summary = row.failure.map(|failure| failure.summary).unwrap_or_default();
             SessionToolActivity {
                 tool_name: row.tool_name,
                 summary,
@@ -110,6 +91,7 @@ pub(crate) fn activity(
             }
         })
         .collect();
+    result.sort_by_key(|item| std::cmp::Reverse(item.finished_at_ms));
     Ok(result)
 }
 

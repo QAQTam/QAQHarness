@@ -1,6 +1,6 @@
 # ADR-0050: v4.10 内核重构——`SessionLoop` Effect 状态机、纯血 SQLite、Per-Root Actor 与 `qaqh-ringing-contract` 清零
 
-状态: `已采纳（未实施）` · 2026-11-28 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)、[ADR-0046](0046-native-structured-visualization-no-webview.md)、[ADR-0047](0047-audit-and-journal-consolidation.md)、[ADR-0048](0048-permanently-abolish-session-driver-seat.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)
+状态: `已采纳并实施（P5-0..P5-4 落地于 refactor/v4.10-kernel-pure-v3，含 reviewer 审计整改与版本 4.10.0 同步，待合入 main）` · 2026-11-28 采纳 · 2026-11-29 实施收官 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)、[ADR-0046](0046-native-structured-visualization-no-webview.md)、[ADR-0047](0047-audit-and-journal-consolidation.md)、[ADR-0048](0048-permanently-abolish-session-driver-seat.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)
 
 ---
 
@@ -69,14 +69,30 @@
 
 ## 落地清单（对应 `docs/v4.9-4.11/V4_10_EXECUTION_PLAN.md`）
 
-- [ ] `P5-0`：`qaqh-core-vocab` 补齐领域原语 & `qaqh-ringing-v3::ToolCallView` 直通 `ToolArtifactView` / `ToolFailureView`（Spec：[P5-0](../v4.9-4.11/specs/v4.10/P5-0-v3-vocab-and-tool-view.spec.md)）
-- [ ] `P5-1`：纯血新 SQLite（`schema = 20`）+ 模块化 `SessionOwner` 直产 `v3::SessionEvent` + `process-tools`/`gitx`/`subagent` 脱钩 `qaqh-ringing-contract`（Spec：[P5-1](../v4.9-4.11/specs/v4.10/P5-1-pure-sqlite-and-v3-owner.spec.md)）
-- [ ] `P5-2`：`SessionLoop` 纯 Effect 状态机 + 4 Trait 替换 2,601 行 `session_loop.rs` + 断开 `qaqh-types::ToolResult`（Spec：[P5-2](../v4.9-4.11/specs/v4.10/P5-2-session-loop-effect-sm.spec.md)）
-- [ ] `P5-3`：`RootDirectory` + Per-Root Actor 消灭 `Mutex<AgentRegistry>` + `TrustedFolderStore` 消灭 `GLOBAL_TRUSTED`（Spec：[P5-3](../v4.9-4.11/specs/v4.10/P5-3-per-root-actor-and-trusted-store.spec.md)）
-- [ ] `P5-4`：`v3_bridge` 直通 V3 流 + 物理删除 `qaqh-ringing-contract/`、`v3_bridge/projection/` 与 `qaqh-types/src/tool_result.rs` + 全仓门禁收官（Spec：[P5-4](../v4.9-4.11/specs/v4.10/P5-4-demolish-contract-and-projection.spec.md)）
+- [x] `P5-0`：`qaqh-core-vocab` 补齐领域原语 & `qaqh-ringing-v3::ToolCallView` 直通 `ToolArtifactView` / `ToolFailureView`（Spec：[P5-0](../v4.9-4.11/specs/v4.10/P5-0-v3-vocab-and-tool-view.spec.md)；提交 `82b00a71`）
+- [x] `P5-1`：纯血新 SQLite（`schema = 20`）+ 模块化 `SessionOwner` 直产 `v3::SessionEvent` + `process-tools`/`gitx`/`subagent` 脱钩 `qaqh-ringing-contract`（Spec：[P5-1](../v4.9-4.11/specs/v4.10/P5-1-pure-sqlite-and-v3-owner.spec.md)；提交 `cdb6f748`）
+- [x] `P5-2`：`SessionLoop` 纯 Effect 状态机 + 4 Trait 替换 2,601 行 `session_loop.rs` + 断开 `qaqh-types::ToolResult`（Spec：[P5-2](../v4.9-4.11/specs/v4.10/P5-2-session-loop-effect-sm.spec.md)；提交 `c6591092`）
+- [x] `P5-3`：`RootDirectory` + Per-Root Actor 消灭 `Mutex<AgentRegistry>` + `TrustedFolderStore` 消灭 `GLOBAL_TRUSTED`（Spec：[P5-3](../v4.9-4.11/specs/v4.10/P5-3-per-root-actor-and-trusted-store.spec.md)；提交 `4286ff84`）
+- [x] `P5-4`：`v3_bridge` 直通 V3 流 + 物理删除 `qaqh-ringing-contract/`、`v3_bridge/projection/` 与 `qaqh-types/src/tool_result.rs` + 全仓门禁收官（Spec：[P5-4](../v4.9-4.11/specs/v4.10/P5-4-demolish-contract-and-projection.spec.md)；提交 `87765994` + 审计整改收官提交，实施记录见下节）
 
-## 未验范围（诚实登记）
+## P5-4 实施记录（2026-11-29，收官切片）
 
-- 本 ADR 当前状态为 **`已采纳（未实施）`**：尚未新建 `qaqh-wt-v4.10-*` worktree，亦未修改任何 Rust 源码或运行 `P5-0..P5-4` 目标门禁；
-- `../qaqh-gpui` 对应新 `PROTOCOL_REV` 与 `ToolArtifactView` / `ToolFailureView` 的实际 UI 渲染交互留待 `v4.11` 桌面联调验证；
-- [ADR-0046](0046-native-structured-visualization-no-webview.md) 原生结构化可视化组件帧细节不在本次 `P5-0..P5-4` 中实施。
+**清零收官**：旧 ringing 命令契约 crate 整目录物理删除（词表 verbatim 内化至 `qaqh-ringing/src/command_values.rs`，wire 形状冻结钉测试随迁）；v3_bridge 直通投影辅助模块五文件拆除（只余 `projector.rs` 帧直通泵 + 删除守卫，无读者的代际簿记同步删）；`qaqh-types/src/tool_result.rs` 物理删除，工具载荷收敛为瘦身 `ToolOutputPayload{status, text, truncated, error, diff, images}`（信封死面——data/display/metrics/context/continuation 等零读者面——物理删除；`session.turn` 退役命令整体移除）。
+
+**观测面归属决断**：`SessionActivity` / `ExecSessionView` / `ContentValue` 族等活线缆 wire DTO verbatim 迁入 `qaqh-runtime/src/ringing/views.rs`（与 `service_methods.rs` 的 `FsEntry` 同址先例一致，JSON 逐字节冻结）；这不是"小号契约模块"重建——v3/vocab 的重设计词表（from/to Actor、简化 TaskView/WorktreeView）留给 `v4.11` GPUI 对齐时收敛。内部读模型 runtime 自有 slim 化：`SessionMetadataPatch`（9 字段，运行时零读者列物理删）、`RuntimeTaskBoardSnapshot`（subagent DTO 直填）。
+
+**§4.1 端到端红测与 reviewer 整改反证**：
+- `v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_end`（daemon `v3_bridge/tests.rs`）——真实 `QaqhService` + RealBackend + 本地 IPC + `V3Client` 全链路；成功结算的 `ToolArtifactView` 原样直达 `SessionEvents` 订阅端（流零改写），失败结算经 `project_v3_failure` 脱敏（`with_cause` 的内部原因链物理不出线）。随测新增 daemon dev-dependency `qaqh-tool-core`（测试面驱动 v2 事实源）。
+- `execute_preserves_v2_failure_card_from_tool_execute`（agent-runtime `tool_job.rs`）——针对 reviewer 发现的 `ToolExecResult.failure` 在结算热路径被弃接断点做红→绿反证：修通 `exec_error_terminal` 与 `tool_execute` 优先透传 `failure_view(exec_result.failure)` 后，`ArgsDecode` / `field_violation` / `recovery_hint` 经真实 `WorkspaceToolPort::execute` 完整保真送达 `ToolCallView.failure`。
+- 同步修复 `qaqh-core-vocab/src/domain.rs` 注释触发 `v3-ci.yml` Step 2 禁词表扫描失败的问题、拆分 `exec_session/types.rs` 与 `execution_audit.rs` 使 `manager.rs`（`1,644 → 1,542`）与 `execution.rs`（`1,084 → 779`）双双实现净行数下降、清理 `qaqh-daemon`/`qaqh-agent-runtime` 编译警告并将 workspace 版本升至 `4.10.0`。
+
+**测试替身读数口显式化**：`TestToolResult{payload, output, details}`（file-tools / process-tools 同款）——失败分支的结构化重试元数据（`match_count` / `total_lines` 等）读 `ToolError.details`（live 面：`to_v2_failure` 消费 `path`/`closest_match` 进 v2/v3 管线），模型 wire 载荷不携带。
+
+## 未验范围（诚实登记，2026-11-29 收官时点）
+
+- `../qaqh-gpui` 对应新 `PROTOCOL_REV` 与 `ToolArtifactView` / `ToolFailureView` 的实际 UI 渲染交互留待 `v4.11` 桌面联调验证；`ContentBlock::ToolResult` 的载荷已换型为瘦身 `ToolOutputPayload`（TS 导出目录 `qaqh/` 需随 GPUI/TS 对齐一并重生成）；
+- [ADR-0046](0046-native-structured-visualization-no-webview.md) 原生结构化可视化组件帧细节不在本次 `P5-0..P5-4` 中实施；
+- `EmitActivity` 事件仍为 no-op 透传，活动快照消费面（`directory.activities()`）已就绪，接通留待 `v4.11`；
+- `TodoItemView` 双形状分歧（P5-1 遗留：v3 直通版与宿主 snapshot 版字段集不同）在 `v4.11` 收敛；
+- `qaqh-core-vocab` 枚举面为 postcard 设计、个别 JSON 面缺 `rename_all` 的 snake_case 遗漏清单见 P5-0 验收记录，`v4.11` 统一收敛；
+- `windows-latest` CI 矩阵与 Linux 桌面真机联调留待对应平台 / `v4.11` 桌面封板阶段验证。

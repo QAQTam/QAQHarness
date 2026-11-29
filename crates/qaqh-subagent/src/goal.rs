@@ -11,10 +11,32 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_contract::state::{GoalStatus, GoalView};
+use qaqh_core_vocab::GoalStatus;
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+// ── 词表 ────────────────────────────────────────────────────────────────────
+
+/// 会话持久目标的读模型(ADR-0015)。`token_budget` 缺席 = 无预算;
+/// `tokens_used`/`time_used_ms` 是内核记账的累计消耗,客户端不得自行推算。
+///
+/// v4.10 P5-1 依赖清零：与 ringing 契约 state 版**同形**的本地定义（字段逐字
+/// 一致，`session_id` 保持 String）；`status` 直接取 `qaqh_core_vocab::GoalStatus`
+/// （六态同名）。构造与比较逻辑不变；下游实现方随 P5-2 迁移 import 路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalView {
+    pub goal_id: String,
+    pub session_id: String,
+    pub objective: String,
+    pub status: GoalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    pub tokens_used: u64,
+    pub time_used_ms: u64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
 
 // ── Host ────────────────────────────────────────────────────────────────────
 
@@ -35,7 +57,10 @@ pub trait GoalHost: Send + Sync {
 // ── Output ──────────────────────────────────────────────────────────────────
 
 /// 三工具共用输出(Codex GoalToolResponse 同构)。
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+///
+/// 不派生 `JsonSchema`：`status` 走 vocab `GoalStatus`（词表未派生 schemars），
+/// 且三工具的模型可见输出是 `ToolArtifact::GoalState`——args schema 不受影响。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoalToolOutput {
     pub goal: Option<GoalView>,
     pub remaining_tokens: Option<u64>,

@@ -6,10 +6,11 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use qaqh_ringing_contract::state::{GoalStatus, GoalView};
+use qaqh_core_vocab::{GoalStatus, SessionId};
+use qaqh_ringing_v3::GoalView;
 
 use super::DbError;
-use super::store::now_ms;
+use super::util::now_ms;
 
 /// 库内 goal 行(含续跑审计计数;计数不出 wire,只在投影时丢弃)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +86,8 @@ fn row_to_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRow> {
 pub fn goal_view(row: &GoalRow) -> GoalView {
     GoalView {
         goal_id: row.goal_id.clone(),
-        session_id: row.session_id.clone(),
+        session_id: SessionId::new(row.session_id.clone())
+            .expect("goal session id is kernel-generated"),
         objective: row.objective.clone(),
         status: row.status,
         token_budget: row.token_budget,
@@ -109,7 +111,7 @@ pub fn get_goal(conn: &Connection, session_id: &str) -> Result<Option<GoalRow>, 
 /// ADR-0015 切片F：沿 handoff 工作链解析 goal——goal 行留在链根,
 /// 链上任何会话(含 fork 后继)读到的都是同一个 goal。
 pub fn resolve_goal(conn: &Connection, session_id: &str) -> Result<Option<GoalRow>, DbError> {
-    let root = super::store::handoff_chain_root(conn, session_id)?;
+    let root = super::handoff::handoff_chain_root(conn, session_id)?;
     get_goal(conn, &root)
 }
 
@@ -329,7 +331,7 @@ mod tests {
     use super::*;
 
     fn open_db() -> Connection {
-        let mut conn = Connection::open_in_memory().expect("open");
+        let conn = Connection::open_in_memory().expect("open");
         // 最小 sessions 行满足外键;schema 全量初始化走 Db::open 路径,
         // 这里只建 goal 相关表做单元级验证。
         conn.execute_batch(
@@ -479,19 +481,19 @@ mod tests {
         .expect("chain");
         let resolved = resolve_goal(&conn, "s3").expect("resolve").expect("goal");
         assert_eq!(resolved.goal_id, "g1");
-        assert_eq!(resolved.session_id, "s1");
+        assert_eq!(resolved.session_id.as_str(), "s1");
         assert_eq!(
-            crate::db::store::handoff_chain_root(&conn, "s3").expect("root"),
+            crate::db::handoff::handoff_chain_root(&conn, "s3").expect("root"),
             "s1"
         );
         assert_eq!(
-            crate::db::store::handoff_chain_head(&conn, "s1").expect("head"),
+            crate::db::handoff::handoff_chain_head(&conn, "s1").expect("head"),
             "s3"
         );
         // 封箱前:链头可续跑;封箱后:引擎跳过(判据在此,投递逻辑在 registry)。
-        assert!(!crate::db::store::session_handed_off(&conn, "s3").expect("sealed"));
-        crate::db::store::mark_handoff_sealed(&mut conn, "s3").expect("seal");
-        assert!(crate::db::store::session_handed_off(&conn, "s3").expect("sealed"));
+        assert!(!crate::db::handoff::session_handed_off(&conn, "s3").expect("sealed"));
+        crate::db::handoff::mark_handoff_sealed(&mut conn, "s3").expect("seal");
+        assert!(crate::db::handoff::session_handed_off(&conn, "s3").expect("sealed"));
         // 记账落在链根,不按后继会话。
         let row = account_usage(&mut conn, "s1", "g1", 10, 0)
             .expect("account")

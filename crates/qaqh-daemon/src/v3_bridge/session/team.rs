@@ -1,12 +1,11 @@
 use qaqh_core_vocab::{ContentRef, SessionId};
-use qaqh_ringing_contract::fact::{ContentRef as StoredContentRef, InterAgentActor};
 use qaqh_ringing_runtime::RingingHub;
 use qaqh_ringing_v3::{
     RpcError, TaskState, TaskView, TeamAgentResidency, TeamAgentSnapshot, TeamAgentStatus,
     TeamInboxSummary, TeamOverview, TeamSnapshot,
 };
 
-use super::super::{RealBackend, internal, projection};
+use super::super::{RealBackend, internal};
 use crate::v3_server::state::ServerState;
 
 pub(super) async fn team(
@@ -59,61 +58,45 @@ pub(super) async fn team(
         );
     }
     let mut unread_messages = Vec::with_capacity(envelopes.len());
-    for envelope in envelopes {
-        let author = InterAgentActor::from_signature(&envelope.author)
-            .ok_or_else(|| internal("corrupt inter-agent author"))?;
-        let recipient = InterAgentActor::from_signature(&envelope.recipient)
-            .ok_or_else(|| internal("corrupt inter-agent recipient"))?;
+    for view in envelopes {
         unread_messages.push(TeamInboxSummary {
-            message_id: envelope.message_id,
-            author: actor_signature(author),
-            recipient: actor_signature(recipient),
-            task_id: envelope.task_id,
-            delivery: delivery_name(envelope.delivery).to_string(),
-            created_at_ms: envelope.created_at_ms,
+            message_id: view.message_id,
+            author: actor_signature(&view.author)?,
+            recipient: actor_signature(&view.recipient)?,
+            task_id: view.task_id,
+            // v4.10 P5-1:V3 持久事实(`BlockView.inter_agent`)不带投递类别;
+            // 进 canonical inbox 的消息按 ADR-0014 mailbox 语义统一记 queue。
+            delivery: "queue".to_string(),
+            created_at_ms: view.created_at_ms.max(0) as i64,
         });
     }
     let mut task_views = Vec::with_capacity(tasks.tasks.len());
     for task in tasks.tasks {
-        let description_ref = match task.description_ref {
-            Some(value) => Some(stored_ref(&backend.hub, &backend.state, &raw, value).await?),
-            None => None,
-        };
-        let result_ref = match task.result_ref {
+        // 任务行引用是 `sha256:<hex>` 规范 id;V3 视图按引用出线,消费端经
+        // blob 通道按需读取(解析规则同 stored_ref)。
+        let result_ref = match task.result_ref.as_deref() {
             Some(value) => Some(stored_ref(&backend.hub, &backend.state, &raw, value).await?),
             None => None,
         };
         task_views.push(TaskView {
-            task_id: task.task_id.to_string(),
+            task_id: task.task_id,
             title: task.title,
-            description_ref,
-            state: match task.state {
-                qaqh_ringing_contract::team::TaskState::Open => TaskState::Open,
-                qaqh_ringing_contract::team::TaskState::Claimed => TaskState::Claimed,
-                qaqh_ringing_contract::team::TaskState::Completed => TaskState::Completed,
-                qaqh_ringing_contract::team::TaskState::Closed
-                | qaqh_ringing_contract::team::TaskState::Cancelled => TaskState::Cancelled,
-            },
-            owner: task
-                .owner
-                .map(|owner| owner.agent_path.as_str().to_string()),
+            description_ref: None,
+            state: task_state(&task.state)?,
+            owner: task.owner,
             claim_epoch: task.claim_epoch,
-            depends_on: task
-                .depends_on
-                .into_iter()
-                .map(|id| id.to_string())
-                .collect(),
+            depends_on: task.depends_on,
             artifacts: task
                 .artifacts
                 .into_iter()
-                .map(|artifact| artifact.artifact_ref.hash().as_str().to_string())
+                .map(|artifact| artifact.content_id)
                 .collect(),
             acceptance: task.acceptance,
             write_scopes: task.write_scopes,
             ready: task.ready,
             write_scope_warnings: task.write_scope_warnings,
             result_ref,
-            created_by: task.created_by.agent_path.as_str().to_string(),
+            created_by: "/root".to_string(),
             created_at_ms: task.created_at_ms,
             updated_at_ms: task.updated_at_ms,
         });
@@ -124,11 +107,11 @@ pub(super) async fn team(
             root_session_id: Some(session_id.clone()),
             agents,
             unread_messages,
-            revision: 0,
-            last_fact_seq: 0,
+            revision: tasks.revision,
+            last_fact_seq: tasks.last_fact_seq,
         },
         tasks: qaqh_ringing_v3::TaskBoardSnapshot {
-            team_id: tasks.team_id.map(|id| id.as_str().to_string()),
+            team_id: tasks.team_id,
             revision: tasks.revision,
             last_fact_seq: tasks.last_fact_seq,
             tasks: task_views,
@@ -136,20 +119,76 @@ pub(super) async fn team(
     })
 }
 
+/// DB 行状态词 → V3 任务状态(`closed` 与 `cancelled` 同律折叠,与契约时代
+/// 的出线映射逐字一致)。
+fn task_state(state: &str) -> Result<TaskState, RpcError> {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "open" => Ok(TaskState::Open),
+        "claimed" => Ok(TaskState::Claimed),
+        "completed" => Ok(TaskState::Completed),
+        "closed" | "cancelled" | "canceled" => Ok(TaskState::Cancelled),
+        other => Err(internal(format!("unknown task state {other:?}"))),
+    }
+}
+
+/// 存储引用解析:`sha256:<hex>` → hub 内容读取 → 小文本内联 / 大内容 Blob
+/// (原契约 `ContentValue::Ref` 出线路径,v4.10 P5-4 直取规范 id)。
 async fn stored_ref(
     hub: &RingingHub,
     state: &ServerState,
     session_id: &str,
-    value: StoredContentRef,
+    value: &str,
 ) -> Result<ContentRef, RpcError> {
-    projection::content_ref(
-        hub,
-        state,
-        session_id,
-        qaqh_ringing_contract::fact::ContentValue::Ref { content_ref: value },
-    )
-    .await
-    .map_err(internal)
+    let hash_str = value.trim();
+    let bare = hash_str.strip_prefix("sha256:").unwrap_or(hash_str);
+    let entry = hub
+        .get_content_async(session_id, bare)
+        .await
+        .map_err(|error| internal(format!("content ref missing: {hash_str}: {error}")))?
+        .ok_or_else(|| internal(format!("content ref missing: {hash_str}")))?;
+    let hash = qaqh_core_vocab::ContentHash::from_hex(bare)
+        .map_err(|error| internal(format!("content ref hash {hash_str}: {error}")))?;
+    let len = entry.bytes.len() as u64;
+    if !entry.truncated
+        && entry.bytes.len() <= state.config.inline_budget_bytes
+        && is_text_media_type(&entry.media_type)
+        && let Ok(text) = String::from_utf8(entry.bytes)
+    {
+        return Ok(ContentRef::Inline { text });
+    }
+    Ok(ContentRef::Blob { hash, len })
+}
+
+fn is_text_media_type(media_type: &str) -> bool {
+    let base = media_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    base.is_empty()
+        || base.starts_with("text/")
+        || matches!(
+            base.as_str(),
+            "application/json" | "application/xml" | "application/javascript"
+        )
+}
+
+/// inter-agent 署名校验（ADR-0014 判别公理）：绝对路径以 `/` 开头，session id
+/// 含 `-` 且不以 `/` 开头，两集不相交；损坏署名按错误上报，不得静默跳过。
+fn actor_signature(signature: &str) -> Result<String, RpcError> {
+    if let Some(path) = signature.strip_prefix('/') {
+        let absolute = format!("/{path}");
+        qaqh_core_vocab::AgentPath::parse(&absolute)
+            .map(|path| path.as_str().to_string())
+            .map_err(|error| internal(format!("corrupt inter-agent path: {error}")))
+    } else if signature.contains('-') {
+        SessionId::new(signature)
+            .map(|id| id.as_str().to_string())
+            .map_err(|error| internal(format!("corrupt inter-agent session id: {error}")))
+    } else {
+        Err(internal("corrupt inter-agent signature"))
+    }
 }
 
 async fn team_agent(
@@ -193,21 +232,4 @@ async fn team_agent(
         },
         parent_agent_path: parent.map(str::to_string),
     })
-}
-
-fn actor_signature(actor: InterAgentActor) -> String {
-    match actor {
-        InterAgentActor::Path(path) => path.as_str().to_string(),
-        InterAgentActor::Session(id) => id.as_str().to_string(),
-    }
-}
-
-fn delivery_name(delivery: qaqh_ringing_contract::fact::InterAgentDelivery) -> &'static str {
-    match delivery {
-        qaqh_ringing_contract::fact::InterAgentDelivery::Queue => "queue",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Trigger => "trigger",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Interrupt => "interrupt",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Steer => "steer",
-        qaqh_ringing_contract::fact::InterAgentDelivery::Interject => "interject",
-    }
 }

@@ -20,6 +20,13 @@ use serde::{Deserialize, Serialize};
 use crate::session::BlockView;
 use crate::team::{GoalView, SubagentSummary};
 
+// P5-0 冻结视图的薄接线（类型本体在兄弟模块 `crate::tool_view`，
+// 保持 `stream::` 下游导入路径稳定；宪法 #8：既有大文件仅薄调用接线）。
+pub use crate::tool_view::{
+    McpServerView, McpToolView, ToolArtifactView, ToolFailureView, ToolFileOp, ToolSearchHitView,
+    ToolSubagentOpKind, ToolTaskBoardOpKind, ToolWorktreeOpKind,
+};
+
 /// Blob 流方向角色（同时支撑服务端主动推、客户端按哈希拉与客户端上传附件）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlobTransferRole {
@@ -233,6 +240,10 @@ pub struct ToolCallView {
     pub interaction_id: Option<InteractionId>,
     /// 工具产生的结构化效果列表。
     pub effects: Vec<ToolEffectView>,
+    /// 工具产出的结构化前端消费视图（`v4.10` 起替代前端文本解析）。
+    pub view: Option<ToolArtifactView>,
+    /// 失败时的脱敏错误卡片（物理不含底层内部栈）。
+    pub failure: Option<ToolFailureView>,
 }
 
 /// Ask 单个问题项。

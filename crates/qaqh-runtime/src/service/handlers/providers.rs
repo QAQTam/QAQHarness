@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{QaqhError, QaqhResult};
 use crate::service::QaqhService;
-use qaqh_ringing_contract::fact::SessionMetadataPatch;
+use crate::session_meta::SessionMetadataPatch;
 
 fn load_catalog() -> QaqhResult<ProfilesStore> {
     ProfilesStore::load_or_create(&qaqh_profile::default_providers_path())
@@ -116,8 +116,11 @@ impl QaqhService {
             _ => qaqh_core_vocab::ToolMode::Standard,
         };
         self.resume_session(session_id)?;
-        self.registry()?
-            .tool_catalog(session_id, mode, &effective.capabilities)
+        // v4.10 P5-3：工具目录从目标树访客读（树锁内纯内存）。
+        self.root_directory()
+            .with_tree_read(session_id, |registry| {
+                registry.tool_catalog(session_id, mode, &effective.capabilities)
+            })?
             .map_err(QaqhError::message)
     }
 
@@ -343,7 +346,7 @@ impl QaqhService {
             self.owners
                 .db()
                 .write_blocking(move |conn| {
-                    qaqh_session::db::store::set_session_team_mode(&conn, &root, flag, now_ms)
+                    qaqh_session::db::sessions::set_session_team_mode(&conn, &root, flag, now_ms)
                 })
                 .map_err(|error| QaqhError::context("team_mode write failed", error.to_string()))?;
         }

@@ -5,8 +5,8 @@
 //! 回连自己——直接调用宿主（daemon 进程内 AgentRegistry + RingingHub +
 //! SessionManager）提供的 actor 句柄即可。
 //!
-//! 本 trait 只依赖 Ringing 契约类型（`RingingCommand` 等，取自
-//! qaqh-ringing-contract / qaqh-ringing），不引用 qaqh-runtime 任何类型，
+//! 本 trait 只依赖 Ringing 命令（`RingingCommand`，取自 qaqh-ringing）与本地
+//! inter-agent 词表（[`InterAgentDelivery`]），不引用 qaqh-runtime 任何类型，
 //! 保证依赖方向 `runtime → subagent` 不回环。
 //!
 //! 注入：v4.5 P2-1b 起宿主由**注册期显式传入**——daemon 装配
@@ -19,9 +19,25 @@
 use std::time::Duration;
 
 use qaqh_ringing::RingingCommand;
-use qaqh_ringing_contract::fact::InterAgentDelivery;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// inter-agent 投递方式（ADR-0014：queue 在回合边界合流；trigger/interrupt
+/// 开新/打断当前回合；steer/interject 并入运行中回合）。
+///
+/// v4.10 P5-1 依赖清零：与 ringing 契约 fact 版**同变体同 serde 形状**的本地
+/// 定义（snake_case、`Default = Trigger`）；lib.rs/host.rs 的字符串映射逻辑
+/// 不变。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterAgentDelivery {
+    Queue,
+    #[default]
+    Trigger,
+    Interrupt,
+    Steer,
+    Interject,
+}
 
 /// Result of creating an in-process subagent actor.
 ///

@@ -278,7 +278,7 @@ pub(super) fn assemble_terminal_blocks(
                         .call_id
                         .clone()
                         .unwrap_or_else(|| result.name.clone()),
-                    result: qaqh_types::ToolResult::ok(result.content.clone()),
+                    result: qaqh_types::ToolOutputPayload::ok(result.content.clone()),
                 });
             }
             _ => {}

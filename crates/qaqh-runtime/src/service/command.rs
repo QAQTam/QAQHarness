@@ -151,8 +151,6 @@ pub enum SessionCommand {
     ExecSessionList(ExecSessionListArgs),
     #[serde(rename = "exec_session.output")]
     ExecSessionOutput(ExecSessionOutputArgs),
-    #[serde(rename = "session.turn")]
-    SessionTurn(SessionTurnArgs),
     #[serde(rename = "skills.catalog")]
     SkillsCatalog(SkillsCatalogArgs),
     #[serde(rename = "skills.list_tools")]
@@ -165,7 +163,6 @@ pub type SessionActivityArgs = crate::ringing::service_methods::SessionActivityP
 pub type SessionGetActivityArgs = crate::ringing::service_methods::SessionGetActivityParams;
 pub type ExecSessionListArgs = crate::ringing::service_methods::ExecSessionListParams;
 pub type ExecSessionOutputArgs = crate::ringing::service_methods::ExecSessionOutputParams;
-pub type SessionTurnArgs = crate::ringing::service_methods::SessionTurnParams;
 
 #[derive(Debug, Deserialize)]
 pub struct SessionDashboardArgs {

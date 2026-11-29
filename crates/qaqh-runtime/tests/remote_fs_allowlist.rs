@@ -47,9 +47,9 @@ fn service() -> &'static qaqh_runtime::QaqhService {
             .write_blocking({
                 let session_id = session_id.clone();
                 move |conn| {
-                    qaqh_session::db::store::create_session(
+                    qaqh_session::db::sessions::create_session(
                         conn,
-                        &qaqh_session::db::store::NewSession {
+                        &qaqh_session::db::sessions::NewSession {
                             session_id,
                             parent_session_id: None,
                             title: "fs allowlist".into(),
@@ -145,9 +145,9 @@ fn fs_read_scope_rejects_other_session_workspace() {
         .owners()
         .db()
         .write_blocking(move |conn| {
-            qaqh_session::db::store::create_session(
+            qaqh_session::db::sessions::create_session(
                 conn,
-                &qaqh_session::db::store::NewSession {
+                &qaqh_session::db::sessions::NewSession {
                     session_id: other_session.to_string(),
                     parent_session_id: None,
                     title: "fs allowlist other".into(),

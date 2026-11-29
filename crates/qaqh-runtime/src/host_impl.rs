@@ -10,11 +10,10 @@
 
 use std::time::{Duration, Instant};
 
-use qaqh_ringing::RingingWorkerCommandEnvelope;
-use qaqh_ringing_contract::commands::InterAgentEnvelope;
-use qaqh_ringing_contract::fact::InterAgentDelivery;
-use qaqh_ringing_contract::fact::{ContentHash, ContentRef as CanonicalContentRef};
-use qaqh_ringing_contract::team::TaskId;
+use qaqh_ringing::{
+    command_values::{InputPurpose, InterAgentDelivery, InterAgentEnvelope},
+    RingingWorkerCommandEnvelope,
+};
 use qaqh_subagent::{
     InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest, SentAgentMessage,
     SpawnSubagentRequest, SpawnedSubagent, SubagentHost, TaskBoardArtifact, TaskBoardHost,
@@ -42,6 +41,8 @@ impl QaqhService {
     /// quota: an inter-agent envelope is in-flight until the matching
     /// `InputAccepted` is committed. The target log is read on demand because
     /// sends are a tool-call path, not a hot loop.
+    /// v4.10 P5-3：目标可能在另一棵根树——按目标会话路由到其树访客读
+    /// `pending_inputs`（树锁内纯内存，跨树各持各锁）。
     fn count_in_flight_messages(
         &self,
         target_session_id: &str,
@@ -50,11 +51,16 @@ impl QaqhService {
     ) -> Result<u64, String> {
         // 进程内无第二份 mailbox:排队输入本身就是 in-flight(配额是安全阀,
         // 不区分 author 的近似计数)。
-        let registry = self.registry()?;
-        Ok(registry
-            .loop_for(target_session_id)
-            .map(|loop_| loop_.pending_inputs() as u64)
-            .unwrap_or(0))
+        let pending = self.root_directory().with_tree_read(
+            target_session_id,
+            |registry| {
+                registry
+                    .loop_for(target_session_id)
+                    .map(|loop_| loop_.pending_inputs() as u64)
+                    .unwrap_or(0)
+            },
+        )?;
+        Ok(pending)
     }
 }
 
@@ -69,26 +75,20 @@ impl SubagentHost for QaqhService {
             fork,
         } = request;
         // BUG-2026-09-13-24 + BETA-01：子代理也先分配 canonical identity，
-        // 目录名与 `child_session_id` 必须是同一个 UUID。子代理目录保持
-        // unindexed，由 V2 residency 决定生命周期。
-        let session_id = self.owners().allocate_session();
-        if let Some(workspace) = workspace.filter(|w| !w.is_empty() && *w != ".") {
-            log::info!("[SUBAGENT-HOST] inherited workspace for seed={session_id}: {workspace}");
-        }
-        let spawned = self.registry()?.spawn_subagent_v2(
-            &session_id,
-            parent_session_id,
-            requested_name,
-            crate::registry::SubagentSpawnOptions {
+        // 目录名与 `child_session_id` 必须是同一个 UUID。身份分配与 spawn
+        // 都在目标树 RootActor 内执行（v4.10 P5-3 SpawnSubagent 消息）。
+        let spawned = self
+            .root_directory()
+            .spawn_subagent(
+                parent_session_id,
+                requested_name,
                 tools,
                 selection,
-                // The requested workspace goes straight into the child's
-                // genesis fact; the session tree never re-derives it.
-                workspace: workspace.filter(|w| !w.is_empty() && *w != "."),
-                ephemeral: false,
+                workspace,
                 fork,
-            },
-        )?;
+            )
+            .map_err(|error| error.to_string())?;
+        let session_id = spawned.child_session_id.as_str().to_string();
         log::info!(
             "[SUBAGENT-HOST] spawned subagent seed={session_id} path={} tools={}",
             spawned.child_agent_path,
@@ -107,8 +107,11 @@ impl SubagentHost for QaqhService {
         caller_session_id: &str,
         path_prefix: &str,
     ) -> Result<Vec<ListedAgent>, String> {
-        self.registry()?
-            .list_agents_with_state_for_caller(caller_session_id, path_prefix)
+        // 调用方树访客：catalog/residency 是调用方树的内存态（跨树各自在册）。
+        self.root_directory()
+            .with_tree(caller_session_id, |registry| {
+                registry.list_agents_with_state_for_caller(caller_session_id, path_prefix)
+            })?
             .map_err(|error| error.to_string())
     }
 
@@ -125,23 +128,27 @@ impl SubagentHost for QaqhService {
                 "broadcast target {target_ref:?} is not supported; send to one agent at a time"
             ));
         }
-        if request.delivery == InterAgentDelivery::Interrupt {
+        if request.delivery == qaqh_subagent::InterAgentDelivery::Interrupt {
             return Err("interrupt delivery is not implemented yet".to_string());
         }
-        let (caller, target) = {
-            let mut registry = self.registry()?;
-            let target =
-                registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
-            let caller = registry
-                .agent_metadata(request.caller_session_id)
-                .ok_or_else(|| {
-                    format!(
-                        "caller agent metadata missing for {}",
-                        request.caller_session_id
-                    )
-                })?;
-            (caller, target)
-        };
+        // ADR-0014：caller/target 解析走调用方树访客（跨 root UUID 目标由
+        // DB 血缘投影，与旧中央注册表同语义）。
+        let (caller, target) = self
+            .root_directory()
+            .with_tree(request.caller_session_id, |registry| {
+                let target =
+                    registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
+                let caller = registry
+                    .agent_metadata(request.caller_session_id)
+                    .ok_or_else(|| {
+                        format!(
+                            "caller agent metadata missing for {}",
+                            request.caller_session_id
+                        )
+                    })?;
+                Ok((caller, target))
+            })?
+            .map_err(|error: String| error.to_string())?;
         if caller.agent_id == target.agent_id {
             return Err("cannot send an agent message to self".to_string());
         }
@@ -156,18 +163,38 @@ impl SubagentHost for QaqhService {
             target.agent_path.as_str(),
         )?;
         {
-            let mut registry = self.registry()?;
-            registry.admit_outbound_message(
-                caller.root_session_id.as_str(),
-                caller.agent_path.as_str(),
-                in_flight,
-            )?;
+            let caller_root = caller.root_session_id.as_str().to_string();
+            let author_path = caller.agent_path.as_str().to_string();
+            self.root_directory()
+                .with_tree(&caller_root, |registry| {
+                    registry.admit_outbound_message(&caller_root, &author_path, in_flight)
+                })?
+                .map_err(|error| error.to_string())?;
         }
 
-        let message_id = format!("msg_{}", qaqh_ringing_contract::ulid::generate_ulid());
+        let message_id = format!("msg_{}", crate::generate_ulid());
         // ADR-0014：跨 root 投递以 session id 署名（path 的 namespace 是
         // root 相对的，跨 root 会歧义）；同 root 保持 path 署名。
         let cross_root = caller.root_session_id != target.root_session_id;
+        // v4.10 P5-1:subagent 宿主面 delivery 已本地化;命令层信封仍走契约
+        // 词表(逐变体搬运,P5-4 随契约面拆除)。
+        let command_delivery = match request.delivery {
+            qaqh_subagent::InterAgentDelivery::Queue => {
+                InterAgentDelivery::Queue
+            }
+            qaqh_subagent::InterAgentDelivery::Trigger => {
+                InterAgentDelivery::Trigger
+            }
+            qaqh_subagent::InterAgentDelivery::Steer => {
+                InterAgentDelivery::Steer
+            }
+            qaqh_subagent::InterAgentDelivery::Interject => {
+                InterAgentDelivery::Interject
+            }
+            qaqh_subagent::InterAgentDelivery::Interrupt => {
+                InterAgentDelivery::Interrupt
+            }
+        };
         let envelope = InterAgentEnvelope {
             message_id: message_id.clone(),
             root_session_id: target.root_session_id.as_str().to_string(),
@@ -185,15 +212,23 @@ impl SubagentHost for QaqhService {
             task_id: None,
             reply_to: None,
             causation_id: None,
-            delivery: request.delivery,
+            delivery: command_delivery,
             created_at_ms: (nanos() / 1_000_000) as i64,
         };
         let input_purpose = match request.delivery {
-            InterAgentDelivery::Queue => qaqh_ringing_contract::fact::InputPurpose::QueueOnly,
-            InterAgentDelivery::Trigger => qaqh_ringing_contract::fact::InputPurpose::TriggerTurn,
-            InterAgentDelivery::Steer => qaqh_ringing_contract::fact::InputPurpose::Steer,
-            InterAgentDelivery::Interject => qaqh_ringing_contract::fact::InputPurpose::Interject,
-            InterAgentDelivery::Interrupt => unreachable!(),
+            qaqh_subagent::InterAgentDelivery::Queue => {
+                InputPurpose::QueueOnly
+            }
+            qaqh_subagent::InterAgentDelivery::Trigger => {
+                InputPurpose::TriggerTurn
+            }
+            qaqh_subagent::InterAgentDelivery::Steer => {
+                InputPurpose::Steer
+            }
+            qaqh_subagent::InterAgentDelivery::Interject => {
+                InputPurpose::Interject
+            }
+            qaqh_subagent::InterAgentDelivery::Interrupt => unreachable!(),
         };
         self.send_ringing(
             target.agent_id.as_str(),
@@ -237,50 +272,70 @@ impl SubagentHost for QaqhService {
         &self,
         request: InterruptAgentRequest<'_>,
     ) -> Result<InterruptedAgent, String> {
-        let mut registry = self.registry()?;
-        let caller = registry
-            .list_agents_for_caller(request.caller_session_id, "/root")?
-            .into_iter()
-            .find(|agent| agent.agent_id.as_str() == request.caller_session_id)
-            .ok_or_else(|| {
-                format!(
-                    "caller agent metadata missing for {}",
-                    request.caller_session_id
-                )
-            })?;
-        let target =
-            registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
-        if caller.agent_id == target.agent_id {
-            return Err("cannot interrupt self".to_string());
-        }
-        if target.agent_path.is_root() {
-            return Err("cannot interrupt the root agent".to_string());
-        }
+        // v4.10 P5-3：caller/target 解析 + 在册判定走调用方树访客；投递经
+        // 目标树 SendRinging 消息。
+        let (target, previous_status) = self
+            .root_directory()
+            .with_tree(request.caller_session_id, |registry| {
+                let caller = registry
+                    .list_agents_for_caller(request.caller_session_id, "/root")?
+                    .into_iter()
+                    .find(|agent| agent.agent_id.as_str() == request.caller_session_id)
+                    .ok_or_else(|| {
+                        format!(
+                            "caller agent metadata missing for {}",
+                            request.caller_session_id
+                        )
+                    })?;
+                let target =
+                    registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
+                if caller.agent_id == target.agent_id {
+                    return Err("cannot interrupt self".to_string());
+                }
+                if target.agent_path.is_root() {
+                    return Err("cannot interrupt the root agent".to_string());
+                }
+
+                let target_id = target.agent_id.as_str();
+                if !registry.is_running(target_id) {
+                    return Ok((
+                        target,
+                        Some("unloaded".to_string()),
+                    ));
+                }
+                let previous_status = registry
+                    .activity(target_id)
+                    .map(|activity| match activity.state {
+                        crate::ringing::views::SessionActivityState::Idle => "idle",
+                        crate::ringing::views::SessionActivityState::Running => "running",
+                        crate::ringing::views::SessionActivityState::WaitingUser => "waiting_user",
+                        crate::ringing::views::SessionActivityState::Cancelling => "cancelling",
+                    })
+                    .unwrap_or("running")
+                    .to_string();
+                Ok((target, Some(previous_status)))
+            })?
+            .map_err(|error| error.to_string())?;
 
         let target_id = target.agent_id.as_str();
-        if !registry.is_running(target_id) {
+        let Some(previous_status) = previous_status else {
+            unreachable!("interrupt resolution always yields a status");
+        };
+        if previous_status == "unloaded" {
             return Ok(InterruptedAgent {
                 recipient: target.agent_path.as_str().to_string(),
-                previous_status: "unloaded".to_string(),
+                previous_status,
             });
         }
-        let previous_status = registry
-            .activity(target_id)
-            .map(|activity| match activity.state {
-                qaqh_ringing_contract::SessionActivityState::Idle => "idle",
-                qaqh_ringing_contract::SessionActivityState::Running => "running",
-                qaqh_ringing_contract::SessionActivityState::WaitingUser => "waiting_user",
-                qaqh_ringing_contract::SessionActivityState::Cancelling => "cancelling",
-            })
-            .unwrap_or("running")
-            .to_string();
         let command_id = format!("interrupt-{:x}", nanos());
         let env = RingingWorkerCommandEnvelope::new(
             target_id,
             command_id,
             qaqh_ringing::RingingCommand::ConversationCancel { turn_id: None },
         );
-        registry.send_ringing(target_id, &env)?;
+        self.root_directory()
+            .send_ringing(target_id, &env)
+            .map_err(|error| error.to_string())?;
         Ok(InterruptedAgent {
             recipient: target.agent_path.as_str().to_string(),
             previous_status,
@@ -294,7 +349,7 @@ impl SubagentHost for QaqhService {
     ) -> Result<(), String> {
         let id = format!("host-{:x}", nanos());
         let env = RingingWorkerCommandEnvelope::new(session_id, id, command);
-        self.registry()?
+        self.root_directory()
             .send_ringing(session_id, &env)
             .map_err(|error| error.to_string())
     }
@@ -319,18 +374,12 @@ impl TaskBoardHost for QaqhService {
             return Err("a task may declare at most 16 write scopes".to_string());
         }
         let caller = self.caller_context(request.caller_session_id)?;
-        let description_ref = request
+        let description_content_id = request
             .description_ref
             .map(canonical_content_ref)
             .transpose()?
-            .map(|content_ref| content_ref.hash().as_str().to_string());
-        let description_content_id = description_ref.as_deref().map(|content_ref| {
-            content_ref
-                .strip_prefix("sha256:")
-                .unwrap_or(content_ref)
-                .to_string()
-        });
-        let task_id = TaskId::generate();
+            .map(|canonical| canonical.trim_start_matches("sha256:").to_string());
+        let task_id = format!("task_{}", crate::generate_ulid());
         let closure_task_id = task_id.clone();
         let now = unix_ms();
         let title = request.title.trim().to_string();
@@ -345,7 +394,7 @@ impl TaskBoardHost for QaqhService {
                     )));
                 }
                 if let Some(content_id) = description_content_id.as_deref()
-                    && !qaqh_session::db::store::copy_session_content(
+                    && !qaqh_session::db::copy_session_content(
                         &tx,
                         &caller.actor_session_id,
                         &caller.root_session_id,
@@ -363,7 +412,7 @@ impl TaskBoardHost for QaqhService {
                         task_id: closure_task_id.as_str(),
                         root_session_id: &caller.root_session_id,
                         title: &title,
-                        description_ref: description_ref.as_deref(),
+                        description_ref: description_content_id.as_deref(),
                         write_scopes: &write_scopes,
                         created_by: &caller.actor_path,
                         created_at_ms: now,
@@ -429,10 +478,12 @@ impl TaskBoardHost for QaqhService {
             let owner = request
                 .owner
                 .ok_or_else(|| "task_update reassign requires owner".to_string())?;
-            let target = {
-                let mut registry = self.registry()?;
-                registry.resolve_agent_for_caller(request.caller_session_id, owner)?
-            };
+            let target = self
+                .root_directory()
+                .with_tree(request.caller_session_id, |registry| {
+                    registry.resolve_agent_for_caller(request.caller_session_id, owner)
+                })?
+                .map_err(|error| error.to_string())?;
             (
                 target.agent_path.as_str().to_string(),
                 target.agent_id.as_str().to_string(),
@@ -471,8 +522,6 @@ impl TaskBoardHost for QaqhService {
                     })?;
                     let content_id = canonical_content_ref(&artifact_ref)
                         .map_err(qaqh_session::db::DbError::Corrupt)?
-                        .hash()
-                        .as_str()
                         .trim_start_matches("sha256:")
                         .to_string();
                     let tx = conn.transaction()?;
@@ -485,7 +534,7 @@ impl TaskBoardHost for QaqhService {
                         now,
                     )
                     .map_err(qaqh_session::db::DbError::Corrupt)?;
-                    if !qaqh_session::db::store::copy_session_content(
+                    if !qaqh_session::db::copy_session_content(
                         &tx,
                         &caller.actor_session_id,
                         &caller.root_session_id,
@@ -541,8 +590,7 @@ impl TaskBoardHost for QaqhService {
         let result_ref = request
             .result_ref
             .map(canonical_content_ref)
-            .transpose()?
-            .map(|content_ref| content_ref.hash().as_str().to_string());
+            .transpose()?;
         let reason = request.reason.unwrap_or("cancelled").to_string();
         self.owners
             .db()
@@ -560,7 +608,7 @@ impl TaskBoardHost for QaqhService {
                     .map_err(qaqh_session::db::DbError::Corrupt)?;
                     if let Some(result_ref) = result_ref.as_deref() {
                         let content_id = result_ref.strip_prefix("sha256:").unwrap_or(result_ref);
-                        if !qaqh_session::db::store::copy_session_content(
+                        if !qaqh_session::db::copy_session_content(
                             &tx,
                             &caller.actor_session_id,
                             &caller.root_session_id,
@@ -597,11 +645,10 @@ impl TaskBoardHost for QaqhService {
             return Err("owner and unowned filters cannot be combined".to_string());
         }
         let caller = self.caller_context(request.caller_session_id)?;
-        let state_filter = request
-            .state
-            .map(parse_task_state)
-            .transpose()?
-            .map(|state| task_state_wire(&state).to_string());
+        let state_filter = match request.state {
+            Some(state) => Some(normalize_task_state_filter(&state)?),
+            None => None,
+        };
         let root = caller.root_session_id.clone();
         let rows = self
             .owners
@@ -655,18 +702,23 @@ impl QaqhService {
         targets: &[String],
     ) -> Result<WaitAgentOutcome, String> {
         let agent_ids = {
-            let mut registry = self.registry()?;
-            let mut ids = Vec::with_capacity(targets.len());
-            for target in targets {
-                ids.push(
-                    registry
-                        .resolve_agent_for_caller(caller_session_id, target)?
-                        .agent_id
-                        .as_str()
-                        .to_string(),
-                );
-            }
-            ids
+            let caller_session = caller_session_id.to_string();
+            let targets_owned: Vec<String> = targets.to_vec();
+            self.root_directory()
+                .with_tree(&caller_session, |registry| {
+                    let mut ids = Vec::with_capacity(targets_owned.len());
+                    for target in &targets_owned {
+                        ids.push(
+                            registry
+                                .resolve_agent_for_caller(&caller_session, target)?
+                                .agent_id
+                                .as_str()
+                                .to_string(),
+                        );
+                    }
+                    Ok::<Vec<String>, crate::error::QaqhError>(ids)
+                })?
+                .map_err(|error| error.to_string())?
         };
         let deadline = Instant::now() + timeout;
         loop {
@@ -696,8 +748,10 @@ impl QaqhService {
 
     fn caller_context(&self, caller_session_id: &str) -> Result<CallerContext, String> {
         let caller = self
-            .registry()?
-            .agent_metadata(caller_session_id)
+            .root_directory()
+            .with_tree_read(caller_session_id, |registry| {
+                registry.agent_metadata(caller_session_id)
+            })?
             .ok_or_else(|| format!("caller agent metadata missing for {caller_session_id}"))?;
         Ok(CallerContext {
             root_session_id: caller.root_session_id.as_str().to_string(),
@@ -726,7 +780,7 @@ impl QaqhService {
     pub fn task_board_snapshot(
         &self,
         caller_session_id: &str,
-    ) -> Result<qaqh_ringing_contract::team::TaskBoardSnapshot, String> {
+    ) -> Result<RuntimeTaskBoardSnapshot, String> {
         let caller = self.caller_context(caller_session_id)?;
         let root_for_snapshot = caller.root_session_id.clone();
         let tasks = self
@@ -734,13 +788,11 @@ impl QaqhService {
             .db()
             .read_blocking(move |conn| dbteam::task_list(conn, &caller.root_session_id, None))
             .map_err(|error| format!("task board snapshot failed: {error}"))?;
-        Ok(qaqh_ringing_contract::team::TaskBoardSnapshot {
-            team_id: Some(qaqh_ringing_contract::team::TeamId::new(
-                qaqh_ringing_contract::fact::SessionId::new(root_for_snapshot),
-            )),
+        Ok(RuntimeTaskBoardSnapshot {
+            team_id: Some(root_for_snapshot),
             revision: 0,
             last_fact_seq: 0,
-            tasks: task_dtos(&tasks).iter().map(task_view_of_dto).collect(),
+            tasks: task_dtos(&tasks),
         })
     }
 
@@ -750,12 +802,23 @@ impl QaqhService {
 
     pub fn agent_residency_loaded(&self, session_id: &str) -> Result<bool, String> {
 
-        Ok(self.registry()?.is_loaded(session_id))
+        Ok(self.root_directory().is_loaded(session_id))
 
     }
 
 
+}
 
+/// 任务板快照（daemon team 端点读模型）：runtime 自有形状，任务行直接携带
+/// [`TaskBoardTask`]（qaqh-subagent 宿主 DTO），V3 视图与 stored-ref 解析在
+/// v3_bridge 出线时逐字段直填（v4.10 P5-4 契约清零）。
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct RuntimeTaskBoardSnapshot {
+    pub team_id: Option<String>,
+    pub revision: u64,
+    pub last_fact_seq: u64,
+    pub tasks: Vec<TaskBoardTask>,
 }
 
 fn task_to_dto(task: &dbteam::TeamTaskRow) -> TaskBoardTask {
@@ -803,70 +866,12 @@ for (position, dto) in dtos.iter_mut().enumerate() {
 dtos
 }
 
-fn task_view_of_dto(task: &TaskBoardTask) -> qaqh_ringing_contract::team::TaskView {
-    qaqh_ringing_contract::team::TaskView {
-        task_id: qaqh_ringing_contract::team::TaskId::new(task.task_id.clone()),
-        title: task.title.clone(),
-        description_ref: None,
-        state: parse_task_state(&task.state)
-            .unwrap_or(qaqh_ringing_contract::team::TaskState::Open),
-        owner: task.owner.as_deref().map(|path| {
-            qaqh_ringing_contract::team::TeamActor::new(
-                qaqh_ringing_contract::fact::AgentPath::parse_absolute(path)
-                    .unwrap_or_else(|_| qaqh_ringing_contract::fact::AgentPath::root()),
-                None,
-            )
-        }),
-        claim_epoch: task.claim_epoch,
-        depends_on: task
-            .depends_on
-            .iter()
-            .map(|task_id| qaqh_ringing_contract::team::TaskId::new(task_id.clone()))
-            .collect(),
-        artifacts: task
-            .artifacts
-            .iter()
-            .map(|artifact| qaqh_ringing_contract::team::TaskArtifact {
-                artifact_ref: qaqh_ringing_contract::fact::ContentRef::new(
-                    qaqh_ringing_contract::fact::ContentHash::new(artifact.content_id.clone()),
-                ),
-                media_type: artifact.media_type.clone(),
-                added_at_ms: artifact.added_at_ms,
-            })
-            .collect(),
-        acceptance: task.acceptance.clone(),
-        write_scopes: task.write_scopes.clone(),
-        ready: task.ready,
-        write_scope_warnings: task.write_scope_warnings.clone(),
-        result_ref: task.result_ref.as_deref().map(|raw| {
-            qaqh_ringing_contract::fact::ContentRef::new(qaqh_ringing_contract::fact::ContentHash::new(raw))
-        }),
-        created_by: qaqh_ringing_contract::team::TeamActor::new(
-            qaqh_ringing_contract::fact::AgentPath::root(),
-            None,
-        ),
-        created_at_ms: task.created_at_ms,
-        updated_at_ms: task.updated_at_ms,
-    }
-}
-
-fn task_state_wire(state: &qaqh_ringing_contract::team::TaskState) -> &'static str {
-    match state {
-        qaqh_ringing_contract::team::TaskState::Open => "open",
-        qaqh_ringing_contract::team::TaskState::Claimed => "claimed",
-        qaqh_ringing_contract::team::TaskState::Completed => "completed",
-        qaqh_ringing_contract::team::TaskState::Closed => "closed",
-        qaqh_ringing_contract::team::TaskState::Cancelled => "cancelled",
-    }
-}
-
-fn parse_task_state(state: &str) -> Result<qaqh_ringing_contract::team::TaskState, String> {
+/// 任务状态过滤串校验/归一（原契约 TaskState 枚举往返的等价直替：DB 层按
+/// 小写词表过滤，`canceled` 视作历史拼写别名）。
+fn normalize_task_state_filter(state: &str) -> Result<String, String> {
     match state.trim().to_ascii_lowercase().as_str() {
-        "open" => Ok(qaqh_ringing_contract::team::TaskState::Open),
-        "claimed" => Ok(qaqh_ringing_contract::team::TaskState::Claimed),
-        "completed" => Ok(qaqh_ringing_contract::team::TaskState::Completed),
-        "closed" => Ok(qaqh_ringing_contract::team::TaskState::Closed),
-        "cancelled" | "canceled" => Ok(qaqh_ringing_contract::team::TaskState::Cancelled),
+        "open" | "claimed" | "completed" | "closed" => Ok(state.trim().to_ascii_lowercase()),
+        "cancelled" | "canceled" => Ok("cancelled".to_string()),
         other => Err(format!("unknown task state {other:?}")),
     }
 }
@@ -882,7 +887,7 @@ fn unix_ms() -> i64 {
     (nanos() / 1_000_000) as i64
 }
 
-fn canonical_content_ref(raw: &str) -> Result<CanonicalContentRef, String> {
+fn canonical_content_ref(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     let hex = raw.strip_prefix("sha256:").unwrap_or(raw);
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -890,8 +895,5 @@ fn canonical_content_ref(raw: &str) -> Result<CanonicalContentRef, String> {
             "content ref {raw:?} must be a 64-hex sha256 content id"
         ));
     }
-    Ok(CanonicalContentRef::new(ContentHash::new(format!(
-        "sha256:{}",
-        hex.to_ascii_lowercase()
-    ))))
+    Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
 }

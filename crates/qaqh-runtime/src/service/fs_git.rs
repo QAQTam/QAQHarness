@@ -39,7 +39,7 @@ pub(crate) fn allowed_roots(
         .read_blocking(|conn| -> Result<_, qaqh_session::db::DbError> {
             Ok((
                 qaqh_session::db::workspace::list(conn)?,
-                qaqh_session::db::store::list_sessions(conn, false, 256)?,
+                qaqh_session::db::sessions::list_sessions(conn, false, 256)?,
             ))
         })
         .map_err(QaqhError::message)?;

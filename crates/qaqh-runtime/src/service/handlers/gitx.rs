@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use qaqh_ringing_contract::{
+use qaqh_gitx::{
     GitxWorktreeCreateResult, GitxWorktreeListResult, GitxWorktreeRemoveResult,
-    GitxWorktreeUnbindResult, WorktreeBindingView, WorktreeCreateParams,
+    GitxWorktreeUnbindResult, WorktreeBindingView,
 };
 
 use crate::error::{QaqhError, QaqhResult};
@@ -42,7 +42,11 @@ pub(crate) fn handle(service: &QaqhService, command: GitxCommand) -> QaqhResult<
         GitxCommand::GitxWorktreeList(args) => {
             let root = scoped_workspace(service, args.scope_session_id.as_deref())?;
             let manager = qaqh_gitx::WorktreeManager::new(root);
-            let worktrees = manager.list().map_err(QaqhError::message)?;
+            let worktrees = manager
+                .list()
+                .map_err(QaqhError::message)?
+                .into_iter()
+                .collect::<Vec<_>>();
             let unmanaged = manager.list_unmanaged().map_err(QaqhError::message)?;
             QaqhError::to_value(
                 "worktree list",
@@ -80,14 +84,12 @@ pub(crate) fn handle(service: &QaqhService, command: GitxCommand) -> QaqhResult<
                     "gitx.worktree_create: session {session_id} is already bound to a worktree (unbind first)"
                 )));
             }
-            let params = WorktreeCreateParams {
+            let params = qaqh_gitx::WorktreeCreateParams {
                 branch_name: args.branch_name,
                 base_ref: args.base_ref,
                 attach: args.attach,
             };
-            let worktree = manager
-                .create(&params, attach_session)
-                .map_err(QaqhError::message)?;
+            let worktree = manager.create(&params, attach_session).map_err(QaqhError::message)?;
             let binding = match attach_session {
                 None => None,
                 Some(session_id) => {

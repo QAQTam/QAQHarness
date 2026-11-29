@@ -6,14 +6,13 @@ mod team;
 mod views;
 
 use qaqh_core_vocab::ContentRef;
-use qaqh_ringing_contract::fact::ContentRef as StoredContentRef;
+use qaqh_types::execution_contract::SessionContentRef as StoredContentRef;
 use qaqh_ringing_v3::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
-    SessionResponse, SkillsCatalogView, TodoItemView, TodoListSnapshot, ToolCatalogRequest,
-    ToolCatalogResponse,
+    SessionResponse, SkillsCatalogView, ToolCatalogRequest, ToolCatalogResponse,
 };
 
-use super::{RealBackend, bad_request, internal, projection};
+use super::{RealBackend, bad_request, internal};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::identity::Scope;
 
@@ -25,8 +24,7 @@ use mappings::{goal_status_to_stored, runtime_mode};
 use team::team;
 use views::{page, snapshot};
 
-pub(crate) use mappings::{activity, goal_view, model_selection_stored, turn_terminal};
-pub(crate) use views::block_view;
+pub(crate) use mappings::model_selection_stored;
 
 pub(crate) async fn handle_session(
     backend: &RealBackend,
@@ -111,7 +109,7 @@ pub(crate) async fn handle_session(
             runtime.emit(v3::SessionEvent::SessionRemoved {
                 session_id: session_id.clone(),
             });
-            projection::notify_removed(&session_id);
+            super::projector::notify_removed(&session_id);
             backend.state.remove_session(&session_id);
             Ok(SessionResponse::Ack)
         }
@@ -177,29 +175,9 @@ pub(crate) async fn handle_session(
                 )
                 .await?;
             let todos =
-                serde_json::from_value::<qaqh_ringing_contract::todo::TodoListSnapshot>(value)
+                serde_json::from_value::<v3::TodoListSnapshot>(value)
                     .map_err(|error| internal(format!("decode todo snapshot: {error}")))?;
-            Ok(SessionResponse::Todos(TodoListSnapshot {
-                items: todos
-                    .items
-                    .into_iter()
-                    .map(|item| TodoItemView {
-                        id: item.id,
-                        title: item.title,
-                        description: item.description,
-                        status: item.status,
-                        evidence: item.evidence,
-                    })
-                    .collect(),
-                current_id: todos.current_id,
-                counts: v3::TodoCountsView {
-                    pending: todos.counts.pending as u64,
-                    in_progress: todos.counts.in_progress as u64,
-                    completed: todos.counts.completed as u64,
-                    cancelled: todos.counts.cancelled as u64,
-                    total: todos.counts.total as u64,
-                },
-            }))
+            Ok(SessionResponse::Todos(todos))
         }
         SessionRequest::GetTeam { session_id } => {
             backend.session_for(context, &session_id).await?;
@@ -262,12 +240,9 @@ pub(crate) async fn handle_command(
                 let ContentRef::Blob { hash, .. } = attachment else {
                     return Err(bad_request("附件必须是已上传的 Blob 引用"));
                 };
-                stored.push(StoredContentRef::new(
-                    qaqh_ringing_contract::fact::ContentHash::new(format!(
-                        "sha256:{}",
-                        hash.to_hex()
-                    )),
-                ));
+                stored.push(StoredContentRef::new(qaqh_types::execution_contract::ContentHash::new(
+                    format!("sha256:{}", hash.to_hex()),
+                )));
             }
             let mut image_blocks = Vec::with_capacity(images.len());
             for image in images {
@@ -286,7 +261,7 @@ pub(crate) async fn handle_command(
                     return Err(bad_request("图片 MIME 类型与载荷头不匹配"));
                 }
                 use base64::Engine as _;
-                image_blocks.push(qaqh_ringing_contract::commands::ImageBlock {
+                image_blocks.push(qaqh_ringing::ImageBlock {
                     mime_type: detected.to_string(),
                     data: base64::engine::general_purpose::STANDARD.encode(&entry.bytes),
                 });
@@ -301,7 +276,7 @@ pub(crate) async fn handle_command(
                         images: image_blocks,
                         attachments: Some(stored),
                         message_id: Some(input_id.as_str().to_string()),
-                        input_purpose: qaqh_ringing_contract::fact::InputPurpose::TriggerTurn,
+                        input_purpose: qaqh_ringing::InputPurpose::TriggerTurn,
                         as_system: false,
                         inter_agent: None,
                         subagent_terminal: None,
@@ -335,7 +310,7 @@ pub(crate) async fn handle_command(
                 backend,
                 context,
                 &exec_session_id,
-                qaqh_ringing_contract::state::ExecStopReason::Interrupt,
+                qaqh_core_vocab::ExecStopReason::UserStop,
             )
             .await
         }
@@ -344,7 +319,7 @@ pub(crate) async fn handle_command(
                 backend,
                 context,
                 &exec_session_id,
-                qaqh_ringing_contract::state::ExecStopReason::Terminate,
+                qaqh_core_vocab::ExecStopReason::UserStop,
             )
             .await
         }

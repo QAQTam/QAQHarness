@@ -167,7 +167,7 @@ pub struct SessionMetaParams {
 }
 
 /// `session.activity` 无参数；params 恒为 `{}`。结果条目是
-/// `qaqh_ringing_contract::SessionActivity`（daemon `/activity` 观测端点同款形状）。
+/// `crate::ringing::views::SessionActivity`（daemon `/activity` 观测端点同款形状）。
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "qaqh/"))]
 pub struct SessionActivityParams {}
@@ -190,7 +190,7 @@ pub struct ExecSessionListParams {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "qaqh/"))]
 pub struct ExecSessionListResult {
-    pub sessions: Vec<qaqh_ringing_contract::ExecSessionView>,
+    pub sessions: Vec<crate::ringing::views::ExecSessionView>,
 }
 
 /// `exec_session.output` 的 `max_bytes` 缺省(256KiB)与上限(1MiB)
@@ -307,14 +307,6 @@ pub struct ShellListResult {
     pub shells: Vec<ShellView>,
 }
 
-/// Load one persisted turn by its canonical turn id for session-level origin links.
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "qaqh/"))]
-pub struct SessionTurnParams {
-    pub session_id: String,
-    pub turn_id: String,
-}
-
 /// `session.get_activity` 的单条工具执行记录。`args` 是调用参数的
 /// JSON 字符串（原样保留模型侧形状，不二次结构化）；`finished_at_ms`
 /// 是该次调用终态事实的 epoch 毫秒（与 `ToolFinished.finished_at_ms` 同源）。
@@ -381,7 +373,7 @@ pub struct WorkspaceGetParams {
 }
 
 /// `workspace.list` 无参数；params 恒为 `{}`。结果条目为
-/// `qaqh_ringing_contract::WorkspaceEntry`（meta + `missing_dir`）。
+/// `qaqh_session::db::workspace::WorkspaceEntry`（meta + `missing_dir`）。
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "qaqh/"))]
 pub struct WorkspaceListParams {}
@@ -476,7 +468,8 @@ pub struct TodoListParams {
     pub status: Option<String>,
 }
 
-pub use qaqh_ringing_contract::todo::{TodoCountsSnapshot, TodoItemSnapshot, TodoListSnapshot};
+pub use qaqh_ringing_v3::{TodoCountsView as TodoCountsSnapshot, TodoItemView as TodoItemSnapshot};
+pub use qaqh_ringing_v3::TodoListSnapshot;
 
 /// `todo.status` 参数。
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -695,7 +688,6 @@ validators! {
         validate_session_get_activity_params => SessionGetActivityParams,
         validate_exec_session_list_params => ExecSessionListParams,
         validate_exec_session_output_params => ExecSessionOutputParams,
-        validate_session_turn_params => SessionTurnParams,
         validate_skills_catalog_params => SkillsCatalogParams,
         validate_workspace_get_params => WorkspaceGetParams,
         validate_workspace_list_params => WorkspaceListParams,
@@ -821,7 +813,7 @@ pub const TYPED_METHODS: &[TypedMethodInfo] = &[
     TypedMethodInfo {
         method: "session.activity",
         params_type: "SessionActivityParams",
-        // 条目为 qaqh_ringing_contract::SessionActivity：与 daemon /activity 观测端点
+        // 条目为 crate::ringing::views::SessionActivity：与 daemon /activity 观测端点
         // 同一个序列化载体，无 per-method 镜像。
         result_type: "SessionActivity[]",
         info: MethodInfo {
@@ -910,17 +902,6 @@ pub const TYPED_METHODS: &[TypedMethodInfo] = &[
             admin_only: false,
         },
         validate_params: validate_exec_session_output_params,
-    },
-    TypedMethodInfo {
-        method: "session.turn",
-        params_type: "SessionTurnParams",
-        result_type: "SessionTurnSnapshot",
-        info: MethodInfo {
-            kind: MethodKind::Read,
-            requires_session: true,
-            admin_only: false,
-        },
-        validate_params: validate_session_turn_params,
     },
     TypedMethodInfo {
         method: "skills.list_tools",
@@ -1132,7 +1113,6 @@ pub const METHODS: &[(&str, MethodInfo)] = &[
     ("session.activity", READ),
     ("session.dashboard", READ_SEEDED),
     ("session.get_activity", READ_SEEDED),
-    ("session.turn", READ_SEEDED),
     ("exec_session.list", READ_SEEDED),
     ("exec_session.output", READ_SEEDED),
     // 用户 shell 面（ADR-0028 切片 3）：三条都是 client-scoped，不绑会话；
@@ -1429,7 +1409,7 @@ mod tests {
                 .is_err(),
             "数组不是 session.meta 的结果形状"
         );
-        assert!(serde_json::from_value::<Vec<qaqh_ringing_contract::SessionActivity>>(
+        assert!(serde_json::from_value::<Vec<crate::ringing::views::SessionActivity>>(
             serde_json::json!([{
                     "session_id": "s1",
                     "state": "running",
@@ -1440,7 +1420,7 @@ mod tests {
         )
         .is_ok());
         assert!(
-            serde_json::from_value::<Vec<qaqh_ringing_contract::SessionActivity>>(serde_json::json!([{
+            serde_json::from_value::<Vec<crate::ringing::views::SessionActivity>>(serde_json::json!([{
                     "session_id": "s1",
                     "state": "hibernating",
                     "seq": 1,
@@ -1464,7 +1444,7 @@ mod tests {
             .is_err(),
             "summary/finished_at_ms/args 必填，status 是闭集枚举"
         );
-        assert!(serde_json::from_value::<Vec<qaqh_ringing_contract::WorkspaceEntry>>(
+        assert!(serde_json::from_value::<Vec<qaqh_session::db::workspace::WorkspaceEntry>>(
             serde_json::json!([{
                     "id": "ws-1",
                     "path": "/synthetic/workspace",
@@ -1476,7 +1456,7 @@ mod tests {
         )
         .is_ok());
         assert!(
-            serde_json::from_value::<Vec<qaqh_ringing_contract::WorkspaceEntry>>(serde_json::json!([{
+            serde_json::from_value::<Vec<qaqh_session::db::workspace::WorkspaceEntry>>(serde_json::json!([{
                     "id": "ws-1",
                     "path": "/synthetic/workspace",
                     "title": "workspace",
@@ -1625,7 +1605,7 @@ mod tests {
             )
             .expect("create workspace");
         let wire = dispatch(service(), "workspace.list", &serde_json::json!({})).expect("list");
-        let entries: Vec<qaqh_ringing_contract::WorkspaceEntry> =
+        let entries: Vec<qaqh_session::db::workspace::WorkspaceEntry> =
             serde_json::from_value(wire.clone()).expect("条目必须能被权威类型解析");
         assert_eq!(entries.len(), wire.as_array().unwrap().len());
         assert_eq!(

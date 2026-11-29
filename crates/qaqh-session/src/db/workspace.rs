@@ -2,11 +2,45 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use qaqh_ringing_contract::{WorkspaceEntry, WorkspaceMeta};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::Digest;
 
-use super::{DbError, store};
+use super::{DbError, sessions};
+
+/// 工作区读模型(v4.10 P5-1:自旧契约迁入本 crate 的同形 DTO;
+/// 依赖清零红线要求 session crate 对旧契约 crate 恒 0 引用)。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceMeta {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    pub order: u32,
+    pub session_ids: Vec<String>,
+}
+
+/// `workspace.list` entry, including whether its registered directory exists.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceEntry {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    pub order: u32,
+    pub session_ids: Vec<String>,
+    pub missing_dir: bool,
+}
+
+impl WorkspaceMeta {
+    pub fn entry(&self, missing_dir: bool) -> WorkspaceEntry {
+        WorkspaceEntry {
+            id: self.id.clone(),
+            path: self.path.clone(),
+            title: self.title.clone(),
+            order: self.order,
+            session_ids: self.session_ids.clone(),
+            missing_dir,
+        }
+    }
+}
 
 fn generate_id(path: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -117,7 +151,7 @@ pub fn create(conn: &mut Connection, path: &str) -> Result<WorkspaceMeta, DbErro
         params![id, canonical_path, title, order],
     )?;
 
-    let listed_sessions = store::list_sessions(&tx, false, 256)?;
+    let listed_sessions = sessions::list_sessions(&tx, false, 256)?;
     let known_memberships = session_ids(&tx)?;
     let mut members = Vec::new();
     for session in listed_sessions {

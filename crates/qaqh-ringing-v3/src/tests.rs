@@ -68,7 +68,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 1, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 2, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -292,6 +292,9 @@ fn option_and_vec_positions_never_drift() {
                 name: "sub".into(),
                 task_text: "go".into(),
             }],
+            // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+            view: None,
+            failure: None,
         }],
         pending_interactions: vec![InteractionView {
             interaction_id: InteractionId::new("INT-9").expect("valid"),
@@ -966,6 +969,9 @@ fn stream_frames_and_events_round_trip() {
                 exec_session_id: None,
                 interaction_id: None,
                 effects: vec![],
+                // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+                view: None,
+                failure: None,
             },
         },
         SessionEvent::ToolArgumentsDelta {
@@ -1334,4 +1340,180 @@ fn daemon_endpoint_file_round_trips_and_validates() {
         read_daemon_endpoint(empty.path(), "dev"),
         Err(EndpointReject::Unreadable(_))
     ));
+}
+
+// ── P5-0：`ToolArtifactView` / `ToolFailureView` 冻结反证（v4.10 spec §4）──
+
+/// 覆盖全部 17 个 `ToolArtifactView` 变体的样例（逐字段真实值，禁止占位）。
+fn all_artifact_view_variants() -> Vec<ToolArtifactView> {
+    vec![
+        ToolArtifactView::FileRead {
+            path: "/tmp/a.rs".into(),
+            content: ContentRef::Inline {
+                text: "fn main() {}".into(),
+            },
+            line_count: Some(1),
+        },
+        ToolArtifactView::FileMutation {
+            path: "/tmp/a.rs".into(),
+            op: ToolFileOp::Patched,
+            lines_added: 12,
+            lines_removed: 3,
+            diff: ContentRef::Blob {
+                hash: content_hash(),
+                len: 4096,
+            },
+            pending_id: Some("pending-1".into()),
+        },
+        ToolArtifactView::ImageArtifact {
+            source: "read_image".into(),
+            mime: "image/png".into(),
+            image: ContentRef::Blob {
+                hash: content_hash(),
+                len: 8192,
+            },
+        },
+        ToolArtifactView::SearchHits {
+            query: "ToolCallView".into(),
+            hits: vec![ToolSearchHitView {
+                path: "src/stream.rs".into(),
+                line: Some(205),
+                excerpt: "pub struct ToolCallView {".into(),
+            }],
+            total_matches: Some(1),
+        },
+        ToolArtifactView::ExecOutput {
+            exit_code: Some(0),
+            output: ContentRef::Windowed {
+                preview: "ok".into(),
+                start_offset: 0,
+                total_bytes: 2,
+            },
+            exec_session_id: Some("execs_01M8DEMO".into()),
+            yielded: true,
+        },
+        ToolArtifactView::SubagentOp {
+            op: ToolSubagentOpKind::Spawned,
+            session_id: "SES-SUB".into(),
+            name: Some("explore_task".into()),
+            summary: "spawned".into(),
+            task_text: Some("read the spec".into()),
+        },
+        ToolArtifactView::TaskBoardOp {
+            op: ToolTaskBoardOpKind::Claimed,
+            task_id: "TASK-1".into(),
+            summary: "claimed".into(),
+        },
+        ToolArtifactView::WorktreeOp {
+            op: ToolWorktreeOpKind::Created,
+            worktree_id: Some("wt-1".into()),
+            branch: Some("refactor/v4.10-kernel-pure-v3".into()),
+            summary: "created".into(),
+        },
+        ToolArtifactView::GoalState {
+            status: "active".into(),
+            summary: "goal updated".into(),
+        },
+        ToolArtifactView::TodoSnapshot {
+            items: vec![qaqh_core_vocab::TodoItemView {
+                title: "P5-0".into(),
+                status: "in_progress".into(),
+                owner: Some("SES-MAIN".into()),
+            }],
+        },
+        ToolArtifactView::AskCard {
+            question_count: 2,
+            document_preview: "ASK v1 ...".into(),
+        },
+        ToolArtifactView::WebDocument {
+            url: "https://example.com/spec".into(),
+            content: ContentRef::Inline {
+                text: "<html>…</html>".into(),
+            },
+        },
+        ToolArtifactView::SkillListing {
+            names: vec!["qaqh-core".into()],
+            resources: vec!["references/host-examples.md".into()],
+            entries: vec!["skill_activate".into()],
+        },
+        ToolArtifactView::VisualizationAck {
+            widget: "chart.html".into(),
+            message: "mounted".into(),
+        },
+        ToolArtifactView::McpCatalog {
+            servers: vec![McpServerView {
+                server: "ext-codex".into(),
+                tools: vec![McpToolView {
+                    name: "explore".into(),
+                    description: "explore the workspace".into(),
+                    params: Some("{query*: string}".into()),
+                }],
+            }],
+        },
+        ToolArtifactView::ControlAck {
+            tool: "write_stdin".into(),
+            message: "accepted".into(),
+        },
+        ToolArtifactView::External {
+            server: "ext".into(),
+            tool: "mcp_tool".into(),
+            payload: ContentRef::Blob {
+                hash: content_hash(),
+                len: 128,
+            },
+            preview: "<blob 128 bytes>".into(),
+        },
+    ]
+}
+
+/// 脱敏错误卡样例（与 [`crate::stream::ToolFailureView`] 字段一一对应）。
+fn sanitized_failure_view() -> ToolFailureView {
+    ToolFailureView {
+        stage: "policy".into(),
+        code: "policy_denied".into(),
+        retryable: false,
+        summary: "tool call denied by permission policy".into(),
+        recovery_hint: Some("request approval for the path".into()),
+    }
+}
+
+/// 用给定 `view` / `failure` 构造一条 `SessionEvent::ToolCallUpdated`。
+fn call_with(view: Option<ToolArtifactView>, failure: Option<ToolFailureView>) -> SessionEvent {
+    SessionEvent::ToolCallUpdated {
+        session_id: session_id(),
+        call: ToolCallView {
+            tool_call_id: ToolCallId::new("C-P5-0").expect("valid"),
+            turn_id: Some(TurnId::new("T-P5-0").expect("valid")),
+            tool_name: "edit".into(),
+            status: ToolCallStatus::Succeeded,
+            started_at_ms: 1,
+            finished_at_ms: Some(2),
+            args: Some(ContentRef::Inline {
+                text: "{\"path\":\"/tmp/a.rs\"}".into(),
+            }),
+            output: None,
+            output_truncated: false,
+            diff: None,
+            code_delta: None,
+            metrics: None,
+            exec_session_id: None,
+            interaction_id: None,
+            effects: vec![],
+            view,
+            failure,
+        },
+    }
+}
+
+/// `ToolCallView.{view, failure}` 冻结反证：17 个变体 + 脱敏失败卡逐字段
+/// postcard 往返完全相等（新增变体必须同步进入本测试，防止漏覆盖）。
+#[test]
+fn tool_call_view_with_all_artifact_variants_and_failure_roundtrips_through_postcard() {
+    let variants = all_artifact_view_variants();
+    assert_eq!(variants.len(), 17, "ToolArtifactView 变体必须全覆盖");
+    for view in variants {
+        round_trip(call_with(Some(view), None));
+    }
+    round_trip(call_with(None, Some(sanitized_failure_view())));
+    round_trip(call_with(None, None));
 }

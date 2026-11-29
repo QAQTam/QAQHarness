@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use qaqh_session::db::{Db, DbError, store};
+use qaqh_session::db::{self, Db, DbError};
 
 /// Ringing daemon runtime state.
 pub struct RingingHub {
@@ -47,7 +47,7 @@ impl RingingHub {
         let owned_content_id = content_id.clone();
         let owned_media_type = media_type.to_string();
         self.db.write_blocking(move |connection| {
-            store::put_session_content(
+            db::put_session_content(
                 connection,
                 &owned_session_id,
                 &owned_content_id,
@@ -73,7 +73,7 @@ impl RingingHub {
         let owned_media_type = media_type.to_string();
         self.db
             .write(move |connection| {
-                store::put_session_content(
+                db::put_session_content(
                     connection,
                     &owned_session_id,
                     &owned_content_id,
@@ -94,7 +94,7 @@ impl RingingHub {
         let owned_session_id = session_id.to_string();
         let owned_content_id = content_id.to_string();
         self.db.read_blocking(move |connection| {
-            store::get_session_content(connection, &owned_session_id, &owned_content_id).map(
+            db::get_session_content(connection, &owned_session_id, &owned_content_id).map(
                 |row| {
                     row.map(|(media_type, bytes, truncated)| ContentEntry {
                         session_id: owned_session_id,
@@ -119,7 +119,7 @@ impl RingingHub {
         let owned_content_id = content_id.to_string();
         self.db
             .read(move |connection| {
-                store::get_session_content(connection, &owned_session_id, &owned_content_id).map(
+                db::get_session_content(connection, &owned_session_id, &owned_content_id).map(
                     |row| {
                         row.map(|(media_type, bytes, truncated)| ContentEntry {
                             session_id: owned_session_id,
@@ -138,7 +138,7 @@ impl RingingHub {
     pub fn content_sessions(&self, content_id: &str) -> Result<Vec<String>, DbError> {
         let owned_content_id = content_id.to_string();
         self.db.read_blocking(move |connection| {
-            store::session_content_owners(connection, &owned_content_id)
+            db::session_content_owners(connection, &owned_content_id)
         })
     }
 
@@ -146,7 +146,7 @@ impl RingingHub {
     pub async fn content_sessions_async(&self, content_id: &str) -> Result<Vec<String>, DbError> {
         let owned_content_id = content_id.to_string();
         self.db
-            .read(move |connection| store::session_content_owners(connection, &owned_content_id))
+            .read(move |connection| db::session_content_owners(connection, &owned_content_id))
             .await
     }
 }
@@ -159,7 +159,7 @@ mod tests {
     async fn async_content_write_yields_while_the_write_executor_is_busy() {
         let temp = tempfile::tempdir().expect("tempdir");
         let db = Arc::new(Db::open(temp.path().join("qaqh.db")).expect("database"));
-        db.write(|connection| store::ensure_session(connection, "s1", None, false))
+        db.write(|connection| db::sessions::ensure_session(connection, "s1", None, false))
             .await
             .expect("session row");
         let hub = RingingHub::with_database("epoch-1", Arc::clone(&db));
@@ -213,14 +213,14 @@ mod tests {
     async fn async_content_read_yields_while_the_read_pool_is_busy() {
         let temp = tempfile::tempdir().expect("tempdir");
         let db = Arc::new(Db::open(temp.path().join("qaqh.db")).expect("database"));
-        db.write(|connection| store::ensure_session(connection, "s1", None, false))
+        db.write(|connection| db::sessions::ensure_session(connection, "s1", None, false))
             .await
             .expect("session row");
         let content_id = qaqh_types::sha256_hex(b"large");
         db.write({
             let content_id = content_id.clone();
             move |connection| {
-                store::put_session_content(
+                db::put_session_content(
                     connection,
                     "s1",
                     &content_id,
@@ -278,7 +278,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let database_path = temp.path().join("qaqh.db");
         let db = Arc::new(Db::open(&database_path).expect("database"));
-        db.write_blocking(|connection| store::ensure_session(connection, "s1", None, false))
+        db.write_blocking(|connection| db::sessions::ensure_session(connection, "s1", None, false))
             .expect("session row");
 
         let content_id = {

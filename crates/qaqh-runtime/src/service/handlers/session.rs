@@ -26,18 +26,14 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
             // 单条与 `session.list` 的条目**同一个形状**（G2）：同样的
             // `SessionMeta` + 运行期字段。此前这里也是手拼 `value["running"]`，
             // 且不带 `workspace_id`——同一个形状两处各拼一次，正是漂移的温床。
-            // P1-0b（L-01.2 同律）：`registry` 锁只圈住这一次内存查找，guard
-            // 出表达式即释放；`session_run_status` 的 DB 兜底与下面
-            // `workspace_of` 的 `read_blocking` 都在锁外。旧实现的 guard
-            // 一路活到 `read_blocking` 之后，把单条查询也变成了持锁 IO。
-            let (loaded, fallback) = {
-                let registry = service.registry().map_err(QaqhError::message)?;
-                let loaded = registry.is_running(&meta.session_id);
-                let fallback = registry
-                    .activity(&meta.session_id)
-                    .map(|activity| activity.state);
-                (loaded, fallback)
-            };
+            // P1-0b（L-01.2 同律）：运行态只做一次纯内存读（v4.10 P5-3 后是
+            // 活动快照聚合，零 IO 零消息往返）；`session_run_status` 的 DB 兜底
+            // 与下面 `workspace_of` 的 `read_blocking` 与该读完全解耦。
+            let loaded = service.root_directory().is_loaded(&meta.session_id);
+            let fallback = service
+                .root_directory()
+                .activity(&meta.session_id)
+                .map(|activity| activity.state);
             let entry = qaqh_types::SessionListEntry {
                 status: service.session_run_status(loaded, fallback, &meta.session_id),
                 workspace_id: service
@@ -52,7 +48,7 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
             QaqhError::to_value("session meta", entry)
         }
         SessionCommand::SessionActivity(_) => {
-            let activities = service.registry().map_err(QaqhError::message)?.activities();
+            let activities = service.activity_snapshot().1;
             QaqhError::to_value("session activity", activities)
         }
         SessionCommand::SessionGetActivity(args) => QaqhError::to_value(
@@ -69,18 +65,22 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
         }
         SessionCommand::ExecSessionList(args) => {
             let session_id = args.session_id;
-            let rows = service
+            let snapshots = service
                 .owners
                 .db()
                 .read_blocking(move |conn| {
-                    qaqh_session::db::store::exec_sessions_for_bootstrap(conn, &session_id)
+                    qaqh_session::db::exec_sessions::exec_sessions_for_bootstrap(conn, &session_id)?
+                        .iter()
+                        .map(|row| qaqh_session::db::projection::exec_session_view(conn, row))
+                        .collect::<Result<Vec<_>, _>>()
                 })
                 .map_err(QaqhError::message)?;
-            let sessions = rows
+            // v4.10 P5-1:db 读面直产 V3 快照;v2 线缆仍要契约视图,过渡映射
+            // (状态语义与内核 map_exec_state 同律),P5-4 随契约面拆除。
+            let sessions = snapshots
                 .into_iter()
-                .map(qaqh_session::db::view::exec_session_view)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(QaqhError::message)?;
+                .map(exec_session_wire_view)
+                .collect::<Vec<_>>();
             QaqhError::to_value(
                 "exec session list",
                 crate::ringing::service_methods::ExecSessionListResult { sessions },
@@ -94,7 +94,7 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
                 .owners
                 .db()
                 .read_blocking(move |conn| {
-                    qaqh_session::db::store::exec_session_by_id(conn, &exec_session_id)
+                    qaqh_session::db::exec_sessions::exec_session_by_id(conn, &exec_session_id)
                 })
                 .map_err(QaqhError::message)?
                 .ok_or_else(|| {
@@ -133,23 +133,6 @@ pub(crate) fn handle(service: &QaqhService, command: SessionCommand) -> QaqhResu
                     text,
                 },
             )
-        }
-        SessionCommand::SessionTurn(args) => {
-            let turn_id = args.turn_id;
-            let missing_turn_id = turn_id.clone();
-            let snapshot = service
-                .owners
-                .db()
-                .read_blocking(move |conn| {
-                    qaqh_session::db::view::load_session_turn(conn, &args.session_id, &turn_id)
-                })
-                .map_err(QaqhError::message)?;
-            let Some(snapshot) = snapshot else {
-                return Err(QaqhError::message(format!(
-                    "session turn not found: {missing_turn_id}"
-                )));
-            };
-            QaqhError::to_value("session turn", snapshot)
         }
         SessionCommand::SkillsListTools(_) => {
             Ok(json!(qaqh_workspace::runtime::process_all_tool_names()))
@@ -259,10 +242,10 @@ fn create_session(
         let _ = service.owners().delete_session_resources(&session_id);
     })
     .map_err(QaqhError::message)?;
+    // v4.10 P5-3：新根会话 → 目录 EnsureLoaded（建树 + Actor 内 spawn）。
     service
-        .registry()
-        .map_err(QaqhError::message)?
-        .spawn_new(&session_id)
+        .root_directory()
+        .ensure_loaded(&session_id)
         .map_err(QaqhError::message)?;
     Ok(SessionCreateResult { session_id })
 }
@@ -312,15 +295,18 @@ fn create_business_row(
     input: CreateRowInput<'_>,
 ) -> Result<(), String> {
     let canonical_cwd = session_canonical_cwd(&service.owners, session_id, input.cwd)?;
-    let row = qaqh_session::db::store::NewSession {
+    // v4.10 P5-1:业务行 model_selection 改存 vocab 类型(选择已过目录校验,
+    // 逐字段升格,语义不变)。
+    let model_selection = crate::session_meta::model_selection_to_vocab(input.model_selection);
+    let row = qaqh_session::db::sessions::NewSession {
         session_id: session_id.to_string(),
         parent_session_id: None,
         title: input.title.map(str::to_string).unwrap_or_default(),
         title_source: input.title.map(|_| "user".to_string()),
         cwd: Some(canonical_cwd),
-        model: Some(input.model_selection.model_id.clone()),
+        model: Some(model_selection.model_id.clone()),
         tool_mode: input.tool_mode,
-        model_selection: Some(input.model_selection),
+        model_selection: Some(model_selection),
         custom_tools: input.custom_tools,
         frozen_annotation: None,
         ephemeral: false,
@@ -331,13 +317,121 @@ fn create_business_row(
         .owners
         .db()
         .write_blocking(move |conn| {
-            qaqh_session::db::store::create_session(conn, &row)?;
+            qaqh_session::db::sessions::create_session(conn, &row)?;
             // ADR-0015 切片F：handoff 血缘与建行同事务——要么都有,要么都没有。
             if let Some(from) = handoff_from {
-                qaqh_session::db::store::set_handoff_from(conn, &row.session_id, &from)?;
+                qaqh_session::db::handoff::set_handoff_from(conn, &row.session_id, &from)?;
             }
             Ok::<_, qaqh_session::db::DbError>(())
         })
         .map_err(|error| format!("create business row for {error_session_id}: {error}"))
 }
 
+/// v3 `ExecSessionSnapshot` → 观测面 `ExecSessionView`(`exec_session.list`
+/// 读口;词表见 [`crate::ringing::views`],状态映射与内核
+/// `db::projection::map_exec_state` 同律)。
+fn exec_session_wire_view(
+    snapshot: qaqh_ringing_v3::ExecSessionSnapshot,
+) -> crate::ringing::views::ExecSessionView {
+    use crate::ringing::views::{
+        ContentValue, ExecCancelReason, ExecInterruptReason, ExecSessionOutcome, ExecSessionState,
+    };
+    use qaqh_ringing_v3::{ExecOutcomeView, ExecSessionStateView};
+    let state = match snapshot.state {
+        ExecSessionStateView::Running => ExecSessionState::Running,
+        // vocab 无 Stopping 中间态(P5-1 快照面已折叠),按 Running 出线。
+        ExecSessionStateView::Stopping { .. } => ExecSessionState::Running,
+        ExecSessionStateView::Finished { outcome } => {
+            ExecSessionState::Finished {
+                outcome: match outcome {
+                    ExecOutcomeView::Exited { exit_code } => {
+                        ExecSessionOutcome::Exited { exit_code }
+                    }
+                    ExecOutcomeView::Cancelled { reason, exit_code } => {
+                        ExecSessionOutcome::Cancelled {
+                            reason: match reason {
+                                qaqh_ringing_v3::ExecCancelReasonView::Interrupt => {
+                                    ExecCancelReason::Interrupt
+                                }
+                                qaqh_ringing_v3::ExecCancelReasonView::Terminate => {
+                                    ExecCancelReason::Terminate
+                                }
+                                qaqh_ringing_v3::ExecCancelReasonView::TurnCancel => {
+                                    ExecCancelReason::TurnCancel
+                                }
+                                qaqh_ringing_v3::ExecCancelReasonView::Shutdown => {
+                                    ExecCancelReason::Shutdown
+                                }
+                            },
+                            exit_code,
+                        }
+                    }
+                    ExecOutcomeView::TimedOut { exit_code } => {
+                        ExecSessionOutcome::TimedOut { exit_code }
+                    }
+                    ExecOutcomeView::Interrupted { reason } => {
+                        ExecSessionOutcome::Interrupted {
+                            reason: match reason {
+                                qaqh_ringing_v3::ExecInterruptReasonView::DaemonRestart => {
+                                    ExecInterruptReason::DaemonRestart
+                                }
+                                qaqh_ringing_v3::ExecInterruptReasonView::LostExecution => {
+                                    ExecInterruptReason::LostExecution
+                                }
+                                qaqh_ringing_v3::ExecInterruptReasonView::UpgradeStateUnknown => {
+                                    ExecInterruptReason::UpgradeStateUnknown
+                                }
+                            },
+                        }
+                    }
+                },
+            }
+        }
+    };
+    let output = snapshot.output.map(|content| match content {
+        qaqh_core_vocab::ContentRef::Inline { text } => {
+            ContentValue::Inline { text }
+        }
+        // V3 Windowed 是执行中的有界尾窗;契约面无对应形状,降级为内联预览。
+        qaqh_core_vocab::ContentRef::Windowed { preview, .. } => {
+            ContentValue::Inline { text: preview }
+        }
+        qaqh_core_vocab::ContentRef::Blob { hash, .. } => {
+            ContentValue::Ref {
+                content_ref: qaqh_types::execution_contract::SessionContentRef::new(
+                    crate::ringing::views::canonical_hash(&format!("sha256:{}", hash.to_hex()))
+                        .expect("vocab content hash is canonical"),
+                ),
+            }
+        }
+    });
+    crate::ringing::views::ExecSessionView {
+        id: qaqh_types::execution_contract::ExecSessionId::new(
+            snapshot.exec_session_id.as_str().to_string(),
+        ),
+        owner_session_id: snapshot.owner_session_id.as_str().to_string(),
+        origin_turn_id: snapshot
+            .origin_turn_id
+            .as_ref()
+            .map(|id| id.as_str().to_string())
+            .unwrap_or_default(),
+        origin_call_id: snapshot
+            .origin_call_id
+            .as_ref()
+            .map(|id| id.as_str().to_string())
+            .unwrap_or_default(),
+        state,
+        tty: snapshot.tty,
+        command: snapshot.command,
+        cwd: snapshot.cwd,
+        started_at_ms: snapshot.started_at_ms.max(0) as i64,
+        finished_at_ms: snapshot.finished_at_ms.map(|ms| ms.max(0) as i64),
+        next_offset: snapshot.next_offset,
+        output_preview: snapshot.output_preview,
+        preview_start_offset: snapshot.preview_start_offset,
+        output_complete: snapshot.output_complete,
+        capture_omitted_bytes: snapshot.capture_omitted_bytes,
+        stream_dropped_bytes: snapshot.stream_dropped_bytes,
+        output,
+    }
+}

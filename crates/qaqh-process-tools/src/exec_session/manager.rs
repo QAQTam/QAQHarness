@@ -8,15 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use qaqh_ringing_contract::events::ExecOutputSource;
-use qaqh_ringing_contract::fact::{SessionId, ToolCallId, TurnId};
-use qaqh_ringing_contract::state::{
-    ExecCancelReason, ExecInterruptReason, ExecSessionOutcome, ExecSessionState, ExecSessionView,
-    ExecStopReason,
-};
+use qaqh_core_vocab::{ExecOutputSource, ExecSessionState, ExecStopReason};
 use qaqh_types::{ExecSessionId, ToolCallOutcome, ToolCancellationReason, ToolInterruptionReason};
 
-use super::capture::{Capture, ExecOutputWatermark, ModelRead, OutputChunk, OutputSource};
+use super::capture::{Capture, ModelRead, OutputChunk, OutputSource};
+pub use super::types::{
+    ExecManagerError, ExecManagerErrorKind, ExecSessionPoll, ExecSessionPublisher,
+    ExecSessionResult, ExecSessionStart, ExecSessionView, StopResult,
+};
+use super::types::{InterruptedReason, SessionTerminal, StopPending, report_state};
 
 const SESSION_LIMIT: usize = 8;
 const GLOBAL_LIMIT: usize = 32;
@@ -24,97 +24,6 @@ const TERMINAL_RETENTION: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_EOF_SETTLE: Duration = Duration::from_millis(500);
 const PROCESS_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_STDIN_BYTES: usize = 64 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StopResult {
-    StopRequested,
-    AlreadyFinished,
-    NotFound,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExecSessionStart {
-    pub owner_session_id: String,
-    pub origin_turn_id: String,
-    pub origin_call_id: String,
-    pub command: String,
-    pub cwd: Option<String>,
-    pub argv: Vec<String>,
-    pub env: Vec<(String, String)>,
-    pub tty: bool,
-    pub timeout_ms: Option<u64>,
-    pub yield_time_ms: u32,
-    pub max_output_bytes: usize,
-    pub cancellation: Arc<AtomicBool>,
-    pub sandbox_spec: Option<qaqh_types::policy::SandboxSpec>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExecSessionResult {
-    pub outcome: ToolCallOutcome,
-    pub exec_session_id: Option<ExecSessionId>,
-    pub output: String,
-    pub output_truncated: bool,
-    pub omitted_bytes: u64,
-    pub exit_code: Option<i32>,
-    pub timed_out: bool,
-    pub cancelled: bool,
-    pub input_bytes_written: Option<usize>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExecSessionPoll {
-    pub exec_session_id: ExecSessionId,
-    pub owner_session_id: String,
-    pub chars: String,
-    pub yield_time_ms: u32,
-    pub max_output_bytes: usize,
-    pub cancellation: Arc<AtomicBool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExecManagerErrorKind {
-    QuotaExceeded,
-    NotFound,
-    WrongOwner,
-    InputUnsupported,
-    InputTooLarge,
-    InputWrite,
-    Spawn,
-    Shutdown,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExecManagerError {
-    pub kind: ExecManagerErrorKind,
-    pub message: String,
-    pub bytes_written: usize,
-}
-
-impl std::fmt::Display for ExecManagerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ExecManagerError {}
-
-/// The publisher is session-local. Implementations must enqueue lifecycle facts
-/// into the owner pump and must not retain a manager lock while doing so.
-pub trait ExecSessionPublisher: std::fmt::Debug + Send + Sync + 'static {
-    fn upsert(&self, view: ExecSessionView);
-    fn output(
-        &self,
-        exec_session_id: &ExecSessionId,
-        start_offset: u64,
-        end_offset: u64,
-        source: ExecOutputSource,
-        text: String,
-        watermark: &ExecOutputWatermark,
-        stream_dropped_bytes: u64,
-    );
-    fn finish(&self, view: ExecSessionView, transcript: String, truncated: bool);
-}
 
 #[derive(Debug, Clone)]
 pub struct ExecSessionManager {
@@ -175,10 +84,10 @@ struct ManagedSession {
 struct SessionCore {
     capture: Capture,
     state: ExecSessionState,
-    stop_reason: Option<ExecStopReason>,
+    stop_reason: Option<StopPending>,
     stop_started: Option<Instant>,
     exit: Option<qaqh_pty::SessionExit>,
-    terminal: Option<ExecSessionOutcome>,
+    terminal: Option<SessionTerminal>,
     eof_sources: usize,
     expected_sources: usize,
     finalized: bool,
@@ -307,10 +216,7 @@ impl ExecSessionManager {
         let yield_time_ms = request.yield_time_ms;
         let max_output_bytes = request.max_output_bytes;
         let cancellation = Arc::clone(&request.cancellation);
-        let id = ExecSessionId::new(format!(
-            "execs_{}",
-            qaqh_ringing_contract::ulid::generate_ulid()
-        ));
+        let id = ExecSessionId::new(format!("execs_{}", ulid::Ulid::generate()));
         let spec = qaqh_pty::SessionSpec {
             argv: request.argv.clone(),
             env: request.env.clone(),
@@ -504,7 +410,7 @@ impl ExecSessionManager {
             .spawn(move || watch_process(manager, watcher_session, timeout_ms));
         if let Err(error) = watcher {
             log::error!("exec session {} watcher failed to start: {error}", id);
-            self.request_stop(&session, ExecStopReason::Terminate);
+            self.request_stop(&session, StopPending::Terminate);
             force_shutdown_finalize(Arc::clone(&self.inner), &session);
             return Ok(session.consume_result(max_output_bytes, true, None));
         }
@@ -539,7 +445,7 @@ impl ExecSessionManager {
         }
 
         if !request.chars.is_empty() && request.chars == "\u{3}" {
-            self.request_stop(&session, ExecStopReason::Interrupt);
+            self.request_stop(&session, StopPending::Interrupt);
         } else if !request.chars.is_empty() {
             if !session.tty {
                 return Err(manager_error(
@@ -597,7 +503,7 @@ impl ExecSessionManager {
         if session.owner_session_id != owner_session_id {
             return StopResult::NotFound;
         }
-        if self.request_stop(&session, reason) {
+        if self.request_stop(&session, StopPending::from_public(reason)) {
             StopResult::StopRequested
         } else {
             StopResult::AlreadyFinished
@@ -634,7 +540,7 @@ impl ExecSessionManager {
             state.shutting_down = true;
             state.sessions.values().cloned().collect::<Vec<_>>()
         };
-        self.stop_and_wait(&sessions, ExecStopReason::Shutdown);
+        self.stop_and_wait(&sessions, StopPending::Shutdown);
     }
 
     /// Terminate only this conversation's processes before its rows are removed.
@@ -649,7 +555,8 @@ impl ExecSessionManager {
             .filter(|session| session.owner_session_id == owner_session_id)
             .cloned()
             .collect::<Vec<_>>();
-        self.stop_and_wait(&sessions, ExecStopReason::Terminate);
+        // P5-1:删除会话的强制杀按调用点语义落 vocab Shutdown(原 Terminate)。
+        self.stop_and_wait(&sessions, StopPending::Shutdown);
         for session in &sessions {
             if session
                 .core
@@ -673,7 +580,7 @@ impl ExecSessionManager {
         Ok(())
     }
 
-    fn stop_and_wait(&self, sessions: &[Arc<ManagedSession>], reason: ExecStopReason) {
+    fn stop_and_wait(&self, sessions: &[Arc<ManagedSession>], reason: StopPending) {
         for session in sessions {
             self.request_stop(session, reason);
         }
@@ -764,7 +671,7 @@ impl ExecSessionManager {
         Ok(session)
     }
 
-    fn request_stop(&self, session: &Arc<ManagedSession>, reason: ExecStopReason) -> bool {
+    fn request_stop(&self, session: &Arc<ManagedSession>, reason: StopPending) -> bool {
         let (changed, accepted) = {
             let mut core = session.core.lock().unwrap_or_else(|e| e.into_inner());
             if core.finalized || core.exit.is_some() {
@@ -772,9 +679,10 @@ impl ExecSessionManager {
             } else if core.stop_reason.is_some() {
                 (false, true)
             } else {
+                // P5-1:stop-pending 是进程控制细节,上报状态保持 Running
+                //(vocab 状态机无 Stopping 变体)。
                 core.stop_reason = Some(reason);
                 core.stop_started = Some(Instant::now());
-                core.state = ExecSessionState::Stopping { reason };
                 (true, true)
             }
         };
@@ -790,8 +698,8 @@ impl ExecSessionManager {
         {
             let mut process = session.process.lock().unwrap_or_else(|e| e.into_inner());
             let result = match reason {
-                ExecStopReason::Interrupt | ExecStopReason::TurnCancel => process.interrupt(),
-                ExecStopReason::Terminate | ExecStopReason::Timeout | ExecStopReason::Shutdown => {
+                StopPending::Interrupt | StopPending::TurnCancel => process.interrupt(),
+                StopPending::Terminate | StopPending::Timeout | StopPending::Shutdown => {
                     process.kill_group()
                 }
             };
@@ -809,10 +717,10 @@ impl ManagedSession {
         let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = core.capture.snapshot();
         ExecSessionView {
-            id: self.id.clone(),
-            owner_session_id: SessionId::new(self.owner_session_id.clone()),
-            origin_turn_id: TurnId::new(self.origin_turn_id.clone()),
-            origin_call_id: ToolCallId::new(self.origin_call_id.clone()),
+            id: self.id.as_str().to_string(),
+            owner_session_id: self.owner_session_id.clone(),
+            origin_turn_id: Some(self.origin_turn_id.clone()),
+            origin_call_id: Some(self.origin_call_id.clone()),
             state: core.state.clone(),
             tty: self.tty,
             command: self.command.clone(),
@@ -825,7 +733,6 @@ impl ManagedSession {
             output_complete: core.finalized && core.eof_sources == core.expected_sources,
             capture_omitted_bytes: snapshot.capture_omitted_bytes,
             stream_dropped_bytes: core.stream_dropped_bytes,
-            output: None,
         }
     }
 
@@ -901,8 +808,8 @@ fn result_from_core(
         None => crate::exec::truncate::strip_ansi(&raw_output),
     };
     let exit_code = core.exit.as_ref().and_then(|exit| exit.code);
-    let timed_out = matches!(core.terminal, Some(ExecSessionOutcome::TimedOut { .. }));
-    let cancelled = matches!(core.terminal, Some(ExecSessionOutcome::Cancelled { .. }));
+    let timed_out = matches!(core.terminal, Some(SessionTerminal::TimedOut { .. }));
+    let cancelled = matches!(core.terminal, Some(SessionTerminal::Cancelled { .. }));
     let outcome = if core.terminal.is_none() {
         ToolCallOutcome::Yielded {
             exec_session_id: id.clone(),
@@ -911,33 +818,33 @@ fn result_from_core(
         ToolCallOutcome::Completed
     } else {
         match core.terminal.as_ref().expect("terminal outcome checked") {
-            ExecSessionOutcome::Exited { exit_code: 0 } => ToolCallOutcome::Completed,
-            ExecSessionOutcome::Exited { exit_code } => failed_outcome(
+            SessionTerminal::Exited { exit_code: 0 } => ToolCallOutcome::Completed,
+            SessionTerminal::Exited { exit_code } => failed_outcome(
                 "exit_nonzero",
                 format!(
                     "command exited with code {exit_code}{}",
                     status_suffix(*exit_code)
                 ),
             ),
-            ExecSessionOutcome::TimedOut { .. } => {
+            SessionTerminal::TimedOut { .. } => {
                 failed_outcome("timed_out", "command exceeded timeout_ms".into())
             }
-            ExecSessionOutcome::Cancelled {
-                reason: ExecCancelReason::TurnCancel,
+            SessionTerminal::Cancelled {
+                reason: StopPending::TurnCancel,
                 ..
             } => ToolCallOutcome::Cancelled {
                 reason: ToolCancellationReason::TurnCancel,
             },
-            ExecSessionOutcome::Cancelled { reason, .. } => {
+            SessionTerminal::Cancelled { reason, .. } => {
                 failed_outcome("execution_stopped", format!("command stopped: {reason:?}"))
             }
-            ExecSessionOutcome::Interrupted { reason } => ToolCallOutcome::Interrupted {
+            SessionTerminal::Interrupted { reason } => ToolCallOutcome::Interrupted {
                 reason: match reason {
-                    ExecInterruptReason::DaemonRestart => ToolInterruptionReason::DaemonRestart,
-                    ExecInterruptReason::UpgradeStateUnknown => {
+                    InterruptedReason::DaemonRestart => ToolInterruptionReason::DaemonRestart,
+                    InterruptedReason::UpgradeStateUnknown => {
                         ToolInterruptionReason::LegacyStateUnknown
                     }
-                    ExecInterruptReason::LostExecution => ToolInterruptionReason::LostExecution,
+                    InterruptedReason::LostExecution => ToolInterruptionReason::LostExecution,
                 },
             },
         }
@@ -973,7 +880,7 @@ fn wait_for_call(
             drop(core);
             if starting_call {
                 #[cfg(any(unix, windows))]
-                request_stop_inner(session, ExecStopReason::TurnCancel);
+                request_stop_inner(session, StopPending::TurnCancel);
             } else {
                 return session.cancelled_without_consuming();
             }
@@ -1078,18 +985,19 @@ fn publish_chunks(session: &ManagedSession, chunks: &[OutputChunk], core: &Sessi
         &session.id,
         start_offset,
         end_offset,
-        contract_source(source),
+        vocab_source(source),
         text,
         &watermark,
         core.stream_dropped_bytes,
     );
 }
 
-fn contract_source(source: OutputSource) -> ExecOutputSource {
+/// 内部 OutputSource → 上报词汇源。Terminal→Stdout:PTY 合流,V3 wire 无
+/// Terminal 字段(Escalation 归 P5-2)。
+fn vocab_source(source: OutputSource) -> ExecOutputSource {
     match source {
-        OutputSource::Stdout => ExecOutputSource::Stdout,
+        OutputSource::Stdout | OutputSource::Terminal => ExecOutputSource::Stdout,
         OutputSource::Stderr => ExecOutputSource::Stderr,
-        OutputSource::Terminal => ExecOutputSource::Terminal,
     }
 }
 
@@ -1129,7 +1037,7 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
         }
 
         if deadline.is_some_and(|at| Instant::now() >= at) {
-            request_stop_inner(&session, ExecStopReason::Timeout);
+            request_stop_inner(&session, StopPending::Timeout);
         }
         let (stop_reason, stop_started) = {
             let core = session.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1137,7 +1045,7 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
         };
         if matches!(
             stop_reason,
-            Some(ExecStopReason::Interrupt | ExecStopReason::TurnCancel)
+            Some(StopPending::Interrupt | StopPending::TurnCancel)
         ) && stop_started.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
         {
             let _ = session
@@ -1214,7 +1122,7 @@ fn settle_sandbox_session(session: &ManagedSession, exit_code: Option<i32>) {
 }
 
 #[cfg(any(unix, windows))]
-fn request_stop_inner(session: &ManagedSession, reason: ExecStopReason) {
+fn request_stop_inner(session: &ManagedSession, reason: StopPending) {
     let changed = {
         let mut core = session.core.lock().unwrap_or_else(|e| e.into_inner());
         if core.finalized || core.exit.is_some() {
@@ -1223,14 +1131,15 @@ fn request_stop_inner(session: &ManagedSession, reason: ExecStopReason) {
         if core.stop_reason == Some(reason) {
             false
         } else if core.stop_reason.is_some()
-            && reason != ExecStopReason::Timeout
-            && reason != ExecStopReason::Shutdown
+            && reason != StopPending::Timeout
+            && reason != StopPending::Shutdown
         {
             false
         } else {
+            // P5-1:stop-pending 是进程控制细节,上报状态保持 Running
+            //(vocab 状态机无 Stopping 变体)。
             core.stop_reason = Some(reason);
             core.stop_started = Some(Instant::now());
-            core.state = ExecSessionState::Stopping { reason };
             true
         }
     };
@@ -1241,8 +1150,8 @@ fn request_stop_inner(session: &ManagedSession, reason: ExecStopReason) {
     }
     let mut process = session.process.lock().unwrap_or_else(|e| e.into_inner());
     let result = match reason {
-        ExecStopReason::Interrupt | ExecStopReason::TurnCancel => process.interrupt(),
-        ExecStopReason::Terminate | ExecStopReason::Timeout | ExecStopReason::Shutdown => {
+        StopPending::Interrupt | StopPending::TurnCancel => process.interrupt(),
+        StopPending::Terminate | StopPending::Timeout | StopPending::Shutdown => {
             process.kill_group()
         }
     };
@@ -1319,29 +1228,29 @@ fn finalize_session(
             exit.and_then(|status| status.code),
             watch_failed,
         ) {
-            (Some(ExecStopReason::Timeout), code, _) => {
-                ExecSessionOutcome::TimedOut { exit_code: code }
+            (Some(StopPending::Timeout), code, _) => {
+                SessionTerminal::TimedOut { exit_code: code }
             }
-            (Some(ExecStopReason::Shutdown), code, _) if exit_observed => {
-                ExecSessionOutcome::Cancelled {
-                    reason: cancel_reason(ExecStopReason::Shutdown),
+            (Some(StopPending::Shutdown), code, _) if exit_observed => {
+                SessionTerminal::Cancelled {
+                    reason: StopPending::Shutdown,
                     exit_code: code,
                 }
             }
-            (Some(ExecStopReason::Shutdown), _, _) => ExecSessionOutcome::Interrupted {
-                reason: ExecInterruptReason::LostExecution,
+            (Some(StopPending::Shutdown), _, _) => SessionTerminal::Interrupted {
+                reason: InterruptedReason::LostExecution,
             },
-            (Some(reason), code, _) => ExecSessionOutcome::Cancelled {
-                reason: cancel_reason(reason),
+            (Some(reason), code, _) => SessionTerminal::Cancelled {
+                reason,
                 exit_code: code,
             },
-            (None, Some(exit_code), false) => ExecSessionOutcome::Exited { exit_code },
-            _ => ExecSessionOutcome::Interrupted {
-                reason: ExecInterruptReason::LostExecution,
+            (None, Some(exit_code), false) => SessionTerminal::Exited { exit_code },
+            _ => SessionTerminal::Interrupted {
+                reason: InterruptedReason::LostExecution,
             },
         };
         core.terminal = Some(output.clone());
-        core.state = ExecSessionState::Finished { outcome: output };
+        core.state = report_state(output);
         core.finished_at_ms = Some(now_ms());
         core.finalized = true;
         let snapshot = core.capture.snapshot();
@@ -1366,10 +1275,10 @@ fn finalize_session(
         let release_slot = !core.active_slot_released;
         core.active_slot_released = true;
         let view = ExecSessionView {
-            id: session.id.clone(),
-            owner_session_id: SessionId::new(session.owner_session_id.clone()),
-            origin_turn_id: TurnId::new(session.origin_turn_id.clone()),
-            origin_call_id: ToolCallId::new(session.origin_call_id.clone()),
+            id: session.id.as_str().to_string(),
+            owner_session_id: session.owner_session_id.clone(),
+            origin_turn_id: Some(session.origin_turn_id.clone()),
+            origin_call_id: Some(session.origin_call_id.clone()),
             state: core.state.clone(),
             tty: session.tty,
             command: session.command.clone(),
@@ -1382,7 +1291,6 @@ fn finalize_session(
             output_complete: complete,
             capture_omitted_bytes: snapshot.capture_omitted_bytes,
             stream_dropped_bytes: core.stream_dropped_bytes,
-            output: None,
         };
         (view, transcript, truncated, release_slot)
     };
@@ -1399,16 +1307,6 @@ fn finalize_session(
 impl Default for ExecSessionManager {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn cancel_reason(reason: ExecStopReason) -> ExecCancelReason {
-    match reason {
-        ExecStopReason::Interrupt => ExecCancelReason::Interrupt,
-        ExecStopReason::Terminate => ExecCancelReason::Terminate,
-        ExecStopReason::TurnCancel => ExecCancelReason::TurnCancel,
-        ExecStopReason::Shutdown => ExecCancelReason::Shutdown,
-        ExecStopReason::Timeout => ExecCancelReason::Shutdown,
     }
 }
 
@@ -1556,7 +1454,7 @@ fn write_input_blocking(
 
 #[cfg(windows)]
 fn terminate_after_unsettled_input(session: &ManagedSession) {
-    request_stop_inner(session, ExecStopReason::Terminate);
+    request_stop_inner(session, StopPending::Terminate);
     let force_kill = {
         let core = session
             .core
@@ -1566,7 +1464,7 @@ fn terminate_after_unsettled_input(session: &ManagedSession) {
             && core.exit.is_none()
             && matches!(
                 core.stop_reason,
-                Some(ExecStopReason::Interrupt | ExecStopReason::TurnCancel)
+                Some(StopPending::Interrupt | StopPending::TurnCancel)
             )
     };
     if force_kill {
@@ -1643,7 +1541,10 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(all(test, unix))]
+// 测试代码豁免 unwrap_used(P5-1 环境纪律:测试面可 allow)。
+#[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::capture::ExecOutputWatermark;
     use super::*;
 
     #[derive(Debug, Default)]
@@ -1815,7 +1716,7 @@ mod tests {
         while !manager
             .list("SES-EXEC-TEST")
             .iter()
-            .any(|view| view.command == "sleep 0.1" && view.state.is_terminal())
+            .any(|view| view.command == "sleep 0.1" && view.is_terminal())
         {
             assert!(
                 Instant::now() < deadline,

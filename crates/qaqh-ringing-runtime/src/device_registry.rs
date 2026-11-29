@@ -101,17 +101,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// ULID（Crockford base32，26 字符）——原公共契约 crate `ulid` 模块同款
+/// 生成路径（`Ulid::generate()`），v4.10 P5-4 随契约清零内化。
+pub(crate) fn new_ulid() -> String {
+    ulid::Ulid::generate().to_string()
+}
+
 fn new_device_id() -> String {
-    qaqh_ringing_contract::ulid::generate_ulid()
+    new_ulid()
 }
 
 /// 设备 token 明文：两个 ULID 拼接（UUIDv7 载荷），约 148 bit 随机熵。
 fn new_device_token() -> String {
-    format!(
-        "{}{}",
-        qaqh_ringing_contract::ulid::generate_ulid(),
-        qaqh_ringing_contract::ulid::generate_ulid()
-    )
+    format!("{}{}", new_ulid(), new_ulid())
 }
 
 pub fn token_digest(token: &str) -> String {

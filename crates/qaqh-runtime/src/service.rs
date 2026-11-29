@@ -1,31 +1,49 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use qaqh_ringing::{CommandTarget, RingingCommand, RingingWorkerCommandEnvelope};
-use qaqh_ringing_contract::SessionActivityState as ActivityState;
+use crate::ringing::views::SessionActivityState as ActivityState;
 use qaqh_types::SessionMeta;
 use serde_json::Value;
 
-use crate::AgentRegistry;
+use crate::actors::RootDirectory;
 use crate::error::{QaqhError, QaqhResult};
 use crate::service::command::Command;
 use qaqh_ringing_runtime::RingingHub;
 
 #[derive(Clone)]
 pub struct QaqhService {
-    pub(crate) registry: Arc<Mutex<AgentRegistry>>,
+    /// v4.10 P5-3：Per-Root Actor 目录（取代中央 `registry` 锁）。两段装配：
+    /// init 先以空槽构造本结构 → 宿主束克隆共享同一 `Arc<OnceLock>` → 目录
+    /// 建成后回填，全部克隆（含宿主束内的）随即可见。
+    pub(crate) roots: Arc<OnceLock<Arc<RootDirectory>>>,
     /// ADR-0028：用户 shell 独立于 agent 生命周期；owner 是 device `instance_key`。
     pub(crate) shells: Arc<crate::shell::ShellRegistry>,
-    pub(crate) hub: std::sync::OnceLock<Arc<RingingHub>>,
+    pub(crate) hub: OnceLock<Arc<RingingHub>>,
     /// 会话 owner 目录:SQLite 业务权威 + 每会话事件单流。
     pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
     // v4.4 P1-3：原 `sessions: Arc<SessionManager>` 字段删除——身份生成与
     // 资源清理并入 OwnerDirectory，库路径口径唯一。
     /// Sign in with ChatGPT（套餐用量）会话管理器。懒装配：只有真正用到该能力时
     /// 才去建目录、读 host id——未使用它的用户不该多出任何磁盘副作用。
-    pub(crate) siwc: std::sync::OnceLock<Arc<qaqh_siwc::SiwcManager>>,
+    pub(crate) siwc: OnceLock<Arc<qaqh_siwc::SiwcManager>>,
     /// DeepSeek 账号（账号余额）管理器。同样懒装配，且**没有目录副作用**：
     /// 凭据是 config 目录下的单文件（`deepseek-account.json`，DPAPI/0600 密文）。
-    pub(crate) dsaccount: std::sync::OnceLock<qaqh_dsaccount::DsAccountManager>,
+    pub(crate) dsaccount: OnceLock<qaqh_dsaccount::DsAccountManager>,
+}
+
+impl QaqhService {
+    /// Per-Root Actor 目录（树花名册 + 消息路由 + 无阻塞读面）。
+    pub(crate) fn roots(&self) -> &Arc<RootDirectory> {
+        self.roots
+            .get()
+            .expect("root directory assembled by QaqhService::init")
+    }
+
+    /// 测试/诊断面：目录句柄（L-01 跨树隔离反证测试按根取树锁用）。
+    #[doc(hidden)]
+    pub fn root_directory(&self) -> &Arc<RootDirectory> {
+        self.roots()
+    }
 }
 
 impl QaqhService {
@@ -82,44 +100,34 @@ impl QaqhService {
             qaqh_session::owner::OwnerDirectory::open(data_dir.join("qaqh.db"))
                 .expect("open business database"),
         );
-        // ADR-0018：子代理限额是内核常量（registry 缺省：depth=1、配额
-        // 16/1024），不再经用户配置面覆盖——子代理=会话，生命周期与父同律。
-        let registry = AgentRegistry::new(Arc::clone(&owners));
+        // v4.10 P5-3 两段装配：①先构造 service（roots 空槽）→ 宿主束以
+        // service 克隆装配（克隆共享同一 `Arc<OnceLock>`）；②目录建成后回填
+        // 槽位，全部克隆（含宿主束内）随即可见。终态路由在 RootDirectory
+        // 建树时注入（fork 调度 + OnTurnTerminal 都经目录，不经中央锁）。
         let service = Self {
-            registry: Arc::new(Mutex::new(registry)),
+            roots: Arc::new(OnceLock::new()),
             shells: Arc::new(crate::shell::ShellRegistry::new()),
-            hub: std::sync::OnceLock::new(),
-            owners,
-            siwc: std::sync::OnceLock::new(),
-            dsaccount: std::sync::OnceLock::new(),
+            hub: OnceLock::new(),
+            owners: Arc::clone(&owners),
+            siwc: OnceLock::new(),
+            dsaccount: OnceLock::new(),
         };
-        // ADR-0014：终态回传路由——loop 报告终态，registry 判定血缘回传。
-        // 闭包持 service clone；终态时锁 registry 路由（短临界区、无 await，
-        // 与 send_input 的入队语义无死锁）。
-        let router_service = service.clone();
-        let fork_service = service.clone();
-        if let Ok(mut registry) = service.registry() {
-            registry.set_terminal_router(Some(Arc::new(move |notice| {
-                // ADR-0016 切片 1：封箱终态挂钩调度内核 fork（阅读窗
-                // FORK_DELAY_MS 后执行）。路由先走（goal 记账在前是既有顺序），
-                // fork 调度只看 DB 封箱事实，两次索引读，廉价。
-                crate::handoff_fork_schedule::schedule_after_terminal(
-                    &fork_service,
-                    &notice.session_id,
-                );
-                if let Ok(mut registry) = router_service.registry() {
-                    registry.route_turn_terminal(notice);
-                }
-            })));
-        }
         // v4.5 P2-1b：会话工具面宿主束——原 daemon 装配期的 5 个进程级
         // `install_*_host`（subagent/task/goal/gitx/todo）全局槽全部删除，
-        // 由本处一次性注入 registry；`spawn_session_inprocess` 在注册期把
-        // 宿主交给工具实例。未注入即无法 spawn（fail-closed）。
+        // 由本处一次性装配进 RootDirectory；`spawn_session_inprocess` 在
+        // 注册期把宿主交给工具实例。未注入即无法 spawn（fail-closed）。
         let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
-        if let Ok(mut registry) = service.registry() {
-            registry.set_tool_hosts(Arc::clone(&tool_hosts));
-        }
+        // v4.10 P5-3：显式信任目录库（旧进程级 static 全局已删；持久 scope
+        // 批准经 store.trust 落盘，快照随 ToolPolicySnapshot 下传）。
+        let trusted_folders =
+            Arc::new(qaqh_workspace::TrustedFolderStore::load_default());
+        let directory = Arc::new(RootDirectory::new(
+            Arc::clone(&owners),
+            Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+            trusted_folders,
+            tool_hosts.clone(),
+        ));
+        let _ = service.roots.set(Arc::clone(&directory));
         // daemon 进程的工具注册表（供 `skills.list_tools` 等查询；worker 各自
         // 独立 init_tools，本进程只提供注册表快照，不参与工具执行）。
         // 不带会话工具注册器：spawn_subagent 等属于会话工具面，不在 daemon
@@ -186,18 +194,13 @@ impl QaqhService {
     /// Test/ops hook: override the subagent tree depth limit.
     #[doc(hidden)]
     pub fn set_max_depth(&self, max_depth: usize) {
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_max_depth(max_depth);
+        self.roots().set_max_depth(max_depth);
     }
 
     /// Test/ops hook: override the inter-agent message safety-valve limits.
     #[doc(hidden)]
     pub fn set_message_quota_limits(&self, in_flight_per_pair: u64, outbound_per_sender: u64) {
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.roots()
             .set_message_quota_limits(in_flight_per_pair, outbound_per_sender);
     }
 
@@ -219,10 +222,9 @@ impl QaqhService {
     ) -> QaqhResult<()> {
         // 保留 QaqhError 原型:daemon 要按 `CommandRejection` 出稳定码,在这里
         // `to_string` 掉变体等于把「先停止再撤」和「历史已变」压成同一条文案。
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send_ringing(session_id, env)
+        // v4.10 P5-3：命令经目标树 RootActor 消息通道（冻结 RootMsg::SendRinging），
+        // 跨树 0 共享互斥锁。
+        self.roots().send_ringing(session_id, env)
     }
 
     /// 关闭会话（Ringing `SessionClose` 命令语义，契约 §2）：
@@ -237,7 +239,8 @@ impl QaqhService {
             .session_meta(session_id)
             .is_some_and(|meta| meta.ephemeral)
         {
-            for loop_ in self.registry()?.loops_for_tree(session_id) {
+            let loops = self.roots().loops_for_tree(session_id)?;
+            for loop_ in loops {
                 loop_.abandon();
             }
             let service = self.clone();
@@ -255,17 +258,18 @@ impl QaqhService {
             let tree = self
                 .owners
                 .db()
-                .read_blocking(move |conn| qaqh_session::db::store::session_tree(conn, &owned))
+                .read_blocking(move |conn| qaqh_session::db::sessions::session_tree(conn, &owned))
                 .map_err(|error| error.to_string())?;
-            {
-                let registry = self.registry()?;
-                for id in &tree {
-                    if let Err(error) = registry.exec_sessions().shutdown_session(id) {
-                        log::warn!("session close {id}: exec shutdown unconfirmed: {error}");
-                    }
+            for id in &tree {
+                if let Err(error) = self
+                    .roots()
+                    .exec_sessions()
+                    .shutdown_session(id)
+                {
+                    log::warn!("session close {id}: exec shutdown unconfirmed: {error}");
                 }
             }
-            self.registry()?.close(session_id);
+            self.roots().close_tree_of(session_id)?;
         }
         // 阶段 3b：SessionStateChanged{Closed} 的 v1 广播已删（A1：wire 零消费方）。
         self.release_session_process_state(session_id);
@@ -290,10 +294,9 @@ impl QaqhService {
         if idle_secs == 0 {
             return Vec::new();
         }
-        let Ok(mut registry) = self.registry() else {
-            return Vec::new();
-        };
-        let unloaded = registry.unload_idle_sessions(idle_secs);
+        // v4.10 P5-3：逐树访客卸载（树锁内读活 loop idle 状态并 close），
+        // 回来的 seed 由本层做进程态清理。
+        let unloaded = self.roots().unload_idle_sessions(idle_secs);
         // 阶段 3b：Closed 广播已删（A1）。
         for session_id in &unloaded {
             self.release_session_process_state(session_id);
@@ -308,29 +311,22 @@ impl QaqhService {
     /// ADR-0015：goal 周期扫描（daemon 周期任务调用）。Active goal 跨 idle
     /// 卸载/重启存活；忙会话跳过，终态钩子负责其续跑。
     pub fn sweep_active_goals(&self) -> Vec<String> {
-        let Ok(mut registry) = self.registry() else {
-            return Vec::new();
-        };
-        registry.sweep_active_goals()
+        self.roots().sweep_active_goals()
     }
 
     /// ADR-0016 切片 3：handoff fork 兜底扫描（daemon 周期任务调用）。封箱
     /// 超窗且链头未前进的链立即补 fork；幂等由 fork 的建行闸保证。
     pub fn sweep_handoff_forks(&self) -> Vec<String> {
-        let Ok(mut registry) = self.registry() else {
-            return Vec::new();
-        };
-        registry.sweep_handoff_forks()
+        self.roots().sweep_handoff_forks()
     }
 
     fn refresh_memory_components(&self) {
         let monitor = qaqh_memwatch::global();
         let mut component_count = 0usize;
-        if let Ok(registry) = self.registry.lock() {
-            for component in registry.memory_components() {
-                component_count += 1;
-                monitor.update_component(component);
-            }
+        // v4.10 P5-3：agent_registry 各 gauge 由目录逐树聚合（树锁内纯内存）。
+        for component in self.roots().memory_components() {
+            component_count += 1;
+            monitor.update_component(component);
         }
         let mcp_connections = qaqh_mcp::manager_slot().connections();
         let mcp_name_bytes = mcp_connections
@@ -386,7 +382,7 @@ impl QaqhService {
         self.close_session(session_id, causation_id)?;
         let _ = self.write_meta(
             session_id,
-            qaqh_ringing_contract::fact::SessionMetadataPatch {
+            crate::session_meta::SessionMetadataPatch {
                 archived: Some(true),
                 ..Default::default()
             },
@@ -396,9 +392,7 @@ impl QaqhService {
 
     /// Load the existing business session. Client selection is client-owned.
     pub fn resume_session(&self, session_id: &str) -> Result<(), String> {
-        self.registry()?
-            .get_or_spawn(session_id)
-            .map_err(|error| error.to_string())
+        self.roots().ensure_loaded(session_id)
     }
 
     /// Rename a session through its authoritative metadata writer.
@@ -410,7 +404,7 @@ impl QaqhService {
         self.write_title(
             session_id,
             title,
-            qaqh_ringing_contract::fact::TitleSource::User,
+            crate::session_meta::TitleSource::User,
         )
     }
 
@@ -419,57 +413,65 @@ impl QaqhService {
     pub fn unarchive_session(&self, session_id: &str) -> Result<(), String> {
         let _ = self.write_meta(
             session_id,
-            qaqh_ringing_contract::fact::SessionMetadataPatch {
+            crate::session_meta::SessionMetadataPatch {
                 archived: Some(false),
                 ..Default::default()
             },
         );
-        self.registry()?
-            .get_or_spawn(session_id)
-            .map_err(|error| error.to_string())
+        self.roots().ensure_loaded(session_id)
     }
 
     /// Cancel and await actual turn tasks before deleting their business rows.
     pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
-        let loops = {
-            let registry = self.registry()?;
-            let loops = registry.loops_for_tree(session_id);
-            for loop_ in &loops {
-                loop_.abandon();
-            }
-            loops
-        };
+        // v4.10 P5-3：树锁内取回树内 loop 句柄并 abandon（锁即刻释放），
+        // shutdown await 与 DB 收口都不再持任何跨树共享锁。
+        let loops = self.roots().loops_for_tree(session_id)?;
+        for loop_ in &loops {
+            loop_.abandon();
+        }
         for loop_ in loops {
             loop_.shutdown().await;
         }
         let service = self.clone();
         let root = session_id.to_string();
         tokio::task::spawn_blocking(move || {
-            // Keep command admission serialized until the rows are gone.
-            let mut registry = service.registry()?;
-            registry.close(&root);
-            let owned = root.clone();
-            let tree = service
-                .owners
-                .db()
-                .read_blocking(move |conn| qaqh_session::db::store::session_tree(conn, &owned))
-                .map_err(|error| error.to_string())?;
-            for id in &tree {
-                registry.exec_sessions().shutdown_session(id)?;
-                // 屏障语义不变:行删掉之前必须把该会话泵里排到的写全部落库+emit。
-                // `flush` 改 async(P1-2/L-03),而这里整段本就跑在 spawn_blocking
-                // 闭包里并持着 registry 的 std MutexGuard——不能跨 await,故用
-                // 项目唯一的同步→异步桥 `async_rt::block_on_host`,阻塞池线程上
-                // 驱动宿主 runtime 是合法的(P1-1 已用常驻用例钉死这一事实)。
-                qaqh_workspace::async_rt::block_on_host(service.owners.get_or_create(id).flush())
-                    .map_err(|error| error.to_string())?;
-            }
-            let ids = service
-                .owners
-                .delete_session_tree(&root)
-                .map_err(|error| error.to_string())?;
-            registry.forget_sessions(&ids);
-            for id in ids {
+            // Keep command admission serialized for THIS tree until the rows
+            // are gone（树锁内收口；别的树不受影响——跨树 0 共享互斥锁）。
+            let deleted_ids = service
+                .roots()
+                .with_tree(&root, |registry| {
+                    registry.close(&root);
+                    let owned = root.clone();
+                    let tree = service
+                        .owners
+                        .db()
+                        .read_blocking(move |conn| {
+                            qaqh_session::db::sessions::session_tree(conn, &owned)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    for id in &tree {
+                        registry
+                            .exec_sessions()
+                            .shutdown_session(id)
+                            .map_err(|error| error.to_string())?;
+                        // 屏障语义不变:行删掉之前必须把该会话泵里排到的写全部落库+emit。
+                        // `flush` 改 async(P1-2/L-03),而这里整段本就跑在 spawn_blocking
+                        // 闭包里并持着该树的串行化锁——不能跨 await,故用
+                        // 项目唯一的同步→异步桥 `async_rt::block_on_host`,阻塞池线程上
+                        // 驱动宿主 runtime 是合法的(P1-1 已用常驻用例钉死这一事实)。
+                        qaqh_workspace::async_rt::block_on_host(
+                            service.owners.get_or_create(id).flush(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                    }
+                    let ids = service
+                        .owners
+                        .delete_session_tree(&root)
+                        .map_err(|error| error.to_string())?;
+                    registry.forget_sessions(&ids);
+                    Ok::<Vec<String>, String>(ids)
+                })??;
+            for id in deleted_ids {
                 service.owners.delete_session_resources(&id)?;
                 service.release_session_process_state(&id);
             }
@@ -532,11 +534,10 @@ impl QaqhService {
     }
 
     pub fn shutdown(&self) {
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .shutdown_all();
-        // ADR-0028 D5：daemon 关停前收干净用户 shell；注册表独立，不经过 registry 锁。
+        // v4.10 P5-3：逐树 UnloadSessionTree（回执确认树已收干净）→ shutting_down
+        // 收尾 → exec 关停 + owner checkpoint（目录层顺序收口）。
+        self.roots().shutdown_all();
+        // ADR-0028 D5：daemon 关停前收干净用户 shell；注册表独立，不经过树锁。
         let shells = self.shutdown_shells();
         if shells > 0 {
             log::info!("[runtime] shutdown stopped {shells} user shell(s)");
@@ -548,18 +549,15 @@ impl QaqhService {
     /// interaction waiting for its lease owner. Used by lifecycle takeover so
     /// an updater cannot race a newly-started turn.
     pub fn has_active_work(&self) -> bool {
-        self.activity_snapshot().0
+        self.roots().has_active_work()
     }
 
     /// 只读活动快照（/activity 观测端点，冻结事故 P0）：逐会话活动状态 +
-    /// 是否有活跃工作。单次加锁保证 flag 与列表一致；僵尸会话（如
-    /// 2026-09-02 的 running 冻结）可直接从外部探测，不再依赖人肉轮询。
-    pub fn activity_snapshot(&self) -> (bool, Vec<qaqh_ringing_contract::SessionActivity>) {
-        let activities = self
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .activities();
+    /// 是否有活跃工作。读面是各树活动快照的聚合（纯内存 loop 句柄读，亚毫秒，
+    /// 无 Actor 消息往返）；僵尸会话（如 2026-09-02 的 running 冻结）可直接
+    /// 从外部探测，不再依赖人肉轮询。
+    pub fn activity_snapshot(&self) -> (bool, Vec<crate::ringing::views::SessionActivity>) {
+        let activities = self.roots().activities();
         let has_active_work = activities.iter().any(|activity| {
             matches!(
                 activity.state,
@@ -573,18 +571,17 @@ impl QaqhService {
     pub(crate) fn write_meta(
         &self,
         session_id: &str,
-        patch: qaqh_ringing_contract::fact::SessionMetadataPatch,
+        patch: crate::session_meta::SessionMetadataPatch,
     ) -> Result<(), String> {
         crate::session_meta::patch(&self.owners, session_id, patch)
     }
 
     /// v4.9：首回合一旦发出，工具面与工具模式立即冻结（内存已冻结 OR 库内已有回合），
     /// 此后所有修改工具模式/自定义工具列表的 RPC 一律 Fail-Closed 拒绝且不改 SQLite。
+    /// v4.10 P5-3：冻结位从目标树活动快照的 loop 句柄读（spec §2：与
+    /// `SessionLoop::is_tool_surface_frozen` 同源，纯内存亚毫秒，非树不互堵）。
     pub(crate) fn ensure_tool_surface_mutable(&self, session_id: &str) -> Result<(), String> {
-        let frozen_in_loop = self
-            .registry()
-            .ok()
-            .is_some_and(|reg| reg.is_tool_surface_frozen(session_id));
+        let frozen_in_loop = self.roots().is_tool_surface_frozen(session_id);
         let has_turns = self
             .session_meta(session_id)
             .is_some_and(|meta| meta.turn_count > 0);
@@ -608,10 +605,14 @@ impl QaqhService {
         {
             return Err("custom tool mode requires at least one tool in custom_tools".into());
         }
-        let mut patch = qaqh_ringing_contract::fact::SessionMetadataPatch::default();
+        let mut patch = crate::session_meta::SessionMetadataPatch::default();
         patch.tool_mode = Some(mode.to_string());
         self.write_meta(session_id, patch)?;
-        self.send_ringing_cmd(session_id.to_string(), RingingCommand::AgentReloadConfig)?;
+        // v4.10 P5-3：reload 走目标树 RootActor（冻结 RootMsg::ReloadConfig）——
+        // provider 与工具环境双换血在该树 Actor 内串行完成。
+        self.roots()
+            .reload_config(session_id)
+            .map_err(QaqhError::message)?;
         Ok(())
     }
 
@@ -620,7 +621,7 @@ impl QaqhService {
         &self,
         session_id: &str,
         title: &str,
-        source: qaqh_ringing_contract::fact::TitleSource,
+        source: crate::session_meta::TitleSource,
     ) -> Result<(), String> {
         crate::session_meta::set_title(&self.owners, session_id, title, source)
     }
@@ -628,12 +629,6 @@ impl QaqhService {
     /// Session metadata read from the business row.
     pub(crate) fn session_meta(&self, session_id: &str) -> Option<qaqh_types::SessionMeta> {
         crate::session_meta::read(&self.owners, session_id)
-    }
-
-    pub(crate) fn registry(&self) -> Result<std::sync::MutexGuard<'_, AgentRegistry>, String> {
-        self.registry
-            .lock()
-            .map_err(|e| format!("registry lock: {e}"))
     }
 
     // ── 用户 shell 面（ADR-0028 切片 3）：owner 由 daemon 从鉴权身份/lease 反查 ──
@@ -742,14 +737,16 @@ impl QaqhService {
         &self,
         id: &qaqh_types::ExecSessionId,
     ) -> Result<Option<String>, String> {
-        if let Some(owner_session_id) = self.registry()?.exec_sessions().owner_session_id(id) {
+        if let Some(owner_session_id) =
+            self.roots().exec_sessions().owner_session_id(id)
+        {
             return Ok(Some(owner_session_id));
         }
         let id = id.as_str().to_string();
         self.owners
             .db()
             .read_blocking(move |conn| {
-                qaqh_session::db::store::exec_session_by_id(conn, &id)
+                qaqh_session::db::exec_sessions::exec_session_by_id(conn, &id)
                     .map(|row| row.map(|row| row.session_id))
             })
             .map_err(|error| error.to_string())
@@ -759,9 +756,11 @@ impl QaqhService {
         &self,
         owner_session_id: &str,
         id: &qaqh_types::ExecSessionId,
-        reason: qaqh_ringing_contract::state::ExecStopReason,
+        reason: qaqh_core_vocab::ExecStopReason,
     ) -> Result<&'static str, String> {
-        let manager = self.registry()?.exec_sessions();
+        let manager = Arc::clone(self.roots().exec_sessions());
+        // v4.10 P5-4:执行会话停止原因即 vocab 封闭枚举（原契约枚举入参随契约
+        // 清零拆除;v3 桥 interrupt/terminate 两命令同为用户显式停止 → UserStop）。
         let result = manager.stop(owner_session_id, id, reason);
         if result != qaqh_agent_runtime::ExecSessionStopResult::NotFound {
             return Ok(match result {
@@ -775,7 +774,7 @@ impl QaqhService {
             .owners
             .db()
             .read_blocking(move |conn| {
-                qaqh_session::db::store::exec_session_by_id(conn, &id).map(|row| row.is_some())
+                qaqh_session::db::exec_sessions::exec_session_by_id(conn, &id).map(|row| row.is_some())
             })
             .map_err(|error| error.to_string())?;
         Ok(if persisted {
@@ -825,18 +824,14 @@ impl QaqhService {
         }
     }
 
-    /// v4.4 `P1-0b`：`registry` 锁内**只**取一次内存运行态快照，出本方法即放锁
-    /// （快照本体见 [`AgentRegistry::run_state_snapshot`]）。
-    ///
-    /// 读侧（`session.list` / `session.meta`）一律先拿快照、再碰 SQLite——
-    /// 这是 L-01.2 复合停摆的止血点：`registry` 是中央 std Mutex，持锁跨
-    /// `read_blocking`（`busy_timeout=5s`）或 `write_blocking`（单写者线程
-    /// `rx.recv()` + `synchronous=FULL` fsync）会把慢 IO 放大成全控制面冻结。
+    /// v4.4 `P1-0b`：运行态**值类型**快照。v4.10 P5-3 后读面是各树活动快照的
+    /// 聚合（零 IO 零消息往返），读侧（`session.list` / `session.meta`）先拿
+    /// 快照、再碰 SQLite——L-01.2 复合停摆的止血点跨切片保持：任何树内的
+    /// 慢 IO 都钉不住别的树的观测面。
     pub(crate) fn run_state_snapshot(
         &self,
     ) -> QaqhResult<std::collections::HashMap<String, ActivityState>> {
-        let registry = self.registry().map_err(QaqhError::message)?;
-        Ok(registry.run_state_snapshot())
+        Ok(self.roots().run_state_snapshot())
     }
 
     /// `session.list` 的条目（前端契约 **G2**）。
@@ -862,7 +857,7 @@ impl QaqhService {
             .owners
             .db()
             .read_blocking(|conn| {
-                qaqh_session::db::store::list_sessions(conn, include_archived, 256)
+                qaqh_session::db::sessions::list_sessions(conn, include_archived, 256)
             })
             .map_err(QaqhError::message)?;
         let mut workspace_ids = self
@@ -882,7 +877,10 @@ impl QaqhService {
                 cwd: row.cwd,
                 model: row.model.unwrap_or_default(),
                 tool_mode: row.tool_mode.unwrap_or_default(),
-                model_selection: row.model_selection,
+                // v4.10 P5-1:业务行改存 vocab ModelSelection,线缆形状逐字段投影。
+                model_selection: row
+                    .model_selection
+                    .map(crate::session_meta::model_selection_to_types),
                 settings_revision: row.settings_revision,
                 turn_count: row.turn_count.max(0) as usize,
                 archived: row.archived,
@@ -932,13 +930,9 @@ impl QaqhService {
     fn notify_config_changed(&self) {
         // 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载
         // 走 AgentReloadConfig 广播(改配置要作用到活跃 worker,含子代理)。
-        let failed = match self.registry() {
-            Ok(mut registry) => registry.broadcast_ringing(&RingingCommand::AgentReloadConfig),
-            Err(error) => {
-                log::warn!("[config] registry unavailable for reload broadcast: {error}");
-                return;
-            }
-        };
+        let failed = self
+            .roots()
+            .broadcast_ringing(&RingingCommand::AgentReloadConfig);
         if !failed.is_empty() {
             log::warn!(
                 "[config] reload broadcast failed for: {}",

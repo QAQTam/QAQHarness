@@ -216,7 +216,7 @@ impl ShellRegistry {
 
         let session = qaqh_pty::spawn_pty(&spec).map_err(|error| error.to_string())?;
         let (io, control) = session.into_parts();
-        let id = format!("shell_{}", qaqh_ringing_contract::ulid::generate_ulid());
+        let id = format!("shell_{}", crate::generate_ulid());
         let pid = control.pid;
         let (frames, _) = broadcast::channel(SHELL_VIEWER_CAPACITY);
         let (stopped, _) = watch::channel(None);

@@ -1,9 +1,10 @@
 //! RingingV2 的唯一业务命令目录。
 
-use qaqh_ringing_contract::commands::{
-    AskAnswer, ImageBlock, InterAgentEnvelope, SubagentTerminalNotification, WidgetContext,
+use crate::command_values::{
+    AskAnswer, GoalStatus, ImageBlock, InputPurpose, InterAgentEnvelope, PermissionGrantScope,
+    SubagentTerminalNotification, WidgetContext,
 };
-use qaqh_ringing_contract::fact::{ContentRef, InputPurpose};
+use qaqh_types::execution_contract::SessionContentRef as ContentRef;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
@@ -319,7 +320,7 @@ pub enum RingingCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         objective: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        status: Option<qaqh_ringing_contract::state::GoalStatus>,
+        status: Option<GoalStatus>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token_budget: Option<Option<u64>>,
     },
@@ -343,7 +344,7 @@ pub enum RingingCommand {
         #[serde(default)]
         trust_folder: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scope: Option<qaqh_ringing_contract::fact::PermissionGrantScope>,
+        scope: Option<PermissionGrantScope>,
     },
     /// 执行会话统一控制(spec §6.2):interrupt 是中断请求;target 必须是
     /// `CommandTarget::ExecSession`。accepted 仅代表受理;最终事实由
@@ -465,8 +466,7 @@ impl RingingCommand {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConversationSendMessage, RingingCommand};
-    use qaqh_ringing_contract::fact::InputPurpose;
+    use super::{ConversationSendMessage, InputPurpose, RingingCommand};
 
     #[test]
     fn conversation_send_message_is_a_flat_ringing_command() {

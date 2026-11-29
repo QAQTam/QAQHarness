@@ -428,7 +428,7 @@ fn read_error(
 }
 
 #[cfg(test)]
-pub(crate) fn exec_read(args: &Value) -> crate::ToolResult {
+pub(crate) fn exec_read(args: &Value) -> crate::support::test_wire::TestToolResult {
     exec_read_with(&crate::FileRuntime::default(), args)
 }
 
@@ -436,54 +436,32 @@ pub(crate) fn exec_read(args: &Value) -> crate::ToolResult {
 /// 跨调用共享账本的变体：行号修正/防漂移用例用一个 FileRuntime 串起
 /// read → record_edit → read 全链（P0-2：账本实例化，无进程级全局可依赖）。
 #[cfg(test)]
-pub(crate) fn exec_read_with(files: &crate::FileRuntime, args: &Value) -> crate::ToolResult {
+pub(crate) fn exec_read_with(files: &crate::FileRuntime, args: &Value) -> crate::support::test_wire::TestToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(".", "read-compat", std::time::Duration::from_secs(60));
     // v4.9 P4-4：decode 失败也必须落到错误信封（v1 兼容入口不得 panic——
     // stringified 行号的拒绝用例断言 model_text 含 "expected u64"）。
     let typed: ReadArgs = match serde_json::from_value(args.clone()) {
         Ok(typed) => typed,
         Err(error) => {
-            return crate::ToolResult::error_with(
-                "invalid_arguments",
-                error.to_string(),
-                false,
-                None,
-            );
+            return crate::support::test_wire::TestToolResult {
+                payload: crate::ToolOutputPayload::error_with(
+                    "invalid_arguments",
+                    error.to_string(),
+                    false,
+                    None,
+                ),
+                output: serde_json::Value::Null,
+                details: serde_json::Value::Null,
+            };
         }
     };
     let files = files.clone();
-    let args_for_display = args.clone();
-    crate::support::test_wire::wire_of_with_display(
+    crate::support::test_wire::wire_of_with_diff(
         || ReadTool { files }.execute(&ctx, typed),
         |out| out.body.clone(),
-        |out| {
-            // 展示面 summary 是 range 元数据（`{path} · L2-L3`），不是正文首行；
-            // 行号以解码前的原始 args 为准（数字形状），与正文解耦。
-            let path = args_for_display
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let start = args_for_display
-                .get("start_line")
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            let summary = match args_for_display.get("end_line").and_then(Value::as_u64) {
-                Some(end) => format!("{path} · L{start}-L{end}"),
-                None => format!("{path} · L{start}+"),
-            };
-            let _ = out;
-            Some(qaqh_types::ToolResultDisplay {
-                summary: Some(summary),
-                diff: None,
-                files: Vec::new(),
-                lines_added: None,
-                lines_removed: None,
-                header: None,
-                body: None,
-                outcome: None,
-            })
-        },
+        // 展示面 summary 是 range 元数据（`{path} · L2-L3`），不进模型投影正文；
+        // read 无行差概念，diff 恒 None。
+        |_| None,
     )
 }
 
@@ -530,7 +508,7 @@ mod tests {
         }));
 
         assert!(!result.is_success());
-        assert_eq!(result.error.as_ref().unwrap().code, "is_directory");
+        assert_eq!(result.payload.error.as_ref().unwrap().code, "is_directory");
     }
 
     #[test]
@@ -550,10 +528,10 @@ mod tests {
             result.model_text()
         );
         assert_eq!(result.model_text(), "L2: two\nL3: three");
-        assert_eq!(result.data["files"][0]["start_line"], 2);
-        assert_eq!(result.data["files"][0]["end_line"], 3);
+        assert_eq!(result.output["files"][0]["start_line"], 2);
+        assert_eq!(result.output["files"][0]["end_line"], 3);
         // 防呆闭环：响应必须带 hash（LF 视图 content_hash），供 write 的 expected_hash 与账本自动防漂移校验
-        let hash = result.data["files"][0]["hash"]
+        let hash = result.output["files"][0]["hash"]
             .as_str()
             .expect("read must return hash");
         assert_eq!(hash, crate::file_shared::content_hash("one\ntwo\nthree\n"));
@@ -579,11 +557,11 @@ mod tests {
         );
         assert!(text.contains("L2: tail"), "{text}");
         assert_eq!(
-            result.data["files"][0]["truncated"],
+            result.output["files"][0]["truncated"],
             serde_json::json!(true)
         );
         // 截断后 body 仍计入 hash 的原文内容不变（hash 基于完整 LF 内容）。
-        let hash = result.data["files"][0]["hash"].as_str().unwrap();
+        let hash = result.output["files"][0]["hash"].as_str().unwrap();
         assert_eq!(
             hash,
             crate::file_shared::content_hash(&format!("{long_line}\ntail\n"))
@@ -608,7 +586,7 @@ fn zero_line_is_tolerated_as_one() {
         result.model_text()
     );
     assert_eq!(result.model_text(), "L1: one");
-    assert_eq!(result.data["files"][0]["start_line"], 1);
+    assert_eq!(result.output["files"][0]["start_line"], 1);
 }
 
 #[test]
@@ -628,7 +606,7 @@ fn out_of_range_end_truncates_instead_of_rejecting() {
         result.model_text()
     );
     assert_eq!(result.model_text(), "L2: two\nL3: three\nL4: four");
-    let meta = &result.data["files"][0];
+    let meta = &result.output["files"][0];
     assert_eq!(meta["end_line"], 4);
     assert_eq!(meta["total_lines"], 4);
     assert!(!meta["truncated"].as_bool().unwrap());
@@ -639,15 +617,15 @@ fn out_of_range_start_still_rejects() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("x.txt"), "one\ntwo\n").unwrap();
 
-    // start 越界 = 行号概念失效：仍硬拒绝（data 带 total_lines 可立即重试）。
+    // start 越界 = 行号概念失效：仍硬拒绝（错误 details 带 total_lines 可立即重试）。
     let result = exec_read(&serde_json::json!({
         "path": dir.path().join("x.txt").to_string_lossy(),
         "start_line": 10,
     }));
     assert!(!result.is_success());
-    assert_eq!(result.error.as_ref().unwrap().code, "line_out_of_range");
-    assert_eq!(result.data["total_lines"], 2);
-    assert!(result.data["hash"].as_str().is_some());
+    assert_eq!(result.payload.error.as_ref().unwrap().code, "line_out_of_range");
+    assert_eq!(result.details["total_lines"], 2);
+    assert!(result.details["hash"].as_str().is_some());
 }
 
 #[test]
@@ -737,7 +715,7 @@ fn ledger_corrects_stale_line_numbers_after_edit() {
         r2.model_text()
     );
     assert_eq!(r2.model_text(), "L5: three");
-    let meta = &r2.data["files"][0];
+    let meta = &r2.output["files"][0];
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["original_lines"], serde_json::json!([3, 3]));
     assert_eq!(meta["line_offset"], serde_json::json!(2));
@@ -761,7 +739,7 @@ fn external_modification_is_not_corrected() {
         "end_line": 3,
     }));
     assert!(r2.is_success());
-    let meta = &r2.data["files"][0];
+    let meta = &r2.output["files"][0];
     assert!(
         meta.get("corrected").is_none(),
         "external change must not be corrected"
@@ -793,7 +771,7 @@ fn write_clears_shift_chain() {
     );
     assert!(r2.is_success());
     assert_eq!(r2.model_text(), "L3: c");
-    let meta = &r2.data["files"][0];
+    let meta = &r2.output["files"][0];
     assert!(
         meta.get("corrected").is_none(),
         "write semantics must clear the shift chain"
@@ -831,7 +809,7 @@ fn end_to_end_edit_then_stale_read_is_corrected() {
     }));
     assert!(r2.is_success(), "stale read: {}", r2.model_text());
     assert_eq!(r2.model_text(), "L7: e");
-    let meta = &r2.data["files"][0];
+    let meta = &r2.output["files"][0];
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["original_lines"], serde_json::json!([5, 5]));
     assert_eq!(meta["line_offset"], serde_json::json!(2));
@@ -866,33 +844,9 @@ fn multi_line_edit_records_shifts_for_later_reads() {
     }));
     assert!(r2.is_success(), "{}", r2.model_text());
     assert_eq!(r2.model_text(), "L5: d");
-    let meta = &r2.data["files"][0];
+    let meta = &r2.output["files"][0];
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["line_offset"], serde_json::json!(1));
-}
-
-#[test]
-fn read_display_summary_is_range_metadata_not_body_first_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.rs");
-    std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
-    let path = path.to_string_lossy().to_string();
-    let result = exec_read(&serde_json::json!({
-        "path": path,
-        "start_line": 2,
-        "end_line": 3,
-    }));
-    assert!(result.is_success(), "{}", result.model_text());
-    let summary = result
-        .display()
-        .and_then(|display| display.summary.as_deref())
-        .expect("read display summary");
-    assert_eq!(summary, format!("{path} · L2-L3"));
-    assert_ne!(
-        summary,
-        result.model_text().lines().next().unwrap_or_default(),
-        "read summary must not duplicate the body's first line"
-    );
 }
 
 #[test]
@@ -904,7 +858,7 @@ fn read_normalizes_mixed_endings_consistently() {
     assert!(r.is_success(), "{}", r.model_text());
     assert_eq!(r.model_text(), "L1: a\nL2: b\nL3: c");
     // 与账本/写侧同一 LF 视图 hash（write 的 STALE_FILE 不再误报）。
-    let hash = r.data["files"][0]["hash"].as_str().unwrap();
+    let hash = r.output["files"][0]["hash"].as_str().unwrap();
     assert_eq!(hash, crate::file_shared::content_hash("a\nb\nc\n"));
 }
 

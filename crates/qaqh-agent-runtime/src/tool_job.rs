@@ -9,11 +9,8 @@
 //! about whether anything started.
 
 use qaqh_process_tools::exec_session::ExecSessionManager;
-use qaqh_ringing_contract::fact::{
-    ToolCallOutcome, ToolCancellationReason, ToolError, ToolInterruptionReason, ToolMetrics,
-};
-use qaqh_ringing_contract::state::{CodeDelta, PermissionRequestDetails, ToolEffectInfo};
-use qaqh_session::owner::{ToolLifecycle, ToolRun, ToolSettlement};
+use qaqh_ringing_v3::PermissionRequestView;
+use qaqh_session::owner::ToolLifecycle;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -22,6 +19,7 @@ use std::{
 };
 
 use crate::tool_exec_host::{OwnerExecPublisher, SessionExecHost};
+use crate::tool_settlement::failed_settlement;
 use crate::tool_surface::FrozenSurfaceState;
 
 /// Everything the authorized effect pinned before dispatch.
@@ -142,18 +140,23 @@ pub struct WorkspaceToolPort {
     pub(crate) session_id: String,
     pub(crate) manager: Arc<Mutex<qaqh_workspace::ToolManager>>,
     pub(crate) policy: RwLock<ToolPolicySnapshot>,
-    approvals: Mutex<HashMap<String, ToolApprovalGrant>>,
-    session_approvals: Mutex<SessionApprovalStore>,
-    lifecycle: ToolLifecycle,
-    exec_sessions: Arc<ExecSessionManager>,
+    pub(crate) approvals: Mutex<HashMap<String, ToolApprovalGrant>>,
+    pub(crate) session_approvals: Mutex<SessionApprovalStore>,
+    pub(crate) lifecycle: ToolLifecycle,
+    pub(crate) exec_sessions: Arc<ExecSessionManager>,
     /// ADR-0035 模型消费面泄洪闸（会话级账本，exec 会话终结即释放）。
-    spill: Arc<crate::spill_gate::ExecSpillGate>,
+    pub(crate) spill: Arc<crate::spill_gate::ExecSpillGate>,
     /// v4.9：权威 Native 注册表（装配期注入一次）。
     pub(crate) registry: std::sync::OnceLock<Arc<qaqh_tool_core::v2::NativeToolRegistry>>,
     /// v4.9：首回合冻结面（首次消费即冻结，此后只读）。
     pub(crate) frozen: std::sync::OnceLock<Arc<FrozenSurfaceState>>,
     /// v4.9：最近一次勾选修改被冻结面拒绝的原因。
     pub(crate) surface_refusal: Mutex<Option<String>>,
+    /// v4.10 P5-3：显式信任目录库（持久 scope 批准的落盘点）。装配期注入一次
+    /// （`set_trusted_store`）；`None` = 裸装配（无宿主）——持久信任写入降级
+    /// 为 no-op（会话内 trust 保留）。
+    pub(crate) trusted_store:
+        std::sync::OnceLock<Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>>,
 }
 
 impl WorkspaceToolPort {
@@ -176,7 +179,14 @@ impl WorkspaceToolPort {
             registry: std::sync::OnceLock::new(),
             frozen: std::sync::OnceLock::new(),
             surface_refusal: Mutex::new(None),
+            trusted_store: std::sync::OnceLock::new(),
         }
+    }
+
+    /// v4.10 P5-3：装配期注入显式信任目录库（QaqhService 持有实例）。
+    /// 只许注入一次；重复注入以首次为准（幂等装配语义）。
+    pub fn set_trusted_store(&self, store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>) {
+        let _ = self.trusted_store.set(store);
     }
 
     /// Update the active policy snapshot. Any subsequent dispatch re-evaluates
@@ -279,7 +289,7 @@ impl WorkspaceToolPort {
     /// category / escalation tier of `details` and `args`.
     pub fn grant_session_approval(
         &self,
-        details: &PermissionRequestDetails,
+        details: &PermissionRequestView,
         args: &serde_json::Value,
     ) {
         let mut store = self
@@ -307,7 +317,7 @@ impl WorkspaceToolPort {
         }
     }
 
-    fn is_session_approved(&self, challenge: &qaqh_workspace::PermissionChallenge) -> bool {
+    pub(crate) fn is_session_approved(&self, challenge: &qaqh_workspace::PermissionChallenge) -> bool {
         let reason = challenge.reason();
         if reason.starts_with("Daemon self-configuration")
             || reason.starts_with("Writing a skill file")
@@ -344,16 +354,16 @@ impl WorkspaceToolPort {
 #[derive(Debug, Clone)]
 pub enum ToolAdmission {
     Authorized,
-    ApprovalRequired { details: PermissionRequestDetails },
+    ApprovalRequired { details: PermissionRequestView },
     Denied(String),
 }
 
 /// Everything derived from one request before admission.
-struct PreparedCall {
-    context: qaqh_workspace::tool_api::ToolCallContext,
-    invocation: qaqh_workspace::ToolInvocation,
-    policy: ToolPolicySnapshot,
-    args_hash: String,
+pub(crate) struct PreparedCall {
+    pub(crate) context: qaqh_workspace::tool_api::ToolCallContext,
+    pub(crate) invocation: qaqh_workspace::ToolInvocation,
+    pub(crate) policy: ToolPolicySnapshot,
+    pub(crate) args_hash: String,
 }
 
 impl WorkspaceToolPort {
@@ -364,7 +374,7 @@ impl WorkspaceToolPort {
         &self,
         tool_name: &str,
         reason: &str,
-    ) -> Option<qaqh_ringing_contract::state::PermissionRequestDetails> {
+    ) -> Option<PermissionRequestView> {
         let manager = self
             .manager
             .lock()
@@ -377,7 +387,7 @@ impl WorkspaceToolPort {
                 "high"
             }
         };
-        Some(qaqh_ringing_contract::state::PermissionRequestDetails {
+        Some(PermissionRequestView {
             tool_name: tool_name.to_string(),
             action_summary: Some("lifecycle hook requires manual approval".into()),
             reason: reason.to_string(),
@@ -390,7 +400,7 @@ impl WorkspaceToolPort {
         })
     }
 
-    fn prepare(&self, request: &ToolRequest) -> Result<PreparedCall, ToolFailure> {
+    pub(crate) fn prepare(&self, request: &ToolRequest) -> Result<PreparedCall, ToolFailure> {
         if request.args.len() > 256 * 1024 {
             return Err(ToolFailure::NotStarted(
                 "tool arguments exceed limit".into(),
@@ -476,7 +486,7 @@ impl WorkspaceToolPort {
                     return ToolAdmission::Authorized;
                 }
                 ToolAdmission::ApprovalRequired {
-                    details: PermissionRequestDetails {
+                    details: PermissionRequestView {
                         tool_name: challenge.tool_name().to_string(),
                         action_summary: challenge.action_summary(),
                         reason: challenge.reason().to_string(),
@@ -509,282 +519,8 @@ impl WorkspaceToolPort {
 }
 
 impl WorkspaceToolPort {
-    pub async fn execute(
-        &self,
-        request: &ToolRequest,
-        cancel: qaqh_workspace::tool_api::CancellationToken,
-    ) -> Result<ToolExecOutput, ToolFailure> {
-        let args_json = String::from_utf8(request.args.clone()).ok();
-        if cancel.is_cancelled() {
-            self.lifecycle.settled(
-                &request.call_id,
-                &request.tool_name,
-                args_json.clone(),
-                cancelled_settlement("cancelled before dispatch"),
-            );
-            return Err(ToolFailure::NotStarted("cancelled before dispatch".into()));
-        }
-        let PreparedCall {
-            context,
-            invocation,
-            policy,
-            args_hash,
-        } = match self.prepare(request) {
-            Ok(prepared) => prepared,
-            Err(failure) => {
-                self.settle_failure(request, args_json.as_deref(), &failure);
-                return Err(failure);
-            }
-        };
-
-        let mut user_approved_challenge = false;
-        let authorized = match qaqh_workspace::admit_with_context(
-            invocation,
-            &context,
-            &policy.trusted_dirs,
-        ) {
-            qaqh_workspace::Admission::Authorized(call) => call,
-            qaqh_workspace::Admission::Denied(reason) => {
-                self.lifecycle.settled(
-                    &request.call_id,
-                    &request.tool_name,
-                    args_json.clone(),
-                    failed_settlement("permission_denied", &reason, None, None),
-                );
-                return Err(ToolFailure::Denied(reason));
-            }
-            qaqh_workspace::Admission::ApprovalRequired(challenge) => {
-                let single_grant = self
-                    .approvals
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&request.execution_id);
-                if let Some(grant) = single_grant {
-                    let normalized_ws =
-                        qaqh_workspace::resolve_target_path(policy.workspace_root.clone());
-                    let grant_ws = qaqh_workspace::resolve_target_path(grant.workspace_root);
-                    if grant.call_id != request.call_id
-                        || grant.execution_id != request.execution_id
-                        || grant.args_hash != args_hash
-                        || grant_ws != normalized_ws
-                    {
-                        let reason =
-                            "approval grant does not match execution identity, arguments, or workspace"
-                                .to_string();
-                        self.lifecycle.settled(
-                            &request.call_id,
-                            &request.tool_name,
-                            args_json.clone(),
-                            failed_settlement("permission_denied", &reason, None, None),
-                        );
-                        return Err(ToolFailure::Denied(reason));
-                    }
-                } else if !self.is_session_approved(&challenge) {
-                    let reason = format!(
-                        "permission approval required or revoked for {}",
-                        request.tool_name
-                    );
-                    self.lifecycle.settled(
-                        &request.call_id,
-                        &request.tool_name,
-                        args_json.clone(),
-                        failed_settlement("permission_denied", &reason, None, None),
-                    );
-                    return Err(ToolFailure::Denied(reason));
-                }
-                user_approved_challenge = true;
-                match challenge.approve(true) {
-                    Ok(call) => call,
-                    Err(err) => {
-                        let reason = format!("approval challenge rejected: {err:?}");
-                        self.lifecycle.settled(
-                            &request.call_id,
-                            &request.tool_name,
-                            args_json.clone(),
-                            failed_settlement("permission_denied", &reason, None, None),
-                        );
-                        return Err(ToolFailure::Denied(reason));
-                    }
-                }
-            }
-        };
-
-        if cancel.is_cancelled() {
-            self.lifecycle.settled(
-                &request.call_id,
-                &request.tool_name,
-                args_json.clone(),
-                cancelled_settlement("cancelled before handler start"),
-            );
-            return Err(ToolFailure::NotStarted(
-                "cancelled before handler start".into(),
-            ));
-        }
-
-        let mut context = context;
-        if user_approved_challenge && authorized.tool_name() == "exec_command" {
-            let escalated = authorized
-                .args()
-                .get("with_escalated_permissions")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-            if escalated {
-                context.sandbox_spec = qaqh_workspace::tool_api::SandboxSpec::disabled();
-            } else {
-                context.sandbox_spec.network =
-                    qaqh_workspace::tool_api::SandboxSpec::disabled().network;
-            }
-        }
-        context.cancellation = cancel;
-
-        // 进入实际执行:E09/E10 断点接通——直通 sender 注入 exec 处理器,
-        // 实时输出经 owner 泵转成 tool.output.delta;终态带结构化结果与 effects。
-        // P0-2：会话私有 manager 与 fold policy 显式携带，不再安装任何
-        // 线程态 ambient 视图（ToolExecutionScope/install 已退役）。
-        let run = self
-            .lifecycle
-            .started(&request.call_id, &request.tool_name, args_json);
-        // v4.9 P4-4：v2 唯一执行入口。None = 注册表未注入或工具不在册——
-        // Fail-Closed 按 NotStarted 收口（v1 catch_unwind 回落已随 v1 SDK 处决；
-        // 工具 panic 在调度器内被 tokio JoinError 捕获并收敛为 tool_panicked 终态）。
-        let causal = self.causal_seed_for_turn(&request.turn_id);
-        let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2_with_causal(
-            authorized,
-            context,
-            &self.manager,
-            causal,
-        )
-        .await
-        {
-            Some(result) => result,
-            None => {
-                let metrics = run_metrics(&run);
-                self.lifecycle.finished(
-                    run,
-                    failed_settlement(
-                        "unknown_tool",
-                        &format!("[ERROR] Unknown tool: {}", request.tool_name),
-                        None,
-                        Some(metrics),
-                    ),
-                );
-                return Err(ToolFailure::NotStarted(format!(
-                    "[ERROR] Unknown tool: {}",
-                    request.tool_name
-                )));
-            }
-        };
-
-        // 契约 outcome 是唯一终态权威(spec §4.2):typed 执行器直接给出
-        // completed/yielded/failed 等事实;不再从模型正文 JSON 推断
-        // backgrounded/process_id(E03 已删)。
-        let contract_outcome = exec_result.outcome.clone();
-        if let Some(outcome) = &contract_outcome {
-            let metrics = run_metrics(&run);
-            self.lifecycle.finished(
-                run,
-                ToolSettlement {
-                    call_id: request.call_id.clone(),
-                    tool_name: request.tool_name.clone(),
-                    outcome: outcome.clone(),
-                    output_text: Some(exec_result.content.clone()),
-                    output_truncated: false,
-                    diff_text: diff_of(&exec_result),
-                    metrics: Some(metrics),
-                    code_delta: code_delta_of(&exec_result),
-                    effects: effect_infos(&exec_result),
-                },
-            );
-            return Ok(ToolExecOutput {
-                text: exec_result.content,
-                images: exec_result.result.images,
-            });
-        }
-
-        if exec_result.success {
-            let metrics = run_metrics(&run);
-            self.lifecycle.finished(
-                run,
-                ToolSettlement {
-                    call_id: request.call_id.clone(),
-                    tool_name: request.tool_name.clone(),
-                    outcome: ToolCallOutcome::Completed,
-                    output_text: Some(exec_result.content.clone()),
-                    output_truncated: false,
-                    diff_text: diff_of(&exec_result),
-                    metrics: Some(metrics),
-                    code_delta: code_delta_of(&exec_result),
-                    effects: effect_infos(&exec_result),
-                },
-            );
-            return Ok(ToolExecOutput {
-                text: exec_result.content,
-                images: exec_result.result.images,
-            });
-        }
-
-        let err_code = exec_result
-            .result
-            .error
-            .as_ref()
-            .map(|e| e.code.as_str())
-            .unwrap_or("");
-        match err_code {
-            "permission_denied" | "blocked_by_mode" | "session_mismatch" | "workspace_mismatch"
-            | "resource_mismatch" => {
-                let terminal = exec_error_terminal(&run, &exec_result);
-                self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::Denied(exec_result.content))
-            }
-            "manager_unavailable"
-            | "runtime_not_initialized"
-            | "audit_unavailable"
-            | "cancelled_before_start" => {
-                let terminal = exec_error_terminal(&run, &exec_result);
-                self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::NotStarted(exec_result.content))
-            }
-            "partial" | "audit_quarantined" | "tool_panicked" => {
-                let terminal = exec_error_terminal(&run, &exec_result);
-                self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::AfterStart(exec_result.content))
-            }
-            "cancelled" if !request.read_only => {
-                // 取消但效果不可确认:interrupted/execution_unconfirmed,
-                // 不把发出取消信号当已取消(spec §8.1)。
-                let terminal = ToolSettlement {
-                    call_id: request.call_id.clone(),
-                    tool_name: request.tool_name.clone(),
-                    outcome: ToolCallOutcome::Interrupted {
-                        reason: ToolInterruptionReason::ExecutionUnconfirmed,
-                    },
-                    output_text: Some(exec_result.content.clone()),
-                    output_truncated: false,
-                    diff_text: diff_of(&exec_result),
-                    metrics: Some(run_metrics(&run)),
-                    code_delta: code_delta_of(&exec_result),
-                    effects: effect_infos(&exec_result),
-                };
-                self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::AfterStart(exec_result.content))
-            }
-            "cancelled" => {
-                let terminal = cancelled_settlement(&exec_result.content);
-                self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::Denied(exec_result.content))
-            }
-            _ => {
-                let terminal = exec_error_terminal(&run, &exec_result);
-                self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::TerminalError(exec_result.content))
-            }
-        }
-    }
-}
-
-impl WorkspaceToolPort {
     /// 调度前的拒绝:没有 Started 行,终态直落 owner。
-    fn settle_failure(
+    pub(crate) fn settle_failure(
         &self,
         request: &ToolRequest,
         args_json: Option<&str>,
@@ -805,122 +541,6 @@ impl WorkspaceToolPort {
             terminal,
         );
     }
-}
-
-/// 执行期错误 → 业务终态:错误进规范错误对象(outcome.failed),正文保留完整输出。
-fn exec_error_terminal(
-    run: &ToolRun,
-    result: &qaqh_workspace::execution::ToolExecResult,
-) -> ToolSettlement {
-    let code = result
-        .result
-        .error
-        .as_ref()
-        .map(|e| e.code.as_str().to_string())
-        .unwrap_or_else(|| "tool_failed".into());
-    failed_settlement(
-        &code,
-        &result.content,
-        Some(result.content.clone()),
-        Some(run_metrics(run)),
-    )
-}
-
-/// 已确认取消(只读工具/调度前):取消原因按回合取消记录。
-fn cancelled_settlement(message: &str) -> ToolSettlement {
-    ToolSettlement {
-        call_id: String::new(),
-        tool_name: String::new(),
-        outcome: ToolCallOutcome::Cancelled {
-            reason: ToolCancellationReason::TurnCancel,
-        },
-        output_text: Some(message.to_string()),
-        output_truncated: false,
-        diff_text: None,
-        metrics: None,
-        code_delta: None,
-        effects: Vec::new(),
-    }
-}
-
-fn failed_settlement(
-    code: &str,
-    message: &str,
-    output_text: Option<String>,
-    metrics: Option<ToolMetrics>,
-) -> ToolSettlement {
-    ToolSettlement {
-        call_id: String::new(),
-        tool_name: String::new(),
-        outcome: ToolCallOutcome::Failed {
-            error: ToolError {
-                code: code.to_string(),
-                message: message.to_string(),
-                retryable: false,
-                details_ref: None,
-            },
-        },
-        output_text,
-        output_truncated: false,
-        diff_text: None,
-        metrics,
-        code_delta: None,
-        effects: Vec::new(),
-    }
-}
-
-/// 终态指标:retry_count 恒 0(此 runner 从不重跑),progress 总量来自直通通道。
-fn run_metrics(run: &ToolRun) -> ToolMetrics {
-    let finished_at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or_default();
-    ToolMetrics {
-        started_at_ms: run.started_at_ms(),
-        finished_at_ms,
-        retry_count: 0,
-        output_bytes: 0,
-        progress_bytes_total: run.progress_totals().total_bytes(),
-    }
-}
-
-/// workspace 结构化效果 → 契约词表;SubagentSpawned 的执行面字段留在 runtime。
-fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolEffectInfo> {
-    result
-        .effects
-        .iter()
-        .map(|effect| match effect {
-            qaqh_workspace::ToolEffect::SubagentSpawned {
-                child_session_id,
-                name,
-                task_text,
-                ..
-            } => ToolEffectInfo::SubagentSpawned {
-                child_session_id: child_session_id.clone(),
-                name: name.clone(),
-                task_text: task_text.clone(),
-            },
-        })
-        .collect()
-}
-
-fn code_delta_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<CodeDelta> {
-    result.code_delta.as_ref().map(|delta| CodeDelta {
-        lines_added: delta.lines_added,
-        lines_removed: delta.lines_removed,
-        files_created: delta.files_created,
-        files_deleted: delta.files_deleted,
-        file: delta.file.clone(),
-    })
-}
-
-fn diff_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<String> {
-    result
-        .result
-        .display()
-        .and_then(|display| display.diff.clone())
-        .or_else(|| result.result.diff.clone())
-        .filter(|diff| !diff.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -998,6 +618,9 @@ mod swap_workspace_root_tests {
     }
 }
 
+
+/// tool-core `V3ToolView` → ringing-v3 [`ToolArtifactView`](P5-0 冻结 1:1;
+/// 逐变体直填,不跨 crate 借类型;`ContentRef2` → vocab `ContentRef` 同构直换)。
 #[cfg(test)]
 mod frozen_surface_tests {
     #![allow(clippy::unwrap_used)]
@@ -1057,6 +680,104 @@ mod frozen_surface_tests {
         assert!(
             !surface_after.is_allowed("nonexistent_ghost"),
             "fail-closed: never allow-all"
+        );
+    }
+}
+
+#[cfg(test)]
+mod settlement_failure_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// 红→绿反证（P5-4 审计阻断项 #2）：`WorkspaceToolPort::execute` 必须把
+    /// `ToolExecResult.failure`（`project_v3_failure` 脱敏失败卡）原样透传到
+    /// `ToolSettlement.failure`，不得由 `exec_error_terminal` 退化成
+    /// `ErrorStage::Execution + IoFault` 抹平真实 `stage` / `retryable` / `recovery_hint`。
+    #[tokio::test]
+    async fn execute_preserves_v2_failure_card_from_tool_execute() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_root = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let owners = Arc::new(
+            qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+                .expect("open owners db"),
+        );
+        let session_id = "SES-FAIL-CARD";
+        let cwd_str = ws_root.display().to_string();
+        owners
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::sessions::create_session(
+                    conn,
+                    &qaqh_session::db::sessions::NewSession {
+                        session_id: session_id.to_string(),
+                        parent_session_id: None,
+                        title: "failure card test".to_string(),
+                        title_source: Some("user".to_string()),
+                        cwd: Some(cwd_str),
+                        model: None,
+                        tool_mode: Some("standard".to_string()),
+                        model_selection: None,
+                        custom_tools: None,
+                        frozen_annotation: None,
+                        ephemeral: false,
+                    },
+                )
+            })
+            .expect("create session row");
+        let owner = owners.get_or_create(session_id);
+        owner
+            .start_turn("turn-fail-card", None)
+            .await
+            .expect("start turn");
+
+        let port = WorkspaceToolPort::new(
+            session_id,
+            qaqh_workspace::registration::build_tool_manager(Arc::new(
+                qaqh_workspace::todo::MemoryTodoHost::default(),
+            )),
+            ToolPolicySnapshot::workspace_write(&ws_root),
+            owner.lifecycle(),
+            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        );
+        let cancel = qaqh_workspace::tool_api::CancellationToken::new();
+        let req = ToolRequest {
+            execution_id: "exec-bad-args".to_string(),
+            call_id: "call-bad-args".to_string(),
+            turn_id: "turn-fail-card".to_string(),
+            tool_name: "read".to_string(),
+            read_only: true,
+            // 故意传非法参数类型，触发 v2 参数校验（ArgsDecode）失败卡。
+            args: br#"{"path":"foo.txt","start_line":"not_an_integer"}"#.to_vec(),
+        };
+        let err = port
+            .execute(&req, cancel)
+            .await
+            .expect_err("invalid args must fail");
+        assert!(matches!(err, ToolFailure::TerminalError(_)), "{err:?}");
+
+        owner.flush().await.expect("flush owner");
+        let snapshot = owner.snapshot().await.expect("snapshot");
+        let call = snapshot
+            .tool_calls
+            .iter()
+            .find(|c| c.tool_call_id.as_str() == "call-bad-args")
+            .expect("settled tool call must exist in snapshot");
+        let failure = call.failure.as_ref().expect("failure card must be populated");
+        assert_eq!(
+            failure.stage, "args_decode",
+            "v2 ArgsDecode stage must survive tool_execute -> ToolSettlement: {failure:?}"
+        );
+        assert_eq!(failure.code, "field_violation", "{failure:?}");
+        assert!(!failure.retryable, "{failure:?}");
+        assert!(
+            failure.recovery_hint.is_some(),
+            "v2 recovery_hint must be preserved: {failure:?}"
+        );
+        assert!(
+            !failure.summary.starts_with("io fault:"),
+            "must not fall back to generic IoFault summary: {failure:?}"
         );
     }
 }

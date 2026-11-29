@@ -1,9 +1,10 @@
 //! 会话侧 hooks glue(ADR-0038):qaqh-hooks 机制层与 SessionLoop 的唯一桥。
 //!
 //! 职责:装配期做一次 discovery(trust store + config hooks + 全局/项目
-//! 目录),持有 [`Dispatch`] 所需状态;运行通知经 mpsc 转发到 owner 事件面
-//! (HookStarted/HookFinished,仅展示)。各门的调用点在 session_loop:
-//! UserPromptSubmit / PreToolUse / PermissionRequest / PostToolUse / Stop。
+//! 目录),持有 [`Dispatch`] 所需状态;运行通知经 mpsc 转发到日志(V3 wire
+//! 无 Hook 事件,P5-1 起 hook 通知不再进 owner 事件面)。各门的调用点在
+//! session_loop: UserPromptSubmit / PreToolUse / PermissionRequest /
+//! PostToolUse / Stop。
 //!
 //! 项目作用域信任:独立 trust store(`<data_dir>/security/`),digest 匹配才
 //! 放行;批准入口复用既有权限交互的 `trust_folder` 应答(session_loop 侧
@@ -18,15 +19,11 @@ use qaqh_hooks::{
     Dispatch, Discovery, HookEventName, HookPayload, HookRegistry, RunStatus, HookTrustStore,
     RunContext,
 };
-use qaqh_ringing_contract::events::HookRunStatus;
-use qaqh_ringing_contract::fact::{ToolCallId, TurnId};
-use qaqh_session::owner::SessionOwner;
 use tokio::sync::mpsc;
 
 /// 单会话 hooks 运行时;registry 为空时不构造(零开销路径)。
 pub struct SessionHooks {
     session_id: String,
-    owner: Arc<SessionOwner>,
     registry: HookRegistry,
     trust: Arc<Mutex<HookTrustStore>>,
     project_root: Option<PathBuf>,
@@ -39,13 +36,15 @@ pub struct SessionHooks {
 impl SessionHooks {
     /// 装配期构造。`workspace_root` 是项目 hooks 发现与 digest 的根;
     /// 无任何 hook 声明时返回 None(运行循环零分支开销)。
+    /// `owner` 参数保留以稳定装配面(P5-1 起 hook 通知不再进 owner 事件面)。
     pub fn spawn(
         session_id: &str,
-        owner: Arc<SessionOwner>,
+        owner: Arc<qaqh_session::owner::SessionOwner>,
         config: &qaqh_config::Config,
         workspace_root: &std::path::Path,
         permission_level: u8,
     ) -> Option<Self> {
+        let _ = owner;
         let data_dir = qaqh_types::platform::data_dir();
         let trust_path = data_dir.join("security").join("workspace-hook-trust-v1.json");
         let trust = Arc::new(Mutex::new(HookTrustStore::load(trust_path)));
@@ -73,11 +72,9 @@ impl SessionHooks {
         );
 
         let (tx, mut rx) = mpsc::unbounded_channel::<HookRunNotice>();
-        let forwarder_owner = owner.clone();
-        let forwarder_session = session_id.to_string();
         let forwarder = crate::session_loop::spawn_task(async move {
             while let Some(notice) = rx.recv().await {
-                emit_notice(&forwarder_owner, &forwarder_session, notice);
+                emit_notice(notice);
             }
         });
         // forwarder 与会话同生命周期:recv 随 tx 关闭而退出;drop JoinHandle
@@ -86,7 +83,6 @@ impl SessionHooks {
 
         Some(Self {
             session_id: session_id.to_string(),
-            owner,
             registry: discovery.registry,
             trust,
             project_root: workspace_root.to_path_buf().into(),
@@ -232,8 +228,7 @@ impl SessionHooks {
     }
 }
 
-fn emit_notice(owner: &SessionOwner, session_id: &str, notice: HookRunNotice) {
-    let _ = session_id;
+fn emit_notice(notice: HookRunNotice) {
     match notice {
         HookRunNotice::Started {
             run_id,
@@ -242,9 +237,11 @@ fn emit_notice(owner: &SessionOwner, session_id: &str, notice: HookRunNotice) {
             turn_id,
             call_id,
         } => {
-            let turn_id = turn_id.map(TurnId::new);
-            let call_id = call_id.map(ToolCallId::new);
-            owner.hook_started(&run_id, event.key(), &hook_name, turn_id.as_ref(), call_id.as_ref());
+            // V3 wire 无 Hook 事件(P5-1):hook 执行本身保留,通知降级为日志。
+            log::info!(
+                "[hooks] run {run_id} started event={} hook={hook_name} turn={turn_id:?} call={call_id:?}",
+                event.key()
+            );
         }
         HookRunNotice::Finished {
             run_id,
@@ -253,14 +250,17 @@ fn emit_notice(owner: &SessionOwner, session_id: &str, notice: HookRunNotice) {
             duration_ms,
             ..
         } => {
-            let status = match status {
-                RunStatus::Completed => HookRunStatus::Completed,
-                RunStatus::Failed => HookRunStatus::Failed,
-                RunStatus::TimedOut => HookRunStatus::TimedOut,
-                RunStatus::SkippedUntrusted => HookRunStatus::SkippedUntrusted,
-                RunStatus::SkippedDisabled => HookRunStatus::SkippedDisabled,
+            let status_name = match status {
+                RunStatus::Completed => "completed",
+                RunStatus::Failed => "failed",
+                RunStatus::TimedOut => "timed_out",
+                RunStatus::SkippedUntrusted => "skipped_untrusted",
+                RunStatus::SkippedDisabled => "skipped_disabled",
             };
-            owner.hook_finished(&run_id, status, summary.as_deref(), duration_ms);
+            log::info!(
+                "[hooks] run {run_id} finished status={status_name} duration_ms={duration_ms} summary={}",
+                summary.as_deref().unwrap_or("")
+            );
         }
     }
 }
