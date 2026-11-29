@@ -1,6 +1,6 @@
 # ADR-0054: v4.12 斩断同步跳床与 V2 幽灵中转——`QaqhService` 纯异步化、`qaqh-ringing`/`async_rt` 物理处决与 `SessionId` 对称内部命令
 
-状态: `已采纳并实施（v4.12 P6-0..P6-4 全部落地并合入 main）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、7、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §四 · **决策人：仓库所有者**
+状态: `已采纳并实施（v4.12 P6-0..P6-4 已在 refactor/v4.12-async-service-and-demolish-v2-ghost 全部落地、六道门全绿并通过终审门禁；合入 main 待 Reviewer GO）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、7、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §四 · **决策人：仓库所有者**
 
 > 一句话：在 `v4.11` 双仓封板基线（`main @ 5738e310`）上，通过 `P6-0`–`P6-4` 五个严密受控切片，**物理清零** V2 幽灵分发层（`qaqh-ringing`、`qaqh-runtime/src/ringing/`、`service/handlers/`、`RealBackend::json_call`）、僵尸目录与化石（`qaqh-ptc-*`、`docs/api-surface/`）、以及 `async → RealBackend::blocking → QaqhService(sync) → async_rt::block_on_host` 三明治跳床，同时保证 **`qaqh-core-vocab` / `qaqh-ringing-v3` 零改动（`PROTOCOL_REV = 2` 与封板指纹零漂移）**，并为 `27.0.0-alpha.1`（ADR-0053）锁死 `SessionId` 对称内部命令接缝。
 
@@ -42,6 +42,7 @@
   - `crates/qaqh-runtime/src/service/accounts/{mod.rs, siwc.rs, dsaccount.rs}`：账号业务；
   - `crates/qaqh-runtime/src/service/providers/{mod.rs, catalog.rs, dsaccount.rs}`：provider 目录、CAS 与模型管理；
   - `crates/qaqh-runtime/src/service/goal.rs`、`session_ops.rs`、`config_ops.rs`：目标、会话创建/todo/skills/tool_mode、配置读写。
+  - **实施落地（as-built，2026-11-30 复核）**：`service/accounts` 最终是**单文件** `mod.rs`（308 行，8 个 `siwc_*` 方法与账号 CRUD 同处一文件——同域合计远低于 `< 600` 行，再拆只会切碎内聚）；`service/providers` 实为 `{mod.rs, types.rs, catalog.rs, dsaccount.rs}`（`types.rs` 在本决策原文中漏写）。
 - **零触碰 V3 线缆契约**：内部命令类型定义在 `qaqh-agent-runtime` / `qaqh-runtime` / `qaqh-ringing-runtime` 内部，**不修改 `qaqh-core-vocab/src/**` 与 `qaqh-ringing-v3/src/**`**，确保 `PROTOCOL_REV = 2` 与封板指纹全程零漂移。
 
 ### 2.3 `SessionId` 对称内部命令契约（面向 ADR-0053 前置接缝）
@@ -92,9 +93,9 @@
 
 - [x] `P6-0`：[P6-0-zombies-fossils-and-warnings.spec.md](../v4.12-4.15/specs/v4.12/P6-0-zombies-fossils-and-warnings.spec.md) — 已落地（`e7c3ac8a`）
 - [x] `P6-1`：[P6-1-eliminate-json-call-and-command-detour.spec.md](../v4.12-4.15/specs/v4.12/P6-1-eliminate-json-call-and-command-detour.spec.md) — 已落地（`316d83a9`）
-- [x] `P6-2`：[P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md](../v4.12-4.15/specs/v4.12/P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md) — 已落地（`f53db9ae`，并入 main `761beb91`）
+- [x] `P6-2`：[P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md](../v4.12-4.15/specs/v4.12/P6-2-demolish-qaqh-ringing-and-v2-ghost-layer.spec.md) — 已落地（`f53db9ae`；`761beb91` 是 `Merge main into` 分支，方向 main→分支）
 - [x] `P6-3`：[P6-3-async-qaqh-service-and-kill-async-rt.spec.md](../v4.12-4.15/specs/v4.12/P6-3-async-qaqh-service-and-kill-async-rt.spec.md) — 已落地（`a565ab99`，台账 `fee3c72d`）
-- [x] `P6-4`：[P6-4-v4120-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.12/P6-4-v4120-seal-and-reviewer-gate.spec.md) — 已落地（`4.12.0` 封板提交见 §六）
+- [x] `P6-4`：[P6-4-v4120-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.12/P6-4-v4120-seal-and-reviewer-gate.spec.md) — 已落地（版本递增 `b1480a25`、测试面补漏 `40839b0d`，实测数据见 §六；**合入 `main` 待 Reviewer `GO`**）
 
 ---
 
@@ -102,10 +103,13 @@
 
 > 全部数字均由本节末列出的机器命令实测产出，未做人工估算。
 
-1. **规模**：`git diff --shortstat main..<v4.12 分支>` 实测 **2,064 文件变更 / `+5,095` / `−62,200`**（净删 57,105 行；含 `docs/api-surface/` 8.2 MiB 化石与 5 个僵尸 crate 目录）。
+1. **规模**（两种口径都给，均可由所载命令复现；整窗数字含文档回写本身，会随后续文档提交漂移，故代码面单独记一行）：
+   - 整窗：`git diff --shortstat main..HEAD` = **2,068 文件 / `+5,209` / `−62,241`**（净删 57,032 行）；
+   - 代码面：`git diff --shortstat main..HEAD -- crates/` = **160 文件 / `+5,110` / `−16,903`**；
+   - 删除主体：`crates/qaqh-ringing`（926）、`qaqh-runtime/src/ringing/`（2,448）、`service/handlers/`（2,039）、5 个 `qaqh-ptc-*` 僵尸 crate 与 `docs/api-surface/`（8.2 MiB 化石）。
 2. **上帝文件**：`crates/qaqh-runtime/src/service.rs` 总行数 `1,455 → 1,283`，生产行数（截到 `#[cfg(test)]`）`1,235 → 1,129`，净行数只减不增达标（宪法 #8）。`crates/qaqh-mcp/src/connection.rs` 生产行数 `1,040 → 1,039`。
 3. **新增生产文件**：`git diff --diff-filter=A` 共 13 个新增生产 `.rs`，全部 `< 600` 生产行（最大 `service/session_ops.rs` 349 行、`service/accounts/mod.rs` 308 行）。
-4. **幽灵与跳床归零**（订正正则 `qaqh[-_]ringing(?![-_a-zA-Z0-9/])|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK`，豁免 `crates/qaqh-ffi/**`、`crates/qaqh-harmony-napi/**`）：**0 命中**。`git diff -U0` 侧实测 `-RealBackend::blocking` 68、`-block_on_host` 20、`-runtime_handle()` 20、`-get_prompt_blocking` 7，`+` 侧全为 0。
+4. **幽灵与跳床归零**（订正正则 `qaqh[-_]ringing(?![-_a-zA-Z0-9/])|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK`，豁免 `crates/qaqh-ffi/**`、`crates/qaqh-harmony-napi/**`、`crates/qaqh-ringing-v3/Cargo.toml`）：**0 命中**。`git diff -U0 main..HEAD -- crates/` 侧实测 `-RealBackend::blocking` **63**（`P6-3` 单提交内为 **68**，差额 5 处是 `P6-1`/`P6-2` 期间新引入、又被 `P6-3` 一并拔掉的调用点）、`-block_on_host` 20、`-runtime_handle()` 20、`-get_prompt_blocking` 7，`+` 侧全部为 0。
 5. **物理删除目标**：`crates/qaqh-ringing`、`crates/qaqh-import`、`crates/qaqh-ptc-{core,bun,sdk,tools,qjs}`、`crates/qaqh-tool-core/src/async_rt.rs`、`crates/qaqh-runtime/src/ringing/`、`service/handlers/`、`service/{command,params}.rs`、`qaqh-ringing-runtime/src/attachment.rs`、`docs/api-surface/` 共 14 个路径 `test -e` 全部不存在。
 6. **协议零漂移**：`crates/qaqh-core-vocab` 与 `crates/qaqh-ringing-v3` 对 `main` **零 diff**；`4.12.0` 构建期由 `build.rs` 生成的契约常量为 `PROTOCOL_REV = 2`、`PROTOCOL_FINGERPRINT = 345f5823e3e63ab1a5180ff89b44839247845c4e271e0da337e39a489b59128d`（与 `v4.11` 封板指纹逐字节一致）。V3 CI 源码红线（`axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export`）与依赖树红线（`qaqh-core-vocab`/`qaqh-ringing-v3`/`qaqh-v3-transport` 依赖树无 `serde_json`/`iroh`；`qaqh-daemon` 无 `iroh`）均 0 命中。
 7. **编译与测试**（命令见本节末「复核命令」）：`RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins` **0 告警**；`cargo check --locked -j2 --workspace --all-targets` **0 error**（仅余 `qaqh-subagent` 2 / `qaqh-workspace` 2 / `qaqh-process-tools` 1 条既有 test-only 未用告警，与 `v4.11` 封板基线同源，非本版引入）。
