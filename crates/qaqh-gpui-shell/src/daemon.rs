@@ -145,7 +145,7 @@ pub struct DaemonStore {
     pub creating_session: bool,
     pub new_workspace: usize,
     /// 新建会话后要投递的首条消息(启动页输入/交接文档)。
-    pub pending_first_message: Option<String>,
+    pub pending_first_message: Option<qaqh_gpui_session::store::PendingFirstMessage>,
     /// 设置页字体输入框(Enter 应用,由订阅驱动)。
     pub font_field: Entity<InputState>,
     pub settings_editor: SettingsEditor,
@@ -989,11 +989,21 @@ impl DaemonStore {
                         let _ = store.persist_draft(cx);
                     }
                     qaqh_gpui_session::reducer::sync_handoff_after_snapshot(store, cx);
-                    if let Some(text) = store.pending_first_message.take() {
-                        store.composer.update(cx, |composer, cx| {
-                            composer.set_value(text.as_str(), window, cx)
-                        });
-                        store.composer_send(cx);
+                    if let Some(first) = store.pending_first_message.take() {
+                        match first {
+                            qaqh_gpui_session::store::PendingFirstMessage::UserPrompt(text) => {
+                                store.composer.update(cx, |composer, cx| {
+                                    composer.set_value(text.as_str(), window, cx)
+                                });
+                                store.composer_send(cx);
+                            }
+                            qaqh_gpui_session::store::PendingFirstMessage::HandoffDoc {
+                                from_session_id,
+                                doc,
+                            } => {
+                                store.send_handoff_doc(&from_session_id, doc, cx);
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -1563,7 +1573,8 @@ impl DaemonStore {
             .workspaces
             .get(self.new_workspace)
             .map(|workspace| workspace.path.clone());
-        self.pending_first_message = first_message;
+        self.pending_first_message =
+            first_message.map(qaqh_gpui_session::store::PendingFirstMessage::UserPrompt);
         self.creating_session = self
             .requests
             .unbounded_send(BridgeRequest::Session(SessionRequest::Create {
@@ -1589,19 +1600,28 @@ impl DaemonStore {
         cx.notify();
     }
 
-    /// 交接分叉:建会话 → 快照落定后把交接文档作为首条消息投递。
-    pub fn fork_handoff(&mut self, title: Option<String>, doc: String, cx: &mut Context<Self>) {
+    /// 交接分叉:建会话 → 快照落定后把交接文档以权威 `handoff-doc:` 指纹直发（不经输入框）。
+    pub fn fork_handoff(
+        &mut self,
+        from_session_id: SessionId,
+        title: Option<String>,
+        doc: String,
+    ) {
         if self.creating_session {
             return;
         }
-        let current_id = self.current.as_ref().map(|store| store.read(cx).session_id.clone());
         let cwd = self
             .sessions
             .iter()
-            .find(|row| Some(&row.id) == current_id.as_ref())
+            .find(|row| row.id == from_session_id)
             .and_then(|row| row.cwd.clone())
             .or_else(|| self.workspaces.get(self.new_workspace).map(|w| w.path.clone()));
-        self.pending_first_message = Some(doc);
+        self.pending_first_message = Some(
+            qaqh_gpui_session::store::PendingFirstMessage::HandoffDoc {
+                from_session_id: from_session_id.clone(),
+                doc,
+            },
+        );
         self.creating_session = self
             .requests
             .unbounded_send(BridgeRequest::Session(SessionRequest::Create {
@@ -1610,7 +1630,7 @@ impl DaemonStore {
                 tool_mode: None,
                 model_selection: self.new_model.clone(),
                 custom_tools: None,
-                handoff_from: current_id,
+                handoff_from: Some(from_session_id),
             }))
             .is_ok();
         if !self.creating_session {
@@ -1790,10 +1810,15 @@ impl DaemonStore {
                                 daemon.navigate(PrimarySection::Access, window, cx);
                             }
                             qaqh_gpui_session::store::SessionNavEvent::HandoffFork {
+                                from_session_id,
                                 title,
                                 doc,
                             } => {
-                                daemon.fork_handoff(title.clone(), doc.clone(), cx);
+                                daemon.fork_handoff(
+                                    from_session_id.clone(),
+                                    title.clone(),
+                                    doc.clone(),
+                                );
                             }
                             qaqh_gpui_session::store::SessionNavEvent::SessionRemoved {
                                 session_id,
