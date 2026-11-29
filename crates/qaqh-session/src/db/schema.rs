@@ -111,6 +111,8 @@ CREATE TABLE exec_sessions (
     origin_call_id        TEXT,
     epoch                 INTEGER NOT NULL DEFAULT 0,
     tty                   INTEGER NOT NULL DEFAULT 0,
+    pty_cols              INTEGER,
+    pty_rows              INTEGER,
     command               TEXT NOT NULL DEFAULT '',
     cwd                   TEXT,
     state_json            TEXT NOT NULL,
