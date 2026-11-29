@@ -213,7 +213,7 @@ impl AsyncTool for SendMessageTool {
         spec_of(
             "send_message",
             ToolDomain::Subagent,
-            "Send a canonical message to another conversation. `to`: a session id (from spawn_subagent/list_agents) or an AgentPath; cross-root delivery requires the session id. mode: queue (default) | trigger (start an idle turn) | steer (merge into the running turn).",
+            "Send a canonical message to another conversation. `to`: session id (preferred; required cross-root) or AgentPath. mode: trigger (default, starts an idle turn) | queue (next turn boundary, no wake) | steer (merge into the running turn).",
             "send_message: Message a teammate by session id (queue/trigger/steer).",
             ToolCategory::Exec,
             ToolRisk::Administrative,
