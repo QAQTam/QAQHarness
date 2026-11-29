@@ -97,8 +97,17 @@ impl QaqhService {
         // 的 list_tools action 按需连接 + 投影代数重建闭环。
         // 业务库:SQLite WAL 单权威(报告一 §7)。打不开就停止启动,不降级。
         let owners = Arc::new(
-            qaqh_session::owner::OwnerDirectory::open(data_dir.join("qaqh.db"))
-                .expect("open business database"),
+            match qaqh_session::owner::OwnerDirectory::open(data_dir.join("qaqh.db")) {
+                Ok(owners) => owners,
+                // D1-0 旧库 Fail-Closed：稳定机器码 + 中文重建指引已在
+                // DbError::UnsupportedSchema 文案内，此处转体面非零退出
+                // （EX_CONFIG=78），不裸 panic、不静默建库覆盖。
+                Err(error @ qaqh_session::db::DbError::UnsupportedSchema { .. }) => {
+                    eprintln!("{error}");
+                    std::process::exit(78);
+                }
+                Err(error) => panic!("open business database: {error}"),
+            },
         );
         // v4.10 P5-3 两段装配：①先构造 service（roots 空槽）→ 宿主束以
         // service 克隆装配（克隆共享同一 `Arc<OnceLock>`）；②目录建成后回填

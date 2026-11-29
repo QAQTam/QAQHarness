@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 /// V3 工具模式（三档，永久不带版本前缀）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolMode {
     /// 最小核心集：读 / 写 / 编辑 / 检索 / 执行 / 应用补丁确认。
     Core,

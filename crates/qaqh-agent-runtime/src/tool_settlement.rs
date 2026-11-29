@@ -191,7 +191,6 @@ pub(crate) fn diff_of(result: &qaqh_workspace::execution::ToolExecResult) -> Opt
 
 
 pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView {
-    use qaqh_core_vocab::TodoItemView as VocabTodoItem;
     use qaqh_ringing_v3::{
         ToolFileOp, ToolSearchHitView, ToolSubagentOpKind, ToolTaskBoardOpKind,
         ToolWorktreeOpKind,
@@ -292,13 +291,9 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
             ToolArtifactView::GoalState { status, summary }
         }
         qaqh_tool_core::v2::V3ToolView::TodoSnapshot { items } => ToolArtifactView::TodoSnapshot {
-            // P5-0 双形状分歧(P5-1 交接注记 1):tool-core {status,title,description}
-            // → vocab {title,status,owner}。owner 在工具结算边界未知(单代理 None,
-            // 与 vocab 语义一致),description 无 wire 承载位,落 P5-4 直通时裁决。
-            items: items
-                .into_iter()
-                .map(|item| VocabTodoItem { title: item.title, status: item.status, owner: None })
-                .collect(),
+            // D1-1 §3.1 四合一收敛:tool-core 与 ringing-v3 视图同持 core-vocab
+            // 权威形状,原双形状分歧(P5-1 交接注记 1)闭合,直接透传。
+            items,
         },
         qaqh_tool_core::v2::V3ToolView::AskCard { question_count, document_preview } => {
             ToolArtifactView::AskCard { question_count, document_preview }
@@ -361,3 +356,34 @@ pub(crate) fn failure_view(failure: qaqh_tool_core::v2::V3ToolFailure) -> ToolFa
     }
 }
 
+
+#[cfg(test)]
+mod todo_shape_tests {
+    //! D1-1 §3 反证：`TodoItemView` 四合一收敛后，workspace 工具产出（6 字段
+    //! 权威形状）经 `v3_view` 抵达 `ToolArtifactView` 零字段丢弃、零二次拷贝。
+    //! 旧实现双形状映射 {status,title,description}→{title,status,owner}
+    //! 丢弃 id/description/evidence，本用例必红。
+    //! 另置源码单形状门禁：`rg "struct TodoItemView" crates/` 仅命中
+    //! `qaqh-core-vocab/src/domain.rs` 一处（验收日志 D1-1-2 登记）。
+
+    use super::v3_view;
+
+    #[test]
+    fn todo_item_view_single_shape_end_to_end() {
+        let items = vec![qaqh_core_vocab::TodoItemView {
+            id: "t-1".into(),
+            title: "冻结契约".into(),
+            description: "四合一收敛".into(),
+            status: qaqh_core_vocab::TodoStatus::InProgress,
+            evidence: Some("todo_item_view_single_shape_end_to_end".into()),
+            owner: Some("SES-MAIN".into()),
+        }];
+        let view = v3_view(qaqh_tool_core::v2::V3ToolView::TodoSnapshot {
+            items: items.clone(),
+        });
+        let qaqh_ringing_v3::ToolArtifactView::TodoSnapshot { items: out } = view else {
+            panic!("v3_view must produce TodoSnapshot");
+        };
+        assert_eq!(out, items, "四合一后必须逐字段直通(旧实现丢 id/description/evidence)");
+    }
+}

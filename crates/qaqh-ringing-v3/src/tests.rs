@@ -486,8 +486,9 @@ fn every_session_dto_round_trips() {
             id: "t1".into(),
             title: "do".into(),
             description: "desc".into(),
-            status: "pending".into(),
+            status: qaqh_core_vocab::TodoStatus::Pending,
             evidence: None,
+            owner: None,
         }],
         current_id: Some("t1".into()),
         counts: TodoCountsView {
@@ -1416,8 +1417,11 @@ fn all_artifact_view_variants() -> Vec<ToolArtifactView> {
         },
         ToolArtifactView::TodoSnapshot {
             items: vec![qaqh_core_vocab::TodoItemView {
+                id: "t1".into(),
                 title: "P5-0".into(),
-                status: "in_progress".into(),
+                description: String::new(),
+                status: qaqh_core_vocab::TodoStatus::InProgress,
+                evidence: None,
                 owner: Some("SES-MAIN".into()),
             }],
         },

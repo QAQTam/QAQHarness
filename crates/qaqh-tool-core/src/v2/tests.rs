@@ -292,14 +292,20 @@ fn project_model_preserves_actionable_facts_across_domains_and_respects_budget()
     let todos = ToolArtifact::TodoSnapshot {
         items: vec![
             super::artifact::TodoItemView {
-                status: "in_progress".to_string(),
+                id: "t1".into(),
+                status: super::artifact::TodoStatus::InProgress,
                 title: "fix project_model".to_string(),
-                description: Some("keep full items".to_string()),
+                description: "keep full items".to_string(),
+                evidence: None,
+                owner: None,
             },
             super::artifact::TodoItemView {
-                status: "completed".to_string(),
+                id: "t2".into(),
+                status: super::artifact::TodoStatus::Completed,
                 title: "freeze contracts".to_string(),
-                description: None,
+                description: String::new(),
+                evidence: None,
+                owner: None,
             },
         ],
     };

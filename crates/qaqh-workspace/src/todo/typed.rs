@@ -23,7 +23,7 @@ use super::store::{count_status, normalize_current_id, status_name};
 pub struct TodoListArgs {
     /// pending | in_progress | completed | cancelled.
     #[serde(default)]
-    pub status: Option<TodoStatusView>,
+    pub status: Option<TodoStatusArg>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -38,7 +38,11 @@ pub struct TodoCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(rename_all = "snake_case")]
-pub enum TodoStatusView {
+/// 模型入参状态词（`TodoStatusView` 更名，D1-1 §3.1）：仅供 `TodoUpdateArgs`
+/// 等模型入参宽容解析（`complete`/`canceled` 别名 + JsonSchema）；输出面
+/// 一律持有 core-vocab 权威 [`qaqh_core_vocab::TodoStatus`]，严禁把
+/// `schemars`/`serde(alias)` 污染进 `qaqh-core-vocab`。
+pub enum TodoStatusArg {
     // 变体名必须与 wire 契约一致（pending|in_progress|completed|cancelled）：
     // typed 桥经 to_args_value 把 Args **再序列化**回 Value 交给解析层，
     // 变体名若叫 Idle 会被 rename_all 写成 "idle"，parse_status 不认——
@@ -52,7 +56,7 @@ pub enum TodoStatusView {
     Cancelled,
 }
 
-impl From<&TodoStatus> for TodoStatusView {
+impl From<&TodoStatus> for TodoStatusArg {
     fn from(status: &TodoStatus) -> Self {
         match status {
             TodoStatus::Pending => Self::Pending,
@@ -63,25 +67,32 @@ impl From<&TodoStatus> for TodoStatusView {
     }
 }
 
-impl From<TodoStatusView> for TodoStatus {
-    fn from(view: TodoStatusView) -> Self {
+impl From<TodoStatusArg> for TodoStatus {
+    fn from(view: TodoStatusArg) -> Self {
         match view {
-            TodoStatusView::Pending => Self::Pending,
-            TodoStatusView::InProgress => Self::InProgress,
-            TodoStatusView::Completed => Self::Completed,
-            TodoStatusView::Cancelled => Self::Cancelled,
+            TodoStatusArg::Pending => Self::Pending,
+            TodoStatusArg::InProgress => Self::InProgress,
+            TodoStatusArg::Completed => Self::Completed,
+            TodoStatusArg::Cancelled => Self::Cancelled,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct TodoItemView {
-    pub id: String,
-    pub title: String,
-    pub description: String,
-    pub status: TodoStatusView,
-    pub evidence: Option<String>,
+impl From<&TodoStatus> for qaqh_core_vocab::TodoStatus {
+    fn from(status: &TodoStatus) -> Self {
+        match status {
+            TodoStatus::Pending => Self::Pending,
+            TodoStatus::InProgress => Self::InProgress,
+            TodoStatus::Completed => Self::Completed,
+            TodoStatus::Cancelled => Self::Cancelled,
+        }
+    }
 }
+
+// D1-1 §3.1 四合一收敛:自有 TodoItemView 定义已物理删除,输出面直接持有
+// core-vocab 唯一权威形状（owner 在 todo 工具面恒 None——多代理归属由
+// 团队板分配层填，禁止空串伪装）。
+pub use qaqh_core_vocab::TodoItemView;
 
 impl From<&TodoItem> for TodoItemView {
     fn from(item: &TodoItem) -> Self {
@@ -89,8 +100,9 @@ impl From<&TodoItem> for TodoItemView {
             id: item.id.clone(),
             title: item.title.clone(),
             description: item.description.clone(),
-            status: TodoStatusView::from(&item.status),
+            status: qaqh_core_vocab::TodoStatus::from(&item.status),
             evidence: item.evidence.clone(),
+            owner: None,
         }
     }
 }
@@ -114,20 +126,20 @@ pub struct TodoUpdateArgs {
     /// Exact title of the target todo item.
     pub title: String,
     /// pending | in_progress | completed | cancelled.
-    pub status: TodoStatusView,
+    pub status: TodoStatusArg,
     /// Required when completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoListOutput {
     pub items: Vec<TodoItemView>,
     pub current_id: Option<String>,
     pub counts: TodoCounts,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoWriteOutput {
     pub total: usize,
     pub in_progress: usize,
@@ -138,7 +150,7 @@ pub struct TodoWriteOutput {
     pub items: Vec<TodoItemView>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoUpdateOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<TodoItemView>,
@@ -231,7 +243,7 @@ pub fn todo_list_for_typed(
         .filter(|item| {
             filter
                 .as_ref()
-                .is_none_or(|status| TodoStatusView::from(&item.status) == *status)
+                .is_none_or(|status| TodoStatusArg::from(&item.status) == *status)
         })
         .map(TodoItemView::from)
         .collect();

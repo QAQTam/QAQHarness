@@ -24,6 +24,7 @@ use crate::ports::DriverMsg;
 use crate::loop_sm::{LoopEffect, LoopInput, LoopState, QueuedTurnInput, TurnConfig};
 pub use crate::ports::PermissionAnswer;
 use crate::ports::{AskReply, HooksCell};
+use crate::ports::SessionSink as _;
 use crate::provider_job::ProviderRequestSpec;
 pub use crate::session_input::InterAgentDelivery;
 use crate::session_input::{map_input_purpose, owner_input_block, queued_turn_input_from, unix_now_ms};
@@ -62,6 +63,9 @@ pub struct SessionLoop {
     /// 回合收口→排水衔接窗口:清掉 active_turn 到 ScheduleNextQueuedTurn/drain_next
     /// 消费队首之前保持为 true,消除跨回合空窗假醒,同时不把空闲 QueueOnly 误判在飞。
     pub(crate) draining: AtomicBool,
+    /// D1-1 §2:事件驱动活动快照出口(RootHandle cells 单权威写入端,装配期
+    /// 注入一次)。None = 独立测试装配,保持 owner 泵广播的现语义。
+    pub(crate) activity_out: RwLock<Option<Arc<crate::session_sink::ActivityEmit>>>,
     /// ADR-0014:终态通知端口(registry 注入;未注入 = 不回传)。
     terminal_port: RwLock<Option<TurnTerminalPort>>,
     /// ADR-0038:生命周期 hooks(None = 无 hook 声明,零开销直通)。
@@ -99,6 +103,7 @@ impl SessionLoop {
             driver: Mutex::new(None),
             last_activity_ms: AtomicU64::new(unix_now_ms().max(0) as u64),
             draining: AtomicBool::new(false),
+            activity_out: RwLock::new(None),
             terminal_port: RwLock::new(None),
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
@@ -156,6 +161,15 @@ impl SessionLoop {
             .terminal_port
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(port);
+    }
+
+    /// D1-1 §2:注入活动快照出口(装配期单次;每次发射短读锁纯内存转发,
+    /// 零 IO、零 Actor 往返)。
+    pub fn set_activity_out(&self, out: Option<Arc<crate::session_sink::ActivityEmit>>) {
+        *self
+            .activity_out
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = out;
     }
 
     pub(crate) fn terminal_port_ref(&self) -> Option<TurnTerminalPort> {
@@ -388,12 +402,16 @@ impl SessionLoop {
             let _ = runtime.cancel.send(true);
         }
         // EmitTurnPhase 是同步可执行效果( owner 泵排队写),就地执行以保持
-        // 事件序(Cancelling 先于排水期结算);其余效果交驱动器。
+        // 事件序(Cancelling 先于排水期结算);EmitActivity 同律——Cancelling
+        // 必须即时进 cells 快照,不得排在驱动器完成的 Idle 之后;其余效果交驱动器。
         let mut deferred = Vec::new();
         for effect in effects {
             match effect {
                 LoopEffect::EmitTurnPhase { turn_id, phase } => {
                     self.owner.queue_turn_phase(turn_id.as_str(), phase);
+                }
+                LoopEffect::EmitActivity { state, turn_id } => {
+                    self.emit_activity(state, turn_id.as_ref());
                 }
                 other => deferred.push(other),
             }
