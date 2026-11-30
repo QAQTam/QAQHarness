@@ -4,20 +4,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::retry::RetryPolicy as SdkRetryPolicy;
 use crate::{
     AuditEvent, AuditSink, CancellationToken, Error as SdkError, ErrorKind, RequestOptions,
-    ResponseLimits,
+    ResponseLimits, gateway::{ProviderConfig, StreamEvent, safe_provider_error_body},
+    message::{ContentBlock, Message}, retry::RetryPolicy as SdkRetryPolicy,
 };
-use reqwest::header::{HeaderName, HeaderValue};
-
-use crate::message::{ContentBlock, Message};
 use qaqh_config::provider::ProviderUsage;
+use reqwest::header::{HeaderName, HeaderValue};
 
 use super::transport::{
     RetryPolicy as GateRetryPolicy, http_error_description, sleep_with_cancel,
 };
-use crate::gateway::{ProviderConfig, StreamEvent, safe_provider_error_body};
 
 pub(crate) enum Outcome {
     Completed,
