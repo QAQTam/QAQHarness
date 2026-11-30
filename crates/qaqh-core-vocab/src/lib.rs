@@ -15,7 +15,8 @@ pub use agent::{
 pub use domain::{
     ActorKind, ActivityState, AssistantBlockKind, ContentRef, CredentialSource, ExecOutputSource,
     GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind, InputPurpose,
-    InteractionEndStatus, ModelSelection, ModelSelectionOptions, PermissionDecisionKind,
+    InteractionEndStatus, ModelSelection, ModelSelectionOptions, OpenRouterProviderRouting,
+    PermissionDecisionKind,
     PermissionGrantScope, ProviderFinish, SessionMetadataPatch, SettingOverride, TitleSource,
     TodoItemView, TodoListSnapshot, TodoStatus, TurnPhase, TurnTerminal, UsageInfo,
     WidgetContext, WidgetRef,

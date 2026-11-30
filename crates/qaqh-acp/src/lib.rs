@@ -118,6 +118,15 @@ fn core_model_selection(
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort,
             native_web_search: selection.options.native_web_search,
+            provider_routing: selection.options.provider_routing.map(|r| {
+                qaqh_core_vocab::OpenRouterProviderRouting {
+                    only: r.only,
+                    allow_fallbacks: r.allow_fallbacks,
+                    order: r.order,
+                    ignore: r.ignore,
+                    require_parameters: r.require_parameters,
+                }
+            }),
         },
     }
 }

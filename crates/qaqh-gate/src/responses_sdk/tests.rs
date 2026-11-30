@@ -1513,3 +1513,166 @@ fn assistant_replay_preserves_tool_use_order_across_function_and_custom_calls() 
     mutil_ai::normalize(&chat_req, mutil_ai::Protocol::OpenAiResponses)
         .expect("replayed interleaved history must pass normalize");
 }
+
+#[test]
+fn openrouter_responses_emits_attribution_headers_session_id_and_provider_routing() {
+    let p = ProviderConfig::responses(
+        "https://openrouter.ai/api/v1",
+        "sk-or-test",
+        "tencent/hy4-flash",
+        None,
+    )
+    .with_openrouter_routing(Some(qaqh_types::OpenRouterProviderRouting {
+        only: vec!["tencent/fp8".into()],
+        allow_fallbacks: Some(false),
+        ..Default::default()
+    }));
+
+    let opts = build_options_with_user(
+        &p,
+        Some("ses_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        &GateRetryPolicy::default(),
+    );
+    assert_eq!(
+        opts.headers.get("http-referer").and_then(|v| v.to_str().ok()),
+        Some(crate::types::OPENROUTER_HTTP_REFERER)
+    );
+    assert_eq!(
+        opts.headers
+            .get("x-openrouter-title")
+            .and_then(|v| v.to_str().ok()),
+        Some(crate::types::OPENROUTER_TITLE)
+    );
+    assert_eq!(
+        opts.headers
+            .get("x-openrouter-categories")
+            .and_then(|v| v.to_str().ok()),
+        Some(crate::types::OPENROUTER_CATEGORIES)
+    );
+    assert_eq!(
+        opts.headers.get("x-session-id").and_then(|v| v.to_str().ok()),
+        Some("ses_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    );
+
+    let req = build_request(
+        &p,
+        vec![WireMessage::user("hi")],
+        None,
+        1024,
+        None,
+        Some("ses_01ARZ3NDEKTSV4RRFFQ69G5FAV".into()),
+        true,
+    );
+    assert_eq!(
+        req.extra_body["provider"],
+        serde_json::json!({
+            "only": ["tencent/fp8"],
+            "allow_fallbacks": false
+        })
+    );
+    assert_eq!(
+        req.extra_body["session_id"],
+        serde_json::json!("ses_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    );
+}
+
+#[test]
+fn openrouter_custom_headers_override_defaults_and_non_openrouter_stays_clean() {
+    let p = ProviderConfig::responses("https://openrouter.ai/api/v1", "sk", "m", None)
+        .with_custom_headers(vec![
+            ("X-OpenRouter-Title".into(), "CustomTitle".into()),
+            ("X-Custom-Header".into(), "abc".into()),
+        ]);
+    let opts = build_options_with_user(&p, Some("bad session id!"), &GateRetryPolicy::default());
+    assert_eq!(
+        opts.headers
+            .get("x-openrouter-title")
+            .and_then(|v| v.to_str().ok()),
+        Some("CustomTitle")
+    );
+    assert_eq!(
+        opts.headers
+            .get("x-custom-header")
+            .and_then(|v| v.to_str().ok()),
+        Some("abc")
+    );
+    assert!(
+        opts.headers.get("x-session-id").is_none(),
+        "非法字符 session_id 不得下发给 OpenRouter"
+    );
+
+    let non_or = provider().with_custom_headers(vec![("X-Custom".into(), "1".into())]);
+    let non_or_opts =
+        build_options_with_user(&non_or, Some("ses_01A"), &GateRetryPolicy::default());
+    assert!(non_or_opts.headers.get("http-referer").is_none());
+    assert!(non_or_opts.headers.get("x-openrouter-title").is_none());
+    assert!(non_or_opts.headers.get("x-session-id").is_none());
+    assert_eq!(
+        non_or_opts
+            .headers
+            .get("x-custom")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+}
+
+#[test]
+fn openrouter_responses_omits_openai_only_params_and_gating_reasoning() {
+    let mut p = ProviderConfig::responses(
+        "https://openrouter.ai/api/v1",
+        "sk-or-test",
+        "baidu/ernie-5.5-flash-preview:free",
+        None,
+    );
+    p.require_provider_parameters = true;
+    p.responses_compat.send_include = true;
+    p.responses_compat.supports_user = true;
+
+    let with_reasoning = build_request(
+        &p,
+        vec![WireMessage::user("hi")],
+        None,
+        4096,
+        Some("max".into()),
+        Some("ses_01M8NYEJKE174P1G3QZKC2JZ8E".into()),
+        true,
+    );
+    assert!(with_reasoning.extra_body.get("store").is_none());
+    assert!(with_reasoning.extra_body.get("parallel_tool_calls").is_none());
+    assert!(with_reasoning.extra_body.get("user").is_none());
+    assert_eq!(
+        with_reasoning.extra_body.get("session_id"),
+        Some(&serde_json::json!("ses_01M8NYEJKE174P1G3QZKC2JZ8E"))
+    );
+    let r = with_reasoning
+        .reasoning
+        .as_ref()
+        .expect("explicit reasoning effort must set reasoning config");
+    assert_eq!(r.include_encrypted, None);
+    assert_eq!(r.effort, Some(mutil_ai::ReasoningEffort::High));
+
+    let without_reasoning = build_request(
+        &p,
+        vec![WireMessage::user("hi")],
+        None,
+        4096,
+        None,
+        Some("ses_01M8NYEJKE174P1G3QZKC2JZ8E".into()),
+        true,
+    );
+    assert!(
+        without_reasoning.reasoning.is_none(),
+        "OpenRouter 非推理模型无 effort 时不得强注 reasoning"
+    );
+
+    let off_reasoning = build_request(
+        &p,
+        vec![WireMessage::user("hi")],
+        None,
+        4096,
+        Some("none".into()),
+        None,
+        true,
+    );
+    assert!(off_reasoning.reasoning.is_none());
+}

@@ -17,8 +17,9 @@ use qaqh_types::{CacheTokenField, ContentBlock, Message, ThinkingParamMode, Tool
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, apply_management_headers,
-    empty_stream_backoff, insert_header, roomy_response_limits, sdk_error_detail,
-    sdk_retry_policy, split_url, tool_names_by_id, tool_result_name, uuid_simple,
+    apply_openrouter_provider_body, empty_stream_backoff, insert_header, log_and_emit_sdk_error,
+    roomy_response_limits, sdk_retry_policy, split_url, tool_names_by_id, tool_result_name,
+    uuid_simple,
 };
 use super::transport::{RetryPolicy as GateRetryPolicy, SseTrace, is_cancelled};
 use super::types::{
@@ -366,6 +367,7 @@ fn build_adapter(
 
 fn build_options(
     provider: &ProviderConfig,
+    user_id: Option<&str>,
     policy: &GateRetryPolicy,
     streaming: bool,
 ) -> RequestOptions {
@@ -383,7 +385,7 @@ fn build_options(
         ..Default::default()
     };
     options.provider_request = switches;
-    apply_management_headers(provider, None, &mut options, false);
+    apply_management_headers(provider, user_id, &mut options, false);
     for (name, value) in &provider.deepseek_account_headers {
         insert_header(&mut options, name, value);
     }
@@ -433,13 +435,7 @@ fn build_chat_request(
                 .extra_body
                 .insert("reasoning_effort".into(), serde_json::json!(e));
         }
-        if provider.require_provider_parameters && !request.tools.is_empty() {
-            request.extra_body.insert(
-                "provider".into(),
-                serde_json::json!({"require_parameters": true}),
-            );
-        }
-        if let Some(uid) = user_id
+        if let Some(uid) = user_id.as_deref()
             && provider.user_id_mode.is_some()
             && !uid.is_empty()
         {
@@ -448,6 +444,12 @@ fn build_chat_request(
                 .insert("user_id".into(), serde_json::json!(uid));
         }
     }
+    apply_openrouter_provider_body(
+        &mut request.extra_body,
+        provider,
+        user_id.as_deref(),
+        !request.tools.is_empty(),
+    );
     request
 }
 
@@ -557,12 +559,7 @@ async fn consume(
             if matches!(e, SdkError::Cancelled) {
                 return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
             }
-            let kind = e.kind();
-            let (msg, full) = sdk_error_detail("OpenAI", &e, api_key);
-            on_event(StreamEvent::Error {
-                kind,
-                message: full,
-            });
+            let msg = log_and_emit_sdk_error("OpenAI", &e, api_key, on_event);
             return Outcome::Fatal(anyhow::anyhow!("{msg}"));
         }
     };
@@ -715,6 +712,8 @@ pub async fn chat_stream_chat(
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
 
+    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
+    let options = build_options(provider, user_id.as_deref(), &policy, true);
     let request = build_chat_request(
         provider,
         project_chat_messages(provider, messages, 0),
@@ -724,9 +723,7 @@ pub async fn chat_stream_chat(
         user_id,
         true,
     );
-    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, model, &policy);
-    let options = build_options(provider, &policy, true);
 
     let cache_field = provider.cache_field.clone();
     let api_key = provider.api_key.as_str();
@@ -1186,5 +1183,68 @@ mod tests {
             true,
         );
         assert_eq!(req.extra_body["user_id"], serde_json::json!("u1"));
+    }
+
+    #[test]
+    fn openrouter_chat_merges_routing_with_require_parameters_and_headers() {
+        let mut p = ProviderConfig::chat(
+            "https://openrouter.ai/api/v1",
+            "sk-or-test",
+            "tencent/hy4-flash",
+            None,
+            None,
+            ThinkingParamMode::OpenAi,
+            CacheTokenField::PromptCacheHitTokens,
+            false,
+            None,
+        )
+        .with_openrouter_compat()
+        .with_openrouter_routing(Some(qaqh_types::OpenRouterProviderRouting {
+            only: vec!["tencent/fp8".into()],
+            allow_fallbacks: Some(false),
+            ..Default::default()
+        }));
+        let tools = vec![ToolDef {
+            call_type: "function".into(),
+            function: qaqh_types::ToolFunction {
+                name: "exec".into(),
+                description: "d".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            },
+        }];
+        let req = build_chat_request(
+            &p,
+            vec![WireMessage::user("hi")],
+            Some(tools),
+            100,
+            None,
+            Some("ses_01A".into()),
+            true,
+        );
+        assert_eq!(
+            req.extra_body["provider"],
+            serde_json::json!({
+                "only": ["tencent/fp8"],
+                "allow_fallbacks": false,
+                "require_parameters": true,
+            })
+        );
+        assert_eq!(req.extra_body["session_id"], serde_json::json!("ses_01A"));
+
+        let opts = build_options(&p, Some("ses_01A"), &GateRetryPolicy::default(), true);
+        assert_eq!(
+            opts.headers
+                .get("x-openrouter-categories")
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::types::OPENROUTER_CATEGORIES)
+        );
+        assert_eq!(
+            opts.headers.get("x-session-id").and_then(|v| v.to_str().ok()),
+            Some("ses_01A")
+        );
+
+        p.openrouter_routing = None;
+        let opts_plain = build_options(&p, None, &GateRetryPolicy::default(), true);
+        assert!(opts_plain.headers.get("x-session-id").is_none());
     }
 }

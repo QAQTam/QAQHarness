@@ -16,7 +16,7 @@ use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, apply_management_headers,
-    empty_stream_backoff, roomy_response_limits, sdk_error_detail, sdk_retry_policy,
+    empty_stream_backoff, log_and_emit_sdk_error, roomy_response_limits, sdk_retry_policy,
     tool_names_by_id, tool_result_name, uuid_simple,
 };
 use super::transport::{RetryPolicy as GateRetryPolicy, SseTrace, is_cancelled};
@@ -362,12 +362,7 @@ async fn consume(
             if matches!(e, SdkError::Cancelled) {
                 return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
             }
-            let kind = e.kind();
-            let (msg, full) = sdk_error_detail("Gemini", &e, api_key);
-            on_event(StreamEvent::Error {
-                kind,
-                message: full,
-            });
+            let msg = log_and_emit_sdk_error("Gemini", &e, api_key, on_event);
             return Outcome::Fatal(anyhow::anyhow!("{msg}"));
         }
     };

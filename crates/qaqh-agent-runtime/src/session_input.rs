@@ -177,7 +177,16 @@ pub(crate) fn unix_now_ms() -> i64 {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub(crate) fn assemble_messages(session_id: &str, snapshot: &SessionSnapshot) -> Vec<Message> {
+    assemble_messages_with_opaque(session_id, snapshot, &HashMap::new())
+}
+
+pub(crate) fn assemble_messages_with_opaque(
+    session_id: &str,
+    snapshot: &SessionSnapshot,
+    opaque_by_block: &HashMap<String, Vec<serde_json::Value>>,
+) -> Vec<Message> {
 
     qaqh_workspace::read_image::reset_images(session_id);
     let tools_by_id: HashMap<String, &qaqh_ringing_v3::ToolCallView> = snapshot
@@ -242,6 +251,13 @@ pub(crate) fn assemble_messages(session_id: &str, snapshot: &SessionSnapshot) ->
             }
             BlockKind::Answer | BlockKind::Reasoning | BlockKind::ToolCall => {
                 let message = group.get_or_insert_with(crate::session_persist::empty_assistant);
+                if let Some(items) = opaque_by_block.get(block.block_id.as_str()) {
+                    for item in items {
+                        message.content.push(ContentBlock::ResponseOutputItem {
+                            item: item.clone(),
+                        });
+                    }
+                }
                 if let ContentRef::Inline { text } = &block.content
                     && !text.is_empty()
                 {

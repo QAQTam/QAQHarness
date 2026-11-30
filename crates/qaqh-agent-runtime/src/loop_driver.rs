@@ -67,7 +67,7 @@ use crate::loop_provider::{provider_phase, push_user_message};
 use crate::loop_sm::DeclaredToolUse;
 use crate::loop_sm::{LoopEffect, LoopInput};
 use crate::ports::{DriverMsg, HookDirectives, SessionSink, ToolBatch, ToolExecutor};
-use crate::session_input::{assemble_messages, fold_tool_results, unix_now_ms};
+use crate::session_input::{fold_tool_results, unix_now_ms};
 use crate::session_loop::SessionLoop;
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
 use crate::tool_dispatch::is_control_plane_tool;
@@ -221,7 +221,18 @@ async fn persist_start_turn(
             return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
         }
     };
-    let mut messages = assemble_messages(&loop_.session_id, &snapshot);
+    let opaque_map = match sink.load_opaque_items().await {
+        Ok(map) => map,
+        Err(error) => {
+            log::error!(
+                "[loop] {} opaque items assembly failed: {error}",
+                loop_.session_id
+            );
+            return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
+        }
+    };
+    let mut messages =
+        crate::session_input::assemble_messages_with_opaque(&loop_.session_id, &snapshot, &opaque_map);
 
     let carried = loop_.last_context();
     if carried.is_some() {
@@ -321,7 +332,38 @@ async fn tool_batch_phase(
             use_
         })
         .collect();
-    if let Err(error) = sink.declare_tool_calls(turn_id, &effective_uses).await {
+    let pending_opaque: Vec<serde_json::Value> = {
+        let runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        runtime
+            .as_ref()
+            .and_then(|rt| rt.pending_assistant.as_ref())
+            .filter(|assistant| {
+                !assistant.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        qaqh_types::ContentBlock::Text { text } if !text.is_empty()
+                    ) || matches!(
+                        block,
+                        qaqh_types::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()
+                    )
+                })
+            })
+            .map(|assistant| {
+                assistant
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        qaqh_types::ContentBlock::ResponseOutputItem { item } => Some(item.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if let Err(error) = sink
+        .declare_tool_calls(turn_id, &effective_uses, &pending_opaque)
+        .await
+    {
         return Next::FailTurn(
             RESPONSE_PERSIST_FAILED.to_string(),
             persist_failure_message(&error),

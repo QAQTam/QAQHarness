@@ -107,6 +107,30 @@ pub enum TurnPhase {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRouterProviderRouting {
+    #[serde(default)]
+    pub only: Vec<String>,
+    #[serde(default)]
+    pub allow_fallbacks: Option<bool>,
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    #[serde(default)]
+    pub require_parameters: Option<bool>,
+}
+
+impl OpenRouterProviderRouting {
+    pub fn is_empty(&self) -> bool {
+        self.only.is_empty()
+            && self.allow_fallbacks.is_none()
+            && self.order.is_empty()
+            && self.ignore.is_empty()
+            && self.require_parameters.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelSelectionOptions {
 
     pub max_output_tokens: Option<u32>,
@@ -114,6 +138,9 @@ pub struct ModelSelectionOptions {
     pub reasoning_effort: Option<String>,
 
     pub native_web_search: Option<bool>,
+
+    #[serde(default)]
+    pub provider_routing: Option<OpenRouterProviderRouting>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

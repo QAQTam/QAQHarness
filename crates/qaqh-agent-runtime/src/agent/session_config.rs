@@ -20,6 +20,15 @@ pub fn session_effective_config(
                 max_output_tokens: selection.options.max_output_tokens,
                 reasoning_effort: selection.options.reasoning_effort,
                 native_web_search: selection.options.native_web_search,
+                provider_routing: selection.options.provider_routing.map(|r| {
+                    qaqh_types::OpenRouterProviderRouting {
+                        only: r.only,
+                        allow_fallbacks: r.allow_fallbacks,
+                        order: r.order,
+                        ignore: r.ignore,
+                        require_parameters: r.require_parameters,
+                    }
+                }),
             },
         })
         .or_else(|| config.default_model_selection.clone())
@@ -40,6 +49,7 @@ pub fn session_effective_config(
     config.model_capabilities = effective.capabilities;
     config.model_reasoning_levels = effective.reasoning_levels;
     config.model_native_web_search = effective.native_web_search;
+    config.openrouter_routing = effective.provider_routing;
     config.api_key = if effective.credential == qaqh_types::CredentialSource::ApiKey {
         qaqh_config::secrets::SecretStore::default_location()
             .load_provider_key(&effective.provider_id)

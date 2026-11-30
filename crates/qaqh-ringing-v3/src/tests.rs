@@ -105,6 +105,11 @@ fn core_vocab_primitives_round_trip() {
             max_output_tokens: Some(4096),
             reasoning_effort: None,
             native_web_search: Some(true),
+            provider_routing: Some(qaqh_core_vocab::OpenRouterProviderRouting {
+                only: vec!["tencent/fp8".into()],
+                allow_fallbacks: Some(false),
+                ..Default::default()
+            }),
         },
     });
     round_trip(SettingOverride::<u32>::Inherit);

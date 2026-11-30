@@ -1,5 +1,5 @@
 
-use crate::model::{ModelSelection, ProfilesDocument};
+use crate::model::{ModelSelection, OpenRouterProviderRouting, ProfilesDocument};
 use qaqh_types::{CredentialSource, EndpointCompat, Wire};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -13,6 +13,7 @@ pub struct EffectiveModelConfig {
     pub max_output_tokens: u32,
     pub reasoning_effort: Option<String>,
     pub native_web_search: bool,
+    pub provider_routing: Option<OpenRouterProviderRouting>,
     pub capabilities: qaqh_types::ModelCapabilities,
     pub reasoning_levels: Vec<String>,
     pub base_url: String,
@@ -125,6 +126,12 @@ pub fn resolve_model_selection(
             model_id: selection.model_id.clone(),
         });
     }
+    let provider_routing = selection
+        .options
+        .provider_routing
+        .clone()
+        .or_else(|| model.defaults.provider_routing.clone())
+        .filter(|routing| !routing.is_empty());
     Ok(EffectiveModelConfig {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
@@ -133,6 +140,7 @@ pub fn resolve_model_selection(
         max_output_tokens,
         reasoning_effort: reasoning_effort.clone(),
         native_web_search,
+        provider_routing: provider_routing.clone(),
         capabilities: model.capabilities,
         reasoning_levels: model.reasoning_levels.clone(),
         base_url: provider.base_url.clone(),
@@ -149,6 +157,7 @@ pub fn resolve_model_selection(
                 max_output_tokens: Some(max_output_tokens),
                 reasoning_effort,
                 native_web_search: Some(native_web_search),
+                provider_routing,
             },
         },
     })
@@ -210,5 +219,54 @@ mod tests {
             resolve_model_selection(&doc, &selection),
             Err(ModelResolveError::InvalidOutputLimit { .. })
         ));
+    }
+
+    #[test]
+    fn provider_routing_inherits_model_default_and_allows_session_override() {
+        let mut doc = configured_document();
+        let default_routing = OpenRouterProviderRouting {
+            only: vec!["tencent/fp8".into()],
+            allow_fallbacks: Some(false),
+            ..Default::default()
+        };
+        doc.providers
+            .get_mut("custom")
+            .unwrap()
+            .models
+            .get_mut("plain-model")
+            .unwrap()
+            .defaults
+            .provider_routing = Some(default_routing.clone());
+
+        let base = ModelSelection {
+            provider_id: "custom".into(),
+            model_id: "plain-model".into(),
+            options: Default::default(),
+        };
+        let resolved = resolve_model_selection(&doc, &base).expect("inherit default routing");
+        assert_eq!(resolved.provider_routing.as_ref(), Some(&default_routing));
+        assert_eq!(
+            resolved.selection.options.provider_routing.as_ref(),
+            Some(&default_routing)
+        );
+
+        let override_routing = OpenRouterProviderRouting {
+            only: vec!["anthropic".into()],
+            allow_fallbacks: Some(true),
+            ..Default::default()
+        };
+        let overridden = ModelSelection {
+            options: crate::model::ModelSelectionOptions {
+                provider_routing: Some(override_routing.clone()),
+                ..Default::default()
+            },
+            ..base
+        };
+        let resolved_override =
+            resolve_model_selection(&doc, &overridden).expect("session override routing");
+        assert_eq!(
+            resolved_override.provider_routing.as_ref(),
+            Some(&override_routing)
+        );
     }
 }

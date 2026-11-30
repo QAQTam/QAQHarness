@@ -5,6 +5,31 @@ use ts_rs::TS;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
+pub struct OpenRouterProviderRouting {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_fallbacks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_parameters: Option<bool>,
+}
+
+impl OpenRouterProviderRouting {
+    pub fn is_empty(&self) -> bool {
+        self.only.is_empty()
+            && self.allow_fallbacks.is_none()
+            && self.order.is_empty()
+            && self.ignore.is_empty()
+            && self.require_parameters.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
 pub struct ModelSelectionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
@@ -12,6 +37,8 @@ pub struct ModelSelectionOptions {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_web_search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_routing: Option<OpenRouterProviderRouting>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +292,9 @@ pub struct EndpointCompat {
     #[serde(default)]
     pub apply_patch_custom_grammar: ApplyPatchCustomGrammar,
 
+    #[serde(default)]
+    pub qwen4_max_thinking_optimization: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySpec>,
 }
@@ -320,6 +350,7 @@ impl Default for EndpointCompat {
             apply_patch_input_format: ApplyPatchInputFormat::FunctionJson,
             responses_tool_layout: ResponsesToolLayout::Flat,
             apply_patch_custom_grammar: ApplyPatchCustomGrammar::None,
+            qwen4_max_thinking_optimization: false,
             retry: None,
         }
     }
