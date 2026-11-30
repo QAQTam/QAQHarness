@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
@@ -41,10 +40,7 @@ pub struct SessionLoop {
 
     workspace_resolver: RwLock<Option<WorkspaceResolver>>,
 
-    pub(crate) permissions: Mutex<HashMap<String, tokio::sync::oneshot::Sender<PermissionAnswer>>>,
-    pub(crate) asks: Mutex<HashMap<String, tokio::sync::oneshot::Sender<AskReply>>>,
-
-    pub(crate) pending_interactions: Mutex<Vec<qaqh_core_vocab::InteractionId>>,
+    pub(crate) broker: crate::interaction_broker::InteractionBroker,
 }
 
 impl SessionLoop {
@@ -69,9 +65,7 @@ impl SessionLoop {
             terminal_port: RwLock::new(None),
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
-            permissions: Mutex::new(HashMap::new()),
-            asks: Mutex::new(HashMap::new()),
-            pending_interactions: Mutex::new(Vec::new()),
+            broker: crate::interaction_broker::InteractionBroker::default(),
         });
 
         let ports: Arc<dyn crate::turn_engine::TurnEnginePorts> = loop_.clone();
@@ -181,8 +175,7 @@ impl SessionLoop {
     }
 
     pub fn waiting_user(&self) -> bool {
-        !self.permissions.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
-            || !self.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+        self.broker.waiting_user(&self.engine.session_id)
     }
 
     pub fn turn_inflight(&self) -> bool {
@@ -212,18 +205,7 @@ impl SessionLoop {
         if let Some(runtime) = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
         }
-        self.permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        self.asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        self.pending_interactions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        self.broker.clear_session(&self.engine.session_id);
         self.engine.touch_activity();
     }
 
@@ -329,12 +311,8 @@ impl SessionLoop {
     }
 
     pub fn respond_permission(&self, call_id: &str, answer: PermissionAnswer) -> bool {
-        let sender = self
-            .permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(call_id);
-        sender
+        self.broker
+            .take_permission(&self.engine.session_id, call_id)
             .map(|sender| sender.send(answer).is_ok())
             .unwrap_or(false)
     }
@@ -344,23 +322,14 @@ impl SessionLoop {
         interaction_id: &str,
         answers: Vec<(String, Vec<String>)>,
     ) -> bool {
-        let sender = self
-            .asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(interaction_id);
-        sender
+        self.broker
+            .take_ask(&self.engine.session_id, interaction_id)
             .map(|sender| sender.send(AskReply::Answers(answers)).is_ok())
             .unwrap_or(false)
     }
 
     pub fn dismiss_ask(&self, interaction_id: &str) {
-        if let Some(sender) = self
-            .asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(interaction_id)
-        {
+        if let Some(sender) = self.broker.take_ask(&self.engine.session_id, interaction_id) {
             let _ = sender.send(AskReply::Dismissed);
         }
     }
