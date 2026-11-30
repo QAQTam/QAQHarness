@@ -5,7 +5,8 @@ use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputP
 use crate::loop_provider::push_user_message;
 use crate::ports::{BoxFuture, SessionSink};
 use crate::context_manager::{
-    assemble_messages, fold_tool_results, hook_context_messages, system_prompt_message,
+    assemble_messages, fold_tool_results, hook_context_messages, pressure_reminder,
+    pressure_threshold_pct, system_prompt_message,
 };
 use crate::session_loop::SessionLoop;
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
@@ -199,7 +200,7 @@ impl SessionLoop {
             let (context, threshold) = sm.active_turn.as_ref().map_or((None, 0.0), |active| {
                 (active.context.clone(), active.turn_config.auto_compact_threshold)
             });
-            (context, crate::handoff::threshold_pct(threshold).unwrap_or(100))
+            (context, pressure_threshold_pct(threshold).unwrap_or(100))
         };
         let Some(context) = context else {
             return;
@@ -211,7 +212,7 @@ impl SessionLoop {
                 None => return,
             }
         };
-        let text = crate::handoff::forced_reminder(folded, context, threshold_pct);
+        let text = pressure_reminder(folded, context, threshold_pct);
 
         let block = BlockView {
             block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))

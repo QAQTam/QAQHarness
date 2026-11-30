@@ -5,7 +5,7 @@ use qaqh_core_vocab::{
 };
 use qaqh_types::ContextUsage;
 
-use crate::handoff;
+use crate::context_manager::{MISSING_HANDOFF_CODE, is_context_overflow, pressure_threshold_pct};
 
 use super::effect::LoopEffect;
 use super::input::{DeclaredToolUse, LoopInput};
@@ -343,7 +343,7 @@ fn pressure_effects(state: &mut LoopState, round: u32) -> Vec<LoopEffect> {
                 context.used_tokens,
                 context.window_tokens
             );
-            finish_failed(state, turn, handoff::ERR_MISSING_DOC, &message)
+            finish_failed(state, turn, MISSING_HANDOFF_CODE, &message)
         }
     }
 }
@@ -352,7 +352,7 @@ fn pressure(state: &LoopState) -> Pressure {
     let Some(active) = state.active_turn.as_ref() else {
         return Pressure::Idle;
     };
-    let Some(threshold_pct) = handoff::threshold_pct(active.turn_config.auto_compact_threshold)
+    let Some(threshold_pct) = pressure_threshold_pct(active.turn_config.auto_compact_threshold)
     else {
         return Pressure::Idle;
     };
@@ -370,7 +370,7 @@ fn pressure(state: &LoopState) -> Pressure {
 }
 
 fn provider_failure_code(message: &str) -> &'static str {
-    if handoff::is_context_overflow(message) {
+    if is_context_overflow(message) {
         "context_overflow"
     } else {
         "provider_failed"

@@ -200,7 +200,7 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let TurnTerminal::Failed { code, .. } = terminal else {
         panic!("判死是 Failed 终态: {terminal:?}");
     };
-    assert_eq!(code, crate::handoff::ERR_MISSING_DOC);
+    assert_eq!(code, crate::context_manager::MISSING_HANDOFF_CODE);
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
         usage: usage(20),
         tool_uses: vec![DeclaredToolUse {
             call_id: ToolCallId::new("call_handoff".to_string()).expect("call id"),
-            tool_name: crate::handoff::TOOL_NAME.to_string(),
+            tool_name: crate::control_plane::CONTROL_PLANE_TOOLS[1].name.to_string(),
             input: serde_json::json!({}),
         }],
     });

@@ -39,6 +39,8 @@ pub struct SessionLoop {
     workspace_resolver: RwLock<Option<WorkspaceResolver>>,
 
     pub(crate) broker: crate::interaction_broker::InteractionBroker,
+
+    successor_hook: RwLock<Option<crate::handoff::SuccessorHook>>,
 }
 
 impl SessionLoop {
@@ -64,6 +66,7 @@ impl SessionLoop {
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
             broker: crate::interaction_broker::InteractionBroker::default(),
+            successor_hook: RwLock::new(None),
         });
 
         let ports: Arc<dyn crate::turn_engine::TurnEnginePorts> = loop_.clone();
@@ -329,6 +332,20 @@ impl SessionLoop {
     pub fn dismiss_ask(&self, interaction_id: &str) {
         if let Some(sender) = self.broker.take_ask(&self.engine.session_id, interaction_id) {
             let _ = sender.send(AskReply::Dismissed);
+        }
+    }
+
+    pub fn set_successor_hook(&self, hook: crate::handoff::SuccessorHook) {
+        *self
+            .successor_hook
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
+    }
+
+    pub(crate) fn emit_successor(&self, metadata: crate::handoff::SuccessorMetadata) {
+        let hook = read_clone(&self.successor_hook);
+        if let Some(hook) = hook {
+            hook(metadata);
         }
     }
 
