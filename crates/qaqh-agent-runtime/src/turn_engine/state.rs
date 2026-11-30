@@ -17,7 +17,7 @@ pub enum LoopPhase {
         interaction_id: qaqh_core_vocab::InteractionId,
         call_id: qaqh_core_vocab::ToolCallId,
     },
-    FoldingForHandoff { round: u32 },
+    FoldingContext { round: u32 },
     Closed,
 }
 
@@ -79,8 +79,6 @@ pub struct LoopState {
     pub active_turn: Option<ActiveTurnState>,
     pub queued_inputs: VecDeque<QueuedTurnInput>,
     pub last_context: Option<UsageInfo>,
-    pub handed_off_turn: Option<TurnId>,
-    pub slimmed_turn: Option<TurnId>,
 }
 
 impl LoopState {
@@ -94,8 +92,6 @@ impl LoopState {
     }
 
     pub fn reset_history_marks(&mut self) {
-        self.handed_off_turn = None;
-        self.slimmed_turn = None;
         self.last_context = None;
     }
 
@@ -166,19 +162,6 @@ impl LoopState {
         }
     }
 
-    pub fn claim_handoff(&mut self, turn_id: &TurnId) -> bool {
-        if self.handed_off_turn.as_ref() == Some(turn_id) {
-            return false;
-        }
-        self.handed_off_turn = Some(turn_id.clone());
-        true
-    }
-
-    pub fn release_handoff(&mut self, turn_id: &TurnId) {
-        if self.handed_off_turn.as_ref() == Some(turn_id) {
-            self.handed_off_turn = None;
-        }
-    }
 }
 
 impl ActiveTurnState {

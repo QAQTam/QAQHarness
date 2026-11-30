@@ -41,6 +41,8 @@ pub struct SessionLoop {
 
     pub(crate) broker: crate::interaction_broker::InteractionBroker,
 
+    handoff_claim: Mutex<Option<TurnId>>,
+
     successor_hook: RwLock<Option<crate::handoff::SuccessorHook>>,
 }
 
@@ -68,6 +70,7 @@ impl SessionLoop {
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
             broker: crate::interaction_broker::InteractionBroker::default(),
+            handoff_claim: Mutex::new(None),
             successor_hook: RwLock::new(None),
         });
 
@@ -304,6 +307,7 @@ impl SessionLoop {
     pub async fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
         self.owner.truncate_from_turn(turn_id).await?;
         self.engine.reset_history_marks();
+        *self.handoff_claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
         *self
             .last_occupancy
@@ -333,6 +337,22 @@ impl SessionLoop {
     pub fn dismiss_ask(&self, interaction_id: &str) {
         if let Some(sender) = self.broker.take_ask(&self.engine.session_id, interaction_id) {
             let _ = sender.send(AskReply::Dismissed);
+        }
+    }
+
+    pub(crate) fn claim_handoff(&self, turn_id: &TurnId) -> bool {
+        let mut claim = self.handoff_claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if claim.as_ref() == Some(turn_id) {
+            return false;
+        }
+        *claim = Some(turn_id.clone());
+        true
+    }
+
+    pub(crate) fn release_handoff(&self, turn_id: &TurnId) {
+        let mut claim = self.handoff_claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if claim.as_ref() == Some(turn_id) {
+            *claim = None;
         }
     }
 

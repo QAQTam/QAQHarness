@@ -102,7 +102,23 @@ impl SessionLoop {
         Next::Input(LoopInput::TurnStarted {
             turn_id: turn_id.clone(),
             input_id: input_id.clone(),
+            pressure: self.current_pressure(),
         })
+    }
+
+    fn current_pressure(&self) -> crate::turn_engine::input::ContextPressure {
+        let sm = self.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (context, threshold, folded) = sm.active_turn.as_ref().map_or(
+            (None, 0.0, false),
+            |active| {
+                (
+                    active.context.clone(),
+                    active.turn_config.auto_compact_threshold,
+                    active.folded_this_turn,
+                )
+            },
+        );
+        crate::context_manager::context_pressure(context.as_ref(), threshold, folded)
     }
 
     async fn host_call_provider(&self, turn_id: &TurnId, round: u32) -> Next {
@@ -232,6 +248,7 @@ impl SessionLoop {
             round,
             results: outcome.results,
             directive: outcome.directive,
+            pressure: self.current_pressure(),
         })
     }
 
