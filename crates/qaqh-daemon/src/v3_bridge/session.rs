@@ -102,16 +102,12 @@ pub(crate) async fn handle_session(
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Delete { session_id } => {
-            let runtime = backend.session_for(context, &session_id).await?;
+            backend.session_for(context, &session_id).await?;
             backend
                 .service
                 .delete_session(session_id.as_str())
                 .await
                 .map_err(internal)?;
-            runtime.emit(v3::SessionEvent::SessionRemoved {
-                session_id: session_id.clone(),
-            });
-            super::projector::notify_removed(&session_id);
             backend.state.remove_session(&session_id);
             Ok(SessionResponse::Ack)
         }
@@ -203,7 +199,11 @@ pub(crate) async fn handle_session(
                 .await
                 .map_err(internal)?;
             runtime.set_tool_mode(mode);
-            runtime.emit(v3::SessionEvent::CatalogChanged { session_id });
+            backend
+                .service
+                .owners()
+                .get_or_create(session_id.as_str())
+                .publish(v3::SessionEvent::CatalogChanged { session_id });
             Ok(SessionResponse::Ack)
         }
         SessionRequest::Attach {
@@ -211,8 +211,8 @@ pub(crate) async fn handle_session(
             since_seq,
         } => {
             let runtime = backend.session_for(context, &session_id).await?;
-            backend.ensure_projector_ready(&session_id).await?;
-            if since_seq > runtime.bus.last_seq() {
+            let owner = backend.service.owners().get_or_create(session_id.as_str());
+            if since_seq > owner.current_seq() {
                 return Err(rpc(ErrorCode::StaleCursor, "since_seq 超过服务端当前水位"));
             }
             runtime.attach(&context.identity);
@@ -273,7 +273,6 @@ pub(crate) async fn handle_command(
                     data: base64::engine::general_purpose::STANDARD.encode(&entry.bytes),
                 });
             }
-            backend.ensure_projector_ready(&session_id).await?;
             dispatch(
                 &backend.service,
                 &session_id,

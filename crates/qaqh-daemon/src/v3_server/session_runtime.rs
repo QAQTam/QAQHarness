@@ -275,6 +275,7 @@ impl SessionRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn compact(&self, summary: CompactionSummary) {
         let mut timeline = lock(&self.timeline);
         timeline.epoch += 1;

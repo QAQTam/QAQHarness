@@ -4,7 +4,6 @@ mod config_account;
 mod fs;
 mod gitx;
 mod marketplace;
-mod projector;
 mod receipts;
 mod session;
 mod shell;
@@ -19,7 +18,6 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::task::JoinHandle;
 
 use qaqh_core_vocab::{ContentHash, ContentRef, JsonText, SessionId};
 use qaqh_ringing_runtime::{
@@ -44,25 +42,7 @@ use crate::v3_server::identity::Scope;
 use crate::v3_server::session_runtime::SessionRuntime;
 use crate::v3_server::state::ServerState;
 
-type ProjectorTask = (JoinHandle<()>, watch::Receiver<bool>);
 type ShellSession = (String, Option<SessionId>);
-
-struct ProjectorTasks {
-    tasks: Mutex<HashMap<SessionId, ProjectorTask>>,
-}
-
-impl Drop for ProjectorTasks {
-    fn drop(&mut self) {
-        for (_, (task, _)) in self
-            .tasks
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .drain()
-        {
-            task.abort();
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct RealBackend {
@@ -73,7 +53,6 @@ pub(crate) struct RealBackend {
     pub(crate) devices: Arc<DeviceRegistry>,
     pub(crate) shutdown: watch::Sender<bool>,
     pub(crate) receipts: Arc<Mutex<PendingCommandStore>>,
-    projectors: Arc<ProjectorTasks>,
     shell_sessions: Arc<Mutex<HashMap<String, ShellSession>>>,
 }
 
@@ -95,9 +74,6 @@ impl RealBackend {
             devices,
             shutdown,
             receipts,
-            projectors: Arc::new(ProjectorTasks {
-                tasks: Mutex::new(HashMap::new()),
-            }),
             shell_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         backend.sync_devices().await?;
@@ -190,54 +166,6 @@ impl RealBackend {
             )));
         }
         Ok(session)
-    }
-
-    pub(crate) fn ensure_projector(&self, session_id: &SessionId) {
-        let mut projectors = self
-            .projectors
-            .tasks
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if projectors
-            .get(session_id)
-            .is_some_and(|(task, _)| !task.is_finished())
-        {
-            return;
-        }
-        projectors.remove(session_id);
-        let session_id = session_id.clone();
-        let service = self.service.clone();
-        let state = Arc::clone(&self.state);
-        let task_session_id = session_id.clone();
-        let (ready, ready_rx) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            if let Err(error) = projector::run(service, state, &task_session_id, ready).await
-            {
-                log::error!("v3 projector {task_session_id} stopped: {error}");
-            }
-        });
-        projectors.insert(session_id, (task, ready_rx));
-    }
-
-    pub(crate) async fn ensure_projector_ready(
-        &self,
-        session_id: &SessionId,
-    ) -> Result<(), RpcError> {
-        self.ensure_projector(session_id);
-        let mut ready = self
-            .projectors
-            .tasks
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(session_id)
-            .map(|(_, ready)| ready.clone())
-            .ok_or_else(|| internal(format!("projector missing for session `{session_id}`")))?;
-        ready.wait_for(|ready| *ready).await.map_err(|_| {
-            internal(format!(
-                "projector stopped before session `{session_id}` was ready"
-            ))
-        })?;
-        Ok(())
     }
 
     pub(crate) fn shell_session(&self, shell_id: &str) -> Option<ShellSession> {
