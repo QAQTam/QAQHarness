@@ -3,32 +3,27 @@ use qaqh_core_vocab::{
     ActivityState, InputId, PermissionDecisionKind, ProviderFinish, TurnId, TurnPhase,
     TurnTerminal, UsageInfo,
 };
-use qaqh_types::ContextUsage;
 
-use crate::context_manager::{MISSING_HANDOFF_CODE, is_context_overflow, pressure_threshold_pct};
+use crate::context_manager::is_context_overflow;
 
 use super::effect::LoopEffect;
-use super::input::{DeclaredToolUse, LoopInput};
+use super::input::{ContextPressure, DeclaredToolUse, LoopInput};
 use super::state::{ActiveTurnState, LoopPhase, LoopState, QueuedTurnInput};
-
-enum Pressure {
-    Idle,
-    Fold,
-    DeadEnd(ContextUsage),
-}
 
 pub fn step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
     match input {
         LoopInput::SendInput(queued) => on_send_input(state, queued),
         LoopInput::CancelTurn { turn_id } => on_cancel_turn(state, turn_id),
-        LoopInput::TurnStarted { turn_id, input_id } => on_turn_started(state, turn_id, input_id),
+        LoopInput::TurnStarted { turn_id, input_id, pressure } => {
+            on_turn_started(state, turn_id, input_id, pressure)
+        }
         LoopInput::ProviderDelta { block_id, .. } => on_provider_delta(state, block_id),
         LoopInput::ProviderCompleted { round, finish, usage, tool_uses } => {
             on_provider_completed(state, round, finish, usage, tool_uses)
         }
         LoopInput::ProviderFailed { round, message } => on_provider_failed(state, round, message),
-        LoopInput::ToolBatchSettled { round, directive, .. } => {
-            on_tool_batch_settled(state, round, directive)
+        LoopInput::ToolBatchSettled { round, directive, pressure, .. } => {
+            on_tool_batch_settled(state, round, directive, pressure)
         }
         LoopInput::InteractionAnswered { decision, .. } => on_interaction_answered(state, decision),
         LoopInput::Abandon => on_abandon(state),
@@ -102,7 +97,12 @@ fn on_cancel_turn(state: &mut LoopState, turn_id: Option<TurnId>) -> Vec<LoopEff
     vec![cancelling, activity_cancel]
 }
 
-fn on_turn_started(state: &mut LoopState, turn_id: TurnId, _input_id: InputId) -> Vec<LoopEffect> {
+fn on_turn_started(
+    state: &mut LoopState,
+    turn_id: TurnId,
+    _input_id: InputId,
+    pressure: ContextPressure,
+) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_mut() else {
         return Vec::new();
     };
@@ -111,7 +111,7 @@ fn on_turn_started(state: &mut LoopState, turn_id: TurnId, _input_id: InputId) -
     }
     active.round = 1;
 
-    pressure_effects(state, 1)
+    pressure_effects(state, 1, pressure)
 }
 
 fn on_provider_delta(
@@ -207,6 +207,7 @@ fn on_tool_batch_settled(
     state: &mut LoopState,
     _round: u32,
     directive: qaqh_tool_core::v2::TurnDirective,
+    pressure: ContextPressure,
 ) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {
         return Vec::new();
@@ -227,7 +228,7 @@ fn on_tool_batch_settled(
         return finish_completed(state, turn);
     }
     let round = active.round;
-    pressure_effects(state, round)
+    pressure_effects(state, round, pressure)
 }
 
 fn on_interaction_answered(
@@ -295,64 +296,35 @@ fn mark_finishing(state: &mut LoopState, turn_id: &TurnId) {
     }
 }
 
-fn pressure_effects(state: &mut LoopState, round: u32) -> Vec<LoopEffect> {
+fn pressure_effects(state: &mut LoopState, round: u32, pressure: ContextPressure) -> Vec<LoopEffect> {
     let turn = match state.active_turn.as_ref() {
         Some(active) if !active.finishing => active.turn_id.clone(),
         _ => return Vec::new(),
     };
-    match pressure(state) {
-        Pressure::Idle => {
+    match pressure {
+        ContextPressure::Normal => {
             if let Some(active) = state.active_turn.as_mut() {
                 active.round = round;
             }
             state.phase = LoopPhase::RequestingProvider { round };
             vec![LoopEffect::CallProvider { turn_id: turn, round, messages: Vec::new() }]
         }
-        Pressure::Fold => {
+        ContextPressure::Fold => {
             let Some(active) = state.active_turn.as_mut() else {
                 return Vec::new();
             };
             active.folded_this_turn = true;
             active.round = round;
-            state.slimmed_turn = Some(turn.clone());
-            state.phase = LoopPhase::FoldingForHandoff { round };
+            state.phase = LoopPhase::FoldingContext { round };
             vec![
                 LoopEffect::FoldModelToolOutputs,
                 LoopEffect::CallProvider { turn_id: turn, round, messages: Vec::new() },
             ]
         }
-        Pressure::DeadEnd(context) => {
-            let message = format!(
-                "Context usage reached {}% ({} / {} tokens) after folding, \
-                 and the model still did not call `handoff`; turn terminated.",
-                context.used_pct(),
-                context.used_tokens,
-                context.window_tokens
-            );
-            finish_failed(state, turn, MISSING_HANDOFF_CODE, &message)
+        ContextPressure::Exhausted { code, message } => {
+            finish_failed(state, turn, &code, &message)
         }
     }
-}
-
-fn pressure(state: &LoopState) -> Pressure {
-    let Some(active) = state.active_turn.as_ref() else {
-        return Pressure::Idle;
-    };
-    let Some(threshold_pct) = pressure_threshold_pct(active.turn_config.auto_compact_threshold)
-    else {
-        return Pressure::Idle;
-    };
-
-    let Some(context) = active.context.clone() else {
-        return Pressure::Idle;
-    };
-    if u16::from(context.used_pct()) < threshold_pct {
-        return Pressure::Idle;
-    }
-    if state.slimmed_turn.as_ref() == Some(&active.turn_id) {
-        return Pressure::DeadEnd(context);
-    }
-    Pressure::Fold
 }
 
 fn provider_failure_code(message: &str) -> &'static str {

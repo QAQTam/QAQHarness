@@ -143,20 +143,6 @@ impl TurnEngine {
         (sm.active_turn.as_ref().map(|active| active.turn_id.clone()), !cancel_requested)
     }
 
-    pub(crate) fn claim_handoff(&self, turn_id: &TurnId) -> bool {
-        self.sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .claim_handoff(turn_id)
-    }
-
-    pub(crate) fn release_handoff(&self, turn_id: &TurnId) {
-        self.sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .release_handoff(turn_id);
-    }
-
     pub(crate) fn touch_activity(&self) {
         self.last_activity_ms
             .store(unix_now_ms().max(0) as u64, Ordering::Release);

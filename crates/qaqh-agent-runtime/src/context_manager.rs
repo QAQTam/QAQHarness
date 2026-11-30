@@ -23,6 +23,36 @@ pub(crate) fn is_context_overflow(text: &str) -> bool {
     handoff::is_context_overflow(text)
 }
 
+pub(crate) fn context_pressure(
+    context: Option<&qaqh_types::ContextUsage>,
+    auto_compact_threshold: f64,
+    folded_this_turn: bool,
+) -> crate::turn_engine::input::ContextPressure {
+    use crate::turn_engine::input::ContextPressure;
+    let Some(threshold_pct) = pressure_threshold_pct(auto_compact_threshold) else {
+        return ContextPressure::Normal;
+    };
+    let Some(context) = context else {
+        return ContextPressure::Normal;
+    };
+    if u16::from(context.used_pct()) < threshold_pct {
+        return ContextPressure::Normal;
+    }
+    if folded_this_turn {
+        return ContextPressure::Exhausted {
+            code: MISSING_HANDOFF_CODE.to_string(),
+            message: format!(
+                "Context usage reached {}% ({} / {} tokens) after folding, \
+                 and the model still did not call `handoff`; turn terminated.",
+                context.used_pct(),
+                context.used_tokens,
+                context.window_tokens
+            ),
+        };
+    }
+    ContextPressure::Fold
+}
+
 pub(crate) fn widget_state_text(payload: &str) -> String {
     format!("<widget-state>\n{payload}\n</widget-state>")
 }
@@ -279,5 +309,27 @@ pub(crate) fn tool_result_message(
         role: "tool".into(),
         name: None,
         content,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn_engine::input::ContextPressure;
+
+    #[test]
+    fn context_pressure_policy_folds_then_dead_ends_with_missing_handoff_code() {
+        let usage = qaqh_types::ContextUsage::new(900, 1000).expect("usage");
+        assert_eq!(context_pressure(None, 0.8, false), ContextPressure::Normal);
+        assert_eq!(context_pressure(Some(&usage), 0.0, false), ContextPressure::Normal);
+        let under = qaqh_types::ContextUsage::new(700, 1000).expect("usage");
+        assert_eq!(context_pressure(Some(&under), 0.8, false), ContextPressure::Normal);
+        assert_eq!(context_pressure(Some(&usage), 0.8, false), ContextPressure::Fold);
+        let ContextPressure::Exhausted { code, message } = context_pressure(Some(&usage), 0.8, true) else {
+            panic!("折叠后仍压线必须判死");
+        };
+        assert_eq!(code, MISSING_HANDOFF_CODE);
+        assert!(message.contains("handoff"), "判死文案必须点名 handoff 缺失: {message}");
+        assert!(message.contains("90%"), "判死文案必须携带真实占用: {message}");
     }
 }

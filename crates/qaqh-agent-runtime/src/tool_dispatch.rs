@@ -410,7 +410,7 @@ impl SessionLoop {
                 return Ok((false, error));
             }
         };
-        let claimed = self.engine.claim_handoff(turn);
+        let claimed = self.claim_handoff(turn);
         if !claimed {
             let text = crate::handoff::duplicate_output(&self.session_id());
             settle_finished_text(self, call_id, crate::handoff::TOOL_NAME, &text);
@@ -423,7 +423,7 @@ impl SessionLoop {
         }) {
             Ok(result) => result,
             Err(error) => {
-                self.engine.release_handoff(turn);
+                self.release_handoff(turn);
                 settle_failed(
                     self,
                     call_id,
@@ -438,7 +438,7 @@ impl SessionLoop {
         let (path, files) = mirror;
 
         if let Err(error) = self.owner.mark_handoff_sealed().await {
-            self.engine.release_handoff(turn);
+            self.release_handoff(turn);
             let message = format!("交接封箱落库失败: {error}");
             settle_failed(
                 self,

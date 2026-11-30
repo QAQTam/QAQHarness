@@ -22,11 +22,18 @@ pub struct SettledToolOutcome {
     pub model_text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextPressure {
+    Normal,
+    Fold,
+    Exhausted { code: String, message: String },
+}
+
 #[derive(Debug, Clone)]
 pub enum LoopInput {
     SendInput(QueuedTurnInput),
     CancelTurn { turn_id: Option<TurnId> },
-    TurnStarted { turn_id: TurnId, input_id: InputId },
+    TurnStarted { turn_id: TurnId, input_id: InputId, pressure: ContextPressure },
     ProviderDelta { block_id: BlockId, kind: AssistantBlockKind, text: String },
     ProviderCompleted {
         round: u32,
@@ -39,6 +46,7 @@ pub enum LoopInput {
         round: u32,
         results: Vec<SettledToolOutcome>,
         directive: qaqh_tool_core::v2::TurnDirective,
+        pressure: ContextPressure,
     },
     InteractionAnswered { interaction_id: InteractionId, decision: PermissionDecisionKind },
     Abandon,
