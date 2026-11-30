@@ -1,4 +1,4 @@
-use qaqh_core_vocab::{ActivityState, InputId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
+use qaqh_core_vocab::{ActivityState, InputId, InteractionId, ToolCallId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
 
 use crate::ports::BoxFuture;
 
@@ -22,6 +22,8 @@ pub trait TurnEnginePorts: Send + Sync {
     fn session_id(&self) -> &str;
 
     fn emit_activity(&self, state: ActivityState, turn_id: Option<&TurnId>);
+
+    fn request_interaction(&self, interaction_id: InteractionId, call_id: ToolCallId);
 
     fn turn_phase(&self, turn_id: &TurnId, phase: TurnPhase);
 

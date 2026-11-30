@@ -3768,26 +3768,26 @@ mod p3_0_fail_closed_tests {
         let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
         let perm_res = loop_
-            .request_permission(&turn, "call-rb-perm", &details, &cancel_rx)
+            .raise_permission(&turn, "call-rb-perm", &details)
             .await;
         assert!(perm_res.is_err(), "interaction_requested 失败必须返回 Err");
         assert_eq!(
             loop_.test_pending_slot_counts(),
             (0, 0, 0),
-            "request_permission 失败回滚不得泄漏 permissions 或 active.pending_interactions"
+            "raise_permission 失败回滚不得泄漏 permissions 或 active.pending_interactions"
         );
 
         let ask_input = serde_json::json!({
             "input": "ASK v1\nQuestion: 选哪一项？\nOptions:\n- A\n- B"
         });
         let ask_res = loop_
-            .run_ask(&turn, "call-rb-ask", &ask_input, &cancel_rx)
+            .raise_ask(&turn, "call-rb-ask", &ask_input)
             .await;
-        assert!(ask_res.is_err(), "run_ask interaction_requested 失败必须返回 Err");
+        assert!(ask_res.is_err(), "raise_ask interaction_requested 失败必须返回 Err");
         assert_eq!(
             loop_.test_pending_slot_counts(),
             (0, 0, 0),
-            "run_ask 失败回滚不得泄漏 asks 或 active.pending_interactions"
+            "raise_ask 失败回滚不得泄漏 asks 或 active.pending_interactions"
         );
 
         release.store(true, Ordering::SeqCst);

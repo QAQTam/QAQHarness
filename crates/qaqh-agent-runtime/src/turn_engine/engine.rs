@@ -123,26 +123,6 @@ impl TurnEngine {
             .observe_occupancy(context);
     }
 
-    pub(crate) fn enter_awaiting_interaction(
-        &self,
-        interaction_id: qaqh_core_vocab::InteractionId,
-        call_id: qaqh_core_vocab::ToolCallId,
-    ) -> Option<TurnId> {
-        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        sm.enter_awaiting_interaction(interaction_id, call_id);
-        sm.active_turn.as_ref().map(|active| active.turn_id.clone())
-    }
-
-    pub(crate) fn exit_awaiting_interaction(&self) -> (Option<TurnId>, bool) {
-        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        sm.exit_awaiting_interaction();
-        let cancel_requested = sm
-            .active_turn
-            .as_ref()
-            .is_some_and(|active| active.cancel_requested);
-        (sm.active_turn.as_ref().map(|active| active.turn_id.clone()), !cancel_requested)
-    }
-
     pub(crate) fn touch_activity(&self) {
         self.last_activity_ms
             .store(unix_now_ms().max(0) as u64, Ordering::Release);

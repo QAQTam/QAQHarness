@@ -43,6 +43,10 @@ pub struct SessionLoop {
 
     handoff_claim: Mutex<Option<TurnId>>,
 
+    pub(crate) suspended_batch: Mutex<Option<crate::tool_batch::SuspendedBatch>>,
+
+    pub(crate) suspend_answer: Arc<Mutex<Option<(qaqh_core_vocab::InteractionId, crate::interaction_ctrl::ResumeAnswer)>>>,
+
     successor_hook: RwLock<Option<crate::handoff::SuccessorHook>>,
 }
 
@@ -71,6 +75,8 @@ impl SessionLoop {
             workspace_resolver: RwLock::new(None),
             broker: crate::interaction_broker::InteractionBroker::default(),
             handoff_claim: Mutex::new(None),
+            suspended_batch: Mutex::new(None),
+            suspend_answer: Arc::new(Mutex::new(None)),
             successor_hook: RwLock::new(None),
         });
 

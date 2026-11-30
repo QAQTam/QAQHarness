@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use qaqh_core_vocab::{InputId, InteractionId, TurnId};
+use qaqh_core_vocab::{InputId, InteractionId, ToolCallId, TurnId};
 use qaqh_ringing_v3::BlockView;
 use qaqh_session::db::DbError;
 use qaqh_types::Message;
@@ -69,6 +69,8 @@ pub struct ToolBatchOutcome {
     pub model_messages: Vec<Message>,
 
     pub persist_failure: Option<(String, String)>,
+
+    pub suspended: Option<(InteractionId, ToolCallId)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,30 +94,6 @@ pub trait ProviderPort: Send + Sync {
 pub trait ToolExecutor: Send + Sync {
 
     fn execute_batch(&self, batch: ToolBatch) -> BoxFuture<'_, ToolBatchOutcome>;
-}
-
-pub trait InteractionPort: Send + Sync {
-
-    fn request_permission(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        details: &qaqh_ringing_v3::PermissionRequestView,
-        cancel: &watch::Receiver<bool>,
-    ) -> BoxFuture<'_, Result<Option<(InteractionId, PermissionAnswer)>, DbError>>;
-
-    fn run_ask(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        input: &serde_json::Value,
-        cancel: &watch::Receiver<bool>,
-    ) -> BoxFuture<'_, Result<(bool, String), DbError>>;
-
-    fn resolve_pending_interactions(
-        &self,
-        turn: &TurnId,
-    ) -> BoxFuture<'_, Result<(), DbError>>;
 }
 
 pub trait SessionSink: Send + Sync {

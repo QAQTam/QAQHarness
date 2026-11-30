@@ -62,7 +62,9 @@ async fn execute_effects(
                     Next::Abort | Next::None => {}
                 }
             }
-            LoopEffect::RequestInteraction { .. } => {}
+            LoopEffect::RequestInteraction { interaction_id, call_id } => {
+                ports.request_interaction(interaction_id, call_id);
+            }
             LoopEffect::FoldModelToolOutputs => {
                 if let Some(turn_id) = engine.active_turn_id() {
                     ports.fold_model_tool_outputs(&turn_id).await;

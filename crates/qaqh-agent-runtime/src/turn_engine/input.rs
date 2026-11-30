@@ -47,6 +47,7 @@ pub enum LoopInput {
         results: Vec<SettledToolOutcome>,
         directive: qaqh_tool_core::v2::TurnDirective,
         pressure: ContextPressure,
+        interaction: Option<(InteractionId, ToolCallId)>,
     },
     InteractionAnswered { interaction_id: InteractionId, decision: PermissionDecisionKind },
     Abandon,
