@@ -3457,7 +3457,6 @@ version = "4.13.0"
 dependencies = [
  "anyhow",
  "hex",
- "log",
  "postcard",
  "qaqh-config",
  "qaqh-protocol",

@@ -19,7 +19,7 @@ use std::io::Write as _;
 fn init_file_logging() {
     struct SplitFileLogger {
         daemon: std::sync::Mutex<std::fs::File>,
-        gate: Option<std::sync::Mutex<std::fs::File>>,
+        llm: Option<std::sync::Mutex<std::fs::File>>,
     }
     impl log::Log for SplitFileLogger {
         fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -30,9 +30,9 @@ fn init_file_logging() {
                 return;
             }
             let routed = self
-                .gate
+                .llm
                 .as_ref()
-                .filter(|_| record.target().starts_with("qaqh_gate"))
+                .filter(|_| record.target().starts_with("qaqh_llm"))
                 .unwrap_or(&self.daemon);
             let Ok(mut file) = routed.lock() else {
                 return;
@@ -79,10 +79,10 @@ fn init_file_logging() {
     let Some(daemon) = open("qaqh-daemon.log") else {
         return;
     };
-    let gate = open("qaqh-gate.log");
+    let llm = open("qaqh-llm.log");
     let _ = log::set_boxed_logger(Box::new(SplitFileLogger {
         daemon: std::sync::Mutex::new(daemon),
-        gate: gate.map(std::sync::Mutex::new),
+        llm: llm.map(std::sync::Mutex::new),
     }));
     log::set_max_level(log::LevelFilter::Info);
 }

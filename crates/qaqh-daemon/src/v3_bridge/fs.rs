@@ -267,7 +267,7 @@ fn is_self_administration_path(candidate: &Path) -> bool {
         data_dir.join("daemon.lock"),
         data_dir.join(qaqh_config::platform::DATA_ROOT_MARKER),
         data_dir.join("qaqh-daemon.log"),
-        data_dir.join("qaqh-gate.log"),
+        data_dir.join("qaqh-llm.log"),
         data_dir.join("sessions"),
     ]
     .into_iter()
