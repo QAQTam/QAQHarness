@@ -25,7 +25,9 @@ pub fn step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
         LoopInput::ToolBatchSettled { round, directive, pressure, interaction, .. } => {
             on_tool_batch_settled(state, round, directive, pressure, interaction)
         }
-        LoopInput::InteractionAnswered { decision, .. } => on_interaction_answered(state, decision),
+        LoopInput::InteractionAnswered { interaction_id, decision } => {
+            on_interaction_answered(state, interaction_id, decision)
+        }
         LoopInput::Abandon => on_abandon(state),
     }
 }
@@ -246,12 +248,20 @@ fn on_tool_batch_settled(
 
 fn on_interaction_answered(
     state: &mut LoopState,
+    interaction_id: qaqh_core_vocab::InteractionId,
     _decision: PermissionDecisionKind,
 ) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {
         return Vec::new();
     };
     if active.finishing || state.is_closed() {
+        return Vec::new();
+    }
+    if !matches!(
+        &state.phase,
+        LoopPhase::AwaitingInteraction { interaction_id: awaiting, .. }
+            if awaiting == &interaction_id
+    ) {
         return Vec::new();
     }
     let round = active.round;
@@ -323,7 +333,7 @@ fn pressure_effects(state: &mut LoopState, round: u32, pressure: ContextPressure
                 active.round = round;
             }
             state.phase = LoopPhase::RequestingProvider { round };
-            vec![LoopEffect::CallProvider { turn_id: turn, round, messages: Vec::new() }]
+            vec![LoopEffect::CallProvider { turn_id: turn, round }]
         }
         ContextPressure::Fold => {
             let Some(active) = state.active_turn.as_mut() else {
@@ -334,7 +344,7 @@ fn pressure_effects(state: &mut LoopState, round: u32, pressure: ContextPressure
             state.phase = LoopPhase::FoldingContext { round };
             vec![
                 LoopEffect::FoldModelToolOutputs,
-                LoopEffect::CallProvider { turn_id: turn, round, messages: Vec::new() },
+                LoopEffect::CallProvider { turn_id: turn, round },
             ]
         }
         ContextPressure::Exhausted { code, message } => {

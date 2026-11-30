@@ -1,5 +1,4 @@
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use qaqh_ringing_v3::{SessionEvent, SessionEventFrame, TranscriptPage};
@@ -17,7 +16,6 @@ pub struct SessionOwner {
     pub(crate) session_id: String,
     pub(crate) db: Arc<Db>,
     pub(crate) events: tokio::sync::broadcast::Sender<SessionEventFrame>,
-    pub(crate) next_seq: Arc<AtomicU64>,
     pub(crate) lifecycle_tx: mpsc::UnboundedSender<OwnerMsg>,
     pub(crate) replay: Arc<ReplayRing>,
 
@@ -37,13 +35,11 @@ impl SessionOwner {
         let (events, _) = tokio::sync::broadcast::channel(super::EVENT_CHANNEL_CAPACITY);
 
         let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
-        let next_seq = Arc::new(AtomicU64::new(0));
         let replay = Arc::new(ReplayRing::default());
         let pump = Arc::new(OwnerPump {
             session_id: session_id.clone(),
             db: Arc::clone(&db),
             events: events.clone(),
-            next_seq: Arc::clone(&next_seq),
             replay: Arc::clone(&replay),
             exec_progress: crate::exec_progress::ExecProgressGate::default(),
         });
@@ -54,7 +50,6 @@ impl SessionOwner {
             session_id,
             db,
             events,
-            next_seq,
             lifecycle_tx,
             replay,
             pump_task,
@@ -106,7 +101,7 @@ impl SessionOwner {
     }
 
     pub fn current_seq(&self) -> u64 {
-        self.next_seq.load(Ordering::Relaxed)
+        self.replay.current_seq()
     }
 
     pub async fn snapshot(&self) -> Result<qaqh_ringing_v3::SessionSnapshot, DbError> {
@@ -158,7 +153,7 @@ impl SessionOwner {
     }
 
     pub fn publish_now(&self, event: qaqh_ringing_v3::SessionEvent) {
-        emit(&self.events, &self.next_seq, &self.replay, event);
+        emit(&self.events, &self.replay, event);
     }
 
     pub async fn mark_handoff_sealed(&self) -> Result<(), DbError> {

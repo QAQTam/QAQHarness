@@ -48,7 +48,7 @@ async fn execute_effects(
             }
             LoopEffect::EmitActivity { state, turn_id } => ports.emit_activity(state, turn_id.as_ref()),
             LoopEffect::EmitTurnPhase { turn_id, phase } => ports.turn_phase(&turn_id, phase),
-            LoopEffect::CallProvider { turn_id, round, .. } => {
+            LoopEffect::CallProvider { turn_id, round } => {
                 match ports.call_provider(&turn_id, round).await {
                     Next::Input(input) => feed(engine, &mut queue, input),
                     Next::FailTurn(code, message) => ports.fail_turn(&turn_id, &code, &message).await,

@@ -1,8 +1,7 @@
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qaqh_ringing_v3::{FrameMeta, SessionEvent, SessionEventFrame};
+use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
 
 use crate::replay_ring::{AttachResult, ReplayRing, ReplaySlice};
 
@@ -15,23 +14,10 @@ fn server_ts_ms() -> u64 {
 
 pub(crate) fn emit(
     events: &tokio::sync::broadcast::Sender<SessionEventFrame>,
-    next_seq: &AtomicU64,
     replay: &ReplayRing,
     event: SessionEvent,
 ) {
-
-    let delivery = event.delivery();
-    let frame = SessionEventFrame {
-        meta: FrameMeta {
-            seq: next_seq.fetch_add(1, Ordering::Relaxed),
-            server_ts_ms: server_ts_ms(),
-            delivery,
-        },
-        event,
-    };
-
-    replay.push(frame.clone());
-    let _ = events.send(frame);
+    replay.emit(events, server_ts_ms(), event);
 }
 
 pub(crate) fn attach_after(
@@ -39,9 +25,7 @@ pub(crate) fn attach_after(
     replay: &ReplayRing,
     after_seq: Option<u64>,
 ) -> AttachResult {
-    let receiver = events.subscribe();
-    let replay = replay.slice_after(after_seq);
-    AttachResult { replay, receiver }
+    replay.attach_after(events, after_seq)
 }
 
 pub(crate) fn replay_after(replay: &ReplayRing, after_seq: Option<u64>) -> ReplaySlice {

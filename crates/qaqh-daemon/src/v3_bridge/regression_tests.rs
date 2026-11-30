@@ -1453,3 +1453,214 @@ async fn deleted_session_delivers_session_removed_under_50ms_without_polling() {
     server.await.expect("server task").expect("server loop");
     crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
 }
+
+async fn setup_real_v3_harness(
+    session_raw: &str,
+) -> (
+    tempfile::TempDir,
+    QaqhService,
+    V3Client<qaqh_v3_transport::YamuxTransport>,
+    tokio::task::JoinHandle<Result<(), crate::v3_server::error::ServerError>>,
+) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let cwd = temp.path().to_string_lossy().into_owned();
+    insert_session(&service, session_raw, "stream test", &cwd);
+
+    let hub = Arc::new(RingingHub::with_database(
+        "stream-test-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let config = ServerConfig {
+        build_id: "p7-0-stream-test".to_string(),
+        server_instance_id: "p7-0-stream-instance".to_string(),
+        channel: "dev".to_string(),
+        ..Default::default()
+    };
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let socket = super::local_ipc_path(temp.path());
+    let endpoint =
+        crate::v3_server::endpoint::local_ipc_endpoint(&config, socket.to_string_lossy());
+    crate::v3_server::endpoint::publish(temp.path(), &endpoint).expect("publish endpoint");
+
+    let state = ServerState::new(config, os_user);
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        Arc::clone(&hub),
+        Arc::new(Mutex::new(PairingTable::new())),
+        Arc::clone(&devices),
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+
+    let mut listener = bind_local_ipc(&socket).await.expect("bind UDS");
+    let server = tokio::spawn(async move {
+        let transport = listener.accept().await.expect("accept client");
+        crate::v3_server::V3Server::with_backend(transport, state, backend)
+            .serve()
+            .await
+    });
+
+    let client = V3Client::connect_local(
+        temp.path(),
+        Some("p7-0-stream-test"),
+        "dev",
+        "p7-0-stream-client",
+        false,
+    )
+    .await
+    .expect("connect_local");
+
+    (temp, service, client, server)
+}
+
+#[tokio::test]
+async fn real_backend_resume_with_since_seq_and_snapshot_window_do_not_drop_frames() {
+    let session_raw = "01JP70RESUMESEQ00000000000";
+    let (temp, service, client, server) = setup_real_v3_harness(session_raw).await;
+    let session_id = SessionId::new(session_raw).expect("valid session id");
+    let owner = service.owners().get_or_create(session_raw);
+
+    for label in ["one", "two", "three"] {
+        owner.publish(SessionEvent::SessionMetaChanged {
+            session_id: session_id.clone(),
+            title: Some(label.into()),
+        });
+    }
+    owner.flush().await.expect("flush initial events");
+    assert_eq!(owner.current_seq(), 3);
+
+    let snapshot = match client
+        .call(ControlRequest::Session(SessionRequest::GetSessionSnapshot {
+            session_id: session_id.clone(),
+            tail_blocks: 10,
+            tail_turns: 5,
+        }))
+        .await
+        .expect("snapshot")
+    {
+        ControlResponse::Session(SessionResponse::Snapshot(snapshot)) => snapshot,
+        other => panic!("unexpected snapshot: {other:?}"),
+    };
+    assert_eq!(snapshot.seq, 3);
+
+    owner.publish(SessionEvent::SessionMetaChanged {
+        session_id: session_id.clone(),
+        title: Some("between-snapshot-and-attach".into()),
+    });
+    owner.flush().await.expect("flush gap-window event");
+    assert_eq!(owner.current_seq(), 4);
+
+    let mut since_snapshot = client
+        .attach_session(&session_id, snapshot.seq)
+        .await
+        .expect("attach at snapshot.seq");
+    assert_eq!(since_snapshot.attach().seq, 4);
+    let missed_frame = tokio::time::timeout(Duration::from_secs(2), since_snapshot.next_frame())
+        .await
+        .expect("frame 4 timeout")
+        .expect("frame 4");
+    assert_eq!(missed_frame.meta.seq, 4);
+    assert!(matches!(
+        &missed_frame.event,
+        SessionEvent::SessionMetaChanged { title: Some(t), .. } if t == "between-snapshot-and-attach"
+    ));
+
+    let mut from_zero = client
+        .attach_session(&session_id, 0)
+        .await
+        .expect("attach from 0");
+    assert_eq!(from_zero.attach().seq, 4);
+    let mut seqs = Vec::new();
+    for _ in 0..4 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), from_zero.next_frame())
+            .await
+            .expect("replay from 0 timeout")
+            .expect("replay frame");
+        seqs.push(frame.meta.seq);
+    }
+    assert_eq!(seqs, vec![1, 2, 3, 4]);
+
+    let mut at_head = client
+        .attach_session(&session_id, 4)
+        .await
+        .expect("attach at current head 4");
+    assert_eq!(at_head.attach().seq, 4);
+    owner.publish(SessionEvent::SessionMetaChanged {
+        session_id: session_id.clone(),
+        title: Some("after-head".into()),
+    });
+    owner.flush().await.expect("flush live event 5");
+    let frame5 = tokio::time::timeout(Duration::from_secs(2), at_head.next_frame())
+        .await
+        .expect("frame 5 timeout")
+        .expect("frame 5");
+    assert_eq!(frame5.meta.seq, 5);
+    assert!(matches!(
+        &frame5.event,
+        SessionEvent::SessionMetaChanged { title: Some(t), .. } if t == "after-head"
+    ));
+
+    drop(since_snapshot);
+    drop(from_zero);
+    drop(at_head);
+    drop(client);
+    server.await.expect("server task").expect("server loop");
+    crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}
+
+#[tokio::test]
+async fn real_backend_post_attach_lag_emits_resync_without_second_stream_attach() {
+    let session_raw = "01JP70LAGRESYNC00000000000";
+    let (temp, service, client, server) = setup_real_v3_harness(session_raw).await;
+    let session_id = SessionId::new(session_raw).expect("valid session id");
+    let owner = service.owners().get_or_create(session_raw);
+
+    let mut events = client
+        .attach_session(&session_id, 0)
+        .await
+        .expect("attach_session");
+    assert_eq!(events.attach().seq, 0);
+
+    for _ in 0..3200 {
+        owner.publish_now(SessionEvent::CatalogChanged {
+            session_id: session_id.clone(),
+        });
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_resync = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(2), events.next_frame()).await {
+            Ok(Ok(frame)) => {
+                if matches!(
+                    frame.event,
+                    SessionEvent::ResyncRequired {
+                        reason: qaqh_ringing_v3::ResyncReason::CursorGap,
+                        ..
+                    }
+                ) {
+                    saw_resync = true;
+                    break;
+                }
+            }
+            Ok(Err(error)) => {
+                panic!("post-attach lag must deliver ResyncRequired cleanly, not frame error: {error}");
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(saw_resync, "post-attach lag must deliver ResyncRequired");
+
+    drop(events);
+    drop(client);
+    server.await.expect("server task").expect("server loop");
+    crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}

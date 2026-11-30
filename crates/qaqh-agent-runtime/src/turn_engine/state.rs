@@ -154,14 +154,6 @@ impl LoopState {
             };
         }
     }
-
-    pub fn exit_awaiting_interaction(&mut self) {
-        if self.active_turn.is_some() && !self.is_closed() {
-            let round = self.active_turn.as_ref().map_or(0, |active| active.round);
-            self.phase = LoopPhase::ExecutingToolBatch { round };
-        }
-    }
-
 }
 
 impl ActiveTurnState {

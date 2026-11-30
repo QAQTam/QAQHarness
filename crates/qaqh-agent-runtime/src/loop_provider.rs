@@ -352,7 +352,7 @@ async fn arm_retry(
         let mut backoff_rx = cancel_rx.clone();
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(decision.backoff_secs)) => {}
-            _ = wait_for_turn_cancel(&mut backoff_rx) => {
+            _ = crate::interaction_ctrl::wait_for_turn_cancel(&mut backoff_rx) => {
                 return Some(Next::Input(LoopInput::ProviderFailed {
                     round,
                     message: "cancelled by turn cancel".to_string(),
@@ -475,13 +475,5 @@ fn note_context(loop_: &SessionLoop, outcome: &ProviderOutcome) {
             .is_some_and(crate::handoff::is_context_overflow)
     {
         crate::handoff::note_overflow(base_url, model, declared);
-    }
-}
-
-async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {
-    while !*cancel.borrow() {
-        if cancel.changed().await.is_err() {
-            return;
-        }
     }
 }

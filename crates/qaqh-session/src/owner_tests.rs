@@ -252,7 +252,7 @@ async fn owner_attach_after_is_atomic_with_v3_events() {
             "seq must be strictly consecutive: {pair:?}"
         );
     }
-    assert_eq!(seen.first().copied(), Some(0), "attach 从 0 补发");
+    assert_eq!(seen.first().copied(), Some(1), "attach 从 1 补发");
 }
 
 fn delta_event(index: u64) -> SessionEvent {
@@ -378,6 +378,7 @@ async fn seq_watermark_is_monotonic_across_attach() {
     let before = owner.current_seq();
     let attach = owner.attach_after(Some(0));
     assert_eq!(attach.replay.frames.len(), 2, "replay covers seq >= 1");
-    assert_eq!(attach.replay.watermark, Some(before - 1));
+    assert_eq!(attach.replay.watermark, Some(before));
+    assert_eq!(attach.attach_seq, before);
     assert_eq!(owner.current_seq(), before, "attach 不消耗水位");
 }
