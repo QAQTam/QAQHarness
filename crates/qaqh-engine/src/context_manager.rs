@@ -99,7 +99,7 @@ pub(crate) fn assemble_messages_with_opaque(
     opaque_by_block: &HashMap<String, Vec<serde_json::Value>>,
 ) -> Vec<Message> {
 
-    qaqh_workspace::read_image::reset_images(session_id);
+    qaqh_tools::workspace::read_image::reset_images(session_id);
     let tools_by_id: HashMap<String, &qaqh_ringing_v3::ToolCallView> = snapshot
         .tool_calls
         .iter()
@@ -129,7 +129,7 @@ pub(crate) fn assemble_messages_with_opaque(
                         &image.mime_type,
                     ) {
                         Ok(data) => {
-                            qaqh_workspace::read_image::register_image_ref(
+                            qaqh_tools::workspace::read_image::register_image_ref(
                                 session_id,
                                 &image.mime_type,
                                 &image.hash.to_hex(),
@@ -291,7 +291,7 @@ pub(crate) fn tool_result_message(
 ) -> Message {
     let mut content = vec![ContentBlock::ToolResult {
         tool_use_id: call_id.to_string(),
-        result: qaqh_workspace::execution::wire_tool_result(text, ok),
+        result: qaqh_tools::workspace::execution::wire_tool_result(text, ok),
     }];
 
     for image in images {

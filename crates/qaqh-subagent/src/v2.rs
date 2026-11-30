@@ -1100,7 +1100,7 @@ mod tests {
             call_id: "c-v2".to_string(),
             session_id: "parent-seed".to_string(),
             workspace_root: std::path::PathBuf::from("/tmp/qaqh-v2-test"),
-            permission_level: qaqh_workspace::permission::PermissionLevel::SkipPermissions,
+            permission_level: qaqh_tools::workspace::permission::PermissionLevel::SkipPermissions,
             sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
             sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::workspace_write(
                 std::path::PathBuf::from("/tmp/qaqh-v2-test"),

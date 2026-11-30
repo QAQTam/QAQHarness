@@ -5,7 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
 
-use qaqh_process_tools::exec_session::ExecSessionResult;
+use qaqh_tools::process::exec_session::ExecSessionResult;
 use qaqh_types::ToolCallOutcome;
 use qaqh_session::owner::ToolLifecycle;
 

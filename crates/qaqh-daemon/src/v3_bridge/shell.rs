@@ -180,8 +180,8 @@ async fn resolve_shell_cwd(
     {
         return Err(denied("shell cwd must be a workspace-relative path"));
     }
-    let candidate = qaqh_workspace::permission::resolve_target_path_in(path.to_path_buf(), &root);
-    if !qaqh_workspace::permission::path_within_dir(&candidate, &root) {
+    let candidate = qaqh_tools::workspace::permission::resolve_target_path_in(path.to_path_buf(), &root);
+    if !qaqh_tools::workspace::permission::path_within_dir(&candidate, &root) {
         return Err(denied("shell cwd escapes the session workspace"));
     }
     Ok(Some(candidate.to_string_lossy().into_owned()))

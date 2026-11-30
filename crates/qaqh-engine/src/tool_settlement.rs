@@ -48,7 +48,7 @@ pub(crate) fn v3_failure(stage: ErrorStage, code: &str, message: &str) -> ToolFa
 
 pub(crate) fn exec_error_terminal(
     run: &ToolRun,
-    result: &qaqh_workspace::execution::ToolExecResult,
+    result: &qaqh_tools::workspace::execution::ToolExecResult,
 ) -> ToolSettlement {
     let code = result
         .result
@@ -131,12 +131,12 @@ pub(crate) fn run_metrics(run: &ToolRun) -> ToolMetricsView {
     }
 }
 
-pub(crate) fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolEffectView> {
+pub(crate) fn effect_infos(result: &qaqh_tools::workspace::execution::ToolExecResult) -> Vec<ToolEffectView> {
     result
         .effects
         .iter()
         .map(|effect| match effect {
-            qaqh_workspace::ToolEffect::SubagentSpawned {
+            qaqh_tools::workspace::ToolEffect::SubagentSpawned {
                 child_session_id,
                 name,
                 task_text,
@@ -151,7 +151,7 @@ pub(crate) fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -
         .collect()
 }
 
-pub(crate) fn code_delta_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<CodeDeltaView> {
+pub(crate) fn code_delta_of(result: &qaqh_tools::workspace::execution::ToolExecResult) -> Option<CodeDeltaView> {
     result.code_delta.as_ref().map(|delta| CodeDeltaView {
         lines_added: u32::try_from(delta.lines_added).unwrap_or(u32::MAX),
         lines_removed: u32::try_from(delta.lines_removed).unwrap_or(u32::MAX),
@@ -161,7 +161,7 @@ pub(crate) fn code_delta_of(result: &qaqh_workspace::execution::ToolExecResult) 
     })
 }
 
-pub(crate) fn diff_of(result: &qaqh_workspace::execution::ToolExecResult) -> Option<String> {
+pub(crate) fn diff_of(result: &qaqh_tools::workspace::execution::ToolExecResult) -> Option<String> {
     result
         .result
         .diff

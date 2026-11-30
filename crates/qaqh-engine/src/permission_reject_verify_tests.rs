@@ -84,15 +84,15 @@ mod tests {
             })
             .await
             .expect("create session");
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-REJECT",
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let addr = format!("http://{}", server.server_addr());

@@ -8,7 +8,7 @@ pub(crate) struct SessionToolHosts {
     pub task: Arc<dyn qaqh_subagent::TaskBoardHost>,
     pub goal: Arc<dyn qaqh_subagent::goal::GoalHost>,
     pub gitx: Arc<dyn qaqh_gitx::GitxHost>,
-    pub todo: Arc<dyn qaqh_workspace::todo::TodoHost>,
+    pub todo: Arc<dyn qaqh_tools::workspace::todo::TodoHost>,
 }
 
 impl SessionToolHosts {
@@ -27,17 +27,17 @@ impl SessionToolHosts {
         &self,
         is_child: bool,
         team_mode: bool,
-    ) -> Vec<qaqh_workspace::tool_core_v2::ErasedAsyncTool> {
+    ) -> Vec<qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool> {
         let mut tools = qaqh_gitx::v2::v2_tools(Arc::clone(&self.gitx));
 
         let transport: Arc<dyn qaqh_mcp::GatewayTransport> =
             Arc::new(qaqh_mcp::ManagerTransport {
                 manager: qaqh_mcp::manager_slot(),
             });
-        tools.push(qaqh_workspace::tool_core_v2::ErasedAsyncTool::erase(
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
             qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
         ));
-        tools.push(qaqh_workspace::tool_core_v2::ErasedAsyncTool::erase(
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
             qaqh_mcp::McpCallTool::new(transport, qaqh_mcp::default_blob_store()),
         ));
         let mut subagent = qaqh_subagent::v2::v2_tools(

@@ -181,15 +181,15 @@ mod tests {
             .await
             .expect("create session");
         let rx = owner.subscribe_v3();
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-LOOP",
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let captured: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -335,15 +335,15 @@ mod tests {
             .await
             .expect("create session");
         let mut rx = owner.subscribe_v3();
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-LOOP",
             manager,
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let mut provider = qaqh_gate::ProviderConfig::chat(
             &base_url,
@@ -462,7 +462,7 @@ mod tests {
             "上传图必须以 Image 块进入模型上下文（gate 投影为占位符）"
         );
         assert_eq!(
-            qaqh_workspace::read_image::peek_image("SES-LOOP", 0),
+            qaqh_tools::workspace::read_image::peek_image("SES-LOOP", 0),
             Some(("image/png".to_string(), "aW1hZ2U=".to_string())),
             "read_image(image_index=0) 必须能取回上传图"
         );
@@ -820,7 +820,7 @@ mod tests {
             name: None,
             content: vec![qaqh_types::ContentBlock::ToolResult {
                 tool_use_id: "call-append".into(),
-                result: qaqh_workspace::execution::wire_tool_result(TOOL, true),
+                result: qaqh_tools::workspace::execution::wire_tool_result(TOOL, true),
             }],
         });
         second.push(text_msg("user", REMINDER));
@@ -1057,15 +1057,15 @@ mod handoff_tests {
             })
             .await
             .expect("create session");
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-HANDOFF",
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let base_url = format!("http://{}", server.server_addr());
@@ -2283,15 +2283,15 @@ mod handoff_tests {
             })
             .await
             .expect("create session");
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-HANDOFF",
             manager,
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let base_url = format!("http://{}", server.server_addr());
@@ -2430,15 +2430,15 @@ mod handoff_tests {
             })
             .await
             .expect("create session");
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-HANDOFF",
             manager,
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let base_url = format!("http://{}", server.server_addr());
@@ -2576,15 +2576,15 @@ mod handoff_tests {
             .await
             .expect("create session");
         let rx = owner.subscribe_v3();
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-OUTBOUND",
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let base_url = format!("http://{}", server.server_addr());
@@ -2851,12 +2851,12 @@ async fn effective_workspace_follows_resolver_at_turn_boundary() {
     let owner = owners.get_or_create("SES-WSWAP");
     let port = Arc::new(WorkspaceToolPort::new(
         "SES-WSWAP",
-        qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         )),
         ToolPolicySnapshot::workspace_write(ws.clone()),
         owner.lifecycle(),
-        Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
     ));
     let spec = ProviderRequestSpec::new(
         qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
@@ -2947,15 +2947,15 @@ mod disk_full_fail_closed_tests {
             .await
             .expect("create session");
         let mut rx = owner.subscribe_v3();
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-DISKFULL",
             manager,
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
 
         let big_answer = "x".repeat(2 * 1024 * 1024);
@@ -3114,15 +3114,15 @@ mod disk_full_fail_closed_tests {
             .await
             .expect("create session");
         let mut rx = owner.subscribe_v3();
-        let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-FINISH-FAIL",
             manager,
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
 
         let big_answer = "x".repeat(2 * 1024 * 1024);
@@ -3278,15 +3278,15 @@ mod disk_full_fail_closed_tests {
             .await
             .expect("create session");
         let mut rx = owner.subscribe_v3();
-        let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             "SES-COMP-FAIL",
             manager,
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
 
         let sse_body = concat!(
@@ -3492,15 +3492,15 @@ mod p3_0_fail_closed_tests {
             })
             .await
             .expect("create session");
-        let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
             session_id,
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let mut provider = qaqh_gate::ProviderConfig::chat(
             base_url,

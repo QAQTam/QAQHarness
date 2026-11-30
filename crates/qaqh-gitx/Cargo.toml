@@ -22,9 +22,9 @@ tempfile = "3"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
-# 测试语境构造（`ToolCallContext` 的权限/取消令牌）来自 workspace 契约面；
+# 测试语境构造（`ToolCallContext` 的权限/取消令牌）来自工具域契约面；
 # 生产代码零依赖，故只挂在 dev-dependencies（cargo unused_dependencies 口径）。
-qaqh-workspace = { path = "../qaqh-workspace" }
+qaqh-tools = { path = "../qaqh-tools" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros"] }
 

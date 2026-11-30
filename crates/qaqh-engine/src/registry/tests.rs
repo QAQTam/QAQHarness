@@ -285,15 +285,15 @@ async fn idle_unload_reaps_descendant_session_owners() {
         session_id: &str,
     ) -> std::sync::Arc<SessionLoop> {
         let owner = owners.get_or_create(session_id);
-        let manager = qaqh_workspace::registration::build_tool_manager(
-            std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(
+            std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
         );
         let port = std::sync::Arc::new(WorkspaceToolPort::new(
             session_id,
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            std::sync::Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         let provider = qaqh_gate::ProviderConfig::chat(
             "http://127.0.0.1:1",
@@ -392,7 +392,7 @@ fn shutdown_tree_clears_tool_hosts_slot() {
     let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
     let trusted_folders = {
         let _guard = crate::test_env::ENV_LOCK.blocking_lock();
-        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default())
+        std::sync::Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default())
     };
     let registry = std::sync::Arc::new(std::sync::Mutex::new(AgentRegistry::new_for_tree(
         String::new(),
@@ -430,15 +430,15 @@ fn assemble_loop_for_test(
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
 
     let owner = owners.get_or_create(session_id);
-    let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-        qaqh_workspace::todo::MemoryTodoHost::default(),
+    let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+        qaqh_tools::workspace::todo::MemoryTodoHost::default(),
     ));
     let port = std::sync::Arc::new(WorkspaceToolPort::new(
         session_id,
         manager,
         ToolPolicySnapshot::workspace_write(dir.join("ws")),
         owner.lifecycle(),
-        std::sync::Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
     ));
     let provider = qaqh_gate::ProviderConfig::chat(
         base_url,
@@ -881,7 +881,7 @@ async fn assemble_wait_agent_test_harness(
     let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
     let trusted_folders = {
         let _guard = crate::test_env::ENV_LOCK.lock().await;
-        std::sync::Arc::new(qaqh_workspace::TrustedFolderStore::load_default())
+        std::sync::Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default())
     };
     let directory = std::sync::Arc::new(crate::actors::directory::RootDirectory::new(
         owners.clone(),
@@ -1348,15 +1348,15 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         .expect("tree registry");
 
     let owner_p = service.owners.get_or_create(&parent);
-    let manager_p = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-        qaqh_workspace::todo::MemoryTodoHost::default(),
+    let manager_p = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+        qaqh_tools::workspace::todo::MemoryTodoHost::default(),
     ));
     let port_p = std::sync::Arc::new(crate::tool_job::WorkspaceToolPort::new(
         &parent,
         manager_p,
         crate::tool_job::ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
         owner_p.lifecycle(),
-        std::sync::Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
     ));
     let mut provider_p = qaqh_gate::ProviderConfig::chat(
         "http://127.0.0.1:1",

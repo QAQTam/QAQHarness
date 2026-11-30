@@ -93,7 +93,7 @@ impl QaqhService {
         let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
 
         let trusted_folders =
-            Arc::new(qaqh_workspace::TrustedFolderStore::load_default());
+            Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default());
         let directory = Arc::new(RootDirectory::new(
             Arc::clone(&owners),
             Arc::new(crate::ExecSessionManager::new()),
@@ -102,7 +102,7 @@ impl QaqhService {
         ));
         let _ = service.roots.set(Arc::clone(&directory));
 
-        qaqh_workspace::runtime::init_tools(vec![], Arc::clone(&tool_hosts.todo));
+        qaqh_tools::workspace::runtime::init_tools(vec![], Arc::clone(&tool_hosts.todo));
         service
     }
 
@@ -233,7 +233,7 @@ impl QaqhService {
 
     fn release_session_process_state(&self, session_id: &str) {
 
-        qaqh_workspace::read_image::reset_images(session_id);
+        qaqh_tools::workspace::read_image::reset_images(session_id);
     }
 
     pub fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {
@@ -282,7 +282,7 @@ impl QaqhService {
             ..Default::default()
         });
         component_count += 1;
-        let images = qaqh_workspace::read_image::memory_stats();
+        let images = qaqh_tools::workspace::read_image::memory_stats();
         monitor.update_component(crate::memwatch::ComponentMemory {
             name: "workspace.image_registry".into(),
             item_count: images.entry_count as u64,
@@ -756,14 +756,14 @@ fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
             }
         }
     }
-    qaqh_process_tools::exec::env_overlay::apply(&resolved);
+    qaqh_tools::process::exec::env_overlay::apply(&resolved);
     true
 }
 
 fn apply_exec_resource_guard(config: &qaqh_config::Config) {
     let guard = config.exec.resource_guard.clone().sanitized();
-    qaqh_process_tools::exec_session::resource_guard::set_process_config(
-        qaqh_process_tools::exec_session::resource_guard::ResourceGuardConfig {
+    qaqh_tools::process::exec_session::resource_guard::set_process_config(
+        qaqh_tools::process::exec_session::resource_guard::ResourceGuardConfig {
             enabled: guard.enabled,
             memory_high_bytes: guard.memory_high_bytes,
             memory_max_bytes: guard.memory_max_bytes,
@@ -1021,7 +1021,7 @@ mod exec_env_overlay_tests {
             .insert("TOKEN".to_string(), "Bearer ${secret:demo_key}".to_string());
         assert!(apply_exec_env_overlay(&config), "apply must succeed");
         assert_eq!(
-            qaqh_process_tools::exec::env_overlay::snapshot(),
+            qaqh_tools::process::exec::env_overlay::snapshot(),
             vec![("TOKEN".to_string(), "Bearer s3cret-value".to_string())]
         );
 
@@ -1032,11 +1032,11 @@ mod exec_env_overlay_tests {
             .insert("TOKEN".to_string(), "${secret:missing_key}".to_string());
         assert!(!apply_exec_env_overlay(&broken), "missing secret must fail");
         assert_eq!(
-            qaqh_process_tools::exec::env_overlay::snapshot(),
+            qaqh_tools::process::exec::env_overlay::snapshot(),
             vec![("TOKEN".to_string(), "Bearer s3cret-value".to_string())]
         );
 
-        qaqh_process_tools::exec::env_overlay::apply(&std::collections::BTreeMap::new());
+        qaqh_tools::process::exec::env_overlay::apply(&std::collections::BTreeMap::new());
         match previous {
             Some(value) => unsafe {
 

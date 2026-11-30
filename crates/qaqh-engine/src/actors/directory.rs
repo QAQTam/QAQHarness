@@ -12,7 +12,7 @@ pub struct RootDirectory {
     roots: RwLock<HashMap<qaqh_core_vocab::SessionId, RootHandle>>,
     pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
     pub(crate) exec_sessions: Arc<crate::ExecSessionManager>,
-    pub(crate) trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
+    pub(crate) trusted_folders: Arc<qaqh_tools::workspace::TrustedFolderStore>,
     pub(crate) tool_hosts: Arc<crate::tool_hosts::SessionToolHosts>,
 }
 
@@ -20,7 +20,7 @@ impl RootDirectory {
     pub(crate) fn new(
         owners: Arc<qaqh_session::owner::OwnerDirectory>,
         exec_sessions: Arc<crate::ExecSessionManager>,
-        trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
+        trusted_folders: Arc<qaqh_tools::workspace::TrustedFolderStore>,
         tool_hosts: Arc<crate::tool_hosts::SessionToolHosts>,
     ) -> Self {
         Self {

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use qaqh_process_tools::exec_session::capture::ExecOutputWatermark;
-use qaqh_process_tools::exec_session::{
+use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
+use qaqh_tools::process::exec_session::{
     ExecManagerError, ExecManagerErrorKind, ExecSessionManager, ExecSessionPoll,
     ExecSessionPublisher, ExecSessionResult, ExecSessionStart,
 };
@@ -21,7 +21,7 @@ impl std::fmt::Debug for OwnerExecPublisher {
 }
 
 impl ExecSessionPublisher for OwnerExecPublisher {
-    fn upsert(&self, view: qaqh_process_tools::exec_session::manager::ExecSessionView) {
+    fn upsert(&self, view: qaqh_tools::process::exec_session::manager::ExecSessionView) {
 
         self.lifecycle
             .exec_session_upsert(qaqh_session::owner::ExecSessionUpsert {
@@ -71,7 +71,7 @@ impl ExecSessionPublisher for OwnerExecPublisher {
 
     fn finish(
         &self,
-        view: qaqh_process_tools::exec_session::manager::ExecSessionView,
+        view: qaqh_tools::process::exec_session::manager::ExecSessionView,
         transcript: String,
         truncated: bool,
     ) {
@@ -100,12 +100,12 @@ pub(crate) struct SessionExecHost {
     pub(crate) spill: Arc<crate::spill_gate::ExecSpillGate>,
 }
 
-impl qaqh_workspace::tool_api::ExecSessionHost for SessionExecHost {
+impl qaqh_tools::workspace::tool_api::ExecSessionHost for SessionExecHost {
     fn exec_command(
         &self,
-        context: &qaqh_workspace::tool_api::ToolCallContext,
-        request: qaqh_workspace::tool_api::ExecCommandRequest,
-    ) -> Result<qaqh_workspace::tool_api::ExecCommandResult, qaqh_workspace::tool_api::ToolError>
+        context: &qaqh_tools::workspace::tool_api::ToolCallContext,
+        request: qaqh_tools::workspace::tool_api::ExecCommandRequest,
+    ) -> Result<qaqh_tools::workspace::tool_api::ExecCommandResult, qaqh_tools::workspace::tool_api::ToolError>
     {
         let mut result = self
             .manager
@@ -137,9 +137,9 @@ impl qaqh_workspace::tool_api::ExecSessionHost for SessionExecHost {
 
     fn write_stdin(
         &self,
-        context: &qaqh_workspace::tool_api::ToolCallContext,
-        request: qaqh_workspace::tool_api::WriteStdinRequest,
-    ) -> Result<qaqh_workspace::tool_api::ExecCommandResult, qaqh_workspace::tool_api::ToolError>
+        context: &qaqh_tools::workspace::tool_api::ToolCallContext,
+        request: qaqh_tools::workspace::tool_api::WriteStdinRequest,
+    ) -> Result<qaqh_tools::workspace::tool_api::ExecCommandResult, qaqh_tools::workspace::tool_api::ToolError>
     {
         let mut result = self
             .manager
@@ -160,8 +160,8 @@ impl qaqh_workspace::tool_api::ExecSessionHost for SessionExecHost {
 
 fn exec_result_to_tool_core(
     result: ExecSessionResult,
-) -> qaqh_workspace::tool_api::ExecCommandResult {
-    qaqh_workspace::tool_api::ExecCommandResult {
+) -> qaqh_tools::workspace::tool_api::ExecCommandResult {
+    qaqh_tools::workspace::tool_api::ExecCommandResult {
         outcome: result.outcome,
         exec_session_id: result.exec_session_id,
         output: result.output,
@@ -175,8 +175,8 @@ fn exec_result_to_tool_core(
     }
 }
 
-fn exec_manager_error(error: ExecManagerError) -> qaqh_workspace::tool_api::ToolError {
-    use qaqh_workspace::tool_api::ToolErrorKind;
+fn exec_manager_error(error: ExecManagerError) -> qaqh_tools::workspace::tool_api::ToolError {
+    use qaqh_tools::workspace::tool_api::ToolErrorKind;
     let kind = match error.kind {
         ExecManagerErrorKind::QuotaExceeded | ExecManagerErrorKind::Shutdown => {
             ToolErrorKind::Unavailable
@@ -188,7 +188,7 @@ fn exec_manager_error(error: ExecManagerError) -> qaqh_workspace::tool_api::Tool
         }
         ExecManagerErrorKind::InputWrite | ExecManagerErrorKind::Spawn => ToolErrorKind::Execution,
     };
-    let mut tool_error = qaqh_workspace::tool_api::ToolError::new(kind, error.message);
+    let mut tool_error = qaqh_tools::workspace::tool_api::ToolError::new(kind, error.message);
     tool_error.retryable = matches!(
         error.kind,
         ExecManagerErrorKind::QuotaExceeded | ExecManagerErrorKind::Shutdown

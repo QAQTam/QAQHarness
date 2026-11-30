@@ -2,7 +2,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use qaqh_workspace::permission::{
+use qaqh_tools::workspace::permission::{
     is_self_administration_path, normalize_lexically, path_within_dir, resolve_target_path,
 };
 use serde::{Deserialize, Serialize};

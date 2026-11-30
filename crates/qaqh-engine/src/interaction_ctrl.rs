@@ -58,7 +58,7 @@ impl SessionLoop {
         call_id: &str,
         input: &serde_json::Value,
     ) -> Result<AskRaise, DbError> {
-        let ask = match qaqh_workspace::ask_user::normalize_ask_user(input) {
+        let ask = match qaqh_tools::workspace::ask_user::normalize_ask_user(input) {
             Ok(ask) => ask,
             Err(error) => {
                 settle_failed(self, call_id, "ask", Some(input.to_string()), error.code, &error.message);

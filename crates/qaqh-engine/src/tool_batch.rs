@@ -671,7 +671,7 @@ mod tests {
 
             fn run(
                 &self,
-                _ctx: Arc<qaqh_workspace::tool_api::ToolCallContext>,
+                _ctx: Arc<qaqh_tools::workspace::tool_api::ToolCallContext>,
                 _args: Self::Args,
             ) -> BoxToolFuture {
                 let counter = Arc::clone(&self.counter);
@@ -737,7 +737,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut mgr = qaqh_workspace::ToolManager::new();
+        let mut mgr = qaqh_tools::workspace::ToolManager::new();
         let reg = qaqh_tool_core::v2::NativeToolRegistry::build(tools).unwrap();
         mgr.install_native_registry(reg.clone());
         let port = Arc::new(WorkspaceToolPort::new(
@@ -745,7 +745,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(mgr)),
             ToolPolicySnapshot::workspace_write(dir.path()),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         port.install_native_registry(reg);
         let provider = qaqh_gate::ProviderConfig::chat(
@@ -905,16 +905,16 @@ mod tests {
             other => panic!("expected error ToolResult, got {other:?}"),
         }
 
-        let audit_path = qaqh_workspace::audit::audit_dir().join("v2.jsonl");
+        let audit_path = qaqh_tools::workspace::audit::audit_dir().join("v2.jsonl");
         let raw = std::fs::read_to_string(&audit_path).expect("v2 ledger exists");
         let skip_rec = raw
             .lines()
-            .filter_map(|line| serde_json::from_str::<qaqh_workspace::audit::v2::Record>(line).ok())
+            .filter_map(|line| serde_json::from_str::<qaqh_tools::workspace::audit::v2::Record>(line).ok())
             .rfind(|rec| rec.actor.call_id == c2)
             .expect("skip audit record present");
         assert_eq!(
             skip_rec.causal.terminal,
-            Some(qaqh_workspace::audit::v2::TerminalState::Skipped {
+            Some(qaqh_tools::workspace::audit::v2::TerminalState::Skipped {
                 cause_call_id: c1,
             })
         );

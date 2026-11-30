@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::progress::{AssistantProgress, ProgressBlockKind, ProgressStream, ToolInputProgress};
 use crate::provider_job::PROGRESS_INTERVAL;
-use qaqh_workspace::arg_estimate::{ArgLineEstimator, RawPatchLineEstimator};
+use qaqh_tools::workspace::arg_estimate::{ArgLineEstimator, RawPatchLineEstimator};
 
 pub(crate) fn due(last: &mut Option<Instant>) -> bool {
     match last {
@@ -187,7 +187,7 @@ impl ToolInputStream {
         closed
     }
 
-    pub(crate) fn estimate_lines(&self) -> Option<qaqh_workspace::arg_estimate::ArgLineEstimate> {
+    pub(crate) fn estimate_lines(&self) -> Option<qaqh_tools::workspace::arg_estimate::ArgLineEstimate> {
         self.estimator
             .as_ref()
             .map(|estimator| estimator.estimate())
@@ -223,7 +223,7 @@ impl Estimator {
         }
     }
 
-    fn estimate(&self) -> qaqh_workspace::arg_estimate::ArgLineEstimate {
+    fn estimate(&self) -> qaqh_tools::workspace::arg_estimate::ArgLineEstimate {
         match self {
             Self::Json(estimator) => estimator.estimate(),
             Self::RawPatch(estimator) => estimator.estimate(),

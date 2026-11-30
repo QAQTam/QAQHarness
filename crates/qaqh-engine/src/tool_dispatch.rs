@@ -267,7 +267,7 @@ impl SessionLoop {
         tool_name: &str,
         cancel_rx: &watch::Receiver<bool>,
     ) -> DispatchOutcome {
-        let cancellation = qaqh_workspace::tool_api::CancellationToken::new();
+        let cancellation = qaqh_tools::workspace::tool_api::CancellationToken::new();
         if *cancel_rx.borrow() {
             cancellation.cancel();
         }
@@ -370,10 +370,10 @@ impl SessionLoop {
                         ) {
                             self.port.grant_session_approval(&details, &input);
                             let workspace_root =
-                                qaqh_workspace::resolve_target_path(self.current_cwd());
+                                qaqh_tools::workspace::resolve_target_path(self.current_cwd());
                             for path_str in &details.paths {
                                 let resolved =
-                                    qaqh_workspace::resolve_target_path(std::path::PathBuf::from(path_str));
+                                    qaqh_tools::workspace::resolve_target_path(std::path::PathBuf::from(path_str));
                                 if !resolved.starts_with(&workspace_root) {
                                     let dir_to_trust = if resolved.is_dir() {
                                         resolved

@@ -1,0 +1,451 @@
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
+
+/// A single append-only modification step.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct Step {
+    /// Global monotonically increasing sequence number.
+    pub seq: u64,
+    /// Session seed this mutation belongs to.
+    pub session: String,
+    /// Tool call id from the conversation, when available.
+    pub tool_use_id: String,
+    /// Epoch seconds.
+    pub ts: u64,
+    /// Workspace tool name: write | edit | apply_patch | delete | copy_range | web_fetch.
+    pub tool: String,
+    /// Path as seen by the tool (workspace-relative or absolute).
+    pub file: String,
+    /// Fine-grained operation: replace | append | overwrite | delete | ...
+    pub op: String,
+    /// SHA-256 of the file before the change (None for create).
+    pub before_sha: Option<String>,
+    /// SHA-256 of the file after the change (None for delete).
+    pub after_sha: Option<String>,
+    /// Optional blob name for a patch/diff representation.
+    pub patch_sha: Option<String>,
+    /// ok | failed | reverted
+    pub result: String,
+    /// Last known git commit, when available.
+    pub git_before: Option<String>,
+}
+
+struct JournalWriterState {
+    root: Option<PathBuf>,
+    last_seq: u64,
+}
+
+static JOURNAL_IO: Mutex<JournalWriterState> = Mutex::new(JournalWriterState {
+    root: None,
+    last_seq: 0,
+});
+
+pub fn journal_root() -> PathBuf {
+    if let Ok(dir) = std::env::var("QAQH_JOURNAL_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    qaqh_types::platform::data_dir().join("journal")
+}
+
+pub fn steps_path() -> PathBuf {
+    journal_root().join("steps.jsonl")
+}
+
+pub fn blobs_dir() -> PathBuf {
+    journal_root().join("blobs")
+}
+
+fn ensure_dirs(root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(root.join("blobs"))
+}
+
+fn blob_path(hash: &str) -> PathBuf {
+    blobs_dir().join(hash)
+}
+
+fn store_blob(content: &str) -> std::io::Result<String> {
+    let hash = crate::file::file_shared::content_hash(content);
+    if content.len() > MAX_BLOB_BYTES {
+        return Ok(hash);
+    }
+    let path = blob_path(&hash);
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, content.as_bytes())?;
+    }
+    Ok(hash)
+}
+
+fn read_blob(hash: &str) -> std::io::Result<String> {
+    let path = blob_path(hash);
+    std::fs::read_to_string(path)
+}
+
+fn now_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn load_steps() -> Vec<Step> {
+    read_steps(&steps_path()).unwrap_or_default()
+}
+
+fn read_steps(path: &Path) -> std::io::Result<Vec<Step>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut steps = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Step>(line) {
+            Ok(step) => steps.push(step),
+            Err(error) => log::warn!("[smj] skipping corrupt journal line: {error}"),
+        }
+    }
+    Ok(steps)
+}
+
+fn last_seq(steps: &[Step]) -> u64 {
+    steps.iter().map(|step| step.seq).max().unwrap_or(0)
+}
+
+fn repair_trailing_record(path: &Path) -> std::io::Result<()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let Some(last_data_byte) = bytes.iter().rposition(|byte| *byte != b'\n') else {
+        return Ok(());
+    };
+    let record_end = last_data_byte + 1;
+    let record_start = bytes[..record_end]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    let path_has_final_newline = bytes.last() == Some(&b'\n');
+    let record_is_valid = serde_json::from_slice::<Step>(&bytes[record_start..record_end]).is_ok();
+
+    if record_is_valid {
+        if !path_has_final_newline {
+            OpenOptions::new()
+                .append(true)
+                .open(path)?
+                .write_all(b"\n")?;
+        }
+        return Ok(());
+    }
+
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(record_start as u64)?;
+    file.sync_all()
+}
+
+fn append_step(mut step: Step) -> std::io::Result<Step> {
+    let root = journal_root();
+    let path = root.join("steps.jsonl");
+    let mut state = JOURNAL_IO
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ensure_dirs(&root)?;
+
+    if state.root.as_deref() != Some(root.as_path()) {
+        repair_trailing_record(&path)?;
+        state.last_seq = last_seq(&read_steps(&path)?);
+        state.root = Some(root.clone());
+    }
+
+    step.seq = state.last_seq.checked_add(1).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "journal sequence exhausted",
+        )
+    })?;
+
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let original_len = file.metadata()?.len();
+    let mut line = serde_json::to_vec(&step).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    if let Err(write_error) = file.write_all(&line) {
+        if file
+            .set_len(original_len)
+            .and_then(|()| file.sync_all())
+            .is_err()
+        {
+            state.root = None;
+        }
+        return Err(write_error);
+    }
+
+    state.last_seq = step.seq;
+    file.sync_all()?;
+    Ok(step)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_change(
+    session: &str,
+    tool_use_id: &str,
+    tool: &str,
+    file: &str,
+    op: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+    result: &str,
+) -> Option<u64> {
+    let before_sha = before.and_then(|content| {
+        store_blob(content)
+            .map_err(|error| log::warn!("[smj] failed to store before blob: {error}"))
+            .ok()
+    });
+    let after_sha = after.and_then(|content| {
+        store_blob(content)
+            .map_err(|error| log::warn!("[smj] failed to store after blob: {error}"))
+            .ok()
+    });
+    let patch_sha = match (before, after) {
+        (Some(before), Some(after)) => {
+            let diff = crate::file::file_shared::unified_diff(before, after, file);
+            if diff.trim().is_empty() {
+                None
+            } else {
+                store_blob(&diff)
+                    .map_err(|error| log::warn!("[smj] failed to store patch blob: {error}"))
+                    .ok()
+            }
+        }
+        _ => None,
+    };
+
+    let step = Step {
+        seq: 0,
+        session: session.to_string(),
+        tool_use_id: tool_use_id.to_string(),
+        ts: now_epoch_secs(),
+        tool: tool.to_string(),
+        file: file.to_string(),
+        op: op.to_string(),
+        before_sha,
+        after_sha,
+        patch_sha,
+        result: result.to_string(),
+        git_before: None,
+    };
+
+    match append_step(step) {
+        Ok(step) => Some(step.seq),
+        Err(error) => {
+            log::warn!("[smj] failed to append step: {error}");
+            None
+        }
+    }
+}
+
+pub fn query(session: Option<&str>, file: Option<&str>, since: Option<u64>) -> Vec<Step> {
+    load_steps()
+        .into_iter()
+        .filter(|step| session.is_none_or(|s| step.session == s))
+        .filter(|step| file.is_none_or(|f| step.file == f))
+        .filter(|step| since.is_none_or(|ts| step.ts >= ts))
+        .collect()
+}
+
+pub fn replay_file(file: &str, at_seq: Option<u64>) -> Result<Option<String>, String> {
+    let mut steps = query(None, Some(file), None);
+    steps.sort_by_key(|step| step.seq);
+
+    let mut current: Option<String> = None;
+    for step in steps {
+        if let Some(limit) = at_seq
+            && step.seq > limit
+        {
+            break;
+        }
+        match &step.after_sha {
+            Some(hash) => {
+                let content = read_blob(hash).map_err(|error| {
+                    format!("cannot read blob {hash} for {}: {error}", step.file)
+                })?;
+                current = Some(content);
+            }
+            None => current = None,
+        }
+    }
+    Ok(current)
+}
+
+pub fn replay(file: &str, at_seq: Option<u64>) -> Result<Option<String>, String> {
+    replay_file(file, at_seq)
+}
+
+pub fn replay_to_path(
+    file: &str,
+    at_seq: Option<u64>,
+    out: Option<&Path>,
+) -> Result<Option<String>, String> {
+    let content = replay_file(file, at_seq)?;
+    if let Some(out) = out {
+        let path = if out.is_dir() {
+            let name = Path::new(file)
+                .file_name()
+                .map(Path::new)
+                .unwrap_or_else(|| Path::new("restored"));
+            out.join(name)
+        } else {
+            out.to_path_buf()
+        };
+        if let Some(content) = &content {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create output dir: {error}"))?;
+            }
+            if let Err(guard) =
+                crate::file::file_shared::ensure_writable_regular_target(&path.to_string_lossy())
+            {
+                return Err(guard.message());
+            }
+            std::fs::write(&path, content.as_bytes())
+                .map_err(|error| format!("cannot write output file: {error}"))?;
+        } else if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|error| format!("cannot remove output file: {error}"))?;
+        }
+    }
+    Ok(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    static TEST_LOCK: StdMutex<()> = StdMutex::new(());
+
+    fn with_temp_journal<T>(f: impl FnOnce() -> T) -> T {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        unsafe { std::env::set_var("QAQH_JOURNAL_DIR", dir.path()) };
+        let result = f();
+
+        unsafe { std::env::remove_var("QAQH_JOURNAL_DIR") };
+        result
+    }
+
+    #[test]
+    fn record_and_query_roundtrip() {
+        with_temp_journal(|| {
+            let seq = record_change(
+                "s1",
+                "call_1",
+                "write",
+                "a.txt",
+                "overwrite",
+                Some("old\n"),
+                Some("new\n"),
+                "ok",
+            )
+            .expect("record");
+            assert!(seq >= 1);
+
+            let steps = query(Some("s1"), Some("a.txt"), None);
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].seq, seq);
+            assert_eq!(
+                steps[0].before_sha.as_deref(),
+                Some(crate::file::file_shared::content_hash("old\n").as_str())
+            );
+            assert_eq!(
+                steps[0].after_sha.as_deref(),
+                Some(crate::file::file_shared::content_hash("new\n").as_str())
+            );
+        });
+    }
+
+    #[test]
+    fn replay_restores_byte_identical_content() {
+        with_temp_journal(|| {
+            record_change(
+                "s1",
+                "c1",
+                "write",
+                "a.txt",
+                "overwrite",
+                None,
+                Some("hello\n"),
+                "ok",
+            );
+            record_change(
+                "s1",
+                "c2",
+                "edit",
+                "a.txt",
+                "replace",
+                Some("hello\n"),
+                Some("hello world\n"),
+                "ok",
+            );
+            record_change(
+                "s1",
+                "c3",
+                "delete",
+                "a.txt",
+                "delete",
+                Some("hello world\n"),
+                None,
+                "ok",
+            );
+
+            assert_eq!(replay_file("a.txt", None).expect("replay"), None);
+            assert_eq!(
+                replay_file("a.txt", Some(1)).expect("replay"),
+                Some("hello\n".to_string())
+            );
+            assert_eq!(
+                replay_file("a.txt", Some(2)).expect("replay"),
+                Some("hello world\n".to_string())
+            );
+        });
+    }
+
+    #[test]
+    fn replay_can_write_to_out_path() {
+        with_temp_journal(|| {
+            record_change(
+                "s1",
+                "c1",
+                "write",
+                "a.txt",
+                "overwrite",
+                None,
+                Some("data\n"),
+                "ok",
+            );
+            let out = tempfile::tempdir()
+                .expect("tempdir")
+                .path()
+                .join("restored.txt");
+            replay_to_path("a.txt", None, Some(&out)).expect("replay");
+            assert_eq!(std::fs::read_to_string(&out).expect("read"), "data\n");
+        });
+    }
+}
