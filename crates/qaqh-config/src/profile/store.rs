@@ -212,8 +212,8 @@ mod tests {
                 ProviderDef {
                     name: "Acme".into(),
                     base_url: "https://example.invalid/v1".into(),
-                    wire: qaqh_types::Wire::Chat,
-                    credential: qaqh_types::CredentialSource::ApiKey,
+                    wire: crate::provider::Wire::Chat,
+                    credential: crate::provider::CredentialSource::ApiKey,
                     api_key: None,
                     headers: Default::default(),
                     compat: None,

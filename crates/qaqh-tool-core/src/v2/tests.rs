@@ -25,7 +25,7 @@ pub(crate) fn stub_context() -> ToolCallContext {
         call_id: "call-v2-test".to_string(),
         session_id: "session-v2-test".to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/qaqh-tool-core-v2"),
-        permission_level: qaqh_types::policy::PermissionLevel::WorkspaceWrite,
+        permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
         sandbox: crate::tool_api::SandboxMode::Main,
         sandbox_spec: crate::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,

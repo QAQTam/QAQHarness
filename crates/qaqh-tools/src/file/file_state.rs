@@ -116,7 +116,7 @@ impl FileRuntime {
                     );
                     return Some(
                         serde_json::json!({
-                            "timeis": qaqh_types::platform::now_utc8(),
+                            "timeis": qaqh_config::platform::now_utc8(),
                             "status": "ok",
                             "path": path,
                             "hash": crate::file::file_shared::content_hash(content),
@@ -251,7 +251,7 @@ impl FileRuntime {
 }
 
 fn strip_verbatim(path: &Path) -> String {
-    qaqh_types::platform::strip_verbatim(path)
+    qaqh_config::platform::strip_verbatim(path)
         .to_string_lossy()
         .into_owned()
 }

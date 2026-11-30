@@ -99,7 +99,7 @@ impl qaqh_gitx::GitxHost for NullGitxHost {
     }
 }
 
-fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
+fn full_session_surface() -> Vec<qaqh_tool_core::ToolDef> {
 
     let mut extras = qaqh_subagent::v2::v2_tools(
         std::sync::Arc::new(NullSubagentHost),

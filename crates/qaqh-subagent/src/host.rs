@@ -92,7 +92,7 @@ pub struct SpawnSubagentRequest<'a> {
     pub requested_name: &'a str,
     pub tools: &'a [String],
 
-    pub selection: Option<&'a qaqh_types::ModelSelection>,
+    pub selection: Option<&'a qaqh_config::provider::ModelSelection>,
     pub workspace: Option<&'a str>,
 
     pub fork: bool,

@@ -7,7 +7,7 @@ mod schema_spot_check {
         std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default())
     }
 
-    fn defs() -> Vec<qaqh_types::ToolDef> {
+    fn defs() -> Vec<qaqh_tool_core::ToolDef> {
         let manager = build_tool_manager(mem_todo());
         let guard = manager
             .lock()
@@ -202,7 +202,7 @@ mod schema_spot_check {
 
 #[cfg(test)]
 mod capability_semantics_cross_check {
-    use qaqh_types::policy::ToolCategory;
+    use qaqh_config::policy::ToolCategory;
     use qaqh_tool_core::tool_api::Concurrency;
 
     use crate::workspace::registration::build_tool_manager;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use qaqh_protocol::{ActivityState, InputId, TurnId, TurnPhase, TurnTerminal};
 use qaqh_protocol::BlockView;
 use qaqh_session::db::DbError;
-use qaqh_types::Message;
+use qaqh_llm::message::Message;
 
 use crate::turn_engine::DeclaredToolUse;
 use crate::ports::{BoxFuture, SessionSink};

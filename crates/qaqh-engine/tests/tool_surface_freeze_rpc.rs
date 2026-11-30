@@ -20,7 +20,7 @@ fn service() -> &'static QaqhService {
             tmp
         });
         let _ = tmp;
-        QaqhService::init(qaqh_types::platform::data_dir())
+        QaqhService::init(qaqh_config::platform::data_dir())
     })
 }
 
@@ -63,12 +63,12 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
         .expect("create session row");
 
     service
-        .set_tool_mode(session_id, qaqh_types::tool_mode::MINIMAL)
+        .set_tool_mode(session_id, qaqh_tool_core::tool_mode::MINIMAL)
         .await
         .expect("pre-turn set_tool_mode must succeed");
     let (row, turns) = read_session(service, session_id);
     assert_eq!(turns, 0);
-    assert_eq!(row.tool_mode.as_deref(), Some(qaqh_types::tool_mode::MINIMAL));
+    assert_eq!(row.tool_mode.as_deref(), Some(qaqh_tool_core::tool_mode::MINIMAL));
 
     let rev2 = service
         .patch_session_settings(
@@ -85,7 +85,7 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
         .await
         .expect("pre-turn patch tools must succeed");
     let (row, _) = read_session(service, session_id);
-    assert_eq!(row.tool_mode.as_deref(), Some(qaqh_types::tool_mode::CUSTOM));
+    assert_eq!(row.tool_mode.as_deref(), Some(qaqh_tool_core::tool_mode::CUSTOM));
     assert_eq!(row.custom_tools, vec!["read".to_string()]);
     assert_eq!(row.settings_revision, rev2);
 
@@ -101,7 +101,7 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
     assert_eq!(turns_after, 1);
 
     let mode_err = service
-        .set_tool_mode(session_id, qaqh_types::tool_mode::STANDARD)
+        .set_tool_mode(session_id, qaqh_tool_core::tool_mode::STANDARD)
         .await
         .expect_err("post-turn set_tool_mode must fail closed");
     assert!(mode_err.contains("frozen after the first turn"), "{mode_err}");
@@ -126,7 +126,7 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
     let (row_after_refusal, _) = read_session(service, session_id);
     assert_eq!(
         row_after_refusal.tool_mode.as_deref(),
-        Some(qaqh_types::tool_mode::CUSTOM)
+        Some(qaqh_tool_core::tool_mode::CUSTOM)
     );
     assert_eq!(row_after_refusal.custom_tools, vec!["read".to_string()]);
     assert_eq!(row_after_refusal.settings_revision, rev2);

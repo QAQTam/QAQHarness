@@ -1,5 +1,5 @@
 
-use qaqh_types::policy::SandboxSpec;
+use qaqh_config::policy::SandboxSpec;
 
 use crate::process::ExecProgressSender;
 
@@ -472,7 +472,7 @@ pub(crate) fn sbx_exec(
     );
     let combined_for_denial = format!("{stderr_out}{stdout_out}");
     qaqh_sandbox::record_denial_if_any(
-        qaqh_types::policy::SandboxBackend::WindowsToken,
+        qaqh_config::policy::SandboxBackend::WindowsToken,
         Some(exit.code as i32),
         &combined_for_denial,
         tool_call_id,

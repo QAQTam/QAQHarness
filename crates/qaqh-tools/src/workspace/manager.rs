@@ -15,11 +15,11 @@ pub struct RegisteredTool {
 }
 
 impl RegisteredTool {
-    pub(crate) fn tool_def(&self) -> qaqh_types::ToolDef {
+    pub(crate) fn tool_def(&self) -> qaqh_tool_core::ToolDef {
         let descriptor = &self.descriptor;
-        qaqh_types::ToolDef {
+        qaqh_tool_core::ToolDef {
             call_type: "function".into(),
-            function: qaqh_types::ToolFunction {
+            function: qaqh_tool_core::ToolFunction {
                 name: descriptor.name.as_str().to_owned(),
                 description: descriptor.description.clone(),
                 parameters: descriptor.input_schema.clone(),
@@ -160,7 +160,7 @@ impl ToolManager {
                 .is_none_or(|v| v.iter().any(|n| n == name))
     }
 
-    pub fn all_defs(&self) -> Vec<qaqh_types::ToolDef> {
+    pub fn all_defs(&self) -> Vec<qaqh_tool_core::ToolDef> {
 
         self.builtins
             .values()
@@ -169,7 +169,7 @@ impl ToolManager {
             .collect()
     }
 
-    pub fn filtered_defs(&self) -> Vec<qaqh_types::ToolDef> {
+    pub fn filtered_defs(&self) -> Vec<qaqh_tool_core::ToolDef> {
         self.all_defs()
             .into_iter()
             .filter(|d| self.is_allowed(&d.function.name))

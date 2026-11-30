@@ -113,7 +113,7 @@ fn trash_dir(ctx: &ToolCallContext) -> PathBuf {
     let root = if !workspace.is_empty() && workspace != "." {
         ctx.workspace_root.clone()
     } else {
-        qaqh_types::platform::data_dir().join("workspace")
+        qaqh_config::platform::data_dir().join("workspace")
     };
     root.join(".qaqh/trash")
 }

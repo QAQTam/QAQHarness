@@ -260,7 +260,7 @@ fn parse_item_id(id: &str) -> Result<(&str, &str), RpcError> {
 }
 
 fn home_dir() -> Result<PathBuf, RpcError> {
-    let home = qaqh_types::platform::home_dir();
+    let home = qaqh_config::platform::home_dir();
     if home.as_os_str().is_empty() {
         return Err(super::internal("cannot locate user home directory"));
     }

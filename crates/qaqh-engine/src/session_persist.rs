@@ -7,7 +7,7 @@ use qaqh_config::hooks::HookEventName;
 use qaqh_protocol::{BlockKind, BlockView};
 use qaqh_session::db::DbError;
 use qaqh_session::owner::SessionOwner;
-use qaqh_types::{ContentBlock, Message};
+use qaqh_llm::message::{ContentBlock, Message};
 
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
@@ -36,7 +36,7 @@ impl InterruptReason {
     }
 }
 
-pub(crate) fn usage_to_vocab(usage: &qaqh_types::ProviderUsage) -> UsageInfo {
+pub(crate) fn usage_to_vocab(usage: &qaqh_config::provider::ProviderUsage) -> UsageInfo {
     UsageInfo {
         input_tokens: u64::from(usage.prompt_tokens),
         output_tokens: u64::from(usage.completion_tokens),
@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn usage_mapping_keeps_reported_cache_only() {
-        let mut usage = qaqh_types::ProviderUsage::default();
+        let mut usage = qaqh_config::provider::ProviderUsage::default();
         usage.prompt_tokens = 10;
         usage.completion_tokens = 5;
         usage.prompt_cache_hit_tokens = 7;

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use qaqh_tools::process::exec_session::ExecSessionResult;
-use qaqh_types::ToolCallOutcome;
+use qaqh_tool_core::ToolCallOutcome;
 use qaqh_session::owner::ToolLifecycle;
 
 pub const MODEL_FACE_BUDGET_BYTES: u64 = 64 * 1024;
@@ -311,8 +311,8 @@ fn read_log_tail(path: &Path, max_chars: usize) -> std::io::Result<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_types::ToolCancellationReason;
-    use qaqh_types::ExecSessionId;
+    use qaqh_tool_core::ToolCancellationReason;
+    use qaqh_tool_core::ExecSessionId;
 
     fn frame(text: &str) -> ExecSessionResult {
         ExecSessionResult {

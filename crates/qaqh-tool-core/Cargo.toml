@@ -6,7 +6,7 @@ license.workspace = true
 description = "QAQ-Harness Tool SDK core: typed tool contract, descriptor, projection, schema (P2 crate split from the workspace facade crate)"
 
 [dependencies]
-qaqh-types = { path = "../qaqh-types" }
+qaqh-config = { path = "../qaqh-config", default-features = false }
 # v4.9 v2 契约的零 JSON 词汇底座（ContentRef/ContentHash 与 V3 同源复用，
 # v4.14 P8-3 起该词汇表与线缆契约同处 qaqh-protocol）。
 qaqh-protocol = { path = "../qaqh-protocol" }

@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use qaqh_protocol::{BlockId, ContentRef, ToolCallId, TurnId};
 use qaqh_protocol::{BlockKind, BlockView, ImageRefView};
 #[cfg(test)]
-use qaqh_types::{Message, ProviderUsage};
+use qaqh_config::provider::ProviderUsage;
+#[cfg(test)]
+use qaqh_llm::message::Message;
 use tokio::sync::watch;
 
 use crate::ports::{BoxFuture, HookDirectives, ToolBatch, ToolBatchOutcome, ToolExecutor};
@@ -613,7 +615,7 @@ mod tests {
         AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage, ErasedAsyncTool, ResourceScope,
         ToolArtifact, ToolDomain, ToolErrorCode, ToolFailure, ToolSpec,
     };
-    use qaqh_types::ContentBlock;
+    use qaqh_llm::message::ContentBlock;
     use tokio::sync::{Barrier, watch};
 
     use crate::provider_job::ProviderRequestSpec;
@@ -748,14 +750,14 @@ mod tests {
             Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
         port.install_native_registry(reg);
-        let provider = qaqh_gate::ProviderConfig::chat(
+        let provider = qaqh_llm::ProviderConfig::chat(
             "http://127.0.0.1:0",
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -898,7 +900,7 @@ mod tests {
         assert_eq!(messages.len(), 2);
         match messages[1].content.first() {
             Some(ContentBlock::ToolResult { result, .. }) => {
-                assert_eq!(result.status, qaqh_types::ToolStatus::Error);
+                assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Error);
                 assert!(result.model_text().contains("[SKIPPED]"));
                 assert!(result.model_text().contains(&c1));
             }

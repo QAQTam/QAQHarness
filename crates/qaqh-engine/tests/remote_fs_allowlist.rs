@@ -26,7 +26,7 @@ fn service() -> &'static qaqh_engine::QaqhService {
         unsafe {
             std::env::set_var("QAQH_DATA_DIR", root.join("data"));
         }
-        let service = qaqh_engine::QaqhService::init(qaqh_types::platform::data_dir());
+        let service = qaqh_engine::QaqhService::init(qaqh_config::platform::data_dir());
 
         let workspace_text = workspace().to_str().expect("utf8 workspace").to_string();
         let session_id = service.owners().allocate_session();

@@ -184,7 +184,7 @@ pub(crate) fn resolve_workspace_path(cwd: &Path, path: &Path) -> Result<PathBuf,
     };
     let cwd_abs = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
 
-    let strip_verbatim = qaqh_types::platform::strip_verbatim;
+    let strip_verbatim = qaqh_config::platform::strip_verbatim;
 
     let lexically_inside = strip_verbatim(&joined).starts_with(strip_verbatim(&cwd_abs));
     if lexically_inside && !strip_verbatim(&abs).starts_with(strip_verbatim(&cwd_abs)) {

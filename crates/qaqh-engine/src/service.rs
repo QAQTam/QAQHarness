@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use qaqh_protocol::ActivityState;
-use qaqh_types::SessionMeta;
+use qaqh_session::SessionMeta;
 
 use crate::actors::{InternalSessionCommand, RootDirectory};
 use crate::error::{QaqhError, QaqhResult};
@@ -110,7 +110,7 @@ impl QaqhService {
         if let Some(manager) = self.siwc.get() {
             return Ok(Arc::clone(manager));
         }
-        let dir = qaqh_types::platform::data_dir().join("siwc");
+        let dir = qaqh_config::platform::data_dir().join("siwc");
         let manager = Arc::new(
             qaqh_auth::siwc::SiwcManager::new(dir, qaqh_auth::siwc::SiwcConfig::default())
                 .map_err(|e| e.to_string())?,
@@ -400,7 +400,7 @@ impl QaqhService {
     pub async fn set_tool_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         self.ensure_tool_surface_mutable(session_id)?;
         crate::service::session_ops::validate_tool_mode(mode)?;
-        if mode == qaqh_types::tool_mode::CUSTOM
+        if mode == qaqh_tool_core::tool_mode::CUSTOM
             && self
                 .session_meta(session_id)
                 .is_none_or(|meta| meta.custom_tools.is_empty())
@@ -425,7 +425,7 @@ impl QaqhService {
         crate::session_meta::set_title(&self.owners, session_id, title, source).await
     }
 
-    pub(crate) fn session_meta(&self, session_id: &str) -> Option<qaqh_types::SessionMeta> {
+    pub(crate) fn session_meta(&self, session_id: &str) -> Option<qaqh_session::SessionMeta> {
         crate::session_meta::read(&self.owners, session_id)
     }
 
@@ -536,7 +536,7 @@ impl QaqhService {
 
     pub fn exec_session_owner(
         &self,
-        id: &qaqh_types::ExecSessionId,
+        id: &qaqh_tool_core::ExecSessionId,
     ) -> Result<Option<String>, String> {
         if let Some(owner_session_id) =
             self.roots().exec_sessions().owner_session_id(id)
@@ -556,7 +556,7 @@ impl QaqhService {
     pub fn stop_exec_session(
         &self,
         owner_session_id: &str,
-        id: &qaqh_types::ExecSessionId,
+        id: &qaqh_tool_core::ExecSessionId,
         reason: qaqh_protocol::ExecStopReason,
     ) -> Result<&'static str, String> {
         let manager = Arc::clone(self.roots().exec_sessions());
@@ -589,9 +589,9 @@ impl QaqhService {
         loaded: bool,
         fallback: Option<ActivityState>,
         session_id: &str,
-    ) -> qaqh_types::SessionRunStatus {
+    ) -> qaqh_session::SessionRunStatus {
         if !loaded {
-            return qaqh_types::SessionRunStatus::NotRunning;
+            return qaqh_session::SessionRunStatus::NotRunning;
         }
         let state = fallback.or_else(|| {
             self.owners
@@ -606,10 +606,10 @@ impl QaqhService {
         });
 
         match state {
-            Some(ActivityState::Running) => qaqh_types::SessionRunStatus::Running,
-            Some(ActivityState::WaitingUser) => qaqh_types::SessionRunStatus::WaitingUser,
-            Some(ActivityState::Cancelling) => qaqh_types::SessionRunStatus::Cancelling,
-            _ => qaqh_types::SessionRunStatus::Idle,
+            Some(ActivityState::Running) => qaqh_session::SessionRunStatus::Running,
+            Some(ActivityState::WaitingUser) => qaqh_session::SessionRunStatus::WaitingUser,
+            Some(ActivityState::Cancelling) => qaqh_session::SessionRunStatus::Cancelling,
+            _ => qaqh_session::SessionRunStatus::Idle,
         }
     }
 
@@ -622,7 +622,7 @@ impl QaqhService {
     pub fn list_sessions(
         &self,
         include_archived: bool,
-    ) -> QaqhResult<Vec<qaqh_types::SessionListEntry>> {
+    ) -> QaqhResult<Vec<qaqh_session::SessionListEntry>> {
 
         let running = self.run_state_snapshot()?;
         let rows = self
@@ -643,7 +643,7 @@ impl QaqhService {
             let loaded = running.contains_key(&session_id);
             let fallback = running.get(&session_id).copied();
             let status = self.session_run_status(loaded, fallback, &session_id);
-            let meta = qaqh_types::SessionMeta {
+            let meta = qaqh_session::SessionMeta {
                 session_id: session_id.clone(),
                 title: Some(row.title).filter(|title| !title.is_empty()),
                 cwd: row.cwd,
@@ -666,7 +666,7 @@ impl QaqhService {
             };
             let stored_workspace_id = workspace_ids.remove(&session_id);
             let managed_cwd = meta.cwd.as_deref().is_some_and(|cwd| {
-                qaqh_types::platform::is_managed_session_workspace(std::path::Path::new(cwd))
+                qaqh_config::platform::is_managed_session_workspace(std::path::Path::new(cwd))
             });
             let mut workspace_id = if managed_cwd {
                 None
@@ -688,7 +688,7 @@ impl QaqhService {
                     })
                     .map_err(QaqhError::message)?;
             }
-            entries.push(qaqh_types::SessionListEntry {
+            entries.push(qaqh_session::SessionListEntry {
                 meta,
                 status,
                 workspace_id,
@@ -865,7 +865,7 @@ pub(crate) fn session_canonical_cwd(
         Some(cwd) => {
             let path = std::path::PathBuf::from(&cwd);
             if !path.is_dir() {
-                if !qaqh_types::platform::is_managed_session_workspace(&path) {
+                if !qaqh_config::platform::is_managed_session_workspace(&path) {
                     return Err(format!(
                         "session workspace does not exist: {}",
                         path.display()
@@ -879,7 +879,7 @@ pub(crate) fn session_canonical_cwd(
         }
 
         None => {
-            let path = qaqh_types::platform::default_session_workspace_dir(session_id);
+            let path = qaqh_config::platform::default_session_workspace_dir(session_id);
             std::fs::create_dir_all(&path).map_err(|error| {
                 format!(
                     "create default session workspace {}: {error}",
@@ -894,7 +894,7 @@ pub(crate) fn session_canonical_cwd(
 
 pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::PathBuf {
 
-    qaqh_types::platform::unc_to_legacy(&qaqh_types::platform::strip_verbatim(&path))
+    qaqh_config::platform::unc_to_legacy(&qaqh_config::platform::strip_verbatim(&path))
 }
 
 pub mod accounts;
@@ -942,7 +942,7 @@ mod tool_mode_tests {
 
     #[test]
     fn validate_tool_mode_accepts_all_known_presets() {
-        for mode in qaqh_types::KNOWN_MODES {
+        for mode in qaqh_tool_core::KNOWN_MODES {
             assert!(validate_tool_mode(mode).is_ok(), "{mode}");
         }
         assert!(validate_tool_mode("turbo").is_err());
@@ -1064,7 +1064,7 @@ mod archive_tests {
             std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
             std::env::set_var("HOME", tmp.path());
         }
-        let service = crate::QaqhService::init(qaqh_types::platform::data_dir());
+        let service = crate::QaqhService::init(qaqh_config::platform::data_dir());
 
         let revision = service
             .provider_catalog()
@@ -1077,8 +1077,8 @@ mod archive_tests {
                 &crate::service::providers::ProviderUpsertDto {
                     name: "Archive Test".into(),
                     base_url: "http://127.0.0.1:9".into(),
-                    wire: qaqh_types::Wire::Responses,
-                    credential: qaqh_types::CredentialSource::ApiKey,
+                    wire: qaqh_config::provider::Wire::Responses,
+                    credential: qaqh_config::provider::CredentialSource::ApiKey,
                     api_key: crate::service::providers::SecretWrite::Set(
                         "sk-archive-test".into(),
                     ),

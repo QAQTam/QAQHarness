@@ -193,10 +193,10 @@ impl SessionLoop {
                     !assistant.content.iter().any(|block| {
                         matches!(
                             block,
-                            qaqh_types::ContentBlock::Text { text } if !text.is_empty()
+                            qaqh_llm::message::ContentBlock::Text { text } if !text.is_empty()
                         ) || matches!(
                             block,
-                            qaqh_types::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()
+                            qaqh_llm::message::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()
                         )
                     })
                 })
@@ -205,7 +205,7 @@ impl SessionLoop {
                         .content
                         .iter()
                         .filter_map(|block| match block {
-                            qaqh_types::ContentBlock::ResponseOutputItem { item } => Some(item.clone()),
+                            qaqh_llm::message::ContentBlock::ResponseOutputItem { item } => Some(item.clone()),
                             _ => None,
                         })
                         .collect()

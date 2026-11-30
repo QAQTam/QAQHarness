@@ -46,7 +46,7 @@ pub(crate) fn allowed_roots(
         .map_err(QaqhError::message)?;
     let mut roots: Vec<PathBuf> = Vec::new();
 
-    roots.push(qaqh_types::platform::data_dir());
+    roots.push(qaqh_config::platform::data_dir());
     for workspace in workspaces {
         if !workspace.path.is_empty() {
             roots.push(PathBuf::from(workspace.path));

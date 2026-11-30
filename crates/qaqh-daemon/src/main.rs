@@ -52,7 +52,7 @@ fn init_file_logging() {
         fn flush(&self) {}
     }
 
-    let data_dir = match qaqh_types::platform::ensure_data_root() {
+    let data_dir = match qaqh_config::platform::ensure_data_root() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("qaqh-daemon: failed to prepare data directory for logging: {error}");

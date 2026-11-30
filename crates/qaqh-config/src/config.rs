@@ -50,21 +50,21 @@ pub struct Config {
     pub profile_name: String,
     pub profiles_catalog: crate::profile::ProfilesDocument,
     pub default_model_selection: Option<crate::profile::ModelSelection>,
-    pub model_capabilities: qaqh_types::ModelCapabilities,
+    pub model_capabilities: crate::provider::ModelCapabilities,
     pub model_reasoning_levels: Vec<String>,
     pub model_native_web_search: bool,
-    pub openrouter_routing: Option<qaqh_types::OpenRouterProviderRouting>,
+    pub openrouter_routing: Option<crate::provider::OpenRouterProviderRouting>,
     pub provider_headers: std::collections::BTreeMap<String, String>,
 
     pub api_key: String,
 
     pub base_url: String,
 
-    pub wire: qaqh_types::Wire,
+    pub wire: crate::provider::Wire,
 
-    pub compat: qaqh_types::EndpointCompat,
+    pub compat: crate::provider::EndpointCompat,
 
-    pub credential: qaqh_types::CredentialSource,
+    pub credential: crate::provider::CredentialSource,
 
     pub model: String,
 
@@ -433,9 +433,9 @@ impl Default for Config {
             provider_headers: Default::default(),
             api_key: String::new(),
             base_url: String::new(),
-            wire: qaqh_types::Wire::default(),
-            compat: qaqh_types::EndpointCompat::default(),
-            credential: qaqh_types::CredentialSource::ApiKey,
+            wire: crate::provider::Wire::default(),
+            compat: crate::provider::EndpointCompat::default(),
+            credential: crate::provider::CredentialSource::ApiKey,
             model: String::new(),
             max_tokens: 16384,
             context_length: DEFAULT_CONTEXT_LENGTH,
@@ -560,7 +560,7 @@ impl Config {
             }
 
             if let Some(tier) = pc.permission_tier {
-                match qaqh_types::policy::PermissionLevel::try_from_u8(tier) {
+                match crate::policy::PermissionLevel::try_from_u8(tier) {
                     Ok(t) => cfg.permission_level = t.to_u8(),
                     Err(_) => {
                         log::warn!(
@@ -571,7 +571,7 @@ falling back to 1 (read-only)"
                     }
                 }
             } else if let Some(pl) = pc.permission_level {
-                match qaqh_types::policy::PermissionLevel::from_legacy_u8(pl) {
+                match crate::policy::PermissionLevel::from_legacy_u8(pl) {
                     Some(tier) => cfg.permission_level = tier.to_u8(),
                     None => {
                         log::warn!(
@@ -716,12 +716,12 @@ falling back to 1 (read-only)"
         };
         log::info!(
             "[Config::save] writing to {}",
-            qaqh_types::platform::config_path().display()
+            crate::platform::config_path().display()
         );
         if !store.save(&pc) {
             return Err(ConfigError::invalid(format!(
                 "Failed to save config to {}",
-                qaqh_types::platform::config_path().display()
+                crate::platform::config_path().display()
             )));
         }
 
@@ -905,14 +905,14 @@ mod c3_migration_tests {
         assert!(cfg.base_url.is_empty());
         assert!(cfg.default_model_selection.is_none());
         assert!(cfg.profiles_catalog.providers.is_empty());
-        assert_eq!(cfg.wire, qaqh_types::Wire::Chat);
+        assert_eq!(cfg.wire, crate::provider::Wire::Chat);
         assert_eq!(cfg.max_tokens, 16_384);
         assert_eq!(cfg.context_length, 383_000);
         assert!(cfg.reasoning_effort.is_empty());
         assert!(cfg.api_key.is_empty(), "预设不得带密钥");
         assert_eq!(
             cfg.compat,
-            qaqh_types::EndpointCompat::default(),
+            crate::provider::EndpointCompat::default(),
             "compat 示例只存在于注释里，解析结果必须是 wire 缺省"
         );
 

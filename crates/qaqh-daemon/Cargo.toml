@@ -19,8 +19,8 @@ qaqh-subagent = { path = "../qaqh-subagent" }
 # ADR-0033 切片 2：worktree 工具宿主安装（server.rs）。
 qaqh-gitx = { path = "../qaqh-gitx" }
 qaqh-session = { path = "../qaqh-session" }
-qaqh-types = { path = "../qaqh-types" }
 qaqh-tools = { path = "../qaqh-tools" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # v4.8 P3-6:CLI(status/stop/todo)改走 `V3Client::connect_local` 本地 IPC,
 # daemon.json 与 control 面路由的 HTTP 控制面随 V2 栈物理退役。

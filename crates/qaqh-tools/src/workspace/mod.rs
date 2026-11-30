@@ -72,14 +72,15 @@ pub use permission::{
 pub use safety::SafetyVerdict;
 
 pub fn now_utc8() -> String {
-    qaqh_types::platform::now_utc8()
+    qaqh_config::platform::now_utc8()
 }
 
 pub use qaqh_tool_core::ToolRisk;
 
 pub use qaqh_tool_core::JsonArgs;
 
-pub use qaqh_types::{ToolImage, ToolOutputPayload, ToolStatus};
+pub use qaqh_tool_core::{ToolImage, ToolOutputPayload};
+pub use qaqh_tool_core::tool_payload::ToolStatus;
 
 pub use qaqh_tool_core::{
     EXEC_PROGRESS_CHANNEL_CAPACITY, ExecOutputStream, ExecProgressEvent, ExecProgressSender,
@@ -242,15 +243,15 @@ impl WorkspaceToolError {
 }
 
 pub fn parse_arg(args: &str, key: &str) -> String {
-    qaqh_types::arg::parse_arg(args, key).unwrap_or_default()
+    crate::arg::parse_arg(args, key).unwrap_or_default()
 }
 
 pub fn parse_arg_or(args: &str, key: &str, default: &str) -> String {
-    qaqh_types::arg::parse_arg_or(args, key, default)
+    crate::arg::parse_arg_or(args, key, default)
 }
 
 pub fn parse_opt(args: &str, key: &str) -> Option<String> {
-    qaqh_types::arg::parse_arg(args, key)
+    crate::arg::parse_arg(args, key)
 }
 
 #[cfg(test)]

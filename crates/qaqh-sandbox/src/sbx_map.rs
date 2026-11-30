@@ -1,5 +1,5 @@
 
-use qaqh_types::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
+use qaqh_config::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
 use crate::win::policy::{IsolationKind, NetworkPolicy as SbxNetworkPolicy, SbxPolicy};
 
 pub fn redirect_promoted() -> bool {

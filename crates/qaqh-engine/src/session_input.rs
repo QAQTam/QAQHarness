@@ -97,7 +97,7 @@ pub(crate) fn owner_input_block(turn_id: &TurnId, input: &QueuedTurnInput) -> Bl
     let mut block_images = Vec::new();
     for image in &input.images {
         let image: &InputImage = image;
-        match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
+        match qaqh_config::image_store::store_image_b64(&image.data, &image.mime_type) {
             Ok(sha256) => {
                 if let Ok(hash) = qaqh_protocol::ContentHash::from_hex(&sha256) {
                     block_images.push(ImageRefView {

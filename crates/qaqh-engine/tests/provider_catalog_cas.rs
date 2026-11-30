@@ -26,7 +26,7 @@ fn service() -> &'static QaqhService {
             tmp
         });
         let _ = tmp;
-        QaqhService::init(qaqh_types::platform::data_dir())
+        QaqhService::init(qaqh_config::platform::data_dir())
     })
 }
 
@@ -34,8 +34,8 @@ fn provider_dto(name: &str) -> ProviderUpsertDto {
     ProviderUpsertDto {
         name: name.to_string(),
         base_url: "https://provider.invalid/v1".to_string(),
-        wire: qaqh_types::Wire::Chat,
-        credential: qaqh_types::CredentialSource::ApiKey,
+        wire: qaqh_config::provider::Wire::Chat,
+        credential: qaqh_config::provider::CredentialSource::ApiKey,
         headers: Default::default(),
         compat: None,
         api_key: SecretWrite::Keep,
@@ -179,8 +179,8 @@ async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_o
     let service = service();
     let mut bad_wire = provider_dto("DeepSeek OAuth Bad Wire");
     bad_wire.base_url = "https://api.deepseek.com".into();
-    bad_wire.wire = qaqh_types::Wire::Chat;
-    bad_wire.credential = qaqh_types::CredentialSource::DeepseekAccount;
+    bad_wire.wire = qaqh_config::provider::Wire::Chat;
+    bad_wire.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
     assert!(
         service
             .provider_upsert("ds-bad-wire", &bad_wire, None)
@@ -191,8 +191,8 @@ async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_o
 
     let mut bad_origin = provider_dto("DeepSeek OAuth Bad Origin");
     bad_origin.base_url = "https://proxy.example.com".into();
-    bad_origin.wire = qaqh_types::Wire::Responses;
-    bad_origin.credential = qaqh_types::CredentialSource::DeepseekAccount;
+    bad_origin.wire = qaqh_config::provider::Wire::Responses;
+    bad_origin.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
     assert!(
         service
             .provider_upsert("ds-bad-origin", &bad_origin, None)
@@ -203,8 +203,8 @@ async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_o
 
     let mut valid = provider_dto("DeepSeek OAuth");
     valid.base_url = "https://api.deepseek.com/".into();
-    valid.wire = qaqh_types::Wire::Responses;
-    valid.credential = qaqh_types::CredentialSource::DeepseekAccount;
+    valid.wire = qaqh_config::provider::Wire::Responses;
+    valid.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
     service
         .provider_upsert("ds-valid-test", &valid, None)
         .await

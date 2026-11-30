@@ -282,7 +282,7 @@ mod tests {
         );
         let manager = surface.manager;
         let mut spec = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
 
@@ -305,7 +305,7 @@ mod tests {
         assert!(with_tools.contains("task_claim with the current claim_epoch"));
 
         let bare = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         let without_tools = system_prompt(&bare, &cwd, "s1", &[]);
@@ -327,7 +327,7 @@ mod tests {
     fn output_formatting_section_is_present_and_static() {
         let cwd = std::env::temp_dir();
         let spec = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         let p1 = system_prompt(&spec, &cwd, "s1", &[]);
@@ -349,7 +349,7 @@ mod tests {
     fn environment_section_reports_fold_threshold_only_when_enabled() {
         let cwd = std::env::temp_dir();
         let disabled = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         assert!(!system_prompt(&disabled, &cwd, "s1", &[]).contains("context_fold_threshold:"));
@@ -362,7 +362,7 @@ mod tests {
     fn apply_patch_section_rides_with_tool_surface_and_is_static() {
         let cwd = std::env::temp_dir();
         let bare = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         assert!(
@@ -408,7 +408,7 @@ mod tests {
     fn tool_routing_table_lists_only_present_tools() {
         let cwd = std::env::temp_dir();
         let bare = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         assert!(!system_prompt(&bare, &cwd, "s1", &[]).contains("[Tool routing]"));
@@ -536,7 +536,7 @@ mod tests {
         let _ = TOOLS_INFO.set("rustc 1.0".to_string());
         let cwd = std::env::temp_dir();
         let spec = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         let prompt = system_prompt(&spec, &cwd, "s1", &[]);
@@ -556,7 +556,7 @@ mod tests {
         assert!(full.contains("- qaqh-host-env (bundled):"));
 
         let bare = ProviderRequestSpec::new(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
         let without = system_prompt(&bare, &cwd, "s1", &[]);

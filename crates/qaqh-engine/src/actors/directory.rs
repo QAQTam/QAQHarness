@@ -243,7 +243,7 @@ impl RootDirectory {
         parent_session_id: &str,
         requested_name: &str,
         tools: &[String],
-        selection: Option<&qaqh_types::ModelSelection>,
+        selection: Option<&qaqh_config::provider::ModelSelection>,
         workspace: Option<&str>,
         fork: bool,
     ) -> QaqhResult<crate::registry::SpawnedSubagentInfo> {

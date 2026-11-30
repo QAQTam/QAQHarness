@@ -57,7 +57,7 @@ pub struct SubagentSpawnRequest {
     pub requested_name: String,
     pub tools: Vec<String>,
 
-    pub selection: Option<qaqh_types::ModelSelection>,
+    pub selection: Option<qaqh_config::provider::ModelSelection>,
 
     pub workspace: Option<String>,
     pub ephemeral: bool,

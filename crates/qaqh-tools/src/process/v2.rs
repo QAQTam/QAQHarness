@@ -319,8 +319,8 @@ mod tests {
 
     fn oom_host_result() -> qaqh_tool_core::tool_api::ExecCommandResult {
         qaqh_tool_core::tool_api::ExecCommandResult {
-            outcome: qaqh_types::ToolCallOutcome::Completed,
-            exec_session_id: Some(qaqh_types::ExecSessionId::new(
+            outcome: qaqh_tool_core::ToolCallOutcome::Completed,
+            exec_session_id: Some(qaqh_tool_core::ExecSessionId::new(
                 VALID_SESSION_ID.to_owned(),
             )),
             output: String::new(),

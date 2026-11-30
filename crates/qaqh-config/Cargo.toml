@@ -12,8 +12,6 @@ runtime = [
     "dep:reqwest",
     "dep:regex",
     "dep:base64",
-    "dep:sha2",
-    "dep:hex",
     "dep:windows",
     "dep:log",
 ]
@@ -21,7 +19,7 @@ runtime = [
 [dependencies]
 thiserror = "2"
 tempfile = { workspace = true }
-qaqh-types = { path = "../qaqh-types" }
+dunce = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
@@ -30,9 +28,13 @@ chrono = { workspace = true }
 base64 = { workspace = true, optional = true }
 tokio = { version = "1", features = ["sync", "time", "process", "rt", "io-util", "macros"], optional = true }
 regex = { version = "1.13", optional = true }
-sha2 = { version = "0.11", optional = true }
-hex = { workspace = true, optional = true }
+sha2 = "0.11"
+hex = { workspace = true }
 reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# platform::process_is_running 的 kill(pid, 0) 存活/权限探测（v4.14 P8-4 迁入）。
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"], optional = true }

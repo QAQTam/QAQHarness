@@ -254,10 +254,10 @@ fn is_self_administration_path(candidate: &Path) -> bool {
     let Ok(candidate) = resolve_path(candidate) else {
         return true;
     };
-    let data_dir = qaqh_types::platform::data_dir();
+    let data_dir = qaqh_config::platform::data_dir();
     [
-        qaqh_types::platform::config_path(),
-        qaqh_types::platform::providers_path(),
+        qaqh_config::platform::config_path(),
+        qaqh_config::platform::providers_path(),
         data_dir.join("secrets.toml"),
         data_dir.join("qaqh.db"),
         data_dir.join("qaqh.db-wal"),
@@ -265,7 +265,7 @@ fn is_self_administration_path(candidate: &Path) -> bool {
         data_dir.join(qaqh_protocol::DAEMON_ENDPOINT_FILE),
         data_dir.join("daemon.sock"),
         data_dir.join("daemon.lock"),
-        data_dir.join(qaqh_types::platform::DATA_ROOT_MARKER),
+        data_dir.join(qaqh_config::platform::DATA_ROOT_MARKER),
         data_dir.join("qaqh-daemon.log"),
         data_dir.join("qaqh-gate.log"),
         data_dir.join("sessions"),
@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn self_administration_paths_are_blocked_but_session_workspaces_are_not() {
-        let data_dir = qaqh_types::platform::data_dir();
+        let data_dir = qaqh_config::platform::data_dir();
         for path in [
             data_dir.join("qaqh.db"),
             data_dir.join("qaqh.db-wal"),
@@ -437,7 +437,7 @@ mod tests {
             assert!(is_self_administration_path(&path), "exposed {path:?}");
         }
         assert!(!is_self_administration_path(
-            &qaqh_types::platform::default_session_workspace_dir("session-1")
+            &qaqh_config::platform::default_session_workspace_dir("session-1")
         ));
     }
 

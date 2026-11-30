@@ -97,18 +97,18 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let addr = format!("http://{}", server.server_addr());
         spawn_seq_sse(server, vec![first_response]);
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &addr,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });

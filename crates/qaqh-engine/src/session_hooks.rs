@@ -32,7 +32,7 @@ impl SessionHooks {
         permission_level: u8,
     ) -> Option<Self> {
         let _ = owner;
-        let data_dir = qaqh_types::platform::data_dir();
+        let data_dir = qaqh_config::platform::data_dir();
         let trust_path = data_dir.join("security").join("workspace-hook-trust-v1.json");
         let trust = Arc::new(Mutex::new(HookTrustStore::load(trust_path)));
         let discovery: Discovery = qaqh_config::hooks::discovery::load(

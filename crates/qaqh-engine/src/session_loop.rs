@@ -31,7 +31,7 @@ pub struct SessionLoop {
     spec: RwLock<ProviderRequestSpec>,
     cwd: RwLock<PathBuf>,
 
-    pub(crate) last_occupancy: Mutex<Option<qaqh_types::ContextUsage>>,
+    pub(crate) last_occupancy: Mutex<Option<crate::context_usage::ContextUsage>>,
 
     pub(crate) activity_out: RwLock<Option<Arc<crate::session_sink::ActivityEmit>>>,
 
@@ -151,7 +151,7 @@ impl SessionLoop {
     pub fn tool_catalog(
         &self,
         mode: ToolMode,
-        capabilities: &qaqh_types::ModelCapabilities,
+        capabilities: &qaqh_config::provider::ModelCapabilities,
     ) -> qaqh_protocol::ToolCatalog {
         self.port.tool_catalog(mode, capabilities)
     }
@@ -436,7 +436,7 @@ impl SessionLoop {
     }
 
     #[cfg(test)]
-    pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_types::Message>, LoopError> {
+    pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_llm::message::Message>, LoopError> {
         let snapshot = self.owner.snapshot().await?;
         Ok(crate::context_manager::assemble_messages(&self.engine.session_id, &snapshot))
     }
@@ -456,7 +456,7 @@ impl SessionLoop {
             .clone()
     }
 
-    pub(crate) fn last_context(&self) -> Option<qaqh_types::ContextUsage> {
+    pub(crate) fn last_context(&self) -> Option<crate::context_usage::ContextUsage> {
         self.last_occupancy
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

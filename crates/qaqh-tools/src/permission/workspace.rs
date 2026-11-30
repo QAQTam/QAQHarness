@@ -5,7 +5,7 @@ pub fn qaqh_dir_in(workspace: &str) -> PathBuf {
     if !workspace.is_empty() && workspace != "." {
         Path::new(workspace).join(".qaqh")
     } else {
-        qaqh_types::platform::data_dir().join("workspace")
+        qaqh_config::platform::data_dir().join("workspace")
     }
 }
 
@@ -22,14 +22,14 @@ mod tests {
     #[test]
     fn qaqh_dir_falls_back_when_empty() {
         let dir = qaqh_dir_in("");
-        let expected = qaqh_types::platform::data_dir().join("workspace");
+        let expected = qaqh_config::platform::data_dir().join("workspace");
         assert_eq!(dir, expected);
     }
 
     #[test]
     fn qaqh_dir_falls_back_when_dot() {
         let dir = qaqh_dir_in(".");
-        let expected = qaqh_types::platform::data_dir().join("workspace");
+        let expected = qaqh_config::platform::data_dir().join("workspace");
         assert_eq!(dir, expected);
     }
 }
