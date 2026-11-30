@@ -59,6 +59,7 @@ pub(crate) fn drain_pipe_to_registry<S: std::io::Read>(
                     if child_settled(&mut exit_seen, ctx) {
                         break;
                     }
+                    // ALLOW-POLL: 非阻塞管道读在 EOF 前返回 WouldBlock，无 OS 可读事件原语
                     std::thread::sleep(READER_POLL_TICK);
                     continue;
                 }
@@ -103,6 +104,7 @@ pub(crate) fn drain_pipe_to_registry<S: std::io::Read>(
                 if child_settled(&mut exit_seen, ctx) {
                     break;
                 }
+                // ALLOW-POLL: 非阻塞管道读返回 WouldBlock，无 OS 可读事件原语
                 std::thread::sleep(READER_POLL_TICK);
                 continue;
             }

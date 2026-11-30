@@ -947,6 +947,7 @@ pub(crate) mod resource_guard_tests {
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn sh with child sleep");
+        // ALLOW-POLL: 测试侧等待子进程树就绪后再读 cgroup
         std::thread::sleep(std::time::Duration::from_millis(80));
         let pid = child.id();
         let (rss, peak) = tree_memory_bytes(pid, None).expect("proc tree rss");

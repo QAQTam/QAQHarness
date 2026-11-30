@@ -450,6 +450,7 @@ fn spawn_output_watchers(shell: Arc<LiveShell>, registry: ShellRegistry) -> std:
                 if exited || !shell.alive.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
+                // ALLOW-POLL: portable_pty Child 无阻塞且可取消的 wait，try_wait 是唯一跨平台退出巡检面
                 std::thread::sleep(SHELL_EXIT_POLL);
             }
             harvest_child_exit(&shell, &registry);

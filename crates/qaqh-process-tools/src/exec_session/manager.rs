@@ -191,6 +191,7 @@ impl ExecSessionManager {
             .name("exec-session-retention".into())
             .spawn(move || {
                 loop {
+                    // ALLOW-POLL: exec 会话保留线程按 30s 周期回收空闲会话，无外部唤醒源
                     std::thread::sleep(Duration::from_secs(30));
                     let Some(inner) = weak.upgrade() else {
                         break;
@@ -904,6 +905,7 @@ fn spawn_reader(
                         if error.kind() == std::io::ErrorKind::Interrupted
                             || error.kind() == std::io::ErrorKind::WouldBlock =>
                     {
+                        // ALLOW-POLL: 非阻塞 PTY/管道读返回 WouldBlock，无 OS 可读事件原语
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     Err(error) => {
@@ -999,6 +1001,7 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
                 break status;
             }
             Ok(None) if finalized => {
+                // ALLOW-POLL: std::process::Child 无阻塞 wait，try_wait 进程退出巡检
                 std::thread::sleep(PROCESS_WATCH_INTERVAL);
                 continue;
             }
@@ -1029,6 +1032,7 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
                 .unwrap_or_else(|e| e.into_inner())
                 .kill_group();
         }
+        // ALLOW-POLL: 进程组 kill 后的退出巡检，std Child 无阻塞 wait
         std::thread::sleep(PROCESS_WATCH_INTERVAL);
     };
 
@@ -1143,6 +1147,7 @@ fn force_shutdown_finalize(inner: Arc<ManagerInner>, session: &Arc<ManagedSessio
             match process.try_wait() {
                 Ok(Some(exit)) => break Some(exit),
                 Ok(None) if Instant::now() < deadline => {
+                    // ALLOW-POLL: kill_group 后 1s 内 try_wait 收尸，std Child 无带超时 wait
                     std::thread::sleep(PROCESS_WATCH_INTERVAL);
                 }
                 Ok(None) => break None,
@@ -1391,6 +1396,7 @@ fn write_input_nonblocking(
                         written,
                     ));
                 }
+                // ALLOW-POLL: 非阻塞 stdin write 超时等待，无 OS 写就绪等待原语
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => {
@@ -1491,6 +1497,7 @@ fn write_input_blocking(
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // ALLOW-POLL: 非阻塞 stdin write 返回 WouldBlock，无 OS 写就绪等待原语
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => {
@@ -1771,6 +1778,7 @@ mod tests {
                 Instant::now() < deadline,
                 "background exit was not published"
             );
+            // ALLOW-POLL: 测试侧等待后台子进程发布终态，管理器无发布通知通道
             std::thread::sleep(Duration::from_millis(20));
         }
         manager.shutdown();
