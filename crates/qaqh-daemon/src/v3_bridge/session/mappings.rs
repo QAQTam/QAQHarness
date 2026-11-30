@@ -67,6 +67,15 @@ fn model_selection(value: qaqh_types::ModelSelection) -> ModelSelection {
             max_output_tokens: value.options.max_output_tokens,
             reasoning_effort: value.options.reasoning_effort,
             native_web_search: value.options.native_web_search,
+            provider_routing: value.options.provider_routing.map(|r| {
+                qaqh_core_vocab::OpenRouterProviderRouting {
+                    only: r.only,
+                    allow_fallbacks: r.allow_fallbacks,
+                    order: r.order,
+                    ignore: r.ignore,
+                    require_parameters: r.require_parameters,
+                }
+            }),
         },
     }
 }
@@ -79,6 +88,15 @@ pub(crate) fn model_selection_stored(value: ModelSelection) -> qaqh_types::Model
             max_output_tokens: value.options.max_output_tokens,
             reasoning_effort: value.options.reasoning_effort,
             native_web_search: value.options.native_web_search,
+            provider_routing: value.options.provider_routing.map(|r| {
+                qaqh_types::OpenRouterProviderRouting {
+                    only: r.only,
+                    allow_fallbacks: r.allow_fallbacks,
+                    order: r.order,
+                    ignore: r.ignore,
+                    require_parameters: r.require_parameters,
+                }
+            }),
         },
     }
 }

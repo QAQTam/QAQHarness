@@ -60,11 +60,25 @@ pub fn provider_spec(
         }
     };
     let mut provider = apply_endpoint_compat(provider, &config.compat);
+    if !config.provider_headers.is_empty() {
+        provider.custom_headers = config
+            .provider_headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+    }
+    provider.openrouter_routing = config
+        .openrouter_routing
+        .clone()
+        .filter(|routing| !routing.is_empty());
     if config.wire == qaqh_types::Wire::Responses {
         provider.responses_compat.web_search &= config.model_native_web_search;
     }
     if deepseek_account && config.wire == qaqh_types::Wire::Responses {
         apply_deepseek_responses_facts(&mut provider, &config.model);
+    }
+    if qaqh_gate::is_openrouter_endpoint(&base_url) && config.wire == qaqh_types::Wire::Responses {
+        apply_openrouter_responses_facts(&mut provider, &config.model_reasoning_levels);
     }
     let mut spec = ProviderRequestSpec::new(provider, config.max_tokens)
         .with_credential(config.credential)
@@ -98,6 +112,8 @@ fn apply_endpoint_compat(
             == qaqh_types::ApplyPatchInputFormat::CodexCustom,
         ..provider.responses_compat
     };
+    provider.require_provider_parameters = compat.require_provider_parameters;
+    provider.qwen4_max_thinking_optimization = compat.qwen4_max_thinking_optimization;
     provider.retry = compat.retry.clone();
     if provider.responses_path.is_none() {
         provider.responses_path = compat.path.clone();
@@ -110,6 +126,27 @@ fn apply_deepseek_responses_facts(provider: &mut qaqh_gate::ProviderConfig, mode
     compat.effort_max = "max".into();
     compat.send_include = false;
     compat.web_search &= model.starts_with("deepseek-v4-pro");
+}
+
+fn apply_openrouter_responses_facts(
+    provider: &mut qaqh_gate::ProviderConfig,
+    reasoning_levels: &[String],
+) {
+    let compat = &mut provider.responses_compat;
+    compat.send_include = false;
+    compat.supports_user = false;
+    if compat.effort_max == "high"
+        && (reasoning_levels.is_empty()
+            || reasoning_levels
+                .iter()
+                .any(|level| matches!(level.as_str(), "xhigh" | "max" | "ultra")))
+    {
+        compat.effort_max = if reasoning_levels.iter().any(|level| level == "ultra") {
+            "ultra".into()
+        } else {
+            "max".into()
+        };
+    }
 }
 
 pub fn tool_policy(
@@ -462,6 +499,43 @@ mod tests {
             vec!["exec_command"]
         );
         assert!(session_tool_allowlist("custom", &[]).is_err());
+    }
+
+    #[test]
+    fn provider_spec_forwards_provider_headers_and_openrouter_routing() {
+        let mut config = qaqh_config::Config::default();
+        config.provider_id = "openrouter".into();
+        config.base_url = "https://openrouter.ai/api/v1".into();
+        config.wire = qaqh_types::Wire::Responses;
+        config.model = "tencent/hy4-flash".into();
+        config.max_tokens = 4096;
+        config
+            .provider_headers
+            .insert("X-Custom".into(), "val".into());
+        config.openrouter_routing = Some(qaqh_types::OpenRouterProviderRouting {
+            only: vec!["tencent/fp8".into()],
+            allow_fallbacks: Some(false),
+            ..Default::default()
+        });
+        config.compat.require_provider_parameters = true;
+        config.model_reasoning_levels = vec!["high".into(), "max".into()];
+
+        let spec = provider_spec(&config, vec![]).expect("provider spec");
+        assert_eq!(
+            spec.provider.custom_headers,
+            vec![("X-Custom".to_string(), "val".to_string())]
+        );
+        assert_eq!(
+            spec.provider
+                .openrouter_routing
+                .as_ref()
+                .map(|r| r.only.as_slice()),
+            Some(["tencent/fp8".to_string()].as_slice())
+        );
+        assert!(spec.provider.require_provider_parameters);
+        assert_eq!(spec.provider.responses_compat.effort_max, "max");
+        assert!(!spec.provider.responses_compat.send_include);
+        assert!(!spec.provider.responses_compat.supports_user);
     }
 
     fn test_owner() -> Arc<SessionOwner> {

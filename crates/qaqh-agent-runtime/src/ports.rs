@@ -127,6 +127,10 @@ pub trait SessionSink: Send + Sync {
 
     fn snapshot(&self) -> BoxFuture<'_, Result<qaqh_ringing_v3::SessionSnapshot, DbError>>;
 
+    fn load_opaque_items(
+        &self,
+    ) -> BoxFuture<'_, Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError>>;
+
     fn seal_response(
         &self,
         turn: &TurnId,
@@ -145,6 +149,7 @@ pub trait SessionSink: Send + Sync {
         &self,
         turn: &TurnId,
         uses: &[DeclaredToolUse],
+        opaque_items: &[serde_json::Value],
     ) -> BoxFuture<'_, Result<(), DbError>>;
 
     fn inject_failed_tool_results<'a>(

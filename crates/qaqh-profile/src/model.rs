@@ -1,6 +1,8 @@
 
 use qaqh_types::{CredentialSource, EndpointCompat, Wire};
-pub use qaqh_types::{ModelCapabilities, ModelSelection, ModelSelectionOptions};
+pub use qaqh_types::{
+    ModelCapabilities, ModelSelection, ModelSelectionOptions, OpenRouterProviderRouting,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(feature = "ts")]
@@ -15,6 +17,8 @@ pub struct ModelDefaults {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub native_web_search: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_routing: Option<OpenRouterProviderRouting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

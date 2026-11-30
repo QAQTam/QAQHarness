@@ -42,8 +42,8 @@ pub(super) enum ModelToolPlan {}
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, adopt_identity,
-    apply_management_headers, empty_stream_backoff, insert_header, roomy_response_limits,
-    sdk_error_detail, sdk_retry_policy, split_url,
+    apply_management_headers, apply_openrouter_provider_body, empty_stream_backoff, insert_header,
+    log_and_emit_sdk_error, roomy_response_limits, sdk_retry_policy, split_url,
 };
 use super::transport::{
     RetryPolicy as GateRetryPolicy, SseTrace, empty_request_noop_done_event, is_cancelled,
@@ -291,7 +291,16 @@ fn build_adapter(
     )
 }
 
+#[cfg(test)]
 fn build_options(provider: &ProviderConfig, policy: &GateRetryPolicy) -> RequestOptions {
+    build_options_with_user(provider, None, policy)
+}
+
+fn build_options_with_user(
+    provider: &ProviderConfig,
+    user_id: Option<&str>,
+    policy: &GateRetryPolicy,
+) -> RequestOptions {
     let mut options = RequestOptions::new();
     options.idle_timeout = Some(policy.idle_timeout);
     options.timeout = Some(REQUEST_TOTAL_TIMEOUT);
@@ -302,7 +311,7 @@ fn build_options(provider: &ProviderConfig, policy: &GateRetryPolicy) -> Request
         switches.prompt_cache_key = Some(pk.clone());
     }
     options.provider_request = switches;
-    apply_management_headers(provider, None, &mut options, false);
+    apply_management_headers(provider, user_id, &mut options, false);
 
     for (name, value) in &provider.chatgpt_account_headers {
         insert_header(&mut options, name, value);
@@ -324,7 +333,9 @@ const SIWC_PLAN_FORBIDDEN_EXTRA_FIELDS: &[&str] = &[
     "multi_agent",
     "prompt",
     "prompt_cache_retention",
+    "provider",
     "safety_identifier",
+    "session_id",
     "temperature",
     "top_logprobs",
     "top_p",
@@ -406,39 +417,63 @@ fn build_request(
         request.server_tools = vec![ServerTool::WebSearch];
     }
 
+    let openrouter = crate::types::is_openrouter_endpoint(&provider.base_url);
     if max_tokens > 0 && !compat.siwc_plan {
         request.max_output_tokens = Some(max_tokens);
     }
-    request.reasoning = Some(
-        ReasoningConfig::new()
-            .effort(clamp_effort(effort, compat.effort_max.as_str()))
-            .summary(ReasoningSummary::Auto),
-    );
-    if compat.send_include {
-        request.reasoning = request
-            .reasoning
-            .take()
-            .map(|r| r.include_encrypted(true))
-            .or_else(|| Some(ReasoningConfig::new().include_encrypted(true)));
+    // OpenRouter `/api/v1/responses` 是无状态端点且很多上游模型（及 require_parameters=true 路由）
+    // 不在 supported_parameters 中声明 OpenAI 专属的 store/parallel_tool_calls/include/user，
+    // 非推理模型也不支持强制注入 reasoning。
+    let openrouter_reasoning_off = effort.as_deref().is_none_or(|e| {
+        matches!(
+            e.trim().to_ascii_lowercase().as_str(),
+            "" | "none" | "disable" | "disabled" | "off"
+        )
+    });
+    let include_reasoning = !openrouter || !openrouter_reasoning_off;
+    if include_reasoning {
+        request.reasoning = Some(
+            ReasoningConfig::new()
+                .effort(clamp_effort(effort, compat.effort_max.as_str()))
+                .summary(ReasoningSummary::Auto),
+        );
+        if compat.send_include && !openrouter {
+            request.reasoning = request
+                .reasoning
+                .take()
+                .map(|r| r.include_encrypted(true))
+                .or_else(|| Some(ReasoningConfig::new().include_encrypted(true)));
+        }
     }
 
-    request
-        .extra_body
-        .insert("store".into(), serde_json::json!(false));
-    if streaming {
+    if !openrouter {
         request
             .extra_body
-            .insert("parallel_tool_calls".into(), serde_json::json!(true));
+            .insert("store".into(), serde_json::json!(false));
+    }
+    if streaming {
+        if !openrouter {
+            request
+                .extra_body
+                .insert("parallel_tool_calls".into(), serde_json::json!(true));
+        }
 
         if compat.supports_user
             && !compat.siwc_plan
-            && let Some(uid) = user_id.filter(|s| !s.is_empty())
+            && !openrouter
+            && let Some(uid) = user_id.as_deref().filter(|s| !s.is_empty())
         {
             request
                 .extra_body
                 .insert("user".into(), serde_json::json!(uid));
         }
     }
+    apply_openrouter_provider_body(
+        &mut request.extra_body,
+        provider,
+        user_id.as_deref(),
+        !request.tools.is_empty(),
+    );
 
     apply_siwc_plan(provider, &mut request);
     request
@@ -687,12 +722,7 @@ async fn consume(
             if matches!(e, SdkError::Cancelled) {
                 return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
             }
-            let kind = e.kind();
-            let (msg, full) = sdk_error_detail("Responses", &e, &provider.api_key);
-            on_event(StreamEvent::Error {
-                kind,
-                message: full,
-            });
+            let msg = log_and_emit_sdk_error("Responses", &e, &provider.api_key, on_event);
             return Outcome::Fatal(anyhow::anyhow!("{msg}"));
         }
     };
@@ -941,7 +971,7 @@ async fn consume(
                         ));
                     }
                     if term.is_failed {
-
+                        log::error!("[gate] Responses stream terminal failure: {}", term.failure_message);
                         on_event(StreamEvent::Error {
                             kind: e.kind(),
                             message: term.failure_message.clone(),
@@ -985,14 +1015,11 @@ async fn consume(
                     e.kind(),
                     mutil_ai::ErrorKind::Connection | mutil_ai::ErrorKind::Timeout
                 ) {
-                    let (msg, full) = sdk_error_detail("Responses", &e, &provider.api_key);
-                    on_event(StreamEvent::Error {
-                        kind: e.kind(),
-                        message: full,
-                    });
+                    let msg = log_and_emit_sdk_error("Responses", &e, &provider.api_key, on_event);
                     return Outcome::Fatal(anyhow::anyhow!(msg));
                 }
 
+                log::warn!("[gate] Responses stream error ({:?}): {}", e.kind(), e);
                 on_event(StreamEvent::Error {
                     kind: e.kind(),
                     message: e.to_string(),
@@ -1056,12 +1083,12 @@ pub async fn chat_stream_responses(
         on_event(empty_request_noop_done_event());
         return Ok(());
     }
+    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
+    let options = build_options_with_user(provider, user_id.as_deref(), &policy);
     let request = build_request(
         provider, projected, tools, max_tokens, effort, user_id, true,
     );
-    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, model, &policy);
-    let options = build_options(provider, &policy);
 
     let mut attempt = 0u32;
     loop {
@@ -1114,11 +1141,11 @@ pub(crate) async fn chat_stream_responses_plan(
         on_event(empty_request_noop_done_event());
         return Ok(());
     }
+    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
+    let options = build_options_with_user(provider, user_id.as_deref(), &policy);
     let mut request = build_request(provider, projected, None, max_tokens, effort, user_id, true);
     request.tool_declarations = declarations;
-    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, &provider.model, &policy);
-    let options = build_options(provider, &policy);
     let mut attempt = 0u32;
     loop {
         attempt += 1;

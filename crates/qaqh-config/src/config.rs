@@ -53,6 +53,7 @@ pub struct Config {
     pub model_capabilities: qaqh_types::ModelCapabilities,
     pub model_reasoning_levels: Vec<String>,
     pub model_native_web_search: bool,
+    pub openrouter_routing: Option<qaqh_types::OpenRouterProviderRouting>,
     pub provider_headers: std::collections::BTreeMap<String, String>,
 
     pub api_key: String,
@@ -428,6 +429,7 @@ impl Default for Config {
             model_capabilities: Default::default(),
             model_reasoning_levels: Vec::new(),
             model_native_web_search: false,
+            openrouter_routing: None,
             provider_headers: Default::default(),
             api_key: String::new(),
             base_url: String::new(),
