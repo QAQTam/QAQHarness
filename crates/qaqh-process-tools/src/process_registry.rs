@@ -527,6 +527,7 @@ impl ProcessRegistry {
                 Ok(guard) => break guard,
                 Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => {
+                    // ALLOW-POLL: PTY stdin 写锁 try_lock 忙等，无 OS 事件可等待锁释放
                     std::thread::sleep(
                         Duration::from_millis(2).min(timeout.saturating_sub(started.elapsed())),
                     );
@@ -568,6 +569,7 @@ impl ProcessRegistry {
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            // ALLOW-POLL: 非阻塞 PTY stdin write 返回 WouldBlock，无 OS 写就绪等待原语
                             std::thread::sleep(
                                 Duration::from_millis(20)
                                     .min(timeout.saturating_sub(started.elapsed())),
@@ -1018,6 +1020,7 @@ impl ProcessRegistry {
             if exited {
                 return Self::get_info(id);
             }
+            // ALLOW-POLL: std::process::Child 无带超时的 wait，try_wait 200ms 进程退出巡检
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }

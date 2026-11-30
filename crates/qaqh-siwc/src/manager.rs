@@ -293,7 +293,7 @@ impl SiwcManager {
         }
 
         let prepared = self.prepare_sign_in(&options)?;
-        let listener = CallbackListener::bind(self.config.callback_port)?;
+        let mut listener = CallbackListener::bind(self.config.callback_port)?;
         let redirect_uri = listener.redirect_uri().to_owned();
 
         log::info!("[siwc] 登录回环监听就绪：{}", listener.port());
@@ -357,7 +357,7 @@ impl SiwcManager {
                     &profile_id,
                     &label,
                     saved_client_id.as_deref(),
-                    &listener,
+                    &mut listener,
                     &state_value,
                     &nonce,
                     &verifier,
@@ -654,7 +654,7 @@ impl SiwcManager {
         profile_id: &str,
         label: &str,
         saved_client_id: Option<&str>,
-        listener: &CallbackListener,
+        listener: &mut CallbackListener,
         state: &str,
         nonce: &str,
         verifier: &str,

@@ -42,7 +42,7 @@ impl CallbackListener {
     }
 
     pub fn wait(
-        &self,
+        &mut self,
         state: &str,
         saved_client_id: Option<&str>,
         timeout: Duration,
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn foreign_host_and_wrong_path_do_not_consume_the_transaction() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let state = "state-abc";
         let cancel = AtomicBool::new(false);
@@ -248,7 +248,7 @@ mod tests {
     fn registration_incomplete_when_issued_client_id_missing_or_dynamic() {
 
         for suffix in ["", "&client_id=dynamic_agent_client", "&client_id=bad%20id"] {
-            let listener = CallbackListener::bind(0).expect("bind");
+            let mut listener = CallbackListener::bind(0).expect("bind");
             let port = listener.port();
             let cancel = AtomicBool::new(false);
             let worker = std::thread::spawn(move || {
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn returning_sign_in_may_omit_client_id_but_may_not_change_it() {
 
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let cancel = AtomicBool::new(false);
         let worker = std::thread::spawn(move || {
@@ -281,7 +281,7 @@ mod tests {
         let result = worker.join().expect("join").expect("callback");
         assert_eq!(result.client_id, "oaiapp_saved");
 
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let cancel = AtomicBool::new(false);
         let worker = std::thread::spawn(move || {
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn access_denied_is_not_an_error_object() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let cancel = AtomicBool::new(false);
         let worker =
@@ -321,14 +321,14 @@ mod tests {
 
     #[test]
     fn cancellation_and_timeout_are_both_sign_in_cancelled() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let cancel = AtomicBool::new(true);
         let error = listener
             .wait("s5", None, Duration::from_millis(50), &cancel)
             .expect_err("cancelled");
         assert_eq!(error.code(), SiwcCode::SignInCancelled);
 
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let cancel = AtomicBool::new(false);
         let error = listener
             .wait("s6", None, Duration::from_millis(60), &cancel)

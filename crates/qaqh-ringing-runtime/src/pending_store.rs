@@ -1,6 +1,5 @@
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qaqh_session::db::{Db, receipts};
@@ -53,8 +52,6 @@ pub const RECEIPT_POLICY: ReceiptPolicy = ReceiptPolicy {
 pub struct PendingCommandStore {
     db: Arc<Db>,
     max_entries: usize,
-
-    warn_state: Mutex<HashMap<String, u64>>,
 }
 
 impl std::fmt::Debug for PendingCommandStore {
@@ -63,14 +60,6 @@ impl std::fmt::Debug for PendingCommandStore {
             .field("max_entries", &self.max_entries)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StaleRunningReceipt {
-    pub command_id: String,
-    pub state: CommandReceiptState,
-    pub age_secs: u64,
-    pub client_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +78,6 @@ impl PendingCommandStore {
         Self {
             db,
             max_entries: RECEIPT_POLICY.max_entries,
-            warn_state: Mutex::new(HashMap::new()),
         }
     }
 
@@ -348,69 +336,6 @@ impl PendingCommandStore {
         }
     }
 
-    pub fn warn_stale_running(
-        &mut self,
-        warn_after: Duration,
-        repeat_interval: Duration,
-    ) -> Vec<StaleRunningReceipt> {
-        let now_ms = unix_millis();
-        let repeat_ms = repeat_interval.as_millis() as u64;
-        let cutoff = Self::ttl_cutoff_ms(now_ms);
-
-        let candidates = self
-            .db
-            .write_blocking(move |conn| -> Result<Vec<receipts::ReceiptRow>, qaqh_session::db::DbError> {
-                let tx = conn.transaction()?;
-                receipts::delete_expired(&tx, cutoff)?;
-                let rows = receipts::list_unsettled(&tx, cutoff)?;
-                tx.commit()?;
-                Ok(rows)
-            })
-            .unwrap_or_else(|error| {
-                log::error!("[receipt] stale scan storage failure, skipping this sweep: {error}");
-                Vec::new()
-            });
-        let live_ids: std::collections::HashSet<String> = candidates
-            .iter()
-            .map(|row| row.command_id.clone())
-            .collect();
-        let mut warn_state = self.warn_state.lock().unwrap_or_else(|e| e.into_inner());
-        warn_state.retain(|id, _| live_ids.contains(id));
-        let mut stale = Vec::new();
-        for row in &candidates {
-            let Some(state) = Self::state_from_db(&row.state) else {
-                continue;
-            };
-            let age_ms = now_ms.saturating_sub(row.accepted_at_ms.max(0) as u64);
-            if age_ms < warn_after.as_millis() as u64 {
-                continue;
-            }
-            let warned_recently = warn_state
-                .get(&row.command_id)
-                .is_some_and(|last| now_ms.saturating_sub(*last) < repeat_ms);
-            if warned_recently {
-                continue;
-            }
-            warn_state.insert(row.command_id.clone(), now_ms);
-            stale.push(StaleRunningReceipt {
-                command_id: row.command_id.clone(),
-                state,
-                age_secs: age_ms / 1000,
-                client_session_id: row.client_session_id.clone(),
-            });
-        }
-        for entry in &stale {
-            log::warn!(
-                "[ringing] command receipt stuck in {:?} for {}s (no terminal event): {} client_session={:?} — possible frozen worker/seal path",
-                entry.state,
-                entry.age_secs,
-                entry.command_id,
-                entry.client_session_id
-            );
-        }
-        stale
-    }
-
     pub fn status_for_session(
         &self,
         command_id: &str,
@@ -490,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_receipts_are_pruned_instead_of_warning_forever() {
+    fn expired_receipts_are_pruned_on_the_reservation_path() {
         let (_dir, mut store) = test_store();
         let uuid_command = "92455601-b53a-4f25-8df5-94124676055b";
         assert!(
@@ -517,13 +442,13 @@ mod tests {
 
         assert!(
             store
-                .warn_stale_running(Duration::ZERO, Duration::ZERO)
-                .is_empty(),
-            "an expired receipt must not keep emitting warnings"
+                .record_fingerprint_for_session("cmd-fresh", "fp", "session-a")
+                .expect("fresh accept"),
+            "a fresh reservation must succeed"
         );
         assert!(
             !store.is_known(uuid_command),
-            "expired receipts are dropped from the table"
+            "expired receipts are dropped from the table on the reservation path"
         );
         let alive: i64 = store
             .db
@@ -531,7 +456,7 @@ mod tests {
                 conn.query_row("SELECT COUNT(*) FROM command_receipts", [], |row| row.get(0))
             })
             .expect("count");
-        assert_eq!(alive, 0, "过期行必须被巡检物理摘除");
+        assert_eq!(alive, 1, "过期行必须被预留写口物理摘除");
     }
 
     #[test]
@@ -562,29 +487,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stale_running_receipts_are_warned_and_rate_limited() {
-        let (_dir, mut store) = test_store();
-        assert!(store.record("cmd-stuck"));
-
-        let first = store.warn_stale_running(Duration::ZERO, Duration::from_secs(60));
-        assert_eq!(first.len(), 1, "stale receipt must be reported once");
-        assert_eq!(first[0].command_id, "cmd-stuck");
-        assert_eq!(first[0].state, CommandReceiptState::Accepted);
-
-        let second = store.warn_stale_running(Duration::ZERO, Duration::from_secs(60));
-        assert!(
-            second.is_empty(),
-            "repeat within interval must be suppressed"
-        );
-
-        let third = store.warn_stale_running(Duration::ZERO, Duration::ZERO);
-        assert_eq!(third.len(), 1, "repeat_interval=0 re-warns");
-
-        store.mark_terminal("cmd-stuck", CommandReceiptState::Succeeded, None, None);
-        let fourth = store.warn_stale_running(Duration::ZERO, Duration::ZERO);
-        assert!(fourth.is_empty(), "terminal receipts are never stale");
-    }
 }
 
 #[cfg(test)]

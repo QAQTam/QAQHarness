@@ -118,6 +118,7 @@ pub(crate) fn pty_exec(
                     timed_out = true;
                     break;
                 }
+                // ALLOW-POLL: portable_pty 子进程 try_wait 退出/取消巡检，无阻塞可取消 wait
                 std::thread::sleep(POLL_TICK);
             }
             Err(error) => {
