@@ -133,7 +133,7 @@ mod smoke {
     async fn device_list_and_revoke_are_real() {
         let rig = test_support::rig();
         let context = test_support::owner_context(&rig);
-        let digest = qaqh_ringing_runtime::device_registry::token_digest("tablet");
+        let digest = crate::ringing_state::device_registry::token_digest("tablet");
         rig.state
             .identity
             .register_device_digest(&digest, "test-tablet", "平板", Scope::Device, 0);

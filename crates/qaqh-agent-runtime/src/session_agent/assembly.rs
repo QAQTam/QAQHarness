@@ -16,7 +16,7 @@ pub fn provider_spec(
 ) -> Result<ProviderRequestSpec, String> {
     let deepseek_account = config.credential == qaqh_types::CredentialSource::DeepseekAccount;
     let base_url = if deepseek_account {
-        qaqh_dsaccount::protocol::INFERENCE_ORIGIN.to_string()
+        qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN.to_string()
     } else {
         config.base_url.clone()
     };

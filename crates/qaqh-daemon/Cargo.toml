@@ -9,10 +9,8 @@ build = "build.rs"
 [dependencies]
 qaqh-acp = { path = "../qaqh-acp" }
 qaqh-config = { path = "../qaqh-config" }
-qaqh-ringing-runtime = { path = "../qaqh-ringing-runtime" }
 ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-marketplace = { path = "../qaqh-marketplace" }
 qaqh-runtime = { path = "../qaqh-runtime" }
 # v4.12 P6-2：命令面强类型化后，桥层直接构造 agent-runtime 的会话输入载荷
 # （`SessionTurnInput`）与 `qaqh-profile` 的配置 patch，不再经 V2 契约 crate 中转。
@@ -42,6 +40,7 @@ log = { version = "0.4", features = ["std"] }
 rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+toml = "1.1"
 sha2 = "0.11"
 subtle = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -63,7 +62,7 @@ winresource = "0.1"
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 # 越权矩阵用例需要 `qaqh_siwc::methods::ALL`（方法清单真源）与临时目录的管理器；
 # 运行期依赖由 qaqh-runtime 传递，故只登记在 dev。
-qaqh-siwc = { path = "../qaqh-siwc" }
+qaqh-auth = { path = "../qaqh-auth" }
 # v4.6 P3-4 / ADR-0042 r5：双后端不变量矩阵（仅 dev-dependency，严禁进入生产依赖图；
 # 沿用 ADR-0039 aws-lc-rs 单 provider，绝不引入 ring）。
 iroh = { version = "1.5", default-features = false, features = ["tls-aws-lc-rs"] }

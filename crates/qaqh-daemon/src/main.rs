@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 mod server;
+mod marketplace;
+mod ringing_state;
 mod v3_bridge;
 
 mod v3_server;
@@ -577,9 +579,9 @@ fn mcp_cli(args: &[String]) -> i32 {
 }
 
 fn marketplace_cli(args: &[String]) -> i32 {
-    use qaqh_marketplace::installer::{self, HostTarget};
-    use qaqh_marketplace::manifest;
-    use qaqh_marketplace::registry;
+    use crate::marketplace::installer::{self, HostTarget};
+    use crate::marketplace::manifest;
+    use crate::marketplace::registry;
 
     fn home_dir() -> Option<std::path::PathBuf> {
         std::env::var_os("USERPROFILE")

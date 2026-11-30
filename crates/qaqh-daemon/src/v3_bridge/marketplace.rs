@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use qaqh_marketplace::{installer, manifest, registry};
+use crate::marketplace::{installer, manifest, registry};
 use qaqh_ringing_v3::{MarketplaceItem, MarketplaceRequest, MarketplaceResponse, RpcError};
 
 use super::bad_request;

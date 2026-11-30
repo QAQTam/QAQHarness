@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use qaqh_ringing_runtime::pairing::PairingTable;
+use crate::ringing_state::pairing::PairingTable;
 use qaqh_runtime::QaqhService;
 use qaqh_v3_transport::bind_local_ipc;
 use tokio::sync::watch;
@@ -25,16 +25,16 @@ pub async fn run() -> Result<(), String> {
 
     let service = QaqhService::init(qaqh_types::platform::data_dir());
 
-    let pending_commands = Arc::new(Mutex::new(qaqh_ringing_runtime::PendingCommandStore::new(
+    let pending_commands = Arc::new(Mutex::new(crate::ringing_state::PendingCommandStore::new(
         service.owners().db().clone(),
     )));
-    let hub = Arc::new(qaqh_ringing_runtime::RingingHub::with_database(
+    let hub = Arc::new(qaqh_session::RingingHub::with_database(
         epoch.clone(),
         Arc::clone(service.owners().db()),
     ));
     service.attach_ringing(hub.clone());
 
-    let devices = Arc::new(qaqh_ringing_runtime::DeviceRegistry::new(
+    let devices = Arc::new(crate::ringing_state::DeviceRegistry::new(
         service.owners().db().clone(),
     ));
     let pairings = Arc::new(Mutex::new(PairingTable::new()));

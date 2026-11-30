@@ -1,4 +1,4 @@
-use qaqh_dsaccount::service::DsAccountModel;
+use qaqh_auth::dsaccount::service::DsAccountModel;
 use qaqh_profile::{ModelDef, ModelDefaults, ModelSelection, ProfilesDocument, ProviderDef};
 use qaqh_types::{CredentialSource, ModelCapabilities, Wire};
 use serde_json::Value;
@@ -220,10 +220,10 @@ pub(crate) fn reconcile_dsaccount_document(
     inference_origin: &str,
     models: &[DsAccountModel],
 ) -> bool {
-    let origin = if qaqh_dsaccount::is_known_inference_origin(inference_origin) {
+    let origin = if qaqh_auth::dsaccount::is_known_inference_origin(inference_origin) {
         inference_origin.trim().trim_end_matches('/').to_string()
     } else {
-        qaqh_dsaccount::protocol::INFERENCE_ORIGIN.to_string()
+        qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN.to_string()
     };
 
     let mut changed = false;

@@ -1,5 +1,5 @@
-pub use qaqh_dsaccount::service::*;
-pub use qaqh_siwc::service::*;
+pub use qaqh_auth::dsaccount::service::*;
+pub use qaqh_auth::siwc::service::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -59,7 +59,7 @@ impl QaqhService {
     ) -> QaqhResult<SiwcSignInStartResult> {
         let start = self
             .siwc()?
-            .begin_sign_in(qaqh_siwc::SignInOptions {
+            .begin_sign_in(qaqh_auth::siwc::SignInOptions {
                 profile_id,
                 new_profile,
                 label,
@@ -71,7 +71,7 @@ impl QaqhService {
             authorize_url: start.authorize_url,
             redirect_uri: start.redirect_uri,
             expires_at_ms: start.expires_at_ms,
-            usage_url: qaqh_siwc::SiwcManager::usage_url().to_string(),
+            usage_url: qaqh_auth::siwc::SiwcManager::usage_url().to_string(),
         })
     }
 
@@ -114,8 +114,8 @@ impl QaqhService {
             account: account_dto(field("account"))?,
             storage_error: account_dto(field("storage_error"))?,
             inference_origin: account_dto(field("inference_origin"))?,
-            usage_url: qaqh_dsaccount::protocol::USAGE_URL.to_string(),
-            top_up_url: qaqh_dsaccount::protocol::TOP_UP_URL.to_string(),
+            usage_url: qaqh_auth::dsaccount::protocol::USAGE_URL.to_string(),
+            top_up_url: qaqh_auth::dsaccount::protocol::TOP_UP_URL.to_string(),
             flow: DsAccountStatusFlow {
                 attempt_id: flow.attempt_id,
                 state: flow.state,
@@ -132,7 +132,7 @@ impl QaqhService {
             .dsaccount()?
             .balance()
             .map_err(|error| QaqhError::message(error.message()))?;
-        let wallet = |wallets: &[qaqh_dsaccount::Wallet]| {
+        let wallet = |wallets: &[qaqh_auth::dsaccount::Wallet]| {
             wallets
                 .iter()
                 .map(|wallet| DsAccountWallet {
@@ -181,13 +181,13 @@ impl QaqhService {
         locale: Option<&str>,
         port: Option<u64>,
     ) -> QaqhResult<DsAccountSignInStartResult> {
-        let locale = qaqh_dsaccount::Locale::from_ui_language(locale.unwrap_or("zh"));
+        let locale = qaqh_auth::dsaccount::Locale::from_ui_language(locale.unwrap_or("zh"));
         let port = port
             .map(|port| u16::try_from(port).unwrap_or(0))
-            .unwrap_or(qaqh_dsaccount::protocol::DEFAULT_CALLBACK_PORT);
+            .unwrap_or(qaqh_auth::dsaccount::protocol::DEFAULT_CALLBACK_PORT);
         let start = self
             .dsaccount()?
-            .sign_in_start(locale, qaqh_dsaccount::auth::LOGIN_SOURCE_DESKTOP, port)
+            .sign_in_start(locale, qaqh_auth::dsaccount::auth::LOGIN_SOURCE_DESKTOP, port)
             .map_err(|error| QaqhError::message(error.message()))?;
         Ok(DsAccountSignInStartResult {
             attempt_id: start.attempt_id,
@@ -257,7 +257,7 @@ mod tests {
 
     async fn isolated_ds_service(
         data_dir: &std::path::Path,
-        manager: qaqh_dsaccount::DsAccountManager,
+        manager: qaqh_auth::dsaccount::DsAccountManager,
     ) -> QaqhService {
         let owners = Arc::new(
             qaqh_session::owner::OwnerDirectory::open(data_dir.join("qaqh.db"))
@@ -326,8 +326,8 @@ mod tests {
         }
 
         let (origin, server_task) = spawn_in_process_models_server().await;
-        let store = qaqh_dsaccount::AccountStore::new(tmp.path().join("ds-account.json"));
-        let account = qaqh_dsaccount::StoredAccount::new(
+        let store = qaqh_auth::dsaccount::AccountStore::new(tmp.path().join("ds-account.json"));
+        let account = qaqh_auth::dsaccount::StoredAccount::new(
             "u-test",
             "Test User",
             Some("deepseek".into()),
@@ -338,12 +338,12 @@ mod tests {
         .expect("stored account");
         store.save(&account).expect("save stored account");
 
-        let config = qaqh_dsaccount::DsClientConfig {
+        let config = qaqh_auth::dsaccount::DsClientConfig {
             platform_origin: origin.clone(),
             inference_origin: origin.clone(),
-            ..qaqh_dsaccount::DsClientConfig::default()
+            ..qaqh_auth::dsaccount::DsClientConfig::default()
         };
-        let manager = qaqh_dsaccount::DsAccountManager::new(store, config);
+        let manager = qaqh_auth::dsaccount::DsAccountManager::new(store, config);
         let service = isolated_ds_service(tmp.path(), manager).await;
 
         let models = tokio::time::timeout(Duration::from_secs(3), service.ds_models())

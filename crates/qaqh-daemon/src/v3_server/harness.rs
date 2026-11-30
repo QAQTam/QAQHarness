@@ -96,7 +96,7 @@ pub(crate) fn owner_device() -> DeviceKey {
 pub(crate) fn paired_device() -> DeviceKey {
     format!(
         "device-digest:{}",
-        qaqh_ringing_runtime::device_registry::token_digest(DEVICE_TOKEN)
+        crate::ringing_state::device_registry::token_digest(DEVICE_TOKEN)
     )
 }
 
@@ -118,7 +118,7 @@ pub(crate) fn config() -> ServerConfig {
 
 pub(crate) fn state() -> Arc<ServerState> {
     let state = ServerState::new(config(), OS_USER);
-    let digest = qaqh_ringing_runtime::device_registry::token_digest(DEVICE_TOKEN);
+    let digest = crate::ringing_state::device_registry::token_digest(DEVICE_TOKEN);
     state
         .identity
         .register_device_digest(&digest, "guard-phone", "守卫手机", Scope::Device, 0);

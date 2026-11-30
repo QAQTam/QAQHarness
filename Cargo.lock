@@ -3213,9 +3213,9 @@ dependencies = [
  "chrono",
  "futures",
  "log",
+ "qaqh-auth",
  "qaqh-config",
  "qaqh-core-vocab",
- "qaqh-dsaccount",
  "qaqh-gate",
  "qaqh-hooks",
  "qaqh-process-tools",
@@ -3234,6 +3234,27 @@ dependencies = [
  "tiny_http",
  "tokio",
  "ulid",
+]
+
+[[package]]
+name = "qaqh-auth"
+version = "4.13.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "log",
+ "mio",
+ "qaqh-config",
+ "qaqh-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3293,20 +3314,18 @@ dependencies = [
  "log",
  "qaqh-acp",
  "qaqh-agent-runtime",
+ "qaqh-auth",
  "qaqh-client",
  "qaqh-config",
  "qaqh-core-vocab",
  "qaqh-gitx",
- "qaqh-marketplace",
  "qaqh-mcp",
  "qaqh-process-tools",
  "qaqh-profile",
- "qaqh-ringing-runtime",
  "qaqh-ringing-v3",
  "qaqh-runtime",
  "qaqh-sandbox",
  "qaqh-session",
- "qaqh-siwc",
  "qaqh-subagent",
  "qaqh-tool-core",
  "qaqh-types",
@@ -3321,23 +3340,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "ulid",
  "winresource",
-]
-
-[[package]]
-name = "qaqh-dsaccount"
-version = "4.13.0"
-dependencies = [
- "log",
- "qaqh-config",
- "qaqh-oauth-core",
- "qaqh-types",
- "serde",
- "serde_json",
- "tempfile",
- "ts-rs",
- "url",
 ]
 
 [[package]]
@@ -3416,18 +3421,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-marketplace"
-version = "4.13.0"
-dependencies = [
- "log",
- "qaqh-config",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "qaqh-mcp"
 version = "4.13.0"
 dependencies = [
@@ -3454,24 +3447,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "ts-rs",
-]
-
-[[package]]
-name = "qaqh-oauth-core"
-version = "4.13.0"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "log",
- "mio",
- "reqwest",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "tokio",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -3503,7 +3478,6 @@ dependencies = [
  "qaqh-tool-core",
  "qaqh-types",
  "regex",
- "sbx-win",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3538,21 +3512,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-ringing-runtime"
-version = "4.13.0"
-dependencies = [
- "log",
- "qaqh-session",
- "qaqh-types",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "ts-rs",
- "ulid",
-]
-
-[[package]]
 name = "qaqh-ringing-v3"
 version = "4.13.0"
 dependencies = [
@@ -3573,9 +3532,9 @@ dependencies = [
  "log",
  "os_pipe",
  "qaqh-agent-runtime",
+ "qaqh-auth",
  "qaqh-config",
  "qaqh-core-vocab",
- "qaqh-dsaccount",
  "qaqh-gate",
  "qaqh-gitx",
  "qaqh-mcp",
@@ -3583,11 +3542,9 @@ dependencies = [
  "qaqh-process-tools",
  "qaqh-profile",
  "qaqh-pty",
- "qaqh-ringing-runtime",
  "qaqh-ringing-v3",
  "qaqh-sandbox",
  "qaqh-session",
- "qaqh-siwc",
  "qaqh-skills",
  "qaqh-subagent",
  "qaqh-tool-core",
@@ -3610,16 +3567,17 @@ dependencies = [
 name = "qaqh-sandbox"
 version = "4.13.0"
 dependencies = [
+ "hex",
  "landlock",
  "libc",
  "log",
  "qaqh-pty",
  "qaqh-types",
- "sbx-win",
  "seccompiler",
  "serde",
  "serde_json",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
@@ -3642,22 +3600,6 @@ dependencies = [
  "tokio",
  "toml",
  "ulid",
-]
-
-[[package]]
-name = "qaqh-siwc"
-version = "4.13.0"
-dependencies = [
- "aws-lc-rs",
- "log",
- "qaqh-config",
- "qaqh-oauth-core",
- "qaqh-types",
- "serde",
- "serde_json",
- "tempfile",
- "ts-rs",
- "url",
 ]
 
 [[package]]
@@ -3748,8 +3690,8 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "qaqh-auth",
  "qaqh-core-vocab",
- "qaqh-dsaccount",
  "qaqh-file-tools",
  "qaqh-permission",
  "qaqh-process-tools",
@@ -4186,17 +4128,7 @@ dependencies = [
 name = "sbx-cli"
 version = "0.1.0"
 dependencies = [
- "sbx-win",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "sbx-win"
-version = "0.1.0"
-dependencies = [
- "hex",
- "serde",
+ "qaqh-sandbox",
  "serde_json",
  "windows",
 ]

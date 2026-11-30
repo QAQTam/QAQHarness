@@ -1,5 +1,5 @@
 use qaqh_core_vocab::{ContentRef, SessionId};
-use qaqh_ringing_runtime::RingingHub;
+use qaqh_session::RingingHub;
 use qaqh_ringing_v3::{
     RpcError, TaskState, TaskView, TeamAgentResidency, TeamAgentSnapshot, TeamAgentStatus,
     TeamInboxSummary, TeamOverview, TeamSnapshot,

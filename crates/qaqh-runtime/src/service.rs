@@ -5,7 +5,7 @@ use qaqh_types::SessionMeta;
 
 use crate::actors::{InternalSessionCommand, RootDirectory};
 use crate::error::{QaqhError, QaqhResult};
-use qaqh_ringing_runtime::RingingHub;
+use qaqh_session::RingingHub;
 
 #[derive(Clone)]
 pub struct QaqhService {
@@ -17,9 +17,9 @@ pub struct QaqhService {
 
     pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
 
-    pub(crate) siwc: OnceLock<Arc<qaqh_siwc::SiwcManager>>,
+    pub(crate) siwc: OnceLock<Arc<qaqh_auth::siwc::SiwcManager>>,
 
-    pub(crate) dsaccount: OnceLock<qaqh_dsaccount::DsAccountManager>,
+    pub(crate) dsaccount: OnceLock<qaqh_auth::dsaccount::DsAccountManager>,
 }
 
 impl QaqhService {
@@ -106,17 +106,17 @@ impl QaqhService {
         service
     }
 
-    pub fn siwc(&self) -> Result<Arc<qaqh_siwc::SiwcManager>, String> {
+    pub fn siwc(&self) -> Result<Arc<qaqh_auth::siwc::SiwcManager>, String> {
         if let Some(manager) = self.siwc.get() {
             return Ok(Arc::clone(manager));
         }
         let dir = qaqh_types::platform::data_dir().join("siwc");
         let manager = Arc::new(
-            qaqh_siwc::SiwcManager::new(dir, qaqh_siwc::SiwcConfig::default())
+            qaqh_auth::siwc::SiwcManager::new(dir, qaqh_auth::siwc::SiwcConfig::default())
                 .map_err(|e| e.to_string())?,
         );
 
-        qaqh_siwc::install_manager(Arc::clone(&manager));
+        qaqh_auth::siwc::install_manager(Arc::clone(&manager));
 
         let _ = self.siwc.set(manager);
         self.siwc
@@ -126,20 +126,20 @@ impl QaqhService {
     }
 
     #[doc(hidden)]
-    pub fn attach_siwc(&self, manager: Arc<qaqh_siwc::SiwcManager>) {
+    pub fn attach_siwc(&self, manager: Arc<qaqh_auth::siwc::SiwcManager>) {
 
-        qaqh_siwc::install_manager(Arc::clone(&manager));
+        qaqh_auth::siwc::install_manager(Arc::clone(&manager));
         let _ = self.siwc.set(manager);
     }
 
-    pub fn dsaccount(&self) -> Result<&qaqh_dsaccount::DsAccountManager, String> {
+    pub fn dsaccount(&self) -> Result<&qaqh_auth::dsaccount::DsAccountManager, String> {
         if let Some(manager) = self.dsaccount.get() {
             return Ok(manager);
         }
-        if qaqh_dsaccount::manager().is_none() {
-            qaqh_dsaccount::install_default();
+        if qaqh_auth::dsaccount::manager().is_none() {
+            qaqh_auth::dsaccount::install_default();
         }
-        let manager = qaqh_dsaccount::manager()
+        let manager = qaqh_auth::dsaccount::manager()
             .cloned()
             .ok_or_else(|| "dsaccount manager unavailable".to_string())?;
         let _ = self.dsaccount.set(manager);

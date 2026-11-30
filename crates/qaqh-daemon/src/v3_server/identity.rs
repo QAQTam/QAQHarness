@@ -192,7 +192,7 @@ impl IdentityTable {
                 )
             }
             ClientCredential::PairedDevice { token } => {
-                let digest = qaqh_ringing_runtime::device_registry::token_digest(token);
+                let digest = crate::ringing_state::device_registry::token_digest(token);
                 let key = format!("device-digest:{digest}");
                 let Some(record) = inner.devices.get(&key) else {
 
@@ -238,7 +238,7 @@ mod tests {
     }
 
     fn register_device(table: &IdentityTable, token: &str, label: &str, scope: Scope) -> String {
-        let digest = qaqh_ringing_runtime::device_registry::token_digest(token);
+        let digest = crate::ringing_state::device_registry::token_digest(token);
         table.register_device_digest(&digest, &format!("test-{digest}"), label, scope, 0)
     }
 

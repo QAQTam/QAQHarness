@@ -133,10 +133,10 @@ impl QaqhService {
                     "DeepSeek account credential requires wire = responses",
                 ));
             }
-            if !qaqh_dsaccount::is_known_inference_origin(dto.base_url.trim()) {
+            if !qaqh_auth::dsaccount::is_known_inference_origin(dto.base_url.trim()) {
                 return Err(QaqhError::invalid(format!(
                     "DeepSeek account credential requires base_url = {}",
-                    qaqh_dsaccount::protocol::INFERENCE_ORIGIN
+                    qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN
                 )));
             }
         }
