@@ -2,6 +2,8 @@
 
 状态: `已采纳并实施` · 决策日期 2026-11-22 · 决策人 仓库所有者（明确指示："继续移除。我们依靠上游给定字段。当前协议很成熟了，都会下发标准字段给用户"）· 实施: 本批同落
 
+> **修订指针（2026-12-01）**：本文「exec 缺省 32_000 chars」在 **agent 执行路径**已由 [ADR-0059](0059-model-face-output-slimming-and-pty-cr-collapse.md) 收紧为 `16_000`（`qaqh-workspace::execution::EXEC_MAX_OUTPUT_CHARS`），模型面投影预算另设 `6_000`（exec 系工具描述符 `OutputBudget`）；`qaqh-process-tools` 的 crate 级回落值仍为 `32_000`（无 `ToolCallContext` 注入的调用方）。计量基座（Unicode 字符口径、零本地 token 估算）与 `truncate.rs` 70/30 头尾结构**不变**。
+
 ## 背景
 
 1. ADR-0036 移除了 tokenizers 库，但按当时决策保留了 `count_tokens` CJK 启发式

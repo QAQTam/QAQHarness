@@ -76,6 +76,26 @@ pub(crate) fn strip_ansi(s: &str) -> String {
     out
 }
 
+pub(crate) fn collapse_cr_overwrites(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    if !normalized.contains('\r') {
+        return normalized;
+    }
+    let mut out = String::with_capacity(normalized.len());
+    for (idx, segment) in normalized.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if segment.contains('\r') {
+            let final_frame = segment.rsplit('\r').find(|part| !part.is_empty()).unwrap_or("");
+            out.push_str(final_frame);
+        } else {
+            out.push_str(segment);
+        }
+    }
+    out
+}
+
 const REFLOW_HOLD_CAP: usize = 32;
 
 pub(crate) fn clean_pty_model_text(raw: &str, cols: u16) -> String {
@@ -249,7 +269,7 @@ fn classify_reflow(input: &str, p: usize, cols: u16, margin_before: Option<char>
 
 #[cfg(test)]
 mod tests {
-    use super::{ConptyReflower, clean_pty_model_text, strip_ansi};
+    use super::{ConptyReflower, clean_pty_model_text, collapse_cr_overwrites, strip_ansi};
 
     #[test]
     fn strip_ansi_removes_conpty_control_frames() {
@@ -284,5 +304,12 @@ mod tests {
         assert_eq!(clean_pty_model_text("a\r\n\x1b[10;5Hb", 80), "a\nb");
 
         assert_eq!(clean_pty_model_text("abc\r\n\x1b[23;80HX", 80), "abc\nX");
+    }
+
+    #[test]
+    fn collapse_cr_overwrites_keeps_final_progress_frame_per_line() {
+        let input = "start\r\n10%\r20%\r30%\rDone!\r\nend";
+        assert_eq!(collapse_cr_overwrites(input), "start\nDone!\nend");
+        assert_eq!(collapse_cr_overwrites("plain\nlines"), "plain\nlines");
     }
 }

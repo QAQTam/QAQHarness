@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::permission::PermissionLevel;
 use crate::tool_api::{CancellationToken, SandboxMode, ToolCallContext, ToolCallSource};
 
-pub(crate) const EXEC_MAX_OUTPUT_CHARS: u32 = 32_000;
+pub(crate) const EXEC_MAX_OUTPUT_CHARS: u32 = 16_000;
 
 #[derive(Debug)]
 pub struct ToolExecResult {

@@ -2362,21 +2362,6 @@ mod handoff_tests {
         assert!(t2_input.len() > t1_input.len());
 
         for (index, (t1_item, t2_item)) in t1_input.iter().zip(t2_input.iter()).enumerate() {
-            if t1_item["type"] == "reasoning" {
-                assert_eq!(
-                    t2_item["type"], "reasoning",
-                    "次回合 input 前缀第 {index} 项 reasoning 重建后类型必须保持"
-                );
-                let rebuilt = serde_json::to_string(t2_item).expect("serialize rebuilt item");
-                assert!(
-                    serde_json::to_string(t1_item)
-                        .expect("serialize original item")
-                        .contains("plan")
-                        && rebuilt.contains("plan"),
-                    "reasoning 摘要文本必须跨回合保持（重建不得丢字）: {rebuilt}"
-                );
-                continue;
-            }
             assert_eq!(
                 t2_item, t1_item,
                 "次回合 input 前缀第 {index} 项必须与首回合末轮逐字节一致"

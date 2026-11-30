@@ -342,6 +342,31 @@ fn fold_text(text: &str, budget: usize, next: impl FnOnce(u64) -> Continuation) 
     (visible, Some(next(offset_line)))
 }
 
+fn fold_head_tail(text: &str, budget: usize, next: impl FnOnce(u64) -> Continuation) -> (String, Option<Continuation>) {
+    let total_chars = text.chars().count();
+    if total_chars <= budget {
+        return (text.to_owned(), None);
+    }
+    if budget == 0 {
+        return (String::new(), Some(next(1)));
+    }
+    let marker_max = format!("\n\n[... {total_chars} chars omitted; showing head+tail ...]\n\n");
+    let marker_max_chars = marker_max.chars().count();
+    if budget <= marker_max_chars + 8 {
+        let tail: String = text.chars().skip(total_chars.saturating_sub(budget)).collect();
+        return (tail, Some(next(1)));
+    }
+    let available = budget - marker_max_chars;
+    let head_chars = available / 4;
+    let tail_chars = available - head_chars;
+    let omitted = total_chars - head_chars - tail_chars;
+    let head: String = text.chars().take(head_chars).collect();
+    let tail: String = text.chars().skip(total_chars - tail_chars).collect();
+    let offset_line = head.matches('\n').count() as u64 + 1;
+    let marker = format!("\n\n[... {omitted} chars omitted; showing head+tail ...]\n\n");
+    (format!("{head}{marker}{tail}"), Some(next(offset_line)))
+}
+
 pub fn project_model(
     artifact: &ToolArtifact,
     budget: &OutputBudget,
@@ -461,19 +486,31 @@ pub fn project_model(
             exec_session_id,
             yielded,
         } => {
-            let header = format!(
-                "[exec] exit={}{}{}",
-                exit_code
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "?".to_string()),
-                exec_session_id
-                    .as_ref()
-                    .map(|id| format!(" session={id}"))
-                    .unwrap_or_default(),
-                if *yielded { " (running)" } else { "" }
-            );
+            let session_part = exec_session_id
+                .as_ref()
+                .map(|id| format!(" session={id}"))
+                .unwrap_or_default();
+            let header = if *yielded {
+                format!("[exec] running{session_part}")
+            } else {
+                format!(
+                    "[exec] exit={}{}",
+                    exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    session_part
+                )
+            };
             let (body, continuation) = match output {
-                ContentRef2::Inline { text } => fold_text(text, policy.model_chars, |_| {
+                ContentRef2::Inline { text } if text.is_empty() => (
+                    if *yielded {
+                        "(no new output)".to_string()
+                    } else {
+                        "(no output)".to_string()
+                    },
+                    None,
+                ),
+                ContentRef2::Inline { text } => fold_head_tail(text, policy.model_chars, |_| {
                     Continuation::ReadPath {
                         path: "<exec-output>".to_string(),
                         offset_line: 1,

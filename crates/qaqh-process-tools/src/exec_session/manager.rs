@@ -769,9 +769,13 @@ fn result_from_core(
             if core.finalized {
                 joined.push_str(&reflower.finish());
             }
-            crate::exec::truncate::strip_ansi(&joined).replace("\r\n", "\n")
+            let stripped = crate::exec::truncate::strip_ansi(&joined);
+            crate::exec::truncate::collapse_cr_overwrites(&stripped)
         }
-        None => crate::exec::truncate::strip_ansi(&raw_output),
+        None => {
+            let stripped = crate::exec::truncate::strip_ansi(&raw_output);
+            crate::exec::truncate::collapse_cr_overwrites(&stripped)
+        }
     };
     let exit_code = core.exit.as_ref().and_then(|exit| exit.code);
     let timed_out = matches!(core.terminal, Some(SessionTerminal::TimedOut { .. }));
