@@ -142,3 +142,4 @@
 - **负载源**：宿主常驻用户实时桌面（`msedge` 多进程 ~190% CPU、`qaqh-gpui` 47%、`kwin_wayland` 19%，load ~5.5/8 核），无法获得空载窗口；与 `V4_11_ACCEPTANCE_LOG` §M-08（重载 20.97ms 红 → 空载 13.01ms 绿）及本蓝图 §九 `P6-1`/`P6-2`/`P6-3` 登记的「同一宿主机常驻负载抖动」完全同型。
 - **所有者裁决（2026-11-30）**：按 M-08/P6-1 先例如实登记留痕后 `--no-ff` 合入 `main`；空载复跑该守卫列为后续抽验项（不弱化 16.6ms 红线本身）。
 - **诚实留痕（一次性未复现抖动）**：修正③后首轮 agent-runtime 复跑曾出现 1 次 119/1（失败名未及捕获），随后 **8 轮连续 120 全绿**未复现；同窗口宿主重载，按负载抖动留痕，不改动任何断言。
+- **合入与 gpui 同窗同步（已完成）**：`--no-ff` 合入 `main` = **`61d0e565`**（101 文件 +3664/−3898，净 −234 行）；`../qaqh-gpui` 同窗刷新 = **`e4939ff`**（仅 `Cargo.lock`，7 个 path 依赖 4.12.0→4.13.0 零第三方漂移，gpui 侧用户 WIP 未触碰）；`check-capabilities.py` PASS（`protocol_rev=4, domains=12`）；`cargo check --locked -j2 -p qaqh-gpui-wire -p qaqh-gpui-session` exit 0（5m42s）。**未验**：gpui 真窗口握手运行比对（宿主常驻旧版 daemon/GPUI，未重启联调）；`guard_02_iroh` 空载复跑列后续抽验项。
