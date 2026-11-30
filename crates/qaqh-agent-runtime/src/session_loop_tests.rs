@@ -1442,7 +1442,7 @@ mod handoff_tests {
             })
             .expect("queue-only before first turn");
         assert!(
-            h.loop_.runtime.lock().unwrap().is_none(),
+            h.loop_.engine.runtime.lock().unwrap().is_none(),
             "空闲 QueueOnly 不得分配悬空 TurnRuntime"
         );
         assert!(

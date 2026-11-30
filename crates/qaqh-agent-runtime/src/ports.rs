@@ -173,13 +173,6 @@ pub trait SessionSink: Send + Sync {
     fn emit_activity(&self, state: qaqh_core_vocab::ActivityState, turn_id: Option<&TurnId>);
 }
 
-pub(crate) enum DriverMsg {
-
-    Effects(Vec<crate::turn_engine::LoopEffect>),
-
-    Shutdown,
-}
-
 pub type WorkspaceResolver = std::sync::Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]

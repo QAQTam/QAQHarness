@@ -7,7 +7,7 @@ use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputP
 use qaqh_types::Message;
 use tokio::sync::watch;
 
-use crate::loop_driver::Next;
+use crate::turn_engine::Next;
 use crate::turn_engine::{DeclaredToolUse, LoopInput};
 use crate::ports::{ProviderPort, ProviderRequest, SessionSink};
 use crate::progress::ProgressStream;
@@ -29,11 +29,11 @@ pub(crate) struct RetryPlan {
     pub seed: Option<String>,
 }
 
-pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, round: u32) -> Next {
-    let sink: &dyn SessionSink = loop_.as_ref();
-    let port: &dyn ProviderPort = loop_.as_ref();
+pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round: u32) -> Next {
+    let sink: &dyn SessionSink = loop_;
+    let port: &dyn ProviderPort = loop_;
     let cancel_rx = {
-        let runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match runtime.as_ref() {
             Some(runtime) => runtime.cancel.subscribe(),
             None => return Next::None,
@@ -41,7 +41,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
     };
 
     let (steers, widget_contexts, retry_plan) = {
-        let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match runtime.as_mut() {
             Some(runtime) => (
                 std::mem::take(&mut runtime.steers),
@@ -85,14 +85,14 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
             }
             Err(error) => log::warn!(
                 "[loop] {} widget state persist failed: {error}",
-                loop_.session_id
+                loop_.session_id()
             ),
         }
     }
 
     if let Some(plan) = retry_plan {
         let attempt = {
-            let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match runtime.as_mut() {
                 Some(runtime) => {
                     runtime.attempt_no += 1;
@@ -124,7 +124,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
             sink.retry_notice(attempt, 1 + MAX_TURN_RETRIES, 0, &plan.error_text);
         }
         if let Some(seed) = plan.seed {
-            let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(runtime) = runtime.as_mut() {
                 runtime.text_seed = Some(seed);
             }
@@ -132,7 +132,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
     }
 
     let (messages, seed, blocks, attempt_no) = {
-        let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(runtime) = runtime.as_mut() else { return Next::None };
         runtime.attempt_no += 1;
         let attempt_no = runtime.attempt_no;
@@ -169,11 +169,11 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
     note_context(loop_, &outcome);
 
     let budget = {
-        let sm = loop_.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let sm = loop_.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         sm.active_turn.as_ref().map_or(0, |active| active.retry_budget)
     };
     let folded = {
-        let sm = loop_.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let sm = loop_.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         sm.active_turn.as_ref().is_some_and(|active| active.folded_this_turn)
     };
     let retryable_raw = provider_job::retryable_failure(&outcome);
@@ -222,7 +222,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
                     }
                 };
                 {
-                    let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if let Some(runtime) = runtime.as_mut() {
                         runtime.retry = Some(plan);
                         runtime.last_outcome = Some(clone_outcome(&outcome));
@@ -278,7 +278,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
                     .clone()
                     .unwrap_or_else(|| "incomplete tool call".to_string());
                 {
-                    let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if let Some(runtime) = runtime.as_mut() {
                         runtime.retry = Some(RetryPlan {
                             backoff_secs: 0,
@@ -310,7 +310,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
             match outcome.finish {
                 Some(ProviderFinish::Stop) => {
 
-                    if !loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+                    if !loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
                         .as_ref()
                         .is_some_and(|runtime| runtime.stop_hook_active)
                     {
@@ -330,7 +330,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
                                 )
                                 .await;
                                 {
-                                    let mut runtime = loop_.runtime
+                                    let mut runtime = loop_.engine.runtime
                                         .lock()
                                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                                     if let Some(runtime) = runtime.as_mut() {
@@ -369,7 +369,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
                             });
                         }
                         {
-                            let mut runtime = loop_.runtime
+                            let mut runtime = loop_.engine.runtime
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
                             if let Some(runtime) = runtime.as_mut() {
@@ -388,7 +388,7 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
                 Some(ProviderFinish::Length) | Some(ProviderFinish::Incomplete)
                 | Some(ProviderFinish::Unknown) => {
                     {
-                        let mut runtime = loop_.runtime
+                        let mut runtime = loop_.engine.runtime
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         if let Some(runtime) = runtime.as_mut() {
@@ -419,18 +419,18 @@ pub(crate) async fn provider_phase(loop_: &Arc<SessionLoop>, turn_id: &TurnId, r
     }
 }
 
-fn merge_side_usage(loop_: &Arc<SessionLoop>, outcome: &ProviderOutcome) {
+fn merge_side_usage(loop_: &SessionLoop, outcome: &ProviderOutcome) {
     let Some(vocab) = outcome.usage.as_ref().map(usage_to_vocab) else {
         return;
     };
-    let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(runtime) = runtime.as_mut() {
         crate::turn_engine::reducer::add_usage(&mut runtime.side_usage, Some(vocab));
     }
 }
 
 pub(crate) async fn push_user_message(
-    loop_: &Arc<SessionLoop>,
+    loop_: &SessionLoop,
     _turn_id: &TurnId,
     text: impl Into<String>,
     name: Option<String>,
@@ -441,13 +441,13 @@ pub(crate) async fn push_user_message(
         name,
         content: vec![qaqh_types::ContentBlock::Text { text: text.into() }],
     };
-    let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(runtime) = runtime.as_mut() {
         runtime.messages.push(message);
     }
 }
 
-async fn push_widget_message(loop_: &Arc<SessionLoop>, _turn_id: &TurnId, text: String) {
+async fn push_widget_message(loop_: &SessionLoop, _turn_id: &TurnId, text: String) {
     push_user_message(loop_, _turn_id, text, Some(WIDGET_STATE_NAME.to_string())).await;
 }
 
@@ -476,14 +476,14 @@ fn declared_uses(outcome: &ProviderOutcome) -> Vec<DeclaredToolUse> {
 }
 
 async fn inject_failed_results(
-    loop_: &Arc<SessionLoop>,
+    loop_: &SessionLoop,
     turn_id: &TurnId,
     outcome: &ProviderOutcome,
     blocks: &AttemptBlocks,
 ) -> Result<(), qaqh_session::db::DbError> {
-    let sink: &dyn SessionSink = loop_.as_ref();
+    let sink: &dyn SessionSink = loop_;
     let mut taken = {
-        let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         runtime
             .as_mut()
             .map(|runtime| std::mem::take(&mut runtime.messages))
@@ -496,7 +496,7 @@ async fn inject_failed_results(
         .inject_failed_tool_results(turn_id, &owned_outcome, blocks, messages)
         .await;
     if let Some(messages) = taken {
-        let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(runtime) = runtime.as_mut() {
             runtime.messages = messages;
         }
@@ -504,7 +504,7 @@ async fn inject_failed_results(
     result
 }
 
-fn note_context(loop_: &Arc<SessionLoop>, outcome: &ProviderOutcome) {
+fn note_context(loop_: &SessionLoop, outcome: &ProviderOutcome) {
     let spec = loop_.current_spec();
     let declared = spec.context_window;
     let base_url = spec.provider.base_url.as_str();
@@ -515,7 +515,7 @@ fn note_context(loop_: &Arc<SessionLoop>, outcome: &ProviderOutcome) {
         let window = crate::handoff::effective_window(base_url, model, declared);
         let occupancy = crate::handoff::occupancy(usage, window);
         {
-            let mut sm = loop_.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut sm = loop_.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             sm.observe_effective_window(window);
             sm.observe_occupancy(occupancy.clone());
         }

@@ -332,14 +332,14 @@ impl SessionLoop {
                             Err(error) => {
                                 log::error!(
                                     "[loop] {} tool {tool_name} image hash invalid: {error}",
-                                    self.session_id
+                                    self.session_id()
                                 );
                             }
                         },
                         Err(error) => {
                             log::error!(
                                 "[loop] {} tool {tool_name} image externalize failed: {error}",
-                                self.session_id
+                                self.session_id()
                             );
                         }
                     }
@@ -406,27 +406,20 @@ impl SessionLoop {
                 return Ok((false, error));
             }
         };
-        let claimed = {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.claim_handoff(turn)
-        };
+        let claimed = self.engine.claim_handoff(turn);
         if !claimed {
-            let text = crate::handoff::duplicate_output(&self.session_id);
+            let text = crate::handoff::duplicate_output(&self.session_id());
             settle_finished_text(self, call_id, crate::handoff::TOOL_NAME, &text);
             return Ok((true, text));
         }
         let context = self.last_context();
         let mirror = match self.file_ledger().await.and_then(|files| {
-            crate::handoff::write_mirror(&self.session_id, turn.as_str(), &doc, &files, context)
+            crate::handoff::write_mirror(&self.session_id(), turn.as_str(), &doc, &files, context)
                 .map(|path| (path, files))
         }) {
             Ok(result) => result,
             Err(error) => {
-                {
-                    let mut sm =
-                        self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    sm.release_handoff(turn);
-                }
+                self.engine.release_handoff(turn);
                 settle_failed(
                     self,
                     call_id,
@@ -441,11 +434,7 @@ impl SessionLoop {
         let (path, files) = mirror;
 
         if let Err(error) = self.owner.mark_handoff_sealed().await {
-            {
-                let mut sm =
-                    self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                sm.release_handoff(turn);
-            }
+            self.engine.release_handoff(turn);
             let message = format!("交接封箱落库失败: {error}");
             settle_failed(
                 self,
@@ -459,7 +448,7 @@ impl SessionLoop {
         }
 
         let text = crate::handoff::success_output(
-            &self.session_id,
+            &self.session_id(),
             turn.as_str(),
             &doc,
             &path,
@@ -468,10 +457,7 @@ impl SessionLoop {
             crate::handoff::now_ms(),
         );
 
-        {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.seal_closed();
-        }
+        self.engine.seal_closed();
         settle_finished_text(self, call_id, crate::handoff::TOOL_NAME, &text);
         Ok((true, text))
     }

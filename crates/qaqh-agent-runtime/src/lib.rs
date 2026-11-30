@@ -2,7 +2,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 pub(crate) mod interaction_ctrl;
-pub(crate) mod loop_driver;
+pub(crate) mod turn_host;
 pub(crate) mod loop_provider;
 pub mod turn_engine;
 pub mod ports;

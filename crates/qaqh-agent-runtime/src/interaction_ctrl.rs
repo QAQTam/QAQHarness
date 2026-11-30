@@ -65,27 +65,13 @@ impl SessionLoop {
         interaction_id: InteractionId,
         call_id: ToolCallId,
     ) {
-        let turn_id = {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.enter_awaiting_interaction(interaction_id, call_id);
-            sm.active_turn.as_ref().map(|active| active.turn_id.clone())
-        };
+        let turn_id = self.engine.enter_awaiting_interaction(interaction_id, call_id);
 
         self.emit_activity(ActivityState::WaitingUser, turn_id.as_ref());
     }
 
     pub(crate) fn exit_awaiting_phase(&self) {
-        let (turn_id, resumed) = {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.exit_awaiting_interaction();
-
-            let cancel_requested = sm
-                .active_turn
-                .as_ref()
-                .is_some_and(|active| active.cancel_requested);
-            let turn_id = sm.active_turn.as_ref().map(|active| active.turn_id.clone());
-            (turn_id, !cancel_requested)
-        };
+        let (turn_id, resumed) = self.engine.exit_awaiting_interaction();
         if resumed {
             self.emit_activity(ActivityState::Running, turn_id.as_ref());
         }
