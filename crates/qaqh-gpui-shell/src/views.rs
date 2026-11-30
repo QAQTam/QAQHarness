@@ -11,8 +11,8 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::assets::IconName;
-use qaqh_profile::ConfigPatch;
-use qaqh_ringing_v3::ConfigRequest;
+use qaqh_config::profile::ConfigPatch;
+use qaqh_protocol::ConfigRequest;
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, pill, segmented_item, segmented_strip,
     stage_surface,
@@ -42,9 +42,9 @@ pub(crate) fn sidebar_row(
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
     let dot = match row.activity {
-        qaqh_core_vocab::ActivityState::Running => Some((t.accent, animate_motion)),
-        qaqh_core_vocab::ActivityState::WaitingUser
-        | qaqh_core_vocab::ActivityState::Cancelling => Some((t.warn, animate_motion)),
+        qaqh_protocol::ActivityState::Running => Some((t.accent, animate_motion)),
+        qaqh_protocol::ActivityState::WaitingUser
+        | qaqh_protocol::ActivityState::Cancelling => Some((t.warn, animate_motion)),
         _ if tone == Some(false) => Some((t.bad, false)),
         _ => None,
     };
@@ -183,7 +183,7 @@ pub(crate) fn inspector_dock(
         .flex_col()
         .gap_1p5();
     for task in team_tasks {
-        use qaqh_ringing_v3::TaskState;
+        use qaqh_protocol::TaskState;
         let (led, color) = match task.state {
             TaskState::Open => ("待认领", t.dim),
             TaskState::Claimed => ("进行中", t.accent),

@@ -25,8 +25,8 @@ use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_session::store::{SettingsEditor, model_default_effort, model_effort_levels};
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState};
-use qaqh_core_vocab::{ModelSelection, ToolMode};
-use qaqh_ringing_v3::{SkillCatalogEntry, TaskState, TeamAgentStatus};
+use qaqh_protocol::{ModelSelection, ToolMode};
+use qaqh_protocol::{SkillCatalogEntry, TaskState, TeamAgentStatus};
 
 use crate::daemon::{DaemonStore, ToolsTab, clean_session_title};
 
@@ -583,7 +583,7 @@ fn startup_composer_island(
                             model_id: mid.clone(),
                             options: Default::default(),
                         };
-                        if qaqh_profile::resolve_model_selection(
+                        if qaqh_config::profile::resolve_model_selection(
                             catalog,
                             &qaqh_gpui_session::store::profile_selection(&selection),
                         )
@@ -600,9 +600,9 @@ fn startup_composer_island(
                         }
                     }
                     let unauthenticated = match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
-                        qaqh_core_vocab::CredentialSource::ApiKey => false,
-                        qaqh_core_vocab::CredentialSource::ChatgptPlan => !daemon.siwc_ready(),
-                        qaqh_core_vocab::CredentialSource::DeepseekAccount => {
+                        qaqh_protocol::CredentialSource::ApiKey => false,
+                        qaqh_protocol::CredentialSource::ChatgptPlan => !daemon.siwc_ready(),
+                        qaqh_protocol::CredentialSource::DeepseekAccount => {
                             !daemon.dsaccount_signed_in()
                         }
                     };
@@ -1036,7 +1036,7 @@ pub(crate) fn tools_page(
                         daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
                         let _ = daemon
                             .requests
-                            .unbounded_send(BridgeRequest::Config(qaqh_ringing_v3::ConfigRequest::LoadFull));
+                            .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::LoadFull));
                         cx.notify();
                     }
                 }),
@@ -1075,7 +1075,7 @@ pub(crate) fn tools_page(
             daemon.refresh_tool_catalog(cx);
             let _ = daemon
                 .requests
-                .unbounded_send(BridgeRequest::Config(qaqh_ringing_v3::ConfigRequest::LoadFull));
+                .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::LoadFull));
             cx.notify();
         }),
     );
@@ -1149,33 +1149,33 @@ fn tools_catalog_body(
 
     let cards = catalog.entries.iter().map(|entry| {
         let group = match entry.group {
-            qaqh_core_vocab::ToolGroup::Read => "只读",
-            qaqh_core_vocab::ToolGroup::Write => "写入",
-            qaqh_core_vocab::ToolGroup::Exec => "执行",
-            qaqh_core_vocab::ToolGroup::Net => "网络",
+            qaqh_protocol::ToolGroup::Read => "只读",
+            qaqh_protocol::ToolGroup::Write => "写入",
+            qaqh_protocol::ToolGroup::Exec => "执行",
+            qaqh_protocol::ToolGroup::Net => "网络",
         };
         let (risk_label, risk_color) = match entry.risk {
-            qaqh_core_vocab::ToolRiskLevel::ReadOnly => ("低风险", t.ok),
-            qaqh_core_vocab::ToolRiskLevel::Write => ("写操作", t.warn),
-            qaqh_core_vocab::ToolRiskLevel::Destructive => ("高风险", t.bad),
-            qaqh_core_vocab::ToolRiskLevel::Administrative => ("管理", t.accent),
+            qaqh_protocol::ToolRiskLevel::ReadOnly => ("低风险", t.ok),
+            qaqh_protocol::ToolRiskLevel::Write => ("写操作", t.warn),
+            qaqh_protocol::ToolRiskLevel::Destructive => ("高风险", t.bad),
+            qaqh_protocol::ToolRiskLevel::Administrative => ("管理", t.accent),
         };
         let (avail_label, avail_color) = match &entry.availability {
-            qaqh_core_vocab::ToolAvailability::Available => ("可用", t.ok),
-            qaqh_core_vocab::ToolAvailability::Unavailable { reason } => (
+            qaqh_protocol::ToolAvailability::Available => ("可用", t.ok),
+            qaqh_protocol::ToolAvailability::Unavailable { reason } => (
                 match reason {
-                    qaqh_core_vocab::ToolUnavailableReason::ModelLacksToolCalls => "模型无工具能力",
-                    qaqh_core_vocab::ToolUnavailableReason::ModelLacksImageInput => "模型不支持图像",
-                    qaqh_core_vocab::ToolUnavailableReason::ExcludedByToolMode => "模式已排除",
-                    qaqh_core_vocab::ToolUnavailableReason::ExcludedByGlobalCeiling => "全局策略禁用",
+                    qaqh_protocol::ToolUnavailableReason::ModelLacksToolCalls => "模型无工具能力",
+                    qaqh_protocol::ToolUnavailableReason::ModelLacksImageInput => "模型不支持图像",
+                    qaqh_protocol::ToolUnavailableReason::ExcludedByToolMode => "模式已排除",
+                    qaqh_protocol::ToolUnavailableReason::ExcludedByGlobalCeiling => "全局策略禁用",
                 },
                 t.faint,
             ),
         };
         let origin = match &entry.origin {
-            qaqh_core_vocab::ToolOrigin::Builtin => "内置".to_owned(),
-            qaqh_core_vocab::ToolOrigin::DynamicMcp { server } => format!("MCP:{server}"),
-            qaqh_core_vocab::ToolOrigin::DynamicExtension { id } => format!("扩展:{id}"),
+            qaqh_protocol::ToolOrigin::Builtin => "内置".to_owned(),
+            qaqh_protocol::ToolOrigin::DynamicMcp { server } => format!("MCP:{server}"),
+            qaqh_protocol::ToolOrigin::DynamicExtension { id } => format!("扩展:{id}"),
         };
 
         card(t)
@@ -1779,7 +1779,7 @@ pub(crate) fn team_page(
         .unwrap_or_else(|| "选择会话".to_owned());
     let active_short: String = active_label.chars().take(26).collect();
 
-    let session_opts: Vec<(qaqh_core_vocab::SessionId, String, Option<String>)> = daemon
+    let session_opts: Vec<(qaqh_protocol::SessionId, String, Option<String>)> = daemon
         .sessions
         .iter()
         .filter(|s| !s.archived)
@@ -2145,8 +2145,8 @@ fn team_page_body(
                     .to_owned();
                 let (status_label, status_color, active) = agent_status_meta(agent.status, t);
                 let residency_label = match agent.residency {
-                    qaqh_ringing_v3::TeamAgentResidency::Loaded => "常驻",
-                    qaqh_ringing_v3::TeamAgentResidency::Unloaded => "已休眠",
+                    qaqh_protocol::TeamAgentResidency::Loaded => "常驻",
+                    qaqh_protocol::TeamAgentResidency::Unloaded => "已休眠",
                 };
                 let agent_session_id = agent.agent_id.clone();
                 let clickable = daemon.sessions.iter().any(|s| s.id == agent_session_id);
@@ -2292,7 +2292,7 @@ pub(crate) fn access_page(
             daemon.refresh_accounts();
             let _ = daemon
                 .requests
-                .unbounded_send(BridgeRequest::Config(qaqh_ringing_v3::ConfigRequest::ListProviders));
+                .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::ListProviders));
             cx.notify();
         }),
     );
@@ -2319,9 +2319,9 @@ pub(crate) fn access_page(
             for (pid, provider) in &catalog.providers {
                 let mut has_any = false;
                 for mid in provider.models.keys() {
-                    if qaqh_profile::resolve_model_selection(
+                    if qaqh_config::profile::resolve_model_selection(
                         catalog,
-                        &qaqh_profile::ModelSelection {
+                        &qaqh_config::profile::ModelSelection {
                             provider_id: pid.clone(),
                             model_id: mid.clone(),
                             options: Default::default(),

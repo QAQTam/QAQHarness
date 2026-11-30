@@ -4,7 +4,7 @@
 //!
 //! 1. **连接**：`daemon.endpoint` → `V3Client::connect_local` → 握手；断联即重连（显式动作，不静默续命）；
 //! 2. **四条流**：控制面（一问一答）/ 会话事件（每选中会话一条）/ Shell PTY（每 tab 一条）/ Blob（收件箱一条）；
-//! 3. **域请求直通**：UI 直接构造 `qaqh_ringing_v3` 的强类型请求（零前端 DTO、零方法名字符串）；
+//! 3. **域请求直通**：UI 直接构造 `qaqh_protocol` 的强类型请求（零前端 DTO、零方法名字符串）；
 //! 4. **本地副作用**：名册轮询、快照/翻页、附件上传、定时看门狗。
 //!
 //! 桥**不翻译业务语义**：`BridgeMsg` 载荷一律是 V3 强类型，渲染口径由 `qaqh-gpui-session` 决定。
@@ -24,14 +24,14 @@ use std::time::Duration;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use qaqh_client::v3::V3Client;
-use qaqh_core_vocab::{ContentHash, ContentRef, SessionId, TurnId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ContentHash, ContentRef, SessionId, TurnId};
+use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
     ControlRequest, ControlResponse, SessionEventFrame, SessionRequest, SessionResponse,
     SessionSnapshot, SessionSummary, ShellRequest, ShellResponse, ShellView, ToolCatalogRequest,
     ToolCatalogResponse, TranscriptPage, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse,
 };
-use qaqh_v3_transport::YamuxTransport;
+use qaqh_transport::YamuxTransport;
 
 use requests::handle_request;
 use streams::{attach_events, spawn_blob_inbox};
@@ -294,12 +294,12 @@ async fn establish(
 ) -> Result<(u64, V3Client<YamuxTransport>), String> {
     let (generation, mut client) = connect(true, client_instance_id).await?;
     let (server_instance_id, build_id, protocol_rev) = match client.server_hello() {
-        qaqh_ringing_v3::ServerHello::Accepted {
+        qaqh_protocol::ServerHello::Accepted {
             server_instance_id,
             build_id,
             protocol_rev,
         } => (server_instance_id.clone(), build_id.clone(), *protocol_rev),
-        qaqh_ringing_v3::ServerHello::Rejected(reject) => {
+        qaqh_protocol::ServerHello::Rejected(reject) => {
             return Err(format!("握手被拒：{reject:?}"));
         }
     };
@@ -427,12 +427,12 @@ pub fn probe() {
             }
         };
         let (build_id, protocol_rev) = match client.server_hello() {
-            qaqh_ringing_v3::ServerHello::Accepted {
+            qaqh_protocol::ServerHello::Accepted {
                 build_id,
                 protocol_rev,
                 ..
             } => (build_id.as_str(), *protocol_rev),
-            qaqh_ringing_v3::ServerHello::Rejected(reject) => {
+            qaqh_protocol::ServerHello::Rejected(reject) => {
                 println!("qaqh-gpui: 握手被拒（{reject:?}）");
                 return;
             }

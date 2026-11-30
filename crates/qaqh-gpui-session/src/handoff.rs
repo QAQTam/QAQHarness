@@ -27,8 +27,8 @@ use qaqh_gpui_kit::motion::{accordion_reveal, bottom_fade_mask, effective_motion
 use qaqh_gpui_kit::primitives::action_button;
 use qaqh_gpui_kit::settings::{MotionLevel, Typography};
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_core_vocab::ToolCallId;
-use qaqh_ringing_v3::{BlockKind, BlockView};
+use qaqh_protocol::ToolCallId;
+use qaqh_protocol::{BlockKind, BlockView};
 
 use crate::store::{HandoffFacts, SessionStore, now_ms};
 
@@ -41,7 +41,7 @@ pub const FLY_BOX_SECS: f32 = 0.68;
 /// B 侧开箱出处三件套（来源会话 + 工作简述 + 封箱时刻）。
 #[derive(Clone, Debug)]
 pub struct HandoffOpenSource {
-    pub parent_session_id: qaqh_core_vocab::SessionId,
+    pub parent_session_id: qaqh_protocol::SessionId,
     pub work_summary: String,
     pub at_ms: u64,
 }
@@ -163,14 +163,14 @@ pub fn detect_open_source(store: &SessionStore, entry_index: usize) -> Option<Ha
 }
 
 fn resolve_open_source(
-    session_id: &qaqh_core_vocab::SessionId,
+    session_id: &qaqh_protocol::SessionId,
     turn_input_id: Option<&str>,
     incoming: Option<&HandoffOpenSource>,
     title: Option<&str>,
     session_created_at_ms: u64,
 ) -> Option<HandoffOpenSource> {
     let parent_raw = turn_input_id.and_then(handoff_doc_source)?;
-    let parent = qaqh_core_vocab::SessionId::new(parent_raw).ok()?;
+    let parent = qaqh_protocol::SessionId::new(parent_raw).ok()?;
     if &parent == session_id {
         return None;
     }
@@ -1349,7 +1349,7 @@ pub fn render_open_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_core_vocab::SessionId;
+    use qaqh_protocol::SessionId;
 
     #[test]
     fn normal_user_input_in_handoff_successor_is_never_classified_as_open_card() {

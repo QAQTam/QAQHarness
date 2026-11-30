@@ -17,16 +17,16 @@ pub fn roster_notifications(old: &[SessionRow], rows: &[SessionRow], cx: &App) {
     for row in rows {
         if let Some(previous) = old.iter().find(|old| old.id == row.id) {
             let message = match row.activity {
-                qaqh_core_vocab::ActivityState::WaitingUser
-                    if previous.activity != qaqh_core_vocab::ActivityState::WaitingUser =>
+                qaqh_protocol::ActivityState::WaitingUser
+                    if previous.activity != qaqh_protocol::ActivityState::WaitingUser =>
                 {
                     Some("会话正在等待你的响应")
                 }
-                qaqh_core_vocab::ActivityState::Idle
+                qaqh_protocol::ActivityState::Idle
                     if matches!(
                         previous.activity,
-                        qaqh_core_vocab::ActivityState::Running
-                            | qaqh_core_vocab::ActivityState::Cancelling
+                        qaqh_protocol::ActivityState::Running
+                            | qaqh_protocol::ActivityState::Cancelling
                     ) =>
                 {
                     Some("会话已结束本轮工作")

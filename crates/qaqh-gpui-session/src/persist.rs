@@ -1,7 +1,7 @@
 //! Local workbench persistence, deliberately separate from daemon business state.
 use qaqh_gpui_wire::delivery::{DeliveryState, Outbox};
-use qaqh_core_vocab::ContentRef;
-use qaqh_ringing_v3::ImageRefView;
+use qaqh_protocol::ContentRef;
+use qaqh_protocol::ImageRefView;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 

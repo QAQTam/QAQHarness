@@ -19,8 +19,8 @@ use qaqh_gpui_kit::kit::{
 };
 use qaqh_gpui_kit::motion::accordion_reveal;
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_core_vocab::InteractionId;
-use qaqh_ringing_v3::{AskQuestionView, InteractionView};
+use qaqh_protocol::InteractionId;
+use qaqh_protocol::{AskQuestionView, InteractionView};
 
 use crate::store::SessionStore;
 

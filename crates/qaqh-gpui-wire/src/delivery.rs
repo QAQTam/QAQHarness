@@ -3,7 +3,7 @@
 //! V3 没有"异步回执查询"：`CommandResponse::Accepted` 只表示**已入队**，真正的
 //! 结果由会话事件流宣告（`TurnStarted` / `TurnFinished` / `ToolCallUpdated`）。
 //! 所以这里刻意保留 `Uncertain`——"已发送但还没有任何事件证明"。
-use qaqh_ringing_v3::CommandResponse;
+use qaqh_protocol::CommandResponse;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::DeliveryResult;
@@ -78,7 +78,7 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_core_vocab::InputId;
+    use qaqh_protocol::InputId;
 
     #[test]
     fn accepted_is_not_completed() {
