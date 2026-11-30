@@ -241,13 +241,13 @@ fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, er
         return;
     };
     let trigger = this
-        .runtime
+        .engine.runtime
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .and_then(|runtime| runtime.trigger.clone());
     port(TurnTerminalNotice {
-        session_id: this.session_id.clone(),
+        session_id: this.session_id().to_string(),
         turn_id: turn.as_str().to_string(),
         terminal,
         error,

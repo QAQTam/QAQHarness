@@ -135,7 +135,7 @@ impl SessionLoop {
                     let message = error.to_string();
                     log::error!(
                         "[loop] {} tool {name} result persistence failed: {message}",
-                        self.session_id
+                        self.session_id()
                     );
                     outcome.persist_failure =
                         Some(("tool_result_persist_failed".to_string(), message));
@@ -319,7 +319,7 @@ impl SessionLoop {
             Err(error) => {
                 log::error!(
                     "[loop] {} tool {name} dispatch failed: {error}",
-                    self.session_id
+                    self.session_id()
                 );
                 if let Some(hooks) = self.hooks_ref() {
                     hooks
@@ -388,7 +388,7 @@ impl SessionLoop {
             let message = error.to_string();
             log::error!(
                 "[loop] {} tool {name} result persistence failed: {message}",
-                self.session_id
+                self.session_id()
             );
             outcome.persist_failure = Some(("tool_result_persist_failed".to_string(), message));
             return None;
