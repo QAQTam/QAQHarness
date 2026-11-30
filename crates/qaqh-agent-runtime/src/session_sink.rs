@@ -6,7 +6,7 @@ use qaqh_ringing_v3::BlockView;
 use qaqh_session::db::DbError;
 use qaqh_types::Message;
 
-use crate::loop_sm::DeclaredToolUse;
+use crate::turn_engine::DeclaredToolUse;
 use crate::ports::{BoxFuture, SessionSink};
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;

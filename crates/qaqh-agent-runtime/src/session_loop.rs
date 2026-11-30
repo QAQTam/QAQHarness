@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::loop_driver::{TurnRuntime, run_driver};
 use crate::ports::DriverMsg;
-use crate::loop_sm::{LoopEffect, LoopInput, LoopState, QueuedTurnInput, TurnConfig};
+use crate::turn_engine::{LoopEffect, LoopInput, LoopState, QueuedTurnInput, TurnConfig};
 pub use crate::ports::PermissionAnswer;
 use crate::ports::{AskReply, HooksCell};
 use crate::ports::SessionSink as _;
@@ -252,7 +252,7 @@ impl SessionLoop {
         let effects = {
             let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             self.draining.store(false, Ordering::Release);
-            loop_sm_step(&mut sm, LoopInput::Abandon)
+            turn_step(&mut sm, LoopInput::Abandon)
         };
 
         if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
@@ -311,7 +311,7 @@ impl SessionLoop {
             return Ok(());
         }
 
-        let effects = loop_sm_step(&mut sm, LoopInput::SendInput(queued));
+        let effects = turn_step(&mut sm, LoopInput::SendInput(queued));
         drop(sm);
 
         if effects.is_empty() {
@@ -347,7 +347,7 @@ impl SessionLoop {
             let input_turn_id = turn_id.map(|text| {
                 TurnId::new(text.to_string()).expect("caller-supplied turn id is loop-generated")
             });
-            loop_sm_step(&mut sm, LoopInput::CancelTurn { turn_id: input_turn_id })
+            turn_step(&mut sm, LoopInput::CancelTurn { turn_id: input_turn_id })
         };
 
         if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
@@ -537,10 +537,10 @@ impl SessionLoop {
 
     pub(crate) fn step_sm(&self, input: LoopInput) -> Vec<LoopEffect> {
         let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        loop_sm_step(&mut sm, input)
+        turn_step(&mut sm, input)
     }
 }
 
-pub(crate) fn loop_sm_step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
-    crate::loop_sm::step(state, input)
+pub(crate) fn turn_step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
+    crate::turn_engine::reducer::step(state, input)
 }

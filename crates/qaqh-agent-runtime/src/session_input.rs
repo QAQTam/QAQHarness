@@ -9,7 +9,7 @@ use qaqh_ringing_v3::{
 use qaqh_types::{ContentBlock, Message};
 
 use crate::handoff;
-use crate::loop_sm::{QueuedTurnInput, TurnConfig};
+use crate::turn_engine::{QueuedTurnInput, TurnConfig};
 
 pub(crate) const WIDGET_STATE_NAME: &str = "qaqh_widget_state";
 
