@@ -9,13 +9,6 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static TEST_RT: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("gate test runtime")
-});
-
 fn make_provider(mock: &MockServer) -> ProviderConfig {
     ProviderConfig::chat(
         &mock.base_url(),
@@ -30,36 +23,34 @@ fn make_provider(mock: &MockServer) -> ProviderConfig {
     )
 }
 
-fn collect_events(
+async fn collect_events(
     provider: &ProviderConfig,
     messages: Vec<Message>,
     tools: Option<Vec<ToolDef>>,
 ) -> Vec<StreamEvent> {
-    collect_events_with_effort(provider, messages, tools, Some("high".into()))
+    collect_events_with_effort(provider, messages, tools, Some("high".into())).await
 }
 
-fn collect_events_with_effort(
+async fn collect_events_with_effort(
     provider: &ProviderConfig,
     messages: Vec<Message>,
     tools: Option<Vec<ToolDef>>,
     effort: Option<String>,
 ) -> Vec<StreamEvent> {
-    TEST_RT.block_on(async {
-        let mut events: Vec<StreamEvent> = Vec::new();
-        let result = qaqh_llm::chat_stream(
-            provider,
-            messages,
-            tools,
-            4096,
-            effort,
-            None,
-            None,
-            &mut |ev| events.push(ev),
-        )
-        .await;
-        assert!(result.is_ok(), "chat_stream failed: {:?}", result);
-        events
-    })
+    let mut events: Vec<StreamEvent> = Vec::new();
+    let result = qaqh_llm::chat_stream(
+        provider,
+        messages,
+        tools,
+        4096,
+        effort,
+        None,
+        None,
+        &mut |ev| events.push(ev),
+    )
+    .await;
+    assert!(result.is_ok(), "chat_stream failed: {:?}", result);
+    events
 }
 
 fn event_text(ev: &StreamEvent) -> Option<&str> {
@@ -117,8 +108,8 @@ fn event_tool_progress(ev: &StreamEvent) -> Option<(usize, &str, &str)> {
     }
 }
 
-#[test]
-fn basic_text_stream() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn basic_text_stream() {
     let scenario = vec![
         SseChunk::text("Hello,"),
         SseChunk::text(" world!"),
@@ -129,7 +120,7 @@ fn basic_text_stream() {
     let provider = make_provider(&mock);
     let messages = vec![Message::user("Say hi")];
 
-    let events = collect_events(&provider, messages, None);
+    let events = collect_events(&provider, messages, None).await;
 
     let texts: Vec<&str> = events.iter().filter_map(event_text).collect();
     assert_eq!(texts, vec!["Hello,", " world!"]);
@@ -149,8 +140,8 @@ fn basic_text_stream() {
     assert_eq!(combined, "Hello, world!");
 }
 
-#[test]
-fn literal_think_tag_in_content_stays_in_answer() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn literal_think_tag_in_content_stays_in_answer() {
     let scenario = vec![
         SseChunk::text("用法示例：在配置里写 <think> 即可开启。"),
         SseChunk::text(" 之后是正常收尾正文，一直到句末。"),
@@ -159,7 +150,7 @@ fn literal_think_tag_in_content_stays_in_answer() {
     ];
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("explain")], None);
+    let events = collect_events(&provider, vec![Message::user("explain")], None).await;
 
     assert!(
         !events
@@ -181,8 +172,8 @@ fn literal_think_tag_in_content_stays_in_answer() {
     );
 }
 
-#[test]
-fn slow_initial_response_is_not_treated_as_transport_timeout() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_initial_response_is_not_treated_as_transport_timeout() {
     let scenario = vec![
         SseChunk::delay_ms(150),
         SseChunk::text("Delayed response"),
@@ -192,14 +183,14 @@ fn slow_initial_response_is_not_treated_as_transport_timeout() {
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
 
-    let events = collect_events(&provider, vec![Message::user("Wait for it")], None);
+    let events = collect_events(&provider, vec![Message::user("Wait for it")], None).await;
 
     let texts: Vec<&str> = events.iter().filter_map(event_text).collect();
     assert_eq!(texts, vec!["Delayed response"]);
 }
 
-#[test]
-fn reasoning_then_text() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reasoning_then_text() {
     let scenario = vec![
         SseChunk::reasoning("Let me think about this..."),
         SseChunk::text("The answer is 42."),
@@ -208,7 +199,7 @@ fn reasoning_then_text() {
     ];
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("What is 6*7?")], None);
+    let events = collect_events(&provider, vec![Message::user("What is 6*7?")], None).await;
 
     let reasoning: Vec<&str> = events.iter().filter_map(event_reasoning).collect();
     assert_eq!(reasoning, vec!["Let me think about this..."]);
@@ -224,8 +215,8 @@ fn reasoning_then_text() {
     assert!(has_reasoning, "Done should include reasoning block");
 }
 
-#[test]
-fn native_tool_call() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_tool_call() {
     let scenario = vec![
         SseChunk::tool_call(0, "call_abc", "read", r#"{"path":"#),
         SseChunk::tool_call(0, "call_abc", "read", r#""test.txt"}"#),
@@ -234,7 +225,7 @@ fn native_tool_call() {
     ];
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("Read test.txt")], None);
+    let events = collect_events(&provider, vec![Message::user("Read test.txt")], None).await;
 
     let tool_events: Vec<(usize, &str, &str)> =
         events.iter().filter_map(event_tool_progress).collect();
@@ -259,8 +250,8 @@ fn native_tool_call() {
     }
 }
 
-#[test]
-fn finish_with_usage() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finish_with_usage() {
     let scenario = vec![
         SseChunk::text("Hello"),
         SseChunk::finish("stop", Some(mock_server::usage(10, 20))),
@@ -268,7 +259,7 @@ fn finish_with_usage() {
     ];
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("Hi")], None);
+    let events = collect_events(&provider, vec![Message::user("Hi")], None).await;
 
     let done_ev = events
         .iter()
@@ -288,8 +279,8 @@ fn finish_with_usage() {
     }
 }
 
-#[test]
-fn requests_and_emits_stream_usage_with_cache_details() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_and_emits_stream_usage_with_cache_details() {
     let scenario = vec![
         SseChunk::text("Hello"),
 
@@ -302,7 +293,7 @@ fn requests_and_emits_stream_usage_with_cache_details() {
     ];
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock).with_stream_usage(true);
-    let events = collect_events(&provider, vec![Message::user("Hi")], None);
+    let events = collect_events(&provider, vec![Message::user("Hi")], None).await;
 
     let request = mock
         .last_request_body
@@ -326,13 +317,13 @@ fn requests_and_emits_stream_usage_with_cache_details() {
     assert_eq!(usage.cache_usage_reported, Some(true));
 }
 
-#[test]
-fn http_error_401() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_error_401() {
     let scenario = vec![SseChunk::error(401, "Invalid API key: sk-test-key")];
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
     let mut events = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -341,7 +332,7 @@ fn http_error_401() {
         None,
         None,
         &mut |event| events.push(event),
-    ));
+    ).await;
     assert!(result.is_err(), "401 should return error");
     let err = result.unwrap_err().to_string();
     assert!(err.contains("401"), "error should mention 401");
@@ -357,8 +348,8 @@ fn http_error_401() {
     assert!(!provider_error.1.contains("sk-test-key"));
 }
 
-#[test]
-fn provider_text_only_overflow_reports_structured_error_kind() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_text_only_overflow_reports_structured_error_kind() {
     let body = r#"{"error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens, however you requested 21000 tokens."}}"#;
     let mock = MockServer::new(vec![SseChunk::error(400, body)]);
 
@@ -368,7 +359,7 @@ fn provider_text_only_overflow_reports_structured_error_kind() {
         ("responses", make_responses_provider(&mock)),
     ] {
         let mut events = Vec::new();
-        let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+        let result = qaqh_llm::chat_stream(
             &provider,
             vec![Message::user("hi")],
             None,
@@ -377,7 +368,7 @@ fn provider_text_only_overflow_reports_structured_error_kind() {
             None,
             None,
             &mut |event| events.push(event),
-        ));
+        ).await;
         assert!(result.is_err(), "{label}: overflow must fail the request");
         let kinds: Vec<qaqh_llm::ErrorKind> = events
             .iter()
@@ -394,13 +385,13 @@ fn provider_text_only_overflow_reports_structured_error_kind() {
     }
 }
 
-#[test]
-fn responses_http_error_401_does_not_leak_body() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_http_error_401_does_not_leak_body() {
 
     let scenario = vec![SseChunk::error(401, "Invalid API key: sk-real-secret")];
     let mock = MockServer::new(scenario);
     let provider = ProviderConfig::responses(&mock.base_url(), "sk-test-key", "test-model", None);
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -409,7 +400,7 @@ fn responses_http_error_401_does_not_leak_body() {
         None,
         None,
         &mut |_| {},
-    ));
+    ).await;
     assert!(result.is_err(), "401 should return error");
     let err = result.unwrap_err().to_string();
     assert!(err.contains("401"), "error should mention 401: {err}");
@@ -419,8 +410,8 @@ fn responses_http_error_401_does_not_leak_body() {
     );
 }
 
-#[test]
-fn retry_then_success() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_then_success() {
     let scenarios = vec![
         vec![SseChunk::error(429, "rate limit")],
         vec![
@@ -432,7 +423,7 @@ fn retry_then_success() {
     let mock = MockServer::new_sequential(scenarios);
     let provider = make_provider(&mock);
     let mut events: Vec<StreamEvent> = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("retry test")],
         None,
@@ -441,7 +432,7 @@ fn retry_then_success() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     assert!(result.is_ok(), "should succeed after retry");
     let texts: Vec<&str> = events.iter().filter_map(event_text).collect();
     assert_eq!(texts, vec!["Success after retry!"], "should get final text");
@@ -457,8 +448,8 @@ fn retry_then_success() {
     );
 }
 
-#[test]
-fn cancel_during_stream() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_stream() {
     let scenario = vec![
         SseChunk::text("Starting..."),
         SseChunk::delay_ms(500),
@@ -473,29 +464,29 @@ fn cancel_during_stream() {
     let mut events: Vec<StreamEvent> = Vec::new();
 
     let handle = std::thread::spawn(move || {
-        TEST_RT.block_on(async {
-            let _ = qaqh_llm::chat_stream(
-                &provider,
-                vec![Message::user("cancel me")],
-                None,
-                4096,
-                None,
-                None,
-                Some(&cancel_flag),
-                &mut |ev| {
-                    match &ev {
-                        StreamEvent::ContentDelta(t) if t == "Starting..." => {
-
-                            cancel_flag.store(true, Ordering::SeqCst);
-                        }
-                        _ => {}
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("cancel test runtime");
+        let _ = rt.block_on(qaqh_llm::chat_stream(
+            &provider,
+            vec![Message::user("cancel me")],
+            None,
+            4096,
+            None,
+            None,
+            Some(&cancel_flag),
+            &mut |ev| {
+                match &ev {
+                    StreamEvent::ContentDelta(t) if t == "Starting..." => {
+                        cancel_flag.store(true, Ordering::SeqCst);
                     }
-                    events.push(ev);
-                },
-            )
-            .await;
-            events
-        })
+                    _ => {}
+                }
+                events.push(ev);
+            },
+        ));
+        events
     });
 
     let events = handle.join().unwrap();
@@ -514,8 +505,8 @@ fn cancel_during_stream() {
     );
 }
 
-#[test]
-fn messages_are_sent_correctly() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_are_sent_correctly() {
     let scenario = vec![
         SseChunk::text("Echo: "),
         SseChunk::finish("stop", None),
@@ -525,7 +516,7 @@ fn messages_are_sent_correctly() {
     let provider = make_provider(&mock);
 
     let messages = vec![Message::system("Be helpful"), Message::user("Say echo")];
-    let _events = collect_events(&provider, messages, None);
+    let _events = collect_events(&provider, messages, None).await;
 
     let req_json = mock.last_request_json().expect("should have request body");
     assert_eq!(req_json["model"], "test-model");
@@ -540,8 +531,8 @@ fn messages_are_sent_correctly() {
     assert_eq!(msgs[1]["content"], "Say echo");
 }
 
-#[test]
-fn tools_are_sent_in_request() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_are_sent_in_request() {
     let scenario = vec![
         SseChunk::tool_call(0, "tc_1", "read", r#"{"path": "foo.txt"}"#),
         SseChunk::finish("tool_calls", None),
@@ -559,15 +550,15 @@ fn tools_are_sent_in_request() {
         },
     }];
 
-    let _events = collect_events(&provider, vec![Message::user("read foo")], Some(tools));
+    let _events = collect_events(&provider, vec![Message::user("read foo")], Some(tools)).await;
     let req_json = mock.last_request_json().expect("should have request body");
     let tools_sent = req_json["tools"].as_array().expect("should have tools");
     assert_eq!(tools_sent.len(), 1);
     assert_eq!(tools_sent[0]["function"]["name"], "read");
 }
 
-#[test]
-fn openrouter_tool_history_uses_strict_compatible_shape() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openrouter_tool_history_uses_strict_compatible_shape() {
     let scenario = vec![
         SseChunk::text("Tool result received."),
         SseChunk::finish("stop", None),
@@ -604,7 +595,7 @@ fn openrouter_tool_history_uses_strict_compatible_shape() {
         },
     }];
 
-    let _events = collect_events(&provider, messages, Some(tools));
+    let _events = collect_events(&provider, messages, Some(tools)).await;
     let request = mock.last_request_json().expect("request body");
     assert_eq!(request["provider"]["require_parameters"], true);
     assert!(request.get("thinking").is_none());
@@ -616,8 +607,8 @@ fn openrouter_tool_history_uses_strict_compatible_shape() {
     assert!(assistant.get("reasoning_content").is_none());
 }
 
-#[test]
-fn default_provider_tool_history_is_unchanged() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_provider_tool_history_is_unchanged() {
     let scenario = vec![
         SseChunk::text("ok"),
         SseChunk::finish("stop", None),
@@ -638,14 +629,14 @@ fn default_provider_tool_history_is_unchanged() {
             }],
         },
     ];
-    let _events = collect_events(&provider, messages, None);
+    let _events = collect_events(&provider, messages, None).await;
     let request = mock.last_request_json().expect("request body");
     assert!(request.get("provider").is_none());
     assert!(request["messages"][1].get("content").is_none());
 }
 
-#[test]
-fn system_message_between_tool_and_assistant_accepted() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn system_message_between_tool_and_assistant_accepted() {
 
     let scenario = vec![
         SseChunk::text("I will now use the skill instructions to check your code..."),
@@ -689,7 +680,7 @@ fn system_message_between_tool_and_assistant_accepted() {
 
     ];
 
-    let events = collect_events(&provider, messages, None);
+    let events = collect_events(&provider, messages, None).await;
 
     let req_json = mock.last_request_json().expect("should have request body");
     let msgs = req_json["messages"]
@@ -734,8 +725,8 @@ fn system_message_between_tool_and_assistant_accepted() {
     );
 }
 
-#[test]
-fn system_between_tool_and_user_accepted() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn system_between_tool_and_user_accepted() {
 
     let scenario = vec![
         SseChunk::text("Continuing..."),
@@ -765,7 +756,7 @@ fn system_between_tool_and_user_accepted() {
         Message::user("now use the skill"),
     ];
 
-    let events = collect_events(&provider, messages, None);
+    let events = collect_events(&provider, messages, None).await;
 
     let req_json = mock.last_request_json().expect("should have request body");
     let msgs = req_json["messages"]
@@ -786,8 +777,8 @@ fn system_between_tool_and_user_accepted() {
     );
 }
 
-#[test]
-fn system_message_between_tool_and_assistant_model_acknowledges() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn system_message_between_tool_and_assistant_model_acknowledges() {
 
     let scenario = vec![
 
@@ -828,7 +819,7 @@ fn system_message_between_tool_and_assistant_model_acknowledges() {
         )),
     ];
 
-    let events = collect_events(&provider, messages, None);
+    let events = collect_events(&provider, messages, None).await;
 
     let all_text: String = events.iter().filter_map(event_text).collect();
     assert!(
@@ -853,8 +844,8 @@ fn system_message_between_tool_and_assistant_model_acknowledges() {
     );
 }
 
-#[test]
-fn dsml_looking_content_stays_plain_text() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsml_looking_content_stays_plain_text() {
 
     let text = r#"Let me read that file.
 
@@ -873,7 +864,7 @@ fn dsml_looking_content_stays_plain_text() {
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
     let mut events: Vec<StreamEvent> = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("read /tmp/test.txt")],
         None,
@@ -882,7 +873,7 @@ fn dsml_looking_content_stays_plain_text() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     assert!(result.is_ok(), "chat_stream should succeed");
 
     let done_msg = events.iter().find_map(event_done);
@@ -920,8 +911,8 @@ fn make_responses_provider(mock: &MockServer) -> ProviderConfig {
     )
 }
 
-#[test]
-fn endpoint_retry_spec_drives_actual_retry_behavior() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn endpoint_retry_spec_drives_actual_retry_behavior() {
     let mock = MockServer::new_sequential(vec![
         vec![mock_server::SseChunk::error(429, "rate limited")],
         vec![
@@ -951,7 +942,7 @@ fn endpoint_retry_spec_drives_actual_retry_behavior() {
     assert!(provider.retry.is_some(), "retry spec must be carried");
 
     let mut events: Vec<StreamEvent> = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -960,7 +951,7 @@ fn endpoint_retry_spec_drives_actual_retry_behavior() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     assert!(result.is_ok(), "retry after 429 should succeed: {result:?}");
     assert_eq!(
         mock.request_count.load(std::sync::atomic::Ordering::SeqCst),
@@ -973,8 +964,8 @@ fn endpoint_retry_spec_drives_actual_retry_behavior() {
     assert!(done);
 }
 
-#[test]
-fn huge_retry_after_header_aborts_fast() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn huge_retry_after_header_aborts_fast() {
     use std::time::{Duration, Instant};
 
     let mock = MockServer::new_sequential(vec![
@@ -999,7 +990,7 @@ fn huge_retry_after_header_aborts_fast() {
 
     let mut events: Vec<StreamEvent> = Vec::new();
     let start = Instant::now();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -1008,7 +999,7 @@ fn huge_retry_after_header_aborts_fast() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     let elapsed = start.elapsed();
 
     assert!(
@@ -1028,8 +1019,8 @@ fn huge_retry_after_header_aborts_fast() {
     );
 }
 
-#[test]
-fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
     use std::time::Duration;
     let none = RetryPolicy::from_spec(None);
     assert_eq!(none, RetryPolicy::default());
@@ -1055,8 +1046,8 @@ fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
     assert_eq!(custom.idle_timeout, Duration::from_secs(600));
 }
 
-#[test]
-fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
     let mock = MockServer::new(vec![
         mock_server::SseChunk::Raw(
             "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0,\"delta\":\"先查资料。\"}\n\n".into()
@@ -1073,7 +1064,7 @@ fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
         mock_server::SseChunk::done(),
     ]);
     let provider = make_responses_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("hi")], None);
+    let events = collect_events(&provider, vec![Message::user("hi")], None).await;
 
     let deltas: Vec<(qaqh_llm::message::ReasoningKind, &str)> = events
         .iter()
@@ -1138,13 +1129,13 @@ fn responses_sse_scenario() -> Vec<mock_server::SseChunk> {
     ]
 }
 
-#[test]
-fn responses_chat_stream_basic_text() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_chat_stream_basic_text() {
     let mock = MockServer::new(responses_sse_scenario());
     let provider = make_responses_provider(&mock);
 
     let mut events: Vec<StreamEvent> = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -1153,7 +1144,7 @@ fn responses_chat_stream_basic_text() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     assert!(result.is_ok(), "chat_stream failed: {:?}", result);
 
     let texts: Vec<&str> = events
@@ -1202,15 +1193,15 @@ fn responses_chat_stream_basic_text() {
     assert_eq!(usage.reasoning_tokens, 5);
 }
 
-#[test]
-fn responses_stream_without_terminal_event_is_a_failure_not_a_salvaged_done() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_stream_without_terminal_event_is_a_failure_not_a_salvaged_done() {
     let mock = MockServer::new(vec![mock_server::SseChunk::Raw(
         "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"delta\":\"partial\"}\n\n".into(),
     )]);
     let provider = make_responses_provider(&mock);
     let mut events: Vec<StreamEvent> = Vec::new();
 
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -1219,7 +1210,7 @@ fn responses_stream_without_terminal_event_is_a_failure_not_a_salvaged_done() {
         None,
         None,
         &mut |event| events.push(event),
-    ));
+    ).await;
 
     let error = result.expect_err("mid-stream cut must fail, not fabricate a terminal");
     assert!(
@@ -1240,8 +1231,8 @@ fn responses_stream_without_terminal_event_is_a_failure_not_a_salvaged_done() {
     );
 }
 
-#[test]
-fn responses_tool_progress_precedes_later_output_and_never_replays_arguments() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_tool_progress_precedes_later_output_and_never_replays_arguments() {
     use mock_server::SseChunk;
     let chunks = [
         "{\"file_path\":\"large.txt\",\"content\":\"第一行\\n",
@@ -1280,7 +1271,7 @@ fn responses_tool_progress_precedes_later_output_and_never_replays_arguments() {
         &make_responses_provider(&mock),
         vec![Message::user("write")],
         None,
-    );
+    ).await;
     let mut received = String::new();
     let mut markers = 0;
     let mut opened = false;
@@ -1312,8 +1303,8 @@ fn responses_tool_progress_precedes_later_output_and_never_replays_arguments() {
     );
 }
 
-#[test]
-fn responses_added_without_argument_deltas_still_delivers_terminal_arguments() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_added_without_argument_deltas_still_delivers_terminal_arguments() {
     use mock_server::SseChunk;
     let item = json!({
         "type":"function_call", "id":"fc_no_delta", "call_id":"call_no_delta",
@@ -1335,7 +1326,7 @@ fn responses_added_without_argument_deltas_still_delivers_terminal_arguments() {
         &make_responses_provider(&mock),
         vec![Message::user("write")],
         None,
-    );
+    ).await;
     let args: String = events
         .iter()
         .filter_map(|e| match e {
@@ -1351,8 +1342,8 @@ fn responses_added_without_argument_deltas_still_delivers_terminal_arguments() {
     );
 }
 
-#[test]
-fn responses_chat_stream_with_tool_calls() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_chat_stream_with_tool_calls() {
     let scenario = vec![
         mock_server::SseChunk::Raw(
             "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Let me check\"}\n\n".into()
@@ -1376,7 +1367,7 @@ fn responses_chat_stream_with_tool_calls() {
     let provider = make_responses_provider(&mock);
 
     let mut events: Vec<StreamEvent> = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("read /x.txt")],
         None,
@@ -1385,7 +1376,7 @@ fn responses_chat_stream_with_tool_calls() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     assert!(result.is_ok());
 
     let tool_events: Vec<_> = events
@@ -1406,8 +1397,8 @@ fn responses_chat_stream_with_tool_calls() {
     assert_eq!(tool_events[0].1, "{\"path\":\"/x.txt\"}");
 }
 
-#[test]
-fn responses_completed_output_missing_function_call_is_backfilled_from_stream() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_completed_output_missing_function_call_is_backfilled_from_stream() {
     let scenario = vec![
         mock_server::SseChunk::Raw(
             "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"我先看看\"}\n\n".into(),
@@ -1429,7 +1420,7 @@ fn responses_completed_output_missing_function_call_is_backfilled_from_stream() 
 
     let mock = MockServer::new(scenario);
     let provider = make_responses_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("read /x.txt")], None);
+    let events = collect_events(&provider, vec![Message::user("read /x.txt")], None).await;
 
     let done = events.iter().find_map(event_done).expect("Done emitted");
     let tool_uses: Vec<(String, String, serde_json::Value)> = done
@@ -1461,8 +1452,8 @@ fn responses_completed_output_missing_function_call_is_backfilled_from_stream() 
     );
 }
 
-#[test]
-fn responses_search_alias_is_wire_only_with_web_search_enabled() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_search_alias_is_wire_only_with_web_search_enabled() {
     let scenario = vec![
         mock_server::SseChunk::Raw(
             "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc1\",\"type\":\"function_call\",\"call_id\":\"call_search\",\"name\":\"qaqh_search\",\"arguments\":\"{\\\"query\\\":\\\"needle\\\"}\",\"status\":\"completed\"}}\n\n".into(),
@@ -1485,7 +1476,7 @@ fn responses_search_alias_is_wire_only_with_web_search_enabled() {
     }];
 
     let mut events = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("find needle")],
         Some(tools),
@@ -1494,7 +1485,7 @@ fn responses_search_alias_is_wire_only_with_web_search_enabled() {
         None,
         None,
         &mut |event| events.push(event),
-    ));
+    ).await;
     assert!(result.is_ok(), "chat_stream failed: {result:?}");
 
     let request = mock.last_request_json().expect("request body must be JSON");
@@ -1521,8 +1512,8 @@ fn responses_search_alias_is_wire_only_with_web_search_enabled() {
     )));
 }
 
-#[test]
-fn responses_chat_stream_http_error_retries() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_chat_stream_http_error_retries() {
     let scenario1 = vec![mock_server::SseChunk::HttpError(
         503,
         json!({"error": {"message": "overloaded"}}),
@@ -1542,7 +1533,7 @@ fn responses_chat_stream_http_error_retries() {
     let provider = make_responses_provider(&mock);
 
     let mut events: Vec<StreamEvent> = Vec::new();
-    let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &provider,
         vec![Message::user("hi")],
         None,
@@ -1551,7 +1542,7 @@ fn responses_chat_stream_http_error_retries() {
         None,
         None,
         &mut |ev| events.push(ev),
-    ));
+    ).await;
     assert!(result.is_ok(), "should succeed after retry: {:?}", result);
     assert_eq!(
         mock.request_count.load(Ordering::SeqCst),
@@ -1560,8 +1551,8 @@ fn responses_chat_stream_http_error_retries() {
     );
 }
 
-#[test]
-fn tool_result_image_ref_is_lowered_to_data_uri() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_result_image_ref_is_lowered_to_data_uri() {
 
     let tmp = std::env::temp_dir().join(format!("qaqh-gate-img-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1596,7 +1587,7 @@ fn tool_result_image_ref_is_lowered_to_data_uri() {
         ],
     }];
 
-    let _events = collect_events(&provider, messages, None);
+    let _events = collect_events(&provider, messages, None).await;
 
     let body = mock
         .last_request_body
@@ -1680,13 +1671,13 @@ fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_config::provider::Provid
         .expect("usage emitted")
 }
 
-#[test]
-fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
     let mock = MockServer::new(anthropic_usage_scenario(6_835, 6_144));
     let mut provider = make_anthropic_provider(&mock);
     provider.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
 
-    let events = collect_events_with_effort(&provider, vec![Message::user("Hi")], None, None);
+    let events = collect_events_with_effort(&provider, vec![Message::user("Hi")], None, None).await;
     let usage = anthropic_usage_from(&events);
 
     assert_eq!(usage.prompt_tokens, 6_835, "总输入不叠加命中量");
@@ -1696,12 +1687,12 @@ fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
     assert_eq!(usage.cache_usage_reported, Some(true));
 }
 
-#[test]
-fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
-    fn run(mock: &MockServer, session: &str) -> qaqh_config::provider::ProviderUsage {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
+    async fn run(mock: &MockServer, session: &str) -> qaqh_config::provider::ProviderUsage {
         let provider = make_anthropic_provider(mock);
         let mut events = Vec::new();
-        let result = TEST_RT.block_on(qaqh_llm::chat_stream(
+        let result = qaqh_llm::chat_stream(
             &provider,
             vec![Message::user("Hi")],
             None,
@@ -1711,7 +1702,7 @@ fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
             Some(session.to_string()),
             None,
             &mut |event| events.push(event),
-        ));
+        ).await;
         assert!(result.is_ok(), "chat_stream failed: {result:?}");
         anthropic_usage_from(&events)
     }
@@ -1720,7 +1711,8 @@ fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
     let first = run(
         &MockServer::new(anthropic_usage_scenario(6_835, 6_144)),
         session,
-    );
+    )
+    .await;
     assert_eq!(
         first.prompt_tokens,
         6_835 + 6_144,
@@ -1730,7 +1722,8 @@ fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
     let second = run(
         &MockServer::new(anthropic_usage_scenario(7_100, 6_600)),
         session,
-    );
+    )
+    .await;
     assert_eq!(second.prompt_tokens, 7_100, "第二个一致样本锁定 inclusive");
     assert_eq!(second.prompt_cache_hit_tokens, 6_600);
     assert_eq!(second.prompt_cache_miss_tokens, 500);
@@ -1770,11 +1763,11 @@ fn anthropic_tool_use_scenario() -> Vec<mock_server::SseChunk> {
     ]
 }
 
-#[test]
-fn anthropic_tool_call_keeps_block_start_identity() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_tool_call_keeps_block_start_identity() {
     let mock = MockServer::new(anthropic_tool_use_scenario());
     let provider = make_anthropic_provider(&mock);
-    let events = collect_events_with_effort(&provider, vec![Message::user("list /tmp")], None, None);
+    let events = collect_events_with_effort(&provider, vec![Message::user("list /tmp")], None, None).await;
 
     let frames: Vec<(String, String, String)> = events
         .iter()
@@ -1823,8 +1816,8 @@ fn anthropic_tool_call_keeps_block_start_identity() {
     );
 }
 
-#[test]
-fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
     let mock = MockServer::new(anthropic_sse_scenario());
     let provider = make_anthropic_provider(&mock);
 
@@ -1843,7 +1836,7 @@ fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
         Message::user("hello"),
     ];
 
-    let _events = collect_events_with_effort(&provider, messages, None, None);
+    let _events = collect_events_with_effort(&provider, messages, None, None).await;
 
     let body = mock
         .last_request_body
@@ -1878,8 +1871,8 @@ fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
     );
 }
 
-#[test]
-fn anthropic_user_message_with_image_placeholder_is_kept() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_user_message_with_image_placeholder_is_kept() {
     let mock = MockServer::new(anthropic_sse_scenario());
     let provider = make_anthropic_provider(&mock);
 
@@ -1893,7 +1886,7 @@ fn anthropic_user_message_with_image_placeholder_is_kept() {
         ],
     }];
 
-    let _events = collect_events_with_effort(&provider, messages, None, None);
+    let _events = collect_events_with_effort(&provider, messages, None, None).await;
 
     let body = mock
         .last_request_body
@@ -1921,12 +1914,12 @@ fn anthropic_user_message_with_image_placeholder_is_kept() {
     );
 }
 
-#[test]
-fn responses_empty_input_is_noop_success() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_empty_input_is_noop_success() {
     let mock = MockServer::new(vec![SseChunk::text("must not be requested")]);
     let provider = make_responses_provider(&mock);
 
-    let events = TEST_RT.block_on(async {
+    let events = {
         let mut events: Vec<StreamEvent> = Vec::new();
         let result = qaqh_llm::chat_stream(
             &provider,
@@ -1941,7 +1934,7 @@ fn responses_empty_input_is_noop_success() {
         .await;
         assert!(result.is_ok(), "空输入必须本地短路成功: {result:?}");
         events
-    });
+    };
 
     assert_eq!(
         mock.request_count.load(Ordering::SeqCst),
@@ -1982,11 +1975,11 @@ fn gemini_sse_scenario() -> Vec<SseChunk> {
     ]
 }
 
-#[test]
-fn gemini_stream_uses_model_path_key_query_and_alt_sse() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_stream_uses_model_path_key_query_and_alt_sse() {
     let mock = MockServer::new(gemini_sse_scenario());
     let provider = make_gemini_provider(&mock);
-    let _ = collect_events(&provider, vec![Message::user("hi")], None);
+    let _ = collect_events(&provider, vec![Message::user("hi")], None).await;
 
     let url = mock.last_request_url().expect("url captured");
     assert!(
@@ -2000,11 +1993,11 @@ fn gemini_stream_uses_model_path_key_query_and_alt_sse() {
     assert!(url.contains("alt=sse"), "streaming needs alt=sse: {url}");
 }
 
-#[test]
-fn gemini_stream_projects_thought_text_tool_call_and_usage() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_stream_projects_thought_text_tool_call_and_usage() {
     let mock = MockServer::new(gemini_sse_scenario());
     let provider = make_gemini_provider(&mock);
-    let events = collect_events(&provider, vec![Message::user("hi")], None);
+    let events = collect_events(&provider, vec![Message::user("hi")], None).await;
 
     let texts: Vec<&str> = events.iter().filter_map(event_text).collect();
     assert_eq!(texts, vec!["你好"], "text parts become content deltas");
@@ -2061,8 +2054,8 @@ fn gemini_stream_projects_thought_text_tool_call_and_usage() {
     assert_eq!(usage.reasoning_tokens, 2);
 }
 
-#[test]
-fn gemini_body_carries_system_instruction_and_thinking_level() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_body_carries_system_instruction_and_thinking_level() {
     let mock = MockServer::new(gemini_sse_scenario());
     let provider = make_gemini_provider(&mock);
     let tools = vec![ToolDef {
@@ -2077,7 +2070,7 @@ fn gemini_body_carries_system_instruction_and_thinking_level() {
         &provider,
         vec![Message::system("be terse"), Message::user("hi")],
         Some(tools),
-    );
+    ).await;
 
     let body = mock.last_request_json().expect("request body captured");
     assert_eq!(
@@ -2117,14 +2110,14 @@ fn gemini_body_carries_system_instruction_and_thinking_level() {
     assert!(body.get("do_sample").is_none(), "no do_sample: {body}");
 }
 
-#[test]
-fn siwc_plan_stream_route_carries_the_http_contract() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn siwc_plan_stream_route_carries_the_http_contract() {
     let mock = MockServer::new(responses_sse_scenario());
     let mut provider = make_responses_provider(&mock);
     provider.responses_compat.siwc_plan = true;
     provider.prompt_cache_key = Some("sess-cache-1".into());
 
-    let events = collect_events(&provider, vec![Message::user("compact this")], None);
+    let events = collect_events(&provider, vec![Message::user("compact this")], None).await;
     let text: String = events.iter().filter_map(event_text).collect();
     assert_eq!(text, "Hello world");
 
@@ -2248,8 +2241,8 @@ async fn concurrent_sessions_stream_in_parallel() {
     );
 }
 
-#[test]
-fn responses_preserves_interleaved_custom_apply_patch_and_function_call_order() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_preserves_interleaved_custom_apply_patch_and_function_call_order() {
     let sse = |event: &str, data: serde_json::Value| {
         mock_server::SseChunk::Raw(format!("event: {event}\ndata: {data}\n\n"))
     };
@@ -2419,7 +2412,7 @@ fn responses_preserves_interleaved_custom_apply_patch_and_function_call_order() 
         &provider,
         vec![Message::user("patch then read then patch")],
         None,
-    );
+    ).await;
 
     let done = events.iter().find_map(event_done).expect("Done emitted");
     let tool_uses: Vec<(String, String)> = done
