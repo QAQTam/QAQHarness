@@ -257,12 +257,7 @@ fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, er
 
 impl SessionLoop {
     pub(crate) async fn resolve_pending_interactions(&self) -> Result<(), DbError> {
-        let pending = self
-            .pending_interactions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-            .collect();
+        let pending = self.broker.drain_pending(&self.engine.session_id);
         crate::session_interaction::resolve_pending_interactions(&self.owner, pending).await
     }
 }

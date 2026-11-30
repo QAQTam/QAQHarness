@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 pub(crate) mod control_plane;
+pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
 pub(crate) mod turn_host;
 pub(crate) mod loop_provider;

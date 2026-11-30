@@ -9,45 +9,20 @@ use crate::session_loop::SessionLoop;
 use crate::tool_dispatch::{settle_cancelled, settle_failed, settle_finished_text};
 
 fn clear_permission_slot(this: &SessionLoop, call_id: &str, interaction_id: &InteractionId) {
-    this.permissions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(call_id);
-    this.pending_interactions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .retain(|pending| pending != interaction_id);
+    let _ = this.broker.take_permission(&this.engine.session_id, call_id);
+    this.broker.drop_interaction(&this.engine.session_id, interaction_id);
     this.exit_awaiting_phase();
 }
 
 fn clear_ask_slot(this: &SessionLoop, interaction_id: &InteractionId) {
-    this.asks
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(interaction_id.as_str());
-    this.pending_interactions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .retain(|pending| pending != interaction_id);
+    let _ = this.broker.take_ask(&this.engine.session_id, interaction_id.as_str());
+    this.broker.drop_interaction(&this.engine.session_id, interaction_id);
     this.exit_awaiting_phase();
 }
 
 #[cfg(test)]
 pub(crate) fn pending_slot_counts(this: &SessionLoop) -> (usize, usize, usize) {
-    (
-        this.permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len(),
-        this.asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len(),
-        this.pending_interactions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len(),
-    )
+    this.broker.slot_counts(&this.engine.session_id)
 }
 
 pub(crate) async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {
@@ -90,16 +65,8 @@ impl SessionLoop {
         crate::session_interaction::tool_awaiting_interaction(&self.owner, call_id, interaction_id.as_str())
             .await?;
         let (tx, rx) = oneshot::channel();
-        {
-            self.permissions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(call_id.to_string(), tx);
-            self.pending_interactions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(interaction_id.clone());
-        }
+        self.broker
+            .register_permission(&self.engine.session_id, &interaction_id, call_id, tx);
         self.enter_awaiting_phase(
             interaction_id.clone(),
             ToolCallId::new(call_id.to_string())
@@ -157,16 +124,8 @@ impl SessionLoop {
         let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
             .expect("interaction id is loop-generated");
         let (tx, rx) = oneshot::channel();
-        {
-            self.asks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(interaction_id.as_str().to_string(), tx);
-            self.pending_interactions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(interaction_id.clone());
-        }
+        self.broker
+            .register_ask(&self.engine.session_id, &interaction_id, tx);
         self.enter_awaiting_phase(
             interaction_id.clone(),
             ToolCallId::new(call_id.to_string())

@@ -78,6 +78,7 @@ pub struct PermissionAnswer {
     pub scope: qaqh_core_vocab::PermissionGrantScope,
 }
 
+#[derive(Debug)]
 pub enum AskReply {
     Answers(Vec<(String, Vec<String>)>),
     Dismissed,
