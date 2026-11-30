@@ -1,27 +1,44 @@
 
+#[cfg(feature = "host")]
 use std::path::PathBuf;
+#[cfg(feature = "host")]
 use std::process::Command;
 
+#[cfg(any(windows, test))]
+pub mod win;
+
+#[cfg(feature = "host")]
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(all(feature = "host", windows))]
 #[cfg(windows)]
 pub mod sbx_map;
 
+#[cfg(feature = "host")]
 pub mod capability;
+#[cfg(feature = "host")]
 pub mod preflight;
+#[cfg(feature = "host")]
 pub mod protocol;
 
+#[cfg(feature = "host")]
 pub use capability::{Platform, SandboxBackend, SandboxCapabilities};
+#[cfg(feature = "host")]
 pub use protocol::SandboxRequest;
+#[cfg(feature = "host")]
 pub use qaqh_types::policy::{NetworkPolicy, SandboxSpec};
 
+#[cfg(feature = "host")]
 pub const HELPER_SUBCOMMAND: &str = "__qaqh-sandbox-exec";
 
+#[cfg(feature = "host")]
 pub const HELPER_PTY_SUBCOMMAND: &str = "__qaqh-sandbox-exec-pty";
 
+#[cfg(feature = "host")]
 pub const HELPER_ENV: &str = "QAQH_SANDBOX_EXEC";
 
+#[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxLaunch {
 
@@ -32,6 +49,7 @@ pub struct SandboxLaunch {
     pub sbx_policy_json: Option<String>,
 }
 
+#[cfg(feature = "host")]
 pub fn configure_from_current_exe() -> SandboxCapabilities {
     let capabilities = SandboxCapabilities::detect();
 
@@ -66,11 +84,13 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
     capabilities
 }
 
+#[cfg(feature = "host")]
 pub fn filesystem_and_network_isolation_enforced() -> bool {
     let capabilities = SandboxCapabilities::detect();
     capabilities.filesystem_write_isolation && capabilities.network_isolation
 }
 
+#[cfg(feature = "host")]
 pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     if !spec.enabled {
         return false;
@@ -93,6 +113,7 @@ pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     }
 }
 
+#[cfg(feature = "host")]
 pub fn wrap_command(
     command: &mut Command,
     argv: &[String],
@@ -229,6 +250,7 @@ pub fn wrap_command(
     }
 }
 
+#[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtySandboxLaunch {
 
@@ -239,8 +261,10 @@ pub struct PtySandboxLaunch {
     pub payload_path: Option<PathBuf>,
 }
 
+#[cfg(feature = "host")]
 static PTY_PAYLOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(feature = "host")]
 fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
     let payload = serde_json::to_vec(request)
         .map_err(|error| format!("serialize sandbox request: {error}"))?;
@@ -259,6 +283,7 @@ fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+#[cfg(feature = "host")]
 pub fn prepare_pty_launch(
     argv: &[String],
     cwd: Option<&str>,
@@ -389,6 +414,7 @@ pub fn prepare_pty_launch(
     }
 }
 
+#[cfg(feature = "host")]
 fn warn_spec_unenforced(spec: &SandboxSpec) {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_ok() {
@@ -407,6 +433,7 @@ fn warn_spec_unenforced(spec: &SandboxSpec) {
     }
 }
 
+#[cfg(feature = "host")]
 fn canonicalize_spec(spec: &SandboxSpec) -> Result<SandboxSpec, String> {
     let mut resolved = spec.clone();
     resolved.writable_roots = spec
@@ -424,6 +451,7 @@ fn canonicalize_spec(spec: &SandboxSpec) -> Result<SandboxSpec, String> {
     Ok(resolved)
 }
 
+#[cfg(feature = "host")]
 fn resolve_backend(
     requested: SandboxBackend,
     capabilities: &SandboxCapabilities,
@@ -456,6 +484,7 @@ fn resolve_backend(
     }
 }
 
+#[cfg(feature = "host")]
 fn configure_bubblewrap(
     command: &mut Command,
     argv: &[String],
@@ -484,6 +513,7 @@ fn configure_bubblewrap(
     Ok(())
 }
 
+#[cfg(feature = "host")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxDenialReason {
@@ -493,6 +523,7 @@ pub enum SandboxDenialReason {
     PolicyDenied,
 }
 
+#[cfg(feature = "host")]
 impl SandboxDenialReason {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -504,6 +535,7 @@ impl SandboxDenialReason {
     }
 }
 
+#[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SandboxDenial {
     pub backend: SandboxBackend,
@@ -512,6 +544,7 @@ pub struct SandboxDenial {
     pub output_snippet: String,
 }
 
+#[cfg(feature = "host")]
 pub fn classify_denial(
     backend: SandboxBackend,
     exit_code: Option<i32>,
@@ -556,6 +589,7 @@ pub fn classify_denial(
     })
 }
 
+#[cfg(feature = "host")]
 pub fn record_denial_if_any(
     backend: SandboxBackend,
     exit_code: Option<i32>,
@@ -582,6 +616,7 @@ pub fn record_denial_if_any(
     );
 }
 
+#[cfg(feature = "host")]
 pub fn redact_text(text: &str, secrets: &[String]) -> String {
     let mut ordered: Vec<&str> = secrets
         .iter()
@@ -596,6 +631,7 @@ pub fn redact_text(text: &str, secrets: &[String]) -> String {
     out
 }
 
+#[cfg(feature = "host")]
 pub fn helper_main() -> i32 {
     #[cfg(target_os = "linux")]
     {
@@ -630,12 +666,14 @@ pub fn helper_main() -> i32 {
     }
 }
 
+#[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxSupport {
     pub capabilities: SandboxCapabilities,
     pub helper_path: Option<PathBuf>,
 }
 
+#[cfg(feature = "host")]
 pub fn support() -> SandboxSupport {
     SandboxSupport {
         capabilities: SandboxCapabilities::detect(),
@@ -643,6 +681,7 @@ pub fn support() -> SandboxSupport {
     }
 }
 
+#[cfg(all(test, feature = "host"))]
 #[cfg(test)]
 mod tests {
     use super::*;

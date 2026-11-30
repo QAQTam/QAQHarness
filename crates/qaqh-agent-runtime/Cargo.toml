@@ -7,9 +7,9 @@ description = "Single-session agent runtime: state machine, engines, provider/to
 
 [dependencies]
 qaqh-config = { path = "../qaqh-config" }
+qaqh-auth = { path = "../qaqh-auth" }
 qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-profile = { path = "../qaqh-profile" }
-qaqh-dsaccount = { path = "../qaqh-dsaccount" }
 qaqh-gate = { path = "../qaqh-gate" }
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 qaqh-hooks = { path = "../qaqh-hooks" }

@@ -106,7 +106,7 @@ pub(crate) fn sbx_exec(
     spec: &SandboxSpec,
     command_text: &str,
 ) -> ExecOutput {
-    use sbx_win::events::EventSink;
+    use qaqh_sandbox::win::events::EventSink;
     use std::io::Write;
 
     let _ = progress_tx;
@@ -119,7 +119,7 @@ pub(crate) fn sbx_exec(
             "SANDBOX PREPARE FAILED: sbx policy mapping unavailable".to_string(),
         );
     };
-    let policy: sbx_win::policy::SbxPolicy = match serde_json::from_str(&policy_json) {
+    let policy: qaqh_sandbox::win::policy::SbxPolicy = match serde_json::from_str(&policy_json) {
         Ok(p) => p,
         Err(error) => {
             return sandboxed_failure(
@@ -132,9 +132,9 @@ pub(crate) fn sbx_exec(
 
     let workspace = spec.workspace_root.clone();
     let identity = match &workspace {
-        Some(ws) => match sbx_win::sidstore::load_or_create_identity(
+        Some(ws) => match qaqh_sandbox::win::sidstore::load_or_create_identity(
             ws,
-            sbx_win::policy::IsolationKind::Token,
+            qaqh_sandbox::win::policy::IsolationKind::Token,
         ) {
             Ok((id, _created)) => id,
             Err(e) => {
@@ -144,9 +144,9 @@ pub(crate) fn sbx_exec(
                 );
             }
         },
-        None => match sbx_win::sid::capability_sid() {
-            Ok(sid) => sbx_win::sidstore::Identity {
-                sid_text: sbx_win::sid::sid_to_string(&sid),
+        None => match qaqh_sandbox::win::sid::capability_sid() {
+            Ok(sid) => qaqh_sandbox::win::sidstore::Identity {
+                sid_text: qaqh_sandbox::win::sid::sid_to_string(&sid),
                 sid,
                 ac_name: None,
                 created: true,
@@ -162,7 +162,7 @@ pub(crate) fn sbx_exec(
     let cap = identity.sid.clone();
 
     let journal: Option<std::fs::File> = workspace.as_ref().and_then(|ws| {
-        let p = sbx_win::sidstore::journal_path(ws);
+        let p = qaqh_sandbox::win::sidstore::journal_path(ws);
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -173,14 +173,14 @@ pub(crate) fn sbx_exec(
             .ok()
     });
     let sink: Box<dyn EventSink> = match journal {
-        Some(f) => Box::new(sbx_win::events::JsonlSink::new(f)),
-        None => Box::new(sbx_win::events::NullSink),
+        Some(f) => Box::new(qaqh_sandbox::win::events::JsonlSink::new(f)),
+        None => Box::new(qaqh_sandbox::win::events::NullSink),
     };
 
     let scratch = std::env::temp_dir().join(format!(
         "qaqh-sbx-{}-{}",
         std::process::id(),
-        sbx_win::events::now_millis()
+        qaqh_sandbox::win::events::now_millis()
     ));
     let scratch_tmp = scratch.join("tmp");
     let scratch_home = scratch.join("home");
@@ -195,7 +195,7 @@ pub(crate) fn sbx_exec(
     }
 
     let child_token =
-        match sbx_win::token::create_restricted_token(&[cap.clone(), sbx_win::sid::everyone_sid()])
+        match qaqh_sandbox::win::token::create_restricted_token(&[cap.clone(), qaqh_sandbox::win::sid::everyone_sid()])
         {
             Ok(t) => t,
             Err(e) => {
@@ -208,7 +208,7 @@ pub(crate) fn sbx_exec(
 
     let (mut plan, view_ops) = if redirect {
         let ws = workspace.as_deref().expect("redirect requires workspace");
-        match sbx_win::redirect::split_plan(&policy, &cap, ws, &view_root) {
+        match qaqh_sandbox::win::redirect::split_plan(&policy, &cap, ws, &view_root) {
             Ok(s) => (s.inplace, Some(s.view)),
             Err(e) => {
                 return sandboxed_failure(
@@ -218,18 +218,18 @@ pub(crate) fn sbx_exec(
             }
         }
     } else {
-        (sbx_win::policy::build_ace_plan(&policy, &cap), None)
+        (qaqh_sandbox::win::policy::build_ace_plan(&policy, &cap), None)
     };
-    plan.push(sbx_win::policy::AceOp {
+    plan.push(qaqh_sandbox::win::policy::AceOp {
         path: scratch.clone(),
-        mode: sbx_win::policy::AceMode::Allow,
+        mode: qaqh_sandbox::win::policy::AceMode::Allow,
         sid: cap.clone(),
         inherit_tree: true,
-        precreate: sbx_win::policy::Precreate::None,
+        precreate: qaqh_sandbox::win::policy::Precreate::None,
         full_mask: false,
-        kind: sbx_win::policy::AceTarget::File,
+        kind: qaqh_sandbox::win::policy::AceTarget::File,
     });
-    let snapshots = match sbx_win::acl::apply_ops(&plan, sink.as_ref()) {
+    let snapshots = match qaqh_sandbox::win::acl::apply_ops(&plan, sink.as_ref()) {
         Ok(s) => s,
         Err(e) => {
             return sandboxed_failure(
@@ -240,7 +240,7 @@ pub(crate) fn sbx_exec(
     };
 
     if let Some(ws) = &workspace {
-        let ledger_path = sbx_win::sidstore::ledger_path(ws);
+        let ledger_path = qaqh_sandbox::win::sidstore::ledger_path(ws);
         if let Some(dir) = ledger_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -256,11 +256,11 @@ pub(crate) fn sbx_exec(
                     serde_json::json!({
                         "path": op.path.display().to_string(),
                         "sid": identity.sid_text,
-                        "ts": sbx_win::events::now_millis(),
+                        "ts": qaqh_sandbox::win::events::now_millis(),
                         "sddl": sddl,
                         "kind": match op.kind {
-                            sbx_win::policy::AceTarget::File => "file",
-                            sbx_win::policy::AceTarget::Registry => "reg",
+                            qaqh_sandbox::win::policy::AceTarget::File => "file",
+                            qaqh_sandbox::win::policy::AceTarget::Registry => "reg",
                         },
                     })
                 );
@@ -270,7 +270,7 @@ pub(crate) fn sbx_exec(
 
     let turn = if let Some(view_ops) = &view_ops {
         let ws = workspace.as_deref().expect("redirect requires workspace");
-        match sbx_win::redirect::prepare_turn(ws, &view_root, view_ops) {
+        match qaqh_sandbox::win::redirect::prepare_turn(ws, &view_root, view_ops) {
             Ok(t) => Some(t),
             Err(e) => {
                 return sandboxed_failure(
@@ -286,7 +286,7 @@ pub(crate) fn sbx_exec(
         .is_some()
         .then(crate::exec::redirect_guard::RedirectTurnGuard::acquire);
 
-    let desktop = match sbx_win::desktop::create_private_desktop(&identity.sid_text) {
+    let desktop = match qaqh_sandbox::win::desktop::create_private_desktop(&identity.sid_text) {
         Ok(d) => d,
         Err(e) => {
             return sandboxed_failure(
@@ -306,7 +306,7 @@ pub(crate) fn sbx_exec(
     let mapped_cwd: Option<std::path::PathBuf> = match (cwd, &turn) {
         (Some(c), Some(turn)) => {
             let ws = workspace.as_deref().expect("redirect requires workspace");
-            match sbx_win::redirect::workspace_rel(ws, std::path::Path::new(c)) {
+            match qaqh_sandbox::win::redirect::workspace_rel(ws, std::path::Path::new(c)) {
                 Some(rel) if !rel.is_empty() => Some(turn.root().join(rel.replace('/', "\\"))),
                 Some(_) => Some(turn.root().to_path_buf()),
                 None => Some(std::path::PathBuf::from(c)),
@@ -319,18 +319,18 @@ pub(crate) fn sbx_exec(
     let cwd_path = mapped_cwd.unwrap_or_else(|| scratch_tmp.clone());
 
     let cmdline = cmdline_of(argv);
-    let isolation = sbx_win::spawn::Isolation::RestrictedToken {
+    let isolation = qaqh_sandbox::win::spawn::Isolation::RestrictedToken {
         token: child_token.handle(),
     };
     sink.emit(
-        &sbx_win::events::Event::new("spawn").with_detail(serde_json::json!({
+        &qaqh_sandbox::win::events::Event::new("spawn").with_detail(serde_json::json!({
             "cmdline": cmdline,
             "redirect": redirect,
             "cap_sid": identity.sid_text,
             "tool_call_id": tool_call_id,
         })),
     );
-    let mut child = match sbx_win::spawn::spawn(
+    let mut child = match qaqh_sandbox::win::spawn::spawn(
         &isolation,
         &cmdline,
         &cwd_path,
@@ -379,14 +379,14 @@ pub(crate) fn sbx_exec(
         }
     };
     sink.emit(
-        &sbx_win::events::Event::new("exit").with_detail(serde_json::json!({ "code": exit.code })),
+        &qaqh_sandbox::win::events::Event::new("exit").with_detail(serde_json::json!({ "code": exit.code })),
     );
 
-    let stdout_out = sbx_win::console::decode_console_bytes(&exit.stdout);
-    let mut stderr_out = sbx_win::console::decode_console_bytes(&exit.stderr);
+    let stdout_out = qaqh_sandbox::win::console::decode_console_bytes(&exit.stdout);
+    let mut stderr_out = qaqh_sandbox::win::console::decode_console_bytes(&exit.stderr);
 
-    if sbx_win::feedback::is_likely_sandbox_denied(exit.code, &stderr_out) {
-        stderr_out.push_str(&sbx_win::feedback::denial_feedback_with_targets(
+    if qaqh_sandbox::win::feedback::is_likely_sandbox_denied(exit.code, &stderr_out) {
+        stderr_out.push_str(&qaqh_sandbox::win::feedback::denial_feedback_with_targets(
             command_text,
         ));
     }
@@ -394,18 +394,18 @@ pub(crate) fn sbx_exec(
     if let Some(turn) = &turn {
         for n in turn.take_notifications() {
             let (kind, path, dest) = match &n {
-                sbx_win::projfs::Notification::PreDelete { path } => ("pre_delete", path, None),
-                sbx_win::projfs::Notification::PreRename { path, dest } => {
+                qaqh_sandbox::win::projfs::Notification::PreDelete { path } => ("pre_delete", path, None),
+                qaqh_sandbox::win::projfs::Notification::PreRename { path, dest } => {
                     ("pre_rename", path, Some(dest))
                 }
-                sbx_win::projfs::Notification::Renamed { path, dest } => {
+                qaqh_sandbox::win::projfs::Notification::Renamed { path, dest } => {
                     ("renamed", path, Some(dest))
                 }
-                sbx_win::projfs::Notification::Overwritten { path } => ("overwritten", path, None),
-                sbx_win::projfs::Notification::NewFile { path } => ("new_file", path, None),
+                qaqh_sandbox::win::projfs::Notification::Overwritten { path } => ("overwritten", path, None),
+                qaqh_sandbox::win::projfs::Notification::NewFile { path } => ("new_file", path, None),
             };
             sink.emit(
-                &sbx_win::events::Event::new("view_notify").with_detail(serde_json::json!({
+                &qaqh_sandbox::win::events::Event::new("view_notify").with_detail(serde_json::json!({
                     "kind": kind,
                     "path": path,
                     "dest": dest,
@@ -414,14 +414,14 @@ pub(crate) fn sbx_exec(
         }
         let changes = turn.diff().unwrap_or_default();
         sink.emit(
-            &sbx_win::events::Event::new("overlay_diff").with_detail(serde_json::json!({
+            &qaqh_sandbox::win::events::Event::new("overlay_diff").with_detail(serde_json::json!({
                 "count": changes.len(),
             })),
         );
 
         match turn.merge() {
             Ok(r) => {
-                sink.emit(&sbx_win::events::Event::new("overlay_merge").with_detail(
+                sink.emit(&qaqh_sandbox::win::events::Event::new("overlay_merge").with_detail(
                     serde_json::json!({
                         "applied": r.applied,
                         "deleted": r.deleted,
@@ -512,10 +512,10 @@ pub(crate) fn sbx_exec(
 }
 
 pub(crate) struct SbxInteractiveSession {
-    child: sbx_win::spawn::Child,
-    _token: sbx_win::token::Token,
-    _desktop: sbx_win::desktop::Desktop,
-    turn: Option<sbx_win::redirect::Turn>,
+    child: qaqh_sandbox::win::spawn::Child,
+    _token: qaqh_sandbox::win::token::Token,
+    _desktop: qaqh_sandbox::win::desktop::Desktop,
+    turn: Option<qaqh_sandbox::win::redirect::Turn>,
     _turn_guard: Option<crate::exec::redirect_guard::RedirectTurnGuard>,
     scratch: std::path::PathBuf,
     command_text: String,
@@ -553,9 +553,9 @@ impl SbxInteractiveSession {
 
         let mut extra_stderr = String::new();
         if let Some(code) = exit_code
-            && sbx_win::feedback::is_likely_sandbox_denied(code as u32, stderr_preview)
+            && qaqh_sandbox::win::feedback::is_likely_sandbox_denied(code as u32, stderr_preview)
         {
-            extra_stderr.push_str(&sbx_win::feedback::denial_feedback_with_targets(
+            extra_stderr.push_str(&qaqh_sandbox::win::feedback::denial_feedback_with_targets(
                 &self.command_text,
             ));
         }
@@ -616,26 +616,26 @@ pub(crate) fn spawn_sbx_interactive(
     ),
     String,
 > {
-    use sbx_win::events::EventSink;
+    use qaqh_sandbox::win::events::EventSink;
     use std::io::Write;
 
     let policy_json = qaqh_sandbox::sbx_map::policy_json_for_exec(spec)
         .ok_or_else(|| "sbx policy mapping unavailable".to_string())?;
-    let policy: sbx_win::policy::SbxPolicy =
+    let policy: qaqh_sandbox::win::policy::SbxPolicy =
         serde_json::from_str(&policy_json).map_err(|e| format!("sbx policy mapping: {e}"))?;
     let redirect = policy.redirect;
 
     let workspace = spec.workspace_root.clone();
     let identity = match &workspace {
         Some(ws) => {
-            sbx_win::sidstore::load_or_create_identity(ws, sbx_win::policy::IsolationKind::Token)
+            qaqh_sandbox::win::sidstore::load_or_create_identity(ws, qaqh_sandbox::win::policy::IsolationKind::Token)
                 .map(|(id, _)| id)
                 .map_err(|e| format!("sbx sidstore: {e}"))?
         }
         None => {
-            let sid = sbx_win::sid::capability_sid().map_err(|e| format!("sbx sidgen: {e}"))?;
-            sbx_win::sidstore::Identity {
-                sid_text: sbx_win::sid::sid_to_string(&sid),
+            let sid = qaqh_sandbox::win::sid::capability_sid().map_err(|e| format!("sbx sidgen: {e}"))?;
+            qaqh_sandbox::win::sidstore::Identity {
+                sid_text: qaqh_sandbox::win::sid::sid_to_string(&sid),
                 sid,
                 ac_name: None,
                 created: true,
@@ -645,7 +645,7 @@ pub(crate) fn spawn_sbx_interactive(
     let cap = identity.sid.clone();
 
     let journal: Option<std::fs::File> = workspace.as_ref().and_then(|ws| {
-        let p = sbx_win::sidstore::journal_path(ws);
+        let p = qaqh_sandbox::win::sidstore::journal_path(ws);
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -656,14 +656,14 @@ pub(crate) fn spawn_sbx_interactive(
             .ok()
     });
     let sink: Box<dyn EventSink> = match journal {
-        Some(f) => Box::new(sbx_win::events::JsonlSink::new(f)),
-        None => Box::new(sbx_win::events::NullSink),
+        Some(f) => Box::new(qaqh_sandbox::win::events::JsonlSink::new(f)),
+        None => Box::new(qaqh_sandbox::win::events::NullSink),
     };
 
     let scratch = std::env::temp_dir().join(format!(
         "qaqh-sbx-execs-{}-{}",
         std::process::id(),
-        sbx_win::events::now_millis()
+        qaqh_sandbox::win::events::now_millis()
     ));
     let scratch_tmp = scratch.join("tmp");
     let scratch_home = scratch.join("home");
@@ -673,33 +673,33 @@ pub(crate) fn spawn_sbx_interactive(
         .map_err(|e| format!("scratch: {e}"))?;
 
     let child_token =
-        sbx_win::token::create_restricted_token(&[cap.clone(), sbx_win::sid::everyone_sid()])
+        qaqh_sandbox::win::token::create_restricted_token(&[cap.clone(), qaqh_sandbox::win::sid::everyone_sid()])
             .map_err(|e| format!("restricted token: {e}"))?;
 
     let (mut plan, view_ops) = if redirect {
         let ws = workspace
             .as_deref()
             .ok_or_else(|| "redirect requires workspace".to_string())?;
-        let split = sbx_win::redirect::split_plan(&policy, &cap, ws, &view_root)
+        let split = qaqh_sandbox::win::redirect::split_plan(&policy, &cap, ws, &view_root)
             .map_err(|e| format!("split redirect plan: {e}"))?;
         (split.inplace, Some(split.view))
     } else {
-        (sbx_win::policy::build_ace_plan(&policy, &cap), None)
+        (qaqh_sandbox::win::policy::build_ace_plan(&policy, &cap), None)
     };
-    plan.push(sbx_win::policy::AceOp {
+    plan.push(qaqh_sandbox::win::policy::AceOp {
         path: scratch.clone(),
-        mode: sbx_win::policy::AceMode::Allow,
+        mode: qaqh_sandbox::win::policy::AceMode::Allow,
         sid: cap.clone(),
         inherit_tree: true,
-        precreate: sbx_win::policy::Precreate::None,
+        precreate: qaqh_sandbox::win::policy::Precreate::None,
         full_mask: false,
-        kind: sbx_win::policy::AceTarget::File,
+        kind: qaqh_sandbox::win::policy::AceTarget::File,
     });
-    let snapshots = sbx_win::acl::apply_ops(&plan, sink.as_ref())
+    let snapshots = qaqh_sandbox::win::acl::apply_ops(&plan, sink.as_ref())
         .map_err(|e| format!("apply acl plan: {e}"))?;
 
     if let Some(ws) = &workspace {
-        let ledger_path = sbx_win::sidstore::ledger_path(ws);
+        let ledger_path = qaqh_sandbox::win::sidstore::ledger_path(ws);
         if let Some(dir) = ledger_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -715,11 +715,11 @@ pub(crate) fn spawn_sbx_interactive(
                     serde_json::json!({
                         "path": op.path.display().to_string(),
                         "sid": identity.sid_text,
-                        "ts": sbx_win::events::now_millis(),
+                        "ts": qaqh_sandbox::win::events::now_millis(),
                         "sddl": sddl,
                         "kind": match op.kind {
-                            sbx_win::policy::AceTarget::File => "file",
-                            sbx_win::policy::AceTarget::Registry => "reg",
+                            qaqh_sandbox::win::policy::AceTarget::File => "file",
+                            qaqh_sandbox::win::policy::AceTarget::Registry => "reg",
                         },
                     })
                 );
@@ -732,7 +732,7 @@ pub(crate) fn spawn_sbx_interactive(
             .as_deref()
             .ok_or_else(|| "redirect requires workspace".to_string())?;
         Some(
-            sbx_win::redirect::prepare_turn(ws, &view_root, view_ops)
+            qaqh_sandbox::win::redirect::prepare_turn(ws, &view_root, view_ops)
                 .map_err(|e| format!("prepare view turn: {e}"))?,
         )
     } else {
@@ -742,7 +742,7 @@ pub(crate) fn spawn_sbx_interactive(
         .is_some()
         .then(crate::exec::redirect_guard::RedirectTurnGuard::acquire);
 
-    let desktop = sbx_win::desktop::create_private_desktop(&identity.sid_text)
+    let desktop = qaqh_sandbox::win::desktop::create_private_desktop(&identity.sid_text)
         .map_err(|e| format!("private desktop: {e}"))?;
 
     let mut env_pairs = child_env(&scratch_tmp, &scratch_home);
@@ -752,7 +752,7 @@ pub(crate) fn spawn_sbx_interactive(
     let mapped_cwd: Option<std::path::PathBuf> = match (cwd, &turn) {
         (Some(c), Some(turn)) => {
             let ws = workspace.as_deref().expect("redirect requires workspace");
-            match sbx_win::redirect::workspace_rel(ws, std::path::Path::new(c)) {
+            match qaqh_sandbox::win::redirect::workspace_rel(ws, std::path::Path::new(c)) {
                 Some(rel) if !rel.is_empty() => Some(turn.root().join(rel.replace('/', "\\"))),
                 Some(_) => Some(turn.root().to_path_buf()),
                 None => Some(std::path::PathBuf::from(c)),
@@ -765,18 +765,18 @@ pub(crate) fn spawn_sbx_interactive(
     let cwd_path = mapped_cwd.unwrap_or_else(|| scratch_tmp.clone());
 
     let cmdline = cmdline_of(argv);
-    let isolation = sbx_win::spawn::Isolation::RestrictedToken {
+    let isolation = qaqh_sandbox::win::spawn::Isolation::RestrictedToken {
         token: child_token.handle(),
     };
     sink.emit(
-        &sbx_win::events::Event::new("spawn").with_detail(serde_json::json!({
+        &qaqh_sandbox::win::events::Event::new("spawn").with_detail(serde_json::json!({
             "cmdline": cmdline,
             "redirect": redirect,
             "cap_sid": identity.sid_text,
             "tool_call_id": tool_call_id,
         })),
     );
-    let mut child = sbx_win::spawn::spawn_interactive(
+    let mut child = qaqh_sandbox::win::spawn::spawn_interactive(
         &isolation,
         &cmdline,
         &cwd_path,

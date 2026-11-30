@@ -16,7 +16,7 @@ pub fn backend_for(
     if !official_web_enabled(credential, compat) {
         return None;
     }
-    let manager = qaqh_dsaccount::manager()?;
+    let manager = qaqh_auth::dsaccount::manager()?;
     Some(OfficialWebBackend::new(Arc::new(DsOfficialWeb {
         config: manager.config().clone(),
     })))
@@ -24,17 +24,17 @@ pub fn backend_for(
 
 struct DsOfficialWeb {
 
-    config: qaqh_dsaccount::DsClientConfig,
+    config: qaqh_auth::dsaccount::DsClientConfig,
 }
 
 impl DsOfficialWeb {
 
-    fn client(&self, timeout: Duration) -> qaqh_dsaccount::DsClient {
+    fn client(&self, timeout: Duration) -> qaqh_auth::dsaccount::DsClient {
         let mut config = self.config.clone();
         if !timeout.is_zero() {
             config.timeout = timeout;
         }
-        qaqh_dsaccount::DsClient::new(config)
+        qaqh_auth::dsaccount::DsClient::new(config)
     }
 }
 
@@ -58,7 +58,7 @@ impl OfficialWebTools for DsOfficialWeb {
         need_content: bool,
     ) -> Result<Vec<OfficialHit>, String> {
         let token = account_token()?;
-        let mut request = qaqh_dsaccount::WebSearchRequest::new(query).with_content(need_content);
+        let mut request = qaqh_auth::dsaccount::WebSearchRequest::new(query).with_content(need_content);
         if let Some(count) = count {
             request = request.with_count(count);
         }
@@ -80,13 +80,13 @@ impl OfficialWebTools for DsOfficialWeb {
 }
 
 fn account_token() -> Result<String, String> {
-    let manager = qaqh_dsaccount::manager().ok_or_else(|| {
+    let manager = qaqh_auth::dsaccount::manager().ok_or_else(|| {
         "DeepSeek 账号额度需要先登录：请在设置页用 DeepSeek 账号登录后重试".to_string()
     })?;
     manager.token().map_err(|error| error.message().to_string())
 }
 
-fn ds_message(error: qaqh_dsaccount::DsError) -> String {
+fn ds_message(error: qaqh_auth::dsaccount::DsError) -> String {
     error.message().to_string()
 }
 

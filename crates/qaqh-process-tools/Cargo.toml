@@ -26,9 +26,8 @@ ulid = { workspace = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-sbx-win = { path = "../sbx-win" }
 # D1-2 层 2b（ADR-0051）：Job Object 硬护栏（复用 workspace 已冻结版本，
-# 零新外部 crate，不触碰 crates/sbx-win）。
+# 零新外部 crate，不触碰 qaqh-sandbox/src/win）。
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_JobObjects",

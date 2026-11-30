@@ -20,9 +20,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use qaqh_core_vocab::{ContentHash, ContentRef, JsonText, SessionId};
-use qaqh_ringing_runtime::{
-    DeviceRegistry, PendingCommandStore, RingingHub, pairing::PairingTable,
-};
+use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::PairingTable};
+use qaqh_session::RingingHub;
 use qaqh_ringing_v3::{
     AccountRequest, AccountResponse, ConfigRequest, ConfigResponse, ErrorCode, FsRequest,
     FsResponse, GitxRequest, GitxResponse, MarketplaceRequest, MarketplaceResponse, PairingRequest,
@@ -85,9 +84,9 @@ impl RealBackend {
         let records = self.devices.list().await?;
         for record in records {
             let scope = match record.scope {
-                qaqh_ringing_runtime::Scope::View => Scope::Device,
-                qaqh_ringing_runtime::Scope::Interact => Scope::Device,
-                qaqh_ringing_runtime::Scope::Admin => Scope::Owner,
+                crate::ringing_state::Scope::View => Scope::Device,
+                crate::ringing_state::Scope::Interact => Scope::Device,
+                crate::ringing_state::Scope::Admin => Scope::Owner,
             };
             self.state.identity.register_device_digest(
                 &record.token_digest,

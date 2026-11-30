@@ -81,7 +81,7 @@ impl SandboxCapabilities {
         #[cfg(target_os = "windows")]
         {
 
-            let projfs = sbx_win::projfs::available();
+            let projfs = crate::win::projfs::available();
             let write_enforced =
                 crate::preflight::cached_write_isolation_verified().unwrap_or(true);
             let backend = if projfs && crate::sbx_map::redirect_promoted() {

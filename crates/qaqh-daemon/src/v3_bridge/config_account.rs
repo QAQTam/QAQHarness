@@ -490,11 +490,7 @@ pub(crate) async fn handle_pairing(
                     )));
                 }
                 (
-                    pairings.issue(
-                        qaqh_ringing_runtime::Scope::Interact,
-                        "paired device".into(),
-                        String::new(),
-                    ),
+                    pairings.issue(crate::ringing_state::Scope::Interact, "paired device".into()),
                     ttl_ms,
                 )
             };

@@ -3,9 +3,8 @@ use std::time::Duration;
 
 use qaqh_client::v3::V3Client;
 use qaqh_core_vocab::{BlockId, GoalStatus, JsonText, SessionId, TurnId};
-use qaqh_ringing_runtime::{
-    DeviceRegistry, PendingCommandStore, RingingHub, pairing::PairingTable,
-};
+use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::PairingTable};
+use qaqh_session::RingingHub;
 use qaqh_ringing_v3::{
     AccountRequest, AccountResponse, BlockKind, ConfigRequest, ConfigResponse, ConfigSection,
     ControlRequest, ControlResponse, ErrorCode, SessionEvent, SessionRequest, SessionResponse,

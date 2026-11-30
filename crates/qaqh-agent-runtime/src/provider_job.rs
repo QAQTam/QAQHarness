@@ -211,14 +211,14 @@ fn resolve_provider_credential(
     if spec.provider.kind != qaqh_gate::ProviderKind::Responses {
         return Err("DeepSeek account credential requires the Responses wire".into());
     }
-    if spec.provider.base_url.trim_end_matches('/') != qaqh_dsaccount::protocol::INFERENCE_ORIGIN {
+    if spec.provider.base_url.trim_end_matches('/') != qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN {
         return Err("DeepSeek account credential requires the official inference endpoint".into());
     }
 
-    if qaqh_dsaccount::manager().is_none() {
-        qaqh_dsaccount::install_default();
+    if qaqh_auth::dsaccount::manager().is_none() {
+        qaqh_auth::dsaccount::install_default();
     }
-    let manager = qaqh_dsaccount::manager()
+    let manager = qaqh_auth::dsaccount::manager()
         .ok_or_else(|| "DeepSeek account manager is unavailable".to_string())?;
     let token = manager.token().map_err(|error| error.to_string())?;
     let identity_headers = manager
@@ -231,7 +231,7 @@ fn resolve_provider_credential(
 
     spec.provider = spec
         .provider
-        .with_auth_header(qaqh_dsaccount::protocol::AUTH_TOKEN_HEADER, None)?;
+        .with_auth_header(qaqh_auth::dsaccount::protocol::AUTH_TOKEN_HEADER, None)?;
     spec.provider.api_key = token;
     spec.provider.deepseek_account_headers = identity_headers;
     Ok(spec)
