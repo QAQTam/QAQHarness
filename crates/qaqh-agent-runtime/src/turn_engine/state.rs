@@ -1,4 +1,3 @@
-
 use std::collections::VecDeque;
 
 use qaqh_core_vocab::{InputId, InteractionId, ToolCallId, TurnId, UsageInfo};
@@ -18,7 +17,7 @@ pub enum LoopPhase {
         interaction_id: qaqh_core_vocab::InteractionId,
         call_id: qaqh_core_vocab::ToolCallId,
     },
-    FoldingForHandoff { round: u32 },
+    FoldingContext { round: u32 },
     Closed,
 }
 
@@ -30,8 +29,6 @@ pub struct ActiveTurnState {
     pub pending_input: QueuedTurnInput,
 
     pub round: u32,
-
-    pub retry_budget: u32,
 
     pub cancel_requested: bool,
 
@@ -53,7 +50,6 @@ pub struct TurnConfig {
 
     pub auto_compact_threshold: f64,
 
-    pub max_turn_retries: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -83,8 +79,6 @@ pub struct LoopState {
     pub active_turn: Option<ActiveTurnState>,
     pub queued_inputs: VecDeque<QueuedTurnInput>,
     pub last_context: Option<UsageInfo>,
-    pub handed_off_turn: Option<TurnId>,
-    pub slimmed_turn: Option<TurnId>,
 }
 
 impl LoopState {
@@ -98,8 +92,6 @@ impl LoopState {
     }
 
     pub fn reset_history_marks(&mut self) {
-        self.handed_off_turn = None;
-        self.slimmed_turn = None;
         self.last_context = None;
     }
 
@@ -170,19 +162,6 @@ impl LoopState {
         }
     }
 
-    pub fn claim_handoff(&mut self, turn_id: &TurnId) -> bool {
-        if self.handed_off_turn.as_ref() == Some(turn_id) {
-            return false;
-        }
-        self.handed_off_turn = Some(turn_id.clone());
-        true
-    }
-
-    pub fn release_handoff(&mut self, turn_id: &TurnId) {
-        if self.handed_off_turn.as_ref() == Some(turn_id) {
-            self.handed_off_turn = None;
-        }
-    }
 }
 
 impl ActiveTurnState {
@@ -194,7 +173,6 @@ impl ActiveTurnState {
             input_id,
             pending_input: input,
             round: 0,
-            retry_budget: config.max_turn_retries,
             cancel_requested: false,
             folded_this_turn: false,
             finishing: false,
@@ -204,3 +182,4 @@ impl ActiveTurnState {
         }
     }
 }
+

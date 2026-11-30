@@ -4,10 +4,15 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use mio::net::TcpListener as EventTcpListener;
+use mio::event::Source;
+use mio::{Events, Interest, Poll, Token};
+
 use crate::util::constant_time_eq;
 
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
+const LOOPBACK_TOKEN: Token = Token(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoopbackError {
@@ -43,7 +48,8 @@ pub struct LoopbackOptions<'a> {
 
 #[derive(Debug)]
 pub struct CallbackListener {
-    listener: TcpListener,
+    listener: EventTcpListener,
+    poll: Poll,
     port: u16,
     redirect_uri: String,
     options: &'static LoopbackOptions<'static>,
@@ -70,12 +76,18 @@ impl CallbackListener {
         listener
             .set_nonblocking(true)
             .map_err(|e| LoopbackError::NonBlocking(e.to_string()))?;
+        let mut listener = EventTcpListener::from_std(listener);
+        let poll = Poll::new().map_err(|e| LoopbackError::NonBlocking(e.to_string()))?;
+        listener
+            .register(poll.registry(), LOOPBACK_TOKEN, Interest::READABLE)
+            .map_err(|e| LoopbackError::NonBlocking(e.to_string()))?;
         let port = listener
             .local_addr()
             .map_err(|e| LoopbackError::Addr(e.to_string()))?
             .port();
         Ok(Self {
             listener,
+            poll,
             port,
             redirect_uri: format!("http://127.0.0.1:{port}{}", options.callback_path),
             options,
@@ -91,29 +103,39 @@ impl CallbackListener {
     }
 
     pub fn wait(
-        &self,
+        &mut self,
         state: &str,
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<CallbackEvent, LoopbackError> {
         let deadline = Instant::now() + timeout;
+        let mut events = Events::with_capacity(8);
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LoopbackError::Cancelled);
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 return Err(LoopbackError::Timeout);
+            }
+            let slice = ACCEPT_POLL.min(deadline - now);
+            self.poll
+                .poll(&mut events, Some(slice))
+                .map_err(|e| LoopbackError::Accept(e.to_string()))?;
+            if events.is_empty() {
+                continue;
             }
             match self.listener.accept() {
                 Ok((stream, _peer)) => {
-
+                    let stream: TcpStream = stream.into();
+                    stream
+                        .set_nonblocking(false)
+                        .map_err(|e| LoopbackError::Accept(e.to_string()))?;
                     if let Some(event) = self.handle(stream, state) {
                         return Ok(event);
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(ACCEPT_POLL);
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(LoopbackError::Accept(e.to_string())),
             }
         }
@@ -275,7 +297,7 @@ mod tests {
 
     #[test]
     fn guards_never_consume_the_transaction() {
-        let listener = CallbackListener::bind(0, &OPTIONS).expect("bind");
+        let mut listener = CallbackListener::bind(0, &OPTIONS).expect("bind");
         let port = listener.port();
         let state = "state-abc";
         let cancel = AtomicBool::new(false);
@@ -330,7 +352,7 @@ mod tests {
 
     #[test]
     fn cancellation_and_timeout_are_typed() {
-        let listener = CallbackListener::bind(0, &OPTIONS).expect("bind");
+        let mut listener = CallbackListener::bind(0, &OPTIONS).expect("bind");
         let cancel = AtomicBool::new(true);
         let error = listener
             .wait("s", Duration::from_secs(5), &cancel)
@@ -344,3 +366,4 @@ mod tests {
         assert_eq!(error, LoopbackError::Timeout);
     }
 }
+

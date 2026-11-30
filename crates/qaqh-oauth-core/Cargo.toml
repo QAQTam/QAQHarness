@@ -26,6 +26,10 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 log = "0.4"
 base64 = { workspace = true }
 tempfile = { workspace = true }
+# 回环监听的可取消等待走 mio 的 OS 事件多路复用（epoll / IOCP），
+# 取代原先 20ms `thread::sleep` + 非阻塞 accept 忙等；本 crate `forbid(unsafe_code)`，
+# 因此不手写 libc::poll / WSAPoll。
+mio = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

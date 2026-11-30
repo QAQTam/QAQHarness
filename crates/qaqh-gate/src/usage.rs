@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use qaqh_types::UsageInfo;
+use qaqh_types::ProviderUsage;
 
 const MODELED_KEYS: &[&str] = &[
     "prompt_tokens",
@@ -35,8 +35,8 @@ pub(crate) struct UsageSeed {
     pub reasoning_tokens: u32,
 }
 
-pub(crate) fn normalize(seed: UsageSeed, raw: Option<&Value>) -> UsageInfo {
-    UsageInfo {
+pub(crate) fn normalize(seed: UsageSeed, raw: Option<&Value>) -> ProviderUsage {
+    ProviderUsage {
         prompt_tokens: seed.prompt_tokens,
         completion_tokens: seed.completion_tokens,
         total_tokens: seed

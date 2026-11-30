@@ -301,14 +301,31 @@ pub enum InterAgentActor {
     SessionId(SessionId),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterAgentEnvelope {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterAgentDelivery {
 
-    pub from: InterAgentActor,
+    Queue,
 
-    pub to: InterAgentActor,
+    #[default]
+    Trigger,
 
-    pub reply_to: Option<SessionId>,
+    Interrupt,
+
+    Steer,
+
+    Interject,
+}
+
+impl InterAgentDelivery {
+
+    pub const fn triggers_idle_turn(self) -> bool {
+        matches!(self, Self::Trigger | Self::Interrupt)
+    }
+
+    pub const fn interrupts_turn(self) -> bool {
+        matches!(self, Self::Interrupt)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -120,31 +120,6 @@ pub async fn run() -> Result<(), String> {
         });
     }
 
-    {
-        let pending_commands = pending_commands.clone();
-        let mut shutdown_rx = shutdown.subscribe();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
-            loop {
-                tokio::select! {
-                    _ = interval.tick() => {
-                        pending_commands
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .warn_stale_running(
-                                std::time::Duration::from_secs(30),
-                                std::time::Duration::from_secs(60),
-                            );
-                    }
-                    changed = shutdown_rx.changed() => {
-                        if changed.is_err() || *shutdown_rx.borrow() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-    }
     let v3_socket = crate::v3_bridge::local_ipc_path(&data_root);
 
     #[cfg(not(windows))]

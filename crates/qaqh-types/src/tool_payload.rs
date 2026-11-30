@@ -26,7 +26,7 @@ impl ToolStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
-pub struct ToolError {
+pub struct ToolPayloadError {
     pub code: String,
     pub message: String,
     pub retryable: bool,
@@ -53,7 +53,7 @@ pub struct ToolOutputPayload {
     pub truncated: bool,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ToolError>,
+    pub error: Option<ToolPayloadError>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
@@ -91,7 +91,7 @@ impl ToolOutputPayload {
             status: ToolStatus::Error,
             text: message.clone(),
             truncated: false,
-            error: Some(ToolError {
+            error: Some(ToolPayloadError {
                 code: code.into(),
                 message,
                 retryable,

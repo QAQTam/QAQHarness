@@ -21,7 +21,7 @@ pub use qaqh_core_vocab::{GitFileStatus, GitSnapshot};
 pub use wire::{
     GITX_SCHEMA, GitStatusSnapshot, GitUnpushedCommit, GitxWorktreeCreateResult,
     GitxWorktreeListResult, GitxWorktreeRemoveResult, GitxWorktreeUnbindResult,
-    WorktreeBindingView, WorktreeCreateParams, WorktreeView,
+    ManagedWorktreeRecord, WorktreeBindingView, WorktreeCreateParams,
 };
 
 use std::io::Write as _;
@@ -54,7 +54,7 @@ impl WorktreeManager {
         &self.source_root
     }
 
-    pub fn list(&self) -> Result<Vec<WorktreeView>> {
+    pub fn list(&self) -> Result<Vec<ManagedWorktreeRecord>> {
         let registry = self.load_registry()?;
         Ok(registry
             .records()
@@ -87,7 +87,7 @@ impl WorktreeManager {
         &self,
         params: &WorktreeCreateParams,
         owner_session_id: Option<&str>,
-    ) -> Result<WorktreeView> {
+    ) -> Result<ManagedWorktreeRecord> {
         git::verify_repository(&self.source_root)?;
         git::validate_branch(&params.branch_name)?;
         let base = params
@@ -195,8 +195,8 @@ impl WorktreeManager {
         registry::Registry::load(&paths::worktree_base_dir(&self.source_root))
     }
 
-    fn record_to_view(&self, record: &WorktreeRecord) -> WorktreeView {
-        WorktreeView {
+    fn record_to_view(&self, record: &WorktreeRecord) -> ManagedWorktreeRecord {
+        ManagedWorktreeRecord {
             schema: GITX_SCHEMA.to_string(),
             id: record.id.clone(),
             branch: record.branch.clone(),

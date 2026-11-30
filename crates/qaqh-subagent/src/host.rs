@@ -7,16 +7,7 @@ use serde::{Deserialize, Serialize};
 pub type HostFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InterAgentDelivery {
-    Queue,
-    #[default]
-    Trigger,
-    Interrupt,
-    Steer,
-    Interject,
-}
+pub use qaqh_core_vocab::InterAgentDelivery;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagent {

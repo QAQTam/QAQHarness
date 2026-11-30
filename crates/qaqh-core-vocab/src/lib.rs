@@ -9,18 +9,18 @@ pub mod tool_catalog;
 pub mod tool_mode;
 
 pub use agent::{
-    AgentPath, AgentPathError, InterAgentActor, InterAgentEnvelope, SubagentSpawnConfig,
+    AgentPath, AgentPathError, InterAgentActor, InterAgentDelivery, SubagentSpawnConfig,
     SubagentTerminalKind, SubagentTerminalNotification, SubagentView,
 };
 pub use domain::{
     ActorKind, ActivityState, AssistantBlockKind, ContentRef, CredentialSource, ExecOutputSource,
-    GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind, InputPurpose,
+    GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind,
     InteractionEndStatus, ModelSelection, ModelSelectionOptions, OpenRouterProviderRouting,
     PermissionDecisionKind,
     PermissionGrantScope, ProviderFinish, SessionMetadataPatch, SettingOverride, TitleSource,
-    TodoItemView, TodoListSnapshot, TodoStatus, TurnPhase, TurnTerminal, UsageInfo,
+    TodoItemView, TodoStatus, TurnPhase, TurnTerminal, UsageInfo,
     WidgetContext, WidgetRef,
-    Wire, WorktreeBindingView, WorktreeView,
+    Wire, WorktreeBindingView,
 };
 pub use exec::{ExecSessionState, ExecStopReason};
 pub use ids::{

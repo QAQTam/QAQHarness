@@ -176,6 +176,10 @@ impl WorkspaceToolPort {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy;
     }
 
+    pub fn capabilities(&self, tool_name: &str) -> qaqh_tool_core::v2::ControlPlaneCapabilities {
+        crate::control_plane::capabilities_of(tool_name)
+    }
+
     pub fn tool_catalog(
         &self,
         mode: qaqh_core_vocab::ToolMode,

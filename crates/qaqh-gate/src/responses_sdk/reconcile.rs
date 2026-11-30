@@ -1,15 +1,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mutil_ai::{
-    ChatResponse, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, Part,
-};
-use qaqh_types::{ContentBlock, Message, UsageInfo};
+use mutil_ai::{ChatResponse, NativeToolCall, Part};
+use qaqh_types::{ContentBlock, Message, ProviderUsage};
 
 use crate::usage;
 
 use super::super::types::{ResponsesCompat, stored_reasoning_kind};
-use super::{ModelToolPlan, adapt_native, canonical_function_name};
+use super::canonical_function_name;
 
 pub(super) fn freeform_custom_blocks(call: &mutil_ai::NativeToolCall) -> Option<Vec<ContentBlock>> {
     if call.kind != mutil_ai::NativeToolKind::Custom || call.name != "apply_patch" {
@@ -123,45 +121,17 @@ pub(super) fn reconcile_streamed_tool_calls(
     }
 }
 
-fn adapt_or_freeform_native(
-    call: &NativeToolCall,
-    plan: Option<&ModelToolPlan>,
-) -> anyhow::Result<Vec<ContentBlock>> {
-    if plan.is_none()
-        && let Some(freeform) = freeform_custom_blocks(call)
-    {
+fn adapt_or_freeform_native(call: &NativeToolCall) -> anyhow::Result<Vec<ContentBlock>> {
+    if let Some(freeform) = freeform_custom_blocks(call) {
         return Ok(freeform);
     }
-    adapt_native(call, plan)
+    adapt_native(call)
 }
 
-fn readmit_new_tool_uses(
-    blocks: &mut Vec<ContentBlock>,
-    from_index: usize,
-    plan: Option<&ModelToolPlan>,
-) -> anyhow::Result<()> {
-    if plan.is_none() || from_index >= blocks.len() {
-        return Ok(());
-    }
-    let tail: Vec<ContentBlock> = blocks.drain(from_index..).collect();
-    for block in tail {
-        if let ContentBlock::ToolUse { id, name, input } = block {
-            let native = NativeToolCall {
-                kind: NativeToolKind::Function,
-                namespace: None,
-                name,
-                call_id: id,
-                item_id: None,
-                payload: NativeToolPayload::JsonArguments(input.to_string()),
-                completion: NativeToolCompletion::Completed,
-                provider_state: None,
-            };
-            blocks.extend(adapt_native(&native, plan)?);
-        } else {
-            blocks.push(block);
-        }
-    }
-    Ok(())
+fn adapt_native(_call: &NativeToolCall) -> anyhow::Result<Vec<ContentBlock>> {
+    Err(anyhow::anyhow!(
+        "native tool call requires an explicit tool plan"
+    ))
 }
 
 pub(super) fn assemble_terminal_blocks(
@@ -169,12 +139,8 @@ pub(super) fn assemble_terminal_blocks(
     streamed_tools: &HashMap<usize, (String, String, String)>,
     native_calls: HashMap<usize, NativeToolCall>,
     compat: &ResponsesCompat,
-    plan: Option<&ModelToolPlan>,
 ) -> anyhow::Result<Vec<ContentBlock>> {
-    let mut mapping_compat = compat.clone();
-    if plan.is_some() {
-        mapping_compat.search_function_alias = None;
-    }
+    let mapping_compat = compat.clone();
 
     let mut blocks: Vec<ContentBlock> = Vec::new();
     let mut seen_native_ids: HashSet<String> = HashSet::new();
@@ -203,31 +169,17 @@ pub(super) fn assemble_terminal_blocks(
             Part::ToolCall(call) => {
                 let id = call.id.clone().unwrap_or_default();
                 let name = canonical_function_name(&call.name, &mapping_compat);
-                if plan.is_some() {
-                    let native = NativeToolCall {
-                        kind: NativeToolKind::Function,
-                        namespace: None,
-                        name,
-                        call_id: id,
-                        item_id: None,
-                        payload: NativeToolPayload::JsonArguments(call.arguments.to_string()),
-                        completion: NativeToolCompletion::Completed,
-                        provider_state: None,
-                    };
-                    blocks.extend(adapt_native(&native, plan)?);
-                } else {
-                    blocks.push(ContentBlock::ToolUse {
-                        id,
-                        name,
-                        input: call.arguments.clone(),
-                    });
-                }
+                blocks.push(ContentBlock::ToolUse {
+                    id,
+                    name,
+                    input: call.arguments.clone(),
+                });
             }
             Part::NativeToolCall(call) => {
                 if !seen_native_ids.insert(call.call_id.clone()) {
                     continue;
                 }
-                blocks.extend(adapt_or_freeform_native(call, plan)?);
+                blocks.extend(adapt_or_freeform_native(call)?);
             }
             Part::ProviderItem(item) => {
                 let data = item.provider_state.data.clone();
@@ -303,9 +255,7 @@ pub(super) fn assemble_terminal_blocks(
     unseen_native.sort_by_key(|(index, _)| *index);
 
     if unseen_native.is_empty() {
-        let before = blocks.len();
         reconcile_streamed_tool_calls(&mut blocks, &ordinary_streamed);
-        readmit_new_tool_uses(&mut blocks, before, plan)?;
         return Ok(blocks);
     }
 
@@ -326,13 +276,11 @@ pub(super) fn assemble_terminal_blocks(
     for (_, entry) in fallback {
         match entry {
             StreamedFallback::Ordinary(id, name, args) => {
-                let before = blocks.len();
                 reconcile_one_streamed_tool_call(&mut blocks, id, name, args);
-                readmit_new_tool_uses(&mut blocks, before, plan)?;
             }
             StreamedFallback::Native(call) => {
                 if seen_native_ids.insert(call.call_id.clone()) {
-                    blocks.extend(adapt_or_freeform_native(&call, plan)?);
+                    blocks.extend(adapt_or_freeform_native(&call)?);
                 }
             }
         }
@@ -343,7 +291,7 @@ pub(super) fn assemble_terminal_blocks(
 
 pub(super) struct IncompleteTerminal {
     pub stop_reason: Option<String>,
-    pub usage: Option<UsageInfo>,
+    pub usage: Option<ProviderUsage>,
     pub raw_message: Message,
     pub is_failed: bool,
     pub failure_message: String,

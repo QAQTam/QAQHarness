@@ -1362,3 +1362,94 @@ async fn archive_and_unarchive_persist_to_sqlite_and_filter_session_list() {
         .expect_err("archive_session on missing session must fail closed");
     assert!(!err.is_empty());
 }
+
+#[tokio::test]
+async fn deleted_session_delivers_session_removed_under_50ms_without_polling() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let session_raw = "01JP70DELETEDSESSION00000";
+    insert_session(&service, session_raw, "delete me", &cwd);
+
+    let hub = Arc::new(RingingHub::with_database(
+        "p7-0-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let config = ServerConfig {
+        build_id: "p7-0-test".to_string(),
+        server_instance_id: "p7-0-instance".to_string(),
+        channel: "dev".to_string(),
+        ..Default::default()
+    };
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let socket = super::local_ipc_path(temp.path());
+    let endpoint =
+        crate::v3_server::endpoint::local_ipc_endpoint(&config, socket.to_string_lossy());
+    crate::v3_server::endpoint::publish(temp.path(), &endpoint).expect("publish endpoint");
+
+    let state = ServerState::new(config, os_user);
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        Arc::clone(&hub),
+        Arc::new(Mutex::new(PairingTable::new())),
+        Arc::clone(&devices),
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+
+    let mut listener = bind_local_ipc(&socket).await.expect("bind UDS");
+    let server = tokio::spawn(async move {
+        let transport = listener.accept().await.expect("accept client");
+        crate::v3_server::V3Server::with_backend(transport, state, backend)
+            .serve()
+            .await
+    });
+
+    let client = V3Client::connect_local(
+        temp.path(),
+        Some("p7-0-test"),
+        "dev",
+        "p7-0-client",
+        false,
+    )
+    .await
+    .expect("connect_local");
+
+    let session_id = SessionId::new(session_raw).expect("valid session id");
+    let mut events = client
+        .attach_session(&session_id, 0)
+        .await
+        .expect("attach_session");
+
+    let started = std::time::Instant::now();
+    service
+        .delete_session(session_raw)
+        .await
+        .expect("delete_session");
+    let frame = tokio::time::timeout(Duration::from_millis(50), events.next_frame())
+        .await
+        .expect("SessionRemoved must reach the subscriber within 50ms without SQLite polling")
+        .expect("session event frame");
+    assert!(
+        matches!(&frame.event, SessionEvent::SessionRemoved { session_id: got } if got == &session_id),
+        "unexpected terminal event: {:?}",
+        frame.event
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(50),
+        "SessionRemoved took {:?}",
+        started.elapsed()
+    );
+
+    drop(events);
+    drop(client);
+    server.await.expect("server task").expect("server loop");
+    crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}

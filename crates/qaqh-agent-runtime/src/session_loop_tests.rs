@@ -61,19 +61,6 @@ mod tests {
         (server, addr)
     }
 
-    fn spawn_sse_response(server: tiny_http::Server, body: String) {
-        std::thread::spawn(move || {
-            let header =
-                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
-                    .expect("header");
-            for request in server.incoming_requests() {
-                let _ = request.respond(
-                    tiny_http::Response::from_string(body.clone()).with_header(header.clone()),
-                );
-            }
-        });
-    }
-
     fn spawn_sse_script(
         server: tiny_http::Server,
         bodies: Vec<String>,
@@ -96,6 +83,39 @@ mod tests {
                 served += 1;
                 let _ = request
                     .respond(tiny_http::Response::from_string(reply).with_header(header.clone()));
+            }
+        });
+    }
+
+
+    fn spawn_sse_status_script(
+        server: tiny_http::Server,
+        script: Vec<(u16, String)>,
+        captured: Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        std::thread::spawn(move || {
+            let header =
+                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
+                    .expect("header");
+            let mut served = 0usize;
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
+                captured
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(body);
+                let index = served.min(script.len().saturating_sub(1));
+                let (status, reply) = script
+                    .get(index)
+                    .cloned()
+                    .unwrap_or((200, String::new()));
+                served += 1;
+                let _ = request.respond(
+                    tiny_http::Response::from_string(reply)
+                        .with_status_code(status)
+                        .with_header(header.clone()),
+                );
             }
         });
     }
@@ -128,6 +148,19 @@ mod tests {
         Arc<OwnerDirectory>,
         tokio::sync::broadcast::Receiver<SessionEventFrame>,
     ) {
+        let (loop_, owners, rx, _) = test_loop_with_script(dir, vec![(200, response)]).await;
+        (loop_, owners, rx)
+    }
+
+    async fn test_loop_with_script(
+        dir: &std::path::Path,
+        script: Vec<(u16, String)>,
+    ) -> (
+        Arc<SessionLoop>,
+        Arc<OwnerDirectory>,
+        tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
         let owner = owners
             .create_session(db_store::sessions::NewSession {
@@ -156,9 +189,11 @@ mod tests {
             owner.lifecycle(),
             Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
         ));
+        let captured: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let (_, base_url) = {
             let (server, addr) = sse_server();
-            spawn_sse_response(server, response);
+            spawn_sse_status_script(server, script, Arc::clone(&captured));
             ((), addr)
         };
         let mut provider = qaqh_gate::ProviderConfig::chat(
@@ -179,7 +214,7 @@ mod tests {
         });
         let spec = ProviderRequestSpec::new(provider, 1024);
         let loop_ = SessionLoop::new("SES-LOOP", owner, port, spec, dir.to_path_buf());
-        (loop_, owners, rx)
+        (loop_, owners, rx, captured)
     }
 
     async fn recv_event(
@@ -893,6 +928,36 @@ mod tests {
             "工具调用/回执必须把 {TOOL} 逐字节带上: {}",
             bodies[1]
         );
+    }
+    #[tokio::test]
+    async fn retry_layer_retries_a_rate_limited_provider_and_finishes_the_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rate_limited = concat!(
+            "{\"error\":{\"message\":\"rate limit exceeded\",\"type\":\"rate_limit_error\"}}"
+        );
+        let (loop_, _owners, _rx, captured) = test_loop_with_script(
+            dir.path(),
+            vec![(429, rate_limited.to_string()), (200, CHAT_SSE.to_string())],
+        )
+        .await;
+
+        loop_
+            .send_input(input("重试一次就该成功"))
+            .expect("send input");
+
+        for _ in 0..200 {
+            if loop_.active_turn().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(loop_.active_turn().is_none(), "回合必须收口");
+
+        let requests = captured
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(requests.len(), 2, "429 后必须真实重发一次: {requests:?}");
     }
 }
 
@@ -2732,6 +2797,62 @@ mod handoff_tests {
             "工具展示帧插在 answer 的两帧 AnswerDelta 之间 → 前端呈现『半句 → 工具卡片 → 事后补全』"
         );
     }
+
+    #[tokio::test]
+    async fn successor_hook_fires_once_per_sealed_handoff() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let doc = "交接文档正文";
+        let body = tool_call_body(
+            handoff::TOOL_NAME,
+            &serde_json::json!({"handoff_doc": doc, "work_summary": "后继摘要"}),
+            "call-handoff-hook",
+            &cache_usage(),
+        );
+        let _env_guard = QAQH_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("QAQH_DATA_DIR");
+        unsafe { std::env::set_var("QAQH_DATA_DIR", dir.path().join("root")) };
+
+        let h = harness(
+            dir.path(),
+            vec![(200, body)],
+            vec![handoff::tool_def()],
+            10_000,
+            0.5,
+        )
+        .await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        h.loop_.set_successor_hook(Arc::new(move |metadata| {
+            sink.lock().unwrap().push(metadata);
+        }));
+
+        h.loop_
+            .send_input(SessionTurnInput {
+                text: "触发交接".to_string(),
+                message_id: Some("in-handoff-hook".to_string()),
+                ..Default::default()
+            })
+            .expect("send input");
+
+        let _ = wait_until(&h.owners, idle_with_turns).await;
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1, "封箱必须且只能触发一次后继钩子: {recorded:?}");
+        assert_eq!(recorded[0].session_id, "SES-HANDOFF");
+        assert!(recorded[0].doc_path.ends_with(".md"), "{:?}", recorded[0].doc_path);
+        assert!(
+            recorded[0].files.is_empty(),
+            "临时目录非 git 仓，文件清单应为空: {:?}",
+            recorded[0].files
+        );
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("QAQH_DATA_DIR", value) },
+            None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
+        }
+    }
 }
 
 #[tokio::test]
@@ -3644,29 +3765,28 @@ mod p3_0_fail_closed_tests {
             risk: "medium".into(),
             consequence: "runs shell".into(),
         };
-        let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
         let perm_res = loop_
-            .request_permission(&turn, "call-rb-perm", &details, &cancel_rx)
+            .raise_permission(&turn, "call-rb-perm", &details)
             .await;
         assert!(perm_res.is_err(), "interaction_requested 失败必须返回 Err");
         assert_eq!(
             loop_.test_pending_slot_counts(),
             (0, 0, 0),
-            "request_permission 失败回滚不得泄漏 permissions 或 active.pending_interactions"
+            "raise_permission 失败回滚不得泄漏 permissions 或 active.pending_interactions"
         );
 
         let ask_input = serde_json::json!({
             "input": "ASK v1\nQuestion: 选哪一项？\nOptions:\n- A\n- B"
         });
         let ask_res = loop_
-            .run_ask(&turn, "call-rb-ask", &ask_input, &cancel_rx)
+            .raise_ask(&turn, "call-rb-ask", &ask_input)
             .await;
-        assert!(ask_res.is_err(), "run_ask interaction_requested 失败必须返回 Err");
+        assert!(ask_res.is_err(), "raise_ask interaction_requested 失败必须返回 Err");
         assert_eq!(
             loop_.test_pending_slot_counts(),
             (0, 0, 0),
-            "run_ask 失败回滚不得泄漏 asks 或 active.pending_interactions"
+            "raise_ask 失败回滚不得泄漏 asks 或 active.pending_interactions"
         );
 
         release.store(true, Ordering::SeqCst);

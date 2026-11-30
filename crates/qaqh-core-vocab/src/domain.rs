@@ -272,15 +272,6 @@ pub enum ActorKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum InputPurpose {
-
-    TriggerTurn,
-
-    QueueOnly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum InputKind {
 
     Text,
@@ -351,26 +342,6 @@ pub struct TodoItemView {
     pub evidence: Option<String>,
 
     pub owner: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TodoListSnapshot {
-
-    pub items: Vec<TodoItemView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorktreeView {
-
-    pub id: String,
-
-    pub branch: String,
-
-    pub path: String,
-
-    pub owner_session_id: Option<String>,
-
-    pub missing_dir: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

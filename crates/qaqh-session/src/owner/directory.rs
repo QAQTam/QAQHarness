@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use qaqh_core_vocab::SessionId;
+use qaqh_ringing_v3::SessionEvent;
+
 use crate::db::{self as db_store, Db, DbError};
 
 pub struct OwnerDirectory {
@@ -79,7 +82,15 @@ impl OwnerDirectory {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         for id in &ids {
-            owners.remove(id);
+            let Some(owner) = owners.remove(id) else {
+                continue;
+            };
+            match SessionId::new(id.clone()) {
+                Ok(session_id) => owner.publish_now(SessionEvent::SessionRemoved { session_id }),
+                Err(error) => {
+                    log::warn!("[owner] dropped session `{id}` without SessionRemoved: {error}")
+                }
+            }
         }
         Ok(ids)
     }

@@ -1,51 +1,35 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 
 use qaqh_core_vocab::{ActivityState, ToolMode, TurnId};
 use qaqh_session::owner::SessionOwner;
-use tokio::sync::mpsc;
 
-use crate::loop_driver::{TurnRuntime, run_driver};
-use crate::ports::DriverMsg;
-use crate::loop_sm::{LoopEffect, LoopInput, LoopState, QueuedTurnInput, TurnConfig};
+use crate::turn_engine::DriverMsg;
+use crate::turn_engine::{LoopEffect, LoopInput, TurnConfig, TurnEngine};
 pub use crate::ports::PermissionAnswer;
 use crate::ports::{AskReply, HooksCell};
 use crate::ports::SessionSink as _;
 use crate::provider_job::ProviderRequestSpec;
 pub use crate::session_input::InterAgentDelivery;
 use crate::session_input::{
-    SessionTurnInput, owner_input_block, queued_turn_input_from, unix_now_ms,
+    SessionTurnInput, owner_input_block, queued_turn_input_from,
 };
 use crate::tool_job::WorkspaceToolPort;
 
 pub use crate::ports::{LoopError, TurnTerminalNotice, TurnTerminalPort, WorkspaceResolver};
 pub(crate) use crate::ports::{read_clone, spawn_task};
 
-pub(crate) const MAX_TURN_RETRIES: u32 = 1;
-
 pub struct SessionLoop {
-    pub(crate) session_id: String,
+    pub(crate) engine: Arc<TurnEngine>,
+    pub(crate) runtime: Mutex<Option<crate::turn_runtime::TurnRuntime>>,
     pub(crate) owner: Arc<SessionOwner>,
     pub(crate) port: Arc<WorkspaceToolPort>,
     pub(crate) lifecycle: qaqh_session::owner::ToolLifecycle,
     spec: RwLock<ProviderRequestSpec>,
     cwd: RwLock<PathBuf>,
 
-    pub(crate) sm: Mutex<LoopState>,
-
-    pub(crate) runtime: Mutex<Option<TurnRuntime>>,
-
-    pub(crate) effects_tx: mpsc::UnboundedSender<DriverMsg>,
-
-    pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
-
     pub(crate) last_occupancy: Mutex<Option<qaqh_types::ContextUsage>>,
-
-    last_activity_ms: AtomicU64,
-
-    pub(crate) draining: AtomicBool,
 
     pub(crate) activity_out: RwLock<Option<Arc<crate::session_sink::ActivityEmit>>>,
 
@@ -55,10 +39,15 @@ pub struct SessionLoop {
 
     workspace_resolver: RwLock<Option<WorkspaceResolver>>,
 
-    pub(crate) permissions: Mutex<HashMap<String, tokio::sync::oneshot::Sender<PermissionAnswer>>>,
-    pub(crate) asks: Mutex<HashMap<String, tokio::sync::oneshot::Sender<AskReply>>>,
+    pub(crate) broker: crate::interaction_broker::InteractionBroker,
 
-    pub(crate) pending_interactions: Mutex<Vec<qaqh_core_vocab::InteractionId>>,
+    handoff_claim: Mutex<Option<TurnId>>,
+
+    pub(crate) suspended_batch: Mutex<Option<crate::tool_batch::SuspendedBatch>>,
+
+    pub(crate) suspend_answer: Arc<Mutex<Option<(qaqh_core_vocab::InteractionId, crate::interaction_ctrl::ResumeAnswer)>>>,
+
+    successor_hook: RwLock<Option<crate::handoff::SuccessorHook>>,
 }
 
 impl SessionLoop {
@@ -69,36 +58,30 @@ impl SessionLoop {
         spec: ProviderRequestSpec,
         cwd: PathBuf,
     ) -> Arc<Self> {
-        let (effects_tx, effects_rx) = mpsc::unbounded_channel();
+        let (engine, effects_rx) = TurnEngine::new(session_id.into());
         let lifecycle = owner.lifecycle();
         let loop_ = Arc::new(Self {
-            session_id: session_id.into(),
+            engine,
+            runtime: Mutex::new(None),
             owner,
             port,
             lifecycle,
             spec: RwLock::new(spec),
             cwd: RwLock::new(cwd),
-            sm: Mutex::new(LoopState::new()),
-            runtime: Mutex::new(None),
             last_occupancy: Mutex::new(None),
-            effects_tx,
-            driver: Mutex::new(None),
-            last_activity_ms: AtomicU64::new(unix_now_ms().max(0) as u64),
-            draining: AtomicBool::new(false),
             activity_out: RwLock::new(None),
             terminal_port: RwLock::new(None),
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
-            permissions: Mutex::new(HashMap::new()),
-            asks: Mutex::new(HashMap::new()),
-            pending_interactions: Mutex::new(Vec::new()),
+            broker: crate::interaction_broker::InteractionBroker::default(),
+            handoff_claim: Mutex::new(None),
+            suspended_batch: Mutex::new(None),
+            suspend_answer: Arc::new(Mutex::new(None)),
+            successor_hook: RwLock::new(None),
         });
 
-        let weak = Arc::downgrade(&loop_);
-        let driver = spawn_task(async move {
-            run_driver(weak, effects_rx).await;
-        });
-        *loop_.driver.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(driver);
+        let ports: Arc<dyn crate::turn_engine::TurnEnginePorts> = loop_.clone();
+        loop_.engine.spawn_driver(ports, effects_rx);
         loop_
     }
 
@@ -132,7 +115,7 @@ impl SessionLoop {
     }
 
     pub fn session_id(&self) -> &str {
-        &self.session_id
+        &self.engine.session_id
     }
 
     pub fn set_terminal_port(&self, port: TurnTerminalPort) {
@@ -176,7 +159,7 @@ impl SessionLoop {
         let Some(resolver) = read_clone(&self.workspace_resolver) else {
             return current;
         };
-        let Some(resolved) = resolver(&self.session_id) else {
+        let Some(resolved) = resolver(&self.engine.session_id) else {
             return current;
         };
         if resolved == current {
@@ -189,56 +172,34 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = resolved.clone();
         log::info!(
             "[loop] {} workspace re-resolved to {} at turn boundary",
-            self.session_id,
+            self.engine.session_id,
             resolved.display()
         );
         resolved
     }
 
     pub fn active_turn(&self) -> Option<String> {
-        self.sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_turn
-            .as_ref()
-            .map(|active| active.turn_id.as_str().to_string())
+        self.engine.active_turn_name()
     }
 
     pub fn activity_state(&self) -> ActivityState {
-        if self.sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_turn
-            .is_some()
-        {
-            ActivityState::Running
-        } else {
-            ActivityState::Idle
-        }
+        self.engine.activity_state()
     }
 
     pub fn waiting_user(&self) -> bool {
-        !self.permissions.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
-            || !self.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+        self.broker.waiting_user(&self.engine.session_id)
     }
 
     pub fn turn_inflight(&self) -> bool {
-        self.active_turn().is_some() || self.draining.load(Ordering::Acquire)
+        self.active_turn().is_some() || self.engine.draining.load(Ordering::Acquire)
     }
 
     pub fn idle_secs(&self) -> u64 {
-        let last = self.last_activity_ms.load(Ordering::Acquire) as i64;
-        let delta = unix_now_ms() - last;
-        u64::try_from(delta).unwrap_or(0) / 1000
+        self.engine.idle_secs()
     }
 
     pub fn pending_inputs(&self) -> usize {
-        let queue = self
-            .sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .queued_inputs
-            .len();
+        let queue = self.engine.queued_inputs();
         let steers = self
             .runtime
             .lock()
@@ -249,30 +210,14 @@ impl SessionLoop {
     }
 
     pub fn abandon(&self) {
-        let effects = {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.draining.store(false, Ordering::Release);
-            loop_sm_step(&mut sm, LoopInput::Abandon)
-        };
+        let _ = self.engine.step(LoopInput::Abandon);
+        self.engine.draining.store(false, Ordering::Release);
 
         if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
         }
-        self.permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        self.asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        self.pending_interactions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        self.last_activity_ms
-            .store(unix_now_ms().max(0) as u64, Ordering::Release);
-        let _ = effects;
+        self.broker.clear_session(&self.engine.session_id);
+        self.engine.touch_activity();
     }
 
     pub fn send_input(self: &Arc<Self>, input: SessionTurnInput) -> Result<(), LoopError> {
@@ -281,20 +226,16 @@ impl SessionLoop {
             qaqh_ringing_v3::InputPurpose::Steer | qaqh_ringing_v3::InputPurpose::Interject
         );
         let config = self.turn_config();
-        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if sm.is_closed() {
-            return Err(LoopError::Closed);
-        }
         let queued = queued_turn_input_from(&input, config);
-        if sm.active_turn.is_some() {
+        let active_turn = {
+            let sm = self.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if sm.is_closed() {
+                return Err(LoopError::Closed);
+            }
+            sm.active_turn.as_ref().map(|active| active.turn_id.clone())
+        };
+        if let Some(turn_id) = active_turn {
             if merges_into_round {
-                let turn_id = sm
-                    .active_turn
-                    .as_ref()
-                    .map(|active| active.turn_id.clone())
-                    .expect("active turn checked above");
-                drop(sm);
-
                 let block = owner_input_block(&turn_id, &queued);
                 self.owner.queue_block(block)?;
                 let mut runtime =
@@ -307,13 +248,16 @@ impl SessionLoop {
                 }
                 return Ok(());
             }
-            sm.queued_inputs.push_back(queued);
+            self.engine
+                .sm
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .queued_inputs
+                .push_back(queued);
             return Ok(());
         }
 
-        let effects = loop_sm_step(&mut sm, LoopInput::SendInput(queued));
-        drop(sm);
-
+        let effects = self.engine.step(LoopInput::SendInput(queued));
         if effects.is_empty() {
             return Ok(());
         }
@@ -322,20 +266,16 @@ impl SessionLoop {
         } else {
             None
         };
-        let runtime = TurnRuntime::new(trigger);
+        let runtime = crate::turn_runtime::TurnRuntime::new(trigger);
         *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
-        self.last_activity_ms
-            .store(unix_now_ms().max(0) as u64, Ordering::Release);
-        let _ = self
-            .effects_tx
-            .send(DriverMsg::Effects(effects))
-            .map_err(|_| LoopError::Closed);
+        self.engine.touch_activity();
+        self.engine.send_effects(effects).map_err(|_| LoopError::Closed)?;
         Ok(())
     }
 
     pub fn cancel_turn(&self, turn_id: Option<&str>) -> bool {
-        let effects = {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let sm = self.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let Some(active) = sm.active_turn.as_ref() else {
                 return false;
             };
@@ -344,11 +284,11 @@ impl SessionLoop {
             {
                 return false;
             }
-            let input_turn_id = turn_id.map(|text| {
-                TurnId::new(text.to_string()).expect("caller-supplied turn id is loop-generated")
-            });
-            loop_sm_step(&mut sm, LoopInput::CancelTurn { turn_id: input_turn_id })
-        };
+        }
+        let input_turn_id = turn_id.map(|text| {
+            TurnId::new(text.to_string()).expect("caller-supplied turn id is loop-generated")
+        });
+        let effects = self.engine.step(LoopInput::CancelTurn { turn_id: input_turn_id });
 
         if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
@@ -366,17 +306,14 @@ impl SessionLoop {
                 other => deferred.push(other),
             }
         }
-        let _ = self.effects_tx.send(DriverMsg::Effects(deferred));
+        let _ = self.engine.effects_tx.send(DriverMsg::Effects(deferred));
         true
     }
 
     pub async fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
-
         self.owner.truncate_from_turn(turn_id).await?;
-        self.sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reset_history_marks();
+        self.engine.reset_history_marks();
+        *self.handoff_claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
         *self
             .last_occupancy
@@ -386,12 +323,8 @@ impl SessionLoop {
     }
 
     pub fn respond_permission(&self, call_id: &str, answer: PermissionAnswer) -> bool {
-        let sender = self
-            .permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(call_id);
-        sender
+        self.broker
+            .take_permission(&self.engine.session_id, call_id)
             .map(|sender| sender.send(answer).is_ok())
             .unwrap_or(false)
     }
@@ -401,24 +334,45 @@ impl SessionLoop {
         interaction_id: &str,
         answers: Vec<(String, Vec<String>)>,
     ) -> bool {
-        let sender = self
-            .asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(interaction_id);
-        sender
+        self.broker
+            .take_ask(&self.engine.session_id, interaction_id)
             .map(|sender| sender.send(AskReply::Answers(answers)).is_ok())
             .unwrap_or(false)
     }
 
     pub fn dismiss_ask(&self, interaction_id: &str) {
-        if let Some(sender) = self
-            .asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(interaction_id)
-        {
+        if let Some(sender) = self.broker.take_ask(&self.engine.session_id, interaction_id) {
             let _ = sender.send(AskReply::Dismissed);
+        }
+    }
+
+    pub(crate) fn claim_handoff(&self, turn_id: &TurnId) -> bool {
+        let mut claim = self.handoff_claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if claim.as_ref() == Some(turn_id) {
+            return false;
+        }
+        *claim = Some(turn_id.clone());
+        true
+    }
+
+    pub(crate) fn release_handoff(&self, turn_id: &TurnId) {
+        let mut claim = self.handoff_claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if claim.as_ref() == Some(turn_id) {
+            *claim = None;
+        }
+    }
+
+    pub fn set_successor_hook(&self, hook: crate::handoff::SuccessorHook) {
+        *self
+            .successor_hook
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
+    }
+
+    pub(crate) fn emit_successor(&self, metadata: crate::handoff::SuccessorMetadata) {
+        let hook = read_clone(&self.successor_hook);
+        if let Some(hook) = hook {
+            hook(metadata);
         }
     }
 
@@ -458,7 +412,6 @@ impl SessionLoop {
     }
 
     pub async fn shutdown(self: Arc<Self>) {
-
         if let Some(hooks) = self.hooks_ref() {
             let cwd = self.current_cwd().to_string_lossy().to_string();
             hooks
@@ -477,21 +430,13 @@ impl SessionLoop {
                 .await;
         }
         self.abandon();
-        let _ = self.effects_tx.send(DriverMsg::Shutdown);
-        let driver = self
-            .driver
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(driver) = driver {
-            let _ = driver.await;
-        }
+        self.engine.shutdown().await;
     }
 
     #[cfg(test)]
     pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_types::Message>, LoopError> {
         let snapshot = self.owner.snapshot().await?;
-        Ok(crate::session_input::assemble_messages(&self.session_id, &snapshot))
+        Ok(crate::context_manager::assemble_messages(&self.engine.session_id, &snapshot))
     }
 
     pub(crate) fn turn_config(&self) -> TurnConfig {
@@ -499,7 +444,6 @@ impl SessionLoop {
         TurnConfig {
             context_window: spec.context_window,
             auto_compact_threshold: spec.auto_compact_threshold,
-            max_turn_retries: MAX_TURN_RETRIES,
         }
     }
 
@@ -517,30 +461,9 @@ impl SessionLoop {
             .clone()
     }
 
-    pub(crate) fn touch_activity(&self) {
-        self.last_activity_ms
-            .store(unix_now_ms().max(0) as u64, Ordering::Release);
-    }
-
-    pub(crate) fn pop_queued_input(&self) -> Option<QueuedTurnInput> {
-        self.sm
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .queued_inputs
-            .pop_front()
-    }
-
     #[cfg(test)]
     pub(crate) fn test_pending_slot_counts(&self) -> (usize, usize, usize) {
         crate::interaction_ctrl::pending_slot_counts(self)
     }
 
-    pub(crate) fn step_sm(&self, input: LoopInput) -> Vec<LoopEffect> {
-        let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        loop_sm_step(&mut sm, input)
-    }
-}
-
-pub(crate) fn loop_sm_step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
-    crate::loop_sm::step(state, input)
 }

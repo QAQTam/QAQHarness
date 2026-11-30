@@ -82,56 +82,8 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
     )
     .await
     .expect("real backend");
-    assert!(
-        backend
-            .projectors
-            .tasks
-            .lock()
-            .expect("projector registry")
-            .is_empty(),
-        "dormant persisted sessions must not start projector actors"
-    );
 
     let persisted_id = SessionId::new(session_id).expect("valid session id");
-    backend
-        .ensure_projector_ready(&persisted_id)
-        .await
-        .expect("initial projector readiness");
-    {
-        let mut tasks = backend.projectors.tasks.lock().expect("projector registry");
-        tasks
-            .get_mut(&persisted_id)
-            .expect("running projector")
-            .0
-            .abort();
-    }
-    for _ in 0..10 {
-        let finished = backend
-            .projectors
-            .tasks
-            .lock()
-            .expect("projector registry")
-            .get(&persisted_id)
-            .is_some_and(|(task, _)| task.is_finished());
-        if finished {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    backend
-        .ensure_projector_ready(&persisted_id)
-        .await
-        .expect("failed projector must be replaced");
-    assert_eq!(
-        backend
-            .projectors
-            .tasks
-            .lock()
-            .expect("projector registry")
-            .len(),
-        1
-    );
-
     let runtime = backend
         .state
         .session(&persisted_id)
@@ -205,16 +157,6 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
         }))
         .await
         .expect("attach real session");
-    assert_eq!(
-        backend
-            .projectors
-            .tasks
-            .lock()
-            .expect("projector registry")
-            .len(),
-        1,
-        "attaching a dormant session must start exactly one projector"
-    );
     let attached_session_id = SessionId::new(session_id).expect("valid session id");
     let mut events = client
         .attach_session(&attached_session_id, 0)
@@ -263,15 +205,6 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
     )
     .await
     .expect("restarted real backend");
-    assert!(
-        restarted_backend
-            .projectors
-            .tasks
-            .lock()
-            .expect("projector registry")
-            .is_empty(),
-        "daemon restart must leave dormant sessions unloaded"
-    );
     let mut restarted_listener = bind_local_ipc(&socket).await.expect("rebind UDS");
     let restarted_server_backend = restarted_backend.clone();
     let restarted_server = tokio::spawn(async move {

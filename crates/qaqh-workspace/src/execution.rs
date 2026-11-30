@@ -41,7 +41,7 @@ pub async fn execute_with_context(
     let started = Instant::now();
 
     if ctx.session_id.is_empty() {
-        return failure(name, crate::ToolError::RuntimeNotInitialized);
+        return failure(name, crate::WorkspaceToolError::RuntimeNotInitialized);
     }
     let call_id = if tool_call_id.is_empty() {
         format!(
@@ -58,7 +58,7 @@ pub async fn execute_with_context(
     let args: serde_json::Value = match serde_json::from_str(args) {
         Ok(args) => args,
         Err(error) => {
-            let error = crate::ToolError::InvalidArgs {
+            let error = crate::WorkspaceToolError::InvalidArgs {
                 message: error.to_string(),
             };
             let audit_invocation = ToolInvocation {
@@ -145,16 +145,16 @@ pub async fn execute_with_context(
                     .unwrap_or_else(|| {
                         failure(
                             &resolved_name,
-                            crate::ToolError::UnknownTool {
+                            crate::WorkspaceToolError::UnknownTool {
                                 name: resolved_name.clone(),
                             },
                         )
                     });
             }
-            failure(&resolved_name, crate::ToolError::RuntimeNotInitialized)
+            failure(&resolved_name, crate::WorkspaceToolError::RuntimeNotInitialized)
         }
         Admission::ApprovalRequired(challenge) => {
-            let error = crate::ToolError::PermissionDenied {
+            let error = crate::WorkspaceToolError::PermissionDenied {
                 reason: challenge.reason().to_string(),
             };
             audit_rejected(
@@ -169,7 +169,7 @@ pub async fn execute_with_context(
             failure(&resolved_name, error)
         }
         Admission::Denied(reason) => {
-            let error = crate::ToolError::PermissionDenied {
+            let error = crate::WorkspaceToolError::PermissionDenied {
                 reason: reason.clone(),
             };
             audit_rejected(
@@ -232,7 +232,7 @@ fn audit_rejected(
     }
 }
 
-fn failure(_name: &str, error: crate::ToolError) -> ToolExecResult {
+fn failure(_name: &str, error: crate::WorkspaceToolError) -> ToolExecResult {
     ToolExecResult {
         content: error.to_string(),
         success: false,
@@ -442,7 +442,7 @@ pub async fn dispatch_authorized_v2_with_causal(
         if crate::audit::is_quarantined() {
             return Some(failure(
                 &name,
-                crate::ToolError::AuditQuarantined {
+                crate::WorkspaceToolError::AuditQuarantined {
                     message: "audit store is quarantined; high-risk tool dispatch is blocked"
                         .into(),
                 },
@@ -478,7 +478,7 @@ pub async fn dispatch_authorized_v2_with_causal(
             log::error!("audit: intent barrier failed for {name}: {error}");
             return Some(failure(
                 &name,
-                crate::ToolError::AuditUnavailable {
+                crate::WorkspaceToolError::AuditUnavailable {
                     message: format!("audit intent barrier failed: {error}"),
                 },
             ));
@@ -631,7 +631,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                     }
                     return Some(failure(
                         &name,
-                        crate::ToolError::AuditQuarantined { message: reason },
+                        crate::WorkspaceToolError::AuditQuarantined { message: reason },
                     ));
                 }
             }
@@ -697,7 +697,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                     }
                     return Some(failure(
                         &name,
-                        crate::ToolError::AuditQuarantined { message: reason },
+                        crate::WorkspaceToolError::AuditQuarantined { message: reason },
                     ));
                 }
             }

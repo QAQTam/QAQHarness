@@ -1,6 +1,6 @@
 # ADR-0056: `v4.13` 拆二道泵、清生产轮询、多胞胎 DTO 归一与 Loop 树干剥权（`turn_engine/`）
 
-状态: `已采纳（未实施 · 排期 v4.13 P7-0..P7-4）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[ADR-0054](0054-v4-12-async-service-and-v2-ghost-demolition.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §五 · **决策人：仓库所有者**
+状态: `已采纳并实施（v4.13 P7-0..P7-4）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[ADR-0054](0054-v4-12-async-service-and-v2-ghost-demolition.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §五 · **决策人：仓库所有者**
 
 > 一句话：在 `v4.12` 纯异步服务化 + 注释清剿基线（`main @ 14ec6404`）上，通过 `P7-0`–`P7-4` 五个受控切片完成**第二刀历史包袱卸载**：① 物理删除 `v3_bridge/projector.rs` 二道泵与 250ms SQLite 轮询，建立 `SessionOwner → V3Stream` 事件单总线；② 清剿生产路径的 `std::thread::sleep` 轮询与 `server.rs` 3s 僵尸回执巡检，对 OS 必然轮询建立机器可验的 `// ALLOW-POLL:` 登记豁免；③ 收敛全仓残存 7 组多胞胎 DTO 为单源定义并物理删除 0 生产调用者的 `ModelToolPlan` / `native-tool-plan`；④ 将 `qaqh-agent-runtime` 9,018 行生产代码中的纯 Loop 调度树干隔离锁死进 `turn_engine/`（`<= 1,500` 生产行、单文件 `< 450` 行、核心结构体 `<= 8` 字段、零具体工具名），同时为 `27.0.0-alpha.1`（ADR-0053）预留 `InteractionBroker`（任意 `SessionId` 对称）与 `HandoffSuccessorHook` 接缝。
 
@@ -21,7 +21,7 @@
      - `crates/qaqh-runtime/src/shell/mod.rs:453`（`SHELL_EXIT_POLL = 100ms`）；
      - `crates/qaqh-runtime/src/registry/mod.rs:156`（`PROBE_POLL = 10ms`）；
      - `crates/qaqh-dsaccount/src/manager.rs:447`（后台撤销重试 `sleep`）；
-     - `crates/qaqh-process-tools/`（14 处 OS/PTY/Pipe/资源护栏等待）与 `crates/sbx-cli/src/win.rs:833`（Win32 等待）——需逐一复核，能改事件驱动则改，确属 OS 级必然轮询的须显式登记 `// ALLOW-POLL: <原因>`。
+      - `crates/qaqh-process-tools/`（盘点 14 处 OS/PTY/Pipe/资源护栏等待；P7-1 实施后实登记 **16** 处，见 §五.1）与 `crates/sbx-cli/src/win.rs:833`（Win32 等待）——需逐一复核，能改事件驱动则改，确属 OS 级必然轮询的须显式登记 `// ALLOW-POLL: <原因>`。
 3. **残存 7 组多胞胎 DTO 与 0 生产调用者的 `ModelToolPlan`**：
    - **实码订正**：`TodoItemView`（v4.11 D1-1）、`GoalStatus` / `PermissionGrantScope`（v4.12 P6-2）、`ExecSessionState`（v4.10）已达 `count == 1`；
    - **真实残存重复（7 组）**：
@@ -98,8 +98,47 @@
 
 所有切片规格统一落于 `docs/v4.12-4.15/specs/v4.13/`，严格遵循 `handoff` 一会话一切片协议（统一在平级 worktree `../qaqh-wt-v4.13` / 分支 `refactor/v4.13-single-bus-dedup-and-turn-trunk` 施工）：
 
-- [ ] `P7-0`：[P7-0-single-event-bus-and-demolish-projector.spec.md](../v4.12-4.15/specs/v4.13/P7-0-single-event-bus-and-demolish-projector.spec.md)
-- [ ] `P7-1`：[P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md](../v4.12-4.15/specs/v4.13/P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md)
-- [ ] `P7-2`：[P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md](../v4.12-4.15/specs/v4.13/P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md)
-- [ ] `P7-3`：[P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md](../v4.12-4.15/specs/v4.13/P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md)
-- [ ] `P7-4`：[P7-4-v4130-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.13/P7-4-v4130-seal-and-reviewer-gate.spec.md)
+- [x] `P7-0`：`2bcc4229` — [P7-0-single-event-bus-and-demolish-projector.spec.md](../v4.12-4.15/specs/v4.13/P7-0-single-event-bus-and-demolish-projector.spec.md)
+- [x] `P7-1`：`4e7686a0` — [P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md](../v4.12-4.15/specs/v4.13/P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md)
+- [x] `P7-2`：`95fd02d9` — [P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md](../v4.12-4.15/specs/v4.13/P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md)
+- [x] `P7-3`：`3b1c19d8` → `f2631ae5`（S1a/S1b/S2/S3/S4/S5/S6 七提交）+ 审查修正 `14efd91e` / `3ba6c4be` / `20105171`（①②③，见 §五.2） — [P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md](../v4.12-4.15/specs/v4.13/P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md)
+- [x] `P7-4`：`e1fffc3a`（版本 `4.13.0` 封板 + 台账/ADR 回写）+ `7316d95c`（`protocol_rev` 3→4）+ 台账订正提交 — [P7-4-v4130-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.13/P7-4-v4130-seal-and-reviewer-gate.spec.md)
+
+### 五.1 实测数据回写（2026-11-30）
+
+| 项 | 实测值 |
+|---|---|
+| `turn_engine/` 非测试生产行 | **941**（审查修正①②③后终值：`driver.rs` 96 / `effect.rs` 20 / `engine.rs` 152 / `input.rs` 54 / `mod.rs` 8 / `ports.rs` 52 / `reducer.rs` 374 / `state.rs` 185；封板时点 1,070），红线 `<= 1,500` |
+| 单文件上限 | 最大 `reducer.rs` 374 行，红线 `< 450` |
+| `TurnEngine` 字段数 | **6**（`session_id`/`sm`/`effects_tx`/`driver`/`draining`/`last_activity_ms`；`runtime` 于修正①迁出为 `SessionLoop` 外观持有的 `turn_runtime.rs`），红线 `<= 8` |
+| `LoopEffect` 变体数 | **9**（含修正③新增 `RequestInteraction`），红线 `<= 9` |
+| 树干业务词 | `"handoff"`/`"set_title"`/`"session_title"`/`"ask"`/`"ask_user"`/`"<widget-state>"`/`MAX_TURN_RETRIES` 命中 **0** |
+| `is_control_plane_tool` 全仓命中 | **0**（能力位改由 `control_plane.rs` 唯一声明表 + `ControlPlaneCapabilities` 承载） |
+| `qaqh-agent-runtime` 单测 | **120 绿**（原 103 未弱化 + P7-3 新增 12：能力位 2 / InteractionBroker 3 / RetryLayer 5 / 后继钩子 1 / 429 端到端重试 1；+ main WIP 合并带入 2：OpenRouter routing / Qwen 签名跨回合；+ 修正②压力策略 1；+ 修正③树干反证 2） |
+| `qaqh-tool-core` 单测 | **61 绿**（新增 `v2::turn` 2） |
+| `qaqh-daemon --bin qaqh-daemon` | **72 绿**（`--test-threads=1`） |
+| 红→绿反证 | `RetryLayer` 预算置 `0` 时端到端 429 重发测试必红（仅 1 次请求），预算 `1` 转绿 |
+| `ALLOW-POLL` 登记 | **20 处**（订正：原写 22 有误；机器实测 `rg ALLOW-POLL crates/`（除 ffi/harmony）= 20 且全部位于生产段：`qaqh-process-tools` **16**（pipe 2 / pty_exec 1 / sbx_bypass 1 / exec_session/manager 8 / resource_guard 1 / process_registry 3）/ `sbx-cli/win.rs` 1 / runtime registry+shell 2 / `dsaccount` 退避 1） |
+| `protocol_rev` / `PROTOCOL_FINGERPRINT` | **`4`**（`P7-2` 递增 `2→3`；main WIP 合并引入 `ModelSelectionOptions.provider_routing` 线缆布局变更后于 `7316d95c` 递增 `3→4`）。指纹真值（sha256 hex，build.rs 机器生成）：rev 3 封板源 `53472e3d529baf321b922adee076d2fcaae131106dad8aae9cd4614488112c49`（`git archive e1fffc3a` 提取后跑同一 build.rs 复核）→ rev 4 `2c6efa064cdf9dc81954ca269c0a9c6885461e3c3080c1889c6b40322284fc61`（构建产物 `contract.rs` 实测）。**订正**：原写「构建期生成指纹未在本切片改动」不准确——P7-2 删残壳即已重算指纹（`345f5823…` → `53472e3d…`），WIP 合并再变（`5247e3b5…` 中间态，未登记版本位，随即由 rev 4 收口） |
+| 未验范围 | Windows 实机运行未验（`x86_64-pc-windows-msvc` 交叉 `cargo check` 因宿主缺 MSVC C 工具链无法完成 `aws-lc-sys`）；跨平台 GUI/真机行为未验；`guard_02_iroh` 空载复跑未执行（宿主常驻用户实时桌面，见 §五.3 负载抖动留痕） |
+
+### 五.2 审查修正与 main 前进合并补记（2026-11-30）
+
+封板后强模型审查发现三处冻结规格偏差，按宪法 #1/#12 以红→绿反证修正（不弱化任何旧断言）：
+
+1. **修正①（`14efd91e`）重试完全上提**：树干删除 `retry_budget` / `max_turn_retries` / `ProviderFailed.retryable`；重试循环收进 `loop_provider.rs` 适配器（`arm_retry` 助手：退避/通知/续写种子/预算扣减）；`TurnRuntime` 迁出树干至独立 `turn_runtime.rs`（`retries_left` 由 `RetryLayer::default().budget()` 初始化），`SessionLoop` 外观持有。
+2. **修正②（`3ba6c4be`）handoff/压力语义出树干**：新增 `ContextPressure{Normal,Fold,Exhausted{code,message}}`，策略收口 `context_manager::context_pressure`（含 `MISSING_HANDOFF_CODE` 与 handoff 文案）；reducer 删 `pressure()`/`Pressure`，`FoldingForHandoff`→`FoldingContext`；`handed_off_turn`/claim/release 迁 `SessionLoop`；`TurnStarted`/`ToolBatchSettled` 携带 pressure。
+3. **修正③（`20105171`）`PauseForInteraction` 真接线**：树干新增 `AwaitingInteraction` 相位 + `RequestInteraction` Effect（无身份 fail-closed `interaction_pause_invalid`）；`interaction_ctrl` 重写为 raise/finish 两段式；`SuspendedBatch` 续接 + `spawn_suspend_waiter` 喂 `InteractionAnswered`；`host_finish_turn` 在挂起期终态时先按未应答收口交互（`complete_interaction` + `settle_cancelled`）并清扫剩余批次再清槽（修复挂起期取消残留 pending interaction 的病灶，2 个旧取消测试红→绿）。新增树干反证 2：pause 入相位发 `RequestInteraction`、无身份 fail-closed。
+
+**main 前进合并（`a0bdf6b5`）**：main 前进 `84430361`（ADR-0057 v4.13.1 docs）+ `cf853877`（所有者授权代理提交的 OpenRouter/Qwen 特殊适配 WIP）。5 冲突按「更优长期架构为唯一准绳」解决：WIP 的 opaque items 装配移植入 `context_manager::assemble_messages_with_opaque` 与 `turn_host`（`load_opaque_items` + `pending_opaque` 提取），WIP 对 `loop_driver.rs` 的改动随该文件物理删除而移植，`responses_sdk` 保留 HEAD 的 plan 死函数删除。**WIP 给 `ModelSelectionOptions` 新增 `provider_routing` 字段属线缆形状变更，`protocol_rev` 3→4（`7316d95c`），`../qaqh-gpui` 须同窗刷新。**
+
+### 五.3 P7-4 复跑留痕与负载抖动豁免（2026-11-30，所有者批准）
+
+修正①②③ + rev 4 + 台账订正后复跑 P7-4 终极闸（spec §2 逐项）：
+
+- **全绿项**：gate#1 物理删除断言；gate#2 11 DTO `count == 1`；gate#3 禁词/树干业务词 0；gate#4 v3-ci 源码红线 + 依赖树（core-vocab/ringing-v3/v3-transport 无 `serde_json`/`iroh`，daemon 无 `iroh`）；gate#5 生产未登记 `thread::sleep` = 0、`turn_engine` **941** 行（单文件最大 374 < 450）、上帝文件零增长、新文件 < 600；gate#6a 无新增 `#[ignore]`/`#[allow(dead_code)]`、`RUSTFLAGS="-D warnings" check --locked -j2 --workspace --lib --bins` **0 告警**、`--all-targets` 0 error；gate#6b 12 crate 套件全绿（agent-runtime **120**、gate 126+45+2、tool-core 61+12、session 32、core-vocab 25、ringing-v3 19、workspace 118、runtime 51+29 等）+ `shell_lock_tests` 1/1 + `cross_root_isolation` 1/1；gate#7 版本位 `4.13.0` + 主仓干净。
+- **唯一红项（负载抖动豁免）**：`qaqh-daemon --bin qaqh-daemon` **71/72**，唯一失败 `v3_server::invariants::guard_02_backpressure_isolation_with_quantified_latency_iroh`——PTY 回显 P99 红线 16.6ms，6 次连红（5 组捕获数值 **17.976 / 19.704 / 17.893 / 19.786 / 19.893ms**，另 1 次隔离复跑数值未捕获），p50 7.4–8.3ms；同测试 `local_ipc`（P99 10.644ms）与 `yamux`（P99 5.292ms）变体全绿。
+- **零触碰机器证据**：`git diff main..HEAD -- crates/qaqh-daemon/src/v3_server crates/qaqh-pty crates/qaqh-v3-transport crates/qaqh-runtime/src/shell` 仅 3 处非功能改动（`mod bus` 可见性、`compact` 加 `#[cfg(test)]`、`shell/mod.rs` ALLOW-POLL 注释），传输/PTY 数据路径零功能 diff。
+- **负载源**：宿主常驻用户实时桌面（`msedge` 多进程 ~190% CPU、`qaqh-gpui` 47%、`kwin_wayland` 19%，load ~5.5/8 核），无法获得空载窗口；与 `V4_11_ACCEPTANCE_LOG` §M-08（重载 20.97ms 红 → 空载 13.01ms 绿）及本蓝图 §九 `P6-1`/`P6-2`/`P6-3` 登记的「同一宿主机常驻负载抖动」完全同型。
+- **所有者裁决（2026-11-30）**：按 M-08/P6-1 先例如实登记留痕后 `--no-ff` 合入 `main`；空载复跑该守卫列为后续抽验项（不弱化 16.6ms 红线本身）。
+- **诚实留痕（一次性未复现抖动）**：修正③后首轮 agent-runtime 复跑曾出现 1 次 119/1（失败名未及捕获），随后 **8 轮连续 120 全绿**未复现；同窗口宿主重载，按负载抖动留痕，不改动任何断言。
