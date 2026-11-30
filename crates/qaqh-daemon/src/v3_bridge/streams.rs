@@ -3,13 +3,15 @@ use std::sync::Arc;
 use bytes::Bytes;
 use qaqh_core_vocab::SessionId;
 use qaqh_ringing_v3::{
-    BlobTransferRole, DeliveryClass, FrameMeta, ShellOutputFrame, StreamAttach, StreamKind,
+    BlobTransferRole, DeliveryClass, FrameMeta, ResyncReason, SessionEvent, SessionEventFrame,
+    ShellOutputFrame, StreamAttach, StreamKind,
 };
 use qaqh_v3_transport::write_frame;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 
 use super::{RealBackend, blob, shell};
+use crate::v3_server::bus::DeltaCoalescer;
 use crate::v3_server::facade::StreamFacade;
 use crate::v3_server::identity::ConnectionIdentity;
 use crate::v3_server::now_ms;
@@ -18,6 +20,66 @@ const MAX_CLIENT_UPLOAD_BLOB_BYTES: u64 = 64 * 1024 * 1024;
 
 async fn wait_true(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&flag| flag).await;
+}
+
+async fn write_cursor_gap<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    kind: StreamKind,
+    attach_seq: u64,
+    epoch: u64,
+    session_id: SessionId,
+) {
+    let attach = StreamAttach {
+        stream: kind,
+        seq: attach_seq,
+        timeline_epoch: epoch,
+    };
+    if write_frame(stream, &attach).await.is_err() {
+        return;
+    }
+    let frame = SessionEventFrame {
+        meta: FrameMeta {
+            seq: attach_seq,
+            server_ts_ms: now_ms(),
+            delivery: DeliveryClass::Reliable,
+        },
+        event: SessionEvent::ResyncRequired {
+            session_id,
+            reason: ResyncReason::CursorGap,
+            timeline_epoch: epoch,
+        },
+    };
+    let _ = write_frame(stream, &frame).await;
+}
+
+async fn write_frames<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    frames: Vec<Arc<SessionEventFrame>>,
+) -> bool {
+    for frame in frames {
+        if write_frame(stream, frame.as_ref()).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+fn accept_frame(
+    last_seq: &mut Option<u64>,
+    frame: SessionEventFrame,
+) -> Result<Option<Arc<SessionEventFrame>>, ()> {
+    let frame = Arc::new(frame);
+    if last_seq.is_some_and(|seq| frame.meta.seq <= seq) {
+        return Ok(None);
+    }
+    let expected = last_seq
+        .map_or(Some(0), |seq| seq.checked_add(1))
+        .ok_or(())?;
+    if frame.meta.seq != expected {
+        return Err(());
+    }
+    *last_seq = Some(frame.meta.seq);
+    Ok(Some(frame))
 }
 
 impl StreamFacade for RealBackend {
@@ -39,19 +101,118 @@ impl StreamFacade for RealBackend {
             log::warn!("v3_session_events: 设备越权访问会话 `{session_id}`");
             return;
         }
-        if let Err(error) = self.ensure_projector_ready(&session_id).await {
-            log::error!("v3_session_events: 会话 `{session_id}` projector 启动失败: {error:?}");
+        let owner = self.service.owners().get_or_create(session_id.as_str());
+        let make_kind = || StreamKind::SessionEvents {
+            session_id: session_id.clone(),
+            since_seq,
+        };
+        let epoch = session.epoch();
+        let attach_seq = owner.current_seq();
+        if since_seq > attach_seq {
+            log::info!("v3_session_events: 游标 {since_seq} 超过服务端水位 {attach_seq}");
+            write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
             return;
         }
-        crate::v3_server::streams::session_events(
-            &self.state,
-            &mut stream,
-            &identity,
-            session_id,
-            since_seq,
-            &mut cancel,
-        )
-        .await;
+        let mut last_seq = if since_seq == 0 {
+            attach_seq.checked_sub(1)
+        } else {
+            Some(since_seq)
+        };
+        let attached = owner.attach_after(last_seq);
+        if attached.replay.gap {
+            log::info!("v3_session_events: 会话 `{session_id}` 回放尾已跌出可用窗口");
+            write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+            return;
+        }
+        let attach = StreamAttach {
+            stream: make_kind(),
+            seq: attach_seq,
+            timeline_epoch: epoch,
+        };
+        if write_frame(&mut stream, &attach).await.is_err() {
+            return;
+        }
+        let mut coalescer = DeltaCoalescer::new();
+        let mut out = Vec::new();
+        for frame in attached.replay.frames {
+            match accept_frame(&mut last_seq, frame) {
+                Ok(Some(frame)) => out.extend(coalescer.push(frame)),
+                Ok(None) => {}
+                Err(()) => {
+                    write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                    return;
+                }
+            }
+        }
+        out.extend(coalescer.flush());
+        if !write_frames(&mut stream, out).await {
+            return;
+        }
+        let mut live = attached.receiver;
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = wait_true(&mut cancel) => return,
+                maybe = live.recv() => match maybe {
+                    Ok(frame) => frame,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let replay = owner.replay_after(last_seq);
+                        if replay.gap {
+                            write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                            return;
+                        }
+                        let mut out = Vec::new();
+                        for frame in replay.frames {
+                            match accept_frame(&mut last_seq, frame) {
+                                Ok(Some(frame)) => out.extend(coalescer.push(frame)),
+                                Ok(None) => {}
+                                Err(()) => {
+                                    write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                                    return;
+                                }
+                            }
+                        }
+                        out.extend(coalescer.flush());
+                        if !write_frames(&mut stream, out).await {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+            };
+            let mut batch = vec![next];
+            while let Ok(frame) = live.try_recv() {
+                batch.push(frame);
+                if batch.len() >= 64 {
+                    break;
+                }
+            }
+            let mut out = Vec::new();
+            let mut removed = false;
+            for frame in batch {
+                match accept_frame(&mut last_seq, frame) {
+                    Ok(Some(frame)) => {
+                        if matches!(frame.event, SessionEvent::SessionRemoved { .. }) {
+                            removed = true;
+                        }
+                        out.extend(coalescer.push(frame));
+                    }
+                    Ok(None) => {}
+                    Err(()) => {
+                        write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                        return;
+                    }
+                }
+            }
+            out.extend(coalescer.flush());
+            if !write_frames(&mut stream, out).await {
+                return;
+            }
+            if removed {
+                return;
+            }
+        }
     }
 
     async fn serve_shell_pty<S>(

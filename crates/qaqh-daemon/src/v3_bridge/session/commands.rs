@@ -62,7 +62,6 @@ pub(super) async fn create(
         &format!("os:{}", backend.state.identity.os_user()),
     );
     runtime.allow_device(&context.identity.device);
-    backend.ensure_projector_ready(&id).await?;
     summary(backend, &id).await.map(SessionResponse::Created)
 }
 

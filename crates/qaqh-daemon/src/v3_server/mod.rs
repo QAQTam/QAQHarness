@@ -1,6 +1,6 @@
 
 mod blob_store;
-mod bus;
+pub(crate) mod bus;
 mod connection;
 pub(crate) mod endpoint;
 pub(crate) mod error;
