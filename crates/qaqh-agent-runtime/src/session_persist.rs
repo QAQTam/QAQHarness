@@ -10,7 +10,7 @@ use qaqh_types::{ContentBlock, Message};
 
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
-use crate::session_input::tool_result_message;
+use crate::context_manager::tool_result_message;
 
 pub(crate) const RESPONSE_PERSIST_FAILED: &str = "response_persist_failed";
 

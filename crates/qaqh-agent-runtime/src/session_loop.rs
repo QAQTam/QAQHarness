@@ -394,7 +394,7 @@ impl SessionLoop {
     #[cfg(test)]
     pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_types::Message>, LoopError> {
         let snapshot = self.owner.snapshot().await?;
-        Ok(crate::session_input::assemble_messages(&self.engine.session_id, &snapshot))
+        Ok(crate::context_manager::assemble_messages(&self.engine.session_id, &snapshot))
     }
 
     pub(crate) fn turn_config(&self) -> TurnConfig {

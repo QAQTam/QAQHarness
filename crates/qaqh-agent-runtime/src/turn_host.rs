@@ -1,11 +1,12 @@
 
 use qaqh_core_vocab::{ActivityState, BlockId, ContentRef, InputId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
 use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
-use qaqh_types::Message;
 
 use crate::loop_provider::push_user_message;
 use crate::ports::{BoxFuture, SessionSink};
-use crate::session_input::{assemble_messages, fold_tool_results};
+use crate::context_manager::{
+    assemble_messages, fold_tool_results, hook_context_messages, system_prompt_message,
+};
 use crate::session_loop::SessionLoop;
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
 use crate::turn_engine::driver::drain_next;
@@ -71,32 +72,11 @@ impl SessionLoop {
         }
         let cwd = self.effective_workspace();
         let spec = self.current_spec();
-        let system = crate::session_agent::prompt::system_prompt(
-            &spec,
-            &cwd,
-            &self.session_id(),
-            &self.port.prompt_routing_entries(),
-        );
         messages.insert(
             0,
-            Message {
-                msg_id: None,
-                role: "system".into(),
-                name: None,
-                content: vec![qaqh_types::ContentBlock::Text { text: system }],
-            },
+            system_prompt_message(&spec, &cwd, &self.session_id(), &self.port.prompt_routing_entries()),
         );
-
-        for context in &hook_context {
-            messages.push(Message {
-                msg_id: None,
-                role: "user".into(),
-                name: None,
-                content: vec![qaqh_types::ContentBlock::Text {
-                    text: format!("[hooks] {context}"),
-                }],
-            });
-        }
+        messages.extend(hook_context_messages(&hook_context));
         {
             let mut runtime = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(runtime) = runtime.as_mut() {
