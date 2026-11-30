@@ -1,24 +1,3 @@
-//! SIWC / DeepSeek 账号服务面（强类型直连）。
-//!
-//! v4.12 P6-1：原账号方法分发表以
-//! `(&str, Value)` 做字符串路由，`v3_bridge` 还要先 `json!({...})` 再
-//! `serde_json::from_value` 二次解码。这里把每条方法收口成
-//! `QaqhService` 上的**强类型方法**：入参是 Rust 类型，出参是 `qaqh-siwc`
-//! / `qaqh-dsaccount` 已经定义好的服务 DTO，零字符串方法表。
-//!
-//! 语义红线（与旧 `dispatch_account` 逐行对齐，勿"顺手简化"）：
-//! - `ds_login_poll` 在 `SignedIn` 首次观测时触发
-//!   [`QaqhService::sync_dsaccount_catalog_best_effort`]（远端目录 → providers）；
-//! - `ds_models` 每次成功取回目录后触发
-//!   [`QaqhService::reconcile_dsaccount_catalog`]；
-//! - 两处副作用都**只记日志不阻断**返回值（原实现的 best-effort 口径）。
-//!
-//! `qaqh-siwc` / `qaqh-dsaccount` 的 manager 仍以 `serde_json::Value` 暴露
-//! 状态（那是它们自己的边界，不在本切片改造范围）；本模块在**边界处**一次
-//! 解码成强类型 DTO，之后一路类型化。
-
-// DTO 真源就在这两个 crate（本模块只做 `&str` → 强类型路由与边界解码）；
-// 逐字再导出，让 `v3_bridge` 只依赖一道门面而不必重复声明同样 18 个类型。
 pub use qaqh_dsaccount::service::*;
 pub use qaqh_siwc::service::*;
 use serde::de::DeserializeOwned;
@@ -28,10 +7,6 @@ use crate::error::{QaqhError, QaqhResult};
 
 use super::QaqhService;
 
-/// 已对账过的 DeepSeek 登录 attempt（进程级去重）。
-///
-/// 轮询 `dsaccount.sign_in.status` 是高频操作；只在状态首次翻到
-/// `SignedIn` 时拉一次远端目录，避免每轮都打网络。
 static RECONCILED_DS_ATTEMPT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn mark_ds_attempt_reconciled(attempt_id: Option<&str>) -> bool {
@@ -46,27 +21,21 @@ fn mark_ds_attempt_reconciled(attempt_id: Option<&str>) -> bool {
     true
 }
 
-/// manager 的 `Value` 边界 → 服务 DTO。解码失败即错误（Fail-Closed），
-/// 绝不退化成"字段缺失就置空"。
 fn account_dto<T: DeserializeOwned>(value: Value) -> QaqhResult<T> {
     serde_json::from_value(value)
         .map_err(|error| QaqhError::message(format!("invalid account DTO: {error}")))
 }
 
 impl QaqhService {
-    // ── Sign in with ChatGPT ────────────────────────────────────────────────
 
-    /// `siwc.status`。
     pub fn siwc_status(&self) -> QaqhResult<SiwcStatusResult> {
         account_dto(self.siwc()?.status())
     }
 
-    /// `siwc.profiles`。
     pub fn siwc_profiles(&self) -> QaqhResult<SiwcProfilesResult> {
         account_dto(self.siwc()?.profiles())
     }
 
-    /// `siwc.models`；`profile_id` 缺省 = 活动 profile。
     pub fn siwc_models(&self, profile_id: Option<&str>) -> QaqhResult<Vec<SiwcModel>> {
         let models = self
             .siwc()?
@@ -81,11 +50,6 @@ impl QaqhService {
             .collect())
     }
 
-    /// `siwc.sign_in.start`（浏览器授权 URL 交宿主打开）。
-    ///
-    /// 入参就是线缆上的四个字段（`qaqh_siwc::SignInOptions` 在 crate 内构造）：
-    /// `new_profile` 与 `reconsent` 的缺省折叠（`unwrap_or(false)`）是服务面
-    /// 既有口径，不随搬迁改变。
     pub fn siwc_login_start(
         &self,
         profile_id: Option<String>,
@@ -111,7 +75,6 @@ impl QaqhService {
         })
     }
 
-    /// `siwc.sign_in.status`（轮询）。
     pub fn siwc_login_poll(&self, flow_id: &str) -> QaqhResult<SiwcSignInStatusResult> {
         account_dto(
             self.siwc()?
@@ -120,14 +83,12 @@ impl QaqhService {
         )
     }
 
-    /// `siwc.sign_in.cancel`。
     pub fn siwc_login_cancel(&self, flow_id: &str) -> QaqhResult<()> {
         self.siwc()?
             .cancel_sign_in(flow_id)
             .map_err(|error| QaqhError::message(error))
     }
 
-    /// `siwc.profile.select`。
     pub fn siwc_profile_select(&self, profile_id: &str) -> QaqhResult<SiwcStatusResult> {
         account_dto(
             self.siwc()?
@@ -136,7 +97,6 @@ impl QaqhService {
         )
     }
 
-    /// `siwc.sign_out`；`profile_id` 缺省 = 活动 profile。
     pub fn siwc_logout(&self, profile_id: Option<&str>) -> QaqhResult<SiwcSignOutResult> {
         account_dto(
             self.siwc()?
@@ -145,12 +105,6 @@ impl QaqhService {
         )
     }
 
-    // ── DeepSeek 账号 ──────────────────────────────────────────────────────
-
-    /// `dsaccount.status`。
-    ///
-    /// crate 的原始状态是 snake_case；服务面历来把它归一成 camelCase DTO，
-    /// 这里逐字段搬运，键名与归一化口径都不变。
     pub fn ds_status(&self) -> QaqhResult<DsAccountStatusResult> {
         let raw = self.dsaccount()?.status();
         let field = |name: &str| raw.get(name).cloned().unwrap_or(Value::Null);
@@ -173,7 +127,6 @@ impl QaqhService {
         })
     }
 
-    /// `dsaccount.balance`。
     pub fn ds_balance(&self) -> QaqhResult<DsAccountBalanceResult> {
         let summary = self
             .dsaccount()?
@@ -204,7 +157,6 @@ impl QaqhService {
         })
     }
 
-    /// `dsaccount.bonuses`。
     pub fn ds_bonuses(&self) -> QaqhResult<Vec<DsAccountBonus>> {
         let bonuses = self
             .dsaccount()?
@@ -224,7 +176,6 @@ impl QaqhService {
             .collect())
     }
 
-    /// `dsaccount.sign_in.start`；`port` 缺省 = crate 的默认回环端口。
     pub fn ds_login_start(
         &self,
         locale: Option<&str>,
@@ -246,10 +197,6 @@ impl QaqhService {
         })
     }
 
-    /// `dsaccount.sign_in.status`（轮询）。
-    ///
-    /// 首次观测到 `SignedIn` 时补一次远端目录同步——这条副作用是旧实现的
-    /// 语义，删了前端就再也拉不到账号模型目录。
     pub async fn ds_login_poll(&self) -> QaqhResult<DsAccountSignInStatusResult> {
         let flow: DsAccountSignInStatusResult = account_dto(self.dsaccount()?.sign_in_status())?;
         if matches!(flow.state, DsAccountFlowState::SignedIn)
@@ -260,30 +207,24 @@ impl QaqhService {
         Ok(flow)
     }
 
-    /// `dsaccount.sign_in.cancel`。
     pub fn ds_login_cancel(&self, attempt_id: &str) -> QaqhResult<()> {
         self.dsaccount()?
             .sign_in_cancel(attempt_id)
             .map_err(|error| QaqhError::message(error.message()))
     }
 
-    /// `dsaccount.sign_out`。
     pub fn ds_logout(&self) -> QaqhResult<()> {
         self.dsaccount()?
             .sign_out()
             .map_err(|error| QaqhError::message(error.message()))
     }
 
-    /// `dsaccount.bonus.ack`。
     pub fn ds_bonus_ack(&self, order_id: &str) -> QaqhResult<()> {
         self.dsaccount()?
             .ack_bonus(order_id)
             .map_err(|error| QaqhError::message(error.message()))
     }
 
-    /// `dsaccount.models`；成功取回后把目录原子收敛进 `providers.toml`。
-    /// 远端 HTTP 请求 + 本地凭据读写跑在阻塞线程池，避免在 Tokio worker
-    /// 内触发 `block_in_place` / `current_thread` 饥饿。
     pub async fn ds_models(&self) -> QaqhResult<Vec<DsAccountModel>> {
         let manager = self.dsaccount()?.clone();
         let origin = manager.config().inference_origin.clone();
@@ -300,7 +241,6 @@ impl QaqhService {
         Ok(models)
     }
 
-    /// `dsaccount.verify`。
     pub fn ds_verify(&self) -> QaqhResult<DsAccountVerifyResult> {
         account_dto(self.dsaccount()?.verify())
     }
@@ -372,17 +312,13 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), handle)
     }
 
-    /// 反证：若 `ds_models` 或 `sync_dsaccount_catalog_best_effort` 直接在 Tokio
-    /// worker 上同步调用 `manager.models()`（内部 `block_in_place` / `thread::spawn().join()`），
-    /// 在 `current_thread` runtime 下会把唯一的 runtime 线程同步堵死，导致同 runtime
-    /// 上的本地服务器（及其他异步任务）永远无法被轮询而超时死锁。
     #[tokio::test(flavor = "current_thread")]
     async fn ds_models_and_sync_do_not_block_current_thread_runtime() {
         let _env_guard = crate::test_env::ENV_LOCK.lock().await;
         let tmp = tempfile::tempdir().expect("tempdir");
         let prev_data_dir = std::env::var_os("QAQH_DATA_DIR");
         let prev_home = std::env::var_os("HOME");
-        // SAFETY: 持有进程级 `ENV_LOCK`。
+
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
@@ -417,7 +353,6 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "deepseek-flash");
 
-        // 同样验证 `ds_login_poll` 触发的 `sync_dsaccount_catalog_best_effort` 不阻塞单线程 runtime。
         tokio::time::timeout(
             Duration::from_secs(3),
             service.sync_dsaccount_catalog_best_effort(),
@@ -426,7 +361,7 @@ mod tests {
         .expect("sync_dsaccount_catalog_best_effort must not starve current_thread runtime");
 
         server_task.abort();
-        // SAFETY: 仍持有进程级 `ENV_LOCK`，恢复环境变量。
+
         #[allow(unsafe_code)]
         unsafe {
             match prev_data_dir {

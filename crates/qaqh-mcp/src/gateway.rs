@@ -1,19 +1,3 @@
-//! v4.9 MCP 双 Native 网关：`mcp_list` + `mcp_call` + Server 级授权
-//! （ADR-0049 §决策五·9）。
-//!
-//! 外部 MCP Server 的完整第三方 JSON Schema **不再混挂进模型顶层工具组**；
-//! 顶层只冻结这两个干净稳定的 Native `AsyncTool`：
-//!
-//! - [`McpListTool`]：`ResourceScope::None`、并发友好；每次调用实时拉取/
-//!   刷新已授权 Server 的最新工具清单，产出 [`ToolArtifact::McpCatalog`]；
-//! - [`McpCallTool`]：`ResourceScope::Opaque(ExternalMcp)`（从**强类型参数**
-//!   声明，编译期杜绝裸 JSON 猜路径）、独占调度；调用前 Fail-Closed 校验
-//!   `(server, tool)` 是否在已授权且存在的最新清单内，产出
-//!   [`ToolArtifact::External`] 或精确 `ToolFailure { Transport|Execution|
-//!   Policy, detail: McpFault }`。
-//!
-//! 传输面经 [`GatewayTransport`] seam 隔离（生产 [`ManagerTransport`] 直驱
-//! [`McpManager`]；测试注入 fake，无需真实子进程）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -31,19 +15,14 @@ use qaqh_tool_core::v2::{
     ToolErrorCode, ToolFailure, extern_text_if_large,
 };
 
-/// 模型面工具名（P4-3 起冻结进顶层工具面）。
 pub const MCP_LIST_TOOL: &str = "mcp_list";
-/// 模型面工具名（P4-3 起冻结进顶层工具面）。
+
 pub const MCP_CALL_TOOL: &str = "mcp_call";
 
-/// `mcp_call` 上游超时上限（与 v1 bridge 对齐；取消宽限语义见 run_bridged）。
 const MAX_CALL_TIMEOUT_SECS: u64 = 3600;
-/// `ToolArtifact::External.preview` 预览长度上界。
+
 const EXTERNAL_PREVIEW_CHARS: usize = 400;
 
-// ── 传输面 seam ──────────────────────────────────────────────────────────
-
-/// 单 server 的实时工具条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GwToolInfo {
     pub name: String,
@@ -51,25 +30,21 @@ pub struct GwToolInfo {
     pub params: Option<String>,
 }
 
-/// 上游调用结果（SDK 类型不出桥接层的最小面）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GwCallOutcome {
     pub text: String,
     pub is_error: bool,
 }
 
-/// 传输面 seam：授权清单 / 实时目录 / 上游调用。
 pub trait GatewayTransport: Send + Sync + 'static {
-    /// 已授权 server 名单（配置声明即信任；不在名单内即 Policy 拒绝）。
+
     fn authorized_servers(&self) -> Vec<String>;
 
-    /// 实时拉取 server 最新工具清单（Fail-Closed：错误→Err）。
     fn list_tools(
         &self,
         server: String,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<GwToolInfo>, ToolFailure>> + Send>>;
 
-    /// 调用上游工具（取消/超时三路竞争由实现承担）。
     fn call_tool(
         &self,
         server: String,
@@ -80,7 +55,6 @@ pub trait GatewayTransport: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<GwCallOutcome, ToolFailure>> + Send>>;
 }
 
-/// 生产传输面：直驱 daemon 级 [`McpManager`]（lazy connect / 冷却 / 关闭闸）。
 pub struct ManagerTransport {
     pub manager: Arc<McpManager>,
 }
@@ -103,7 +77,6 @@ fn mcp_error_to_failure(error: McpError) -> ToolFailure {
     .with_cause(error.message)
 }
 
-/// `McpErrorKind` → v2 `McpFaultKind` 粗映射（网关只分四类，不复制 SDK 词表）。
 fn fault_kind_for(kind: &McpErrorKind) -> qaqh_tool_core::v2::McpFaultKind {
     match kind {
         McpErrorKind::Cancelled => qaqh_tool_core::v2::McpFaultKind::Denied,
@@ -128,7 +101,7 @@ impl GatewayTransport for ManagerTransport {
                 .get_or_connect(&server)
                 .await
                 .map_err(|error| mcp_error_to_failure(error).with_server(&server))?;
-            // ADR-0049 §决策五·9：每次 mcp_list/mcp_call 实时刷新上游工具清单。
+
             conn.refresh_tools_cache().await;
             let tools = conn.cached_tools().ok_or_else(|| {
                 ToolFailure::new(
@@ -169,7 +142,7 @@ impl GatewayTransport for ManagerTransport {
                 .map_err(|error| mcp_error_to_failure(error).with_server(&server))?;
             let json_args = match args {
                 serde_json::Value::Object(map) => Some(map),
-                // 模型侧无参调用 → 空 object（对 server 友好，与 v1 bridge 同款）。
+
                 serde_json::Value::Null => Some(serde_json::Map::new()),
                 other => {
                     return Err(ToolFailure::new(
@@ -224,7 +197,6 @@ impl GatewayTransport for ManagerTransport {
     }
 }
 
-/// 把 JSON Schema 的 `properties` + `required` 压缩成紧凑参数规则摘要。
 pub(crate) fn compact_param_rules(
     schema: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<String> {
@@ -261,7 +233,6 @@ pub(crate) fn compact_param_rules(
     Some(format!("{{{}{suffix}}}", fields.join(", ")))
 }
 
-/// 全部 content blocks 拼接（与 v1 bridge `content_text` 同语义）。
 fn content_text(blocks: &[rmcp::model::ContentBlock]) -> String {
     let mut parts = Vec::with_capacity(blocks.len());
     for block in blocks {
@@ -286,7 +257,7 @@ fn content_text(blocks: &[rmcp::model::ContentBlock]) -> String {
 }
 
 trait WithServer {
-    /// 给故障明细补 server 名（McpFault 变体专用）。
+
     fn with_server(self, server: &str) -> ToolFailure;
 }
 
@@ -299,15 +270,10 @@ impl WithServer for ToolFailure {
     }
 }
 
-// ── mcp_list ─────────────────────────────────────────────────────────────
-
-/// `mcp_list(server?, query?)`：实时刷新已授权 Server 的工具清单。
 pub struct McpListTool {
     transport: Arc<dyn GatewayTransport>,
 }
 
-// mcp_list 参数。（struct 级不用 /// doc——schemars 会投影成 parameters
-// 顶层 description，与 function.description 双份重复，P4-0 守卫 ③ 禁止。）
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpListArgs {
@@ -357,7 +323,7 @@ impl AsyncTool for McpListTool {
         let transport = Arc::clone(&self.transport);
         Box::pin(async move {
             let authorized = transport.authorized_servers();
-            // Fail-Closed：指定未授权 server 即拒绝，绝不静默降级为全量。
+
             if let Some(requested) = &args.server
                 && !authorized.iter().any(|s| s == requested)
             {
@@ -402,15 +368,11 @@ impl AsyncTool for McpListTool {
     }
 }
 
-// ── mcp_call ─────────────────────────────────────────────────────────────
-
-/// `mcp_call(server, tool, args)`：Server 级授权 + 实时清单 Fail-Closed 校验。
 pub struct McpCallTool {
     transport: Arc<dyn GatewayTransport>,
     blobs: Arc<dyn ArtifactBlobStore>,
 }
 
-// mcp_call 参数。（struct 级不用 /// doc，同 mcp_list 的 P4-0 守卫说明。）
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpCallArgs {
@@ -456,7 +418,6 @@ impl AsyncTool for McpCallTool {
         }
     }
 
-    /// 三态资源边界从强类型参数声明：外部 MCP 恒为 Opaque(ExternalMcp)。
     fn resources(&self, args: &Self::Args) -> ResourceScope {
         ResourceScope::Opaque(OpaqueBoundary::ExternalMcp {
             server: args.server.clone(),
@@ -467,7 +428,7 @@ impl AsyncTool for McpCallTool {
         let transport = Arc::clone(&self.transport);
         let blobs = Arc::clone(&self.blobs);
         Box::pin(async move {
-            // ① Server 级授权：Fail-Closed。
+
             let authorized = transport.authorized_servers();
             if !authorized.iter().any(|s| *s == args.server) {
                 return Err(ToolFailure::new(
@@ -479,7 +440,7 @@ impl AsyncTool for McpCallTool {
                 )
                 .with_hint(format!("authorized servers: {authorized:?}")));
             }
-            // ② (server, tool) 必须在最新清单内：Fail-Closed。
+
             let catalog = transport.list_tools(args.server.clone()).await?;
             if !catalog.iter().any(|tool| tool.name == args.tool) {
                 let known: Vec<String> =
@@ -498,7 +459,7 @@ impl AsyncTool for McpCallTool {
                     args.tool, args.server
                 )));
             }
-            // ③ 调用（取消/超时三路竞争在传输面内）。
+
             let timeout_secs = (!ctx.timeout.is_zero()).then(|| ctx.timeout.as_secs());
             let timeout = Duration::from_secs(
                 timeout_secs.unwrap_or(60).clamp(1, MAX_CALL_TIMEOUT_SECS),
@@ -512,7 +473,7 @@ impl AsyncTool for McpCallTool {
                     ctx.cancellation.clone(),
                 )
                 .await?;
-            // ④ 上游自报失败：精确 McpFault，透传上游文本。
+
             if outcome.is_error {
                 return Err(ToolFailure::new(
                     ErrorStage::Execution,
@@ -529,7 +490,7 @@ impl AsyncTool for McpCallTool {
                 ))
                 .with_cause(outcome.text.clone()));
             }
-            // ⑤ 成功：payload 经内容寻址 Blob 外置边界，模型面只持轻量预览。
+
             let payload = extern_text_if_large(outcome.text.clone(), blobs.as_ref())?;
             let preview: String = outcome.text.chars().take(EXTERNAL_PREVIEW_CHARS).collect();
             Ok(ToolArtifact::External {
@@ -542,7 +503,6 @@ impl AsyncTool for McpCallTool {
     }
 }
 
-/// 生产装配：内存 Blob 兜底（宿主可注入持久 Blob 通道替换）。
 pub fn default_blob_store() -> Arc<dyn ArtifactBlobStore> {
     Arc::new(InMemoryBlobStore::default())
 }
@@ -682,7 +642,7 @@ mod tests {
         let ToolArtifact::McpCatalog { servers } = &artifact else {
             panic!("mcp_list yields McpCatalog");
         };
-        // files: grep 命中（大小写不敏感）；ops: 空清单仍在场（已授权即列出）。
+
         assert_eq!(servers.len(), 2);
         let files = servers.iter().find(|s| s.server == "files").unwrap();
         assert_eq!(files.tools.len(), 1);
@@ -907,7 +867,6 @@ mod tests {
             .any(|cause| cause.contains("may still be executing")));
     }
 
-    /// 三态资源边界从强类型参数声明（编译期承诺的运行时反证）。
     #[test]
     fn mcp_call_resources_are_opaque_external_mcp_from_typed_args() {
         let transport = Arc::new(FakeTransport {

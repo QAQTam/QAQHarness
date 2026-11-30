@@ -1,10 +1,7 @@
-//! 子进程输出解码:管道字节流优先按严格 UTF-8 解释(git/现代工具),
-//! 失败回退 OEM 代码页(cmd/powershell 的历史行为;中文系统为 GBK/936)。
 
 use windows::Win32::Globalization::{GetOEMCP, MB_PRECOMPOSED, MultiByteToWideChar};
 use windows::Win32::System::Console::SetConsoleOutputCP;
 
-/// 控制台输出切 UTF-8(重定向下无效,由消费方决定编码)。
 pub fn enable_utf8_console() {
     unsafe {
         let _ = SetConsoleOutputCP(65001);
@@ -39,7 +36,7 @@ mod tests {
 
     #[test]
     fn oem_gbk_roundtrip() {
-        // 仅在 OEM 代码页为 936(简体中文)的机器上做双向断言
+
         let cp = unsafe { GetOEMCP() };
         if cp != 936 {
             return;

@@ -1,33 +1,19 @@
-//! Shared helpers for file edit tools.
 
 use std::io::Write;
 use std::path::Path;
 
-// ── Shared limits (read/edit 统一上限，单点维护) ──
 pub const READ_MAX_LINES: usize = 400;
 pub const READ_MAX_CHARS: usize = 24_000;
-/// 单行模型可见字符上限：一行超长内容不灌爆本次 read 预算（Claude Code
-/// 同款纪律），截断标记留在行内，模型可用 rg 精查该行。
+
 pub const READ_MAX_LINE_CHARS: usize = 2_000;
-/// 单文件读取字节上限（防止大文件/特殊文件全量读入内存）。
+
 pub const READ_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Stable content fingerprint exposed by `read` and accepted as a write precondition.
 pub fn content_hash(content: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(content.as_bytes()))
 }
 
-/// Write through a sibling temporary file, so a failed write never leaves a partially
-/// truncated destination.
-///
-/// v4.5 P2-2a（plan §三.4-3）：机制收编 `tempfile::NamedTempFile`——
-/// `new_in(parent)` 保证临时文件与目标**同目录**（rename 原子必须同卷），
-/// `O_CREAT|O_EXCL` + 随机后缀保证逐次唯一（原手写 `.qaqh-{pid}-{nonce}` 名
-/// 与失败手动 remove 一并退役，失败路径由 `Drop` 清理）；`sync_all` 之后
-/// `persist` 原子替换（Windows 内部即带 REPLACE_EXISTING 的原子移动，
-/// 原 `replace_file` 双分支 unsafe FFI 物理删除，`Win32_Storage_FileSystem`
-/// 特性随之下架）。
 pub fn atomic_write(path: &str, content: &str) -> std::io::Result<()> {
     let target = Path::new(path);
     let parent = target
@@ -38,8 +24,7 @@ pub fn atomic_write(path: &str, content: &str) -> std::io::Result<()> {
     temp.write_all(content.as_bytes())?;
     temp.flush()?;
     temp.as_file().sync_all()?;
-    // `NamedTempFile` 在 Unix 下默认以 0600 创建，面向工作区源码/脚本落盘时
-    // 必须保留既有文件权限（含 0755 可执行位），新建文件按常规源码 0644。
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -53,8 +38,6 @@ pub fn atomic_write(path: &str, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 行尾风格。
-/// 行尾风格。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     Lf,
@@ -70,24 +53,14 @@ impl Ending {
     }
 }
 
-/// LF 规范视图的还原信息。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineEndings {
-    /// 出现次数更多的行尾（平票取 CRLF；无换行 → LF）。
+
     pub preferred: Ending,
-    /// 文件是否包含多种行尾。
+
     pub mixed: bool,
 }
 
-/// 统一归一化：`\r\n` 与孤立 `\r` 一律视为换行，返回 LF 视图 + 行尾信息。
-///
-/// # 换行统一契约（LF canonical view）
-///
-/// 所有文件工具共享同一"规范视图"（LF）：
-/// - `read` 的展示/行号/hash、`edit` 的精确匹配、账本 hash 都基于该视图；
-/// - `edit` 写回只把**插入文本**按命中行的行尾还原，文件其余字节原样保留；
-///   copy_range 等整段写回按 `endings.preferred` 选行尾；
-/// - 新文件/`write` 按模型给定内容原样落盘（不归一化）。
 pub fn normalize_newlines(content: &str) -> (String, LineEndings) {
     let mut lf = String::with_capacity(content.len());
     let mut crlf = 0usize;
@@ -136,9 +109,6 @@ pub fn normalize_newlines(content: &str) -> (String, LineEndings) {
     (lf, endings)
 }
 
-/// 共享行索引：按 `\n` 切行并记录每行行首字节偏移。
-///
-/// 语义与 `read` 完全一致：结尾换行不产生额外空行；空文件是 1 行空行。
 #[derive(Debug)]
 pub struct LineIndex<'a> {
     lines: Vec<&'a str>,
@@ -155,7 +125,7 @@ impl<'a> LineIndex<'a> {
         let mut start = 0usize;
         for line in &lines {
             byte_starts.push(start);
-            start += line.len() + 1; // '\n'
+            start += line.len() + 1;
         }
         Self { lines, byte_starts }
     }
@@ -168,14 +138,11 @@ impl<'a> LineIndex<'a> {
         self.lines.len()
     }
 
-    /// `byte`（LF 视图字节偏移）所在行，1-based。
     pub fn line_of_byte(&self, byte: usize) -> usize {
         self.byte_starts.partition_point(|&s| s <= byte).max(1)
     }
 }
 
-/// LF 视图字节偏移 → 原始内容字节偏移（`\r\n`/孤立 `\r` 折叠为 `\n` 的逆映射）。
-/// 目标偏移不在字符边界上时返回 None。
 pub fn raw_offset_for_lf_offset(raw: &str, lf_offset: usize) -> Option<usize> {
     let mut lf_bytes = 0usize;
     let mut iter = raw.char_indices().peekable();
@@ -196,7 +163,6 @@ pub fn raw_offset_for_lf_offset(raw: &str, lf_offset: usize) -> Option<usize> {
     (lf_bytes == lf_offset).then_some(raw.len())
 }
 
-/// `raw_pos` 所在行的行尾；找不到行终止符的末行 → None。
 pub fn ending_at(raw: &str, raw_pos: usize) -> Option<Ending> {
     let rest = raw.get(raw_pos..)?;
     for (i, b) in rest.bytes().enumerate() {
@@ -215,14 +181,13 @@ pub fn ending_at(raw: &str, raw_pos: usize) -> Option<Ending> {
     None
 }
 
-/// 路径守卫错误（read/write/edit/apply_patch 共用）。
 #[derive(Debug)]
 pub enum PathGuardError {
-    /// Windows 保留设备名或设备命名空间路径。
+
     DevicePath(String),
-    /// 最终组件是符号链接（写路径按策略拒绝；读路径跟随）。
+
     Symlink { path: String, target: String },
-    /// 存在但不是普通文件（目录/字符设备/块设备/FIFO/socket）。
+
     NotRegular { path: String, kind: &'static str },
 }
 
@@ -291,7 +256,6 @@ fn file_kind(meta: &std::fs::Metadata) -> &'static str {
     }
 }
 
-/// Windows 保留设备名（大小写不敏感；带扩展名/尾随点空格同样命中）。
 pub fn is_windows_reserved_name(name: &str) -> bool {
     let trimmed = name.trim_end_matches([' ', '.']);
     let stem = trimmed.split('.').next().unwrap_or(trimmed);
@@ -322,8 +286,6 @@ fn reject_device_path(path: &str) -> Result<(), PathGuardError> {
     Ok(())
 }
 
-/// 读守卫：符号链接跟随后的目标必须是普通文件；设备/FIFO/目录拒绝。
-/// 不存在或其它 IO 错误放行，由后续读取报具体错误。
 pub fn ensure_readable_regular_file(path: &str) -> Result<(), PathGuardError> {
     reject_device_path(path)?;
     match std::fs::metadata(path) {
@@ -336,8 +298,6 @@ pub fn ensure_readable_regular_file(path: &str) -> Result<(), PathGuardError> {
     }
 }
 
-/// 写守卫：最终组件是符号链接 → 拒绝（策略：不替换链接、不穿透写）；
-/// 已存在的设备/FIFO/目录 → 拒绝；目标不存在 → 允许创建。
 pub fn ensure_writable_regular_target(path: &str) -> Result<(), PathGuardError> {
     reject_device_path(path)?;
     match std::fs::symlink_metadata(path) {
@@ -359,8 +319,6 @@ pub fn ensure_writable_regular_target(path: &str) -> Result<(), PathGuardError> 
     }
 }
 
-/// Produce a unified diff between two file contents.
-/// Shows the first diff region with context.
 pub fn unified_diff(before: &str, after: &str, path: &str) -> String {
     use similar::TextDiff;
 
@@ -375,8 +333,6 @@ pub fn unified_diff(before: &str, after: &str, path: &str) -> String {
         .to_string()
 }
 
-/// diff 头的 `a/` `b/` 前缀是 git 惯例，语义是「相对仓库根」；绝对路径再拼前缀
-/// 会得到 `a//tmp/...` 这种双斜杠，所以绝对路径原样输出，只有相对路径加前缀。
 fn diff_header_labels(path: &str) -> (String, String) {
     if is_absolute_path(path) {
         (path.to_string(), path.to_string())
@@ -385,21 +341,14 @@ fn diff_header_labels(path: &str) -> (String, String) {
     }
 }
 
-/// 展示用绝对路径判断：跨平台（Linux 绝对路径、Windows 盘符 / UNC 路径）。
 fn is_absolute_path(path: &str) -> bool {
     Path::new(path).is_absolute()
-        // POSIX 风格前导 /：daemon 可能在 Linux 侧（Windows 的 is_absolute
-        // 对它返回 false，但路径语义是绝对的）。
+
         || path.starts_with('/')
         || path.starts_with('\\')
         || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
 }
 
-/// Count added/removed lines and find the first changed line between two
-/// contents, using `similar`'s structured diff ops — no diff-text parsing.
-///
-/// `first_line` is the 1-based line of the first actual change in `before`
-/// (more precise than the unified-diff hunk header, which includes context).
 pub fn diff_stats_between(before: &str, after: &str) -> (u32, u32, u32) {
     use similar::DiffTag;
     let diff = similar::TextDiff::from_lines(before, after);
@@ -479,7 +428,7 @@ mod atomic_write_tests {
     fn diff_stats_between_counts_changes_and_first_line() {
         let before = "a\nb\nc\nd\ne\n";
         let after = "a\nb\nX\nY\ne\n";
-        // 第 3 行起：替换 2 行
+
         let (added, removed, first_line) = diff_stats_between(before, after);
         assert_eq!((added, removed, first_line), (2, 2, 3));
     }
@@ -503,7 +452,7 @@ mod atomic_write_tests {
         let (lf, endings) = normalize_newlines("a\r\nb\rc\nd");
         assert_eq!(lf, "a\nb\nc\nd");
         assert!(endings.mixed);
-        assert_eq!(endings.preferred, Ending::Lf); // crlf=1，其余换行 2
+        assert_eq!(endings.preferred, Ending::Lf);
     }
 
     #[test]
@@ -518,7 +467,6 @@ mod atomic_write_tests {
         assert_eq!(endings.preferred, Ending::Lf);
         assert!(!endings.mixed);
 
-        // 孤立 CR（经典 Mac）按 LF 视图处理，首选行尾回落 LF。
         let (lf, endings) = normalize_newlines("a\rb\r");
         assert_eq!(lf, "a\nb\n");
         assert_eq!(endings.preferred, Ending::Lf);
@@ -532,7 +480,7 @@ mod atomic_write_tests {
         assert_eq!(index.line_count(), 2);
         assert_eq!(index.line_of_byte(0), 1);
         assert_eq!(index.line_of_byte(2), 2);
-        // 结尾换行不产生额外空行
+
         assert_eq!(LineIndex::new("a\n\nb\n").lines(), &["a", "", "b"]);
     }
 
@@ -542,17 +490,17 @@ mod atomic_write_tests {
         let (lf, _) = normalize_newlines(raw);
         assert_eq!(lf, "a\nb\nc\n");
         assert_eq!(raw_offset_for_lf_offset(raw, 0), Some(0));
-        assert_eq!(raw_offset_for_lf_offset(raw, 2), Some(3)); // 'b'
-        assert_eq!(raw_offset_for_lf_offset(raw, 4), Some(5)); // 'c'
-        assert_eq!(raw_offset_for_lf_offset(raw, 6), Some(7)); // EOF
+        assert_eq!(raw_offset_for_lf_offset(raw, 2), Some(3));
+        assert_eq!(raw_offset_for_lf_offset(raw, 4), Some(5));
+        assert_eq!(raw_offset_for_lf_offset(raw, 6), Some(7));
     }
 
     #[test]
     fn ending_at_reads_local_line_ending() {
         assert_eq!(ending_at("a\r\nb", 0), Some(Ending::Crlf));
         assert_eq!(ending_at("a\nb", 0), Some(Ending::Lf));
-        assert_eq!(ending_at("a\rb", 0), Some(Ending::Lf)); // 孤立 CR → LF
-        assert_eq!(ending_at("abc", 0), None); // 末行无行尾
+        assert_eq!(ending_at("a\rb", 0), Some(Ending::Lf));
+        assert_eq!(ending_at("abc", 0), None);
     }
 
     #[test]
@@ -653,7 +601,7 @@ mod atomic_write_tests {
 
     #[test]
     fn atomic_write_bare_filename_normalizes_empty_parent_to_dot() {
-        // 裸文件名的 Path::parent() 在 std 中返回 Some("")，归一化后必须映射到 "."。
+
         assert_eq!(Path::new("foo.txt").parent(), Some(Path::new("")));
 
         fn normalize(p: &Path) -> &Path {

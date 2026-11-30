@@ -1,4 +1,3 @@
-//! Skeleton stream implementations, shared by the invariant harness only.
 
 use std::sync::Arc;
 

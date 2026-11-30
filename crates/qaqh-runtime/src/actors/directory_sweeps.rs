@@ -1,9 +1,3 @@
-//! `RootDirectory` 的扫描编排与停机收口（v4.10 P5-3 自 directory.rs 拆出，
-//! 门禁：actors/*.rs 每文件非测试 < 600 行）。
-//!
-//! 全库扫描（goal / handoff fork / idle unload）在目录层只跑**一次**，再按
-//! 会话根路由到目标树访客执行——跨树忙判定经活动快照读，绝不把别的树的
-//! 会话 spawn 进当前树。
 
 use std::sync::Arc;
 
@@ -13,9 +7,7 @@ use crate::actors::root_actor::RootMsg;
 use crate::error::QaqhResult;
 
 impl RootDirectory {
-    // ── 树内配置钩子与树级收口 ────────────────────────────────────────────
 
-    /// Test/ops hook：子代理树深度上限（逐树设置；树锁内纯内存）。
     #[doc(hidden)]
     pub fn set_max_depth(&self, max_depth: usize) {
         for (_, tree) in self.all_trees() {
@@ -25,7 +17,6 @@ impl RootDirectory {
         }
     }
 
-    /// Test/ops hook：inter-agent 消息安全阀上限（逐树设置）。
     #[doc(hidden)]
     pub fn set_message_quota_limits(&self, in_flight_per_pair: u64, outbound_per_sender: u64) {
         for (_, tree) in self.all_trees() {
@@ -35,8 +26,6 @@ impl RootDirectory {
         }
     }
 
-    /// 目标会话所在树的全部 loop 句柄（close/delete 的 abandon/shutdown 用）。
-    /// 树锁内克隆句柄即放锁，调用方在锁外 await。
     pub(crate) fn loops_for_tree(
         self: &Arc<Self>,
         session_id: &str,
@@ -44,16 +33,12 @@ impl RootDirectory {
         self.with_tree_read(session_id, |registry| registry.loops_for_tree(session_id))
     }
 
-    /// close 指定会话及其树内子代（close_session / delete_session 收口）。
     pub(crate) fn close_tree_of(self: &Arc<Self>, session_id: &str) -> QaqhResult<()> {
         self.with_tree(session_id, |registry| {
             registry.close(session_id);
         })
     }
 
-    // ── 扫描编排（全库扫描一次，路由到目标树执行） ────────────────────────
-
-    /// ADR-0015：goal 周期扫描（Active goal 跨 idle 卸载/重启存活）。
     pub(crate) fn sweep_active_goals(self: &Arc<Self>) -> Vec<String> {
         let active = self
             .owners
@@ -86,7 +71,6 @@ impl RootDirectory {
         continued
     }
 
-    /// ADR-0016 切片 3：handoff fork 兜底扫描（封箱超窗且链头未前进的链）。
     pub(crate) async fn sweep_handoff_forks(self: &Arc<Self>) -> Vec<String> {
         let now = crate::registry::handoff_fork::now_unix_ms();
         let due = self
@@ -121,9 +105,6 @@ impl RootDirectory {
         forked
     }
 
-    /// ADR-0016 切片 1：把封箱会话 fork 出后继并投递交接文档（目录编排形态：
-    /// 后继是新根 → 建新树 Actor → EnsureLoaded 装载 → SendRinging 投递文档；
-    /// 建行/血缘/幂等闸与回滚语义与旧 registry 版逐字一致）。
     pub(crate) async fn fork_handoff_successor(
         self: &Arc<Self>,
         sealed_session_id: &str,
@@ -137,9 +118,7 @@ impl RootDirectory {
             &snapshot.work_summary,
             &snapshot.doc,
         );
-        // D1-1 子代理止血（ADR-0053 §2.3）：封箱会话有父（子代理 handoff）时,
-        // 后继保持原 parent_session_id——防叛逃为顶层 Main 会话逃逸沙箱并
-        // 污染顶层会话列表;主代理 handoff（父 None）维持新根树语义不变。
+
         let sealed_parent = self
             .owners
             .session_parent(&snapshot.sealed)
@@ -148,7 +127,7 @@ impl RootDirectory {
             session_id: successor_id.clone(),
             parent_session_id: sealed_parent,
             title,
-            // 内核 fork 是机器命名：`auto` 保住 B 的自动重命名权（ADR-0016 §决策 2）。
+
             title_source: Some("auto".to_string()),
             cwd: snapshot.cwd.clone(),
             model: snapshot
@@ -173,10 +152,10 @@ impl RootDirectory {
             })
             .map_err(|error| error.to_string())?;
         if !created {
-            // 链头已前进（定时任务与 sweep 撞车，或用户已在后继上续推）。
+
             return Ok(None);
         }
-        // 装载后继；起不来就删行回滚——链头退回封箱会话，sweep 稍后重试。
+
         if let Err(error) = self.ensure_loaded(&successor_id).await {
             let rolled_back = self
                 .owners
@@ -193,8 +172,7 @@ impl RootDirectory {
                 "handoff fork spawn failed for {successor_id} (row rolled back: {rolled_back}): {error}"
             ));
         }
-        // 文档先行（goal 续跑只能排队跟在交接文档之后）。以 user 形态投递
-        // （BUG-2026-11-15-03：as_system 投递在协议侧 messages 非空闸前倒下）。
+
         let input = qaqh_agent_runtime::session_input::SessionTurnInput {
             text: snapshot.doc,
             message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
@@ -210,7 +188,7 @@ impl RootDirectory {
                 "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
             );
         }
-        // 权威广播：链根（封箱线）与后继线各一条（V3 事件自带 session_id）。
+
         let sealed_session_id = qaqh_core_vocab::SessionId::new(snapshot.sealed.clone())
             .map_err(|error| format!("sealed session id: {error}"))?;
         let successor_session_id = qaqh_core_vocab::SessionId::new(successor_id.clone())
@@ -244,8 +222,6 @@ impl RootDirectory {
         Ok(Some(successor_id))
     }
 
-    /// E：idle-unload（逐树访客；树锁内读活 loop idle 状态并 close +
-    /// take_session，与旧中央版逐字同语义）。
     pub(crate) fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {
         let mut unloaded = Vec::new();
         for (_, tree) in self.all_trees() {
@@ -255,18 +231,13 @@ impl RootDirectory {
         unloaded
     }
 
-    /// daemon 关停：先逐树 UnloadSessionTree（回执 = 树已收干净），再置
-    /// shutting_down 收尾 Actor；最后 exec 关停 + owner checkpoint（顺序与
-    /// 旧 `AgentRegistry::shutdown_all` 一致）。
     pub(crate) async fn shutdown_all(&self) {
         for (handle, _) in self.all_trees() {
             handle.unload_tree().await;
             let _ = handle.tx.try_send(RootMsg::Shutdown);
         }
         self.exec_sessions.shutdown();
-        // v4.5.1 任务3：正常停机收口路径执行一次 `checkpoint_truncate`，封顶
-        // 截断 `-wal`（失败由 OwnerDirectory 响亮记日志，不阻断停机）。
+
         self.owners.shutdown_checkpoint();
     }
 }
-

@@ -1,8 +1,3 @@
-//! Team task board 的 SQLite 业务存储(ADR-0033:留言板存储随机构退役)。
-//!
-//! 全部函数接收 `&Connection`,由调用方在 `Db::write_blocking`/`read_blocking`
-//! 闭包内组合。状态迁移在 SQL 的 WHERE 条件里收口:`rows_affected == 0` 即
-//! 违反前置状态,直接报错,不做静默降级。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -20,7 +15,6 @@ fn satisfies_dependency(state: &str) -> bool {
     matches!(state, TASK_COMPLETED | TASK_CLOSED)
 }
 
-/// 一次任务读取的完整行(依赖/工件/验收 join 后聚合)。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TeamTaskRow {
     pub task_id: String,
@@ -32,13 +26,13 @@ pub struct TeamTaskRow {
     pub owner_session_id: Option<String>,
     pub claim_epoch: i64,
     pub result_ref: Option<String>,
-    /// advisory 文件触及范围(工作区相对前缀;ADR-0033 切片B)。
+
     pub write_scopes: Vec<String>,
     pub created_by: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub depends_on: Vec<String>,
-    /// (content_id, media_type, added_at_ms)
+
     pub artifacts: Vec<(String, String, i64)>,
     pub acceptance: Vec<String>,
 }
@@ -49,7 +43,7 @@ pub struct NewTeamTask<'a> {
     pub root_session_id: &'a str,
     pub title: &'a str,
     pub description_ref: Option<&'a str>,
-    /// advisory 文件触及范围;空切片落 NULL。
+
     pub write_scopes: &'a [String],
     pub created_by: &'a str,
     pub created_at_ms: i64,
@@ -98,8 +92,7 @@ fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeamTaskRow> {
         owner_session_id: row.get(6)?,
         claim_epoch: row.get(7)?,
         result_ref: row.get(8)?,
-        // 与 acceptance 同律:advisory 数据解析失败按空处理,不让坏范围
-        // 阻断整个任务板读取面。
+
         write_scopes: row
             .get::<_, Option<String>>(9)?
             .and_then(|json| serde_json::from_str(&json).ok())
@@ -195,8 +188,6 @@ pub fn task_count(conn: &Connection, root_session_id: &str) -> rusqlite::Result<
     )
 }
 
-/// 认领:仅 open 可认领,epoch 单调递增;未满足的依赖阻塞认领(dsh 同律:
-/// 只有全部依赖完成后任务才可 claim)。
 pub fn task_claim(
     conn: &Connection,
     root_session_id: &str,
@@ -233,9 +224,6 @@ pub fn task_claim(
     Ok(())
 }
 
-/// 未满足依赖数:依赖行缺失或依赖任务未达 completed/closed 都算未满足。
-/// team_task_dependencies 无 root 列——以任务自身的 root 圈定范围,
-/// 依赖经 task_id(全局主键)关联到其所属任务。
 fn unmet_dependency_count(
     conn: &Connection,
     root_session_id: &str,
@@ -253,9 +241,6 @@ fn unmet_dependency_count(
     .map_err(|error| error.to_string())
 }
 
-/// 根指派(ADR-0033 切片B,dsh reassign 同律):open/claimed 均可指派,落为
-/// claimed;epoch 单调递增使并发中的旧 claim 视图失效(CAS 纪律)。仅根可调,
-/// 权限检查在宿主层收口。
 pub fn task_reassign(
     conn: &Connection,
     root_session_id: &str,
@@ -287,7 +272,6 @@ pub fn task_reassign(
     Ok(())
 }
 
-/// 释放:仅当前 owner 可释放;state 回 open,owner 清空,epoch 不变。
 pub fn task_release(
     conn: &Connection,
     root_session_id: &str,
@@ -329,7 +313,6 @@ fn task_state_of(
     .map_err(|_| format!("task not found: {task_id}"))
 }
 
-/// 依赖检查:非终态、依赖存在、不重复、不成环。
 pub fn task_add_dependency(
     conn: &Connection,
     root_session_id: &str,
@@ -372,7 +355,6 @@ pub fn task_add_dependency(
     Ok(())
 }
 
-/// `from` 是否(传递地)依赖 `to`——是则 `to -> from` 成环。
 fn depends_on_transitively(
     conn: &Connection,
     from: &str,
@@ -458,7 +440,6 @@ pub fn task_set_acceptance(
     Ok(())
 }
 
-/// 完成:claimed by owner + 全部依赖满足。
 pub fn task_complete(
     conn: &Connection,
     root_session_id: &str,
@@ -554,7 +535,6 @@ pub fn task_cancel(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,8 +564,6 @@ mod tests {
         .expect("insert task");
     }
 
-    /// ADR-0033 切片B 闸门:write_scopes 落库读回、依赖未达标阻塞认领、
-    /// 达标后可认领、根指派换 owner 且 epoch 单调递增。
     #[test]
     fn write_scopes_round_trip_claim_gate_and_reassign() {
         let conn = test_conn();

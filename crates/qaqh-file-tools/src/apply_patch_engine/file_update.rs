@@ -1,5 +1,3 @@
-//! Chunk → replacements → new file contents.
-//! Ported from OpenAI `codex-rs/apply-patch` (Apache-2.0); sync + std-fs.
 
 use std::path::Path;
 
@@ -18,8 +16,6 @@ pub struct AppliedPatch {
     pub ambiguity_warnings: Vec<String>,
 }
 
-/// Compute the new file contents after applying the chunks, reading the
-/// current file contents from disk.
 pub fn derive_new_contents_from_chunks(
     path: &Path,
     chunks: &[UpdateFileChunk],
@@ -30,9 +26,7 @@ pub fn derive_new_contents_from_chunks(
     })?;
 
     let path_text = path.to_string_lossy().to_string();
-    // 上游 685270a（#51203）：行尾无条件保持。未改动行的行尾字节原样保留，
-    // 插入行用文件首选行尾；不再提供 NormalizeToLf 分支（CRLF 文件不再被
-    // apply_patch 归一成 LF——物理保真归本引擎，LF 视范归 read/hash）。
+
     let mut source_file = SourceFile::parse(&original_contents);
     let original_lines = source_file.line_texts();
     let (replacements, ambiguity_warnings) =
@@ -46,9 +40,6 @@ pub fn derive_new_contents_from_chunks(
     })
 }
 
-/// Compute a list of replacements needed to transform `original_lines` into the
-/// new lines, given the patch `chunks`. Each replacement is returned as
-/// `(start_index, old_len, new_lines)`.
 fn compute_replacements(
     original_lines: &[String],
     path: &str,
@@ -61,14 +52,13 @@ fn compute_replacements(
     let total_chunks = chunks.len();
     for (chunk_idx, chunk) in chunks.iter().enumerate() {
         let chunk_num = chunk_idx + 1;
-        // If a chunk has a `change_context`, we use seek_sequence to find it, then
-        // adjust our `line_index` to continue from there.
+
         if let Some(ctx_line) = &chunk.change_context {
             if let Some(idx) = seek_sequence(
                 original_lines,
                 std::slice::from_ref(ctx_line),
                 line_index,
-                /*eof*/ false,
+                        false,
             ) {
                 line_index = idx + 1;
             } else {
@@ -84,24 +74,11 @@ fn compute_replacements(
         }
 
         if chunk.old_lines.is_empty() {
-            // `SourceFile` only exposes real source lines, so the insertion
-            // point is always after the final line (upstream 4883b1dd52: the
-            // legacy split-representation's trailing-empty-line insertion is
-            // gone; a pure addition lands at EOF regardless of blank lines).
+
             let insertion_idx = original_lines.len();
             replacements.push((insertion_idx, 0, chunk.new_lines.clone()));
             continue;
         }
-
-        // Otherwise, try to match the existing lines in the file with the old lines
-        // from the chunk. If found, schedule that region for replacement.
-        // In many real-world diffs the last element of `old_lines` is an *empty*
-        // string representing the terminating newline of the region being
-        // replaced. This sentinel is not present in `original_lines` because
-        // `SourceFile` stores the terminator on the preceding line. If a direct
-        // search fails and the pattern ends with an empty string, retry without
-        // that final element so modifications touching the end-of-file can be
-        // located reliably.
 
         let mut pattern: &[String] = &chunk.old_lines;
         let mut found =
@@ -110,8 +87,7 @@ fn compute_replacements(
         let mut new_slice: &[String] = &chunk.new_lines;
 
         if found.is_none() && pattern.last().is_some_and(String::is_empty) {
-            // Retry without the trailing empty line which represents the final
-            // newline in the file.
+
             pattern = &pattern[..pattern.len() - 1];
             if new_slice.last().is_some_and(String::is_empty) {
                 new_slice = &new_slice[..new_slice.len() - 1];
@@ -122,7 +98,7 @@ fn compute_replacements(
         }
 
         if let Some((start_idx, tier)) = found {
-            // 若非 EOF 锚定且后文存在第二处匹配，记录告警（仍按首命中应用，不静默隐瞒）。
+
             if !chunk.is_end_of_file
                 && !pattern.is_empty()
                 && let Some(second_idx) =
@@ -136,10 +112,7 @@ fn compute_replacements(
                     start_idx + 1,
                 ));
             }
-            // Context lines occur in both sides of a patch chunk. Keep those
-            // original lines in place so their exact contents and terminators
-            // survive, especially when the file has mixed line endings
-            // (upstream 685270a: unconditional, no NormalizeToLf fast path).
+
             let orig_hunk = &original_lines[start_idx..start_idx + pattern.len()];
             let preserve_indent = matches!(
                 tier,
@@ -148,8 +121,7 @@ fn compute_replacements(
             let mut old_start = 0;
             let mut new_start = 0;
             for &(old_context, new_context) in &chunk.context_line_indices {
-                // A trailing empty context line can be removed from `pattern`
-                // and `new_slice` above when it represents the final newline.
+
                 if old_context >= pattern.len() || new_context >= new_slice.len() {
                     break;
                 }
@@ -230,9 +202,6 @@ fn uniform_stripped_prefix<'a>(
     prefix
 }
 
-/// Restore leading indentation stripped by `Trimmed` / `TypographicPunctuation`
-/// matching so fuzzy whitespace location does not silently drop tabs/spaces on
-/// replaced lines.
 fn restore_trimmed_indent(
     orig_hunk: &[String],
     pat_hunk: &[String],

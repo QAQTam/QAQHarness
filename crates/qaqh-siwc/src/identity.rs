@@ -1,24 +1,11 @@
-//! ID token 校验：RS256 + JWKS（`ring`，不引入 JWT 依赖）。
-//!
-//! 文档要求逐条落地：
-//! - 签名对 OpenAI 公布的 JWKS 验证；`iss` 精确匹配、`aud` 对**下发的 client_id**；
-//! - `exp`/`iat` 必存在，允许小 skew；`nonce` 必须等于本次尝试的 nonce；
-//! - 多 `aud` 或存在 `azp` 时 `azp` 必须等于 client_id；
-//! - **`sub` 才是账户身份**，`email` 只是展示；`sub`/`email` 都不是 workspace 标识。
-//!
-//! 错误分类是安全属性：**「JWKS/密钥服务不可用」与「token 不可信」必须分开**。
-//! 前者是可用性故障（保连接、稍后重试），后者是完整性失败。这里只产后者；
-//! 前者由调用方在拉取 JWKS 失败时给出（见 `manager`）。
 
 use serde_json::Value;
 
 use crate::error::{SiwcCode, SiwcError};
 use qaqh_oauth_core::util::base64url_decode;
 
-/// 允许的时钟偏移（文档示例 5 秒）。
 pub const CLOCK_SKEW_MS: u64 = 5_000;
 
-/// 已校验的账户身份。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub subject: String,
@@ -26,7 +13,6 @@ pub struct Identity {
     pub name: Option<String>,
 }
 
-/// JWKS 里的一个 RSA 公钥（`n`/`e` 已解码为大端字节）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Jwk {
     pub kid: String,
@@ -34,7 +20,6 @@ pub struct Jwk {
     pub e: Vec<u8>,
 }
 
-/// 解析 JWKS（只保留 `kty == RSA` 且带 `kid` 的项）。
 pub fn parse_jwks(raw: &str) -> Result<Vec<Jwk>, SiwcError> {
     let value: Value = serde_json::from_str(raw).map_err(|e| {
         SiwcError::new(
@@ -85,17 +70,15 @@ pub fn parse_jwks_value(value: &Value) -> Result<Vec<Jwk>, SiwcError> {
     Ok(parsed)
 }
 
-/// JWT 的三段投影。
 #[derive(Debug, Clone)]
 pub struct IdTokenParts {
     pub kid: Option<String>,
-    /// `header.payload` 原文（验签输入，不做任何重编码）。
+
     pub signing_input: Vec<u8>,
     pub signature: Vec<u8>,
     pub claims: Value,
 }
 
-/// 拆解并做**结构性**校验（段数、alg、JSON 形状）。
 pub fn split_id_token(token: &str) -> Result<IdTokenParts, SiwcError> {
     let invalid = |message: &str| SiwcError::new(SiwcCode::InvalidIdToken, message.to_string());
     let segments: Vec<&str> = token.split('.').collect();
@@ -131,10 +114,6 @@ pub fn split_id_token(token: &str) -> Result<IdTokenParts, SiwcError> {
     })
 }
 
-/// 按 `kid` 选键验签；无 `kid` 时对全部已知键尝试（单键轮换的常见形态）。
-///
-/// 找不到对应键 = **完整性失败**（不是可用性）：已公布的 JWKS 里没有任何键
-/// 能为这段签名背书。调用方在重取 JWKS 后再判一次。
 pub fn verify_signature(parts: &IdTokenParts, keys: &[Jwk]) -> Result<(), SiwcError> {
     let invalid = |message: &str| SiwcError::new(SiwcCode::InvalidIdToken, message.to_string());
     let candidates: Vec<&Jwk> = match &parts.kid {
@@ -163,7 +142,6 @@ pub fn verify_signature(parts: &IdTokenParts, keys: &[Jwk]) -> Result<(), SiwcEr
     Err(invalid("ID token 签名校验失败"))
 }
 
-/// claims 校验 → 身份。`expected_nonce` 为本次授权尝试的 nonce。
 pub fn validate_claims(
     claims: &Value,
     expected_issuer: &str,
@@ -308,7 +286,7 @@ mod tests {
             .is_err(),
             "nonce 不匹配必须拒"
         );
-        // 多 aud 且 azp 缺失 → 拒。
+
         let mut multi = claims();
         multi["aud"] = serde_json::json!(["oaiapp_test", "oaiapp_other"]);
         assert!(
@@ -396,7 +374,7 @@ mod tests {
             split_id_token("only.two").expect_err("two segments").code(),
             SiwcCode::InvalidIdToken
         );
-        // header 里 alg=none 必须拒。
+
         let header = qaqh_oauth_core::util::base64url_encode(br#"{"alg":"none","kid":"k1"}"#);
         let payload = qaqh_oauth_core::util::base64url_encode(br#"{"sub":"s"}"#);
         let token = format!(
@@ -409,8 +387,6 @@ mod tests {
         );
     }
 
-    /// 真实密钥对：用固定测试私钥签一段 JWT，走完整校验链
-    /// （拆解 → 按 kid 验签 → claims）。
     #[test]
     fn signature_round_trip_with_fixture_key() {
         fn verify(token: &str) -> Result<Identity, SiwcError> {
@@ -433,8 +409,6 @@ mod tests {
         let identity = verify(&token).expect("verified");
         assert_eq!(identity.subject, "sub-fixture");
 
-        // 篡改**签名字节**（payload 是 base64url，明文串不出现在 token 里，
-        // 直接 replace 明文是测不出签名校验的）。
         let mut tampered = token.clone();
         let separator = tampered.rfind('.').expect("signature separator");
         let signature = tampered
@@ -454,7 +428,6 @@ mod tests {
             SiwcCode::InvalidIdToken
         );
 
-        // 未知 kid（密钥轮换但 JWKS 尚未更新）：已公布密钥里无人能背书这段签名。
         let unseen = parse_jwks(&format!(
             r#"{{"keys":[{{"kty":"RSA","kid":"unseen-kid","alg":"RS256","n":"{JWK_N}","e":"AQAB"}}]}}"#
         ))

@@ -1,21 +1,7 @@
-//! 审计账本 v2 端到端验收（工具调用 → 双写账本 → 链校验）。
-//! 覆盖：
-//! 1. 成功调用：v2 记录带主体链（session/call_id）、工具面（category）、
-//!    授权路径（decision=auto）、对象（路径 + after 指纹）；
-//! 2. 被拒调用（Level 1 写操作需审批、通道不可用）：kind=tool_rejected、
-//!    decision=challenge_required、error_code=PERMISSION_DENIED；
-//! 3. PLAN 模式前置阻断：error_code=BLOCKED_BY_MODE；
-//! 4. 失败终态：result.status=error + machine-readable error_code；
-//! 5. 隐私：参数明文（content 里的敏感串）绝不落账本；
-//! 6. 完整性：seq 连续、prev_hash 逐条衔接、verify_ledger 全绿；
-//! 7. 双写：v1 CSV 同步落行（8 旧列 + 7 扩展列 = 15 列）。
-//! 隔离：本测试进程独占 `QAQH_DATA_DIR`/`HOME`/`USERPROFILE`（见 [`setup`]），
-//! 绝不写真实用户账本；文件内测试以 `SERIAL` 串行（env 是进程级状态）。
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// env/全局 manager 是进程级状态：本文件的测试必须串行。
 static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Env {
@@ -24,16 +10,13 @@ struct Env {
     workspace: PathBuf,
 }
 
-/// 钉住数据根与工作区，初始化工具 manager。
-/// `data_dir()` 的优先级是 `QAQH_DATA_DIR` > `HOME`/`USERPROFILE`（unix/win），
-/// 全部钉住才能保证账本/会话/workspace 落进临时目录。
 fn setup(label: &str) -> Env {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data = tmp.path().join(format!("{label}-data"));
     let workspace = tmp.path().join(format!("{label}-ws"));
     std::fs::create_dir_all(&data).expect("create data dir");
     std::fs::create_dir_all(&workspace).expect("create workspace");
-    // SAFETY: 本文件所有测试经 SERIAL 串行，且此处在任何工具调用之前设置。
+
     unsafe {
         std::env::set_var("QAQH_DATA_DIR", &data);
         std::env::set_var("HOME", tmp.path());
@@ -75,7 +58,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
     let env = setup("audit-ledger");
     let ctx = admitted_ctx(&env, "audit-ledger");
 
-    // ① 成功写入：参数含敏感串 → 账本只存 hash，绝不落明文。
     let secret = "AUDIT_SECRET_SHOULD_NEVER_APPEAR_42";
     let target = env.workspace.join("secret.txt");
     let write = call(
@@ -87,7 +69,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
     .await;
     assert!(write.success, "write must succeed: {}", write.content);
 
-    // ② 被拒调用：read-only 档写操作需审批，本通道无审批 → 拒绝。
     let locked = qaqh_workspace::runtime::ToolCtx {
         session_id: "audit-ledger".to_string(),
         permission_level: 1,
@@ -106,7 +87,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
         "read-only tier write must require approval"
     );
 
-    // ④ 失败终态：读不存在的文件 → 执行到终态但 status=error。
     let missing = call(
         "read",
         serde_json::json!({"path": env.workspace.join("missing.txt")}),
@@ -116,7 +96,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
     .await;
     assert!(!missing.success, "missing file must fail");
 
-    // ── 账本断言 ──────────────────────────────────────────────────────────
     let ledger = env.data.join("audit").join("v2.jsonl");
     let raw = std::fs::read_to_string(&ledger).expect("read v2 ledger");
     let records: Vec<serde_json::Value> = raw
@@ -129,7 +108,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
         "write intent + terminal + rejected + failed read must be audited: {raw}"
     );
 
-    // ①a 高风险写入的 intent barrier：先落 durable intent，再进入 handler。
     let intent = &records[0];
     assert_eq!(intent["kind"], "tool_intent");
     assert_eq!(intent["seq"], 1);
@@ -157,7 +135,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
         "intent must not carry after-fingerprint: {intent}"
     );
 
-    // ①b 成功调用终态：主体链 + 工具面 + 决策 + 对象。
     let first = &records[1];
     assert_eq!(first["schema"], "qaqh.audit/v2");
     assert_eq!(first["kind"], "tool_call");
@@ -187,7 +164,6 @@ async fn audit_ledger_traces_calls_end_to_end() {
         "object after-fingerprint missing: {first}"
     );
 
-    // ② 拒绝记录：需要审批但通道不可用。
     let denied_record = &records[2];
     assert_eq!(denied_record["kind"], "tool_rejected");
     assert_eq!(denied_record["actor"]["call_id"], "call-2");
@@ -195,13 +171,11 @@ async fn audit_ledger_traces_calls_end_to_end() {
     assert_eq!(denied_record["result"]["error_code"], "permission_denied");
     assert_eq!(denied_record["tool"]["permission_level"], 1);
 
-    // ④ 失败终态：执行层错误码透传（v2 read 对缺失文件报 resource_missing）。
     let failed_record = &records[3];
     assert_eq!(failed_record["kind"], "tool_call");
     assert_eq!(failed_record["result"]["status"], "error");
     assert_eq!(failed_record["result"]["error_code"], "resource_missing");
 
-    // 时间与链：seq 连续 + prev_hash 逐条衔接（时间字段必须齐备）。
     for (index, record) in records.iter().enumerate() {
         assert_eq!(record["seq"], (index + 1) as u64, "seq must be contiguous");
         assert!(record["ts"].is_string(), "wall clock missing: {record}");
@@ -222,20 +196,17 @@ async fn audit_ledger_traces_calls_end_to_end() {
         }
     }
 
-    // 隐私：参数明文绝不出现。
     assert!(
         !raw.contains(secret),
         "raw args must never be written to the ledger"
     );
 
-    // 完整性：链校验全绿。
     let report = qaqh_workspace::audit::v2::verify_ledger(&env.data.join("audit"));
     assert!(report.ok, "verify must pass: {report:?}");
     assert_eq!(report.records, 4);
     assert_eq!(report.first_seq, Some(1));
     assert_eq!(report.last_seq, Some(4));
 
-    // 双写：v1 CSV 只记终态/拒绝，intent 是 v2-only；共 3 行、15 列。
     let csv = std::fs::read_to_string(env.data.join("audit.csv")).expect("read csv");
     let rows: Vec<&str> = csv.lines().collect();
     assert_eq!(

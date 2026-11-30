@@ -1,13 +1,3 @@
-//! `ext_agent_host_id`：**一个运行实例一个标识**。
-//!
-//! 文档要点（`/siwc/token-sharing-open-source`）：
-//! - host = 你的工具跑在哪台机器（本机安装 / 自托管 VM），**不是**用户、不是凭据；
-//! - 必须在**首次登录之前**生成并持久化，跨重启与换账户复用；
-//! - 一个 client（用户授权的注册）可跨多个 host；host id 只做归属区分；
-//! - 形态：`urn:ietf:params:oauth:jwk-thumbprint:…`（推荐）/ `urn:uuid:…` / `did:key:<key>`。
-//!   本 M0 用 `urn:uuid:`（host id 当前只是标识，OpenAI 不校验私钥持有）。
-//!
-//! 落盘：`<dir>/chatgpt-host.json`，与 ringing-devices.json 同范式（原子写、损坏即重建）。
 
 use std::path::{Path, PathBuf};
 
@@ -19,9 +9,6 @@ use qaqh_oauth_core::util::now_ms;
 
 const FILE_NAME: &str = "chatgpt-host.json";
 
-/// `urn:uuid:<uuidv4>`：host 标识的默认形态（文档支持的备选，推荐形态是
-/// jwk-thumbprint；本 M0 用 UUID，因为一个 host id 不需要私钥参与）。
-/// host id 不是凭据，只要求唯一性；UUIDv4 的随机量来自系统 CSPRNG（core）。
 fn new_host_id() -> String {
     format!("urn:uuid:{}", qaqh_oauth_core::util::random_uuid_v4())
 }
@@ -33,7 +20,6 @@ struct HostFile {
     created_at_ms: u64,
 }
 
-/// host id 的持久化盒子。**只保存 id**，不含任何凭据。
 #[derive(Debug, Clone)]
 pub struct HostIdStore {
     path: PathBuf,
@@ -46,10 +32,6 @@ impl HostIdStore {
         }
     }
 
-    /// 读取既有 host id；缺失/损坏/形态非法则生成新的并落盘。
-    ///
-    /// 形态非法的既有值**不沿用**：文档明确 host id 不透明且不可是邮箱/用户 ID，
-    /// 沿用一份可疑值会把归属关系绑到别的东西上。
     pub fn load_or_create(&self) -> Result<String, SiwcError> {
         if let Some(existing) = self.load_existing()
             && validate_host_id(&existing).is_ok()
@@ -77,7 +59,6 @@ impl HostIdStore {
     }
 }
 
-/// 校验 host id 形态（文档列出的三种之一）。
 pub fn validate_host_id(raw: &str) -> Result<(), String> {
     const JWK_THUMBPRINT: &str = "urn:ietf:params:oauth:jwk-thumbprint:";
     if raw.starts_with(JWK_THUMBPRINT) && raw.len() > JWK_THUMBPRINT.len() {
@@ -123,7 +104,7 @@ mod tests {
             host_id.starts_with("urn:uuid:"),
             "不得沿用非法形态: {host_id}"
         );
-        // 二次读取拿到的是修复后的值。
+
         assert_eq!(store.load_or_create().expect("stable"), host_id);
     }
 

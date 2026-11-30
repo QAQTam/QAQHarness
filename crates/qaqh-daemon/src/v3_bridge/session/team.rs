@@ -14,7 +14,7 @@ pub(super) async fn team(
 ) -> Result<TeamOverview, RpcError> {
     let service = backend.service.clone();
     let raw = session_id.as_str().to_string();
-    // 团队总览是纯 SQLite 读叶子（血缘/花名/投递记录/任务板）：就地阻塞池。
+
     let (children, names, envelopes, tasks) = tokio::task::spawn_blocking({
         let raw = raw.clone();
         move || {
@@ -67,16 +67,14 @@ pub(super) async fn team(
             author: actor_signature(&view.author)?,
             recipient: actor_signature(&view.recipient)?,
             task_id: view.task_id,
-            // v4.10 P5-1:V3 持久事实(`BlockView.inter_agent`)不带投递类别;
-            // 进 canonical inbox 的消息按 ADR-0014 mailbox 语义统一记 queue。
+
             delivery: "queue".to_string(),
             created_at_ms: view.created_at_ms.max(0) as i64,
         });
     }
     let mut task_views = Vec::with_capacity(tasks.tasks.len());
     for task in tasks.tasks {
-        // 任务行引用是 `sha256:<hex>` 规范 id;V3 视图按引用出线,消费端经
-        // blob 通道按需读取(解析规则同 stored_ref)。
+
         let result_ref = match task.result_ref.as_deref() {
             Some(value) => Some(stored_ref(&backend.hub, &backend.state, &raw, value).await?),
             None => None,
@@ -122,8 +120,6 @@ pub(super) async fn team(
     })
 }
 
-/// DB 行状态词 → V3 任务状态(`closed` 与 `cancelled` 同律折叠,与契约时代
-/// 的出线映射逐字一致)。
 fn task_state(state: &str) -> Result<TaskState, RpcError> {
     match state.trim().to_ascii_lowercase().as_str() {
         "open" => Ok(TaskState::Open),
@@ -134,8 +130,6 @@ fn task_state(state: &str) -> Result<TaskState, RpcError> {
     }
 }
 
-/// 存储引用解析:`sha256:<hex>` → hub 内容读取 → 小文本内联 / 大内容 Blob
-/// (原契约 `ContentValue::Ref` 出线路径,v4.10 P5-4 直取规范 id)。
 async fn stored_ref(
     hub: &RingingHub,
     state: &ServerState,
@@ -177,8 +171,6 @@ fn is_text_media_type(media_type: &str) -> bool {
         )
 }
 
-/// inter-agent 署名校验（ADR-0014 判别公理）：绝对路径以 `/` 开头，session id
-/// 含 `-` 且不以 `/` 开头，两集不相交；损坏署名按错误上报，不得静默跳过。
 fn actor_signature(signature: &str) -> Result<String, RpcError> {
     if let Some(path) = signature.strip_prefix('/') {
         let absolute = format!("/{path}");
@@ -203,7 +195,7 @@ async fn team_agent(
 ) -> Result<TeamAgentSnapshot, RpcError> {
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
-    // 运行态是 owner 业务库直读（纯 SQLite 叶子）：就地阻塞池。
+
     let (status, loaded) = tokio::task::spawn_blocking(move || {
         let status = match service
             .owners()

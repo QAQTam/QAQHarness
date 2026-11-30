@@ -1,18 +1,3 @@
-//! BUG-2026-09-13-14：trust folder 精确匹配 → 信任目录子树仍弹审批。
-//!
-//! 缺陷：`needs_permission` 的跨 workspace 分支用
-//! `resolve_target_path(trusted) == dir`（`dir = outside.parent()`）做**精确相等**
-//! 比较。用户在 Level 3 下把 `D:\shared` 标记为「信任此文件夹」（one-time trust）
-//! 后，写 `D:\shared\sub\new.rs`（`sub` 尚不存在）时 `parent()` = `D:\shared\sub`
-//! ≠ 信任目录 → 每次都重新弹审批，与信任语义相反。
-//!
-//! 第二个缺陷：两侧路径比较未做大小写归一化。Windows 路径大小写不敏感，
-//! `D:\Shared` 与 `d:\shared` 是同一目录，但字节比较判定不等 → 同一目录反复
-//! 弹审批（信任记录与实际调用形态不一致时）。
-//!
-//! 修复预期：信任目录的**子树**（含自身）自动批准，比较按大小写不敏感归一做；
-//! 前缀匹配必须是路径分量级，不能把 `D:\shared-other` 误判为 `D:\shared` 的子目录
-//! （否则越权放行到信任目录之外）。
 
 use qaqh_workspace::permission::{PermissionDecision, ToolCategory, needs_permission};
 use std::collections::HashSet;
@@ -42,8 +27,6 @@ fn decision_for(path: &Path, trusted: &[PathBuf]) -> PermissionDecision {
     decision_for_json_path(json_path, trusted)
 }
 
-/// 调用侧路径以 JSON 字符串下发（恒为 UTF-8）；信任侧 `trusted` 是
-/// `PathBuf`，可携带非 UTF-8 字节。非 UTF-8 用例需要二者分离构造。
 fn decision_for_json_path(json_path: &str, trusted: &[PathBuf]) -> PermissionDecision {
     let workspace = std::env::temp_dir().join("qaqh-trust-subtree-workspace");
     needs_permission(
@@ -70,7 +53,6 @@ fn assert_asks_user(decision: PermissionDecision, what: &str) {
     );
 }
 
-/// 验收标准 1：信任 `D:\shared` 后写 `D:\shared\sub\new.rs`（sub 新建）不再弹审批。
 #[test]
 fn trusted_folder_covers_newly_created_subdirectory() {
     let root = temp_dir("new-subdir");
@@ -84,7 +66,6 @@ fn trusted_folder_covers_newly_created_subdirectory() {
     );
 }
 
-/// 信任目录自身及其更深层子孙均自动批准。
 #[test]
 fn trusted_folder_covers_deep_descendants_and_itself() {
     let root = temp_dir("descendants");
@@ -103,12 +84,6 @@ fn trusted_folder_covers_deep_descendants_and_itself() {
     }
 }
 
-/// 验收标准 2：大小写变体路径归一 —— **仅 Windows**。
-///
-/// Windows 文件系统（NTFS）大小写不敏感，`D:\Shared` 与 `d:\shared` 是同一目录。
-/// Linux/macOS、WSL `/mnt/*` 上大小写**敏感**，二者是不同目录，靠本用例的
-/// 折叠逻辑会越权放行；该平台的正/负语义由
-/// [`case_sensitive_sibling_directory_is_not_trusted`] 覆盖。
 #[cfg(windows)]
 #[test]
 fn trusted_folder_comparison_is_case_insensitive() {
@@ -116,7 +91,6 @@ fn trusted_folder_comparison_is_case_insensitive() {
     let shared = root.join("shared");
     std::fs::create_dir_all(shared.join("sub")).expect("create nested tree");
 
-    // 信任记录为小写形态，调用侧给出大小写变体（反之亦然）。
     let lowercase_trust = PathBuf::from(shared.to_string_lossy().to_lowercase());
     for target in [
         PathBuf::from(shared.to_string_lossy().to_uppercase())
@@ -131,7 +105,6 @@ fn trusted_folder_comparison_is_case_insensitive() {
     }
 }
 
-/// 安全边界：份量级前缀匹配，`shared-other` 不是 `shared` 的子树。
 #[test]
 fn sibling_directory_with_same_prefix_is_not_trusted() {
     let root = temp_dir("sibling");
@@ -146,7 +119,6 @@ fn sibling_directory_with_same_prefix_is_not_trusted() {
     );
 }
 
-/// 安全边界：向上逃逸到信任目录之外仍需审批。
 #[test]
 fn parent_traversal_out_of_trusted_folder_still_asks() {
     let root = temp_dir("traversal");
@@ -160,7 +132,6 @@ fn parent_traversal_out_of_trusted_folder_still_asks() {
     );
 }
 
-/// 未信任任何目录时行为不变（不得因前缀匹配引入意外放行）。
 #[test]
 fn untrusted_folder_still_asks() {
     let root = temp_dir("untrusted");
@@ -173,13 +144,6 @@ fn untrusted_folder_still_asks() {
     );
 }
 
-/// 【reviewer 阻断项 3】大小写**敏感**平台上的负向用例：同一父目录下的
-/// `Shared/` 与 `shared/` 是两个**不同目录**（不同 inode），
-/// 仅信任 `Shared` 时写 `shared/` 必须仍弹审批。
-///
-/// 旧实现无条件 `to_lowercase()` 折叠两侧路径，会把二者判为同一目录 →
-/// `AutoApprove`（越权）。Windows 文件系统大小写不敏感，`Shared/` 与
-/// `shared/` 本就是同一目录，故本用例仅在非 Windows 上断言。
 #[cfg(not(windows))]
 #[test]
 fn case_sensitive_sibling_directory_is_not_trusted() {
@@ -189,8 +153,6 @@ fn case_sensitive_sibling_directory_is_not_trusted() {
     std::fs::create_dir_all(&upper).expect("create Shared");
     std::fs::create_dir_all(&lower).expect("create shared");
 
-    // 前置守卫：确认这两个目录在大小写敏感文件系统上确实是不同目录。
-    // 若二者被文件系统判为同一目录（大小写不敏感挂载），本用例的前提不成立。
     let upper_canon = std::fs::canonicalize(&upper).expect("canonicalize Shared");
     let lower_canon = std::fs::canonicalize(&lower).expect("canonicalize shared");
     assert_ne!(
@@ -198,13 +160,11 @@ fn case_sensitive_sibling_directory_is_not_trusted() {
         "precondition: Shared/ and shared/ must be distinct directories on this filesystem"
     );
 
-    // 正向：信任 Shared 后写 Shared/... 自动批准（子树语义仍生效）。
     assert_auto_approved(
         decision_for(&upper.join("new.rs"), std::slice::from_ref(&upper)),
         "write to the trusted folder itself",
     );
 
-    // 负向：仅信任 Shared 时，写 shared/ 必须仍弹审批。
     assert_asks_user(
         decision_for(&lower.join("new.rs"), std::slice::from_ref(&upper)),
         "write into the case-variant sibling directory (different directory)",
@@ -217,24 +177,12 @@ fn case_sensitive_sibling_directory_is_not_trusted() {
         "write into a newly created child of the case-variant sibling directory",
     );
 
-    // 反向：仅信任 shared 时，写 Shared/ 也必须仍弹审批。
     assert_asks_user(
         decision_for(&upper.join("new.rs"), std::slice::from_ref(&lower)),
         "reverse direction: write into the case-variant sibling directory",
     );
 }
 
-/// 【reviewer 阻断项 2】非 UTF-8 目录名不得被有损折叠成同一路径。
-///
-/// `sh\xFFared` 与 `sh\u{FFFD}ared` 是两个不同目录，旧实现经
-/// `to_string_lossy()` 把前者折叠为后者（非法字节 → `U+FFFD`）→ 误判相等 →
-/// `AutoApprove`（越权）。修复后按 `OsStr` 原始字节比较，二者不相等。
-///
-/// 说明：工具入参是 JSON 字符串（恒为 UTF-8），因此**调用侧路径不可能携带
-/// 非 UTF-8 字节**。本用例固定住两条语义：
-/// 1. 与「被信任非 UTF-8 目录有损同名」的 UTF-8 目录 → 必须弹审批（核心回归）；
-/// 2. 非 UTF-8 信任目录与任何 UTF-8 调用路径都不可能字节相等 → 恒弹审批，
-///    即 fail-closed 而非 fail-open（宁多弹一次，不误放行）。
 #[cfg(unix)]
 #[test]
 fn non_utf8_sibling_directory_is_not_trusted() {
@@ -244,11 +192,10 @@ fn non_utf8_sibling_directory_is_not_trusted() {
     let root = temp_dir("non-utf8-sibling");
     let trusted = root.join(OsString::from_vec(b"sh\xFFared".to_vec()));
     std::fs::create_dir_all(&trusted).expect("create non-UTF-8 trusted folder");
-    // UTF-8 合法，但字节序列与被信任目录不同，恰等于其「有损转换后」的形态。
+
     let collision = root.join("sh\u{FFFD}ared");
     std::fs::create_dir_all(&collision).expect("create lossy-collision folder");
 
-    // 核心回归：有损同名的另一个目录 → 必须仍弹审批。
     assert_asks_user(
         decision_for_json_path(
             &collision.join("inner.rs").to_string_lossy(),
@@ -258,7 +205,6 @@ fn non_utf8_sibling_directory_is_not_trusted() {
          must not be auto-approved",
     );
 
-    // fail-closed：UTF-8 调用路径无法与非 UTF-8 信任目录字节相等 → 弹审批。
     assert_asks_user(
         decision_for_json_path(
             &collision.join("inner.rs").to_string_lossy(),
@@ -268,7 +214,6 @@ fn non_utf8_sibling_directory_is_not_trusted() {
     );
 }
 
-/// 【reviewer 建议项 4】空/纯分隔符信任目录不得成为空前缀而 fail-open。
 #[test]
 fn empty_or_separator_only_trusted_dir_is_not_trusted() {
     let root = temp_dir("empty-trusted");
@@ -285,7 +230,6 @@ fn empty_or_separator_only_trusted_dir_is_not_trusted() {
     }
 }
 
-/// 【reviewer 建议项 4】尾分隔符等价：信任 `/tmp/x/` 与 `/tmp/x` 应同效。
 #[test]
 fn trailing_separator_in_trusted_dir_is_equivalent() {
     let root = temp_dir("trailing-sep");
@@ -303,10 +247,6 @@ fn trailing_separator_in_trusted_dir_is_equivalent() {
     );
 }
 
-/// 【reviewer 建议项 5】多路径调用不得只看首个在外路径。
-///
-/// `paths=[trusted/ok.rs, untrusted/evil.rs]` 时，未信任路径不得被同批次里
-/// 已信任的那条连带放行（旧实现 `first_outside_workspace` 只取首个 → fail-open）。
 #[test]
 fn one_untrusted_path_in_batch_blocks_auto_approval() {
     let root = temp_dir("multi-path");

@@ -1,6 +1,4 @@
-//! Security audit probes, 2026-10-13.
-//! These assertions demonstrate CURRENT UNSAFE BEHAVIOR, not desired behavior.
-//! Run in the isolated audit harness described in the report, not the main test suite.
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -75,7 +73,7 @@ async fn cross_origin_307_forwards_api_key_and_private_body() {
     let sink_address = sink.local_addr().unwrap();
     let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let source_address = source.local_addr().unwrap();
-    // Different host strings AND ports: localhost -> 127.0.0.1.
+
     let source_server = tokio::spawn(async move {
         let (mut socket, _) = source.accept().await.unwrap();
         read_request(&mut socket).await;
@@ -123,7 +121,7 @@ async fn gemini_transport_error_debug_contains_query_api_key() {
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
-        // Close without an HTTP response: trigger a deterministic transport error.
+
         socket.shutdown().await.unwrap();
     });
     let adapter = GeminiGenerateContent::new("test")
@@ -252,7 +250,7 @@ async fn inherited_sse_id_drops_legitimate_repeated_deltas_without_reconnect() {
     let response = collect_stream(adapter.stream(&ChatRequest::user("hello")).await.unwrap())
         .await
         .unwrap();
-    // Correct response is "haha", but the second event inherits id: cursor and is discarded.
+
     assert_eq!(response.text(), "ha");
     server.await.unwrap();
 }
@@ -273,7 +271,7 @@ async fn total_timeout_does_not_cover_header_injector() {
         .transport(TransportConfig::new().header_injector(Arc::new(SlowInjector)));
     let options = RequestOptions::new().timeout(Duration::from_millis(10));
     let request = ChatRequest::user("hello");
-    // Stop before the injector completes, so NO request to the public endpoint is sent.
+
     let result = tokio::time::timeout(
         Duration::from_millis(50),
         adapter.complete_with(&request, &options),
@@ -328,7 +326,7 @@ async fn total_timeout_does_not_cover_retry_after_sleep() {
 
 #[tokio::test]
 async fn streaming_accumulates_more_than_parser_event_limit() {
-    // 40 separate valid ~60 KiB events: bounded experiment, no OOM attempt.
+
     let text = "x".repeat(60 * 1024);
     let body = format!("{}data: [DONE]\n\n", chat_delta(&text).repeat(40));
     let (url, server) = serve_once(body, "text/event-stream").await;
@@ -349,7 +347,7 @@ async fn reconnect_retry_hint_bypasses_http_retry_after_cap() {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
         let body = format!("retry: 86400000\nid: cursor\n{}", chat_delta("partial"));
-        // Truncated body triggers reconnect scheduling.
+
         let response = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len() + 100
@@ -377,7 +375,7 @@ async fn reconnect_retry_hint_bypasses_http_retry_after_cap() {
     .await
     .unwrap();
     assert_eq!(scheduled, Duration::from_secs(86400));
-    // Drop immediately; do not wait for the requested day-long delay.
+
     drop(stream);
     server.await.unwrap();
 }

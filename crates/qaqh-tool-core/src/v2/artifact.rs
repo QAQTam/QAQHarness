@@ -1,13 +1,3 @@
-//! 封闭强类型事实枚举 [`ToolArtifact`] —— 工具产出的唯一事实源
-//! （ADR-0049 §决策一），外加 Blob 外置边界与三端纯投影。
-//!
-//! - 全部内置工具域一变体一事实；动态外部结果统一
-//!   [`ToolArtifact::External`]；全链路禁 `serde_json::Value` 穿投影边界；
-//! - 大载荷（默认 > [`DEFAULT_INLINE_TEXT_LIMIT`] 的文本/diff 与全部图片
-//!   原始字节）在产出阶段外置内容寻址 Blob，artifact 只持
-//!   `ContentRef`（`qaqh-core-vocab` 单源，与 V3 同型）+ 轻量预览；
-//! - 三端投影 = 3 个无副作用纯函数：[`project_model`] / [`project_v3_view`]
-//!   / [`project_audit`]。
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -17,33 +7,25 @@ use qaqh_core_vocab::ContentHash;
 use crate::tool_api::OutputBudget;
 use super::failure::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
 
-/// 文本/diff 内联阈值：超过即外置 Blob（ADR-0049 §决策一·3）。
 pub const DEFAULT_INLINE_TEXT_LIMIT: usize = 16 * 1024;
 
-// ── Blob 外置边界 ────────────────────────────────────────────────────────
-
-/// 内容寻址 Blob 存储抽象（生产实现由宿主注入；`v4.9` 内核只定契约）。
 pub trait ArtifactBlobStore: Send + Sync {
-    /// 写入原始字节，返回内容寻址引用（sha256）。
+
     fn put(&self, bytes: &[u8], media_type: &str) -> Result<ContentRef2, ToolFailure>;
-    /// 按哈希取回原文。
+
     fn get(&self, hash: &ContentHash) -> Result<Vec<u8>, ToolFailure>;
 }
 
-/// Blob 通道引用（内联/外置二态；`Inline` 承载小全文，`Blob` 只持哈希与长度）。
-///
-/// 命名 `ContentRef2` 以避免与 `qaqh_core_vocab::ContentRef`（V3 线缆三态：
-/// Inline/Windowed/Blob）混淆；投影到 V3 时经 [`project_v3_view`] 映射。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContentRef2 {
-    /// 小内容内联全文。
+
     Inline { text: String },
-    /// 内容寻址外置（前端/审计按哈希取全文；`len` 用于预算与进度）。
+
     Blob { hash: ContentHash, len: u64 },
 }
 
 impl ContentRef2 {
-    /// 字节长度（内联按 UTF-8 字节数，外置按登记长度）。
+
     pub fn len(&self) -> u64 {
         match self {
             Self::Inline { text } => text.len() as u64,
@@ -56,7 +38,6 @@ impl ContentRef2 {
     }
 }
 
-/// 内存 Blob 实现（P4-1 内存自闭环；生产接宿主 V3 BlobTransfer 通道）。
 #[derive(Default)]
 pub struct InMemoryBlobStore {
     blobs: std::sync::Mutex<std::collections::HashMap<ContentHash, (Vec<u8>, String)>>,
@@ -102,7 +83,6 @@ fn blob_fault(reason: &str) -> ToolFailure {
     )
 }
 
-/// 文本外置判定：超阈值转 Blob（含轻量预览由调用方拼装），否则内联。
 pub fn extern_text_if_large(
     text: String,
     store: &dyn ArtifactBlobStore,
@@ -114,26 +94,22 @@ pub fn extern_text_if_large(
     }
 }
 
-// ── 工具域载荷 ───────────────────────────────────────────────────────────
-
-/// 文件变更类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileOp {
-    /// 新建。
+
     Created,
-    /// 原位更新。
+
     Updated,
-    /// 结构化补丁合入。
+
     Patched,
-    /// 删除（回收站）。
+
     Deleted,
-    /// 行区间拷贝。
+
     RangeCopy,
-    /// dry_run 预览（未落盘）。
+
     Preview,
 }
 
-/// 单条检索命中。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub path: String,
@@ -141,7 +117,6 @@ pub struct SearchHit {
     pub excerpt: String,
 }
 
-/// 子代理操作类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubagentOpKind {
     Spawned,
@@ -151,7 +126,6 @@ pub enum SubagentOpKind {
     Interrupted,
 }
 
-/// 任务板操作类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskBoardOpKind {
     Created,
@@ -161,7 +135,6 @@ pub enum TaskBoardOpKind {
     Listed,
 }
 
-/// worktree 操作类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorktreeOpKind {
     Listed,
@@ -171,37 +144,32 @@ pub enum WorktreeOpKind {
     Removed,
 }
 
-// D1-1 §3.1 四合一收敛:自有 TodoItemView 定义已物理删除,改用 core-vocab
-// 唯一权威形状(6 字段 + TodoStatus 强类型),零字段丢弃与二次拷贝。
 pub use qaqh_core_vocab::{TodoItemView, TodoStatus};
 
-/// MCP Server 工具清单（`mcp_list` 产出）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerCatalog {
     pub server: String,
     pub tools: Vec<McpToolInfo>,
 }
 
-/// MCP 单工具紧凑条目（完整第三方 schema 不进模型面）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpToolInfo {
     pub name: String,
     pub description: String,
-    /// 紧凑参数规则摘要（如 `"{query*: string, limit?: integer}"`）。
+
     #[serde(default)]
     pub params: Option<String>,
 }
 
-/// 封闭强类型事实枚举：工具产出的唯一事实源。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolArtifact {
-    /// 文件读取（read/read_image 之外的文本读取）。
+
     FileRead {
         path: String,
         content: ContentRef2,
         line_count: Option<u64>,
     },
-    /// 文件变更（write/edit/apply_patch/copy_range/delete/confirm_apply）。
+
     FileMutation {
         path: String,
         op: FileOp,
@@ -210,78 +178,77 @@ pub enum ToolArtifact {
         diff: ContentRef2,
         pending_id: Option<String>,
     },
-    /// 图片（read_image；原始字节恒外置）。
+
     ImageArtifact {
         source: String,
-        /// 媒体类型（read_image 的 v1 事实；P4-3 迁移期补齐的契约缺口）。
+
         mime: String,
         image: ContentRef2,
     },
-    /// 检索命中（grep/glob）。
+
     SearchHits {
         query: String,
         hits: Vec<SearchHit>,
         total_matches: Option<u64>,
     },
-    /// 进程执行（exec_command/write_stdin；全文外置 append-only）。
+
     ExecOutput {
         exit_code: Option<i32>,
         output: ContentRef2,
         exec_session_id: Option<String>,
-        /// 会话仍在后台运行（`ToolCallOutcome::Yielded`）。
+
         #[serde(default)]
         yielded: bool,
     },
-    /// 子代理协作。
+
     SubagentOp {
         op: SubagentOpKind,
         session_id: String,
         name: Option<String>,
         summary: String,
-        /// `Spawned` 时携带任务原文，供 runtime 发出 `SubagentSpawned` effect。
+
         #[serde(default)]
         task_text: Option<String>,
     },
-    /// 共享任务板。
+
     TaskBoardOp {
         op: TaskBoardOpKind,
         task_id: String,
         summary: String,
     },
-    /// worktree。
+
     WorktreeOp {
         op: WorktreeOpKind,
         worktree_id: Option<String>,
         branch: Option<String>,
         summary: String,
     },
-    /// 目标状态。
+
     GoalState { status: String, summary: String },
-    /// todo 快照。
+
     TodoSnapshot { items: Vec<TodoItemView> },
-    /// 用户提问卡（ask）。
+
     AskCard {
         question_count: u32,
         document_preview: String,
     },
-    /// 外部文档（web_fetch/search）。
+
     WebDocument { url: String, content: ContentRef2 },
-    /// 技能目录（skill_list）。
+
     SkillListing {
         names: Vec<String>,
         resources: Vec<String>,
-        /// 模型可读的目录描述或技能资源正文行。
+
         #[serde(default)]
         entries: Vec<String>,
     },
-    /// 可视化指令受理（visualize）。
+
     VisualizationAck { widget: String, message: String },
-    /// MCP 目录（mcp_list）。
+
     McpCatalog { servers: Vec<McpServerCatalog> },
-    /// 控制面回执（handoff/session_title/tool_search/todo 之外的确认类）。
+
     ControlAck { tool: String, message: String },
-    /// 动态外部结果（mcp_call 等）：payload 永远经 Blob/Inline 引用承载，
-    /// 全链路禁裸 JSON 值穿过 V3 边界。
+
     External {
         server: String,
         tool: String,
@@ -291,7 +258,7 @@ pub enum ToolArtifact {
 }
 
 impl ToolArtifact {
-    /// 事实种类的稳定名（审计 `artifact_kind`）。
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::FileRead { .. } => "file_read",
@@ -314,7 +281,6 @@ impl ToolArtifact {
         }
     }
 
-    /// 事实携带的全部 Blob 引用（审计存证零拷贝）。
     pub fn blob_refs(&self) -> Vec<(ContentHash, u64)> {
         let mut refs = Vec::new();
         let collect = |r: &ContentRef2, refs: &mut Vec<(ContentHash, u64)>| {
@@ -335,12 +301,9 @@ impl ToolArtifact {
     }
 }
 
-// ── 三端纯投影 ───────────────────────────────────────────────────────────
-
-/// 模型面折叠策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FoldPolicy {
-    /// 模型可见文本字符上限（超出即截断 + 精确续读指引）。
+
     pub model_chars: usize,
 }
 
@@ -352,27 +315,24 @@ impl Default for FoldPolicy {
     }
 }
 
-/// 精确续读指引（ADR-0049：行号区间、字节偏移或检索参数）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Continuation {
-    /// 按行续读（文件读取截断）。
+
     ReadPath { path: String, offset_line: u64 },
-    /// 按哈希取回外置全文（Blob 通道）。
+
     FetchBlob { hash: ContentHash },
 }
 
-/// 模型消费面投影。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelToolOutput {
-    /// 模型可见文本（已按预算裁剪）。
+
     pub text: String,
-    /// 外置引用（模型侧通常为 `None`；全文在前端/审计通道）。
+
     pub external: Option<ContentRef2>,
-    /// 被裁剪时必附的精确续读指引。
+
     pub continuation: Option<Continuation>,
 }
 
-/// 截断并生成行号续读指引；返回 (可见文本, 续读)。
 fn fold_text(text: &str, budget: usize, next: impl FnOnce(u64) -> Continuation) -> (String, Option<Continuation>) {
     if text.chars().count() <= budget {
         return (text.to_owned(), None);
@@ -382,7 +342,6 @@ fn fold_text(text: &str, budget: usize, next: impl FnOnce(u64) -> Continuation) 
     (visible, Some(next(offset_line)))
 }
 
-/// 模型面投影（无副作用；按 `OutputBudget` 与折叠策略二次裁剪）。
 pub fn project_model(
     artifact: &ToolArtifact,
     budget: &OutputBudget,
@@ -581,7 +540,6 @@ pub fn project_model(
     }
 }
 
-/// 非 Blob 域的模型面文本渲染（保留模型决策所需完整事实，由 `project_model` 按预算折叠）。
 fn summary_line(artifact: &ToolArtifact) -> String {
     match artifact {
         ToolArtifact::SubagentOp {
@@ -693,14 +651,12 @@ fn summary_line(artifact: &ToolArtifact) -> String {
     }
 }
 
-/// 审计资源事实。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditResource {
     pub op: AuditResourceOp,
     pub key: String,
 }
 
-/// 审计资源操作（与 `ResourceAccess` 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuditResourceOp {
     Read,
@@ -710,18 +666,16 @@ pub enum AuditResourceOp {
     OpaqueExec,
 }
 
-/// 审计消费面投影（结构化事实；原始参数明文永不入账）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditArtifactFacts {
     pub artifact_kind: &'static str,
     pub resources: Vec<AuditResource>,
-    /// 产物 Blob 引用（content_hash + len 零拷贝存证）。
+
     pub blobs: Vec<(ContentHash, u64)>,
     pub preview: String,
     pub total_bytes: u64,
 }
 
-/// 审计面投影。
 pub fn project_audit(artifact: &ToolArtifact) -> AuditArtifactFacts {
     let mut resources = Vec::new();
     let mut preview = String::new();
@@ -781,7 +735,6 @@ fn short_preview_of(content: &ContentRef2) -> String {
     }
 }
 
-/// V3 前端消费面投影（强类型 `postcard` 直出；`0 serde_json`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum V3ToolView {
     FileRead {
@@ -873,7 +826,6 @@ pub enum V3ToolView {
     },
 }
 
-/// V3 前端面投影（纯函数；字段一一映射，前端零字符串猜错）。
 pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
     match artifact.clone() {
         ToolArtifact::FileRead {

@@ -1,18 +1,3 @@
-//! 市场插件 → 宿主安装投影（plan / execute 两段式）。
-//!
-//! 投影面（v1）：
-//! - `skills/` —— 三宿主拷贝（qaqh `~/.qaqh/skills`、codex `~/.codex/skills`、
-//!   claude `~/.claude/skills`；均为各宿主原生发现根，落盘即生效）。
-//! - `.mcp.json` —— 仅 Qaqh 目标：走 [`qaqh_config::mcp_import::import_servers`]
-//!   （D4 审批链 + env 占位符化）。codex/claude 目标**不写宿主配置文件**——
-//!   外部宿主的 MCP 由宿主各自的 marketplace 机制安装（codex app-server
-//!   `PluginInstall` / claude `/plugin install`），代写外部宿主配置是纯破坏面。
-//! - `agents/` `commands/` `hooks/` —— 不投影：本仓无消费面，装了即骗人；
-//!   需要这些能力的插件请走宿主原生 marketplace 安装。
-//!
-//! 安装账本：`~/.qaqh/marketplaces/installed.toml`（`[[installed]]` 表）记录
-//! 每次投影实际写入的内容（skills 目录名、server 名、secrets 键名）——卸载
-//! 的唯一事实源。`execute` 成功后追加，[`uninstall_execute`] 反向销毁并删记录。
 
 use crate::manifest::PluginEntry;
 use qaqh_config::mcp_import::{self, ExternalServer, ExternalSource};
@@ -46,7 +31,6 @@ impl HostTarget {
         }
     }
 
-    /// 用户级 skills 投影根（各宿主原生发现根）。
     pub fn skills_root(self, home: &Path) -> PathBuf {
         match self {
             Self::Qaqh => home.join(".qaqh/skills"),
@@ -56,20 +40,19 @@ impl HostTarget {
     }
 }
 
-/// 不派生 `PartialEq`/`Eq`：成员 [`ExternalServer`]（qaqh-config）未实现。
 #[derive(Debug, Clone)]
 pub struct InstallPlan {
     pub plugin: String,
     pub marketplace: String,
     pub target: HostTarget,
-    /// `(源目录, 目的目录)`：`skills/<name>` → `<宿主 skills 根>/<name>`。
+
     pub skill_copies: Vec<(PathBuf, PathBuf)>,
-    /// 仅 Qaqh 目标非空（来自插件 `.mcp.json` 的 `mcpServers`）。
+
     pub mcp_servers: Vec<ExternalServer>,
 }
 
 impl InstallPlan {
-    /// dry-run 展示行（CLI / HTTP plan 复用）。
+
     pub fn describe(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for (source, dest) in &self.skill_copies {
@@ -90,8 +73,6 @@ impl InstallPlan {
     }
 }
 
-/// 生成安装计划（不落任何盘）。清单已在 [`crate::manifest::parse_manifest`]
-/// 校验过 path 形态，这里不做二次校验。
 pub fn plan(
     entry: &PluginEntry,
     market_root: &Path,
@@ -167,9 +148,6 @@ pub struct InstallReport {
     pub rejected: Vec<String>,
 }
 
-/// 执行计划。`approve` 逐 server 审批（市场内容 = 第三方供应链面，CLI/HTTP
-/// 调用方负责放行；skill 拷贝随计划整体执行——计划已在 plan 阶段呈现）。
-/// 成功后把实际写入内容追加进安装账本（`ledger_home`）。
 pub fn execute(
     plan: &InstallPlan,
     approve: &dyn Fn(&ExternalServer) -> bool,
@@ -212,7 +190,6 @@ pub fn execute(
         report.rejected = import.rejected;
     }
 
-    // 账本只记实际写入的（imported ≠ 计划全集：skipped/rejected 不入库）。
     if !report.copied_skills.is_empty() || !report.imported_servers.is_empty() {
         let record = InstalledRecord {
             plugin: plan.plugin.clone(),
@@ -220,7 +197,7 @@ pub fn execute(
             target: plan.target.flag().to_string(),
             skills: report.copied_skills.clone(),
             mcp_servers: report.imported_servers.clone(),
-            // 命名契约同 mcp_import::import_servers（`mcp-<server>-<envkey>`）。
+
             secret_keys: plan
                 .mcp_servers
                 .iter()
@@ -238,8 +215,6 @@ pub fn execute(
     Ok(report)
 }
 
-/// `skills/` 下的直接子目录名（每个子目录 = 一个技能；混入普通文件 = 插件
-/// 作者错，fail-fast 报出）。
 fn skill_dir_names(skills_dir: &Path) -> Result<Vec<String>, String> {
     let read = std::fs::read_dir(skills_dir)
         .map_err(|error| format!("read {}: {error}", skills_dir.display()))?;
@@ -281,15 +256,11 @@ fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// ── 安装账本（卸载的唯一事实源） ──
-
-/// 一次投影实际写入的内容。`secret_keys` 的命名契约同
-/// `mcp_import::import_servers`（`mcp-<server>-<envkey>`）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InstalledRecord {
     pub plugin: String,
     pub marketplace: String,
-    /// `qaqh` | `codex` | `claude`（`HostTarget::flag`）。
+
     pub target: String,
     #[serde(default)]
     pub skills: Vec<String>,
@@ -309,7 +280,6 @@ pub fn ledger_path(ledger_home: &Path) -> PathBuf {
     ledger_home.join(".qaqh/marketplaces/installed.toml")
 }
 
-/// 读账本；缺文件 = 空账本（首次使用的明确语义），解析失败 = 错误。
 pub fn installed_list(ledger_home: &Path) -> Result<Vec<InstalledRecord>, String> {
     let path = ledger_path(ledger_home);
     let text = match std::fs::read_to_string(&path) {
@@ -343,20 +313,16 @@ fn ledger_save(ledger_home: &Path, ledger: InstalledLedger) -> Result<(), String
     std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-// ── 卸载（账本驱动反向投影） ──
-
-/// 卸载计划（dry-run 展示面）。来自账本记录，不含 config/secrets 实况——
-/// 实况差异在 execute 阶段按幂等语义处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UninstallPlan {
     pub plugin: String,
     pub marketplace: String,
     pub target: HostTarget,
-    /// 将删除的技能目录绝对路径。
+
     pub skill_dirs: Vec<PathBuf>,
-    /// 将移除的 MCP server 名（qaqh 目标）。
+
     pub mcp_servers: Vec<String>,
-    /// 将删除的 secrets 键名。
+
     pub secret_keys: Vec<String>,
 }
 
@@ -376,7 +342,6 @@ impl UninstallPlan {
     }
 }
 
-/// 从账本取卸载计划。`plugin + target` 精确匹配；无记录 = Err。
 pub fn uninstall_plan(
     ledger_home: &Path,
     plugin: &str,
@@ -414,9 +379,6 @@ pub struct UninstallReport {
     pub removed_secrets: Vec<String>,
 }
 
-/// 执行卸载。技能目录不存在则跳过（部分完成的卸载可重试——账本在最后才删，
-/// 任何失败都会保留记录供重试）。qaqh 目标同时移除 `[mcp.servers]` 条目与
-/// secrets 键；secrets/配置键已不存在 = 幂等 no-op。
 pub fn uninstall_execute(
     plan: &UninstallPlan,
     config_mcp: &mut qaqh_config::config::McpConfig,
@@ -498,7 +460,6 @@ mod tests {
         assert_eq!(plan.mcp_servers[0].source, ExternalSource::Marketplace);
         assert_eq!(plan.marketplace, "fixture");
 
-        // secrets 落临时路径——测试绝不碰真实用户 secrets 文件。
         let secrets = qaqh_config::secrets::SecretStore::new(home.path().join("secrets-test.toml"));
         let mut mcp = qaqh_config::config::McpConfig::default();
         let report = execute(&plan, &|_| true, &mut mcp, &secrets, home.path()).unwrap();
@@ -508,7 +469,7 @@ mod tests {
         let dest = home.path().join(".qaqh/skills/commit/SKILL.md");
         assert!(dest.is_file());
         assert!(mcp.servers.contains_key("context7"));
-        // 账本已记录本次投影（含 secrets 键名）。
+
         let records = installed_list(home.path()).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(

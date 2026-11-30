@@ -1,5 +1,3 @@
-//! handler — 三字段 str_replace 入口（`path` / `old_str` / `new_str`）。
-
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,7 +16,6 @@ use crate::file_shared::{
 };
 use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
-// Replace an exact string in a file.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditArgs {
@@ -56,13 +53,13 @@ pub struct EditOutput {
 }
 
 pub struct EditTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl EditTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -94,7 +91,7 @@ impl EditTool {
         }
 
         let path = resolve_mutation_path(ctx, &raw_path);
-        // 写策略：拒绝符号链接（不替换链接、不穿透写）与设备/FIFO/目录。
+
         if let Err(guard) = crate::file_shared::ensure_writable_regular_target(&path) {
             let code = guard.code();
             let text = format!("[ERROR] edit {raw_path}\n  {code}: {}\n", guard.message());
@@ -142,8 +139,6 @@ impl EditTool {
             }
         };
 
-        // LF 规范视图：匹配与行号都在该视图上算；写回把命中区间映射回原始字节，
-        // 只对插入文本按命中行的行尾还原，文件其余字节原样保留。
         let (content, endings) = normalize_newlines(&raw);
         let (old, _) = normalize_newlines(&old_arg);
         let (new, _) = normalize_newlines(&new_arg);
@@ -210,7 +205,7 @@ impl EditTool {
                 json!({}),
             ));
         }
-        // 台账 + 行号偏移链（delta=0 时 record_edit_with_shifts 内部跳过）。
+
         self.files.record_edit_with_shifts(&path, &write_content, &outcome.shifts);
         crate::journal::record_change(
             &ctx.session_id,
@@ -223,8 +218,6 @@ impl EditTool {
             "ok",
         );
 
-        // 模型面：单命中回执 + 编辑点内容锚片段（Claude Code「edited region」模式，
-        // 沿用本项目 `L<n>: ` 约定与 read 同源）。diff 走展示面（with_diff），不进模型投影。
         let model_text = if outcome.replaced == 1 {
             let start = outcome.lines[0];
             let end = start + count_lf(&new);
@@ -265,8 +258,6 @@ impl EditTool {
     }
 }
 
-/// 把 LF 视图上的命中区间映射回原始内容并替换；插入文本按命中行的行尾还原
-/// （末行无行尾 → 文件首选行尾）。倒序替换，保证前面的偏移不受影响。
 fn splice_raw(raw: &str, new_lf: &str, matches: &[(usize, usize)], endings: LineEndings) -> String {
     let mut out = raw.to_string();
     for &(start_lf, end_lf) in matches.iter().rev() {

@@ -1,14 +1,3 @@
-//! Linux enforcement helper.
-//!
-//! Order matters:
-//! 1. read the complete request from stdin;
-//! 2. apply rlimits and Landlock;
-//! 3. install seccomp;
-//! 4. redirect target stdin to `/dev/null`;
-//! 5. `execvp` the target.
-//!
-//! Any failure before `execvp` returns a non-zero helper status and the target
-//! never starts.
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -73,11 +62,6 @@ pub(crate) fn run_helper() -> Result<(), SandboxError> {
     exec_target(&request.argv)
 }
 
-/// PTY 模式 helper：payload 从文件读取（stdin 是 PTY 终端本身，协议无法
-/// 走 stdin），应用 Landlock/seccomp 后 `execvp` 目标，**不**重定向 stdin。
-///
-/// payload 文件在读取后立即删除——即使后续 landlock/seccomp 失败，策略
-/// 面也不会残留在磁盘上。
 pub(crate) fn run_helper_pty(payload_path: &str) -> Result<(), SandboxError> {
     let input = std::fs::read(payload_path)?;
     let _ = std::fs::remove_file(payload_path);
@@ -99,7 +83,6 @@ fn validate_request(request: &SandboxRequest) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// rlimits + Landlock + seccomp 的统一应用序（stdin/PTY 两条入口共享）。
 fn apply_request(request: &SandboxRequest) -> Result<(), SandboxError> {
     set_resource_limits(request)?;
     apply_landlock(request)?;
@@ -111,7 +94,7 @@ fn set_resource_limits(request: &SandboxRequest) -> Result<(), SandboxError> {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: the pointer is valid for the duration of the call.
+
     if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &core) } != 0 {
         return Err(SandboxError::Io(std::io::Error::last_os_error()));
     }
@@ -121,7 +104,7 @@ fn set_resource_limits(request: &SandboxRequest) -> Result<(), SandboxError> {
             rlim_cur: max_open_files,
             rlim_max: max_open_files,
         };
-        // SAFETY: the pointer is valid for the duration of the call.
+
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &nofile) } != 0 {
             return Err(SandboxError::Io(std::io::Error::last_os_error()));
         }
@@ -231,7 +214,7 @@ fn dangerous_syscalls() -> Vec<i64> {
 
 fn redirect_stdin_to_dev_null() -> Result<(), SandboxError> {
     let null = std::fs::OpenOptions::new().read(true).open("/dev/null")?;
-    // SAFETY: dup2 receives valid file descriptors and does not retain pointers.
+
     if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
         return Err(SandboxError::Io(std::io::Error::last_os_error()));
     }
@@ -250,8 +233,6 @@ fn exec_target(argv: &[String]) -> Result<(), SandboxError> {
     let mut raw_args: Vec<*const libc::c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
     raw_args.push(std::ptr::null());
 
-    // SAFETY: `program` and every `raw_args` pointer remain valid until execvp
-    // returns. On success this function does not return.
     unsafe {
         libc::execvp(program.as_ptr(), raw_args.as_ptr());
     }

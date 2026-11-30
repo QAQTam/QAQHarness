@@ -44,10 +44,6 @@ fn auth_transport(mut transport: TransportConfig, auth: &AuthStyle) -> Transport
     transport
 }
 
-/// A protocol-dispatching adapter for explicitly configured endpoints.
-///
-/// The caller selects the protocol, path, and auth through [`EndpointSpec`].
-/// The adapter never infers them from a base URL.
 pub struct EndpointAdapter {
     model: String,
     endpoint: EndpointSpec,
@@ -60,18 +56,10 @@ pub struct EndpointAdapter {
     client: reqwest::Client,
 }
 
-/// Backwards-compatible name for the OpenAI Chat-focused first iteration.
-///
-/// New code should prefer [`EndpointAdapter`] because it also dispatches
-/// Responses, Anthropic Messages, and Gemini generateContent.
 pub type OpenAICompatible = EndpointAdapter;
 
 impl EndpointAdapter {
-    /// Create an adapter for the given model and endpoint specification.
-    ///
-    /// The [`EndpointSpec`] selects the wire protocol (OpenAI Chat,
-    /// OpenAI Responses, Anthropic Messages, or Gemini generateContent),
-    /// the request path, and the auth style.
+
     pub fn new(model: impl Into<String>, endpoint: EndpointSpec) -> Self {
         let provider_profile = endpoint.resolved_profile();
         let transport = auth_transport(TransportConfig::default(), &endpoint.auth);
@@ -88,43 +76,36 @@ impl EndpointAdapter {
         }
     }
 
-    /// Set an explicit API key, taking precedence over the environment.
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
         self
     }
 
-    /// Read the API key from the given environment variable at request time.
     pub fn api_key_from_env(mut self, env_name: impl Into<String>) -> Self {
         self.api_key_env = Some(env_name.into());
         self
     }
 
-    /// Override the retry policy used for failed requests.
     pub fn retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
         self.retry_policy = retry_policy;
         self
     }
 
-    /// Configure transport-level settings (timeouts, proxies, audit hooks).
     pub fn transport(mut self, transport: TransportConfig) -> Self {
         self.transport = auth_transport(transport, &self.endpoint.auth);
         self
     }
 
-    /// Add a model-level profile. The first matching profile wins.
     pub fn model_profile(mut self, profile: ModelProfile) -> Self {
         self.model_profiles.push(profile);
         self
     }
 
-    /// Add multiple model-level profiles. The first matching profile wins.
     pub fn model_profiles(mut self, profiles: impl IntoIterator<Item = ModelProfile>) -> Self {
         self.model_profiles.extend(profiles);
         self
     }
 
-    /// The endpoint specification this adapter dispatches to.
     pub fn endpoint(&self) -> &EndpointSpec {
         &self.endpoint
     }

@@ -84,16 +84,14 @@ pub struct MuxConfig {
 impl Default for MuxConfig {
     fn default() -> Self {
         Self {
-            // V3 只有四类逻辑流，但一个会话可以有很多 Blob/子会话流；
-            // 64 是"够用且不会把 8 GiB 宿主拖垮"的取值。
+
             max_inbound_streams: 64,
-            // 与活流上限对齐：接受队列里的每一条也都是活流，队列容量再小就会
-            // 抢在活流上限之前先拒流（两道闸口顺序反了，日志会误导排查）。
+
             accept_queue_capacity: 64,
-            // 16 MiB = 64 × 256 KiB：既是 yamux 允许的最小值，也是我们的内存上界。
+
             max_connection_receive_window: 16 * 1024 * 1024,
             max_streams: 64,
-            // 16 KiB 与 yamux 默认值一致：小帧才好让不同流交错，队头阻塞最小。
+
             split_send_size: 16 * 1024,
         }
     }

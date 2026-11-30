@@ -1,41 +1,23 @@
-//! `AgentRegistry::handoff_fork` —— handoff 内核 fork 引擎 + 兜底扫描
-//! （ADR-0016 切片 1/3）。
-//!
-//! 封箱续推的所有权在内核（ADR-0016 §决策 1/2）：封箱会话的 `sessions` 行就是
-//! fork 的全部继承源（cwd / model_selection / tool_mode / custom_tools 全在行上），
-//! 内核读行回放建后继，交接文档经 canonical `send_input` 投成后继第一回合。
-//! 延时调度在 service 层的终态路由挂钩（`FORK_DELAY_MS` 阅读窗，默认口径 10s）；
-//! daemon 60s sweep（§切片 3）兜底超窗 / 失败 / 重启丢定时器。
-//! 窗口常量在 `qaqh_agent_runtime::handoff::FORK_DELAY_MS`（唯一真相源）。
-//!
-//! 幂等与并发：建行、血缘写入与「链头必须仍停在封箱会话」的原子闸在同一写锁
-//! 闭包内（`handoff::create_handoff_successor`），定时任务与 sweep 撞车也只会开出
-//! 一条后继。fork 失败若发生在建行之后（spawn 起不来），删行回滚——链头退回
-//! 封箱会话，sweep 稍后重试；文档投递失败仅记日志（行已在、链已接，B 会话
-//! 可被用户手动继续）。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use qaqh_session::db::handoff::{self, HandoffCallTrace};
 use qaqh_session::db::sessions;
 
-/// 后继会话标题上限（与前端 `handoffTitle` 同口径：摘要优先、首行回退、72 字截断）。
 const SUCCESSOR_TITLE_CHARS: usize = 72;
 
-/// fork 的全部输入：封箱行回放 + 封箱调用的交接文档。
-/// （v4.10 P5-3：fork 编排上移 RootDirectory，本结构改目录层消费。）
 pub(crate) struct ForkSnapshot {
-    /// 链根（事件与 goal 挂靠点；`handoff_from` 写的是直接前驱 `sealed`）。
+
     pub(crate) root: String,
-    /// 封箱会话（直接前驱，后继行的 `handoff_from_session_id`）。
+
     pub(crate) sealed: String,
-    /// 封箱调用所在回合（文档投递的 message_id 溯源用）。
+
     pub(crate) turn_id: String,
-    /// 交接文档正文（模型亲手写的 `handoff_doc`）。
+
     pub(crate) doc: String,
-    /// 一句话工作简述（`work_summary`，可为空）。
+
     pub(crate) work_summary: String,
-    /// 封箱行回放的继承四项。
+
     pub(crate) cwd: Option<String>,
     pub(crate) model_selection: Option<qaqh_core_vocab::ModelSelection>,
     pub(crate) tool_mode: Option<String>,
@@ -49,7 +31,6 @@ pub(crate) fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 后继标题：摘要优先，空则回退文档首个非空行；72 字截断加省略号。
 pub(crate) fn successor_title(work_summary: &str, doc: &str) -> String {
     let summary = work_summary
         .split_whitespace()
@@ -77,10 +58,6 @@ struct SealingCall {
     work_summary: String,
 }
 
-/// 从最近的已结算 handoff 调用里挑出封箱那条。优先 `status == "succeeded"`;
-/// 封箱写库先于工具结算(切片 0 的回执顺序)留下的 running 行在 declare 时已带
-/// 完整 `args_json`,照样可取——封箱事实只能来自成功路径,failed 参数不拦这条
-/// 回退。(v4.10 P5-1:tool_calls 改结构化状态列,不再解析 state_json。)
 fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
     let parse = |trace: &HandoffCallTrace| -> Option<(String, String, String, bool)> {
         let args: serde_json::Value =
@@ -120,8 +97,6 @@ fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
     fallback
 }
 
-/// 读封箱行回放 + 挑封箱调用（v4.10 P5-3：目录层 fork 编排消费的自由函数）。
-/// 未封箱 / 行不存在 → `Ok(None)`。
 pub(crate) fn fork_snapshot(
     owners: &qaqh_session::owner::OwnerDirectory,
     sealed_session_id: &str,
@@ -149,8 +124,7 @@ pub(crate) fn fork_snapshot(
         return Ok(None);
     }
     let Some(sealing) = pick_sealing_call(&calls) else {
-        // 封箱但找不到任何带正文的 handoff 调用 = 存量不一致（fail-closed，
-        // 宪法 5）：不猜文档，不 fork，sweep 每轮显式告警。
+
         log::error!(
             "[handoff-fork] sealed session {sealed_session_id} has no handoff call with a doc; fork stalled"
         );
@@ -184,7 +158,7 @@ mod tests {
 
     #[test]
     fn sealing_call_prefers_completed_and_falls_back_to_running() {
-        // 崩溃窗(running)+ 更旧的 succeeded:新→旧扫描里 succeeded 命中即回。
+
         let calls = vec![
             trace(r#"{"handoff_doc":"崩溃窗"}"#, "running"),
             trace(r#"{"handoff_doc":"旧文档"}"#, "succeeded"),
@@ -192,7 +166,6 @@ mod tests {
         let picked = pick_sealing_call(&calls).expect("picked");
         assert_eq!(picked.doc, "旧文档");
 
-        // 只有 running(新)与 running(旧):无 succeeded 就回退到带正文的行。
         let calls = vec![
             trace(r#"{"handoff_doc":"失败参数"}"#, "running"),
             trace(r#"{"handoff_doc":"running 正文"}"#, "running"),
@@ -200,7 +173,6 @@ mod tests {
         let picked = pick_sealing_call(&calls).expect("fallback");
         assert_eq!(picked.doc, "失败参数");
 
-        // 无正文/无参数:整条不成立。
         let calls = vec![
             trace(r#"{"work_summary":"只有摘要"}"#, "succeeded"),
             trace("not-json", "succeeded"),

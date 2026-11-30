@@ -1,17 +1,9 @@
-//! Logical agent metadata catalog.
-//!
-//! The catalog is an in-memory index over durable agent identities. It never
-//! owns worker handles and never deletes metadata on unload; the canonical
-//! session log remains the source of truth from which this index is rebuilt.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use qaqh_core_vocab::AgentPath;
 
-/// 一个根树内代理的可重建元数据记录（v4.10 P5-4 自公共契约 crate 迁入,
-/// 运行时内部形状:root/agent 会话身份是内核生成的字符串,收紧为 `String`;
-/// 路径沿用 `qaqh_core_vocab::AgentPath`——词汇同源,仅去掉了 wire 新类型壳）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMetadata {
     pub root_session_id: String,
@@ -137,12 +129,11 @@ impl fmt::Display for AgentCatalogError {
 
 impl std::error::Error for AgentCatalogError {}
 
-/// Rebuildable index of logical agent metadata.
 #[derive(Debug, Default)]
 pub(crate) struct AgentCatalog {
     by_key: BTreeMap<AgentKey, AgentMetadata>,
     by_id: HashMap<String, AgentKey>,
-    /// Transitional wire aliases (legacy seed -> canonical agent id key).
+
     aliases: HashMap<String, AgentKey>,
 }
 
@@ -304,8 +295,6 @@ impl AgentCatalog {
         self.by_key.get(key)
     }
 
-    /// Remove a registration that was rolled back before its canonical edge
-    /// was committed.
     pub(crate) fn remove(&mut self, agent_id: &str) -> Option<AgentMetadata> {
         let key = self
             .by_id
@@ -315,7 +304,6 @@ impl AgentCatalog {
         self.by_key.remove(&key)
     }
 
-    /// Return metadata at or below `prefix`, ordered by canonical path.
     pub(crate) fn list_prefix(
         &self,
         root_session_id: &str,

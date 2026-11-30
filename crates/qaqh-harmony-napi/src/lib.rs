@@ -1,4 +1,4 @@
-//! ArkTS bindings for the canonical Ringing V2 remote client.
+
 #![cfg(target_env = "ohos")]
 
 use std::sync::Arc;
@@ -19,16 +19,16 @@ const EVENT_CAPACITY: usize = 256;
 #[napi(object)]
 pub struct SessionSnapshot {
     pub server_epoch: String,
-    /// The next sequence after the events already covered by this snapshot.
+
     pub next_seq: String,
     pub json: String,
 }
 
 #[napi(object)]
 pub struct SessionUpdate {
-    /// One of event, reset, connecting, open, reconnecting, closed, or lagged.
+
     pub kind: String,
-    /// Absent for lagged, which invalidates all active session views.
+
     pub session_id: Option<String>,
     pub seq: Option<String>,
     pub server_epoch: Option<String>,
@@ -133,7 +133,6 @@ impl HarmonyClient {
         encode(&sanitize_session_list(list))
     }
 
-    /// Starts the stream only when the daemon accepts the attach command.
     #[napi]
     pub async fn start_session(&self, session_id: String) -> Result<String> {
         let ack = self.inner.attach(&session_id).await.map_err(napi_error)?;
@@ -162,7 +161,6 @@ impl HarmonyClient {
         })
     }
 
-    /// Takes the canonical command and target JSON. Rust constructs the envelope.
     #[napi]
     pub async fn send_command(
         &self,
@@ -191,7 +189,6 @@ impl HarmonyClient {
         encode(&ack)
     }
 
-    /// Waits for the next buffered update. Returns no update after close.
     #[napi]
     pub async fn next_update(&self) -> Result<Option<SessionUpdate>> {
         let mut receiver = self.updates.lock().await;

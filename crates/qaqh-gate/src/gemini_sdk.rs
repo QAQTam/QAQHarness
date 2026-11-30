@@ -1,24 +1,3 @@
-//! Gemini `generateContent` transport built on the `mutil-ai` SDK.
-//!
-//! Wire facts that force this module to differ from the chat / responses /
-//! messages siblings:
-//! - the model is part of the request path (`/models/{model}:generateContent`,
-//!   streaming sibling `:streamGenerateContent` + `alt=sse`), so the endpoint
-//!   base URL is `scheme + host [+ version prefix]` and the path carries the
-//!   `{model}` placeholder the SDK substitutes;
-//! - authentication is the `key` query parameter, never a header;
-//! - function calls carry no id, so one is synthesized per call and reused for
-//!   both the progress event and the `Done` payload — the runtime's timeline
-//!   block (`tool:<id>`) needs one stable target;
-//! - tool results are declared by function *name*, which the harness stores
-//!   only on the assistant turn, so it is resolved from history;
-//! - assistant reasoning is replayed as a `thought: true` part. The opaque
-//!   `thoughtSignature` is not persisted in history (the same accepted loss as
-//!   Anthropic thinking signatures); the SDK falls back to the text form.
-//!
-//! Endpoint quirks that do not exist on this wire (`include_stream_usage`,
-//! `tool_call_content`, `do_sample`, `prompt_cache_key`, `cache_field`) are
-//! deliberately left unset — nothing is sent for them.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -48,17 +27,10 @@ use super::types::{
 
 const MEDIA_ATTACHMENT_TEXT: &str = "Attached media from tool result:";
 
-/// `:generateContent` → `:streamGenerateContent`. Applied to the (possibly
-/// overridden) sync path so a custom prefix keeps working; a path without the
-/// sync suffix is used as-is for both operations.
 fn stream_path_for(path: &str) -> String {
     path.replace(":generateContent", ":streamGenerateContent")
 }
 
-/// Project harness history onto the SDK's neutral model. Image handling
-/// mirrors the chat wire: user images become `read_image` placeholders, tool
-/// images become synthetic `user` media messages flushed after the whole tool
-/// batch.
 pub(crate) fn project_messages(
     messages: Vec<Message>,
     image_index_base: usize,
@@ -75,9 +47,7 @@ pub(crate) fn project_messages(
         }
         match msg.role.as_str() {
             "system" | "developer" => {
-                // Gemini merges every instruction turn into `systemInstruction`
-                // (SDK normalization); only the first text block is taken, as on
-                // the chat wire.
+
                 if let Some(tb) = msg.content.iter().find_map(|b| match b {
                     ContentBlock::Text { text } => Some(text.clone()),
                     _ => None,
@@ -129,14 +99,12 @@ pub(crate) fn project_messages(
                         ContentBlock::Text { text } => content.push_str(text),
                         ContentBlock::Reasoning { reasoning: r, .. } => reasoning.push_str(r),
                         ContentBlock::ToolUse { id, name, input } => {
-                            // Null input（上游参数不可还原）在 wire 层折叠成 {}，
-                            // 端点不接受 "arguments": "null"（T-7-1）。
+
                             let mut call = WireToolCall::new(
                                 name.clone(),
                                 super::sdk_common::wire_tool_input(input),
                             );
-                            // 0.4.0 rejects an empty explicit id; leave it unset so
-                            // the SDK's normalizer assigns a collision-free one.
+
                             call.id = if id.is_empty() {
                                 None
                             } else {
@@ -154,7 +122,7 @@ pub(crate) fn project_messages(
                     parts.push(Part::text("[Thinking complete]"));
                 }
                 if !reasoning.is_empty() {
-                    // No provider state → the SDK emits `{"text":…, "thought":true}`.
+
                     parts.push(Part::Reasoning(WireReasoning::text(reasoning)));
                 }
                 parts.extend(calls.into_iter().map(Part::ToolCall));
@@ -163,8 +131,7 @@ pub(crate) fn project_messages(
                 }
             }
             "tool" => {
-                // 跨轮丢弃：位于最后一条 user 消息之前的工具图属于已消化回合，
-                // 不再重发（见 sdk_common::stale_image_boundary）。
+
                 let stale = stale_boundary.is_some_and(|boundary| msg_index < boundary);
                 let mut dropped = 0usize;
                 let mut parts: Vec<Part> = Vec::new();
@@ -252,9 +219,6 @@ fn convert_tools(tools: Option<Vec<ToolDef>>) -> Vec<ToolSpec> {
         .collect()
 }
 
-/// QAQ effort ladder → the SDK's neutral levels. Gemini exposes
-/// MINIMAL/LOW/MEDIUM/HIGH only, so `xhigh` and `max` both land on the top tier
-/// (the SDK folds XHigh/Max to `HIGH`). Unknown values send no effort level.
 fn gemini_effort(effort: &str) -> Option<ReasoningEffort> {
     Some(match effort {
         "low" => ReasoningEffort::Low,
@@ -287,7 +251,7 @@ fn build_adapter(
     spec.stream_path = Some(stream_path_for(&path));
     let mut transport = mutil_ai::TransportConfig::default();
     transport.user_agent = HeaderValue::from_static(qaqh_types::QAQH_USER_AGENT);
-    // SDK 建连前重试只经 audit sink 可见——转发为 harness 的 Retrying 事件。
+
     let hub = Arc::new(RetryHub::new(policy.max_retries));
     transport.audit_sink = Some(hub.clone());
     transport.audit_config = mutil_ai::AuditConfig {
@@ -318,9 +282,6 @@ fn build_options(
     options
 }
 
-/// Thinking is requested only on the streaming path: `includeThoughts` lets
-/// thought parts arrive as reasoning deltas, and the effort ladder is mapped
-/// onto `thinkingLevel`. The sync path (compact / title) only wants the answer.
 fn build_request(
     provider: &ProviderConfig,
     projected: Vec<WireMessage>,
@@ -351,8 +312,6 @@ fn build_request(
     request
 }
 
-/// Gemini's `promptTokenCount` is the **total** input (cached included), so the
-/// cached count is the hit and the remainder the miss.
 fn usage_to_info(u: &WireUsage) -> UsageInfo {
     let prompt = u.input_tokens.unwrap_or(0) as u32;
     let completion = u.output_tokens.unwrap_or(0) as u32;
@@ -386,7 +345,7 @@ async fn run_sdk_stream(
     consume(adapter, request, &options, api_key, hub, cancel, on_event).await
 }
 
-#[allow(clippy::too_many_arguments)] // 与 consume 同形（strangler 内部函数）
+#[allow(clippy::too_many_arguments)]
 async fn consume(
     adapter: &EndpointAdapter,
     request: &ChatRequest,
@@ -450,8 +409,7 @@ async fn consume(
                 name,
                 arguments_delta,
             }) => {
-                // 一次调用一帧完整参数；id 在首帧合成，进度事件与 Done 载荷
-                // 共用同一值（runtime 的 timeline block 以 `tool:<id>` 为键）。
+
                 let entry = state.tools.entry(index).or_insert_with(|| {
                     (
                         id.filter(|s| !s.is_empty())
@@ -504,8 +462,7 @@ async fn consume(
                 response,
                 ..
             }) => {
-                // ADR-0018：finish_reason 缺席 = SDK 在 EOF 的合成收口
-                // （candidate.finishReason 从未到达）——上游掐流按失败处理。
+
                 let Some(fr) = finish_reason else {
                     interrupted = Some("upstream closed stream before terminal event".to_string());
                     break;
@@ -523,7 +480,7 @@ async fn consume(
                 if matches!(e, SdkError::Cancelled) {
                     return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
                 }
-                // 流中传输断裂与建连前同律:类别随 Error 事件上抛。
+
                 on_event(StreamEvent::Error {
                     kind: e.kind(),
                     message: e.to_string(),
@@ -539,7 +496,7 @@ async fn consume(
         return Outcome::Completed;
     }
     if state.had_output() {
-        // ADR-0018：掐流就是失败，不得伪造 Done 把半截输出洗成完成。
+
         let why = interrupted.unwrap_or_else(|| "upstream closed stream mid-content".to_string());
         log::warn!("Gemini SSE interrupted mid-stream: {why}");
         return Outcome::Fatal(anyhow::anyhow!("{why}"));
@@ -550,7 +507,7 @@ async fn consume(
     Outcome::EmptyStream
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_stream_gemini(
     provider: &ProviderConfig,
     model: &str,
@@ -575,7 +532,6 @@ pub async fn chat_stream_gemini(
     let options = build_options(provider, &policy, true);
     let api_key = provider.api_key.as_str();
 
-    // SDK 负责 HTTP 层重试；驱动只补空流掐断的整请求重试（同其余三面）。
     let mut attempt = 0u32;
     loop {
         attempt += 1;
@@ -630,7 +586,7 @@ mod tests {
             stream_path_for("/v1beta/models/{model}:generateContent"),
             "/v1beta/models/{model}:streamGenerateContent"
         );
-        // 无同步后缀的覆写原样保留（同步/流式同路径）。
+
         assert_eq!(stream_path_for("/custom/gemini"), "/custom/gemini");
     }
 
@@ -700,8 +656,6 @@ mod tests {
         assert_eq!(tr.call_id.as_deref(), Some("toolu_abc"));
     }
 
-    /// 跨轮丢弃：边界之前的工具图不重发像素（不产生 pending media），
-    /// 工具结果正文带说明行；当轮的图原样投影。
     #[test]
     fn stale_tool_images_are_stubbed_across_user_boundary() {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();

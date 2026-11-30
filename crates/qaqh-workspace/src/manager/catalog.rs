@@ -1,22 +1,3 @@
-//! 运行期能力 → `qaqh_core_vocab::ToolCatalog` 的**单向投影**（`v4.6 P3-2`）。
-//!
-//! 本模块是"V2 运行期事实"与"V3 只读目录"之间唯一的桥，且**只有单向**：
-//! 运行期注册表（`ToolManager`）→ `qaqh-core-vocab` DTO，永不反向。
-//! 反向桥（V3 DTO → 运行期）就是宪法 #5 判死的"V2-over-V3 转换层"，这里连
-//! 半个也不留。
-//!
-//! ## 禁用原因的判定顺序
-//!
-//! 1. **模型能力先决**（`tool_calls` / `image_input`）：缺工具调用能力时整个工具面
-//!    都是空的，缺视觉输入时产图工具的结果不可渲染——这类原因比任何策略都根本；
-//! 2. **全局天花板**（`global_allowed`）：组织级上限比会话级更严；
-//! 3. **会话工具模式**（`allowed`）：会话自己的白名单。
-//!
-//! v4.9 P4-4：动态层（MCP/Extension）随 v1 SDK 处决，条目来源恒为
-//! `Builtin`——投影不再有"来源不明"失败面。
-//!
-//! 顺序即"第一条命中的原因胜出"，因此同一快照里每条不可用条目只有一个原因——
-//! 前端不需要理解优先级，只需要显示它。
 
 use qaqh_core_vocab::{
     ToolAvailability, ToolCapabilityConstraints, ToolCatalog, ToolCatalogEntry, ToolConcurrency,
@@ -31,17 +12,8 @@ use crate::ToolRisk;
 use crate::manager::ToolManager;
 use qaqh_core_vocab::ToolMode;
 
-/// 简述长度上限（字符）。目录是"一眼看懂有什么"，不是文档仓库。
 const SUMMARY_MAX_CHARS: usize = 160;
 
-/// 把当前注册表投影成一份只读工具目录快照。
-///
-/// `mode` 是**已解析**的 V3 工具模式（压测档在
-/// [`ToolMode::from_runtime_mode`] 那一步就该被拒绝，走不到这里）；
-/// `capabilities` 是该会话实际使用的模型能力声明。
-///
-/// 条目按名字升序（快照可比对、可缓存）；`Hidden` / `Internal` 暴露面不进入目录
-/// ——它们本就不属于模型/客户端工具面（`ToolExposure` 的既有语义）。
 pub fn project_tool_catalog(
     manager: &ToolManager,
     mode: ToolMode,
@@ -68,7 +40,6 @@ pub fn project_tool_catalog(
     ToolCatalog::new(mode, entries)
 }
 
-/// 会话白名单判定（`None` = 不限制）。
 fn mode_allows(manager: &ToolManager, name: &str) -> bool {
     manager
         .allowed
@@ -76,7 +47,6 @@ fn mode_allows(manager: &ToolManager, name: &str) -> bool {
         .is_none_or(|allowed| allowed.iter().any(|candidate| candidate == name))
 }
 
-/// 全局天花板判定（`None` = 不限制）。
 fn global_ceiling_allows(manager: &ToolManager, name: &str) -> bool {
     manager
         .global_allowed
@@ -155,7 +125,6 @@ fn risk_of(risk: ToolRisk) -> ToolRiskLevel {
     }
 }
 
-/// 一段式简述：取描述首个非空行，按字符（非字节）截断到 [`SUMMARY_MAX_CHARS`]。
 fn summarize(description: &str) -> String {
     let line = description
         .lines()
@@ -185,7 +154,6 @@ mod tests {
         build_tool_manager(host)
     }
 
-    /// 会调工具、会看图、不上官方网的"标准能力"模型。
     fn sighted_model() -> ModelCapabilities {
         ModelCapabilities {
             tool_calls: true,
@@ -210,7 +178,6 @@ mod tests {
             .unavailable_reason()
     }
 
-    /// 快照①：无视觉能力模型 —— **只有产图工具**被标不可用，其余照常可用。
     #[test]
     fn no_vision_model_blocks_exactly_the_image_output_tools() {
         let manager = full_registry();
@@ -233,13 +200,12 @@ mod tests {
         for name in ["read", "grep", "exec_command", "write"] {
             assert_eq!(reason(&catalog, name), None, "{name} 不该被视觉能力牵连");
         }
-        // 有视觉输入的同模型：产图工具恢复可用（证明判定源是能力而非工具名）。
+
         let sighted = standard_catalog(&manager, &sighted_model());
         assert_eq!(reason(&sighted, "read_image"), None);
         assert_eq!(reason(&sighted, "confirm_apply"), None);
     }
 
-    /// 快照①'：连工具调用都不会的模型 —— 整个工具面统一不可用。
     #[test]
     fn model_without_tool_calls_blocks_the_entire_surface() {
         let manager = full_registry();
@@ -264,7 +230,6 @@ mod tests {
         }
     }
 
-    /// 快照②：`minimal`（V3 `Core`）模式 —— 模式外工具标 `ExcludedByToolMode`。
     #[test]
     fn core_mode_marks_the_rest_excluded_by_tool_mode() {
         let manager = full_registry();
@@ -289,12 +254,11 @@ mod tests {
                 "{name} 不在 minimal 名单内"
             );
         }
-        // 压测档**走不进**目录：V3 模式解析当场拒绝（隔绝在协议之外）。
+
         assert!(ToolMode::from_runtime_mode(Some("minimal:b")).is_err());
         assert!(ToolMode::from_runtime_mode(Some("minimal:c")).is_err());
     }
 
-    /// 判定顺序：全局天花板先于会话模式；两者都排除时只报更严的那个。
     #[test]
     fn global_ceiling_wins_over_session_mode() {
         let manager = full_registry();
@@ -315,7 +279,7 @@ mod tests {
             reason(&catalog, "write"),
             Some(ToolUnavailableReason::ExcludedByGlobalCeiling)
         );
-        // 放宽天花板后，同一份名单回落到会话模式原因（证明两条判定独立）。
+
         manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -332,7 +296,6 @@ mod tests {
         );
     }
 
-    /// 快照可比对：条目按名字升序、无重复、简述单行有界。
     #[test]
     fn catalog_is_a_stable_sorted_snapshot() {
         let manager = full_registry();
@@ -351,7 +314,7 @@ mod tests {
             );
             assert!(entry.summary.chars().count() <= SUMMARY_MAX_CHARS);
         }
-        // 同输入同输出（目录是幂等快照，前端可直接整体替换）。
+
         let again = standard_catalog(&manager, &sighted_model());
         assert_eq!(catalog, again);
     }

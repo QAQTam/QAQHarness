@@ -1,5 +1,3 @@
-//! `AgentRegistry::lifecycle` —— 只借用父模块（`super`）的既有定义与状态，
-//! 不在这里新增字段。
 
 use super::*;
 
@@ -13,7 +11,6 @@ impl AgentRegistry {
         }
     }
 
-    /// 当前已加载会话的实时工具目录；未加载即失败，由服务面先 resume。
     pub fn tool_catalog(
         &self,
         session_id: &str,
@@ -55,12 +52,9 @@ impl AgentRegistry {
         self.supervisor.unlink(session_id);
     }
 
-    /// v4.10 P5-3：UnloadSessionTree 的树内执行体——close 本树根 + 全部子代
-    /// 并同步摘掉 owner 目录引用（与 idle 卸载的引用释放同律；业务行与
-    /// SQLite 权威不动）。
     pub(crate) fn unload_own_tree(&mut self) {
         if self.root.is_empty() {
-            // 独立注册表（单测）无树可卸。
+
             return;
         }
         let root = self.root.clone();
@@ -71,7 +65,6 @@ impl AgentRegistry {
         }
     }
 
-    /// Detach the loop and request cancellation; its turn settles through the owner.
     pub(super) fn finish_for_unload(&mut self, session_id: &str) {
         self.set_agent_residency(session_id, ListedAgentResidency::Unloaded);
         if let Some(instance) = self.instances.remove(session_id) {
@@ -79,12 +72,6 @@ impl AgentRegistry {
         }
     }
 
-    /// T-1-4：把父会话的取消传播到它派生的全部子 seed（递归覆盖孙代）。
-    ///
-    /// 直接取消子循环的活动回合，由循环结算工具、交互和回合状态。
-    ///
-    /// 只对**已在册**的子实例投递命令——绝不 `get_or_spawn`：已取消/已退出
-    /// 的子代理不得因为一次取消传播而被重新拉起。
     pub(super) fn cancel_subagent_children(&mut self, parent: &str) {
         let children = self.children_of(parent);
         for child in children {
@@ -95,16 +82,11 @@ impl AgentRegistry {
             log::info!(
                 "[subagent] parent cancel {parent} propagated to child {child} (delivered={delivered})"
             );
-            // 子循环自身分派取消时不经过 registry，孙代在此逐层传播。
+
             self.cancel_subagent_children(&child);
         }
     }
 
-    /// E: idle-unload loops whose last turn activity is older than `idle_secs`.
-    /// The idle clock comes from the loop itself (last turn start/finish);
-    /// only a settled (idle) session may go. The close path is the regular
-    /// graceful shutdown (cancel + abandon), so the next input resumes from
-    /// SQLite via a fresh loop. Returns the seeds that were unloaded.
     pub fn unload_idle_sessions(&mut self, idle_secs: u64) -> Vec<String> {
         if self.shutting_down || idle_secs == 0 {
             return Vec::new();
@@ -119,10 +101,7 @@ impl AgentRegistry {
                 {
                     return None;
                 }
-                // D1-1 子代理止血（ADR-0053 §2.3）：父会话存在任一非 Idle /
-                // 在飞子代时跳过本轮空闲卸载——close 的 postorder 连坐会
-                // abandon() 仍在运行的子代理（旧 parent-owned 树上这是强杀
-                // 在飞任务）。
+
                 let busy_child = self
                     .supervisor
                     .descendants_postorder(session_id)
@@ -145,18 +124,10 @@ impl AgentRegistry {
                 .map(|instance| instance.loop_.idle_secs())
                 .unwrap_or(0);
             log::info!("[registry] idle unload seed={session_id} idle={idle}s");
-            // P2-0 补漏：`unloadable` 快照只含自身达到闲置阈值的会话，而
-            // `close` 会把忙父会话顺带卸载的全部子代一并 finish+unlink。
-            // 血缘快照必须在 `close` 摘除父子链接之前取。
+
             let descendants = self.supervisor.descendants_postorder(&session_id);
             self.close(&session_id);
-            // MUST 铁闸 3 / P1-2 验收「`unload_idle_sessions` 后任务句柄立即 drop
-            // 回收」+ P2-0 子代补漏：close 已释放 loop/hooks 对 owner 的 Arc
-            // 引用，这里对根与每个被顺带卸载的子代同步摘掉 `OwnerDirectory`
-            // 里的最后一条目录引用——语句末的 Arc drop 即 `SessionOwner::drop`
-            // → `pump_task.abort()`，泵任务与 ReplayRing 当场回收（业务行与
-            // SQLite 权威不动）。子代被顺带卸载时自身不会进入 seed 快照，
-            // 其 owner 泄漏到 daemon 退出才是本补漏要歼灭的病灶。
+
             for child in descendants.iter().chain(std::iter::once(&session_id)) {
                 self.owners.take_session(child);
             }
@@ -165,12 +136,9 @@ impl AgentRegistry {
         unloaded
     }
 
-    /// v4.10 P5-3：树级停机收口（RootDirectory::shutdown_all 对每棵树调用）。
-    /// 原 `shutdown_all` 的 exec 管理器关停与 owner checkpoint 上移到目录层
-    /// 一次性执行；本方法只收本树的 loop 与宿主束引用环。
     pub fn shutdown_tree(&mut self) {
         self.shutting_down = true;
-        // Unload descendants before their parent loops.
+
         let mut roots: Vec<String> = self
             .instances
             .keys()
@@ -185,14 +153,10 @@ impl AgentRegistry {
         for session_id in roots {
             self.close(&session_id);
         }
-        // 断开 AgentRegistry -> SessionToolHosts -> QaqhService 强引用环，
-        // 确保服务停机后 OwnerDirectory 与 QaqhService 可被完整析构。
+
         self.tool_hosts = None;
     }
 
-    /// ADR-0014：回合终态路由——子会话的 inter-agent 触发回合终态时，向父
-    /// 会话发 canonical 回传消息。mailbox 持久：父 idle 开新回合、忙则入队
-    /// 回合边界合流、冷则先加载。不需要重试线程。
     pub fn route_turn_terminal(
         &mut self,
         notice: qaqh_agent_runtime::session_loop::TurnTerminalNotice,
@@ -206,7 +170,6 @@ impl AgentRegistry {
 
         use crate::actors::InternalSessionCommand;
 
-        // ADR-0015：goal 记账/续跑先于 inter-agent 判定——用户触发的回合也要记账。
         self.route_goal_terminal(&notice);
 
         let Some(trigger) = notice.trigger else {
@@ -222,10 +185,6 @@ impl AgentRegistry {
             return;
         };
 
-        // D1-1 子代理止血（ADR-0053 §2.3）：已封箱（handoff）子会话的收口回合
-        // 不是任务结论——封箱回合无 Answer 块,照常推送 Completed 会让父会话
-        // 立刻收到空正文「假完成」且 wait_agent 提前 Settled;后继 C' 接管后
-        // 才真正回传。终答仍可从子会话 DB 回读（查询式）。
         if matches!(notice.terminal, TurnTerminal::Completed) {
             let sealed = self
                 .owners
@@ -245,12 +204,7 @@ impl AgentRegistry {
         }
         let (kind, state_tag, exit) = match notice.terminal {
             TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
-            // Interrupted(守护进程重启/执行丢失)不是子代理自身的结论,与
-            // Cancelled 同律:不注入正文,防复活父会话。
-            // T-1-2：被取消的终态不回传父会话——空正文 + TriggerTurn 会在空闲
-            // 父会话开出一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部
-            // 悬空)。取消事实由 list/wait 的状态面承载(查询式,不推送);终答
-            // 仍可从子会话 DB 回读。彻底贯彻「防复活已取消的父会话」不变量。
+
             TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
                 log::info!(
                     "[subagent] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",

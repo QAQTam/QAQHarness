@@ -1,9 +1,3 @@
-//! `paired_devices` 的行级原语(v4.4 P1-3,MUST 铁闸 2)。
-//!
-//! 取代 `<data_dir>/ringing-devices.json` 的「全量覆写 + 损坏即空启动」
-//! (L-20):设备注册表跑在鉴权热路径上,状态权威是库表;token 摘要列
-//! `token_digest` 带 UNIQUE(跨代旧文件里的重复条目在吸入期即主键冲突响,
-//! 不再是静默 last-wins)。
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -14,7 +8,7 @@ pub struct DeviceRow {
     pub device_id: String,
     pub name: String,
     pub platform: String,
-    /// snake_case 词表:view | interact | admin。
+
     pub scope: String,
     pub token_digest: String,
     pub created_at_ms: i64,
@@ -83,7 +77,6 @@ pub fn list(conn: &Connection) -> Result<Vec<DeviceRow>, DbError> {
     Ok(rows)
 }
 
-/// 删除并返回被删行(不存在 = None,调用方据此回 404)。
 pub fn delete(conn: &Connection, device_id: &str) -> Result<Option<DeviceRow>, DbError> {
     let Some(row) = get_by_id(conn, device_id)? else {
         return Ok(None);
@@ -92,8 +85,6 @@ pub fn delete(conn: &Connection, device_id: &str) -> Result<Option<DeviceRow>, D
     Ok(Some(row))
 }
 
-/// 节流更新 last_seen(与旧 touch 的 60s 窗口同律):只有距上次命中
-/// 超过 `min_delta_ms` 才产生写。返回是否真的落了库。
 pub fn touch(
     conn: &Connection,
     device_id: &str,

@@ -1,4 +1,3 @@
-//! exec::handler — exec 参数归一化与执行引擎入口。
 
 use std::collections::BTreeMap;
 
@@ -14,7 +13,7 @@ use serde_json::Value;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// Run a shell command.
+
 pub struct ExecArgs {
     /// Shell command to run.
     #[serde(default)]
@@ -45,9 +44,6 @@ pub struct ExecArgs {
     pub max_output_chars: Option<u64>,
 }
 
-/// exec 进度出口：runtime 直通 sender（v2.1 client-tools `Progress` 帧的
-/// 宿主侧生产点——此前 runtime 的 sender 在 prepare 阶段被丢弃，exec 全程
-/// 无实时进度）。P4-4 后仅测试入口使用（生产 exec 走 exec_host 直传）。
 #[cfg(test)]
 fn exec_progress_of(ctx: &ToolCallContext) -> Option<ExecProgressSender> {
     ctx.exec_progress.clone()
@@ -57,7 +53,7 @@ fn exec_error(code: &str, message: impl Into<String>, hint: Option<&str>) -> Too
     mutation_error(code, message, hint, json!({}))
 }
 
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+#[allow(clippy::result_large_err)]
 pub(crate) fn ensure_shell_available(shell: super::shell::Shell) -> Result<(), ToolExecutionError> {
     if shell_available(shell) {
         return Ok(());
@@ -69,7 +65,7 @@ pub(crate) fn ensure_shell_available(shell: super::shell::Shell) -> Result<(), T
     ))
 }
 
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+#[allow(clippy::result_large_err)]
 pub(crate) fn resolve_shell(
     ctx: &ToolCallContext,
     requested: Option<&str>,
@@ -87,10 +83,7 @@ pub(crate) fn resolve_shell(
                 ),
             )
         })?;
-        // 模型面白名单：powershell（5.1 方言，`&&` 是 parse error）与 cmd 不
-        // 给模型选——只保留给 config exec.default_shell 与 bare-machine 兜底
-        // 降级链（auto 链中 5.1 仍优于 cmd）。source 为字符串，"exec shell"
-        // 即模型请求路径。
+
         if source == "exec shell" {
             match shell {
                 Shell::WindowsPowerShell => {
@@ -145,10 +138,8 @@ pub(crate) fn resolve_shell(
     ))
 }
 
-// v4.9 P4-4：v1 `exec` 工具面处决后生产面已不再直达此引擎（v2 exec_command 走
-// exec_host 会话）；保留给测试直连与后续复用，非 test 构建下豁免 dead_code。
 #[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::too_many_arguments, clippy::result_large_err)] // 参数面来自 exec 的既有 wire 契约；错误边界为冻结 SDK 类型。
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
 pub(crate) fn run_exec(
     ctx: &ToolCallContext,
     args: ExecArgs,
@@ -158,7 +149,6 @@ pub(crate) fn run_exec(
     use super::direct::direct_exec_sandboxed;
     use super::shell::Shell;
 
-    // ── Resolve shell command ──
     let Some(command) = args.command.as_deref() else {
         return Err(exec_error(
             "missing_command",
@@ -188,8 +178,6 @@ pub(crate) fn run_exec(
     ensure_shell_available(shell)?;
     let argv = shell.derive_exec_args_with(&shell_command, extra_args);
 
-    // ── Execution limits / cwd / env ──
-    // P0-2：上限随 ToolCallContext 显式到达（fold policy 在执行入口注入）。
     let policy_default = ctx.exec_max_output_chars.unwrap_or(u32::MAX);
     let max_output_chars = args
         .max_output_chars
@@ -228,7 +216,6 @@ pub(crate) fn run_exec(
     let sandbox = ctx.sandbox_spec();
     let tty = args.tty.unwrap_or(false);
 
-    // ── tty=true：PTY 后端（codex unified_exec oneshot 范式）──
     if tty {
         if background_after_secs.is_some() {
             return Err(exec_error(
@@ -269,21 +256,17 @@ pub(crate) fn run_exec(
         sandbox,
         &shell_command,
     );
-    // 观测线纪律（事故 2026-09-02 预防）：检测 shell 命令中的后台派生 `&`，
-    // 以强提示引导走 background_after_secs + process 工具的受控路径。
+
     if result.status == "completed" && detect_background_derivation(&shell_command) {
         result.output.push_str(BACKGROUND_DERIVATION_HINT);
     }
-    // P0：把条目归属记到注册表上——`process` 工具按 owner 校验，
-    // 阻止跨会话 kill/write 别人的后台进程。
+
     if let Some(proc_id) = result.process_id {
         crate::process_registry::ProcessRegistry::set_owner(proc_id, &ctx.session_id);
     }
     Ok(result)
 }
 
-/// exec 单测入口：显式上下文 + args → wire 载荷。
-/// v4.9 P4-4：wire 投影走 `crate::test_wire::wire_of`（file-tools 同款测试桥）。
 #[cfg(test)]
 pub(crate) fn run_exec_for_test(
     ctx: &ToolCallContext,
@@ -311,7 +294,6 @@ pub(crate) fn run_exec_for_test(
     )
 }
 
-/// ripgrep `-rn` 习惯陷阱防御（grep 迁移）。
 pub(crate) fn normalize_command_rg(command: &str) -> String {
     use std::sync::OnceLock;
     static RG_HABIT_RE: OnceLock<regex::Regex> = OnceLock::new();
@@ -353,16 +335,8 @@ pub(crate) fn available_shells() -> String {
     }
 }
 
-/// 后台派生强提示（观测线纪律，fd 持有复现实验 2026-09-06）：裸 `cmd &` 的
-/// 孙进程持 fd1/fd2 = 管道写端，孤儿化 reparent 后长期滞留——阶段 2 的
-/// settle 机制保证读线程有界退出，但输出完整性仍以重定向到文件 + 受控移交
-/// （background_after_secs + process 工具）为正道。
 pub(crate) const BACKGROUND_DERIVATION_HINT: &str = "\n[!] 后台派生检测：命令包含 `&`（后台任务）。后台/孙进程可能持有输出管道，导致本结果遗漏其后继输出。长驻服务请改用 background_after_secs 参数移交后台，并以 process 工具（check/wait/kill）接管；后台命令应将 stdout/stderr 重定向到文件。\n";
 
-/// 检测 shell 命令中的后台派生操作符。
-/// 剥除逻辑与（`&&`）与重定向组合（`>&`/`&>`，覆盖 `2>&1`）后残留的
-/// `&` 才是后台派生；引号内的 `&`（sed/awk 等）会误报——提示为建议性
-/// 输出，宁滥勿缺。
 pub(crate) fn detect_background_derivation(command: &str) -> bool {
     command
         .replace("&&", "")
@@ -370,5 +344,3 @@ pub(crate) fn detect_background_derivation(command: &str) -> bool {
         .replace("&>", "")
         .contains('&')
 }
-
-// ── Registration ──

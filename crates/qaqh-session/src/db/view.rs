@@ -1,9 +1,3 @@
-//! V3 快照组装(v4.10 P5-1):业务表直查 → `qaqh_ringing_v3::SessionSnapshot` /
-//! `TranscriptPage` 直接生成入口(spec §1.3),不经过旧契约读模型。
-//!
-//! 所有 typed 载荷在写入侧保存 serde/postcard 形式,此处反序列化;坏数据返回
-//! `Corrupt` 报错,不静默降级。`seq` 水位由 owner 填写(先取水位、再读库)。
-//! 行 → V3 视图的字段投影在 [`super::projection`]。
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -18,7 +12,6 @@ use super::sessions;
 use super::util;
 use super::DbError;
 
-/// 从业务表组装 V3 首屏快照(`seq` 由 owner 水位覆盖,此处恒 0)。
 pub fn load_session_snapshot(
     conn: &Connection,
     session_id: &str,
@@ -44,8 +37,6 @@ pub fn load_session_snapshot(
         .map(|row| exec_session_view(conn, &row))
         .collect::<Result<Vec<_>, DbError>>()?;
 
-    // activity 由活动回合 phase 直接派生(spec §4.4);未决交互优先于 running,
-    // 避免 waiting_user 被遮蔽。
     let active_phase = super::turns::active_turn_phase(conn, session_id)?;
     let activity = if !interactions.is_empty() {
         qaqh_core_vocab::ActivityState::WaitingUser
@@ -100,8 +91,6 @@ pub fn load_session_snapshot(
     })
 }
 
-/// 尾窗:最近 `tail_blocks` 块;截断时向前回退到回合边界(截断点不得落在某回合
-/// 的块中间),并把被截区域最近一条 compaction 摘要头插。
 fn load_tail_blocks(
     conn: &Connection,
     session_id: &str,
@@ -142,8 +131,6 @@ fn load_tail_blocks(
     Ok(blocks)
 }
 
-/// 向上翻页(`TranscriptPage`):`timeline_epoch` 失配一律 `StaleCursor`,
-/// 不允许「尽量拼一下」。
 pub fn transcript_page(
     conn: &Connection,
     session_id: &str,
@@ -177,7 +164,7 @@ pub fn transcript_page(
         .iter()
         .map(block_view)
         .collect::<Result<Vec<_>, DbError>>()?;
-    // 本页关联的工具调用(跨页工具归属:同 id 同视图)。
+
     let turn_ids: Vec<String> = blocks
         .iter()
         .filter_map(|block| block.turn_id.as_ref().map(|turn| turn.as_str().to_string()))
@@ -280,7 +267,6 @@ fn load_turns(conn: &Connection, session_id: &str) -> Result<Vec<TurnSummary>, D
     Ok(summaries)
 }
 
-/// 终态列 → vocab `TurnTerminal`(与 turns.rs 同律,缺 error_code 视为损坏)。
 fn turns_terminal_from_columns(
     who: &str,
     terminal: &str,
@@ -307,7 +293,6 @@ fn turns_terminal_from_columns(
     }
 }
 
-/// `sessions.title`;空串归一为 None(创建时默认 '')。
 pub fn session_title(conn: &Connection, session_id: &str) -> Result<Option<String>, DbError> {
     let mut stmt = conn.prepare("SELECT title FROM sessions WHERE session_id = ?1")?;
     let title: Option<String> = stmt
@@ -321,8 +306,6 @@ fn rusqlite_error(error: rusqlite::Error) -> DbError {
     DbError::Corrupt(format!("query failed: {error}"))
 }
 
-/// ADR-0014:回读指定回合的答复文本(answer 块按 payload 的 kind=Answer 过滤,
-/// ord 序拼接)。新 loop 的答复恒为 inline;外置大内容属旧框架,不在此列。
 pub fn turn_answer_text(
     conn: &Connection,
     session_id: &str,
@@ -351,7 +334,6 @@ pub fn turn_answer_text(
     Ok(answer)
 }
 
-/// ADR-0015:触发回合的输入块正文(首块)。goal 续跑引擎用它识别自动续跑轮。
 pub fn turn_input_text(
     conn: &Connection,
     session_id: &str,
@@ -381,7 +363,6 @@ pub fn turn_input_text(
     Ok(String::new())
 }
 
-/// ADR-0014:子会话 id → spawn 名(`SubagentSpawned` effect 是血缘命名权威)。
 pub fn spawn_names(
     conn: &Connection,
 ) -> Result<std::collections::HashMap<String, String>, DbError> {
@@ -399,11 +380,6 @@ pub fn spawn_names(
     Ok(names)
 }
 
-/// Team inbox 投递监视:从集合内会话的 canonical blocks 提取 inter-agent 视图。
-///
-/// 持久事实源唯一 —— `BlockView.inter_agent`(`blocks.payload_json`)。内核
-/// mailbox 是运行内存态,回合边界合流即落此块。署名寻址升格 `InterAgentActor`
-/// (ADR-0019)由消费端判别,本投影原样透传视图。
 pub fn inter_agent_deliveries(
     conn: &Connection,
     session_ids: &[String],

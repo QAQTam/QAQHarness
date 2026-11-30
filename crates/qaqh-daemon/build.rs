@@ -18,9 +18,6 @@ fn main() {
     println!("cargo:rustc-env=QAQH_BUILD_VERSION={build_version}");
 }
 
-/// Embed the product icon (and basic file metadata) into Windows executables.
-/// `winresource` 仅在 Windows target 下作为 build-dependency 声明；
-/// 非 Windows 编译期不可见，必须用 cfg 门控（而非仅运行时早退）。
 #[cfg(target_os = "windows")]
 fn embed_windows_icon() {
     const ICON_PATH: &str = "../../assets/qaqh-harness.ico";

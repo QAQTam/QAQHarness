@@ -1,11 +1,7 @@
-//! 端到端流程测试：本地 fixture 市场 → 注册 → 列举 → dry-run plan →
-//! 安装投影（qaqh / codex 双目标）→ 注销。覆盖 CLI/HTTP 将调用的全部库路径。
 
 use qaqh_marketplace::installer::{self, HostTarget};
 use qaqh_marketplace::registry;
 
-/// 造 fixture 市场：`.agents/plugins/marketplace.json` + 两个插件
-/// （skill-only 与 skill+mcp）。
 fn write_fixture_market(root: &std::path::Path) {
     let dir = root.join(".agents/plugins");
     std::fs::create_dir_all(&dir).unwrap();
@@ -52,7 +48,6 @@ fn full_marketplace_flow() {
     write_fixture_market(market.path());
     let home = tempfile::tempdir().unwrap();
 
-    // 1. 注册（local 型）
     let entry = registry::add(
         home.path(),
         "fixture",
@@ -62,14 +57,12 @@ fn full_marketplace_flow() {
     .unwrap();
     assert_eq!(entry.name, "fixture");
 
-    // 2. 列举
     let rows = registry::list_with_manifests(home.path());
     assert_eq!(rows.len(), 1);
     let manifest = rows[0].1.as_ref().unwrap();
     assert_eq!(manifest.name, "fixture");
     assert_eq!(manifest.plugins.len(), 2);
 
-    // 3. dry-run plan：web-tools → qaqh（skills + MCP 双投影）
     let web = manifest.plugins.last().unwrap();
     let market_root = registry::resolve_root(home.path(), "fixture").unwrap();
     let plan =
@@ -78,7 +71,6 @@ fn full_marketplace_flow() {
     assert_eq!(plan.mcp_servers.len(), 1);
     assert!(!plan.describe().is_empty());
 
-    // 4. 安装：skills 落盘 + MCP 导入（env 占位符化进 secrets）+ 账本入册
     let secrets = qaqh_config::secrets::SecretStore::new(home.path().join("secrets.toml"));
     let mut mcp = qaqh_config::config::McpConfig::default();
     let report = installer::execute(&plan, &|_| true, &mut mcp, &secrets, home.path()).unwrap();
@@ -94,11 +86,9 @@ fn full_marketplace_flow() {
         vec!["mcp-fixture-server-token".to_string()]
     );
 
-    // 5. 重装同名技能必须失败（不静默覆盖）
     let second = installer::execute(&plan, &|_| true, &mut mcp, &secrets, home.path());
     assert!(second.is_err());
 
-    // 6. commit-helper → codex 目标（纯 skills 投影）
     let commit_entry = &manifest.plugins[0];
     let codex_plan = installer::plan(
         commit_entry,
@@ -112,11 +102,9 @@ fn full_marketplace_flow() {
     installer::execute(&codex_plan, &|_| true, &mut mcp, &secrets, home.path()).unwrap();
     assert!(home.path().join(".codex/skills/commit/SKILL.md").is_file());
 
-    // 7. 管理：账本两行（qaqh/codex 各一）
     let records = installer::installed_list(home.path()).unwrap();
     assert_eq!(records.len(), 2);
 
-    // 8. 卸载：dry-run plan → execute → 反向投影全部消失
     let unplan =
         installer::uninstall_plan(home.path(), "web-tools", HostTarget::Qaqh, home.path()).unwrap();
     assert!(!unplan.describe().is_empty());
@@ -131,7 +119,6 @@ fn full_marketplace_flow() {
     assert!(mcp.servers.get("fixture-server").is_none());
     assert_eq!(installer::installed_list(home.path()).unwrap().len(), 1);
 
-    // 9. 注销
     registry::remove(home.path(), "fixture").unwrap();
     assert!(registry::load(home.path()).unwrap().marketplaces.is_empty());
 }

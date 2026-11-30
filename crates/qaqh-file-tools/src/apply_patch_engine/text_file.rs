@@ -1,5 +1,3 @@
-//! Line-ending-preserving source file abstraction.
-//! Ported from OpenAI `codex-rs/apply-patch` (Apache-2.0).
 
 pub(super) type Replacement = (usize, usize, Vec<String>);
 
@@ -31,10 +29,7 @@ pub(super) struct SourceFile {
 }
 
 impl SourceFile {
-    /// Splits contents into logical lines while retaining each line ending.
-    ///
-    /// The first existing ending becomes the preferred style for inserted
-    /// lines; files without an ending default to LF.
+
     pub(super) fn parse(contents: &str) -> Self {
         let mut lines = Vec::new();
         let mut preferred_ending = None;
@@ -55,7 +50,7 @@ impl SourceFile {
             };
             preferred_ending.get_or_insert(ending);
             lines.push(SourceLine {
-                // ASCII 换行字节不可能出现在多字节序列内部 → cursor 必为边界。
+
                 text: contents
                     .get(line_start..cursor)
                     .expect("newline byte position is a char boundary")
@@ -86,11 +81,6 @@ impl SourceFile {
         self.lines.iter().map(|line| line.text.clone()).collect()
     }
 
-    /// Rebuilds the file from source-ordered, non-overlapping replacements.
-    ///
-    /// Unchanged lines retain their original endings, inserted lines use the
-    /// preferred ending, and every resulting line receives an ending to match
-    /// apply-patch's historical trailing-newline behavior.
     pub(super) fn apply_replacements(&mut self, replacements: &[Replacement]) {
         let mut source_lines = std::mem::take(&mut self.lines).into_iter();
         let mut new_lines = Vec::new();
@@ -111,8 +101,6 @@ impl SourceFile {
         new_lines.extend(source_lines);
         self.lines = new_lines;
 
-        // Updates have historically added a trailing newline. This also gives
-        // an unterminated last line an ending if an insertion moved it inward.
         for line in &mut self.lines {
             line.ending.get_or_insert(self.preferred_ending);
         }

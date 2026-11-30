@@ -1,6 +1,3 @@
-//! BUG-001/008 regression: every daemon config action must go through the
-//! same `Config::update` write port, so later actions cannot overwrite fields
-//! written by earlier actions.
 
 use std::path::PathBuf;
 
@@ -18,18 +15,10 @@ fn temp_root() -> PathBuf {
 #[tokio::test]
 async fn daemon_config_actions_share_one_write_port() {
     let root = temp_root();
-    // SAFETY: integration-test process is single-purpose; the env is read by
-    // ConfigStore::default_location during the test and reset by process exit.
+
     unsafe { std::env::set_var("QAQH_DATA_DIR", &root) };
     let service = QaqhService::init(qaqh_types::platform::data_dir());
 
-    // 载荷用**当前**契约键风格（K2 camelCase）。这里原先是 snake_case，
-    // 靠 wire DTO（`qaqh-profile::dto`）的 `alias` 才能解析进 ConfigPatch——该兼容臂已按
-    // spec §0b 删除，故载荷随之改正。本测试真正要钉的东西（「权限写入不得
-    // 丢掉其它字段」）与键风格无关。
-    // 端点族字段（baseUrl/maxTokens）已随统一模型配置退役（ConfigPatch
-    // 刻意不含，写了也不生效）；子代理段亦随 ADR-0018 退役。改用仍属全局
-    // 策略的 sessionIdleUnloadSecs 验证单写口语义。
     let patch: qaqh_profile::ConfigPatch = serde_json::from_value(json!({
         "sessionIdleUnloadSecs": 240,
     }))

@@ -8,8 +8,6 @@ use qaqh_v3_transport::bind_local_ipc;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-/// 渠道口径:`QAQH_CHANNEL` 显式指定,否则 debug=dev / release=stable。
-/// main.rs 的 CLI(status/stop/todo)与 `daemon.endpoint` 校验共用同一口径。
 pub(crate) fn daemon_channel() -> String {
     std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
         if cfg!(debug_assertions) {
@@ -20,17 +18,13 @@ pub(crate) fn daemon_channel() -> String {
     })
 }
 
-/// v4.8 P3-6:V2 HTTP/SSE/WS 与 TLS 监听面已物理退役(LAN/远端加密传输在
-/// `27.0.0` 走 iroh/QUIC)。`run` 即唯一服务形态:单实例锁 → 周期清理任务 →
-/// RingingV3 本地 IPC 监听循环(就绪后发布 `daemon.endpoint`,退出时清理)。
 pub async fn run() -> Result<(), String> {
     let data_root = qaqh_types::platform::ensure_data_root().map_err(stringify)?;
     let _lock = acquire_single_instance()?;
     let epoch = random_hex();
-    // v4.4 P1-3:SessionManager 删除——数据根目录直接进 init,
-    // 身份生成与资源清理经 service.owners()。
+
     let service = QaqhService::init(qaqh_types::platform::data_dir());
-    // v4.4 P1-3:receipt 权威进 `command_receipts`,服务库先于幂等表装配。
+
     let pending_commands = Arc::new(Mutex::new(qaqh_ringing_runtime::PendingCommandStore::new(
         service.owners().db().clone(),
     )));
@@ -39,19 +33,15 @@ pub async fn run() -> Result<(), String> {
         Arc::clone(service.owners().db()),
     ));
     service.attach_ringing(hub.clone());
-    // v4.5 P2-1b:subagent/task/goal/gitx/todo 五个工具宿主的进程级
-    // `install_*_host` 装配已物理删除——`QaqhService::init` 直接把宿主束
-    // 注入 registry,会话工具面在注册期显式持有 `Arc<dyn *Host>`。
+
     let devices = Arc::new(qaqh_ringing_runtime::DeviceRegistry::new(
         service.owners().db().clone(),
     ));
     let pairings = Arc::new(Mutex::new(PairingTable::new()));
     let (shutdown, _) = watch::channel(false);
-    // Route OS signals through the same loop/process shutdown path.
+
     spawn_signal_shutdown(shutdown.clone());
 
-    // E: idle 会话卸载周期任务。
-    // Re-read the idle timeout every minute, then unload settled loops off the async workers.
     {
         let service = service.clone();
         let mut shutdown_rx = shutdown.subscribe();
@@ -78,11 +68,7 @@ pub async fn run() -> Result<(), String> {
                             })
                             .await;
                         }
-                        // ADR-0018:子代理超时清扫已退役——子代理=会话,
-                        // 回合预算与父同律(上下文压力 → handoff),不再有
-                        // 独立墙钟断头台。
-                        // ADR-0015:goal 周期扫描——DB 中 Active goal 跨 idle
-                        // 卸载/daemon 存活;忙会话跳过(终态钩子负责续跑)。
+
                         {
                             let service = service.clone();
                             let _ = tokio::task::spawn_blocking(move || {
@@ -97,9 +83,7 @@ pub async fn run() -> Result<(), String> {
                             })
                             .await;
                         }
-                        // ADR-0016 切片 3:handoff fork 兜底扫描——封箱超窗
-                        // (FORK_DELAY_MS) 且链头未前进的链立即补 fork,覆盖
-                        // 定时任务失败/丢失与 daemon 窗口内重启。
+
                         {
                             let forked = service.sweep_handoff_forks().await;
                             if !forked.is_empty() {
@@ -110,9 +94,7 @@ pub async fn run() -> Result<(), String> {
                                 );
                             }
                         }
-                        // ADR-0028 D5:用户 shell 的 idle 回收挂在**同一条** 60s 任务里
-                        //(与 goal/exec-notify/handoff 同律同址),不新造第三种生命
-                        // 周期机制。判据是"无人观看且无输入活动",断联本身不杀壳。
+
                         {
                             let service = service.clone();
                             let _ = tokio::task::spawn_blocking(move || {
@@ -138,8 +120,6 @@ pub async fn run() -> Result<(), String> {
         });
     }
 
-    // 冻结事故(2026-09-02)P0:同一 tick 顺带巡检僵尸 receipt(accepted/running
-    // 无终态),让冻结路径在 30s 内于日志可见,不再依赖人肉轮询。
     {
         let pending_commands = pending_commands.clone();
         let mut shutdown_rx = shutdown.subscribe();
@@ -166,8 +146,7 @@ pub async fn run() -> Result<(), String> {
         });
     }
     let v3_socket = crate::v3_bridge::local_ipc_path(&data_root);
-    // 单实例锁已就位:此刻若 unix socket 残留,必属上一个 daemon 的崩溃残留,
-    // 清掉再绑(bind_local_ipc 对残留路径是 Fail-Closed 的)。
+
     #[cfg(not(windows))]
     let _ = std::fs::remove_file(&v3_socket);
     let mut v3_listener = bind_local_ipc(&v3_socket)
@@ -253,8 +232,7 @@ pub async fn run() -> Result<(), String> {
             connections.shutdown().await;
         })
     };
-    // 停机等待:V2 的 axum::serve graceful 被 watch 等待取代——信号/StopAck
-    // 置位后统一走下方收尾。
+
     {
         let mut shutdown_rx = shutdown.subscribe();
         let _ = shutdown_rx.wait_for(|flag| *flag).await;
@@ -271,14 +249,10 @@ pub async fn run() -> Result<(), String> {
 }
 
 pub fn random_hex() -> String {
-    // v4.5 P2-2a(plan §三.4-2):`hex::encode` 取代逐字节 format 循环。
+
     hex::encode(rand::random::<[u8; 32]>())
 }
 
-/// Install SIGINT/SIGTERM handlers that forward into the graceful-shutdown
-/// watch channel (same path as `SystemRequest::Stop`). Without this, the
-/// default OS disposition killed the daemon instantly and every un-drained
-/// turn in the in-process workers was lost.
 fn spawn_signal_shutdown(shutdown: watch::Sender<bool>) {
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -292,7 +266,7 @@ fn spawn_signal_shutdown(shutdown: watch::Sender<bool>) {
                     }
                     Err(error) => {
                         log::error!("[daemon] SIGTERM handler install failed: {error}");
-                        // Degrade to Ctrl+C only: park forever on this branch.
+
                         std::future::pending::<()>().await;
                     }
                 }
@@ -318,9 +292,6 @@ fn stringify(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// OS 级咨询锁(std `File::try_lock`:Windows `LockFileEx` / Unix `flock`)
-/// 保证单实例:持有者是打开的 File 句柄,进程退出(含崩溃)时由内核释放。
-/// 因此无需 pid 判活与 stale 锁接管——`WouldBlock` 即代表存在活实例。
 fn acquire_single_instance() -> Result<File, String> {
     let path = qaqh_types::platform::daemon_lock_path();
     let file = OpenOptions::new()
@@ -331,7 +302,7 @@ fn acquire_single_instance() -> Result<File, String> {
         .map_err(|e| format!("open daemon lock {path:?}: {e}"))?;
     file.try_lock()
         .map_err(|_| "another daemon instance is already running".to_string())?;
-    // pid 仅作诊断记录,不参与判活。
+
     writeln!(&file, "{}", std::process::id()).map_err(stringify)?;
     Ok(file)
 }

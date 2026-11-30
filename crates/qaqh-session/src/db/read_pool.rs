@@ -1,15 +1,3 @@
-//! v4.5.1 任务4:有界只读连接池(修复单 §二.4.1,宪法 #8 独立子模块)。
-//!
-//! 旧实现是单把 `Arc<Mutex<Connection>>`:多会话并发 `assemble_context` 与前端
-//! 快照读互相串行排队。这里以 `Mutex` + `Condvar` + `Vec<Connection>` 实现
-//! 固定容量 4 条 `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX` 连接的有界借用池,
-//! 不引入重量级第三方连接池依赖;`Db::read` / `Db::read_blocking` 对外签名不变。
-//!
-//! fail-closed 纪律:
-//! - 互斥锁中毒一律返回 `DbError::ReadLockPoisoned`,绝不返回可疑句柄;
-//! - 连接级致命错误(corrupt / not-a-database / OOM)的句柄**不回池**,丢弃并
-//!   释放容量计数,由后续借用者重新打开补位;
-//! - 归还路径锁中毒时连接宁可丢弃也不回流。
 
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
@@ -19,7 +7,6 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::DbError;
 
-/// 池容量(修复单 §二.4.1:固定 4 条)。
 const READ_POOL_CAPACITY: usize = 4;
 const READ_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -30,15 +17,14 @@ pub(crate) struct ReadPool {
 }
 
 struct PoolState {
-    /// 空闲可借连接;借用方 `pop`,归还方 `push`。
+
     idle: Vec<Connection>,
-    /// 已打开连接数(含在借);打开失败时回退。
+
     opened: usize,
 }
 
 impl ReadPool {
-    /// `prewarmed` 是 `Db::open` 既有健全性检查打开的那条只读连接,
-    /// 直接作为池的第一条连接,不再额外打开。
+
     pub(crate) fn new(path: PathBuf, prewarmed: Option<Connection>) -> ReadPool {
         let (idle, opened) = match prewarmed {
             Some(conn) => (vec![conn], 1),
@@ -61,13 +47,11 @@ impl ReadPool {
             source,
         })?;
         conn.busy_timeout(READ_BUSY_TIMEOUT)?;
-        // journal_size_limit 是连接级设置:写连接之外,池内每条只读连接也必须
-        // 带同一上限,否则读回校验与任意连接侧 checkpoint 的封顶语义漂移。
+
         super::maintenance::configure_journal_size_limit(&conn)?;
         Ok(conn)
     }
 
-    /// 借用一条只读连接执行 `f`;借用守卫 Drop 时自动归还(修复单 §二.4.1)。
     pub(crate) fn with<T, E, F>(&self, f: F) -> Result<T, DbError>
     where
         E: Into<DbError>,
@@ -83,8 +67,6 @@ impl ReadPool {
     }
 }
 
-/// 连接级致命错误:句柄已不可信,回流会污染后续读者——丢弃并放行补位。
-/// 查询级错误(锁定、磁盘满、行缺失)不属于连接损坏,连接照常回池。
 fn is_connection_fatal(error: &DbError) -> bool {
     matches!(
         error,
@@ -138,7 +120,7 @@ impl<'a> Lease<'a> {
                     }
                 };
             }
-            // 池满:等任意一条连接归还。锁中毒同样 fail-closed 报错。
+
             state = pool
                 .released
                 .wait(state)
@@ -159,12 +141,12 @@ impl Drop for Lease<'_> {
             return;
         };
         let Ok(mut state) = self.pool.state.lock() else {
-            // 归还路径锁中毒:连接丢弃,绝不回流损坏句柄(fail-closed)。
+
             drop(conn);
             return;
         };
         if self.poisoned {
-            // 致命错误的连接不回池;释放容量计数,放行后续补位。
+
             state.opened -= 1;
         } else {
             state.idle.push(conn);
@@ -179,9 +161,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// 修复单 §四 任务4 反证1:4 线程同时经 `db.read_blocking` 各执行一次
-    /// 耗时 100ms 的读闭包。旧单锁实现总耗时 >= 400ms(必红);
-    /// 4 连接只读池总耗时 < 250ms(绿)。
     #[test]
     fn four_concurrent_reads_run_in_parallel_not_serialized() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -209,7 +188,6 @@ mod tests {
         );
     }
 
-    /// 池满时借用在 `Condvar` 上排队,归还后放行——不扩容、不饿死。
     #[test]
     fn leases_queue_when_pool_is_exhausted_then_drain() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -251,7 +229,7 @@ mod tests {
             super::READ_POOL_CAPACITY,
             "8 线程并发持连接 40ms 必须精确打满 4 条连接且不超容(真实走过 Condvar::wait)"
         );
-        // 全部归还后,同一批再用并发读依然可完成(连接成功回流)。
+
         let db2 = Arc::clone(&db);
         assert_eq!(
             db2.read_blocking(|conn| {

@@ -1,13 +1,3 @@
-//! 确定性波次并发调度器 [`ToolDispatcher`]（ADR-0049 §决策六·10）。
-//!
-//! 取代 v1 `prepare_req` / `finalize_req` 的批次编排：
-//! - 按模型声明序切分波次：相邻 `Parallel` 只读合并并发（单条失败不中断
-//!   同波只读）；写工具与 `Opaque`/`Exclusive` 按声明序收敛（`Opaque` 独占）；
-//! - **写/独占失败短路**：一旦某次写或独占调用失败/拒批/取消，排在其后的
-//!   写与 `Opaque` 工具立即短路返回 `Scheduler / skipped_after_prior_failure`
-//!   （携带肇因 `call_id`），只读调用继续独立完成；
-//! - 取消令牌统一 [`CancellationToken`]：已取消后未开始的调用立即
-//!   `Cancelled`，在飞调用由工具实现自行响应共享令牌。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,14 +10,12 @@ use super::spec::ErasedAsyncTool;
 use crate::tool_api::{Concurrency, CancellationToken, ToolCallContext};
 use crate::ToolRisk;
 
-/// 一个待调度调用（声明序；工具引用由冻结面解析后带入）。
 pub struct DispatchCall {
     pub call_id: String,
     pub tool: Arc<ErasedAsyncTool>,
     pub args: Value,
 }
 
-/// 单调用终态（输出顺序与声明序严格一致）。
 pub struct DispatchOutcome {
     pub call_id: String,
     pub result: Result<ToolArtifact, ToolFailure>,
@@ -55,11 +43,10 @@ fn skipped_failure(cause_call_id: String) -> ToolFailure {
     )
 }
 
-/// 确定性波次调度器（无状态；批次内自我封闭）。
 pub struct ToolDispatcher;
 
 impl ToolDispatcher {
-    /// 解码（同步边界）后等待执行；解码失败即 `ArgsDecode` 失败终态。
+
     async fn run_call(
         tool: &ErasedAsyncTool,
         ctx: ToolCallContext,
@@ -69,10 +56,6 @@ impl ToolDispatcher {
         future.await
     }
 
-    /// 按声明序执行一批调用。
-    ///
-    /// `ctx_base` 提供会话/工作区/权限上下文：逐调用克隆并覆写 `call_id`，
-    /// `cancellation` 统一替换为共享令牌。
     pub async fn dispatch(
         calls: Vec<DispatchCall>,
         ctx_base: ToolCallContext,
@@ -83,7 +66,7 @@ impl ToolDispatcher {
         let mut iter = calls.into_iter().peekable();
 
         while let Some(call) = iter.next() {
-            // 已取消：本调用与其后全部调用立即 Cancelled（未开始 = 无副作用）。
+
             if cancel.is_cancelled() {
                 outcomes.push(DispatchOutcome {
                     call_id: call.call_id,
@@ -108,7 +91,7 @@ impl ToolDispatcher {
                 !scope.requires_exclusive() && caps == Concurrency::Parallel;
 
             if parallelizable {
-                // ── 波次：相邻 Parallel 只读合并并发 ──
+
                 let mut wave = vec![call];
                 while let Some(next) = iter.peek() {
                     let next_scope = next.tool.resources(&next.args);
@@ -121,7 +104,7 @@ impl ToolDispatcher {
                     wave.push(iter.next().expect("peeked element must exist"));
                 }
                 let wave_len = wave.len();
-                // 声明序先记录（成员随后 move 进 spawn，产物按此序回填）。
+
                 let wave_ids: Vec<String> =
                     wave.iter().map(|member| member.call_id.clone()).collect();
                 let mut set = tokio::task::JoinSet::new();
@@ -140,7 +123,7 @@ impl ToolDispatcher {
                             results.insert(call_id, result);
                         }
                         Err(join_error) => {
-                            // spawn panic/abort：按 Execution 失败收口，不静默。
+
                             results.insert(
                                 String::new(),
                                 Err(ToolFailure::new(
@@ -164,8 +147,7 @@ impl ToolDispatcher {
                         });
                     }
                 }
-                // join panic 的孤儿结果（无 id 可归位）按字典序补尾——仅命中
-                // 调度器自身 bug，正常路径不可达。
+
                 let mut orphans: Vec<(String, Result<ToolArtifact, ToolFailure>)> =
                     results.into_iter().collect();
                 orphans.sort_by(|a, b| a.0.cmp(&b.0));
@@ -173,7 +155,7 @@ impl ToolDispatcher {
                     outcomes.push(DispatchOutcome { call_id: id, result });
                 }
             } else {
-                // ── 串行收敛：写 / Exclusive / Opaque ──
+
                 if let Some(cause) = &skip_cause
                     && writeish
                 {
@@ -220,7 +202,6 @@ mod tests {
     use super::super::scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
     use super::super::spec::{AsyncTool, BoxToolFuture, ToolDomain, ToolSpec};
 
-    /// 波次调度测试桩：可声明 scope/并发/风险/行为。
     struct WaveStub {
         name: &'static str,
         scope: ResourceScope,
@@ -346,7 +327,6 @@ mod tests {
         crate::v2::tests::stub_context()
     }
 
-    /// 红→绿反证 ①：同批 4 个 Parallel 只读（各 sleep 100ms）总耗时显著 < 250ms。
     #[tokio::test]
     async fn four_parallel_reads_run_truly_concurrently() {
         let tools: Vec<DispatchCall> = (0..4)
@@ -375,9 +355,6 @@ mod tests {
         );
     }
 
-    /// 红→绿反证 ②：计划链 [read(ok), read(missing), edit(bad_match), edit(b),
-    /// exec] —— 两条 read 独立完成；edit(bad_match) 报精确 TextMismatch；
-    /// 后续 edit(b) 与 exec 全部短路并携带肇因 call_id。
     #[tokio::test]
     async fn write_failure_short_circuits_later_writes_and_opaque() {
         let calls = vec![
@@ -419,11 +396,9 @@ mod tests {
         let outcomes = ToolDispatcher::dispatch(calls, stub_context(), CancellationToken::new()).await;
         assert_eq!(outcomes.len(), 5);
 
-        // 输出保持声明序。
         let ids: Vec<&str> = outcomes.iter().map(|o| o.call_id.as_str()).collect();
         assert_eq!(ids, ["read_ok", "read_missing", "edit_bad", "edit_b", "exec"]);
 
-        // 两条 read 均独立完成（read_missing 失败不短路 read_ok）。
         assert!(outcomes[0].result.is_ok(), "read_ok must succeed");
         match &outcomes[1].result {
             Err(failure) => assert!(matches!(
@@ -432,7 +407,7 @@ mod tests {
             )),
             Ok(_) => panic!("read_missing must fail"),
         }
-        // edit_bad 报精确 TextMismatch（它是肇因，正常执行）。
+
         match &outcomes[2].result {
             Err(failure) => assert!(matches!(
                 failure.detail,
@@ -440,7 +415,7 @@ mod tests {
             )),
             Ok(_) => panic!("edit_bad must fail with TextMismatch"),
         }
-        // 后续写与 Opaque 全部短路，携带 edit_bad 的 call_id。
+
         for outcome in &outcomes[3..] {
             match &outcome.result {
                 Err(failure) => {
@@ -457,7 +432,6 @@ mod tests {
         }
     }
 
-    /// 取消令牌预取消：全部未开始调用立即 Cancelled。
     #[tokio::test]
     async fn cancelled_token_cancels_every_pending_call() {
         let cancel = CancellationToken::new();
@@ -476,7 +450,6 @@ mod tests {
         }
     }
 
-    /// 只读失败绝不触发短路（即使同批有后续写）。
     #[tokio::test]
     async fn read_only_failure_does_not_short_circuit_writes() {
         let calls = vec![

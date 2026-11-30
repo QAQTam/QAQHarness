@@ -1,22 +1,20 @@
 use crate::error::{Error, Result};
 use crate::types::{ChatRequest, Message, Part, ProviderStateFormat, Role, ToolResult, ToolSpec};
 
-/// The provider-facing protocol we are preparing a request for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
-    /// The OpenAI Chat Completions API.
+
     OpenAiChat,
-    /// The OpenAI Responses API.
+
     OpenAiResponses,
-    /// The Anthropic Messages API.
+
     AnthropicMessages,
-    /// The Google Gemini `generateContent` API.
+
     GeminiGenerateContent,
 }
 
 impl Protocol {
-    /// The provider state format used to tag reasoning and other opaque
-    /// state carried by this protocol.
+
     pub fn provider_state_format(self) -> ProviderStateFormat {
         match self {
             Self::OpenAiChat => ProviderStateFormat::OpenAiChat,
@@ -27,93 +25,67 @@ impl Protocol {
     }
 }
 
-/// Roles that are safe to send to a provider adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExternalRole {
     System,
-    /// Instruction message kept at its position in the history.
-    ///
-    /// Produced only under [`SystemPlacement::FirstToTopRestInPlace`] on the
-    /// OpenAI protocols. Strict OpenAI-compatible endpoints that reject a
-    /// `developer` role should keep [`SystemPlacement::MergeIntoTop`].
+
     Developer,
     User,
     Assistant,
     Tool,
 }
 
-/// What to do with a tool result that has no matching assistant tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrphanToolResultPolicy {
-    /// Remove it. This is the safest default for a strict provider API.
+
     Drop,
-    /// Turn it into a user message. Useful when debugging messy histories.
+
     DowngradeToUser,
-    /// Stop normalization and return an error.
+
     Error,
 }
 
-/// What to do when an assistant tool call has no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingToolResultPolicy {
-    /// Add an error result so that tool calls are always paired.
+
     Synthesize,
-    /// Remove the tool call from the assistant message.
+
     DropToolCall,
-    /// Stop normalization and return an error.
+
     Error,
 }
 
-/// How `System`/`Developer` messages are placed by normalization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SystemPlacement {
-    /// Merge every system/developer message into the top-level system text
-    /// (rendered as a leading system entry or `instructions`).
+
     #[default]
     MergeIntoTop,
-    /// The first `System` message becomes the top-level system text; later
-    /// `System` and `Developer` messages stay at their position in the
-    /// history, preserving prefix-cache-friendly runtime injections for
-    /// endpoints that accept instruction messages inline (OpenAI Chat
-    /// Completions and OpenAI Responses). Other protocols ignore the policy
-    /// and keep [`Self::MergeIntoTop`] semantics.
+
     FirstToTopRestInPlace,
 }
 
-/// Rules used by the normalization layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizeOptions {
-    /// The provider protocol that will receive the normalized request.
+
     pub protocol: Protocol,
-    /// `Developer` is not understood by every provider, so downgrade it to
-    /// `System` by default.
+
     pub developer_to_system: bool,
-    /// Unknown/custom roles are downgraded to `User` by default.
+
     pub custom_to_user: bool,
-    /// Policy for tool results that reference no pending assistant tool
-    /// call. See [`OrphanToolResultPolicy`] for the available choices.
+
     pub orphan_tool_result: OrphanToolResultPolicy,
-    /// Policy for assistant tool calls that never received a tool result.
-    /// See [`MissingToolResultPolicy`] for the available choices.
+
     pub missing_tool_result: MissingToolResultPolicy,
-    /// Anthropic and Gemini require user/model turns to alternate. OpenAI does
-    /// not require this, so its adapter keeps the original message boundaries.
+
     pub merge_adjacent_same_role: bool,
-    /// How system/developer messages are placed; see [`SystemPlacement`].
+
     pub system_placement: SystemPlacement,
-    /// Keep reasoning state produced by a different provider protocol.
-    ///
-    /// This is disabled by default because signatures and encrypted reasoning
-    /// tokens are provider-specific and cannot be safely translated.
+
     pub preserve_foreign_reasoning: bool,
 }
 
 impl NormalizeOptions {
-    /// Build options with sensible defaults for `protocol`.
-    ///
-    /// Role downgrades, orphan-result dropping, and missing-result
-    /// synthesis are enabled; strict same-role merging is enabled only for
-    /// protocols that require alternating turns (Anthropic and Gemini).
+
     pub fn for_protocol(protocol: Protocol) -> Self {
         let merge_adjacent_same_role = matches!(
             protocol,
@@ -133,159 +105,137 @@ impl NormalizeOptions {
     }
 }
 
-/// A provider-facing message after role downgrade and tool-pair repair.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedMessage {
-    /// The downgraded role, safe to send to a provider adapter.
+
     pub role: ExternalRole,
-    /// Content parts belonging to this message, already repaired.
+
     pub parts: Vec<Part>,
 }
 
-/// A provider-facing conversation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedChat {
-    /// Anthropic, Gemini and OpenAI Responses accept system instructions
-    /// outside the normal message list. OpenAI Chat can prepend this as a
-    /// system message.
+
     pub system: Option<String>,
-    /// Every normalized message, in order.
+
     pub messages: Vec<NormalizedMessage>,
-    /// Tool specifications passed through from the request unchanged.
+
     pub tools: Vec<ToolSpec>,
 }
 
-/// A human-readable trace of every repair made at the boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NormalizeAction {
-    /// A `Developer` role message was downgraded to `System` or `User`.
+
     DowngradedDeveloper,
-    /// A custom role was downgraded to a provider-safe role.
+
     DowngradedCustomRole {
-        /// The original custom role name.
+
         role: String,
     },
-    /// A tool call arrived without an id and was assigned a generated one.
+
     AssignedToolCallId {
-        /// Name of the tool being called.
+
         name: String,
-        /// The generated call id.
+
         id: String,
     },
-    /// A tool result was missing a call id, which was filled in from the
-    /// matching pending tool call.
+
     FilledToolResultId {
-        /// Name of the tool the result belongs to.
+
         name: String,
-        /// The call id assigned to the result.
+
         id: String,
     },
-    /// A tool result carried a call id that did not match the call it was
-    /// paired with, so the id was rewritten to the pending call's id. This only
-    /// happens when the call's id was generated by this normalization run.
+
     ReconciledToolResultId {
-        /// Name of the tool the result belongs to.
+
         name: String,
-        /// The id the result arrived with.
+
         from: String,
-        /// The id of the call the result was paired with.
+
         to: String,
     },
-    /// A tool call stored on a non-tool message was rendered as literal text.
-    /// The structured call is gone; only the text survives to the provider.
+
     FlattenedToolCallIntoText {
-        /// Name of the tool that was called.
+
         name: String,
     },
-    /// A tool result stored on a non-tool message was rendered as literal text
-    /// inside that message, keeping the message's original role.
+
     FlattenedToolResultIntoText {
-        /// Name of the tool that produced the result.
+
         name: String,
     },
-    /// A tool result had no matching assistant tool call and was handled
-    /// according to [`OrphanToolResultPolicy`] (dropped or downgraded).
+
     DroppedOrphanToolResult {
-        /// Name of the tool the orphaned result belonged to.
+
         name: String,
     },
-    /// An assistant tool call never received a result, so an error result
-    /// was synthesized per [`MissingToolResultPolicy::Synthesize`].
+
     SynthesizedMissingToolResult {
-        /// Id of the unpaired tool call.
+
         call_id: String,
-        /// Name of the tool being called.
+
         name: String,
     },
-    /// An assistant tool call never received a result, so the call itself
-    /// was removed per [`MissingToolResultPolicy::DropToolCall`].
+
     DroppedUnpairedToolCall {
-        /// Id of the removed tool call.
+
         call_id: String,
-        /// Name of the tool being called.
+
         name: String,
     },
-    /// Reasoning state produced by a different protocol was dropped. See
-    /// [`NormalizeOptions::preserve_foreign_reasoning`].
+
     DroppedForeignReasoning {
-        /// Format of the state that was dropped.
+
         format: ProviderStateFormat,
-        /// Format expected by the target protocol.
+
         expected: ProviderStateFormat,
     },
-    /// A tool call carrying provider state from a different protocol had
-    /// that state cleared.
+
     DroppedForeignToolState {
-        /// Format of the state that was dropped.
+
         format: ProviderStateFormat,
-        /// Format expected by the target protocol.
+
         expected: ProviderStateFormat,
     },
-    /// A text part carrying provider state from a different protocol had
-    /// that state cleared.
+
     DroppedForeignTextState {
-        /// Format of the state that was dropped.
+
         format: ProviderStateFormat,
-        /// Format expected by the target protocol.
+
         expected: ProviderStateFormat,
     },
-    /// A provider-specific item from a different protocol was dropped.
+
     DroppedForeignProviderItem {
-        /// Format of the item that was dropped.
+
         format: ProviderStateFormat,
-        /// Format expected by the target protocol.
+
         expected: ProviderStateFormat,
     },
-    /// Reasoning was dropped because only assistant messages may carry it.
+
     DroppedReasoningFromNonAssistant {
-        /// The role of the message that contained the reasoning.
+
         role: ExternalRole,
     },
-    /// Two adjacent messages with the same role were merged into one.
+
     MergedAdjacent {
-        /// The role of the merged messages.
+
         role: ExternalRole,
     },
 }
 
-/// Details about normalization. Callers can log this while learning.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NormalizeReport {
-    /// Every repair action recorded during normalization, in order.
+
     pub actions: Vec<NormalizeAction>,
 }
 
 impl NormalizeReport {
-    /// Returns `true` when normalization made no repairs.
+
     pub fn is_clean(&self) -> bool {
         self.actions.is_empty()
     }
 
-    /// Aggregate repair counts without role names, tool names, call ids, or
-    /// message content.
-    ///
-    /// This is the form used by [`crate::AuditEvent`] so enabling operational
-    /// diagnostics never leaks conversation context.
     pub fn stats(&self) -> NormalizeStats {
         let mut stats = NormalizeStats::default();
         for action in &self.actions {
@@ -337,48 +287,46 @@ impl NormalizeReport {
     }
 }
 
-/// Context-free aggregate of normalization repairs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NormalizeStats {
-    /// Total number of repairs recorded.
+
     pub total: u32,
-    /// Number of `Developer` roles downgraded.
+
     pub downgraded_developer: u32,
-    /// Number of custom roles downgraded.
+
     pub downgraded_custom_role: u32,
-    /// Number of tool call ids that were generated.
+
     pub assigned_tool_call_id: u32,
-    /// Number of tool results that had a missing call id filled in.
+
     pub filled_tool_result_id: u32,
-    /// Number of tool results whose conflicting call id was rewritten to the
-    /// id of the call they were paired with.
+
     pub reconciled_tool_result_id: u32,
-    /// Number of tool calls flattened into literal text on a non-tool message.
+
     pub flattened_tool_call: u32,
-    /// Number of tool results flattened into literal text on a non-tool message.
+
     pub flattened_tool_result: u32,
-    /// Number of orphan tool results dropped.
+
     pub dropped_orphan_tool_result: u32,
-    /// Number of missing tool results that were synthesized.
+
     pub synthesized_missing_tool_result: u32,
-    /// Number of unpaired tool calls dropped.
+
     pub dropped_unpaired_tool_call: u32,
-    /// Number of reasoning parts with foreign provider state dropped.
+
     pub dropped_foreign_reasoning: u32,
-    /// Number of tool calls whose foreign provider state was cleared.
+
     pub dropped_foreign_tool_state: u32,
-    /// Number of text parts whose foreign provider state was cleared.
+
     pub dropped_foreign_text_state: u32,
-    /// Number of provider items from a foreign protocol dropped.
+
     pub dropped_foreign_provider_item: u32,
-    /// Number of reasoning parts dropped from non-assistant messages.
+
     pub dropped_reasoning_from_non_assistant: u32,
-    /// Number of adjacent same-role message merges performed.
+
     pub merged_adjacent: u32,
 }
 
 impl NormalizeStats {
-    /// Returns `true` when no repairs were recorded.
+
     pub const fn is_clean(self) -> bool {
         self.total == 0
     }
@@ -390,19 +338,11 @@ struct PendingCall {
     name: String,
     message_index: usize,
     fulfilled: bool,
-    /// True when the id was generated by this normalization run because the
-    /// stored assistant tool call carried no id. Such ids cannot match a result
-    /// that keeps a real provider id, so they accept a name-based fallback.
+
     synthetic: bool,
     native: bool,
 }
 
-/// Normalize a request using the default rules for a protocol.
-///
-/// # Errors
-///
-/// Returns an error for invalid histories, unsupported tool representations,
-/// or when a configured tool-result policy rejects a malformed history.
 pub fn normalize(
     request: &ChatRequest,
     protocol: Protocol,
@@ -410,18 +350,6 @@ pub fn normalize(
     normalize_with_options(request, NormalizeOptions::for_protocol(protocol))
 }
 
-/// Normalize a request with explicit rules.
-///
-/// The output is intentionally boring: only `System`, `Developer`, `User`,
-/// `Assistant` and `Tool` can reach an adapter, and every `ToolCall` is
-/// paired with a `ToolResult`. `Developer` appears only under
-/// [`SystemPlacement::FirstToTopRestInPlace`] on the OpenAI protocols.
-///
-/// # Errors
-///
-/// Returns an error if [`NormalizeOptions::orphan_tool_result`] or
-/// [`NormalizeOptions::missing_tool_result`] is set to an `Error` policy
-/// and the corresponding malformed history is encountered.
 pub fn normalize_with_options(
     request: &ChatRequest,
     options: NormalizeOptions,
@@ -505,8 +433,7 @@ struct Normalizer {
     seen_call_ids: std::collections::HashSet<String>,
     seen_native_ids: std::collections::HashSet<String>,
     expected_reasoning_format: ProviderStateFormat,
-    /// True once a system message has claimed the top-level slot under
-    /// `SystemPlacement::FirstToTopRestInPlace`.
+
     top_taken: bool,
 }
 
@@ -679,7 +606,7 @@ impl Normalizer {
                     self.pending_calls.push(PendingCall {
                         id: id.clone(),
                         name: call.name.clone(),
-                        // Patched to the real slot once this message is pushed.
+
                         message_index: usize::MAX,
                         fulfilled: false,
                         synthetic: synthetic_id,
@@ -709,7 +636,7 @@ impl Normalizer {
                     parts.push(part.clone());
                 }
                 Part::ToolResult(result) => {
-                    // A result inside an assistant message is malformed.
+
                     self.handle_orphan_tool_result(result)?;
                 }
                 Part::ProviderItem(item) => {
@@ -846,9 +773,6 @@ impl Normalizer {
                 return None;
             }
 
-            // An explicit id is the identity, so it never borrows another call's
-            // slot by name. The single exception is a call whose id this run
-            // invented: it cannot equal the real provider id the result carries.
             return self
                 .pending_calls
                 .iter()
@@ -948,8 +872,7 @@ impl Normalizer {
                         .actions
                         .push(NormalizeAction::DroppedUnpairedToolCall { call_id, name });
                 }
-                // Dropping the last part can leave an assistant message with no
-                // content, which strict providers reject outright.
+
                 self.messages.retain(|message| !message.parts.is_empty());
                 self.pending_calls.clear();
                 Ok(())

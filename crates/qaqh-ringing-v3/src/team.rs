@@ -71,9 +71,6 @@ pub struct SubagentSummary {
     pub residency: TeamAgentResidency,
 }
 
-// D1-1 §3.1 四合一收敛:自有 TodoItemView 定义已物理删除,改用 core-vocab
-// 唯一权威形状(6 字段 + TodoStatus 强类型);JSON 面逐字节兼容,postcard
-// 指纹由 build.rs 自动失效。
 pub use qaqh_core_vocab::{TodoItemView, TodoStatus};
 
 /// Todo 计数视图。

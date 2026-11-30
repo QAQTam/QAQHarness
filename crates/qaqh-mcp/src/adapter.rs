@@ -1,31 +1,3 @@
-//! rmcp / process-wrap 类型隔离层（设计 §4：SDK 类型不出 crate，换 SDK 只改这里）。
-//!
-//! M1-2 职责（handover §五草图）：
-//! - [`build_stdio_command`]：stdio server → 进程组隔离的 `CommandWrap`
-//!   （Unix `ProcessGroup::leader()` / Windows `JobObject`；env 注入）；
-//! - [`connect`]：生产用 connect 工厂（stdio spawn + Auto 握手；http → streamable HTTP）。
-//!
-//! M1-3 追加：`${secret:name}` 连接时解析（设计 §6/E-4）——
-//! [`resolve_server_secrets`] 在 spawn 前把 env/args/headers 里的占位符换成
-//! `secrets.toml` 真值；结果只进本次子进程 env，**不回存**（`Config.mcp` 与
-//! DTO/save 永远只见占位符）。失败 → `mcp_connect_failed`，消息含字段与
-//! secret 名、绝不含值（E-6 红线）。
-//!
-//! ## RAII 链（rmcp 3.10.0 源码实测，PLAN §7）
-//!
-//! - `TokioChildProcess` 被 drop 时，其 `ChildWithCleanup::drop` 会 spawn kill
-//!   任务 → 经 `ProcessGroupChild::kill()` 走 `killpg` 整组（含
-//!   `waitpid(-pgid)` 僵尸回收）；Windows 侧 `JobObjectChild` 走 job 全树。
-//!   **无单 pid kill**（E-1 红线）。
-//! - `Transport::close()` = `graceful_shutdown`（关 stdin → 等子进程退出 ≤3s →
-//!   兜底 kill），由 `RunningService::close_with_timeout` 正常触发。
-//!   **PR-M1-5 缺口补丁**：graceful_shutdown 只等**直接子进程**——server 自行
-//!   spawn 的孙进程（npx→node→server 三层树常见）在 server 自退时漏杀成孤儿。
-//!   兜底：spawn 后 [`record_spawn_pid`] 登记 pgid，连接层在 close/crash 后
-//!   取走并发组杀清扫（connection.rs `sweep_group`；orphan_reap.rs 验证整树）。
-//! - connect 失败/超时路径：`serve` future 被 drop → transport drop → 同上 kill 链。
-//! - rmcp builder 的 stderr 默认 `Stdio::inherit()`（会漏进 daemon 日志）——
-//!   本层显式置 `Stdio::null()`（设计 §5.5：stderr 默认丢弃，计数留痕归 M1-5）。
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -50,11 +22,6 @@ use process_wrap::tokio::ProcessGroup;
 use crate::connection::{ConnectFuture, notify_lists_changed};
 use crate::error::{McpError, McpErrorKind};
 
-/// PR-M2-2：客户端通知桥——server 发出 `tools/list_changed` /
-/// `resources/list_changed` 时按 name 触发连接层重拉（清单 + 模板重新
-/// 缓存并置脏，下个回合边界批次重建/注入块刷新即同步）。其余通知走
-/// ClientHandler 默认 no-op。doc(hidden)：类型经 `ClientService` 别名
-/// 穿透到测试 mock factory（构造即用，通知不触发），非公共 API 契约。
 #[doc(hidden)]
 pub struct NotifyBridge {
     #[doc(hidden)]
@@ -71,17 +38,11 @@ impl ClientHandler for NotifyBridge {
     }
 }
 
-/// spawn 后的 pgid 登记表（server 名 → 直接子进程 pid；`ProcessGroup::leader`
-/// 使其即为进程组长 id）。连接层在 close/crash 后取走并做组杀兜底清扫——
-/// 绕过 rmcp `graceful_shutdown` 只等直接子进程的漏杀缺口（见模块头注）。
-/// 同名重复 connect 会覆盖旧值（连接层每代连接各自取走，窗口内由
-/// connect_serializer 串行化保证无竞争）。
 fn spawn_pid_slot() -> &'static StdMutex<BTreeMap<String, u32>> {
     static SPAWN_PIDS: OnceLock<StdMutex<BTreeMap<String, u32>>> = OnceLock::new();
     SPAWN_PIDS.get_or_init(|| StdMutex::new(BTreeMap::new()))
 }
 
-/// 登记 spawn 的直接子进程 pid（即 pgid）。
 pub(crate) fn record_spawn_pid(server: &str, pid: u32) {
     spawn_pid_slot()
         .lock()
@@ -89,7 +50,6 @@ pub(crate) fn record_spawn_pid(server: &str, pid: u32) {
         .insert(server.to_owned(), pid);
 }
 
-/// 取走登记的 pgid（清扫入口；None = 尚无登记或已被取走）。
 pub(crate) fn take_spawn_pid(server: &str) -> Option<u32> {
     spawn_pid_slot()
         .lock()
@@ -97,8 +57,6 @@ pub(crate) fn take_spawn_pid(server: &str) -> Option<u32> {
         .remove(server)
 }
 
-/// 设计 §5.1 点名的 Auto 生命周期：优先 `server/discover`（协议 2026-07-28），
-/// 无响应/不支持时回退 legacy `initialize`（2025-11-25；10s 计时 rmcp 内建）。
 pub(crate) fn auto_lifecycle() -> ClientLifecycleMode {
     ClientLifecycleMode::Auto {
         preferred_versions: vec![ProtocolVersion::V_2026_07_28],
@@ -106,14 +64,8 @@ pub(crate) fn auto_lifecycle() -> ClientLifecycleMode {
     }
 }
 
-/// stdio server → 进程组隔离的 [`CommandWrap`]（E-1：必须独立进程组）。
-///
-/// env 必须是**已解析**的值（见 [`resolve_server_secrets`]）——本函数不做
-/// 占位符处理。
 pub(crate) fn build_stdio_command(cfg: &McpServerConfig) -> CommandWrap {
-    // 审计 M2（2026-10-01）：裸名在 Windows 的 CreateProcess 搜索序含当前
-    // 目录，且进程 cwd 可被配置指到模型可写目录——先钉死绝对路径（仅 PATH
-    // 查找），解析失败保持原值由 spawn 报 `program not found`。
+
     let resolved = qaqh_types::platform::resolve_command_path(&cfg.command);
     let mut command = tokio::process::Command::new(resolved);
     command.args(&cfg.args);
@@ -125,17 +77,11 @@ pub(crate) fn build_stdio_command(cfg: &McpServerConfig) -> CommandWrap {
     #[cfg(unix)]
     wrap.wrap(ProcessGroup::leader());
     #[cfg(windows)]
-    // creation-flags feature 与 job-object 配套（handover §四探针结论）。
+
     wrap.wrap(JobObject);
     wrap
 }
 
-/// 连接时解析：env/args/headers 里的 `${secret:name}` → secrets.toml 真值。
-///
-/// 解析结果仅用于本次 spawn，不回存任何运行时结构（`Config.mcp` 保持占位符
-/// ——DTO/save 永不见明文）。每次连接重新读取：对密钥轮换友好（改
-/// secrets.toml → 下次重连生效）。失败 → `mcp_connect_failed`，消息含字段
-/// 与 secret 名、绝不含值（E-6）。
 pub(crate) fn resolve_server_secrets(
     cfg: &McpServerConfig,
     secrets: &SecretStore,
@@ -178,12 +124,6 @@ fn interpolate(value: &str, secrets: &SecretStore) -> Result<String, String> {
     interpolate_secret_placeholders(value, |name| secrets.load_mcp(name))
 }
 
-/// 生产 connect 工厂（`McpManager` 默认装配；store 由 manager 注入）：
-/// stdio → 解析占位符 + spawn + Auto 握手；http → streamable HTTP 传输
-/// （PR-M3-1，设计 §6 `[mcp.servers.*].url`，含 `unix://` 分发）。
-///
-/// http 的 url 形态在 M1-1 静态校验；此处只做运行期边界检查——空 url 报
-/// `ConnectFailed`。
 pub(crate) fn connect(name: &str, cfg: &McpServerConfig, secrets: &SecretStore) -> ConnectFuture {
     let resolved = match resolve_server_secrets(cfg, secrets) {
         Ok(resolved) => resolved,
@@ -201,7 +141,7 @@ pub(crate) fn connect(name: &str, cfg: &McpServerConfig, secrets: &SecretStore) 
                 let (transport, _stderr) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
                     .spawn()?;
-                // 组长 pid 即 pgid（ProcessGroup::leader）；登记供连接层兜底组杀。
+
                 if let Some(pid) = transport.id() {
                     record_spawn_pid(&name, pid);
                 }
@@ -211,11 +151,7 @@ pub(crate) fn connect(name: &str, cfg: &McpServerConfig, secrets: &SecretStore) 
                 Ok(service)
             }
             McpTransportKind::Http => {
-                // PR-M3-1：streamable HTTP（设计 §6 url=… 路径）。无子进程
-                // —— record_spawn_pid/sweep_group 天然 no-op（pgid 未登记）；
-                // TransportClosed → ServerCrashed → 下次调用重连，语义与
-                // stdio 同构。headers（含 ${secret} 插值后的值）进 reqwest
-                // default_headers；M1-3 的三段式插值在 HTTP 头上同样生效。
+
                 if resolved.url.is_empty() {
                     let error = McpError::new(
                         McpErrorKind::ConnectFailed,
@@ -223,10 +159,7 @@ pub(crate) fn connect(name: &str, cfg: &McpServerConfig, secrets: &SecretStore) 
                     );
                     return Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>);
                 }
-                // PR-P2-2：unix domain socket 分发（url=unix:///path/to.sock）。
-                // HTTP 内部路径约定 "/mcp"（常见 unix-socket MCP server 根路径）。
-                // 绑定名带下划线前缀：Windows 构建不含 unix 分支，裸名会触发
-                // unused_variables 警告（unix 分支仍正常引用该绑定）。
+
                 if let Some(_socket_path) = resolved.url.strip_prefix("unix://") {
                     #[cfg(unix)]
                     {
@@ -342,7 +275,7 @@ mod tests {
         assert_eq!(resolved.env.get("MODE").unwrap(), "production");
         assert_eq!(resolved.env.get("AUTH").unwrap(), "Bearer sk-abc123XYZ");
         assert_eq!(resolved.args[0], "--key=sk-abc123XYZ");
-        // 原配置不被污染（占位符保留 → DTO/save 安全）。
+
         assert_eq!(cfg.env.get("API_KEY").unwrap(), "${secret:ctx_key}");
     }
 
@@ -372,7 +305,7 @@ mod tests {
 
     #[test]
     fn build_stdio_command_applies_configured_cwd() {
-        // 配了 cwd → 透进子进程 Command（tokio as_std 可观测）。
+
         let mut cfg = server_cfg(BTreeMap::new(), vec![]);
         cfg.cwd = "/tmp/qaqh-cwd-probe".to_owned();
         let wrap = build_stdio_command(&cfg);
@@ -381,7 +314,7 @@ mod tests {
             Some(std::path::Path::new("/tmp/qaqh-cwd-probe")),
             "cwd 应透进子进程工作目录"
         );
-        // 未配 cwd → 不设 current_dir（继承 daemon cwd）。
+
         let cfg = server_cfg(BTreeMap::new(), vec![]);
         let wrap = build_stdio_command(&cfg);
         assert_eq!(

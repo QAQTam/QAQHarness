@@ -1,9 +1,3 @@
-//! 权威执行配置解析器（效仿 ZCode Selection Resolver 设计）。
-//!
-//! 负责从 ProfilesDocument 解析出会话所需的最终执行配置：
-//! - 自动从 Provider 中拉取 BaseURL、Wire、请求头与凭据槽位；
-//! - 自动将 Selection options 与 Model 默认值合并；
-//! - 解析过程纯函数式、零全局副作用，不改变任何其他会话的状态。
 
 use crate::model::{ModelSelection, ProfilesDocument};
 use qaqh_types::{CredentialSource, EndpointCompat, Wire};

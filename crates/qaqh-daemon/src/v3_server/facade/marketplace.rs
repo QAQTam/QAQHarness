@@ -1,6 +1,3 @@
-//! Marketplace 域：骨架期只有签名与拒绝语义（真实现接 `qaqh-marketplace` 在 `v4.7`）。
-//!
-//! 安装/卸载是**有副作用且可执行第三方代码**的能力，所以作用域检查放在能力检查之前。
 
 use std::sync::Arc;
 
@@ -10,19 +7,17 @@ use super::super::error::not_wired;
 use super::super::state::ServerState;
 use super::CallContext;
 
-/// Marketplace 门面骨架实现。
 pub(crate) struct SkeletonMarketplace {
     #[allow(dead_code)]
     state: Arc<ServerState>,
 }
 
 impl SkeletonMarketplace {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 处理一条 Marketplace 请求。
     pub(crate) async fn handle(
         &self,
         context: &CallContext,

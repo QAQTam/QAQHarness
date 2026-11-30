@@ -335,8 +335,6 @@ fn tool_parts_flattened_into_a_user_message_are_reported() {
 
     let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
 
-    // The rewrite still happens, but it is no longer invisible: a caller that
-    // trusts `is_clean` must be able to see that tool state became plain text.
     assert!(!report.is_clean());
     assert_eq!(report.stats().flattened_tool_result, 1);
     assert_eq!(report.stats().flattened_tool_call, 1);

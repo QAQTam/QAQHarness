@@ -1,4 +1,3 @@
-//! Production RingingV3 backend over QaqhService, SQLite, and local IPC.
 
 mod blob;
 mod config_account;
@@ -127,8 +126,7 @@ impl RealBackend {
 
     async fn sync_sessions(&self) -> Result<(), String> {
         let service = self.service.clone();
-        // `list_sessions` 是同步组合（内存快照 + 两次 SQLite read_blocking），
-        // 属纯磁盘叶子面：就地 spawn_blocking，不经任何通用包装壳。
+
         let joined = tokio::task::spawn_blocking(move || {
             service
                 .list_sessions(true)

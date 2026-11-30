@@ -1,4 +1,3 @@
-//! 守卫⑥：**前端渲染预算保护**（宪法 #5"初心守卫"）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +33,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect("Attach");
     let mut stream = client.attach_session(&session_id, 0).await.expect("事件流");
 
-    // ── 甲：Replaceable 洪峰 + 交错的 Reliable 审批 + 最后一条 Reliable 终态 ──
     let block_id = harness::block(201);
     let mut expected = String::new();
     let interaction_every = DELTAS / INTERACTIONS;
@@ -43,8 +41,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         expected.push_str(&piece);
         session.emit(harness::answer(&session_id, &block_id, piece));
         if index % 256 == 255 {
-            // 有界订阅队列刻意为 512；每 256 帧让步一次防单线程紧密循环在调度极忙时
-            // 尚未让出执行权就先挤爆队列触发慢消费者断流，同时仍保持 256 帧级批量合帧压力。
+
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         if index % interaction_every == 0 {
@@ -103,7 +100,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     let published = DELTAS + INTERACTIONS + 1;
     assert!((stats.frames as usize) < published);
 
-    // ── 乙：大输出必须外置（8 MiB 正文绝不内联） ──
     let big = "z".repeat(BIG_OUTPUT_BYTES);
     client
         .call(ControlRequest::Command(CommandRequest::SendPrompt {
@@ -145,7 +141,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert_eq!(assembled.hash, hash);
     assert_eq!(assembled.bytes.len(), BIG_OUTPUT_BYTES);
 
-    // ── 丙：固定压缩独立于 turns 窗口 + 翻页代际校验 ──
     session.compact(CompactionSummary {
         pinned_at_ms: 1_700_000_000_000,
         blocks_compacted: 42,

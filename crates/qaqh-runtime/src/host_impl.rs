@@ -1,12 +1,3 @@
-//! `SubagentHost` 的进程内实现（Knife-1 step-2 收尾）。
-//!
-//! 主 session 与子代理 loop 均作为 daemon 线程内 in-process actor 运行
-//! （PR #17/#19/#21），`spawn_subagent` 工具 handler 也在 daemon 进程内
-//! 执行——此前它经 daemon HTTP/SSE 回连自己，属于多余的进程内回环。
-//!
-//! 本模块让 `QaqhService` 直接实现 [`qaqh_subagent::SubagentHost`]：
-//! 工具 handler 通过该宿主句柄直达进程内 `AgentRegistry` + `RingingHub`，
-//! 不再建立 HTTP/SSE 连接。事件订阅直接走 hub 进程内 broadcast。
 
 use std::time::{Duration, Instant};
 
@@ -25,7 +16,6 @@ use super::QaqhService;
 
 use qaqh_session::db::team as dbteam;
 
-/// 调用方上下文:root 会话 + actor 标识(team/board 写路径共用)。
 struct CallerContext {
     root_session_id: String,
     actor_path: String,
@@ -33,23 +23,14 @@ struct CallerContext {
 }
 
 impl QaqhService {
-    /// Count queued messages from `author` to `recipient` in the target's
-    /// canonical mailbox.
-    ///
-    /// This is the authoritative in-flight signal for the Phase 3 message
-    /// quota: an inter-agent envelope is in-flight until the matching
-    /// `InputAccepted` is committed. The target log is read on demand because
-    /// sends are a tool-call path, not a hot loop.
-    /// v4.10 P5-3：目标可能在另一棵根树——按目标会话路由到其树访客读
-    /// `pending_inputs`（树锁内纯内存，跨树各持各锁）。
+
     fn count_in_flight_messages(
         &self,
         target_session_id: &str,
         _author: &str,
         _recipient: &str,
     ) -> Result<u64, String> {
-        // 进程内无第二份 mailbox:排队输入本身就是 in-flight(配额是安全阀,
-        // 不区分 author 的近似计数)。
+
         let pending = self.root_directory().with_tree_read(
             target_session_id,
             |registry| {
@@ -77,9 +58,7 @@ impl SubagentHost for QaqhService {
                 workspace,
                 fork,
             } = request;
-            // BUG-2026-09-13-24 + BETA-01：子代理也先分配 canonical identity，
-            // 目录名与 `child_session_id` 必须是同一个 UUID。身份分配与 spawn
-            // 都在目标树 RootActor 内执行（v4.10 P5-3 SpawnSubagent 消息）。
+
             let spawned = self
                 .root_directory()
                 .spawn_subagent(
@@ -113,7 +92,7 @@ impl SubagentHost for QaqhService {
         path_prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
         Box::pin(async move {
-            // 调用方树访客：catalog/residency 是调用方树的内存态（跨树各自在册）。
+
             self.root_directory()
                 .with_tree(caller_session_id, |registry| {
                     registry.list_agents_with_state_for_caller(caller_session_id, path_prefix)
@@ -139,8 +118,7 @@ impl SubagentHost for QaqhService {
             if request.delivery == qaqh_subagent::InterAgentDelivery::Interrupt {
                 return Err("interrupt delivery is not implemented yet".to_string());
             }
-            // ADR-0014：caller/target 解析走调用方树访客（跨 root UUID 目标由
-            // DB 血缘投影，与旧中央注册表同语义）。
+
             let (caller, target) = self
                 .root_directory()
                 .with_tree(request.caller_session_id, |registry| {
@@ -160,11 +138,7 @@ impl SubagentHost for QaqhService {
             if caller.agent_id == target.agent_id {
                 return Err("cannot send an agent message to self".to_string());
             }
-            // ADR-0014：root 路径特权退役——跨会话聊天对任意会话开放；活动
-            // 回合的保护由 loop 的忙则入队语义表达，配额阀 below 不变。
 
-            // Phase 3 quota: in-flight is derived from the target's canonical
-            // mailbox; outbound attempts are a runtime safety-valve counter.
             let in_flight = self.count_in_flight_messages(
                 target.agent_id.as_str(),
                 caller.agent_path.as_str(),
@@ -181,11 +155,9 @@ impl SubagentHost for QaqhService {
             }
 
             let message_id = format!("msg_{}", crate::generate_ulid());
-            // ADR-0014：跨 root 投递以 session id 署名（path 的 namespace 是
-            // root 相对的，跨 root 会歧义）；同 root 保持 path 署名。
+
             let cross_root = caller.root_session_id != target.root_session_id;
-            // v4.10 P5-1:subagent 宿主面 delivery 已本地化;命令层信封仍走契约
-            // 词表(逐变体搬运,P5-4 随契约面拆除)。
+
             let command_delivery = match request.delivery {
                 qaqh_subagent::InterAgentDelivery::Queue => {
                     InterAgentDelivery::Queue
@@ -273,8 +245,7 @@ impl SubagentHost for QaqhService {
                 targets,
             } = request;
             if targets.is_empty() {
-                // ADR-0033：wait 单语义（只等目标终态）。mailbox 水位模式与其
-                // 50ms 内存轮询退役——消息到达由回合边界合流承载，无需显式等待。
+
                 return Err("wait_agent requires at least one target session id".to_string());
             }
             self
@@ -288,8 +259,7 @@ impl SubagentHost for QaqhService {
         request: InterruptAgentRequest<'a>,
     ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
         Box::pin(async move {
-            // v4.10 P5-3：caller/target 解析 + 在册判定走调用方树访客；投递经
-            // 目标树 SendRinging 消息。
+
             let (target, previous_status) = self
                 .root_directory()
                 .with_tree(request.caller_session_id, |registry| {
@@ -366,7 +336,7 @@ impl TaskBoardHost for QaqhService {
         if request.title.trim().is_empty() {
             return Err("task title must not be empty".to_string());
         }
-        // ADR-0033 切片B:write_scopes 归一化 + 去重;advisory,只拒绝垃圾不阻止。
+
         let mut write_scopes: Vec<String> = Vec::new();
         for scope in request.write_scopes {
             let normalized = qaqh_subagent::normalize_write_scope(scope)?;
@@ -473,8 +443,7 @@ impl TaskBoardHost for QaqhService {
         let artifact_ref = request.artifact_ref.map(str::to_string);
         let media_type = request.media_type.map(str::to_string);
         let acceptance = request.acceptance.map(<[String]>::to_vec);
-        // ADR-0033 切片B:reassign 仅根(agent id == root id),目标经注册器解析
-        // 成 path+session id 双轨落库(与 claim 同构)。
+
         let (reassign_path, reassign_session_id) = if action == TaskUpdateAction::Reassign {
             if caller.actor_session_id != caller.root_session_id {
                 return Err("task reassign is root-only; ask the root agent".to_string());
@@ -693,13 +662,7 @@ impl TaskBoardHost for QaqhService {
 }
 
 impl QaqhService {
-    /// Wait until every target session's canonical run state is settled.
-    ///
-    /// ADR-0014：终态判据 = 会话运行态（无活动回合且非 never-started），
-    /// 并叠加内存在飞面：`send_input` 同步置内存活动槽、`PersistStartTurn`
-    /// 经驱动器异步落库，DB 的 Idle 存在落库空窗——单看 DB 会在刚触发
-    /// （尤其已有回合史的子代理）时假醒。`wait_agent(targets=...)` 路径；
-    /// root 等无回合会话永不满足判据，调用返回 `TimedOut`。
+
     async fn wait_for_agent_outcomes(
         &self,
         caller_session_id: &str,
@@ -738,7 +701,7 @@ impl QaqhService {
                 ) && !self
                     .root_directory()
                     .with_tree_read(id, |registry| registry.session_inflight(id))
-                    // 无树 = 无在驻 loop = 无在飞;Err 只出现在该形态。
+
                     .unwrap_or(false)
             });
             if all_finished {
@@ -748,8 +711,7 @@ impl QaqhService {
             if now >= deadline {
                 return Ok(WaitAgentOutcome::TimedOut);
             }
-            // v4.12 P6-3：等待面已全异步——`thread::sleep` 会钉死 Tokio
-            // worker（单线程测试 runtime 直接死锁），改 `tokio::time::sleep`。
+
             tokio::time::sleep(
                 deadline
                     .saturating_duration_since(now)
@@ -781,14 +743,13 @@ impl QaqhService {
             .db()
             .read_blocking(move |conn| dbteam::task_list(conn, &root, None))
             .map_err(|error| format!("task read failed: {error}"))?;
-        // ADR-0033 切片B:ready/warnings 是全板派生值,单任务读取也走整板投影。
+
         task_dtos(&rows)
             .into_iter()
             .find(|task| task.task_id == task_id)
             .ok_or_else(|| format!("task not found: {task_id}"))
     }
 
-    /// Snapshot the caller's root task board for the daemon team endpoint.
     #[doc(hidden)]
     pub fn task_board_snapshot(
         &self,
@@ -809,8 +770,6 @@ impl QaqhService {
         })
     }
 
-    /// ADR-0033:daemon /team 花名册 residency 诚实化入口。
-
     #[doc(hidden)]
 
     pub fn agent_residency_loaded(&self, session_id: &str) -> Result<bool, String> {
@@ -819,12 +778,8 @@ impl QaqhService {
 
     }
 
-
 }
 
-/// 任务板快照（daemon team 端点读模型）：runtime 自有形状，任务行直接携带
-/// [`TaskBoardTask`]（qaqh-subagent 宿主 DTO），V3 视图与 stored-ref 解析在
-/// v3_bridge 出线时逐字段直填（v4.10 P5-4 契约清零）。
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct RuntimeTaskBoardSnapshot {
@@ -862,8 +817,6 @@ TaskBoardTask {
 }
 }
 
-/// ADR-0033 切片B:整板投影——ready 与 write-scope 警告是全板派生值,
-/// 单独行推不出来。先建只读视图再回填,规避借用冲突。
 fn task_dtos(rows: &[dbteam::TeamTaskRow]) -> Vec<TaskBoardTask> {
 let dtos: Vec<TaskBoardTask> = rows.iter().map(task_to_dto).collect();
 let readonly: Vec<TaskBoardTask> = dtos.clone();
@@ -879,8 +832,6 @@ for (position, dto) in dtos.iter_mut().enumerate() {
 dtos
 }
 
-/// 任务状态过滤串校验/归一（原契约 TaskState 枚举往返的等价直替：DB 层按
-/// 小写词表过滤，`canceled` 视作历史拼写别名）。
 fn normalize_task_state_filter(state: &str) -> Result<String, String> {
     match state.trim().to_ascii_lowercase().as_str() {
         "open" | "claimed" | "completed" | "closed" => Ok(state.trim().to_ascii_lowercase()),

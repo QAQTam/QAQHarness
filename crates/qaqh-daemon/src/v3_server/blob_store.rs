@@ -1,4 +1,3 @@
-//! 有界内容寻址 Blob 存储（大输出与附件外置端）。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -8,7 +7,6 @@ use sha2::{Digest, Sha256};
 
 use super::lock;
 
-/// 骨架期内存 Blob 库总容量上限（256 MiB，按 FIFO 淘汰最老条目）。
 const MAX_BLOB_STORE_BYTES: usize = 256 * 1024 * 1024;
 
 struct StoreInner {
@@ -17,13 +15,12 @@ struct StoreInner {
     total_bytes: usize,
 }
 
-/// 内容寻址 blob 库（大输出/图片的外置端）。
 pub(crate) struct BlobStore {
     inner: Mutex<StoreInner>,
 }
 
 impl BlobStore {
-    /// 建库。
+
     pub(crate) fn new() -> Self {
         Self {
             inner: Mutex::new(StoreInner {
@@ -34,7 +31,6 @@ impl BlobStore {
         }
     }
 
-    /// 存入并返回内容哈希（同内容去重；总字节超限按 FIFO 淘汰）。
     pub(crate) fn put(&self, bytes: Vec<u8>) -> ContentHash {
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
         let hash = ContentHash::from_bytes(digest);
@@ -57,7 +53,6 @@ impl BlobStore {
         hash
     }
 
-    /// 取回。
     pub(crate) fn get(&self, hash: &ContentHash) -> Option<Arc<Vec<u8>>> {
         lock(&self.inner).entries.get(hash).cloned()
     }

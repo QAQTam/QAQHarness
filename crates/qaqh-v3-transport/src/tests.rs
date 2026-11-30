@@ -55,11 +55,10 @@ async fn four_bi_streams_are_independent_and_bidirectional() {
     let (client, server) = duplex_pair(MuxConfig::default());
     let acceptor = spawn_echo_acceptor(server).await;
 
-    // 四条流一次全开：这条断言守的是"多路复用真的在复用"，而不是"一次一条"。
     let mut streams = Vec::new();
     for index in 0..4 {
         let mut stream = client.open_bi().await.expect("open_bi");
-        // 首帧必须立刻写（见模块头注：SYN 挂在第一帧上）。
+
         write_message(&mut stream, format!("hello-{index}").as_bytes())
             .await
             .expect("首帧");
@@ -74,7 +73,6 @@ async fn four_bi_streams_are_independent_and_bidirectional() {
         );
     }
 
-    // 交错往返：四条流同时活跃，每条都保持自己的字节序。
     for round in 0..3u32 {
         for (index, stream) in streams.iter_mut().enumerate() {
             write_message(stream, format!("r{round}-s{index}").as_bytes())
@@ -106,7 +104,7 @@ async fn unidirectional_streams_are_rejected_not_simulated() {
 
 #[tokio::test]
 async fn live_stream_count_is_released_on_drop() {
-    // 上限 2：先占满两条、全部丢弃，再开第三条——累计计数会在这里假红。
+
     let config = MuxConfig {
         max_inbound_streams: 2,
         accept_queue_capacity: 2,
@@ -130,7 +128,6 @@ async fn live_stream_count_is_released_on_drop() {
         "丢弃入站流后活流计数必须归零（否则上限会变成永久封锁）"
     );
 
-    // 第三条流必须能进（计数器回收了才会进）。
     let mut third = client.open_bi().await.expect("open_bi 3");
     third.write_all(b"c").await.expect("首帧");
     let _accepted_third = server.accept_bi().await.expect("accept 3");
@@ -150,7 +147,6 @@ async fn inbound_limit_rejects_instead_of_parking_the_peer() {
     };
     let (client, server) = duplex_pair(config);
 
-    // 对方连开三条：第一条被接走（活流 1），后两条撞上限被拒。
     let mut first = client.open_bi().await.expect("open 1");
     first.write_all(b"1").await.expect("首帧");
     let mut second = client.open_bi().await.expect("open 2");
@@ -159,7 +155,6 @@ async fn inbound_limit_rejects_instead_of_parking_the_peer() {
     third.write_all(b"3").await.expect("首帧");
     let _accepted = server.accept_bi().await.expect("accept 1");
 
-    // 别用固定 sleep 掩盖竞态：轮询到计数出现为止。
     let stats: &MuxStats = server.stats();
     for _ in 0..500 {
         if stats.inbound_rejected_limit.load(Ordering::Relaxed)
@@ -183,8 +178,7 @@ async fn inbound_limit_rejects_instead_of_parking_the_peer() {
 
 #[tokio::test]
 async fn dropping_every_handle_closes_the_peer_socket() {
-    // 小缓冲 + 一对端点：客户端句柄全丢弃后，服务端必须看到 EOF，
-    // 而不是"driver 还抱着 socket，对端永远等不到断联"。
+
     let (client, server) = duplex_pair_with_buffer(MuxConfig::default(), 8 * 1024);
     let mut stream = client.open_bi().await.expect("open_bi");
     stream.write_all(b"bye").await.expect("首帧");

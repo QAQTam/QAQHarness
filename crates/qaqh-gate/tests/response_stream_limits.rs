@@ -5,7 +5,6 @@ use qaqh_types::Message;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 
-/// 共享测试 runtime：gate 原生 async 后测试侧的合法桥接（同 #[tokio::test] 性质）。
 static TEST_RT: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

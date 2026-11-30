@@ -1,19 +1,3 @@
-//! 回环回调监听器（RFC 8252 原生应用风格），**只监听 127.0.0.1**。
-//!
-//! 本模块是 `qaqh-siwc/src/loopback.rs` 与 `qaqh-dsaccount/src/loopback.rs`
-//! 两份机械层的唯一归宿（v4.5 P2-1b）。契约逐条来自文档与 DevKit 实证：
-//!
-//! - `redirect_uri` 必须是 `http://127.0.0.1:<port>{callback_path}`；
-//!   **禁 `localhost`**；监听器与 uri 绑成一个值，调用方没有「另拼一个 uri」
-//!   的机会——authorize、换码、回调三处必须逐字一致；
-//! - 只接受 `GET`，且 `Host` 头必须等于 `127.0.0.1:<port>`（防 DNS rebinding
-//!   与代理改写）；
-//! - `state` 必须**恰好出现一次**且常数时间相等；不匹配或无关的回环请求
-//!   **不得消费**待处理事务（否则一个后台探测就能废掉一次正在进行的授权）；
-//! - 响应带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` 与
-//!   严格 CSP；返回页**不含任何脚本**（比内联 hash 白名单更强）；
-//! - 本层只交出**解析后的回调查询参数**：token 交换、client_id 归属判定、
-//!   错误码映射与成功页文案都留在 provider crate（[`LoopbackOptions`]）。
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,45 +9,38 @@ use crate::util::constant_time_eq;
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 
-/// 回环监听失败类别。错误码与用户文案映射留在 provider crate
-/// （两家对同一机械故障挂了不同产品语义：siwc 超时记 `SignInCancelled`，
-/// dsaccount 记 `Expired`——都是各自服务面的既有形状，不许在这里统一）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoopbackError {
-    /// 首选端口与临时端口都绑不上（preferred=0 时即直接绑不上）。载荷为 OS 错误文本。
+
     Bind(String),
-    /// 非阻塞设置失败。
+
     NonBlocking(String),
-    /// 读取本地端口失败。
+
     Addr(String),
-    /// accept 循环中断。
+
     Accept(String),
-    /// 调用方取消（`cancel` 置位）。
+
     Cancelled,
-    /// 期限内没有等到回调。
+
     Timeout,
 }
 
-/// 一次「归属本次事务」的回调：state 校验已通过、浏览器已拿到落点页，
-/// 剩下的是 provider 产品判定（code 唯一性、client_id 归属、error 参数）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackEvent {
-    /// 查询参数原样（保序、可含重复键——唯一性判定是产品层的职责）。
+
     pub params: Vec<(String, String)>,
 }
 
-/// 构造差异点：回调路径、日志前缀、成功落点页 HTML。
 #[derive(Debug)]
 pub struct LoopbackOptions<'a> {
-    /// provider 固定回调路径（siwc `/auth/callback`，dsaccount `/oauth/callback`）。
+
     pub callback_path: &'a str,
-    /// 端口回退日志前缀（`"[siwc]"` / `"[dsaccount]"`）。
+
     pub log_target: &'a str,
-    /// state 命中后回给浏览器的落点页（不含任何脚本）。
+
     pub success_html: &'a str,
 }
 
-/// 一台回环监听器 = 一次授权尝试的 redirect_uri。
 #[derive(Debug)]
 pub struct CallbackListener {
     listener: TcpListener,
@@ -73,9 +50,7 @@ pub struct CallbackListener {
 }
 
 impl CallbackListener {
-    /// 绑定回环端口。首选端口被占用时**回退到临时端口**并记日志：
-    /// 文档允许端口可变（scheme/host/path 不可变），而失败会让「另一个实例
-    /// 正在登录」变成用户不可理解的报错。
+
     pub fn bind(
         preferred_port: u16,
         options: &'static LoopbackOptions<'static>,
@@ -107,17 +82,14 @@ impl CallbackListener {
         })
     }
 
-    /// 必须与 authorize 请求、token 交换三处逐字一致。
     pub fn redirect_uri(&self) -> &str {
         &self.redirect_uri
     }
 
-    /// 实际端口（首选端口被占时会变）。
     pub fn port(&self) -> u16 {
         self.port
     }
 
-    /// 等待一次归属 `state` 的回调。`cancel` 由调用方持有（用户取消 / 进程收尾）。
     pub fn wait(
         &self,
         state: &str,
@@ -134,7 +106,7 @@ impl CallbackListener {
             }
             match self.listener.accept() {
                 Ok((stream, _peer)) => {
-                    // 只处理「本次尝试」的回调；其余请求一律拒绝且继续等待。
+
                     if let Some(event) = self.handle(stream, state) {
                         return Ok(event);
                     }
@@ -147,14 +119,11 @@ impl CallbackListener {
         }
     }
 
-    /// 处理一条连接：`Some(_)` = 本次事务已归属（成功落点页已回）；
-    /// `None` = 与此无关，已回拒绝页并继续等。
     fn handle(&self, mut stream: TcpStream, state: &str) -> Option<CallbackEvent> {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let request = read_request(&mut stream)?;
 
-        // Host 必须精确等于回环地址：代理 / DNS rebinding / 端口混淆都在此挡下。
         let expected_host = format!("127.0.0.1:{}", self.port);
         if request.host.as_deref() != Some(expected_host.as_str()) {
             respond(&mut stream, 400, "无效的 Host");
@@ -169,7 +138,7 @@ impl CallbackListener {
             return None;
         };
         if path != self.options.callback_path {
-            // `/callback` 不等于固定路径（文档点名）。
+
             respond(&mut stream, 404, "未找到");
             return None;
         }
@@ -178,7 +147,6 @@ impl CallbackListener {
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
 
-        // state：必须恰好出现一次且常数时间相等。
         let states: Vec<&str> = params
             .iter()
             .filter(|(key, _)| key == "state")
@@ -187,7 +155,7 @@ impl CallbackListener {
         let state_ok =
             states.len() == 1 && constant_time_eq(states[0].as_bytes(), state.as_bytes());
         if !state_ok {
-            // 不消费事务：可能只是一个无关的后台请求或过期标签页。
+
             respond(
                 &mut stream,
                 400,
@@ -196,7 +164,6 @@ impl CallbackListener {
             return None;
         }
 
-        // 此刻事务已归属本次连接：先给浏览器一个确定的落点，再交产品层判定。
         let _ = write_response(&mut stream, 200, self.options.success_html);
         Some(CallbackEvent { params })
     }
@@ -315,7 +282,6 @@ mod tests {
         let worker =
             std::thread::spawn(move || listener.wait(state, Duration::from_secs(5), &cancel));
 
-        // 错误 Host / 错误路径 / state 不匹配 / state 出现两次：全部不消费。
         assert!(
             get(port, &format!("/auth/callback?code=x&state={state}"), Some("evil.example"))
                 .contains("400")
@@ -344,7 +310,7 @@ mod tests {
             )
             .contains("400")
         );
-        // 正确回调：事务归属，参数原样交出（保序、含重复键交给产品层判）。
+
         let response = get(
             port,
             &format!("/auth/callback?code=the-code&state={state}&client_id=x"),

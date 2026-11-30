@@ -1,29 +1,3 @@
-//! 身份单权威（`ADR-0042` 铁律 5）。
-//!
-//! ## 谁能决定"我是谁"
-//!
-//! **只有凭据。** `ClientHello.client_instance_id` 是客户端自报的、只用于同端多窗口
-//! 去重与日志关联的标签，**不参与任何授权判断**——它不唯一、不可验证、谁都能填。
-//! 所以本模块的授权键是 [`DeviceKey`]（由凭据推导），而不是那个自报字段。
-//!
-//! ## 对外只给设备 id，不给令牌
-//!
-//! 设备令牌是可以冒充整台设备的等价物。`Pairing::ListDevices` 这类读接口一旦回
-//! 令牌，任何能调它的人都拿到了永久的冒充能力。所以对外一律用与令牌无关的
-//! [`DeviceSnapshot::device_id`]，明文令牌只存在于握手入参，身份表只保存摘要。
-//!
-//! ## 两种作用域
-//!
-//! - [`Scope::Owner`]：本机同名 OS 用户，或配对表里的主设备。管理面 RPC（停机、
-//!   改配置、吊销设备、装/卸插件）只有它能调。
-//! - [`Scope::Device`]：已配对但非主设备（手机、第二台桌面）。只能读/驱动**授权给
-//!   它自己**的会话，管理面一律当场 `PermissionDenied`。
-//!
-//! ## 吊销必须"即时踢流"
-//!
-//! 每条已认证连接都持有一份 [`watch::Receiver`]，吊销时一次性置真：连接上的接受循环
-//! 与每条流的读写循环都 `select!` 在它上面，于是吊销是"立刻收摊"，不是"等下一次
-//! RPC 才发现自己没权限了"。
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -35,35 +9,32 @@ use super::error::denied;
 use super::lock;
 use super::now_ms;
 
-/// 设备键：授权的唯一依据（`os:<user>` 或 `device-digest:<sha256>`）。
 pub(crate) type DeviceKey = String;
 
-/// 作用域。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
-    /// 主设备 / 本机同名 OS 用户：全部能力。
+
     Owner,
-    /// 已配对的次要设备：只能碰授权给它的会话。
+
     Device,
 }
 
-/// 一条已通过握手的连接身份。
 #[derive(Debug, Clone)]
 pub(crate) struct ConnectionIdentity {
-    /// 设备键（授权依据）。
+
     pub(crate) device: DeviceKey,
-    /// 对外设备 id（不含令牌）。
+
     pub(crate) device_id: String,
-    /// 作用域。
+
     pub(crate) scope: Scope,
-    /// 客户端自报的实例标签（仅用于日志与附着记录）。
+
     pub(crate) client_instance_id: String,
-    /// 吊销哨兵。
+
     pub(crate) revoked: watch::Receiver<bool>,
 }
 
 impl ConnectionIdentity {
-    /// 要求主设备作用域，否则当场拒绝。
+
     pub(crate) fn require_owner(&self, action: &str) -> Result<(), RpcError> {
         match self.scope {
             Scope::Owner => Ok(()),
@@ -73,24 +44,22 @@ impl ConnectionIdentity {
         }
     }
 
-    /// 吊销哨兵是否已触发。
     pub(crate) fn is_revoked(&self) -> bool {
         *self.revoked.borrow()
     }
 }
 
-/// 对外的设备视图（**不含令牌**）。
 #[derive(Debug, Clone)]
 pub(crate) struct DeviceSnapshot {
-    /// 对外设备 id。
+
     pub(crate) device_id: String,
-    /// 授权键（内部用）。
+
     pub(crate) key: DeviceKey,
-    /// 展示名。
+
     pub(crate) label: String,
-    /// 是否已吊销。
+
     pub(crate) revoked: bool,
-    /// 配对时刻（毫秒）。
+
     pub(crate) paired_at_ms: u64,
 }
 
@@ -109,13 +78,12 @@ struct TableInner {
     next_device_id: u64,
 }
 
-/// 身份表（配对设备 + 本机 OS 用户）。
 pub(crate) struct IdentityTable {
     inner: Mutex<TableInner>,
 }
 
 impl IdentityTable {
-    /// 以本机 OS 用户名建表（本地 IPC 的同名用户即主设备）。
+
     pub(crate) fn new(os_user: impl Into<String>) -> Self {
         Self {
             inner: Mutex::new(TableInner {
@@ -126,12 +94,10 @@ impl IdentityTable {
         }
     }
 
-    /// 本机 OS 用户名。
     pub(crate) fn os_user(&self) -> String {
         lock(&self.inner).os_user.clone()
     }
 
-    /// 登记持久设备表的摘要身份；明文令牌只出现在握手入参，不进入身份表。
     pub(crate) fn register_device_digest(
         &self,
         digest: &str,
@@ -163,7 +129,6 @@ impl IdentityTable {
         key
     }
 
-    /// 按对外设备 id 吊销并返回其内部 `DeviceKey`：置真 + 唤醒所有持该设备哨兵的连接。
     pub(crate) fn revoke_device_with_key(&self, device_id: &str) -> Option<DeviceKey> {
         let mut inner = lock(&self.inner);
         let (key, record) = inner
@@ -175,7 +140,6 @@ impl IdentityTable {
         Some(key.clone())
     }
 
-    /// 列出设备（**不含令牌**）。
     pub(crate) fn devices(&self) -> Vec<DeviceSnapshot> {
         lock(&self.inner)
             .devices
@@ -190,10 +154,6 @@ impl IdentityTable {
             .collect()
     }
 
-    /// 认证一个 `ClientHello`。
-    ///
-    /// 版本/指纹校验由 [`qaqh_ringing_v3::verify_handshake`] 负责（"先版本后凭据"
-    /// 的次序在那里已固定），这里只做凭据本身。
     pub(crate) fn authenticate(
         &self,
         hello: &ClientHello,
@@ -235,7 +195,7 @@ impl IdentityTable {
                 let digest = qaqh_ringing_runtime::device_registry::token_digest(token);
                 let key = format!("device-digest:{digest}");
                 let Some(record) = inner.devices.get(&key) else {
-                    // 不区分"令牌不存在"与"令牌被吊销"：任何可枚举的细节都是泄漏。
+
                     return Err(HandshakeRejectReason::CredentialRejected {
                         detail: "设备凭据不被接受".to_string(),
                     });
@@ -328,7 +288,7 @@ mod tests {
             HandshakeRejectReason::CredentialRejected { detail } => detail,
             other => panic!("必须是凭据拒绝，实际 {other:?}"),
         };
-        // 两条拒绝文案完全一致：不给出"这个令牌存在过"这类可枚举信号。
+
         assert_eq!(detail(unknown), detail(revoked));
     }
 

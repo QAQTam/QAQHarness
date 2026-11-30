@@ -1,9 +1,3 @@
-//! Codex apply-patch conformance cases.
-//!
-//! These are adapted from `codex-rs/apply-patch` (Apache-2.0) parser,
-//! streaming-parser, and file-update tests. They exercise QAQH's sync engine
-//! through its public surface; security/path-resolution tests stay in the
-//! crate's unit suite.
 
 use std::path::Path;
 
@@ -53,13 +47,13 @@ fn parser_accepts_codex_complex_patch_and_environment_id() {
 #[test]
 fn parser_rejects_codex_invalid_shapes() {
     let cases = [
-        // Missing begin marker.
+
         "*** Add File: a.txt\n+x\n*** End Patch\n",
-        // Missing end marker.
+
         "*** Begin Patch\n*** Add File: a.txt\n+x\n",
-        // Empty update hunk.
+
         "*** Begin Patch\n*** Update File: a.txt\n*** End Patch\n",
-        // A marker line cannot be a hunk path.
+
         "*** Begin Patch\n*** Add File: *** End Patch\n*** End Patch\n",
     ];
     for patch in cases {
@@ -68,8 +62,7 @@ fn parser_rejects_codex_invalid_shapes() {
             "Codex must reject this patch:\n{patch}"
         );
     }
-    // The parser is lenient about an empty body; the engine is the layer that
-    // refuses to apply a no-op patch.
+
     let empty = parse_patch("*** Begin Patch\n*** End Patch\n").expect("parser is lenient");
     assert!(empty.hunks.is_empty());
 }

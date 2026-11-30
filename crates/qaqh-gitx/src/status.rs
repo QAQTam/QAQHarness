@@ -1,7 +1,3 @@
-//! `GitStatusSnapshot` 读模型构造（ADR-0041 决策 7 的前端消费面）。
-//!
-//! 与 [`super::snapshot`]（模型侧一眼快照）分层：这里多出 porcelain v2 逐文件、
-//! upstream/ahead-behind 与未推送清单——只进桌面壳,不进模型上下文。
 
 use std::path::Path;
 
@@ -12,7 +8,6 @@ use crate::wire::{GITX_SCHEMA, GitStatusSnapshot, GitUnpushedCommit};
 use crate::error::Result;
 use crate::git;
 
-/// 未推送提交清单上限（对齐桌面壳旧 `MAX_UNPUSHED`）。
 const MAX_UNPUSHED: u32 = 50;
 
 struct ParsedStatus {
@@ -22,8 +17,6 @@ struct ParsedStatus {
     files: Vec<GitFileStatus>,
 }
 
-/// 采集 source_root 的完整 git 状态。`@{u}..HEAD` 失败（标签丢失等）按空清单
-/// 降级,而不是让整个读面失败。
 pub fn build(source_root: &Path) -> Result<GitStatusSnapshot> {
     git::verify_repository(source_root)?;
     let head_sha = git::rev_parse_commit(source_root, "HEAD").ok();
@@ -93,7 +86,7 @@ fn parse(stdout: &str) -> ParsedStatus {
         }
         let fields: Vec<&str> = line.split(' ').collect();
         let xy = fields.get(1).copied().unwrap_or("..");
-        // 普通项 8 个前置字段,rename 项多一个 X<score> → 9;路径可含空格取剩余整段。
+
         let skip = if line.starts_with("2 ") { 9 } else { 8 };
         let path_field = fields.get(skip..).unwrap_or(&[]).join(" ");
         let Some(path) = path_field.split('\t').next().filter(|p| !p.is_empty()) else {
@@ -112,7 +105,6 @@ fn parse(stdout: &str) -> ParsedStatus {
 mod tests {
     use super::*;
 
-    /// porcelain v2 头段 + 普通项 + rename 项 + 未跟踪的逐行解析。
     #[test]
     fn parses_porcelain_v2_headers_and_entries() {
         let stdout = "\

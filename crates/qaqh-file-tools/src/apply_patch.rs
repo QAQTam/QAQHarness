@@ -1,18 +1,3 @@
-//! 独立补丁工具 `apply_patch`：**Codex 格式补丁**（`*** Begin Patch`）。
-//!
-//! 自研内容匹配引擎（`apply_patch_engine`，移植自 OpenAI codex-rs，
-//! Apache-2.0）：**无行号**、四级匹配（精确→去尾空白→trim→Unicode 归一化）、
-//! `@@` 上下文锚定、`*** End of File` 文件尾锚定。模型手写友好。
-//!
-//! 事务语义：**按序应用**——任一 hunk 失败即停，已写入的文件保留（与上游
-//! Codex 一致）；失败前先 `dry_run=true` 可预检全部 hunk。路径相对 workspace
-//! 根解析，`..` 逃逸/外部绝对路径被拒绝。
-//!
-//! 与 `edit` 分工：edit 是结构化精确定位（内容锚定、严格拒绝歧义），
-//! 适合模型逐步编辑；apply_patch 适合批量补丁合入（模型输出 patch → 校验 → 合入），
-//! 失败时**只重发未生效的部分**——已生效的 hunk 已落在盘上，重发完整 patch
-//! 会对它们二次 `NO_MATCH`（失败响应会列出「已生效 / 未生效」两份路径）。
-
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,9 +14,7 @@ use crate::tool_api::{ToolCallContext, ToolExecutionError};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyPatchArgs {
-    // Canonical field name follows the Codex JSON-function convention (`input`);
-    // the old `patch` spelling stays accepted via serde alias and never appears
-    // in the model-facing schema.
+
     /// Codex patch text. If a hunk's context is not unique in the file, extend it with surrounding lines or anchor the chunk with '@@ <context line>'; the engine edits the FIRST match.
     #[serde(alias = "patch")]
     pub input: String,
@@ -40,12 +23,10 @@ pub struct ApplyPatchArgs {
     pub dry_run: bool,
 }
 
-// Model-facing preview schema. It is mapped to the existing apply_patch
-// executor before admission; it is not a separately registered executor.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyPatchPreviewArgs {
-    // Same canonical/alias split as [`ApplyPatchArgs::input`].
+
     /// Codex patch text to preflight without writing files.
     #[serde(alias = "patch")]
     pub input: String,
@@ -72,13 +53,13 @@ pub struct ApplyPatchOutput {
 }
 
 pub struct ApplyPatchTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl ApplyPatchTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -119,8 +100,7 @@ impl ApplyPatchTool {
 
         let mut insertions = 0usize;
         let mut deletions = 0usize;
-        // 逐文件行差与终态合计同一次计算、同一口径（盘上真 diff）。旧写法拿
-        // `patch_stats` 从补丁文本反推第二套数字，那个数与引擎真正写出的内容可以不等。
+
         for delta in &outcome.deltas {
             let operation = if delta.old.is_none() {
                 "add"
@@ -140,11 +120,10 @@ impl ApplyPatchTool {
             };
             insertions += added;
             deletions += removed;
-            // 账本同步：引擎直接写盘，touched 文件的最新内容登记进 file_state，
-            // 否则后续 edit 盲定位防漂移会误报。
+
             if !dry_run {
                 if let Some(new) = &delta.new {
-                    // 账本键用解析后的绝对路径（与 read/edit/write 同键）。
+
                     self.files.record_write(&delta.resolved_path, new);
                 }
                 crate::journal::record_change(
@@ -197,7 +176,6 @@ impl ApplyPatchTool {
     }
 }
 
-/// Map an engine error to its `(code, hint)` pair for the display plane.
 fn error_code_and_hint(error: &EngineError) -> (&'static str, String) {
     match error {
         EngineError::Partial { error, .. } => {
@@ -245,10 +223,6 @@ fn error_code_and_hint(error: &EngineError) -> (&'static str, String) {
     }
 }
 
-/// Compatibility entry retained for existing in-process tests.
-///
-/// Production registration uses [`ApplyPatchTool`] directly; this bridge keeps
-/// the existing in-process call shape for older tests.
 #[cfg(test)]
 pub(super) fn exec_apply_patch_in_ws(
     files: &crate::FileRuntime,
@@ -274,11 +248,6 @@ pub(super) fn exec_apply_patch_in_ws(
     )
 }
 
-
-// ─────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────
-
     #[cfg(test)]
     fn apply_result_in(workspace: &str, patch: &str, dry_run: bool) -> crate::support::test_wire::TestToolResult {
         let mut args = serde_json::json!({ "patch": patch });
@@ -294,7 +263,6 @@ mod tests {
     use git2::Repository;
     use std::path::Path;
 
-    /// 建一个带初始 commit 的临时 git 仓库，返回 (tempdir, workspace path)。
     fn repo_with_commit(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().expect("temp repo");
         let repo = Repository::init(dir.path()).expect("init repo");
@@ -307,7 +275,7 @@ mod tests {
             std::fs::write(&p, content).expect("write fixture");
             index.add_path(Path::new(name)).expect("stage fixture");
         }
-        // 必须 write() 落盘：libgit2 的 commit 不会像 git CLI 那样自动刷新 index
+
         index.write().expect("write index");
         let tree_id = index.write_tree().expect("write tree");
         let tree = repo.find_tree(tree_id).expect("find tree");
@@ -347,8 +315,6 @@ mod tests {
         }
     }
 
-    /// 模型面 schema 声明 canonical `input`（对齐 Codex JSON 变体的训练分布）；
-    /// 旧拼写 `patch` 经 serde alias 永久兼容。两条拼写都必须能走完引擎。
     #[test]
     fn canonical_input_field_and_legacy_patch_alias_both_parse() {
         let (_dir, ws) = repo_with_commit(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
@@ -371,7 +337,7 @@ mod tests {
 
     #[test]
     fn codex_format_routes_to_engine_and_writes() {
-        // `*** Begin Patch` 格式走自研内容匹配引擎：无行号、空白容错。
+
         let (dir, ws) = repo_with_commit(&[("a.txt", "line1\nline2\nline3\n")]);
         let patch = "\
 *** Begin Patch
@@ -411,7 +377,7 @@ mod tests {
         assert_eq!(out["dry_run"], true);
         assert_eq!(out["files"], 1);
         assert!(out["touched"][0].as_str().unwrap().ends_with("a.txt"));
-        // 文件未被修改
+
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "line1\nline2\n"
@@ -438,10 +404,6 @@ mod tests {
         );
     }
 
-    // ── T-3-1 / BUG-2026-09-16-10：Add File 覆盖已有文件不再静默 ──
-
-    /// dry_run 打到已存在路径必须显式 `WOULD_OVERWRITE`，而不是普通
-    /// `[DRY RUN] … ok`（旧行为：零警示 + 发 pending_id）。
     #[test]
     fn add_file_refuses_existing_path() {
         let (dir, ws) = repo_with_commit(&[("a.txt", "one\ntwo\nthree\nfour\nfive\n")]);
@@ -459,7 +421,7 @@ mod tests {
             hint.contains("overwrite"),
             "hint must state the overwrite: {out}"
         );
-        // dry_run 不落盘，也不发 pending_id
+
         assert!(out.get("pending_id").is_none(), "got: {out}");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
@@ -485,8 +447,6 @@ mod tests {
         );
     }
 
-    /// 更新后账本（`file_state`）必须同步到新内容——否则紧随其后的 `edit`
-    /// 会拿旧指纹把本次写入判成漂移（STALE_FILE/HASH_MISMATCH）。
     #[test]
     fn update_refreshes_file_state_for_followup_edit() {
         let (dir, ws) = repo_with_commit(&[("a.txt", "one\ntwo\n")]);
@@ -519,13 +479,6 @@ mod tests {
         );
     }
 
-    // ── T-3-2 / BUG-2026-09-16-09：失败结果陈述部分应用事实 ──
-    //
-    // 通道事实：模型读 `render_xml_envelope()`（body = `model.text` = `message`），
-    // `error.hint` 只服务展示面且被 512 截断。断言因此打在 envelope 上。
-
-    /// 1 号 hunk 合法、2 号上下文不存在 → 全量预检真原子：1 号 hunk 不得落盘，
-    /// 模型只需修正失败 hunk 后直接重发。
     #[test]
     fn failed_hunk_aborts_atomically_without_writing_earlier_files() {
         let (dir, ws) = repo_with_commit(&[("a.txt", "alpha\n"), ("b.txt", "beta\n")]);
@@ -555,7 +508,7 @@ mod tests {
             !envelope.contains("already applied:"),
             "atomic precheck must not report partial writes on no_match: {envelope}"
         );
-        // 1 号 hunk 未落盘（真原子预检）
+
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "alpha\n"
@@ -566,7 +519,6 @@ mod tests {
         );
     }
 
-    /// 21 文件批量补丁中最后一个 `no_match`：前 20 个文件全部原样保留，0 副作用。
     #[test]
     fn multi_file_no_match_leaves_all_earlier_files_untouched() {
         let mut files: Vec<(String, String)> = (0..20)
@@ -600,7 +552,6 @@ mod tests {
             "v19\n"
         );
     }
-
 
     #[test]
     fn created_file_is_reported_in_the_affected_sets() {
@@ -663,7 +614,6 @@ mod tests {
         );
     }
 
-    /// dry_run 预览必须零落盘，并回带可确认的 `pending_id`。
     #[test]
     fn dry_run_preview_writes_nothing_and_returns_a_pending_id() {
         let (dir, workspace) = repo_with_commit(&[("a.txt", "line1\nline2\n")]);
@@ -684,7 +634,6 @@ mod tests {
         );
     }
 
-    /// LF 视图匹配不得破坏盘上原有 CRLF 行尾。
     #[test]
     fn crlf_file_keeps_its_line_endings_and_only_the_edited_line_changes() {
         let (dir, workspace) = repo_with_commit(&[("w.txt", "line1\r\nline2\r\nline3\r\n")]);

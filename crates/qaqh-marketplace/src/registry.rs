@@ -1,11 +1,3 @@
-//! 已知市场注册表 + git 缓存。
-//!
-//! 用户级布局：
-//! - `~/.qaqh/marketplaces/registry.toml` —— 注册表（name → url | local 二选一）
-//! - `~/.qaqh/marketplaces/cache/<name>/` —— url 型市场的 git clone（`--depth 1`）
-//!
-//! local 型市场不 clone，直接引用磁盘路径（本地随磁盘实时，update 是 no-op）。
-//! git 操作走子进程——不引 git2，资源受限机不添重依赖。
 
 use crate::manifest::{MarketplaceManifest, load_manifest, validate_name};
 use serde::{Deserialize, Serialize};
@@ -20,10 +12,10 @@ pub struct Registry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisteredMarketplace {
     pub name: String,
-    /// 远程 git URL（与 local 二选一）。
+
     #[serde(default)]
     pub url: String,
-    /// 本地市场根（与 url 二选一）。
+
     #[serde(default)]
     pub local: String,
 }
@@ -40,7 +32,6 @@ pub fn market_cache_path(home: &Path, name: &str) -> PathBuf {
     cache_root(home).join(name)
 }
 
-/// 读注册表；缺文件 = 空注册表（首次使用的明确语义），解析失败 = 错误。
 pub fn load(home: &Path) -> Result<Registry, String> {
     let path = registry_path(home);
     let text = match std::fs::read_to_string(&path) {
@@ -64,7 +55,6 @@ pub fn save(home: &Path, registry: &Registry) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// 注册市场。url 型当场 clone 并校验正典清单可读；local 型校验目录与清单。
 pub fn add(
     home: &Path,
     name: &str,
@@ -115,7 +105,6 @@ pub fn add(
     Ok(entry)
 }
 
-/// 注销市场并删除 url 型缓存目录。
 pub fn remove(home: &Path, name: &str) -> Result<(), String> {
     let mut registry = load(home)?;
     let before = registry.marketplaces.len();
@@ -132,7 +121,6 @@ pub fn remove(home: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 拉取市场更新。url 型 `pull --ff-only` 后校验清单；local 型 no-op（随磁盘）。
 pub fn update(home: &Path, name: &str) -> Result<(), String> {
     let registry = load(home)?;
     let entry = registry
@@ -154,7 +142,6 @@ pub fn update(home: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 市场根（local 直引 / url 走缓存）。不校验清单存在——消费方读清单时自然报错。
 pub fn resolve_root(home: &Path, name: &str) -> Result<PathBuf, String> {
     let registry = load(home)?;
     let entry = registry
@@ -184,7 +171,6 @@ fn git(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// 列出全部市场与其清单（清单不可读的市场带错误占位，不断整表）。
 pub fn list_with_manifests(
     home: &Path,
 ) -> Vec<(RegisteredMarketplace, Result<MarketplaceManifest, String>)> {

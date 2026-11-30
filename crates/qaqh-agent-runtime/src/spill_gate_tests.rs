@@ -1,9 +1,3 @@
-//! ADR-0035 端到端反证：**真实**高产 exec 进程 → 真实 `ExecSessionManager` →
-//! 真实权威日志，闸门在模型消费面把洪峰收成"一条通告 + 若干水位行"。
-//!
-//! 反证锚：不加闸时这一串轮询会把每一帧原始输出（默认 64 KiB/帧）全部灌进模型
-//! 上下文；带闸后模型面字节被钉在预算上，而客户端面（发布者/SSE）与权威日志
-//! **一个字节都没少**，进程也照常跑完（泄洪不杀进程）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -18,19 +12,11 @@ use qaqh_types::{ExecSessionId, ToolCallOutcome};
 use crate::spill_gate::{ExecSpillGate, MODEL_FACE_BUDGET_BYTES, SpillVerdict};
 
 const FRAME_BYTES: usize = 64 * 1024;
-/// 分 32 批 × 64 KiB = 2 MiB ≈ 8× 模型面预算。
-///
-/// 刻意**分批 + 抖动**：一次写完的 2 MiB 会在首个 yield 窗口内跑完，只产生一帧，
-/// 反证装置就废了；持续产的进程才会逼出"逐帧直灌"这个病灶（也正是 ADR-0035
-/// 描述的真实场景：长构建、持续打日志的合法高产进程）。
+
 const FLOOD_BATCHES: usize = 32;
 const FLOOD_BATCH_BYTES: usize = 64 * 1024;
 const FLOOD_BYTES: usize = FLOOD_BATCHES * FLOOD_BATCH_BYTES;
 
-/// 记录型发布者：把每一条输出块 append 到测试自己的"权威日志"，并记账。
-///
-/// 生产侧这一角色是 `OwnerExecPublisher`（owner 泵写日志 + 发 SSE），本测试只替换
-/// 落盘目的地，**发布语义（每条 delta 都到）**保持一致。
 struct RecordingPublisher {
     log_path: std::path::PathBuf,
     appended_bytes: AtomicU64,
@@ -187,7 +173,6 @@ fn real_high_yield_process_collapses_into_one_notice_without_losing_bytes() {
     assert!(notice_text.contains(&log_path.display().to_string()));
     assert!(notice_text.contains("永不恢复直灌"));
 
-    // 客户端面不设闸：发布者一个字节不少地收到了全量输出。
     assert_eq!(
         publisher.appended_bytes.load(Ordering::SeqCst),
         FLOOD_BYTES as u64,
@@ -197,7 +182,7 @@ fn real_high_yield_process_collapses_into_one_notice_without_losing_bytes() {
         publisher.finished.load(Ordering::SeqCst),
         "settle 必须送达发布者"
     );
-    // 权威日志自证：通告指向的文件就是全量真相。
+
     assert_eq!(
         std::fs::metadata(&log_path).expect("log metadata").len(),
         FLOOD_BYTES as u64,

@@ -1,6 +1,3 @@
-//! [`WorkspaceToolPort`] 的执行面(v4.10 P5-2 自 tool_job.rs 拆出):
-//! 授权重估 → 取消投影 → v2 调度 → 契约终态结算(真实工具调用的
-//! view/failure 由 `dispatch_authorized_v2_with_causal` 透传,禁止恒传 None)。
 
 use qaqh_session::owner::ToolSettlement;
 
@@ -139,16 +136,10 @@ impl WorkspaceToolPort {
         }
         context.cancellation = cancel;
 
-        // 进入实际执行:E09/E10 断点接通——直通 sender 注入 exec 处理器,
-        // 实时输出经 owner 泵转成 tool.output.delta;终态带结构化结果与 effects。
-        // P0-2：会话私有 manager 与 fold policy 显式携带，不再安装任何
-        // 线程态 ambient 视图（ToolExecutionScope/install 已退役）。
         let run = self
             .lifecycle
             .started(&request.call_id, &request.tool_name, args_json.clone());
-        // v4.9 P4-4：v2 唯一执行入口。None = 注册表未注入或工具不在册——
-        // Fail-Closed 按 NotStarted 收口（v1 catch_unwind 回落已随 v1 SDK 处决；
-        // 工具 panic 在调度器内被 tokio JoinError 捕获并收敛为 tool_panicked 终态）。
+
         let causal = self.causal_seed_for_turn(&request.turn_id);
         let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2_with_causal(
             authorized,
@@ -177,9 +168,6 @@ impl WorkspaceToolPort {
             }
         };
 
-        // 契约 outcome 是唯一终态权威(spec §4.2):typed 执行器直接给出
-        // completed/yielded/failed 等事实;不再从模型正文 JSON 推断
-        // backgrounded/process_id(E03 已删)。
         let contract_outcome = exec_result.outcome.clone();
         if let Some(outcome) = &contract_outcome {
             let metrics = run_metrics(&run);
@@ -270,8 +258,7 @@ impl WorkspaceToolPort {
                 Err(ToolFailure::AfterStart(exec_result.content))
             }
             "cancelled" if !request.read_only => {
-                // 取消但效果不可确认:interrupted/execution_unconfirmed,
-                // 不把发出取消信号当已取消(spec §8.1)。
+
                 let terminal = ToolSettlement {
                     call_id: request.call_id.clone(),
                     tool_name: request.tool_name.clone(),
@@ -304,4 +291,3 @@ impl WorkspaceToolPort {
         }
     }
 }
-

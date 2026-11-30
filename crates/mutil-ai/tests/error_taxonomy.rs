@@ -273,8 +273,7 @@ fn message_text_classifies_content_filtering() {
 
 #[test]
 fn top_level_error_code_token_classifies_without_message_help() {
-    // `error_code` at the top level is the field name several compatible APIs
-    // use; it must keep classifying after the container walk was rewritten.
+
     let overflow = api_error_body(
         400,
         r#"{"error_code":"context_length_exceeded","error_message":"request rejected"}"#,
@@ -311,8 +310,7 @@ fn message_text_never_rewrites_a_specific_status() {
 
 #[test]
 fn echoed_request_content_cannot_change_the_kind() {
-    // Only message-bearing fields are scanned; request content echoed under an
-    // unrelated key must not classify as an overflow.
+
     let error = api_error_body(
         400,
         r#"{"error":{"type":"invalid_request_error","message":"value is not one of the allowed enum values","param":"tools[0].function"},"echoed_input":"please discuss the context window design"}"#,

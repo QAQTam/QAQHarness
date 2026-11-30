@@ -1,4 +1,3 @@
-//! handoff 工作链直查(ADR-0015 切片F / ADR-0016,自 `store.rs` 领域拆分)。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -6,7 +5,6 @@ use super::DbError;
 use super::sessions::NewSession;
 use super::util::now_ms;
 
-/// handoff fork 血缘:session.create 携带 `handoff_from` 时,与建行同事务写入。
 pub fn set_handoff_from(
     conn: &mut Connection,
     session_id: &str,
@@ -19,7 +17,6 @@ pub fn set_handoff_from(
     Ok(())
 }
 
-/// 链上溯:沿 `handoff_from_session_id` 走到根。环 = 数据损坏,fail-closed。
 pub fn handoff_chain_root(conn: &Connection, session_id: &str) -> Result<String, DbError> {
     let mut current = session_id.to_string();
     for _ in 0..1024 {
@@ -41,7 +38,6 @@ pub fn handoff_chain_root(conn: &Connection, session_id: &str) -> Result<String,
     )))
 }
 
-/// 链下溯:最新后继会话(客户端可能多次 fork,取最近创建)。无后继 = 自身。
 pub fn handoff_chain_head(conn: &Connection, root: &str) -> Result<String, DbError> {
     let mut current = root.to_string();
     for _ in 0..1024 {
@@ -64,7 +60,6 @@ pub fn handoff_chain_head(conn: &Connection, root: &str) -> Result<String, DbErr
     )))
 }
 
-/// 会话是否已封箱(handoff 成功时内核写入)。
 pub fn session_handed_off(conn: &Connection, session_id: &str) -> Result<bool, DbError> {
     let sealed: Option<i64> = conn
         .query_row(
@@ -77,7 +72,6 @@ pub fn session_handed_off(conn: &Connection, session_id: &str) -> Result<bool, D
     Ok(sealed.is_some())
 }
 
-/// 封箱标记:handoff 成功的权威时刻写入(续跑引擎据此跳过死线)。
 pub fn mark_handoff_sealed(conn: &mut Connection, session_id: &str) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE sessions SET handoff_sealed_at_ms = ?2 WHERE session_id = ?1",
@@ -86,10 +80,6 @@ pub fn mark_handoff_sealed(conn: &mut Connection, session_id: &str) -> rusqlite:
     Ok(())
 }
 
-/// ADR-0016 切片 1:内核 fork 的建行闸——链头必须仍停在 `from_session`(本次
-/// 要 fork 的封箱会话)上才允许建后继。行创建、血缘写入与幂等闸在同一写锁
-/// 闭包内,定时任务与兜底扫描撞车也只会开出一条后继。`false` = 闸关闭
-/// (链头已前进 = 已有后继)。
 pub fn create_handoff_successor(
     conn: &mut Connection,
     successor: &NewSession,
@@ -104,8 +94,6 @@ pub fn create_handoff_successor(
     Ok(true)
 }
 
-/// ADR-0016 切片 3:全部封箱会话 `(session_id, sealed_at_ms)`——fork 兜底
-/// 扫描的读面(「封箱超窗且链头未前进」的判定原料)。
 pub fn sealed_handoff_sessions(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
     let mut stmt = conn.prepare(
         "SELECT session_id, handoff_sealed_at_ms FROM sessions
@@ -115,9 +103,6 @@ pub fn sealed_handoff_sessions(conn: &Connection) -> rusqlite::Result<Vec<(Strin
     rows.collect()
 }
 
-/// 最近已结算的 `handoff` 工具调用(新→旧,最多 `limit` 条)。同回合重复调用
-/// 与首封都是 `status='succeeded'`,由调用方按 `args_json` 的 `handoff_doc` +
-/// 可解析的封箱标记挑出真正封箱的那条。
 pub struct HandoffCallTrace {
     pub call_id: String,
     pub turn_id: String,

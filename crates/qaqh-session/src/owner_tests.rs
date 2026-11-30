@@ -1,5 +1,3 @@
-//! owner 集成测试(v4.10 P5-1 重写):spec §4 Red → Green Test Contract 的
-//! 4 条机器验收 + 既有定序不变量的 V3 形态等价断言。
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,9 +15,6 @@ fn open_directory() -> (tempfile::TempDir, OwnerDirectory) {
     (dir, directory)
 }
 
-/// spec §4-1:构造 schema_version=13 的旧库文件,`OwnerDirectory::open` 必须
-/// Fail-Closed 返回 `UnsupportedSchema { found: 13, expected: 20 }`,绝不触发
-/// 静默建新库或 migrate-on-read。
 #[test]
 fn legacy_schema_13_is_rejected_fail_closed() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -45,7 +40,7 @@ fn legacy_schema_13_is_rejected_fail_closed() {
         }
         other => panic!("expected UnsupportedSchema, got: {other:?}"),
     }
-    // 拒绝后库文件不被改写:版本位仍是 13,没有任何迁移写入。
+
     let conn = rusqlite::Connection::open_with_flags(
         &path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -57,7 +52,6 @@ fn legacy_schema_13_is_rejected_fail_closed() {
     assert_eq!(version, 13, "fail-closed 打开不得触碰版本位");
 }
 
-/// 测试助手:建会话 + 开回合 + 直接落一个终态工具调用(带 V3 视图与失败卡)。
 fn seed_tool_call(
     conn: &mut rusqlite::Connection,
     session_id: &str,
@@ -66,7 +60,7 @@ fn seed_tool_call(
     view: Option<qaqh_ringing_v3::ToolArtifactView>,
     failure: Option<qaqh_ringing_v3::ToolFailureView>,
 ) {
-    // 幂等:同一会话可落多个调用;FK 纪律要求业务行先于回合/工具行存在。
+
     db_store::sessions::ensure_session(conn, session_id, None, false).expect("ensure session");
     db_store::turns::start_turn(conn, turn_id, session_id, None).expect("start turn");
     db_store::turns::finish_turn(
@@ -107,9 +101,6 @@ fn seed_tool_call(
     .expect("finish tool call");
 }
 
-/// spec §4-2:带非空 `ToolArtifactView::FileMutation` 与失败态 `ToolFailureView`
-/// 的回合,关闭重开 DB 后从快照读回的 `ToolCallView.view` / `.failure` 必须
-/// 逐字段与写入前相等。
 #[test]
 fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -203,15 +194,12 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
     assert!(matches!(call_denied.status, qaqh_ringing_v3::ToolCallStatus::Failed));
 }
 
-/// spec §4-3:并发发送连续 `AnswerDelta` 与 `ToolCallUpdated` 时调用
-/// `attach_after`,验证 replay + live 严格连续递增 `seq`(无缺口、无重复、
-/// 不漏帧)。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn owner_attach_after_is_atomic_with_v3_events() {
     let (_dir, directory) = open_directory();
     directory.ensure_session("ses-attach", None, false).expect("business row");
     let owner = directory.get_or_create("ses-attach");
-    // 泵任务由 SessionOwner::new 在宿主 runtime 上启动;先 flush 掉建栈事件。
+
     owner.publish(delta_event(0));
     owner.publish(tool_event(0));
     owner.flush().await.expect("flush barrier");
@@ -228,7 +216,6 @@ async fn owner_attach_after_is_atomic_with_v3_events() {
         (seqs, attach.receiver)
     };
 
-    // 并发发布:两个生产者各发 32 帧,与 attach 建立交错。
     let owner_a = Arc::clone(&owner);
     let owner_b = Arc::clone(&owner);
     let tasks = [
@@ -248,10 +235,9 @@ async fn owner_attach_after_is_atomic_with_v3_events() {
     }
     owner.flush().await.expect("flush barrier");
 
-    // 收流:replay 补发 + receiver 直送,合起来 seq 必须严格连续递增。
     let mut seen = Vec::new();
     seen.extend(replay_seqs);
-    let expected_total = 66; // 2 (预热) + 64 (并发)
+    let expected_total = 66;
     while seen.len() < expected_total {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
             .await
@@ -303,8 +289,6 @@ fn tool_event(index: u64) -> SessionEvent {
     }
 }
 
-/// spec §4-4:`truncate_from_turn` 递增 `timeline_epoch` 后,用旧 epoch 调
-/// 分页接口必须返回 `StaleCursor` 错误。
 #[tokio::test]
 async fn backward_pagination_rejects_stale_timeline_epoch() {
     let (_dir, directory) = open_directory();
@@ -328,7 +312,6 @@ async fn backward_pagination_rejects_stale_timeline_epoch() {
         .expect("finish turn");
     owner.flush().await.expect("flush");
 
-    // 首屏快照给出 epoch 与分页游标。
     let snapshot = owner.snapshot().await.expect("snapshot");
     let epoch_v1 = snapshot.timeline_epoch;
     assert_eq!(epoch_v1, 0, "fresh session epoch");
@@ -355,7 +338,7 @@ async fn backward_pagination_rejects_stale_timeline_epoch() {
         }
         other => panic!("expected StaleCursor, got: {other:?}"),
     }
-    // 新 epoch 分页成功。
+
     owner
         .transcript_page(0, 32, epoch_v2)
         .await
@@ -385,7 +368,6 @@ fn user_block(turn_id: &str, ord: u64) -> qaqh_ringing_v3::BlockView {
     }
 }
 
-/// 定序不变量(报告一 §12.5-2):`current_seq` 单调递增,attach 水位不回退。
 #[tokio::test]
 async fn seq_watermark_is_monotonic_across_attach() {
     let (_dir, directory) = open_directory();

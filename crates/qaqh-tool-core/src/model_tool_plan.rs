@@ -1,24 +1,15 @@
-//! SDK-independent model tool plan and admission-boundary input adaptation.
-//!
-//! This module is not wired into the gate or runtime. A caller must build the
-//! plan only from the already filtered, authorized tool registry and keep it
-//! fixed for the entire tool batch. The SDK remains responsible for assembling
-//! stream frames, detecting identity/payload conflicts, and proving completion.
-//! No provider-native call may bypass the ordinary permission and dispatch path.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde_json::{Value, json};
 
-/// Provider-visible tool call kind (not a hosted server tool).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelToolKind {
     Function,
     Custom,
 }
 
-/// Exact provider-facing address. A namespace is not a string prefix.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModelToolAddress {
     pub kind: ModelToolKind,
@@ -26,14 +17,12 @@ pub struct ModelToolAddress {
     pub name: String,
 }
 
-/// Model input format for a custom tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CustomFormat {
     Text,
     Grammar { syntax: String, definition: String },
 }
 
-/// Description retained alongside the unique address, for request projection.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelToolDeclaration {
     Function {
@@ -47,31 +36,24 @@ pub enum ModelToolDeclaration {
     },
 }
 
-/// Explicit, validated conversion into the existing execution contract.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputAdapter {
-    /// An object-valued JSON function call, preserved without parameter repair.
+
     FunctionJson,
-    /// A function argument or native custom payload containing text, mapped to
-    /// one canonical string field and optional fixed canonical arguments.
+
     TextInput(TextInputAdapter),
-    /// The distinct JSON preview tool becomes canonical apply_patch dry-run.
+
     ApplyPatchPreview,
 }
 
-/// Source shape for a text-bearing model tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextPayloadSource {
-    /// Extract one string property from a JSON function argument object.
+
     FunctionField { field: String },
-    /// Use the provider's raw custom-tool input verbatim.
+
     CustomRaw,
 }
 
-/// Reusable input adapter for function-string and custom-raw representations.
-///
-/// Both representations become the same canonical object before authorization,
-/// resource extraction, conflict grouping, or execution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextInputAdapter {
     pub source: TextPayloadSource,
@@ -108,7 +90,6 @@ impl TextInputAdapter {
     }
 }
 
-/// A single registry-derived entry, validated and frozen by [`ModelToolPlan`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelToolEntry {
     pub address: ModelToolAddress,
@@ -117,8 +98,6 @@ pub struct ModelToolEntry {
     pub adapter: InputAdapter,
 }
 
-/// Fixed snapshot of the selected model-facing declarations for one batch.
-/// Entries and mappings cannot be changed after construction.
 #[derive(Debug, Clone)]
 pub struct ModelToolPlan {
     version: String,
@@ -127,14 +106,12 @@ pub struct ModelToolPlan {
     lookup: HashMap<ModelToolAddress, usize>,
 }
 
-/// Native payload; no implicit conversion between JSON and raw text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NativeToolPayload {
     JsonArguments(Value),
     RawText(String),
 }
 
-/// Stream completion of a single item, distinct from response termination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeToolCompletion {
     Receiving,
@@ -143,7 +120,6 @@ pub enum NativeToolCompletion {
     Interrupted,
 }
 
-/// SDK-supplied native facts, kept independently of the canonical call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativeToolCall {
     pub address: ModelToolAddress,
@@ -154,7 +130,6 @@ pub struct NativeToolCall {
     pub provider_state: Option<Value>,
 }
 
-/// Call for authorization, conflict grouping and execution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CanonicalToolCall {
     pub call_id: String,
@@ -162,15 +137,12 @@ pub struct CanonicalToolCall {
     pub args: Value,
 }
 
-/// Both views are returned together so the native facts cannot be lost during
-/// conversion. Storing/replaying them is a separate, not-yet-wired concern.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdaptedToolCall {
     pub native: NativeToolCall,
     pub canonical: CanonicalToolCall,
 }
 
-/// Deliberately excludes payload contents from diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPlanError {
     InvalidPlan,
@@ -207,7 +179,7 @@ impl fmt::Display for ToolPlanError {
 impl std::error::Error for ToolPlanError {}
 
 impl ModelToolPlan {
-    /// Validate all declarations before any request is made.
+
     pub fn new(
         version: impl Into<String>,
         profile: impl Into<String>,
@@ -222,7 +194,7 @@ impl ModelToolPlan {
         let mut exposed_names = HashSet::new();
         for (index, entry) in entries.iter().enumerate() {
             validate_entry(entry)?;
-            // Kind does not distinguish two names in the same namespace.
+
             if !exposed_names.insert((&entry.address.namespace, &entry.address.name))
                 || lookup.insert(entry.address.clone(), index).is_some()
             {
@@ -249,9 +221,6 @@ impl ModelToolPlan {
         &self.entries
     }
 
-    /// Adapt a complete native call before authorization or write-conflict
-    /// grouping. Completion is supplied by the SDK's authoritative state
-    /// machine; this function never infers it from patch content.
     pub fn adapt(&self, native: NativeToolCall) -> Result<AdaptedToolCall, ToolPlanError> {
         if native.completion != NativeToolCompletion::Completed {
             return Err(ToolPlanError::IncompleteCall);
@@ -281,8 +250,7 @@ impl ModelToolPlan {
                 if object.len() != 1 {
                     return Err(ToolPlanError::InvalidPayload);
                 }
-                // canonical `input`（Codex 惯例）；旧拼写 `patch` 兼容读取，
-                // 与 permission/conflict 的双键口径一致。
+
                 let patch = object
                     .get("input")
                     .or_else(|| object.get("patch"))
@@ -303,11 +271,6 @@ impl ModelToolPlan {
     }
 }
 
-/// Convert a supported text payload to a canonical JSON object.
-///
-/// Function payloads must contain exactly the declared string field. Custom
-/// payloads are used byte-for-byte as supplied. No JSON or natural-language
-/// repair is attempted.
 pub fn adapt_text_input(
     payload: &NativeToolPayload,
     adapter: &TextInputAdapter,
@@ -363,9 +326,7 @@ fn validate_entry(entry: &ModelToolEntry) -> Result<(), ToolPlanError> {
             },
             ModelToolKind::Function,
         ) if !description.trim().is_empty() && parameters.is_object() => {}
-        // A custom text tool may intentionally omit its description: DeepSeek
-        // documents the whole declaration as `{"type":"custom","name":
-        // "apply_patch"}`. Grammar declarations still need both fields.
+
         (ModelToolDeclaration::Custom { format, .. }, ModelToolKind::Custom)
             if match format {
                 CustomFormat::Text => true,
@@ -616,8 +577,7 @@ mod tests {
             "apply_patch",
             "delete",
             InputAdapter::TextInput(
-                // 故意用遗留保留名 "patch"：canonical_field "patch" 只许
-                // apply_patch 使用（守卫条款），其余工具必须被拒。
+
                 TextInputAdapter::custom_raw("patch").with_defaults(json!({"dry_run": false})),
             ),
         );

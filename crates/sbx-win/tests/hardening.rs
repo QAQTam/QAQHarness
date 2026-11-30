@@ -1,4 +1,3 @@
-//! 加固验证:幂等无堆积、ACE 撤销、Job 杀树(含孙进程)、8.3 短名绕过免疫。
 
 #![cfg(windows)]
 
@@ -17,7 +16,6 @@ struct Env {
     cwd: PathBuf,
 }
 
-/// 每个用例独立的临时沙箱环境(scratch 带 cap ACE,私有桌面,受限令牌)。
 fn setup(tag: &str) -> (PathBuf, Env) {
     let base = std::env::temp_dir().join(format!(
         "sbx-hard-{tag}-{}-{}",
@@ -102,8 +100,7 @@ fn kill_tree_terminates_child() {
     std::thread::sleep(Duration::from_millis(300));
     let start = std::time::Instant::now();
     child.kill_tree();
-    // 收割应在数秒内返回(进程被 Job 终结),而不是等 30 秒。
-    // Job 终结的退出码不保证非零(实测可为 0),只断言时限。
+
     let exit = child.wait().unwrap();
     assert!(
         start.elapsed() < Duration::from_secs(5),
@@ -124,7 +121,7 @@ fn grandchild_in_job_dies_with_tree() {
     let mut child = run_no_wait(&env, &inner);
     std::thread::sleep(Duration::from_millis(500));
     child.kill_tree();
-    // 给孙进程留足完成时间:若它逃出 Job,2 秒后哨兵必然出现
+
     std::thread::sleep(Duration::from_millis(2600));
     assert!(
         !sentinel.exists(),
@@ -140,7 +137,7 @@ fn short_name_path_still_denied() {
     std::fs::create_dir_all(&ws).unwrap();
     let protected = ws.join("protected.txt");
     std::fs::write(&protected, "keep").unwrap();
-    // 长路径无 cap ACE;8.3 短名指向同一文件对象,内核按对象 DACL 拒——形态免疫
+
     let mut buf = [0u16; 520];
     let wide: Vec<u16> = protected.as_os_str().encode_wide().chain([0]).collect();
     let n = unsafe {
@@ -158,7 +155,7 @@ fn short_name_path_still_denied() {
             assert_eq!(content, "keep");
         }
     }
-    // 8.3 未启用的卷:跳过(内核按对象检查的属性与形态无关,不影响结论)
+
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -183,7 +180,7 @@ fn writes_via_restricted_token_use_the_policy() {
 
 #[test]
 fn scratch_layout_matches_m2_store_contract() {
-    // §4.3:upper/tmp/home 布局是两个平面共享的 store 契约,M1 就要一次定死
+
     let (base, _env) = setup("layout");
     for d in ["tmp", "home"] {
         assert!(base.join("scratch").join(d).is_dir(), "{d} 目录缺失");
@@ -191,7 +188,6 @@ fn scratch_layout_matches_m2_store_contract() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// junction 目标目录(免特权创建,任意环境可复现)
 fn make_junction(link: &std::path::Path, target: &std::path::Path) -> bool {
     std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
@@ -207,8 +203,7 @@ fn junction_intermediate_component_is_rejected_before_ace() {
     let (base, env) = setup("junction");
     let ws = base.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    // 受害目录在 ws 外,无 cap ACE:攻击者把 junction 埋进 workspace,
-    // 诱导父进程(完整令牌)把 ACE 加到 junction 目标上
+
     let victim_dir = base.join("victim");
     std::fs::create_dir_all(&victim_dir).unwrap();
     let victim_file = victim_dir.join("note.txt");
@@ -232,7 +227,7 @@ fn junction_intermediate_component_is_rejected_before_ace() {
     };
     let applied = acl::apply_ops(&[op], &events::NullSink);
     assert!(applied.is_err(), "穿透 junction 的路径必须被拒绝");
-    // 受害对象上绝不能出现 cap ACE,内容也不能被动过
+
     assert_eq!(
         acl::count_aces(&victim_dir, &env.sid, AceMode::Allow).unwrap(),
         0
@@ -260,7 +255,7 @@ fn symlink_final_component_is_rejected_before_ace() {
     std::fs::write(&victim, "SECRET").unwrap();
 
     let planted = ws.join("config.toml");
-    // 符号链接创建需要 SeCreateSymbolicLinkPrivilege/开发者模式;失败则跳过
+
     if std::os::windows::fs::symlink_file(&victim, &planted).is_err() {
         eprintln!("skip: symlink 创建失败(无特权且未开开发者模式)");
         let _ = std::fs::remove_dir_all(&base);
@@ -308,7 +303,6 @@ fn sddl_snapshot_roundtrip_restores_dacl() {
     assert!(snaps[0].is_some(), "apply 应返回 apply 前的 SDDL 快照");
     assert_eq!(acl::count_aces(&f, &env.sid, AceMode::Allow).unwrap(), 1);
 
-    // cleanup 语义:按快照整树恢复 —— cap ACE 消失,DACL 回到原始形态
     acl::restore_dacl_from_sddl(&f, snaps[0].as_ref().unwrap()).unwrap();
     assert_eq!(acl::count_aces(&f, &env.sid, AceMode::Allow).unwrap(), 0);
     assert_eq!(
@@ -317,7 +311,6 @@ fn sddl_snapshot_roundtrip_restores_dacl() {
         "恢复后 DACL 应与快照前一致"
     );
 
-    // 幂等复跑:apply(重新加 ACE)→ restore,再次回到原始形态
     let snaps2 = acl::apply_ops(std::slice::from_ref(&op), &events::NullSink).unwrap();
     acl::restore_dacl_from_sddl(&f, snaps2[0].as_ref().unwrap()).unwrap();
     assert_eq!(acl::count_aces(&f, &env.sid, AceMode::Allow).unwrap(), 0);
@@ -331,7 +324,7 @@ fn doctor_scan_finds_everyone_writable_paths() {
     let dirty = base.join("dirty");
     std::fs::create_dir_all(&clean).unwrap();
     std::fs::create_dir_all(&dirty).unwrap();
-    // BUILTIN\Users 写 ACE(共享目录的典型形态;add_ace 接受任意 SID)
+
     let users = sid::parse_sid("S-1-5-32-545").unwrap();
     acl::add_ace(&dirty, &users, AceMode::Allow, true).unwrap();
 

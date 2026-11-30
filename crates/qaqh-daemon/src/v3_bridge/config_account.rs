@@ -168,16 +168,14 @@ pub(crate) async fn handle_config(
             model,
             expected_revision,
         } => {
-            // `id` 只作模型名：`ModelDef` 无此字段，旧路径同样忽略它。
+
             let value: Value = parse_json(&model, "ModelDef")?;
             let model_id = value
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| bad_request("ModelDef requires id"))?
                 .to_string();
-            // `ModelDef` 的权威定义在 `qaqh-profile`（daemon 只持有线缆
-            // JSON，不为解析再引一条依赖）；目标类型由
-            // `provider_model_upsert` 的形参单点推断。
+
             let model = serde_json::from_value(value)
                 .map_err(|error| bad_request(format!("invalid provider model: {error}")))?;
             backend
@@ -228,7 +226,7 @@ pub(crate) async fn handle_config(
 }
 
 async fn provider_catalog(backend: &RealBackend) -> Result<Value, RpcError> {
-    // providers.toml 磁盘读叶子：就地阻塞池。
+
     let service = backend.service.clone();
     tokio::task::spawn_blocking(move || service.provider_catalog().map_err(|error| error.to_string()))
         .await
@@ -236,9 +234,8 @@ async fn provider_catalog(backend: &RealBackend) -> Result<Value, RpcError> {
         .map_err(internal)
 }
 
-/// `config.load` 的强类型直连（v4.12 P6-1：不再经 `json_call` 绕道）。
 async fn load_config(backend: &RealBackend) -> Result<Value, RpcError> {
-    // config.toml 磁盘读叶子：就地阻塞池。
+
     let service = backend.service.clone();
     tokio::task::spawn_blocking(move || service.load_config_json().map_err(|error| error.to_string()))
         .await
@@ -348,7 +345,7 @@ async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcErr
         .save_config_patch(patch)
         .await
         .map_err(|error| internal(error.to_string()))?;
-    // config.toml 回读是磁盘读叶子：就地阻塞池。
+
     let service = backend.service.clone();
     tokio::task::spawn_blocking(move || service.load_config_json().map_err(|error| error.to_string()))
         .await
@@ -455,11 +452,6 @@ pub(crate) async fn handle_account(
     }
 }
 
-/// 账号方法的统一执行入口：把 `QaqhService` 的强类型方法搬到阻塞线程池。
-///
-/// `label` 只用于错误文案（沿用原 `account_call` 的
-/// `account operation {method}: …` 口径），**不是方法路由**——每条 RPC
-/// 变体都静态绑定到自己的服务方法，没有字符串分发。
 async fn account_op<T, F>(
     backend: &RealBackend,
     label: &'static str,
@@ -469,8 +461,7 @@ where
     T: Send + 'static,
     F: FnOnce(&QaqhService) -> qaqh_runtime::QaqhResult<T> + Send + 'static,
 {
-    // 账号面方法本身是同步网络/磁盘叶子（SIWC / DeepSeek 远端 + 凭据文件），
-    // 由本域入口统一切阻塞池——不是 `QaqhService` 异步逻辑的包装壳。
+
     let service = backend.service.clone();
     tokio::task::spawn_blocking(move || operation(&service).map_err(|error| error.to_string()))
         .await

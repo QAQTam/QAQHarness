@@ -1,14 +1,5 @@
-//! PR-M3-3 验收（PLAN §4 出口）：`QAQH_MCP_E2E=1 cargo test -p qaqh-mcp
-//! --test e2e_context7` 通过（需网络 + node/npx；默认 skip——环境门控惯例，
-//! 与 `QAQH_TEST_*` 家族一致：缺 env 时打印原因并返回，不算失败）。
-//!
-//! 验证对象：真实外部 MCP server（`npx -y @upstash/context7-mcp`）——stdio
-//! 全链路（spawn → Auto 握手 → tools/list 缓存 → v2 `mcp_list` 目录的同一
-//! 事实源）。context7 的工具集随上游变化，断言只锁定**结构不变量**
-//! （≥1 个工具、echo 级别的 dummy 调用不做——
-//! context7 的工具需要真实 API key，调用语义不属传输层验收）。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -49,14 +40,13 @@ async fn e2e_context7_real_server() {
         },
     );
     let settings = qaqh_mcp::connection::LifecycleSettings {
-        connect_timeout: Duration::from_secs(120), // npx 首次下载可能很慢
+        connect_timeout: Duration::from_secs(120),
         reconnect_cooldown: Duration::from_secs(5),
         close_timeout: Duration::from_secs(5),
         idle_tick: Duration::from_millis(100),
     };
     let manager = McpManager::with_settings(cfg, settings);
 
-    // 连接 + tools/list 缓存（生产 adapter 全链路；无 factory override）。
     manager
         .get_or_connect("e2e")
         .await
@@ -75,7 +65,5 @@ async fn e2e_context7_real_server() {
     let tools = conn.cached_tools().expect("tools cached");
     assert!(!tools.is_empty(), "context7 must expose at least one tool");
 
-    // 优雅收尾：manager 离开作用域 → Drop 链（cancel → transport close →
-    // 组杀兜底）即真实 RAII 验证；孤儿检查由 orphan_reap 模式覆盖。
     drop(manager);
 }

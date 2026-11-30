@@ -1,29 +1,16 @@
-//! Permission engine: tool categories, permission levels, and trusted folder management.
-//!
-//! ## Architecture
-//! - `ToolCategory` classifies every tool by risk profile (Read/Write/Exec/Net).
-//! - `PermissionLevel` defines the default policy (1–3).
-//! - `needs_permission()` evaluates whether a tool call requires user confirmation.
-//! - `TrustedFolderSet` persists cross-workspace folder trust decisions.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::conflict::paths_from_args;
 
-// ──────────────────────────────────────
-// Policy vocabulary
-// ──────────────────────────────────────
-
 pub use qaqh_types::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};
 
-// 分类器经本模块路径对外可达（qaqh-workspace 以 `crate::permission::*` 引用）。
 pub use crate::command_class::{
     ExecCommandClass, ExecShellKind, classify_exec_args, classify_exec_command, default_shell_kind,
     exec_argument_tokens, exec_shell_kind,
 };
 
-/// Classify action impact from authoritative category and normalized resources.
 pub fn classify_risk(
     category: ToolCategory,
     paths: &[PathBuf],
@@ -49,15 +36,6 @@ pub fn classify_risk(
     }
 }
 
-// ──────────────────────────────────────
-// Path helpers
-// ──────────────────────────────────────
-
-/// Extract file/directory paths from tool arguments that the tool will read or write.
-///
-/// Relative targets resolve against `base` — the caller's workspace root —
-/// instead of thread-local state, so the authorization snapshot and the
-/// pre-execution re-check derive identical resources from identical args.
 pub fn extract_target_paths_in(
     tool_name: &str,
     args: &serde_json::Value,
@@ -74,18 +52,16 @@ pub fn extract_target_paths_in(
                 .flat_map(|request| paths_from_args(request).into_iter().map(PathBuf::from)),
         );
     }
-    // 单数/复数路径参数：拼写别名（`path` / `file_path` / `file` / `paths`）由
-    // `conflict::paths_from_args` 单点收口——授权资源与调度冲突检测必须同口径，
-    // 否则工具改字段名后这里会静默漏掉写目标（`edit` 迁到 `file_path` 即如此）。
+
     paths.extend(paths_from_args(args).into_iter().map(PathBuf::from));
-    // source / dest pairs (copy, move)
+
     if let Some(s) = args.get("source").and_then(|v| v.as_str()) {
         paths.push(PathBuf::from(s));
     }
     if let Some(d) = args.get("dest").and_then(|v| v.as_str()) {
         paths.push(PathBuf::from(d));
     }
-    // copy_range: source (read) + target (write) — both workspace-bounded
+
     if tool_name == "copy_range" {
         if let Some(s) = args.get("source_path").and_then(|v| v.as_str()) {
             paths.push(PathBuf::from(s));
@@ -94,15 +70,13 @@ pub fn extract_target_paths_in(
             paths.push(PathBuf::from(t));
         }
     }
-    // web_fetch: `output` 是 web.rs 里唯一且无条件的 `fs::write` 目标；
-    // 不提等于审批清单看不到写目标，workspace 边界/trust folder 判定失明。
+
     if tool_name == "web_fetch"
         && let Some(o) = args.get("output").and_then(|v| v.as_str())
     {
         paths.push(PathBuf::from(o));
     }
-    // journal: replay target/out may write outside the workspace; keep it
-    // authorization-bounded like other write tools.
+
     if tool_name == "journal" {
         if let Some(f) = args.get("file").and_then(|v| v.as_str()) {
             paths.push(PathBuf::from(f));
@@ -111,15 +85,13 @@ pub fn extract_target_paths_in(
             paths.push(PathBuf::from(o));
         }
     }
-    // 执行会话的工作目录属于授权资源。
+
     if tool_name == "exec_command"
         && let Some(cwd) = args.get("workdir").and_then(|v| v.as_str())
     {
         paths.push(PathBuf::from(cwd));
     }
-    // W3：apply_patch 目标在补丁文本里，解析 Codex 格式头。canonical 键是
-    // `input`（Codex 惯例），旧拼写 `patch` 走 alias——两个消费方必须同口径
-    // 双键读取，见 conflict::paths_from_args 的历史坑注释。
+
     if tool_name == "apply_patch"
         && let Some(patch) = args
             .get("input")
@@ -137,13 +109,6 @@ pub fn extract_target_paths_in(
         .collect()
 }
 
-/// Build the bounded, user-facing operation summary for an approval dialog.
-///
-/// `exec_command` is the one built-in tool whose effect cannot be inferred from
-/// [`extract_target_paths_in`]: the command text may write outside `workdir`. Include
-/// the command, shell and workdir for informed approval, but deliberately
-/// omit `env` and all other arbitrary tool args so the dialog cannot become a
-/// secret-dumping surface.
 pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) -> Option<String> {
     if tool_name != "exec_command" {
         return None;
@@ -186,9 +151,7 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
     if parts.is_empty() {
         return None;
     }
-    // 审计 H1：`SandboxSpec.workspace_write` 在无强制写隔离后端的平台（如 macOS、
-    // Windows 提权进程或缺少 landlock/bwrap 的 Linux）无法执行沙箱隔离。审批对话框
-    // 必须明说，不得让用户带着「命令在沙箱内」的错觉放行 exec。
+
     if !with_escalated && !qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation {
         parts.push(
             "WARNING: sandbox not enforced on this platform — the command will run with full user privileges (filesystem & network)"
@@ -212,9 +175,6 @@ fn bounded_action_summary(value: String) -> String {
     bounded
 }
 
-/// 解析 Codex 格式 patch 文本的目标路径（M1/W3 共享助手）。
-/// 支持 `*** Update File:` / `*** Add File:` / `*** Delete File:` /
-/// `*** Move to:` 四种头；解析结果仅用于冲突分组与授权资源绑定。
 pub fn patch_target_paths(patch: &str) -> Vec<String> {
     const TAGS: [&str; 4] = [
         "*** Update File: ",
@@ -238,14 +198,10 @@ pub fn patch_target_paths(patch: &str) -> Vec<String> {
     paths
 }
 
-/// Resolve symlinks/junctions in the nearest existing ancestor, then append
-/// any missing suffix. This keeps authorization checks correct for new files.
 pub fn resolve_target_path(path: PathBuf) -> PathBuf {
     resolve_target_path_in(path, Path::new(""))
 }
 
-/// [`resolve_target_path`] with an explicit base for relative targets, so the
-/// result never depends on which thread performs the resolution.
 pub fn resolve_target_path_in(path: PathBuf, base: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path
@@ -257,10 +213,7 @@ pub fn resolve_target_path_in(path: PathBuf, base: &Path) -> PathBuf {
         base.join(&path)
     };
     let normalized = normalize_lexically(&absolute);
-    // 纯根路径（`/`、`\`、盘根）不做 canonicalize：Windows 上 `canonicalize("/")`
-    // 解析为**当前盘**根（如 `C:\`），让分隔符垃圾信任条目逃过 `trimmed_key`
-    // 的 fail-open 守卫，把整块盘当成信任子树。原样返回使 `path_within_dir`
-    // 走 fail-closed（弹审批）。
+
     if !normalized
         .components()
         .any(|component| matches!(component, std::path::Component::Normal(_)))
@@ -290,13 +243,6 @@ pub fn resolve_target_path_in(path: PathBuf, base: &Path) -> PathBuf {
     resolved
 }
 
-/// 词法归一（去 `.`/消解 `..`/冗余分隔符），不触碰文件系统。
-///
-/// v4.5 P2-2a（plan §三.4-4）：退役手写 `components()+pop()` 循环，收编
-/// `path-clean::clean`。对**绝对路径**逐字等价（越深 `..` 仍以文件系统根为
-/// 锚点丢弃）；相对路径的越界前导 `..` 现予保留（`a/../../x` → `../x`，旧
-/// 实现静默吞成 `x` 是对逃逸的伪装）——生产调用方均先经 `resolve_target_path`
-/// 锚成绝对路径，行为不变。空输入仍返回空（守卫 `is_empty` 的调用方契约）。
 pub fn normalize_lexically(path: &Path) -> PathBuf {
     if path.as_os_str().is_empty() {
         return PathBuf::new();
@@ -304,15 +250,6 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
     path_clean::clean(path)
 }
 
-/// 路径比较键：在 `OsStr` 的**原始字节**上比较，不做有损转换。
-///
-/// - Windows 文件系统大小写不敏感，仅在 `cfg!(windows)` 时折叠 ASCII 大小写；
-///   其余平台（Linux/macOS、WSL `/mnt/*`）大小写敏感，原样保留字节——
-///   否则 `Shared/` 与 `shared/` 这两个**不同目录**会被判为同一目录，
-///   导致越权 `AutoApprove`。
-/// - 不用 `to_string_lossy()`：非法字节会被统一替换为 `U+FFFD`，使
-///   `sh\xFFared` 与 `sh\u{FFFD}ared` 折叠成同一键继而误判相等。
-///   非 UTF-8 路径保留原字节参与比较，不折叠、不替换。
 fn path_comparison_key(path: &Path) -> Vec<u8> {
     let bytes = path.as_os_str().as_encoded_bytes().to_vec();
     if cfg!(windows) {
@@ -322,10 +259,6 @@ fn path_comparison_key(path: &Path) -> Vec<u8> {
     }
 }
 
-/// 去掉路径尾部的分隔符（`/` 与 `\`），并把空串归一为「无键」。
-///
-/// 空信任目录（`""`、`"/"`）若参与匹配会变成空前缀，把所有绝对路径都判为
-/// 子树成员（`path_within_dir("/etc/x", "")` == true），是 fail-open，必须拦掉。
 fn trimmed_key(path: &Path) -> Option<Vec<u8>> {
     let mut key = path_comparison_key(path);
     while key.len() > 1 && matches!(key.last(), Some(b'/' | b'\\')) {
@@ -337,15 +270,6 @@ fn trimmed_key(path: &Path) -> Option<Vec<u8>> {
     Some(key)
 }
 
-/// Whether `path` lies inside `dir` (or is `dir` itself), on **path component**
-/// boundaries.
-///
-/// Component-wise comparison matters: a raw string `starts_with` would treat
-/// `D:\shared-other` as inside `D:\shared` and auto-approve a write the user
-/// never trusted.
-///
-/// Fail-closed：任何一侧无法得到非空比较键（空/纯分隔符目录）时返回 `false`，
-/// 即「不算命中信任目录」，维持弹审批，而非放行。
 pub fn path_within_dir(path: &Path, dir: &Path) -> bool {
     let Some(dir_key) = trimmed_key(dir) else {
         return false;
@@ -360,34 +284,13 @@ pub fn path_within_dir(path: &Path, dir: &Path) -> bool {
         .is_some_and(|rest| rest.first().is_some_and(|b| matches!(b, b'/' | b'\\')))
 }
 
-/// Check if ALL target paths are inside the workspace root.
 pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
     if paths.is_empty() {
         return true;
-    } // tools without paths (e.g. ask) are considered safe
+    }
     paths.iter().all(|p| p.starts_with(workspace))
 }
 
-// ──────────────────────────────────────
-// Permission decision
-// ──────────────────────────────────────
-
-// `PermissionDecision` is re-exported above from `qaqh_types::policy`.
-
-/// 模型不得读写的**自身管理面**（自我提权 / 凭据外泄路径）。
-///
-/// 会话数据（`sessions/**`）自 2026-10 起**不再保护**：转录不再以可直读的
-/// 明文件存在，产品也决定不为「模型读自己的历史」弹审批。要恢复那层保护，
-/// 先得有新的存储布局事实（见 `qaqh_session::canonical::read_session_facts`）。
-///
-/// 这里只剩与「模型能不能改自己的权限和出口」直接相关的文件：
-/// - `config.toml` / `profiles.toml`：skip-permissions 下可固化
-///   `permission_tier = 3` 或改 `base_url`，把后续请求连同 api_key 导向
-///   攻击者端点（配置热加载免重启生效）；
-/// - `secrets.toml` / `daemon.endpoint` / `daemon.sock` / `daemon.lock`：凭据与 daemon 运行态端点/锁。
-///
-/// 判定按**本产品数据根**做组件级比较，不外溢到同名路径：第三方产品的
-/// `…\sessions\…` 日志目录、仓库里的 `meta.json` 都不受牵连。
 pub fn is_self_administration_path(path: &Path) -> bool {
     let data_dir = qaqh_types::platform::data_dir();
     if !data_dir.is_absolute() {
@@ -407,14 +310,6 @@ pub fn is_self_administration_path(path: &Path) -> bool {
     .any(|protected| path_within_dir(&candidate, &protected))
 }
 
-/// Whether `path` lies inside a skill discovery root (audit 2026-10-01 H2).
-///
-/// Files under these roots are discovered every turn and injected into model
-/// context as authoritative instructions (`skill_activate`), and the
-/// files persist in the repo across sessions. A write there is an instruction
-/// injection, so it never rides the Level-3 in-workspace auto-approve.
-/// Containment is lexical (roots may not exist yet — the attack writes *new*
-/// files), resolved against the same roots [`qaqh_skills::discover`] scans.
 fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
     let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
     if candidate.as_os_str().is_empty() {
@@ -426,15 +321,6 @@ fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
     })
 }
 
-/// Determine whether a tool call requires user permission.
-///
-/// - `level`: current permission level
-/// - `tool_name`: registered tool name
-/// - `args`: tool arguments (JSON)
-/// - `workspace_root`: workspace root directory (used for boundary checks)
-/// - `trusted_dirs`: set of previously trusted directories
-/// - `declared_category`: capability category from the handler declaration
-///   （单一事实源；`process` 等按 action 细分的工具在内部覆盖）
 pub fn needs_permission(
     level: PermissionLevel,
     tool_name: &str,
@@ -443,33 +329,19 @@ pub fn needs_permission(
     trusted_dirs: &HashSet<PathBuf>,
     declared_category: ToolCategory,
 ) -> PermissionDecision {
-    // Task only mutates the active session's own todo.json. It does not
-    // touch workspace files, run code, or access external resources. Requiring
-    // approval for each model-authored status transition creates recursive,
-    // repeated prompts without protecting a user-controlled resource.
+
     if matches!(tool_name, "todo_list" | "todo_update" | "todo_write") {
         return PermissionDecision::AutoApprove;
     }
 
-    // ask is itself the user-interaction boundary. Opening a permission
-    // dialog for it creates a recursive prompt and prevents the Ring from
-    // delivering the actual model question.
     if tool_name == "ask" {
         return PermissionDecision::AutoApprove;
     }
 
-    // visualize 是会话级 widget 渲染指令（args 仅 path/title/mode）：不碰工作区
-    // 文件、不跑代码、不访问外部资源，渲染由前端沙箱完成。逐次授权只会递归
-    // 打断 Ring 投递，与 todo/ask 同理自批。
     if tool_name == "visualize" {
         return PermissionDecision::AutoApprove;
     }
 
-    // 会话内协同原语（spawn/send/interrupt 子代理与任务板）：只操作本进程
-    // 会话注册表与任务板 SQLite，不碰工作区文件、不执行命令、不访问外部
-    // 资源。逐次审批只会递归打断协作（与 todo/ask 同理自批）；子代理沙箱
-    // 无审批通道，不自批即硬拒——与 tool_hosts 向子代理注入这些工具的
-    // 设计直接矛盾（2026-11-29 排查结论）。
     if matches!(
         tool_name,
         "spawn_subagent"
@@ -483,10 +355,6 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
-    // daemon 自身管理面（config/profiles/secrets/daemon.endpoint/daemon.sock/daemon.lock）永不自批：
-    // skip-permissions 下模型可改写 `permission_tier` 或 `base_url`，
-    // 把后续请求连同 api_key 导向别的端点。会话数据不再保护（见
-    // `is_self_administration_path` 的说明）。
     let paths = extract_target_paths_in(tool_name, args, workspace_root);
     if paths.iter().any(|p| is_self_administration_path(p)) {
         let risk = PermissionRisk::High;
@@ -504,8 +372,6 @@ pub fn needs_permission(
         };
     }
 
-    // `write_stdin` 的空输入只续读输出（纯读降 Read）；带输入时会改变执行
-    // 会话状态，恒为 Exec。
     let category = match tool_name {
         "write_stdin"
             if args
@@ -522,11 +388,6 @@ pub fn needs_permission(
     let risk = classify_risk(category, &paths, &workspace_root);
     let consequence = risk.consequence().to_string();
 
-    // 审计 H2：skill 目录写入 = 权威指令注入面。默认档 L3 下工作区内写自动
-    // 放行，被注入的模型可静默把 SKILL.md 植入 `.qaqh/skills/`，下一回合被
-    // 发现目录自动收录并以系统级权威指令身份注入，且文件留在仓库跨会话
-    // 持久生效。故写工具落点在任一 skill 发现根内时无条件弹审批（含 L4——
-    // 这类文件一旦落盘，其影响远超单次命令）。
     if category == ToolCategory::Write
         && paths
             .iter()
@@ -546,43 +407,20 @@ pub fn needs_permission(
         };
     }
 
-    // SkipPermissions is the explicit bypass mode: ordinary tools auto-approve,
-    // including Exec/Net. The sensitive-session-file guard above still wins.
-    // Exec sandboxing is independent of the tier: bypassing approval does not
-    // disable the sandbox spec.
     if level == PermissionLevel::SkipPermissions {
         return PermissionDecision::AutoApprove;
     }
 
-    // 2026-10-05 读自由规则：Read 类**无条件放行**——读取完全不受工作区限制
-    // （read/grep/glob/read_image 等在任意档位、任意路径下都不弹审批）。
-    // 两道既有守卫不受影响：敏感路径守卫（会话历史/凭据外泄）已在上方先行
-    // 拦截；子代理沙箱的「跨 workspace 一律拒」在 admit 层兜底（S3 防越狱），
-    // 不依赖本函数的边界判定。
     if category == ToolCategory::Read {
         return PermissionDecision::AutoApprove;
     }
 
-    // WorkspaceWrite: workspace writes auto-approve. Exec and Net still require
-    // confirmation. Cross-workspace writes go through one-time folder trust.
     if level >= PermissionLevel::WorkspaceWrite && category == ToolCategory::Write {
-        // If no paths or all paths are within the workspace, auto-approve the write.
+
         if all_within_workspace(&paths, &workspace_root) {
             return PermissionDecision::AutoApprove;
         }
 
-        // Cross-workspace: check trusted folders.
-        //
-        // BUG-2026-09-13-14：旧实现取 `outside.parent()` 后与信任目录做**精确
-        // 相等**比较。信任 `D:\shared` 后写 `D:\shared\sub\new.rs`（`sub` 新建）
-        // 的父目录是 `D:\shared\sub` ≠ 信任目录 → 每次重新弹审批，与
-        // "one-time trust" 语义相反；且两侧比较对大小写敏感（Windows 文件系统
-        // 大小写不敏感，`D:\Shared` 与 `d:\shared` 是同一目录）。
-        // 现在改为「信任目录的子树（含自身）」按分量级前缀比较。
-        //
-        // 同时收敛既有的「只看首个在外路径」fail-open：多路径调用（如 copy
-        // 的 source/dest）中只要有一个路径落在信任目录之外，就必须整体弹审批，
-        // 否则未信任路径会被同批次里已信任的那条连带放行。
         let trusted_keys: Vec<PathBuf> = trusted_dirs
             .iter()
             .map(|trusted| resolve_target_path(trusted.clone()))
@@ -611,9 +449,6 @@ pub fn needs_permission(
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
-    // Otherwise: ask user
-    // （Read 类已在上文无条件放行，不会再落到这里；此处的 Read 判定仅剩
-    //   死防御。）
     let (reason, consequence) = if requests_escalation {
         let reason = match escalation_justification {
             Some(j) => format!(
@@ -662,19 +497,13 @@ pub fn needs_permission(
     }
 }
 
-// ──────────────────────────────────────
-// Trusted folder set
-// ──────────────────────────────────────
-
-/// Persistent set of trusted directories for cross-workspace access.
-/// Stored as `{qaqh_dir}/sessions/{session_id}/trusted_folders.json`.
 pub struct TrustedFolderSet {
     session_id: String,
     dirs: HashSet<PathBuf>,
 }
 
 impl TrustedFolderSet {
-    /// Load the trusted folders file for a session, or create an empty set.
+
     pub fn load(session_id: &str) -> Self {
         let path = trusted_folders_path(session_id);
         let dirs = if path.exists() {
@@ -692,25 +521,22 @@ impl TrustedFolderSet {
         }
     }
 
-    /// Add a directory to the trusted set and persist.
     pub fn trust(&mut self, dir: &Path) {
         self.dirs.insert(dir.to_path_buf());
         self.save();
     }
 
-    /// Check if a directory is trusted.
     pub fn contains(&self, dir: &Path) -> bool {
         self.dirs.contains(dir)
     }
 
-    /// Expose the underlying set for permission checks.
     pub fn set(&self) -> &HashSet<PathBuf> {
         &self.dirs
     }
 
     fn save(&self) {
         let path = trusted_folders_path(&self.session_id);
-        // 由 qaqh_dir()/seed 拼接而来，必然带父目录；None 仅在路径为根时出现。
+
         let Some(dir) = path.parent() else {
             return;
         };
@@ -791,8 +617,7 @@ mod tests {
 
     #[test]
     fn from_u8_is_exhaustively_fail_closed() {
-        // BUG-2026-09-13-15：全值域逐一断言——任何非法档位都不得解析为
-        // skip-permissions(免审批),必须保守降级 read-only。
+
         for raw in 0u8..=255 {
             let level = PermissionLevel::from_u8(raw);
             match raw {
@@ -931,12 +756,11 @@ mod tests {
         );
     }
 
-    /// 自身管理面永不自批；会话数据不再保护（2026-10 决定）。
     #[test]
     fn self_administration_files_require_approval_but_session_data_does_not() {
         let data = qaqh_types::platform::data_dir();
         if !data.is_absolute() {
-            return; // 数据根不可定界：组件级判定无法构造
+            return;
         }
         let ws = std::env::temp_dir().join("qaqh-ws-admin");
         for path in [
@@ -965,7 +789,6 @@ mod tests {
             );
         }
 
-        // 会话数据不保护：模型读自己的历史不再弹审批。
         for path in [
             qaqh_types::platform::sessions_dir()
                 .join("abc")
@@ -978,7 +801,6 @@ mod tests {
             );
         }
 
-        // 组件级判定不外溢：别处的同名/含名文件不受牵连。
         for path in [
             std::path::Path::new("C:/elsewhere/config.toml"),
             std::path::Path::new("/opt/project/myconfig.toml"),
@@ -992,8 +814,7 @@ mod tests {
 
     #[test]
     fn workspace_free_requires_approval_for_exec_and_network() {
-        // spawn_subagent 不在此列:会话内协同原语只操作本进程注册表与任务
-        // 板,按修复 4(2026-11-29)自批,见 collaboration_tools_auto_approve。
+
         for (tool, category) in [
             ("exec_command", ToolCategory::Exec),
             ("web_fetch", ToolCategory::Net),

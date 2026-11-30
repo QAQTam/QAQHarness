@@ -1,5 +1,3 @@
-//! 裁决/生命周期事件流(spec §4.3 journal.jsonl 的核心侧形态)。
-//! 事件是输出流(`EventSink`),不是文件契约——落文件是 sink 的实现选择。
 
 use serde::Serialize;
 use std::io::Write;
@@ -8,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Event {
-    /// unix 毫秒(v0;正式版升 RFC3339)
+
     pub ts: u64,
-    /// "plan" | "acl_apply" | "token" | "spawn" | "exit" | "check"
+
     pub event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -56,7 +54,6 @@ impl EventSink for NullSink {
     fn emit(&self, _event: &Event) {}
 }
 
-/// 逐行 JSON sink(journal.jsonl 或 stderr)。
 pub struct JsonlSink<W: Write + Send> {
     inner: Mutex<W>,
 }

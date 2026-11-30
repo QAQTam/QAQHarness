@@ -1,8 +1,5 @@
 #![cfg(target_os = "linux")]
 
-//! Production daemon binary must expose the Linux sandbox helper and enforce
-//! the workspace-write boundary before execing the target.
-
 use std::io::Write;
 use std::process::{Command, Stdio};
 

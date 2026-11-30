@@ -1,17 +1,3 @@
-//! Native glob tool: workspace-rooted path listing with gitignore-style patterns.
-//!
-//! Pure in-process implementation (`globset` matcher + `ignore` **parallel**
-//! walker — 与 rg --files 同一遍历姿态) — **no shell, no external binaries**.
-//! Sandbox-safe: `ReadOnly` risk, workspace-rooted, hidden/gitignored paths
-//! skipped by default. `ctx.timeout`/cancellation 是每个条目都会消费的硬
-//! 护栏（2026-11-17 复盘：曾经 15 万文件裸 walk 236s 无法中断）。
-//!
-//! Syntax is identical to `rg -g` / gitignore / VS Code file search:
-//! - `*` matches within one path segment (does NOT cross `/`)
-//! - `**` matches across any number of directories
-//! - `?` matches a single character
-//! - `[a-z]` / `[abc]` character classes
-//! - `{a,b}` alternation
 
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -26,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
 use crate::walk_limit::{WalkLimit, WalkStop};
 
-/// 默认返回上限：防超大仓库结果爆炸（`rg --files` 语义下的熔断）。
 const DEFAULT_MAX_RESULTS: usize = 500;
 const MAX_RESULTS_CAP: usize = 10_000;
 
@@ -61,8 +46,8 @@ pub struct GlobOutput {
 pub struct GlobTool;
 
 impl GlobTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -80,7 +65,6 @@ impl GlobTool {
             .unwrap_or(DEFAULT_MAX_RESULTS as u64)
             .clamp(1, MAX_RESULTS_CAP as u64) as usize;
 
-        // gitignore 风格：`*` 不跨 `/`（与 rg -g / VS Code 一致）。
         let glob = globset::GlobBuilder::new(pattern)
             .literal_separator(true)
             .build()
@@ -88,8 +72,7 @@ impl GlobTool {
         let matcher = glob.compile_matcher();
 
         let root_path = glob_root(ctx, args.path.as_deref());
-        // 并行 walker（rg 默认同构）：大树上 Windows 单线程 FindNextFile 的
-        // µs 级条目成本 × 15 万条目就是分钟级——必须吃满多核。
+
         let limit = WalkLimit::from_ctx(ctx);
         let root = Arc::new(root_path);
         let matcher = Arc::new(matcher);
@@ -99,8 +82,7 @@ impl GlobTool {
         let cancelled_hit = Arc::new(AtomicBool::new(false));
         {
             let walker = ignore::WalkBuilder::new(root.as_path())
-                // rg --files 默认：跳过 hidden + gitignored + parent 忽略规则；
-                // require_git(false)：非 git 仓库目录同样应用 .gitignore（对齐 rg）。
+
                 .standard_filters(true)
                 .require_git(false)
                 .build_parallel();
@@ -136,7 +118,7 @@ impl GlobTool {
                     let Ok(rel) = entry.path().strip_prefix(root.as_path()) else {
                         return WalkState::Continue;
                     };
-                    // 统一 `/` 分隔（globset 按 `/` 匹配；Windows 下 Path 是 `\`）。
+
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     if matcher.is_match(&rel_str) {
                         let mut matches =
@@ -156,7 +138,7 @@ impl GlobTool {
             std::mem::take(&mut *collected.lock().unwrap_or_else(|e| e.into_inner()));
         let mut truncated = budget_hit.load(Ordering::Relaxed);
         matches.sort();
-        // 并行下预算可能轻微超收（多 worker 同时 push），统一裁到上限。
+
         if matches.len() > max_results {
             matches.truncate(max_results);
             truncated = true;
@@ -195,8 +177,6 @@ fn glob_root(ctx: &ToolCallContext, raw_path: Option<&str>) -> PathBuf {
 fn glob_error(message: impl Into<String>) -> ToolExecutionError {
     ToolExecutionError::Recoverable(ToolError::new(ToolErrorKind::Execution, message))
 }
-
-// ── Registration ──
 
 #[cfg(test)]
 mod tests {
@@ -243,7 +223,7 @@ mod tests {
         serde_json::from_value(args).expect("valid glob args")
     }
 
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+    #[allow(clippy::result_large_err)]
     fn run(root: &Path, args: serde_json::Value) -> Result<GlobOutput, ToolExecutionError> {
         let mut args = args;
         if let Some(object) = args.as_object_mut() {
@@ -270,7 +250,7 @@ mod tests {
         let list = &output.matches;
         assert!(list.contains(&"src/a.rs".to_string()));
         assert!(list.contains(&"src/sub/b.rs".to_string()));
-        // `*` 不跨 `/`：单星不匹配子目录。
+
         let single =
             run(dir.path(), serde_json::json!({ "pattern": "src/*.rs" })).expect("glob succeeds");
         let single_list = &single.matches;
@@ -314,7 +294,6 @@ mod tests {
         let dir = fixture();
         let tool_ctx = ctx(dir.path());
 
-        // No `path` argument at all → search the explicit session workspace.
         let output = GlobTool
             .execute(
                 &tool_ctx,
@@ -326,8 +305,6 @@ mod tests {
             "empty path must search the session workspace"
         );
 
-        // Explicit relative path still resolves against the workspace;
-        // results are printed relative to the search root.
         let relative = GlobTool
             .execute(
                 &tool_ctx,
@@ -360,7 +337,7 @@ mod tests {
 
     #[test]
     fn glob_is_read_only_under_permission_engine() {
-        // 权限引擎必须把 glob（descriptor 声明 ReadOnly）视为只读：Level 2 自动批准。
+
         use crate::permission::{PermissionDecision, PermissionLevel, needs_permission};
         let ws = std::env::temp_dir().join("qaqh-glob-perm");
         let decision = needs_permission(
@@ -389,7 +366,7 @@ mod tests {
 
     #[test]
     fn glob_schema_is_type_generated() {
-        // v4.9 P4-4：schema 由 GlobArgs 类型生成（取代 v1 注册面 descriptor）。
+
         let schema = crate::tool_api::schema::schema_of::<GlobArgs>();
         assert!(
             schema["properties"]["pattern"].is_object(),
@@ -402,9 +379,6 @@ mod tests {
         assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     }
 
-
-    /// 2026-11-17 复盘护栏：deadline/取消必须能在 walk 中途真正掐停，
-    /// 返回部分结果 + INCOMPLETE 提示，而不是无限跑或谎报 "no files match"。
     #[test]
     fn glob_stops_at_deadline_and_cancellation() {
         let dir = fixture();

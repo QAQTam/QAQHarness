@@ -7,73 +7,54 @@ pub(crate) const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const DEFAULT_MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
-/// A parsed SSE message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseMessage {
-    /// The `event` field, or `None` when the event used the default type.
+
     pub event: Option<String>,
-    /// The `data` field, with multiple data lines joined by `\n`.
+
     pub data: String,
-    /// The most recent `id` field seen before this message.
+
     pub id: Option<String>,
 }
 
-/// An event emitted by [`SseParser`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseEvent {
-    /// A complete SSE message, dispatched on a blank line.
+
     Message(SseMessage),
-    /// A server-directed `retry` reconnection delay.
+
     Retry(Duration),
 }
 
-/// How invalid UTF-8 in field values is handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseUtf8Policy {
-    /// WHATWG EventSource behavior: invalid UTF-8 becomes U+FFFD.
+
     Replace,
-    /// Stricter provider-client behavior: invalid UTF-8 is an error.
+
     Strict,
 }
 
-/// How an incomplete trailing event is handled by [`SseParser::finish`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TailPolicy {
-    /// WHATWG EventSource behavior: discard the incomplete final event.
+
     #[default]
     Discard,
-    /// Flush the trailing event. Lenient LLM gateways routinely end a stream
-    /// right after the final `data:` line — without the blank-line
-    /// terminator, with a bare trailing CR, or mid-line. Discarding that
-    /// frame silently loses bytes (typically the tail of a tool-call
-    /// arguments JSON); Flush dispatches whatever arrived instead, so a
-    /// genuinely truncated payload surfaces as a mapper/JSON error rather
-    /// than silent loss.
+
     Flush,
 }
 
-/// Errors that can occur while parsing an SSE stream.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SseError {
-    /// Invalid UTF-8 was encountered under [`SseUtf8Policy::Strict`].
+
     #[error("invalid UTF-8 in an SSE field (strict mode)")]
     Utf8,
 
-    /// A single line exceeded the configured byte limit.
     #[error("SSE line exceeded {limit} bytes")]
     LineTooLong { limit: usize },
 
-    /// A single event exceeded the configured byte limit.
     #[error("SSE event exceeded {limit} bytes")]
     EventTooLarge { limit: usize },
 }
 
-/// Incremental, zero-I/O SSE parser.
-///
-/// Feed arbitrary byte chunks with [`SseParser::push`]. It does not assume
-/// chunks end on lines or events. By default a final incomplete event is
-/// discarded by [`SseParser::finish`], matching the usual EventSource
-/// behavior; [`TailPolicy::Flush`] recovers it instead.
 pub struct SseParser {
     line: Vec<u8>,
     pending_cr: bool,
@@ -99,20 +80,15 @@ impl Default for SseParser {
 }
 
 impl SseParser {
-    /// Creates a parser with default limits: 4 MiB per line and 16 MiB per
-    /// event, using [`SseUtf8Policy::Replace`].
+
     pub fn new() -> Self {
         Self::with_limits(DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_EVENT_BYTES)
     }
 
-    /// Strict UTF-8 behavior matching `sse-stream` rather than EventSource.
     pub fn strict() -> Self {
         Self::new().with_utf8_policy(SseUtf8Policy::Strict)
     }
 
-    /// Creates a parser with the given per-line and per-event byte limits.
-    ///
-    /// A limit of `0` rejects any non-empty line or data field.
     pub fn with_limits(max_line_bytes: usize, max_event_bytes: usize) -> Self {
         Self {
             line: Vec::with_capacity(256),
@@ -131,58 +107,45 @@ impl SseParser {
         }
     }
 
-    /// Sets how invalid UTF-8 in field values is handled.
     pub(crate) fn with_byte_limits(mut self, line: usize, event: usize) -> Self {
         self.max_line_bytes = line;
         self.max_event_bytes = event;
         self
     }
 
-    /// Sets how invalid UTF-8 in field values is handled.
     pub fn with_utf8_policy(mut self, utf8_policy: SseUtf8Policy) -> Self {
         self.utf8_policy = utf8_policy;
         self
     }
 
-    /// Sets how the incomplete final event is handled by
-    /// [`SseParser::finish`].
     pub fn with_tail_policy(mut self, tail_policy: TailPolicy) -> Self {
         self.tail_policy = tail_policy;
         self
     }
 
-    /// Returns the configured tail policy.
     pub fn tail_policy(&self) -> TailPolicy {
         self.tail_policy
     }
 
-    /// Start a reconnected parser from the last event id seen on the previous
-    /// connection.
     pub fn with_last_event_id(mut self, last_event_id: impl Into<String>) -> Self {
         self.last_event_id = Some(last_event_id.into());
         self
     }
 
-    /// Returns the last event id seen on this connection, if any.
     pub fn last_event_id(&self) -> Option<&str> {
         self.last_event_id.as_deref()
     }
 
-    /// Returns the reconnect delay most recently requested by a `retry` field.
     pub fn retry(&self) -> Option<Duration> {
         self.retry
     }
 
-    /// Clears all state, including [`last_event_id`](Self::last_event_id) and
-    /// [`retry`](Self::retry).
     pub fn reset(&mut self) {
         self.clear_pending();
         self.last_event_id = None;
         self.retry = None;
     }
 
-    /// Clear partial connection state while preserving Last-Event-ID and the
-    /// server retry hint.
     pub fn reset_for_reconnect(&mut self) {
         self.clear_pending();
     }
@@ -196,16 +159,12 @@ impl SseParser {
         self.data.clear();
     }
 
-    /// Feed one arbitrary byte chunk and return all complete events.
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, SseError> {
         let mut events = Vec::new();
         self.push_into(chunk, &mut events)?;
         Ok(events)
     }
 
-    /// Feed one arbitrary byte chunk into an existing event buffer.
-    ///
-    /// Reusing the same buffer across chunks avoids one allocation per chunk.
     pub fn push_into(&mut self, chunk: &[u8], events: &mut Vec<SseEvent>) -> Result<(), SseError> {
         let mut input = chunk;
 
@@ -233,14 +192,12 @@ impl SseParser {
         self.feed_bytes(input, events)
     }
 
-    /// Finish the stream. An incomplete final event is discarded.
     pub fn finish(&mut self) -> Result<Vec<SseEvent>, SseError> {
         let mut events = Vec::new();
         self.finish_into(&mut events)?;
         Ok(events)
     }
 
-    /// Finish the stream into an existing event buffer.
     pub fn finish_into(&mut self, events: &mut Vec<SseEvent>) -> Result<(), SseError> {
         if !self.bom_checked {
             self.bom_checked = true;
@@ -253,9 +210,7 @@ impl SseParser {
         }
 
         if self.tail_policy == TailPolicy::Discard {
-            // A non-empty line without a following blank line is an
-            // incomplete event. EventSource implementations discard it at
-            // EOF.
+
             self.line.clear();
             self.event_type = None;
             self.data.clear();
@@ -263,10 +218,8 @@ impl SseParser {
             return Ok(());
         }
 
-        // TailPolicy::Flush: recover the trailing event instead of
-        // discarding it.
         if self.pending_cr {
-            // A trailing bare CR terminates the buffered line (if any).
+
             self.pending_cr = false;
             self.end_line(events)?;
         }
@@ -433,9 +386,9 @@ impl SseParser {
             return;
         }
 
-        self.data.pop(); // trailing LF added by append_data
+        self.data.pop();
         let Ok(data) = String::from_utf8(std::mem::take(&mut self.data)) else {
-            // append_data validated every line, so this is unreachable.
+
             self.event_type = None;
             return;
         };

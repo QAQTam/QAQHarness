@@ -1,18 +1,8 @@
-//! todo 测试（纯文本范式）：title 即身份、无 ID 分配、并行 in_progress、
-//! meta 快照状态机。行格式解析的单元测试在 parse.rs；本文件锁工具面行为。
-//!
-//! v4.5 P2-1b：宿主是**每用例自建的 MemoryTodoHost**（显式传参，无全局槽），
-//! 用例天然隔离、可并发。
 
 use super::actions::todo_set_for;
 use super::model::{TodoStatus, TodoStore};
 use super::store::{load_todo_for, todo_meta_snapshot};
 use serde_json::Value;
-
-// ═══════════════════════════════════════════════════════
-// harness（v4.5 P2-1b：每用例独立内存宿主 + 唯一 session key——旧的
-// QAQH_DATA_DIR 环境隔离、全局槽与全局锁串行化整体退场，用例可并发跑）
-// ═══════════════════════════════════════════════════════
 
 static SESSION_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -31,7 +21,6 @@ fn titles(store: &TodoStore) -> Vec<String> {
     store.items.iter().map(|item| item.title.clone()).collect()
 }
 
-/// Ok = 输出信封；Err = typed 的 `json_err_string` 信封（code/message/hint）。
 fn typed_write(
     host: &super::host::MemoryTodoHost,
     session_id: &str,
@@ -71,16 +60,10 @@ fn parse_tool_result(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
 }
 
-/// 错误通道一般是 `json_err_string` 信封；不是 JSON 就原样包一层，让断言读得到
-/// code/message，而不是在 unwrap 上炸掉用例本身。
 fn parse_error_envelope(raw: &str) -> serde_json::Value {
     serde_json::from_str(raw)
         .unwrap_or_else(|_| serde_json::json!({ "code": "tool_error", "message": raw }))
 }
-
-// ═══════════════════════════════════════════════════════
-// ① write：全量文本覆写
-// ═══════════════════════════════════════════════════════
 
 #[test]
 fn write_parses_the_full_text_block() {
@@ -95,7 +78,7 @@ fn write_parses_the_full_text_block() {
         assert_eq!(items[1]["status"], "in_progress");
         assert_eq!(items[2]["status"], "completed");
         assert_eq!(items[2]["evidence"], "verified");
-        // 身份即标题：id 与 title 一致。
+
         assert_eq!(items[0]["id"], "alpha");
     });
 }
@@ -133,10 +116,6 @@ fn write_rebuild_replaces_instead_of_appending() {
     });
 }
 
-// ═══════════════════════════════════════════════════════
-// ② update：按 title 精确翻转 + 并行 in_progress
-// ═══════════════════════════════════════════════════════
-
 #[test]
 fn parallel_in_progress_is_allowed() {
     with_isolated_todo(|host, session_id| {
@@ -151,7 +130,7 @@ fn parallel_in_progress_is_allowed() {
             2,
             "允许多个 todo 同时处于正在工作阶段"
         );
-        // current_id 收敛到第一个 in_progress（展示语义，不是约束）。
+
         assert_eq!(store.current_id.as_deref(), Some("a"));
     });
 }
@@ -178,7 +157,7 @@ fn update_unknown_title_lists_the_current_list() {
         }))
         .expect_err("近似标题必须 not_found");
         assert_eq!(error["code"], "not_found");
-        // 提示里带当前清单——模型可自行纠正拼写。
+
         assert!(
             error["message"]
                 .as_str()
@@ -193,16 +172,12 @@ fn update_unknown_title_lists_the_current_list() {
     });
 }
 
-// ═══════════════════════════════════════════════════════
-// ③ meta 快照状态机（注入契约）
-// ═══════════════════════════════════════════════════════
-
 #[test]
 fn meta_snapshot_none_without_a_list() {
     with_isolated_todo(|host, session_id| {
         assert_eq!(todo_meta_snapshot(&**host, session_id), None, "无列表不注入");
         write_list(host, session_id, "");
-        // 空列表同样不注入（零 token）。
+
         assert_eq!(todo_meta_snapshot(&**host, session_id), None);
     });
 }
@@ -215,7 +190,7 @@ fn meta_snapshot_compact_line_names_the_active_task() {
         assert!(snapshot.contains("1/3 done"), "{snapshot}");
         assert!(snapshot.contains("now: second"), "{snapshot}");
         assert!(snapshot.contains("in_progress"), "{snapshot}");
-        // 紧凑式不携带完整列表（token 经济）——只有一行。
+
         assert_eq!(snapshot.lines().count(), 1);
     });
 }
@@ -226,11 +201,11 @@ fn meta_snapshot_all_done_notifies_once() {
         write_list(host, session_id, "- [~] a\n- [ ] b");
         update_title(host, session_id, "a", "completed");
         update_title(host, session_id, "b", "cancelled");
-        // 全部终态：下一次快照回一次 cleared 并置归档位。
+
         let cleared = todo_meta_snapshot(&**host, session_id).expect("全 done 必须回一次 cleared");
         assert!(cleared.contains("all tasks done"), "{cleared}");
         assert!(load_todo_for(&**host, session_id).unwrap().archived, "归档位必须置位");
-        // 之后每次快照都是 None（"下一次工具请求时置空而非挂旧列表"）。
+
         assert_eq!(todo_meta_snapshot(&**host, session_id), None);
         assert_eq!(todo_meta_snapshot(&**host, session_id), None);
     });
@@ -240,12 +215,11 @@ fn meta_snapshot_all_done_notifies_once() {
 fn meta_snapshot_unarchives_on_rebuild() {
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [x] a | | done");
-        // write 直接建全完成列表：立即归档，首次快照回 cleared 一次。
+
         let cleared = todo_meta_snapshot(&**host, session_id).expect("首次快照回 cleared");
         assert!(cleared.contains("all tasks done"), "{cleared}");
         assert_eq!(todo_meta_snapshot(&**host, session_id), None);
 
-        // 下一次 todo_write 全量重建：归档解除，注入恢复。
         write_list(host, session_id, "- [~] fresh");
         assert!(!load_todo_for(&**host, session_id).unwrap().archived);
         let snapshot = todo_meta_snapshot(&**host, session_id).expect("重建后恢复注入");
@@ -253,22 +227,17 @@ fn meta_snapshot_unarchives_on_rebuild() {
     });
 }
 
-// ═══════════════════════════════════════════════════════
-// 形态守卫（文本范式 + 双工具收敛）
-// ═══════════════════════════════════════════════════════
-
 #[test]
 fn typed_entries_reject_cross_fields() {
     with_isolated_todo(|host, session_id| {
-        // write 只认 `list`：旧 items 形态与顶层便利字段一律拒绝
-        // （形态锁 = TodoWriteArgs 的 deny_unknown_fields，不再有第二层白名单）。
+
         assert!(typed_write(host, session_id, serde_json::json!({"list": "- [ ] t", "items": []})).is_err());
         assert!(
             typed_write(host, session_id, serde_json::json!({"items": [{"title": "t", "status": "pending"}]}))
                 .is_err()
         );
         assert!(typed_write(host, session_id, serde_json::json!({"title": "t"})).is_err());
-        // update 只认 {title, status, evidence?}：ids/updates/id 一律拒绝。
+
         assert!(typed_update(host, session_id, serde_json::json!({"ids": ["x"], "status": "pending"})).is_err());
         assert!(typed_update(host, session_id, serde_json::json!({"id": "x", "status": "pending"})).is_err());
         assert!(
@@ -300,8 +269,7 @@ fn v1_v2_action_vocabulary_retired() {
 
 #[test]
 fn session_parameterized_set_and_list_hit_explicit_session() {
-    // HTTP service 面 / CLI 直访契约：显式 seed 读写与工具路径写同一份
-    // todo.json（todo_list 工具退役后 service 面保留）。
+
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [ ] 工具路径建项");
         let set = parse(&todo_set_for(
@@ -342,10 +310,7 @@ fn set_status_never_erases_metadata() {
 
 #[test]
 fn legacy_t_id_store_still_loads() {
-    // 旧 T<n> 代清单（id != title）的行为契约：title 仍是身份，id 原样保留。
-    // 「旧文件读进来」那一层已收编进启动吸入，由
-    // `qaqh-session/tests/sidecar_ingestion.rs` 钉住；这里只验证宿主形态下
-    // 的读写语义（内存宿主直接 seed 状态，不再有文件写路径）。
+
     with_isolated_todo(|host, session_id| {
         let legacy = TodoStore {
             items: vec![
@@ -382,9 +347,7 @@ fn legacy_t_id_store_still_loads() {
 
 #[test]
 fn concurrent_updates_all_take_effect() {
-    // 原子性判据（内存宿主镜像；真 DB 形态钉在
-    // `qaqh-session/tests/todos_atomicity.rs`）：同一清单 8 个并发
-    // todo_update 交错 RMW，全部生效、不得有条目被旧快照覆盖回 pending。
+
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [ ] t1\n- [ ] t2\n- [ ] t3\n- [ ] t4");
         let session_id = session_id.to_string();

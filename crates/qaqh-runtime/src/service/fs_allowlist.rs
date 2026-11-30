@@ -1,13 +1,3 @@
-//! 远端文件浏览的路径白名单（T-2-1 / 安全审查 P0-1）。
-//!
-//! v4.12 P6-2 自 `service/fs_git.rs` 收敛：V2 的 `fs.list` / `fs.read` 字符串
-//! 分发面已随 `service/handlers/` 物理拆除，但**白名单本身是安全不变量**，
-//! 保留为 `QaqhService` 上的两个强类型读方法，回归测试
-//! `tests/remote_fs_allowlist.rs` 直连它们断言（禁删）。
-//!
-//! 与 V3 桥 `v3_bridge/fs.rs` 的关系：那里的路径模型是「相对会话工作区 +
-//! 符号链接解析后仍在根内」，本模块是「绝对路径 + 允许根组件级比较」。两者
-//! 服务于不同入口（V2 远端文件选择器 vs V3 会话工作区读写），语义不合并。
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -20,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{QaqhError, QaqhResult};
 use crate::service::QaqhService;
 
-/// `fs.list` 的目录条目（daemon 侧绝对路径 + 目录优先排序）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsEntry {
     pub name: String,
@@ -31,7 +20,6 @@ pub struct FsEntry {
     pub modified_ms: Option<u64>,
 }
 
-/// `fs.read` 的文本预览结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsReadResult {
     pub path: String,
@@ -40,23 +28,10 @@ pub struct FsReadResult {
     pub content: String,
 }
 
-/// 平台中立的"绝对路径"判定。
-///
-/// Windows 的 `Path::is_absolute` 对 POSIX 风格的 `/etc/hostname` 返回 false，
-/// 会导致同一请求在 Linux daemon 上走 FORBIDDEN、在 Windows daemon 上走
-/// "非绝对路径" —— 行为分叉。daemon 是跨平台的，前导 `/` 一律按绝对路径
-/// 处理，交由 allowlist 判生死（POSIX 风格路径在 Windows 的 allowed_roots
-/// 里匹配不上，自然落到 FORBIDDEN）。
 fn is_absolute_like(path: &str) -> bool {
     path.starts_with('/') || Path::new(path).is_absolute()
 }
 
-/// 远端文件接口的允许根（**上界**）：会话工作区根 + daemon 数据根。
-///
-/// `fs.list`/`fs.read` 的合法用途是浏览会话工作区（前端远端文件选择器）。
-/// 数据根承载会话/配置目录，其下的 daemon 自身管理面（`config.toml`、
-/// `providers.toml`、`secrets.toml`、`daemon.json`）仍由
-/// [`is_self_administration_path`] 单独拦掉；会话数据不再保护。
 pub(crate) fn allowed_roots(
     owners: &qaqh_session::owner::OwnerDirectory,
 ) -> QaqhResult<Vec<PathBuf>> {
@@ -70,15 +45,14 @@ pub(crate) fn allowed_roots(
         })
         .map_err(QaqhError::message)?;
     let mut roots: Vec<PathBuf> = Vec::new();
-    // 数据根（会话/配置目录）。
+
     roots.push(qaqh_types::platform::data_dir());
     for workspace in workspaces {
         if !workspace.path.is_empty() {
             roots.push(PathBuf::from(workspace.path));
         }
     }
-    // 会话工作区：业务行 cwd（覆盖未注册为 UI workspace 的会话）。旧版在非
-    // Windows 上写坏的 `\` 形态 cwd 读取时归一化，避免合法工作区被漏判。
+
     for row in sessions {
         if let Some(cwd) = row.cwd.as_deref().filter(|c| !c.is_empty() && *c != ".") {
             roots.push(PathBuf::from(
@@ -89,13 +63,6 @@ pub(crate) fn allowed_roots(
     Ok(roots)
 }
 
-/// 远端文件接口的路径白名单判定（T-2-1 / 安全审查 P0-1）。
-///
-/// - 先按 `is_self_administration_path` 拒掉 daemon 自身管理面（与 `needs_permission`
-///   共用同一名单，单一事实源）；
-/// - 再把路径与每个允许根做**组件级**比较（`path_within_dir`），软链接经
-///   `resolve_target_path` 解析、`..` 逃逸由 `normalize_lexically` 吃掉；
-/// - 任一根命中即放行；无一命中返回 `false`（fail-closed）。
 fn path_allowed(
     owners: &qaqh_session::owner::OwnerDirectory,
     path: &Path,
@@ -122,8 +89,6 @@ fn path_allowed(
     }))
 }
 
-/// 白名单拒绝。类型化后调用方直接匹配变体映射 `forbidden` 码，
-/// 不再嗅探 message 前缀；`Display` 仍保留 `FORBIDDEN: ` 文案。
 fn forbidden(kind: &str, path: &str) -> QaqhError {
     QaqhError::Forbidden {
         message: format!("{kind} {path}: path is outside the allowed roots"),
@@ -131,9 +96,7 @@ fn forbidden(kind: &str, path: &str) -> QaqhError {
 }
 
 impl QaqhService {
-    /// 目录条目（目录优先 + 名称排序），返回 daemon 侧绝对路径。
-    ///
-    /// 路径必须落在 [`allowed_roots`]（会话工作区根 + 数据根）内。
+
     pub fn list_remote_directory(
         &self,
         path: &str,
@@ -161,7 +124,7 @@ impl QaqhService {
             })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let entry_path = entry.path();
-            // 软链接/权限问题不阻塞整个目录，标记 unknown 继续。
+
             let Ok(meta) = entry.metadata() else {
                 entries.push(FsEntry {
                     name,
@@ -195,9 +158,6 @@ impl QaqhService {
         Ok(entries)
     }
 
-    /// 文本预览。读满 `max_bytes + 1` 以判断截断；内容按 UTF-8 lossy 返回。
-    ///
-    /// 路径必须落在 [`allowed_roots`]（会话工作区根 + 数据根）内。
     pub fn read_remote_file(
         &self,
         path: &str,

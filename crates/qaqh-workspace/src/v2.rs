@@ -1,11 +1,3 @@
-//! v4.9 P4-3：workspace 工具面的 `AsyncTool` v2 迁移（ADR-0049 §决策四）。
-//!
-//! - `web_fetch` 是本 crate 第一个**真异步**工具：直接 await [`web::fetch_readable`]，
-//!   v1 的 `block_in_place` 与手写临时 tokio runtime 只留在 v1 桥（P4-4 随 v1 处决）；
-//! - 其余工具复用 inherent `execute` 业务逻辑（同步 → `ready` future 包装），
-//!   输出收敛封闭 [`ToolArtifact`]，失败经 `to_v2_failure` 桥；
-//! - `tool_search` 由 prepare 期拦截迁为真工具：持有 manager 句柄在 run 内
-//!   检索 + 提升 Deferred（manager 不反向持有注册表，无环）。
 
 use std::sync::{Arc, Mutex, Weak};
 
@@ -26,9 +18,6 @@ use crate::todo::typed::{TodoUpdateTool, TodoWriteTool};
 use crate::visualize::VisualizeTool;
 use crate::web::{SearchTool, WebFetchTool};
 
-// ── 能力常量（与 tool_capabilities 迁移表逐项一致；守卫测试防漂移）──────
-
-/// 纯只读、workspace 绑定。
 const READ_ONLY: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Parallel,
     streaming: false,
@@ -39,13 +28,11 @@ const READ_ONLY: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-/// 纯只读、非 workspace 绑定（网络）。
 const READ_ONLY_UNBOUND: ToolCapabilities = ToolCapabilities {
     workspace_bound: false,
     ..READ_ONLY
 };
 
-/// 会话内存变更（串行、非幂等、非绑定）。
 const SESSION_MUTATING: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Serial,
     cancel_grace: std::time::Duration::from_secs(1),
@@ -56,7 +43,6 @@ const SESSION_MUTATING: ToolCapabilities = ToolCapabilities {
     streaming: false,
 };
 
-/// 阻塞交互。
 const INTERACTIVE: ToolCapabilities = ToolCapabilities {
     interactive: true,
     ..SESSION_MUTATING
@@ -90,9 +76,6 @@ fn bridge(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
     error.to_v2_failure()
 }
 
-// ── web_fetch（真异步）───────────────────────────────────────────────────
-
-/// 从 URL 提取主机名（轻量解析；失败由 run 的参数校验精确报错）。
 fn url_host(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -208,8 +191,6 @@ impl AsyncTool for WebFetchTool {
     }
 }
 
-// ── search（官方搜索）────────────────────────────────────────────────────
-
 impl AsyncTool for SearchTool {
     type Args = crate::web::WebSearchArgs;
 
@@ -236,7 +217,7 @@ impl AsyncTool for SearchTool {
             SearchTool
                 .execute(&ctx, args)
                 .map(|output| ToolArtifact::WebDocument {
-                    // search 无单一 URL；query 是这次外部查询的标识。
+
                     url: query,
                     content: ContentRef2::Inline {
                         text: output.text.clone(),
@@ -246,8 +227,6 @@ impl AsyncTool for SearchTool {
         })
     }
 }
-
-// ── ask ─────────────────────────────────────────────────────────────────
 
 impl AsyncTool for AskTool {
     type Args = crate::ask_user::AskArgs;
@@ -282,10 +261,6 @@ impl AsyncTool for AskTool {
     }
 }
 
-// ── todo_write / todo_update ────────────────────────────────────────────
-
-// D1-1 §3.1 四合一收敛:typed 输出与工具卡视图同持 core-vocab 权威形状,
-// 字段丢弃与二次拷贝清零,直接克隆透传。
 fn todo_items_view(items: &[crate::todo::typed::TodoItemView]) -> Vec<TodoItemView> {
     items.iter().cloned().collect()
 }
@@ -357,8 +332,6 @@ impl AsyncTool for TodoUpdateTool {
         })
     }
 }
-
-// ── skill_list ──────────────────────────────────────────────────────────
 
 impl AsyncTool for SkillListTool {
     type Args = crate::skill::SkillListArgs;
@@ -453,8 +426,6 @@ impl AsyncTool for SkillListTool {
     }
 }
 
-// ── visualize ───────────────────────────────────────────────────────────
-
 impl AsyncTool for VisualizeTool {
     type Args = crate::visualize::VisualizeArgs;
 
@@ -490,11 +461,6 @@ impl AsyncTool for VisualizeTool {
     }
 }
 
-// ── tool_search（原 prepare 期拦截 → 真工具）────────────────────────────
-
-/// `tool_search` v2：检索注册表 + 提升 Deferred 命中。manager 以 Weak 持有
-/// （manager 同窗携带 NativeToolRegistry，强引用会成环；升级失败 =
-/// manager 已亡，Fail-Closed 报不可用）。
 pub struct ToolSearchToolV2 {
     pub manager: Weak<Mutex<ToolManager>>,
 }
@@ -560,9 +526,6 @@ impl AsyncTool for ToolSearchToolV2 {
     }
 }
 
-// ── 装配入口 ────────────────────────────────────────────────────────────
-
-/// workspace 工具 v2 全量面（todo 宿主/manager 句柄注册期注入）。
 pub fn v2_tools(
     todo_host: Arc<dyn crate::todo::TodoHost>,
     manager: Weak<Mutex<ToolManager>>,
@@ -651,7 +614,6 @@ mod tests {
         };
         assert_eq!(resources[0].key(), "example.com");
 
-        // 缺 URL：v1 校验错误经桥收敛（ArgsDecode 档 + 稳定码）。
         let failure = tool
             .run(ctx(), &serde_json::json!({}))
             .expect("decode ok")
