@@ -1,4 +1,4 @@
-//! `session_title`：模型给自己的会话命名，控制面工具。
+//! `set_title`：模型给自己的会话命名，控制面工具。
 //!
 //! 这不是旧 `engine_title` 旁路的复活：没有任何额外 LLM 调用，后端不代笔。
 //! 当前回合的主模型上下文最全，它自己起的标题比一次性旁路更准；调用即落库，
@@ -17,7 +17,7 @@
 use qaqh_types::{ToolDef, ToolFunction};
 
 /// 模型面工具名。客户端按这个名字识别「模型在自命名」。
-pub const TOOL_NAME: &str = "session_title";
+pub const TOOL_NAME: &str = "set_title";
 /// 标题字段。
 pub const FIELD_TITLE: &str = "title";
 /// 标题长度硬上限（字符数）。超限是模型的错，直接报回去重写。
@@ -26,10 +26,11 @@ pub const MAX_TITLE_CHARS: usize = 60;
 fn tool_description() -> String {
     "Name this session for the client's session list. At the start of the session, \
      generate a fitting title from the user's request; you may regenerate it when the \
-     task requirements change. A noun phrase of at most 20 characters, no quotes or \
-     trailing punctuation, describing intent rather than outcome (e.g. \"Daemon startup \
-     crash investigation\", not \"Fixed\"). The title is persisted immediately and the \
-     turn continues; sessions already named by the user never expose this tool."
+     task requirements change. A single-line noun phrase of at most 20 characters, no \
+     newlines, quotes, or trailing punctuation, describing intent rather than outcome \
+     (e.g. \"Daemon startup crash investigation\", not \"Fixed\"). The title is persisted \
+     immediately and the turn continues; sessions already named by the user never expose \
+     this tool."
         .to_string()
 }
 
@@ -46,7 +47,7 @@ pub fn tool_def() -> ToolDef {
                 "properties": {
                     FIELD_TITLE: {
                         "type": "string",
-                        "description": "Session title: noun phrase, at most 20 characters, no quotes or trailing punctuation"
+                        "description": "Session title: single-line noun phrase, at most 20 characters, no newlines, quotes, or trailing punctuation"
                     }
                 },
                 "required": [FIELD_TITLE]
@@ -61,7 +62,7 @@ pub fn should_declare(title: Option<&str>, source: Option<&str>) -> bool {
     title.is_none() || source == Some("auto")
 }
 
-/// 幂等把 `session_title` 追加进模型面工具清单。
+/// 幂等把 `set_title` 追加进模型面工具清单。
 ///
 /// 只在 `should_declare` 闸口下调用；调用方负责闸口，这里只管去重。
 pub fn ensure_declared(tools: &mut Option<Vec<ToolDef>>) {
@@ -78,21 +79,26 @@ pub fn ensure_declared(tools: &mut Option<Vec<ToolDef>>) {
 /// 解析模型提交的标题。
 ///
 /// # Errors
-/// 字段缺失、类型不对、trim 后为空或超长时报错——让模型重写，后端不替它编。
+/// 字段缺失、类型不对、trim 后为空、含换行/控制字符或超长时报错——让模型重写，后端不替它编。
 pub fn parse_title(input: &serde_json::Value) -> Result<String, String> {
     let raw = match input.get(FIELD_TITLE) {
-        None => return Err(format!("session_title 缺少 `{FIELD_TITLE}` 字段")),
+        None => return Err(format!("{TOOL_NAME} 缺少 `{FIELD_TITLE}` 字段")),
         Some(serde_json::Value::String(text)) => text,
-        Some(_) => return Err(format!("session_title 的 `{FIELD_TITLE}` 必须是字符串")),
+        Some(_) => return Err(format!("{TOOL_NAME} 的 `{FIELD_TITLE}` 必须是字符串")),
     };
     let title = raw.trim();
     if title.is_empty() {
-        return Err("session_title 的标题不能为空".to_string());
+        return Err(format!("{TOOL_NAME} 的标题不能为空"));
+    }
+    if title.chars().any(char::is_control) {
+        return Err(format!(
+            "{TOOL_NAME} 的标题必须是单行，禁止包含换行或控制字符"
+        ));
     }
     let count = title.chars().count();
     if count > MAX_TITLE_CHARS {
         return Err(format!(
-            "session_title 的标题过长（{count} 字符，上限 {MAX_TITLE_CHARS}）"
+            "{TOOL_NAME} 的标题过长（{count} 字符，上限 {MAX_TITLE_CHARS}）"
         ));
     }
     Ok(title.to_string())
@@ -117,6 +123,8 @@ mod tests {
         assert!(parse_title(&serde_json::json!({})).is_err());
         assert!(parse_title(&serde_json::json!({"title": "   "})).is_err());
         assert!(parse_title(&serde_json::json!({"title": 42})).is_err());
+        assert!(parse_title(&serde_json::json!({"title": "第一行\n第二行"})).is_err());
+        assert!(parse_title(&serde_json::json!({"title": "第一行\r第二行"})).is_err());
         let long = "长".repeat(MAX_TITLE_CHARS + 1);
         assert!(parse_title(&serde_json::json!({"title": long})).is_err());
     }

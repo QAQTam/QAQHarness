@@ -1278,3 +1278,133 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
         bad_field.message
     );
 }
+
+#[tokio::test]
+async fn archive_and_unarchive_persist_to_sqlite_and_filter_session_list() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let session_raw = "01JARCHIVEV3SESSION0000000";
+    insert_session(&service, session_raw, "archive target", &cwd);
+    let session_id = SessionId::new(session_raw).expect("valid session id");
+
+    let (backend, state) = typed_service_backend(&service).await;
+    let context = typed_owner_context(&state);
+
+    // 1. Archive closes the loop AND persists archived=true in SQLite.
+    let archived = super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::Archive {
+            session_id: session_id.clone(),
+        },
+    )
+    .await
+    .expect("session.archive");
+    assert!(matches!(archived, SessionResponse::Ack));
+
+    let row_after_archive = service
+        .owners()
+        .db()
+        .read_blocking({
+            let id = session_raw.to_string();
+            move |conn| qaqh_session::db::sessions::session_row(conn, &id)
+        })
+        .expect("read row after archive")
+        .expect("session row exists");
+    assert!(
+        row_after_archive.archived,
+        "archive_session must persist archived=true in SQLite"
+    );
+
+    let SessionResponse::Sessions(active_list) = super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::List {
+            include_archived: false,
+        },
+    )
+    .await
+    .expect("session.list active") else {
+        panic!("expected Sessions response");
+    };
+    assert!(
+        !active_list.iter().any(|s| s.session_id == session_id),
+        "archived session must be hidden when include_archived=false"
+    );
+    let SessionResponse::Sessions(all_list) = super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::List {
+            include_archived: true,
+        },
+    )
+    .await
+    .expect("session.list all") else {
+        panic!("expected Sessions response");
+    };
+    let entry = all_list
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .expect("archived session must remain visible when include_archived=true");
+    assert!(entry.archived);
+
+    // 2. Unarchive awaits write_meta(archived=false) before ensure_loaded (which
+    //    may fail on unconfigured hosts without a default provider, but must NOT
+    //    leave archived=true in SQLite).
+    match super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::Unarchive {
+            session_id: session_id.clone(),
+        },
+    )
+    .await
+    {
+        Ok(SessionResponse::Ack) => {}
+        Err(err)
+            if err.code == ErrorCode::Internal
+                && err
+                    .message
+                    .contains("requires a provider and model selection") => {}
+        other => panic!("unexpected unarchive outcome: {other:?}"),
+    }
+
+    let row_after_unarchive = service
+        .owners()
+        .db()
+        .read_blocking({
+            let id = session_raw.to_string();
+            move |conn| qaqh_session::db::sessions::session_row(conn, &id)
+        })
+        .expect("read row after unarchive")
+        .expect("session row exists");
+    assert!(
+        !row_after_unarchive.archived,
+        "unarchive_session must persist archived=false in SQLite"
+    );
+
+    let SessionResponse::Sessions(restored_list) = super::session::handle_session(
+        &backend,
+        &context,
+        SessionRequest::List {
+            include_archived: false,
+        },
+    )
+    .await
+    .expect("session.list restored") else {
+        panic!("expected Sessions response");
+    };
+    let restored = restored_list
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .expect("unarchived session must reappear when include_archived=false");
+    assert!(!restored.archived);
+
+    // 3. Archiving a nonexistent session directly at QaqhService fails closed instead of swallowing NotFound.
+    let err = service
+        .archive_session("01JNONEXISTENT000000000000", None)
+        .await
+        .expect_err("archive_session on missing session must fail closed");
+    assert!(!err.is_empty());
+}

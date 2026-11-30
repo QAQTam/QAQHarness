@@ -25,6 +25,8 @@ pub struct NormalizedAskQuestion {
     pub question: String,
     pub options: Vec<String>,
     pub allow_custom: bool,
+    #[serde(default)]
+    pub multiple: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +68,8 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
     let mut options_seen = false;
     let mut allow_custom = true;
     let mut allow_custom_seen = false;
+    let mut multiple = false;
+    let mut multiple_seen = false;
     let mut unique_options = HashSet::new();
 
     let finish = |questions: &mut Vec<NormalizedAskQuestion>,
@@ -74,6 +78,8 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
                   options_seen: &mut bool,
                   allow_custom: &mut bool,
                   allow_custom_seen: &mut bool,
+                  multiple: &mut bool,
+                  multiple_seen: &mut bool,
                   unique_options: &mut HashSet<String>,
                   line: usize|
      -> Result<(), AskUserError> {
@@ -92,15 +98,24 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
                 "`Allow custom: no` requires at least one option".into(),
             ));
         }
+        if *multiple && options.is_empty() {
+            return Err(invalid(
+                line,
+                "`Multiple: yes` requires at least one option".into(),
+            ));
+        }
         questions.push(NormalizedAskQuestion {
             id: format!("q{}", questions.len() + 1),
             question,
             options: std::mem::take(options),
             allow_custom: *allow_custom,
+            multiple: *multiple,
         });
         *options_seen = false;
         *allow_custom = true;
         *allow_custom_seen = false;
+        *multiple = false;
+        *multiple_seen = false;
         unique_options.clear();
         if questions.len() > ASK_MAX_QUESTIONS {
             return Err(AskUserError {
@@ -122,6 +137,8 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
                 &mut options_seen,
                 &mut allow_custom,
                 &mut allow_custom_seen,
+                &mut multiple,
+                &mut multiple_seen,
                 &mut unique_options,
                 line_number,
             )?;
@@ -151,20 +168,21 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
             return Err(invalid(line_number, "expected `Question: ...`".into()));
         }
         if line == "Options:" {
-            if options_seen || allow_custom_seen {
+            if options_seen || allow_custom_seen || multiple_seen {
                 return Err(invalid(
                     line_number,
-                    "`Options:` must appear once before `Allow custom:`".into(),
+                    "`Options:` must appear once before `Allow custom:` and `Multiple:`".into(),
                 ));
             }
             options_seen = true;
             continue;
         }
         if let Some(text) = line.strip_prefix("- ") {
-            if !options_seen || allow_custom_seen {
+            if !options_seen || allow_custom_seen || multiple_seen {
                 return Err(invalid(
                     line_number,
-                    "options must follow `Options:` and precede `Allow custom:`".into(),
+                    "options must follow `Options:` and precede `Allow custom:` / `Multiple:`"
+                        .into(),
                 ));
             }
             let text = text.trim();
@@ -209,9 +227,26 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
             allow_custom_seen = true;
             continue;
         }
+        if let Some(value) = line.strip_prefix("Multiple: ") {
+            if multiple_seen {
+                return Err(invalid(line_number, "`Multiple:` may appear once".into()));
+            }
+            multiple = match value {
+                "yes" => true,
+                "no" => false,
+                _ => {
+                    return Err(invalid(
+                        line_number,
+                        "expected exactly `Multiple: yes` or `Multiple: no`".into(),
+                    ));
+                }
+            };
+            multiple_seen = true;
+            continue;
+        }
         return Err(invalid(
             line_number,
-            "unknown line; use `Question:`, `Options:`, `- option`, or `Allow custom:`".into(),
+            "unknown line; use `Question:`, `Options:`, `- option`, `Multiple:`, or `Allow custom:`".into(),
         ));
     }
     let final_line = input.lines().count().max(1) + 1;
@@ -222,6 +257,8 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
         &mut options_seen,
         &mut allow_custom,
         &mut allow_custom_seen,
+        &mut multiple,
+        &mut multiple_seen,
         &mut unique_options,
         final_line,
     )?;
@@ -294,7 +331,7 @@ pub fn ask_model_input_representation() -> crate::tool_api::NativeTextRepresenta
     crate::tool_api::NativeTextRepresentation::text_tool(
         "input",
         serde_json::json!({}),
-        "Ask the user using one complete `ASK v1` document. Each question starts with `Question: `. Separate question blocks with a blank line. Optional `Options:` is followed by `- option` lines; optional `Allow custom: yes|no` follows. Omission means yes. Load the `qaqh-ask` skill for limits and examples. Invalid format is returned to the model for retry and never shown to the user.",
+        "Ask the user using one complete `ASK v1` document. Each question starts with `Question: `. Separate question blocks with a blank line. Optional `Options:` is followed by `- option` lines; optional `Multiple: yes|no` (omission = no) and `Allow custom: yes|no` (omission = yes) follow. Load the `qaqh-ask` skill for limits and examples. Invalid format is returned to the model for retry and never shown to the user.",
         false,
         true,
     )
@@ -426,7 +463,22 @@ mod tests {
                 question: "Choose A or B?".into(),
                 options: vec!["A".into(), "B".into()],
                 allow_custom: false,
+                multiple: false,
             }]
+        );
+    }
+
+    #[test]
+    fn ask_v1_multiple_option_parses_and_requires_options() {
+        let multi = "ASK v1\nQuestion: Pick targets?\nOptions:\n- Web\n- Desktop\nMultiple: yes\nAllow custom: no";
+        let ask = parse_ask_input(multi).expect("multi ask");
+        assert!(ask.questions[0].multiple);
+        assert!(!ask.questions[0].allow_custom);
+        assert_eq!(
+            parse_ask_input("ASK v1\nQuestion: Pick?\nMultiple: yes")
+                .unwrap_err()
+                .code,
+            "ask_format_invalid"
         );
     }
 

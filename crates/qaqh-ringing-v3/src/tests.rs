@@ -315,6 +315,7 @@ fn option_and_vec_positions_never_drift() {
                 prompt: "继续吗？".into(),
                 options: vec!["A".into(), "B".into()],
                 allow_free_text: true,
+                multiple: false,
             }],
             permission: None,
             expires_at_ms: Some(99),
@@ -608,7 +609,7 @@ fn system_and_command_domains_round_trip() {
         resolution: CommandInteractionResolution::Answer {
             answers: vec![AskAnswer {
                 question_id: "q1".into(),
-                answer: "选 B".into(),
+                answers: vec!["选 B".into()],
             }],
         },
     });

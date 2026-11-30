@@ -42,7 +42,8 @@ async fn isolated_service() -> (tempfile::TempDir, QaqhService) {
 }
 
 /// v4.12 P6-3：shell 面已原生异步（PTY 叶子在阻塞池），本用例随之进 Tokio；
-/// 「持有树锁」的模拟仍在测试体内跨 `.await` 保持——那正是旧实现被钉死的现场。
+/// 专用线程实拿并持续持有 `tree.lock()`（同步屏障确认已持锁，且主任务先用
+/// `try_lock().is_err()` 证真），同时发起 `shell_stdin` 验证不互堵。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_write_remains_responsive_while_registry_lock_is_held() {
     let (_dir, service) = isolated_service().await;
@@ -53,7 +54,7 @@ async fn shell_write_remains_responsive_while_registry_lock_is_held() {
 
     // 旧实现（中央锁形态）先取 registry guard 再写 stdin，写入线程会一直卡到
     // guard 释放。用有界等待等回执，让旧实现响亮超时而不是把测试进程永久挂住。
-    // 这里先确保一棵树存在，再持有它的树内串行化锁。
+    // 这里先确保一棵树存在，再由专用持锁线程真正持有它的树内串行化锁。
     let _handle = service
         .root_directory()
         .ensure_tree("lock-test-root")
@@ -62,6 +63,21 @@ async fn shell_write_remains_responsive_while_registry_lock_is_held() {
         .root_directory()
         .tree_registry("lock-test-root")
         .expect("tree registry must be registered after ensure_tree");
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder_tree = Arc::clone(&tree);
+    let holder = std::thread::spawn(move || {
+        let guard = holder_tree.lock().expect("lock tree registry");
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+        drop(guard);
+    });
+    locked_rx.await.expect("tree lock holder acquired guard");
+    assert!(
+        tree.try_lock().is_err(),
+        "tree registry lock must actually be held during shell write"
+    );
+
     let (tx, rx) = tokio::sync::oneshot::channel();
     let writer_service = service.clone();
     let shell_id = shell.id.clone();
@@ -72,7 +88,8 @@ async fn shell_write_remains_responsive_while_registry_lock_is_held() {
     });
 
     let received = tokio::time::timeout(Duration::from_secs(2), rx).await;
-    drop(tree);
+    let _ = release_tx.send(());
+    holder.join().expect("tree lock holder thread panicked");
     let (elapsed, result) = match received {
         Ok(Ok(outcome)) => outcome,
         Ok(Err(_)) | Err(_) => {

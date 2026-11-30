@@ -234,7 +234,14 @@ impl SessionLoop {
         };
         let text = answers
             .iter()
-            .map(|(question, answer)| format!("{question}: {answer}"))
+            .map(|(question, items)| {
+                let rendered = if items.len() == 1 {
+                    items[0].clone()
+                } else {
+                    serde_json::to_string(items).unwrap_or_else(|_| items.join(", "))
+                };
+                format!("{question}: {rendered}")
+            })
             .collect::<Vec<_>>()
             .join("\n");
         crate::session_interaction::complete_interaction(
@@ -244,9 +251,9 @@ impl SessionLoop {
             Some(InteractionResolution::Answered {
                 answers: answers
                     .iter()
-                    .map(|(question_id, answer)| qaqh_ringing_v3::AskAnswer {
+                    .map(|(question_id, items)| qaqh_ringing_v3::AskAnswer {
                         question_id: question_id.clone(),
-                        answer: answer.clone(),
+                        answers: items.clone(),
                     })
                     .collect(),
             }),

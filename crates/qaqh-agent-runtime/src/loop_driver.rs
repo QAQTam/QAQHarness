@@ -98,6 +98,7 @@ pub(crate) async fn run_driver(
         };
         match msg {
             DriverMsg::Effects(effects) => execute_effects(&loop_, effects).await,
+            DriverMsg::Shutdown => break,
         }
     }
 }

@@ -1,6 +1,6 @@
 # V4.12–V4.15 反腐清场、机构改革、树干锁死与硬标准测试执行蓝图（27.0.0 准入定版）
 
-> **状态**：`已定稿（未实施；v4.12 ADR-0054 与 P6-0..P6-4 切片规格已于 2026-11-30 定稿落档，v4.13–v4.15 切片规格随前置版本收官补齐）` · 2026-11-29（2026-11-30 落档 v4.12 ADR-0054 与刚性切片规格） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)、[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)
+> **状态**：`v4.12 已实施并合入 main（4.12.0）；v4.13–v4.15 待实施（其切片规格随前置版本收官补齐）` · 2026-11-29（2026-11-30 落档 v4.12 ADR-0054、切片规格及 v4.12 封板台账） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)、[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)
 >
 > **所有者拍板锁定**：
 > 1. **不 fork Codex**，坚定延续 QAQHarness 自有护城河（RingingV3 纯血二进制多路流 + `qaqh-gpui` + 四端点平等网关 + `sbx-win` + Per-Root Actor + SQLite 单权威）；
@@ -90,7 +90,7 @@
 ## 四、`v4.12`（第一刀）：斩断同步跳床与 V2 幽灵中转
 
 > **版本目标**：消灭**老虎 1**（`async → spawn_blocking → block_on_host` 三明治跳床）与**老虎 2**（`qaqh-ringing` + `service_methods` + `service/handlers` V2 幽灵分发层），同步清扫 6 个僵尸 crate 与 `docs/api-surface/` 化石。
-> **架构 ADR**：[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)（已采纳 · 未实施）
+> **架构 ADR**：[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)（已采纳并实施 · `4.12.0` 已合入 `main`）
 
 ### `v4.12` 刚性切片规格（2026-11-30 定稿，接力施工与审阅以此为准）
 

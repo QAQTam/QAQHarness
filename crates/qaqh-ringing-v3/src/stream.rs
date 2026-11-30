@@ -257,6 +257,8 @@ pub struct AskQuestionView {
     pub options: Vec<String>,
     /// 是否允许自由文本输入。
     pub allow_free_text: bool,
+    /// 是否允许多选。
+    pub multiple: bool,
 }
 
 /// Ask 单个回答。
@@ -264,8 +266,8 @@ pub struct AskQuestionView {
 pub struct AskAnswer {
     /// 对应问题 id。
     pub question_id: String,
-    /// 用户选择的标签或输入的文本。
-    pub answer: String,
+    /// 用户选择的标签列表或输入的文本（单选为单元素，多选为多元素）。
+    pub answers: Vec<String>,
 }
 
 /// 交互按钮视觉权重。

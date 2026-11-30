@@ -3,7 +3,7 @@
 //! 职责边界:
 //! - `dispatch_tool`:precheck → 权限/ask 交互 → port 派发(生命周期事件由
 //!   port 自身结算,这里只取回传文本);
-//! - 控制面工具(ask/handoff/session_title)不走 port、不经权限审批,自收尾;
+//! - 控制面工具(ask/handoff/set_title)不走 port、不经权限审批,自收尾;
 //! - 结算助手(settle_*):`ToolSettlement` 的 loop 侧生产点——失败卡经
 //!   [`crate::tool_job::v3_failure`] 统一脱敏,成功回执携带强类型
 //!   `ControlAck` 视图;真实工具调用的 view/failure 来自
@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use crate::session_loop::{LoopError, SessionLoop};
 use crate::tool_job::{ToolAdmission, ToolApprovalGrant, ToolFailure, ToolRequest};
 
-/// 控制面工具豁免 hooks(ADR-0038):ask/handoff/session_title 不走 port
+/// 控制面工具豁免 hooks(ADR-0038):ask/handoff/set_title 不走 port
 /// 派发,同样不进 PreToolUse/PostToolUse 门。
 pub(crate) fn is_control_plane_tool(tool_name: &str) -> bool {
     tool_name == "ask"
@@ -129,7 +129,7 @@ impl SessionLoop {
                 .await
                 .map(|(ok, text)| (ok, text, Vec::new()));
         }
-        // session_title 同为控制面工具:直落 owner 唯一写口,命名后回合照常继续。
+        // set_title 同为控制面工具:直落 owner 唯一写口,命名后回合照常继续。
         if tool_name == crate::session_title::TOOL_NAME {
             return self
                 .run_session_title(call_id, input)
@@ -540,7 +540,7 @@ impl SessionLoop {
                     call_id,
                     crate::session_title::TOOL_NAME,
                     args_json,
-                    "session_title_invalid_args",
+                    "set_title_invalid_args",
                     &error,
                 );
                 return Ok((false, error));
@@ -556,7 +556,7 @@ impl SessionLoop {
                 call_id,
                 crate::session_title::TOOL_NAME,
                 args_json,
-                "session_title_user_named",
+                "set_title_user_named",
                 &message,
             );
             return Ok((false, message));
@@ -584,7 +584,7 @@ impl SessionLoop {
                     call_id,
                     crate::session_title::TOOL_NAME,
                     args_json,
-                    "session_title_write_failed",
+                    "set_title_write_failed",
                     &message,
                 );
                 Ok((false, message))

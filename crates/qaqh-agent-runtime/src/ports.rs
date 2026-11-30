@@ -101,7 +101,7 @@ pub struct PermissionAnswer {
 
 /// ask 交互的应答载荷。
 pub enum AskReply {
-    Answers(Vec<(String, String)>),
+    Answers(Vec<(String, Vec<String>)>),
     Dismissed,
 }
 
@@ -204,10 +204,12 @@ pub trait SessionSink: Send + Sync {
     fn emit_activity(&self, state: qaqh_core_vocab::ActivityState, turn_id: Option<&TurnId>);
 }
 
-/// 驱动器消息：同步控制面预扣的效果。
+/// 驱动器消息：同步控制面预扣的效果或关停信号。
 pub(crate) enum DriverMsg {
     /// 控制面已步进状态机，效果待执行。
     Effects(Vec<crate::loop_sm::LoopEffect>),
+    /// 会话关停：驱动任务退出循环以解除 `shutdown()` 等待。
+    Shutdown,
 }
 
 // ── 回合循环公共类型(session_loop 门面路径经 re-export 保持兼容) ───────────
