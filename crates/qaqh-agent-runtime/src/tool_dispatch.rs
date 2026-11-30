@@ -461,6 +461,12 @@ impl SessionLoop {
             crate::handoff::now_ms(),
         );
 
+        self.emit_successor(crate::handoff::SuccessorMetadata {
+            session_id: self.session_id().to_string(),
+            turn_id: turn.as_str().to_string(),
+            doc_path: path.display().to_string(),
+            files: files.iter().map(|note| note.path.clone()).collect(),
+        });
         self.engine.seal_closed();
         settle_finished_text(self, call_id, crate::handoff::TOOL_NAME, &text);
         Ok((true, text))

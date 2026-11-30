@@ -2668,6 +2668,62 @@ mod handoff_tests {
             "工具展示帧插在 answer 的两帧 AnswerDelta 之间 → 前端呈现『半句 → 工具卡片 → 事后补全』"
         );
     }
+
+    #[tokio::test]
+    async fn successor_hook_fires_once_per_sealed_handoff() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let doc = "交接文档正文";
+        let body = tool_call_body(
+            handoff::TOOL_NAME,
+            &serde_json::json!({"handoff_doc": doc, "work_summary": "后继摘要"}),
+            "call-handoff-hook",
+            &cache_usage(),
+        );
+        let _env_guard = QAQH_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("QAQH_DATA_DIR");
+        unsafe { std::env::set_var("QAQH_DATA_DIR", dir.path().join("root")) };
+
+        let h = harness(
+            dir.path(),
+            vec![(200, body)],
+            vec![handoff::tool_def()],
+            10_000,
+            0.5,
+        )
+        .await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        h.loop_.set_successor_hook(Arc::new(move |metadata| {
+            sink.lock().unwrap().push(metadata);
+        }));
+
+        h.loop_
+            .send_input(SessionTurnInput {
+                text: "触发交接".to_string(),
+                message_id: Some("in-handoff-hook".to_string()),
+                ..Default::default()
+            })
+            .expect("send input");
+
+        let _ = wait_until(&h.owners, idle_with_turns).await;
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1, "封箱必须且只能触发一次后继钩子: {recorded:?}");
+        assert_eq!(recorded[0].session_id, "SES-HANDOFF");
+        assert!(recorded[0].doc_path.ends_with(".md"), "{:?}", recorded[0].doc_path);
+        assert!(
+            recorded[0].files.is_empty(),
+            "临时目录非 git 仓，文件清单应为空: {:?}",
+            recorded[0].files
+        );
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("QAQH_DATA_DIR", value) },
+            None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
+        }
+    }
 }
 
 #[tokio::test]

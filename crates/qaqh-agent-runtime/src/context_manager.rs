@@ -9,6 +9,20 @@ use crate::provider_job::ProviderRequestSpec;
 
 pub(crate) const WIDGET_STATE_NAME: &str = "qaqh_widget_state";
 
+pub(crate) const MISSING_HANDOFF_CODE: &str = handoff::ERR_MISSING_DOC;
+
+pub(crate) fn pressure_threshold_pct(auto_compact_threshold: f64) -> Option<u16> {
+    handoff::threshold_pct(auto_compact_threshold)
+}
+
+pub(crate) fn pressure_reminder(folded: usize, usage: qaqh_types::ContextUsage, threshold_pct: u16) -> String {
+    handoff::forced_reminder(folded, usage, threshold_pct)
+}
+
+pub(crate) fn is_context_overflow(text: &str) -> bool {
+    handoff::is_context_overflow(text)
+}
+
 pub(crate) fn widget_state_text(payload: &str) -> String {
     format!("<widget-state>\n{payload}\n</widget-state>")
 }

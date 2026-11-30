@@ -1,7 +1,18 @@
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use qaqh_types::{ContextUsage, ProviderUsage, ToolDef, ToolFunction};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuccessorMetadata {
+    pub session_id: String,
+    pub turn_id: String,
+    pub doc_path: String,
+    pub files: Vec<String>,
+}
+
+pub type SuccessorHook = Arc<dyn Fn(SuccessorMetadata) + Send + Sync>;
 
 pub const TOOL_NAME: &str = "handoff";
 
