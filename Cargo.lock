@@ -3253,7 +3253,6 @@ dependencies = [
  "hex",
  "log",
  "qaqh-types",
- "qaqh-workspace",
  "regex",
  "reqwest",
  "serde",
@@ -3293,15 +3292,14 @@ dependencies = [
  "qaqh-engine",
  "qaqh-gitx",
  "qaqh-mcp",
- "qaqh-process-tools",
  "qaqh-ringing-v3",
  "qaqh-sandbox",
  "qaqh-session",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tools",
  "qaqh-types",
  "qaqh-v3-transport",
- "qaqh-workspace",
  "rand",
  "rusqlite",
  "serde",
@@ -3331,16 +3329,14 @@ dependencies = [
  "qaqh-gate",
  "qaqh-gitx",
  "qaqh-mcp",
- "qaqh-process-tools",
- "qaqh-pty",
  "qaqh-ringing-v3",
  "qaqh-sandbox",
  "qaqh-session",
  "qaqh-skills",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tools",
  "qaqh-types",
- "qaqh-workspace",
  "rmcp",
  "schemars 1.2.3",
  "serde",
@@ -3352,32 +3348,6 @@ dependencies = [
  "tokio",
  "ulid",
  "windows",
-]
-
-[[package]]
-name = "qaqh-file-tools"
-version = "4.13.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "git2",
- "globset",
- "grep-regex",
- "grep-searcher",
- "hex",
- "ignore",
- "image",
- "log",
- "qaqh-permission",
- "qaqh-tool-core",
- "qaqh-types",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -3403,7 +3373,7 @@ dependencies = [
  "log",
  "qaqh-core-vocab",
  "qaqh-tool-core",
- "qaqh-workspace",
+ "qaqh-tools",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3434,54 +3404,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-permission"
-version = "4.13.0"
-dependencies = [
- "log",
- "path-clean",
- "qaqh-sandbox",
- "qaqh-skills",
- "qaqh-types",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "qaqh-process-tools"
-version = "4.13.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "libc",
- "log",
- "qaqh-core-vocab",
- "qaqh-file-tools",
- "qaqh-permission",
- "qaqh-pty",
- "qaqh-sandbox",
- "qaqh-tool-core",
- "qaqh-types",
- "regex",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "ulid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "qaqh-pty"
-version = "4.13.0"
-dependencies = [
- "anyhow",
- "libc",
- "portable-pty",
- "tempfile",
-]
-
-[[package]]
 name = "qaqh-ringing-v3"
 version = "4.13.0"
 dependencies = [
@@ -3502,7 +3424,6 @@ dependencies = [
  "landlock",
  "libc",
  "log",
- "qaqh-pty",
  "qaqh-types",
  "seccompiler",
  "serde",
@@ -3550,8 +3471,8 @@ dependencies = [
  "log",
  "qaqh-core-vocab",
  "qaqh-tool-core",
+ "qaqh-tools",
  "qaqh-types",
- "qaqh-workspace",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3567,7 +3488,6 @@ dependencies = [
  "log",
  "postcard",
  "qaqh-core-vocab",
- "qaqh-permission",
  "qaqh-types",
  "schemars 1.2.3",
  "serde",
@@ -3575,6 +3495,45 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "qaqh-tools"
+version = "4.13.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "git2",
+ "globset",
+ "grep-regex",
+ "grep-searcher",
+ "hex",
+ "html2text",
+ "ignore",
+ "image",
+ "libc",
+ "log",
+ "path-clean",
+ "portable-pty",
+ "qaqh-auth",
+ "qaqh-config",
+ "qaqh-core-vocab",
+ "qaqh-sandbox",
+ "qaqh-skills",
+ "qaqh-tool-core",
+ "qaqh-types",
+ "regex",
+ "reqwest",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tempfile",
+ "tokio",
+ "ulid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3607,38 +3566,6 @@ dependencies = [
  "tokio-util",
  "windows-sys 0.61.2",
  "yamux",
-]
-
-[[package]]
-name = "qaqh-workspace"
-version = "4.13.0"
-dependencies = [
- "anyhow",
- "chrono",
- "hex",
- "html2text",
- "image",
- "libc",
- "log",
- "qaqh-auth",
- "qaqh-core-vocab",
- "qaqh-file-tools",
- "qaqh-permission",
- "qaqh-process-tools",
- "qaqh-sandbox",
- "qaqh-skills",
- "qaqh-tool-core",
- "qaqh-types",
- "regex",
- "reqwest",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "winresource",
 ]
 
 [[package]]

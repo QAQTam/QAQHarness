@@ -1,5 +1,5 @@
 
-use qaqh_workspace::registration::build_tool_manager;
+use qaqh_tools::workspace::registration::build_tool_manager;
 
 struct NullSubagentHost;
 impl qaqh_subagent::SubagentHost for NullSubagentHost {
@@ -118,8 +118,8 @@ fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
     extras.push(qaqh_tool_core::v2::ErasedAsyncTool::erase(
         qaqh_mcp::McpCallTool::new(transport, qaqh_mcp::default_blob_store()),
     ));
-    let surface = qaqh_workspace::registration::build_session_tool_surface(
-        std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+    let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+        std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
         extras,
     );
     {
@@ -135,7 +135,7 @@ fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
 fn full_surface_schemas_are_object_shaped_without_composition_keys() {
     let make_defs = || {
         let manager = build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         manager
             .lock()
@@ -185,7 +185,7 @@ fn full_surface_schemas_are_object_shaped_without_composition_keys() {
 fn base_registry_omits_subagent_and_collaboration_tools() {
 
     let manager = build_tool_manager(std::sync::Arc::new(
-        qaqh_workspace::todo::MemoryTodoHost::default(),
+        qaqh_tools::workspace::todo::MemoryTodoHost::default(),
     ));
     let manager = manager
         .lock()

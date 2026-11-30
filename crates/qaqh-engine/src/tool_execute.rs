@@ -12,7 +12,7 @@ impl WorkspaceToolPort {
     pub async fn execute(
         &self,
         request: &ToolRequest,
-        cancel: qaqh_workspace::tool_api::CancellationToken,
+        cancel: qaqh_tools::workspace::tool_api::CancellationToken,
     ) -> Result<ToolExecOutput, ToolFailure> {
         let args_json = String::from_utf8(request.args.clone()).ok();
         if cancel.is_cancelled() {
@@ -38,13 +38,13 @@ impl WorkspaceToolPort {
         };
 
         let mut user_approved_challenge = false;
-        let authorized = match qaqh_workspace::admit_with_context(
+        let authorized = match qaqh_tools::workspace::admit_with_context(
             invocation,
             &context,
             &policy.trusted_dirs,
         ) {
-            qaqh_workspace::Admission::Authorized(call) => call,
-            qaqh_workspace::Admission::Denied(reason) => {
+            qaqh_tools::workspace::Admission::Authorized(call) => call,
+            qaqh_tools::workspace::Admission::Denied(reason) => {
                 self.lifecycle.settled(
                     &request.call_id,
                     &request.tool_name,
@@ -53,7 +53,7 @@ impl WorkspaceToolPort {
                 );
                 return Err(ToolFailure::Denied(reason));
             }
-            qaqh_workspace::Admission::ApprovalRequired(challenge) => {
+            qaqh_tools::workspace::Admission::ApprovalRequired(challenge) => {
                 let single_grant = self
                     .approvals
                     .lock()
@@ -61,8 +61,8 @@ impl WorkspaceToolPort {
                     .remove(&request.execution_id);
                 if let Some(grant) = single_grant {
                     let normalized_ws =
-                        qaqh_workspace::resolve_target_path(policy.workspace_root.clone());
-                    let grant_ws = qaqh_workspace::resolve_target_path(grant.workspace_root);
+                        qaqh_tools::workspace::resolve_target_path(policy.workspace_root.clone());
+                    let grant_ws = qaqh_tools::workspace::resolve_target_path(grant.workspace_root);
                     if grant.call_id != request.call_id
                         || grant.execution_id != request.execution_id
                         || grant.args_hash != args_hash
@@ -129,10 +129,10 @@ impl WorkspaceToolPort {
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
             if escalated {
-                context.sandbox_spec = qaqh_workspace::tool_api::SandboxSpec::disabled();
+                context.sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::disabled();
             } else {
                 context.sandbox_spec.network =
-                    qaqh_workspace::tool_api::SandboxSpec::disabled().network;
+                    qaqh_tools::workspace::tool_api::SandboxSpec::disabled().network;
             }
         }
         context.cancellation = cancel;
@@ -142,7 +142,7 @@ impl WorkspaceToolPort {
             .started(&request.call_id, &request.tool_name, args_json.clone());
 
         let causal = self.causal_seed_for_turn(&request.turn_id);
-        let exec_result = match qaqh_workspace::execution::dispatch_authorized_v2_with_causal(
+        let exec_result = match qaqh_tools::workspace::execution::dispatch_authorized_v2_with_causal(
             authorized,
             context,
             &self.manager,

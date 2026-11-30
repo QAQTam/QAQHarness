@@ -276,8 +276,8 @@ mod tests {
 
     fn spec_with_collaboration_tools() -> ProviderRequestSpec {
 
-        let surface = qaqh_workspace::registration::build_session_tool_surface(
-            std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+        let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+            std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             qaqh_subagent::v2::collaboration_v2_tools(std::sync::Arc::new(StubTaskHost)),
         );
         let manager = surface.manager;
@@ -370,8 +370,8 @@ mod tests {
             "[Apply patch] must not appear when apply_patch is absent"
         );
 
-        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let mut with_tools = bare;
         with_tools.tools = Some(

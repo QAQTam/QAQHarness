@@ -272,7 +272,7 @@ mod tests {
             dsaccount: OnceLock::new(),
         };
         let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
-        let trusted_folders = Arc::new(qaqh_workspace::TrustedFolderStore::load_default());
+        let trusted_folders = Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default());
         let directory = Arc::new(crate::actors::RootDirectory::new(
             owners,
             Arc::new(crate::ExecSessionManager::new()),

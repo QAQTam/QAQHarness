@@ -29,7 +29,7 @@ tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("test rt")
-        .block_on(port.execute(&req, qaqh_workspace::tool_api::CancellationToken::new()))
+        .block_on(port.execute(&req, qaqh_tools::workspace::tool_api::CancellationToken::new()))
         .unwrap_or_else(|err| panic!("{tool_name} ({call_id}) failed: {err:?}"))
         .text
 }
@@ -44,8 +44,8 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
         std::env::set_var("QAQH_DATA_DIR", &data_dir);
     }
 
-    let todo_host: Arc<dyn qaqh_workspace::todo::TodoHost> =
-        Arc::new(qaqh_workspace::todo::MemoryTodoHost::default());
+    let todo_host: Arc<dyn qaqh_tools::workspace::todo::TodoHost> =
+        Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default());
 
     let owners = Arc::new(
         OwnerDirectory::open(data_dir.join("qaqh.db")).expect("open OwnerDirectory"),
@@ -88,7 +88,7 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
                 let owner = owners.get_or_create(&session_id);
                 let port = WorkspaceToolPort::new(
                     &session_id,
-                    qaqh_workspace::registration::build_tool_manager(todo_host.clone()),
+                    qaqh_tools::workspace::registration::build_tool_manager(todo_host.clone()),
                     ToolPolicySnapshot::workspace_write(&ws),
                     owner.lifecycle(),
                     exec_sessions,
@@ -182,7 +182,7 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
                     format!("patch-{idx}-gamma\nkeep-line\n")
                 );
                 let todo_store =
-                    qaqh_workspace::todo::load_todo_for(&*todo_host, &session_id).unwrap();
+                    qaqh_tools::workspace::todo::load_todo_for(&*todo_host, &session_id).unwrap();
                 assert_eq!(todo_store.items.len(), 1);
                 assert_eq!(todo_store.items[0].title, format!("task-{idx}"));
             }));

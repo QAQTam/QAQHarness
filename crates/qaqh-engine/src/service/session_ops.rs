@@ -11,7 +11,7 @@ use super::QaqhService;
 impl QaqhService {
 
     pub fn list_todos(&self, session_id: &str) -> QaqhResult<TodoListSnapshot> {
-        let snapshot = qaqh_workspace::todo::todo_list_snapshot_value(self, session_id, None)
+        let snapshot = qaqh_tools::workspace::todo::todo_list_snapshot_value(self, session_id, None)
             .map_err(|error| QaqhError::message(error))?;
         serde_json::from_value(snapshot).map_err(|error| {
             QaqhError::message(format!(

@@ -1,0 +1,275 @@
+#[cfg(test)]
+#[allow(clippy::module_inception)]
+mod schema_spot_check {
+    use crate::workspace::registration::build_tool_manager;
+
+    fn mem_todo() -> std::sync::Arc<dyn crate::workspace::todo::TodoHost> {
+        std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default())
+    }
+
+    fn defs() -> Vec<qaqh_types::ToolDef> {
+        let manager = build_tool_manager(mem_todo());
+        let guard = manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.all_defs()
+    }
+
+    #[test]
+    fn all_defs_are_object_shaped_without_composition_keys() {
+        let defs = defs();
+        assert!(
+            defs.len() >= 20,
+            "builtin surface unexpectedly small: {}",
+            defs.len()
+        );
+        for def in &defs {
+            let name = def.function.name.as_str();
+            let schema = &def.function.parameters;
+            assert!(
+                schema.is_object(),
+                "{name}: input_schema must be a JSON object"
+            );
+            assert_eq!(schema["type"], "object", "{name}: input_schema type");
+            let serialized = schema.to_string();
+            for key in ["oneOf", "anyOf", "allOf", "$ref", "$defs"] {
+                assert!(
+                    !serialized.contains(key),
+                    "{name}: composition key {key} leaked into generated schema"
+                );
+            }
+            assert!(
+                schema.get("$schema").is_none(),
+                "{name}: wire-tax $schema must be absent"
+            );
+        }
+    }
+
+    #[test]
+    fn no_union_type_array_reaches_the_wire() {
+        fn walk(value: &serde_json::Value, path: &str, hits: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, inner) in map {
+                        if key == "type" && inner.is_array() {
+                            hits.push(format!("{path}.{key}={inner}"));
+                        } else {
+                            walk(inner, &format!("{path}.{key}"), hits);
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for (index, inner) in items.iter().enumerate() {
+                        walk(inner, &format!("{path}[{index}]"), hits);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let defs = defs();
+        let mut hits = Vec::new();
+        for def in &defs {
+            walk(&def.function.parameters, &def.function.name, &mut hits);
+        }
+        assert!(
+            hits.is_empty(),
+            "union type arrays leaked into wire schema: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn closed_args_generate_additional_properties_false() {
+        let defs = defs();
+        let by_name = |n: &str| defs.iter().find(|d| d.function.name == n).unwrap();
+        for name in ["edit", "skill_list", "todo_write"] {
+            assert_eq!(
+                by_name(name).function.parameters["additionalProperties"],
+                serde_json::json!(false),
+                "{name} must reject unknown fields"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_descriptions_are_effective() {
+        let defs = defs();
+        let by_name = |n: &str| defs.iter().find(|d| d.function.name == n).unwrap();
+        let params = |n: &str| &by_name(n).function.parameters["properties"];
+        let required_of = |n: &str| -> Vec<String> {
+            by_name(n).function.parameters["required"]
+                .as_array()
+                .map(|values| {
+                    values
+                        .iter()
+                        .map(|v| v.as_str().unwrap_or_default().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let read_desc = by_name("read").function.description.as_str();
+        assert!(
+            read_desc.contains("requests"),
+            "read description must point at the requests field: {read_desc}"
+        );
+        for field in ["requests"] {
+            let f = &params("read")[field];
+            assert!(
+                f["description"].as_str().is_some_and(|d| !d.is_empty()),
+                "read.{field} missing description"
+            );
+        }
+        assert!(
+            params("read")["requests"]["items"]["properties"]["if_hash"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("NOT_MODIFIED"),
+            "read requests[].if_hash description must explain NOT_MODIFIED"
+        );
+
+        assert!(
+            !required_of("web_fetch").contains(&"url".to_string()),
+            "web_fetch.url is serde(default); required set comes from the type"
+        );
+        assert!(
+            params("web_fetch")["url"]["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty()),
+            "web_fetch.url missing description"
+        );
+
+        assert_eq!(
+            required_of("edit"),
+            vec![
+                "file_path".to_string(),
+                "old_string".to_string(),
+                "new_string".to_string()
+            ]
+        );
+        let edit_params = &by_name("edit").function.parameters;
+        for legacy in [
+            "hunks",
+            "kind",
+            "context_before",
+            "context_after",
+            "hint_line",
+            "expected_hash",
+            "dry_run",
+        ] {
+            assert!(
+                !edit_params.to_string().contains(legacy),
+                "edit schema still carries legacy field {legacy}"
+            );
+        }
+
+        let edit_props = edit_params["properties"]
+            .as_object()
+            .expect("edit properties");
+        assert_eq!(edit_props.len(), 4, "edit schema: {edit_params}");
+        for canonical in ["file_path", "old_string", "new_string", "replace_all"] {
+            assert!(
+                edit_props.contains_key(canonical),
+                "edit schema missing canonical field {canonical}: {edit_params}"
+            );
+        }
+
+        let write_desc = by_name("write").function.description.as_str();
+        assert!(
+            write_desc.contains("use edit for targeted changes"),
+            "write missing edit guidance: {write_desc}"
+        );
+
+        let tw = params("todo_write");
+        assert!(
+            tw["list"].is_object() && tw["list"]["type"] == "string",
+            "todo_write.list (string) missing: {tw}"
+        );
+        let tu = params("todo_update");
+        assert!(
+            tu["title"].is_object() && tu["status"].is_object(),
+            "todo_update title/status missing: {tu}"
+        );
+
+        let _ = by_name("skill_list");
+        assert!(
+            defs.iter()
+                .all(|d| !matches!(d.function.name.as_str(), "skills" | "skill_validate")),
+            "aggregate skills/validate must stay retired"
+        );
+    }
+}
+
+#[cfg(test)]
+mod capability_semantics_cross_check {
+    use qaqh_types::policy::ToolCategory;
+    use qaqh_tool_core::tool_api::Concurrency;
+
+    use crate::workspace::registration::build_tool_manager;
+
+    fn mem_todo() -> std::sync::Arc<dyn crate::workspace::todo::TodoHost> {
+        std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default())
+    }
+
+    fn surface() -> Vec<qaqh_tool_core::tool_api::ToolDescriptor> {
+        let manager = build_tool_manager(mem_todo());
+        let guard = manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .builtins
+            .values()
+            .map(|tool| tool.descriptor.clone())
+            .collect()
+    }
+
+    #[test]
+    fn parallel_tools_are_pure_reads() {
+        for descriptor in surface() {
+            if descriptor.capabilities.concurrency == Concurrency::Parallel {
+                assert!(
+                    matches!(
+                        descriptor.category,
+                        ToolCategory::Read | ToolCategory::Net
+                    ),
+                    "{} 声明 Parallel 但 category={:?}（只读才可并行）",
+                    descriptor.name,
+                    descriptor.category
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn exclusive_tools_are_execution_sessions() {
+        let exclusive: Vec<String> = surface()
+            .into_iter()
+            .filter(|descriptor| {
+                descriptor.capabilities.concurrency == Concurrency::Exclusive
+            })
+            .map(|descriptor| descriptor.name.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            exclusive,
+            vec!["exec_command".to_string(), "write_stdin".to_string()],
+            "独占档变更必须显式审查（spec §3.4）"
+        );
+    }
+
+    #[test]
+    fn idempotent_tools_are_pure_reads() {
+        for descriptor in surface() {
+            if descriptor.capabilities.idempotent {
+                assert!(
+                    matches!(
+                        descriptor.category,
+                        ToolCategory::Read | ToolCategory::Net
+                    ),
+                    "{} 声明幂等但 category={:?}（重放安全仅限纯读取）",
+                    descriptor.name,
+                    descriptor.category
+                );
+            }
+        }
+    }
+}

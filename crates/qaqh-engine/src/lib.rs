@@ -60,7 +60,7 @@ pub(crate) mod turn_suspend;
 
 pub use error::{QaqhError, QaqhResult};
 pub use progress::{AttemptBlocks, ProgressSink, ProgressStream};
-pub use qaqh_process_tools::exec_session::{
+pub use qaqh_tools::process::exec_session::{
     ExecSessionManager, StopResult as ExecSessionStopResult,
 };
 pub use registry::{AgentRegistry, cache_system_path, detect_os_info, detect_shell};

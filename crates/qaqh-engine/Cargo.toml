@@ -13,16 +13,14 @@ qaqh-core-vocab = { path = "../qaqh-core-vocab" }
 qaqh-gate = { path = "../qaqh-gate" }
 qaqh-gitx = { path = "../qaqh-gitx" }
 qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-process-tools = { path = "../qaqh-process-tools" }
-qaqh-pty = { path = "../qaqh-pty" }
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 qaqh-sandbox = { path = "../qaqh-sandbox" }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-subagent = { path = "../qaqh-subagent" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-tools = { path = "../qaqh-tools" }
 qaqh-types = { path = "../qaqh-types" }
-qaqh-workspace = { path = "../qaqh-workspace" }
 chrono = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 log = "0.4"
@@ -49,7 +47,7 @@ qaqh-subagent = { path = "../qaqh-subagent" }
 rmcp = { workspace = true, features = ["transport-io", "server"] }
 tempfile = "3"
 tiny_http = "0.12"
-qaqh-workspace = { path = "../qaqh-workspace", features = ["test-harness"] }
+qaqh-tools = { path = "../qaqh-tools", features = ["test-harness"] }
 
 [lints]
 workspace = true

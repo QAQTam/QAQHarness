@@ -396,7 +396,7 @@ impl SessionLoop {
 
         crate::handoff::ensure_declared(&mut spec.tools);
 
-        if policy.sandbox == qaqh_workspace::tool_api::SandboxMode::Main {
+        if policy.sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
             let (title, source) = self.owner.title_state();
             if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
                 crate::session_title::ensure_declared(&mut spec.tools);

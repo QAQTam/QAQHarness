@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use qaqh_session::db::todos::{self, TodoRow, TodoStateRow};
 use qaqh_session::db::DbError;
-use qaqh_workspace::todo::{TodoHost, TodoItem, TodoMode, TodoStatus, TodoStore};
+use qaqh_tools::workspace::todo::{TodoHost, TodoItem, TodoMode, TodoStatus, TodoStore};
 
 use crate::service::QaqhService;
 

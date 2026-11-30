@@ -153,13 +153,13 @@ fn apply_openrouter_responses_facts(
 pub fn tool_policy(
     workspace_root: impl Into<PathBuf>,
     permission_level: u8,
-    sandbox: qaqh_workspace::tool_api::SandboxMode,
+    sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     trusted_dirs: HashSet<PathBuf>,
     os_sandbox_enabled: bool,
 ) -> ToolPolicySnapshot {
     let workspace_root = workspace_root.into();
-    let permission_level = qaqh_workspace::PermissionLevel::from_u8(permission_level);
-    let sandbox_spec = qaqh_workspace::tool_api::SandboxSpec::for_permission(
+    let permission_level = qaqh_tools::workspace::PermissionLevel::from_u8(permission_level);
+    let sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission(
         workspace_root.clone(),
         permission_level,
         os_sandbox_enabled,
@@ -174,12 +174,12 @@ pub fn tool_policy(
     }
 }
 
-pub fn tool_defs(manager: &qaqh_workspace::ToolManager) -> Vec<qaqh_types::ToolDef> {
+pub fn tool_defs(manager: &qaqh_tools::workspace::ToolManager) -> Vec<qaqh_types::ToolDef> {
     manager.filtered_defs()
 }
 
-pub fn subagent_sandbox() -> qaqh_workspace::tool_api::SandboxMode {
-    qaqh_workspace::tool_api::SandboxMode::Subagent
+pub fn subagent_sandbox() -> qaqh_tools::workspace::tool_api::SandboxMode {
+    qaqh_tools::workspace::tool_api::SandboxMode::Subagent
 }
 
 pub fn workspace_root(cwd: Option<String>, fallback: &Path) -> PathBuf {
@@ -198,17 +198,17 @@ pub struct SpawnInput<'a> {
 
     pub global_allowed_tools: Option<Vec<String>>,
     pub permission_level: u8,
-    pub sandbox: qaqh_workspace::tool_api::SandboxMode,
+    pub sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     pub workspace_root: PathBuf,
-    pub exec_sessions: Arc<qaqh_process_tools::exec_session::ExecSessionManager>,
+    pub exec_sessions: Arc<qaqh_tools::process::exec_session::ExecSessionManager>,
 
-    pub todo_host: Arc<dyn qaqh_workspace::todo::TodoHost>,
+    pub todo_host: Arc<dyn qaqh_tools::workspace::todo::TodoHost>,
 
     pub workspace_resolver: Option<crate::session_loop::WorkspaceResolver>,
 
     pub extra_v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool>,
 
-    pub trusted_store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>,
+    pub trusted_store: Option<std::sync::Arc<qaqh_tools::workspace::TrustedFolderStore>>,
 }
 
 impl<'a> SpawnInput<'a> {
@@ -220,8 +220,8 @@ impl<'a> SpawnInput<'a> {
         custom_tools: &[String],
         workspace_root: PathBuf,
         owner: Arc<SessionOwner>,
-        exec_sessions: Arc<qaqh_process_tools::exec_session::ExecSessionManager>,
-        todo_host: Arc<dyn qaqh_workspace::todo::TodoHost>,
+        exec_sessions: Arc<qaqh_tools::process::exec_session::ExecSessionManager>,
+        todo_host: Arc<dyn qaqh_tools::workspace::todo::TodoHost>,
     ) -> Result<Self, String> {
         Ok(Self {
             session_id,
@@ -232,7 +232,7 @@ impl<'a> SpawnInput<'a> {
                 .tool_allowlist_enabled
                 .then(|| config.tool_allowlist.clone()),
             permission_level: config.permission_level,
-            sandbox: qaqh_workspace::tool_api::SandboxMode::Main,
+            sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
             workspace_root,
             exec_sessions,
             todo_host,
@@ -279,7 +279,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         trusted_store,
     } = input;
 
-    let surface = qaqh_workspace::registration::build_session_tool_surface(
+    let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
         todo_host,
         extra_v2_tools,
     );
@@ -299,7 +299,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
     };
     let mut provider = provider_spec(config, defs)?;
 
-    if sandbox == qaqh_workspace::tool_api::SandboxMode::Main {
+    if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
         let (title, source) = owner.title_state();
         if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
             crate::session_title::ensure_declared(&mut provider.tools);
@@ -455,8 +455,8 @@ mod tests {
                 &[],
                 PathBuf::from("/w"),
                 owner,
-                Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
-                Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+                Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+                Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             )
             .unwrap()
         };
@@ -477,8 +477,8 @@ mod tests {
                 &[],
                 PathBuf::from("/w"),
                 owner,
-                Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
-                Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+                Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+                Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             )
             .unwrap()
         };

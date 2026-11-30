@@ -6,7 +6,7 @@ use std::sync::{Arc, Barrier};
 use qaqh_engine::ExecSessionManager;
 use qaqh_engine::tool_job::{ToolPolicySnapshot, ToolRequest, WorkspaceToolPort};
 use qaqh_session::owner::OwnerDirectory;
-use qaqh_workspace::todo::{MemoryTodoHost, TodoHost};
+use qaqh_tools::workspace::todo::{MemoryTodoHost, TodoHost};
 
 fn call_todo_write(port: &WorkspaceToolPort, session_id: &str, text: &str) -> String {
     let req = ToolRequest {
@@ -21,7 +21,7 @@ tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("test rt")
-        .block_on(port.execute(&req, qaqh_workspace::tool_api::CancellationToken::new()))
+        .block_on(port.execute(&req, qaqh_tools::workspace::tool_api::CancellationToken::new()))
         .unwrap_or_else(|err| panic!("todo_write({session_id}) failed: {err:?}"))
         .text
 }
@@ -63,7 +63,7 @@ fn two_todo_hosts_never_cross_contaminate() {
                 let owner = owners.get_or_create(&session_id);
                 let port = WorkspaceToolPort::new(
                     &session_id,
-                    qaqh_workspace::registration::build_tool_manager(Arc::clone(&host)),
+                    qaqh_tools::workspace::registration::build_tool_manager(Arc::clone(&host)),
                     ToolPolicySnapshot::workspace_write(&ws),
                     owner.lifecycle(),
                     exec_sessions,
@@ -90,8 +90,8 @@ fn two_todo_hosts_never_cross_contaminate() {
         }
     });
 
-    let store_a = qaqh_workspace::todo::load_todo_for(&*host_a, "iso-A").expect("load A");
-    let store_b = qaqh_workspace::todo::load_todo_for(&*host_b, "iso-B").expect("load B");
+    let store_a = qaqh_tools::workspace::todo::load_todo_for(&*host_a, "iso-A").expect("load A");
+    let store_b = qaqh_tools::workspace::todo::load_todo_for(&*host_b, "iso-B").expect("load B");
     assert_eq!(store_a.items.len(), 6, "todo_write 全量覆写：A 只剩最后一轮的 6 行");
     assert!(
         store_a.items.iter().all(|item| item.title.starts_with("iso-A ")),

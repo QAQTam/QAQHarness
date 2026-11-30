@@ -60,7 +60,7 @@ pub fn cache_system_path() {
 }
 
 pub fn detect_shell() {
-    let shell = qaqh_workspace::bootstrap_exec_shell();
+    let shell = qaqh_tools::workspace::bootstrap_exec_shell();
     log::info!("[runtime] exec shell bootstrap: {shell}");
 }
 
@@ -243,7 +243,7 @@ pub struct AgentRegistry {
 
     pub(crate) exec_sessions: Arc<crate::ExecSessionManager>,
 
-    pub(crate) trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
+    pub(crate) trusted_folders: Arc<qaqh_tools::workspace::TrustedFolderStore>,
 
     pub(crate) directory:
         std::sync::OnceLock<std::sync::Arc<crate::actors::directory::RootDirectory>>,
@@ -281,7 +281,7 @@ impl AgentRegistry {
             String::new(),
             owners,
             Arc::new(crate::ExecSessionManager::new()),
-            Arc::new(qaqh_workspace::TrustedFolderStore::load_default()),
+            Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default()),
             None,
         )
     }
@@ -290,7 +290,7 @@ impl AgentRegistry {
         root: String,
         owners: Arc<qaqh_session::owner::OwnerDirectory>,
         exec_sessions: Arc<crate::ExecSessionManager>,
-        trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
+        trusted_folders: Arc<qaqh_tools::workspace::TrustedFolderStore>,
         tool_hosts: Option<std::sync::Arc<crate::tool_hosts::SessionToolHosts>>,
     ) -> Self {
         Self {

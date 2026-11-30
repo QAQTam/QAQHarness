@@ -1082,7 +1082,7 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     .expect("write skill");
 
     {
-        use qaqh_workspace::todo::{TodoHost, TodoItem, TodoStatus as StoredTodoStatus, TodoStore};
+        use qaqh_tools::workspace::todo::{TodoHost, TodoItem, TodoStatus as StoredTodoStatus, TodoStore};
         TodoHost::mutate_todo(
             &service,
             session_id,

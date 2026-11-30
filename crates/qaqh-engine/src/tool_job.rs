@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_process_tools::exec_session::ExecSessionManager;
+use qaqh_tools::process::exec_session::ExecSessionManager;
 use qaqh_ringing_v3::PermissionRequestView;
 use qaqh_session::owner::ToolLifecycle;
 use std::{
@@ -49,25 +49,25 @@ pub enum ToolFailure {
 #[derive(Clone, Debug)]
 pub struct ToolPolicySnapshot {
     pub workspace_root: PathBuf,
-    pub permission_level: qaqh_workspace::PermissionLevel,
-    pub sandbox: qaqh_workspace::tool_api::SandboxMode,
+    pub permission_level: qaqh_tools::workspace::PermissionLevel,
+    pub sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     pub trusted_dirs: HashSet<PathBuf>,
 
-    pub sandbox_spec: qaqh_workspace::tool_api::SandboxSpec,
+    pub sandbox_spec: qaqh_tools::workspace::tool_api::SandboxSpec,
 }
 
 impl ToolPolicySnapshot {
     pub fn workspace_write(workspace_root: impl Into<PathBuf>) -> Self {
         let workspace_root = workspace_root.into();
-        let sandbox_spec = qaqh_workspace::tool_api::SandboxSpec::for_permission(
+        let sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission(
             workspace_root.clone(),
-            qaqh_workspace::PermissionLevel::WorkspaceWrite,
+            qaqh_tools::workspace::PermissionLevel::WorkspaceWrite,
             true,
         );
         Self {
             workspace_root,
-            permission_level: qaqh_workspace::PermissionLevel::WorkspaceWrite,
-            sandbox: qaqh_workspace::tool_api::SandboxMode::Main,
+            permission_level: qaqh_tools::workspace::PermissionLevel::WorkspaceWrite,
+            sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
             trusted_dirs: HashSet::new(),
             sandbox_spec,
         }
@@ -101,7 +101,7 @@ pub struct SessionApprovalStore {
 
 pub struct WorkspaceToolPort {
     pub(crate) session_id: String,
-    pub(crate) manager: Arc<Mutex<qaqh_workspace::ToolManager>>,
+    pub(crate) manager: Arc<Mutex<qaqh_tools::workspace::ToolManager>>,
     pub(crate) policy: RwLock<ToolPolicySnapshot>,
     pub(crate) approvals: Mutex<HashMap<String, ToolApprovalGrant>>,
     pub(crate) session_approvals: Mutex<SessionApprovalStore>,
@@ -117,13 +117,13 @@ pub struct WorkspaceToolPort {
     pub(crate) surface_refusal: Mutex<Option<String>>,
 
     pub(crate) trusted_store:
-        std::sync::OnceLock<Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>>,
+        std::sync::OnceLock<Option<std::sync::Arc<qaqh_tools::workspace::TrustedFolderStore>>>,
 }
 
 impl WorkspaceToolPort {
     pub fn new(
         session_id: impl Into<String>,
-        manager: Arc<Mutex<qaqh_workspace::ToolManager>>,
+        manager: Arc<Mutex<qaqh_tools::workspace::ToolManager>>,
         policy: ToolPolicySnapshot,
         lifecycle: ToolLifecycle,
         exec_sessions: Arc<ExecSessionManager>,
@@ -144,7 +144,7 @@ impl WorkspaceToolPort {
         }
     }
 
-    pub fn set_trusted_store(&self, store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>) {
+    pub fn set_trusted_store(&self, store: Option<std::sync::Arc<qaqh_tools::workspace::TrustedFolderStore>>) {
         let _ = self.trusted_store.set(store);
     }
 
@@ -165,7 +165,7 @@ impl WorkspaceToolPort {
             return;
         }
         policy.workspace_root = root.clone();
-        policy.sandbox_spec = qaqh_workspace::tool_api::SandboxSpec::for_permission(
+        policy.sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission(
             root,
             policy.permission_level,
             policy.sandbox_spec.enabled,
@@ -190,7 +190,7 @@ impl WorkspaceToolPort {
             .manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        qaqh_workspace::project_tool_catalog(&manager, mode, capabilities)
+        qaqh_tools::workspace::project_tool_catalog(&manager, mode, capabilities)
     }
 
     pub fn workspace_root(&self) -> PathBuf {
@@ -201,7 +201,7 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    pub fn sandbox_mode(&self) -> qaqh_workspace::tool_api::SandboxMode {
+    pub fn sandbox_mode(&self) -> qaqh_tools::workspace::tool_api::SandboxMode {
         self.policy
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -209,7 +209,7 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    pub fn sandbox_spec(&self) -> qaqh_workspace::tool_api::SandboxSpec {
+    pub fn sandbox_spec(&self) -> qaqh_tools::workspace::tool_api::SandboxSpec {
         self.policy
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -261,7 +261,7 @@ impl WorkspaceToolPort {
         }
     }
 
-    pub(crate) fn is_session_approved(&self, challenge: &qaqh_workspace::PermissionChallenge) -> bool {
+    pub(crate) fn is_session_approved(&self, challenge: &qaqh_tools::workspace::PermissionChallenge) -> bool {
         let reason = challenge.reason();
         if reason.starts_with("Daemon self-configuration")
             || reason.starts_with("Writing a skill file")
@@ -273,7 +273,7 @@ impl WorkspaceToolPort {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match challenge.category() {
-            qaqh_workspace::ToolCategory::Exec => {
+            qaqh_tools::workspace::ToolCategory::Exec => {
                 let requests_escalation = challenge.tool_name() == "exec_command"
                     && challenge
                         .normalized_args()
@@ -286,9 +286,9 @@ impl WorkspaceToolPort {
                     store.allow_exec || store.allow_escalated_exec
                 }
             }
-            qaqh_workspace::ToolCategory::Net => store.allow_net,
-            qaqh_workspace::ToolCategory::Write => store.allow_write,
-            qaqh_workspace::ToolCategory::Read => false,
+            qaqh_tools::workspace::ToolCategory::Net => store.allow_net,
+            qaqh_tools::workspace::ToolCategory::Write => store.allow_write,
+            qaqh_tools::workspace::ToolCategory::Read => false,
         }
     }
 }
@@ -301,8 +301,8 @@ pub enum ToolAdmission {
 }
 
 pub(crate) struct PreparedCall {
-    pub(crate) context: qaqh_workspace::tool_api::ToolCallContext,
-    pub(crate) invocation: qaqh_workspace::ToolInvocation,
+    pub(crate) context: qaqh_tools::workspace::tool_api::ToolCallContext,
+    pub(crate) invocation: qaqh_tools::workspace::ToolInvocation,
     pub(crate) policy: ToolPolicySnapshot,
     pub(crate) args_hash: String,
 }
@@ -320,9 +320,9 @@ impl WorkspaceToolPort {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let descriptor = manager.lookup(tool_name)?;
         let risk = match descriptor.risk {
-            qaqh_workspace::ToolRisk::ReadOnly => "low",
-            qaqh_workspace::ToolRisk::Write => "medium",
-            qaqh_workspace::ToolRisk::Destructive | qaqh_workspace::ToolRisk::Administrative => {
+            qaqh_tools::workspace::ToolRisk::ReadOnly => "low",
+            qaqh_tools::workspace::ToolRisk::Write => "medium",
+            qaqh_tools::workspace::ToolRisk::Destructive | qaqh_tools::workspace::ToolRisk::Administrative => {
                 "high"
             }
         };
@@ -364,7 +364,7 @@ impl WorkspaceToolPort {
                 ToolFailure::NotStarted(format!("unknown tool: {}", request.tool_name))
             })?;
 
-        let cancellation = qaqh_workspace::tool_api::CancellationToken::new();
+        let cancellation = qaqh_tools::workspace::tool_api::CancellationToken::new();
         let exec_host = Arc::new(SessionExecHost {
             manager: Arc::clone(&self.exec_sessions),
             publisher: Arc::new(OwnerExecPublisher {
@@ -373,7 +373,7 @@ impl WorkspaceToolPort {
             origin_turn_id: request.turn_id.clone(),
             spill: Arc::clone(&self.spill),
         });
-        let context = qaqh_workspace::tool_api::ToolCallContext {
+        let context = qaqh_tools::workspace::tool_api::ToolCallContext {
             call_id: request.call_id.clone(),
             session_id: self.session_id.clone(),
             workspace_root: policy.workspace_root.clone(),
@@ -388,9 +388,9 @@ impl WorkspaceToolPort {
             exec_progress: None,
             exec_host: Some(exec_host),
             official_web: None,
-            source: qaqh_workspace::tool_api::ToolCallSource::Model,
+            source: qaqh_tools::workspace::tool_api::ToolCallSource::Model,
         };
-        let invocation = qaqh_workspace::ToolInvocation {
+        let invocation = qaqh_tools::workspace::ToolInvocation {
             session_id: self.session_id.clone(),
             call_id: request.call_id.clone(),
             tool_name: request.tool_name.clone(),
@@ -411,13 +411,13 @@ impl WorkspaceToolPort {
             Err(ToolFailure::Denied(reason)) => return ToolAdmission::Denied(reason),
             Err(error) => return ToolAdmission::Denied(format!("{error:?}")),
         };
-        match qaqh_workspace::admit_with_context(
+        match qaqh_tools::workspace::admit_with_context(
             prepared.invocation,
             &prepared.context,
             &prepared.policy.trusted_dirs,
         ) {
-            qaqh_workspace::Admission::Authorized(_) => ToolAdmission::Authorized,
-            qaqh_workspace::Admission::ApprovalRequired(challenge) => {
+            qaqh_tools::workspace::Admission::Authorized(_) => ToolAdmission::Authorized,
+            qaqh_tools::workspace::Admission::ApprovalRequired(challenge) => {
                 if self.is_session_approved(&challenge) {
                     return ToolAdmission::Authorized;
                 }
@@ -434,9 +434,9 @@ impl WorkspaceToolPort {
                         category: challenge.category().as_str().to_string(),
                         level: challenge.context().permission_level.to_u8(),
                         risk: match challenge.risk() {
-                            qaqh_workspace::PermissionRisk::Low => "low",
-                            qaqh_workspace::PermissionRisk::Medium => "medium",
-                            qaqh_workspace::PermissionRisk::High => "high",
+                            qaqh_tools::workspace::PermissionRisk::Low => "low",
+                            qaqh_tools::workspace::PermissionRisk::Medium => "medium",
+                            qaqh_tools::workspace::PermissionRisk::High => "high",
                         }
                         .to_string(),
                         consequence: challenge.consequence().to_string(),
@@ -444,7 +444,7 @@ impl WorkspaceToolPort {
                     },
                 }
             }
-            qaqh_workspace::Admission::Denied(reason) => ToolAdmission::Denied(reason),
+            qaqh_tools::workspace::Admission::Denied(reason) => ToolAdmission::Denied(reason),
         }
     }
 
@@ -495,12 +495,12 @@ mod swap_workspace_root_tests {
         let owner = owners.get_or_create("SES-SWAP");
         WorkspaceToolPort::new(
             "SES-SWAP",
-            qaqh_workspace::registration::build_tool_manager(Arc::new(
-                qaqh_workspace::todo::MemoryTodoHost::default(),
+            qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+                qaqh_tools::workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(root),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         )
     }
 
@@ -562,18 +562,18 @@ mod frozen_surface_tests {
                 .expect("open owners db"),
         );
         let owner = owners.get_or_create("SES-FREEZE");
-        let manager = qaqh_workspace::registration::build_tool_manager(Arc::new(
-            qaqh_workspace::todo::MemoryTodoHost::default(),
+        let manager = qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = WorkspaceToolPort::new(
             "SES-FREEZE",
             Arc::clone(&manager),
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         );
-        let registry = qaqh_workspace::registration::build_session_tool_surface(
-            Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+        let registry = qaqh_tools::workspace::registration::build_session_tool_surface(
+            Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             Vec::new(),
         )
         .registry;
@@ -653,14 +653,14 @@ mod settlement_failure_tests {
 
         let port = WorkspaceToolPort::new(
             session_id,
-            qaqh_workspace::registration::build_tool_manager(Arc::new(
-                qaqh_workspace::todo::MemoryTodoHost::default(),
+            qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+                qaqh_tools::workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(&ws_root),
             owner.lifecycle(),
-            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         );
-        let cancel = qaqh_workspace::tool_api::CancellationToken::new();
+        let cancel = qaqh_tools::workspace::tool_api::CancellationToken::new();
         let req = ToolRequest {
             execution_id: "exec-bad-args".to_string(),
             call_id: "call-bad-args".to_string(),

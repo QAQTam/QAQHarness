@@ -93,7 +93,7 @@ struct LiveShell {
     cwd: String,
     pid: u32,
 
-    control: Mutex<qaqh_pty::SpawnedSession>,
+    control: Mutex<qaqh_tools::pty::SpawnedSession>,
     stdin: Mutex<Box<dyn Write + Send>>,
 
     reader: Mutex<Option<Box<dyn Read + Send>>>,
@@ -143,18 +143,18 @@ impl ShellRegistry {
 
         let (argv, shell_label) = match request.shell.as_deref() {
             None => default_shell_argv(),
-            Some(name) => qaqh_process_tools::exec::user_shell_argv(name)
+            Some(name) => qaqh_tools::process::exec::user_shell_argv(name)
                 .ok_or_else(|| format!("qaqh-shell: unknown shell name: {name}"))?,
         };
         let cwd = resolve_cwd(request.cwd.as_deref())?;
 
-        let mut spec = qaqh_pty::SessionSpec::new(argv);
+        let mut spec = qaqh_tools::pty::SessionSpec::new(argv);
         spec.cols = cols;
         spec.rows = rows;
         spec.cwd = Some(cwd.clone());
         spec.env = std::env::vars().collect();
 
-        let session = qaqh_pty::spawn_pty(&spec).map_err(|error| error.to_string())?;
+        let session = qaqh_tools::pty::spawn_pty(&spec).map_err(|error| error.to_string())?;
         let (io, control) = session.into_parts();
         let id = format!("shell_{}", crate::generate_ulid());
         let pid = control.pid;

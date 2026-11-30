@@ -474,14 +474,14 @@ mod tests {
         }
     }
 
-    fn model_ctx(session_id: &str, cancellation: qaqh_workspace::tool_api::CancellationToken) -> ToolCallContext {
+    fn model_ctx(session_id: &str, cancellation: qaqh_tools::workspace::tool_api::CancellationToken) -> ToolCallContext {
         ToolCallContext {
             call_id: "call_1".to_owned(),
             session_id: session_id.to_owned(),
             workspace_root: PathBuf::from("D:/qaqh-gitx-test/nonexistent-root"),
-            permission_level: qaqh_workspace::PermissionLevel::WorkspaceWrite,
-            sandbox: qaqh_workspace::tool_api::SandboxMode::Main,
-            sandbox_spec: qaqh_workspace::tool_api::SandboxSpec::disabled(),
+            permission_level: qaqh_tools::workspace::PermissionLevel::WorkspaceWrite,
+            sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
+            sandbox_spec: qaqh_tools::workspace::tool_api::SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
@@ -489,7 +489,7 @@ mod tests {
             exec_progress: None,
             exec_host: None,
             official_web: None,
-            source: qaqh_workspace::tool_api::ToolCallSource::Model,
+            source: qaqh_tools::workspace::tool_api::ToolCallSource::Model,
         }
     }
 
@@ -571,7 +571,7 @@ mod tests {
 
     #[test]
     fn tools_fail_closed_without_host_or_workspace() {
-        let ctx = model_ctx("ses-empty", qaqh_workspace::tool_api::CancellationToken::new());
+        let ctx = model_ctx("ses-empty", qaqh_tools::workspace::tool_api::CancellationToken::new());
         let error = WorktreeListTool { host: test_host() }
             .execute(&ctx, WorktreeListArgs {})
             .expect_err("empty host mapping must fail");
@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn switch_is_rejected_when_turn_is_cancelled() {
-        let token = qaqh_workspace::tool_api::CancellationToken::new();
+        let token = qaqh_tools::workspace::tool_api::CancellationToken::new();
         token.cancel();
         let ctx = model_ctx("ses-x", token);
 

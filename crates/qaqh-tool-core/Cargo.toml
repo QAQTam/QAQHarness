@@ -3,7 +3,7 @@ name = "qaqh-tool-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "QAQ-Harness Tool SDK core: typed tool contract, descriptor, projection, schema (P2 crate split from qaqh-workspace)"
+description = "QAQ-Harness Tool SDK core: typed tool contract, descriptor, projection, schema (P2 crate split from the workspace facade crate)"
 
 [dependencies]
 qaqh-types = { path = "../qaqh-types" }
@@ -27,7 +27,6 @@ hex = { workspace = true }
 tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
-qaqh-permission = { path = "../qaqh-permission" }
 tempfile = "3"
 # v2 投影面唯一编码器（0 serde_json::Value 直通 V3 边界）。
 postcard = { version = "1", default-features = false, features = ["use-std"] }

@@ -113,7 +113,7 @@ impl AgentRegistry {
             {
                 crate::session_agent::assembly::subagent_sandbox()
             } else {
-                qaqh_workspace::tool_api::SandboxMode::Main
+                qaqh_tools::workspace::tool_api::SandboxMode::Main
             };
             let provider =
                 crate::session_agent::assembly::provider_spec(&config, Vec::new())?;

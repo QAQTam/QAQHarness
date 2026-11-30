@@ -594,17 +594,17 @@ mod tests {
             task: Arc::new(StubTask),
             goal: Arc::new(StubGoal),
             gitx: Arc::new(StubGitx),
-            todo: Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
+            todo: Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
         }
     }
 
-    fn manager_for(is_child: bool, team_mode: bool) -> qaqh_workspace::ToolManager {
+    fn manager_for(is_child: bool, team_mode: bool) -> qaqh_tools::workspace::ToolManager {
         let hosts = stub_hosts();
 
         let tools = hosts.v2_tools(is_child, team_mode);
         let registry = qaqh_tool_core::v2::NativeToolRegistry::build(tools)
             .expect("v2 registry names are unique across tool groups");
-        let mut mgr = qaqh_workspace::ToolManager::new();
+        let mut mgr = qaqh_tools::workspace::ToolManager::new();
         mgr.install_native_registry(registry);
         mgr
     }

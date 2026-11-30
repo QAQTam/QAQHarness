@@ -149,7 +149,7 @@ impl WorkspaceToolPort {
     pub(crate) fn causal_seed_for_turn(
         &self,
         turn_id: &str,
-    ) -> qaqh_workspace::execution::AuditCausalSeed {
+    ) -> qaqh_tools::workspace::execution::AuditCausalSeed {
         let (frozen_surface_hash, policy_hash) = self
             .frozen
             .get()
@@ -160,7 +160,7 @@ impl WorkspaceToolPort {
                 )
             })
             .unwrap_or((None, None));
-        qaqh_workspace::execution::AuditCausalSeed {
+        qaqh_tools::workspace::execution::AuditCausalSeed {
             turn_id: Some(turn_id.to_string()),
             frozen_surface_hash,
             policy_hash,
@@ -175,7 +175,7 @@ impl WorkspaceToolPort {
             .lock()
             .ok()
             .and_then(|manager| manager.category_of(&request.tool_name))
-            .unwrap_or(qaqh_workspace::ToolCategory::Write);
+            .unwrap_or(qaqh_tools::workspace::ToolCategory::Write);
         let policy = self
             .policy
             .read()
@@ -184,16 +184,16 @@ impl WorkspaceToolPort {
         let pre_bind_level = Some(policy.permission_level as u8).filter(|level| *level > 0);
         let sandbox = matches!(
             policy.sandbox,
-            qaqh_workspace::tool_api::SandboxMode::Subagent
+            qaqh_tools::workspace::tool_api::SandboxMode::Subagent
         );
-        let invocation = qaqh_workspace::ToolInvocation {
+        let invocation = qaqh_tools::workspace::ToolInvocation {
             session_id: self.session_id.clone(),
             call_id: request.call_id.clone(),
             tool_name: request.tool_name.clone(),
             args,
             category,
         };
-        qaqh_workspace::execution::audit_batch_skipped(
+        qaqh_tools::workspace::execution::audit_batch_skipped(
             &invocation,
             cause_call_id,
             pre_bind_level,

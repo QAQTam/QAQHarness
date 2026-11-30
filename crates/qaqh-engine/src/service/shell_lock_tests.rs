@@ -23,7 +23,7 @@ async fn isolated_service() -> (tempfile::TempDir, QaqhService) {
     let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
     let trusted_folders = {
         let _guard = crate::test_env::ENV_LOCK.lock().await;
-        Arc::new(qaqh_workspace::TrustedFolderStore::load_default())
+        Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default())
     };
     let directory = Arc::new(crate::actors::RootDirectory::new(
         owners,

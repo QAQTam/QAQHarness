@@ -15,13 +15,12 @@ qaqh-engine = { path = "../qaqh-engine" }
 # v4.12 P6-2：命令面强类型化后，桥层直接构造 agent-runtime 的会话输入载荷
 # （`SessionTurnInput`）与 `qaqh_config::profile` 的配置 patch，不再经 V2 契约 crate 中转。
 qaqh-sandbox = { path = "../qaqh-sandbox" }
-qaqh-process-tools = { path = "../qaqh-process-tools" }
 qaqh-subagent = { path = "../qaqh-subagent" }
 # ADR-0033 切片 2：worktree 工具宿主安装（server.rs）。
 qaqh-gitx = { path = "../qaqh-gitx" }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-types = { path = "../qaqh-types" }
-qaqh-workspace = { path = "../qaqh-workspace" }
+qaqh-tools = { path = "../qaqh-tools" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # v4.8 P3-6:CLI(status/stop/todo)改走 `V3Client::connect_local` 本地 IPC,
 # daemon.json 与 control 面路由的 HTTP 控制面随 V2 栈物理退役。
@@ -43,7 +42,7 @@ sha2 = "0.11"
 subtle = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # shell ws 数据面的 `stdin{bytes}` 是 base64（ADR-0028 §D3 约束 3：上行只有 text 一种
-# 形状）。版本与 qaqh-file-tools 已声明的 0.23 同一条，不新增版本。
+# 形状）。版本与 `qaqh-tools` 已声明的 0.23 同一条，不新增版本。
 base64 = { workspace = true }
 hex = { workspace = true }
 tempfile = { workspace = true }
