@@ -22,6 +22,27 @@ async fn wait_true(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&flag| flag).await;
 }
 
+async fn write_resync_required<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    seq: u64,
+    epoch: u64,
+    session_id: SessionId,
+) {
+    let frame = SessionEventFrame {
+        meta: FrameMeta {
+            seq,
+            server_ts_ms: now_ms(),
+            delivery: DeliveryClass::Reliable,
+        },
+        event: SessionEvent::ResyncRequired {
+            session_id,
+            reason: ResyncReason::CursorGap,
+            timeline_epoch: epoch,
+        },
+    };
+    let _ = write_frame(stream, &frame).await;
+}
+
 async fn write_cursor_gap<S: AsyncWrite + Unpin>(
     stream: &mut S,
     kind: StreamKind,
@@ -37,19 +58,7 @@ async fn write_cursor_gap<S: AsyncWrite + Unpin>(
     if write_frame(stream, &attach).await.is_err() {
         return;
     }
-    let frame = SessionEventFrame {
-        meta: FrameMeta {
-            seq: attach_seq,
-            server_ts_ms: now_ms(),
-            delivery: DeliveryClass::Reliable,
-        },
-        event: SessionEvent::ResyncRequired {
-            session_id,
-            reason: ResyncReason::CursorGap,
-            timeline_epoch: epoch,
-        },
-    };
-    let _ = write_frame(stream, &frame).await;
+    write_resync_required(stream, attach_seq, epoch, session_id).await;
 }
 
 async fn write_frames<S: AsyncWrite + Unpin>(
@@ -65,20 +74,18 @@ async fn write_frames<S: AsyncWrite + Unpin>(
 }
 
 fn accept_frame(
-    last_seq: &mut Option<u64>,
+    last_seq: &mut u64,
     frame: SessionEventFrame,
 ) -> Result<Option<Arc<SessionEventFrame>>, ()> {
     let frame = Arc::new(frame);
-    if last_seq.is_some_and(|seq| frame.meta.seq <= seq) {
+    if frame.meta.seq <= *last_seq {
         return Ok(None);
     }
-    let expected = last_seq
-        .map_or(Some(0), |seq| seq.checked_add(1))
-        .ok_or(())?;
+    let expected = last_seq.checked_add(1).ok_or(())?;
     if frame.meta.seq != expected {
         return Err(());
     }
-    *last_seq = Some(frame.meta.seq);
+    *last_seq = frame.meta.seq;
     Ok(Some(frame))
 }
 
@@ -107,20 +114,14 @@ impl StreamFacade for RealBackend {
             since_seq,
         };
         let epoch = session.epoch();
-        let attach_seq = owner.current_seq();
-        if since_seq > attach_seq {
-            log::info!("v3_session_events: 游标 {since_seq} 超过服务端水位 {attach_seq}");
-            write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
-            return;
-        }
-        let mut last_seq = if since_seq == 0 {
-            attach_seq.checked_sub(1)
-        } else {
-            Some(since_seq)
-        };
-        let attached = owner.attach_after(last_seq);
-        if attached.replay.gap {
-            log::info!("v3_session_events: 会话 `{session_id}` 回放尾已跌出可用窗口");
+        let attached = owner.attach_after(Some(since_seq));
+        let attach_seq = attached.attach_seq;
+        if since_seq > attach_seq || attached.replay.gap {
+            if since_seq > attach_seq {
+                log::info!("v3_session_events: 游标 {since_seq} 超过服务端水位 {attach_seq}");
+            } else {
+                log::info!("v3_session_events: 会话 `{session_id}` 回放尾已跌出可用窗口");
+            }
             write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
             return;
         }
@@ -132,6 +133,7 @@ impl StreamFacade for RealBackend {
         if write_frame(&mut stream, &attach).await.is_err() {
             return;
         }
+        let mut last_seq = since_seq;
         let mut coalescer = DeltaCoalescer::new();
         let mut out = Vec::new();
         for frame in attached.replay.frames {
@@ -139,7 +141,8 @@ impl StreamFacade for RealBackend {
                 Ok(Some(frame)) => out.extend(coalescer.push(frame)),
                 Ok(None) => {}
                 Err(()) => {
-                    write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                    write_resync_required(&mut stream, owner.current_seq(), epoch, session_id)
+                        .await;
                     return;
                 }
             }
@@ -156,9 +159,15 @@ impl StreamFacade for RealBackend {
                 maybe = live.recv() => match maybe {
                     Ok(frame) => frame,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let replay = owner.replay_after(last_seq);
+                        let replay = owner.replay_after(Some(last_seq));
                         if replay.gap {
-                            write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                            write_resync_required(
+                                &mut stream,
+                                owner.current_seq(),
+                                epoch,
+                                session_id,
+                            )
+                            .await;
                             return;
                         }
                         let mut out = Vec::new();
@@ -167,7 +176,13 @@ impl StreamFacade for RealBackend {
                                 Ok(Some(frame)) => out.extend(coalescer.push(frame)),
                                 Ok(None) => {}
                                 Err(()) => {
-                                    write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                                    write_resync_required(
+                                        &mut stream,
+                                        owner.current_seq(),
+                                        epoch,
+                                        session_id,
+                                    )
+                                    .await;
                                     return;
                                 }
                             }
@@ -200,7 +215,13 @@ impl StreamFacade for RealBackend {
                     }
                     Ok(None) => {}
                     Err(()) => {
-                        write_cursor_gap(&mut stream, make_kind(), attach_seq, epoch, session_id).await;
+                        write_resync_required(
+                            &mut stream,
+                            owner.current_seq(),
+                            epoch,
+                            session_id,
+                        )
+                        .await;
                         return;
                     }
                 }

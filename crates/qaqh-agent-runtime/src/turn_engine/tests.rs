@@ -334,6 +334,43 @@ fn sm_pause_directive_enters_awaiting_interaction_and_emits_request() {
 }
 
 #[test]
+fn sm_interaction_answered_outside_awaiting_or_with_wrong_id_is_ignored() {
+    let mut state = LoopState::new();
+    step(&mut state, LoopInput::SendInput(input("hi")));
+    let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
+    let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
+    step(&mut state, LoopInput::TurnStarted { turn_id, input_id, pressure: ContextPressure::Normal });
+    step(&mut state, LoopInput::ProviderCompleted {
+        round: 1,
+        finish: ProviderFinish::ToolUse,
+        usage: None,
+        tool_uses: vec![use_of("call_1")],
+    });
+    let right_id = qaqh_core_vocab::InteractionId::new("int_right".to_string()).expect("int id");
+    let wrong_id = qaqh_core_vocab::InteractionId::new("int_wrong".to_string()).expect("int id");
+
+    let early = step(&mut state, LoopInput::InteractionAnswered {
+        interaction_id: right_id.clone(),
+        decision: PermissionDecisionKind::Approved,
+    });
+    assert!(early.is_empty());
+
+    step(&mut state, LoopInput::ToolBatchSettled {
+        round: 1,
+        results: vec![],
+        directive: qaqh_tool_core::v2::TurnDirective::PauseForInteraction,
+        pressure: ContextPressure::Normal,
+        interaction: Some((right_id, ToolCallId::new("call_1".to_string()).expect("call id"))),
+    });
+    let mismatched = step(&mut state, LoopInput::InteractionAnswered {
+        interaction_id: wrong_id,
+        decision: PermissionDecisionKind::Approved,
+    });
+    assert!(mismatched.is_empty());
+    assert!(matches!(state.phase, LoopPhase::AwaitingInteraction { .. }));
+}
+
+#[test]
 fn sm_pause_directive_without_identity_fails_closed() {
     let mut state = LoopState::new();
     step(&mut state, LoopInput::SendInput(input("hi")));

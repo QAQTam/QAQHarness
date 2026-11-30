@@ -91,11 +91,6 @@ pub(crate) fn hook_context_messages(contexts: &[String]) -> Vec<Message> {
         .collect()
 }
 
-#[cfg(test)]
-pub(crate) fn assemble_messages(session_id: &str, snapshot: &SessionSnapshot) -> Vec<Message> {
-    assemble_messages_with_opaque(session_id, snapshot, &HashMap::new())
-}
-
 pub(crate) fn assemble_messages_with_opaque(
     session_id: &str,
     snapshot: &SessionSnapshot,
@@ -310,6 +305,11 @@ pub(crate) fn tool_result_message(
         name: None,
         content,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn assemble_messages(session_id: &str, snapshot: &SessionSnapshot) -> Vec<Message> {
+    assemble_messages_with_opaque(session_id, snapshot, &HashMap::new())
 }
 
 #[cfg(test)]

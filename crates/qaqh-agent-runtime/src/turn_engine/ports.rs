@@ -4,7 +4,6 @@ use crate::ports::BoxFuture;
 
 use super::effect::LoopEffect;
 use super::input::{DeclaredToolUse, LoopInput};
-use super::state::QueuedTurnInput;
 
 pub enum DriverMsg {
     Effects(Vec<LoopEffect>),
@@ -47,6 +46,4 @@ pub trait TurnEnginePorts: Send + Sync {
     fn abort_pending_start(&self);
 
     fn start_next_queued_turn(&self) -> Vec<LoopEffect>;
-
-    fn queued_input(&self) -> Option<QueuedTurnInput>;
 }

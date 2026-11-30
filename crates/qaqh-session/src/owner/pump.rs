@@ -1,5 +1,5 @@
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use qaqh_core_vocab::SessionId;
@@ -22,7 +22,6 @@ pub(crate) struct OwnerPump {
     pub(crate) session_id: String,
     pub(crate) db: Arc<Db>,
     pub(crate) events: tokio::sync::broadcast::Sender<SessionEventFrame>,
-    pub(crate) next_seq: Arc<AtomicU64>,
     pub(crate) replay: Arc<ReplayRing>,
 
     pub(crate) exec_progress: ExecProgressGate,
@@ -30,7 +29,7 @@ pub(crate) struct OwnerPump {
 
 impl OwnerPump {
     pub(crate) fn emit(&self, event: SessionEvent) {
-        emit(&self.events, &self.next_seq, &self.replay, event);
+        emit(&self.events, &self.replay, event);
     }
 
     pub(crate) fn emit_with(&self, make: impl FnOnce(SessionId) -> SessionEvent) {

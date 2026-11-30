@@ -2,7 +2,6 @@
 use qaqh_core_vocab::{
     ActivityState, InputId, InteractionId, ToolCallId, TurnId, TurnPhase, TurnTerminal, UsageInfo,
 };
-use qaqh_types::Message;
 
 use super::input::DeclaredToolUse;
 
@@ -11,7 +10,7 @@ pub enum LoopEffect {
     PersistStartTurn { turn_id: TurnId, input_id: InputId },
     EmitActivity { state: ActivityState, turn_id: Option<TurnId> },
     EmitTurnPhase { turn_id: TurnId, phase: TurnPhase },
-    CallProvider { turn_id: TurnId, round: u32, messages: Vec<Message> },
+    CallProvider { turn_id: TurnId, round: u32 },
     ExecuteToolBatch { turn_id: TurnId, uses: Vec<DeclaredToolUse> },
     RequestInteraction { interaction_id: InteractionId, call_id: ToolCallId },
     FoldModelToolOutputs,
