@@ -14,7 +14,8 @@ use crate::progress::ProgressStream;
 use crate::provider_port::{OwnerSink, clone_outcome};
 use crate::progress::AttemptBlocks;
 use crate::provider_job::{self, Evidence, ProviderFinish, ProviderOutcome};
-use crate::session_input::{WIDGET_STATE_NAME, assistant_text, unix_now_ms};
+use crate::context_manager::{WIDGET_STATE_NAME, assistant_text, widget_state_text};
+use crate::session_input::unix_now_ms;
 use crate::session_loop::{MAX_TURN_RETRIES, SessionLoop};
 use crate::session_persist::{
     RESPONSE_PERSIST_FAILED, persist_failure_message, usage_to_vocab,
@@ -58,7 +59,7 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
 
         let payload =
             serde_json::to_string(&widget_contexts).unwrap_or_else(|_| "[]".to_string());
-        let text = format!("<widget-state>\n{payload}\n</widget-state>");
+        let text = widget_state_text(&payload);
 
         let block = BlockView {
             block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))

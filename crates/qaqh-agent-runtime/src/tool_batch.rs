@@ -8,7 +8,7 @@ use qaqh_types::{Message, ProviderUsage};
 use tokio::sync::watch;
 
 use crate::ports::{BoxFuture, HookDirectives, ToolBatch, ToolBatchOutcome, ToolExecutor};
-use crate::session_input::tool_result_message;
+use crate::context_manager::tool_result_message;
 use crate::session_loop::{LoopError, SessionLoop};
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
 use crate::control_plane::{capabilities_of, control_plane_tool};

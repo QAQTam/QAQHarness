@@ -1,6 +1,7 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
+pub(crate) mod context_manager;
 pub(crate) mod control_plane;
 pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
