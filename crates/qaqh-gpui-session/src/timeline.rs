@@ -1031,6 +1031,7 @@ fn tool_summary(name: &str, status: ToolCallStatus) -> Option<&'static str> {
         "create_goal" => ("正在设定目标", "已设定目标"),
         "update_goal" => ("正在更新目标", "已更新目标"),
         "get_goal" => ("正在读取目标", "已读取目标"),
+        "set_title" => ("正在命名会话", "已命名会话"),
         "mcp_list" => ("正在列出 MCP 工具", "已列出 MCP 工具"),
         "mcp_call" => ("正在调用 MCP 工具", "已调用 MCP 工具"),
         _ => return None,
@@ -1139,6 +1140,7 @@ fn tool_status_only(name: &str) -> bool {
             | "board_list"
             | "list_agents"
             | "get_goal"
+            | "set_title"
     )
 }
 

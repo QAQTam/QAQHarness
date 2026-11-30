@@ -442,6 +442,16 @@ fn session_tooltip(session: &ExecSessionSnapshot) -> SharedString {
     }
 }
 
+/// 将可能包含换行的命令折叠为单行摘要，避免多行文本撑破固定高度行框。
+fn compact_command_line(command: &str) -> String {
+    command
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 单行紧凑会话条目(严格 ≤28px,对齐 DESIGN-LAW 密度预算)。
 fn session_row(
     session: &ExecSessionSnapshot,
@@ -454,12 +464,14 @@ fn session_row(
     let active = matches!(session.state, ExecSessionStateView::Running);
     let id = session.exec_session_id.clone();
     let tip = session_tooltip(session);
+    let cmd_line = compact_command_line(&session.command);
     let selected_bg = t.selected;
     let hover_bg = t.hover;
 
     div()
         .id(SharedString::from(format!("{prefix}-row-{}", id.as_str())))
         .h(px(28.))
+        .overflow_hidden()
         .px_2()
         .rounded(px(RADIUS_CONTROL))
         .flex()
@@ -478,7 +490,7 @@ fn session_row(
                 .font_family(qaqh_gpui_kit::fonts::mono_font_family())
                 .text_xs()
                 .text_color(if selected { t.text } else { t.dim })
-                .child(SharedString::from(session.command.clone())),
+                .child(SharedString::from(cmd_line)),
         )
         .child(
             div()
@@ -677,6 +689,7 @@ fn render_info_bar(
     let running = matches!(session.state, ExecSessionStateView::Running);
     let stopping = matches!(session.state, ExecSessionStateView::Stopping { .. });
     let tip = session_tooltip(session);
+    let cmd_line = compact_command_line(&session.command);
 
     let copy_entity = entity.clone();
     let int_entity = entity.clone();
@@ -684,6 +697,7 @@ fn render_info_bar(
 
     div()
         .h(px(32.))
+        .overflow_hidden()
         .px_3()
         .border_b_1()
         .border_color(t.border_subtle)
@@ -706,7 +720,7 @@ fn render_info_bar(
                         .font_family(qaqh_gpui_kit::fonts::mono_font_family())
                         .text_xs()
                         .text_color(t.text)
-                        .child(SharedString::from(session.command.clone())),
+                        .child(SharedString::from(cmd_line)),
                 )
                 .child(
                     div()
