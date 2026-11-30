@@ -4,7 +4,7 @@
 pub(crate) mod interaction_ctrl;
 pub(crate) mod loop_driver;
 pub(crate) mod loop_provider;
-pub mod loop_sm;
+pub mod turn_engine;
 pub mod ports;
 pub mod provider_job;
 pub(crate) mod provider_display;

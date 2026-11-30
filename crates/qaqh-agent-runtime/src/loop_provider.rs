@@ -8,7 +8,7 @@ use qaqh_types::Message;
 use tokio::sync::watch;
 
 use crate::loop_driver::Next;
-use crate::loop_sm::{DeclaredToolUse, LoopInput};
+use crate::turn_engine::{DeclaredToolUse, LoopInput};
 use crate::ports::{ProviderPort, ProviderRequest, SessionSink};
 use crate::progress::ProgressStream;
 use crate::provider_port::{OwnerSink, clone_outcome};
@@ -425,7 +425,7 @@ fn merge_side_usage(loop_: &Arc<SessionLoop>, outcome: &ProviderOutcome) {
     };
     let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(runtime) = runtime.as_mut() {
-        crate::loop_sm::reducer::add_usage(&mut runtime.side_usage, Some(vocab));
+        crate::turn_engine::reducer::add_usage(&mut runtime.side_usage, Some(vocab));
     }
 }
 

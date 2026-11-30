@@ -400,8 +400,8 @@ impl SessionLoop {
     }
 }
 
-fn settled_outcome(call_id: &str, tool_name: &str, ok: bool) -> crate::loop_sm::SettledToolOutcome {
-    crate::loop_sm::SettledToolOutcome {
+fn settled_outcome(call_id: &str, tool_name: &str, ok: bool) -> crate::turn_engine::SettledToolOutcome {
+    crate::turn_engine::SettledToolOutcome {
         call_id: ToolCallId::new(call_id.to_string())
             .expect("tool call id is caller-supplied non-empty text"),
         tool_name: tool_name.to_string(),

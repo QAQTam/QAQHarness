@@ -7,7 +7,7 @@ use qaqh_session::db::DbError;
 use qaqh_types::Message;
 use tokio::sync::watch;
 
-use crate::loop_sm::{DeclaredToolUse, SettledToolOutcome};
+use crate::turn_engine::{DeclaredToolUse, SettledToolOutcome};
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
 use crate::session_persist::InterruptReason;
@@ -175,7 +175,7 @@ pub trait SessionSink: Send + Sync {
 
 pub(crate) enum DriverMsg {
 
-    Effects(Vec<crate::loop_sm::LoopEffect>),
+    Effects(Vec<crate::turn_engine::LoopEffect>),
 
     Shutdown,
 }

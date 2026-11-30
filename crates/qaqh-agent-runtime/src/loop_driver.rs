@@ -64,8 +64,8 @@ use qaqh_types::Message;
 use tokio::sync::{mpsc, watch};
 
 use crate::loop_provider::{provider_phase, push_user_message};
-use crate::loop_sm::DeclaredToolUse;
-use crate::loop_sm::{LoopEffect, LoopInput};
+use crate::turn_engine::DeclaredToolUse;
+use crate::turn_engine::{LoopEffect, LoopInput};
 use crate::ports::{DriverMsg, HookDirectives, SessionSink, ToolBatch, ToolExecutor};
 use crate::session_input::{assemble_messages, fold_tool_results, unix_now_ms};
 use crate::session_loop::SessionLoop;
@@ -435,7 +435,7 @@ async fn finish_turn_phase(
     };
     let mut merged = usage;
     if let Some(side) = side {
-        crate::loop_sm::reducer::add_usage(&mut merged, Some(side));
+        crate::turn_engine::reducer::add_usage(&mut merged, Some(side));
     }
 
     let terminal = match terminal {
