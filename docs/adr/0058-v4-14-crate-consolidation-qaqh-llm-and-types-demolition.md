@@ -1,0 +1,100 @@
+# ADR-0058 `v4.14` Crate 机构大合并、统一模型网关 `qaqh-llm` 与物理拆空 `qaqh-types`
+
+状态: `已采纳（未实施 · r2 修订定稿 · 基于 main @ 417e12f6 实码复核 + 所有者 4 项口径拍板）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §六、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)
+
+---
+
+## 一、背景（`main @ 417e12f6` 实码核查事实）
+
+`v4.12`（合入 `c91dc98a`）与 `v4.13`（合入 `61d0e565`）已将活跃 workspace crate 由 42 个降至 **34 个**，并完成同步跳床清剿、V2 幽灵层拆除、事件单总线与 `turn_engine/` 树干剥权（非测试 941 行）。但全仓 Cargo 拓扑仍存在五类结构性病灶，持续拖慢编译、污染边界并阻碍 `v4.15` 硬标准闸门与 `27.0.0` 新功能落地：
+
+1. **碎片 crate 过多（34 个活跃 crate）**：大量单职责/薄壳 crate `fan-in <= 2`，例如 `qaqh-memwatch`（580 行 / fan-in=1）、`qaqh-marketplace`（746 行 / fan-in=1）、`qaqh-oauth-core`（534 行 / fan-in=2）、`qaqh-siwc`（fan-in=1）、`qaqh-ringing-runtime`（1,386 行 / fan-in=2，且 `qaqh-runtime` 仅在 `service.rs:8` 引用 `RingingHub`）、`qaqh-pty`（948 行 / fan-in=2）、`qaqh-profile`（778 行 / fan-in=5）；
+2. **协议与传输 crate 仍带过渡代际黑话且遗留一处同名多胞胎 DTO**：`qaqh-ringing-v3`、`qaqh-core-vocab`、`qaqh-v3-transport` 仍保留代际/拆分痕迹；且 `SubagentTerminalKind` 在 `qaqh-core-vocab/src/agent.rs:333`（3 变体，`rename_all = "snake_case"`）与 `qaqh-ringing-v3/src/session.rs:223`（4 变体，多 `TimedOut`）各存一份，直接合并会撞名；
+3. **双层 LLM 网关翻译税**：`mutil-ai`（24 文件 / 14,284 生产行 / 263 测，剔除 3 个独立发布历史测试文件后核心有效 253 测 / 根 `Cargo.toml` 独立 `0.8.0` 版本位）仅被 `qaqh-gate`（16 文件 / 5,593 生产行 / 173 测）唯一消费（`fan-in = 1`），二者之间仍存在 `Message`/`ContentBlock`/`ReasoningKind`/`ToolCall`/`ToolOutputPayload`/`StreamEvent` 等双套类型翻译；所有者已明确拍板 **`mutil-ai` 不再独立发布**；
+4. **`qaqh-types`（fan-in = 18）仍是全仓大杂烩抽屉**：包含 17 个杂糅子模块（其中 `state.rs` 为全仓 0 消费死模块；`memory.rs` 为跨 crate 零外部消费死链，仅 crate 内 `message.rs:7,92,182` 与 `tool_payload.rs:131` 存在 3 处无调用者的 `memory_usage_estimate()` 方法，且与 [ADR-0057](0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) 无复用关系；`config.rs:54` 反向依赖 `qaqh-hooks::HookEventsConfig`），且 `qaqh-types`/`qaqh-profile`/`qaqh-dsaccount`/`qaqh-siwc`/`qaqh-memwatch`/`qaqh-runtime` 仍残留已随 `v4.8` 退役的 V2 `ts-rs` 可选依赖与 feature 转发；
+5. **合并前置依赖与 lint 约束（实码二审核实）**：
+   - `qaqh-config` 依赖 `qaqh-types` 与 `qaqh-hooks`，而 `qaqh-types/src/config.rs:54` 又依赖 `qaqh-hooks`——`P8-1` 必须在合并 `qaqh-hooks` 时同步迁走 `qaqh-types/src/config.rs` 破环；
+   - `qaqh-hooks/src/matcher.rs:2` 依赖 `regex`，现有 `qaqh-config/src/config.rs:2,491` 依赖 `secrets` 与 `watch`（tokio）——`qaqh-config` 轻量模式（`default-features = false`）必须按模块精确分层；
+   - `qaqh-ringing-runtime` 被 `qaqh-daemon` 与 `qaqh-runtime` 共同依赖——合并入 `qaqh-daemon` 前必须先将 `RingingHub` 归位 `qaqh-session`；
+   - `qaqh-agent-runtime`/`qaqh-workspace`/`qaqh-permission` 为 `forbid(unsafe_code)`，而同批并入的 `qaqh-runtime`/`qaqh-memwatch`/`qaqh-pty`/`qaqh-process-tools` 存在真实 `unsafe` 块——合并 crate 根用 `deny(unsafe_code)`、原 `forbid` 子模块内层保留 `#![cfg_attr(not(test), forbid(unsafe_code))]`，防止安全等级降级或编译冲突；
+   - `qaqh-ringing-v3/build.rs` 按 `(crate_name, rel_path)` 计算 `PROTOCOL_FINGERPRINT`——合并为 `qaqh-protocol` 并统一 `SubagentTerminalKind` 时必须按 ADR-0042 递增 `protocol_rev.txt`（`4 → 5`）并同窗同步 `../qaqh-gpui`。
+
+---
+
+## 二、决策（祈使句，逐条可机器验收）
+
+1. **按 6 层无环 DAG 将 34 个活跃 crate 物理收敛至精确 `18` 个（满足 `<= 18` 红线）**：
+   - **协议与传输层（3）**：`qaqh-protocol`（`qaqh-ringing-v3` + `qaqh-core-vocab`）、`qaqh-transport`（`qaqh-v3-transport` 改名）、`qaqh-client`（保留）；
+   - **配置与认证层（2）**：`qaqh-config`（`qaqh-config` + `qaqh-profile` + `qaqh-hooks` + 原 `qaqh-types` 的 `config`/`platform`/`policy`/`provider`/`image_store`）、`qaqh-auth`（`qaqh-oauth-core` + `qaqh-siwc` + `qaqh-dsaccount`）；
+   - **模型网关层（1）**：`qaqh-llm`（`qaqh-gate` + `mutil-ai` + 原 `qaqh-types` 的 `api_types`/`message`）；
+   - **工具与沙箱层（7）**：`qaqh-tool-core`（保留并吸收原 `qaqh-types` 的 `execution_contract`/`tool_def`/`tool_payload`/`tool_mode`）、`qaqh-sandbox`（`qaqh-sandbox` + `sbx-win`）、`qaqh-tools`（`qaqh-workspace` + `qaqh-file-tools` + `qaqh-process-tools` + `qaqh-pty` + `qaqh-permission` + 原 `qaqh-types` 的 `arg`/`code_delta`）、`qaqh-gitx`（保留）、`qaqh-mcp`（保留）、`qaqh-skills`（保留）、`qaqh-subagent`（保留，独立薄工具包，避免将 `27.0.0-alpha.1` 待退役的 `AgentPath` 焊死进 `qaqh-engine` 公共 API）；
+   - **内核与服务层（3）**：`qaqh-session`（保留并吸收 `RingingHub` 与原 `qaqh-types::session`）、`qaqh-engine`（`qaqh-runtime` + `qaqh-agent-runtime` + `qaqh-memwatch` + 原 `qaqh-types::context_usage`，平铺模块布局，保持 `src/turn_engine/` 物理隔离目录）、`qaqh-daemon`（`qaqh-daemon` + `qaqh-ringing-runtime` 其余模块 + `qaqh-marketplace`）；
+   - **外围二进制/桥（2）**：`qaqh-acp`（保留）、`sbx-cli`（保留，Windows 侧改为依赖 `qaqh-sandbox` 轻量 `win-helper` feature）。
+   *(注：计 3 + 2 + 1 + 7 + 3 + 2 = 18 个活跃 workspace crate；`qaqh-ffi` 与 `qaqh-harmony-napi` 继续保持 `exclude`，不参与本轮修改。)*
+
+2. **`qaqh-config` 建立严格按模块分层的轻量模式（`default-features = false`）**：
+   - **常驻模块（`default-features = false`）**：`profile/**`、`persistent.rs`、`hooks/{mod,config,event,result}.rs`、`error.rs`、`resource_guard.rs`，以及 `P8-4` 迁入的 `platform.rs`、`policy.rs`、`provider.rs`、`image_store.rs`——零 `tokio`、零 `reqwest`、零 `regex`、零 `base64`、零 Windows DPAPI `windows` 依赖；
+   - **运行时模块（`default = ["runtime"]`）**：`config.rs`、`dto.rs`、`mcp_import.rs`、`secrets.rs`、`watch.rs`、`hooks/{matcher,discovery,dispatcher,runner,trust}.rs`，其中 `tokio`/`reqwest`/`regex`/`base64` 以及 Windows 侧 `windows`（DPAPI）均设为 `optional` 并归口 `runtime` feature；
+   - `P8-1` 合并 `qaqh-hooks` 时同步将 `qaqh-types/src/config.rs` 迁入 `qaqh-config/src/persistent.rs` 并从 `qaqh-types/Cargo.toml` 删除 `qaqh-hooks`，彻底消除临时循环依赖。
+
+3. **`qaqh-protocol` 与 `qaqh-transport` 保持宪法级纯净度、`SubagentTerminalKind` 单一收敛与显式豁免边界**（所有者已拍板）：
+   - 合并 `qaqh-core-vocab` + `qaqh-ringing-v3` → `qaqh-protocol` 后，保持 `#![deny(missing_docs)]`（补齐 `core-vocab` ~166 处公开项/字段文档注释）、`cargo tree --locked -e normal,build` 零 `serde_json` / `iroh`、源码与 `Cargo.toml` 零 V2/JSON 逃生禁词；
+   - **ALPN 保持不变并显式豁免**：`RINGING_V3_ALPN = b"qaqh-ringing/3"` 保持不变（不动 [ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)），从 `qaqh-protocol` 禁词规则中显式豁免该 ALPN 字节串；
+   - **`SubagentTerminalKind` 单一化（选 A，借 `protocol_rev 4 → 5` 一次清债）**：物理删除 `core-vocab` 原 3 变体版本，全仓唯一收敛为 4 变体 `SubagentTerminalKind { Completed, Failed, Cancelled, TimedOut }`（保留 `#[serde(rename_all = "snake_case")]` 满足 JSON 测试，且 `postcard` 位置编码下前 3 变体索引不变、新增索引 3；`../qaqh-gpui/crates/qaqh-gpui-session/src/timeline.rs:3735` 已具备 4 变体匹配），同步更新 `SubagentTerminalNotification` 消费方与 `P8-3` 停机条件 #2，并将 `SubagentTerminalKind` 纳入 12 核心 DTO 唯一性门禁；
+   - **`ModelSelection` 组重复 DTO 有意保持分离（延后项）**：`qaqh-protocol`（线缆 `postcard` 位置编码、禁 `serde_json`）与 `qaqh-config`（TOML/JSON 配置文件读取、依赖 `#[serde(default)]`）各自保留一份 `ModelSelection` / `ModelSelectionOptions` / `OpenRouterProviderRouting`，不在 `v4.14` 让 `qaqh-config` 反向依赖 `qaqh-protocol`，防止协议层微调引发全仓配置下游大面积重编；本项登记为**有意边界分离/延后技术债**；
+   - `qaqh-protocol/build.rs` 改为单 crate 扫描 `src/**/*.rs`（排除测试），`protocol_rev.txt` 显式递增 `4 → 5`；在 `qaqh-protocol/src/team.rs` 模块头登记 `AgentPath` 与 `TeamAgentSnapshot.parent_agent_path` 为 `27.0.0-alpha.1`（ADR-0053）退场目标；
+   - 同步更新 `.github/workflows/v3-ci.yml` 与 `../qaqh-gpui` 全 workspace，并在 `P8-5` 收官清单中纳入 `AGENTS.md` 第 6、7 条路径修宪（`qaqh-ringing-v3/` → `qaqh-protocol/`，由所有者终审签批）。
+
+4. **`mutil-ai` + `qaqh-gate` 物理合并为单一基础设施 `qaqh-llm`，彻底消灭二级翻译层**：
+   - 物理删除 `crates/mutil-ai/`、`crates/qaqh-gate/`、根 `Cargo.toml` 中 `mutil-ai = { version = "0.8.0", path = "crates/mutil-ai" }` 及独立发布附属物（`examples/`、死 `blocking` feature、冗余 `README`/`CHANGELOG`/`LICENSE-*`/`AGENTS.md`），将 `crates/mutil-ai/docs/security-audit/` 归档至 `docs/history/mutil-ai-security-audit/`；
+   - `qaqh-llm` 内部统一采用单一核心类型体系（消除 `stored_reasoning_kind` 与 `mutil_ai::types` ↔ `qaqh_types` 双套翻译），保留四端点（Responses / Messages / Chat / Gemini）wire 语义与全部核心测试，精确测试下限 **`>= 426`**（原 `qaqh-gate` 173 + 原 `mutil-ai` 核心有效 253，剔除 `api_freeze` 4 / `blocking` 1 / `consumer_0_2` 5）；
+   - `P8-4` 在分支内按**两笔独立 commit** 落盘（① 纯 `git mv` 搬迁 + `qaqh-types` 归位；② 单类型收敛删胶水），保留 git rename 检测与可审阅性；
+   - 同步冻结内部日志路由与文件名：`qaqh-daemon/src/main.rs` 与 `v3_bridge/fs.rs` 切为 `qaqh_llm` / **`qaqh-llm.log`**，`provider_stream.rs` 切为 `"qaqh_llm::provider_classify"`；显式接受原 `mutil_ai::*` 日志随合并统一并入 `qaqh-llm.log`。
+
+5. **物理拆空并删除 `crates/qaqh-types/`、逐片清剿死 `ts-rs` 与保留对外字面量**：
+   - `qaqh-types` 17 模块按无环归属表归位，`state.rs` 直接删除，`memory.rs` 连同 `message.rs`/`tool_payload.rs` 中 3 处无外部调用者的 `memory_usage_estimate()` 方法一并物理删除；
+   - 死 `ts-rs` 可选依赖与 feature 转发逐片清零（`P8-0` 同步移除 `qaqh-runtime/Cargo.toml:41` 的 `qaqh-siwc/ts`、`qaqh-dsaccount/ts` 转发；`P8-1` 清理 `engine`/`config`；`P8-4` 清零 `qaqh-types` 并以全仓 `ts-rs` 0 命中验收）；
+   - **对外字面量与幽灵引用门禁口径（所有者已拍板）**：对外 HTTP User-Agent（`qaqh-siwc/<ver>`、`qaqh-dsaccount/<ver>`）、模型可见标记（`[qaqh-hooks: output/payload truncated]`）与 `qaqh-pty:` 错误前缀保持不变；各切片「幽灵引用门禁」收窄为 **`Cargo.toml`/CI 依赖清单 + Rust crate 路径 token（`use` / `extern crate` / `qaqh_xxx::`）**，并单独以精确规则核验 `qaqh-gate.log` 等明确要求改名的内部字面量。
+
+6. **安全等级不降级（`unsafe_code`）与零 dev-dep 新环**：
+   - `qaqh-auth` 与 `qaqh-daemon` 保持 crate 根 `#![cfg_attr(not(test), forbid(unsafe_code))]`；
+   - `qaqh-engine` 与 `qaqh-tools` crate 根使用 `#![cfg_attr(not(test), deny(unsafe_code))]`，原 `forbid` 子模块（含 `qaqh-engine/src/turn_engine/mod.rs`、`qaqh-tools/src/permission/mod.rs`、`qaqh-tools/src/workspace/mod.rs`）内层显式写 `#![cfg_attr(not(test), forbid(unsafe_code))]` 并由机器门禁守卫；
+   - `P8-2` 删除 `qaqh-tool-core` 零使用的 dev-dep `qaqh-permission`，并将 `qaqh-sandbox/tests/linux_pty_sandbox.rs` 与 `qaqh-config/tests/permission_level_fail_closed.rs` 迁至 `qaqh-tools/tests/`，消灭 dev-dep 循环；
+   - 保持 `qaqh-subagent` 独立薄 crate，不把 `AgentPath`/`subagent_supervisor` 暴露进 `qaqh-engine` 公共 API（ADR-0053 接缝）。
+
+---
+
+## 三、被否选项
+
+1. **保留 `qaqh-types` 作为薄 re-export 兼容壳以减少全仓 import 改动**
+   - **否决原因**：违反宪法 #2（零兼容层 / 严禁空壳 re-export），且 `qaqh-types`（fan-in = 18）正是造成编译串行与边界腐化的根源；必须一次性物理清零。
+2. **合并 `mutil-ai` + `qaqh-gate` 时把原 `mutil-ai` 塞进 `qaqh-llm::sdk` 子模块并用 `From`/`Into` 胶水包裹**
+   - **否决原因**：违反宪法 #1/#2 与 Reviewer 审阅红线（换皮搬家 / 二级翻译胶水）；必须收敛为单套内部类型，消除重复分配与字段映射税。
+3. **把 `qaqh-types` 的 `platform`/`policy`/`provider` 塞进 `qaqh-protocol`**
+   - **否决原因**：`platform` / `policy` / `provider` 依赖 `serde_json` / `toml` / `dunce` / `tempfile` / OS API，直接破坏 ADR-0042 宪法红线（`qaqh-protocol` 恒零 `serde_json` 与零重依赖）。放在 `qaqh-config`（`default-features = false`）则既完全无环，又同时满足 `../qaqh-gpui` 与所有底层 crate 的轻量消费。
+4. **修改 ALPN 为 `b"qaqh/5"` 或改写对外 HTTP User-Agent / `[qaqh-hooks: ...]` 标记**
+   - **否决原因**：所有者拍板保持稳定——ALPN 改名会不必要地触及 ADR-0042 握手身份契约；UA 与模型标记属对外可见字符串，与 crate 内部组织解耦更合理。
+5. **在 `v4.14` 强行合并 `ModelSelection` 重复 DTO 让 `qaqh-config` 依赖 `qaqh-protocol`**
+   - **否决原因**：线缆位置编码（无 `serde(default)`）与配置文件反序列化（需 `serde(default)`）边界语义不同，且耦合后协议层微调将触发全仓配置下游重编；明确记为有意分离/延后项。
+6. **把 `qaqh-subagent` 强行并入 `qaqh-engine` 以再减 1 个 crate**
+   - **否决原因**：`qaqh-subagent` 承载的 `AgentPath` / parent-owned 模型即将于 `27.0.0-alpha.1`（ADR-0053）整体退役替换；保持独立薄 crate 可把未来拆除面限制在单目录，且精确 18 个活跃 crate 已严格达标 `<= 18` 红线。
+
+---
+
+## 四、后果与风险
+
+1. **大面积路径迁移与双仓 `P8-3` + `P8-4` 两次影响 GPUI**：`P8-3` 变更 `qaqh-protocol`/`qaqh-transport`/`qaqh-config`，`P8-4` 变更 `profile::model::ModelSelectionOptions` 源路径；因此 `../qaqh-gpui-wt-v4.14` 必须在 `P8-5` Reviewer 签发 `GO` 前完成全 `--workspace` 编译验证（而非仅查 `wire`/`session`）。
+2. **`PROTOCOL_FINGERPRINT` 刷新与 `SubagentTerminalKind` 统一**：`P8-3` 递增 `protocol_rev` (`4 → 5`) 后，旧版常驻 `qaqh-daemon` 与新版 `qaqh-gpui` 将 Fail-Closed 拒绝握手，需同步重启验证。
+3. **`core-vocab` 补写 `missing_docs` 工作量**：`qaqh-core-vocab` 现存约 166 处无 `///` 文档注释的公开项/字段（不含枚举变体），并入 `#![deny(missing_docs)]` 的 `qaqh-protocol` 时需逐一补全（指纹剥注释，不影响线缆稳定性）。
+4. **Windows 交叉编译约束**：Linux 宿主因缺 MSVC C 工具链无法编译 `aws-lc-sys`，仅对纯 Rust Windows 相关 crate（`qaqh-sandbox`、`sbx-cli`、`qaqh-config --no-default-features`、`qaqh-protocol`、`qaqh-transport`）实跑 `x86_64-pc-windows-msvc` 交叉 `check`，Windows 实机运行与真窗口联调按宪法 #13 如实登记为未验范围。
+
+---
+
+## 五、落地清单（`v4.14` 六切片 `P8-0..P8-5`）
+
+- [ ] `P8-0`：外围三小合（`qaqh-auth`、`qaqh-sandbox` 吸收 `sbx-win` 并新建 `default = ["host"]` / `win-helper`、`RingingHub` 归 `qaqh-session`、`ringing-runtime` 其余与 `marketplace` 归 `qaqh-daemon` 并将 `e2e.rs` 转为 bin 单测、清 `qaqh-runtime/Cargo.toml` 死 `ts` 转发）
+- [ ] `P8-1`：内核两合（`qaqh-engine` 平铺合并 `qaqh-runtime` + `qaqh-agent-runtime` + `qaqh-memwatch`，守护 `turn_engine/` 隔离与 `#![forbid(unsafe_code)]`；`qaqh-config` 吸收 `qaqh-profile` + `qaqh-hooks` + `qaqh-types/src/config.rs` 并按模块表建立零重依赖 `default-features = false`）
+- [ ] `P8-2`：工具域收拢（`qaqh-tools` 合并 5 crate，内层保留 `permission`/`workspace` `forbid(unsafe_code)`；更新 `qaqh-gitx` dev-dep；删 `qaqh-tool-core` 零用 `qaqh-permission` dev-dep 并迁出 `sandbox`/`config` 成环测试）
+- [ ] `P8-3`：协议与传输去黑话改名（`qaqh-protocol` / `qaqh-transport`、补齐 `missing_docs`、单份 4 变体 `SubagentTerminalKind`、`protocol_rev 4 → 5`、显式豁免 ALPN `b"qaqh-ringing/3"`、更新 `.github/workflows/v3-ci.yml` 与 `../qaqh-gpui-wt-v4.14` 全 workspace 同步）
+- [ ] `P8-4`：双提交落地——Commit 1 拆空并物理删除 `crates/qaqh-types/`（含删 `memory.rs` 及 3 处死方法）+ `git mv` 合并 `mutil-ai`/`qaqh-gate` → `qaqh-llm` + 归档 `security-audit/`；Commit 2 单类型收敛删胶水、日志切 `qaqh-llm.log`、验证 `qaqh-llm` `>= 426` 测与同步 GPUI
+- [ ] `P8-5`：`v4.14` 权威终极门禁（精确 `18` crate、零 `serde_json`/`iroh`、`turn_engine/` 全守卫、双仓全 workspace 绿、双工作树干净）、版本递增 `4.14.0`、修订 `AGENTS.md` 第 6/7 条（待所有者终审签批）、ADR/台账诚实回写、Reviewer 签 `GO` 后 `--no-ff` 合入 `main`
