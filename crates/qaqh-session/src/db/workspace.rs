@@ -7,8 +7,6 @@ use sha2::Digest;
 
 use super::{DbError, sessions};
 
-/// 工作区读模型(v4.10 P5-1:自旧契约迁入本 crate 的同形 DTO;
-/// 依赖清零红线要求 session crate 对旧契约 crate 恒 0 引用)。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceMeta {
     pub id: String,
@@ -18,7 +16,6 @@ pub struct WorkspaceMeta {
     pub session_ids: Vec<String>,
 }
 
-/// `workspace.list` entry, including whether its registered directory exists.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceEntry {
     pub id: String,

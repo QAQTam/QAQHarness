@@ -1,4 +1,3 @@
-//! Query tools: file read, diff.
 
 use std::path::{Path, PathBuf};
 
@@ -36,8 +35,7 @@ pub struct ReadRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// Read files (L-prefixed lines, hash+line_count). Batch via `requests` (up to 8);
-// single-file fields are sugar for one request. Dirs -> IS_DIRECTORY.
+
 pub struct ReadArgs {
     /// Batch of 1-8 file requests; top-level path/start_line/end_line/if_hash are accepted as sugar for one request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,13 +100,13 @@ struct ReadPart {
 }
 
 pub struct ReadTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl ReadTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -154,10 +152,9 @@ impl ReadTool {
         })
     }
 
-
 }
 
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+#[allow(clippy::result_large_err)]
 fn read_one(ctx: &ToolCallContext, files: &crate::FileRuntime, request: &ReadRequest) -> Result<ReadPart, ToolExecutionError> {
     const MAX_LINES: usize = crate::file_shared::READ_MAX_LINES;
     const MAX_MODEL_CHARS: usize = crate::file_shared::READ_MAX_CHARS;
@@ -339,7 +336,7 @@ fn read_one(ctx: &ToolCallContext, files: &crate::FileRuntime, request: &ReadReq
         .enumerate()
         .map(|(offset, line)| {
             let n = first + offset + 1;
-            // 单行截断：超长行压到 READ_MAX_LINE_CHARS（char boundary 安全）。
+
             if line.chars().count() > crate::READ_MAX_LINE_CHARS {
                 any_line_truncated = true;
                 let cut = line
@@ -432,14 +429,10 @@ pub(crate) fn exec_read(args: &Value) -> crate::support::test_wire::TestToolResu
     exec_read_with(&crate::FileRuntime::default(), args)
 }
 
-
-/// 跨调用共享账本的变体：行号修正/防漂移用例用一个 FileRuntime 串起
-/// read → record_edit → read 全链（P0-2：账本实例化，无进程级全局可依赖）。
 #[cfg(test)]
 pub(crate) fn exec_read_with(files: &crate::FileRuntime, args: &Value) -> crate::support::test_wire::TestToolResult {
     let ctx = crate::file_mutate::test_tool_context_in(".", "read-compat", std::time::Duration::from_secs(60));
-    // v4.9 P4-4：decode 失败也必须落到错误信封（v1 兼容入口不得 panic——
-    // stringified 行号的拒绝用例断言 model_text 含 "expected u64"）。
+
     let typed: ReadArgs = match serde_json::from_value(args.clone()) {
         Ok(typed) => typed,
         Err(error) => {
@@ -459,19 +452,15 @@ pub(crate) fn exec_read_with(files: &crate::FileRuntime, args: &Value) -> crate:
     crate::support::test_wire::wire_of_with_diff(
         || ReadTool { files }.execute(&ctx, typed),
         |out| out.body.clone(),
-        // 展示面 summary 是 range 元数据（`{path} · L2-L3`），不进模型投影正文；
-        // read 无行差概念，diff 恒 None。
+
         |_| None,
     )
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Claude 标准拼写 `file_path` 必须被接受，但**模型面 schema 不得变化**：
-    /// alias 只在接收端生效，多一个属性就能让 `additionalProperties:false` 失真。
     #[test]
     fn claude_style_file_path_is_accepted_without_touching_the_schema() {
         let single: ReadArgs = serde_json::from_value(serde_json::json!({ "file_path": "a.rs" }))
@@ -530,7 +519,7 @@ mod tests {
         assert_eq!(result.model_text(), "L2: two\nL3: three");
         assert_eq!(result.output["files"][0]["start_line"], 2);
         assert_eq!(result.output["files"][0]["end_line"], 3);
-        // 防呆闭环：响应必须带 hash（LF 视图 content_hash），供 write 的 expected_hash 与账本自动防漂移校验
+
         let hash = result.output["files"][0]["hash"]
             .as_str()
             .expect("read must return hash");
@@ -539,8 +528,7 @@ mod tests {
 
     #[test]
     fn read_truncates_overlong_lines_with_marker() {
-        // 单行截断：3000 字符的行压到 READ_MAX_LINE_CHARS，标记留行内，
-        // metadata.truncated 置位，后续行不受影响。
+
         let dir = tempfile::tempdir().unwrap();
         let long_line = "x".repeat(3000);
         std::fs::write(dir.path().join("long.txt"), format!("{long_line}\ntail\n")).unwrap();
@@ -560,7 +548,7 @@ mod tests {
             result.output["files"][0]["truncated"],
             serde_json::json!(true)
         );
-        // 截断后 body 仍计入 hash 的原文内容不变（hash 基于完整 LF 内容）。
+
         let hash = result.output["files"][0]["hash"].as_str().unwrap();
         assert_eq!(
             hash,
@@ -574,7 +562,6 @@ fn zero_line_is_tolerated_as_one() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("x.txt"), "one\ntwo\n").unwrap();
 
-    // 0-based 混用（LSP 习惯）：0 视为 1，不再拒绝。
     let result = exec_read(&serde_json::json!({
         "path": dir.path().join("x.txt").to_string_lossy(),
         "start_line": 0,
@@ -594,7 +581,6 @@ fn out_of_range_end_truncates_instead_of_rejecting() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("x.txt"), "one\ntwo\nthree\nfour\n").unwrap();
 
-    // end 越界（行号漂移常见场景）：截断到文件尾 + truncated 标记，不拒绝。
     let result = exec_read(&serde_json::json!({
         "path": dir.path().join("x.txt").to_string_lossy(),
         "start_line": 2,
@@ -617,7 +603,6 @@ fn out_of_range_start_still_rejects() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("x.txt"), "one\ntwo\n").unwrap();
 
-    // start 越界 = 行号概念失效：仍硬拒绝（错误 details 带 total_lines 可立即重试）。
     let result = exec_read(&serde_json::json!({
         "path": dir.path().join("x.txt").to_string_lossy(),
         "start_line": 10,
@@ -630,7 +615,7 @@ fn out_of_range_start_still_rejects() {
 
 #[test]
 fn read_schema_is_type_generated() {
-    // v4.9 P4-4：schema 由 ReadArgs 类型生成（取代 v1 注册面 descriptor）。
+
     let schema = crate::tool_api::schema::schema_of::<ReadArgs>();
     assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     assert!(
@@ -671,7 +656,6 @@ fn read_accepts_stringified_line_ranges_in_both_shapes() {
         "两条形状必须解析成同一个读取窗口"
     );
 
-    // 宽容只针对「同值的字符串拼写」；有损输入仍须硬失败，不得静默猜行号。
     for raw in ["3.5", "abc", "", "-1", "true"] {
         let bad = exec_read(&json!({"path": path, "end_line": raw}));
         assert!(!bad.is_success(), "{raw} 不得被接受");
@@ -691,16 +675,13 @@ fn ledger_corrects_stale_line_numbers_after_edit() {
     let path = p.to_string_lossy().to_string();
     let files = crate::FileRuntime::default();
 
-    // 基线 read（清空偏移链）
     let r1 = exec_read_with(&files, &serde_json::json!({ "path": path }));
     assert!(r1.is_success());
 
-    // 账本 edit：在 L2 处插入两行（模拟 edit 的 record_edit_with_shifts）
     let new_content = "one\nINS1\nINS2\ntwo\nthree\n";
     files.record_edit_with_shifts(&path, new_content, &[(2, 2)]);
     std::fs::write(&p, new_content).unwrap();
 
-    // 模型仍用旧行号 L3（= 现在的 L5 three）盲定位 → 自动修正 + 透明回传
     let r2 = exec_read_with(
         &files,
         &serde_json::json!({
@@ -731,7 +712,6 @@ fn external_modification_is_not_corrected() {
     let r1 = exec_read(&serde_json::json!({ "path": path }));
     assert!(r1.is_success());
 
-    // 外部直接改（不经账本）：偏移链为空 → 无法解释 → 不修正（hash 兜底）
     std::fs::write(&p, "one\nEXT\nthree\n").unwrap();
     let r2 = exec_read(&serde_json::json!({
         "path": path,
@@ -757,7 +737,7 @@ fn write_clears_shift_chain() {
     let r1 = exec_read_with(&files, &serde_json::json!({ "path": path }));
     assert!(r1.is_success());
     files.record_edit_with_shifts(&path, "one\ntwo\n", &[(1, 3)]);
-    // write 全覆盖：行号全失效 → 清链
+
     files.record_write(&path, "a\nb\nc\nd\n");
     std::fs::write(&p, "a\nb\nc\nd\n").unwrap();
 
@@ -780,8 +760,7 @@ fn write_clears_shift_chain() {
 
 #[test]
 fn end_to_end_edit_then_stale_read_is_corrected() {
-    // 真实工具链路：read（基线）→ edit（落账本偏移）→ 旧行号 read（自动修正）。
-    // P0-2：read 与 edit 必须共享同一份 FileRuntime（账本实例化后的会话内共享）。
+
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("e2e.txt");
     std::fs::write(&p, "a\nb\nc\nd\ne\n").unwrap();
@@ -791,7 +770,6 @@ fn end_to_end_edit_then_stale_read_is_corrected() {
     let r1 = exec_read_with(&files, &serde_json::json!({ "path": path }));
     assert!(r1.is_success());
 
-    // 真实 edit 工具：L3 的 c 替换为 c+C1+C2（+2 偏移，等价于 c 后插入两行）
     let e = crate::edit::exec_edit_with(&files, &serde_json::json!({
         "path": path,
         "old_str": "c",
@@ -799,7 +777,6 @@ fn end_to_end_edit_then_stale_read_is_corrected() {
     }));
     assert!(e.is_success(), "edit: {}", e.model_text());
 
-    // 模型仍用旧行号 L5（现在 = L7 e）→ 自动修正 + 透明回传
     let r2 = exec_read_with(
         &files,
         &serde_json::json!({
@@ -817,8 +794,7 @@ fn end_to_end_edit_then_stale_read_is_corrected() {
 
 #[test]
 fn multi_line_edit_records_shifts_for_later_reads() {
-    // 行号偏移入账本：多行替换后，旧行号的 read 自动修正（strict 全事务）。
-    // P0-2：read/edit/read 共享同一份 FileRuntime。
+
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("p.txt");
     std::fs::write(&p, "a\nb\nc\nd\n").unwrap();
@@ -834,7 +810,6 @@ fn multi_line_edit_records_shifts_for_later_reads() {
     }));
     assert!(e.is_success(), "edit: {}", e.model_text());
 
-    // 旧 L4 d → 新 L5 d（仅成功 hunk 的偏移生效）
     let r2 = exec_read_with(
         &files,
         &serde_json::json!({
@@ -857,7 +832,7 @@ fn read_normalizes_mixed_endings_consistently() {
     let r = exec_read(&serde_json::json!({ "path": p.to_string_lossy() }));
     assert!(r.is_success(), "{}", r.model_text());
     assert_eq!(r.model_text(), "L1: a\nL2: b\nL3: c");
-    // 与账本/写侧同一 LF 视图 hash（write 的 STALE_FILE 不再误报）。
+
     let hash = r.output["files"][0]["hash"].as_str().unwrap();
     assert_eq!(hash, crate::file_shared::content_hash("a\nb\nc\n"));
 }

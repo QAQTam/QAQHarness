@@ -1,5 +1,3 @@
-//! 有界执行输出捕获。采集、offset 分配、模型待读与 transcript 更新由同一
-//! `&mut Capture` 串行完成；调用方在线程间共享时必须在同一把锁内调用。
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -41,11 +39,6 @@ pub struct OutputSnapshot {
     pub transcript_tail: Vec<OutputChunk>,
 }
 
-/// 每批输出发布时随行的轻量水位（ADR-0030 补充决策）。
-///
-/// 与 [`OutputSnapshot`] 的区别：不带 head/tail transcript——发布通路的消费者
-/// 只需要累计偏移与 16KiB preview；preview 用 `Arc<str>` 承载，使同一批的
-/// 下游信箱条目共享这一份拷贝，而不是逐条复制。
 #[derive(Debug, Clone)]
 pub struct ExecOutputWatermark {
     pub next_offset: u64,
@@ -93,8 +86,6 @@ impl Capture {
         self.append_text(source, &decoded)
     }
 
-    /// EOF 收尾时调用；尚未构成字符的尾部字节按一个 replacement character
-    /// 发布，并按原始字节数计入 invalid_utf8_bytes。
     pub fn finish_source(&mut self, source: OutputSource) -> Vec<OutputChunk> {
         let decoder = &mut self.decoders[source_index(source)];
         if decoder.pending.is_empty() {
@@ -147,7 +138,6 @@ impl Capture {
         }
     }
 
-    /// 发布通路用的轻量水位：不 clone transcript head/tail。
     pub fn watermark(&self) -> ExecOutputWatermark {
         ExecOutputWatermark {
             next_offset: self.next_offset,

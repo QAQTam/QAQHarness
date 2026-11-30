@@ -5,57 +5,54 @@ use thiserror::Error;
 
 use crate::retry::RetrySource;
 
-/// Convenience alias for results returned by this crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Stable high-level classification for SDK errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// No API key was configured, or the provider rejected it (HTTP 401).
+
     Authentication,
-    /// The credentials are valid but lack access to the resource (HTTP 403).
+
     PermissionDenied,
-    /// The requested resource does not exist (HTTP 404).
+
     NotFound,
-    /// The provider rejected the request as malformed (HTTP 400-class).
+
     InvalidRequest,
-    /// The prompt or output exceeds the model's context window.
+
     ContextLengthExceeded,
-    /// The request or output was blocked by a safety or content policy.
+
     ContentFiltered,
-    /// The provider is rate limiting the account (HTTP 429).
+
     RateLimited,
-    /// The provider is temporarily overloaded (e.g. HTTP 425 or 529).
+
     Overloaded,
-    /// The request timed out.
+
     Timeout,
-    /// A network-level failure prevented reaching the provider.
+
     Connection,
-    /// The request was cancelled by the caller.
+
     Cancelled,
-    /// A response body could not be decoded.
+
     Decode,
-    /// The provider emitted a malformed or unexpected stream event.
+
     StreamProtocol,
-    /// The provider itself reported an internal error (HTTP 5xx).
+
     ProviderInternal,
-    /// The selected provider does not support the requested operation.
+
     Unsupported,
-    /// The SDK or provider client was misconfigured.
+
     Configuration,
-    /// Request normalization failed.
+
     Normalization,
-    /// A tool invocation failed or referenced an unknown tool.
+
     Tool,
-    /// The agent loop exhausted its step budget.
+
     MaxSteps,
-    /// The error could not be classified.
+
     Unknown,
 }
 
 impl ErrorKind {
-    /// Stable snake_case identifier for this kind, suitable for logs and
-    /// metrics.
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Authentication => "authentication",
@@ -81,7 +78,6 @@ impl ErrorKind {
         }
     }
 
-    /// Whether errors of this kind are normally safe to retry.
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
@@ -94,165 +90,131 @@ impl ErrorKind {
     }
 }
 
-/// Safe, provider-neutral summary of a structured error response.
-///
-/// The provider message itself is never retained. Only its byte length is
-/// exposed, while code/type/status tokens are sanitized and length-limited.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProviderErrorInfo {
-    /// Machine-readable provider code, such as `context_length_exceeded`.
+
     pub code: Option<String>,
-    /// Provider error type/category, such as `invalid_request_error`.
+
     pub error_type: Option<String>,
-    /// Provider status token, such as `INVALID_ARGUMENT`.
+
     pub status: Option<String>,
-    /// Byte length of the provider's human-readable message, if present.
+
     pub message_bytes: Option<usize>,
-    /// Number of structured `details` entries, when the provider returns them.
+
     pub details_count: usize,
 }
 
-/// The error type returned by this crate's public API.
-///
-/// Its [`Display`](std::fmt::Display) output is safe to log: the `Api`
-/// variant never embeds the raw provider response body, and the `Debug`
-/// output redacts it. Use [`Error::kind`] for stable classification and
-/// [`Error::raw_body`] when you explicitly need the provider body.
 #[derive(Error)]
 pub enum Error {
-    /// No API key was configured for the provider.
+
     #[error("missing API key: {0}")]
     MissingApiKey(String),
 
-    /// The HTTP request to the provider failed at the transport level.
     #[error("HTTP request failed")]
     Http(#[source] reqwest::Error),
 
-    /// The request was cancelled before it completed.
     #[error("request cancelled")]
     Cancelled,
 
-    /// The request exceeded its configured timeout.
     #[error("request timed out: {0}")]
     Timeout(String),
 
-    /// A response body was not valid JSON.
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// The provider's stream emitted a malformed or unexpected event.
     #[error("stream protocol error: {0}")]
     StreamProtocol(String),
 
-    /// The provider reported an error inside a stream.
     #[error("provider stream error (raw payload redacted)")]
     ProviderStream(String),
 
-    /// A decoded response exceeded its configured resource budget.
     #[error("response exceeded {resource} limit of {limit}")]
     ResponseLimit {
-        /// Name of the bounded resource, without provider content.
+
         resource: &'static str,
-        /// Configured maximum.
+
         limit: usize,
     },
 
     #[error("{provider} returned HTTP {status}")]
     Api {
-        /// The provider identifier, such as `openai`.
+
         provider: &'static str,
-        /// HTTP status code returned by the provider.
+
         status: u16,
-        /// Raw response body. Excluded from log-safe output; see
-        /// [`Error::raw_body`].
+
         body: String,
-        /// Parsed server-directed retry delay, when present.
+
         retry_after: Option<Duration>,
-        /// Which header produced `retry_after`.
+
         retry_source: Option<RetrySource>,
-        /// Provider request id copied from response metadata, when present.
+
         request_id: Option<String>,
     },
 
-    /// A provider was configured without a model.
     #[error("provider `{0}` is not configured with a model")]
     MissingModel(&'static str),
 
-    /// The request could not be built as specified.
     #[error("invalid request: {0}")]
     InvalidRequest(String),
 
-    /// The selected provider does not support the requested operation.
     #[error("unsupported operation: {0}")]
     Unsupported(String),
 
-    /// The model requested a tool that was never registered.
     #[error("tool `{0}` was requested by the model but is not registered")]
     ToolNotFound(String),
 
-    /// A registered tool returned an error while executing.
     #[error("tool `{tool}` failed: {message}")]
     ToolFailed {
-        /// Name of the tool that failed.
+
         tool: String,
-        /// Error message reported by the tool.
+
         message: String,
     },
 
-    /// The agent loop exceeded its configured step budget.
     #[error("agent exceeded max_steps={0}")]
     MaxSteps(usize),
 
-    /// A request could not be normalized for the target protocol.
     #[error("normalization error: {0}")]
     Normalize(String),
 
-    /// A retry policy configuration was invalid.
     #[error("invalid retry policy: {0}")]
     InvalidRetryPolicy(String),
 
-    /// An HTTP header value was invalid.
     #[error("invalid HTTP header value: {0}")]
     HeaderValue(#[from] reqwest::header::InvalidHeaderValue),
 
-    /// An HTTP header name was invalid.
     #[error("invalid HTTP header name: {0}")]
     HeaderName(#[from] reqwest::header::InvalidHeaderName),
 
-    /// An attempt was made to override a header the SDK manages itself.
     #[error("protected HTTP header cannot be overridden: {0}")]
     ProtectedHeader(String),
 
-    /// A header value contained non-ASCII characters.
     #[error("HTTP header `{name}` must be ASCII for interoperability")]
     NonAsciiHeaderValue {
-        /// Name of the offending header.
+
         name: String,
     },
 
-    /// An extra body field collided with a canonical SDK field.
     #[error("{protocol} extra body field `{field}` cannot override a canonical SDK field")]
     ReservedExtraBodyField {
-        /// The provider protocol that rejected the field.
+
         protocol: &'static str,
-        /// The reserved field name.
+
         field: String,
     },
 
-    /// An extra query parameter collided with an endpoint-reserved name.
     #[error("{protocol} extra query parameter `{parameter}` is reserved by the endpoint")]
     ReservedExtraQuery {
-        /// The provider protocol that rejected the parameter.
+
         protocol: &'static str,
-        /// The reserved parameter name.
+
         parameter: String,
     },
 
-    /// A base URL or endpoint could not be parsed.
     #[error("invalid endpoint: {0}")]
     InvalidEndpoint(String),
 
-    /// A provider profile configuration was invalid.
     #[error("invalid provider profile: {0}")]
     InvalidProfile(String),
 }
@@ -371,7 +333,7 @@ impl fmt::Debug for Error {
 }
 
 impl Error {
-    /// Classify this error into a stable, provider-neutral [`ErrorKind`].
+
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::MissingApiKey(_) => ErrorKind::Authentication,
@@ -401,7 +363,6 @@ impl Error {
         }
     }
 
-    /// Provider HTTP status, when this error came from an API response.
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Api { status, .. } => Some(*status),
@@ -409,7 +370,6 @@ impl Error {
         }
     }
 
-    /// Provider name, when this error came from an API response.
     pub fn provider(&self) -> Option<&str> {
         match self {
             Self::Api { provider, .. } => Some(provider),
@@ -417,7 +377,6 @@ impl Error {
         }
     }
 
-    /// Provider request id, when the response exposed one.
     pub fn request_id(&self) -> Option<&str> {
         match self {
             Self::Api { request_id, .. } => request_id.as_deref(),
@@ -425,12 +384,6 @@ impl Error {
         }
     }
 
-    /// Return the raw provider error body.
-    ///
-    /// This is intentionally opt-in because provider errors can echo request
-    /// content, account data, or other sensitive values. Prefer
-    /// [`Self::body_bytes`], [`Self::status`], and [`Self::request_id`] for
-    /// logs and metrics.
     pub fn raw_body(&self) -> Option<&str> {
         match self {
             Self::Api { body, .. } | Self::ProviderStream(body) => Some(body),
@@ -438,7 +391,6 @@ impl Error {
         }
     }
 
-    /// Decoded provider error-body size in bytes, without exposing the body.
     pub fn body_bytes(&self) -> Option<usize> {
         match self {
             Self::Api { body, .. } | Self::ProviderStream(body) => Some(body.len()),
@@ -446,10 +398,6 @@ impl Error {
         }
     }
 
-    /// Parse a safe, provider-neutral summary of a structured API error.
-    ///
-    /// Provider messages are never included. Codes, types, and status tokens
-    /// are only returned when they are short, ASCII machine tokens.
     pub fn provider_error(&self) -> Option<ProviderErrorInfo> {
         match self {
             Self::Api { body, .. } | Self::ProviderStream(body) => Some(parse_provider_error(body)),
@@ -457,8 +405,6 @@ impl Error {
         }
     }
 
-    /// Return the parsed `Retry-After` duration, if this error came from an
-    /// HTTP response that supplied one.
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::Api { retry_after, .. } => *retry_after,
@@ -466,7 +412,6 @@ impl Error {
         }
     }
 
-    /// Return which response header produced the retry delay.
     pub fn retry_source(&self) -> Option<RetrySource> {
         match self {
             Self::Api { retry_source, .. } => *retry_source,
@@ -474,10 +419,6 @@ impl Error {
         }
     }
 
-    /// Whether this error is normally safe to retry.
-    ///
-    /// This is a conservative classification. Callers should still avoid
-    /// retrying non-idempotent operations unless they have an idempotency key.
     pub fn is_retryable(&self) -> bool {
         self.kind().is_retryable()
     }
@@ -552,13 +493,8 @@ fn provider_token(value: &serde_json::Value) -> Option<String> {
     Some(token.to_string())
 }
 
-/// How much of a provider message is scanned before classification gives up.
 const MESSAGE_SCAN_LIMIT: usize = 8 * 1024;
 
-/// Message phrases that report a context-window rejection, collected across the
-/// public error shapes of mainstream chat APIs. Deliberately narrow: each
-/// phrase names the window or the token budget, so an unrelated malformed
-/// request cannot be mistaken for an overflow.
 const CONTEXT_LENGTH_MARKERS: &[&str] = &[
     "context_length_exceeded",
     "context length",
@@ -571,7 +507,6 @@ const CONTEXT_LENGTH_MARKERS: &[&str] = &[
     "input length",
 ];
 
-/// Message phrases that report a safety or content-policy rejection.
 const CONTENT_FILTER_MARKERS: &[&str] = &[
     "content_filter",
     "content filter",
@@ -584,13 +519,11 @@ const CONTENT_FILTER_MARKERS: &[&str] = &[
 
 fn classify_api_error(status: u16, body: &str) -> ErrorKind {
     let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
-    // The token layer is not status-gated (unchanged from before): a provider
-    // that labels its failure always gets that label honoured.
+
     if let Some(kind) = classify_error_tokens(parsed.as_ref()) {
         return kind;
     }
-    // Only the generic invalid-request band is refined from message text: a
-    // rate limit or a 5xx keeps its own kind whatever the body says.
+
     if matches!(classify_status(status), ErrorKind::InvalidRequest)
         && let Some(kind) = classify_error_message(parsed.as_ref(), body)
     {
@@ -599,9 +532,6 @@ fn classify_api_error(status: u16, body: &str) -> ErrorKind {
     classify_status(status)
 }
 
-/// Classify an in-band provider stream error payload, which carries no HTTP
-/// status to gate on. Falls back to the previous blanket
-/// [`ErrorKind::ProviderInternal`] when the payload says nothing more.
 fn classify_provider_stream(payload: &str) -> ErrorKind {
     let parsed = serde_json::from_str::<serde_json::Value>(payload).ok();
     classify_error_tokens(parsed.as_ref())
@@ -616,17 +546,13 @@ fn classify_error_tokens(parsed: Option<&serde_json::Value>) -> Option<ErrorKind
         .find_map(|token| classify_token(token))
 }
 
-/// Refine a kind from the provider's own wording. `parsed` is the payload once
-/// it has been read as JSON; a body that is not JSON at all (a gateway error
-/// page, a plain-text 400) is scanned as-is.
 fn classify_error_message(parsed: Option<&serde_json::Value>, payload: &str) -> Option<ErrorKind> {
     let text = match parsed {
         Some(value) => provider_message_text(value)?,
         None => scan_prefix(payload),
     };
     let lower = text.to_ascii_lowercase();
-    // Context first: a rejection can quote both conditions, and shrinking the
-    // request is the actionable reading.
+
     if CONTEXT_LENGTH_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
@@ -658,11 +584,6 @@ fn classify_token(token: &str) -> Option<ErrorKind> {
     }
 }
 
-/// Machine-readable tokens from the error containers providers use: the top
-/// level, an `error` member, and the Responses `response.error` member.
-///
-/// `error_code` is read alongside `code` because that is the field name several
-/// compatible APIs use at the top level of an error body.
 fn error_tokens(value: &serde_json::Value) -> Vec<String> {
     const FIELDS: [&str; 4] = ["code", "error_code", "type", "status"];
     let mut tokens = Vec::new();
@@ -676,7 +597,6 @@ fn error_tokens(value: &serde_json::Value) -> Vec<String> {
     tokens
 }
 
-/// Error-bearing objects in one payload, outermost first.
 fn error_nodes(value: &serde_json::Value) -> Vec<&serde_json::Value> {
     let mut nodes = Vec::new();
     if value.is_object() || value.is_string() {
@@ -701,11 +621,6 @@ fn error_nodes(value: &serde_json::Value) -> Vec<&serde_json::Value> {
     nodes
 }
 
-/// The human-readable part of an error payload, capped so a large body cannot
-/// make classification expensive.
-///
-/// Only message-bearing fields are read; request content echoed under other
-/// keys cannot influence the classification.
 fn provider_message_text(value: &serde_json::Value) -> Option<String> {
     for node in error_nodes(value) {
         if let Some(text) = node.as_str() {
@@ -726,7 +641,6 @@ fn provider_message_text(value: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// First [`MESSAGE_SCAN_LIMIT`] bytes of `text`, truncated to a char boundary.
 fn scan_prefix(text: &str) -> String {
     let mut end = text.len().min(MESSAGE_SCAN_LIMIT);
     while !text.is_char_boundary(end) {

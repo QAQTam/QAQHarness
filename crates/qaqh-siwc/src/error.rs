@@ -1,86 +1,71 @@
-//! 错误面：**机器可读 code + 可重试位 + 是否需重登**，对齐
-//! `developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery`。
-//!
-//! M0 的三条硬约束（都落在类型上，而不是纪律上）：
-//!
-//! 1. **「端点不可用」≠「凭据无效」**。JWKS/token 端点 5xx、网络中断、限流
-//!    都**不得**清凭据（[`SiwcCode::retryable`]）。
-//! 2. **`subscription_sharing_*` / `chatpass_v2_*` 是产品状态**，不是传输错误：
-//!    限流要让 UI 去 `chatgpt.com/settings/usage`，`unsupported_capability`
-//!    基本等价于「我方发错了字段」（见 `responses_sdk` 的 plan 兼容位）。
-//! 3. **`invalid_grant` 家族才清凭据**（[`SiwcCode::requires_reauth`]）。
 
 use serde_json::{Value, json};
 
-/// 机器可读错误码。字符串形态与文档措辞一致，便于日志与跨端对照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "qaqh/"))]
 #[serde(rename_all = "snake_case")]
 pub enum SiwcCode {
-    // ── 协议前 / 本地 ──
-    /// discovery 拉取失败或校验不通过（issuer/origin 不符）。
+
     DiscoveryUnavailable,
-    /// JWKS/密钥服务不可用：**身份未判定**，必须保连接。
+
     IdentityVerificationUnavailable,
-    /// ID token 本身不可信（签名/iss/aud/nonce/exp）。
+
     InvalidIdToken,
-    /// 新注册回调没带回下发的 `client_id`（或带回了 `dynamic_agent_client`）。
+
     RegistrationIncomplete,
-    /// 回访返回的账户与选中 profile 的 `sub` 不一致。
+
     AccountMismatch,
-    /// token 响应缺字段/形状不符。
+
     InvalidTokenResponse,
-    /// 换码或刷新被拒：凭据不可用，需用已下发 client_id 重走 OAuth。
+
     InvalidGrant,
-    /// client 配置错（client_id 失效等）。
+
     InvalidClient,
-    /// 回环端口不可用。
+
     CallbackPortUnavailable,
-    /// 回环监听器异常终止。
+
     CallbackFailed,
-    /// 用户取消 / 超时。
+
     SignInCancelled,
-    /// 未登录或无可用的 access token。
+
     SignInRequired,
-    /// 距上次刷新太近（`earliest_refresh_at` 未到）或刚恢复，稍后重试即可。
+
     RefreshNotReady,
-    /// 已登录但未授权套餐用量（缺 `chatgpt.tokens.use.direct`）。
+
     SharingNotEnabled,
-    /// 已有一次登录/切档在进行中。
+
     ConnectionBusy,
-    /// 指定 profile 不存在。
+
     ProfileNotFound,
-    /// 凭据落盘失败。
+
     StoreFailure,
-    /// 入参非法（label、端口、profileId 组合等）。
+
     InvalidConfig,
-    /// 传输层失败（网络、5xx）：保凭据、退避重试。
+
     #[serde(rename = "transport_error")]
     Transport,
 
-    // ── 上游产品状态（`error.code`）──
-    /// `subscription_sharing_usage_limit_exceeded`（429）。
     #[serde(rename = "subscription_sharing_usage_limit_exceeded")]
     UsageLimitExceeded,
-    /// `subscription_sharing_user_not_eligible`（403）。
+
     #[serde(rename = "subscription_sharing_user_not_eligible")]
     UserNotEligible,
-    /// `subscription_sharing_usage_unavailable` / `subscription_sharing_user_unavailable`（503）。
+
     #[serde(rename = "subscription_sharing_usage_unavailable")]
     UsageUnavailable,
-    /// `subscription_sharing_unsupported_capability`（400）：我方发错字段/工具。
+
     #[serde(rename = "subscription_sharing_unsupported_capability")]
     UnsupportedCapability,
-    /// `subscription_sharing_route_not_supported`（403）：方法/端点不对。
+
     #[serde(rename = "subscription_sharing_route_not_supported")]
     RouteNotSupported,
-    /// `subscription_sharing_invalid_user`（401）。
+
     #[serde(rename = "subscription_sharing_invalid_user")]
     InvalidUser,
-    /// `chatpass_v2_scope_not_authorized` / `chatpass_v2_invalid_authorization_context`（403）。
+
     #[serde(rename = "chatpass_v2_scope_not_authorized")]
     ScopeNotAuthorized,
-    /// 其它 Responses 层错误（保留原始 code 于 message/request_id）。
+
     ProviderError,
 }
 
@@ -117,7 +102,6 @@ impl SiwcCode {
         }
     }
 
-    /// 可重试：**保留凭据**，退避后重试。传输失败、上游暂不可用、刷新窗口未到。
     pub fn retryable(self) -> bool {
         matches!(
             self,
@@ -128,9 +112,6 @@ impl SiwcCode {
         )
     }
 
-    /// 该错误意味着「本 profile 的凭据已不可用」→ 清 token、保留注册、要求重登。
-    ///
-    /// 刻意**不含** [`Self::UsageUnavailable`] / [`Self::Transport`]：那是暂时故障。
     pub fn requires_reauth(self) -> bool {
         matches!(
             self,
@@ -138,7 +119,6 @@ impl SiwcCode {
         )
     }
 
-    /// 需要用户去 ChatGPT 设置处理（限流 / 不适用 / 授权上下文）。
     pub fn needs_user_action(self) -> bool {
         matches!(
             self,
@@ -153,7 +133,6 @@ impl std::fmt::Display for SiwcCode {
     }
 }
 
-/// 带 code 与 request id 的错误（request id 供支持排障，文档点名要保留）。
 #[derive(Debug, Clone)]
 pub struct SiwcError {
     code: SiwcCode,
@@ -187,7 +166,6 @@ impl SiwcError {
         self.request_id.as_deref()
     }
 
-    /// 服务面响应形状。**不含任何 token 字段**（结构上就无从泄漏）。
     pub fn to_json(&self) -> Value {
         let mut value = json!({
             "code": self.code.as_str(),
@@ -212,17 +190,12 @@ impl std::fmt::Display for SiwcError {
 
 impl std::error::Error for SiwcError {}
 
-/// 服务面 `dispatch` 的错误通道是 `String`：只出 `code: message`，不出结构体。
 impl From<SiwcError> for String {
     fn from(error: SiwcError) -> Self {
         format!("{}: {}", error.code.as_str(), error.message)
     }
 }
 
-/// 服务面 / 上游错误 → 语义档位。
-///
-/// `status` 为 HTTP 状态；`code` 为 `error.code`（若有）。**上下文不可推断时
-/// 一律给可重试档**——文档明确「网络或基础设施的临时故障不得删除凭据」。
 pub fn classify_provider_error(status: u16, code: Option<&str>) -> SiwcCode {
     match code {
         Some("subscription_sharing_usage_limit_exceeded") => SiwcCode::UsageLimitExceeded,

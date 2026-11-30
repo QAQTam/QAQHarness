@@ -1,13 +1,3 @@
-//! SQLite 业务存储:唯一业务数据权威。
-//!
-//! 职责边界(架构报告一 §7):单库 + WAL;所有写操作进入串行写入执行器;
-//! 读查询使用短连接直查业务表。不在数据库外重建提交协议、摘要链或恢复框架;
-//! 失败直接返回数据库错误,不静默回退。
-//!
-//! v4.10 P5-1 领域拓扑(spec §1.3):schema / sessions / handoff / turns /
-//! timeline / fork / tool_calls / exec_sessions / interactions / contents /
-//! view;devices / goals / maintenance / quota / read_pool / receipts / team /
-//! todos / workspace 沿既有领域保留。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -40,14 +30,11 @@ pub mod workspace;
 pub mod devices;
 pub mod goals;
 
-/// v4.10 P5-1:结构化工具状态 + V3 视图 BLOB 的统一查询面
-/// (`store::` 旧聚合门面随 2,462 行 store.rs 一并废除)。
 pub use contents::{
     bare_content_id, canonical_content_ref, copy_session_content, get_session_content,
     put_session_content, session_content_owners,
 };
 
-/// SQLite ≥ 3.51.3 包含官方 WAL-reset 修复,低于该版本直接拒绝启动。
 const MIN_SQLITE_VERSION: (u32, u32, u32) = (3, 51, 3);
 
 #[derive(Debug, thiserror::Error)]
@@ -102,8 +89,7 @@ pub enum DbError {
 }
 
 impl DbError {
-    /// v4.5.1 任务1:盘满判别。`SQLITE_FULL`(SQLite)与 `StorageFull`(宿主 OS)
-    /// 统一归为磁盘满,供回合收口 Fail-Closed 时产出用户可读的明确错误。
+
     pub fn is_disk_full(&self) -> bool {
         match self {
             DbError::Sql(rusqlite::Error::SqliteFailure(error, _)) => {
@@ -123,7 +109,6 @@ impl DbError {
 
 struct WriteJob(Box<dyn FnOnce(&mut Connection) + Send>);
 
-/// 唯一数据库句柄:一个串行写执行器线程 + 一个有界只读连接池(v4.5.1 任务4)。
 pub struct Db {
     path: PathBuf,
     write_tx: mpsc::Sender<WriteJob>,
@@ -131,7 +116,7 @@ pub struct Db {
 }
 
 impl Db {
-    /// 打开(必要时创建)数据库,落实 WAL + synchronous=FULL 并读回确认。
+
     pub fn open(path: impl AsRef<Path>) -> Result<Db, DbError> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
@@ -156,7 +141,7 @@ impl Db {
             source,
         })?;
         read_conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        // journal_size_limit 是连接级设置:预热只读连接与后续池内连接必须同律。
+
         maintenance::configure_journal_size_limit(&read_conn)?;
         let read_pool = Arc::new(read_pool::ReadPool::new(path.clone(), Some(read_conn)));
 
@@ -175,7 +160,6 @@ impl Db {
         &self.path
     }
 
-    /// 串行写入:闭包在写执行器线程上运行,可包含多条语句,提交由事务表达。
     pub async fn write<T, E, F>(&self, f: F) -> Result<T, DbError>
     where
         T: Send + 'static,
@@ -184,7 +168,7 @@ impl Db {
     {
         let (reply_tx, reply_rx) = oneshot::channel();
         let job: Box<dyn FnOnce(&mut Connection) + Send> = Box::new(move |conn| {
-            // 调用方被取消(oneshot 接收端丢弃)时,写入结果随之丢弃;事务边界不变。
+
             let _ = reply_tx.send(f(conn).map_err(Into::into));
         });
         self.write_tx
@@ -193,7 +177,6 @@ impl Db {
         Ok(reply_rx.await.map_err(|_| DbError::ExecutorStopped)??)
     }
 
-    /// 只读查询:在阻塞线程上借用池中一条只读连接,查询必须尽快结束。
     pub async fn read<T, E, F>(&self, f: F) -> Result<T, DbError>
     where
         T: Send + 'static,
@@ -206,7 +189,6 @@ impl Db {
             .map_err(|_| DbError::ExecutorStopped)?
     }
 
-    /// 串行写入(阻塞版):供同步线程(会话 owner 泵)使用,同一个写执行器。
     pub fn write_blocking<T, E, F>(&self, f: F) -> Result<T, DbError>
     where
         T: Send + 'static,
@@ -223,7 +205,6 @@ impl Db {
         reply_rx.recv().map_err(|_| DbError::ExecutorStopped)?
     }
 
-    /// 只读查询(阻塞版):调用方必须已在同步线程上。
     pub fn read_blocking<T, E, F>(&self, f: F) -> Result<T, DbError>
     where
         E: Into<DbError>,
@@ -250,7 +231,7 @@ fn configure(conn: &mut Connection) -> Result<(), DbError> {
     }
 
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    // v4.5.1 任务3:WAL 高水位封顶(读回校验 fail-closed)。
+
     maintenance::configure_journal_size_limit(conn)?;
 
     let version: String = conn.query_row("SELECT sqlite_version()", [], |row| row.get(0))?;
@@ -278,7 +259,7 @@ fn spawn_executor(mut conn: Connection) -> Result<mpsc::Sender<WriteJob>, DbErro
     std::thread::Builder::new()
         .name("qaqh-db-writer".into())
         .spawn(move || {
-            // 执行器线程与 daemon 同生命周期;发送端全部关闭后自然退出。
+
             while let Ok(job) = rx.recv() {
                 (job.0)(&mut conn);
             }

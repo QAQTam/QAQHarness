@@ -1,11 +1,9 @@
-//! Short-lived, one-shot pairing tokens shared by Ringing V2 and V3.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::{Scope, device_registry};
 
-/// Default pairing-token lifetime in milliseconds.
 pub const DEFAULT_PAIRING_TOKEN_TTL_MS: u64 = 120_000;
 
 #[derive(Debug, Clone)]
@@ -17,7 +15,6 @@ pub struct PairingGrant {
     consumed: bool,
 }
 
-/// In-memory pairing grants keyed by the SHA-256 digest of the plaintext token.
 #[derive(Debug)]
 pub struct PairingTable {
     grants: HashMap<String, PairingGrant>,
@@ -69,7 +66,6 @@ impl PairingTable {
         token
     }
 
-    /// Consume a grant once, distinguishing used, expired, and unknown tokens.
     pub fn consume(&mut self, token: &str) -> Result<PairingGrant, &'static str> {
         let digest = device_registry::token_digest(token);
         let Some(grant) = self.grants.get(&digest).cloned() else {

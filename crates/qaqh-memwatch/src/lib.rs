@@ -1,8 +1,3 @@
-//! Bounded, release-safe memory observability primitives.
-//!
-//! This crate deliberately does not replace the global allocator and never
-//! captures payload text. It combines process-level measurements with
-//! caller-supplied logical/estimated gauges and a bounded phase-sample ring.
 
 #![cfg_attr(not(test), deny(unsafe_code))]
 use std::collections::{BTreeMap, VecDeque};
@@ -194,8 +189,6 @@ struct State {
     phases: VecDeque<PhaseSample>,
 }
 
-/// Process-wide monitor. All retained state is bounded and contains metadata
-/// only; phase samples never include prompts, tool output, or image payloads.
 #[derive(Debug)]
 pub struct MemoryMonitor {
     enabled: AtomicBool,
@@ -228,7 +221,6 @@ impl MemoryMonitor {
         }
     }
 
-    /// Start a fresh measurement window, preserving current live gauges.
     pub fn start(&self) {
         let mut state = self.lock();
         state.enabled = true;
@@ -241,7 +233,6 @@ impl MemoryMonitor {
         self.enabled.store(true, Ordering::Release);
     }
 
-    /// Stop recording phase samples. Snapshot reads remain available.
     pub fn stop(&self) {
         self.enabled.store(false, Ordering::Release);
         self.lock().enabled = false;
@@ -334,7 +325,6 @@ impl MemoryMonitor {
         state.components_sampled_at_ms = Some(now_ms());
     }
 
-    /// Mark component gauges stale when runtime collection is stopped.
     pub fn mark_components_stale(&self) {
         let mut state = self.lock();
         state.components_sampled_at_ms = None;
@@ -386,9 +376,6 @@ impl MemoryMonitor {
         self.snapshot_since(None)
     }
 
-    /// Return phase rows newer than `after_sequence`; `None` returns the full
-    /// bounded ring. This keeps UI polling responses incremental after the
-    /// initial snapshot.
     pub fn snapshot_since(&self, after_sequence: Option<u64>) -> MemorySnapshot {
         let process = capture_process_memory();
         let mut state = self.lock();
@@ -518,8 +505,7 @@ fn capture_process_memory() -> ProcessMemory {
         peak_pagefile_usage: 0,
         private_usage: 0,
     };
-    // SAFETY: GetCurrentProcess returns a pseudo-handle; the output struct has
-    // the exact PROCESS_MEMORY_COUNTERS_EX C layout and is writable.
+
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     if ok == 0 {
         return ProcessMemory {

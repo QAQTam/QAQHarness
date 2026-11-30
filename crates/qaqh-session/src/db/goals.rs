@@ -1,8 +1,3 @@
-//! `session_goals` 直查函数(ADR-0015):会话持久目标的唯一业务权威。
-//!
-//! 与 [`super::store`] 同纪律:全部接收 `&Connection`/`&mut Connection`,由调用方
-//! 在 `Db::write`/`Db::read` 闭包内组合短事务;不做 Repository 抽象。
-//! 状态与用量以库内行为准;坏 status 字符串读侧 fail-closed(`Corrupt`),不静默降级。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -12,7 +7,6 @@ use qaqh_ringing_v3::GoalView;
 use super::DbError;
 use super::util::now_ms;
 
-/// 库内 goal 行(含续跑审计计数;计数不出 wire,只在投影时丢弃)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalRow {
     pub goal_id: String,
@@ -22,14 +16,12 @@ pub struct GoalRow {
     pub token_budget: Option<u64>,
     pub tokens_used: u64,
     pub time_used_ms: u64,
-    /// 连续空续跑回合计数(ADR-0015 §决策 4):≥3 → Blocked。
+
     pub empty_turns: u32,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
 
-/// goal 可变字段补丁(`None` = 保持原值)。`token_budget` 双层 Option:
-/// 外层 = 是否改预算,内层 = 改成什么(`None` = 取消预算)。
 #[derive(Debug, Clone, Default)]
 pub struct GoalUpdate {
     pub objective: Option<String>,
@@ -82,7 +74,6 @@ fn row_to_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRow> {
     })
 }
 
-/// 投影为 wire 读模型(审计计数不出 wire)。
 pub fn goal_view(row: &GoalRow) -> GoalView {
     GoalView {
         goal_id: row.goal_id.clone(),
@@ -108,15 +99,11 @@ pub fn get_goal(conn: &Connection, session_id: &str) -> Result<Option<GoalRow>, 
     .map_err(DbError::from)
 }
 
-/// ADR-0015 切片F：沿 handoff 工作链解析 goal——goal 行留在链根,
-/// 链上任何会话(含 fork 后继)读到的都是同一个 goal。
 pub fn resolve_goal(conn: &Connection, session_id: &str) -> Result<Option<GoalRow>, DbError> {
     let root = super::handoff::handoff_chain_root(conn, session_id)?;
     get_goal(conn, &root)
 }
 
-/// 创建 goal。已有**未完成** goal(状态非 complete)→ `GoalExists`;
-/// 已 complete 的旧 goal 被替换(新 goal_id,用量清零)。
 pub fn create_goal(
     conn: &mut Connection,
     session_id: &str,
@@ -156,10 +143,6 @@ pub fn create_goal(
     Ok(row)
 }
 
-/// 更新 goal。`expected_goal_id` 给出时做 CAS:不匹配 = 目标已被替换,返回 `None`。
-/// 无 goal 返回 `None`(调用方渲染 NoGoal 拒绝码)。
-/// 状态迁回 Active(resume)重置空回复审计——Codex「resumed run starts a fresh
-/// blocked audit」同律。
 pub fn update_goal(
     conn: &mut Connection,
     session_id: &str,
@@ -187,7 +170,7 @@ pub fn update_goal(
     if let Some(budget) = update.token_budget {
         row.token_budget = budget;
     }
-    // 预算收紧可能当场触发熔断(与记账同律)。
+
     if row.status == GoalStatus::Active
         && row
             .token_budget
@@ -228,9 +211,6 @@ pub fn delete_goal(conn: &mut Connection, session_id: &str) -> Result<Option<Goa
     Ok(row)
 }
 
-/// 用量记账:累加 token 与墙钟增量;Active 且 `tokens_used >= token_budget`
-/// 时自动转 BudgetLimited(DB 层熔断,与 Codex `status_after_budget_limit` 同律)。
-/// goal 不存在或 goal_id 不匹配(已被替换)返回 `None`,不记到别人头上。
 pub fn account_usage(
     conn: &mut Connection,
     session_id: &str,
@@ -275,8 +255,6 @@ pub fn account_usage(
     Ok(Some(row))
 }
 
-/// 续跑空回复审计(ADR-0015 §决策 4):`empty = true` 计数 +1,≥3 → Blocked;
-/// `empty = false` 清零。只对 Active goal 生效;goal 不存在/id 不匹配返回 `None`。
 pub fn note_empty_turn(
     conn: &mut Connection,
     session_id: &str,
@@ -315,7 +293,6 @@ pub fn note_empty_turn(
     Ok(Some(row))
 }
 
-/// daemon 周期扫描用:全部 Active goal(含冷会话)。
 pub fn active_goals(conn: &Connection) -> Result<Vec<GoalRow>, DbError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {SELECT_COLS} FROM session_goals WHERE status = 'active' ORDER BY created_at_ms"
@@ -332,8 +309,7 @@ mod tests {
 
     fn open_db() -> Connection {
         let conn = Connection::open_in_memory().expect("open");
-        // 最小 sessions 行满足外键;schema 全量初始化走 Db::open 路径,
-        // 这里只建 goal 相关表做单元级验证。
+
         conn.execute_batch(
             "CREATE TABLE sessions (
                  session_id TEXT PRIMARY KEY,
@@ -396,7 +372,7 @@ mod tests {
             .expect("row");
         assert_eq!(row.status, GoalStatus::BudgetLimited);
         assert_eq!(row.tokens_used, 100);
-        // 熔断后不再被记账改回 active。
+
         let row = account_usage(&mut conn, "s1", "g1", 5, 0)
             .expect("account")
             .expect("row");
@@ -430,7 +406,7 @@ mod tests {
             .expect("note")
             .expect("row");
         assert_eq!(row.status, GoalStatus::Blocked);
-        // resume → fresh audit(Codex 同律)。
+
         let row = update_goal(
             &mut conn,
             "s1",
@@ -467,13 +443,11 @@ mod tests {
         );
     }
 
-    /// 切片F：goal 行留在链根,后继会话沿链解析到同一个 goal;
-    /// 链头下溯取最新后继;封箱标记独立可查。
     #[test]
     fn goal_resolves_along_handoff_chain() {
         let mut conn = open_db();
         create_goal(&mut conn, "s1", "g1", "ship it", Some(100)).expect("create");
-        // s2 ← s1, s3 ← s2(两级 handoff)。
+
         conn.execute_batch(
             "INSERT INTO sessions (session_id, handoff_from_session_id, created_at_ms)
              VALUES ('s2', 's1', 1), ('s3', 's2', 2);",
@@ -490,11 +464,11 @@ mod tests {
             crate::db::handoff::handoff_chain_head(&conn, "s1").expect("head"),
             "s3"
         );
-        // 封箱前:链头可续跑;封箱后:引擎跳过(判据在此,投递逻辑在 registry)。
+
         assert!(!crate::db::handoff::session_handed_off(&conn, "s3").expect("sealed"));
         crate::db::handoff::mark_handoff_sealed(&mut conn, "s3").expect("seal");
         assert!(crate::db::handoff::session_handed_off(&conn, "s3").expect("sealed"));
-        // 记账落在链根,不按后继会话。
+
         let row = account_usage(&mut conn, "s1", "g1", 10, 0)
             .expect("account")
             .expect("row");

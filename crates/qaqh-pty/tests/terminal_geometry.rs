@@ -1,14 +1,6 @@
-//! 终端几何契约测试（跨平台，真 spawn）。
-//!
-//! 回归锚（ADR-0028 D6）：
-//! 1. `SessionSpec::cols/rows` 必须真的进内核尺寸 —— 否则用户 shell 面(切片 2)
-//!    拿不到自己请求的几何,而 agent exec 面那个硬编码 80×24 会被误当成"可改的默认";
-//! 2. `resize` 必须被内核记账并可读回(两平台的读回都问的是 master,装不出来);
-//! 3. 退化尺寸当场拒,不交给 OS 去猜(宪法 5)。
+
 use qaqh_pty::{SessionSpec, spawn_pty};
 
-/// 起一个**还活着**的会话：`spawn_pty` 内部 `env_clear`，`spec.env` 是完整替换表，
-/// 所以 Windows 下必须自带 `SystemRoot`/`PATH`，否则 `cmd.exe` 起不来。
 fn live_session(cols: u16, rows: u16) -> qaqh_pty::SpawnedSession {
     let mut spec = if cfg!(unix) {
         SessionSpec::new(vec!["/bin/sleep".into(), "30".into()])

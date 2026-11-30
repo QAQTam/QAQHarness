@@ -1,8 +1,3 @@
-//! interactions 领域直查(v4.10 P5-1 自 `store.rs` 领域拆分):审批/Ask 交互行。
-//!
-//! `payload_json` 存 `qaqh_ringing_v3::InteractionView` serde,
-//! `decision_json` 存 `qaqh_ringing_v3::InteractionResolution` serde;
-//! status:'pending' → 'resolved'|'expired'|'cancelled'。
 
 use rusqlite::{Connection, params};
 
@@ -15,9 +10,9 @@ pub struct NewInteraction {
     pub session_id: String,
     pub turn_id: Option<String>,
     pub call_id: Option<String>,
-    /// `InteractionKind` 的 snake_case 查询列('permission'/'ask')。
+
     pub kind: String,
-    /// `InteractionView` serde 形式。
+
     pub payload_json: String,
 }
 
@@ -41,7 +36,6 @@ pub fn create_interaction(
     Ok(())
 }
 
-/// 统一应答入口:只有 pending 状态允许更新,返回是否真的发生了状态迁移。
 pub fn resolve_interaction(
     conn: &mut Connection,
     interaction_id: &str,
@@ -119,7 +113,7 @@ pub struct InteractionRow {
 }
 
 impl InteractionRow {
-    /// payload_json → V3 视图(坏数据 fail-closed)。
+
     pub fn view(&self) -> Result<InteractionView, super::DbError> {
         serde_json::from_str(&self.payload_json).map_err(|error| {
             super::DbError::Corrupt(format!(

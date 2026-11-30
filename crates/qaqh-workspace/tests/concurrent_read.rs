@@ -3,14 +3,12 @@ fn ten_parallel_reads() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    // Setup workspace with a small test file in a temp dir
     let tmp = std::env::temp_dir().join("qaqh_test_concurrent_read");
     let _ = std::fs::create_dir_all(&tmp);
     let file_path = tmp.join("test.txt");
     std::fs::write(&file_path, "0123456789").unwrap();
     let ws = tmp.to_string_lossy().to_string();
 
-    // Init tool manager
     qaqh_workspace::runtime::init_tools(
         vec![],
         std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
@@ -27,8 +25,7 @@ fn ten_parallel_reads() {
         let done_tx = done_tx.clone();
         let ws = ws.clone();
         handles.push(std::thread::spawn(move || {
-            // v4.9 P4-4：执行入口是 async（v2 调度）；每线程自建 current-thread
-            // runtime 收口，线程间并发行为与原测试同构。
+
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -51,7 +48,6 @@ fn ten_parallel_reads() {
     }
     drop(done_tx);
 
-    // Join with 5-second timeout
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     for h in handles {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -78,6 +74,5 @@ fn ten_parallel_reads() {
         );
     }
 
-    // Cleanup
     let _ = std::fs::remove_dir_all(&tmp);
 }

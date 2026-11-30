@@ -1,16 +1,3 @@
-//! Windows sbx 旁路:sandboxed exec 经 sbx-win TokenPlane/RedirectPlane 执行。
-//!
-//! 调研报告(win-sandbox-rs docs/qaqh-integration-survey.md)§2 的"方案 b":
-//! sbx Child 不进 ProcessRegistry,在本模块内完成 wait/cancel/输出收割;
-//! 注册表只做展示面的 os_pid 快照(sbx Child 的输出由 sbx 自己的读线程
-//! 缓冲,注册表的流式 append 对 sandboxed exec 无意义)。
-//!
-//! 与 std Command 路径的已知语义偏差(dark-launch 期间接受,治理接线时收敛):
-//! - 超时 = kill_tree(Job close 杀整树)+ 交回已捕获输出,不走 background
-//!   移交(sbx Child 私有进程句柄,无法移交注册表);
-//! - 输出无流式 progress(sbx 在进程退出后一次性收割管道);
-//! - redirect turn 边界固定 merge(ConfirmDeletions 默认):删除项按 ADR-0004
-//!   不落盘,`skipped_deletions` 以 WARN 记录,审批确认接线(step 4)补齐。
 
 use qaqh_types::policy::SandboxSpec;
 
@@ -18,7 +5,6 @@ use crate::ExecProgressSender;
 
 use super::direct::ExecOutput;
 
-/// Windows argv → CreateProcess 命令行(标准引号/反斜杠转义规则)。
 fn cmdline_of(argv: &[String]) -> String {
     let mut out = String::new();
     for (i, arg) in argv.iter().enumerate() {
@@ -66,16 +52,13 @@ fn quote_windows_arg(arg: &str, out: &mut String) {
     out.push('"');
 }
 
-/// 子进程环境:qaqh 最小白名单透传 → sbx 重指表(TMP/TEMP/USERPROFILE/HOME
-/// → scratch)→ 模型显式 env 最后覆盖(spec §5.5 顺序)。
 fn child_env(
     scratch_tmp: &std::path::Path,
     scratch_home: &std::path::Path,
 ) -> Vec<(String, String)> {
     let mut env: std::collections::BTreeMap<String, String> =
         super::direct::minimal_child_env().into_iter().collect();
-    // config [exec.env] 用户授权注入面：排在 sandbox 重指之前——scratch
-    // 重指是 harness 沙箱权威，压过用户配置（overlay 不能破坏 TMP/HOME 隔离）。
+
     for (key, value) in crate::exec::env_overlay::snapshot() {
         env.insert(key, value);
     }
@@ -108,8 +91,7 @@ fn sandboxed_failure(display_name: &str, message: String) -> ExecOutput {
     }
 }
 
-/// sbx 后端执行入口。`background_after_secs` 被忽略(见模块注释)。
-#[allow(clippy::too_many_arguments)] // 参数面与 direct_exec_inner 对齐
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sbx_exec(
     argv: &[String],
     env: Option<&[(String, String)]>,
@@ -127,7 +109,7 @@ pub(crate) fn sbx_exec(
     use sbx_win::events::EventSink;
     use std::io::Write;
 
-    let _ = progress_tx; // 无流式输出:输出在进程退出后由 sbx 一次性收割
+    let _ = progress_tx;
     let _ = tool_call_id;
     let start_time = std::time::Instant::now();
 
@@ -148,8 +130,6 @@ pub(crate) fn sbx_exec(
     };
     let redirect = policy.redirect;
 
-    // 身份:workspace 模式 SID/台账持久化(sbx cleanup 可整树撤销);
-    // 无 workspace 时一次性随机 SID。
     let workspace = spec.workspace_root.clone();
     let identity = match &workspace {
         Some(ws) => match sbx_win::sidstore::load_or_create_identity(
@@ -181,7 +161,6 @@ pub(crate) fn sbx_exec(
     };
     let cap = identity.sid.clone();
 
-    // 事件流:workspace 模式落 journal.jsonl(可消费),否则丢弃。
     let journal: Option<std::fs::File> = workspace.as_ref().and_then(|ws| {
         let p = sbx_win::sidstore::journal_path(ws);
         if let Some(dir) = p.parent() {
@@ -215,7 +194,6 @@ pub(crate) fn sbx_exec(
         );
     }
 
-    // 子进程令牌:token 后端 = WRITE_RESTRICTED 受限令牌(直接子令牌,免提权)。
     let child_token =
         match sbx_win::token::create_restricted_token(&[cap.clone(), sbx_win::sid::everyone_sid()])
         {
@@ -228,8 +206,6 @@ pub(crate) fn sbx_exec(
             }
         };
 
-    // spawn 前 ACL 计划:redirect 下工作区内授权目标进视图(真实工作区不挂
-    // 任何 cap ACE),工作区外就地;非 redirect 全部就地。
     let (mut plan, view_ops) = if redirect {
         let ws = workspace.as_deref().expect("redirect requires workspace");
         match sbx_win::redirect::split_plan(&policy, &cap, ws, &view_root) {
@@ -263,7 +239,6 @@ pub(crate) fn sbx_exec(
         }
     };
 
-    // ACE 台账(workspace 模式;sbx cleanup 的输入,与 CLI run 同构)。
     if let Some(ws) = &workspace {
         let ledger_path = sbx_win::sidstore::ledger_path(ws);
         if let Some(dir) = ledger_path.parent() {
@@ -293,9 +268,6 @@ pub(crate) fn sbx_exec(
         }
     }
 
-    // redirect:启动 turn(视图随 run 起、随 turn 止,水合由本进程服务)。
-    // 契约②（CLEAN-3/T10）：turn 存续期内（直到 merge 完成随本函数返回
-    // 而drop）持有 RedirectTurnGuard，spy restore 在此期间被拒绝。
     let turn = if let Some(view_ops) = &view_ops {
         let ws = workspace.as_deref().expect("redirect requires workspace");
         match sbx_win::redirect::prepare_turn(ws, &view_root, view_ops) {
@@ -328,12 +300,9 @@ pub(crate) fn sbx_exec(
     if let Some(env) = env {
         env_pairs.extend(env.iter().cloned());
     }
-    // pager/编辑器/凭据提示解除：harness 最终权威，压过模型显式 env
-    // (sbx 后端与 std Command 路径同一口径)。
+
     env_pairs.extend(super::direct::forced_child_env());
 
-    // cwd:redirect 下工作区内路径映射进视图;无 cwd 时非 redirect 用
-    // scratch\tmp,redirect 用视图根。
     let mapped_cwd: Option<std::path::PathBuf> = match (cwd, &turn) {
         (Some(c), Some(turn)) => {
             let ws = workspace.as_deref().expect("redirect requires workspace");
@@ -374,8 +343,6 @@ pub(crate) fn sbx_exec(
         }
     };
 
-    // 轮询退出:超时/取消 = kill_tree(Job close 杀整树)。background 移交
-    // 不支持(模块注释);sbx Child 的 try_wait 替代注册表轮询。
     let deadline = start_time + std::time::Duration::from_secs(timeout_secs);
     let mut timed_out = false;
     let mut cancelled = false;
@@ -417,15 +384,12 @@ pub(crate) fn sbx_exec(
     let stdout_out = sbx_win::console::decode_console_bytes(&exit.stdout);
     let mut stderr_out = sbx_win::console::decode_console_bytes(&exit.stderr);
 
-    // deny-steer:内核拒绝 → 冻结导流文案 + 疑似被拒写目标(v2a,ADR 2026-10-09)。
     if sbx_win::feedback::is_likely_sandbox_denied(exit.code, &stderr_out) {
         stderr_out.push_str(&sbx_win::feedback::denial_feedback_with_targets(
             command_text,
         ));
     }
 
-    // turn 边界:通知流 + diff + merge(ConfirmDeletions 默认,ADR-0004)。
-    // 删除项不落盘,skipped_deletions 显式回显——审批确认接线(step 4)消费。
     if let Some(turn) = &turn {
         for n in turn.take_notifications() {
             let (kind, path, dest) = match &n {
@@ -453,10 +417,7 @@ pub(crate) fn sbx_exec(
                 "count": changes.len(),
             })),
         );
-        // 契约①（CLEAN-3/T10）：merge 必须在返回前同步完成——批级 tool_end
-        // spy 扫描在本调用返回后才发生，merge 滞后会让扫描读到「上位盘 +
-        // 视图」拼合态、产生不可归因的净变更。此处同步等待 merge 结果，
-        // 失败如实进 stderr，绝不推迟到后台。
+
         match turn.merge() {
             Ok(r) => {
                 sink.emit(&sbx_win::events::Event::new("overlay_merge").with_detail(
@@ -488,13 +449,10 @@ pub(crate) fn sbx_exec(
         }
     }
 
-    // scratch 清理:merge 后视图 upper 已落盘;非 redirect 模式 scratch 只有
-    // 重指的 tmp/home。best-effort,失败不吞结果。
     drop(turn);
     drop(child_token);
     let _ = std::fs::remove_dir_all(&scratch);
 
-    // 审计 M1:denial 日志里的输出片段先过脱敏。
     let mut injected_secrets: Vec<String> = env
         .map(|pairs| {
             pairs
@@ -504,7 +462,7 @@ pub(crate) fn sbx_exec(
                 .collect()
         })
         .unwrap_or_default();
-    // [exec.env] overlay 可能携带解析后的 secret 值：一并纳入脱敏名单。
+
     injected_secrets.extend(
         crate::exec::env_overlay::snapshot()
             .into_iter()
@@ -552,7 +510,6 @@ pub(crate) fn sbx_exec(
     }
 }
 
-/// Interactive Windows `sbx-win` session handle used by `ExecSessionManager` (`exec_command`).
 pub(crate) struct SbxInteractiveSession {
     child: sbx_win::spawn::Child,
     _token: sbx_win::token::Token,
@@ -583,7 +540,6 @@ impl SbxInteractiveSession {
         Ok(())
     }
 
-    /// Run turn merge, denial-steering feedback generation, and scratch cleanup once the child exits.
     pub(crate) fn settle_after_exit(
         &mut self,
         exit_code: Option<i32>,
@@ -643,7 +599,6 @@ impl Drop for SbxInteractiveSession {
     }
 }
 
-/// Spawn an interactive `sbx-win` session returning `(session, stdin_writer, stdout_reader, stderr_reader)`.
 pub(crate) fn spawn_sbx_interactive(
     argv: &[String],
     env: &[(String, String)],

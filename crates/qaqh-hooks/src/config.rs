@@ -1,9 +1,3 @@
-//! Hook 配置面:TOML(config.toml `[[hooks.<Event>]]`)与 JSON(hooks 目录)
-//! 双形态同构,发现层统一归一化成 [`HookEntry`]。
-//!
-//! 字段口径与三家调研对齐:matcher 正则、timeout 秒、env 注入(保留变量不可
-//! 覆盖)、async 发后不管、on_failure 决定失败是否升级为 block(codex 口径;
-//! 缺省 continue = fail-open)。
 
 use std::collections::BTreeMap;
 
@@ -11,16 +5,12 @@ use serde::Deserialize;
 
 use crate::event::{HookEventName, DEFAULT_GATE_TIMEOUT_SECS, DEFAULT_OBSERVE_TIMEOUT_SECS};
 
-/// 处理器类型词表。P0:command / http;mcp_tool/prompt/agent 留位,配置里
-/// 出现即解析报错(明确失败,不做静默兼容层)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandlerKind {
     Command,
     Http,
 }
 
-/// 失败策略(codex `HookFailurePolicy` 同口径):Continue = fail-open,
-/// Block = 门事件失败时按 block 处理(观察事件仍只记录)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailurePolicy {
@@ -29,28 +19,27 @@ pub enum FailurePolicy {
     Block,
 }
 
-/// 一个 handler(command 或 http)。TOML/JSON 反序列化共用;`type` 是判别键。
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub struct HookHandler {
     #[serde(rename = "type")]
     pub kind: String,
-    /// command 类型:可执行路径(相对声明文件解析)或 shell 一行。
+
     #[serde(default)]
     pub command: Option<String>,
-    /// http 类型:POST 目标。
+
     #[serde(default)]
     pub url: Option<String>,
-    /// 超时(秒);缺省按事件权力面取值。
+
     #[serde(default)]
     pub timeout: Option<u64>,
-    /// 发后不管:不等待完成,不参与决策。
+
     #[serde(default, rename = "async")]
     pub async_run: bool,
-    /// 进程注入的用户 env;保留变量被丢弃并警告。
+
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// 失败策略。
+
     #[serde(default, rename = "onFailure")]
     pub on_failure: FailurePolicy,
 }
@@ -86,7 +75,6 @@ impl HookHandler {
         }
     }
 
-    /// 超时:门事件 60s,观察事件 10s;显式配置覆盖。
     pub fn effective_timeout(&self, event: HookEventName) -> u64 {
         self.timeout.unwrap_or(match event.traits().gate {
             crate::event::GateKind::Observe => DEFAULT_OBSERVE_TIMEOUT_SECS,
@@ -95,17 +83,15 @@ impl HookHandler {
     }
 }
 
-/// matcher 组:一个事件下的若干条 matcher + handler 列表。
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct MatcherGroup {
-    /// 正则;空/缺省 = 匹配全部。
+
     #[serde(default)]
     pub matcher: Option<String>,
     #[serde(default)]
     pub hooks: Vec<HookHandler>,
 }
 
-/// TOML `[[hooks.<Event>]]` / JSON `{"hooks": {"<Event>": [...]}}` 的公共形状。
 #[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
 pub struct HookEventsConfig {
     #[serde(default, rename = "SessionStart")]
@@ -142,13 +128,13 @@ pub struct HookEventsConfig {
     pub interrupt: Vec<MatcherGroup>,
     #[serde(default, rename = "PermissionDenied")]
     pub permission_denied: Vec<MatcherGroup>,
-    /// 未知事件键(grok 同律:跳过不致命;discovery 逐键警告,便于抓拼写错)。
+
     #[serde(flatten, default, skip_serializing)]
     pub unknown_events: BTreeMap<String, serde_json::Value>,
 }
 
 impl HookEventsConfig {
-    /// 词表 → 组列表的稳定序;配置校验与 discovery 共用。
+
     pub fn groups_for(&self, event: HookEventName) -> &[MatcherGroup] {
         match event {
             HookEventName::SessionStart => &self.session_start,

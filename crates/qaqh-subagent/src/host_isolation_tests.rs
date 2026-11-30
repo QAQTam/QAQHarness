@@ -1,11 +1,3 @@
-//! P2-1b 反证：同一测试进程内并发构造**两套**不同 `Arc<dyn *Host>` 实例
-//! 互不串台，且无需进程级 `OnceLock` 串行锁。
-//!
-//! 旧实现（daemon 装配期 `install_host(Arc<service>)` 全局槽）在本文件必红：
-//! `OnceLock::set` 首次安装生效，第二套宿主被静默忽略，所有工具实例都打到
-//! 宿主 A——下面的 B 侧断言（task/goal/spawn 的 tag 与计数）逐一失败。
-//! 新实现：宿主经 `register*`/构造器显式进入工具实例，两套 manager 各持各的
-//! 宿主，并发 8+8 次调用计数精确归位。
 
 #![allow(clippy::unwrap_used)]
 
@@ -46,8 +38,6 @@ fn ctx(session: &str) -> ToolCallContext {
         source: ToolCallSource::Model,
     }
 }
-
-// ── 打tag宿主（每套实例自带计数）──────────────────────────────────────────
 
 struct TaggedSubagentHost {
     tag: &'static str,
@@ -231,7 +221,7 @@ impl GoalHost for TaggedGoalHost {
 }
 
 fn task_create_args() -> TaskCreateArgs {
-    // task_tools 私有字段不越模块——按生产入口的 serde 形态构造。
+
     serde_json::from_value(serde_json::json!({ "title": "slice" })).expect("args")
 }
 
@@ -239,15 +229,11 @@ fn task_text(out: &crate::task_tools::TaskOutput) -> String {
     serde_json::to_string(out).unwrap_or_default()
 }
 
-// ── 反证主体 ───────────────────────────────────────────────────────────────
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_host_sets_route_concurrently_without_cross_contamination() {
     let a = TaggedSubagentHost::new("A");
     let b = TaggedSubagentHost::new("B");
-    // 两套 v2 工具面各装配各的宿主（v2_tools(host) 按参数注入，结构性隔离）——
-    // 旧全局槽时代第二次 install 被忽略，B 的 manager 实际会打到 A（spawn 输出
-    // child-A、计数全归 A），必红。
+
     let stub_task: Arc<dyn TaskBoardHost> = TaggedTaskHost::new("probe") as Arc<dyn TaskBoardHost>;
     let stub_goal: Arc<dyn GoalHost> = TaggedGoalHost::new("probe") as Arc<dyn GoalHost>;
     let tools_a = crate::v2::v2_tools(Arc::clone(&a) as Arc<dyn SubagentHost>, Arc::clone(&stub_task), Arc::clone(&stub_goal));
@@ -265,8 +251,6 @@ async fn two_host_sets_route_concurrently_without_cross_contamination() {
         assert!(names(&tools_a).iter().any(|n| n == name), "v2 surface missing {name}");
     }
 
-    // 并发主体：两套宿主各自跑满 8 次 spawn（宿主端口异步后必须真并发等待，
-    // 而不是靠 std::thread 各建一套 runtime）。
     let mut workers = Vec::new();
     for tag in ["A", "B"] {
         let host: Arc<dyn SubagentHost> = if tag == "A" {
@@ -300,7 +284,7 @@ async fn two_host_sets_route_concurrently_without_cross_contamination() {
     for worker in workers {
         worker.await.expect("worker");
     }
-    // spawn 8 次 + 任务投递 send 8 次 = 每套宿主恰好 16 次调用，零串台。
+
     assert_eq!(a.take(), 16, "host A must serve only its own tool instances");
     assert_eq!(b.take(), 16, "host B must serve only its own tool instances");
 }

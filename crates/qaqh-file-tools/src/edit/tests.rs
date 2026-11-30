@@ -6,7 +6,6 @@ fn call(path: &str, old: &str, new: &str) -> crate::support::test_wire::TestTool
     exec_edit(&json!({"file_path": path, "old_string": old, "new_string": new}))
 }
 
-/// 共享账本的变体：edit→correct_line 链路用同一份 FileRuntime（P0-2）。
 fn call_with(files: &crate::FileRuntime, path: &str, old: &str, new: &str) -> crate::support::test_wire::TestToolResult {
     super::exec_edit_with(
         files,
@@ -47,10 +46,6 @@ fn code(result: &crate::support::test_wire::TestToolResult) -> &str {
     result.error.as_ref().map(|e| e.code.as_str()).unwrap_or("")
 }
 
-// ─────────────────────────────────────────────────────────────
-// 模型面命名：canonical 为 Claude 标准拼写（file_path / old_string / new_string）
-// ─────────────────────────────────────────────────────────────
-
 #[test]
 fn canonical_claude_field_names_are_accepted() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -64,8 +59,6 @@ fn canonical_claude_field_names_are_accepted() {
     assert_eq!(read(&path), "let x = 2;\n");
 }
 
-/// 旧拼写（我们 v1 的 `path`/`old_str`/`new_str`）继续作为收端别名成立：
-/// 历史会话、外部脚本与既有测试不会因为这次改名失效。
 #[test]
 fn legacy_field_names_are_still_accepted() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -78,10 +71,6 @@ fn legacy_field_names_are_still_accepted() {
     assert!(out.payload.error.is_none(), "旧拼写不得失败: {out:?}");
     assert_eq!(read(&path), "let x = 2;\n");
 }
-
-// ─────────────────────────────────────────────────────────────
-// core：精确匹配与唯一性
-// ─────────────────────────────────────────────────────────────
 
 #[test]
 fn inline_substring_replaces_without_touching_rest() {
@@ -105,7 +94,7 @@ fn new_str_empty_deletes_the_match() {
 
 #[test]
 fn new_str_empty_deletes_whole_line_without_overshoot() {
-    // old 不含行尾 → 自动扩展吞掉行尾 \n，不留空行（Claude hW2 语义）。
+
     let out = run_replace("a\nb\nc\n", "b", "", false).unwrap();
     assert_eq!(out.edited, "a\nc\n");
 }
@@ -165,7 +154,7 @@ fn replace_all_without_match_is_not_found() {
 
 #[test]
 fn replace_all_uses_non_overlapping_matches() {
-    // "aa" 在 "aaa" 里有重叠命中（0/1），replace_all 按 str::replace 语义取非重叠。
+
     let out = run_replace("aaa", "aa", "X", true).unwrap();
     assert_eq!(out.edited, "Xa");
     assert_eq!(out.replaced, 1);
@@ -180,7 +169,7 @@ fn exec_replace_all_reports_count_and_shifts() {
     assert!(result.is_success(), "{}", result.model_text());
     assert_eq!(read(&path), "x\nY\nmid\nx\nY\nmid\nx\nY\n");
     assert!(result.model_text().contains("replaced 3 occurrences"));
-    // 三处起始行 1/3/5，各 +1 行。
+
     assert_eq!(files.correct_line(&path, 2), Some((3, 1)));
     assert_eq!(files.correct_line(&path, 4), Some((6, 2)));
     assert_eq!(files.correct_line(&path, 6), Some((9, 3)));
@@ -202,7 +191,7 @@ fn extending_context_makes_a_repeat_unique() {
 
 #[test]
 fn fragment_old_matches_inside_an_indented_line() {
-    // 子串语义：不带缩进的片段也能命中（这正是 v2 整行语义做不到的）。
+
     let out = run_replace("    let x = 1;\n", "let x = 1;", "let x = 2;", false).unwrap();
     assert_eq!(out.edited, "    let x = 2;\n");
 }
@@ -223,10 +212,6 @@ fn describe(r: Result<super::core::ReplaceOutcome, ReplaceError>) -> &'static st
     }
 }
 
-// ─────────────────────────────────────────────────────────────
-// exec：成功路径（pass + 展示面 diff）
-// ─────────────────────────────────────────────────────────────
-
 #[test]
 fn exec_replaces_and_returns_compact_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -237,7 +222,7 @@ fn exec_replaces_and_returns_compact_pass() {
     let text = result.model_text();
     assert!(text.starts_with("[OK] edit "), "{text}");
     assert!(text.contains("replaced 1 occurrence"), "{text}");
-    // 内容锚片段：编辑点 ±3 行，`L<n>: ` 与 read 同源。
+
     assert!(text.contains("edited region:"), "{text}");
     assert!(text.contains("L1: prefix: AAA"), "{text}");
     assert!(text.contains("L2: other"), "{text}");
@@ -249,7 +234,7 @@ fn exec_replaces_and_returns_compact_pass() {
         !text.contains("hash"),
         "model text must stay compact: {text}"
     );
-    // diff 只走展示面。
+
     assert!(
         result
             .payload
@@ -275,7 +260,7 @@ fn exec_crlf_file_roundtrip() {
     let result = call(&path, "b", "B");
     assert!(result.is_success(), "{}", result.model_text());
     assert_eq!(read(&path), "a\r\nB\r\n");
-    // 请求侧 CRLF 同样归一化。
+
     let result = call(&path, "B\r\n", "C\r\n");
     assert!(result.is_success(), "{}", result.model_text());
     assert_eq!(read(&path), "a\r\nC\r\n");
@@ -288,7 +273,7 @@ fn exec_shift_ledger_records_line_growth() {
     let files = crate::FileRuntime::default();
     let result = call_with(&files, &path, "b", "b1\nb2");
     assert!(result.is_success(), "{}", result.model_text());
-    // 旧 L3（c）在编辑后 = L4。
+
     assert_eq!(files.correct_line(&path, 3), Some((4, 1)));
 }
 
@@ -301,10 +286,6 @@ fn exec_inline_replace_records_zero_shift() {
     assert!(result.is_success(), "{}", result.model_text());
     assert_eq!(files.correct_line(&path, 3), Some((3, 0)));
 }
-
-// ─────────────────────────────────────────────────────────────
-// exec：失败路径（NOT_FOUND / AMBIGUOUS + diff）
-// ─────────────────────────────────────────────────────────────
 
 #[test]
 fn exec_not_found_returns_diff_in_model_text() {
@@ -319,7 +300,7 @@ fn exec_not_found_returns_diff_in_model_text() {
     assert!(text.contains("diff (your old_string"), "{text}");
     assert!(text.contains("-let x = 2;"), "{text}");
     assert!(text.contains("+let x = 1;"), "{text}");
-    // 文件与账本都不动。
+
     assert_eq!(read(&path), "alpha\nlet x = 1;\nbeta\n");
     assert_eq!(files.correct_line(&path, 3), None);
 }
@@ -331,7 +312,7 @@ fn exec_ambiguous_lists_occurrences_and_leaves_file_untouched() {
     let result = call(&path, "x", "y");
     assert!(!result.is_success());
     assert_eq!(code(&result), "ambiguous_match");
-    // 结构化计数在错误 details（to_v2_failure 的 live 面），模型 wire 不携带。
+
     assert_eq!(result.details["match_count"], 2);
     let text = result.model_text();
     assert!(text.contains("matches 2 locations"), "{text}");
@@ -345,7 +326,7 @@ fn exec_ambiguous_lists_occurrences_and_leaves_file_untouched() {
 fn exec_pass_snippet_anchors_edited_region() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_file(&dir, "snip.txt", "one\ntwo\nthree\nfour\nfive\n");
-    // 多行插入：three → 3a\n3b，落点 L3-L4，片段覆盖 L1-L6。
+
     let result = call(&path, "three", "3a\n3b");
     assert!(result.is_success(), "{}", result.model_text());
     let text = result.model_text();
@@ -360,7 +341,7 @@ fn exec_pass_snippet_anchors_edited_region() {
 
 #[test]
 fn exec_read_prefix_is_not_stripped() {
-    // 模型把 read 的 "L1: " 前缀抄进 old_str 时，diff 会指出真实行内容。
+
     let dir = tempfile::tempdir().unwrap();
     let path = write_file(&dir, "prefix.txt", "foo\n");
     let result = call(&path, "L1: foo", "bar");
@@ -380,10 +361,6 @@ fn exec_empty_file_is_not_found() {
     assert_eq!(code(&result), "not_found");
     assert_eq!(read(&path), "");
 }
-
-// ─────────────────────────────────────────────────────────────
-// exec：参数校验与文件错误
-// ─────────────────────────────────────────────────────────────
 
 #[test]
 fn exec_empty_old_str_is_rejected() {
@@ -451,10 +428,6 @@ fn exec_binary_file_is_rejected() {
     assert!(hint.contains("UTF-8"), "hint: {hint}");
 }
 
-// ─────────────────────────────────────────────────────────────
-// 工具契约：只暴露三个字段
-// ─────────────────────────────────────────────────────────────
-
 #[test]
 fn tool_contract_exposes_str_replace_fields() {
     let schema = crate::tool_api::schema::schema_of::<crate::edit::handler::EditArgs>();
@@ -498,11 +471,11 @@ fn tool_contract_exposes_str_replace_fields() {
 fn exec_mixed_endings_preserve_surrounding_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_file(&dir, "mixed.txt", "a\r\nb\nc\r\nd\r\n");
-    // 命中 LF 行 → 插入文本用 LF；文件其余字节原样保留。
+
     let result = call(&path, "b", "B1\nB2");
     assert!(result.is_success(), "{}", result.model_text());
     assert_eq!(read(&path), "a\r\nB1\nB2\nc\r\nd\r\n");
-    // 命中 CRLF 行 → 插入文本用 CRLF；其余不变。
+
     let result = call(&path, "d", "D1\nD2");
     assert!(result.is_success(), "{}", result.model_text());
     assert_eq!(read(&path), "a\r\nB1\nB2\nc\r\nD1\r\nD2\r\n");
@@ -514,7 +487,7 @@ fn exec_lone_cr_file_is_normalized_to_lf_on_edit() {
     let path = write_file(&dir, "cr.txt", "a\rb\rc\r");
     let result = call(&path, "b", "B");
     assert!(result.is_success(), "{}", result.model_text());
-    // 孤立 CR 的命中行按 LF 还原；其余孤立 CR 字节原样保留。
+
     assert_eq!(read(&path), "a\rB\rc\r");
 }
 
@@ -545,7 +518,7 @@ fn exec_symlink_target_is_rejected() {
 #[test]
 fn not_found_diagnoses_whitespace_only_and_suppresses_low_similarity_noise() {
     let dir = tempfile::tempdir().unwrap();
-    // 仅缩进（Tab vs 空格）不同 → 显式注记
+
     let ws_path = write_file(&dir, "ws.rs", "fn main() {\n\tlet x = 1;\n}\n");
     let res = call(&ws_path, "    let x = 1;", "    let x = 2;");
     assert_eq!(code(&res), "not_found");
@@ -555,7 +528,6 @@ fn not_found_diagnoses_whitespace_only_and_suppresses_low_similarity_noise() {
         res.model_text()
     );
 
-    // 完全无关的内容 → 不输出低分噪音 diff
     let noise_path = write_file(&dir, "noise.rs", "fn alpha() { println!(\"hello\"); }\n");
     let res = call(&noise_path, "zzzzzzzzzzzzzzzzzzzz", "y");
     assert_eq!(code(&res), "not_found");

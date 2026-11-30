@@ -1,19 +1,6 @@
-//! SDK v2 生产工具面形态验收（仅内置工具，子代理及 task/board 暂时不注册）。
-//!
-//! input schema 一律由 `Args` 类型生成：必须是 object，不得出现手写聚合
-//! schema 残留的 oneOf/anyOf/allOf 与 `$defs`/`$schema` wire 税。
-//! 使用与生产 agent 相同的注册入口，避免测试继续暴露已停用的子代理工具。
-//!
-//! v4.9 追加 Schema 洁癖闸（P4-0 守卫 ③）：
-//! - description 与 parameters 零内部开发注释泄漏（ADR-/dsh/同律/legacy/
-//!   in-repo/serde/journal）与零 Markdown 反引号引用；
-//! - `parameters.description` 必须缺席（schemars 把 struct 级 `///` 投影成
-//!   parameters 顶层 description，与外层 function.description 双份重复）；
-//! - 单工具 description ≤ 280 字符（显式豁免表须标注理由）。
 
 use qaqh_workspace::registration::build_tool_manager;
 
-/// 与生产会话面一致的 stub 宿主：只服务于注册面 schema 断言，不触达执行。
 struct NullSubagentHost;
 impl qaqh_subagent::SubagentHost for NullSubagentHost {
     fn spawn_subagent<'a>(
@@ -112,10 +99,8 @@ impl qaqh_gitx::GitxHost for NullGitxHost {
     }
 }
 
-/// 生产会话全量面：基础注册表 + 子代理五件 + 协作任务板 + worktree 五件 + MCP 双网关。
 fn full_session_surface() -> Vec<qaqh_types::ToolDef> {
-    // v4.9 P4-4：v2 权威面（v1 注册器已处决）——与 tool_hosts::v2_tools
-    // 同词表：subagent 13 件 + gitx worktree 5 件 + MCP 冻结两件（disabled 槽位仅供 schema 投影）。
+
     let mut extras = qaqh_subagent::v2::v2_tools(
         std::sync::Arc::new(NullSubagentHost),
         std::sync::Arc::new(NullTaskBoardHost),
@@ -198,8 +183,7 @@ fn full_surface_schemas_are_object_shaped_without_composition_keys() {
 
 #[test]
 fn base_registry_omits_subagent_and_collaboration_tools() {
-    // 基础注册表（无外部注册器）不含子代理/协作工具；生产会话面经
-    // registry::spawn::SESSION_TOOL_REGISTRARS 注入，另有单元测试守门。
+
     let manager = build_tool_manager(std::sync::Arc::new(
         qaqh_workspace::todo::MemoryTodoHost::default(),
     ));
@@ -257,13 +241,12 @@ fn base_registry_omits_subagent_and_collaboration_tools() {
     }
 }
 
-/// P4-0 守卫 ③：Schema 洁癖闸（description + parameters 双面扫描）。
 #[test]
 fn schema_descriptions_are_clean_and_telegraphic() {
     const FORBIDDEN: [&str; 8] = [
         "ADR-", "dsh", "同律", "legacy", "in-repo", "serde", "journal", "[`",
     ];
-    // 豁免表：结构复杂、必须完整展开参数语义的工具。理由必须真实成立。
+
     const LENGTH_EXEMPT: [(&str, &str); 3] = [
         ("apply_patch", "patch 格式六条规则必须随工具声明，无法拆薄"),
         ("handoff", "交接契约（占用页脚/终止语义）必须整段在场"),

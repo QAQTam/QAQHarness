@@ -1,24 +1,6 @@
-//! PR-M1-5 孤儿进程专项（PLAN §4 出口）：`cargo test -p qaqh-mcp --test orphan_reap` 全绿。
-//!
-//! Linux 专项（Windows `tasklist /T` 验证归双平台备注，见 PLAN §4 M1-5 行）：
-//!
-//! | 用例 | 覆盖 |
-//! |---|---|
-//! | `shutdown_reaps_whole_group` | 三层树（node→fixture→grandchild）：`shutdown_all` 后 `pgrep -g <pgid>` 空 |
-//! | `connect_failure_leaves_no_group` | deaf（握手不回应）connect 超时 → drop 链组杀 → 组空 |
-//! | `fixture_exits_on_stdin_eof` | daemon 侧 SIGKILL 的兜底语义：stdin EOF → fixture 自退（防孤儿最后一道闸） |
-//!
-//! 组杀证据链：adapter spawn 设独立进程组（ProcessGroup::leader）→ pid 文件
-//! 记录 server/孙进程 pid → shutdown 前读 `/proc/<pid>/stat` 取 pgrp →
-//! shutdown 后 `pgrep -g <pgrp>` 退出码 1（组内零进程）。
-//!
-//! 整文件 crate 级门 `#![cfg(target_os = "linux")]`（与 sandbox_helper /
-//! linux_sandbox 同款）：探测链路 `/proc` + `pgrep -g` 都是 procfs/procps
-//! 专属，`cfg(unix)` 会把 macOS 放进来——`pgrp_of` 读不到 /proc 后
-//! `.expect` 直接 panic，绝不能让「macOS 红」伪装成「macOS 绿」。
 
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -83,7 +65,6 @@ fn short_settings() -> LifecycleSettings {
     }
 }
 
-/// 轮询直到 pid 文件出现，返回行集合（server pid 在首行）。
 fn wait_pid_lines(tag: &str, expect: usize) -> Vec<u32> {
     let path = pid_file(tag);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -105,9 +86,7 @@ fn wait_pid_lines(tag: &str, expect: usize) -> Vec<u32> {
     }
 }
 
-/// 僵尸感知的存活判定：`Z` = 已死未收尸（父进程尚未 wait）——组杀语义下
-/// 视为“已退出”，否则短暂退出的进程会让 /proc 探测误报存活。
-#[cfg(unix)] // pid_state 依赖 /proc；Windows 无孤儿回收测试（见下方 cfg 分支）
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     match pid_state(pid) {
         Some(state) => state != "Z",
@@ -116,12 +95,10 @@ fn pid_alive(pid: u32) -> bool {
 }
 #[cfg(not(unix))]
 fn pid_alive(_pid: u32) -> bool {
-    // Windows 上无 /proc：本测试的孤儿回收断言本身也是 unix-only，
-    // 该辅助函数保持可编译即可（不会被 Windows-only 断言调用）。
+
     true
 }
 
-/// /proc/<pid>/stat 的 state 字段（R/S/Z/T…）；None = 进程不存在。
 #[cfg(unix)]
 fn pid_state(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -130,7 +107,6 @@ fn pid_state(pid: u32) -> Option<String> {
     rest.split_whitespace().next().map(str::to_owned)
 }
 
-/// 轮询直到所有 pid 消失（/proc 验证）。
 fn wait_all_gone(pids: &[u32], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -142,17 +118,15 @@ fn wait_all_gone(pids: &[u32], timeout: Duration) -> bool {
     pids.iter().all(|pid| !pid_alive(*pid))
 }
 
-/// 从 /proc/<pid>/stat 取进程组 id（第 5 字段；comm 可能含空格，取最后一个 ')'）。
 fn pgrp_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = stat.rfind(')')?;
-    // rest 以空格开头；字段从 state 开始计数：state(1) ppid(2) pgrp(3)…
+
     let rest = stat.get(close + 1..)?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
     fields.get(2)?.parse().ok()
 }
 
-/// `pgrep -g <pgid>`：退出码 1 = 组内零进程（2+ = pgrep 自身错误）。
 fn group_empty(pg: u32) -> bool {
     let status = std::process::Command::new("pgrep")
         .arg("-g")
@@ -163,8 +137,6 @@ fn group_empty(pg: u32) -> bool {
         .expect("pgrep must run (procps installed)");
     !status.success()
 }
-
-// ── 用例 1：三层树组杀 ──
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -196,8 +168,6 @@ async fn shutdown_reaps_whole_group() {
     let _ = conn;
 }
 
-// ── 用例 2：connect 失败路径不留孤儿 ──
-
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connect_failure_leaves_no_group() {
@@ -218,13 +188,10 @@ async fn connect_failure_leaves_no_group() {
     assert!(group_empty(pg), "组 {pg} 必须为空");
 }
 
-// ── 用例 3：stdin EOF 自退（daemon 侧死亡时的最后一道孤儿闸）──
-
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fixture_exits_on_stdin_eof() {
-    // 模拟 daemon SIGKILL：daemon 死亡 → 所有 fd 关闭 → 子进程 stdin EOF
-    // → fixture `rl.on("close") → process.exit(0)` 自退（无需任何外部清理）。
+
     let mut child = std::process::Command::new("node")
         .arg(fixture_path())
         .env("QAQH_TEST_MODE", "normal")
@@ -235,11 +202,10 @@ async fn fixture_exits_on_stdin_eof() {
         .expect("spawn fixture");
     let pid = child.id();
 
-    // 显式关闭 stdin（模拟 daemon 死亡后的 fd 全关）。
     drop(child.stdin.take());
 
     let gone = wait_all_gone(&[pid], Duration::from_secs(5));
-    // 兜底收尾（wait 避免 clippy spawned-not-waited 告警与进程泄漏）。
+
     let _ = child.kill();
     let _ = child.wait();
     assert!(gone, "stdin EOF 后 fixture 必须自退（pid {pid} 仍存活）");

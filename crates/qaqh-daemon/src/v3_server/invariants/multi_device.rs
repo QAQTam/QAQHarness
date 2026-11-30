@@ -1,4 +1,3 @@
-//! 守卫⑤：**多端联动原语**（`ADR-0042` 铁律 4/5 + `ADR-0048` 永久废除驱动权：双端自由并发投递 + 双端同看 Shell + 吊销即时踢流）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,7 +53,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .await
         .expect("手机事件流");
 
-    // ── 双端同看同一个 Shell：第二端附着绝不能踢掉第一端，两边同收原样 PTY 字节 ──
     let shared_shell = harness::open_shell(&owner, &session_id).await;
     let mut owner_pty = owner
         .attach_shell(&shared_shell, 0)
@@ -82,7 +80,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert_eq!(f_owner.bytes.as_ref(), b"multi-viewer\n");
     assert_eq!(f_device.bytes.as_ref(), b"multi-viewer\n");
 
-    // ── 无驱动权门禁：已授权设备与主设备均可直接投递，两端按同一 seq 顺序收到回合结果 ──
     device
         .call(send_prompt(&session_id, "guard-05-device-1"))
         .await
@@ -100,7 +97,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert_eq!(owner_t2, device_t2, "两端必须以完全一致的 seq 观察到主设备回合");
     assert!(owner_t2.1 > owner_t1.1);
 
-    // ── 吊销设备：即时踢流 + 清权限与附着 ──
     let devices = match owner
         .call(ControlRequest::Pairing(PairingRequest::ListDevices))
         .await

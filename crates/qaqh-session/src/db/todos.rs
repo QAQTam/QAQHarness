@@ -1,9 +1,3 @@
-//! `session_todos` / `session_todo_state` 的行级原语(v4.4 P1-3)。
-//!
-//! todo 的数据模型(`TodoStore`)住在 `qaqh-workspace`,本模块只认列形态;
-//! 两侧映射由 `qaqh-runtime` 的 `TodoHost` 实现完成。原子性在这里收口:
-//! [`mutate_todo`] 在**单个写事务**内完成读-改-写——写执行器串行化 ⇒
-//! 同一会话的并发 todo_update 互不丢更新(取代旧全局 `TODO_LOCK`)。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -14,14 +8,14 @@ pub struct TodoRow {
     pub todo_id: String,
     pub title: String,
     pub description: String,
-    /// snake_case 词表:pending | in_progress | completed | cancelled。
+
     pub status: String,
     pub evidence: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct TodoStateRow {
-    /// snake_case 词表:manual | goal。
+
     pub mode: String,
     pub current_id: Option<String>,
     pub auto_turns: i64,
@@ -43,8 +37,6 @@ impl Default for TodoStateRow {
     }
 }
 
-/// 读一个会话的清单;`None` = 从未建过清单(对应旧「文件不存在」语义,
-/// `todo.status` 查询面对前端返回 Null 的判据)。
 pub fn load(conn: &Connection, session_id: &str) -> Result<Option<(Vec<TodoRow>, TodoStateRow)>, DbError> {
     let state: Option<TodoStateRow> = conn
         .query_row(
@@ -84,7 +76,6 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<Option<(Vec<TodoRow>,
     Ok(Some((items, state)))
 }
 
-/// 全量落库(在调用方事务内):条目整体重写 + 状态行 upsert。
 pub fn save(
     conn: &Connection,
     session_id: &str,
@@ -125,8 +116,6 @@ pub fn save(
     Ok(())
 }
 
-/// 单写事务内的读-改-写。`f` 拿到当前清单(无记录 = 空 + 默认状态);
-/// 返回 `Err` 则整个事务回滚、不落库。
 pub fn mutate_todo<R, F>(db: &Db, session_id: &str, f: F) -> Result<R, DbError>
 where
     R: Send + 'static,
@@ -145,7 +134,6 @@ where
     })
 }
 
-/// 只读加载(阻塞版,调用方须在同步线程)。
 pub fn load_todo(db: &Db, session_id: &str) -> Result<Option<(Vec<TodoRow>, TodoStateRow)>, DbError> {
     let session_id = session_id.to_string();
     db.read_blocking(move |conn| load(conn, &session_id))

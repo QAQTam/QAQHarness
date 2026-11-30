@@ -1,17 +1,3 @@
-//! BUG-2026-09-13-11 并发回归夹具：以**独立进程**调用 `SecretStore` 的
-//! read-modify-write，用于验证 `secrets.toml` 跨进程并发写不丢键。
-//!
-//! 用法（由 `tests/secrets_concurrent_write.rs` 驱动，也可手工压测）：
-//!
-//! ```text
-//! cargo run -p qaqh-config --example cfgset -- set --path <secrets.toml> \
-//!     --mcp <name> <value> --repeat 12
-//! ```
-//!
-//! 每个进程持自己的 `SecretStore`（因此持各自的 `secrets.toml.lock`，
-//! 语义等价于 daemon 与 CLI 两个独立进程各写一次）——这正是 issue 中
-//! "daemon（webUI 保存配置）与 CLI（`qaqh-daemon mcp import --exec`）
-//! 并发写"的最小可复现拓扑。
 
 use qaqh_config::secrets::{SecretSlot, SecretStore};
 

@@ -1,4 +1,3 @@
-//! Shell 域门面：**独立并发句柄表**（`ADR-0042` 铁律 4/6）。
 
 use std::sync::Arc;
 
@@ -10,13 +9,12 @@ use super::super::shell_table::ShellHandle;
 use super::super::state::ServerState;
 use super::CallContext;
 
-/// Shell 门面骨架实现。
 pub(crate) struct SkeletonShell {
     state: Arc<ServerState>,
 }
 
 impl SkeletonShell {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
@@ -54,7 +52,6 @@ impl SkeletonShell {
         Ok(handle)
     }
 
-    /// 处理一条 Shell 请求。
     pub(crate) async fn handle(
         &self,
         context: &CallContext,

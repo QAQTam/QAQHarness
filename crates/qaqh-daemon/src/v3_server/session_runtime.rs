@@ -1,4 +1,3 @@
-//! 单会话运行时：`SessionEvents` 真相源、时间线窗口与回合并发守卫。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
@@ -21,14 +20,13 @@ use super::lock;
 use super::now_ms;
 use super::state::ServerConfig;
 
-/// 会话级计数（守卫断言用；不含业务语义）。
 #[derive(Debug, Default)]
 pub(crate) struct SessionMetrics {
-    /// 已开始的回合数。
+
     pub(crate) turns_started: AtomicU64,
-    /// 已收口的回合数。
+
     pub(crate) turns_finished: AtomicU64,
-    /// 已产生的 exec 会话数。
+
     pub(crate) exec_sessions: AtomicU64,
 }
 
@@ -43,7 +41,6 @@ struct Timeline {
     pinned_compaction: Option<CompactionSummary>,
 }
 
-/// 一个会话的运行时（`SessionEvents` 的唯一真相源）。
 pub(crate) struct SessionRuntime {
     pub(crate) id: SessionId,
     pub(crate) bus: EventBus,
@@ -51,16 +48,16 @@ pub(crate) struct SessionRuntime {
     pub(crate) metrics: SessionMetrics,
     title: Mutex<Option<String>>,
     activity: Mutex<ActivityState>,
-    /// 已附着的设备 → 实例集合（多端联动）。
+
     attached: Mutex<BTreeMap<DeviceKey, BTreeSet<String>>>,
-    /// 允许访问本会话的设备集合。
+
     allowed: Mutex<BTreeSet<DeviceKey>>,
     timeline: Mutex<Timeline>,
     tool_mode: Mutex<ToolMode>,
     created_at_ms: u64,
     updated_at_ms: AtomicU64,
     tool_calls_running: AtomicU32,
-    /// 当前回合序号（空闲为 `None`）。
+
     current_turn: Mutex<Option<u64>>,
     max_blocks: usize,
 }
@@ -97,50 +94,41 @@ impl SessionRuntime {
         }
     }
 
-    /// 发布一个事件（`seq` 由总线给，**无洞单调**）。
     pub(crate) fn emit(&self, event: SessionEvent) -> u64 {
         self.ledger.record(&event);
         self.updated_at_ms.store(now_ms(), Ordering::Relaxed);
         self.bus.publish(event)
     }
 
-    /// 正在执行的工具调用数（活动面板）。
     pub(crate) fn running_tool_calls(&self) -> u32 {
         self.tool_calls_running.load(Ordering::Relaxed)
     }
 
-    /// 工具调用开始。
     pub(crate) fn begin_tool_call(&self) {
         self.tool_calls_running.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// 工具调用收口。
     pub(crate) fn end_tool_call(&self) {
         self.tool_calls_running.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// 当前时间线代际。
     pub(crate) fn epoch(&self) -> u64 {
         lock(&self.timeline).epoch
     }
 
-    /// 改名。
     pub(crate) fn rename(&self, title: impl Into<String>) {
         *lock(&self.title) = Some(title.into());
         self.updated_at_ms.store(now_ms(), Ordering::Relaxed);
     }
 
-    /// 活动状态。
     pub(crate) fn activity(&self) -> ActivityState {
         *lock(&self.activity)
     }
 
-    /// 设置活动状态。
     pub(crate) fn set_activity(&self, activity: ActivityState) {
         *lock(&self.activity) = activity;
     }
 
-    /// 原子检查空闲并切换为 `Running`（防止并发 `SendPrompt` TOCTOU 竞争）。
     pub(crate) fn try_begin_turn(&self) -> Result<(), RpcError> {
         let mut activity = lock(&self.activity);
         if *activity != ActivityState::Idle {
@@ -150,27 +138,22 @@ impl SessionRuntime {
         Ok(())
     }
 
-    /// 工具模式。
     pub(crate) fn tool_mode(&self) -> ToolMode {
         *lock(&self.tool_mode)
     }
 
-    /// 切换工具模式。
     pub(crate) fn set_tool_mode(&self, mode: ToolMode) {
         *lock(&self.tool_mode) = mode;
     }
 
-    /// 允许某设备访问。
     pub(crate) fn allow_device(&self, device: &DeviceKey) {
         lock(&self.allowed).insert(device.clone());
     }
 
-    /// 是否允许某设备访问。
     pub(crate) fn can_access(&self, device: &DeviceKey) -> bool {
         lock(&self.allowed).contains(device)
     }
 
-    /// 记录附着（设备 + 实例）。
     pub(crate) fn attach(&self, identity: &ConnectionIdentity) {
         lock(&self.attached)
             .entry(identity.device.clone())
@@ -178,7 +161,6 @@ impl SessionRuntime {
             .insert(identity.client_instance_id.clone());
     }
 
-    /// 撤销附着。
     pub(crate) fn detach(&self, device: &DeviceKey, instance: &str) {
         let mut attached = lock(&self.attached);
         if let Some(instances) = attached.get_mut(device) {
@@ -189,18 +171,15 @@ impl SessionRuntime {
         }
     }
 
-    /// 当前附着实例（设备 → 实例）。
     pub(crate) fn attached(&self) -> BTreeMap<DeviceKey, BTreeSet<String>> {
         lock(&self.attached).clone()
     }
 
-    /// 设备被吊销时的即时清理：撤权、摘附着。
     pub(crate) fn evict_device(&self, device: &DeviceKey) {
         lock(&self.allowed).remove(device);
         lock(&self.attached).remove(device);
     }
 
-    /// 追加一个时间线块。
     pub(crate) fn append_block(
         &self,
         kind: BlockKind,
@@ -237,33 +216,28 @@ impl SessionRuntime {
         block
     }
 
-    /// 记一条工具调用视图（跨页归属靠它）。
     pub(crate) fn upsert_tool_call(&self, view: ToolCallView) {
         lock(&self.timeline)
             .tool_calls
             .insert(view.tool_call_id.as_str().to_string(), view);
     }
 
-    /// 记一条执行会话快照（开箱即渲染快照带上）。
     pub(crate) fn upsert_exec_session(&self, exec: ExecSessionSnapshot) {
         lock(&self.timeline)
             .exec_sessions
             .insert(exec.exec_session_id.as_str().to_string(), exec);
     }
 
-    /// 消除一条已处置交互。
     pub(crate) fn resolve_interaction(&self, interaction_id: &InteractionId) {
         lock(&self.timeline)
             .pending_interactions
             .remove(interaction_id.as_str());
     }
 
-    /// 当前回合序号（空闲为 `None`）。
     pub(crate) fn current_turn(&self) -> Option<u64> {
         *lock(&self.current_turn)
     }
 
-    /// 开始一个回合。
     pub(crate) fn start_turn(&self, terminal: Option<TurnTerminal>) -> TurnSummary {
         let mut timeline = lock(&self.timeline);
         let ordinal = timeline.turns.len() as u64 + 1;
@@ -282,7 +256,6 @@ impl SessionRuntime {
         summary
     }
 
-    /// 收口一个回合（终态一旦成立不可回退）。
     pub(crate) fn finish_turn(&self, ordinal: u64, terminal: TurnTerminal) {
         let mut current = lock(&self.current_turn);
         if *current == Some(ordinal) {
@@ -302,14 +275,12 @@ impl SessionRuntime {
         }
     }
 
-    /// 固定压缩：**改写时间线并 bump 代际**（旧代际的翻页游标从此一律 `StaleCursor`）。
     pub(crate) fn compact(&self, summary: CompactionSummary) {
         let mut timeline = lock(&self.timeline);
         timeline.epoch += 1;
         timeline.pinned_compaction = Some(summary);
     }
 
-    /// 首屏快照（`pinned_compaction` 独立于 `turns` 窗口；开箱即渲染）。
     pub(crate) fn snapshot(&self, tail_blocks: u32, tail_turns: u32) -> SessionSnapshot {
         let mut timeline = lock(&self.timeline);
         let slices = timeline.blocks.make_contiguous();
@@ -363,7 +334,6 @@ impl SessionRuntime {
         }
     }
 
-    /// 向上翻页（代际失配一律 `StaleCursor`）。
     pub(crate) fn page(
         &self,
         before_ord: u64,
@@ -413,7 +383,6 @@ impl SessionRuntime {
         })
     }
 
-    /// 摘要（会话列表用）。
     pub(crate) fn summary(&self) -> SessionSummary {
         SessionSummary {
             session_id: self.id.clone(),
@@ -433,22 +402,18 @@ impl SessionRuntime {
     }
 }
 
-/// 造一个骨架期的回合 id。
 pub(crate) fn skeleton_turn_id(ordinal: u64) -> TurnId {
     TurnId::new(format!("turn-{ordinal:04}")).expect("turn id 形状固定")
 }
 
-/// 造一个骨架期的块 id。
 pub(crate) fn skeleton_block_id(ordinal: u64) -> BlockId {
     BlockId::new(format!("block-{ordinal:04}")).expect("block id 形状固定")
 }
 
-/// 造一个骨架期的 exec 会话 id。
 pub(crate) fn skeleton_exec_id(ordinal: u64) -> ExecSessionId {
     ExecSessionId::new(format!("execs_{ordinal:04}")).expect("exec id 形状固定")
 }
 
-/// 空用量（骨架期不产 token 用量：`None` 才是"上游没给"，不是 0）。
 pub(crate) fn empty_usage() -> UsageInfo {
     UsageInfo::default()
 }

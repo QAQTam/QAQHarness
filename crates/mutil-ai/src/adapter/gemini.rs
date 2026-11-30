@@ -23,17 +23,15 @@ use crate::types::{
     ResponseMetadata, Role, ToolCall, ToolChoice, Usage,
 };
 
-/// Entry point for Gemini adapters.
 pub struct Gemini;
 
 impl Gemini {
-    /// Use the Gemini `generateContent` API.
+
     pub fn generate_content(model: impl Into<String>) -> GeminiGenerateContent {
         GeminiGenerateContent::new(model)
     }
 }
 
-/// Adapter for `POST /v1beta/models/{model}:generateContent`.
 pub struct GeminiGenerateContent {
     model: String,
     api_key: Option<String>,
@@ -44,7 +42,7 @@ pub struct GeminiGenerateContent {
 }
 
 impl GeminiGenerateContent {
-    /// Create an adapter for the given Gemini model.
+
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
@@ -56,26 +54,21 @@ impl GeminiGenerateContent {
         }
     }
 
-    /// Set an explicit API key, taking precedence over `GEMINI_API_KEY`.
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
         self
     }
 
-    /// Override the default base URL
-    /// (`https://generativelanguage.googleapis.com/v1beta`).
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
     }
 
-    /// Override the retry policy used for failed requests.
     pub fn retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
         self.retry_policy = retry_policy;
         self
     }
 
-    /// Configure transport-level settings (timeouts, proxies, audit hooks).
     pub fn transport(mut self, transport: TransportConfig) -> Self {
         self.transport = transport;
         self
@@ -363,8 +356,7 @@ pub(crate) fn to_gemini_body(normalized: &NormalizedChat, request: &ChatRequest)
     for message in &normalized.messages {
         match message.role {
             ExternalRole::System | ExternalRole::Developer => {
-                // Gemini always merges system text (see `SystemPlacement`);
-                // an in-place developer message is demoted to a user turn.
+
                 push_gemini_content(
                     &mut contents,
                     "user",

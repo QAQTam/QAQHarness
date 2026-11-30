@@ -1,8 +1,3 @@
-//! `command_receipts` 的行级原语(v4.4 P1-3,MUST 铁闸 2)。
-//!
-//! 取代 `<data_dir>/ringing-command-receipts.json` 的全量覆写(L-06)。
-//! TTL 与容量裁剪都是 SQL:`delete_expired` + `prune_oldest_over` 在同一
-//! 写事务里与预留 INSERT 合并,不存在「先全量读进内存再全量写回」的窗口。
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -13,7 +8,7 @@ pub struct ReceiptRow {
     pub command_id: String,
     pub fingerprint: String,
     pub client_session_id: Option<String>,
-    /// snake_case 词表:accepted | running | succeeded | failed | rejected。
+
     pub state: String,
     pub terminal_event_id: Option<String>,
     pub error_code: Option<String>,
@@ -49,7 +44,6 @@ pub fn get(conn: &Connection, command_id: &str) -> Result<Option<ReceiptRow>, Db
         .optional()?)
 }
 
-/// 预留/重放落库:同 ID 覆盖(过期行由调用方在同一事务里先行判定)。
 pub fn upsert(conn: &Connection, row: &ReceiptRow) -> Result<(), DbError> {
     conn.execute(
         "INSERT OR REPLACE INTO command_receipts \
@@ -71,7 +65,6 @@ pub fn upsert(conn: &Connection, row: &ReceiptRow) -> Result<(), DbError> {
     Ok(())
 }
 
-/// 只迁状态与终态字段,不动 fingerprint/owner/accepted_at(保持首次接受年龄)。
 #[allow(clippy::too_many_arguments)]
 pub fn update_state(
     conn: &Connection,
@@ -97,7 +90,6 @@ pub fn delete(conn: &Connection, command_id: &str) -> Result<(), DbError> {
     Ok(())
 }
 
-/// 物理删除已超 TTL 的行(巡检与预留路径同事务调用,幂等表不再认它们)。
 pub fn delete_expired(conn: &Connection, cutoff_ms: i64) -> Result<usize, DbError> {
     Ok(conn.execute(
         "DELETE FROM command_receipts WHERE accepted_at_ms < ?1",
@@ -105,7 +97,6 @@ pub fn delete_expired(conn: &Connection, cutoff_ms: i64) -> Result<usize, DbErro
     )?)
 }
 
-/// 容量上限裁剪:按 accepted_at_ms 升序删超出 max_entries 的最老行。
 pub fn prune_oldest_over(conn: &Connection, max_entries: usize) -> Result<usize, DbError> {
     Ok(conn.execute(
         "DELETE FROM command_receipts WHERE command_id IN (\
@@ -116,7 +107,6 @@ pub fn prune_oldest_over(conn: &Connection, max_entries: usize) -> Result<usize,
     )?)
 }
 
-/// Accepted/Running 且未过期的行(冻结告警巡检的候选集)。
 pub fn list_unsettled(conn: &Connection, cutoff_ms: i64) -> Result<Vec<ReceiptRow>, DbError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM command_receipts \

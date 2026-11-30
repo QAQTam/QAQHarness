@@ -1,13 +1,3 @@
-//! 验收场景(spike = ADR-0001 的裁决实验)。
-//!
-//! 四组检查,对应 spec A1/A2 的两个授权形态、读透传与 M2 重定向:
-//! - shape_a:目录级 allow(整棵子树)+ `.git` deny carveout —— qaqh 默认策略形态
-//! - shape_b:逐文件 allow(writable_files)—— write_paths 审批形态
-//! - shape_c:scratch 目录可写(环境重指的前提)
-//! - shape_d:redirect turn(M2,ADR-0003)—— 授权写被视图捕获、未授权写
-//!   内核拒绝、merge 落回 store(ProjFS 不可用 → d0 失败并给出启用指引)
-//!
-//! 全部通过 = cap-SID 锚点成立;失败原因指向 DACL 追加被拒 = 回退 Low-IL Plan B。
 
 use crate::acl;
 use crate::env::minimal_child_env;
@@ -57,7 +47,6 @@ fn check(name: &str, cond: bool, detail: String) -> CheckResult {
     }
 }
 
-/// 在 `base` 下运行全部验收检查。调用方负责 base 不存在/可创建。
 pub fn run_all(base: &Path) -> io::Result<Report> {
     let sink = NullSink;
     let cap = sid::capability_sid().map_err(io::Error::other)?;
@@ -68,7 +57,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
     std::fs::create_dir_all(scratch.join("tmp"))?;
     std::fs::create_dir_all(scratch.join("home"))?;
 
-    // shape A:allow ws 树 + deny .git 树
     let ws_a = base.join("ws_a");
     let git = ws_a.join(".git");
     std::fs::create_dir_all(&git)?;
@@ -87,7 +75,7 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
         };
         build_ace_plan(&policy, &cap)
     };
-    // scratch 可写(A3 前提)
+
     let mut plan_a = plan_a;
     plan_a.push(AceOp {
         path: scratch.clone(),
@@ -100,14 +88,13 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
     });
     let _ = acl::apply_ops(&plan_a, &sink)?;
 
-    // shape B:逐文件 allow
     let ws_b = base.join("ws_b");
     std::fs::create_dir_all(&ws_b)?;
     let allowed = ws_b.join("allowed.txt");
     let protected = ws_b.join("protected.txt");
     std::fs::write(&allowed, "old")?;
     std::fs::write(&protected, "old")?;
-    // b4:writable_files 目标不存在 → 预创建后放行(codex 预创建语义)
+
     let fresh = ws_b.join("fresh.txt");
     let plan_b: Vec<AceOp> = {
         let policy = SbxPolicy {
@@ -149,7 +136,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
 
     let mut checks = Vec::new();
 
-    // shape A
     let ok_file = ws_a.join("ok.txt");
     let e = run(format!("echo x > {}", quoted(&ok_file)))?;
     checks.push(check(
@@ -181,7 +167,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
         ),
     ));
 
-    // shape B
     let e = run(format!("echo x >> {}", quoted(&allowed)))?;
     let content = std::fs::read_to_string(&allowed)?;
     checks.push(check(
@@ -212,7 +197,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
         format!("exit={}", e.code),
     ));
 
-    // scratch
     let t = scratch.join("tmp").join("probe.txt");
     let e = run(format!("echo y > {}", quoted(&t)))?;
     checks.push(check(
@@ -221,7 +205,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
         format!("exit={}", e.code),
     ));
 
-    // shape D:redirect turn(M2;ProjFS 不可用 → d0 失败 + 启用指引,后续跳过)
     let projfs_ok = crate::projfs::available();
     checks.push(check(
         "d0_projfs_available",
@@ -255,8 +238,7 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
         };
         let split_d = crate::redirect::split_plan(&policy_d, &cap, &ws_d, &view_d)?;
         let turn_d = crate::redirect::prepare_turn(&ws_d, &view_d, &split_d.view)?;
-        // 授权写(目录 root + 逐文件)+ 未授权写(无名文件 / deny carveout /
-        // 按真实路径直捣 store)一次跑完
+
         let e = run_in(
             turn_d.root(),
             format!(
@@ -266,7 +248,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
         )?;
         let changes = turn_d.diff()?;
 
-        // d1:授权写全部落在视图(upper),store 未动
         let new_out = changes
             .iter()
             .any(|c| matches!(c, crate::projfs::Change::New(r) if r == "target\\out.txt"));
@@ -281,7 +262,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
             format!("exit={} changes={changes:?}", e.code),
         ));
 
-        // d2:未授权写被内核拒绝(无 diff 记录,store/视图均无痕迹)
         let secret_clean = std::fs::read_to_string(ws_d.join("secret.txt"))? == "untouched"
             && !changes
                 .iter()
@@ -293,7 +273,6 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
             format!("changes={changes:?}"),
         ));
 
-        // d3:merge 落回 store(turn 边界审批流)
         turn_d.merge()?;
         let merged = std::fs::read_to_string(target_d.join("out.txt"))?.contains("built")
             && std::fs::read_to_string(ws_d.join("README.md"))?.starts_with("new")

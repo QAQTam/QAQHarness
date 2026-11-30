@@ -1,13 +1,3 @@
-//! `RootDirectory`（v4.10 P5-3 §1.1 冻结签名逐字落地）。
-//!
-//! 目录是唯一装配权威：持有 owner 目录、跨树共享的 exec 会话管理器、显式
-//! `TrustedFolderStore` 与会话工具宿主束；`roots` 是「根会话 id → RootHandle」
-//! 的花名册（每根会话树一个 RootActor 任务 + 一把树内串行化锁）。
-//!
-//! 读面（activity / is_loaded / frozen / 运行态快照）从各树的 `RootActivitySnapshot`
-//! 聚合——快照条目携带 loop 句柄，读是纯内存读，任何树被卡死都不影响别的树。
-//! 命令面走冻结 `RootMsg`；目录访客（sweep / unload / 目录查询）与 Actor 共用
-//! 同一把树锁——跨树零共享互斥锁。
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -18,8 +8,6 @@ use crate::actors::TreeRegistryLock;
 use crate::error::{QaqhError, QaqhResult};
 use crate::registry::AgentRegistry;
 
-// ── v4.10 P5-3 §1.1 冻结签名（逐字） ─────────────────────────────────────
-
 pub struct RootDirectory {
     roots: RwLock<HashMap<qaqh_core_vocab::SessionId, RootHandle>>,
     pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
@@ -27,8 +15,6 @@ pub struct RootDirectory {
     pub(crate) trusted_folders: Arc<qaqh_workspace::TrustedFolderStore>,
     pub(crate) tool_hosts: Arc<crate::tool_hosts::SessionToolHosts>,
 }
-
-// ── 装配与树生命周期 ─────────────────────────────────────────────────────
 
 impl RootDirectory {
     pub(crate) fn new(
@@ -54,7 +40,6 @@ impl RootDirectory {
         &self.exec_sessions
     }
 
-    /// 当前在册根树（快照收集：先克隆句柄，再离开目录锁做后续动作）。
     pub(crate) fn all_trees(&self) -> Vec<(RootHandle, Arc<TreeRegistryLock>)> {
         let roots = self.roots.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         roots
@@ -71,7 +56,6 @@ impl RootDirectory {
             .collect()
     }
 
-    /// 已知根的快路径判定（免 DB 血缘走链）。
     fn has_tree(&self, root: &str) -> bool {
         let Ok(root_id) = qaqh_core_vocab::SessionId::new(root) else {
             return false;
@@ -82,7 +66,6 @@ impl RootDirectory {
             .contains_key(&root_id)
     }
 
-    /// 沿 DB 血缘把 `session_id` 走到根（环防护）。已知根免走链。
     pub(crate) fn root_of(&self, session_id: &str) -> QaqhResult<String> {
         if self.has_tree(session_id) {
             return Ok(session_id.to_string());
@@ -104,8 +87,6 @@ impl RootDirectory {
         )))
     }
 
-    /// 取（必要时建）`root_session_id` 的树。建树在目录写锁内完成（构造
-    /// 零 IO，无慢临界区）；Actor 任务在锁外起（refresh 需要句柄在册）。
     pub(crate) fn ensure_tree(self: &Arc<Self>, root_session_id: &str) -> QaqhResult<RootHandle> {
         let root_id = qaqh_core_vocab::SessionId::new(root_session_id)
             .map_err(|error| QaqhError::invalid(format!("root session id {root_session_id}: {error}")))?;
@@ -125,7 +106,7 @@ impl RootDirectory {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_directory(Arc::clone(self));
         let (handle, rx) = RootHandle::new(root_id.clone(), Arc::clone(&registry));
-        // ADR-0033：终态回传路由注入（loop 报告终态 → fork 调度 + 本树 Actor）。
+
         let router = build_terminal_router(Arc::clone(self), handle.clone());
         registry
             .lock()
@@ -143,7 +124,6 @@ impl RootDirectory {
         Ok(handle)
     }
 
-    /// `session_id` → 其根树句柄 + 树锁（不存在即建树）。
     fn handle_for(self: &Arc<Self>, session_id: &str) -> QaqhResult<(RootHandle, Arc<TreeRegistryLock>)> {
         let root = self.root_of(session_id)?;
         let handle = self.ensure_tree(&root)?;
@@ -156,7 +136,6 @@ impl RootDirectory {
         Ok((handle, tree))
     }
 
-    /// 仅在树已在册时取句柄（不建树；用于忙判定等只读探测）。
     fn existing_tree_of(self: &Arc<Self>, session_id: &str) -> Option<(RootHandle, Arc<TreeRegistryLock>)> {
         let root = match self.root_of(session_id) {
             Ok(root) => root,
@@ -175,8 +154,6 @@ impl RootDirectory {
         Some((handle, tree))
     }
 
-    /// 目录访客：取树锁执行 `f`，返回后刷新该树活动快照（纯内存，无 IO 窗）。
-    /// 同树访客与 Actor 消息串行；跨树各持各锁——L-01「跨 root 不互堵」的守恒点。
     pub(crate) fn with_tree<R>(
         self: &Arc<Self>,
         session_id: &str,
@@ -188,7 +165,6 @@ impl RootDirectory {
         Ok(result)
     }
 
-    /// 只读访客（不刷快照；`f` 必须无副作用且无 IO）。
     pub(crate) fn with_tree_read<R>(
         self: &Arc<Self>,
         session_id: &str,
@@ -199,7 +175,6 @@ impl RootDirectory {
         Ok(f(&guard))
     }
 
-    /// 测试/运维访客：按根 id 取树锁（L-01 反证测试用；不建树）。
     #[doc(hidden)]
     pub fn tree_registry(&self, root_session_id: &str) -> Option<Arc<TreeRegistryLock>> {
         let root_id = qaqh_core_vocab::SessionId::new(root_session_id).ok()?;
@@ -214,18 +189,12 @@ impl RootDirectory {
         })
     }
 
-    /// D1-1 §2：按根 id 取树句柄（活动快照事件出口接线用；不建树）。
     pub(crate) fn tree_handle(&self, root_session_id: &str) -> Option<crate::actors::RootHandle> {
         let root_id = qaqh_core_vocab::SessionId::new(root_session_id).ok()?;
         let roots = self.roots.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         roots.get(&root_id).cloned()
     }
 
-    // ── 命令面（冻结 RootMsg 的消息化入口） ──────────────────────────────
-
-    /// 内部会话命令投递。冷会话/未知会话的判定与旧中央注册表逐字同序：
-    /// SendInput/Truncate 冷会话先装载；ReloadConfig/CancelTurn 未装载恒 Ok；
-    /// 其余未装载 not_found（未知会话不建树，防垃圾 id 泄漏）。
     pub(crate) async fn dispatch(
         self: &Arc<Self>,
         session_id: &str,
@@ -261,7 +230,6 @@ impl RootDirectory {
             .await
     }
 
-    /// 会话装载（resume / fork 后继 / goal 链头）。
     pub(crate) async fn ensure_loaded(self: &Arc<Self>, session_id: &str) -> Result<(), String> {
         let root = self.root_of(session_id)?;
         self.ensure_tree(&root)
@@ -270,7 +238,6 @@ impl RootDirectory {
             .await
     }
 
-    /// 子代理 spawn（身份分配在目标树 Actor 内，与旧 host_impl 同序）。
     pub(crate) async fn spawn_subagent(
         self: &Arc<Self>,
         parent_session_id: &str,
@@ -296,8 +263,6 @@ impl RootDirectory {
             .await
     }
 
-    /// 卸载以 `root_session_id` 为根的整棵树（P5-3 冻结 `UnloadSessionTree`
-    /// 的目录入口；P5-4 暂停-恢复/会话外投影接线时消费，本切片暂无调用方）。
     #[allow(dead_code)]
     pub(crate) async fn unload_tree_of(self: &Arc<Self>, root_session_id: &str) -> QaqhResult<()> {
         let root = self.root_of(root_session_id)?;
@@ -305,7 +270,6 @@ impl RootDirectory {
         Ok(())
     }
 
-    /// 广播一次配置重载给全部已加载会话（不触发 spawn）。
     pub(crate) async fn broadcast_reload_config(self: &Arc<Self>) -> Vec<String> {
         let mut failed = Vec::new();
         for (handle, _) in self.all_trees() {
@@ -321,11 +285,6 @@ impl RootDirectory {
         failed
     }
 
-    // ── 无阻塞读面（快照聚合，任何树卡死不影响别的树） ────────────────────
-
-    /// 只读活动快照（/activity 观测端点语义）：逐会话活动状态。
-    /// 读**快照**（handle.activity RwLock）而非树锁——快照条目携带 loop 句柄，
-    /// 状态读是 loop 上的纯内存读：任何树的树锁被挂起都钉不住观测面（L-01）。
     pub(crate) fn activities(&self) -> Vec<crate::activity::SessionActivity> {
         let now = crate::registry::unix_ms().max(0) as u64;
         let mut out = Vec::new();
@@ -340,8 +299,7 @@ impl RootDirectory {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for (session_id, entry) in &snapshot.sessions {
                 if let Some(cell) = cells.get(session_id) {
-                    // D1-1 §2.2：cells 单权威——事件发射驱动的 (state, turn_id,
-                    // seq, updated_at)，非查询时刻派生。
+
                     out.push(crate::activity::SessionActivity {
                         session_id: session_id.clone(),
                         state: cell.state.clone(),
@@ -351,8 +309,7 @@ impl RootDirectory {
                     });
                     continue;
                 }
-                // 回退：未发射过的已加载会话按实时派生（仅为「未开回合」初态
-                // 服务，seq=0）；首条 EmitActivity 到达后由 cells 单权威接管。
+
                 let loop_ = &entry.loop_;
                 let state = if loop_.waiting_user() {
                     qaqh_core_vocab::ActivityState::WaitingUser
@@ -382,7 +339,6 @@ impl RootDirectory {
         out
     }
 
-    /// 运行态值快照（L-01.2 同口径：零 IO，供调用方在锁外做 DB 读写）。
     pub(crate) fn run_state_snapshot(
         &self,
     ) -> HashMap<String, qaqh_core_vocab::ActivityState> {
@@ -392,7 +348,6 @@ impl RootDirectory {
             .collect()
     }
 
-    /// 实例在册判定（花名册 residency 诚实化：ADR-0033 Loaded 含子会话）。
     pub(crate) fn is_loaded(self: &Arc<Self>, session_id: &str) -> bool {
         self.existing_tree_of(session_id)
             .is_some_and(|(handle, _)| {
@@ -405,8 +360,6 @@ impl RootDirectory {
             })
     }
 
-    /// v4.9 首回合工具面冻结状态（spec §2：与 `SessionLoop::is_tool_surface_frozen`
-    /// 同源——快照条目携带 loop 句柄，读 loop 的冻结闸位，纯内存亚毫秒）。
     pub(crate) fn is_tool_surface_frozen(self: &Arc<Self>, session_id: &str) -> bool {
         self.existing_tree_of(session_id)
             .is_some_and(|(handle, _)| {
@@ -420,7 +373,6 @@ impl RootDirectory {
             })
     }
 
-    /// 是否存在活跃工作（lifecycle takeover 闸）。
     pub(crate) fn has_active_work(&self) -> bool {
         self.activities().iter().any(|activity| {
             matches!(
@@ -432,7 +384,6 @@ impl RootDirectory {
         })
     }
 
-    /// 跨树忙判定（goal 扫描的跨树链头闸）：活动状态非 Idle 或有排队输入。
     pub(crate) fn session_is_busy(self: &Arc<Self>, session_id: &str) -> bool {
         self.existing_tree_of(session_id)
             .is_some_and(|(handle, _)| {
@@ -449,7 +400,6 @@ impl RootDirectory {
             })
     }
 
-    /// daemon 诊断内存 gauge（逐树聚合；树锁内纯内存，无 IO）。
     pub(crate) fn memory_components(&self) -> Vec<qaqh_memwatch::ComponentMemory> {
         let mut merged: Vec<qaqh_memwatch::ComponentMemory> = Vec::new();
         for (_, tree) in self.all_trees() {
@@ -478,8 +428,6 @@ impl RootDirectory {
     }
 }
 
-/// 终态路由闭包：fork 延时调度先行（只看 DB 封箱事实），随后终态投递给本树
-/// Actor（OnTurnTerminal 消息内完成 goal 记账与 inter-agent 回传）。
 fn build_terminal_router(
     directory: Arc<RootDirectory>,
     handle: RootHandle,

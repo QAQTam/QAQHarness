@@ -1,19 +1,9 @@
-//! 工具结算助手与 V3 视图转换(v4.10 P5-2 自 tool_job.rs 拆出)。
-//!
-//! - `ToolSettlement` 生产点(失败卡经 [`v3_failure`] 统一脱敏);
-//! - tool-core `V3ToolView`/`V3ToolFailure` → ringing-v3 线缆视图的逐变体
-//!   直填转换(P5-0 冻结 1:1;`ContentRef2` → vocab `ContentRef` 同构直换)。
 
 use qaqh_ringing_v3::{CodeDeltaView, ToolArtifactView, ToolEffectView, ToolFailureView, ToolMetricsView};
 use qaqh_core_vocab::SessionId;
 use qaqh_session::owner::{ToolRun, ToolSettlement};
 use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, project_v3_failure};
 
-
-/// 契约 outcome(qaqh_types)→ V3 结算词表:终态字与脱敏失败卡。
-/// `Completed`/`Yielded` 都是一次成功返回 → "succeeded"(yielded 的后台进程
-/// 由 `exec_session_id` 关联的执行会话另行上报);`Interrupted` 是事实无法
-/// 确认 → "indeterminate"。
 pub(crate) fn outcome_status_and_failure(
     outcome: &qaqh_types::ToolCallOutcome,
 ) -> (&'static str, Option<ToolFailureView>) {
@@ -30,8 +20,6 @@ pub(crate) fn outcome_status_and_failure(
     }
 }
 
-/// 由 stage/code/message 构造 v2 失败契约,经 [`project_v3_failure`]
-/// 生成 V3 脱敏失败卡(`ToolSettlement.failure` 的唯一生产路径)。
 pub(crate) fn v3_failure(stage: ErrorStage, code: &str, message: &str) -> ToolFailureView {
     let detail = if code == "permission_denied" {
         ErrorDetail::PolicyDenied {
@@ -42,8 +30,7 @@ pub(crate) fn v3_failure(stage: ErrorStage, code: &str, message: &str) -> ToolFa
             reason: message.to_string(),
         }
     };
-    // tool-core 的 V3ToolFailure 与 qaqh_ringing_v3::ToolFailureView 同型
-    // (P5-0 冻结对齐);逐字段直填,不跨 crate 借类型。
+
     let failure = project_v3_failure(&qaqh_tool_core::v2::ToolFailure::new(
         stage,
         ToolErrorCode::new(code),
@@ -58,10 +45,6 @@ pub(crate) fn v3_failure(stage: ErrorStage, code: &str, message: &str) -> ToolFa
     }
 }
 
-/// 执行期错误 → 业务终态:错误进脱敏失败卡,正文保留完整输出。
-/// 优先透传 `dispatch_authorized_v2_with_causal` 产出的脱敏失败卡(`result.failure`),
-/// 保留真实 `ErrorStage`/`retryable`/`recovery_hint`/脱敏摘要;仅当本地路径未产
-/// 失败卡时回落 [`v3_failure`]。
 pub(crate) fn exec_error_terminal(
     run: &ToolRun,
     result: &qaqh_workspace::execution::ToolExecResult,
@@ -84,7 +67,6 @@ pub(crate) fn exec_error_terminal(
     settlement
 }
 
-/// 已确认取消(只读工具/调度前):取消原因按回合取消记录。
 pub(crate) fn cancelled_settlement(message: &str) -> ToolSettlement {
     ToolSettlement {
         call_id: String::new(),
@@ -110,8 +92,7 @@ pub(crate) fn failed_settlement(
     output_text: Option<String>,
     metrics: Option<ToolMetricsView>,
 ) -> ToolSettlement {
-    // 拒绝面(权限闸/hook deny/用户拒绝)归 Permission 阶段,其余按执行期处理;
-    // 失败卡由 project_v3_failure 统一脱敏生产。
+
     let stage = if code == "permission_denied" {
         ErrorStage::Permission
     } else {
@@ -135,7 +116,6 @@ pub(crate) fn failed_settlement(
     }
 }
 
-/// 终态指标:retry_count 恒 0(此 runner 从不重跑),progress 总量来自直通通道。
 pub(crate) fn run_metrics(run: &ToolRun) -> ToolMetricsView {
     let finished_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -150,7 +130,6 @@ pub(crate) fn run_metrics(run: &ToolRun) -> ToolMetricsView {
     }
 }
 
-/// workspace 结构化效果 → V3 效果词表;SubagentSpawned 的执行面字段留在 runtime。
 pub(crate) fn effect_infos(result: &qaqh_workspace::execution::ToolExecResult) -> Vec<ToolEffectView> {
     result
         .effects
@@ -188,7 +167,6 @@ pub(crate) fn diff_of(result: &qaqh_workspace::execution::ToolExecResult) -> Opt
         .clone()
         .filter(|diff| !diff.trim().is_empty())
 }
-
 
 pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView {
     use qaqh_ringing_v3::{
@@ -291,8 +269,7 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
             ToolArtifactView::GoalState { status, summary }
         }
         qaqh_tool_core::v2::V3ToolView::TodoSnapshot { items } => ToolArtifactView::TodoSnapshot {
-            // D1-1 §3.1 四合一收敛:tool-core 与 ringing-v3 视图同持 core-vocab
-            // 权威形状,原双形状分歧(P5-1 交接注记 1)闭合,直接透传。
+
             items,
         },
         qaqh_tool_core::v2::V3ToolView::AskCard { question_count, document_preview } => {
@@ -333,7 +310,6 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
     }
 }
 
-/// `ContentRef2` → vocab `ContentRef`(同构直换;ContentHash 同源类型)。
 pub(crate) fn content_ref(reference: qaqh_tool_core::v2::ContentRef2) -> qaqh_core_vocab::ContentRef {
     match reference {
         qaqh_tool_core::v2::ContentRef2::Inline { text } => {
@@ -345,7 +321,6 @@ pub(crate) fn content_ref(reference: qaqh_tool_core::v2::ContentRef2) -> qaqh_co
     }
 }
 
-/// tool-core `V3ToolFailure` → ringing-v3 [`ToolFailureView`](同型直填)。
 pub(crate) fn failure_view(failure: qaqh_tool_core::v2::V3ToolFailure) -> ToolFailureView {
     ToolFailureView {
         stage: failure.stage,
@@ -356,15 +331,8 @@ pub(crate) fn failure_view(failure: qaqh_tool_core::v2::V3ToolFailure) -> ToolFa
     }
 }
 
-
 #[cfg(test)]
 mod todo_shape_tests {
-    //! D1-1 §3 反证：`TodoItemView` 四合一收敛后，workspace 工具产出（6 字段
-    //! 权威形状）经 `v3_view` 抵达 `ToolArtifactView` 零字段丢弃、零二次拷贝。
-    //! 旧实现双形状映射 {status,title,description}→{title,status,owner}
-    //! 丢弃 id/description/evidence，本用例必红。
-    //! 另置源码单形状门禁：`rg "struct TodoItemView" crates/` 仅命中
-    //! `qaqh-core-vocab/src/domain.rs` 一处（验收日志 D1-1-2 登记）。
 
     use super::v3_view;
 

@@ -1,8 +1,3 @@
-//! Fs 域：**骨架期只有签名与拒绝语义**。
-//!
-//! `Fs` 的真实现必须挂在会话授权根上（`ADR-0042` 铁律 7 显式否决了
-//! `local_readonly_path` 这类"客户端指定路径"的后门）：范围由**所属会话授权**
-//! 决定，不由请求里的 `path` 决定。
 
 use std::sync::Arc;
 
@@ -12,18 +7,16 @@ use super::super::error::{denied, not_found, not_wired};
 use super::super::state::ServerState;
 use super::CallContext;
 
-/// Fs 门面骨架实现。
 pub(crate) struct SkeletonFs {
     state: Arc<ServerState>,
 }
 
 impl SkeletonFs {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 处理一条 Fs 请求。
     pub(crate) async fn handle(
         &self,
         context: &CallContext,
@@ -35,7 +28,7 @@ impl SkeletonFs {
             | FsRequest::ReadRange { session_id, .. }
             | FsRequest::Write { session_id, .. } => session_id,
         };
-        // 写路径额外要求主设备作用域：即使将来接上真实现，这条判断也不会放宽。
+
         if matches!(request, FsRequest::Write { .. }) {
             context.identity.require_owner("Fs::Write")?;
         }

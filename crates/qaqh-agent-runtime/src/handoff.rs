@@ -1,42 +1,18 @@
-//! `handoff`：模型主动「把工作推到新会话」的控制面工具。
-//!
-//! 这不是传统的上下文压缩：本会话的 loop 到此终止，不再回到模型一轮。交接文档
-//! 由**模型自己**书写（它最知道什么重要），落盘 + 入库后，由桌面客户端
-//! 用 `session.create` + `conversation.send_message` 开一个新会话并把文档投进
-//! 「原本第一条 user 消息」的位置，从那里继续推进。
-//!
-//! 契约面：零新增。声明走 `tool_declared{tool_name:"handoff", args}`，结果走
-//! `tool_finished{output}`，报错走 `TurnError{code,message,retryable}`——都是
-//! RingingV2 已有的字段。`TurnTerminal` 是冻结的三值，所以终态仍报 `completed`，
-//! 交接事实由这条工具调用自身在 timeline 里承载（前端按工具名识别，不按终态）。
 
 use std::path::PathBuf;
 
 use qaqh_types::{ContextUsage, ToolDef, ToolFunction, UsageInfo};
 
-/// 模型面工具名。客户端也按这个名字识别「该 fork 了」。
 pub const TOOL_NAME: &str = "handoff";
-/// 交接文档正文字段（Markdown）。
+
 pub const FIELD_DOC: &str = "handoff_doc";
-/// 一句话工作简述字段（新会话标题/首行摘要用）。
+
 pub const FIELD_SUMMARY: &str = "work_summary";
-/// 「自动接续」偏好字段：模型可声明本次交接不要自动把人拽到新会话。
-/// 缺省 true（零迁移）。它只影响**前端的自动接续**（自动跳转/开箱），
-/// 不改变内核 fork 的决策权（ADR-0016 §决策 1/3）：链照常接上，
-/// 后继会话由用户点「打开交接会话」接管，不存在「撤销封箱」这种不可逆语义。
+
 pub const FIELD_AUTO_CONTINUE: &str = "auto_continue";
-/// 封箱 → 内核 fork 的阅读窗（ADR-0016 §决策 3，默认口径 10s）。
-///
-/// **全系统唯一真相源**：调度器（`qaqh-runtime::handoff_fork_schedule`）、兜底
-/// 扫描（`sweep_handoff_forks`）与下发给前端的 `planned_open_at_ms` 都读这一份。
-/// 不进 ConfigDto：尚无第二消费者，加配置段属于为想象中的需求扩面（宪法 1）。
-/// 放在本模块而不是 `qaqh-runtime`：依赖方向是 `qaqh-runtime → qaqh-agent-runtime`，
-/// 反向不成立；`pub mod handoff` 让调度层可直接引用，不必提到 `qaqh-types`。
+
 pub const FORK_DELAY_MS: u64 = 10_000;
 
-/// 当前 unix 毫秒（与 `qaqh-session::db::store::now_ms` 同口径，daemon 与前端同机）。
-/// 封箱确认时刻随 tool_result 机器面下发，前端据此驱动倒计时，
-/// 不再用 renderer 本地的工具步 endedAt 猜 T0。
 #[must_use]
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -45,7 +21,6 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 一条「本会话改过的文件」事实，来源是 `tool_calls.code_delta`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileNote {
     pub path: String,
@@ -53,12 +28,11 @@ pub struct FileNote {
     pub removed: usize,
 }
 
-/// 交接文档字段。缺任一字段都是模型的错，直接报回去，不做兜底文案。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doc {
     pub handoff_doc: String,
     pub work_summary: String,
-    /// false = 模型声明本次交接需要人先看一眼，不自动接续。缺省 true。
+
     pub auto_continue: bool,
 }
 
@@ -78,7 +52,6 @@ fn tool_description() -> String {
         .to_string()
 }
 
-/// 交给模型的声明。
 #[must_use]
 pub fn tool_def() -> ToolDef {
     ToolDef {
@@ -108,10 +81,6 @@ pub fn tool_def() -> ToolDef {
     }
 }
 
-/// 无条件把 `handoff` 追加进模型面工具清单（幂等）。
-///
-/// 它必须在 allowlist 之外：`filtered_defs()` 按会话/全局白名单一刀切，minimal 档
-/// 连 `ask` 都不带，若 handoff 也被过滤掉，模型就没有逃生阀，只会在撞墙时 400。
 pub fn ensure_declared(tools: &mut Option<Vec<ToolDef>>) {
     match tools {
         Some(list) => {
@@ -132,13 +101,8 @@ fn field<'a>(input: &'a serde_json::Value, key: &str) -> Result<&'a str, String>
     }
 }
 
-/// 解析模型提交的交接文档。
-///
-/// # Errors
-/// 字段缺失、类型不对或为空串时报错——让模型重写，而不是后端替它编一份。
 pub fn parse_doc(input: &serde_json::Value) -> Result<Doc, String> {
-    // 缺省 = true（零迁移：老模型/老 args 不带这个字段照常自动接续）。
-    // 显式非布尔值当入参错误报回去，让模型改参数，不静默吞掉（宪法 5）。
+
     let auto_continue = match input.get(FIELD_AUTO_CONTINUE) {
         None | Some(serde_json::Value::Null) => true,
         Some(serde_json::Value::Bool(value)) => *value,
@@ -151,10 +115,6 @@ pub fn parse_doc(input: &serde_json::Value) -> Result<Doc, String> {
     })
 }
 
-/// 交接文档镜像目录：`{data_dir}/sessions/{session_id}/handoff`。
-///
-/// 走 `platform::data_dir()` 而不是自拼路径——`QAQH_DATA_DIR` 多实例与测试隔离
-/// 全靠它，且 `qaqh-session` 的清理逻辑只认这两个每会话目录。
 #[must_use]
 pub fn mirror_dir(session_id: &str) -> PathBuf {
     qaqh_types::platform::data_dir()
@@ -163,10 +123,6 @@ pub fn mirror_dir(session_id: &str) -> PathBuf {
         .join("handoff")
 }
 
-/// `MM-DD-HHMMSS`（UTC+8，与 `platform::now_utc8` 同一口径）。
-///
-/// v4.5 P2-2a（plan §三.4-5）：手写日序换算退役，交 `chrono`
-/// 格式化（`%m-%d-%H%M%S` 与原 `MM-DD-HHMMSS` 逐字等价）。
 #[must_use]
 pub fn stamp() -> String {
     let secs = std::time::SystemTime::now()
@@ -174,7 +130,7 @@ pub fn stamp() -> String {
         .unwrap_or_default()
         .as_secs()
         + 8 * 3600;
-    // `u64::MAX as i64` 环绕：先 try_from，超界饱和而非伪造时刻。
+
     match i64::try_from(secs)
         .ok()
         .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
@@ -186,13 +142,6 @@ pub fn stamp() -> String {
     }
 }
 
-/// 落盘交接文档镜像，返回写入路径。
-///
-/// 权威永远是 SQLite（`tool_calls.args_json` 里存着模型亲手写的原文，`blocks` 里
-/// 存着这条 tool_result）；这份 `.md` 只是给人和 CLI 读的派生物，删了可以重导。
-///
-/// # Errors
-/// 建目录或写字节失败一律外报，绝不「写盘失败也算交接成功」。
 pub fn write_mirror(
     session_id: &str,
     turn_id: &str,
@@ -255,9 +204,6 @@ fn render_markdown(
     out
 }
 
-/// 回给前端的工具输出：前半句人话 + 尾部 fenced JSON 机器面。
-///
-/// 机器面同时是落库的 tool_result 文本，所以关键 id 绝不只写在「俏皮话」里。
 #[must_use]
 pub fn success_output(
     session_id: &str,
@@ -281,14 +227,9 @@ pub fn success_output(
             .collect::<Vec<_>>(),
         "context_used_tokens": context.map(|usage| usage.used_tokens),
         "context_window_tokens": context.map(|usage| usage.window_tokens),
-        // T0 权威状态：封箱确认时刻 + 模型声明的自动接续偏好 + 派生状态。
-        // tool_result 落库即 bootstrap 可读，离线重建不用专用事件；前端
-        // `handoffPayloadFromOutput` 已在解析这段机器面，零 wire 契约变化。
+
         "sealed_at_ms": sealed_at_ms,
-        // 计划开箱时刻 = T0 + 同一份内核窗口常量。前端倒计时的终点与分母
-        // 全用它，不再各自硬编码 10_000。**计划值不是承诺值**：定时器丢失 /
-        // daemon 重启 / fork 失败时 sweep 会晚于此时刻补 fork，故到点前端只
-        // 进入「等待内核」态，真正切 B 仍由 HandoffSealed 权威事件驱动。
+
         "planned_open_at_ms": sealed_at_ms.saturating_add(FORK_DELAY_MS as i64),
         "auto_continue": doc.auto_continue,
         "handoff_state": if doc.auto_continue { "scheduled" } else { "paused" },
@@ -299,13 +240,11 @@ pub fn success_output(
     format!("已封箱交接。本会话到此为止，余下的路由到新开的那条线去谈。\n\n```json\n{report}\n```")
 }
 
-/// 同回合第二次调用：不再交接，也不报错掩盖——明说这是重复调用。
 #[must_use]
 pub fn duplicate_output(session_id: &str) -> String {
     format!("这一回合已经交接过了（{session_id}），不再重复封箱。")
 }
 
-/// 模型可见的上下文占用页脚。窗口未知（未声明/为 0）时不编百分比，返回空串。
 #[must_use]
 pub fn ctx_footer(used_tokens: u32, window_tokens: u32) -> String {
     match ContextUsage::new(used_tokens, window_tokens) {
@@ -319,8 +258,6 @@ pub fn ctx_footer(used_tokens: u32, window_tokens: u32) -> String {
     }
 }
 
-/// 把配置里的 `auto_compact_threshold`（0.0–1.0；`<= 0.0` 或非有限数 = 关闭）
-/// 换算为整数百分比 `1..=100`。
 #[must_use]
 pub fn threshold_pct(auto_compact_threshold: f64) -> Option<u16> {
     if !auto_compact_threshold.is_finite() || auto_compact_threshold <= 0.0 {
@@ -329,14 +266,11 @@ pub fn threshold_pct(auto_compact_threshold: f64) -> Option<u16> {
     Some((auto_compact_threshold * 100.0).round().clamp(1.0, 100.0) as u16)
 }
 
-/// 交接失败（模型该调没调）的错误码，走现成 `TurnError{code,message,retryable}`。
 pub const ERR_MISSING_DOC: &str = "handoff_missing";
 
-/// 折叠占位文本。同时是幂等标记：已经是这条的结果不再重复计数。
 pub const FOLD_NOTE: &str =
     "[Tool result folded to reserve space for handoff; full output remains archived in session storage]";
 
-/// 达到用户配置的折叠阈值时注入的唯一强制交接指令（同样落库成可见 Input）。
 #[must_use]
 pub fn forced_reminder(folded: usize, usage: ContextUsage, threshold_pct: u16) -> String {
     let fold_note = if folded > 0 {
@@ -356,11 +290,6 @@ pub fn forced_reminder(folded: usize, usage: ContextUsage, threshold_pct: u16) -
     )
 }
 
-/// 从 provider 回传的 usage 取「总输入」。
-///
-/// 优先 `命中 + 未命中`：inclusive 端点上裸 `prompt_tokens` 与缓存桶重叠，直接拿它
-/// 当占用会把读数读成 2×（`qaqh_gate::usage_semantics` 模块头成文记录过这个失真）。
-/// 两个桶都没数时才退回 `prompt_tokens`。
 #[must_use]
 pub fn total_input(usage: &UsageInfo) -> u32 {
     let cached = usage
@@ -373,15 +302,11 @@ pub fn total_input(usage: &UsageInfo) -> u32 {
     }
 }
 
-/// 从 provider 回传的 usage + 当前分母取占用快照。
 #[must_use]
 pub fn occupancy(usage: &UsageInfo, window_tokens: u32) -> Option<ContextUsage> {
     ContextUsage::new(total_input(usage), window_tokens)
 }
 
-/// 上游「上下文超限」类错误的识别。
-///
-/// 各家文案不统一，但都直说长度问题；命中即视为**该窗口不够用**的实测证据。
 #[must_use]
 pub fn is_context_overflow(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -398,12 +323,6 @@ pub fn is_context_overflow(text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// 分母的实测权威：`(base_url, model) → 已被上游证实可用的输入量`。
-///
-/// 只由真实信号驱动：请求被接受且用量更大 → 上抬；被判超限 → 下压。**不写回**
-/// `ModelDef`/目录（那是契约类型，且会被模型编辑器的全量覆盖固化），所以前端是否
-/// 显式回传 `context_window` 都不影响收敛结果。作用域键与 gate 的
-/// `usage_scope` 无会话身份时的退化键一致（`usage_semantics.rs:37`）。
 static OBSERVED: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<(String, String), u32>>,
 > = std::sync::OnceLock::new();
@@ -416,7 +335,6 @@ fn observed_table()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 当前生效的分母：有实测就用实测，否则用声明值。
 #[must_use]
 pub fn effective_window(base_url: &str, model: &str, declared: u32) -> u32 {
     observed_table()
@@ -425,9 +343,6 @@ pub fn effective_window(base_url: &str, model: &str, declared: u32) -> u32 {
         .unwrap_or(declared)
 }
 
-/// 请求被接受：用量超过当前分母就说明「窗口至少这么大」，抬到实测值。
-///
-/// 只在真实成功后抬——声明值猜大是事故，猜小只是早交接。
 pub fn note_accepted(base_url: &str, model: &str, used: u32, declared: u32) {
     let mut table = observed_table();
     let key = (base_url.to_string(), model.to_string());
@@ -439,10 +354,6 @@ pub fn note_accepted(base_url: &str, model: &str, used: u32, declared: u32) {
     log::warn!("[COMPACT] 窗口实测上抬 {base_url} {model}: {current} → {used}（请求已被接受）");
 }
 
-/// 上游判超限：分母立刻收敛为「已知能被接受的最大输入量」。
-///
-/// 刚被证伪的声明值不再可信；没有实测记录时（第一跳就撞墙）退回声明值的一半，
-/// 方向性永远是「宁可早交接」。收敛后占用读数直接顶到 100%，下一轮就是硬压力。
 pub fn note_overflow(base_url: &str, model: &str, declared: u32) {
     let mut table = observed_table();
     let key = (base_url.to_string(), model.to_string());
@@ -452,7 +363,7 @@ pub fn note_overflow(base_url: &str, model: &str, declared: u32) {
         None => declared / 2,
     };
     if conservative >= current {
-        // 已是已知最大值，没有更低的真实证据可依据——如实记录，不硬造收敛。
+
         log::error!(
             "[COMPACT] 判超限但无更低依据 {base_url} {model}: current={current} declared={declared}"
         );
@@ -483,7 +394,7 @@ mod tests {
                 auto_continue: true,
             }
         );
-        // 模型显式声明不自动接续：照原样解析，不替模型改主意。
+
         let paused =
             serde_json::json!({ FIELD_DOC: "d", FIELD_SUMMARY: "s", FIELD_AUTO_CONTINUE: false });
         assert!(!parse_doc(&paused).expect("合法入参").auto_continue);
@@ -534,17 +445,16 @@ mod tests {
 
     #[test]
     fn window_converges_only_on_real_signals() {
-        // 键是本用例专属的字面量：别的用例各用各的 ephemeral base_url，
-        // 共享表里永不碰撞，因此不需要（也不该）清空全局表。
+
         const RAISE: &str = "https://unit-raise.example";
         const HALF: &str = "https://unit-half.example";
-        // 声明 383K、实际被接受到 500K → 抬到实测下限。
+
         note_accepted(RAISE, "m1", 500_000, 383_000);
         assert_eq!(effective_window(RAISE, "m1", 383_000), 500_000);
-        // 判超限但已有实测记录：没有更低依据，绝不硬造一个数。
+
         note_overflow(RAISE, "m1", 383_000);
         assert_eq!(effective_window(RAISE, "m1", 383_000), 500_000);
-        // 第一跳就撞墙、无实测记录 → 保守一半（宁可早交接）。
+
         note_overflow(HALF, "m2", 200_000);
         assert_eq!(effective_window(HALF, "m2", 200_000), 100_000);
         assert!(is_context_overflow(

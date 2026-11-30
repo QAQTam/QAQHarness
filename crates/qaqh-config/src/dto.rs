@@ -1,20 +1,9 @@
-//! 引擎 [`Config`](crate::Config) ↔ wire DTO（`qaqh-profile::dto`）双向映射层。
-//! 当前架构：service 层不再手拼 config json，
-//! 所有字段同步收敛到本模块的**穷举字面量**里——任何一端新增字段而另一端
-//! 未映射，在此处直接编译失败（S2「人肉同步」病根由编译器接管）。
-//! 守卫语义冻结（与 2026-08 前 `update_string/update_u32` 行为对齐，见
-//! wire DTO 层 `ConfigPatch` 文档）：
-//! - 字符串字段：空串 = 保持
-//!   （防未加载草稿整包写回时清空用户配置——2026-08 根因 1 同类防御）；
-//! - exec.defaultShell：空串 / "auto" = 回到平台自动探测（None）；
-//! - 数值：validate() 已保证值域；u64→u32 饱和转换防回绕。
 
 use crate::config::Config;
 use qaqh_profile::{
     ConfigDto, ConfigPatch, ExecDto, GoalsDto, McpDto, McpServerDto, SandboxDto,
 };
 
-/// 引擎配置 → 读模型。api_key 按契约掩码：非空一律 `"****"`（明文永不出 daemon）。
 pub fn to_dto(cfg: &Config) -> ConfigDto {
     ConfigDto {
         auto_compact_threshold: cfg.auto_compact_threshold,
@@ -28,7 +17,7 @@ pub fn to_dto(cfg: &Config) -> ConfigDto {
             max_token_budget: cfg.goals.max_token_budget,
         },
         mcp: McpDto {
-            // DTO 仍为 boolean（零 wire 变化）：读运行时有效值。
+
             enabled: cfg.mcp.effective_enabled(),
             idle_shutdown_secs: cfg.mcp.idle_shutdown_secs,
             servers: cfg
@@ -66,21 +55,19 @@ pub fn to_dto(cfg: &Config) -> ConfigDto {
     }
 }
 
-/// 把 Merge Patch 应用到引擎配置（`Config::update` 单写口的 mutate 体）。
-/// 值域校验先行；逐字段守卫语义见模块文档。
 pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> {
     patch.validate()?;
     if let Some(v) = patch.auto_compact_threshold {
         cfg.auto_compact_threshold = v;
     }
     if let Some(v) = patch.permission_level {
-        // validate() 已保证 1..=4（BUG-2026-09-13-15；四档制含沙箱档）。
+
         cfg.permission_level = u8::try_from(v).unwrap_or(1);
     }
     if let Some(exec) = &patch.exec
         && let Some(v) = &exec.default_shell
     {
-        // 与 load 路径同口径归一化（trim + 小写）；空串 / "auto" = 自动探测。
+
         let shell = v.trim().to_ascii_lowercase();
         cfg.exec.default_shell = (!shell.is_empty() && shell != "auto").then_some(shell);
     }
@@ -103,7 +90,7 @@ pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> 
             cfg.goals.enabled = enabled;
         }
         if let Some(budget) = goals.max_token_budget {
-            // validate() 已保证 Some(Some(v)) 的 v > 0;Some(None) = 清除上限。
+
             cfg.goals.max_token_budget = budget;
         }
     }
@@ -114,7 +101,6 @@ pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> 
 mod tests {
     use super::*;
 
-    /// 穷举映射回归：改任一字段后此测试必须同步更新（K1 编译期+运行期双保险）。
     #[test]
     fn to_dto_projects_all_sections() {
         let mut cfg = Config::default();
@@ -146,7 +132,6 @@ mod tests {
         assert!(cfg.tool_allowlist.is_empty());
     }
 
-    /// exec / session_idle_unload_secs 是「后端有、前端新补」的写字段。
     #[test]
     fn apply_patch_writes_exec_and_idle_unload() {
         let mut cfg = Config::default();
@@ -159,10 +144,10 @@ mod tests {
             ..Default::default()
         };
         apply_patch(&mut cfg, &patch).expect("apply");
-        // 与 load 同口径归一化：小写。
+
         assert_eq!(cfg.exec.default_shell.as_deref(), Some("bash"));
         assert_eq!(cfg.session_idle_unload_secs, 900);
-        // 空串 / "auto" = 回到自动探测。
+
         let auto = ConfigPatch {
             exec: Some(qaqh_profile::ExecPatch {
                 default_shell: Some("auto".into()),

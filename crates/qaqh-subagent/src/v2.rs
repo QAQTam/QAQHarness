@@ -1,22 +1,3 @@
-//! v4.9 P4-3：子代理协作面（agent 五件 + task_* 五件 + goal 三件）的
-//! `AsyncTool` v2 迁移（ADR-0049 §决策四）。
-//!
-//! 每个工具在同一 struct 上实现 [`AsyncTool`]：`spec()` 单源自声明元数据
-//! （描述/类别/风险/超时逐字沿用 v1 `TypedTool::meta()` 真值；`routing_hint`
-//! 逐字沿用 `session_agent::prompt.rs` Layer 2 路由表）、`resources()` 恒
-//! [`ResourceScope::None`]（会话图/任务板/目标状态均为纯会话内存操作，无
-//! 路径边界；写类风险由 `spec.risk = Administrative/Write` 承担调度串行）、
-//! `run()` 复用 inherent `execute` 业务逻辑并把输出收敛为封闭
-//! [`ToolArtifact`]（失败经 `to_v2_failure` 桥映射）。
-//!
-//! P4-4 删除 v1 trait 后，本文件成为子代理面的唯一实现面。
-//!
-//! 诚实边界（PARTIAL 登记）：
-//! - `list_agents` / `wait_agent` / `task_list` 的多条目输出收敛进 `summary`
-//!   文本（封闭契约暂无多条目变体，v4.10 补变体后切换）；
-//! - `update_goal` 的 v1 描述（730 字符）超出 P4-0 守卫的 280 红线，按契约
-//!   压缩为电报体（语义保留：complete/blocked/paused 三态门槛 +
-//!   resume/budget 由用户/系统控制）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,10 +26,6 @@ use crate::{
     WaitAgentArgs, WaitAgentTool,
 };
 
-// ── 能力常量（13 工具均不在 tool_capabilities 迁移表内 → 保守默认档；守卫测试防漂移）──
-
-/// 保守默认档（`ToolCapabilities::default()` 的字面冻结；守卫测试断言恒等）：
-/// 串行、非幂等、5s 取消宽限、workspace 绑定。
 const CONSERVATIVE: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Serial,
     streaming: false,
@@ -59,7 +36,6 @@ const CONSERVATIVE: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-/// spec 构造（描述沿用 v1 meta 电报体；hint 沿用 prompt.rs Layer 2 路由表）。
 #[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
@@ -84,13 +60,10 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：inherent 执行的 [`ToolExecutionError`] → 冻结
-/// [`qaqh_tool_core::v2::ToolFailure`]。
 fn to_failure(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
     error.to_v2_failure()
 }
 
-/// snake_case 序列化（summary 用的状态词：`active`/`completed`/...）。
 fn snake(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value)
         .unwrap_or_else(|_| "?".to_string())
@@ -98,7 +71,6 @@ fn snake(value: &impl serde::Serialize) -> String {
         .to_owned()
 }
 
-/// summary 内联长文的诚实截断：保头 256 字符 + 明确截断标记。
 fn summarize_text(text: &str) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(256).collect();
@@ -109,7 +81,6 @@ fn summarize_text(text: &str) -> String {
     }
 }
 
-/// 状态尾巴：有终态答案给全文（`wait_agent`）或摘要（`list_agents`）；未终态只有状态词。
 fn agent_outcome_tail_with(
     status: &ListedAgentStatus,
     outcome: Option<&AgentOutcome>,
@@ -135,8 +106,6 @@ fn agent_outcome_tail(status: &ListedAgentStatus, outcome: Option<&AgentOutcome>
     agent_outcome_tail_with(status, outcome, true)
 }
 
-/// 任务摘要：id/state/epoch 为主（v1 `TaskOutput::summary_text` 同口径），
-/// owner/ready/write_scope 警告在场即补。
 fn task_summary(task: &TaskBoardTask) -> String {
     let mut summary = format!(
         "{} [{}] epoch={}",
@@ -156,8 +125,6 @@ fn task_summary(task: &TaskBoardTask) -> String {
     }
     summary
 }
-
-// ── spawn_subagent ──────────────────────────────────────────────────────
 
 impl AsyncTool for SpawnSubagentTool {
     type Args = SpawnSubagentArgs;
@@ -187,8 +154,6 @@ impl AsyncTool for SpawnSubagentTool {
     }
 }
 
-/// spawn 事实收敛：session_id/name 结构化（模型面寻址权威），content 全句进
-/// summary，同时保留 `task_text` 供 runtime 发出 `SubagentSpawned` effect。
 async fn spawn_artifact_of(
     tool: &SpawnSubagentTool,
     ctx: &Arc<ToolCallContext>,
@@ -203,8 +168,6 @@ async fn spawn_artifact_of(
         task_text: Some(output.task_text.clone()),
     })
 }
-
-// ── send_message ────────────────────────────────────────────────────────
 
 impl AsyncTool for SendMessageTool {
     type Args = AgentMessageArgs;
@@ -236,7 +199,7 @@ impl AsyncTool for SendMessageTool {
                     op: SubagentOpKind::Messaged,
                     session_id: output.recipient.clone(),
                     name: None,
-                    // message_id 是 v1 结构化字段，收敛进 summary 文本保审计可溯。
+
                     summary: format!(
                         "{} (message_id={})",
                         output.summary_text(),
@@ -248,8 +211,6 @@ impl AsyncTool for SendMessageTool {
         })
     }
 }
-
-// ── wait_agent ──────────────────────────────────────────────────────────
 
 impl AsyncTool for WaitAgentTool {
     type Args = WaitAgentArgs;
@@ -263,7 +224,7 @@ impl AsyncTool for WaitAgentTool {
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
-            // 与 v1 meta 同源：descriptor 不得在合法长等待返回前杀掉调用。
+
             Duration::from_millis(WAIT_AGENT_MAX_TIMEOUT_MS),
         )
     }
@@ -280,7 +241,6 @@ impl AsyncTool for WaitAgentTool {
     }
 }
 
-/// wait 事实收敛：保留子代理完整终态答案（由 `project_model` 按输出预算裁剪）。
 async fn wait_artifact_of(
     tool: &WaitAgentTool,
     ctx: &Arc<ToolCallContext>,
@@ -319,8 +279,6 @@ async fn wait_artifact_of(
     })
 }
 
-// ── list_agents ─────────────────────────────────────────────────────────
-
 impl AsyncTool for ListAgentsTool {
     type Args = ListAgentsArgs;
 
@@ -349,8 +307,6 @@ impl AsyncTool for ListAgentsTool {
     }
 }
 
-/// list 事实收敛：无单值 session_id（多条目），逐条路径+状态+终态收敛进
-/// summary（PARTIAL 登记）。
 async fn list_artifact_of(
     tool: &ListAgentsTool,
     ctx: &Arc<ToolCallContext>,
@@ -382,8 +338,6 @@ async fn list_artifact_of(
         task_text: None,
     })
 }
-
-// ── interrupt_agent ─────────────────────────────────────────────────────
 
 impl AsyncTool for InterruptAgentTool {
     type Args = InterruptAgentArgs;
@@ -423,8 +377,6 @@ impl AsyncTool for InterruptAgentTool {
     }
 }
 
-// ── task_create ─────────────────────────────────────────────────────────
-
 impl AsyncTool for TaskCreateTool {
     type Args = TaskCreateArgs;
 
@@ -458,8 +410,6 @@ impl AsyncTool for TaskCreateTool {
         })
     }
 }
-
-// ── task_claim ──────────────────────────────────────────────────────────
 
 impl AsyncTool for TaskClaimTool {
     type Args = TaskClaimArgs;
@@ -495,8 +445,6 @@ impl AsyncTool for TaskClaimTool {
     }
 }
 
-// ── task_update ─────────────────────────────────────────────────────────
-
 impl AsyncTool for TaskUpdateTool {
     type Args = TaskUpdateArgs;
 
@@ -530,8 +478,6 @@ impl AsyncTool for TaskUpdateTool {
         })
     }
 }
-
-// ── task_close ──────────────────────────────────────────────────────────
 
 impl AsyncTool for TaskCloseTool {
     type Args = TaskCloseArgs;
@@ -567,8 +513,6 @@ impl AsyncTool for TaskCloseTool {
     }
 }
 
-// ── task_list ───────────────────────────────────────────────────────────
-
 impl AsyncTool for TaskListTool {
     type Args = TaskListArgs;
 
@@ -597,8 +541,6 @@ impl AsyncTool for TaskListTool {
     }
 }
 
-/// task_list 事实收敛：每行携带 `task_id[state] epoch=<n> owner/ready/title/deps/scopes`
-/// 供模型直接凭 `claim_epoch` 认领；`next_cursor` 在场即附分页指引。
 fn task_list_artifact_of(
     tool: &TaskListTool,
     ctx: &Arc<ToolCallContext>,
@@ -648,8 +590,6 @@ fn task_list_artifact_of(
     })
 }
 
-// ── goal 三件 ───────────────────────────────────────────────────────────
-
 impl AsyncTool for CreateGoalTool {
     type Args = CreateGoalArgs;
 
@@ -687,9 +627,7 @@ impl AsyncTool for UpdateGoalTool {
         spec_of(
             "update_goal",
             ToolDomain::Goal,
-            // v1 meta 描述 730 字符超出 280 红线（P4-0 守卫），按契约压缩为
-            // 电报体；complete/blocked/paused 三态门槛与 resume/budget 用户
-            // 控制语义保留（PARTIAL 登记的措辞偏离）。
+
             "Update the goal's status. `complete` only when truly achieved, not on budget pressure alone; `blocked` only after 3+ consecutive blocked goal turns with no meaningful progress; `paused` only at the user's explicit request. Resume/budget/usage states are user-controlled.",
             "update_goal: Set an existing goal's status.",
             ToolCategory::Write,
@@ -743,13 +681,6 @@ impl AsyncTool for GetGoalTool {
     }
 }
 
-/// goal 事实收敛：status 用 `GoalStatus` 的 snake_case 词（active/paused/
-/// blocked/usage_limited/budget_limited/complete；无 goal 时 `none`），
-/// objective/用量/余量与 complete 汇报指令进 summary。
-///
-/// vocab `GoalStatus` 未带 serde rename，[`snake`] 会产出 PascalCase——artifact
-/// 的 status 词表是既有口径（测试钉住 `active`/`complete`），经
-/// [`goal_status_word`] 显式映射。
 fn goal_artifact(output: GoalToolOutput) -> ToolArtifact {
     match &output.goal {
         Some(goal) => {
@@ -781,7 +712,6 @@ fn goal_artifact(output: GoalToolOutput) -> ToolArtifact {
     }
 }
 
-/// `GoalStatus` → artifact status 词表（snake_case，对齐上文注释）。
 fn goal_status_word(status: GoalStatus) -> &'static str {
     match status {
         GoalStatus::Active => "active",
@@ -793,10 +723,6 @@ fn goal_status_word(status: GoalStatus) -> &'static str {
     }
 }
 
-// ── 装配入口 ────────────────────────────────────────────────────────────
-
-/// 子代理协作面 v2 全量面（13 件；顺序与 v1 `register` /
-/// `register_collaboration_tools` / goal `register` 一致）。
 pub fn v2_tools(
     subagent_host: Arc<dyn SubagentHost>,
     task_host: Arc<dyn TaskBoardHost>,
@@ -818,8 +744,6 @@ pub fn v2_tools(
     tools
 }
 
-/// 协作面 task_* 五件的 v2 形态（v1 `register_collaboration_tools` 词表
-/// 对位；单取协作词表的测试面与提示词预算断言用）。
 pub fn collaboration_v2_tools(task_host: Arc<dyn TaskBoardHost>) -> Vec<ErasedAsyncTool> {
     vec![
         ErasedAsyncTool::erase(TaskCreateTool { host: Arc::clone(&task_host) }),
@@ -852,9 +776,6 @@ mod tests {
         WaitAgentRequest,
     };
 
-    /// 13 工具的元数据真值表（name/domain/hint 与 v1 `meta()` 类别/风险/超时）。
-    /// hint 逐字对齐 `qaqh-agent-runtime/src/session_agent/prompt.rs` L77-122
-    /// （跨 crate 私有函数，无法依赖钉住；本表即本 crate 侧的钉板）。
     const THIRTEEN: [(&str, ToolDomain, &str, ToolCategory, ToolRisk, u64); 13] = [
         ("spawn_subagent", ToolDomain::Subagent,
          "spawn_subagent: Start a colleague conversation for an isolated task.",
@@ -901,7 +822,6 @@ mod tests {
         Arc::new(NoopSubagentHost)
     }
 
-    /// spec/decode 面桩：绝不触达真实宿主。
     struct NoopSubagentHost;
     impl SubagentHost for NoopSubagentHost {
         fn spawn_subagent<'a>(
@@ -937,8 +857,6 @@ mod tests {
         }
     }
 
-    /// 内存任务板（真实状态机的最小同构：open→claimed→completed + 分页）。
-    /// 差异：不派生 write_scope 警告（advisory 面，artifact 端到端不依赖）。
     #[derive(Default)]
     struct MemoryTaskBoard {
         tasks: std::sync::Mutex<Vec<TaskBoardTask>>,
@@ -1117,7 +1035,6 @@ mod tests {
         }
     }
 
-    /// 内存 goal 宿主（DB 权威语义的最小同构：未完成 goal 独占）。
     #[derive(Default)]
     struct MemoryGoalHost {
         goal: std::sync::Mutex<Option<GoalView>>,
@@ -1214,7 +1131,6 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} must be assembled"))
     }
 
-    /// 端到端执行助手：解码 + await（`BoxToolFuture` 是 'static，不借用工具）。
     async fn run_erased(
         tools: &[ErasedAsyncTool],
         name: &str,
@@ -1227,8 +1143,6 @@ mod tests {
             .await
             .unwrap_or_else(|failure| panic!("{name} run: {failure:?}"))
     }
-
-    // ── 1. spec 全量声明 + 元数据真值 ────────────────────────────────────
 
     #[test]
     fn all_thirteen_specs_are_declared_with_pinned_metadata() {
@@ -1260,12 +1174,9 @@ mod tests {
         }
     }
 
-    // ── 2. 能力守卫：13 工具均不在迁移表内 → 保守默认档 ──────────────────
-
     #[test]
     fn capability_guard_conservative_default() {
-        // v4.9 P4-4：迁移表已处决——能力声明单源在各 spec 上，本守卫只锁
-        // 「子代理面保持保守默认档」（串行、非幂等）。
+
         let tools = tools_under_test();
         for tool in &tools {
             let spec = tool.spec();
@@ -1276,11 +1187,9 @@ mod tests {
                 spec.name.as_str()
             );
         }
-        // 本地常量与运行时 default 恒等（防手写漂移）。
+
         assert_eq!(CONSERVATIVE, ToolCapabilities::default());
     }
-
-    // ── 3. resources 全 None + 13 套参数 schema 的解码冒烟 ───────────────
 
     #[test]
     fn resources_are_none_for_all_thirteen() {
@@ -1311,8 +1220,6 @@ mod tests {
         }
     }
 
-    // ── 4. ArgsDecode Fail-Closed ────────────────────────────────────────
-
     #[test]
     fn args_decode_fails_closed() {
         let ctx = v2_ctx();
@@ -1324,7 +1231,7 @@ mod tests {
                 Ok(_) => panic!("{name} must fail args decode"),
             }
         };
-        // deny_unknown_fields 面：未知字段拒绝。
+
         let spawn = decode_failure(
             "spawn_subagent",
             serde_json::json!({ "task_description": "x", "unexpected": true }),
@@ -1334,15 +1241,13 @@ mod tests {
         let task = decode_failure("task_create", serde_json::json!({ "title": "t", "nope": 1 }));
         assert_eq!(task.stage, ErrorStage::ArgsDecode);
         assert!(matches!(task.detail, ErrorDetail::FieldViolation { .. }));
-        // goal 面 schema 无 deny_unknown_fields，但必选字段缺失同样 Fail-Closed。
+
         let goal = decode_failure("create_goal", serde_json::json!({}));
         assert_eq!(goal.stage, ErrorStage::ArgsDecode);
-        // 词表外状态值拒绝。
+
         let status = decode_failure("update_goal", serde_json::json!({ "status": "resumed" }));
         assert_eq!(status.stage, ErrorStage::ArgsDecode);
     }
-
-    // ── 5. task 工具端到端（内存任务板） ─────────────────────────────────
 
     #[tokio::test]
     async fn task_board_tools_end_to_end_through_erased_surface() {
@@ -1408,8 +1313,6 @@ mod tests {
         assert!(summary.contains("[completed]"), "unexpected summary: {summary}");
     }
 
-    // ── 6. goal 工具端到端（内存 goal 宿主） ─────────────────────────────
-
     #[tokio::test]
     async fn goal_tools_end_to_end_through_erased_surface() {
         let tools = v2_tools(
@@ -1459,12 +1362,10 @@ mod tests {
         assert_eq!(status, "complete");
     }
 
-    // ── 7. 执行期失败经 to_v2_failure 桥的精确映射 ───────────────────────
-
     #[tokio::test]
     async fn v1_execution_failures_bridge_to_precise_v2_failures() {
         let tools = tools_under_test();
-        // wait_agent 空 targets：v1 侧拒绝（宿主未被触达），桥映射后仍带恢复提示。
+
         let failure = find_tool(&tools, "wait_agent")
             .run(v2_ctx(), &serde_json::json!({ "targets": [] }))
             .expect("args must decode")

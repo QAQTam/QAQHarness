@@ -1,10 +1,3 @@
-//! QAQHarness 的 ACP 桥实现:把 RingingV3 会话面映射为 Agent Client
-//! Protocol,供 Zed 等 ACP 宿主经 stdio 使用。入口是 [`run_stdio`];
-//! `qaqh-acp` 与 `qaqh-daemon acp` 两个可执行形态共用同一实现。
-//!
-//! v4.8 起 V2 HTTP/SSE 栈退役:连接走 [`V3Client::connect_local`](本地 IPC +
-//! `daemon.endpoint`),控制面是 `ControlRequest` 一问一答,事实源是
-//! `attach_session` 的 [`SessionEvent`] 流(与 `qaqh-gpui` 同构)。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,12 +30,10 @@ use qaqh_ringing_v3::{
 use tokio::io::AsyncRead;
 use tokio::sync::{Mutex, watch};
 
-/// 具体连接句柄类型(`connect_local` 返回本地 IPC + yamux 传输)。
 type Client = V3Client<YamuxTransport>;
 
-/// 终态内容与流式更新的尾窗上限;替换语义下避免全量重发。
 const OUTPUT_TAIL_LIMIT: usize = 8 * 1024;
-/// 工具输出流式的最小新增量,低于该值不推送。
+
 const OUTPUT_STREAM_CHUNK: usize = 2 * 1024;
 
 #[derive(Default)]
@@ -55,27 +46,24 @@ struct AcpAgent {
 struct Session {
     prompt: Arc<Mutex<()>>,
     cancellation: watch::Sender<bool>,
-    /// 本回合内已建立卡片的工具调用（含参数仍在生成中的）:终态后移除。
+
     tools: Mutex<HashMap<String, ToolStream>>,
 }
 
 #[derive(Default)]
 struct ToolStream {
-    /// 参数 JSON 增量累积（`ToolArgumentsDelta.delta` 拼接;`args_complete` 后成文）。
+
     args: String,
     output: String,
     streamed: usize,
-    /// 最近一次已发布的参数进度标题。V3 的行差心跳大多只改数字,同值就不再补发
-    /// 一帧(ACP 的 tool_call_update 是替换语义,重复发只会让客户端重画)。
+
     progress_title: String,
-    /// 卡片是否已建立(`ToolCall` 首帧已发)。
+
     established: bool,
-    /// 权威标题(来自 `ToolCallUpdated` 的 Pending 视图)是否已定稿。
+
     title_finalized: bool,
 }
 
-/// 卡片动作:发一条 `ToolCall`(新建)或 `ToolCallUpdate`,或什么都不发。
-/// 锁的获取/释放收在 [`Session`] 的助手方法里,调用方只负责发送。
 enum CardUpdate {
     None,
     Call(AcpToolCall),
@@ -102,8 +90,6 @@ impl CardUpdate {
     }
 }
 
-/// V2 的 `RingingV2ClientKind::Acp` 标签随栈退役;实例身份改由
-/// `client_instance_id` 自报(`qaqh-acp-{pid}-{uuid}`)。
 fn client_instance_id() -> String {
     format!(
         "qaqh-acp-{}-{}",
@@ -112,8 +98,6 @@ fn client_instance_id() -> String {
     )
 }
 
-/// 渠道口径与 daemon 同源(`QAQH_CHANNEL` → dev/stable),`connect_local`
-/// 用它校验 `daemon.endpoint`。
 fn daemon_channel() -> String {
     std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
         if cfg!(debug_assertions) {
@@ -124,9 +108,6 @@ fn daemon_channel() -> String {
     })
 }
 
-/// `qaqh-profile` 目录文档里的模型选择(qaqh-types 形状)→ V3 线缆形状
-/// (qaqh-core-vocab)。两型字段一一对应;V2 命令面直接吃 types 形状,而
-/// `SessionRequest::Create` 吃 core_vocab 形状,这里是显式桥接点。
 fn core_model_selection(
     selection: qaqh_profile::ModelSelection,
 ) -> qaqh_core_vocab::ModelSelection {
@@ -207,8 +188,6 @@ impl AcpAgent {
         }
     }
 
-    /// 连接句柄(懒建):桥由 Zed 拉起,daemon 可能还没跑,
-    /// `launch_if_missing = true` 按发现规则自拉起。
     async fn client(&self) -> Result<Arc<Client>> {
         let mut slot = self.client.lock().await;
         if let Some(existing) = slot.as_ref() {
@@ -235,7 +214,7 @@ impl AcpAgent {
             .into_string()
             .map_err(|_| Error::invalid_params().data("Workspace path must be UTF-8"))?;
         let client = self.client().await?;
-        // 目录与默认模型:V3 走 Config 域(ListProviders 返回权威文档原文)。
+
         let raw = match self
             .call_v3(&client, ControlRequest::Config(ConfigRequest::ListProviders))
             .await?
@@ -333,8 +312,7 @@ impl AcpAgent {
         let session_id = request.session_id;
         let core_session_id =
             CoreSessionId::new(session_id.to_string()).map_err(backend_error)?;
-        // V3 与 V2 同一约束:先 attach 事件流再发输入,快回合才不会跑出窗口外;
-        // 游标从最新快照 seq 起订,避免超过 4096 帧回放环后陷入 CursorGap 死局。
+
         let (mut events, attach_seq) =
             match attach_latest_session_stream(&client, &core_session_id).await {
                 Ok(attached) => attached,
@@ -346,8 +324,7 @@ impl AcpAgent {
         if *cancellation.borrow() {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
-        // 图片:先上传内容寻址 blob,再以 `ImageRefView` 引用进 SendPrompt
-        // (协议禁止 base64 内联上会话线缆)。
+
         let mut image_refs = Vec::with_capacity(images.len());
         for image in images {
             let bytes = base64::engine::general_purpose::STANDARD
@@ -367,8 +344,7 @@ impl AcpAgent {
             });
         }
         let input_id = InputId::new(uuid::Uuid::new_v4().to_string()).map_err(backend_error)?;
-        // SendPrompt 的同步回执本身就是回执(Accepted = 已入队,回合开始由
-        // `TurnStarted` 宣告),V2 的 command_status 轮询不再需要。
+
         match self
             .call_v3(
                 &client,
@@ -426,9 +402,7 @@ impl AcpAgent {
                 } if id == input_id => {
                     turn = Some(turn_id);
                 }
-                // V3 的 Answer/ReasoningDelta 是**纯增量**(V2 MessageDelta 是累计
-                // 全文),直接透传即可,无需 strip_prefix 去重。同会话单活跃回合,
-                // 卡在回合窗口内收到的增量必属本回合。
+
                 SessionEvent::AnswerDelta { text, .. } if turn.is_some() && !text.is_empty() => {
                     connection.send_notification(SessionNotification::new(
                         session_id.clone(),
@@ -536,7 +510,7 @@ impl AcpAgent {
                     };
                     return Ok(PromptResponse::new(reason));
                 }
-                // 状态真相受损或输入被挡:显式失败,绝不挂着假装在等。
+
                 SessionEvent::ResyncRequired { reason, .. } => {
                     return Err(backend_error(format!(
                         "session stream resync required: {reason:?}"
@@ -561,9 +535,7 @@ impl AcpAgent {
 }
 
 impl Session {
-    /// 参数流增量:累积参数文本;行差估算(V3 仅写工具携带)先行出进度卡片;
-    /// `args_complete` 后以权威标题定稿(卡片未建立则在此建立,对齐 V2 的
-    /// `ToolDeclared` 语义)。
+
     async fn tool_arguments_delta(
         &self,
         call_id: &str,
@@ -631,8 +603,6 @@ impl Session {
         CardUpdate::None
     }
 
-    /// 权威工具视图:Pending 定稿标题/输入,Running 转 InProgress,
-    /// 终态收口卡片(输出经 blob 回读,code_delta 出徽标与文件定位)。
     async fn tool_updated(&self, call: &ToolCallView, client: &Client) -> CardUpdate {
         let key = call.tool_call_id.to_string();
         match call.status {
@@ -641,7 +611,7 @@ impl Session {
                 let title = tool_title(&call.tool_name, args_value.as_ref());
                 let mut tools = self.tools.lock().await;
                 let Some(record) = tools.get_mut(&key) else {
-                    // 卡片未建立(无参数流的 read/grep 一类):以此视图建立。
+
                     tools.insert(
                         key.clone(),
                         ToolStream {
@@ -681,8 +651,7 @@ impl Session {
                 AcpToolCallId::new(key),
                 ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
             )),
-            // AwaitingInteraction 由权限卡片呈现;Cancelling 无 ACP 对应;
-            // 终态由下方分支表达。
+
             V3ToolCallStatus::AwaitingInteraction | V3ToolCallStatus::Cancelling => {
                 CardUpdate::None
             }
@@ -743,8 +712,6 @@ impl Session {
     }
 }
 
-/// 把 `InteractionKind::Permission` 呈现为 Zed 的审批卡片,并把用户决定
-/// 回写为 `RespondInteraction`。
 struct PermissionPrompt {
     session_id: SessionId,
     core_session_id: CoreSessionId,
@@ -755,7 +722,7 @@ struct PermissionPrompt {
 impl PermissionPrompt {
     async fn request(self, interaction: InteractionView) {
         if let Err(error) = self.request_permission(interaction).await {
-            // 审批失败不终结回合:工具保持等待,由交互超时/回合取消兜底。
+
             eprintln!("[qaqh-acp] permission request failed: {error}");
         }
     }
@@ -764,7 +731,7 @@ impl PermissionPrompt {
         let call_id = interaction
             .tool_call_id
             .ok_or_else(|| backend_error("Permission interaction without a tool call"))?;
-        // V3 结构化权限详情(`PermissionRequestView`),不再解析内联 JSON 字符串。
+
         let details = interaction
             .permission
             .clone()
@@ -797,7 +764,7 @@ impl PermissionPrompt {
                     InteractionDecisionKind::Approved => PermissionOptionKind::AllowOnce,
                     InteractionDecisionKind::ApprovedForSession => PermissionOptionKind::AllowAlways,
                     InteractionDecisionKind::Rejected => PermissionOptionKind::RejectOnce,
-                    // Answered/Dismissed 不属于权限交互,出现即不该展示。
+
                     _ => return None,
                 };
                 Some(PermissionOption::new(
@@ -814,12 +781,11 @@ impl PermissionPrompt {
                 ToolCallUpdate::new(AcpToolCallId::new(call_id.to_string()), fields),
                 options,
             ))
-            // block_task:SentRequest 不能在 dispatch 循环内 await,
-            // 本方法只在独立 spawn 的任务里运行。
+
             .block_task()
             .await
             .map_err(backend_error)?;
-        // 回合取消时 Zed 必答 cancelled;取消已由 CancelTurn 传达,无需回写。
+
         if let RequestPermissionOutcome::Selected(selected) = response.outcome {
             let option_id = selected.option_id.0.as_ref();
             let resolution = match option_id {
@@ -846,8 +812,6 @@ impl PermissionPrompt {
     }
 }
 
-/// 工具终态输出:Inline 直取;Windowed 给预览;Blob 经 daemon 回读并校验;
-/// 二进制只报大小。
 async fn resolve_output(client: &Client, output: Option<&ContentRef>) -> String {
     match output {
         None => String::new(),
@@ -863,8 +827,6 @@ async fn resolve_output(client: &Client, output: Option<&ContentRef>) -> String 
     }
 }
 
-/// 工具视图里的参数引用:Inline 直接解析;Blob/Windowed 不为画卡片去拉全文
-/// (权威参数文本已由 `ToolArgumentsDelta` 增量累积在卡片记录里)。
 fn inline_args(args: Option<&ContentRef>) -> Option<serde_json::Value> {
     match args {
         Some(ContentRef::Inline { text }) => serde_json::from_str(text).ok(),
@@ -971,8 +933,6 @@ fn backend_error(error: impl std::fmt::Display) -> Error {
     Error::internal_error().data(error.to_string())
 }
 
-/// Zed 等 ACP 宿主以 stdio 子进程方式拉起本桥:stdout 是 JSON-RPC 协议通道,
-/// 任何诊断只允许走 stderr(或 daemon 的文件日志)。
 pub async fn run_stdio() -> Result<()> {
     let agent = Arc::new(AcpAgent::default());
     let sessions = agent.clone();
@@ -982,8 +942,7 @@ pub async fn run_stdio() -> Result<()> {
         .name("qaqh-acp")
         .on_receive_request(
             async |_: InitializeRequest, responder, _connection| {
-                // 声明图片能力:prompt() 已实现 ContentBlock::Image → 上传 blob,
-                // 不声明 Zed 会在客户端侧拒发图片。
+
                 let agent_capabilities = AgentCapabilities::default()
                     .prompt_capabilities(PromptCapabilities::default().image(true));
                 responder.respond(
@@ -1018,7 +977,7 @@ pub async fn run_stdio() -> Result<()> {
                 let cancellation = session.cancellation.subscribe();
                 let agent = prompts.clone();
                 let prompt_connection = connection.clone();
-                // Keep the dispatcher free to receive session/cancel during the turn.
+
                 connection.spawn(async move {
                     let _prompt_guard = prompt_guard;
                     responder.respond_with_result(
@@ -1075,7 +1034,7 @@ mod tests {
             )
             .await
             .expect("server hello");
-            // Keep control stream open until client drops.
+
             let _ = read_frame::<_, ControlCall>(&mut control).await;
         });
         let hello = ClientHello::new(

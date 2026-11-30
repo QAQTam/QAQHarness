@@ -1,4 +1,3 @@
-//! exec::direct — direct_exec 主引擎 + ExecOutput（registry-native 生命周期）。
 
 use std::io::Write;
 use std::sync::{Arc, atomic::AtomicU64};
@@ -15,11 +14,8 @@ use super::pipe::set_pipe_nonblocking;
 use super::pipe::{PipePumpCtx, Readiness, SEAL_JOIN_BUDGET, spawn_pipe_reader, wait_reader_done};
 use super::truncate::{strip_ansi, char_truncate};
 
-/// Internal process launch primitive. The argv is always derived from the
-/// selected shell; the public exec tool no longer accepts a direct argv array.
-/// Uses background threads for pipe reading and poll-based timeout.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn direct_exec(
     argv: &[String],
     env: Option<&[(String, String)]>,
@@ -46,8 +42,7 @@ pub(crate) fn direct_exec(
     )
 }
 
-/// Execute through the platform sandbox helper when one is configured.
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn direct_exec_sandboxed(
     argv: &[String],
     env: Option<&[(String, String)]>,
@@ -76,7 +71,7 @@ pub(crate) fn direct_exec_sandboxed(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 fn direct_exec_inner(
     argv: &[String],
     env: Option<&[(String, String)]>,
@@ -96,8 +91,7 @@ fn direct_exec_inner(
     } else {
         argv[0].clone()
     };
-    // Windows sbx 后端旁路:Auto / WindowsToken / WindowsRedirect 统一经
-    // resolve_windows_backend 解析进入受限令牌 CreateProcessAsUserW 沙箱。
+
     #[cfg(windows)]
     if let Some(spec) = sandbox {
         match qaqh_sandbox::sbx_map::resolve_windows_backend(spec) {
@@ -168,19 +162,15 @@ fn direct_exec_inner(
     };
     let sandbox_backend = sandbox_launch.backend;
     let sandbox_request = sandbox_launch.request;
-    // 审计 M1：子进程不得整体继承 daemon 环境——一次 `Get-ChildItem Env:`
-    // 即可把进程内所有变量（含潜在 API key）回传给模型。改为 env_clear +
-    // 最小白名单，模型显式传入的 `env` 最后覆盖。
+
     cmd.env_clear();
     cmd.envs(minimal_child_env());
-    // config [exec.env] 用户授权注入面（daemon 热重载实时更新；模型显式
-    // env 仍可逐调用覆盖）。层序文档见 env_overlay 模块注释。
+
     cmd.envs(crate::exec::env_overlay::snapshot());
     if let Some(env) = env {
         cmd.envs(env.iter().map(|(k, v)| (k, v)));
     }
-    // pager/编辑器/凭据提示解除：harness 最终权威，压过模型显式 env
-    // （动机与键位见 [`forced_child_env`] 文档）。
+
     cmd.envs(forced_child_env().iter().map(|(k, v)| (k, v)));
     #[cfg(windows)]
     {
@@ -190,8 +180,7 @@ fn direct_exec_inner(
     }
     #[cfg(unix)]
     {
-        // H6：独立进程组——取消/超时 kill 时可对整组 SIGKILL，
-        // 孙进程不再持有管道写端导致 reader 永不 EOF。
+
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
@@ -251,16 +240,8 @@ fn direct_exec_inner(
         }
     }
 
-    // 接线 ProcessRegistry：先注册（读线程捕获 proc_id），take 管道后
-    // 再把子进程句柄移入注册表（poll 经 try_wait、超时移交可查）。
     let proc_id = crate::process_registry::ProcessRegistry::register(&display_name);
 
-    // Start bounded pipe readers（registry-native，阶段 2）：
-    // - 读线程有界退出（EOF / settle 到期 / 读错误，任一原因发退出信号）；
-    // - 输出完整捕获进注册表（tail 视图 + captured_full 权威源）；
-    // - progress sender 随线程结束必然 drop（drain 的 Disconnected 快路径）。
-    // 旧"汇总信道 + handoff 善后轮询"退役：try_wait 已在任何查询路径
-    // 自动置终态，善后块是死代码；汇总数据源被 captured_full 取代。
     let (stdout_done_tx, stdout_done_rx) = std::sync::mpsc::channel::<(bool, bool)>();
     let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<(bool, bool)>();
     let progress_seq = Arc::new(AtomicU64::new(0));
@@ -339,12 +320,8 @@ fn direct_exec_inner(
     }
     crate::process_registry::ProcessRegistry::attach_child(proc_id, child);
 
-    // Poll child with timeout（子进程句柄唯一持有在注册表，经 try_wait 查询）
     let deadline = start_time + std::time::Duration::from_secs(timeout_secs);
-    // 快速移交：子进程存活超过 background_after_secs 即移交后台（不等 timeout）。
-    // 用于拉起长驻服务（serve/daemon/watch）——调用方希望尽快拿到
-    // backgrounded tool_result，用 process(action=check/wait/kill) 接管，而不是
-    // 死等到 timeout_secs 让 agent loop 阻塞。
+
     let handoff_deadline =
         background_after_secs.map(|secs| start_time + std::time::Duration::from_secs(secs));
     let mut exit_code: Option<i32> = None;
@@ -358,19 +335,18 @@ fn direct_exec_inner(
             }
             None => {
                 if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
-                    // 取消 = 杀进程树（含后代），防止管道泄漏
+
                     crate::process_registry::ProcessRegistry::kill(proc_id);
                     cancelled = true;
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
-                    // 超时 = 移交后台（不 kill）：进程存活、管道线程继续
-                    // append_output/推流，LLM 可用 process(action=...) 接管。
+
                     timed_out = true;
                     break;
                 }
                 if handoff_deadline.is_some_and(|hd| std::time::Instant::now() >= hd) {
-                    // 快速移交：进程仍在运行且已超过观察窗口 → 立即转后台。
+
                     timed_out = true;
                     break;
                 }
@@ -379,7 +355,6 @@ fn direct_exec_inner(
         }
     }
 
-    // 超时移交：不再等待管道（读取线程仍在后台 append 到注册表）
     if timed_out {
         let info = crate::process_registry::ProcessRegistry::get_info(proc_id)
             .unwrap_or_else(|| serde_json::json!({}));
@@ -406,26 +381,16 @@ fn direct_exec_inner(
         };
     }
 
-    // 正常退出 / 取消：标记注册表状态
     if cancelled {
         crate::process_registry::ProcessRegistry::kill(proc_id);
     } else if let Some(code) = exit_code {
         crate::process_registry::ProcessRegistry::mark_exited(proc_id, code);
     }
 
-    // Collect pipe output（P0 去 EOF 化，2026-09-02 冻结事故）：
-    // [seal] registry-native（exec 生命周期重写阶段 2，2.1 契约）：
-    // 以注册表完整捕获 `captured_full` 为权威——任何路径不得等待管道
-    // EOF / 流关闭。对读线程做的是"有界 join"（SEAL_JOIN_BUDGET）：退出
-    // 信号在 EOF、settle 到期、读错误时都会发出；正常路径读线程先于
-    // seal 完成，首次 recv 立即返回、零额外等待；孙进程持写端路径信号
-    // 来自 settle 到期（读线程确定性退出），快照始终完整可用。
     let join_deadline = std::time::Instant::now() + SEAL_JOIN_BUDGET;
     let (stdout_eof, stdout_capped) = wait_reader_done(&stdout_done_rx, join_deadline);
     let (stderr_eof, stderr_capped) = wait_reader_done(&stderr_done_rx, join_deadline);
-    // O-2（issue #35）：读线程未走 `Ok(0)` 必须先落 warning 再谈截断标记。
-    // 判据本身不动（保守提示），但要留下证据链——否则线上只有 `truncated:true`，
-    // BUG-2026-09-12-EXEC-01 定位时被迫从结果字段反推（多绕一圈）。
+
     let hard_trunc = !stdout_eof || !stderr_eof || stdout_capped || stderr_capped;
     let captured_len = crate::process_registry::ProcessRegistry::captured_full(proc_id)
         .map(|(out, err)| out.len() + err.len())
@@ -448,8 +413,7 @@ fn direct_exec_inner(
     }
     let (stdout_out, stderr_out) = crate::process_registry::ProcessRegistry::captured_full(proc_id)
         .unwrap_or_else(|| {
-            // 防御性：seal 紧跟退出执行，条目惰性驱逐（10 分钟终态门槛）
-            // 不可能触发；缺失意味着未知的并发破坏——占位并按截断处理。
+
             log::warn!("[exec] registry full capture missing for process {proc_id}");
             (
                 "[WARN] registry full capture missing\n".to_string(),
@@ -464,11 +428,9 @@ fn direct_exec_inner(
         }
     }
     combined.push_str(&stdout_out);
-    // truncated 口径（见上方 hard_trunc）：字节预算耗尽（任一流）或读线程未以
-    // EOF 收尾（settle 放弃 = 孙进程可能继续产出，保守提示输出可能不完整）。
+
     let cleaned = strip_ansi(&combined);
-    // 审计 M1：denial 日志里的输出片段先过脱敏——模型注入的 env 值（≥8 字符，
-    // 过短值只会粉碎输出片段而无保护意义）不得原样进日志。
+
     let injected_secrets: Vec<String> = env
         .map(|pairs| {
             pairs
@@ -513,14 +475,9 @@ fn direct_exec_inner(
     }
 }
 
-/// 审计 M1：子进程环境最小白名单。
-///
-/// 只透传运行命令所需的系统级变量；daemon 自身的全部其他环境（包括任何以
-/// 环境变量注入的凭据）不再进入子进程。Windows 的环境名大小写不敏感，
-/// 按 ASCII 大写折叠匹配；其余平台按原样精确匹配。
 pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
     const PASSTHROUGH: &[&str] = &[
-        // 跨平台基础：可执行查找 / 临时目录 / locale
+
         "PATH",
         "PATHEXT",
         "TMPDIR",
@@ -535,7 +492,7 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         "TERM",
         "USER",
         "LOGNAME",
-        // Windows 系统定位：缺 SystemRoot/ComSpec 时大量系统组件直接失败
+
         "SYSTEMROOT",
         "SYSTEMDRIVE",
         "WINDIR",
@@ -573,21 +530,6 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
-/// exec 全路径强制注入的子进程环境（harness 最终权威：所有注入点必须把它
-/// 排在 passthrough 与调用方/模型显式 env **之后**，保证最后覆盖）。
-///
-/// 动机不是防 daemon 环境泄漏——[`minimal_child_env`] 白名单本就不含这些
-/// 键——而是中和**交互式程序的自身默认**，它们在 PTY 路径（tty 缺省 true +
-/// TERM=xterm-256color）下挂死会话而非报错：
-/// - `PAGER`/`GIT_PAGER`/`GH_PAGER=cat`：git for Windows 未设时仍起内置
-///   less 分页（`LESS=FRX`，短输出不显、长输出必停 `:` 等 q，实测
-///   `git log -80 --oneline` 挂死需 write_stdin 收割）；gh 同理。
-/// - `GIT_TERMINAL_PROMPT=0`：凭据交互提示改为直接失败，不挂会话等输入。
-/// - `GIT_EDITOR=true`：commit / tag -e / rebase -i 的编辑器挂起改为
-///   no-op 成功。
-///
-/// 刻意不注入 `TERM=dumb`/`NO_COLOR`：qaqh 的 tty 路径刻意把 ANSI 原样推
-/// 给前端（pty_exec.rs 模块文档），dumb/无色会砍掉实时终端语义。
 pub(crate) fn forced_child_env() -> Vec<(String, String)> {
     vec![
         ("PAGER".to_string(), "cat".to_string()),
@@ -638,7 +580,7 @@ pub struct ExecOutput {
 }
 
 impl ExecOutput {
-    /// P4-4：模型面 canonical JSON；生产消费点已随 v1 wire 退役，保留给测试。
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn to_json(&self) -> String {
         serde_json::to_string(self)
@@ -646,20 +588,7 @@ impl ExecOutput {
     }
 }
 
-/// O-2（issue #35）：读线程未走到 EOF 时的 warning 正文。
-///
-/// 判据（`!stdout_eof || !stderr_eof`）的定义与"哪些退出路径会让
-/// `saw_eof=false`"见 [`super::pipe::drain_pipe_to_registry`] 的文档；
-/// 那里是实现，这里只是渲染证据。
-///
-/// 单列为纯函数（而非内联 `log::warn!`）有两点理由：字段可被单测直接
-/// 断言（无需日志捕获装置），以及"缺哪些证据"一眼可见——定位一次线上
-/// 截断需要的 (proc_id, cmd, 两路 eof, 两路 capped, 已捕获字节,
-/// exit_code, cancelled) 必须一个不少。
-///
-/// `truncated` 与 `direct_exec` 的 `hard_trunc` 同判据：warn 里自报的
-/// 结果状态与返回给调用方的 `ExecOutput.truncated` 必须一致。
-#[allow(clippy::too_many_arguments)] // 逐字段透出诊断证据，收拢成结构体只会更晦涩
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reader_eof_warning(
     proc_id: u32,
     command: &str,
@@ -672,7 +601,7 @@ pub(crate) fn reader_eof_warning(
     cancelled: bool,
 ) -> String {
     let truncated = !stdout_eof || !stderr_eof || stdout_capped || stderr_capped;
-    // exit_code 用 `{}` 而非 `{:?}`：日志正文出现 `Some(0)` 反而难 grep。
+
     let exit_code = exit_code
         .map(|code| code.to_string())
         .unwrap_or_else(|| "none".to_string());

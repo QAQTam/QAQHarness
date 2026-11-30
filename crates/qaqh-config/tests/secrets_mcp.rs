@@ -1,19 +1,5 @@
-//! PR-M1-3 验收（PLAN §4）：`cargo test -p qaqh-config --test secrets_mcp` 全绿。
-//!
-//! 覆盖（E-4/E-6）：
-//! 1. `[secrets.mcp]` 通用命名段——set/has/load/list/delete 往返与隔离；
-//! 2. 名字校验（与 server 名同规：`[a-z0-9_-]`、1..=64）；
-//! 3. `${secret:name}` 占位符扫描/插值纯函数（命中/去重/残缺 fail-fast）；
-//! 4. **load fail-fast**：env/args/headers 引用未注册 secret → load 即报
-//!    （设计 §6：缺 key 不静默；不拖到首次调用）；
-//! 5. **DTO/save 安全**：load 成功后 `Config.mcp` 仍持占位符原值，save 回写
-//!    config.toml 只有占位符、绝无明文（审计 P0-1 前车之鉴）；
-//! 6. DPAPI 往返（Windows 专项，本机 Linux 跳过——M1-5 双平台验收补跑）。
-//!
-//! 路径隔离手法沿用 mcp_config.rs（tempdir + 显式路径，无全局状态，
-//! 无需 TEST_RUNTIME_SERIAL）。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
 
@@ -38,8 +24,6 @@ fn load_config(dir: &Path) -> qaqh_config::ConfigResult<Config> {
     Config::load_from_paths_with(store, secrets)
 }
 
-// ── 1. [secrets.mcp] 命名段 ──
-
 #[test]
 fn named_secret_roundtrip_and_isolation() {
     let dir = temp_root("roundtrip");
@@ -61,14 +45,13 @@ fn named_secret_roundtrip_and_isolation() {
         "list 排序输出"
     );
 
-    // 重写不丢邻居；删除只删自身。
     store.set_mcp("ctx_key", "sk-one-2").expect("re-set");
     assert_eq!(store.load_mcp("figma_pat").as_deref(), Some("pat-two"));
     store.delete_mcp("ctx_key").expect("delete");
     assert!(!store.has_mcp("ctx_key"));
     assert!(store.load_mcp("ctx_key").is_none());
     assert_eq!(store.load_mcp("figma_pat").as_deref(), Some("pat-two"));
-    // 段不存在时 delete 幂等。
+
     store.delete_mcp("ctx_key").expect("idempotent delete");
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -89,11 +72,11 @@ fn named_secret_rejects_invalid_names() {
     ] {
         assert!(store.set_mcp(bad, "v").is_err(), "非法名应被拒绝：{bad:?}");
     }
-    // 读侧对非法名安全降级（None/false），不 panic。
+
     assert!(!store.has_mcp("UPPER"));
     assert!(store.load_mcp("UPPER").is_none());
-    // 合法边界：64 字符、'-'/'_'。
-    let edge = format!("a{}", "-_".repeat(31)); // 2+62=64
+
+    let edge = format!("a{}", "-_".repeat(31));
     store.set_mcp(&edge, "v").expect("64 字符合法");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -114,8 +97,6 @@ fn dpapi_roundtrip_named_secret() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ── 3. 占位符纯函数 ──
-
 #[test]
 fn placeholder_scan_hits_dedups_and_fails_fast() {
     let names =
@@ -131,7 +112,6 @@ fn placeholder_scan_hits_dedups_and_fails_fast() {
         vec!["k"]
     );
 
-    // 残缺/空名/非法字符一律 Err（fail-fast）。
     assert!(secret_placeholder_names("${secret:").is_err(), "未闭合");
     assert!(secret_placeholder_names("${secret:}").is_err(), "空名");
     assert!(secret_placeholder_names("${secret:Bad}").is_err(), "大写");
@@ -158,12 +138,12 @@ fn interpolate_replaces_all_and_never_leaks_on_miss() {
         interpolate_secret_placeholders("Bearer ${secret:k1}", resolve).unwrap(),
         "Bearer v-1"
     );
-    // 无占位符：原样返回，resolver 不该被调（无占位符路径提前返回）。
+
     assert_eq!(
         interpolate_secret_placeholders("plain", resolve).unwrap(),
         "plain"
     );
-    // 缺失：Err 含名字、不含值。
+
     let err = interpolate_secret_placeholders("${secret:missing}", resolve).unwrap_err();
     assert!(
         err.to_string().contains("missing"),
@@ -171,8 +151,6 @@ fn interpolate_replaces_all_and_never_leaks_on_miss() {
     );
     assert!(!err.contains("v-1"), "已解析值不能进报错");
 }
-
-// ── 4/5. load fail-fast + DTO/save 安全 ──
 
 const CONFIG_WITH_PLACEHOLDER: &str = r#"
 [mcp]
@@ -201,7 +179,6 @@ fn load_fails_fast_on_missing_secret_ref() {
         "报错应列出已注册名单提示"
     );
 
-    // 注册后 load 成功。
     store_at(&dir)
         .set_mcp("demo_key", "sk-demo-0001")
         .expect("register");
@@ -221,7 +198,7 @@ fn load_fails_fast_on_missing_secret_ref() {
 
 #[test]
 fn load_scans_env_args_and_headers() {
-    // args 里引用未注册 secret → fail-fast。
+
     let dir = temp_root("scan-args");
     std::fs::write(
         dir.join("config.toml"),
@@ -237,7 +214,6 @@ args = ["--token=${secret:tok}"]
         "args 中的未注册引用应 fail-fast"
     );
 
-    // headers 里引用未注册 secret → fail-fast。
     let dir = temp_root("scan-headers");
     std::fs::write(
         dir.join("config.toml"),
@@ -284,7 +260,7 @@ fn save_roundtrip_keeps_placeholder_never_plaintext() {
         .expect("register");
 
     let cfg = load_config(&dir).expect("load");
-    // save 回同一路径（对称 save_with；公开版与 load_from_paths_with 配对）。
+
     let store = ConfigStore::new(dir.join("config.toml"));
     cfg.save_with(&store, &store_at(&dir)).expect("save");
 
@@ -297,7 +273,7 @@ fn save_roundtrip_keeps_placeholder_never_plaintext() {
         !saved.contains("sk-demo-SAVE-0001"),
         "save 绝不能把明文写进 config.toml（审计 P0-1 前车之鉴）"
     );
-    // secrets.toml 不受 save 影响，仍可解密。
+
     assert_eq!(
         store_at(&dir).load_mcp("demo_key").as_deref(),
         Some("sk-demo-SAVE-0001")

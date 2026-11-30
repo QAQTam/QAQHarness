@@ -1,28 +1,3 @@
-//! Parsing & validation of a `*** Begin Patch` patch into a list of hunks.
-//! (No filesystem interaction.)
-//!
-//! Grammar (Codex apply-patch spec):
-//!
-//! ```text
-//! start: begin_patch environment_id? hunk+ end_patch
-//! begin_patch: "*** Begin Patch" LF
-//! environment_id: "*** Environment ID: " filename LF
-//! end_patch: "*** End Patch" LF?
-//! hunk: add_hunk | delete_hunk | update_hunk
-//! add_hunk: "*** Add File: " filename LF add_line+
-//! delete_hunk: "*** Delete File: " filename LF
-//! update_hunk: "*** Update File: " filename LF change_move? change?
-//! filename: /(.+)/
-//! add_line: "+" /(.+)/ LF -> line
-//! change_move: "*** Move to: " filename LF
-//! change: (change_context | change_line)+ eof_line?
-//! change_context: ("@@" | "@@ " /(.+)/) LF
-//! change_line: ("+" | "-" | " ") /(.+)/ LF
-//! eof_line: "*** End of File" LF
-//! ```
-//!
-//! The parser is intentionally a little more lenient than the strict spec:
-//! leading/trailing whitespace around patch markers is allowed.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -72,15 +47,13 @@ pub enum Hunk {
     UpdateFile {
         path: PathBuf,
         move_path: Option<PathBuf>,
-        /// Chunks should be in order: the `change_context` of one chunk occurs
-        /// later in the file than the previous chunk.
+
         chunks: Vec<UpdateFileChunk>,
     },
 }
 
 impl Hunk {
-    /// Returns the path affected by this hunk, using the move destination for
-    /// rename hunks.
+
     pub fn path(&self) -> &Path {
         match self {
             Hunk::AddFile { path, .. } => path,
@@ -96,24 +69,19 @@ impl Hunk {
 
 #[derive(Debug, Default, PartialEq, Clone)]
 pub struct UpdateFileChunk {
-    /// A single line of context used to narrow down the position of the chunk
-    /// (usually a class, method, or function definition).
+
     pub change_context: Option<String>,
-    /// A contiguous block of lines that should be replaced with `new_lines`.
-    /// `old_lines` must occur strictly after `change_context`.
+
     pub old_lines: Vec<String>,
     pub new_lines: Vec<String>,
-    /// Pairs of indices into `old_lines` and `new_lines` that identify lines
-    /// parsed as context rather than inferred to be equal by their contents.
+
     pub context_line_indices: Vec<(usize, usize)>,
-    /// If true, `old_lines` must occur at the end of the source file.
-    /// (Tolerance around trailing newlines is encouraged.)
+
     pub is_end_of_file: bool,
 }
 
 impl UpdateFileChunk {
-    /// Adds a context line to both sides while recording its corresponding
-    /// indices so it remains distinguishable from identical changed lines.
+
     pub(crate) fn push_context_line(&mut self, line: String) {
         self.context_line_indices
             .push((self.old_lines.len(), self.new_lines.len()));
@@ -122,7 +90,6 @@ impl UpdateFileChunk {
     }
 }
 
-/// Parsed patch: raw text plus hunks.
 #[derive(Debug, PartialEq)]
 pub struct ParsedPatch {
     pub patch: String,
@@ -143,10 +110,6 @@ pub fn parse_patch(patch: &str) -> Result<ParsedPatch, ParseError> {
     })
 }
 
-/// 只数规模、不留 hunk：同一套边界校验 + 同一个逐行状态机。
-///
-/// 与 `parse_patch` 共用 [`normalized_patch_text`] 是有意的——两者的
-/// 接受/拒绝面必须完全一致，否则「执行成功却报不出行数」会成常态。
 pub fn patch_stats(patch: &str) -> Result<PatchStats, ParseError> {
     let patch = normalized_patch_text(patch)?;
     let mut parser = StreamingPatchParser::default();
@@ -155,15 +118,12 @@ pub fn patch_stats(patch: &str) -> Result<PatchStats, ParseError> {
     Ok(parser.stats())
 }
 
-/// 校验补丁首尾行（含 heredoc 包裹的宽松分支）并归一化成 LF 文本。
 fn normalized_patch_text(patch: &str) -> Result<String, ParseError> {
     let lines: Vec<&str> = patch.trim().lines().collect();
     let patch_lines = check_patch_boundaries_lenient(&lines)?;
     Ok(patch_lines.join("\n"))
 }
 
-/// Checks the start and end lines of the patch text, returning an error if they
-/// do not match the expected markers.
 fn check_patch_boundaries_strict<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a str], ParseError> {
     let (first_line, last_line) = match lines {
         [] => (None, None),
@@ -174,9 +134,6 @@ fn check_patch_boundaries_strict<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a st
     Ok(lines)
 }
 
-/// Lenient mode: some models wrap the patch in a heredoc literal
-/// (`<<'EOF' ... EOF`). If the first line is a heredoc opener and the last line
-/// ends with `EOF`, strip the wrapper and re-check the inner lines.
 fn check_patch_boundaries_lenient<'a>(
     original_lines: &'a [&'a str],
 ) -> Result<&'a [&'a str], ParseError> {

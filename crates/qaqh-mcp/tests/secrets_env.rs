@@ -1,16 +1,5 @@
-//! PR-M1-3 e2e（qaqh-mcp 侧）：`${secret:name}` 从 secrets.toml 一路解析进
-//! 子进程 env 的全链路证明（设计 §6/E-4）。
-//!
-//! 链路：`McpManager(with_secret_store)` → adapter `resolve_server_secrets`
-//! （连接时解析）→ `CommandWrap` env 注入 → node fixture 把收到的 env 回写
-//! pid 文件 → 测试比对。断言三件事：
-//! 1. 子进程收到**解析值**（非占位符、非 `<unset>`）；
-//! 2. 非占位符 env 原样透传；
-//! 3. 停机后子进程组照常 reap（M1-2 链路在插值路径下不回归）。
-//!
-//! 无全局状态；DPAPI 往返在 qaqh-config 侧测试（cfg(windows)，M1-5 双平台补跑）。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,8 +16,6 @@ fn fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp_stdio_server.mjs")
 }
 
-// reap 断言轮询 /proc/<pid>——/proc 是 procfs 专属，门必须收窄到
-// `target_os = "linux"`：`unix` 会让 macOS 跑进恒真的假绿（L94-99）。
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secret_placeholder_resolves_into_child_env() {
@@ -50,7 +37,7 @@ async fn secret_placeholder_resolves_into_child_env() {
                 pid_file.to_string_lossy().to_string(),
             ),
             ("QAQH_TEST_MODE".to_owned(), "envdump".to_owned()),
-            // 被解析的占位符 + 透传的普通值
+
             ("API_KEY".to_owned(), "${secret:e2e_key}".to_owned()),
         ]),
         url: String::new(),
@@ -70,7 +57,6 @@ async fn secret_placeholder_resolves_into_child_env() {
     };
     let manager = McpManager::with_secret_store(cfg, LifecycleSettings::default(), secrets);
 
-    // 连接（fixture 完成握手并回写 pid 文件）。
     let conn = manager.get_or_connect("echoenv").await.unwrap();
     let tools = tokio::time::timeout(Duration::from_secs(15), conn.probe_tools())
         .await
@@ -82,7 +68,6 @@ async fn secret_placeholder_resolves_into_child_env() {
         "fixture 现暴露 echo/slow（M1-5 起含 slow）"
     );
 
-    // 读 pid 文件三行：pid / API_KEY 回显 / MODE 回显。
     let dump = std::fs::read_to_string(&pid_file).expect("fixture 应写 pid 文件");
     let lines: Vec<&str> = dump.lines().collect();
     assert_eq!(lines.len(), 3, "envdump 三行：{dump:?}");
@@ -90,7 +75,6 @@ async fn secret_placeholder_resolves_into_child_env() {
     assert_ne!(lines[1], "${secret:e2e_key}", "占位符绝不能原样到达子进程");
     assert_eq!(lines[2], "envdump", "非占位符 env 原样透传");
 
-    // 停机 reap（插值路径不回归 M1-2 的 RAII 链）。
     let pid: u32 = lines[0].parse().unwrap();
     manager.shutdown_all().await;
     let path = PathBuf::from(format!("/proc/{pid}"));

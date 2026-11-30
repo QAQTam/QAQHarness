@@ -1,28 +1,3 @@
-//! `worktree_*` 模型工具面（ADR-0041 切片 2）。
-//!
-//! 与 goal 工具面（`qaqh-subagent::goal`）同款先例：领域 crate 自带 TypedTool 面 + 宿主 trait，
-//! v4.5 P2-1b 起宿主（qaqh-runtime `gitx_host`）经 [`register`] 的构造参数在
-//! **注册期显式注入**工具实例；进程级 `OnceLock` 动态宿主槽已
-//! 物理删除，未注入即无法构造，不做降级（同进程多套宿主互不串台，反证：
-//! `crates/qaqh-gitx/tests/host_isolation.rs`）。工具 handler 经宿主句柄
-//! 解析**源工作区**后直达 [`WorktreeManager`]。
-//!
-//! 作用域纪律（对齐服务面 `service/handlers/gitx.rs`）：五个工具全部锚定
-//! **源工作区**（注册表所在地）。读面走源根是因为注册表只在源工作区——绑定
-//! 生效后 `ctx.workspace_root` 落在 worktree，其内没有（也不该有）`.qaqh/`
-//! 注册表，从那里 list 只能看到空表；源根视角才是管理面的完整视图。
-//!
-//! 「会话空闲才可切换」（批准口径）的落点：
-//! - 模型工具调用按会话串行执行（session_loop 单循环顺序 await），工具调用
-//!   本身就是该会话唯一在飞的工作，结构性满足空闲；
-//! - 回合拆除竞态在 [`ensure_switchable`] 拦截（turn 已取消即拒绝）；
-//! - 跨会话占用竞争由 registry CAS 仲裁（`OwnerConflict`）；
-//! - 切换一律在回合边界生效（`SessionLoop::effective_workspace` 每回合经
-//!   resolver 重解析），不引入 dispatch 级重派生。
-//!
-//! 已知口径：`create(attach=true)` 在工具层先查绑定（一会话至多一 worktree）；
-//! 引擎侧 `WorktreeManager::create` 的 owner 登记不做 CAS（v1 已知限制），
-//! 服务面 handler 同样在 attach 分支前置检查（两侧口径一致）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,21 +15,11 @@ use crate::wire::{
 };
 use crate::WorktreeManager;
 
-// ── 宿主（daemon 装配期注入）────────────────────────────────────────────────
-
-/// gitx 工具的进程内宿主：把会话映射到其**源工作区**根。
-///
-/// qaqh-runtime 侧实现（`gitx_host.rs`）复用 registry 的 `session_cwd` 单一
-/// 路径，与服务面写面作用域解析同源。
 pub trait GitxHost: Send + Sync {
-    /// 会话绑定的源工作区根；`None` = 会话没有可用工作区（工具报
-    /// `workspace_unbound`）。
+
     fn source_workspace(&self, session_id: &str) -> Option<PathBuf>;
 }
 
-// ── 错误映射 ────────────────────────────────────────────────────────────────
-
-/// 结构化工具错误：kind 由词表映射，code 保持 gitx 词表原文。
 fn gitx_error(code: &'static str, message: impl Into<String>) -> ToolExecutionError {
     let kind = match code {
         "host_unavailable" | "workspace_unbound" => ToolErrorKind::Unavailable,
@@ -69,7 +34,6 @@ fn gitx_error(code: &'static str, message: impl Into<String>) -> ToolExecutionEr
     ToolExecutionError::Recoverable(error)
 }
 
-/// 恢复动作提示（引擎错误只描述「发生了什么」，动作建议在工具层给出）。
 fn hint_for(code: &str) -> &'static str {
     match code {
         "bind_conflict" => {
@@ -87,7 +51,6 @@ fn hint_for(code: &str) -> &'static str {
     }
 }
 
-/// [`GitxError`] → 工具可恢复错误（词表逐项映射，不吞类型信息）。
 fn engine_error(operation: &'static str, error: GitxError) -> ToolExecutionError {
     let (code, message) = match &error {
         GitxError::Git { command, stderr } => (
@@ -131,9 +94,6 @@ fn engine_error(operation: &'static str, error: GitxError) -> ToolExecutionError
     gitx_error(code, message)
 }
 
-// ── 内核函数（源工作区锚定，测试直接驱动）───────────────────────────────────
-
-/// 解析调用会话的源工作区（宿主单一路径）。
 fn resolve_source(
     host: &dyn GitxHost,
     ctx: &ToolCallContext,
@@ -149,7 +109,6 @@ fn resolve_source(
     })
 }
 
-/// 切换类工具的会话空闲闸（模块文档「会话空闲才可切换」一节的机制落点）。
 fn ensure_switchable(ctx: &ToolCallContext) -> Result<(), ToolExecutionError> {
     if ctx.cancellation.is_cancelled() {
         return Err(gitx_error(
@@ -160,7 +119,6 @@ fn ensure_switchable(ctx: &ToolCallContext) -> Result<(), ToolExecutionError> {
     Ok(())
 }
 
-/// `worktree_list` 内核：managed 注册表 + unmanaged 发现式枚举（源根视角）。
 pub(crate) fn list_worktrees(
     source: &Path,
 ) -> Result<GitxWorktreeListResult, ToolExecutionError> {
@@ -180,7 +138,6 @@ pub(crate) fn list_worktrees(
     })
 }
 
-/// `worktree_create` 内核：建 worktree；`attach` 会话时先查绑定再登记 + CAS。
 pub(crate) fn create_worktree(
     source: &Path,
     branch_name: &str,
@@ -188,7 +145,7 @@ pub(crate) fn create_worktree(
     attach_session: Option<&str>,
 ) -> Result<GitxWorktreeCreateResult, ToolExecutionError> {
     let manager = WorktreeManager::new(source);
-    // attach 前置检查：一会话至多一 worktree（引擎 create 的 owner 登记无 CAS）。
+
     if let Some(session_id) = attach_session
         && manager
             .record_for_session(session_id)
@@ -221,7 +178,6 @@ pub(crate) fn create_worktree(
     Ok(GitxWorktreeCreateResult { worktree, binding })
 }
 
-/// `worktree_bind` 内核：先查自身绑定（重复绑定显式报错），再 CAS 占用。
 pub(crate) fn bind_worktree(
     source: &Path,
     worktree_id: &str,
@@ -246,7 +202,6 @@ pub(crate) fn bind_worktree(
         .map(binding_view)
 }
 
-/// `worktree_unbind` 内核：无绑定时幂等成功（`unbound = false`）。
 pub(crate) fn unbind_worktree(
     source: &Path,
     session_id: &str,
@@ -264,7 +219,6 @@ pub(crate) fn unbind_worktree(
     Ok(GitxWorktreeUnbindResult { unbound: true })
 }
 
-/// `worktree_remove` 内核：owner 校验 + dirty 保护由引擎负责。
 pub(crate) fn remove_worktree(
     source: &Path,
     worktree_id: &str,
@@ -277,7 +231,6 @@ pub(crate) fn remove_worktree(
     Ok(GitxWorktreeRemoveResult { removed: true })
 }
 
-/// 引擎绑定 → 契约读模型（与服务面 handler 同款）。
 fn binding_view(bound: crate::WorktreeBinding) -> WorktreeBindingView {
     WorktreeBindingView {
         worktree_root: bound.worktree_root.to_string_lossy().into_owned(),
@@ -287,8 +240,6 @@ fn binding_view(bound: crate::WorktreeBinding) -> WorktreeBindingView {
         owner_session_id: bound.owner_session_id,
     }
 }
-
-// ── 工具 I/O 类型 ───────────────────────────────────────────────────────────
 
 /// 结果包装：`result` 即 `gitx.*` 契约 JSON（`qaqh.ringing.gitx/v1` 形状）。
 #[derive(Debug, Serialize, JsonSchema)]
@@ -316,8 +267,6 @@ pub struct WorktreeRemoveToolOutput {
     pub result: GitxWorktreeRemoveResult,
 }
 
-// ── Args ────────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeListArgs {}
@@ -339,7 +288,7 @@ pub struct WorktreeCreateArgs {
 #[serde(deny_unknown_fields)]
 pub struct WorktreeBindArgs {
     /// Worktree id from worktree_list.
-    // P4-3：字段对 crate 内 v2 面公开（artifact 需自强类型参数捕获 id）。
+
     pub worktree_id: String,
 }
 
@@ -351,23 +300,20 @@ pub struct WorktreeUnbindArgs {}
 #[serde(deny_unknown_fields)]
 pub struct WorktreeRemoveArgs {
     /// Worktree id from worktree_list.
-    // P4-3：字段对 crate 内 v2 面公开（artifact 需自强类型参数捕获 id）。
+
     pub worktree_id: String,
     /// Remove even when the worktree has uncommitted changes (default false).
     #[serde(default)]
     force: bool,
 }
 
-// ── 工具实现 ────────────────────────────────────────────────────────────────
-
-/// 列出源工作区的全部 worktree（管理面完整视图）。
 pub struct WorktreeListTool {
     pub host: Arc<dyn GitxHost>,
 }
 
 impl WorktreeListTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -380,15 +326,13 @@ impl WorktreeListTool {
     }
 }
 
-
-/// 建 worktree（attach 语义：会话级绑定，不是模型的选择而是显式动作）。
 pub struct WorktreeCreateTool {
     pub host: Arc<dyn GitxHost>,
 }
 
 impl WorktreeCreateTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -410,15 +354,13 @@ impl WorktreeCreateTool {
     }
 }
 
-
-/// 绑定当前会话到 managed worktree（会话级属性，registry CAS 唯一仲裁点）。
 pub struct WorktreeBindTool {
     pub host: Arc<dyn GitxHost>,
 }
 
 impl WorktreeBindTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -432,15 +374,13 @@ impl WorktreeBindTool {
     }
 }
 
-
-/// 释放当前会话的绑定（幂等）。
 pub struct WorktreeUnbindTool {
     pub host: Arc<dyn GitxHost>,
 }
 
 impl WorktreeUnbindTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -454,15 +394,13 @@ impl WorktreeUnbindTool {
     }
 }
 
-
-/// 删除 managed worktree（owner 校验 + dirty 保护）。
 pub struct WorktreeRemoveTool {
     pub host: Arc<dyn GitxHost>,
 }
 
 impl WorktreeRemoveTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -485,8 +423,6 @@ mod tests {
     use std::time::Duration;
     use tempfile::TempDir;
 
-    /// 建一个带单次提交的真实 git 仓库（与 lib.rs 测试同一前提：根 `.gitignore`
-    /// 含 `.qaqh/`，模拟 qaqh 托管仓）。
     fn init_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -515,9 +451,6 @@ mod tests {
         dir
     }
 
-    /// 最小宿主：`ses-empty` 映射为 None（覆盖 workspace_unbound 分支），其余
-    /// 会话映射到固定路径（切换类工具在宿主解析前就被空闲闸拦截，路径不会被
-    /// 实际触碰）。v4.5 P2-1b：宿主随工具实例构造，无进程级槽。
     struct TestHost;
 
     impl GitxHost for TestHost {
@@ -565,7 +498,6 @@ mod tests {
         let repo = init_repo();
         let source = repo.path();
 
-        // create（不 attach）→ list 可见且空闲。
         let created = create_worktree(source, "feature/auth", None, None).unwrap();
         assert!(created.binding.is_none());
         let listed = list_worktrees(source).unwrap();
@@ -573,7 +505,6 @@ mod tests {
         assert!(listed.worktrees[0].owner_session_id.is_none());
         assert!(listed.unmanaged_paths.is_empty());
 
-        // bind → 绑定视图；重复 bind 显式报错（先 unbind）。
         let binding =
             bind_worktree(source, &created.worktree.id, "ses-a").unwrap();
         assert_eq!(binding.branch, "feature/auth");
@@ -582,14 +513,13 @@ mod tests {
             bind_worktree(source, &created.worktree.id, "ses-b"),
             Err(ToolExecutionError::Recoverable(error)) if error.detail.contains("already bound")
         ));
-        // ses-a 已绑定 → 对其他 worktree 的 bind 同样拒绝。
+
         let second = create_worktree(source, "feature/second", None, None).unwrap();
         assert!(matches!(
             bind_worktree(source, &second.worktree.id, "ses-a"),
             Err(ToolExecutionError::Recoverable(error)) if error.detail.contains("unbind first")
         ));
 
-        // unbind 幂等；无绑定会话 unbound=false。
         let unbound = unbind_worktree(source, "ses-a").unwrap();
         assert!(unbound.unbound);
         let unbound_again = unbind_worktree(source, "ses-a").unwrap();
@@ -603,7 +533,7 @@ mod tests {
 
         let first = create_worktree(source, "feature/first", None, Some("ses-1")).unwrap();
         assert!(first.binding.is_some(), "attach=true 必须回传绑定视图");
-        // 会话已绑定 → attach=true 的第二次 create 必须拒绝（双绑漏洞的工具层封口）。
+
         assert!(matches!(
             create_worktree(source, "feature/second", None, Some("ses-1")),
             Err(ToolExecutionError::Recoverable(error)) if error.detail.contains("already bound")
@@ -618,12 +548,12 @@ mod tests {
         let source = repo.path();
 
         let created = create_worktree(source, "feature/temp", None, Some("ses-1")).unwrap();
-        // 非 owner 删除被拒。
+
         assert!(matches!(
             remove_worktree(source, &created.worktree.id, false, Some("ses-2")),
             Err(ToolExecutionError::Recoverable(error)) if error.detail.contains("does not own")
         ));
-        // dirty 未 force 被拒。
+
         std::fs::write(
             Path::new(&created.worktree.path).join("wip.txt"),
             "wip\n",
@@ -633,7 +563,7 @@ mod tests {
             remove_worktree(source, &created.worktree.id, false, Some("ses-1")),
             Err(ToolExecutionError::Recoverable(error)) if error.detail.contains("uncommitted")
         ));
-        // force + owner → 删除成功。
+
         let removed = remove_worktree(source, &created.worktree.id, true, Some("ses-1")).unwrap();
         assert!(removed.removed);
         assert!(!Path::new(&created.worktree.path).exists());
@@ -653,7 +583,7 @@ mod tests {
         let token = qaqh_workspace::tool_api::CancellationToken::new();
         token.cancel();
         let ctx = model_ctx("ses-x", token);
-        // 取消中的回合：bind/unbind/create(attach)/remove 全部拒绝（空闲闸在宿主解析之前）。
+
         for (name, error) in [
             (
                 "bind",

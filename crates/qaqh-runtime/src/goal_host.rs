@@ -1,9 +1,3 @@
-//! `GoalHost` 的进程内实现(ADR-0015 切片 D)。
-//!
-//! 与 `host_impl`(SubagentHost)同款先例:模型工具 handler 经宿主句柄直达
-//! 进程内 DB + owner 泵 + registry,不建立 HTTP 回环。用户命令面
-//! (`goal.set/get/clear`)在 `service::handlers::goal`;本模块是模型面
-//! (create 只创建、update 只迁状态),两者共用 DB 权威与事件/续跑出口。
 
 use qaqh_core_vocab::GoalStatus;
 use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
@@ -12,8 +6,6 @@ use qaqh_subagent::goal::GoalView;
 use crate::service::QaqhService;
 use crate::service::goal::{goals_config, publish_goal};
 
-/// goal 行 → 模型工具面读模型(P5-1:`qaqh_subagent::goal::GoalView` 已本地化,
-/// `session_id` 保持 String;DB 行同形,逐字段搬运)。
 fn host_view(row: &GoalRow) -> GoalView {
     GoalView {
         goal_id: row.goal_id.clone(),
@@ -55,10 +47,10 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
                 ));
             }
         }
-        // 缺省预算 = config 上限(Codex create_goal 同律)。
+
         let budget = token_budget.or(config.max_token_budget);
         let goal_id = crate::generate_ulid();
-        // 切片F：goal 锚定链根——从后继会话创建也落在根上,后续 fork 不断链。
+
         let session = self
             .owners()
             .db()
@@ -94,7 +86,7 @@ impl qaqh_subagent::goal::GoalHost for QaqhService {
             })
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("session {session_id} has no goal"))?;
-        // 切片F：写口按 goal 行所在会话(链根)定位。
+
         let session = existing.session_id.clone();
         let expected = existing.goal_id.clone();
         let update = GoalUpdate {

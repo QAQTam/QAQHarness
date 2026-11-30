@@ -1,25 +1,3 @@
-//! v4.9 P4-3：worktree 工具面的 `AsyncTool` v2 迁移（ADR-0049 §决策四）。
-//!
-//! 与 qaqh-file-tools/src/v2.rs 同款先例：每个工具在同一 struct 上实现
-//! [`AsyncTool`]——`spec()` 单源自声明元数据（描述/类别/风险/超时逐字沿用
-//! v1 [`TypedTool::meta`]，`routing_hint` 逐字沿用 prompt.rs Layer 2 路由表）、
-//! `resources()` 声明 [`ResourceScope::None`]（五件均无路径参数；写类风险由
-//! `spec.risk` 承担调度串行）、`run()` 全限定复用 v1 [`TypedTool::run`] 业务
-//! 逻辑并把输出收敛为封闭 [`ToolArtifact::WorktreeOp`]（失败经
-//! `to_v2_failure` 桥映射）。v1 执行体是同步函数，
-//! `Box::pin(std::future::ready(...))` 收口，零 `block_in_place`。
-//!
-//! artifact 字段来源（以 v1 Output struct 实际字段为准，读不到的诚实 `None`）：
-//! - `list`：`GitxWorktreeListResult` 只有计数视图 → id/branch 皆 `None`，
-//!   summary 沿用 v1 display 一行摘要；
-//! - `create`：`GitxWorktreeCreateResult.worktree` 携带 id/branch/path；
-//! - `bind`：`WorktreeBindingView` 不含 id（由调用方 args 持有）→
-//!   `worktree_id` 在 run 前从强类型参数捕获；
-//! - `unbind`：`GitxWorktreeUnbindResult` 只有 `unbound: bool`；
-//! - `remove`：`GitxWorktreeRemoveResult` 只有 `removed: bool` →
-//!   `worktree_id` 同样自 args 捕获。
-//!
-//! P4-4 删除 v1 trait 后，本文件成为 worktree 工具的唯一实现面。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,14 +19,6 @@ use crate::tools::{
     WorktreeUnbindArgs, WorktreeUnbindTool,
 };
 
-// ── 能力常量（与 tool_capabilities 迁移表同型档；守卫测试防漂移）──────────
-//
-// 迁移表只覆盖 20 个核心词表工具，worktree 五件不在其中（v1 旧表对它们
-// 无条目）：本地常量按表内 READ_ONLY / MUTATING 档同型声明即 spec 侧真值，
-// P4-4 删表后成为唯一事实源。守卫测试
-// 对「表内条目」逐项断言相等，对表外条目钉住档位形状。
-
-/// 只读清单（worktree_list）：可并行、幂等、workspace 绑定（表内 READ_ONLY 同型）。
 const WORKTREE_READ: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Parallel,
     streaming: false,
@@ -59,7 +29,6 @@ const WORKTREE_READ: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-/// 写类（create/bind/unbind/remove）：串行、非幂等、workspace 绑定（表内 MUTATING 同型）。
 const WORKTREE_MUTATING: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Serial,
     streaming: false,
@@ -70,7 +39,6 @@ const WORKTREE_MUTATING: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-/// spec 构造（描述沿用 v1 meta 电报体；hint 沿用 prompt.rs Layer 2 路由表）。
 #[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
@@ -95,12 +63,9 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：inherent `execute` 的 v1 错误 → 冻结 [`ToolFailure`]。
 fn to_failure(error: ToolExecutionError) -> ToolFailure {
     error.to_v2_failure()
 }
-
-// ── worktree_list ───────────────────────────────────────────────────────
 
 impl AsyncTool for WorktreeListTool {
     type Args = WorktreeListArgs;
@@ -157,8 +122,6 @@ impl AsyncTool for WorktreeListTool {
     }
 }
 
-// ── worktree_create ─────────────────────────────────────────────────────
-
 impl AsyncTool for WorktreeCreateTool {
     type Args = WorktreeCreateArgs;
 
@@ -196,8 +159,6 @@ impl AsyncTool for WorktreeCreateTool {
         })
     }
 }
-
-// ── worktree_bind ───────────────────────────────────────────────────────
 
 impl AsyncTool for WorktreeBindTool {
     type Args = WorktreeBindArgs;
@@ -237,8 +198,6 @@ impl AsyncTool for WorktreeBindTool {
         })
     }
 }
-
-// ── worktree_unbind ─────────────────────────────────────────────────────
 
 impl AsyncTool for WorktreeUnbindTool {
     type Args = WorktreeUnbindArgs;
@@ -281,8 +240,6 @@ impl AsyncTool for WorktreeUnbindTool {
     }
 }
 
-// ── worktree_remove ─────────────────────────────────────────────────────
-
 impl AsyncTool for WorktreeRemoveTool {
     type Args = WorktreeRemoveArgs;
 
@@ -322,10 +279,6 @@ impl AsyncTool for WorktreeRemoveTool {
     }
 }
 
-// ── 装配入口 ────────────────────────────────────────────────────────────
-
-/// worktree 工具 v2 全量面（注册顺序与 v1 `tools::register` 一致）；
-/// `GitxHost` 在注册期显式注入（v4.5 P2-1b，与 v1 `register` 同参形状）。
 pub fn v2_tools(host: Arc<dyn GitxHost>) -> Vec<ErasedAsyncTool> {
     vec![
         ErasedAsyncTool::erase(WorktreeListTool {
@@ -356,8 +309,6 @@ mod tests {
     use std::process::Command;
     use tempfile::TempDir;
 
-    /// 建一个带单次提交的真实 git 仓库（与 tools.rs 测试同一前提：根
-    /// `.gitignore` 含 `.qaqh/`，模拟 qaqh 托管仓）。
     fn init_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -386,7 +337,6 @@ mod tests {
         dir
     }
 
-    /// 测试宿主：全部会话映射到固定路径。
     struct RepoHost(PathBuf);
 
     impl GitxHost for RepoHost {
@@ -395,7 +345,6 @@ mod tests {
         }
     }
 
-    /// 空宿主：任何会话都没有工作区（覆盖 workspace_unbound 分支）。
     struct EmptyHost;
 
     impl GitxHost for EmptyHost {
@@ -423,7 +372,6 @@ mod tests {
         })
     }
 
-    /// 描述预算：全部 5 件严格 ≤ 280 字符红线（P4-0 注册闸）。
     #[test]
     fn all_five_specs_declare_routing_and_capability_guard() {
         let host: Arc<dyn GitxHost> = Arc::new(RepoHost(PathBuf::from("/tmp/unused")));
@@ -436,7 +384,7 @@ mod tests {
             let length = tool.spec().description.chars().count();
             assert!(length <= 280, "{name} description {length} chars > 280");
         }
-        // 本地常量与迁移表 READ_ONLY/MUTATING 档逐项同型。
+
         assert_eq!(
             WORKTREE_READ,
             ToolCapabilities {
@@ -461,7 +409,7 @@ mod tests {
                 image_output: false,
             }
         );
-        // routing_hint 逐字沿用 prompt.rs Layer 2 路由表（L91-95）。
+
         let hints: Vec<&str> = tools
             .iter()
             .map(|tool| tool.spec().routing_hint.as_deref().expect("hint present"))
@@ -481,7 +429,7 @@ mod tests {
     #[test]
     fn strict_args_decode_fails_closed_before_run() {
         let host: Arc<dyn GitxHost> = Arc::new(RepoHost(PathBuf::from("/tmp/unused")));
-        let tool = &v2_tools(host)[1]; // worktree_create
+        let tool = &v2_tools(host)[1];
         let failure = match tool.run(
             ctx(std::env::temp_dir().as_path()),
             &serde_json::json!({ "unexpected": true }),
@@ -498,16 +446,15 @@ mod tests {
         let host: Arc<dyn GitxHost> = Arc::new(RepoHost(PathBuf::from("/tmp/unused")));
         let tools = v2_tools(host);
         let raws = [
-            serde_json::json!({}),                                                  // worktree_list
-            serde_json::json!({ "branch_name": "feature/x" }),                      // worktree_create
-            serde_json::json!({ "worktree_id": "w1" }),                             // worktree_bind
-            serde_json::json!({}),                                                  // worktree_unbind
-            serde_json::json!({ "worktree_id": "w1", "force": false }),             // worktree_remove
+            serde_json::json!({}),
+            serde_json::json!({ "branch_name": "feature/x" }),
+            serde_json::json!({ "worktree_id": "w1" }),
+            serde_json::json!({}),
+            serde_json::json!({ "worktree_id": "w1", "force": false }),
         ];
         for (tool, raw) in tools.iter().zip(raws) {
             let name = tool.spec().name.as_str().to_owned();
-            // 断言 None 本身即证明 raw 可解码：解码失败的 raw 会被擦除层
-            // 回落成 Opaque(ProgrammaticSubcalls) 而非 None。
+
             assert_eq!(
                 tool.resources(&raw),
                 ResourceScope::None,
@@ -520,7 +467,7 @@ mod tests {
     async fn worktree_list_happy_path_maps_to_worktree_op() {
         let repo = init_repo();
         let host: Arc<dyn GitxHost> = Arc::new(RepoHost(repo.path().to_path_buf()));
-        let tool = &v2_tools(host)[0]; // worktree_list
+        let tool = &v2_tools(host)[0];
         let artifact = tool
             .run(ctx(repo.path()), &serde_json::json!({}))
             .expect("decode ok")
@@ -548,7 +495,6 @@ mod tests {
         let tools = v2_tools(host);
         let context = ctx(repo.path());
 
-        // create（attach=false）→ Created，id/branch 来自输出本体。
         let created = tools[1]
             .run(
                 Arc::clone(&context),
@@ -571,7 +517,6 @@ mod tests {
         assert_eq!(branch.as_deref(), Some("feature/rt"));
         assert!(summary.contains("feature/rt → "));
 
-        // list 必须把新建 worktree 的 id/branch/path 放进 summary，模型才能拿 id bind/remove。
         let listed = tools[0]
             .run(Arc::clone(&context), &serde_json::json!({}))
             .expect("decode ok")
@@ -589,7 +534,6 @@ mod tests {
         assert!(list_summary.contains(&worktree_id), "summary missing id: {list_summary}");
         assert!(list_summary.contains("feature/rt"), "summary missing branch: {list_summary}");
 
-        // bind → Bound，id 自强类型 args 捕获（binding 视图不含 id）。
         let bound = tools[2]
             .run(
                 Arc::clone(&context),
@@ -612,7 +556,6 @@ mod tests {
         assert_eq!(branch.as_deref(), Some("feature/rt"));
         assert!(summary.contains("feature/rt @ "));
 
-        // unbind → Unbound（幂等摘要沿用 v1 display）。
         let unbound = tools[3]
             .run(Arc::clone(&context), &serde_json::json!({}))
             .expect("decode ok")
@@ -624,7 +567,6 @@ mod tests {
         assert_eq!(op, WorktreeOpKind::Unbound);
         assert_eq!(summary, "binding released");
 
-        // remove（owner 会话发起，worktree 干净无需 force）→ Removed。
         let removed = tools[4]
             .run(
                 Arc::clone(&context),
@@ -651,14 +593,13 @@ mod tests {
     #[tokio::test]
     async fn workspace_unbound_bridges_to_execution_failure() {
         let host: Arc<dyn GitxHost> = Arc::new(EmptyHost);
-        let tool = &v2_tools(host)[0]; // worktree_list
+        let tool = &v2_tools(host)[0];
         let failure = tool
             .run(ctx(std::env::temp_dir().as_path()), &serde_json::json!({}))
             .expect("decode ok")
             .await
             .expect_err("unbound workspace must fail");
-        // v1 报 Unavailable（workspace_unbound）→ 桥映射 stage=Execution、
-        // code=io_fault（"workspace_unbound" 无桥关键词命中）。
+
         assert_eq!(failure.stage, ErrorStage::Execution);
         assert_eq!(failure.code.as_str(), "io_fault");
         assert!(matches!(failure.detail, ErrorDetail::IoFault { .. }));

@@ -1,23 +1,3 @@
-//! 一次性探针：**账号凭据**（`x-dsh-auth-token`）在各官方面上到底能不能用。
-//!
-//! 为什么要问：本仓的 DeepSeek 账号额度此前只验证过 `POST /chat/completions`
-//! 与 `GET /models`。官方文档另有三类面，产品上全都要用：
-//!
-//! 1. `POST /responses`（Responses API）——「对话中间插入工具调用」只有它和
-//!    Anthropic 面支持；缓存命中走 `input_tokens_details.cached_tokens`；
-//! 2. `POST /v1/tools/search` + `/v1/tools/fetch`——官方搜索/抓取；
-//! 3. `GET /files`（Files API）——`file_id` 图片复用。
-//!
-//! 还有一条只有真机才能回答：Anthropic 兼容面（`/anthropic/v1/messages`）用的是
-//! `x-api-key`，账号 token 是另一种凭据——它能当 `x-api-key` 用吗？
-//!
-//! ```text
-//! cargo run -p qaqh-dsaccount --example probe_surfaces
-//! ```
-//!
-//! 纪律：只读本地凭据、不打印 token（输出一律脱敏）、不做任何写操作。
-//! 花费：两次 `max_output_tokens: 1` 的短请求 + 一次 count=1 的搜索；其余是列表/抓取。
-//! 各面之间互不影响——某一条 401 只说明那个面不认账号 token，不代表凭据失效。
 
 use std::time::Duration;
 
@@ -56,7 +36,6 @@ fn main() {
         )
     };
 
-    // ── ① 官方 Search ──
     report(
         &http,
         &format!("{base}{}", protocol::WEB_SEARCH_PATH),
@@ -75,7 +54,6 @@ fn main() {
         },
     );
 
-    // ── ② 官方 Fetch ──
     report(
         &http,
         &format!("{base}{}", protocol::WEB_FETCH_PATH),
@@ -94,7 +72,6 @@ fn main() {
         },
     );
 
-    // ── ③ Responses（账号 token）──
     report(
         &http,
         &format!("{base}/responses"),
@@ -119,7 +96,6 @@ fn main() {
         },
     );
 
-    // ── ④ Responses（Bearer 对照组）──
     report(
         &http,
         &format!("{base}/responses"),
@@ -144,7 +120,6 @@ fn main() {
         },
     );
 
-    // ── ⑤ Anthropic 兼容面：文档只认 `x-api-key` ──
     report(
         &http,
         &format!("{base}/anthropic/v1/messages"),
@@ -164,7 +139,6 @@ fn main() {
         },
     );
 
-    // ── ⑥ Files 列表（只读，不上传）──
     let files_url = format!("{base}/files?limit=1");
     println!("── GET {files_url}（Files API 列表）");
     match http.get(&files_url, &pairs(&account())) {
@@ -234,7 +208,6 @@ fn report(
     }
 }
 
-/// 只露出长度与首 4 字符。
 fn mask(token: &str) -> String {
     let head: String = token.chars().take(4).collect();
     format!("{head}…（{} 字符）", token.chars().count())

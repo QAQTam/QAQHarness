@@ -6,28 +6,16 @@ use qaqh_types::{
 };
 use std::sync::{Mutex, OnceLock};
 
-// ADR-0018：子代理配置段（SubagentConfig）已退役——子代理=会话：模型选择
-// 继承父会话行，工具面与父会话同律（STANDARD），生命周期预算与父同律
-// （上下文压力 → handoff）。树深与消息配额是内核常量（qaqh-runtime
-// registry 缺省），不再经配置面暴露。
-
-/// exec 工具默认执行配置。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecConfig {
-    /// 用户指定的默认 shell；`None` / 空 / "auto" = 平台优先级自动探测。
+
     pub default_shell: Option<String>,
-    /// 子进程 env 注入面（config.toml `[exec.env]`）。保存**原始值**：
-    /// `${secret:name}` 占位符在此不解析（mcp env 同纪律），由 daemon
-    /// 应用覆盖层时经 [`interpolate_secret_placeholders`] 求值。
+
     pub env: std::collections::BTreeMap<String, String>,
-    /// D1-2 层 2（ADR-0051）：exec 资源护栏（`[exec.resource_guard]`），
-    /// 解析与校验在 [`qaqh_config::resource_guard`]。
+
     pub resource_guard: crate::resource_guard::ResourceGuardConfigDto,
 }
 
-/// Goal 模式配置(ADR-0015)。`enabled` 缺省 true(Codex Stable 同律);
-/// `max_token_budget` 既是单 goal 预算上限,也是 create_goal 未显式给预算时
-/// 的默认值;`None` = 无上限/无默认预算。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GoalsConfig {
     pub enabled: bool,
@@ -43,7 +31,6 @@ impl Default for GoalsConfig {
     }
 }
 
-/// 沙箱执行配置。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SandboxConfig {
     pub enabled: bool,
@@ -55,10 +42,6 @@ impl Default for SandboxConfig {
     }
 }
 
-/// Runtime agent configuration built from PersistentConfig + registry.
-/// This is the fully-resolved config used by the agent at runtime. It combines
-/// user settings from config.toml with provider registry defaults and profile
-/// overrides. All fields are concrete (no Option wrapping).
 #[derive(Debug, Clone)]
 pub struct Config {
     pub provider_id: String,
@@ -71,129 +54,100 @@ pub struct Config {
     pub model_reasoning_levels: Vec<String>,
     pub model_native_web_search: bool,
     pub provider_headers: std::collections::BTreeMap<String, String>,
-    /// API key for the active endpoint (never persisted in clear text).
+
     pub api_key: String,
-    /// BYOK 的 endpoint：scheme + host + 可选前缀，不含 wire 自身路径。
+
     pub base_url: String,
-    /// 该 endpoint 说的 wire 协议。
+
     pub wire: qaqh_types::Wire,
-    /// 该 endpoint 与 wire 缺省的差异（请求形状开关）。
+
     pub compat: qaqh_types::EndpointCompat,
-    /// 凭据来源：`api_key`（缺省）= 既有 BYOK；`chatgpt_plan` = 本机 ChatGPT 套餐额度。
+
     pub credential: qaqh_types::CredentialSource,
-    /// Active model identifier.
+
     pub model: String,
-    /// Max output tokens per turn.
+
     pub max_tokens: u32,
-    /// 端点声明的上下文窗口（输入 token）——本地压缩的唯一分母：auto-compact 软
-    /// 阈值（`context_length × auto_compact_threshold`）与发送前硬 pre-flight
-    /// 都由它推得（BYOK 前的 `context_limit`/`context_window` 双口径已收敛）。
+
     pub context_length: u32,
-    /// Reasoning effort: one of `low|medium|high|xhigh|max|ultra`, or empty (endpoint default).
+
     pub reasoning_effort: String,
-    /// UI language preference.
+
     pub lang: Option<String>,
-    /// UI font family（WinUI 壳全局字体；空 = 跟随系统默认）。
+
     pub font_family: String,
-    /// UI 主题偏好：`system` | `light` | `dark` | `dark-gray`；`None`/空 = 跟随系统。
+
     pub theme: Option<String>,
-    /// 桌面通知开关。`None` = 开启（缺省）。
+
     pub notifications_enabled: Option<bool>,
-    /// Goal 模式(ADR-0015):持久目标 + 空闲自动续跑 + 预算熔断。
+
     pub goals: GoalsConfig,
-    /// exec tool default shell selection.
+
     pub exec: ExecConfig,
-    /// Agent permission tier (裸 u8,wire 兼容;2026-10-03 三档制取代 L1–L4):
-    /// 1 = read-only, 2 = workspace-write,
-    /// 3 = skip-permissions (explicit dangerous bypass; all ordinary tools auto).
-    /// 旧四档数值在 load 处经 `PermissionLevel::from_legacy_u8` 迁移。
+
     pub permission_level: u8,
-    /// Auto-compact threshold: fraction of context_limit (0.0-1.0).
-    /// When total tokens exceed `context_limit * threshold`, compact is
-    /// triggered before the next user message is processed. 0.0 disables.
-    /// Default: 0.75 (compact at 75% capacity).
+
     pub auto_compact_threshold: f64,
-    /// 空闲会话 worker 自动卸载阈值（秒）。0 = 禁用（缺省）。
-    /// daemon 周期任务消费；运行时 Config 承载该值以保证 save 往返不丢
-    /// 用户手写配置（save_with 从运行时 Config 全量重构 PersistentConfig）。
+
     pub session_idle_unload_secs: u64,
     pub tool_allowlist_enabled: bool,
     pub tool_allowlist: Vec<String>,
-    /// MCP 客户端配置。
+
     pub mcp: McpConfig,
-    /// 沙箱执行配置。
+
     pub sandbox: SandboxConfig,
-    /// 生命周期 hooks(ADR-0036):config.toml `[[hooks.<Event>]]`。
+
     pub hooks: qaqh_hooks::HookEventsConfig,
 }
 
-// ── MCP 客户端配置──
-
-/// MCP server 传输形态。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum McpTransportKind {
-    /// stdio 子进程（Phase 1 主形态；设计 D1/S1）。
+
     Stdio,
-    /// streamable HTTP（M3）。
+
     Http,
 }
 
-/// 单个 MCP server 的运行时配置（已通过 fail-fast 校验）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpServerConfig {
     pub transport: McpTransportKind,
-    /// stdio 启动命令（如 "npx"）；http 时为空。
+
     pub command: String,
     pub args: Vec<String>,
-    /// 注入 server 进程的环境变量原值；`${secret:name}` 占位符由 qaqh-mcp
-    /// 在启动时解析（qaqh-config 不做 secret 求值）。
+
     pub env: std::collections::BTreeMap<String, String>,
-    /// streamable HTTP endpoint；stdio 时为空。
+
     pub url: String,
     pub headers: std::collections::BTreeMap<String, String>,
-    /// 工具白名单（server 侧原始名，投影时加 `mcp__{server}__` 前缀）；None = 全部。
+
     pub tools: Option<Vec<String>>,
     pub resources_enabled: bool,
-    /// 单次工具调用默认超时（秒）；1..=3600。
+
     pub default_timeout_secs: u64,
-    /// per-server 并发上限；1..=16。
+
     pub max_concurrent_calls: u32,
-    /// stdio 子进程工作目录；空 = 继承 daemon 进程 cwd（path-sensitive
-    /// server，如按 cwd 推导 root 的索引服务，用此字段钉住工作区）。
-    /// map 层 trim 后入库；http server 上忽略。
+
     pub cwd: String,
 }
 
-/// MCP 客户端运行时配置。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpConfig {
-    /// `[mcp].enabled` 持久层原值：`None` = 用户未显式声明。
-    /// 运行时一律经 [`McpConfig::effective_enabled`] 读取，禁止直接读本字段。
-    /// 保留 `Option` 而非在 load 时折叠成 `bool`：用户级外部 MCP 配置在
-    /// `merge_external` 之后才并入 `servers`，load 时算死会把「只有外部 server」
-    /// 的场景误判为关闭（ADR-0025）。
+
     pub enabled: Option<bool>,
-    /// idle 回收阈值（秒）；0 = 常驻不回收。判定口径：`inflight == 0` 连续该时长。
+
     pub idle_shutdown_secs: u64,
-    /// server 名（已校验 `[a-z0-9_-]+`）→ 配置。
+
     pub servers: std::collections::BTreeMap<String, McpServerConfig>,
-    /// PR-M3-2：用户级外部 MCP 配置只读合并（Codex/Claude Code，A 路线）。
-    /// 默认开启；关闭后仅认 [mcp.servers] 手写面。
+
     #[serde(default = "default_import_external")]
     pub import_external: bool,
-    /// 是否把 MCP 资源清单注入历史（trailing developer 消息）。缺省 **false**：
-    /// 清单属于「环境能力」而非「对话事实」，注入会随清单变化追加历史并打断
-    /// prefix cache；模型按需调 `mcp list_resources` 拿到的是同一份本地缓存，
-    /// 且不受注入侧的 20 条封顶。开启仅用于调试/兼容。
+
     #[serde(default)]
     pub inject_resource_env_block: bool,
 }
 
 impl McpConfig {
-    /// 总闸有效值：显式声明优先；未声明时「有 server 即开、零配置仍关」。
-    ///
-    /// 纯函数，随时按当前 `servers` 计算 —— 外部合并与热重载天然一致，
-    /// 不存在「load 时折叠、合并后失效」的状态漂移。
+
     pub fn effective_enabled(&self) -> bool {
         self.enabled.unwrap_or(!self.servers.is_empty())
     }
@@ -215,18 +169,6 @@ impl Default for McpConfig {
     }
 }
 
-/// PersistentMcpConfig → 运行时 [`McpConfig`]，含 fail-fast 校验。
-/// 校验规则（设计 §6 + PLAN PR-M1-1）：
-/// - server 名非空、仅 `[a-z0-9_-]`、≤64 字符；
-/// - stdio/http 互斥：stdio 必须有非空 command 且无 url；http 必须有
-///   `http(s)://` url 且无 command；
-/// - tools 白名单条目非空；
-/// - `default_timeout_secs` ∈ 1..=3600（越界即错，不做静默 clamp——静默修正
-///   会掩盖配置错误）；
-/// - `max_concurrent_calls` ∈ 1..=16（T-8-1 / O-4：上限从 64 收紧，
-///   单 server 并发调用是 MCP 侧的资源放大面，16 为安全上限）。
-/// 注意：TOML 层面的重复表（`[mcp.servers.x]` 写两次）由 toml 解析器拒绝，
-/// 走 `ConfigStore::load` 返回 None → 整体回退默认的既有语义（见 PLAN §8）。
 pub(crate) fn map_mcp_config(
     mcp: Option<qaqh_types::PersistentMcpConfig>,
 ) -> Result<McpConfig, String> {
@@ -243,9 +185,7 @@ pub(crate) fn map_mcp_config(
             (true, false) => {
                 if !(url.starts_with("http://")
                     || url.starts_with("https://")
-                    // PR-P2-2：unix domain socket（本机长驻 server）；
-                    // 形如 unix:///path/to.sock——adapter 分发到 rmcp
-                    // unix-socket client（仅 unix 平台）。
+
                     || url.starts_with("unix://"))
                 {
                     return Err(format!(
@@ -318,8 +258,7 @@ pub(crate) fn map_mcp_config(
         );
     }
     Ok(McpConfig {
-        // 保留持久层原值：总闸由 effective_enabled() 在运行时按「合并后的
-        // servers」推导，见 ADR-0025。
+
         enabled: mcp.enabled,
         idle_shutdown_secs: mcp.idle_shutdown_secs.unwrap_or(300),
         servers,
@@ -328,24 +267,12 @@ pub(crate) fn map_mcp_config(
     })
 }
 
-// ── `${secret:name}` 占位符（设计 §6/E-4）──
-//
-// 职责边界（M1-3 定稿）：
-// - **load 时只校验不解析**：扫出占位符名 → `SecretStore::has_mcp`，缺失即
-//   Err（fail-fast，防拼写错拖到首次调用才爆）；`Config.mcp` 中的 env/args
-//   /headers 始终保留占位符原值 —— DTO（webUI）与 save 回写永不接触明文；
-// - **解析在 qaqh-mcp 连接时**（子进程 env 组装前），见 adapter.rs；
-// - 名字字符集与 server 名同规（`[a-z0-9_-]`），残缺/非法占位符一律 fail-fast。
-
-/// 扫描 `value` 中的 `${secret:name}` 占位符，返回按出现顺序去重的名字。
-/// 残缺（未闭合）/空名/非法字符 → Err（fail-fast）。
 pub fn secret_placeholder_names(value: &str) -> Result<Vec<String>, String> {
     const PREFIX: &str = "${secret:";
     let mut names = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find(PREFIX) {
-        // 工作区红线 string_slice=deny：一律用 `get`（Option，无 panic 面）。
-        // PREFIX 为 ASCII，start+PREFIX.len() 必在字符边界；防御式处理仍保留。
+
         let Some(after) = rest.get(start + PREFIX.len()..) else {
             return Err(format!("占位符位置非字符边界：{value:?}"));
         };
@@ -375,9 +302,6 @@ pub fn secret_placeholder_names(value: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// 把 `value` 中所有 `${secret:name}` 替换为 `resolve(name)` 的结果。
-/// 解析失败（未注册/解密失败）→ Err，报错只含名字不含值（E-6 红线）。
-/// 由 qaqh-mcp 在连接时调用；qaqh-config 的 load/save 不调用本函数。
 pub fn interpolate_secret_placeholders<F>(value: &str, resolve: F) -> Result<String, String>
 where
     F: Fn(&str) -> Option<String>,
@@ -401,8 +325,6 @@ where
     Ok(out)
 }
 
-/// 启动校验：扫 server 配置里所有可能携带占位符的字符串字段，
-/// 引用的 secret 名必须在 store 中已注册（E-4：缺 key 不静默）。
 fn validate_mcp_secret_refs(mcp: &McpConfig, secrets: &SecretStore) -> Result<(), String> {
     for (name, server) in &mcp.servers {
         let available = || secrets.list_mcp();
@@ -430,7 +352,6 @@ fn validate_mcp_secret_refs(mcp: &McpConfig, secrets: &SecretStore) -> Result<()
     Ok(())
 }
 
-/// server 名校验：非空、仅 `[a-z0-9_-]`、≤64 字符。
 fn validate_server_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 64 {
         return Err(format!("[mcp] server 名长度必须 1..=64（得到 {name:?}）"));
@@ -446,16 +367,8 @@ fn validate_server_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// BYOK 未声明上下文窗口时的缺省分母（与 `qaqh-profile::ModelDef` 缺省窗口同口径）。
-///
-/// 方向性：这个数只当**初始猜测**，运行时按 provider 实测（接受/超限）收敛；
-/// 猜小了只是提早交接，猜大了才是撞墙。
 pub const DEFAULT_CONTEXT_LENGTH: u32 = 383_000;
 
-/// 首次启动落盘的预设配置（带注释，可直接编辑）。
-/// 存在的前提是"配置文件不在"（`load` 只在 `!store.exists()` 时写），因此损坏的
-/// 用户文件绝不会被它覆盖。模型和端点留空，由用户在设置中填写。
-/// api key 走设置页 → `secrets.toml`，本文件不包含密钥。
 const FIRST_RUN_CONFIG: &str = r#"# QAQ-Harness 配置（首次启动自动生成）。
 #
 # 本文件只承载**全局策略**（权限档位、子代理、MCP、沙箱等）。
@@ -474,8 +387,6 @@ const FIRST_RUN_CONFIG: &str = r#"# QAQ-Harness 配置（首次启动自动生�
 #   MY_TOOL_TOKEN = "${secret:my_tool_token}"   # 值引用 secrets.toml [secrets.mcp] 段
 "#;
 
-/// 启动校验：`[exec.env]` 里 `${secret:name}` 引用的名字必须在 secrets.toml
-/// 已注册（E-4 同 mcp/lsp：缺 key 不静默；报错只含名字不含值，E-6）。
 fn validate_exec_env_secret_refs(
     env: &std::collections::BTreeMap<String, String>,
     secrets: &SecretStore,
@@ -533,7 +444,7 @@ impl Default for Config {
             notifications_enabled: None,
             goals: GoalsConfig::default(),
             exec: ExecConfig::default(),
-            permission_level: 2, // workspace-write — safe autonomous default
+            permission_level: 2,
             auto_compact_threshold: 0.75,
             session_idle_unload_secs: 0,
             tool_allowlist_enabled: false,
@@ -546,18 +457,12 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Serializes all process-local config read-modify-write cycles.
-    /// `ConfigStore` already uses atomic rename for corruption safety, but
-    /// concurrent daemon actions (config.save + set_permission_level + profile
-    /// actions) used to perform independent load→mutate→save transactions and
-    /// could overwrite each other. Every public load/save/update now goes
-    /// through this lock.
+
     fn config_io_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
     }
 
-    /// Load config from disk (TOML primary store).
     pub fn load() -> ConfigResult<Self> {
         let _guard = Self::config_io_lock()
             .lock()
@@ -570,11 +475,6 @@ impl Config {
         Self::load_from_paths_with(store, SecretStore::default_location())
     }
 
-    /// The single config write port (BUG-008 / roadmap 刀6).
-    /// Loads the current config, applies `mutate`, and persists it in one
-    /// locked transaction. If `mutate` returns `Err`, nothing is written and
-    /// the error is propagated. Daemon actions must mutate config exclusively
-    /// through this method instead of `load()` + direct field writes + `save()`.
     pub fn update<F>(mutate: F) -> ConfigResult<Self>
     where
         F: FnOnce(&mut Self) -> Result<(), String>,
@@ -585,20 +485,16 @@ impl Config {
         let mut config = Self::load_unlocked()?;
         mutate(&mut config)?;
         config.save_unlocked()?;
-        // P2-D1：磁盘先落盘，再广播内存快照（消费者永远读到已持久化状态）。
+
         crate::watch::publish(std::sync::Arc::new(config.clone()));
         Ok(config)
     }
 
-    /// 从显式路径加载（公开给集成测试与多实例/数据根重定向场景；
-    /// 生产路径走 [`Config::load`] 的全局 platform 路径）。
     pub fn load_from_paths_with(store: ConfigStore, secrets: SecretStore) -> ConfigResult<Self> {
         let mut cfg = Self::default();
 
         let mut pc = store.load().map_err(ConfigError::invalid)?;
-        // 首次启动（文件不存在，而非解析失败）：落一份带注释的 BYOK 预设，
-        // 让"配置在哪、要填哪六项"在磁盘上自解释，而不是静默跑在内存缺省值上。
-        // 按 `exists()` 二次判定：损坏的用户文件走不到这里，绝不被模板覆盖。
+
         if pc.is_none() && !store.exists() {
             if store.write_content(FIRST_RUN_CONFIG) {
                 log::info!(
@@ -621,22 +517,22 @@ impl Config {
             {
                 cfg.lang = Some(l.clone());
             }
-            // ── UI 字体（空 = 跟随系统默认）──
+
             if let Some(ref f) = pc.font_family
                 && !f.is_empty()
             {
                 cfg.font_family = f.clone();
             }
-            // ── UI 主题（空/缺失 = 跟随系统）──
+
             match pc.theme.as_deref() {
                 Some(theme) if !theme.is_empty() => cfg.theme = Some(theme.to_string()),
                 _ => cfg.theme = None,
             }
-            // ── 桌面通知（缺失 = 开启）──
+
             if let Some(enabled) = pc.notifications_enabled {
                 cfg.notifications_enabled = Some(enabled);
             }
-            // ── Goal 模式(ADR-0015)──
+
             if let Some(ref g) = pc.goals {
                 if let Some(enabled) = g.enabled {
                     cfg.goals.enabled = enabled;
@@ -651,7 +547,6 @@ impl Config {
                 }
             }
 
-            // ── exec defaults ──
             if let Some(exec) = pc.exec {
                 cfg.exec.default_shell = exec.default_shell.and_then(|shell| {
                     let shell = shell.trim().to_ascii_lowercase();
@@ -662,18 +557,6 @@ impl Config {
                     crate::resource_guard::from_persistent(exec.resource_guard.as_ref());
             }
 
-            // ── Multimodal (vision) ──
-            // 2026-08 移除：外挂视觉模型配置已废弃（read_image 工具直接走
-            // 主模型视觉输入）。旧 config.toml 中的 [multimodal] 段被
-            // serde 忽略；残留的 secrets.toml multimodal 槽位不再读取。
-
-            // ── Permission ──
-            // 2026-10-03 三档制(read-only / workspace-write / skip-permissions)
-            // 取代旧 L1–L4。落盘键为 `permission_tier`(严格 1..=3);旧键
-            // `permission_level`(L1–L4)仅 load 时迁移——数字 3 的新旧语义不同
-            // (旧 WorkspaceFree ≈ 新 workspace-write),不能按数字直读,否则
-            // 旧配置升级后越权。无法识别的值 fail-closed 收敛到最严档 1
-            // (read-only),绝不反向放大权限(BUG-2026-09-13-15)。仅打日志。
             if let Some(tier) = pc.permission_tier {
                 match qaqh_types::policy::PermissionLevel::try_from_u8(tier) {
                     Ok(t) => cfg.permission_level = t.to_u8(),
@@ -698,12 +581,10 @@ falling back to 1 (read-only)"
                 }
             }
 
-            // ── Auto-compact ──
             if let Some(act) = pc.auto_compact_threshold {
                 cfg.auto_compact_threshold = act;
             }
 
-            // ── Idle unload（daemon 级会话策略；0 = 禁用）──
             if let Some(v) = pc.session_idle_unload_secs {
                 cfg.session_idle_unload_secs = v;
             }
@@ -712,15 +593,12 @@ falling back to 1 (read-only)"
             cfg.tool_allowlist = migrate_legacy_exec_tool_names(&persisted_tool_allowlist);
             needs_rewrite |= cfg.tool_allowlist != persisted_tool_allowlist;
 
-            // ── Sandbox ──
             if let Some(ref sb) = pc.sandbox {
                 if let Some(enabled) = sb.enabled {
                     cfg.sandbox.enabled = enabled;
                 }
             }
 
-            // ── Hooks(ADR-0036)── 未知事件键逐条警告(拼写错误抓现行),
-            // 其余形状校验在 discovery。
             if let Some(ref hooks) = pc.hooks {
                 for key in hooks.unknown_events.keys() {
                     log::warn!("[config] unknown hook event name `{key}` in config.toml [hooks]");
@@ -728,17 +606,12 @@ falling back to 1 (read-only)"
                 cfg.hooks = hooks.clone();
             }
 
-            // ── MCP 客户端（fail-fast：非法名/互斥冲突/缺 command 直接 load 失败）──
             cfg.mcp = map_mcp_config(pc.mcp.clone())?;
-            // E-4 fail-fast：`${secret:name}` 引用的名字必须在 secrets.toml
-            // 已注册（拼错名启动即报，不拖到首次调用；DTO/save 永不见明文）。
+
             validate_mcp_secret_refs(&cfg.mcp, &secrets)?;
-            // [exec.env] E-4 同律：`${secret:name}` 引用的名必须已注册
-            // （fail-fast 与 mcp 同口径；拼错名启动即报，不拖到首次调用）。
+
             validate_exec_env_secret_refs(&cfg.exec.env, &secrets)?;
 
-            // 迁移写回：config.toml 中旧工具名的默认白名单归一化为当前
-            // 正式词汇表（重新 load 磁盘原值，只改确需归一化的字段）。
             if needs_rewrite && let Ok(Some(mut fresh)) = store.load() {
                 if let Some(ref mut tools) = fresh.tool_allowlist {
                     *tools = migrate_legacy_exec_tool_names(tools);
@@ -764,12 +637,8 @@ falling back to 1 (read-only)"
         )
     }
 
-    /// 显式路径版 save（与 [`Self::load_from_paths_with`] 对称；集成测试与
-    /// 多实例/数据根重定向场景使用）。
     pub fn save_with(&self, store: &ConfigStore, _secrets: &SecretStore) -> ConfigResult<()> {
-        // 凭据纪律：api_key 不经 config.save 落盘——provider 密钥的唯一写口
-        // 是 provider.upsert 的 SecretWrite（providers.<id> 加密槽）；
-        // cfg.api_key 是会话期解析值，绝不回写。
+
         let pc = PersistentConfig {
             lang: self.lang.clone(),
             font_family: if self.font_family.is_empty() {
@@ -797,7 +666,7 @@ falling back to 1 (read-only)"
                 resource_guard: self.exec.resource_guard.to_persistent(),
             }),
             permission_tier: Some(self.permission_level),
-            // 旧键不再写出:防止数字 3 在新三档下被再次当成旧 WorkspaceFree
+
             permission_level: None,
             auto_compact_threshold: Some(self.auto_compact_threshold),
             session_idle_unload_secs: (self.session_idle_unload_secs > 0)
@@ -805,8 +674,7 @@ falling back to 1 (read-only)"
             tool_allowlist_enabled: Some(self.tool_allowlist_enabled),
             tool_allowlist: Some(self.tool_allowlist.clone()),
             mcp: Some(PersistentMcpConfig {
-                // 回写原值而非推导值：未声明的配置保存后仍是未声明，
-                // 避免把一次性的推导结果固化成用户的显式意图。
+
                 enabled: self.mcp.enabled,
                 import_external: Some(self.mcp.import_external),
                 idle_shutdown_secs: (self.mcp.idle_shutdown_secs > 0)
@@ -874,8 +742,6 @@ mod secret_tests {
         ))
     }
 
-    /// Spec §3.5 测试类型 3：旧格式（顶层模型族键）在 load 时被拒绝，
-    /// 报错并提示重新配置；不自动转换，不静默忽略。
     #[test]
     fn legacy_model_config_is_rejected_with_reconfigure_hint() {
         let dir = temp_dir();
@@ -900,7 +766,6 @@ mod secret_tests {
     }
 }
 
-// ── P1-C3：双真相源收敛迁移测试 ─────────────────────────────────────
 #[cfg(test)]
 mod c3_migration_tests {
     use super::*;
@@ -947,7 +812,7 @@ mod c3_migration_tests {
             "exec-env",
             "[exec.env]\nMY_TOKEN = \"${secret:my_key}\"\nPLAIN = \"plain-value\"\n",
         );
-        // 占位符引用名必须已注册（E-4 fail-fast），先注册再 load。
+
         secrets.set_mcp("my_key", "dummy").unwrap();
         let cfg = Config::load_from_paths_with(store.clone(), secrets.clone()).unwrap();
         assert_eq!(
@@ -958,7 +823,7 @@ mod c3_migration_tests {
             cfg.exec.env.get("PLAIN").map(String::as_str),
             Some("plain-value")
         );
-        // 往返：save 不解析占位符，load 原样回来。
+
         cfg.save_with(&store, &secrets).unwrap();
         let reloaded = Config::load_from_paths_with(store, secrets).unwrap();
         assert_eq!(reloaded.exec.env, cfg.exec.env);
@@ -1024,8 +889,6 @@ mod c3_migration_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 首次启动（无配置文件）：落一份带注释的 BYOK 预设，且必须能原样解析回
-    /// 六字段形状——模板与 serde 结构一旦漂移，这条就红。
     #[test]
     fn first_run_writes_unconfigured_model_once() {
         let dir = temp_dir("first-run");
@@ -1059,7 +922,6 @@ mod c3_migration_tests {
         );
         assert!(!text.contains("\napi_key"), "写出的文件里不得有 api_key");
 
-        // 幂等：再 load 不得改写（用户可能正在编辑它）。
         Config::load_from_paths_with(store.clone(), secrets.clone()).expect("reload");
         assert_eq!(
             std::fs::read_to_string(dir.join("config.toml")).expect("read again"),
@@ -1067,8 +929,6 @@ mod c3_migration_tests {
             "预设只写一次"
         );
 
-        // 损坏的用户文件绝不被模板覆盖（exists 判定与解析失败分开）；
-        // 解析失败不再静默按缺省跑——明确报错（Spec §3.5），文件原样留盘等人修。
         std::fs::write(dir.join("config.toml"), "this is not = valid toml").expect("write junk");
         let error = Config::load_from_paths_with(store, secrets)
             .expect_err("损坏的配置必须报错而不是静默回退");

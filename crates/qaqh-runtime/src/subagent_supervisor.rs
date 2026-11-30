@@ -1,8 +1,6 @@
-//! Parent/child topology for cancellation and descendant-first unloading.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-/// In-memory parent/child edge state used by [`AgentRegistry`](crate::AgentRegistry).
 #[derive(Default)]
 pub(crate) struct SubagentSupervisor {
     parent_of: HashMap<String, String>,
@@ -10,7 +8,7 @@ pub(crate) struct SubagentSupervisor {
 }
 
 impl SubagentSupervisor {
-    /// Link one parent/child edge idempotently.
+
     pub(crate) fn link(&mut self, parent: &str, child: &str) -> Result<(), String> {
         if parent.is_empty() || child.is_empty() || parent == child {
             return Err("subagent edge requires distinct non-empty parent/child".into());
@@ -40,7 +38,6 @@ impl SubagentSupervisor {
         Ok(())
     }
 
-    /// Remove one child edge. Removing an unknown edge is idempotent.
     pub(crate) fn unlink(&mut self, child: &str) {
         let Some(parent) = self.parent_of.remove(child) else {
             self.children_of.remove(child);
@@ -78,7 +75,6 @@ impl SubagentSupervisor {
             .unwrap_or_default()
     }
 
-    /// Post-order descendants: grandchildren before children.
     pub(crate) fn descendants_postorder(&self, parent: &str) -> Vec<String> {
         fn visit(
             supervisor: &SubagentSupervisor,

@@ -375,11 +375,6 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
     crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
 }
 
-// ── P5-4 spec §4.1:settlement → DB postcard → projector → SessionEvents 端到端 ──
-
-/// 真实 `QaqhService` + `v3_server` 线缆:成功工具的 `ToolArtifactView` 与
-/// 失败工具的脱敏 `ToolFailureView` 必须原样直达 `SessionEvents` 订阅端
-/// (直通泵零改写;`.with_cause` 的内部原因链物理不出线)。
 #[tokio::test]
 async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_end() {
     use qaqh_core_vocab::ContentRef;
@@ -468,13 +463,12 @@ async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_en
     )
     .await
     .expect("connect through real UDS");
-    // attach 即就绪:serve 路径先 ensure_projector_ready 再写 StreamAttach。
+
     let mut events = client
         .attach_session(&persisted_id, 0)
         .await
         .expect("subscribe to session events");
 
-    // 最小会话驱动:开回合,一成功一失败,结算走 owner 真实管线。
     let owner = service.owners().get_or_create(session_id);
     owner
         .start_turn("turn-p54-view", None)
@@ -583,7 +577,7 @@ async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_en
                 continue;
             };
             match call.tool_call_id.as_str() {
-                // started 阶段先出 Running 行,终态帧才带视图/失败卡。
+
                 "call-p54-ok" if call.status == ToolCallStatus::Succeeded => {
                     assert!(call.failure.is_none(), "成功卡不得携带失败卡");
                     ok_view = call.view;

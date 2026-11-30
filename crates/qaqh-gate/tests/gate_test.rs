@@ -1,6 +1,3 @@
-//! Integration tests for qaqh-gate against a mock OpenAI server.
-//!
-//! Run: cargo test -p qaqh-gate --test gate_test
 
 mod common;
 use common::mock_server::{self, MockServer, SseChunk};
@@ -11,11 +8,6 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// ── Helpers ───────────────────────────────────────────────────────────
-
-/// 共享测试 runtime：gate 已原生 async（P0-1 后 crate 不再持有任何 runtime），
-/// 这批同步 `#[test]` 用一个多线程 runtime 桥接——与 `#[tokio::test]` 同一
-/// 性质的测试基建，仅存在于测试二进制。
 static TEST_RT: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -28,12 +20,12 @@ fn make_provider(mock: &MockServer) -> ProviderConfig {
         &mock.base_url(),
         "sk-test-key",
         "test-model",
-        None, // user_id_mode
-        None, // chat_path
+        None,
+        None,
         Default::default(),
         Default::default(),
-        false, // supports_thinking
-        None,  // do_sample
+        false,
+        None,
     )
 }
 
@@ -45,10 +37,6 @@ fn collect_events(
     collect_events_with_effort(provider, messages, tools, Some("high".into()))
 }
 
-/// effort 可调变体：anthropic 面 4096 tokens + effort=high 会撞生产侧的
-/// thinking 预算闸（4096 < 4096+1024）。与 effort 语义无关的用例传 `None`
-/// ——生产语义本来就是「不强制思考，交端点默认」（存量欠账：该闸上线时
-/// 这批 anthropic 用例没跟上，main 基线已红）。
 fn collect_events_with_effort(
     provider: &ProviderConfig,
     messages: Vec<Message>,
@@ -63,8 +51,8 @@ fn collect_events_with_effort(
             tools,
             4096,
             effort,
-            None, // user_id
-            None, // cancel
+            None,
+            None,
             &mut |ev| events.push(ev),
         )
         .await;
@@ -87,7 +75,6 @@ fn event_reasoning(ev: &StreamEvent) -> Option<&str> {
     }
 }
 
-/// 思考帧的类别（`summary` / `text`）——断言「摘要与完整思考不混为一谈」用。
 fn event_reasoning_kind(ev: &StreamEvent) -> Option<qaqh_types::ReasoningKind> {
     match ev {
         StreamEvent::ReasoningDelta { kind, .. } => Some(*kind),
@@ -129,8 +116,6 @@ fn event_tool_progress(ev: &StreamEvent) -> Option<(usize, &str, &str)> {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────
-
 #[test]
 fn basic_text_stream() {
     let scenario = vec![
@@ -163,9 +148,6 @@ fn basic_text_stream() {
     assert_eq!(combined, "Hello, world!");
 }
 
-/// ADR-0023 反证回归：正文里出现字面量 `<think>` 不得被切进思考链。
-/// 修复前 gate 对每个 content delta 跑一个 `<think>`/`</think>` 状态机，命中一次
-/// 便把此后全部正文判成 ReasoningDelta，且未闭合时状态永不复位。
 #[test]
 fn literal_think_tag_in_content_stays_in_answer() {
     let scenario = vec![
@@ -309,8 +291,7 @@ fn finish_with_usage() {
 fn requests_and_emits_stream_usage_with_cache_details() {
     let scenario = vec![
         SseChunk::text("Hello"),
-        // ADR-0018：真终态帧不可省——无 finish_reason 的流按掐流失败。
-        // 真实 OpenAI 序：finish 帧 → usage-only 帧 → [DONE]。
+
         SseChunk::finish("stop", None),
         SseChunk::Data(json!({
             "choices": [],
@@ -375,8 +356,6 @@ fn http_error_401() {
     assert!(!provider_error.1.contains("sk-test-key"));
 }
 
-/// 任务 3 的判定点：端点**只用文案**报上下文超限（不给 `code`）时，三协议都必须把
-/// 结构化类别交出来——runtime 因此可以删掉自己的字符串匹配表。
 #[test]
 fn provider_text_only_overflow_reports_structured_error_kind() {
     let body = r#"{"error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens, however you requested 21000 tokens."}}"#;
@@ -416,8 +395,7 @@ fn provider_text_only_overflow_reports_structured_error_kind() {
 
 #[test]
 fn responses_http_error_401_does_not_leak_body() {
-    // Some providers (e.g. DeepSeek) echo the API key tail in the 401 body.
-    // The Responses adapter must surface only the status, never the body.
+
     let scenario = vec![SseChunk::error(401, "Invalid API key: sk-real-secret")];
     let mock = MockServer::new(scenario);
     let provider = ProviderConfig::responses(&mock.base_url(), "sk-test-key", "test-model", None);
@@ -493,7 +471,6 @@ fn cancel_during_stream() {
     let cancel_flag = cancel.clone();
     let mut events: Vec<StreamEvent> = Vec::new();
 
-    // Spawn gate in a thread with a cancel that fires after first event
     let handle = std::thread::spawn(move || {
         TEST_RT.block_on(async {
             let _ = qaqh_gate::chat_stream(
@@ -507,7 +484,7 @@ fn cancel_during_stream() {
                 &mut |ev| {
                     match &ev {
                         StreamEvent::ContentDelta(t) if t == "Starting..." => {
-                            // Cancel after receiving first chunk
+
                             cancel_flag.store(true, Ordering::SeqCst);
                         }
                         _ => {}
@@ -527,8 +504,7 @@ fn cancel_during_stream() {
         }
         _ => false,
     });
-    // On some platforms the cancel may abort before Error is emitted;
-    // the important thing is the result is an Err (checked inside thread).
+
     assert!(
         events
             .iter()
@@ -667,14 +643,8 @@ fn default_provider_tool_history_is_unchanged() {
     assert!(request["messages"][1].get("content").is_none());
 }
 
-// ── Skills ephemeral injection: API acceptance test ──────────────────
-
 #[test]
 fn system_message_between_tool_and_assistant_accepted() {
-    // Verify the proposed skills ephemeral injection pattern:
-    //   system → user → assistant(tool_use: skills) → tool(OK) → system(skill body)
-    // The API must not reject a system message between a tool result and
-    // the next turn's messages.
 
     let scenario = vec![
         SseChunk::text("I will now use the skill instructions to check your code..."),
@@ -684,14 +654,11 @@ fn system_message_between_tool_and_assistant_accepted() {
     let mock = MockServer::new(scenario);
     let provider = make_provider(&mock);
 
-    // Construct the exact message sequence from the spec:
-    // turn 1: user asks, assistant activates skill
-    // turn 2: tool result + injected system message, assistant responds
     let messages = vec![
-        // ── system messages (stable prefix) ──
+
         Message::system("[IDENTITY]\nYou are QAQ-Harness, an AI coding assistant."),
         Message::system("Available skills:\nS1: unsafe-checker — Use for unsafe Rust code review"),
-        // ── turn 1 ──
+
         Message::user("Use S1 to check my unsafe code"),
         Message {
             msg_id: None,
@@ -703,13 +670,13 @@ fn system_message_between_tool_and_assistant_accepted() {
                 input: json!({"action": "activate", "name": "unsafe-checker"}),
             }],
         },
-        // ── tool result (just "OK") ──
+
         Message::tool(
             "call_skill_1",
             "[OK] skill 'unsafe-checker' activated",
             true,
         ),
-        // ── injected system message (skill body) ──
+
         Message::system(concat!(
             "[QAQH_SKILL_V1]\nname: unsafe-checker\n",
             "--- instructions ---\n",
@@ -718,18 +685,16 @@ fn system_message_between_tool_and_assistant_accepted() {
             "- FFI: Calling C functions\n",
             "- Low-level abstractions\n",
         )),
-        // ── next user message would start next turn ──
+
     ];
 
     let events = collect_events(&provider, messages, None);
 
-    // Verify the request was accepted and processed
     let req_json = mock.last_request_json().expect("should have request body");
     let msgs = req_json["messages"]
         .as_array()
         .expect("should have messages");
 
-    // Check the message structure
     assert_eq!(
         msgs[0]["role"], "system",
         "first message should be [IDENTITY]"
@@ -742,8 +707,7 @@ fn system_message_between_tool_and_assistant_accepted() {
         "assistant should have tool_calls"
     );
     assert_eq!(msgs[4]["role"], "tool", "tool result follows assistant");
-    // skill 激活响应为 envelope JSON（status/summary/text 字段）；断言
-    // 兼容旧纯文本与 envelope 两种格式。
+
     let tool_content = msgs[4]["content"].as_str().unwrap_or_default();
     assert!(
         tool_content.contains("[OK] skill 'unsafe-checker' activated"),
@@ -761,7 +725,6 @@ fn system_message_between_tool_and_assistant_accepted() {
         "system message should contain skill body"
     );
 
-    // The mock server responded successfully (no HTTP error)
     assert!(
         events
             .iter()
@@ -772,8 +735,6 @@ fn system_message_between_tool_and_assistant_accepted() {
 
 #[test]
 fn system_between_tool_and_user_accepted() {
-    // Also verify: system message between tool result of one turn and
-    // user message of the NEXT turn is accepted.
 
     let scenario = vec![
         SseChunk::text("Continuing..."),
@@ -797,9 +758,9 @@ fn system_between_tool_and_user_accepted() {
             }],
         },
         Message::tool("call_s1", "OK", true),
-        // system message injected after tool result (ephemeral)
+
         Message::system("[QAQH_SKILL_V1]\nname: test-skill\n--- instructions ---\nBody here."),
-        // next turn
+
         Message::user("now use the skill"),
     ];
 
@@ -810,8 +771,6 @@ fn system_between_tool_and_user_accepted() {
         .as_array()
         .expect("should have messages");
 
-    // Verify the system message appears between first turn's tool result
-    // and second turn's user message
     assert_eq!(msgs[3]["role"], "tool", "tool result at index 3");
     assert_eq!(
         msgs[4]["role"], "system",
@@ -826,22 +785,11 @@ fn system_between_tool_and_user_accepted() {
     );
 }
 
-// ── Model understanding verification ───────────────────────────────────
-
 #[test]
 fn system_message_between_tool_and_assistant_model_acknowledges() {
-    // Verify the full round-trip: when a system message with specific
-    // instructions appears between a tool result and the assistant response,
-    // the model (mocked) responds as if it read that system message.
-    //
-    // The mock returns a response that references the skill body content,
-    // proving the request was well-formed and the response pipeline works.
-    // Actual model understanding depends on the provider, but this test
-    // catches structural issues (wrong message order, missing fields, etc.).
 
     let scenario = vec![
-        // Assistant responds with content that should only be possible
-        // if it read the skill body system message
+
         SseChunk::text("Per the unsafe-checker rules, unsaf"),
         SseChunk::text(
             "e is only valid for FFI. Your code uses it for convenience — this is an anti-pattern.",
@@ -867,7 +815,7 @@ fn system_message_between_tool_and_assistant_model_acknowledges() {
             }],
         },
         Message::tool("call_sk1", "[OK] skill 'unsafe-checker' activated", true),
-        // Injected system message — the model should reference this content
+
         Message::system(concat!(
             "[QAQH_SKILL_V1]\nname: unsafe-checker\n",
             "--- instructions ---\n",
@@ -881,7 +829,6 @@ fn system_message_between_tool_and_assistant_model_acknowledges() {
 
     let events = collect_events(&provider, messages, None);
 
-    // Verify the assistant response references skill content
     let all_text: String = events.iter().filter_map(event_text).collect();
     assert!(
         all_text.contains("unsafe-checker") || all_text.contains("FFI"),
@@ -905,12 +852,9 @@ fn system_message_between_tool_and_assistant_model_acknowledges() {
     );
 }
 
-// ── 非标准 toolcall 移除回归锁（2026-10-05）──
-
 #[test]
 fn dsml_looking_content_stays_plain_text() {
-    // DeepSeek v4.1 起原生输出结构化 tool_calls；文本态 DSML 解析已移除。
-    // 正文里即使出现 DSML 标记，也必须原样保留为文本，不得被抽成 ToolUse。
+
     let text = r#"Let me read that file.
 
 <|DSML|tool_calls>
@@ -966,19 +910,15 @@ fn dsml_looking_content_stays_plain_text() {
     );
 }
 
-// ── Responses API tests ──────────────────────────────────────────────
-
 fn make_responses_provider(mock: &MockServer) -> ProviderConfig {
     ProviderConfig::responses(
         &mock.base_url(),
         "sk-test-key",
         "test-model",
-        None, // responses_path
+        None,
     )
 }
 
-/// T10 贯通：端点级 RetrySpec（TOML → EndpointSpec.retry → ProviderConfig.retry
-/// → RetryPolicy）真实生效——第一次请求 429，重试后成功。
 #[test]
 fn endpoint_retry_spec_drives_actual_retry_behavior() {
     let mock = MockServer::new_sequential(vec![
@@ -1000,7 +940,7 @@ fn endpoint_retry_spec_drives_actual_retry_behavior() {
         false,
         None,
     )
-    // 模拟 TOML override 声明的 retry（基数为 0 秒，测试不等真实退避）。
+
     .with_retry(Some(qaqh_types::RetrySpec {
         max_retries: 5,
         base_delay_secs: 0,
@@ -1032,9 +972,6 @@ fn endpoint_retry_spec_drives_actual_retry_behavior() {
     assert!(done);
 }
 
-/// BUG-2026-09-13-22 回归：服务端 `retry-after: 999999` 不得把回合挂起数小时。
-/// 统一 SDK 语义（任务3 的裁决点之一）：超出信任上限（5×max_delay）由旧实现的
-/// 「钳到上限继续等」改为「放弃重试、快速失败」——护栏目标（不挂起）不变。
 #[test]
 fn huge_retry_after_header_aborts_fast() {
     use std::time::{Duration, Instant};
@@ -1051,7 +988,7 @@ fn huge_retry_after_header_aborts_fast() {
             mock_server::SseChunk::done(),
         ],
     ]);
-    // max_delay = 1s → cap = 5s（未封顶则为 999999s）。
+
     let provider = make_provider(&mock).with_retry(Some(qaqh_types::RetrySpec {
         max_retries: 5,
         base_delay_secs: 1,
@@ -1090,7 +1027,6 @@ fn huge_retry_after_header_aborts_fast() {
     );
 }
 
-/// T10 贯通：`RetryPolicy::from_spec` 的零值回退语义。
 #[test]
 fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
     use std::time::Duration;
@@ -1118,10 +1054,6 @@ fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
     assert_eq!(custom.idle_timeout, Duration::from_secs(600));
 }
 
-/// 订阅套餐路径**唯一**的可显示思考来源就是
-/// `response.reasoning_summary_text.delta`——此前没有任何用例喂过这一帧（盲区）。
-/// kind 一丢，前端就会把「摘要」当成模型的完整思考展示。这条用例把
-/// 「摘要帧 → StreamEvent → Done 落盘块」三段的类别全部钉住。
 #[test]
 fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
     let mock = MockServer::new(vec![
@@ -1142,7 +1074,6 @@ fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
     let provider = make_responses_provider(&mock);
     let events = collect_events(&provider, vec![Message::user("hi")], None);
 
-    // 1) 流上：摘要帧是一段带 Summary 类别的增量，不是无名无姓的「思考」。
     let deltas: Vec<(qaqh_types::ReasoningKind, &str)> = events
         .iter()
         .filter_map(|ev| {
@@ -1159,8 +1090,6 @@ fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
         "摘要帧必须以 Summary 类别出现"
     );
 
-    // 2) 落盘：Done 的 assistant 消息里同一个块也标 Summary——timeline 重建
-    //    （`RoundBlock::Reasoning.kind`）与 UI 标签都靠它。
     let done = events.iter().find_map(event_done).expect("Done 事件");
     let reasoning: Vec<(Option<qaqh_types::ReasoningKind>, &str)> = done
         .content
@@ -1183,25 +1112,24 @@ fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
     );
 }
 
-/// Build a Responses-format SSE stream with text, reasoning, and completion.
 fn responses_sse_scenario() -> Vec<mock_server::SseChunk> {
     vec![
-        // event: response.output_text.delta
+
         mock_server::SseChunk::Raw(
             "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hello\"}\n\n".into()
         ),
         mock_server::SseChunk::Raw(
             "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\" world\"}\n\n".into()
         ),
-        // event: response.reasoning_text.delta
+
         mock_server::SseChunk::Raw(
             "event: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"item_id\":\"r1\",\"output_index\":0,\"content_index\":0,\"delta\":\"thinking...\"}\n\n".into()
         ),
-        // event: response.output_item.done
+
         mock_server::SseChunk::Raw(
             "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello world\",\"annotations\":[]}]}}\n\n".into()
         ),
-        // event: response.completed
+
         mock_server::SseChunk::Raw(
             "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"test-model\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3,\"output_tokens_details\":{\"reasoning_tokens\":5},\"total_tokens\":13}}}\n\n".into()
         ),
@@ -1227,7 +1155,6 @@ fn responses_chat_stream_basic_text() {
     ));
     assert!(result.is_ok(), "chat_stream failed: {:?}", result);
 
-    // Should have ContentDelta for text
     let texts: Vec<&str> = events
         .iter()
         .filter_map(|ev| {
@@ -1240,7 +1167,6 @@ fn responses_chat_stream_basic_text() {
         .collect();
     assert_eq!(texts, vec!["Hello", " world"]);
 
-    // Should have ReasoningDelta
     let reasoning: Vec<&str> = events
         .iter()
         .filter_map(|ev| {
@@ -1252,13 +1178,12 @@ fn responses_chat_stream_basic_text() {
         })
         .collect();
     assert_eq!(reasoning, vec!["thinking..."]);
-    // 该帧来自 `response.reasoning_text.delta`（完整思考），不得被标成摘要。
+
     assert_eq!(
         events.iter().find_map(event_reasoning_kind),
         Some(qaqh_types::ReasoningKind::Text)
     );
 
-    // Should have a Done event with usage
     let done = events
         .iter()
         .find_map(|ev| {
@@ -1295,10 +1220,6 @@ fn responses_stream_without_terminal_event_is_a_failure_not_a_salvaged_done() {
         &mut |event| events.push(event),
     ));
 
-    // ADR-0018：上游掐流 = 失败。旧契约伪造 Done{stop_reason:None} 声称
-    // "交由上层续写机制"——该机制从未存在，runtime 把半截响应当不可用终态，
-    // 子代理管理面还把失败投影成已完成。新契约：真实原因随 Err 上抛，
-    // 不组装任何 Done；已流出的碎片仍经 ContentDelta 如实保留。
     let error = result.expect_err("mid-stream cut must fail, not fabricate a terminal");
     assert!(
         error.to_string().contains("upstream closed stream"),
@@ -1341,8 +1262,7 @@ fn responses_tool_progress_precedes_later_output_and_never_replays_arguments() {
             "type":"response.function_call_arguments.delta", "output_index":0,
             "item_id":"fc_write", "delta":chunk
         })));
-        // Sentinels prove callback ordering rather than merely checking the
-        // final event list contains a tool call.
+
         scenario.push(SseChunk::Data(json!({
             "type":"response.output_text.delta", "output_index":1,
             "item_id":"msg_1", "content_index":0, "delta":format!("marker-{index}")
@@ -1467,7 +1387,6 @@ fn responses_chat_stream_with_tool_calls() {
     ));
     assert!(result.is_ok());
 
-    // Should have tool call progress
     let tool_events: Vec<_> = events
         .iter()
         .filter_map(|ev| {
@@ -1486,13 +1405,6 @@ fn responses_chat_stream_with_tool_calls() {
     assert_eq!(tool_events[0].1, "{\"path\":\"/x.txt\"}");
 }
 
-/// BUG(2026-10-15)：Responses 端点**有概率**丢工具调用。
-///
-/// 流里 `output_item.added` + `function_call_arguments.delta` + `output_item.done`
-/// 都把调用给了客户端，但 `response.completed.response.output` 只回填了 message
-/// 条目。SDK 只在终态 parts 完全为空时才回退自己的累计器，于是这条调用既不进
-/// 历史也不执行，回合以「模型说了半句话」的 completed 收口，前端毫无反馈。
-/// gate 必须拿流里见过的事实补齐终态。
 #[test]
 fn responses_completed_output_missing_function_call_is_backfilled_from_stream() {
     let scenario = vec![
@@ -1614,7 +1526,7 @@ fn responses_chat_stream_http_error_retries() {
         503,
         json!({"error": {"message": "overloaded"}}),
     )];
-    // Second attempt succeeds
+
     let scenario2 = vec![
         mock_server::SseChunk::Raw(
             "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"ok\"}\n\n".into()
@@ -1649,10 +1561,10 @@ fn responses_chat_stream_http_error_retries() {
 
 #[test]
 fn tool_result_image_ref_is_lowered_to_data_uri() {
-    // A-2 L0：消息里只带 ImageRef 索引；gate 构建请求时读盘物化为 data URI。
+
     let tmp = std::env::temp_dir().join(format!("qaqh-gate-img-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    // SAFETY: 集成测试进程单用途；该变量只被本用例读取，进程退出即失效。
+
     unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
 
     let b64 = "aGVsbG8gcXNxai1pbWFnZQ==";
@@ -1696,12 +1608,9 @@ fn tool_result_image_ref_is_lowered_to_data_uri() {
         "ImageRef must be materialized to a data URI on the wire"
     );
 
-    // SAFETY: 同上方 set_var：本用例独占进程环境，恢复旧值后无并发读者。
     unsafe { std::env::remove_var("QAQH_DATA_DIR") };
     let _ = std::fs::remove_dir_all(&tmp);
 }
-
-// ── Anthropic Messages API tests (BUG-2026-09-13-27) ─────────────────
 
 fn make_anthropic_provider(mock: &MockServer) -> ProviderConfig {
     ProviderConfig::messages(
@@ -1712,7 +1621,6 @@ fn make_anthropic_provider(mock: &MockServer) -> ProviderConfig {
     )
 }
 
-/// 最小 Anthropic SSE 场景：一个 text 块 + message_delta + message_stop。
 fn anthropic_sse_scenario() -> Vec<mock_server::SseChunk> {
     vec![
         mock_server::SseChunk::Raw(
@@ -1735,8 +1643,6 @@ fn anthropic_sse_scenario() -> Vec<mock_server::SseChunk> {
     ]
 }
 
-/// 一段带 usage 的 Anthropic SSE：`input_tokens` / `cache_read_input_tokens`
-/// 由调用方给（反代形态下 `input` 是整段 prompt、`cache_read` 是其子集）。
 fn anthropic_usage_scenario(input_tokens: u32, cache_read: u32) -> Vec<mock_server::SseChunk> {
     vec![
         mock_server::SseChunk::Raw(
@@ -1773,13 +1679,6 @@ fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_types::UsageInfo {
         .expect("usage emitted")
 }
 
-/// 反代把 OpenAI 口径套到 Anthropic wire：`input_tokens` 已是整段 prompt，
-/// `cache_read_input_tokens` 只是它的子集（qoder-proxy 实测同形：
-/// `input_tokens=6835` 且 `cache_read_input_tokens=6144`）。
-///
-/// 按 exclusive 求和会把缓存前缀算两遍——分母 6 835 + 6 144，命中率被压到
-/// 47.3%；真实命中 89.9%（长会话 99% 时显示恒 ≤ 50%）。声明 inclusive 后分母
-/// 只取 `input_tokens`，命中数不变。
 #[test]
 fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
     let mock = MockServer::new(anthropic_usage_scenario(6_835, 6_144));
@@ -1796,8 +1695,6 @@ fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
     assert_eq!(usage.cache_usage_reported, Some(true));
 }
 
-/// 自动判定走完整链路：没有端点声明时，第一轮按协议契约（exclusive）读，
-/// 第二轮拿到一致信号后锁定 inclusive 并纠正分母。作用域是**会话 id**。
 #[test]
 fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
     fn run(mock: &MockServer, session: &str) -> qaqh_types::UsageInfo {
@@ -1808,7 +1705,7 @@ fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
             vec![Message::user("Hi")],
             None,
             4096,
-            // effort=None：与 thinking 语义无关的用例不撞生产侧预算闸。
+
             None,
             Some(session.to_string()),
             None,
@@ -1838,8 +1735,6 @@ fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
     assert_eq!(second.prompt_cache_miss_tokens, 500);
 }
 
-/// Anthropic tool_use 流式场景：`content_block_start` 带 id/name，参数走
-/// `input_json_delta`。与 qoder-proxy / 官方 Messages 端点实测同形。
 fn anthropic_tool_use_scenario() -> Vec<mock_server::SseChunk> {
     vec![
         mock_server::SseChunk::Raw(
@@ -1874,13 +1769,6 @@ fn anthropic_tool_use_scenario() -> Vec<mock_server::SseChunk> {
     ]
 }
 
-/// BUG(2026-10-15)：Messages 端点的工具调用**一律无响应**。
-///
-/// mutil-ai 的 Anthropic 适配器把 `content_block_start` 里的 id/name 只放在
-/// `ToolCallProgress` 帧上（`ToolCallDelta.id/name` 恒为 `None`），而 gate 当时
-/// 把 `ToolCallProgress` 当「与增量重复」丢弃 → 每个 tool_use 的函数名都是空串
-/// → runtime 的 `parse_tool_calls` 无名整条跳过 → 回合里模型只留下一句话，
-/// 没有任何动作、也没有任何报错。
 #[test]
 fn anthropic_tool_call_keeps_block_start_identity() {
     let mock = MockServer::new(anthropic_tool_use_scenario());
@@ -1934,15 +1822,11 @@ fn anthropic_tool_call_keeps_block_start_identity() {
     );
 }
 
-/// BUG-2026-09-13-27：user 消息的所有内容块都被转换逻辑忽略
-/// （空 Text 被过滤、`_ => {}` 丢弃其他变体）时，旧实现兜底产出
-/// `{"type":"text","text":""}`，Anthropic 及严格端点会以 400 拒绝且不可重试。
 #[test]
 fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
     let mock = MockServer::new(anthropic_sse_scenario());
     let provider = make_anthropic_provider(&mock);
 
-    // 该 user 消息零可转换块：空 text + 无角色承载能力的 ResponseOutputItem。
     let messages = vec![
         Message {
             msg_id: None,
@@ -1978,7 +1862,7 @@ fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
             );
         }
     }
-    // 全忽略的 user 消息应被丢弃，而不是产出空 text 兜底块。
+
     let user_texts: Vec<&str> = msgs
         .iter()
         .filter(|m| m["role"] == "user")
@@ -1993,8 +1877,6 @@ fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_text() {
     );
 }
 
-/// 反例保护：user 消息里只要还有块能产出 wire 内容（这里是图片占位符），
-/// 该消息必须保留（不能被整条丢弃）。
 #[test]
 fn anthropic_user_message_with_image_placeholder_is_kept() {
     let mock = MockServer::new(anthropic_sse_scenario());
@@ -2038,15 +1920,6 @@ fn anthropic_user_message_with_image_placeholder_is_kept() {
     );
 }
 
-// ── BUG-2026-09-13-20/BUG-2026-09-16-03 的 sync 面随 `chat_sync` 一并退役
-// （v3.0 起压缩/标题旁路已拆,handoff 承担交接;streaming 面的空输入保护
-// 由 responses_empty_input_is_noop_success 继续把守）。
-
-// stateful/deepseek-web（CDP 增量代理）已按 2026-10-06 拍板随 mutil-ai 迁移
-// 整体退役；responses 路径的 stateful 残留随预设删除一并清理。
-
-/// responses 空输入保护（BUG-2026-09-16-03）：`input: []` 会被上游判 400 且
-/// 不可重试 → 整个回合 Fatal。必须本地零请求收口。
 #[test]
 fn responses_empty_input_is_noop_success() {
     let mock = MockServer::new(vec![SseChunk::text("must not be requested")]);
@@ -2081,14 +1954,10 @@ fn responses_empty_input_is_noop_success() {
     assert!(done.content.is_empty(), "短路 Done 不应携带内容");
 }
 
-// ── Gemini generateContent tests ─────────────────────────────────────
-
 fn make_gemini_provider(mock: &MockServer) -> ProviderConfig {
     ProviderConfig::gemini(&mock.base_url(), "sk-test-key", "gemini-3-flash", None)
 }
 
-/// 一个 thought 帧 + 文本/函数调用帧 + 终帧（`finishReason: STOP`）。
-/// Gemini 流没有 `[DONE]` 哨兵：body 结束即触发 mapper 的 `finish()`。
 fn gemini_sse_scenario() -> Vec<SseChunk> {
     vec![
         SseChunk::Data(json!({
@@ -2112,8 +1981,6 @@ fn gemini_sse_scenario() -> Vec<SseChunk> {
     ]
 }
 
-/// 模型进路径、API key 走 query、流式加 `alt=sse`——三条 wire 事实与
-/// chat/messages 端点完全不同，必须在真实请求上钉住。
 #[test]
 fn gemini_stream_uses_model_path_key_query_and_alt_sse() {
     let mock = MockServer::new(gemini_sse_scenario());
@@ -2148,8 +2015,6 @@ fn gemini_stream_projects_thought_text_tool_call_and_usage() {
         "thought parts become reasoning deltas"
     );
 
-    // Gemini 不给 function-call id：gate 必须合成一个非空 id，且进度事件与
-    // Done 载荷共用同一个值（runtime 的 timeline block 以 `tool:<id>` 为键）。
     let progress_id = events
         .iter()
         .find_map(|ev| match ev {
@@ -2189,7 +2054,7 @@ fn gemini_stream_projects_thought_text_tool_call_and_usage() {
         .expect("usage emitted");
     assert_eq!(usage.prompt_tokens, 10);
     assert_eq!(usage.completion_tokens, 3);
-    // promptTokenCount 是含缓存的输入总量：命中取 cached，余量为 miss。
+
     assert_eq!(usage.prompt_cache_hit_tokens, 4);
     assert_eq!(usage.prompt_cache_miss_tokens, 6);
     assert_eq!(usage.reasoning_tokens, 2);
@@ -2242,7 +2107,7 @@ fn gemini_body_carries_system_instruction_and_thinking_level() {
         Some("exec"),
         "tools become functionDeclarations: {body}"
     );
-    // chat 侧旋钮在这条 wire 上必须一个都不出现。
+
     assert!(body.get("stream").is_none(), "no stream field: {body}");
     assert!(
         body.get("stream_options").is_none(),
@@ -2251,15 +2116,6 @@ fn gemini_body_carries_system_instruction_and_thinking_level() {
     assert!(body.get("do_sample").is_none(), "no do_sample: {body}");
 }
 
-/// plan 直连路由的 **HTTP 级**契约（M1 收口）：请求体必须 `stream:true` + `store:false`，
-/// 被禁字段一个都不能出现。（原 `siwc_plan_sync_runs_over_the_streaming_route`
-/// 守的「sync 入口改走流式」行为已随 P0-1 的 `chat_sync` 退役一并消灭；
-/// 本用例改为直接守生产 plan 流式面。）
-///
-/// 为什么值得单独立一条：`store:false` + `stream:true` 是该路由的硬要求
-/// （文档 preview-limitations），漏了它上游只回一个
-/// `subscription_sharing_route_not_supported`/`unsupported_capability`，
-/// 而那种错误在本地看起来像「上游抽风」——最难查的一类。
 #[test]
 fn siwc_plan_stream_route_carries_the_http_contract() {
     let mock = MockServer::new(responses_sse_scenario());
@@ -2278,7 +2134,7 @@ fn siwc_plan_stream_route_carries_the_http_contract() {
         request.get("max_output_tokens").is_none(),
         "plan 路由禁用 max_output_tokens: {request}"
     );
-    // 不在禁用清单里、且是缓存亲和键：必须出现在 HTTP 请求体里。
+
     assert_eq!(
         request["prompt_cache_key"],
         json!("sess-cache-1"),
@@ -2305,19 +2161,6 @@ fn siwc_plan_stream_route_carries_the_http_contract() {
     }
 }
 
-/// P0-1 架构不变量探针（宪法 #18）：双会话并发流。主会话连挂起 5 秒的慢流，
-/// 子代理连立即发完的快流，两者各占一个 Tokio 任务并发驱动。
-///
-/// 【反证实测记录】MUST.md 预测旧实现（`FALLBACK_RT` current_thread
-/// `block_on` + `spawn_blocking` 三明治）会"流 B 在调度锁门口被卡死 5 秒"，
-/// 反证测试在旧代码上**实为绿**（快流 2.3535ms）：tokio 1.54
-/// `current_thread::block_on`（scheduler/current_thread/mod.rs:201-240）在
-/// `take_core` 失败时由调用线程的 blocking parker 直驱自己的 future 并经
-/// 共享 reactor 收 I/O——并发 block_on 受支持，"单线程大锁死等"不成立。
-/// 手术照常执行（硬性判据 + spawn_blocking 线程/全局单例 runtime/单线程
-/// core CPU 串行仍是真实缺陷），本探针转而为新架构守不变量：
-/// - 快流必须在 50ms 内独立完成（不被慢流拖住）；
-/// - 取消令牌在慢流上照常生效。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_sessions_stream_in_parallel() {
     let hang = MockServer::new(vec![
@@ -2335,7 +2178,6 @@ async fn concurrent_sessions_stream_in_parallel() {
     let fast_provider = Arc::new(make_provider(&fast));
     let cancel = Arc::new(AtomicBool::new(false));
 
-    // 流 A（主会话）：连挂 5 秒的慢流。
     let a = {
         let provider = hang_provider.clone();
         let cancel = cancel.clone();
@@ -2355,8 +2197,7 @@ async fn concurrent_sessions_stream_in_parallel() {
             (r, events)
         })
     };
-    // 等 A 的 HTTP 请求真正落进 mock 再发 B：钉死「主会话先连上慢流」的
-    // 时序叙事，B 的独立完成才构成有效证明。
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while hang.request_count.load(Ordering::SeqCst) == 0 {
         assert!(
@@ -2366,7 +2207,6 @@ async fn concurrent_sessions_stream_in_parallel() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 
-    // 流 B（子代理）：立即发完的快流，从启动到完成全程计时。
     let b = tokio::spawn(async move {
         let start = std::time::Instant::now();
         let mut events = Vec::new();
@@ -2399,7 +2239,6 @@ async fn concurrent_sessions_stream_in_parallel() {
          session streams must stay independent on the host runtime"
     );
 
-    // 收尾：掐掉慢流，测试不陪它挂满 5 秒。
     cancel.store(true, Ordering::Release);
     let (a_result, _a_events) = a.await.expect("slow stream task");
     assert!(

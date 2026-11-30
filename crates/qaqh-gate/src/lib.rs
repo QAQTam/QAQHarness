@@ -1,13 +1,3 @@
-//! qaqh-gate: LLM API gateway — HTTP streaming + message format conversion.
-//!
-//! Supports OpenAI Chat Completions, Responses API, and Anthropic Messages protocols.
-//!
-//! # Note: string slices
-//!
-//! All string slices in this crate use indices from `find()` on ASCII
-//! patterns (`<`, `>`, `\n`, `"data: "`, etc.), always on valid UTF-8
-//! boundaries.  The clippy `string_slice` lint is allowed at the crate
-//! level (see Cargo.toml).
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 mod cache_diag;
@@ -34,13 +24,6 @@ use qaqh_types::{Message, ToolDef};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// Stream Responses with an explicitly authorized, immutable native tool plan.
-/// Namespace descriptions must be provided for every namespace in the plan.
-/// Native declarations are supported only on the Responses wire; Chat,
-/// Anthropic Messages and Gemini still reject them (`unsupported_tool_representation`).
-///
-/// feature `native-tool-plan` 关闭时（默认）本入口不编译：生产路径走
-/// [`chat_stream`]，它不下发原生工具声明。
 #[cfg(feature = "native-tool-plan")]
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_stream_responses_with_plan(
@@ -72,16 +55,8 @@ pub async fn chat_stream_responses_with_plan(
     .await
 }
 
-/// Send a chat completion request with SSE streaming.
-///
-/// 原生 `async fn`（P0-1）：直接在调用方的 Tokio Runtime 上驱动 HTTP/SSE，
-/// gate 不再持有任何 crate 级 runtime。`cancel` is an optional shared abort
-/// flag. When set to `true`, the streaming read loop will return
-/// `Err("cancelled by user")` within one 50ms polling interval, aborting the
-/// HTTP response promptly instead of waiting for the server to finish.
-/// 回调契约要求 `Send`：宿主多线程 runtime 的任务可在 worker 间迁移。
 #[allow(clippy::string_slice)]
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_stream(
     provider: &ProviderConfig,
     messages: Vec<Message>,

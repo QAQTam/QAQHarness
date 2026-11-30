@@ -1,10 +1,3 @@
-//! P2-1b 反证：`GitxHost` 随工具实例构造，同一进程两套宿主互不串台。
-//! 旧全局槽实现下第二次 `install_host` 被 `OnceLock` 静默忽略、且工具读取
-//! 的是唯一进程级槽——宿主 B 的 worktree 只会建进宿主 A 的仓库、B 也收不到
-//! 任何调用记录，本文件必红。
-//!
-//! v4.9 P4-4：v1 `register`/`TypedTool::run` 已处决——隔离判据改经
-//! `v2_tools(host)`（宿主按装配参数化，结构性隔离）+ 擦除层 `run` 驱动。
 
 #![allow(clippy::unwrap_used)]
 
@@ -89,7 +82,6 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
     let dyn_a: Arc<dyn GitxHost> = host_a.clone();
     let dyn_b: Arc<dyn GitxHost> = host_b.clone();
 
-    // 两套 v2 注册表各自装配——同一词表，宿主随装配期注入（结构性隔离）。
     let tools_a = qaqh_gitx::v2::v2_tools(Arc::clone(&dyn_a));
     let tools_b = qaqh_gitx::v2::v2_tools(Arc::clone(&dyn_b));
     let names = |tools: &[qaqh_tool_core::v2::ErasedAsyncTool]| {
@@ -125,8 +117,7 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
                 .build()
                 .expect("thread runtime");
             rt.block_on(async move {
-                // 判据 1：list 走自己宿主（fresh 仓库无 managed 条目 → 空表
-                // 且调用记录落在自己的宿主上——旧全局槽下 B 的调用会打到 A）。
+
                 let list = tools
                     .iter()
                     .find(|tool| tool.spec().name.as_str() == "worktree_list")
@@ -142,7 +133,7 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
                         summary,
                         ..
                     } => {
-                        // fresh 仓库无 managed 条目：summary 不得声称有 worktree。
+
                         assert!(
                             !summary.contains("attached"),
                             "fresh repo must list empty: {summary}"
@@ -150,7 +141,7 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
                     }
                     other => panic!("worktree_list must produce Listed op, got {other:?}"),
                 }
-                // 数据面判据 2：create 的 worktree 落在自己宿主的仓库下。
+
                 let create = tools
                     .iter()
                     .find(|tool| tool.spec().name.as_str() == "worktree_create")
@@ -174,7 +165,7 @@ fn two_gitx_hosts_route_per_instance_under_concurrency() {
                             matches!(
                                 op,
                                 qaqh_tool_core::v2::artifact::WorktreeOpKind::Created
-                                    
+
                             ),
                             "create must report a creation op, got {op:?}"
                         );

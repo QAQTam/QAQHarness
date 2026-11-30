@@ -1,4 +1,3 @@
-//! 六大跨代不变量守卫（`ADR-0042` r6：`yamux` + `local_ipc` + `iroh` 三后端矩阵）。
 
 mod disconnect;
 mod identity;
@@ -7,7 +6,6 @@ mod multi_device;
 mod render_budget;
 mod subscribe_replay;
 
-/// 为每条守卫同时实例化内存双工、OS 本地 IPC 与本机 QUIC 回环三套后端。
 macro_rules! guard_for {
     ($yamux_test:ident, $local_test:ident, $iroh_test:ident => $body:path) => {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

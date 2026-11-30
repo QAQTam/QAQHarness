@@ -9,7 +9,7 @@
 //!    不许"尽量解一下"；
 //! 3. **发现文件**：`DaemonEndpoint` 往返 + 过期守护进程必须被拒。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::fmt::Debug;
 
@@ -77,15 +77,12 @@ fn protocol_constants_are_machine_generated_and_stable() {
         RINGING_V3_ALPN, b"qaqh-ringing/3",
         "ALPN 改动即协议身份改动，必须 review 可见"
     );
-    // 帧上限与 ALPN 一起构成"连接身份"，两者都要在 review 里可见；
-    // 这里用 `as u64` 让常量比较带上运行时类型，避免 clippy::assertions_on_constants。
+
     assert!(
         MAX_FRAME_BYTES as u64 >= 1024 * 1024,
         "帧上限不得小于 1 MiB"
     );
 }
-
-// ── 1. 全量 DTO round-trip ──
 
 #[test]
 fn core_vocab_primitives_round_trip() {
@@ -292,7 +289,7 @@ fn option_and_vec_positions_never_drift() {
                 name: "sub".into(),
                 task_text: "go".into(),
             }],
-            // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+
             view: None,
             failure: None,
         }],
@@ -369,7 +366,7 @@ fn option_and_vec_positions_never_drift() {
         handoff_from: Some(session_id()),
         created_at_ms: 2,
     };
-    // 三种形状交替往返多次：位置错位会在某一次对上崩塌。
+
     for _ in 0..3 {
         round_trip(none_variant.clone());
         frame_round_trip(some_variant.clone());
@@ -970,7 +967,7 @@ fn stream_frames_and_events_round_trip() {
                 exec_session_id: None,
                 interaction_id: None,
                 effects: vec![],
-                // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+
                 view: None,
                 failure: None,
             },
@@ -1119,7 +1116,7 @@ fn stream_frames_and_events_round_trip() {
         });
         assert_eq!(event.session_id(), &session_id());
     }
-    // 分级由事件语义决定，不由发送方自选。
+
     assert_eq!(
         SessionEvent::AnswerDelta {
             session_id: session_id(),
@@ -1163,11 +1160,9 @@ fn control_envelopes_round_trip_and_carry_the_idempotency_key() {
     assert_eq!(reply.command_id, call.command_id, "回执必须带同一个幂等键");
 }
 
-// ── 2. Fail-Closed ──
-
 #[test]
 fn stale_timeline_epoch_and_version_mismatch_fail_closed() {
-    // 陈旧代际：服务端**必须**用 StaleCursor 拒绝，客户端据此重取快照。
+
     let stale = ControlReply {
         command_id: "c".into(),
         response: ControlResponse::Error(RpcError {
@@ -1180,7 +1175,6 @@ fn stale_timeline_epoch_and_version_mismatch_fail_closed() {
     let back: ControlReply = postcard::from_bytes(&bytes).expect("decode");
     assert_eq!(back, stale);
 
-    // 版本失配：rev 不同 → RevMismatch；rev 相同但指纹不同 → FingerprintMismatch。
     let mut hello = ClientHello::new(
         "client-1",
         ClientKind::Desktop,
@@ -1219,7 +1213,7 @@ fn stale_timeline_epoch_and_version_mismatch_fail_closed() {
 
 #[test]
 fn oversize_frame_is_rejected_before_allocation() {
-    // 声明长度超限：连一次大分配都换不到。
+
     let mut prefix = [0u8; 4];
     prefix.copy_from_slice(&((MAX_FRAME_BYTES as u32) + 1).to_le_bytes());
     assert_eq!(
@@ -1229,8 +1223,6 @@ fn oversize_frame_is_rejected_before_allocation() {
         })
     );
 }
-
-// ── 3. daemon.endpoint ──
 
 fn endpoint() -> DaemonEndpoint {
     DaemonEndpoint {
@@ -1260,7 +1252,6 @@ fn daemon_endpoint_round_trips_and_rejects_stale_daemons() {
     assert_eq!(DaemonEndpoint::decode(&bytes).expect("decode"), endpoint);
     endpoint.validate("dev").expect("同版同渠道可连");
 
-    // 尾随字节 = 可疑文件（不是"忽略多余的"，而是当场失败）。
     let mut padded = bytes.clone();
     padded.push(0);
     assert!(DaemonEndpoint::decode(&padded).is_err());
@@ -1289,7 +1280,6 @@ fn daemon_endpoint_round_trips_and_rejects_stale_daemons() {
         })
     );
 
-    // 既无本地 IPC 也无远端 iroh：必须拒绝。
     let empty_transport = DaemonEndpoint {
         local_ipc: None,
         iroh: None,
@@ -1300,7 +1290,6 @@ fn daemon_endpoint_round_trips_and_rejects_stale_daemons() {
         Err(EndpointReject::NoTransport)
     );
 
-    // 远端载体与双栈并存同样往返（v4.8 本地与 iroh 同盘）。
     let remote = DaemonEndpoint {
         local_ipc: Some("/run/qaqh/daemon.sock".into()),
         iroh: Some(IrohEndpointInfo {
@@ -1335,15 +1324,13 @@ fn daemon_endpoint_file_round_trips_and_validates() {
         read_daemon_endpoint(dir.path(), "stable"),
         Err(EndpointReject::ChannelRejected { .. })
     ));
-    // 空目录 → Unreadable（不是"没读到就当没有"）。
+
     let empty = tempfile::tempdir().expect("tempdir");
     assert!(matches!(
         read_daemon_endpoint(empty.path(), "dev"),
         Err(EndpointReject::Unreadable(_))
     ));
 }
-
-// ── P5-0：`ToolArtifactView` / `ToolFailureView` 冻结反证（v4.10 spec §4）──
 
 /// 覆盖全部 17 个 `ToolArtifactView` 变体的样例（逐字段真实值，禁止占位）。
 fn all_artifact_view_variants() -> Vec<ToolArtifactView> {

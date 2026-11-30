@@ -1,17 +1,3 @@
-//! ProjFS 承载的 pending-overlay —— M2 RedirectPlane 核心(ADR-0003 裁决)。
-//!
-//! 语义(与 spec §4.2/§4.3 冻结契约对齐):
-//! - [`View::start`]:把 `store`(只读基底,如工作区快照)投影进 `root`(虚拟视图),
-//!   沙箱进程在视图内看到合并视图;
-//! - 视图内新建/改写/删除 = upper 语义:新建落为根目录真实文件,改写经内核水合
-//!   copy-up 就地落盘(store 永不被穿透),删除由内核维护 tombstone;
-//! - [`View::diff`]:turn 边界取变更清单(经 `PrjGetOnDiskFileState`,不触发水合);
-//! - [`View::merge`]:把变更落回 store;[`View::discard`]:毫秒级丢弃
-//!   (改写文件经 `PrjDeleteFile` 还原为占位,重新投影即回原始内容)。
-//!
-//! 工程事实(ADR-0003,全部实证):根准备两步(Mark + Start);枚举必须按
-//! searchExpression 过滤;windows-rs 对 projectedfslib.dll 是硬导入且绑定不全,
-//! 故全部函数走 LoadLibrary + GetProcAddress,类型复用 crate 纯定义。
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -40,14 +26,10 @@ const E_FILE_NOT_FOUND: HRESULT = HRESULT(0x8007_0002_u32 as i32);
 const E_INSUFFICIENT_BUFFER: HRESULT = HRESULT(0x8007_007A_u32 as i32);
 const E_INVALID_ARG: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 
-/// PrjGetOnDiskFileState 位:脏/满 = 有本地改动(相对占位状态)
 const STATE_DIRTY_PLACEHOLDER: i32 = 4;
 const STATE_FULL: i32 = 8;
 
-/// PrjDeleteFile 允许一切状态被删(脏数据/脏元数据/tombstone/只读)
 const UPDATE_ALLOW_ALL: PRJ_UPDATE_TYPES = PRJ_UPDATE_TYPES(1 | 2 | 4 | 32);
-
-// ---------------------------------------------------------------- FFI(动态加载)
 
 type PrjStartVirtualizingFn = unsafe extern "system" fn(
     virtualizationrootpath: PCWSTR,
@@ -109,14 +91,13 @@ struct Prj {
     _lib: windows::Win32::Foundation::HMODULE,
 }
 
-// HMODULE 只是句柄;全部函数指针为无状态 extern fn → 跨线程安全
 unsafe impl Send for Prj {}
 unsafe impl Sync for Prj {}
 
 static PRJ: OnceLock<Option<Prj>> = OnceLock::new();
 
 impl Prj {
-    /// DLL 缺失(Client-ProjFS 未启用)→ None;进程内缓存一次加载结果。
+
     fn get() -> Option<&'static Prj> {
         PRJ.get_or_init(|| unsafe { Self::load() }).as_ref()
     }
@@ -141,7 +122,7 @@ impl Prj {
                 fill_dir_entry: need!("PrjFillDirEntryBuffer", PrjFillDirEntryBufferFn),
                 write_placeholder: need!("PrjWritePlaceholderInfo", PrjWritePlaceholderInfoFn),
                 write_file_data: need!("PrjWriteFileData", PrjWriteFileDataFn),
-                // windows 0.58 绑定缺此函数;且 PrjMarkDirectoryAsRoot 在本 DLL 无导出
+
                 mark_dir_as_placeholder: need!(
                     "PrjMarkDirectoryAsPlaceholder",
                     PrjMarkDirectoryAsPlaceholderFn
@@ -156,12 +137,9 @@ impl Prj {
     }
 }
 
-/// ProjFS 承载层可用性(诊断上报;DLL 缺失 = 可选功能未启用)。
 pub fn available() -> bool {
     Prj::get().is_some()
 }
-
-// ---------------------------------------------------------------- Provider
 
 #[derive(Clone)]
 struct Entry {
@@ -176,21 +154,17 @@ struct Session {
     cursor: usize,
 }
 
-/// 视图通知(观察流,v1 只记录不 veto——强制力在平面一,视图层不做第二套
-/// 裁决;治理层按需消费)。通知映射:pre-delete/pre-rename/renamed/
-/// overwritten/new-file;写关闭事件(PRJ_NOTIFY_FILE_HANDLE_CLOSED_*)频率
-/// 过高,内容变化由 turn 边界 diff 承担。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notification {
-    /// 文件将被删除(DACL 放行后才触发)
+
     PreDelete { path: String },
-    /// 文件将被改名(pre-rename;dest = 新名)
+
     PreRename { path: String, dest: String },
-    /// 改名完成(path = 旧名,dest = 新名)
+
     Renamed { path: String, dest: String },
-    /// 既有文件被覆盖写(截断/超写)
+
     Overwritten { path: String },
-    /// 视图内新建文件
+
     NewFile { path: String },
 }
 
@@ -202,8 +176,7 @@ struct Provider {
 }
 
 impl Provider {
-    /// 枚举快照:store 下 rel_dir 的直接子项,按 PrjFileNameCompare 序
-    /// (ProjFS 要求填充顺序与该比较器一致)。
+
     fn snapshot(&self, rel_dir: &str) -> Vec<Entry> {
         let dir = self.store.join(rel_dir);
         let mut entries: Vec<(Entry, Vec<u16>)> = Vec::new();
@@ -241,7 +214,6 @@ fn provider_of(cbdata: &PRJ_CALLBACK_DATA) -> &'static Provider {
     unsafe { &*(cbdata.InstanceContext as *const Provider) }
 }
 
-/// 回调路径 → 相对路径("\sub\f" → "sub\f";"\" → "")
 fn rel_of(p: PCWSTR) -> String {
     unsafe {
         let mut end = 0usize;
@@ -326,8 +298,7 @@ unsafe extern "system" fn cb_get_enum(
         }
         while session.cursor < session.entries.len() {
             let e = &session.entries[session.cursor];
-            // 必须按 searchExpression 过滤(字面名查询若全量返回,调用方会把
-            // 整个目录当匹配集;ADR-0003 工程事实 4)
+
             let name_w: Vec<u16> = e.name.encode_utf16().chain([0]).collect();
             if (p.prj.file_name_match)(PCWSTR(name_w.as_ptr()), search_expression) == 0 {
                 session.cursor += 1;
@@ -345,7 +316,7 @@ unsafe extern "system" fn cb_get_enum(
             };
             let hr = (p.prj.fill_dir_entry)(PCWSTR(name_w.as_ptr()), &info as *const _, buffer);
             if hr == E_INSUFFICIENT_BUFFER {
-                return S_OK; // 缓冲满:游标停在当前条目,ProjFS 排空后再次回调
+                return S_OK;
             }
             if hr.0 < 0 {
                 return hr;
@@ -375,8 +346,7 @@ unsafe extern "system" fn cb_get_placeholder(cbdata: *const PRJ_CALLBACK_DATA) -
             ChangeTime: 0,
             FileAttributes: 0,
         };
-        // ContentID = provider 定义的文件身份(size+mtime);ProjFS 据此判定
-        // 占位内容是否需要重新投影
+
         info.VersionInfo.ProviderID[0..4].copy_from_slice(b"sbx!");
         info.VersionInfo.ContentID[0..8].copy_from_slice(&md.len().to_be_bytes());
         info.VersionInfo.ContentID[8..16].copy_from_slice(&mtime.to_be_bytes());
@@ -439,7 +409,7 @@ unsafe extern "system" fn cb_notification(
             return S_OK;
         };
         let path = rel_of(fp);
-        // destination_filename 按通知种类可空,只在需要时解引用
+
         let dest = || {
             if destination_filename.0.is_null() {
                 String::new()
@@ -458,21 +428,18 @@ unsafe extern "system" fn cb_notification(
         if let Some(n) = n {
             p.notifications.lock().unwrap().push(n);
         }
-        // v1 恒放行;pre-delete/pre-rename 的策略 veto 是治理接线事项(M3)
+
         S_OK
     }
 }
 
-// ---------------------------------------------------------------- View
-
-/// ProjFS 视图错误。
 #[derive(Debug)]
 pub enum ProjFsError {
-    /// Client-ProjFS 可选功能未启用(ProjectedFSLib.dll 缺失)
+
     NotAvailable,
-    /// 调用失败(hr = HRESULT 形态)
+
     Hr { hr: i32, context: String },
-    /// 本地 IO 错误
+
     Io(std::io::Error),
 }
 
@@ -497,39 +464,33 @@ impl From<std::io::Error> for ProjFsError {
     }
 }
 
-/// 视图相对路径上的一条变更。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Change {
-    /// 视图新建(store 无此文件)
+
     New(String),
-    /// 视图改写(store 同名文件内容不同)
+
     Modified(String),
-    /// 视图删除(store 有此文件)
+
     Deleted(String),
 }
 
-/// merge/discard 的结果报告。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Report {
     pub applied: usize,
     pub deleted: usize,
-    /// 因未确认而跳过的 Deleted 项数(merge_with 独有;保守跳过,不报错)
+
     pub skipped_deletions: usize,
 }
 
-/// merge 的删除策略(ADR-0004:文件级 DACL 不可靠拦截 DELETE,
-/// 真实删除的唯一闸门在 merge)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MergePolicy {
-    /// 默认:Deleted 项跳过真实删除(视图还原为占位),计数上报——
-    /// "删除需要显式确认"的保守语义
+
     #[default]
     ConfirmDeletions,
-    /// 调用方已确认:Deleted 项执行真实删除
+
     AllowDeletions,
 }
 
-/// 一个ProjFS 虚拟视图实例(root = 合并视图,store = 只读基底)。
 pub struct View {
     prj: &'static Prj,
     ctx: PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT,
@@ -541,7 +502,7 @@ pub struct View {
 unsafe impl Send for View {}
 
 impl View {
-    /// 启动视图:root 必须为空目录(不存在则创建;非空报错——ProjFS 要求)。
+
     pub fn start(store: &Path, root: &Path) -> Result<View, ProjFsError> {
         let Some(prj) = Prj::get() else {
             return Err(ProjFsError::NotAvailable);
@@ -572,8 +533,7 @@ impl View {
                 CancelCommandCallback: None,
             };
             let root_w: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
-            // 通知映射:NotificationRoot = 相对根的路径,**空串 = 整个根**
-            // ("\\" 是非法形态,StartVirtualizing 报 E_INVALIDARG——实测)
+
             let notif_root: Vec<u16> = vec![0];
             let mut mappings = [PRJ_NOTIFICATION_MAPPING {
                 NotificationBitMask: PRJ_NOTIFY_TYPES(
@@ -590,7 +550,7 @@ impl View {
                 NotificationMappingsCount: 1,
                 ..Default::default()
             };
-            // 两步流程:先打 reparse 占位标记(漏一步报 0x80071126),再启动
+
             let instance_id = GUID::from_u128(
                 (std::process::id() as u128) << 96
                     | (SystemTime::now()
@@ -648,19 +608,14 @@ impl View {
         &self.store
     }
 
-    /// 视图相对路径 → 视图内绝对路径
     fn view_path(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
     }
 
-    /// 相对路径 → 完整路径形态(状态 API 实测只认完整路径)
     fn full(&self, rel: &str) -> String {
         self.view_path(rel).to_string_lossy().into_owned()
     }
 
-    /// PrjDeleteFile 路径形态(实证):完整路径报 ERROR_INVALID_NAME(0x7B),
-    /// 只认**纯相对路径**(不带根反斜杠)——与 GetOnDiskFileState(只认完整
-    /// 路径)相反,ProjFS 路径形态约定按 API 各自适配。
     fn delete_view_file(&self, rel: &str) -> Result<(), i32> {
         let plain = wide(rel);
         let hr = unsafe {
@@ -681,7 +636,6 @@ impl View {
         if hr.0 < 0 { None } else { Some(state) }
     }
 
-    /// 递归收集 `base`(视图或 store)下的相对文件路径。
     fn walk_files(dir: &Path, rel_prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
         for e in std::fs::read_dir(dir)? {
             let e = e?;
@@ -700,15 +654,11 @@ impl View {
         Ok(())
     }
 
-    /// 触发视图全树枚举,把 store 目录物化为占位目录。只枚举不读内容,
-    /// 不触发文件水合——视图侧挂 ACE 前要求对象已存在(占位或实体)。
     pub fn materialize_tree(&self) -> std::io::Result<()> {
         let mut out = Vec::new();
         Self::walk_files(&self.root, "", &mut out)
     }
 
-    /// 视图文件与 store 同名文件内容是否不同(先比 size 再逐字节)。
-    /// diff 去噪:占位被元数据/DACL 操作弄脏但内容未变不算 Modified。
     fn contents_differ(view_file: &Path, store_file: &Path) -> bool {
         let (Ok(mv), Ok(ms)) = (std::fs::metadata(view_file), std::fs::metadata(store_file)) else {
             return true;
@@ -718,35 +668,22 @@ impl View {
         }
         match (std::fs::read(view_file), std::fs::read(store_file)) {
             (Ok(a), Ok(b)) => a != b,
-            // 读失败保守视为不同(turn 边界宁多报不漏报)
+
             _ => true,
         }
     }
 
-    /// store 侧路径是否为 reparse point(symlink/junction)。
-    /// merge 落盘会写穿 symlink 目标、删除语义也退化为"删链接"——一律
-    /// fail-closed(沙箱边界不得被 store 内预埋的链接越过)。
     fn store_is_reparse(&self, rel: &str) -> bool {
         std::fs::symlink_metadata(self.store.join(rel))
             .map(|md| md.file_attributes() & crate::acl::FILE_ATTRIBUTE_REPARSE_POINT != 0)
             .unwrap_or(false)
     }
 
-    /// turn 边界差异:视图相对 store 的变更清单。
-    ///
-    /// 判定(全部不触发水合;Modified 候选才读内容比对):
-    /// - 视图枚举 = 存活命名空间(含未投影的 store 文件,排除 tombstone);
-    /// - store 侧文件不在存活列表 = 视图内删除;
-    /// - 视图内磁盘状态为 FULL/脏占位 = 改写(store 有同名,且内容确有
-    ///   差异)/新建(无同名)。
     pub fn diff(&self) -> std::io::Result<Vec<Change>> {
         let mut changes = Vec::new();
         let mut live = Vec::new();
         Self::walk_files(&self.root, "", &mut live)?;
-        // 大小写折叠比对:ProjFS 枚举可能返回与 store 不同的形态(如 store
-        // "README.md" / 投影枚举 "readme.md"),NTFS 大小写不敏感——按原样
-        // 比对会把同一文件判成 Modified + Deleted 双变更(merge 时先 copy
-        // 后 PrjDeleteFile 又把刚落的实体当占位删掉,实证过的坑)
+
         let live_lower: std::collections::HashSet<String> =
             live.iter().map(|r| r.to_lowercase()).collect();
 
@@ -762,7 +699,7 @@ impl View {
             let state = self.on_disk_state(rel);
             let dirty = match state {
                 Some(s) => s.0 & (STATE_FULL | STATE_DIRTY_PLACEHOLDER) != 0,
-                None => true, // 磁盘实体却查无占位状态 = 原生 upper 文件
+                None => true,
             };
             if dirty && self.store.join(&rel).is_file() {
                 if Self::contents_differ(&self.view_path(&rel), &self.store.join(&rel)) {
@@ -776,21 +713,10 @@ impl View {
         Ok(changes)
     }
 
-    /// turn 边界合并:把视图变更落回 store,并把视图侧还原为占位
-    /// (后续访问按合并后的 store 重新投影)→ 合并后 diff 归零。
     pub fn merge(&self) -> std::io::Result<Report> {
         self.merge_with(MergePolicy::ConfirmDeletions)
     }
 
-    /// [`View::merge`] 的策略形态(ADR-0004)。
-    ///
-    /// 删除语义边界:文件级 DACL 无法可靠拦截 DELETE(父目录
-    /// FILE_DELETE_CHILD 路径不可控),因此真实删除的唯一闸门在 merge。
-    /// - [`MergePolicy::ConfirmDeletions`](默认):Deleted 项**不落盘**,跳过
-    ///   并计数(`report.skipped_deletions`);视图侧还原为占位(文件重新
-    ///   投影,内容与 store 一致)——删除不生效,但也不再悬在名单里;
-    /// - [`MergePolicy::AllowDeletions`]:Deleted 项执行真实删除(调用方已
-    ///   逐条确认)。
     pub fn merge_with(&self, policy: MergePolicy) -> std::io::Result<Report> {
         let mut report = Report::default();
         for change in self.diff()? {
@@ -806,7 +732,7 @@ impl View {
                         ));
                     }
                     if policy == MergePolicy::ConfirmDeletions {
-                        // 跳过真实删除;视图侧撤销 tombstone(文件重新投影)
+
                         report.skipped_deletions += 1;
                         if self.delete_view_file(&rel).is_ok() {
                             report.applied += 1;
@@ -817,7 +743,7 @@ impl View {
                     if dst.is_file() {
                         std::fs::remove_file(dst)?;
                     }
-                    // 撤销 tombstone;store 已无此文件,重新投影自然缺席
+
                     if self.delete_view_file(&rel).is_ok() {
                         report.deleted += 1;
                     }
@@ -837,7 +763,7 @@ impl View {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::copy(self.view_path(&rel), dst)?;
-            // 视图侧还原为占位(下次访问按新 store 重新投影)
+
             if self.delete_view_file(&rel).is_ok() {
                 report.applied += 1;
             }
@@ -845,9 +771,6 @@ impl View {
         Ok(report)
     }
 
-    /// turn 边界丢弃:毫秒级撤销全部视图变更。视图保持可用:
-    /// 新建文件被删除,改写文件还原为占位(下次访问按 store 重新投影),
-    /// 删除的 tombstone 被撤销(重新投影)。
     pub fn discard(&self) -> std::io::Result<Report> {
         let mut report = Report::default();
         for change in self.diff()? {
@@ -864,7 +787,7 @@ impl View {
         }
         Ok(report)
     }
-    /// 取走累计的视图通知(观察流;View 存活期间任意时刻可取,Drop 后无效)。
+
     pub fn take_notifications(&self) -> Vec<Notification> {
         let provider = unsafe { &*self._provider };
         std::mem::take(&mut *provider.notifications.lock().unwrap())
@@ -887,11 +810,10 @@ mod tests {
     #[test]
     fn filetime_roundtrip_shape() {
         let t = filetime_from(UNIX_EPOCH);
-        // FILETIME 纪元偏移:1970-01-01 = 116444736000000000(×100ns)
+
         assert_eq!(t, 11_644_473_600_000_000);
     }
 
-    /// 诊断:PrjGetOnDiskFileState 的路径形态(完整路径 / 根相对)
     #[test]
     fn diag_state_path_forms() {
         let Some(prj) = Prj::get() else {
@@ -944,7 +866,6 @@ mod tests {
         std::fs::write(root.join("doc.txt"), "modified").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
 
-        // 形态 A:完整路径;形态 B:根相对(带反斜杠);形态 C:根相对(不带)
         for (tag, path) in [
             ("full", root.join("doc.txt").to_string_lossy().into_owned()),
             ("rel-backslash", "\\doc.txt".to_string()),

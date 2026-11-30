@@ -15,14 +15,6 @@ mod schema_spot_check {
         guard.all_defs()
     }
 
-    /// SDK v2 全量形态验收：input schema 一律由 `Args` 类型生成（擦除期
-    /// `input_schema`）——必须是 object，且不得出现手写聚合 schema 残留的
-    /// oneOf/anyOf/allOf（类型生成路径从机制上不允许组合键）。
-    ///
-    /// 本 crate 装配面 20 工具；subagent 面（+18）无法在此以 dev-dep 注入
-    /// （workspace→subagent→workspace 循环 dev-dep 会使 lib 双编译、类型
-    /// 不统一），其形态验收在 qaqh-subagent 自身测试与 runtime 侧全量面
-    /// （prompt_and_tool_defs_char_budget）覆盖。
     #[test]
     fn all_defs_are_object_shaped_without_composition_keys() {
         let defs = defs();
@@ -53,12 +45,6 @@ mod schema_spot_check {
         }
     }
 
-    /// 全量类型数组守卫：任何工具 input schema 的 `type` 都不得是数组形态。
-    ///
-    /// 这是 `invalid type: string "3", expected u64` 那类故障的根因锁——
-    /// `"type": ["integer","null"]` 发到部分 provider 会被降级成 `string`，
-    /// 模型于是把数字/数组写成字符串，typed 反序列化硬失败。oneOf/anyOf
-    /// 守卫（上一个测试）盖不住这种形态，必须单独查 `type`。
     #[test]
     fn no_union_type_array_reaches_the_wire() {
         fn walk(value: &serde_json::Value, path: &str, hits: &mut Vec<String>) {
@@ -92,7 +78,6 @@ mod schema_spot_check {
         );
     }
 
-    /// deny_unknown_fields Args 的生成形态：additionalProperties=false。
     #[test]
     fn closed_args_generate_additional_properties_false() {
         let defs = defs();
@@ -106,8 +91,6 @@ mod schema_spot_check {
         }
     }
 
-    /// 关键工具的生成 schema 抽查：required 集合与字段描述由类型 + doc comment
-    /// 决定，防止字段改名/描述丢失悄悄破坏模型面。
     #[test]
     fn schema_descriptions_are_effective() {
         let defs = defs();
@@ -125,7 +108,6 @@ mod schema_spot_check {
                 .unwrap_or_default()
         };
 
-        // read：批量 requests 优先（v2 去 oneOf 后仍需在描述中点名）。
         let read_desc = by_name("read").function.description.as_str();
         assert!(
             read_desc.contains("requests"),
@@ -146,8 +128,6 @@ mod schema_spot_check {
             "read requests[].if_hash description must explain NOT_MODIFIED"
         );
 
-        // web_fetch：url 带 serde(default) → 生成 schema 不再 required
-        //（v2 已知行为），缺 url 由 run() 校验兜底（missing_url）。
         assert!(
             !required_of("web_fetch").contains(&"url".to_string()),
             "web_fetch.url is serde(default); required set comes from the type"
@@ -159,8 +139,6 @@ mod schema_spot_check {
             "web_fetch.url missing description"
         );
 
-        // edit：str_replace 三字段契约（file_path/old_string/new_string 必填，
-        // 与 Claude 标准签名一致），不得残留 legacy 字段或旧拼写。
         assert_eq!(
             required_of("edit"),
             vec![
@@ -184,9 +162,7 @@ mod schema_spot_check {
                 "edit schema still carries legacy field {legacy}"
             );
         }
-        // 上面是整串 substring 检查，`old_str` 是 `old_string` 的子串、`path` 是
-        // `file_path` 的子串，故别名能否泄漏只能按 key 集合精确判：属性必须恰好
-        // 是这四个 canonical 名（len 相等 + 逐个存在）。
+
         let edit_props = edit_params["properties"]
             .as_object()
             .expect("edit properties");
@@ -198,15 +174,12 @@ mod schema_spot_check {
             );
         }
 
-        // write：保留"定点改动用 edit"的选择指引。
         let write_desc = by_name("write").function.description.as_str();
         assert!(
             write_desc.contains("use edit for targeted changes"),
             "write missing edit guidance: {write_desc}"
         );
 
-        // Todo 文本范式（apply_patch 形态）：write 只收 `list` 纯文本块，
-        // 条目身份 = title（重复拒绝）；全量覆写语义在 parse 层强制。
         let tw = params("todo_write");
         assert!(
             tw["list"].is_object() && tw["list"]["type"] == "string",
@@ -218,7 +191,6 @@ mod schema_spot_check {
             "todo_update title/status missing: {tu}"
         );
 
-        // skills 收敛为单工具，聚合名/三件套/validate 全部退役。
         let _ = by_name("skill_list");
         assert!(
             defs.iter()
@@ -228,8 +200,6 @@ mod schema_spot_check {
     }
 }
 
-/// 能力档语义交叉验证（tool_capabilities 迁移表已随 v1 处决；能力声明
-/// 现单源在各工具 spec 上——守卫改读注册表投影本身）。
 #[cfg(test)]
 mod capability_semantics_cross_check {
     use qaqh_types::policy::ToolCategory;

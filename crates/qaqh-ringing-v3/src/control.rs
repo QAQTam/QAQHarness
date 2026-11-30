@@ -147,8 +147,6 @@ pub enum ControlResponse {
     Error(RpcError),
 }
 
-// ── System ──
-
 /// 系统域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SystemRequest {
@@ -199,10 +197,6 @@ pub enum SystemResponse {
         reason: Option<String>,
     },
 }
-
-// Session 域已拆分到独立模块 `session`，在根 crate 统一重导出。
-
-// ── Command ──
 
 /// 命令域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,8 +275,6 @@ pub enum CommandResponse {
     /// 交互已处置。
     InteractionAccepted,
 }
-
-// ── Shell ──
 
 /// Shell 域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,8 +361,6 @@ pub enum ShellResponse {
     Shells(Vec<ShellView>),
 }
 
-// ── Marketplace ──
-
 /// Marketplace 域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarketplaceRequest {
@@ -420,10 +410,6 @@ pub enum MarketplaceResponse {
     /// 安装/卸载受理。
     Ack,
 }
-
-// Config 与 Account 域已拆分到独立模块 `config` 与 `account`，在根 crate 统一重导出。
-
-// ── Pairing ──
 
 /// 配对域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,8 +470,6 @@ pub enum PairingResponse {
     /// 已吊销。
     Revoked,
 }
-
-// ── Gitx ──
 
 /// Gitx 域请求（`ADR-0041` worktree 面）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,8 +536,6 @@ pub enum GitxResponse {
     /// 工作树列表。
     Worktrees(Vec<WorktreeView>),
 }
-
-// ── Fs ──
 
 /// 文件系统域请求（**范围由所属会话授权决定，客户端无权指定越界路径**）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -638,8 +620,6 @@ pub enum FsResponse {
         bytes_written: u64,
     },
 }
-
-// ── ToolCatalog ──
 
 /// 工具目录域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

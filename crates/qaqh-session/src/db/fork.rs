@@ -1,12 +1,3 @@
-//! ADR-0014 切片G:真 fork——以父会话**已完成回合前缀**种子化子会话日志
-//! (v4.10 P5-1 自 `store.rs` 领域拆分;blocks/turns/tool_calls 属 timeline
-//! 与回合事实,故落在独立子模块)。
-//!
-//! 前缀 = seq 序直到首个在飞回合之前的全部回合。前缀内 turns/blocks/
-//! tool_calls 整体复制:主键重生成(turn_/block_/call_ + ULID),交叉引用与
-//! payload 内的 id 字段同步重写(payload 是唯一权威 timeline,列是查询冗余);
-//! content 引用随迁(缺失的历史引用跳过——与父视图同等解析效力)。在飞回合
-//! 不复制;会话级块(turn_id=NULL,如压缩摘要)不复制。
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +7,6 @@ use super::DbError;
 use super::timeline::{BlockRow, NewBlock};
 use qaqh_ringing_v3::BlockView;
 
-/// 返回种子化的回合数。
 pub fn fork_session_prefix(
     conn: &mut Connection,
     parent_session_id: &str,
@@ -24,7 +14,6 @@ pub fn fork_session_prefix(
 ) -> Result<usize, DbError> {
     let mut turn_map: HashMap<String, String> = HashMap::new();
 
-    // 1) turns 前缀读取(父链上首个活跃回合之前的全部终态回合)。
     let prefix: Vec<PrefixTurn> = {
         let mut stmt = conn.prepare(
             "SELECT turn_id, seq, input_id, terminal, started_at_ms, finished_at_ms
@@ -57,7 +46,6 @@ pub fn fork_session_prefix(
 
     let mut content_refs: HashSet<String> = HashSet::new();
 
-    // 2) turns:seq/终态/时间戳原样;phase 清空(终态回合无 phase)。
     for turn in &prefix {
         let Some(terminal) = turn.terminal.as_deref() else {
             continue;
@@ -97,7 +85,6 @@ pub fn fork_session_prefix(
         )?;
     }
 
-    // 3) tool_calls:call_id 重生成,其余列原样(exec/interaction 引用是历史事实)。
     let mut call_map: HashMap<String, String> = HashMap::new();
     {
         let mut stmt = conn.prepare(
@@ -192,7 +179,6 @@ pub fn fork_session_prefix(
         }
     }
 
-    // 4) blocks:payload 内 id 字段同步重写;ord 在子日志从 1 重排。
     let mut stmt = conn.prepare(
         "SELECT block_id, turn_id, ord, kind, text, call_id, payload_json, created_at_ms
          FROM blocks WHERE session_id = ?1 ORDER BY ord",
@@ -268,7 +254,6 @@ pub fn fork_session_prefix(
         )?;
     }
 
-    // 5) content 引用随迁:缺失的历史引用跳过(父视图同样解析不出)。
     for content_id in &content_refs {
         super::copy_session_content(conn, parent_session_id, child_session_id, content_id)?;
     }

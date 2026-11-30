@@ -1,7 +1,3 @@
-//! turns 领域直查(v4.10 P5-1 自 `store.rs` 领域拆分):回合开闭、phase 迁移
-//! 与强类型终态(`terminal`/`error_code`/`error_message`/`usage_blob`)。
-//!
-//! 终态一旦落库不可回退;`terminal IS NULL` 即活跃回合。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -10,7 +6,6 @@ use super::util::{now_ms, postcard_decode, postcard_encode};
 use qaqh_core_vocab::{TurnTerminal, UsageInfo};
 use rusqlite::types::Value as SqlValue;
 
-/// `TurnTerminal` → 业务列 `(terminal, error_code, error_message)`。
 fn terminal_columns(terminal: &TurnTerminal) -> (&'static str, Option<&str>, Option<&str>) {
     match terminal {
         TurnTerminal::Completed => ("completed", None, None),
@@ -20,7 +15,6 @@ fn terminal_columns(terminal: &TurnTerminal) -> (&'static str, Option<&str>, Opt
     }
 }
 
-/// 业务列 → `TurnTerminal`(终态行缺 error_code 按损坏处理,fail-closed)。
 fn terminal_from_columns(
     who: &str,
     terminal: &str,
@@ -69,7 +63,6 @@ pub fn start_turn(
     Ok(())
 }
 
-/// 当前活跃回合:工具落库时的回合归属来源(owner 决定业务顺序,数据库是事实)。
 pub fn active_turn_id(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT turn_id FROM turns WHERE session_id = ?1 AND terminal IS NULL
@@ -80,7 +73,6 @@ pub fn active_turn_id(conn: &Connection, session_id: &str) -> rusqlite::Result<O
     .optional()
 }
 
-/// 当前活跃回合的非终态 phase('running' | 'waiting_user' | 'cancelling')。
 pub fn active_turn_phase(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT phase FROM turns WHERE session_id = ?1 AND terminal IS NULL
@@ -91,7 +83,6 @@ pub fn active_turn_phase(conn: &Connection, session_id: &str) -> rusqlite::Resul
     .optional()
 }
 
-/// 回合非终态 phase 迁移(owner 定序);终态由 finish_turn 清空。
 pub fn set_turn_phase(conn: &mut Connection, turn_id: &str, phase: &str) -> rusqlite::Result<bool> {
     let changed = conn.execute(
         "UPDATE turns SET phase = ?2 WHERE turn_id = ?1 AND terminal IS NULL AND phase != ?2",
@@ -100,7 +91,6 @@ pub fn set_turn_phase(conn: &mut Connection, turn_id: &str, phase: &str) -> rusq
     Ok(changed > 0)
 }
 
-/// 回合终态强类型落库(ADR-0015:goal 记账与子代理终态判定的权威事实)。
 pub fn finish_turn(
     conn: &mut Connection,
     turn_id: &str,
@@ -127,8 +117,6 @@ pub fn finish_turn(
     Ok(())
 }
 
-/// ADR-0015:goal 记账读回合权威事实——终态 + 用量 + 回合墙钟时长(ms)。
-/// 回合不存在或未终态返回 `None`。
 pub fn turn_outcome_and_elapsed(
     conn: &Connection,
     session_id: &str,
@@ -165,7 +153,6 @@ pub fn turn_outcome_and_elapsed(
     Ok(Some((terminal, usage, elapsed)))
 }
 
-/// ADR-0015:回合内工具调用数(空回复审计的「无工具活动」判据)。
 pub fn turn_tool_count(conn: &Connection, turn_id: &str) -> Result<i64, DbError> {
     conn.query_row(
         "SELECT COUNT(*) FROM tool_calls WHERE turn_id = ?1",
@@ -175,9 +162,6 @@ pub fn turn_tool_count(conn: &Connection, turn_id: &str) -> Result<i64, DbError>
     .map_err(DbError::from)
 }
 
-/// 子代理终态判定:读子会话最新回合的终态权威(ADR-0018)。仍在跑/从未开回合
-/// → None(运行中,不是终态);有终态 → (turn_id, 终态)——turn_id 供答复文本
-/// 回读(listing / wait_agent 的 outcome 面)。
 pub fn last_turn_terminal(
     conn: &Connection,
     session_id: &str,

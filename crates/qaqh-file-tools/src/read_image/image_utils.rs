@@ -1,34 +1,29 @@
-//! Image utilities — MIME detection, base64 codec, and normalization
-//! (downscale + re-compress) for model-bound image payloads.
 
 use std::io::Cursor;
 
-/// Longest edge allowed before downscaling (mirrors opencode's policy).
 pub const MAX_DIMENSION: u32 = 2000;
-/// Base64 budget for a normalized payload.
+
 pub const MAX_BASE64_BYTES: usize = 5 * 1024 * 1024;
-/// Raw-byte equivalent of the base64 budget.
+
 const MAX_RAW_BYTES: usize = MAX_BASE64_BYTES / 4 * 3;
 
-/// Detect MIME type from raw image bytes by checking magic headers.
-/// Falls back to `"image/png"` when detection fails.
 pub fn detect_mime_from_bytes(bytes: &[u8]) -> &'static str {
     if bytes.len() < 4 {
         return "image/png";
     }
-    // JPEG: FF D8 FF
+
     if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
         return "image/jpeg";
     }
-    // PNG: 89 50 4E 47
+
     if bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
         return "image/png";
     }
-    // GIF: 47 49 46
+
     if bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 {
         return "image/gif";
     }
-    // WebP: 52 49 46 46 … 57 45 42 50 at offset 8
+
     if bytes.len() >= 12
         && bytes[0] == 0x52
         && bytes[1] == 0x49
@@ -45,24 +40,14 @@ pub fn detect_mime_from_bytes(bytes: &[u8]) -> &'static str {
     "image/png"
 }
 
-// ── Normalization (downscale + re-compress) ──────────────────────────
-
-/// A normalized image ready to be attached to a tool result.
 pub struct NormalizedImage {
     pub bytes: Vec<u8>,
-    /// Always `image/png` or `image/jpeg` after normalization.
+
     pub mime: &'static str,
     pub width: u32,
     pub height: u32,
 }
 
-/// Normalize raw image bytes for the model:
-/// - decode any supported format (PNG/JPEG/GIF/WebP/BMP/TIFF…)
-/// - downscale to fit [`MAX_DIMENSION`] on the longest edge
-/// - re-encode until the base64 payload fits [`MAX_BASE64_BYTES`]
-///
-/// Already-small PNG/JPEG inputs pass through untouched (no lossy re-encode).
-/// Animated GIFs collapse to their first frame. Errors on undecodable input.
 pub fn normalize_image(raw: &[u8]) -> Result<NormalizedImage, String> {
     let img = image::ImageReader::new(Cursor::new(raw))
         .with_guessed_format()
@@ -98,7 +83,6 @@ pub fn normalize_image(raw: &[u8]) -> Result<NormalizedImage, String> {
 
     let (width, height) = (img.width(), img.height());
 
-    // Try PNG first (lossless), then JPEG with descending quality.
     if let Some(png) = encode_png(&img) {
         return Ok(NormalizedImage {
             bytes: png,
@@ -124,7 +108,7 @@ pub fn normalize_image(raw: &[u8]) -> Result<NormalizedImage, String> {
 }
 
 fn within_budget(bytes: &[u8]) -> bool {
-    // base64 expands 3 raw bytes → 4 chars; compare in the raw domain.
+
     bytes.len().div_ceil(3) * 4 <= MAX_BASE64_BYTES
 }
 
@@ -147,26 +131,15 @@ fn encode_jpeg(img: &image::DynamicImage, quality: u8) -> Option<Vec<u8>> {
     within_budget(&bytes).then_some(bytes)
 }
 
-// ── Base64 ────────────────────────────────────────────────────────────
-//
-// v4.5 P2-2a（plan §三.4-1）：编解码本体移交 `base64` crate（0.23，与本仓
-// daemon/client 同版）；手写 RFC 4648 位循环物理删除。既有对模型输入的宽容
-// 契约保持不变：编码带 canonical padding；解码忽略空白、第一个 `=` 之后的
-// 内容整段丢弃（数据 URL 场景）、padded/无 padding 皆接受——但截断到只剩
-// `len % 4 == 1` 的非法残段现在 fail-closed 报错（旧实现静默吞尾，宪法 #3）。
-
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_PAD_INDIFFERENT},
 };
 
-/// Encode arbitrary bytes to a base64 string (RFC 4648 §4, padded).
 pub fn encode_base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-/// RFC 4648 base64 decode (padding-tolerant, ignores whitespace, ignores
-/// everything from the first `=` onwards).
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let head = input.split('=').next().unwrap_or(input);
     let compact: Vec<u8> = head
@@ -178,23 +151,21 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("invalid base64: {error}"))
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn make_test_png() -> Vec<u8> {
         vec![
-            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // signature
-            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR
-            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1×1
-            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, // IHDR CRC
-            0x00, 0x00, 0x00, 0x0E, 0x49, 0x44, 0x41, 0x54, // IDAT
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE,
+            0x00, 0x00, 0x00, 0x0E, 0x49, 0x44, 0x41, 0x54,
             0x78, 0x9C, 0x62, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x27, 0x34,
-            0x03, 0x7A, // IDAT data + CRC
-            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, // IEND
-            0xAE, 0x42, 0x60, 0x82, // IEND CRC
+            0x03, 0x7A,
+            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
+            0xAE, 0x42, 0x60, 0x82,
         ]
     }
 
@@ -251,7 +222,6 @@ mod tests {
         }
     }
 
-    /// A real, decodable 1×1 PNG generated by the image crate.
     fn real_png() -> Vec<u8> {
         let img = image::RgbImage::new(1, 1);
         let mut out = Cursor::new(Vec::new());
@@ -275,7 +245,7 @@ mod tests {
 
     #[test]
     fn oversized_image_is_downscaled() {
-        // 3000×10 gradient PNG → longest edge must clamp to MAX_DIMENSION.
+
         let buffer =
             image::RgbImage::from_fn(3000, 10, |x, _y| image::Rgb([(x % 256) as u8, 64, 128]));
         let mut png = Cursor::new(Vec::new());

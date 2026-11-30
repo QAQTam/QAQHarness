@@ -1,10 +1,3 @@
-//! visualize 工具（widget-directive C2：结构化 RingingV2 指令）。
-//!
-//! 模型把 fragment 写进 widgets_dir 后调用本工具声明渲染意图。args 仅
-//! `path/title/mode`，全程无 PUA 码位——免疫云传输对私用区"隐形字符"的
-//! 双向清洗（Qoder/qwen 实测剥 U+E200/E201/E202）。前端从 ToolStep.argsJson
-//! 挂 iframe 沙箱（host/bridge/widget-states 不变）；本工具只校验形状并回
-//! ack，渲染由前端完成，状态回流仍走既有 `<widget-state>` reminder 通道。
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -33,9 +26,8 @@ pub struct VisualizeOutput {
 pub struct VisualizeTool;
 
 impl VisualizeTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
-    /// 经此入口复用业务逻辑。
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         _ctx: &ToolCallContext,

@@ -1,11 +1,3 @@
-//! 平台客户端：把 wire 契约变成九次调用（授权 3 + 账户面 5 + 推理目录 1）。
-//!
-//! origin 是**配置项而不是常量**（与 `qaqh-siwc` 同思路）：这样端到端测试能起一个
-//! 本地假平台，把「信封解析、401 分类、重定向不跟随、凭据头的位置」全部钉住，而不
-//! 依赖真站点的可重复性。
-//!
-//! 凭据头只有一条规则：**账号 token 走 `x-dsh-auth-token`，且只发给已知 origin**
-//! （[`is_known_inference_origin`]）——没有 Bearer、没有 API key 回退。
 
 use std::time::Duration;
 
@@ -18,26 +10,21 @@ use crate::error::{DsCode, DsError, classify_http_status};
 use crate::http::{Http, HttpResponse};
 use crate::protocol::{self, ClientIdentity, ClientPlatform, Locale};
 
-/// 账号凭据允许发往的推理 origin 白名单。
-///
-/// slice-3 的配置校验用它拦「把账号额度配到别的 base_url」：`deepseek_account` 凭据
-/// 与 `https://api.deepseek.com` 是绑定的，换端点不等于转发凭据。
 pub fn is_known_inference_origin(origin: &str) -> bool {
     origin.trim_end_matches('/') == protocol::INFERENCE_ORIGIN
 }
 
-/// 客户端配置。
 #[derive(Debug, Clone)]
 pub struct DsClientConfig {
-    /// 平台 origin（授权 + 账户面）。
+
     pub platform_origin: String,
-    /// 推理 origin（模型目录；账号凭据唯一允许去的第二个 origin）。
+
     pub inference_origin: String,
-    /// 单次请求超时。
+
     pub timeout: Duration,
-    /// 客户端身份（五个头 + 语言）。
+
     pub identity: ClientIdentity,
-    /// 登出时远端撤销的重试预算（见 [`LogoutRetry`]）。
+
     pub logout_retry: LogoutRetry,
 }
 
@@ -58,17 +45,11 @@ impl Default for DsClientConfig {
     }
 }
 
-/// 远端撤销的重试预算。
-///
-/// 取值与参照实现的默认策略一致（`logoutMaxRetries` 5、`logoutRetryDelayMs` 1000，
-/// 每轮翻倍 ⇒ 1/2/4/8/16 秒，合计约 31 秒）。**必须有上限**：本地凭据在发起撤销
-/// 之前就已经删掉了，为了一次还没成功的撤销把 token 写回盘上重试，等于让撤销白做
-/// （参照实现同样明文写着 "pending revocations are not persisted"）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogoutRetry {
-    /// 首次之外的额外尝试次数。
+
     pub max_retries: u32,
-    /// 首次重试前的等待；此后每轮翻倍。
+
     pub base_delay: Duration,
 }
 
@@ -81,7 +62,6 @@ impl Default for LogoutRetry {
     }
 }
 
-/// 平台客户端。
 #[derive(Debug, Clone)]
 pub struct DsClient {
     pub(crate) http: Http,
@@ -89,13 +69,12 @@ pub struct DsClient {
 }
 
 impl DsClient {
-    /// 由配置构造（超时同时取自配置）。
+
     pub fn new(config: DsClientConfig) -> Self {
         let http = Http::new(config.timeout);
         Self { http, config }
     }
 
-    /// 当前配置（诊断与 store 的 issuer 绑定用）。
     pub fn config(&self) -> &DsClientConfig {
         &self.config
     }
@@ -104,12 +83,10 @@ impl DsClient {
         format!("{}{path}", self.config.platform_origin)
     }
 
-    /// 推理 origin 下的 URL（模型目录、官方 Search / Fetch 都在这条 origin 上）。
     pub(crate) fn inference_url(&self, path: &str) -> String {
         format!("{}{path}", self.config.inference_origin)
     }
 
-    /// 账号请求头：五个客户端身份头 + （可选）账号凭据头。
     pub(crate) fn headers(&self, token: Option<&str>) -> Vec<(&'static str, String)> {
         let mut headers: Vec<(&'static str, String)> = self.config.identity.headers().to_vec();
         if let Some(token) = token {
@@ -129,8 +106,7 @@ impl DsClient {
         if response.is_success() {
             return Ok(());
         }
-        // 非 2xx 先看信封：`40003` 是「凭据无效」，与 HTTP 401 同义。只看状态码
-        // 会把「凭据已死」判成 `Protocol`（请求形状被拒）——那是两种完全不同的处置。
+
         if response.business_code() == Some(crate::error::BIZ_INVALID_AUTHORIZATION) {
             return Err(DsError::new(DsCode::Unauthorized, response.diagnostic()));
         }
@@ -161,55 +137,42 @@ impl DsClient {
             .map_err(|error| DsError::new(DsCode::Protocol, format!("请求体序列化失败: {error}")))
     }
 
-    /// 开始一次授权：拿 `authorize_url` 与 `authorize_id`。
     pub fn auth_init(&self, body: &AuthInitBody) -> Result<AuthInit, DsError> {
         let raw = self.post_body(protocol::AUTH_INIT_PATH, None, &Self::to_value(body)?)?;
         envelope::parse(&raw)
     }
 
-    /// 用回调 code 换账号凭据。
     pub fn auth_exchange(&self, body: &AuthExchangeBody) -> Result<AuthSession, DsError> {
         let raw = self.post_body(protocol::AUTH_EXCHANGE_PATH, None, &Self::to_value(body)?)?;
         envelope::parse(&raw)
     }
 
-    /// 作废一次**远端待授权**（本地取消后顺手清干净；失败只记日志）。
     pub fn auth_cancel(&self, body: &AuthCancelBody) -> Result<(), DsError> {
         let raw = self.post_body(protocol::AUTH_CANCEL_PATH, None, &Self::to_value(body)?)?;
         envelope::parse_value(&raw).map(|_| ())
     }
 
-    /// 资料（用户对象本体）。
     pub fn current_user(&self, token: &str) -> Result<AccountProfile, DsError> {
         let raw = self.get_body(protocol::USERS_CURRENT_PATH, Some(token))?;
         project_profile(&envelope::parse_value(&raw)?)
     }
 
-    /// 余额（充值 + 赠金 + 累计消费）。
     pub fn summary(&self, token: &str) -> Result<Summary, DsError> {
         let raw = self.get_body(protocol::USER_SUMMARY_PATH, Some(token))?;
         envelope::parse(&raw)
     }
 
-    /// 未读赠额。
     pub fn bonuses(&self, token: &str) -> Result<Vec<Bonus>, DsError> {
         let raw = self.get_body(protocol::UNNOTIFIED_BONUSES_PATH, Some(token))?;
         parse_bonuses(&envelope::parse_value(&raw)?)
     }
 
-    /// 确认一笔赠额已展示。
     pub fn ack_bonus(&self, token: &str, order_id: &str) -> Result<(), DsError> {
         let body = serde_json::json!({ "order_id": order_id });
         let raw = self.post_body(protocol::ACK_BONUS_PATH, Some(token), &body)?;
         envelope::parse_value(&raw).map(|_| ())
     }
 
-    /// 登出 = **撤销账号授权**（本地凭据由调用方在同一动作里清掉）。
-    ///
-    /// 形状照参照实现：**裸 POST**（身份头 + 凭据头），没有正文、没有
-    /// `content-type`、没有 `accept`。理由见 [`Http::post_empty`]：带 JSON 正文的
-    /// 写法被平台以 400「Authorization Failed (invalid token)」拒掉，裸 POST 是 200
-    /// （同一凭据、同一时刻，逐形状实测）。
     pub fn logout(&self, token: &str) -> Result<(), DsError> {
         let headers = self.headers(Some(token));
         let response = self.http.post_empty(
@@ -223,7 +186,6 @@ impl DsClient {
         Ok(())
     }
 
-    /// 推理 origin 的模型目录（**不是**平台信封，是 OpenAI 风格 `{data:[…]}`）。
     pub fn models(&self, token: &str) -> Result<Value, DsError> {
         let url = format!(
             "{}/models",
@@ -244,7 +206,6 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
 
-    /// 假平台的一条回复。
     struct Reply {
         status: u16,
         headers: Vec<(&'static str, &'static str)>,
@@ -293,7 +254,6 @@ mod tests {
         }
     }
 
-    /// 只服务固定条数回复的本地假平台（顺序应答，收满即退出）。
     struct FakePlatform {
         base: String,
         recorded: Arc<Mutex<Vec<Recorded>>>,
@@ -337,7 +297,6 @@ mod tests {
             }
         }
 
-        /// 收满回复后取走记录（join 掉线程，避免测试相互干扰）。
         fn finish(mut self) -> Vec<Recorded> {
             if let Some(handle) = self.handle.take() {
                 let _ = handle.join();
@@ -436,7 +395,7 @@ mod tests {
             None,
             "账号凭据不带 Bearer"
         );
-        // 五个客户端身份头一并发出（实测非准入，但服务端用它识别调用方）。
+
         for name in [
             protocol::CLIENT_BUNDLE_ID,
             protocol::CLIENT_PLATFORM,
@@ -450,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_401_on_a_revoked_token_is_a_reauth_failure() {
-        // 实测原文：注销后立刻打 users/current 就是这个响应。
+
         let fake = FakePlatform::start(vec![Reply::json(
             401,
             r#"{"code":40003,"msg":"Authorization Failed (invalid token)","data":null}"#,
@@ -465,7 +424,7 @@ mod tests {
 
     #[test]
     fn redirects_are_surfaced_instead_of_followed() {
-        // 带凭据的请求绝不跟随跨 origin 重定向：否则等于把账号 token 转发给第三方。
+
         let fake = FakePlatform::start(vec![Reply::redirect("http://evil.example/steal")]);
         let client = DsClient::new(fake.config());
         let error = client.summary(TOKEN).expect_err("3xx 必须报错");

@@ -9,34 +9,27 @@ use qaqh_ringing_runtime::RingingHub;
 
 #[derive(Clone)]
 pub struct QaqhService {
-    /// v4.10 P5-3：Per-Root Actor 目录（取代中央 `registry` 锁）。两段装配：
-    /// init 先以空槽构造本结构 → 宿主束克隆共享同一 `Arc<OnceLock>` → 目录
-    /// 建成后回填，全部克隆（含宿主束内的）随即可见。
+
     pub(crate) roots: Arc<OnceLock<Arc<RootDirectory>>>,
-    /// ADR-0028：用户 shell 独立于 agent 生命周期；owner 是 device `instance_key`。
+
     pub(crate) shells: Arc<crate::shell::ShellRegistry>,
     pub(crate) hub: OnceLock<Arc<RingingHub>>,
-    /// 会话 owner 目录:SQLite 业务权威 + 每会话事件单流。
+
     pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
-    // v4.4 P1-3：原 `sessions: Arc<SessionManager>` 字段删除——身份生成与
-    // 资源清理并入 OwnerDirectory，库路径口径唯一。
-    /// Sign in with ChatGPT（套餐用量）会话管理器。懒装配：只有真正用到该能力时
-    /// 才去建目录、读 host id——未使用它的用户不该多出任何磁盘副作用。
+
     pub(crate) siwc: OnceLock<Arc<qaqh_siwc::SiwcManager>>,
-    /// DeepSeek 账号（账号余额）管理器。同样懒装配，且**没有目录副作用**：
-    /// 凭据是 config 目录下的单文件（`deepseek-account.json`，DPAPI/0600 密文）。
+
     pub(crate) dsaccount: OnceLock<qaqh_dsaccount::DsAccountManager>,
 }
 
 impl QaqhService {
-    /// Per-Root Actor 目录（树花名册 + 消息路由 + 无阻塞读面）。
+
     pub(crate) fn roots(&self) -> &Arc<RootDirectory> {
         self.roots
             .get()
             .expect("root directory assembled by QaqhService::init")
     }
 
-    /// 测试/诊断面：目录句柄（L-01 跨树隔离反证测试按根取树锁用）。
     #[doc(hidden)]
     pub fn root_directory(&self) -> &Arc<RootDirectory> {
         self.roots()
@@ -44,14 +37,10 @@ impl QaqhService {
 }
 
 impl QaqhService {
-    /// v4.4 P1-3：`SessionManager` 已删除（职责并入 `OwnerDirectory`），
-    /// init 只收数据根目录——库路径、身份生成、资源清理都从这一个句柄出。
+
     pub fn init(data_dir: std::path::PathBuf) -> Self {
         let mut config = qaqh_config::Config::load().unwrap_or_default();
-        // PR-M3-2 路线 A：用户级外部 MCP 配置只读合并（Codex/Claude/opencode，
-        // import_external 默认开）。只改运行时视图，不回写 config；报告落日志。
-        // 总闸不在本处算死：effective_enabled() 按合并后的 servers 推导，
-        // 只有外部 server 也能自动开（ADR-0025）。
+
         {
             let paths = qaqh_config::mcp_import::default_user_paths();
             if let Some(report) = qaqh_config::mcp_import::merge_external(&mut config.mcp, &paths) {
@@ -68,38 +57,22 @@ impl QaqhService {
                 }
             }
         }
-        // MCP manager 装配（设计 §10-6 / PR-M1-5）：daemon 进程级单例（actor
-        // 线程与其工具线程同进程，全局槽位可见）；装配不做同步网络操作，
-        // 连接全由 lazy 路径（工具执行 / 聚合工具 list_tools）拉起，启动
-        // 不预热（ADR-0025）。secret store 用默认位置（[secrets.mcp] 段）；
-        // 禁用配置时 manager 以
-        // disabled 形态拒绝一切调用（MCP_DISABLED）。
+
         qaqh_mcp::install_manager(qaqh_mcp::McpManager::new(config.mcp.clone()));
-        // [exec.env] 子进程 env 注入面：启动铺底（解析 `${secret:name}` 后写入
-        // process-tools 覆盖层，exec/PTY 各 spawn 组装点消费）；热重载订阅在
-        // 下方 tokio 守卫内接线。
+
         apply_exec_env_overlay(&config);
         apply_exec_resource_guard(&config);
-        // P2-1：热重载接线——①重载器：订阅 watch 单写口广播，[mcp] 段变化
-        // → 外部配置重扫（Codex/Claude 用户级）→ apply_config diff 保连；
-        // ②文件轮询器：手改 config.toml（不经单写口）→ mtime 检测 →
-        // reload_from_disk 统一发布。fire-and-forget，不阻塞启动。守卫：
-        // 仅在 tokio runtime 上下文内接线（daemon main 是 async；单元测试
-        // 等同步调用方跳过——热重载只对长驻 daemon 有意义）。
+
         if tokio::runtime::Handle::try_current().is_ok() {
             spawn_mcp_reloader();
             spawn_config_file_poller();
             spawn_exec_env_reloader();
         }
-        // 不预热（ADR-0025）：启动不拉起任何三方进程。可见性改由聚合工具
-        // 的 list_tools action 按需连接 + 投影代数重建闭环。
-        // 业务库:SQLite WAL 单权威(报告一 §7)。打不开就停止启动,不降级。
+
         let owners = Arc::new(
             match qaqh_session::owner::OwnerDirectory::open(data_dir.join("qaqh.db")) {
                 Ok(owners) => owners,
-                // D1-0 旧库 Fail-Closed：稳定机器码 + 中文重建指引已在
-                // DbError::UnsupportedSchema 文案内，此处转体面非零退出
-                // （EX_CONFIG=78），不裸 panic、不静默建库覆盖。
+
                 Err(error @ qaqh_session::db::DbError::UnsupportedSchema { .. }) => {
                     eprintln!("{error}");
                     std::process::exit(78);
@@ -107,10 +80,7 @@ impl QaqhService {
                 Err(error) => panic!("open business database: {error}"),
             },
         );
-        // v4.10 P5-3 两段装配：①先构造 service（roots 空槽）→ 宿主束以
-        // service 克隆装配（克隆共享同一 `Arc<OnceLock>`）；②目录建成后回填
-        // 槽位，全部克隆（含宿主束内）随即可见。终态路由在 RootDirectory
-        // 建树时注入（fork 调度 + OnTurnTerminal 都经目录，不经中央锁）。
+
         let service = Self {
             roots: Arc::new(OnceLock::new()),
             shells: Arc::new(crate::shell::ShellRegistry::new()),
@@ -119,13 +89,9 @@ impl QaqhService {
             siwc: OnceLock::new(),
             dsaccount: OnceLock::new(),
         };
-        // v4.5 P2-1b：会话工具面宿主束——原 daemon 装配期的 5 个进程级
-        // `install_*_host`（subagent/task/goal/gitx/todo）全局槽全部删除，
-        // 由本处一次性装配进 RootDirectory；`spawn_session_inprocess` 在
-        // 注册期把宿主交给工具实例。未注入即无法 spawn（fail-closed）。
+
         let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
-        // v4.10 P5-3：显式信任目录库（旧进程级 static 全局已删；持久 scope
-        // 批准经 store.trust 落盘，快照随 ToolPolicySnapshot 下传）。
+
         let trusted_folders =
             Arc::new(qaqh_workspace::TrustedFolderStore::load_default());
         let directory = Arc::new(RootDirectory::new(
@@ -135,17 +101,11 @@ impl QaqhService {
             tool_hosts.clone(),
         ));
         let _ = service.roots.set(Arc::clone(&directory));
-        // daemon 进程的工具注册表（供 `skills.list_tools` 等查询；worker 各自
-        // 独立 init_tools，本进程只提供注册表快照，不参与工具执行）。
-        // 不带会话工具注册器：spawn_subagent 等属于会话工具面，不在 daemon
-        // 查询注册表里。todo 宿主用同一 service 实现（真实 DB 单事务 RMW）。
+
         qaqh_workspace::runtime::init_tools(vec![], Arc::clone(&tool_hosts.todo));
         service
     }
 
-    /// SIWC 会话管理器（懒装配到 `<data_dir>/siwc`）。
-    /// 懒装配而非 `init` 里装配：只有真正用到套餐用量时才建目录、读 host id；
-    /// 不用该能力的用户不该多出任何磁盘副作用。
     pub fn siwc(&self) -> Result<Arc<qaqh_siwc::SiwcManager>, String> {
         if let Some(manager) = self.siwc.get() {
             return Ok(Arc::clone(manager));
@@ -155,10 +115,9 @@ impl QaqhService {
             qaqh_siwc::SiwcManager::new(dir, qaqh_siwc::SiwcConfig::default())
                 .map_err(|e| e.to_string())?,
         );
-        // 进程级装配：深层调用点（`provider_for` 每回合重建 provider）只认全局槽位，
-        // 理由见 `qaqh_siwc::global` 的模块说明。
+
         qaqh_siwc::install_manager(Arc::clone(&manager));
-        // 竞态：两个线程可能同时装配；`set` 失败即沿用先到者的实例。
+
         let _ = self.siwc.set(manager);
         self.siwc
             .get()
@@ -166,17 +125,13 @@ impl QaqhService {
             .ok_or_else(|| "siwc manager unavailable".to_string())
     }
 
-    /// 测试/运维钩子：注入指定目录的 SIWC 管理器（默认位置是用户的 data_dir）。
     #[doc(hidden)]
     pub fn attach_siwc(&self, manager: Arc<qaqh_siwc::SiwcManager>) {
-        // 与懒装配同一语义：全局槽位是深层调用点的唯一入口。
+
         qaqh_siwc::install_manager(Arc::clone(&manager));
         let _ = self.siwc.set(manager);
     }
 
-    /// DeepSeek 账号管理器（懒装配；凭据默认落在 config 目录）。
-    /// 懒装配的理由与 SIWC 相同：不用该能力的用户不该多出任何磁盘副作用。
-    /// 构造本身不读盘、不联网——真正的读盘发生在第一次 `status()` / `token()`。
     pub fn dsaccount(&self) -> Result<&qaqh_dsaccount::DsAccountManager, String> {
         if let Some(manager) = self.dsaccount.get() {
             return Ok(manager);
@@ -193,39 +148,29 @@ impl QaqhService {
             .ok_or_else(|| "dsaccount manager unavailable".to_string())
     }
 
-    /// Attach the session content store.
     pub fn attach_ringing(&self, hub: Arc<RingingHub>) {
         let _ = self.hub.set(hub);
     }
 
-    /// Test/ops hook: override the subagent tree depth limit.
     #[doc(hidden)]
     pub fn set_max_depth(&self, max_depth: usize) {
         self.roots().set_max_depth(max_depth);
     }
 
-    /// Test/ops hook: override the inter-agent message safety-valve limits.
     #[doc(hidden)]
     pub fn set_message_quota_limits(&self, in_flight_per_pair: u64, outbound_per_sender: u64) {
         self.roots()
             .set_message_quota_limits(in_flight_per_pair, outbound_per_sender);
     }
 
-    /// 会话 owner 目录(业务库 + 事件单流的唯一入口)。
     pub fn owners(&self) -> &Arc<qaqh_session::owner::OwnerDirectory> {
         &self.owners
     }
 
-    /// 用户 shell 注册表；PTY 生命周期不经过中央 agent registry 锁。
     pub fn shells(&self) -> &Arc<crate::shell::ShellRegistry> {
         &self.shells
     }
 
-    /// 向单个会话投递内部会话命令（目标树 RootActor 消息通道）。
-    ///
-    /// 保留 `QaqhError` 原型：daemon 要按 [`crate::error::RejectionCode`] 出
-    /// 稳定码，在这里 `to_string` 掉变体等于把「先停止再撤」和「历史已变」
-    /// 压成同一条文案。跨树 0 共享互斥锁。
     pub async fn dispatch_session_command(
         &self,
         session_id: &str,
@@ -234,14 +179,10 @@ impl QaqhService {
         self.roots().dispatch(session_id, command).await
     }
 
-    /// 广播一次配置重载给全部已加载会话（不触发 spawn），返回失败项。
     pub async fn broadcast_reload_config(&self) -> Vec<String> {
         self.roots().broadcast_reload_config().await
     }
 
-    /// 关闭会话（Ringing `SessionClose` 命令语义，契约 §2）：
-    /// 关闭 registry 实例并清理常驻状态（Closed 广播已删，A1：wire 零消费方），
-    /// causation 参数不再使用。会话不存在同样返回 Ok（幂等关闭）。
     pub async fn close_session(
         &self,
         session_id: &str,
@@ -265,7 +206,7 @@ impl QaqhService {
                     }
                 });
         } else {
-            // 关闭即终结附属后台 exec(与 delete 同律)。先停 exec 再卸循环。
+
             let owned = session_id.to_string();
             let tree = self
                 .owners
@@ -283,33 +224,25 @@ impl QaqhService {
             }
             self.roots().close_tree_of(session_id)?;
         }
-        // 阶段 3b：SessionStateChanged{Closed} 的 v1 广播已删（A1：wire 零消费方）。
+
         self.release_session_process_state(session_id);
         qaqh_memwatch::global().mark_session_unloaded(session_id);
         release_freed_heap_memory();
         Ok(())
     }
 
-    /// Release process-local image data when the loop is unloaded.
     fn release_session_process_state(&self, session_id: &str) {
-        // 图片注册表按 seed 键控存 base64（read_image 的上传缓存）。resume
-        // 路径（state/lifecycle.rs）会从持久化消息历史重建，关闭期清空
-        // 不破坏 image_index 语义。
+
         qaqh_workspace::read_image::reset_images(session_id);
     }
 
-    /// 卸载空闲会话循环。
-    /// `idle_secs` <= 0 时为 no-op（配置禁用）。对每个被卸载的 seed 做常驻
-    /// 状态清理（Closed 广播已删，A1：wire 零消费方）。
-    /// Return unloaded session ids; filesystem/database cleanup runs off the async workers.
     pub fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {
         if idle_secs == 0 {
             return Vec::new();
         }
-        // v4.10 P5-3：逐树访客卸载（树锁内读活 loop idle 状态并 close），
-        // 回来的 seed 由本层做进程态清理。
+
         let unloaded = self.roots().unload_idle_sessions(idle_secs);
-        // 阶段 3b：Closed 广播已删（A1）。
+
         for session_id in &unloaded {
             self.release_session_process_state(session_id);
             qaqh_memwatch::global().mark_session_unloaded(session_id);
@@ -320,14 +253,10 @@ impl QaqhService {
         unloaded
     }
 
-    /// ADR-0015：goal 周期扫描（daemon 周期任务调用）。Active goal 跨 idle
-    /// 卸载/重启存活；忙会话跳过，终态钩子负责其续跑。
     pub fn sweep_active_goals(&self) -> Vec<String> {
         self.roots().sweep_active_goals()
     }
 
-    /// ADR-0016 切片 3：handoff fork 兜底扫描（daemon 周期任务调用）。封箱
-    /// 超窗且链头未前进的链立即补 fork；幂等由 fork 的建行闸保证。
     pub async fn sweep_handoff_forks(&self) -> Vec<String> {
         self.roots().sweep_handoff_forks().await
     }
@@ -335,7 +264,7 @@ impl QaqhService {
     fn refresh_memory_components(&self) {
         let monitor = qaqh_memwatch::global();
         let mut component_count = 0usize;
-        // v4.10 P5-3：agent_registry 各 gauge 由目录逐树聚合（树锁内纯内存）。
+
         for component in self.roots().memory_components() {
             component_count += 1;
             monitor.update_component(component);
@@ -367,13 +296,10 @@ impl QaqhService {
         }
     }
 
-    /// Whether the opt-in memory probe is currently recording.
     pub fn diagnostics_memory_enabled(&self) -> bool {
         qaqh_memwatch::global().is_enabled()
     }
 
-    /// Build one diagnostics snapshot for the admin SSE push channel. Component
-    /// gauges are refreshed first; `after_sequence` keeps phase rows incremental.
     pub fn diagnostics_memory_snapshot(
         &self,
         after_sequence: Option<u64>,
@@ -383,9 +309,6 @@ impl QaqhService {
         Ok(monitor.snapshot_since(after_sequence))
     }
 
-    /// 归档会话（标签 × 语义）：关闭 registry 实例 + meta `archived=true`。
-    /// 磁盘与消息文件保留，左侧列表归档组可见可恢复。会话不存在同样
-    /// 幂等成功（close 幂等 + set_archived 补写 meta）。
     pub async fn archive_session(
         &self,
         session_id: &str,
@@ -402,12 +325,10 @@ impl QaqhService {
         Ok(())
     }
 
-    /// Load the existing business session. Client selection is client-owned.
     pub async fn resume_session(&self, session_id: &str) -> Result<(), String> {
         self.roots().ensure_loaded(session_id).await
     }
 
-    /// Rename a session through its authoritative metadata writer.
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<(), String> {
         let title = title.trim();
         if title.is_empty() {
@@ -417,8 +338,6 @@ impl QaqhService {
             .await
     }
 
-    /// 恢复归档会话：meta `archived=false` + 重新拉起实例（resume 语义，
-    /// 对齐 `session.resume` 查询——get_or_spawn + active seed 更新）。
     pub async fn unarchive_session(&self, session_id: &str) -> Result<(), String> {
         let _ = self.write_meta(
             session_id,
@@ -431,28 +350,19 @@ impl QaqhService {
     }
 
     pub async fn shutdown(&self) {
-        // v4.10 P5-3：逐树 UnloadSessionTree（回执确认树已收干净）→ shutting_down
-        // 收尾 → exec 关停 + owner checkpoint（目录层顺序收口）。
+
         self.roots().shutdown_all().await;
-        // ADR-0028 D5：daemon 关停前收干净用户 shell；注册表独立，不经过树锁。
+
         let shells = self.shutdown_shells();
         if shells > 0 {
             log::info!("[runtime] shutdown stopped {shells} user shell(s)");
         }
     }
 
-    /// F4: 死 worker 重生（daemon 周期任务调用；内部自带退避与关闭保护）。
-    /// True while stopping the daemon would interrupt work or abandon an
-    /// interaction waiting for its lease owner. Used by lifecycle takeover so
-    /// an updater cannot race a newly-started turn.
     pub fn has_active_work(&self) -> bool {
         self.roots().has_active_work()
     }
 
-    /// 只读活动快照（/activity 观测端点，冻结事故 P0）：逐会话活动状态 +
-    /// 是否有活跃工作。读面是各树活动快照的聚合（纯内存 loop 句柄读，亚毫秒，
-    /// 无 Actor 消息往返）；僵尸会话（如 2026-09-02 的 running 冻结）可直接
-    /// 从外部探测，不再依赖人肉轮询。
     pub fn activity_snapshot(&self) -> (bool, Vec<crate::activity::SessionActivity>) {
         let activities = self.roots().activities();
         let has_active_work = activities.iter().any(|activity| {
@@ -464,7 +374,6 @@ impl QaqhService {
         (has_active_work, activities)
     }
 
-    /// Submit session metadata through its owner pump.
     pub(crate) async fn write_meta(
         &self,
         session_id: &str,
@@ -473,10 +382,6 @@ impl QaqhService {
         crate::session_meta::patch(&self.owners, session_id, patch).await
     }
 
-    /// v4.9：首回合一旦发出，工具面与工具模式立即冻结（内存已冻结 OR 库内已有回合），
-    /// 此后所有修改工具模式/自定义工具列表的 RPC 一律 Fail-Closed 拒绝且不改 SQLite。
-    /// v4.10 P5-3：冻结位从目标树活动快照的 loop 句柄读（spec §2：与
-    /// `SessionLoop::is_tool_surface_frozen` 同源，纯内存亚毫秒，非树不互堵）。
     pub(crate) fn ensure_tool_surface_mutable(&self, session_id: &str) -> Result<(), String> {
         let frozen_in_loop = self.roots().is_tool_surface_frozen(session_id);
         let has_turns = self
@@ -491,7 +396,6 @@ impl QaqhService {
         Ok(())
     }
 
-    /// Persist a tool mode, reject an empty custom allowlist, and reload the worker.
     pub async fn set_tool_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         self.ensure_tool_surface_mutable(session_id)?;
         crate::service::session_ops::validate_tool_mode(mode)?;
@@ -505,14 +409,12 @@ impl QaqhService {
         let mut patch = crate::session_meta::SessionMetadataPatch::default();
         patch.tool_mode = Some(mode.to_string());
         self.write_meta(session_id, patch).await?;
-        // v4.10 P5-3：reload 走目标树 RootActor（`RootMsg::Dispatch`）——
-        // provider 与工具环境双换血在该树 Actor 内串行完成。
+
         self.dispatch_session_command(session_id, InternalSessionCommand::ReloadConfig)
             .await?;
         Ok(())
     }
 
-    /// Write a session title (business column).
     pub(crate) async fn write_title(
         &self,
         session_id: &str,
@@ -522,16 +424,9 @@ impl QaqhService {
         crate::session_meta::set_title(&self.owners, session_id, title, source).await
     }
 
-    /// Session metadata read from the business row.
     pub(crate) fn session_meta(&self, session_id: &str) -> Option<qaqh_types::SessionMeta> {
         crate::session_meta::read(&self.owners, session_id)
     }
-
-    // ── 用户 shell 面（ADR-0028 切片 3）：owner 由 daemon 从鉴权身份/lease 反查 ──
-    // 这里只做独立 ShellRegistry 装配与 DTO 投影，绝不采信 params 自报 owner。
-    // v4.12 P6-3：PTY 派生/写入/收尸都是阻塞叶子 I/O——方法本身是 async，
-    // 叶子就地 `spawn_blocking`，绝不把阻塞压在 async worker 上（`shell_lock_tests`
-    // 红线：PTY 读写不得被长持全局锁阻塞）。
 
     pub async fn shell_open(
         &self,
@@ -582,12 +477,6 @@ impl QaqhService {
         })
     }
 
-    // ── 数据面（ADR-0028 D3：ws）────────────────────────────────────────
-    // `stdin`/`resize`/`attach` 不是 RPC；`shells()` 独立于中央 registry 锁，
-    // owner 仍由 daemon 从鉴权身份/lease 反查，绝不接受自报值。
-
-    /// 订阅一条 shell：有界回放段 + 实时帧 + 终止事实。`from_offset` 落在缓冲头
-    /// 之前时按可用段给（`ShellAttach::from_offset` 是实际起点）。
     pub async fn shell_attach(
         &self,
         owner_instance_key: &str,
@@ -602,7 +491,6 @@ impl QaqhService {
             .map_err(|error| format!("shell attach task: {error}"))?
     }
 
-    /// 往 shell 打原始字节（终端 keystroke/粘贴）。
     pub async fn shell_stdin(
         &self,
         owner_instance_key: &str,
@@ -618,7 +506,6 @@ impl QaqhService {
             .map_err(|error| format!("shell stdin task: {error}"))?
     }
 
-    /// 改几何，回报**内核读回值**（D6：shell 面吃活尺寸，不回报请求值）。
     pub async fn shell_resize(
         &self,
         owner_instance_key: &str,
@@ -634,19 +521,14 @@ impl QaqhService {
             .map_err(|error| format!("shell resize task: {error}"))?
     }
 
-    /// device 吊销路径（`pairing::handle_device_revoke`）：吊销即收掉该身份名下
-    /// 所有 shell。这是 D5 的三条显式 kill 路之一。
     pub fn shutdown_shells_of(&self, owner_instance_key: &str) -> usize {
         self.shells().shutdown_owner(owner_instance_key)
     }
 
-    /// daemon 60s 周期任务（与 `sweep_active_goals` / `sweep_handoff_forks` 同律
-    /// 同址）。阈值是代码常量而非 config 字段，理由见 `shell::SHELL_IDLE_REAP_SECS`。
     pub fn sweep_idle_shells(&self) -> Vec<String> {
         self.shells().sweep_idle(crate::shell::SHELL_IDLE_REAP_SECS)
     }
 
-    /// daemon 关停：与 exec 面同律，先把用户的壳收干净再走。
     pub fn shutdown_shells(&self) -> usize {
         self.shells().shutdown_all()
     }
@@ -677,8 +559,7 @@ impl QaqhService {
         reason: qaqh_core_vocab::ExecStopReason,
     ) -> Result<&'static str, String> {
         let manager = Arc::clone(self.roots().exec_sessions());
-        // v4.10 P5-4:执行会话停止原因即 vocab 封闭枚举（原契约枚举入参随契约
-        // 清零拆除;v3 桥 interrupt/terminate 两命令同为用户显式停止 → UserStop）。
+
         let result = manager.stop(owner_session_id, id, reason);
         if result != qaqh_agent_runtime::ExecSessionStopResult::NotFound {
             return Ok(match result {
@@ -702,9 +583,6 @@ impl QaqhService {
         })
     }
 
-    /// `session.list` 条目的运行状态归一:
-    /// 未加载 → `not_running`;已加载 → 循环侧活动状态(Working/WaitingUser
-    /// 映射)或 owner 业务库直读。
     fn session_run_status(
         &self,
         loaded: bool,
@@ -725,8 +603,7 @@ impl QaqhService {
                     _ => ActivityState::Idle,
                 })
         });
-        // 统一词表(spec §4.4):session 列表与 activity 同一计算入口;
-        // 失败/中断记录在回合 outcome,不再用 Error/Canceled 活动状态替代。
+
         match state {
             Some(ActivityState::Running) => qaqh_types::SessionRunStatus::Running,
             Some(ActivityState::WaitingUser) => qaqh_types::SessionRunStatus::WaitingUser,
@@ -735,34 +612,17 @@ impl QaqhService {
         }
     }
 
-    /// v4.4 `P1-0b`：运行态**值类型**快照。v4.10 P5-3 后读面是各树活动快照的
-    /// 聚合（零 IO 零消息往返），读侧（`session.list` / `session.meta`）先拿
-    /// 快照、再碰 SQLite——L-01.2 复合停摆的止血点跨切片保持：任何树内的
-    /// 慢 IO 都钉不住别的树的观测面。
     pub(crate) fn run_state_snapshot(
         &self,
     ) -> QaqhResult<std::collections::HashMap<String, ActivityState>> {
         Ok(self.roots().run_state_snapshot())
     }
 
-    /// `session.list` 的条目（前端契约 **G2**）。
-    /// 返回**类型化**条目而非 `Value`：形状由 `qaqh_types::SessionListEntry` 承载，
-    /// 序列化只发生在 dispatch 边界。此前这里是 `to_value(&meta)` 之后再
-    /// `value["running"] = …` 手工拼键——手拼的形状没有任何类型承载，三端前端
-    /// 只能各自手解（TUI 那份手抄漏了 5 个键而无人察觉）。
-    /// 返回类型化值后，**新增字段的唯一途径是改类型**：想在回包里塞个临时键，
-    /// 必须先拆掉类型才行。形状锁在 `qaqh-types` 的
-    /// `session_list_entry_wire_keys_are_locked`。
     pub fn list_sessions(
         &self,
         include_archived: bool,
     ) -> QaqhResult<Vec<qaqh_types::SessionListEntry>> {
-        // P1-0b：锁边界收紧——registry 只护住上面那份内存快照，取出即放。
-        // 之后的两次 `read_blocking`、每行一次 `session_run_status`（其兜底
-        // 分支自己会再 `read_blocking`）、以及未绑定工作区行的
-        // `write_blocking` 自动绑定，**全部在锁外**执行。判定语义不变：
-        // 快照键集合等价于逐条 `is_running`，值等价于原先每行重扫
-        // `activities().find(..)` 的结果，且顺带消掉那个 O(行×实例) 的锁内重扫。
+
         let running = self.run_state_snapshot()?;
         let rows = self
             .owners
@@ -788,7 +648,7 @@ impl QaqhService {
                 cwd: row.cwd,
                 model: row.model.unwrap_or_default(),
                 tool_mode: row.tool_mode.unwrap_or_default(),
-                // v4.10 P5-1:业务行改存 vocab ModelSelection,线缆形状逐字段投影。
+
                 model_selection: row
                     .model_selection
                     .map(crate::session_meta::model_selection_to_types),
@@ -798,8 +658,7 @@ impl QaqhService {
                 ephemeral: row.ephemeral,
                 created_at: (row.created_at_ms.max(0) as u64) / 1000,
                 updated_at: (row.updated_at_ms.max(0) as u64) / 1000,
-                // 开箱判据的两个毫秒级事实:血缘前驱与毫秒创建时刻。此前批量
-                // 列表既不 SELECT 前驱列也不透传,后继会话的渲染侧永远读空。
+
                 handoff_from_session_id: row.handoff_from_session_id,
                 created_at_ms: Some(row.created_at_ms.max(0) as u64),
                 ..SessionMeta::default()
@@ -837,10 +696,6 @@ impl QaqhService {
         Ok(entries)
     }
 
-    /// 配置写后广播（所有 config.* / profile.* 写路径共用）。
-    ///
-    /// 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载走
-    /// `ReloadConfig` 广播(改配置要作用到活跃 worker,含子代理)。
     async fn notify_config_changed(&self) {
         let failed = self.broadcast_reload_config().await;
         if !failed.is_empty() {
@@ -851,7 +706,6 @@ impl QaqhService {
         }
     }
 
-    /// 单写口：`Config::update` 成功后广播 reload（BUG-001/008）。
     pub(crate) async fn update_config_and_reload<F>(
         &self,
         mutate: F,
@@ -866,22 +720,16 @@ impl QaqhService {
 
 }
 
-/// P2-1：MCP 热重载器——订阅 watch 单写口广播，只对 `[mcp]` 段变化响应。
-/// 链路：`Config::update`（webUI/CLI）或文件轮询发布 → `watch::subscribe`
-/// 唤醒 → 新配置的 [mcp] 与 manager 当前配置不等 → merge_external 重扫
-/// （外部 Codex/Claude 用户级文件的变化在此一并捕获）→ `apply_config`
-/// diff 热更新 → 投影置脏（下一回合投影批次自动重建）。日志记录 diff 报告。
 fn spawn_mcp_reloader() {
     let rx = qaqh_config::watch::subscribe();
     tokio::spawn(async move {
         reload_loop(rx, |published| async move {
             let manager = qaqh_mcp::manager_slot();
             if published.mcp == manager.config() {
-                return; // 非 [mcp] 段变更：与 MCP 无关，跳过
+                return;
             }
             let mut new_mcp = published.mcp.clone();
-            // 外部配置重扫：ext-* 条目随用户级外部文件变化增删；本地
-            // 手写面优先的碰撞语义与启动路径一致。
+
             let paths = qaqh_config::mcp_import::default_user_paths();
             let _ = qaqh_config::mcp_import::merge_external(&mut new_mcp, &paths);
             let report = manager.apply_config(new_mcp).await;
@@ -892,21 +740,13 @@ fn spawn_mcp_reloader() {
                 report.removed,
                 report.kept.len()
             );
-            // 不预热：新增/变更 server 由模型按需调 list_tools 触发连接
-            // （ADR-0025）。apply_config 已 bump 投影代数，聚合工具重新在场。
+
         })
         .await;
         log::warn!("[mcp] hot-reload watcher channel closed; exiting");
     });
 }
 
-/// 热重载事件循环（T-6-1 抽出的可测小函数）。
-/// 语义契约：`qaqh_config::watch::subscribe()` 走 `Sender::subscribe`，返回的
-/// receiver **已消费到当前版本**——订阅前的任何快照都不会唤醒 `changed()`，
-/// 因此首次 `changed()` 等到的是**订阅后的第一次真实发布**。
-/// 故此处不得有任何「前置消费启动快照」的守卫：那会吞掉用户启动后的首次
-/// 真实变更（BUG-2026-09-15-07 / E2，回归见 `reload_loop_tests`）。
-/// 段级幂等（`published.<sec> == manager.config()`）由 `on_publish` 自理。
 async fn reload_loop<F, Fut>(
     mut rx: tokio::sync::watch::Receiver<Option<Arc<qaqh_config::Config>>>,
     on_publish: F,
@@ -922,10 +762,6 @@ async fn reload_loop<F, Fut>(
     }
 }
 
-/// `[exec.env]` → 子进程 env 覆盖层：解析 `${secret:name}`（secrets.toml
-/// `[secrets.mcp]` 段，现读现解密——改 secret 同样无需重启）后全量写入
-/// process-tools 覆盖层。任一值解析失败 → 保留旧覆盖层（不半应用）并告警。
-/// 返回是否已应用。启动铺底与热重载订阅共用本函数（幂等：全量替换）。
 fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
     let store = qaqh_config::secrets::SecretStore::default_location();
     let mut resolved = std::collections::BTreeMap::new();
@@ -946,7 +782,6 @@ fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
     true
 }
 
-/// `[exec.resource_guard]` → 进程级护栏配置快照（启动初始化与热重载共用）。
 fn apply_exec_resource_guard(config: &qaqh_config::Config) {
     let guard = config.exec.resource_guard.clone().sanitized();
     qaqh_process_tools::exec_session::resource_guard::set_process_config(
@@ -961,15 +796,11 @@ fn apply_exec_resource_guard(config: &qaqh_config::Config) {
     );
 }
 
-/// `[exec.env]` 热重载器（P2-1 同款订阅）：config 快照发布 → 重解析 → 全量
-/// 替换覆盖层。全量替换幂等，无需段级 diff；`load` 已 fail-fast 校验引用名，
-/// 运行期解析失败（secret 被删）只告警保留旧层。
 fn spawn_exec_env_reloader() {
     let rx = qaqh_config::watch::subscribe();
     tokio::spawn(async move {
         reload_loop(rx, |published| async move {
-            // P1-0a：`${secret:name}` 解析是现读现解密 + 同步磁盘 IO（secrets.toml），
-            // 覆盖层重解析整体迁阻塞池，不在 Tokio worker 上同步读盘。
+
             let env_keys = published.exec.env.len();
             let for_guard = published.clone();
             let applied = tokio::task::spawn_blocking(move || apply_exec_env_overlay(&published))
@@ -978,7 +809,7 @@ fn spawn_exec_env_reloader() {
             if applied {
                 log::info!("[exec] env overlay hot-reload applied ({env_keys} keys)");
             }
-            // D1-2 层 2：资源护栏快照随同一配置单写口刷新（新会话生效）。
+
             apply_exec_resource_guard(&for_guard);
         })
         .await;
@@ -986,11 +817,6 @@ fn spawn_exec_env_reloader() {
     });
 }
 
-/// P2-1：config.toml 文件轮询器——手改文件（不经 `Config::update` 单写口）
-/// 也能触发热重载。
-/// 策略：mtime 检测（1.5s 周期）→ 变化即 `reload_from_disk()`（内部：
-/// 解析失败——编辑器写一半——静默跳过，下轮再试；成功则统一发布，
-/// 重载器随之生效）。轮询而非 inotify：无新依赖，低频配置变更场景足够。
 fn spawn_config_file_poller() {
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
     tokio::spawn(async move {
@@ -1000,8 +826,7 @@ fn spawn_config_file_poller() {
         let mut last_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
-            // P1-0a：stat 与 `reload_from_disk()`（同步解析 config.toml 并解密
-            // 引用段）迁阻塞池；mtime 状态机与发布语义不变。
+
             let check_path = path.clone();
             let previous_mtime = last_mtime;
             let (mtime, reloaded) = tokio::task::spawn_blocking(move || {
@@ -1021,7 +846,7 @@ fn spawn_config_file_poller() {
                     path.display()
                 );
             } else if mtime.is_none() && last_mtime.is_some() {
-                // 文件被删除：记录状态，不发布（等待恢复或编辑器原子替换）。
+
                 log::warn!("[config] config file missing ({}); waiting", path.display());
             }
             last_mtime = mtime;
@@ -1029,22 +854,12 @@ fn spawn_config_file_poller() {
     });
 }
 
-/// `session.create` 的 canonical 基线：`(cwd, model)`。
-///
-/// cwd 的优先级：**创建请求里显式给出的路径** > 已绑定的 meta.cwd > 默认
-/// 会话工作根。显式路径必须已经存在且是目录，非法值直接拒绝，不降级——
-/// 创世事实、模型提示、工具上下文和沙箱可写根都用这同一个值。
-/// 默认目录由我们创建，与 `load_session_workspace` 注入的目录同源。
-/// 模型读不到配置时记 `unknown`（不阻塞建会话）。
 pub(crate) fn session_canonical_cwd(
     owners: &qaqh_session::owner::OwnerDirectory,
     session_id: &str,
     requested: Option<&str>,
 ) -> Result<String, String> {
-    // Creation must not read the request back out of metadata that genesis has
-    // not written yet: the explicit path wins and is resolved exactly once
-    // (report 2026-10-31 §11.1 F09). An invalid path is rejected, never
-    // downgraded to the default directory.
+
     let requested = requested
         .map(str::trim)
         .filter(|cwd| !cwd.is_empty() && *cwd != ".");
@@ -1068,8 +883,7 @@ pub(crate) fn session_canonical_cwd(
     }
     let bound = crate::registry::spawn::session_cwd(owners, session_id);
     let cwd = match bound {
-        // A workspace the user picked must already exist: silently creating an
-        // empty directory with the same name hides a vanished project.
+
         Some(cwd) => {
             let path = std::path::PathBuf::from(&cwd);
             if !path.is_dir() {
@@ -1085,9 +899,7 @@ pub(crate) fn session_canonical_cwd(
             }
             cwd
         }
-        // The default workspace is ours to create. It is the same path the
-        // model is told about, the sandbox is given as a writable root, and the
-        // process is started in — a path that does not exist fails the sandbox.
+
         None => {
             let path = qaqh_types::platform::default_session_workspace_dir(session_id);
             std::fs::create_dir_all(&path).map_err(|error| {
@@ -1102,17 +914,8 @@ pub(crate) fn session_canonical_cwd(
     Ok(cwd)
 }
 
-/// Strip the Windows verbatim prefix that `canonicalize` adds.
-///
-/// The resolved path is persisted as `SessionCreated.cwd`, shown in the UI and
-/// used as the sandbox writable root; keeping the verbatim prefix would change
-/// the path shape the user picked for no benefit.
 pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::PathBuf {
-    // v4.5 P2-2a（plan §三.4-4）：手写的两级 strip_prefix 收编到 types 单源——
-    // `dunce::simplified` 负责可安全降级的 `\\?\C:\` 盘符根形态（保留名/`.`/
-    // `..`/超长一律不剥，fail-closed），`unc_to_legacy` 保留既有
-    // `\\?\UNC\server\share` → `\\server\share` 口径（dunce 刻意不做该转换）。
-    // 两函数在非 Windows 平台均为透传/字符串级，去掉 cfg 分支后语义不变。
+
     qaqh_types::platform::unc_to_legacy(&qaqh_types::platform::strip_verbatim(&path))
 }
 
@@ -1140,8 +943,7 @@ mod tool_mode_tests {
 
     #[test]
     fn optional_tool_mode_rejects_deprecated_minimal_dsh() {
-        // minimal:dsh 已随 bash/pwsh 拆分下线：废弃模式必须被 KNOWN_MODES
-        // 白名单拒绝，不得回流。
+
         assert!(optional_tool_mode(Some("minimal:dsh"), &[]).is_err());
     }
 
@@ -1177,20 +979,16 @@ mod reload_loop_tests {
 
     use super::reload_loop;
 
-    /// T-6-1 回归（BUG-2026-09-15-07 / E2）：`qaqh_config::watch::subscribe()`
-    /// 走 `Sender::subscribe`，返回的 receiver **已消费到当前版本** ⇒ 订阅后的
-    /// **第一次**发布必须被 reloader 观察到，不得被「前置 changed() 守卫」吞掉
-    /// （旧代码那次 `borrow_and_update()` 正好丢掉用户启动后的首次真实改动）。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn first_publish_after_subscribe_is_observed() {
         let (tx, _bootstrap) = tokio::sync::watch::channel::<Option<Arc<Config>>>(None);
-        // 订阅前已有一版快照（模拟「daemon 启动时 manager 已按当前配置装配」）。
+
         tx.send(Some(Arc::new(Config {
             context_length: 1,
             ..Default::default()
         })))
         .unwrap();
-        let rx = tx.subscribe(); // 与 watch::subscribe() 同款：Sender::subscribe
+        let rx = tx.subscribe();
 
         let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
         let handle = tokio::spawn(reload_loop(rx, move |published| {
@@ -1200,7 +998,6 @@ mod reload_loop_tests {
             }
         }));
 
-        // 订阅前的历史快照不得被重放（subscribe() 已把它标记为已消费）。
         assert!(
             tokio::time::timeout(Duration::from_millis(150), seen_rx.recv())
                 .await
@@ -1208,7 +1005,6 @@ mod reload_loop_tests {
             "订阅前的快照不得触发 apply"
         );
 
-        // 订阅后的第一次真实变更必须被观察到（旧前置守卫在此处吞掉本次变更）。
         tx.send(Some(Arc::new(Config {
             context_length: 4242,
             ..Default::default()
@@ -1227,15 +1023,12 @@ mod reload_loop_tests {
 mod exec_env_overlay_tests {
     use super::apply_exec_env_overlay;
 
-    /// `[exec.env]` → 覆盖层：占位符解析注入 + 解析失败保留旧层。
-    /// QAQH_DATA_DIR 重定向到 tempdir 隔离真实用户 secrets.toml；
-    /// 与同二进制内其它单测共用 `crate::test_env::ENV_LOCK`。
     #[test]
     fn exec_env_overlay_resolves_placeholders_and_keeps_old_on_failure() {
         let _guard = crate::test_env::ENV_LOCK.blocking_lock();
         let root = tempfile::tempdir().expect("tempdir");
         let previous = std::env::var_os("QAQH_DATA_DIR");
-        // SAFETY: 与用例末尾的还原配对，本用例持 ENV_LOCK 独占该变量。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", root.path().join(".qaqh")) };
 
         let secrets = qaqh_config::secrets::SecretStore::default_location();
@@ -1243,7 +1036,6 @@ mod exec_env_overlay_tests {
             .set_mcp("demo_key", "s3cret-value")
             .expect("set mcp secret");
 
-        // ① 解析成功：占位符 → 真值写入覆盖层。
         let mut config = qaqh_config::Config::default();
         config
             .exec
@@ -1255,7 +1047,6 @@ mod exec_env_overlay_tests {
             vec![("TOKEN".to_string(), "Bearer s3cret-value".to_string())]
         );
 
-        // ② 解析失败（未注册名）：返回 false 且保留旧覆盖层（不半应用）。
         let mut broken = qaqh_config::Config::default();
         broken
             .exec
@@ -1267,15 +1058,14 @@ mod exec_env_overlay_tests {
             vec![("TOKEN".to_string(), "Bearer s3cret-value".to_string())]
         );
 
-        // 清理：覆盖层清空 + env 还原。
         qaqh_process_tools::exec::env_overlay::apply(&std::collections::BTreeMap::new());
         match previous {
             Some(value) => unsafe {
-                // SAFETY: 仍持有 `crate::test_env::ENV_LOCK`，安全恢复 QAQH_DATA_DIR。
+
                 std::env::set_var("QAQH_DATA_DIR", value)
             },
             None => unsafe {
-                // SAFETY: 同上——仍持有 `ENV_LOCK`，移除以恢复进场前状态。
+
                 std::env::remove_var("QAQH_DATA_DIR")
             },
         }

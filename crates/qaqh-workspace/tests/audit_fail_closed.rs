@@ -1,8 +1,3 @@
-//! P4 A1: audit intent barrier for high-risk tools.
-//!
-//! `write` / `exec` / `net` must durably record a v2 `tool_intent` before the
-//! handler is dispatched. If that intent write fails, the handler must not run
-//! and the call must fail with `audit_unavailable`.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -30,10 +25,10 @@ fn setup_with_v2_block(label: &str, block_v2: bool) -> Env {
     std::fs::create_dir_all(&data).expect("create data dir");
     std::fs::create_dir_all(&workspace).expect("create workspace");
     if block_v2 {
-        // Force the v2 append path to fail: v2.jsonl is a directory, not a file.
+
         std::fs::create_dir_all(data.join("audit").join("v2.jsonl")).expect("block v2 path");
     }
-    // SAFETY: this test file serializes all env/global runtime setup.
+
     unsafe {
         std::env::set_var("QAQH_DATA_DIR", &data);
         std::env::set_var("HOME", tmp.path());
@@ -197,7 +192,6 @@ async fn audit_result_failure_quarantines_and_blocks_subsequent_high_risk_tools(
     let ctx = admitted_ctx(&env, "audit-result-quarantine");
     let first_target = env.workspace.join("first-side-effect.txt");
 
-    // Let the intent barrier succeed, then fail only the terminal result write.
     qaqh_workspace::audit::fail_next_result_for_test();
     let first = call(
         "write",

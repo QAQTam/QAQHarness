@@ -4,24 +4,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{Error, RequestOptions, Result};
 
-/// Bounds decoded provider data across all attempts of a logical request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ResponseLimits {
-    /// Maximum decoded HTTP/SSE bytes, including failed attempts and reconnects.
+
     pub max_body_bytes: usize,
-    /// Maximum SSE messages and retry fields, including replayed events.
+
     pub max_stream_events: usize,
-    /// Maximum bytes in a single SSE line, independent of the total body cap.
+
     pub max_sse_line_bytes: usize,
-    /// Maximum data bytes in a single SSE event.
+
     pub max_sse_event_bytes: usize,
-    /// Retain raw provider JSON in the response. Disable to reduce memory use.
+
     pub retain_raw: bool,
-    /// Maximum accumulated arguments for one OpenAI Chat tool call.
+
     pub max_tool_argument_bytes: usize,
-    /// Minimum argument growth between OpenAI Chat progress snapshots.
-    /// Deltas remain lossless; a final snapshot is emitted before Done.
+
     pub tool_progress_interval_bytes: usize,
 }
 

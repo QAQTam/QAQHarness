@@ -1,7 +1,3 @@
-//! [`ProviderPort`](crate::ports::ProviderPort) 会话内实现与流式展示通道。
-//!
-//! `OwnerSink` 把 gate 的流式进度直通 owner 单流广播(只进事件流,不落库);
-//! run_round 是 provider_job 的薄适配(spec 参数冻结:文本/取消/进度/seed)。
 
 use std::sync::Arc;
 
@@ -13,7 +9,6 @@ use crate::progress::{ProgressSink};
 use crate::provider_job::{self, ProviderOutcome};
 use crate::session_loop::SessionLoop;
 
-/// ProviderOutcome 浅克隆(消息体逐字段克隆;无内部可变状态)。
 pub(crate) fn clone_outcome(outcome: &ProviderOutcome) -> ProviderOutcome {
     ProviderOutcome {
         evidence: outcome.evidence,
@@ -75,11 +70,10 @@ impl ProgressSink for OwnerSink {
     }
 
     fn attempt_finished(&self, _turn_id: &str, _block_ids: &[String], _call_ids: &[String]) {
-        // owner 无在飞身份登记;快照 + seq 水位自愈。
+
     }
 }
 
-/// ProviderPort 会话内实现:驱动器经 trait 视图发起请求。
 impl ProviderPort for SessionLoop {
     fn run_round(&self, request: ProviderRequest) -> BoxFuture<'static, ProviderOutcome> {
         let spec = self.current_spec();

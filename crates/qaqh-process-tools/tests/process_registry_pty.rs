@@ -1,7 +1,3 @@
-//! PTY 会话 × ProcessRegistry 生命周期集成测试（unix）。
-//!
-//! 验证 `attach_pty_session` 后注册表的既有原语对 PTY 会话成立：
-//! `list_sessions` 可见、`kill` 经 os_pid（会话 leader）覆盖整个会话组。
 
 #![cfg(unix)]
 
@@ -27,7 +23,7 @@ impl Watchdog {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // SAFETY: kill(2) 无指针参与。
+
             unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
             panic!("registry pty test watchdog fired: {label}");
         });
@@ -63,7 +59,6 @@ fn registry_kill_covers_a_registered_pty_session() {
     let proc_id = ProcessRegistry::register("pty-lifecycle-test");
     ProcessRegistry::attach_pty_session(proc_id, pid, io.writer);
 
-    // 前端列表可见（list_sessions 含在册 PTY 会话）。
     let listed = ProcessRegistry::list_sessions();
     assert!(
         listed
@@ -72,10 +67,8 @@ fn registry_kill_covers_a_registered_pty_session() {
         "PTY 会话必须出现在 list_sessions: {listed:?}"
     );
 
-    // kill：注册表按 os_pid killpg（session leader ⇒ PID == PGID）。
     assert_eq!(ProcessRegistry::kill(proc_id), KillOutcome::Killed);
 
-    // 组内进程确认死亡：句柄收割为信号终止（code None）。
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut observed = None;
     while std::time::Instant::now() < deadline {
@@ -92,6 +85,6 @@ fn registry_kill_covers_a_registered_pty_session() {
 
 #[test]
 fn registry_kill_unknown_id_is_not_found() {
-    // 1_000..100_000 随机 id 空间；用 999_999 保证未注册。
+
     assert_eq!(ProcessRegistry::kill(999_999), KillOutcome::NotFound);
 }

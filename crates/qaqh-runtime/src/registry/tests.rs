@@ -1,7 +1,5 @@
 use super::*;
 
-/// 测试 stderr logger:route_turn_terminal 的 warn(投递失败原因)无 daemon
-/// 日志管道可见,测试内直连捕获。
 struct StderrLogger;
 impl log::Log for StderrLogger {
     fn enabled(&self, _metadata: &log::Metadata) -> bool {
@@ -18,14 +16,13 @@ static STDERR_LOGGER: StderrLogger = StderrLogger;
 fn install_stderr_logger() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        // SAFETY: 测试进程单线程串行(RUST_TEST_THREADS=1),首次安装无竞争。
+
         let _ = log::set_logger(&STDERR_LOGGER);
         log::set_max_level(log::LevelFilter::Info);
     });
 }
 
-/// 正常路径：探测命令秒回，输出拿得到。
-#[cfg(unix)] // Windows 无 sh：存量环境失败，与探测逻辑无关
+#[cfg(unix)]
 #[test]
 fn probe_output_returns_fast_command_output() {
     let mut command = Command::new("sh");
@@ -34,8 +31,6 @@ fn probe_output_returns_fast_command_output() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hi");
 }
 
-/// BUG-2026-09-15-02 的直接回归：命令本身不退出时，探测必须限时返回而非
-/// 永久阻塞。
 #[test]
 fn probe_output_times_out_instead_of_blocking() {
     let mut command = Command::new("sleep");
@@ -52,13 +47,7 @@ fn probe_output_times_out_instead_of_blocking() {
     );
 }
 
-/// 同一条缺陷的**精确形状**：被探测程序已经退出，但它的后代继承了管道
-/// 写端 → `Command::output()` 会一直等到后代退出（这里 30s），daemon 的
-/// 启动就此卡死。`probe_output` 必须把总耗时压在超时预算内。
-///
-/// 变异验证：把 [`probe_output`] 里的 `recv_timeout` 换回阻塞式读取
-/// （或改用 `Command::output()`），本测试立刻红。
-#[cfg(unix)] // 同上
+#[cfg(unix)]
 #[test]
 fn probe_output_survives_grandchild_holding_the_pipe() {
     let mut command = Command::new("sh");
@@ -73,14 +62,12 @@ fn probe_output_survives_grandchild_holding_the_pipe() {
     );
 }
 
-/// 程序不存在时降级为 None，而不是 panic 或挂起。
 #[test]
 fn probe_output_missing_program_is_none() {
     let command = Command::new("qaqh-no-such-program-xyz");
     assert!(probe_output(command, Duration::from_millis(200)).is_none());
 }
 
-/// A missing model selection cannot silently start the global/default model.
 #[tokio::test]
 async fn spawn_failure_preserves_the_session_baseline() {
     let owners = test_owner_dir();
@@ -99,9 +86,7 @@ async fn spawn_failure_preserves_the_session_baseline() {
             )),
             ..Default::default()
         })
-        // P1-2:`update_metadata` 改 async。本用例是 `#[tokio::test]`
-        // (current_thread)——泵任务与调用方共用这一条线程,同步等回执必死锁,
-        // await 才是正确形态;断言与 fixture 意图不变。
+
         .await
         .expect("invalid selection fixture");
     let mut registry = AgentRegistry::new(owners);
@@ -115,8 +100,6 @@ async fn spawn_failure_preserves_the_session_baseline() {
     );
 }
 
-/// ADR-0014：独立结果面退役——listing 的 residency 与状态从 canonical
-/// 会话态派生；outcome 不再承载终答（终答经回传消息进父会话 mailbox）。
 #[test]
 fn list_agents_reports_residency_and_canonical_status() {
     let root = test_owner_dir().allocate_session();
@@ -128,7 +111,7 @@ fn list_agents_reports_residency_and_canonical_status() {
     registry
         .register_root_agent(&root, now)
         .expect("register root metadata");
-    // 子会话业务行(血缘 = 根)。
+
     registry
         .owners
         .ensure_session(child.as_str(), Some(&root), true)
@@ -156,7 +139,7 @@ fn list_agents_reports_residency_and_canonical_status() {
         .iter()
         .find(|agent| agent.agent_id == child.as_str())
         .expect("child listing");
-    // 从未开回合 → canonical NeverStarted → PendingInit。
+
     assert_eq!(child_state.status, ListedAgentStatus::PendingInit);
     assert_eq!(child_state.residency, ListedAgentResidency::Unloaded);
     assert!(
@@ -165,7 +148,6 @@ fn list_agents_reports_residency_and_canonical_status() {
     );
 }
 
-/// 消息配额:in-flight 与累计 outbound 双闸,按 root/author 隔离。
 #[test]
 fn message_quota_rejects_in_flight_and_outbound_over_limit() {
     let mut registry = AgentRegistry::new(test_owner_dir());
@@ -196,7 +178,6 @@ fn message_quota_rejects_in_flight_and_outbound_over_limit() {
     );
 }
 
-/// 测试 owner 目录:tempdir 业务库(dir 泄漏至进程结束,测试进程可接受)。
 fn test_owner_dir() -> std::sync::Arc<qaqh_session::owner::OwnerDirectory> {
     let dir = Box::leak(Box::new(tempfile::tempdir().expect("tempdir")));
     std::sync::Arc::new(
@@ -205,14 +186,6 @@ fn test_owner_dir() -> std::sync::Arc<qaqh_session::owner::OwnerDirectory> {
     )
 }
 
-/// 2026-11-17 事故回归：客户端连发 ConversationCancel 杀掉 9 个 NotStarted
-/// 续跑轮，旧语义把它们全部按闸 3 计成"空回复"，3 连即把 Active goal 误封。
-/// Cancelled 是明确的停止意图——不记空、不立即重触发，续跑交周期扫描兜底。
-///
-/// 反证（非空洞）：回合被播成真实的 goal 续跑轮（input 块带 marker、
-/// 终态 Cancelled、无答案无工具）。移除 `route_goal_terminal` 的 Cancelled
-/// 短路后旧路径照跑：`automatic=true && empty=true` → `empty_turns` 记成 1，
-/// 本测试变红。
 #[tokio::test]
 async fn cancelled_goal_turn_defers_audit_and_retrigger() {
 
@@ -300,13 +273,6 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
     assert_eq!(row.empty_turns, 0, "Cancelled 不计入空回复");
 }
 
-/// P2-0 补漏反证：闲置卸载 **seed 之外**、被 `close` 顺带卸载的子代 `SessionOwner`。
-///
-/// 现场构造生产泄漏形状：父会话先装配（`last_activity_ms` 更早，达到闲置阈值），
-/// 子循环在其后 1.2s 装配（自身未达阈值，不进 seed 快照，模拟父 Idle/子忙
-/// 的等待窗口）。旧实现只对 seed 根 `take_session`，子代 owner 滞留
-/// `OwnerDirectory`——`Arc::strong_count` 停在 2（目录+本地句柄）必红；
-/// 新实现对整棵被卸载树回收，目录放手后只剩本地句柄 == 1 变绿。
 #[tokio::test]
 async fn idle_unload_reaps_descendant_session_owners() {
     use qaqh_agent_runtime::provider_job::ProviderRequestSpec;
@@ -341,8 +307,7 @@ async fn idle_unload_reaps_descendant_session_owners() {
             None,
         );
         let spec = ProviderRequestSpec::new(provider, 1024);
-        // SessionLoop::new 消费一个 owner Arc——这正好复现生产形状：
-        // loop 不 drop，目录外引用就永远存在。
+
         SessionLoop::new(session_id, owner, port, spec, dir.to_path_buf())
     }
 
@@ -357,14 +322,13 @@ async fn idle_unload_reaps_descendant_session_owners() {
     owners
         .ensure_session("ses-idle-child", Some("ses-idle-parent"), false)
         .expect("child row");
-    // 本地观察句柄（不计入目录）：断言 strong_count 用。
+
     let parent_handle = owners.get_or_create("ses-idle-parent");
     let child_handle = owners.get_or_create("ses-idle-child");
 
     let mut registry = AgentRegistry::new(owners.clone());
     let parent_loop = assemble_test_loop(&owners, dir.path(), "ses-idle-parent");
-    // 父循环装配后等过 1s 阈值再装子循环：子代不进 seed 快照，只能被父
-    // `close` 顺带卸载——正是被旧实现漏掉的回收对象。
+
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let child_loop = assemble_test_loop(&owners, dir.path(), "ses-idle-child");
     registry.instances.insert(
@@ -391,8 +355,7 @@ async fn idle_unload_reaps_descendant_session_owners() {
         vec!["ses-idle-parent".to_string()],
         "seed 只应包含达到阈值的父会话"
     );
-    // 反证断言：目录已放手，唯一存活引用是本地句柄。旧实现此处子代
-    // 目录引用滞留，strong_count == 2 变红。
+
     assert_eq!(
         std::sync::Arc::strong_count(&parent_handle),
         1,
@@ -417,8 +380,7 @@ fn shutdown_tree_clears_tool_hosts_slot() {
             .expect("open owners db"),
     );
     let weak_owners = std::sync::Arc::downgrade(&owners);
-    // v4.10 P5-3 两段装配（与 init/shell_lock_tests 同构）：service 先以空
-    // roots 槽构造，宿主束以克隆装配（共享同一 `Arc<OnceLock>`）。
+
     let service = crate::service::QaqhService {
         roots: std::sync::Arc::new(std::sync::OnceLock::new()),
         shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
@@ -457,10 +419,6 @@ fn shutdown_tree_clears_tool_hosts_slot() {
     );
 }
 
-// ── 子代理死点修复反证(2026-11-29) ────────────────────────────────────────
-
-/// 测试装配:provider 指向必败端口(回合只在让出线程后快速失败收口),
-/// 与 `idle_unload_reaps_descendant_session_owners` 的 assemble_test_loop 同构。
 fn assemble_loop_for_test(
     owners: &std::sync::Arc<qaqh_session::owner::OwnerDirectory>,
     dir: &std::path::Path,
@@ -497,12 +455,10 @@ fn assemble_loop_for_test(
     SessionLoop::new(session_id, owner, port, spec, dir.to_path_buf())
 }
 
-/// 路由测试的 provider 目录 DTO(catalog API 形状,见 provider_catalog_cas)。
 fn qaqh_runtime_provider_dto() -> crate::service::providers::types::ProviderUpsertDto {
     qaqh_runtime_provider_dto_at("http://127.0.0.1:1")
 }
 
-/// 指定 base_url 的变体（活动快照反证指向本测试 sse 服务器）。
 fn qaqh_runtime_provider_dto_at(base_url: &str) -> crate::service::providers::types::ProviderUpsertDto {
     crate::service::providers::types::ProviderUpsertDto {
         name: "Route Test Provider".to_string(),
@@ -515,10 +471,6 @@ fn qaqh_runtime_provider_dto_at(base_url: &str) -> crate::service::providers::ty
     }
 }
 
-/// SSE 服务器:首响应 500(可延迟),其后恒应 200 stop 文本轮。取消语义
-/// 对齐驱动器:干净的 200-stop 是 Terminal evidence,收口不落在飞取消;
-/// 500 是 StartedUnknown 瞬态失败——取消落在等待/退避窗口内时终态必为
-/// Cancelled。线程常驻到进程结束,与 agent-runtime 测试 harness 同律。
 fn sse_stop_server(first_failure_delay_ms: u64) -> String {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", server.server_addr());
@@ -548,8 +500,6 @@ fn sse_stop_server(first_failure_delay_ms: u64) -> String {
     url
 }
 
-/// 等待回合收口(active_turn 清空);收口即终态通知已捕获(sink.finish_turn
-/// 先于 clear_active)。
 async fn wait_turn_settled(
     loop_: &qaqh_agent_runtime::session_loop::SessionLoop,
 ) {
@@ -562,7 +512,6 @@ async fn wait_turn_settled(
     panic!("回合未在时限内收口");
 }
 
-/// inter-agent 触发消息(信封字段与 lifecycle.rs 的生产构造一比一)。
 fn inter_agent_trigger(
     root: &str,
     message_id: &str,
@@ -587,15 +536,8 @@ fn inter_agent_trigger(
     }
 }
 
-/// 反证(修复 3·2026-11-29):被取消的子代理终态不得唤醒父会话。修复前
-/// route_turn_terminal 仍以空正文 TriggerTurn 投递——空闲父会话被唤醒开出
-/// 一轮无输入悬空回合(空 user 块被组装器跳过,请求尾部悬空),本用例必红;
-/// 修复后取消路径早退,父会话保持空闲。对照组:Failed 终态照旧回传唤醒
-/// (自动回调支柱不破)。
-/// 仅测试首回传 provider 配置种子（在 `crate::test_env::ENV_LOCK` 保护下只播一次）。
 static ROUTE_PROVIDER_SEEDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-/// 首回传 provider 配置种子（route 系列用例共用；`ENV_LOCK` 下串行播种）。
 async fn seed_route_provider(service: &crate::QaqhService) {
     let revision = service
         .provider_catalog()
@@ -646,9 +588,7 @@ async fn seed_route_provider(service: &crate::QaqhService) {
 async fn cancelled_child_terminal_does_not_retrigger_parent() {
     install_stderr_logger();
     let dir = tempfile::tempdir().expect("tempdir");
-    // 配置门(registry.send_ringing → session_effective_config)要求权威配置
-    // 与可解析选择:持有进程级共享 ENV_LOCK 复用隔离数据根与 QaqhService,
-    // 消除与同二进制内其它 --lib 测试的 QAQH_DATA_DIR 竞争。
+
     let _env_guard = crate::test_env::ENV_LOCK.lock().await;
     let service = crate::test_env::isolated_service(&_env_guard);
     if ROUTE_PROVIDER_SEEDED.get().is_none() {
@@ -684,8 +624,7 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
         .expect("tree registry");
     {
         let mut registry = tree.lock().expect("tree lock");
-        // register_root_agent 已建 /root 目录项,父会话无需再注册(重注册 =
-        // DuplicateAgentPath)。
+
         registry.register_root_agent(&parent, unix_ms()).expect("root meta");
         registry
             .agent_catalog
@@ -710,7 +649,6 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
         }
     }
 
-    // 子代理真实回合:inter-agent 触发 → 立即取消 → Cancelled 终态回捕。
     child_loop
         .send_input(inter_agent_trigger(&parent, "msg-trig-1"))
         .expect("child trigger");
@@ -746,7 +684,6 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
         "被取消的子代理终态不得唤醒父会话"
     );
 
-    // 对照:Completed 终态照旧回传,父会话被唤醒开回合(自动回调支柱不破)。
     child_loop
         .send_input(inter_agent_trigger(&parent, "msg-trig-2"))
         .expect("second child trigger");
@@ -777,10 +714,6 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
     );
 }
 
-/// 反证(修复 2b·2026-11-29):listing 的状态/outcome 必须读最近回合终态
-/// 权威(ADR-0018 outcome 面:Completed→终答,Failed→Errored+exit 1,
-/// Cancelled→Interrupted 无答案)。修复前 loaded 一律 Running、outcome 恒
-/// None——wait_agent 在子代理收工后永远拿到 running+无答案,本用例必红。
 #[tokio::test]
 async fn listed_agents_project_last_terminal_and_answer() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -882,7 +815,6 @@ async fn listed_agents_project_last_terminal_and_answer() {
     }
 }
 
-/// answer 块(turn_answer_text 的读回形状)。
 fn answer_block(session: &str, turn: &str, text: &str) -> qaqh_ringing_v3::BlockView {
     qaqh_ringing_v3::BlockView {
         block_id: qaqh_core_vocab::BlockId::new(format!("block-{session}-{turn}"))
@@ -907,8 +839,6 @@ fn answer_block(session: &str, turn: &str, text: &str) -> qaqh_ringing_v3::Block
     }
 }
 
-/// `wait_agent` 系列反证共用装配：根+子代理已完成 1 轮历史（DB 呈 Idle），
-/// 子代理 loop 在驻内存。
 async fn assemble_wait_agent_test_harness(
     provider_url: &str,
 ) -> (
@@ -926,7 +856,6 @@ async fn assemble_wait_agent_test_harness(
         .ensure_session("ses-wait-child", Some("ses-wait-root"), true)
         .expect("child row");
 
-    // 子代理第 1 轮历史:开回合 → 收口(Completed)。此后 DB 呈 Idle。
     let child_owner = owners.get_or_create("ses-wait-child");
     child_owner
         .start_turn("turn-wait-1", Some("input-wait-1".to_string()))
@@ -941,7 +870,6 @@ async fn assemble_wait_agent_test_harness(
         .await
         .expect("finish turn");
 
-    // 组装 QaqhService + RootDirectory(与 shutdown_tree_clears_tool_hosts_slot 同构)。
     let service = crate::service::QaqhService {
         roots: std::sync::Arc::new(std::sync::OnceLock::new()),
         shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
@@ -1007,26 +935,13 @@ async fn assemble_wait_agent_test_harness(
     (dir, service, child_loop)
 }
 
-/// 反证(修复 2c·2026-11-29):wait_agent 的 settled 判据必须叠加内存在飞面。
-/// `send_input` 同步置内存活动槽、`PersistStartTurn` 经驱动器异步落库——
-/// 单看 DB 的 Idle 在「子代理已有回合史」时存在落库空窗:刚触发的第二回合
-/// 会被误判 Settled。本用例:子代理有 1 轮历史(DB 呈 Idle),触发第二回合后
-/// 立即 wait_agent。修复前第一拍即 Settled(子代理明明在跑),必红;修复后
-/// 等到超时,回合收口后才 Settled。
 #[tokio::test]
 async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
     use qaqh_subagent::SubagentHost;
 
-    // v4.12 P6-4：等待面改 `tokio::time::sleep` 后，驱动器不再被 `thread::sleep` 钉死，
-    // 子代理回合可以在 1s 观察窗内真正收口——那样 `Settled` 是**正确**返回而非假醒，
-    // 断言会退化成「回合必须慢于 1s」的时序赌博（实测 3 跑 2 绿 1 红）。
-    // 故把上游首个 500 响应显式推迟到 1.5s：整个 1s 观察窗内回合必然在飞，
-    // `TimedOut` 变成确定性判据，反证力度不降反升。
     let provider_url = sse_stop_server(1_500);
     let (_dir, service, child_loop) = assemble_wait_agent_test_harness(&provider_url).await;
-    // 触发第二回合:同步置内存活动槽,DB 仍呈 Idle(落库空窗)。
-    // v4.12 P6-3 起等待面是 `tokio::time::sleep`（不再钉死驱动器），因此
-    // 「在飞」窗口由 fixture 的 500→重试→200 节奏保证：首拍仍是 TimedOut。
+
     child_loop
         .send_input(input_for("第二回合"))
         .expect("second turn triggered");
@@ -1044,7 +959,6 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
         "子代理在飞时不得假醒 Settled: {first:?}"
     );
 
-    // 让出线程:驱动器落库 → provider 500 重试 → 200 stop 收口(Completed 终态)。
     wait_turn_settled(&child_loop).await;
     let second = service
         .wait_agent(qaqh_subagent::WaitAgentRequest {
@@ -1060,9 +974,6 @@ async fn wait_agent_does_not_settle_while_child_turn_is_inflight() {
     );
 }
 
-/// 反证(边缘缺陷 1):已有回合史且空闲的子代理收到显式 `mode="queue"`
-/// (`QueueOnly`) 后,`wait_agent` 不得误判在飞并死等至超时——应与
-/// `list_agents` (`Completed`) 口径一致立即 `Settled`。
 #[tokio::test]
 async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
     use qaqh_subagent::SubagentHost;
@@ -1095,7 +1006,6 @@ async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
     assert_eq!(child.status, ListedAgentStatus::Completed);
 }
 
-/// registry 测试用的用户输入构造。
 fn input_for(text: &str) -> qaqh_agent_runtime::session_input::SessionTurnInput {
     qaqh_agent_runtime::session_input::SessionTurnInput {
         text: text.to_string(),
@@ -1104,10 +1014,6 @@ fn input_for(text: &str) -> qaqh_agent_runtime::session_input::SessionTurnInput 
     }
 }
 
-/// D1-1 §2 反证：活动快照事件驱动单权威。真实 spawn 路径（`get_or_spawn`）
-/// 注入 `ActivityEmit` → RootHandle cells；`directory.activities()` 与 cells
-/// 同源、seq 严格单调、turn_id 全程携带；卸载回收后 cells 无残留。
-/// 旧实现（查询时刻派生、seq 恒 0、Running 恒 turn_id=None）必红。
 #[tokio::test]
 async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
 
@@ -1115,8 +1021,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     let _dir = tempfile::tempdir().expect("tempdir");
     let _env_guard = crate::test_env::ENV_LOCK.lock().await;
     let service = crate::test_env::isolated_service(&_env_guard);
-    // 配置门:权威配置 + 可解析选择(与 cancelled_child 同律;ENV_LOCK 串行,
-    // 默认选择覆盖无并发竞争)。sse 首响应延迟 400ms 给取消留窗。
+
     let provider_url = sse_stop_server(400);
     let mut revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
@@ -1174,7 +1079,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
         registry
             .register_root_agent(&root, unix_ms())
             .expect("root meta");
-        // 真实 spawn 路径:活动出口注入发生在 spawn_session_inprocess。
+
         registry.get_or_spawn(&root).expect("real spawn");
     }
     let loop_ = {
@@ -1182,7 +1087,6 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
         registry.instances.get(&root).expect("spawned").loop_.clone()
     };
 
-    // 回合 1:Running → Idle(200 stop 秒回;轮询以终态收口,seq 累计两迁)。
     loop_.send_input(input_for("活动快照第一回合")).expect("send");
     let mut idle_seen = false;
     for _ in 0..500 {
@@ -1201,7 +1105,6 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
         "回合 1 必须以事件驱动 Idle 收口且 seq>=2(旧实现 seq 恒 0,必红)"
     );
 
-    // 回合 2:Running → Cancelling → Idle(取消落在 400ms 响应窗内)。
     loop_.send_input(input_for("第二回合开跑即取消")).expect("send 2");
     let mut running2 = false;
     for _ in 0..500 {
@@ -1243,7 +1146,6 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     }
     assert!(idle2, "回合 2 必须以 Idle 收口(seq > Cancelling)");
 
-    // 同源断言:activities() 读数与 cells 单权威逐字段一致。
     let acts = service.root_directory().activities();
     let act = acts
         .iter()
@@ -1262,7 +1164,6 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     assert!(act.turn_id.is_some(), "turn_id 全程携带");
     drop(cells);
 
-    // 卸载回收:实例摘除 + refresh_activity → cells 无残留(防长驻泄漏)。
     tree.lock()
         .expect("tree lock")
         .instances
@@ -1278,18 +1179,13 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     );
 }
 
-// ── D1-1 子代理止血三连反证（ADR-0053 §2.3 · plan §D1-1.3） ────────────────
-
-/// 止血 1 反证：子代理（有父）handoff 封箱后，`fork_handoff_successor` 的
-/// 后继必须保持原 `parent_session_id`——不得叛逃为顶层 Main 会话逃逸
-/// 沙箱并污染顶层列表。旧实现硬编码 `parent_session_id: None`，本用例必红。
 #[tokio::test]
 async fn subagent_handoff_successor_stays_under_parent() {
     install_stderr_logger();
     let _dir = tempfile::tempdir().expect("tempdir");
     let _env_guard = crate::test_env::ENV_LOCK.lock().await;
     let service = crate::test_env::isolated_service(&_env_guard);
-    // fork 的 ensure_loaded 走真实 spawn：默认模型选择必须可解析。
+
     let mut revision = service.provider_catalog().expect("catalog")["revision"]
         .as_u64()
         .expect("revision");
@@ -1340,7 +1236,6 @@ async fn subagent_handoff_successor_stays_under_parent() {
         .expect("child row");
     service.root_directory().ensure_tree(&parent).expect("ensure tree");
 
-    // 封箱子代理 + 种入真实封箱调用（fork_snapshot 的 fail-closed 读面）。
     let owner = service.owners.get_or_create(&child);
     owner.start_turn("turn-seal", None).await.expect("seal turn");
     service
@@ -1372,8 +1267,6 @@ async fn subagent_handoff_successor_stays_under_parent() {
         })
         .expect("seal fixture");
 
-    // v4.12 P6-3：fork 本体已是原生 async（ensure_loaded / 文档投递都 await），
-    // 直接调用——不再借阻塞池绕同步桥。
     let directory = std::sync::Arc::clone(service.root_directory());
     let successor = directory
         .fork_handoff_successor(&child)
@@ -1396,9 +1289,6 @@ async fn subagent_handoff_successor_stays_under_parent() {
     );
 }
 
-/// 止血 2 反证：已封箱（handoff）子会话的收口回合不得向父会话推送早熟
-/// `Completed`（封箱回合无 Answer 块 → 空正文假完成 + wait_agent 假醒）。
-/// 对照组：未封箱子会话的 Completed 照旧回传（自动回调支柱不破）。
 #[tokio::test]
 async fn sealed_child_completed_does_not_retrigger_parent() {
     install_stderr_logger();
@@ -1456,7 +1346,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         .root_directory()
         .tree_registry(&parent)
         .expect("tree registry");
-    // 父循环带 retry=1 装配（dummy URL 必败,默认 5 次退避会拖垮收口窗）。
+
     let owner_p = service.owners.get_or_create(&parent);
     let manager_p = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
         qaqh_workspace::todo::MemoryTodoHost::default(),
@@ -1488,7 +1378,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         dir.path().to_path_buf(),
     );
     let child_loop = assemble_loop_for_test(&service.owners, dir.path(), &child, &stop_url);
-    // 终态通知经捕获端口手动路由（与 build_terminal_router 生产链路同构）。
+
     let notices: std::sync::Arc<std::sync::Mutex<Vec<qaqh_agent_runtime::session_loop::TurnTerminalNotice>>> =
         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     child_loop.set_terminal_port({
@@ -1521,7 +1411,6 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         );
     }
 
-    // 对照组（未封箱）：Completed 回传 → 空闲父会话被唤醒开回合。
     child_loop
         .send_input(inter_agent_trigger(&parent, "msg-trig-1"))
         .expect("child trigger 1");
@@ -1549,7 +1438,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         delivered,
         "对照组:未封箱子会话 Completed 必须照常回传唤醒父会话(自动回调支柱)"
     );
-    // 父回合收口(重试一次的失败收口在数秒内);延长轮询窗避开 4s 共享上限。
+
     for _ in 0..1500 {
         if !parent_loop.turn_inflight() && parent_loop.active_turn().is_none() {
             break;
@@ -1561,7 +1450,6 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         "对照组父回合必须先收口,再进入封箱组断言"
     );
 
-    // 封箱组：mark sealed → 再一轮回合 → Completed 严禁早熟推送。
     service
         .owners
         .db()
@@ -1593,9 +1481,6 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
     );
 }
 
-/// 止血 3 反证：空闲父会话存在非 Idle / 在飞子代时，`unload_idle_sessions`
-/// 必须跳过本轮卸载——close 的 postorder 连坐不得 abandon() 仍在运行的
-/// 子代理。旧实现只判父会话自身状态，本用例必红。
 #[tokio::test]
 async fn unload_idle_parent_with_running_child_skips_unload() {
     install_stderr_logger();
@@ -1610,7 +1495,7 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
     owners.ensure_session(&child, Some(&parent), false).expect("child row");
 
     let parent_loop = assemble_loop_for_test(&owners, dir.path(), &parent, "http://127.0.0.1:1");
-    // 父循环先装配并等过 1s 阈值；子循环随后装配并进入长跑（首响应延迟）。
+
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let sse_url = sse_stop_server(1500);
     let child_loop = assemble_loop_for_test(&owners, dir.path(), &child, &sse_url);
@@ -1648,7 +1533,6 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
     assert!(registry.instances.contains_key(&parent), "父会话仍在驻");
     assert!(registry.instances.contains_key(&child), "子代理未被强杀");
 
-    // 收尾：子代理回合落定后双侧闲置，恢复既有卸载语义（不回退）。
     wait_turn_settled(&child_loop).await;
     for _ in 0..400 {
         let all_idle = [&parent, &child].iter().all(|id| {
@@ -1678,13 +1562,6 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
     );
 }
 
-/// 回归反证（2026-11-30，v4.12 P6-3 复述）：`handoff_fork_schedule::
-/// schedule_after_terminal` 在 `tokio::spawn`（Tokio worker 线程）里调度后继
-/// fork 时必须不 panic 且把 `handoff-doc:` 投递出去。v4.12 之前 `ensure_loaded`
-/// 经 `RootHandle::request` 的同步阻塞桥回跳，worker 上会当场 panic（Cannot
-/// start a runtime from within a runtime），留下空后继行且永不投递。P6-3 把该
-/// 桥物理拆除、端口全改原生 `.await` 后本路径已无阻塞跳床，本用例守护「不
-/// 回归到同步桥」。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc() {
     install_stderr_logger();
@@ -1791,7 +1668,6 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
         .expect("read chain head");
     assert_ne!(successor, sealed, "封箱会话必须产出新后继");
 
-    // 等待 SessionLoop 把首条 handoff-doc 回合及输入块落库。
     let expected_input_id = format!("handoff-doc:{sealed}:turn-sched-seal");
     let mut delivered: Option<(Option<String>, Option<String>)> = None;
     for _ in 0..200 {
@@ -1855,6 +1731,5 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
         "封箱会话必须广播 HandoffSealed 权威事件"
     );
 
-    // 清理本用例挂入共享 isolated_service 的根树，避免污染后续复用单实例的测试。
     let _ = directory.unload_tree_of(&successor).await;
 }

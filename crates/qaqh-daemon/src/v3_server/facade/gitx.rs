@@ -1,7 +1,3 @@
-//! Gitx 域：骨架期只有签名与拒绝语义（真实现接 `qaqh-gitx` 在 `v4.7`）。
-//!
-//! `Commit` 是**有副作用**的能力，所以即使当前一律 `Unavailable`，作用域检查也
-//! 放在能力检查之前——将来接上真实现时这条次序不会被"顺手优化"掉。
 
 use std::sync::Arc;
 
@@ -11,19 +7,17 @@ use super::super::error::not_wired;
 use super::super::state::ServerState;
 use super::CallContext;
 
-/// Gitx 门面骨架实现。
 pub(crate) struct SkeletonGitx {
     #[allow(dead_code)]
     state: Arc<ServerState>,
 }
 
 impl SkeletonGitx {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 处理一条 Gitx 请求。
     pub(crate) async fn handle(
         &self,
         context: &CallContext,

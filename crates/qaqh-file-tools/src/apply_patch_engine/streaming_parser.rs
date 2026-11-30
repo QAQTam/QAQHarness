@@ -1,5 +1,3 @@
-//! Streaming line-by-line state machine for the `*** Begin Patch` format.
-//! Ported from OpenAI `codex-rs/apply-patch` (Apache-2.0).
 
 use std::path::{Path, PathBuf};
 
@@ -21,26 +19,18 @@ use ParseError::*;
 
 const ENVIRONMENT_ID_MARKER: &str = "*** Environment ID:";
 
-/// 补丁规模计数（± 行数、涉及文件数），由逐行状态机在解析的同时累加。
-///
-/// 刻意在 `process_line` 的分支点上计数，而不是事后从 `Hunk` 反推：
-/// `UpdateFileChunk` 把上下文行同时塞进 `old_lines` 和 `new_lines`
-/// （`push_context_line`），从 chunk 长度算会把上下文行计成改动行。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PatchStats {
     pub lines_added: usize,
     pub lines_removed: usize,
     pub files_created: usize,
     pub files_deleted: usize,
-    /// 全部 hunk 指向同一文件时给出该路径；出现第二个不同路径后置 `None`
-    /// （多文件补丁没有「这一个文件」可报）。
+
     pub single_path: Option<PathBuf>,
-    /// 逐文件行差。与 `single_path` 不同：多文件补丁也有这一份，
-    /// 客户端不必再从 unified diff 文本里反推每个文件 +N −M。
+
     pub files: Vec<PatchFileStat>,
 }
 
-/// 单个文件的补丁规模。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchFileStat {
     pub path: PathBuf,
@@ -67,7 +57,7 @@ impl PatchFileOp {
 }
 
 impl PatchStats {
-    /// 给当前文件段累加行数。`index = None` 时静默跳过（没有文件段）。
+
     fn bump(&mut self, index: Option<usize>, added: usize, removed: usize) {
         let Some(file) = index.and_then(|index| self.files.get_mut(index)) else {
             return;
@@ -90,10 +80,9 @@ struct StreamingParserState {
     hunks: Vec<Hunk>,
     environment_id: Option<String>,
     stats: PatchStats,
-    /// `stats.files` 中当前正在计数的文件下标（无文件段时为 `None`）。
+
     current_file: Option<usize>,
-    /// 已出现两个不同 hunk 路径：此后 `single_path` 永久为 `None`
-    /// （否则第三个 hunk 会把它重新填回去）。
+
     multi_path_seen: bool,
 }
 
@@ -110,13 +99,6 @@ enum StreamingParserMode {
     EndedPatch,
 }
 
-/// 校验 hunk 头里解析出的路径：空、或本身就是另一条 `*** …` marker 行时拒绝。
-///
-/// 没有这道守卫时 `*** Add File: *** End Patch` 会把 marker 行当成文件名，
-/// 引擎返回 `Ok` 并**真的建出一个叫 `*** End Patch` 的文件**（N-4①，2026-09-17
-/// PR #87 评审附带观察；同族的 Delete/Move to 一并覆盖）。
-/// 识别标准 unified diff 的行号头（如 `-10,5 +10,6 @@` 或 `-1 +1 @@ fn foo()`），
-/// 避免模型串台写出 unified diff 时被静默当成字面 `@@ <context>` 行去文件里搜。
 fn is_unified_diff_hunk_header(change_context: &str) -> bool {
     let rest = match change_context.strip_prefix('-') {
         Some(r) => r,
@@ -152,19 +134,10 @@ impl StreamingPatchParser {
         self.state.environment_id.as_deref()
     }
 
-    /// 已解析部分的规模计数。逐 chunk 喂入时可随时读取，供渲染层在补丁
-    /// 还没输出完时显示「目前 +N −M」。
     pub fn stats(&self) -> PatchStats {
         self.state.stats.clone()
     }
 
-    /// Committed stats plus the current incomplete line when it already carries
-    /// an add/remove prefix. This is a UI preview only: it does not mutate the
-    /// parser, does not complete the line, and never authorizes execution.
-    ///
-    /// `push_delta` commits a line only on `\n`. Without this preview a model
-    /// streaming `+new line` would leave the counter at the previous value
-    /// until the newline arrives.
     pub fn stats_including_pending_line(&self) -> PatchStats {
         let mut stats = self.state.stats.clone();
         let pending = self.line_buffer.as_str();
@@ -179,7 +152,6 @@ impl StreamingPatchParser {
         stats
     }
 
-    /// 记录一个 hunk 头的路径归属（`single_path` 只在全程同一文件时保留）。
     fn note_hunk_path(&mut self, path: &Path) {
         if self.state.multi_path_seen {
             return;
@@ -194,7 +166,6 @@ impl StreamingPatchParser {
         }
     }
 
-    /// 开启一个文件段的逐文件计数。
     fn begin_file(&mut self, path: &Path, op: PatchFileOp) {
         self.state.stats.files.push(PatchFileStat {
             path: path.to_path_buf(),
@@ -303,9 +274,6 @@ impl StreamingPatchParser {
         Ok(false)
     }
 
-    /// 喂入一段补丁文本（可以是一个字符，也可以是整份）。刻意**不**回吐
-    /// hunks：逐 chunk 调用时返回整表克隆会把线性解析变成 O(n²)，
-    /// 中途读数走 [`stats`](Self::stats)，完整结果在 [`finish`](Self::finish) 取。
     pub fn push_delta(&mut self, delta: &str) -> Result<(), ParseError> {
         for ch in delta.chars() {
             if ch == '\n' {
@@ -571,8 +539,6 @@ impl StreamingPatchParser {
 mod tests {
     use super::*;
 
-    /// 三种 hunk 各一：Add 2 行；Update 删 1 增 2 带 1 上下文；Delete 0 行。
-    /// （字面量必须顶格写：` \ 换行` 续行会把上下文行的前导空格一起吃掉。）
     const MIXED: &str = "\
 *** Begin Patch
 *** Add File: new.txt
@@ -588,7 +554,6 @@ mod tests {
 *** End Patch
 ";
 
-    /// 按 `chunk_size` 个字符切片喂入——渲染层将来就是这么流的。
     fn stats_for(chunk_size: usize, patch: &str) -> PatchStats {
         let mut parser = StreamingPatchParser::default();
         let chars: Vec<char> = patch.chars().collect();
@@ -623,7 +588,6 @@ mod tests {
         assert_eq!(parser.stats_including_pending_line().lines_added, 1);
     }
 
-    /// 计数与喂入粒度无关：这是「LLM 还在输出时就报行数」的正确性前提。
     #[test]
     fn stats_are_identical_whatever_the_chunk_size() {
         let expected = PatchStats {
@@ -662,7 +626,6 @@ mod tests {
         }
     }
 
-    /// `push_delta` 不再回吐 hunks（去 O(n²) 克隆），解析结果必须逐字节不变。
     #[test]
     fn hunk_output_is_chunk_invariant() {
         let mut once = StreamingPatchParser::default();
@@ -676,7 +639,6 @@ mod tests {
         assert_eq!(split.finish().unwrap(), whole);
     }
 
-    /// 上下文行不算改动，即使它的内容本身以 `-` / `+` 开头。
     #[test]
     fn context_lines_are_never_counted_as_changes() {
         let patch = "\
@@ -697,7 +659,6 @@ mod tests {
         );
     }
 
-    /// `single_path`：全程同一文件才报，出现第二个路径后不再复活。
     #[test]
     fn single_path_reports_only_when_the_patch_touches_one_file() {
         let one_file = "\
@@ -735,7 +696,6 @@ mod tests {
         assert_eq!(stats_for(3, two_files).single_path, None);
     }
 
-    /// 补丁没输完就得能读数：`push_delta` 中途不校验 `*** End Patch`。
     #[test]
     fn stats_are_readable_before_the_patch_is_complete() {
         let mut parser = StreamingPatchParser::default();

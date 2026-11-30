@@ -1,4 +1,4 @@
-/// Explicit task identity for one model request; the runtime owns its lifecycle.
+
 #[derive(Debug, Clone)]
 pub struct RequestContext {
     pub session_id: String,

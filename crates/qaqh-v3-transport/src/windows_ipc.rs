@@ -80,7 +80,7 @@ impl LocalSecurityDescriptor {
     fn owner_only() -> io::Result<Self> {
         let sddl = owner_only_sddl()?;
         let mut descriptor = ptr::null_mut();
-        // SAFETY: the SDDL buffer is NUL-terminated and the output pointer is valid.
+
         let converted = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -101,8 +101,7 @@ impl LocalSecurityDescriptor {
 
 impl Drop for LocalSecurityDescriptor {
     fn drop(&mut self) {
-        // SAFETY: the allocation comes from ConvertStringSecurityDescriptorToSecurityDescriptorW
-        // and this guard is its sole owner.
+
         let leaked = unsafe { LocalFree(self.0.as_ptr()) };
         debug_assert!(leaked.is_null());
     }
@@ -113,7 +112,7 @@ struct ProcessToken(HANDLE);
 impl ProcessToken {
     fn current() -> io::Result<Self> {
         let mut token = ptr::null_mut();
-        // SAFETY: GetCurrentProcess returns a pseudo-handle and the output pointer is valid.
+
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -126,7 +125,7 @@ impl ProcessToken {
 
 impl Drop for ProcessToken {
     fn drop(&mut self) {
-        // SAFETY: this guard owns the handle returned by OpenProcessToken.
+
         let closed = unsafe { CloseHandle(self.0) };
         debug_assert_ne!(closed, 0);
     }
@@ -144,7 +143,7 @@ fn owner_only_sddl() -> io::Result<Vec<u16>> {
 fn current_user_sid() -> io::Result<Vec<u16>> {
     let token = ProcessToken::current()?;
     let mut required = 0u32;
-    // SAFETY: the first call only queries the required buffer size.
+
     unsafe {
         GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut required);
     }
@@ -155,7 +154,7 @@ fn current_user_sid() -> io::Result<Vec<u16>> {
     let mut storage = vec![0usize; (required as usize).div_ceil(size_of::<usize>())];
     let buffer_len = u32::try_from(storage.len() * size_of::<usize>())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "token buffer is too large"))?;
-    // SAFETY: storage is large enough for TOKEN_USER and remains alive for the call.
+
     if unsafe {
         GetTokenInformation(
             token.0,
@@ -169,10 +168,9 @@ fn current_user_sid() -> io::Result<Vec<u16>> {
         return Err(io::Error::last_os_error());
     }
 
-    // SAFETY: GetTokenInformation filled a TOKEN_USER at the start of storage.
     let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
     let mut string = ptr::null_mut();
-    // SAFETY: user.User.Sid is a valid process-token SID and the output pointer is valid.
+
     if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut string) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -183,13 +181,13 @@ fn current_user_sid() -> io::Result<Vec<u16>> {
     }
 
     let mut len = 0usize;
-    // SAFETY: the converted SID string is NUL-terminated.
+
     while unsafe { *string.add(len) } != 0 {
         len += 1;
     }
-    // SAFETY: string points to len initialized UTF-16 code units.
+
     let sid = unsafe { std::slice::from_raw_parts(string, len) }.to_vec();
-    // SAFETY: the string allocation comes from ConvertSidToStringSidW.
+
     let leaked = unsafe { LocalFree(string.cast()) };
     debug_assert!(leaked.is_null());
     Ok(sid)
@@ -208,8 +206,7 @@ fn create_server(name: &OsStr, first_instance: bool) -> io::Result<NamedPipeServ
         .in_buffer_size(256 * 1024)
         .out_buffer_size(256 * 1024)
         .reject_remote_clients(true);
-    // SAFETY: attributes and its self-relative descriptor stay alive for this synchronous call;
-    // CreateNamedPipeW copies the descriptor into the pipe object.
+
     unsafe {
         options
             .create_with_security_attributes_raw(name, ptr::addr_of!(attributes).cast_mut().cast())

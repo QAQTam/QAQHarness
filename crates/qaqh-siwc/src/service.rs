@@ -1,4 +1,3 @@
-//! Credential-free SIWC service projections; field names follow the existing wire.
 
 pub use crate::{ProfileStatus, SiwcCode};
 use serde::{Deserialize, Serialize};
@@ -137,8 +136,6 @@ pub struct SiwcSignOutResult {
     pub usage_url: String,
 }
 
-// A nullable wire field is still required to be present. Serde's default Option
-// handling alone would silently accept missing keys as null.
 fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,

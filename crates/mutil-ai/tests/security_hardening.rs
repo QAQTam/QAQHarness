@@ -1,4 +1,4 @@
-//! Regression tests for the 0.4 security boundaries. Local servers and fake secrets only.
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,7 +74,7 @@ async fn cross_origin_307_does_not_forward_api_key_or_body() {
     let sink_address = sink.local_addr().unwrap();
     let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let source_address = source.local_addr().unwrap();
-    // Different host strings AND ports: localhost -> 127.0.0.1.
+
     let source_server = tokio::spawn(async move {
         let (mut socket, _) = source.accept().await.unwrap();
         read_request(&mut socket).await;
@@ -112,7 +112,7 @@ async fn gemini_transport_error_redacts_query_api_key() {
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
-        // Close without an HTTP response: trigger a deterministic transport error.
+
         let _ = socket.shutdown().await;
     });
     let adapter = GeminiGenerateContent::new("test")
@@ -209,8 +209,7 @@ fn explicit_wrong_call_id_is_not_matched_by_name() {
 
 #[test]
 fn matching_call_id_pairs_the_result_even_when_names_differ() {
-    // The call id is the identity; the normalizer reconciles the name from the
-    // pending call, so a result carrying a blank or display name must still pair.
+
     for result_name in ["", "Confirm Project", "lookup"] {
         let request = ChatRequest::new([
             Message::user("hello"),
@@ -255,9 +254,7 @@ fn matching_call_id_pairs_the_result_even_when_names_differ() {
 
 #[test]
 fn synthetic_call_id_still_pairs_a_result_that_keeps_the_provider_id() {
-    // A history whose assistant tool call lost its id gets a generated id, which
-    // can never equal the real provider id on the result. Pairing falls back to
-    // the name and rewrites the id so the wire stays self-consistent.
+
     let request = ChatRequest::new([
         Message::assistant_with_tools("", [ToolCall::new("lookup", json!({}))]),
         Message::tool_result(ToolResult::new(
@@ -342,7 +339,7 @@ async fn total_timeout_covers_header_injector() {
         .transport(TransportConfig::new().header_injector(Arc::new(SlowInjector)));
     let options = RequestOptions::new().timeout(Duration::from_millis(10));
     let request = ChatRequest::user("hello");
-    // Stop before the injector completes, so NO request to the public endpoint is sent.
+
     let result = tokio::time::timeout(
         Duration::from_millis(500),
         adapter.complete_with(&request, &options),
@@ -388,7 +385,7 @@ async fn total_timeout_covers_retry_after_sleep() {
 
 #[tokio::test]
 async fn streaming_enforces_total_decoded_byte_limit() {
-    // 40 separate valid ~60 KiB events: bounded experiment, no OOM attempt.
+
     let text = "x".repeat(60 * 1024);
     let body = format!("{}data: [DONE]\n\n", chat_delta(&text).repeat(40));
     let (url, server) = serve_once(body, "text/event-stream").await;
@@ -422,7 +419,7 @@ async fn oversized_sse_retry_hint_refuses_reconnect() {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
         let body = format!("retry: 86400000\nid: cursor\n{}", chat_delta("partial"));
-        // Truncated body triggers reconnect scheduling.
+
         let response = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len() + 100

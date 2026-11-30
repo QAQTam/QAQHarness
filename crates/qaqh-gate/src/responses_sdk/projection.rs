@@ -1,4 +1,3 @@
-//! Harness history → `mutil-ai` OpenAI Responses 消息投影。
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,22 +23,13 @@ pub(super) fn provider_state_item(item: serde_json::Value) -> Part {
     )))
 }
 
-/// 回放前的 item 归一化：OpenAI Responses 端点对 `input` 里的
-/// `reasoning` / `web_search_call` item 要求必填 `summary` 数组（缺失即
-/// HTTP 400 `missing_required_parameter: 'input[N].summary'`）。原样回放的
-/// provider item 自带该字段；但历史经过 timeline 重建等有损路径后只剩
-/// 语义块，派生合成（或旧版本持久化的）item 可能没有 `summary`——
-/// 统一在这里补空数组，语义等价（无摘要）且满足 schema。
 fn replay_item(mut item: serde_json::Value) -> serde_json::Value {
     if let Some(obj) = item.as_object_mut() {
         let it = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if (it == "reasoning" || it == "web_search_call") && !obj.contains_key("summary") {
             obj.insert("summary".into(), serde_json::json!([]));
         }
-        // id 卫生（对标 codex `prepare_response_items_for_request`，
-        // codex-rs/core/src/client.rs:1087-1096 + `ResponseItemId::is_prefixed`）：
-        // 端点只接受 `<prefix>_<suffix>` 形的 item id；有损历史留下的空 id /
-        // 无前缀 id 会被 400，直接摘除让端点重新分配。
+
         let malformed_id = obj
             .get("id")
             .and_then(|v| v.as_str())
@@ -51,15 +41,11 @@ fn replay_item(mut item: serde_json::Value) -> serde_json::Value {
     item
 }
 
-/// codex `ResponseItemId::is_prefixed` 的投影：`prefix_suffix` 且两段非空。
 fn is_prefixed_item_id(id: &str) -> bool {
     id.split_once('_')
         .is_some_and(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
 }
 
-/// 将不带 namespace 的回放 `function_call` item 转为类型化 `WireToolCall`。
-/// `mutil-ai::normalize` 严禁 `Part::ProviderItem` 携带 `function_call` /
-/// `custom_tool_call`，必须走类型化 `Part::ToolCall` / `Part::NativeToolCall`。
 fn function_call_from_item(
     item: &serde_json::Value,
     compat: &ResponsesCompat,
@@ -86,20 +72,11 @@ fn function_call_from_item(
     Some(call)
 }
 
-/// Project harness history onto the SDK's neutral Responses model.
-/// 第一条 system → `instructions`（提顶）；后续 system/developer → 原位
-/// `developer` item（与退役前逐字节同形态，依赖 SystemPlacement 策略）。
-/// assistant 消息里持久化的 provider output items 原样回放
-/// （`ResponseOutputItem`），QAQ 自己派生的 reasoning/text/function_call/
-/// web_search 只在没有对应回放 item 时合成，防双份。
 pub(crate) fn project_responses_messages(
     messages: &[Message],
     compat: &ResponsesCompat,
 ) -> Vec<WireMessage> {
-    // mutil-ai 0.4.0 matches a tool result to its call by BOTH id and name, and
-    // the projected call name is the provider-mapped function name — so resolve
-    // result names from history against that same mapping (`Message::tool_result`
-    // carries no name of its own).
+
     let names: HashMap<String, String> = messages
         .iter()
         .filter(|m| m.role == "assistant")
@@ -128,7 +105,7 @@ pub(crate) fn project_responses_messages(
                     top_taken = true;
                     out.push(WireMessage::system(text));
                 } else {
-                    // 动态注入：原位 developer item（追加语义）。
+
                     out.push(WireMessage::new(Role::Developer, vec![Part::text(text)]));
                 }
             }
@@ -185,14 +162,12 @@ pub(crate) fn project_responses_messages(
                 let has_response_type =
                     |expected: &str| raw_items.iter().any(|item| item_type(item) == expected);
                 let mut parts: Vec<Part> = Vec::new();
-                // 调用项**必须**排在整条 message 的最后：DeepSeek OAuth 的
-                // Responses 端点要求每个 `function_call` 后面紧跟它的
-                // `function_call_output`，中间不许夹任何 item。
+
                 let mut calls: Vec<Part> = Vec::new();
                 let mut emitted_call_ids: HashSet<String> = HashSet::new();
                 let mut raw_call_parts: Vec<Part> = Vec::new();
                 let mut raw_call_by_id: HashMap<String, usize> = HashMap::new();
-                // 1) 回放 provider 原生 items（非调用项保持原样，调用项先暂存，再按 ToolUse 顺序落位）。
+
                 for item in &raw_items {
                     let sanitized = replay_item((*item).clone());
                     let kind = item_type(&sanitized);
@@ -219,14 +194,14 @@ pub(crate) fn project_responses_messages(
                         kind.as_str(),
                         "custom_tool_call" | "function_call_output" | "custom_tool_call_output"
                     ) {
-                        // mutil-ai::normalize 硬拒绝 ProviderItem 携带这 4 类客户端工具项。
+
                         continue;
                     } else {
                         parts.push(provider_state_item(sanitized));
                     }
                 }
                 let mut consumed_raw = vec![false; raw_call_parts.len()];
-                // 2) 派生 reasoning（无回放 item 且开关开启时合成旧形态）。
+
                 if compat.echo_reasoning_content && !has_response_type("reasoning") {
                     for b in &msg.content {
                         if let ContentBlock::Reasoning { reasoning, .. } = b
@@ -240,7 +215,7 @@ pub(crate) fn project_responses_messages(
                         }
                     }
                 }
-                // 3) 派生正文。
+
                 let text_parts: Vec<String> = msg
                     .content
                     .iter()
@@ -254,7 +229,7 @@ pub(crate) fn project_responses_messages(
                         parts.push(Part::text(t));
                     }
                 }
-                // 4) 按 ToolUse 顺序落位调用（优先消费对应的回放 item，再补派生调用）。
+
                 for b in &msg.content {
                     if let ContentBlock::ToolUse { id, name, input } = b {
                         if !id.is_empty()
@@ -289,14 +264,12 @@ pub(crate) fn project_responses_messages(
                             emitted_call_ids.insert(id.clone());
                             continue;
                         }
-                        // Null input（上游参数不可还原）在 wire 层折叠成 {}，
-                        // 端点不接受 "arguments": "null"（T-7-1）。
+
                         let mut call = WireToolCall::new(
                             provider_function_name(name, compat).to_string(),
                             wire_tool_input(input),
                         );
-                        // 0.4.0 rejects an empty explicit id; leave it unset so the
-                        // SDK's normalizer assigns a collision-free one.
+
                         call.id = if id.is_empty() {
                             None
                         } else {
@@ -311,7 +284,7 @@ pub(crate) fn project_responses_messages(
                         calls.push(part);
                     }
                 }
-                // 5) 派生 web_search_call 回放（未被覆盖的 id）。
+
                 if compat.echo_web_search_call {
                     for b in &msg.content {
                         if let ContentBlock::WebSearchCall { id, action } = b {
@@ -337,8 +310,7 @@ pub(crate) fn project_responses_messages(
                 }
             }
             "tool" => {
-                // 跨轮丢弃：位于最后一条 user 消息之前的工具图属于已消化回合，
-                // 不再重发（见 sdk_common::stale_image_boundary）。
+
                 let stale = stale_boundary.is_some_and(|boundary| msg_index < boundary);
                 let mut dropped = 0usize;
                 let mut run: Vec<Part> = Vec::new();
@@ -398,8 +370,7 @@ pub(crate) fn project_responses_messages(
                     }
                     out.push(WireMessage::new(Role::Tool, run));
                 }
-                // 连续多条并行 tool 结果必须全部紧邻 assistant 调用，
-                // 图片附件暂存并在整组 tool 结束后统一追加。
+
                 pending_tool_attachments.extend(attachments);
             }
             _ => {}

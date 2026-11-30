@@ -1,4 +1,3 @@
-//! 守卫①：**原子订阅 + 有界回放尾**（`ADR-0042` 铁律 4/5）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +23,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .await
         .expect("Attach 必须成功");
 
-    // ── 甲：洪峰推进至少 200 帧后在洪峰中段 attach（真正覆盖回放 + 实时无缝交接） ──
     const FLOOD_FRAMES: u64 = 3000;
     let block_id = harness::block(1);
     let flood = {
@@ -104,7 +102,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         stats.frames
     );
 
-    // ── 乙：游标跌出回放尾必须明确报缺口 ──
     let stale = harness::session_for(&state, &harness::owner_device());
     let stale_id = stale.id.clone();
     let stale_block = harness::block(2);
@@ -128,7 +125,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     }
     assert_eq!(gap_stream.stats().resync_cycles, 1);
 
-    // ── 丙：破坏顺序必红（确定性复刻"先读环、后注册"的那条缝） ──
     let race = harness::session_for(&state, &harness::owner_device());
     let race_id = race.id.clone();
     let race_block = harness::block(3);

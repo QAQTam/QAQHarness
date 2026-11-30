@@ -1,4 +1,3 @@
-//! 六大不变量守卫的共享脚手架（仅测试可见，按后端参数化）。
 
 use std::future::Future;
 use std::sync::Arc;
@@ -24,8 +23,6 @@ use super::iroh_loopback::{IrohTransport, iroh_loopback_pair};
 use super::session_runtime::SessionRuntime;
 use super::state::{ServerConfig, ServerState};
 
-/// 传输后端工厂：`yamux`（内存双工）、`local_ipc`（OS 本机端点）与 `iroh`
-/// （本机 QUIC 回环）共用同一套守卫。
 pub(crate) trait BackendFactory: Copy + Send + Sync + 'static {
     type Transport: MuxTransport;
     fn name() -> &'static str;
@@ -88,18 +85,14 @@ impl BackendFactory for IrohFactory {
     }
 }
 
-/// 守卫里的"本机 OS 用户"（本地 IPC 的授权依据）。
 pub(crate) const OS_USER: &str = "qaqh-v3-guard";
 
-/// 守卫里的已配对设备令牌。
 pub(crate) const DEVICE_TOKEN: &str = "guard-phone-token";
 
-/// 本机用户设备键。
 pub(crate) fn owner_device() -> DeviceKey {
     format!("os:{OS_USER}")
 }
 
-/// 已配对设备键。
 pub(crate) fn paired_device() -> DeviceKey {
     format!(
         "device-digest:{}",
@@ -107,7 +100,6 @@ pub(crate) fn paired_device() -> DeviceKey {
     )
 }
 
-/// 守卫用的服务端配置：环与订阅队列刻意调小，让"有界"这件事真的压得上。
 pub(crate) fn config() -> ServerConfig {
     ServerConfig {
         build_id: "guard-build".to_string(),
@@ -124,7 +116,6 @@ pub(crate) fn config() -> ServerConfig {
     }
 }
 
-/// 建一份带一台已配对设备的状态。
 pub(crate) fn state() -> Arc<ServerState> {
     let state = ServerState::new(config(), OS_USER);
     let digest = qaqh_ringing_runtime::device_registry::token_digest(DEVICE_TOKEN);
@@ -134,7 +125,6 @@ pub(crate) fn state() -> Arc<ServerState> {
     state
 }
 
-/// 本机用户（主设备）的 hello。
 pub(crate) fn owner_hello(instance: &str) -> ClientHello {
     ClientHello::new(
         instance,
@@ -145,7 +135,6 @@ pub(crate) fn owner_hello(instance: &str) -> ClientHello {
     )
 }
 
-/// 已配对设备的 hello。
 pub(crate) fn device_hello(instance: &str) -> ClientHello {
     ClientHello::new(
         instance,
@@ -156,7 +145,6 @@ pub(crate) fn device_hello(instance: &str) -> ClientHello {
     )
 }
 
-/// 起一个服务端接受循环。
 pub(crate) async fn spawn_server<B: MuxTransport>(
     transport: B,
     state: Arc<ServerState>,
@@ -169,21 +157,18 @@ pub(crate) async fn spawn_server<B: MuxTransport>(
     (server, handle)
 }
 
-/// 连上一个客户端（握手必须最先在 Control 流上完成）。
 pub(crate) async fn connect<B: MuxTransport>(transport: B, hello: ClientHello) -> V3Client<B> {
     V3Client::connect(transport, hello)
         .await
         .expect("握手必须成功")
 }
 
-/// 建一个会话并让某个设备可访问。
 pub(crate) fn session_for(state: &Arc<ServerState>, accessor: &DeviceKey) -> Arc<SessionRuntime> {
     let session = state.create_session(&owner_device());
     session.allow_device(accessor);
     session
 }
 
-/// 开一个绑定会话的 shell，返回它的 id。
 pub(crate) async fn open_shell<B: MuxTransport>(
     client: &V3Client<B>,
     session_id: &SessionId,
@@ -204,7 +189,6 @@ pub(crate) async fn open_shell<B: MuxTransport>(
     }
 }
 
-/// 造一条 `AnswerDelta`。
 pub(crate) fn answer(
     session_id: &SessionId,
     block_id: &BlockId,
@@ -217,12 +201,10 @@ pub(crate) fn answer(
     }
 }
 
-/// 造一个块 id。
 pub(crate) fn block(ordinal: u64) -> BlockId {
     BlockId::new(format!("guard-block-{ordinal:04}")).expect("block id")
 }
 
-/// 百分位（`samples` 会被就地排序；`0.99` = P99）。
 pub(crate) fn percentile_ms(samples: &mut [Duration], fraction: f64) -> f64 {
     if samples.is_empty() {
         return f64::NAN;
@@ -232,7 +214,6 @@ pub(crate) fn percentile_ms(samples: &mut [Duration], fraction: f64) -> f64 {
     samples[index.min(samples.len() - 1)].as_secs_f64() * 1000.0
 }
 
-/// 均值（毫秒）。
 pub(crate) fn mean_ms(samples: &[Duration]) -> f64 {
     if samples.is_empty() {
         return f64::NAN;
@@ -245,7 +226,6 @@ pub(crate) fn mean_ms(samples: &[Duration]) -> f64 {
         / samples.len() as f64
 }
 
-/// 最大值（毫秒）。
 pub(crate) fn max_ms(samples: &[Duration]) -> f64 {
     samples
         .iter()
@@ -253,7 +233,6 @@ pub(crate) fn max_ms(samples: &[Duration]) -> f64 {
         .fold(0.0f64, f64::max)
 }
 
-/// 机器指纹（写进守卫输出，便于复现与对比）。
 pub(crate) fn machine_fingerprint() -> String {
     format!(
         "{} cores / {} MiB RAM / profile=debug",

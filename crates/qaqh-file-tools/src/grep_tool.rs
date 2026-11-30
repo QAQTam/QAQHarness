@@ -1,17 +1,3 @@
-//! `grep`：内容搜索工具——直接使用 ripgrep 的核心库
-//! （`grep-searcher` + `grep-regex` + `ignore` **并行 walker**，与 rg 二进制
-//! 同一实现姿态），**零外部二进制依赖**：用户机器上没有 rg 也能用。
-//!
-//! 与 `glob`（文件名列举）分工：grep 搜**文件内容**，输出 `path:line:content`
-//! （上下文行用 rg 的 `path-line-content` 格式）。与 `exec` 分工：grep 是
-//! 模型友好的封装——workspace 边界内、结果截断、结构化输出。
-//!
-//! - 正则语法 = rg（Rust regex 引擎；`(?i)`、`\b`、`|` 等均可用）。
-//! - 默认大小写不敏感（对齐 Claude Code Grep）；`case_sensitive=true` 关闭。
-//! - 默认跳过 hidden/gitignored/binary 文件（rg 原生行为）。
-//! - `max_results` 截断 + `truncated` 标记，防上下文爆炸。
-//! - `ctx.timeout`/cancellation 是每个 walk 条目都消费的硬护栏；非法 `-g`
-//!   显式拒绝而非静默吞掉（2026-11-17 假阴性复盘）。
 
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
@@ -105,13 +91,13 @@ pub struct GrepOutput {
 }
 
 pub struct GrepTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl GrepTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -143,9 +129,7 @@ impl GrepTool {
             .map(|glob| glob.trim().to_string())
             .filter(|glob| !glob.is_empty())
             .collect();
-        // 2026-11-17 复盘：内嵌换行的 `-g` pattern 若放行编译，会静默把整个
-        // 搜索空间筛空并谎报 "(no matches)"——假阴性。显式拒绝；纯外围空白
-        // 由上面的 trim 无害修复。
+
         for glob in &globs {
             let bare = glob.strip_prefix('!').unwrap_or(glob);
             if bare.is_empty() {
@@ -179,8 +163,7 @@ impl GrepTool {
         }
         let glob_filter: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(
             move |rel: &str| -> bool {
-                // rg -g 是 gitignore 语义：不含 `/` 的模式（如 "*.rs"）匹配任意
-                // 层级的 basename；含 `/` 的模式匹配相对路径。
+
                 let basename = rel.rsplit('/').next().unwrap_or(rel);
                 let pos_hit = pos_matchers.is_empty()
                     || pos_matchers
@@ -200,8 +183,7 @@ impl GrepTool {
         } else {
             ctx.workspace_root.clone()
         };
-        // v4.5 P2-2a（plan §三.4-4）：朴素 `strip_prefix(r"\\?\")` 退役，
-        // 交 `dunce` 单源判定（见 `qaqh_types::platform::strip_verbatim`）。
+
         let strip_verbatim = qaqh_types::platform::strip_verbatim;
         let ws_abs = ws_path.canonicalize().unwrap_or_else(|_| ws_path.clone());
         let ws_abs = strip_verbatim(&ws_abs);
@@ -224,9 +206,7 @@ impl GrepTool {
                     crate::permission::normalize_lexically(&ws_path.join(path))
                 };
                 let abs = std::path::absolute(&resolved).unwrap_or(resolved);
-                // 2026-10-05 读自由规则：grep 是读取工具，路径完全不受工作区
-                // 限制（与 read/glob 同一姿态）——工作区内路径默认根语义保留，
-                // 工作区外绝对/相对路径直接搜索，不再硬拒。
+
                 roots.push(abs);
             }
         }
@@ -237,7 +217,7 @@ impl GrepTool {
         let state = Arc::new(SearchState::new(max_results, self.files.clone()));
 
         'roots: for root in &roots {
-            // rg 默认并行遍历；单线程在 16k 条目的 target/ 上要 10s+。
+
             let walker = ignore::WalkBuilder::new(root.clone())
                 .standard_filters(true)
                 .require_git(false)
@@ -285,7 +265,7 @@ impl GrepTool {
                     if !glob_filter(&rel) {
                         return ignore::WalkState::Continue;
                     }
-                    // max_results 是**全局**预算：先看已收集数，再给当前文件剩余配额。
+
                     if state.counted.load(Ordering::Acquire) >= state.max {
                         state.truncated.store(true, Ordering::Relaxed);
                         return ignore::WalkState::Quit;
@@ -301,7 +281,7 @@ impl GrepTool {
                         truncated: false,
                         files: state.files.clone(),
                     };
-                    // 忽略单个文件的 IO 错误（rg 行为：不可读文件跳过）。
+
                     let _ = searcher.search_path(matcher.as_ref(), path, &mut sink);
                     if sink.truncated {
                         state.truncated.store(true, Ordering::Relaxed);
@@ -330,8 +310,6 @@ impl GrepTool {
             }
         }
 
-        // 并行收集没有确定遍历序：全局按 (path, line) 排序（比 rg 的并发序
-        // 更确定），再按全局预算裁剪——多 worker 竞态下可能轻微超收。
         let mut all_matches =
             std::mem::take(&mut *state.lines.lock().unwrap_or_else(|e| e.into_inner()));
         all_matches.sort_by(|a, b| {
@@ -378,21 +356,19 @@ fn grep_error(message: impl Into<String>) -> ToolExecutionError {
     ToolExecutionError::Recoverable(ToolError::new(ToolErrorKind::Execution, message))
 }
 
-/// 并行 walker 的共享状态：全局预算、收集、过滤器命中计数与停走标记。
 struct SearchState {
     lines: Mutex<Vec<MatchLine>>,
-    /// 已收集的非上下文匹配行数（全局预算）。
+
     counted: AtomicUsize,
     truncated: AtomicBool,
-    /// 扫过的可见文件数（过滤前）。
+
     scanned: AtomicUsize,
-    /// 实际进入 searcher 的文件数（过滤后）——用于区分 `(no matches)`
-    /// 与 `glob` 筛空全部文件。
+
     searched: AtomicUsize,
     deadline_hit: AtomicBool,
     cancelled_hit: AtomicBool,
     max: usize,
-    /// 会话私有文件运行时状态（matched 时清偏移链；P0-2 实例化）。
+
     files: crate::FileRuntime,
 }
 
@@ -412,16 +388,14 @@ impl SearchState {
     }
 }
 
-/// Sink：按 searcher 的回调顺序收集匹配行与上下文行（顺序天然正确）。
-/// 达到 max_results 条匹配后返回 `Ok(false)` 停止当前文件。
 struct CollectSink {
     path: String,
-    /// 绝对路径（与 read 的账本 key 同形态，record_grep 清链用）。
+
     abs_path: String,
     matches: Vec<MatchLine>,
     max_matches: usize,
     truncated: bool,
-    /// 会话私有文件运行时状态（matched 时清偏移链）。
+
     files: crate::FileRuntime,
 }
 
@@ -433,8 +407,7 @@ impl Sink for CollectSink {
             self.truncated = true;
             return Ok(false);
         }
-        // grep 输出的是实时行号：清空该文件的偏移链，防止后续 read 用
-        // grep 行号时被账本修正误伤（read→edit→grep→read 链）。
+
         self.files.record_grep(&self.abs_path);
         let content = mat
             .lines()
@@ -456,7 +429,7 @@ impl Sink for CollectSink {
         _searcher: &Searcher,
         context: &SinkContext<'_>,
     ) -> Result<bool, Self::Error> {
-        // 上下文行跟随在匹配行之后输出（rg 的 -A/-B 语义）。
+
         if self.truncated {
             return Ok(false);
         }
@@ -472,8 +445,6 @@ impl Sink for CollectSink {
         Ok(true)
     }
 }
-
-// ── Tests ──
 
 #[cfg(test)]
 mod tests {
@@ -516,7 +487,7 @@ mod tests {
         serde_json::from_value(args).expect("valid grep args")
     }
 
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+    #[allow(clippy::result_large_err)]
     fn run(root: &Path, args: serde_json::Value) -> Result<GrepOutput, ToolExecutionError> {
         GrepTool { files: crate::FileRuntime::default() }.execute(&ctx(root), parse_args(args))
     }
@@ -542,8 +513,6 @@ mod tests {
         assert!(output.matches[0].content.contains("fn "));
     }
 
-    /// 模型先验里的签名是 `grep(pattern, path)`（Claude 标准 schema），而我们
-    /// 的正式名是 `paths`。别名必须让这类调用**一次成功**，否则每次都要多一轮。
     #[test]
     fn claude_style_path_argument_is_accepted() {
         let (_dir, root) = setup(&[("src/a.rs", "fn alpha() {}\n"), ("b.rs", "fn beta() {}\n")]);
@@ -563,7 +532,6 @@ mod tests {
         assert_eq!(many.count, 2);
     }
 
-    /// `glob` 同样吃裸串（`"*.rs"` ≡ `["*.rs"]`）；逗号分隔不展平。
     #[test]
     fn bare_glob_string_is_a_single_filter() {
         let (_dir, root) = setup(&[("a.rs", "target\n"), ("a.md", "target\n")]);
@@ -652,7 +620,7 @@ mod tests {
         assert_eq!(output.matches.len(), 1);
         assert_eq!(output.matches[0].line, 2);
         assert_eq!(output.matches[0].content, "TARGET");
-        // 上下文行（a / c）只服务渲染面，绝不混进 canonical 命中表。
+
         assert!(
             output
                 .matches
@@ -665,8 +633,7 @@ mod tests {
 
     #[test]
     fn path_outside_workspace_is_searched_read_free() {
-        // 2026-10-05 读自由规则：grep 路径完全不受工作区限制——工作区外的
-        // 绝对路径照常搜索并命中（与 read/glob 同一姿态）。
+
         let dir = tempfile::tempdir().expect("tempdir");
         let ws = dir.path().join("ws");
         let outside = dir.path().join("outside");
@@ -712,8 +679,6 @@ mod tests {
         assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     }
 
-    /// 内嵌换行/未闭合的 `-g` pattern 必须显式拒绝——静默吞掉会把整个搜索
-    /// 空间筛空并谎报 no matches（2026-11-17 假阴性复盘）。外围空白 trim 修复。
     #[test]
     fn invalid_glob_filter_is_rejected_not_silently_swallowed() {
         let (_dir, root) = setup(&[("a.rs", "target\n")]);
@@ -739,7 +704,6 @@ mod tests {
         assert_eq!(output.count, 1);
     }
 
-    /// "过滤器筛空一切" 与 "真的无匹配" 必须可区分。
     #[test]
     fn glob_excluding_every_file_says_so_instead_of_no_matches() {
         let (_dir, root) = setup(&[("a.rs", "target\n"), ("b.md", "target\n")]);
@@ -749,12 +713,11 @@ mod tests {
         )
         .expect("grep");
         assert_eq!(output.count, 0);
-        // 「过滤器筛空一切」的机器信号：扫过文件但一个都没进内容搜索。
+
         assert!(output.files_scanned > 0, "walk must have scanned files");
         assert_eq!(output.files_searched, 0, "glob filter must exclude every file");
     }
 
-    /// deadline/取消必须掐停并行 walker，返回部分结果 + INCOMPLETE 标记。
     #[test]
     fn grep_deadline_and_cancel_stop_walk_with_marker() {
         let (_dir, root) = setup(&[("a.rs", "target\n"), ("b.rs", "target\n")]);

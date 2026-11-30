@@ -1,4 +1,3 @@
-//! view 层测试(v4.10 P5-1 重写):V3 快照/翻页/文本回读的最小集成面。
 
 #![allow(clippy::unwrap_used)]
 

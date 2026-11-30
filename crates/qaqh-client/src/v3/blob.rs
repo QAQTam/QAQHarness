@@ -1,11 +1,3 @@
-//! Blob 接收端：服务端推来的 `BlobTransfer` 流在这里被组装并校验完整性。
-//!
-//! ## 组装完就定址校验（Fail-Closed）
-//!
-//! 每个分片都带 `hash` 与 `offset`。组装时：
-//! - 限制单条 blob 内存上限（[`MAX_ASSEMBLED_BLOB_BYTES`]），防恶意超大流 OOM；
-//! - 逐片校验 `offset` 连续且 `hash` 一致；
-//! - 收完后核对 `sha256(&bytes) == hash`，任何字节篡改或错位当场丢弃，绝不投递。
 
 use std::collections::HashMap;
 
@@ -18,31 +10,27 @@ use tokio::sync::{mpsc, watch};
 
 use super::ClientError;
 
-/// 接收端单条 blob 上限（128 MiB，防恶意服务端或损坏帧拖垮客户端内存）。
 pub const MAX_ASSEMBLED_BLOB_BYTES: usize = 128 * 1024 * 1024;
 
-/// 有界收件箱队列容量（提供背压）。
 const BLOB_INBOX_CAPACITY: usize = 32;
 
-/// 一条组装完成且通过哈希校验的 blob。
 #[derive(Debug, Clone)]
 pub struct AssembledBlob {
-    /// 内容哈希（与 `ContentRef::Blob{hash}` 同源）。
+
     pub hash: ContentHash,
-    /// 完整字节。
+
     pub bytes: Vec<u8>,
-    /// 分片数。
+
     pub chunks: u32,
 }
 
-/// blob 收件箱。
 pub struct BlobInbox {
     rx: mpsc::Receiver<AssembledBlob>,
     received: HashMap<String, usize>,
 }
 
 impl BlobInbox {
-    /// 建一条有界收件通道（发送端给接受循环，收件箱留给调用方）。
+
     pub(crate) fn channel() -> (mpsc::Sender<AssembledBlob>, Self) {
         let (tx, rx) = mpsc::channel(BLOB_INBOX_CAPACITY);
         (
@@ -54,20 +42,17 @@ impl BlobInbox {
         )
     }
 
-    /// 等下一坨已校验的 blob。
     pub async fn next(&mut self) -> Option<AssembledBlob> {
         let blob = self.rx.recv().await?;
         self.received.insert(blob.hash.to_hex(), blob.bytes.len());
         Some(blob)
     }
 
-    /// 已收到的 blob 字节数（按 hex 哈希索引；守卫对数用）。
     pub fn received_bytes(&self) -> usize {
         self.received.values().sum()
     }
 }
 
-/// 常驻接受循环：服务端推一条 `BlobTransfer` 流，就组装并校验一条。
 pub(crate) async fn accept_pushes<B: MuxTransport>(
     transport: B,
     sink: mpsc::Sender<AssembledBlob>,
@@ -81,7 +66,7 @@ pub(crate) async fn accept_pushes<B: MuxTransport>(
         };
         let mut stream = match accepted {
             Ok(stream) => stream,
-            // 连接关了：接受循环下班。
+
             Err(MuxError::Closed) => return,
             Err(error) => {
                 log::warn!("v3-client: 接受 blob 流失败：{error}");
@@ -98,7 +83,6 @@ pub(crate) async fn accept_pushes<B: MuxTransport>(
     }
 }
 
-/// 从单条流读出、组装并校验 `sha256`（`ServerPush` 与 `ClientFetch` 共用）。
 async fn read_and_verify_chunks<R: AsyncRead + Unpin>(
     stream: &mut R,
     pinned_hash: Option<ContentHash>,
@@ -163,7 +147,6 @@ async fn read_and_verify_chunks<R: AsyncRead + Unpin>(
     })
 }
 
-/// 读取并校验一条客户端主动 `ClientFetch` 响应流。
 pub(crate) async fn receive_fetched_blob<R: AsyncRead + Unpin>(
     stream: &mut R,
     expected_hash: ContentHash,
@@ -172,7 +155,6 @@ pub(crate) async fn receive_fetched_blob<R: AsyncRead + Unpin>(
     Ok(bytes::Bytes::from(assembled.bytes))
 }
 
-/// 从单条流读出、组装并校验服务端主动 `ServerPush` 流（独立函数便于单测）。
 async fn receive_pushed_blob<R: AsyncRead + Unpin>(stream: &mut R) -> Option<AssembledBlob> {
     let Ok(StreamKind::BlobTransfer {
         role: BlobTransferRole::ServerPush,
@@ -203,7 +185,6 @@ mod tests {
         let digest: [u8; 32] = Sha256::digest(&payload).into();
         let hash = ContentHash::from_bytes(digest);
 
-        // 合法载荷 + 正确 sha256 → 接收成功。
         let (mut client, mut server) = tokio::io::duplex(4096);
         write_frame(
             &mut server,
@@ -235,7 +216,6 @@ mod tests {
             .expect("合法 blob 必须通过校验");
         assert_eq!(assembled.bytes, payload);
 
-        // 篡改一个字节（保留原 hash）→ 必须 Fail-Closed 丢弃。
         let (mut client, mut server) = tokio::io::duplex(4096);
         let mut bad = payload;
         bad[0] ^= 0xFF;
@@ -299,7 +279,6 @@ mod tests {
             .expect("hash 对齐的 ClientFetch 必须通过");
         assert_eq!(fetched.as_ref(), payload.as_slice());
 
-        // 篡改后即使 hash 字段仍声明正确，也必须 Fail-Closed 拒绝。
         let (mut client, mut server) = tokio::io::duplex(4096);
         let mut bad = payload;
         bad[0] ^= 0xFF;

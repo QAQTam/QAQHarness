@@ -1,5 +1,3 @@
-//! matcher:正则对事件测试值(工具名/通知类型)筛选;空 = 匹配全部。
-//! 编译失败在 discovery 时拒绝该组并警告,不致命。
 
 use regex::Regex;
 
@@ -10,7 +8,7 @@ pub struct HookMatcher {
 }
 
 impl HookMatcher {
-    /// `None`/空串 = 万能匹配。
+
     pub fn parse(pattern: Option<&str>) -> Result<Option<Self>, String> {
         let Some(pattern) = pattern.map(str::trim).filter(|p| !p.is_empty()) else {
             return Ok(None);
@@ -34,7 +32,6 @@ impl HookMatcher {
     }
 }
 
-/// 万能匹配判定,discovery 与 dispatcher 共用。
 pub fn matches_any(matcher: &Option<HookMatcher>, value: Option<&str>) -> bool {
     match matcher {
         None => true,

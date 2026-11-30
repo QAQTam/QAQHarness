@@ -1,17 +1,5 @@
-//! PR-M3-1 验收（PLAN §4 出口）：`cargo test -p qaqh-mcp --test http_transport`
-//! 全绿（本地 mock streamable HTTP server——axum + rmcp `StreamableHttpService`）。
-//!
-//! 覆盖：
-//! 1. `http_round_trip`：url=… 配置 → 连接（Auto 握手）→ tools/list 缓存 →
-//!    v2 网关面（`ManagerTransport::call_tool`，`mcp_call` 的执行底座）echo 往返成功；
-//! 2. `http_resource_read`：resources/list 缓存 + 连接层 read_resource 文本直通
-//!    （HTTP 路径与 stdio 共用 connection 层全部语义——这里只验传输层差异）；
-//! 3. `http_url_required`：url 缺失 → ConnectFailed（连接期错误，非启动期）。
-//!
-//! 语义注记：HTTP 无子进程——record_spawn_pid/sweep_group 天然 no-op；
-//! TransportClosed → ServerCrashed 与 stdio 同构（传输层差异仅此无副作用）。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,8 +18,6 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::tower::StreamableHttpService;
-
-// ── mock：echo 工具 + greeting 资源（resources.rs 测试同款形状）──
 
 #[derive(Clone, Default)]
 struct HttpMockServer;
@@ -111,8 +97,6 @@ impl ServerHandler for HttpMockServer {
     }
 }
 
-// ── mock HTTP server（axum + StreamableHttpService）──
-
 async fn spawn_http_mock() -> String {
     let service = StreamableHttpService::new(
         || Ok(HttpMockServer),
@@ -125,8 +109,6 @@ async fn spawn_http_mock() -> String {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}/mcp")
 }
-
-// ── 夹具 ──
 
 fn make_manager(url: Option<String>) -> Arc<McpManager> {
     let has_url = url.is_some();
@@ -162,8 +144,7 @@ fn make_manager(url: Option<String>) -> Arc<McpManager> {
         close_timeout: Duration::from_secs(2),
         idle_tick: Duration::from_millis(50),
     };
-    // URL Some = HTTP 测试：必须走**生产 adapter**（HTTP 分发在 adapter 内部，
-    // factory override 会整个替换 connect）；None = 空配置，override 无所谓。
+
     if has_url {
         McpManager::with_settings(cfg, settings)
     } else {
@@ -178,8 +159,6 @@ fn make_manager(url: Option<String>) -> Arc<McpManager> {
     }
 }
 
-/// v2 网关调用夹具：`mcp_call` 生产执行底座的直连形态（取消/超时三路
-/// 竞争与错误映射都在 `ManagerTransport` 内，echo 往返只需给正常超时）。
 async fn transport_call(
     manager: &Arc<McpManager>,
     tool: &str,
@@ -214,8 +193,6 @@ async fn wait_caches(manager: &Arc<McpManager>, name: &str) {
     panic!("caches never populated for {name}");
 }
 
-// ── 用例 ──
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_round_trip() {
     let url = spawn_http_mock().await;
@@ -223,7 +200,6 @@ async fn http_round_trip() {
     manager.get_or_connect("mock").await.expect("connect");
     wait_caches(&manager, "mock").await;
 
-    // tools/list 缓存就位（v2 `mcp_list` 目录的同一事实源）。
     let tools = manager
         .connection("mock")
         .and_then(|conn| conn.cached_tools())
@@ -231,7 +207,6 @@ async fn http_round_trip() {
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(names, vec!["echo"], "HTTP 路径与 stdio 共用目录缓存");
 
-    // echo 调用经 HTTP 传输往返（v2 网关面）。
     let outcome = transport_call(
         &manager,
         "echo",
@@ -277,9 +252,7 @@ async fn http_resource_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_url_required() {
     let _manager = make_manager(None);
-    // 空 url + http transport 的 manager 无法直接造（Http 分支在 adapter
-    // 里 url 缺失报错）——这里用 url 指向不可达端口的等价验证：连接失败
-    // 语义（ConnectFailed）而非 panic。
+
     let manager = McpManager::with_settings(
         McpConfig {
             import_external: false,
@@ -293,7 +266,7 @@ async fn http_url_required() {
                     command: String::new(),
                     args: vec![],
                     env: BTreeMap::new(),
-                    url: "http://127.0.0.1:1/mcp".to_owned(), // 保留端口，不可达
+                    url: "http://127.0.0.1:1/mcp".to_owned(),
                     headers: BTreeMap::new(),
                     tools: None,
                     resources_enabled: true,
@@ -325,12 +298,8 @@ async fn http_url_required() {
     );
 }
 
-/// factory 失败路径的 Ok 分支占位类型（与 ClientService 同型；仅编译期需要）。
 type RunningServicePlaceholder =
     rmcp::service::RunningService<rmcp::RoleClient, qaqh_mcp::adapter::NotifyBridge>;
-
-// ── PR-P2-2：unix domain socket 传输（url=unix:///path/to.sock）──
-// axum 0.8 原生支持 serve(UnixListener)；rmcp 端 from_unix_socket(path, "/mcp")。
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

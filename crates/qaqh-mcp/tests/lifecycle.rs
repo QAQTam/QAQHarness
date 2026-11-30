@@ -1,28 +1,5 @@
-//! PR-M1-2 验收（PLAN §4 出口）：`cargo test -p qaqh-mcp --test lifecycle` 全绿。
-//!
-//! 五用例映射（connect / timeout / crash-reconnect / idle / shutdown，
-//! in-memory 为主、子进程覆盖拉起/超时/RAII reap）：
-//!
-//! | 用例 | 覆盖 | 传输 |
-//! |---|---|---|
-//! | `connect_in_memory_serves_tools_list` | connect（Auto 回退 legacy） | in-memory |
-//! | `connect_timeout_kills_deaf_child` | timeout + 失败路径组杀 | 子进程 |
-//! | `crash_marks_disconnected_then_reconnects` | crash-reconnect（下次调用单次重启） | in-memory |
-//! | `failed_restart_arms_cooldown` | 重启失败→冷却→期内拒绝→期满恢复 | in-memory |
-//! | `idle_reclaim_fires_then_reconnects` | inflight==0 idle 回收 + 重启 | in-memory |
-//! | `shutdown_gate_rejects_further_work` | shutdown 闸 + Disabled/NotFound | in-memory |
-//! | `subprocess_connect_and_shutdown_reaps_child` | connect + shutdown RAII reap | 子进程 |
-//! | `manager_slot_defaults_to_disabled_and_swaps` | 全局槽位默认/装配 | in-memory |
-//!
-//! 状态隔离：manager 均为本测试私有实例，不触碰全局槽默认值（槽位用例
-//! 自装自卸）；无 TEST_RUNTIME_SERIAL 需求。子进程 reap 验证依赖 /proc
-//! （仅 Linux——macOS 同样无 /proc；Windows 专项归 M1-5，见 handover §四）。
-//!
-//! Auto 生命周期注：生产与测试都用 `ClientLifecycleMode::Auto`——legacy
-//! mock/fixture 对 `server/discover` 回 -32601（rmcp 默认），客户端据此
-//! 回退 legacy initialize，这正是设计 §5.1 要验证的回退链。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,8 +19,6 @@ use rmcp::model::{
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RequestContext, ServiceExt};
 use serde_json::json;
-
-// ── in-memory mock：M0 模式复用（echo 工具 + legacy ServerHandler）──
 
 #[derive(Debug, Default, Clone)]
 struct MockServer;
@@ -72,7 +47,6 @@ impl ServerHandler for MockServer {
     }
 }
 
-/// mock 工厂的控制面：代数计数 / 注入失败 / 崩溃最新一代。
 #[derive(Default)]
 struct MockControl {
     attempts: AtomicU32,
@@ -85,7 +59,6 @@ impl MockControl {
         self.attempts.load(Ordering::SeqCst)
     }
 
-    /// 崩溃最新一代 mock server（abort → server 半端关闭 → client transport closed）。
     fn crash_latest(&self) {
         let handle = self
             .generations
@@ -98,7 +71,6 @@ impl MockControl {
     }
 }
 
-/// in-memory connect 工厂：每次调用生成新的双工对 + mock server 任务。
 fn mock_factory(control: Arc<MockControl>) -> ConnectFactory {
     Arc::new(move |name, _cfg| {
         let name = name.to_owned();
@@ -147,8 +119,6 @@ fn mock_factory(control: Arc<MockControl>) -> ConnectFactory {
     })
 }
 
-// ── 测试夹具：配置 / 参数 ──
-
 fn mock_server_cfg() -> McpServerConfig {
     McpServerConfig {
         transport: McpTransportKind::Stdio,
@@ -195,7 +165,6 @@ fn pid_file(tag: &str) -> PathBuf {
     ))
 }
 
-/// 子进程 server 配置：node fixture + pid 文件/模式注入（adapter env 注入路径）。
 fn subprocess_cfg(tag: &str, mode: &str, idle_secs: u64) -> McpConfig {
     let pids = pid_file(tag);
     let _ = std::fs::remove_file(&pids);
@@ -221,7 +190,6 @@ fn subprocess_cfg(tag: &str, mode: &str, idle_secs: u64) -> McpConfig {
     }
 }
 
-/// 轮询直到 pid 文件出现（fixture 启动写入），返回 pid。
 async fn wait_pid_file(path: &Path) -> Option<u32> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -235,8 +203,6 @@ async fn wait_pid_file(path: &Path) -> Option<u32> {
     None
 }
 
-/// 轮询直到 /proc/<pid> 消失（RAII reap 验证；/proc 为 procfs 专属——
-/// 门必须是 `target_os = "linux"`，`unix` 会把 macOS 假绿成恒真）。
 #[cfg(target_os = "linux")]
 async fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     let path = PathBuf::from(format!("/proc/{pid}"));
@@ -250,10 +216,6 @@ async fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     !path.exists()
 }
 
-// ── 断言辅助 ──
-
-/// `get_or_connect` 错误路径断言（`Arc<ServerConnection>` 非 Debug，不能用
-/// `unwrap_err`——改用 match 提取）。
 fn connect_err(
     result: Result<Arc<qaqh_mcp::ServerConnection>, qaqh_mcp::error::McpError>,
 ) -> qaqh_mcp::error::McpError {
@@ -262,8 +224,6 @@ fn connect_err(
         Err(error) => error,
     }
 }
-
-// ── 用例 1：connect（in-memory，Auto 回退 legacy + tools/list 验收）──
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connect_in_memory_serves_tools_list() {
@@ -282,7 +242,6 @@ async fn connect_in_memory_serves_tools_list() {
     assert_eq!(conn.status(), ConnStatus::Connected { inflight: 0 });
     assert_eq!(control.attempts(), 1, "幂等 get_or_connect 不应重复连接");
 
-    // 复用同一连接：不新增 spawn。
     let again = manager.get_or_connect("mock").await.unwrap();
     assert_eq!(again.name(), "mock");
     assert_eq!(control.attempts(), 1);
@@ -292,13 +251,10 @@ async fn connect_in_memory_serves_tools_list() {
     assert_eq!(conn.status(), ConnStatus::ShuttingDown);
 }
 
-// ── 用例 2：connect 超时（子进程 deaf fixture；失败路径组杀验证）──
-// reap 断言经 wait_pid_gone 依赖 /proc → 与之同门 target_os = "linux"。
-
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connect_timeout_kills_deaf_child() {
-    // 生产工厂（adapter：真 spawn + Auto 握手）+ 短 connect_timeout。
+
     let manager = McpManager::with_settings(subprocess_cfg("deaf", "deaf", 0), test_settings());
 
     let attempt = tokio::time::timeout(Duration::from_secs(5), manager.get_or_connect("deaf"))
@@ -307,7 +263,6 @@ async fn connect_timeout_kills_deaf_child() {
     let err = connect_err(attempt);
     assert_eq!(err.kind, McpErrorKind::ConnectTimeout, "实际：{err}");
 
-    // 超时路径：serve future 被 drop → transport drop → 子进程组被 kill。
     let pid = wait_pid_file(&pid_file("deaf"))
         .await
         .expect("deaf fixture 应写入 pid 文件");
@@ -316,8 +271,6 @@ async fn connect_timeout_kills_deaf_child() {
         "connect 超时后 deaf 子进程应被组杀（pid {pid} 仍在）"
     );
 }
-
-// ── 用例 3：crash → 标记断连 → 下一次调用单次重启 ──
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn crash_marks_disconnected_then_reconnects() {
@@ -331,15 +284,13 @@ async fn crash_marks_disconnected_then_reconnects() {
     let conn = manager.get_or_connect("mock").await.unwrap();
     assert!(conn.probe_tools().await.is_ok());
 
-    // 模拟 server 崩溃：最新一代 mock server 被 abort → transport closed。
     control.crash_latest();
     let err = conn.probe_tools().await.unwrap_err();
     assert_eq!(err.kind, McpErrorKind::ServerCrashed, "当前调用不重试");
     assert_eq!(conn.status(), ConnStatus::Disconnected);
-    // 设计 §5.1：crash 本身不设冷却（重启失败才设）。
+
     assert!(manager.connection("mock").is_some(), "连接对象仍在纳管");
 
-    // 下一次调用触发单次重启（gen2）。
     manager.get_or_connect("mock").await.unwrap();
     let tools = conn.probe_tools().await.unwrap();
     assert_eq!(tools, vec!["echo"]);
@@ -347,8 +298,6 @@ async fn crash_marks_disconnected_then_reconnects() {
 
     manager.shutdown_all().await;
 }
-
-// ── 用例 4：重启失败 → 冷却 → 期内拒绝 → 期满恢复 ──
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_restart_arms_cooldown() {
@@ -364,7 +313,6 @@ async fn failed_restart_arms_cooldown() {
     control.crash_latest();
     assert!(conn.probe_tools().await.is_err());
 
-    // 注入重启失败 → 冷却落位。
     control.fail_next.store(true, Ordering::SeqCst);
     let err = connect_err(manager.get_or_connect("mock").await);
     assert_eq!(
@@ -373,7 +321,6 @@ async fn failed_restart_arms_cooldown() {
         "重启失败报 CONNECT_FAILED"
     );
 
-    // 冷却期内：直接报错不重启（attempts 不增）。
     let err = connect_err(manager.get_or_connect("mock").await);
     assert_eq!(err.kind, McpErrorKind::ConnectFailed);
     assert!(
@@ -387,7 +334,6 @@ async fn failed_restart_arms_cooldown() {
         conn.status()
     );
 
-    // 冷却期满（300ms + 余量）：下一次调用恢复成功（gen3）。
     tokio::time::sleep(Duration::from_millis(450)).await;
     manager.get_or_connect("mock").await.unwrap();
     let tools = conn.probe_tools().await.unwrap();
@@ -397,13 +343,11 @@ async fn failed_restart_arms_cooldown() {
     manager.shutdown_all().await;
 }
 
-// ── 用例 5：idle 回收（inflight==0 连续阈值）→ 下次调用重启 ──
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_reclaim_fires_then_reconnects() {
     let control = Arc::new(MockControl::default());
     let manager = McpManager::with_connect_factory(
-        mock_cfg(1), // idle_shutdown_secs = 1s
+        mock_cfg(1),
         test_settings(),
         mock_factory(Arc::clone(&control)),
     );
@@ -412,7 +356,6 @@ async fn idle_reclaim_fires_then_reconnects() {
     assert!(conn.probe_tools().await.is_ok());
     assert_eq!(control.attempts(), 1);
 
-    // probe 结束后 inflight==0 起算 idle；1s 阈值 + 50ms tick → 1.4s 内必然回收。
     tokio::time::sleep(Duration::from_millis(1400)).await;
     assert_eq!(
         conn.status(),
@@ -421,7 +364,6 @@ async fn idle_reclaim_fires_then_reconnects() {
     );
     assert_eq!(control.attempts(), 1, "idle 回收不产生新 spawn");
 
-    // 下一次调用重新拉起（gen2）。
     manager.get_or_connect("mock").await.unwrap();
     let tools = conn.probe_tools().await.unwrap();
     assert_eq!(tools, vec!["echo"]);
@@ -430,11 +372,9 @@ async fn idle_reclaim_fires_then_reconnects() {
     manager.shutdown_all().await;
 }
 
-// ── 用例 6：shutdown 闸 + Disabled / NotFound 拒绝 ──
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_gate_rejects_further_work() {
-    // Disabled：未启用配置 → mcp_disabled（零网络操作）。
+
     let disabled = McpManager::new(McpConfig::default());
     let err = connect_err(disabled.get_or_connect("anything").await);
     assert_eq!(err.kind, McpErrorKind::Disabled);
@@ -446,12 +386,10 @@ async fn shutdown_gate_rejects_further_work() {
         mock_factory(Arc::clone(&control)),
     );
 
-    // NotFound：未知 server 名。
     let err = connect_err(manager.get_or_connect("nope").await);
     assert_eq!(err.kind, McpErrorKind::NotFound);
     assert!(err.message.contains("mock"), "报错应列出可用 server 名");
 
-    // 正常连接 → shutdown_all → 闸拒绝一切后续动作。
     let conn = manager.get_or_connect("mock").await.unwrap();
     assert!(conn.probe_tools().await.is_ok());
     manager.shutdown_all().await;
@@ -463,9 +401,6 @@ async fn shutdown_gate_rejects_further_work() {
     assert_eq!(conn.status(), ConnStatus::ShuttingDown);
     assert_eq!(control.attempts(), 1, "闸后不应再 spawn");
 }
-
-// ── 用例 7：子进程 connect + shutdown RAII reap ──
-// reap 断言经 wait_pid_gone 依赖 /proc → 与之同门 target_os = "linux"。
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -494,11 +429,9 @@ async fn subprocess_connect_and_shutdown_reaps_child() {
     );
 }
 
-// ── 用例 8：全局槽位（默认 disabled → 装配 → 读回）──
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_slot_defaults_to_disabled_and_swaps() {
-    // 默认占位 manager：全部拒绝（mcp_disabled），无网络操作。
+
     let err = connect_err(manager_slot().get_or_connect("anything").await);
     assert_eq!(err.kind, McpErrorKind::Disabled);
 
@@ -516,9 +449,6 @@ async fn manager_slot_defaults_to_disabled_and_swaps() {
     mine.shutdown_all().await;
 }
 
-// ── P2-1：apply_config 热重载语义（diff 保连 / updated 重建 / removed 关闭 /
-// added 懒纳管 / enabled 总闸）──
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apply_config_diff_semantics() {
     let control = Arc::new(MockControl::default());
@@ -529,7 +459,6 @@ async fn apply_config_diff_semantics() {
     );
     let original = manager.get_or_connect("mock").await.unwrap();
 
-    // ① 无变化：全 kept，连接保持（同 Arc——热重载不断连）。
     let report = manager.apply_config(mock_cfg(0)).await;
     assert_eq!(report.kept, vec!["mock"]);
     assert!(report.added.is_empty() && report.removed.is_empty() && report.updated.is_empty());
@@ -539,7 +468,6 @@ async fn apply_config_diff_semantics() {
         "kept 语义：连接对象必须原样保留"
     );
 
-    // ② 变更 server 配置（default_timeout_secs 60→30）：updated——旧连接关闭。
     let mut changed = mock_cfg(0);
     changed
         .servers
@@ -556,7 +484,6 @@ async fn apply_config_diff_semantics() {
         "updated → 旧连接关闭（close 路径标 Disconnected；gate 路径标 ShuttingDown）"
     );
 
-    // ③ 新增 + 删除：added/removed 各一；重连后新配置生效。
     let mut reshaped = mock_cfg(0);
     reshaped
         .servers
@@ -580,8 +507,6 @@ async fn apply_config_diff_semantics() {
     assert!(report.added.contains(&"other".to_owned()), "{report:?}");
     assert!(report.removed.contains(&"mock".to_owned()), "{report:?}");
 
-    // ④ enabled=false：全停（配置面保留，重开即恢复）。基于当前配置派生
-    // （保留 other），只动总闸。
     let mut off = manager.config();
     off.enabled = Some(false);
     let _report = manager.apply_config(off).await;
@@ -592,7 +517,6 @@ async fn apply_config_diff_semantics() {
     };
     assert!(matches!(error.kind, McpErrorKind::Disabled), "{error}");
 
-    // ⑤ 重新开启：恢复懒纳管。
     let report = manager.apply_config(mock_cfg(0)).await;
     let _ = report;
     manager.get_or_connect("mock").await.expect("re-enabled");

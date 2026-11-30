@@ -1,15 +1,5 @@
-//! prompts/get 桥接语义验收（v4.9 P4-4 后从 resources.rs 迁出：聚合资源工具
-//! 随 v1 动态投影处决；prompts/get 不是 `tools/call`、无 v2 工具面对应物，
-//! 连接层 `ServerConnection::get_prompt` 即唯一入口——v4.12 P6-3 起无阻塞桥）。
-//!
-//! 用例映射（in-memory mock，显式注入连接——不触碰全局槽位，用例可并行）：
-//!
-//! | 用例 | 覆盖 |
-//! |---|---|
-//! | `get_prompt_holds_the_inflight_guard` | 在飞窗口 inflight 守卫（E-2：idle 回收不撕正在服务的连接） |
-//! | `get_prompt_times_out_and_frees_the_service_lock` | 挂死 server 超时硬顶 + service 锁释放 |
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,8 +16,6 @@ use rmcp::model::{
     ServerConfig,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RequestContext, ServiceExt};
-
-// ── mock：prompts-only（greet / slow_prompt / hang 三靶）──
 
 struct PromptServer;
 
@@ -58,7 +46,7 @@ impl ServerHandler for PromptServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, rmcp::ErrorData> {
         match request.name.as_str() {
-            // 慢提示靶：inflight 守卫用例（结果未到才可观察在飞窗口）。
+
             "slow_prompt" => {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 return Ok(
@@ -69,7 +57,7 @@ impl ServerHandler for PromptServer {
                     .into(),
                 );
             }
-            // 挂死提示靶：timeout 硬顶用例（永不返回）。
+
             "hang" => {
                 std::future::pending::<()>().await;
                 unreachable!();
@@ -89,8 +77,6 @@ impl ServerHandler for PromptServer {
         .into())
     }
 }
-
-// ── mock 工厂（resources.rs/call_path.rs 模式）──
 
 fn mock_factory() -> ConnectFactory {
     Arc::new(move |name, _cfg| {
@@ -113,7 +99,7 @@ fn mock_factory() -> ConnectFactory {
                 )?;
                 Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
             });
-            // 显式 drop（JoinHandle 是 future，`let _` 触发 let_underscore_future）。
+
             drop(server_task);
             let lifecycle = ClientLifecycleMode::Auto {
                 preferred_versions: vec![ProtocolVersion::V_2026_07_28],
@@ -130,8 +116,6 @@ fn mock_factory() -> ConnectFactory {
         })
     })
 }
-
-// ── 夹具 ──
 
 fn server_cfg() -> McpServerConfig {
     McpServerConfig {
@@ -168,19 +152,12 @@ fn make_manager_named(server: Option<&str>) -> Arc<McpManager> {
     McpManager::with_connect_factory(cfg, settings, mock_factory())
 }
 
-// ── 盲区复扫 #39：prompts/get 必须与 tools/call、resources/read 同款保障 ──
-
-/// `get_prompt` 在飞期间必须占用 inflight 守卫：
-/// ① idle watchdog 不得回收正在服务 RPC 的连接；
-/// ② 挂死 server 由调用方 timeout 硬顶，不得永久钉住 service 锁；
-/// ③ transport 断连 → handle_crash 标记（status 不再停在 Connected）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_prompt_holds_the_inflight_guard() {
     let manager = make_manager_named(Some("alpha"));
     let conn = manager.get_or_connect("alpha").await.expect("connect");
     conn.arm_idle_reclaim_for_tests(Duration::ZERO);
 
-    // fixture 的 slow_prompt 睡 3s：在飞窗口内 inflight 必须 > 0。
     let (tx, rx) = tokio::sync::oneshot::channel();
     let conn_task = Arc::clone(&conn);
     tokio::spawn(async move {
@@ -206,7 +183,7 @@ async fn get_prompt_holds_the_inflight_guard() {
         "prompts/get must hold the in-flight guard (E-2: inflight blocks idle reclaim); \
          observed inflight = {observed}"
     );
-    // 守卫归还后连接仍在（未被 idle watchdog 撕掉）。
+
     let _ = rx.await;
     assert!(
         matches!(conn.status(), qaqh_mcp::ConnStatus::Connected { .. }),
@@ -215,8 +192,6 @@ async fn get_prompt_holds_the_inflight_guard() {
     );
 }
 
-/// 挂死 server 的 `prompts/get` 必须被超时硬顶并释放 service 锁
-/// （对齐 `call_tool` / `read_resource`：`mcp_timeout`，非永久挂起）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_prompt_times_out_and_frees_the_service_lock() {
     let manager = make_manager_named(Some("alpha"));
@@ -233,7 +208,6 @@ async fn get_prompt_times_out_and_frees_the_service_lock() {
         "timeout must release the call well before the server finishes: {elapsed:?}"
     );
 
-    // service 锁已释放：下一次 RPC 不被钉住。
     let ok = conn.get_prompt("greet", None, timeout).await;
     assert!(
         ok.is_ok(),

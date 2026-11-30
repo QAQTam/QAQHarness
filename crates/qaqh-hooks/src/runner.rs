@@ -1,13 +1,3 @@
-//! Hook 执行器:command 子进程与 http 端点两条通道。
-//!
-//! 决策语义(三家共同口径):
-//! - exit 0 + stdout JSON = 结构化决策(JSON 缺席 = allow/放行);
-//! - 门事件 exit 2 = 无条件 deny/block,**stdout 忽略**;
-//! - 其余失败 = fail-open,首行 stderr 进记录;
-//! - JSON 决策与 exit 2 冲突时 exit 2 赢(JSON allow 也不放行)。
-//!
-//! env:保留变量(`QQH_HOOK_*` + Claude 兼容 `CLAUDE_PROJECT_DIR`)恒为运行时
-//! 注入值,handler `env` 不可覆盖。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,7 +8,6 @@ use tokio::io::AsyncWriteExt;
 use crate::config::HandlerKind;
 use crate::event::{HookEventEnvelope, GATE_EXIT_CODE, MAX_OUTPUT_SIZE};
 
-/// 运行时上下文:runner 注入保留 env 用。
 #[derive(Debug, Clone)]
 pub struct RunContext {
     pub session_id: String,
@@ -29,7 +18,6 @@ pub struct RunContext {
     pub call_id: Option<String>,
 }
 
-/// 保留 env 键;handler env 里出现即丢弃并警告。
 pub const RESERVED_ENV_KEYS: &[&str] = &[
     "QQH_HOOK_EVENT",
     "QQH_HOOK_NAME",
@@ -42,7 +30,7 @@ pub const RESERVED_ENV_KEYS: &[&str] = &[
 
 #[derive(Debug)]
 pub enum RunnerOutcome {
-    /// 正常退出(含 exit 2)。
+
     Completed {
         exit_code: i32,
         stdout: String,
@@ -50,12 +38,12 @@ pub enum RunnerOutcome {
     },
     TimedOut,
     SpawnFailed(String),
-    /// http 非 2xx。
+
     HttpRejected(u16, String),
 }
 
 impl RunnerOutcome {
-    /// 门事件语义:exit 2(或 http 非 2xx 等价)视为 block/deny 信号。
+
     pub fn is_gate_exit(&self) -> bool {
         matches!(self, Self::Completed { exit_code, .. } if *exit_code == GATE_EXIT_CODE)
     }
@@ -85,7 +73,6 @@ fn trimmed_non_empty(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// 执行一个 handler(command/http)。返回原始结果;决策解析在 dispatcher。
 pub async fn run_handler(
     entry: &crate::discovery::HookEntry,
     envelope: &HookEventEnvelope,
@@ -119,7 +106,6 @@ async fn run_command(
         Err(error) => return RunnerOutcome::SpawnFailed(format!("spawn `{command}`: {error}")),
     };
 
-    // stdin 先写完再关:多数 hook 脚本按 EOF 读。
     let mut stdin = child.stdin.take().expect("stdin piped");
     let write_result = stdin.write_all(payload.as_bytes()).await;
     drop(stdin);
@@ -189,7 +175,6 @@ async fn run_http(
     }
 }
 
-/// shell 元字符判定:含其一则经 shell 解释,否则直接 spawn(相对 source_dir)。
 const SHELL_METACHARS: &[char] = &[
     '|', '&', ';', '<', '>', '$', '`', '\\', '"', '\'', '*', '?', '[', ']', '#', '~', '(', ')',
     '{', '}', '!', '\n', ' ',
@@ -239,7 +224,7 @@ fn reserved_env(
     env.insert("QQH_HOOK_NAME".to_string(), entry.name.clone());
     env.insert("QQH_SESSION_ID".to_string(), ctx.session_id.clone());
     env.insert("QQH_WORKSPACE_ROOT".to_string(), ctx.workspace_root.clone());
-    // Claude 兼容别名。
+
     env.insert("CLAUDE_PROJECT_DIR".to_string(), ctx.workspace_root.clone());
     if let Some(turn_id) = &ctx.turn_id {
         env.insert("QQH_HOOK_TURN_ID".to_string(), turn_id.clone());
@@ -259,7 +244,6 @@ fn clip_output(text: &str) -> String {
     clipped
 }
 
-/// stdout JSON 决策(`{"decision": ...}` 形状);解析失败返回 None。
 #[derive(Debug, Clone, Default)]
 pub struct DecisionJson {
     pub decision: Option<String>,

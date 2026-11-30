@@ -1,17 +1,3 @@
-//! v4.5.1 任务1:回合收口持久化与 Fail-Closed 失败广播模块
-//! (修复单 §二.1,宪法 #8 独立子模块——session_loop.rs 只做薄调用接线)。
-//!
-//! 职责边界:
-//! - 负责 `seal_response` / `seal_partial` / `seal_assistant_blocks` 与
-//!   `persist_completed` / `persist_cancelled` / `persist_failed` 全部落库收口;
-//! - 当 `owner.finish_turn` 落库失败时,经 `owner.emit_turn_persist_failed`
-//!   向前端事件流广播 `TurnFinished(Failed)` + `ActivityChanged(Idle)`,防止 UI 挂死;
-//! - 本模块**严禁越权调用 `notify_terminal`**,只返回 [`TurnTerminalResolution`]
-//!   交由调用方单点触发一次 `notify_terminal` (消除双重触发)。
-//!
-//! v4.10 P5-1:回合终态由 vocab [`TurnTerminal`] 强类型表达
-//! (Completed / Failed{code,message} / Cancelled{code} / Interrupted{code}),
-//! 不再有 status 字符串与 `TurnOutcome` 中转;时间线块全部是 V3 [`BlockView`]。
 
 use qaqh_core_vocab::{
     AssistantBlockKind, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal, UsageInfo,
@@ -26,12 +12,8 @@ use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
 use crate::session_input::tool_result_message;
 
-/// 持久化失败统一错误码(修复单 §二.1.2 / §二.1.4)。
 pub(crate) const RESPONSE_PERSIST_FAILED: &str = "response_persist_failed";
 
-/// 中断原因(v4.10 P5-1 本地词表,自旧 ringing-contract fact 下放;
-/// `Interrupted` 终态的 `code` 由此映射)。当前调用面只产生 `Crash`;
-/// 其余变体保留为完整词表,供后续中断路径接入。
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
 pub enum InterruptReason {
@@ -42,7 +24,7 @@ pub enum InterruptReason {
 }
 
 impl InterruptReason {
-    /// 稳定 snake_case 机器码(`Interrupted{code}` 的载荷)。
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Crash => "crash",
@@ -53,8 +35,6 @@ impl InterruptReason {
     }
 }
 
-/// 回合级用量(`qaqh_types` 网关口径) → vocab 用量(V3 wire 口径)。
-/// 缓存命中只在上游真实上报过缓存字段时携带;推理 token 未报告/为零都不造数。
 pub(crate) fn usage_to_vocab(usage: &qaqh_types::UsageInfo) -> UsageInfo {
     UsageInfo {
         input_tokens: u64::from(usage.prompt_tokens),
@@ -66,14 +46,12 @@ pub(crate) fn usage_to_vocab(usage: &qaqh_types::UsageInfo) -> UsageInfo {
     }
 }
 
-/// 持久化收口结果:交由 `SessionLoop` 单点观测 stop hook 与触发一次 `notify_terminal`。
 pub(crate) struct TurnTerminalResolution {
     pub terminal: TurnTerminal,
     pub error: Option<String>,
     pub stop_hook: Option<(HookEventName, String)>,
 }
 
-/// 盘满时给出用户可读的明确提示(修复单 §二.1.4);其余持久化错误原样透传。
 pub(crate) fn persist_failure_message(error: &DbError) -> String {
     if error.is_disk_full() {
         format!("磁盘空间不足，上下文未保存: {error}")
@@ -91,8 +69,6 @@ pub(crate) fn empty_assistant() -> Message {
     }
 }
 
-/// 终态 seal:推理块 + 答案块,复用流式展示的 block 身份。任一 `append_block`
-/// 失败立即向上传播(任务1 Fail-Closed),严禁 `.ok()` 吞错后假报完成。
 pub(crate) async fn seal_response(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -133,7 +109,6 @@ pub(crate) async fn seal_response(
     .await
 }
 
-/// 中断路径的 seal:只保留已流出文本,无用量。
 pub(crate) async fn seal_partial(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -152,9 +127,6 @@ pub(crate) async fn seal_partial(
     .await
 }
 
-/// 两条 seal 的共同落库体(任务1 消重)。纯工具调用轮 answer 恒空:空文本且
-/// 无模型标注时不 seal,否则每个工具轮都落库并广播一个空 assistant 块
-/// (UI 冒空气泡,快照 bootstrap 也原样携带)。
 async fn seal_assistant_blocks(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -193,7 +165,6 @@ async fn seal_assistant_blocks(
     Ok(())
 }
 
-/// 助手块构造单点:V3 `BlockView` 的必填字段一次给齐,`ord=0` 由 owner 落库回填。
 fn assistant_block(
     block_id: String,
     turn_id: TurnId,
@@ -231,10 +202,6 @@ fn now_ms_u64() -> u64 {
     qaqh_session::db::util::now_ms().max(0) as u64
 }
 
-/// 统一回合终态落库与 Fail-Closed 内存广播:
-/// 落库失败时响亮记日志、强制向前端事件流广播 `TurnFinished(Failed)` + `Idle`,
-/// 并合并原失败原因与持久化失败提示供上层单次上报 `terminal_port`。
-/// 用量一律是 vocab 口径（驱动器在回灌输入前经 `usage_to_vocab` 换算）。
 async fn persist_turn_or_emit_failure(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -371,10 +338,6 @@ pub(crate) async fn persist_failed(
     }
 }
 
-/// 中断路径 Fail-Closed 收口（v4.6 P3-0）：
-/// 若此前清理挂起交互已失败则直接按 `response_persist_failed` 判死；否则写入
-/// `Interrupted` 终态，写库失败时广播 `TurnFinished(Failed)` + `Idle` 并单点返回
-/// 供调用方触发一次 `notify_terminal`。
 pub(crate) async fn persist_interrupted(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -418,8 +381,6 @@ pub(crate) async fn persist_interrupted(
     }
 }
 
-/// 声明工具调用并落库 `ToolCall` 时间线块（v4.6 P3-0 Fail-Closed）：
-/// 任一步写库失败立即报错中止派发/重试注入，严禁在未落库状态下继续修改 `messages`。
 pub(crate) async fn declare_tool_call(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -462,10 +423,6 @@ pub(crate) async fn declare_tool_call(
         })
 }
 
-/// B 路重发的公共落盘/组消息逻辑（v4.6 P3-0 Fail-Closed）：
-/// 截断的文本前缀、`declare_tool_call` 与失败 `ToolResult` 块全部落库成功后才
-/// 并入 `messages`，任一写库失败立即返回 `Err(DbError)`，交由主循环统一收口为
-/// `finish_persist_failed`。
 pub(crate) async fn inject_failed_tool_results(
     owner: &SessionOwner,
     turn: &TurnId,
@@ -478,7 +435,7 @@ pub(crate) async fn inject_failed_tool_results(
         .clone()
         .filter(|t| !t.trim().is_empty());
     if let Some(prefix) = &prefix {
-        // 前缀是被截断消息的已产出部分，下一 attempt 的新消息不含它。
+
         owner
             .append_block(assistant_block(
                 format!("block_{}", ulid::Ulid::generate()),
@@ -546,7 +503,7 @@ pub(crate) async fn inject_failed_tool_results(
             })?;
         tool_messages.push(tool_result_message(&tool.call_id, &failure, false, &[]));
     }
-    // 落库全部成功后才并入 messages，与正常 ToolUse 分支同形。
+
     messages.push(Message {
         msg_id: None,
         role: "assistant".into(),
@@ -561,9 +518,6 @@ pub(crate) async fn inject_failed_tool_results(
 mod tests {
     use super::*;
 
-    /// OS 层盘满(StorageFull)必须翻译成明确的中文提示,供
-    /// TurnTerminal::Failed 携带(修复单 §二.1.4)。SQLITE_FULL → DiskFull 的
-    /// 翻译由 session_loop_tests 的盘满端到端反证真实覆盖。
     #[test]
     fn disk_full_maps_to_explicit_user_facing_hint() {
         let error = DbError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull));
@@ -575,7 +529,6 @@ mod tests {
         );
     }
 
-    /// 非盘满错误原样透传,不冒充磁盘满。
     #[test]
     fn other_errors_pass_through_verbatim() {
         let error = DbError::Corrupt("bad row".to_string());
@@ -586,7 +539,6 @@ mod tests {
         );
     }
 
-    /// 网关用量 → vocab 用量:缓存命中只在上游真实上报过缓存字段时携带。
     #[test]
     fn usage_mapping_keeps_reported_cache_only() {
         let mut usage = qaqh_types::UsageInfo::default();

@@ -1,18 +1,3 @@
-//! `copy_range`：按**内容锚定范围**在文件间拷贝代码/文本。
-//!
-//! 解决"模型拷贝代码必须重新输出正文"的痛点：给出源范围的两行锚
-//! （起始行 + 结束行）和目标插入锚，正文由引擎从文件读取原样搬运——
-//! 模型只需输出几个锚字符串（几个 token），不需要重打正文。
-//!
-//! - **定位是内容匹配，不是行号**：锚 = 行级精确匹配（尾部空白容差）；
-//!   多处命中 → 拒绝并附候选（拷贝错误会静默损坏目标，不降级模糊匹配）。
-//! - 源范围 `[start_anchor, end_anchor]` 含两端行；`end_anchor` 缺省 = 单行。
-//! - 目标插入：`insert_after`/`insert_before`（锚行）/ `append`（文件尾）/
-//!   `prepend`（文件头）。
-//! - LF 规范视图匹配（与 read 一致）；插入行使用目标文件的行尾风格
-//!   （CRLF 文件插入 CRLF）；写回是整段 join，未改动行也随之按
-//!   `endings.preferred` 统一行尾（混合行尾文件会被归一）。
-//! - 同文件拷贝：插入点落在被拷贝区间内 → 拒绝（区间随插入位移会乱）。
 
 use std::path::Path;
 
@@ -60,16 +45,15 @@ impl Mode {
 
 struct RangeResult {
     copied: Vec<String>,
-    /// 源区间（1-based 展示行号，含两端）
+
     range: (usize, usize),
-    /// 目标插入位置（0-based 行索引）
+
     insert_at: usize,
     mode: Mode,
     target_before: String,
     target_after: String,
 }
 
-/// 行级精确匹配（尾部空白容差）。返回所有命中位置（0-based）。
 fn locate_exact(lines: &[String], anchor: &str) -> Vec<usize> {
     let anchor = anchor.trim_end();
     lines
@@ -121,9 +105,7 @@ fn not_found_error(kind: &str, anchor: &str) -> ToolExecutionError {
     )
 }
 
-/// 核心逻辑：读源 → 定位区间 → 读目标 → 定位插入点 → 生成并写入新目标内容。
-/// `src`/`tgt` 为已解析的绝对路径。
-#[allow(clippy::too_many_arguments, clippy::result_large_err)] // 迁移期保留原工具参数面与冻结错误边界。
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
 fn run_copy_range(
     src: &Path,
     tgt: &Path,
@@ -156,7 +138,6 @@ fn run_copy_range(
         src_lines.pop();
     }
 
-    // ── 源区间定位 ──────────────────────────────────────────────
     let start_hits = locate_exact(&src_lines, start_anchor);
     if start_hits.is_empty() {
         return Err(not_found_error("source_start_not_found", start_anchor));
@@ -172,7 +153,7 @@ fn run_copy_range(
 
     let end_idx = match end_anchor {
         Some(end_anchor) => {
-            // 结束锚：从起始行之后（含）顺序找——首个命中即结束行。
+
             let end_hits: Vec<usize> = src_lines
                 .iter()
                 .enumerate()
@@ -191,7 +172,6 @@ fn run_copy_range(
     let copied: Vec<String> = src_lines[start_idx..=end_idx].to_vec();
     let range = (start_idx + 1, end_idx + 1);
 
-    // ── 目标读取与插入点定位 ────────────────────────────────────
     let target_before = std::fs::read_to_string(tgt).map_err(|error| {
         mutation_error(
             "target_read_error",
@@ -247,11 +227,9 @@ fn run_copy_range(
         }
     };
 
-    // ── 同文件区间冲突 ──────────────────────────────────────────
     let same_file = src.canonicalize().ok() == tgt.canonicalize().ok();
     if same_file && insert_at > start_idx && insert_at <= end_idx {
-        // 插入点落在 [start..=end] 区间内 → 位移后区间漂移。
-        // （insert_at == end_idx + 1，即区间正后方插入，是安全的。）
+
         return Err(mutation_error(
             "insert_inside_range",
             format!(
@@ -269,15 +247,14 @@ fn run_copy_range(
         ));
     }
 
-    // ── 组装并写回 ──────────────────────────────────────────────
     let eol = endings.preferred.as_str();
     tgt_lines.splice(insert_at..insert_at, copied.iter().cloned());
     let mut target_after = tgt_lines.join(eol);
-    // 历史行为：目标文件以换行结尾（无尾换行时补上；空文件不加）。
+
     if !target_after.is_empty() && !target_after.ends_with('\n') {
         target_after.push_str(eol);
     }
-    // 写策略：拒绝符号链接（不替换链接、不穿透写）与设备/FIFO/目录。
+
     let tgt_str = tgt.to_string_lossy();
     if let Err(guard) = crate::file_shared::ensure_writable_regular_target(&tgt_str) {
         let code = guard.code();
@@ -371,13 +348,13 @@ pub struct CopyRangeOutput {
 }
 
 pub struct CopyRangeTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl CopyRangeTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -429,8 +406,6 @@ impl CopyRangeTool {
             mode,
         )?;
 
-        // 账本同步：目标已写盘，登记最新内容供 edit 防漂移。
-        // 键形态必须与 read/write 的账本键完全一致（lib 版本，不 canonicalize）。
         let ledger_key = resolve_mutation_path(ctx, &target_path);
         if let Ok(content) = std::fs::read_to_string(&tgt) {
             self.files.record_write(&ledger_key, &content);
@@ -459,10 +434,6 @@ impl CopyRangeTool {
     }
 }
 
-/// Compatibility entry retained for existing in-process callers/tests.
-///
-/// Production registration uses [`CopyRangeTool`] directly; the pre-check keeps
-/// the legacy `MISSING_ARGUMENT` shape for malformed calls.
 #[cfg(test)]
 fn exec_copy_range_with_ws(
     files: &crate::FileRuntime,
@@ -492,11 +463,6 @@ fn exec_copy_range_with_ws(
         },
     )
 }
-
-
-// ─────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -724,17 +690,13 @@ mod tests {
 
     #[test]
     fn copy_range_ledger_key_matches_resolved_absolute_path() {
-        // BUG-2026-09-13-16 回归：copy_range 必须用与 read/write 同形的账本键
-        // （lib::resolve_workspace_path，无 \\?\ verbatim 前缀），否则
-        // STALE_FILE 校验看不到 copy_range 的写。
+
         let (dir, ws) = setup(&[("src.rs", "copied\n"), ("dst.rs", "head\n")]);
         let raw_src = "src.rs";
         let raw_tgt = "dst.rs";
         let files = crate::FileRuntime::default();
         run(&files, &ws, raw_src, "copied", None, raw_tgt, None, "append").unwrap();
 
-        // 键形态 = lib::resolve_workspace_path(workspace + 相对路径)，
-        // 与 read（file_query）/write（file_mutate）记账键同源同形。
         let expected_key = qaqh_permission::resolve_workspace_path(&ws.to_string_lossy(), raw_tgt);
         assert!(
             std::path::Path::new(&expected_key).is_absolute(),
@@ -752,7 +714,7 @@ mod tests {
             Some(expected_hash.clone()),
             "ledger key must be the resolved absolute path"
         );
-        // 相对路径原样记账 = 缺陷形态：同一文件两套键
+
         assert_eq!(
             files.last_hash(raw_tgt),
             None,
@@ -762,24 +724,19 @@ mod tests {
 
     #[test]
     fn stale_file_check_sees_copy_range_write() {
-        // 缺陷前的行为：copy_range 用相对路径记账 → 绝对路径键无账本记录 →
-        // 后续 write 的 STALE_FILE 校验被绕过（写方沿用编辑前的指纹也能通过）。
+
         let (dir, ws) = setup(&[("src.rs", "copied\n"), ("dst.rs", "head\n")]);
         let raw_src = "src.rs";
         let raw_tgt = "dst.rs";
-        // 键形态与 read/write 同源：lib::resolve_workspace_path 产出的形态
-        // （CURRENT_WORKSPACE + 相对路径，Windows 分隔符不强制转斜杠——
-        // lib 版本用 Path::join，键里是反斜杠）。
+
         let abs_tgt = std::path::Path::new(ws.to_string_lossy().as_ref())
             .join(raw_tgt)
             .to_string_lossy()
             .to_string();
 
-        // P0-2：read/copy_range/write 全链共享同一份 FileRuntime（账本实例化）。
         let files = crate::FileRuntime::default();
         let ws_str = ws.to_string_lossy().to_string();
 
-        // 先 read 一次，让账本持有「copy 之前」的基线指纹（键 = 绝对路径）。
         let read_result =
             crate::file_query::exec_read_with(&files, &serde_json::json!({"path": abs_tgt}));
         assert!(
@@ -795,7 +752,6 @@ mod tests {
             "read establishes the ledger baseline on the absolute key"
         );
 
-        // copy_range 追加一行（写工具改动了文件）。
         let result = exec_copy_range_with_ws(
             &files,
             &ws_str,
@@ -814,8 +770,6 @@ mod tests {
         let after_copy = std::fs::read_to_string(dir.path().join(raw_tgt)).unwrap();
         assert_eq!(after_copy.replace("\r\n", "\n"), "head\ncopied\n");
 
-        // 修复重点：copy_range 的写必须落到账本的绝对路径键上（与 read/edit
-        // 同键），否则下面这条「copy 后的真实指纹」断言会拿到 copy 前的旧值。
         let disk_lf = crate::file_shared::normalize_newlines(&after_copy).0;
         assert_eq!(
             files.last_hash(&abs_tgt),
@@ -828,8 +782,6 @@ mod tests {
             "ledger key still holds the pre-copy fingerprint"
         );
 
-        // 端到端复核：copy_range 之后的 write 校验应看到 copy_range 的写，
-        // 传入 copy_range 之前的指纹必须被判定为 STALE_FILE。
         let stale = crate::file_mutate::exec_write_file_with(&files, &serde_json::json!({
             "path": abs_tgt,
             "content": "clobbered\n",
