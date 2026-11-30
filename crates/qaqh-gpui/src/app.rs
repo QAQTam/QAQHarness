@@ -114,7 +114,7 @@ pub fn launch() {
         let notify_window = *window_handle;
         cx.on_system_notification_response(move |response, cx| {
             if let Some(seed) = response.tag.strip_prefix("qaqh-") {
-                let Ok(seed) = qaqh_core_vocab::SessionId::new(seed) else {
+                let Ok(seed) = qaqh_protocol::SessionId::new(seed) else {
                     return;
                 };
                 let _ = notify_window.update(cx, |_, window, cx| {

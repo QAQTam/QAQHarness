@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 
 use gpui_kit::Context;
-use qaqh_core_vocab::{ActivityState, BlockId, ToolCallId, TurnId, TurnTerminal};
-use qaqh_ringing_v3::{BlockKind, BlockView, SessionEvent, SessionEventFrame, SessionSnapshot, ToolCallView, TurnSummary};
+use qaqh_protocol::{ActivityState, BlockId, ToolCallId, TurnId, TurnTerminal};
+use qaqh_protocol::{BlockKind, BlockView, SessionEvent, SessionEventFrame, SessionSnapshot, ToolCallView, TurnSummary};
 
 use qaqh_gpui_wire::delivery::{DeliveryState, Outbox};
 
@@ -130,7 +130,7 @@ pub fn clear_transient(store: &mut SessionStore) {
 /// 向上翻页结果合并:更早的块插到时间线前方,工具视图补齐,游标前移。
 ///
 /// 代际失配(`timeline_epoch`)时直接丢弃:服务端已判 `StaleCursor`,壳层会重取快照。
-pub fn apply_transcript(store: &mut SessionStore, page: qaqh_ringing_v3::TranscriptPage) {
+pub fn apply_transcript(store: &mut SessionStore, page: qaqh_protocol::TranscriptPage) {
     store.transcript_loading = false;
     if page.timeline_epoch != store.timeline_epoch {
         return;
@@ -468,7 +468,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
         SessionEvent::CatalogChanged { session_id } => {
             let _ = store.requests.unbounded_send(
                 qaqh_gpui_wire::bridge::BridgeRequest::ToolCatalog(
-                    qaqh_ringing_v3::ToolCatalogRequest::Get { session_id },
+                    qaqh_protocol::ToolCatalogRequest::Get { session_id },
                 ),
             );
         }
@@ -765,7 +765,7 @@ pub(crate) fn settle_outbox_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_core_vocab::{InputId, SessionId, UsageInfo};
+    use qaqh_protocol::{InputId, SessionId, UsageInfo};
 
     fn sample_pending(id: &str, text: &str) -> PendingSend {
         PendingSend {

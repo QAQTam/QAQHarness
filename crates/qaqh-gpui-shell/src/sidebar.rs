@@ -27,7 +27,7 @@ use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 use qaqh_gpui_session::store::SettingsEditor;
 use qaqh_gpui_session::store::WorkspaceGroup;
 use qaqh_gpui_wire::bridge::BridgeRequest;
-use qaqh_ringing_v3::{SessionRequest, WorkspaceRequest};
+use qaqh_protocol::{SessionRequest, WorkspaceRequest};
 
 use crate::daemon::{DaemonStore, PrimarySection, clean_session_title};
 use crate::pages;
@@ -164,7 +164,7 @@ impl Render for DaemonStore {
             } else {
                 let group_id_for_ctx = group_id.clone();
                 let group_title_for_ctx = group.title.clone();
-                let group_session_ids: Vec<qaqh_core_vocab::SessionId> =
+                let group_session_ids: Vec<qaqh_protocol::SessionId> =
                     group.rows.iter().map(|row| row.id.clone()).collect();
                 rows.push(
                     div()
@@ -1214,7 +1214,7 @@ fn render_session_rows(
     titles: &[SharedString],
     parents: &[Option<SharedString>],
     rename_draft: &Option<(crate::daemon::RenameTarget, gpui_kit::Entity<InputState>)>,
-    active_id: Option<&qaqh_core_vocab::SessionId>,
+    active_id: Option<&qaqh_protocol::SessionId>,
     active_tone: Option<bool>,
     daemon_entity: &gpui_kit::Entity<DaemonStore>,
     anchors: &qaqh_gpui_session::handoff::HandoffAnchors,

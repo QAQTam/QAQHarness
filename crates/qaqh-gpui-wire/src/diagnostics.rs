@@ -31,7 +31,7 @@ pub fn set_build_id(build_id: String) {
 /// 协议指纹(32 字节 → 64 位小写 hex)。
 fn fingerprint_hex() -> String {
     let mut out = String::with_capacity(64);
-    for byte in qaqh_ringing_v3::PROTOCOL_FINGERPRINT {
+    for byte in qaqh_protocol::PROTOCOL_FINGERPRINT {
         let _ = write!(out, "{byte:02x}");
     }
     out
@@ -80,7 +80,7 @@ pub fn record(event: &str, session: Option<&str>, command: Option<&str>, seq: Op
             "{}",
             serde_json::json!({"time":timestamp,"event":event,"session":session,"command":command,"seq":seq,
                 "server_instance":*EPOCH.lock().expect("epoch lock"),"build_id":build_id(),
-                "protocol_rev":qaqh_ringing_v3::PROTOCOL_REV,"protocol_fingerprint":fingerprint_hex()})
+                "protocol_rev":qaqh_protocol::PROTOCOL_REV,"protocol_fingerprint":fingerprint_hex()})
         )
     })();
     if let Err(error) = result {
@@ -91,7 +91,7 @@ pub fn report() -> String {
     format!(
         "QAQHarness GPUI {}\nprotocol_rev: {}\nprotocol_fingerprint: {}\ndaemon build_id: {}\nserver instance: {}\nplatform: {} / {}\nlogs: {}\n{}",
         version(),
-        qaqh_ringing_v3::PROTOCOL_REV,
+        qaqh_protocol::PROTOCOL_REV,
         fingerprint_hex(),
         build_id(),
         EPOCH.lock().expect("epoch lock").clone().unwrap_or_default(),

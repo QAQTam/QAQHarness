@@ -3,8 +3,8 @@
 //! 渲染层不发起网络/进程内请求:字节由调用方从 `SessionStore::blobs` 取好后传入,
 //! 未到货时给「内容加载中」占位;`BlobCache` 到货会触发重渲染。
 use gpui_kit::{AnyElement, Image, ImageFormat, div, img, prelude::*, px};
-use qaqh_core_vocab::ContentHash;
-use qaqh_ringing_v3::ImageRefView;
+use qaqh_protocol::ContentHash;
+use qaqh_protocol::ImageRefView;
 use std::{
     cell::RefCell,
     collections::HashMap,

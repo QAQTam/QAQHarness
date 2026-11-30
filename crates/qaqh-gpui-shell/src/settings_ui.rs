@@ -12,11 +12,11 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::assets::IconName;
-use qaqh_profile::{
+use qaqh_config::profile::{
     ConfigPatch, ExecPatch, GoalsPatch, ModelDef, ProfilesDocument, ProviderDef, SandboxPatch,
 };
-use qaqh_core_vocab::{CredentialSource, JsonText, ModelSelection, SettingOverride, Wire};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{CredentialSource, JsonText, ModelSelection, SettingOverride, Wire};
+use qaqh_protocol::{
     ConfigRequest, ProviderPresetView, SessionRequest, SessionSettingsPatch, ToolsSettingPatch,
     WorkspaceRequest,
 };
@@ -519,7 +519,7 @@ pub(crate) fn accounts(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &
 }
 
 fn siwc_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Div {
-    use qaqh_ringing_v3::SiwcConnectionState as st;
+    use qaqh_protocol::SiwcConnectionState as st;
     let base = card_padded(t).flex().flex_col().gap_3();
     let Some(status) = &daemon.siwc else {
         return base.child(
@@ -668,7 +668,7 @@ fn dsaccount_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palet
         ("已登录", t.ok)
     } else if matches!(
         status.flow.state,
-        qaqh_ringing_v3::DsFlowState::Authorizing | qaqh_ringing_v3::DsFlowState::Exchanging
+        qaqh_protocol::DsFlowState::Authorizing | qaqh_protocol::DsFlowState::Exchanging
     ) {
         ("登录流程进行中", t.warn)
     } else {
@@ -985,7 +985,7 @@ fn dsaccount_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palet
                         .default_model_selection
                         .as_ref()
                         .is_some_and(|m| m.provider_id == *provider_id && m.model_id == *model_id);
-                    let valid = qaqh_profile::resolve_model_selection(
+                    let valid = qaqh_config::profile::resolve_model_selection(
                         catalog,
                         &qaqh_gpui_session::store::profile_selection(&selection),
                     )
@@ -1216,7 +1216,7 @@ fn about(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Di
         ConnectionState::Failed { detail } => format!("连接异常：{detail}"),
     };
     let arch_text = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
-    let rev_text = format!("RingingV3 Protocol Rev {}", qaqh_ringing_v3::PROTOCOL_REV);
+    let rev_text = format!("RingingV3 Protocol Rev {}", qaqh_protocol::PROTOCOL_REV);
     let config_path = settings::config_path().display().to_string();
     let diag_path = diagnostics::path().display().to_string();
 
@@ -2408,7 +2408,7 @@ fn model_row(
         .as_ref()
         .is_some_and(|m| m.provider_id == provider_id && m.model_id == model_id);
     let id = format!("{provider_id}/{model_id}");
-    let valid = qaqh_profile::resolve_model_selection(
+    let valid = qaqh_config::profile::resolve_model_selection(
         catalog,
         &qaqh_gpui_session::store::profile_selection(&selection),
     )
@@ -2515,7 +2515,7 @@ fn model_row(
 fn patch_session(
     daemon: &DaemonStore,
     cx: &mut Context<DaemonStore>,
-    session_id: &qaqh_core_vocab::SessionId,
+    session_id: &qaqh_protocol::SessionId,
     patch: SessionSettingsPatch,
 ) -> Result<(), String> {
     let current = daemon.current.as_ref().ok_or("请先选择会话")?;
@@ -2639,8 +2639,8 @@ fn session(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> 
     }
 
     let tools = [
-        (qaqh_core_vocab::ToolMode::Standard, ToolsSettingPatch::Standard, "标准"),
-        (qaqh_core_vocab::ToolMode::Core, ToolsSettingPatch::Core, "精简"),
+        (qaqh_protocol::ToolMode::Standard, ToolsSettingPatch::Standard, "标准"),
+        (qaqh_protocol::ToolMode::Core, ToolsSettingPatch::Core, "精简"),
     ]
     .map(|(mode, patch, label)| {
         let target = meta.session_id.clone();
@@ -2667,7 +2667,7 @@ fn session(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> 
     });
     rows.push(setting_row(
         "工具预设",
-        if meta.tool_mode == qaqh_core_vocab::ToolMode::Custom {
+        if meta.tool_mode == qaqh_protocol::ToolMode::Custom {
             "当前正在使用自定义工具名单"
         } else {
             ""

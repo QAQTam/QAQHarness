@@ -31,8 +31,8 @@ use qaqh_gpui_kit::motion::{
 };
 use qaqh_gpui_kit::settings::{self, Typography};
 use qaqh_gpui_kit::theme::{Palette, terminal_palette};
-use qaqh_core_vocab::ExecSessionId;
-use qaqh_ringing_v3::{ExecOutcomeView, ExecSessionSnapshot, ExecSessionStateView};
+use qaqh_protocol::ExecSessionId;
+use qaqh_protocol::{ExecOutcomeView, ExecSessionSnapshot, ExecSessionStateView};
 
 use crate::store::SessionStore;
 use crate::terminal_view::{ColsMode, TerminalView};

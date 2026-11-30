@@ -12,9 +12,9 @@ use gpui_kit::Context;
 use gpui_kit::Entity;
 use gpui_kit::Subscription;
 use gpui_kit::Window;
-use qaqh_core_vocab::{ActivityState, SessionId, ToolMode, WorkspaceId};
-use qaqh_profile::ProfilesDocument;
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ActivityState, SessionId, ToolMode, WorkspaceId};
+use qaqh_config::profile::ProfilesDocument;
+use qaqh_protocol::{
     AccountRequest, AccountResponse, ConfigRequest, ConfigResponse, DsAccountStatusView,
     DsBalanceView, DsBonusView, ProviderPresetView, SessionEvent, SessionRequest, SessionResponse,
     SessionSummary, ShellRequest, ShellView, SiwcConnectionState, SiwcStatusView,
@@ -110,7 +110,7 @@ pub struct DaemonStore {
     pub sessions: Vec<SessionRow>,
     /// 名册权威视图(会话设置/活动态的直读来源)。
     pub summaries: Vec<SessionSummary>,
-    pub workspaces: Vec<qaqh_ringing_v3::WorkspaceEntry>,
+    pub workspaces: Vec<qaqh_protocol::WorkspaceEntry>,
     /// 侧栏分组折叠状态(组标题)。
     pub collapsed: HashSet<String>,
     /// 侧栏工作区分组展开全部会话的组键(未在集合中时默认展示前 5 条)。
@@ -122,10 +122,10 @@ pub struct DaemonStore {
     /// 设置页打开状态(占用主区,侧栏常驻)。
     pub settings_open: bool,
     /// 设置页 daemon 侧数据:config.load 快照 + provider.list + 官方预设表。
-    pub config: Option<qaqh_profile::ConfigDto>,
+    pub config: Option<qaqh_config::profile::ConfigDto>,
     pub providers: Option<Arc<ProfilesDocument>>,
     pub provider_presets: Vec<ProviderPresetView>,
-    pub new_model: Option<qaqh_core_vocab::ModelSelection>,
+    pub new_model: Option<qaqh_protocol::ModelSelection>,
     /// 主导航当前分区与页内状态(Overcoder v5.0: 主页/工具/团队/接入)。
     pub section: PrimarySection,
     pub page_epoch: u64,
@@ -506,7 +506,7 @@ impl DaemonStore {
         if let Some(current) = &self.current {
             let session_id = current.read(cx).session_id.clone();
             let _ = self.requests.unbounded_send(BridgeRequest::ToolCatalog(
-                qaqh_ringing_v3::ToolCatalogRequest::Get { session_id },
+                qaqh_protocol::ToolCatalogRequest::Get { session_id },
             ));
         }
     }
@@ -715,7 +715,7 @@ impl DaemonStore {
             }
             BridgeMsg::ToolCatalog { session_id, result } => {
                 match result {
-                    Ok(qaqh_ringing_v3::ToolCatalogResponse::Catalog(catalog)) => {
+                    Ok(qaqh_protocol::ToolCatalogResponse::Catalog(catalog)) => {
                         let catalog = Arc::new(*catalog);
                         if let Some(store) = self
                             .stores
@@ -745,13 +745,13 @@ impl DaemonStore {
                         match result {
                             Ok(prepared) => {
                                 if prepared.mime.starts_with("image/") {
-                                    store.images.push(qaqh_ringing_v3::ImageRefView {
+                                    store.images.push(qaqh_protocol::ImageRefView {
                                         hash: prepared.hash,
                                         len: prepared.len,
                                         mime_type: prepared.mime,
                                     });
                                 } else {
-                                    store.attachments.push(qaqh_core_vocab::ContentRef::Blob {
+                                    store.attachments.push(qaqh_protocol::ContentRef::Blob {
                                         hash: prepared.hash,
                                         len: prepared.len,
                                     });
@@ -825,7 +825,7 @@ impl DaemonStore {
                 let notification = match &frame.event {
                     SessionEvent::InteractionRequested { .. } => Some("会话等待你的响应"),
                     SessionEvent::TurnFinished { terminal, .. } => Some(match terminal {
-                        qaqh_core_vocab::TurnTerminal::Completed => "本轮工作已结束",
+                        qaqh_protocol::TurnTerminal::Completed => "本轮工作已结束",
                         _ => "本轮工作失败，请查看会话",
                     }),
                     _ => None,
@@ -856,7 +856,7 @@ impl DaemonStore {
                         {
                             Some(qaqh_gpui_session::code_panel::LivePatchEvent::Finished {
                                 call_id: call.tool_call_id.clone(),
-                                success: call.status == qaqh_ringing_v3::ToolCallStatus::Succeeded,
+                                success: call.status == qaqh_protocol::ToolCallStatus::Succeeded,
                             })
                         }
                         _ => None,
@@ -1229,7 +1229,7 @@ impl DaemonStore {
                             });
                         }
                         if !self.new_model.as_ref().is_some_and(|model| {
-                            qaqh_profile::resolve_model_selection(
+                            qaqh_config::profile::resolve_model_selection(
                                 &catalog,
                                 &qaqh_gpui_session::store::profile_selection(model),
                             )
@@ -1240,7 +1240,7 @@ impl DaemonStore {
                                 .as_ref()
                                 .map(selection_from_profile)
                                 .filter(|model| {
-                                    qaqh_profile::resolve_model_selection(
+                                    qaqh_config::profile::resolve_model_selection(
                                         &catalog,
                                         &qaqh_gpui_session::store::profile_selection(model),
                                     )
@@ -1262,7 +1262,7 @@ impl DaemonStore {
                 cx.notify();
             }
             Ok(ConfigResponse::FullDocument { raw }) => {
-                match serde_json::from_str::<qaqh_profile::ConfigDto>(raw.as_str()) {
+                match serde_json::from_str::<qaqh_config::profile::ConfigDto>(raw.as_str()) {
                     Ok(config) => {
                         self.config = Some(config);
                         self.sync_global_inputs(window, cx);
@@ -1355,20 +1355,20 @@ impl DaemonStore {
                 self.account_line = Some("已在系统浏览器打开授权页，请在浏览器完成登录".into());
             }
             AccountResponse::SiwcSignInPoll(status) => match status.state {
-                qaqh_ringing_v3::SiwcFlowState::Completed => {
+                qaqh_protocol::SiwcFlowState::Completed => {
                     self.sign_in = None;
                     self.refresh_accounts();
                     self.refresh_providers();
                     self.account_line = Some("ChatGPT 套餐已登录".into());
                 }
-                qaqh_ringing_v3::SiwcFlowState::Failed => {
+                qaqh_protocol::SiwcFlowState::Failed => {
                     self.sign_in = None;
                     self.account_line = Some(match status.error {
                         Some(error) => format!("登录失败:{}", error.message),
                         None => "登录失败".into(),
                     });
                 }
-                qaqh_ringing_v3::SiwcFlowState::Pending => {}
+                qaqh_protocol::SiwcFlowState::Pending => {}
             },
             AccountResponse::SiwcSignOut(out) => {
                 self.account_line = Some(if out.revoked {
@@ -1398,7 +1398,7 @@ impl DaemonStore {
                     return;
                 }
                 match status.state {
-                    qaqh_ringing_v3::DsFlowState::SignedIn => {
+                    qaqh_protocol::DsFlowState::SignedIn => {
                         self.sign_in = None;
                         self.ds_balance = None;
                         self.ds_auto_synced = true;
@@ -1406,8 +1406,8 @@ impl DaemonStore {
                         self.refresh_providers();
                         self.account_line = Some("DeepSeek 账号已登录".into());
                     }
-                    qaqh_ringing_v3::DsFlowState::Failed
-                    | qaqh_ringing_v3::DsFlowState::Cancelled => {
+                    qaqh_protocol::DsFlowState::Failed
+                    | qaqh_protocol::DsFlowState::Cancelled => {
                         self.sign_in = None;
                         self.account_line = Some(match status.error {
                             Some(error) => format!("登录未完成:{error}"),
@@ -1464,7 +1464,7 @@ impl DaemonStore {
         self.providers.as_deref().is_some_and(|catalog| {
             catalog.providers.values().any(|provider| {
                 qaqh_gpui_wire::profile_vocab::credential_kind(provider)
-                    == qaqh_core_vocab::CredentialSource::DeepseekAccount
+                    == qaqh_protocol::CredentialSource::DeepseekAccount
                     && !provider.models.is_empty()
             })
         })
@@ -1887,7 +1887,7 @@ impl DaemonStore {
 /// 侧栏/全局共用标题清洗:绝不允许空串、"(无标题)"或 "ses_*" ULID 上屏。
 pub(crate) fn clean_session_title(
     row: &SessionRow,
-    workspaces: &[qaqh_ringing_v3::WorkspaceEntry],
+    workspaces: &[qaqh_protocol::WorkspaceEntry],
 ) -> gpui_kit::SharedString {
     let raw = row.title.trim();
     if !raw.is_empty() && raw != "(无标题)" && !raw.starts_with("ses_") {
@@ -1912,22 +1912,22 @@ pub(crate) fn clean_session_title(
 }
 
 /// 工具调用是否已终结（V3 契约不提供 `is_terminal`，此处按变体判定）。
-pub(crate) fn is_terminal_tool_status(status: qaqh_ringing_v3::ToolCallStatus) -> bool {
+pub(crate) fn is_terminal_tool_status(status: qaqh_protocol::ToolCallStatus) -> bool {
     matches!(
         status,
-        qaqh_ringing_v3::ToolCallStatus::Succeeded
-            | qaqh_ringing_v3::ToolCallStatus::Failed
-            | qaqh_ringing_v3::ToolCallStatus::Cancelled
-            | qaqh_ringing_v3::ToolCallStatus::Indeterminate
+        qaqh_protocol::ToolCallStatus::Succeeded
+            | qaqh_protocol::ToolCallStatus::Failed
+            | qaqh_protocol::ToolCallStatus::Cancelled
+            | qaqh_protocol::ToolCallStatus::Indeterminate
     )
 }
 
 /// `ConfigPatch` → V3 `config.patchFull`（载荷是原始 JSON 文本 `JsonText`）。
 pub(crate) fn config_patch_request(
-    patch: &qaqh_profile::ConfigPatch,
+    patch: &qaqh_config::profile::ConfigPatch,
 ) -> BridgeRequest {
     BridgeRequest::Config(ConfigRequest::PatchFull {
-        patch: qaqh_core_vocab::JsonText::new(
+        patch: qaqh_protocol::JsonText::new(
             serde_json::to_string(patch).expect("ConfigPatch 全是标量/可选标量，序列化不可能失败"),
         ),
     })

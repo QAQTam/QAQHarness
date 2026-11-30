@@ -21,8 +21,8 @@ use qaqh_gpui_kit::kit::{
 use qaqh_gpui_kit::primitives::{icon_button, segmented_button, setting_row};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::delivery::DeliveryState;
-use qaqh_core_vocab::{ActivityState, ToolMode};
-use qaqh_core_vocab::ModelSelection;
+use qaqh_protocol::{ActivityState, ToolMode};
+use qaqh_protocol::ModelSelection;
 
 use crate::store::SessionStore;
 
@@ -430,7 +430,7 @@ fn model_popover(
                             model_id: mid.clone(),
                             options: Default::default(),
                         };
-                        if qaqh_profile::resolve_model_selection(catalog, &crate::store::profile_selection(&selection)).is_ok() {
+                        if qaqh_config::profile::resolve_model_selection(catalog, &crate::store::profile_selection(&selection)).is_ok() {
                             let display = model
                                 .display_name
                                 .as_deref()
@@ -1416,7 +1416,7 @@ pub fn render(
 fn image_chip(
     cx: &mut Context<SessionStore>,
     index: usize,
-    image: &qaqh_ringing_v3::ImageRefView,
+    image: &qaqh_protocol::ImageRefView,
     bytes: Option<std::sync::Arc<[u8]>>,
     t: &Palette,
 ) -> AnyElement {
@@ -1449,7 +1449,7 @@ fn image_chip(
 fn file_chip(
     cx: &mut Context<SessionStore>,
     index: usize,
-    reference: &qaqh_core_vocab::ContentRef,
+    reference: &qaqh_protocol::ContentRef,
     t: &Palette,
 ) -> AnyElement {
     div()
@@ -1472,14 +1472,14 @@ fn file_chip(
                 .max_w(px(120.))
                 .child(SharedString::from(
                     match reference {
-                        qaqh_core_vocab::ContentRef::Inline { text } => text
+                        qaqh_protocol::ContentRef::Inline { text } => text
                             .chars()
                             .take(14)
                             .collect::<String>(),
-                        qaqh_core_vocab::ContentRef::Windowed {
+                        qaqh_protocol::ContentRef::Windowed {
                             total_bytes, ..
                         } => format!("尾窗 {total_bytes} B"),
-                        qaqh_core_vocab::ContentRef::Blob { hash, len } => {
+                        qaqh_protocol::ContentRef::Blob { hash, len } => {
                             format!("{}… {len} B", &hash.to_hex()[..10])
                         }
                     },
