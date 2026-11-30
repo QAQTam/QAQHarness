@@ -1,9 +1,3 @@
-//! `TodoHost` 端口的进程内实现(v4.4 P1-3,MUST 铁闸 2 收编后的唯一运行路径)。
-//!
-//! GoalHost/Subagent/Gitx 同款先例:daemon 装配时安装,工具与 service 面经
-//! 端口直达 `qaqh.db`;未安装即报错,不回退文件路径。原子性判据:所有
-//! 读-改-写落在 `qaqh_session::db::todos::mutate_todo` 的单个写事务内
-//! (常驻用例 `qaqh-session/tests/todos_atomicity.rs`)。
 
 use serde_json::Value;
 
@@ -96,8 +90,7 @@ fn from_store(store: &TodoStore) -> (Vec<TodoRow>, TodoStateRow) {
 
 fn unwrap_workspace_error(error: DbError) -> String {
     match error {
-        // 闭包内业务错误(cancel/update 的 json_err 信封)原样透传,
-        // 不得套一层数据库文案。
+
         DbError::Workspace(message) => message,
         other => other.to_string(),
     }

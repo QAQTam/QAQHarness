@@ -1,20 +1,3 @@
-//! ToolManager: v4.9 P4-4 终局形态——**注册表投影门面**。
-//!
-//! v1 时代本文件承载注册/路由/统计/动态层（MCP）/展示投影五套职责；
-//! ADR-0049 P4-4 处决 v1 SDK 后，模型面与执行面的唯一事实源是
-//! [`qaqh_tool_core::v2::NativeToolRegistry`]（`tool_defs`/`category_of`/
-//! 冻结面均单源自它）。本 manager 只保留三类仍在役的状态：
-//!
-//! 1. **描述符投影**（`builtins`）：装配期从 registry snapshot 合成
-//!    `ToolDescriptor`，供 catalog 投影与 allowlist 过滤读取；
-//! 2. **暴露面策略**（`allowed`/`global_allowed` + defer/promote）：
-//!    `tool_search` 元工具经 Weak 句柄在此检索并提升 Deferred 工具；
-//! 3. **会话文件运行时**（`file_runtime`）：审计指纹与工具 handler 共享
-//!    同一份账本。
-//!
-//! 旧执行 metadata（ToolExecReport/ToolStats）、prepare/finalize 三阶段、
-//! 动态层（MCP 注册/重建/聚合）与展示投影均随 v1 路径物理删除——
-//! 审计与调度改走 v2（见 `execution::dispatch_authorized_v2`）。
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -24,13 +7,10 @@ use crate::ToolRisk;
 
 use crate::tool_api::{ToolDescriptor, ToolExposure, ToolName, ToolSource};
 
-/// v4.6 P3-2：运行期能力 → `qaqh_core_vocab::ToolCatalog` 单向投影（独立子模块；
-/// 宪法 #8：本文件已过千行，投影实现不在此堆叠）。
 pub mod catalog;
 
-/// 统一注册项：P4-4 起只剩描述符（执行面由 NativeToolRegistry 承载）。
 pub struct RegisteredTool {
-    /// P2(d)：工具组 crate 测试经 `ToolManager::builtin` 读取描述符。
+
     pub descriptor: ToolDescriptor,
 }
 
@@ -53,11 +33,9 @@ pub struct ToolManager {
 
     allowed: Option<Vec<String>>,
     global_allowed: Option<Vec<String>>,
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。`new()` 自带
-    /// 独立实例，`build_tool_manager` 用统一实例覆盖后注册文件工具——
-    /// 审计指纹（execution.rs before/after）与工具 handler 共享同一账本。
+
     file_runtime: std::sync::Arc<qaqh_file_tools::FileRuntime>,
-    /// v4.9：权威 Native 注册表（装配期注入；executor cutover 的调度源）。
+
     native_registry: Option<qaqh_tool_core::v2::NativeToolRegistry>,
 }
 
@@ -68,8 +46,7 @@ impl Default for ToolManager {
 }
 
 impl ToolManager {
-    /// P2(d)：工具组 crate 的测试读取注册项的受限访问器
-    /// （`builtins` 本体保持 pub(crate)，注册路径不经此处）。
+
     pub fn builtin(&self, name: &str) -> Option<&RegisteredTool> {
         self.builtins.get(name)
     }
@@ -86,19 +63,14 @@ impl ToolManager {
         }
     }
 
-    /// 统一注册期覆盖：让全部文件工具与审计指纹共享同一份账本。
     pub fn set_file_runtime(&mut self, files: std::sync::Arc<qaqh_file_tools::FileRuntime>) {
         self.file_runtime = files;
     }
 
-    /// 会话私有文件运行时状态（审计 before/after 指纹与 handler 同源）。
     pub fn file_runtime(&self) -> &std::sync::Arc<qaqh_file_tools::FileRuntime> {
         &self.file_runtime
     }
 
-    /// 运行时重设工具白名单（工具模式切换的入口）：空列表 = 全量（标准模式）；
-    /// 非空输入过滤后若全为未知名，则 `Some(vec![])` Fail-Closed 禁用全部工具，绝不静默回退全开。
-    /// 与 `apply_init` 共享 known 过滤语义；两者都不碰进程级全局。
     pub fn set_allowed(&mut self, allowed_tools: Vec<String>) {
         if allowed_tools.is_empty() {
             self.allowed = None;
@@ -123,32 +95,22 @@ impl ToolManager {
         self.allowed = Some(known);
     }
 
-    /// Freeze the tool set for one session.
-    ///
-    /// 只改工具集。会话身份由 ToolCallContext 提供，并在工具执行作用域中绑定。
     pub fn apply_init(&mut self, allowed_tools: Vec<String>) {
         self.set_allowed(allowed_tools);
     }
 
-    /// Independent global ceiling; Some(empty) means no tools, never all.
     pub fn set_global_allowed(&mut self, tools: Option<Vec<String>>) {
         self.global_allowed = tools;
     }
 
-    /// 全局白名单上限快照（`None` = 不设上限；`Some(vec![])` = 禁用全部）。
     pub fn global_allowed_names(&self) -> Option<Vec<String>> {
         self.global_allowed.clone()
     }
 
-    /// v4.9：会话白名单快照（`None` = 权威全量）。冻结面用它构造
-    /// `EffectiveToolPolicy`——策略与执行共用同一份 manager 状态。
     pub fn allowed_names(&self) -> Option<Vec<String>> {
         self.allowed.clone()
     }
 
-    /// v4.9：装配期注入 Native 注册表（一次），并从 registry snapshot 合成
-    /// 描述符投影。此后 `all_defs`/`lookup`/`category_of` 均为本投影的只读
-    /// 视图；执行面单源仍是 registry 本体。
     pub fn install_native_registry(
         &mut self,
         registry: qaqh_tool_core::v2::NativeToolRegistry,
@@ -184,7 +146,6 @@ impl ToolManager {
         self.native_registry = Some(registry);
     }
 
-    /// v4.9：Native 注册表只读视图（executor cutover 的调度源）。
     pub fn native_registry(&self) -> Option<&qaqh_tool_core::v2::NativeToolRegistry> {
         self.native_registry.as_ref()
     }
@@ -200,8 +161,7 @@ impl ToolManager {
     }
 
     pub fn all_defs(&self) -> Vec<qaqh_types::ToolDef> {
-        // P3-3：exposure 策略化——只有 Direct（或被 tool_search 提升回的
-        // Deferred）进入模型面；Hidden/Internal 永不出现。
+
         self.builtins
             .values()
             .filter(|tool| tool.descriptor.exposure == ToolExposure::Direct)
@@ -220,19 +180,13 @@ impl ToolManager {
         self.builtins.get(name).map(|tool| &tool.descriptor)
     }
 
-    /// 查工具能力类别（权限决策单一事实源）。
     pub fn category_of(&self, name: &str) -> Option<crate::permission::ToolCategory> {
         self.lookup(name).map(|descriptor| descriptor.category)
     }
 }
 
-// ── P3：Deferred + tool_search（研究文档 §5.1）───────────────────────────
-
-/// `tool_search` 元工具名：模型首轮即见，按需检索其余 Deferred 工具。
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
-// `tool_search` 的 typed 参数面：schema 由擦除层生成、run 期校验共用
-// 本类型，杜绝手写 schema 与手取字段两套事实源漂移。
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSearchArgs {
@@ -247,18 +201,16 @@ fn default_tool_search_max_results() -> u32 {
     8
 }
 
-/// 一条工具检索命中。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchHit {
     pub name: String,
     pub description: String,
-    /// 命中时的暴露面（direct = 本轮已注入 defs；deferred = 提升后下轮注入）。
+
     pub exposure: &'static str,
 }
 
 impl ToolManager {
-    /// P3-1：把已注册的内置工具降为 Deferred（注册仍在、首轮 defs 不再携带，
-    /// 仅可被 `tool_search` 检索）。返回实际降级的数量。
+
     pub fn defer_tools<I, S>(&mut self, names: I) -> usize
     where
         I: IntoIterator<Item = S>,
@@ -276,8 +228,6 @@ impl ToolManager {
         deferred
     }
 
-    /// P3-1：把检索命中的 Deferred 工具升回 Direct（下一轮 defs 注入）。
-    /// 返回实际提升的数量。
     pub fn promote_tools<I, S>(&mut self, names: I) -> usize
     where
         I: IntoIterator<Item = S>,
@@ -295,9 +245,6 @@ impl ToolManager {
         promoted
     }
 
-    /// P3-1：注册表检索（跳过 Hidden/Internal 与元工具自身）。
-    ///
-    /// 打分：名字精确/前缀/子串 > 名词分词命中 > 描述子串。大小写不敏感。
     pub fn search_tools(&self, query: &str, max_results: usize) -> Vec<SearchHit> {
         let query = query.trim().to_ascii_lowercase();
         if query.is_empty() {
@@ -368,7 +315,6 @@ mod tests {
     };
     use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 
-    /// allowlist 语义测试的最小 v2 工具桩：恒等 ack，无副作用。
     fn fake_tool(name: &'static str) -> ErasedAsyncTool {
         #[derive(serde::Deserialize, schemars::JsonSchema)]
         #[serde(deny_unknown_fields)]
@@ -415,7 +361,6 @@ mod tests {
         ErasedAsyncTool::erase(Fake { name })
     }
 
-    /// 以 v2 注册表装配 manager（生产装配路径的最小复刻）。
     fn mgr_with(names: &[&'static str]) -> ToolManager {
         let mut mgr = ToolManager::new();
         let tools: Vec<_> = names.iter().map(|name| fake_tool(name)).collect();
@@ -449,7 +394,7 @@ mod tests {
     #[test]
     fn apply_init_filters_unknown_renamed_tool_names() {
         let mut mgr = mgr_with(&["read", "exec"]);
-        // 冻结期间改名/删除的旧名（read/edit/web/search）必须被剔除。
+
         mgr.apply_init(vec![
             "read".to_string(),
             "edit".to_string(),
@@ -462,7 +407,7 @@ mod tests {
     #[test]
     fn apply_init_all_unknown_fails_closed_to_empty() {
         let mut mgr = mgr_with(&["exec"]);
-        // 非空配置全部未知名时 Fail-Closed 为零工具（严禁静默回退全部工具）。
+
         mgr.apply_init(vec!["read_file".to_string(), "edit_file_v2".to_string()]);
         assert!(names(&mgr).is_empty());
     }
@@ -473,8 +418,6 @@ mod tests {
         mgr.apply_init(vec![]);
         assert_eq!(names(&mgr), vec!["exec"]);
     }
-
-    // ── set_allowed（4.1：工具模式运行时切换入口）──
 
     #[test]
     fn global_allowlist_is_a_fail_closed_ceiling() {
@@ -496,10 +439,10 @@ mod tests {
     #[test]
     fn set_allowed_restricts_and_restores() {
         let mut mgr = mgr_with(&["exec", "read", "write"]);
-        // 切到极限白名单
+
         mgr.set_allowed(vec!["exec".to_string(), "read".to_string()]);
         assert_eq!(names(&mgr), vec!["exec", "read"]);
-        // 切回全量（标准模式）
+
         mgr.set_allowed(vec![]);
         assert_eq!(names(&mgr), vec!["exec", "read", "write"]);
     }
@@ -507,7 +450,7 @@ mod tests {
     #[test]
     fn set_allowed_filters_unknown_names_fail_closed() {
         let mut mgr = mgr_with(&["exec"]);
-        // 未知名剔除（不静默吞掉，log warn）；非空全无效 → Fail-Closed 空集
+
         mgr.set_allowed(vec!["exec".to_string(), "ghost".to_string()]);
         assert_eq!(names(&mgr), vec!["exec"]);
         mgr.set_allowed(vec!["ghost".to_string()]);
@@ -521,8 +464,6 @@ mod tests {
         mgr.set_allowed(vec!["exec".to_string()]);
         assert_eq!(mgr.filtered_defs().len(), 1);
     }
-
-    // ── P3：Deferred + tool_search ──
 
     #[test]
     fn tool_search_finds_and_promotes_deferred_tools() {

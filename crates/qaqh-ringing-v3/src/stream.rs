@@ -20,8 +20,6 @@ use serde::{Deserialize, Serialize};
 use crate::session::BlockView;
 use crate::team::{GoalView, SubagentSummary};
 
-// P5-0 冻结视图的薄接线（类型本体在兄弟模块 `crate::tool_view`，
-// 保持 `stream::` 下游导入路径稳定；宪法 #8：既有大文件仅薄调用接线）。
 pub use crate::tool_view::{
     McpServerView, McpToolView, ToolArtifactView, ToolFailureView, ToolFileOp, ToolSearchHitView,
     ToolSubagentOpKind, ToolTaskBoardOpKind, ToolWorktreeOpKind,

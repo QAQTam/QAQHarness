@@ -146,7 +146,7 @@ impl Drop for Lifetime {
         if let Ok(mut slot) = self.shutdown.lock()
             && let Some(sender) = slot.take()
         {
-            // driver 已经退出时 receiver 已 drop，send 失败是正常收摊，不是错误。
+
             let _ = sender.send(());
         }
     }
@@ -244,7 +244,7 @@ impl MuxTransport for YamuxTransport {
     }
 
     async fn accept_bi(&self) -> Result<Self::BiStream, MuxError> {
-        // 单接受者语义（见 trait 文档）：并发 accept 会排队，而不是抢同一条流。
+
         let mut queue = self.accept_rx.lock().await;
         queue.recv().await.ok_or(MuxError::Closed)
     }
@@ -283,18 +283,16 @@ where
     }
 
     fn poll_step(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), MuxError>> {
-        // ① 句柄全没了 → 主动收摊（drop Connection 即关 io，对端立刻见 EOF）。
+
         if Pin::new(&mut self.shutdown).poll(cx).is_ready() {
             return Poll::Ready(Ok(()));
         }
 
-        // ② 出站开流：一次 poll 内尽可能多开，但遇到 Pending 立刻停手，
-        //    把槽位留着等下次唤醒（绝不 await 在这里，否则连接停止推进）。
         loop {
             if self.deferred.is_none() {
                 match self.open_bi_rx.poll_recv(cx) {
                     Poll::Ready(Some(slot)) => self.deferred = Some(slot),
-                    // 所有句柄都没了：不再有新开流请求，但连接照旧驱动到 EOF。
+
                     Poll::Ready(None) | Poll::Pending => {}
                 }
             }
@@ -305,14 +303,14 @@ where
                 Poll::Ready(Ok(stream)) => {
                     self.stats.outbound_opened.fetch_add(1, Ordering::Relaxed);
                     let guard = LiveGuard::acquire(Arc::clone(&self.stats), Flow::Outbound);
-                    // 槽位对面被丢弃（调用方取消）不算错误：流落地即关，guard 也随之回收。
+
                     let _ = slot.send(Ok(MuxStream {
                         inner: stream.compat(),
                         _guard: guard,
                     }));
                 }
                 Poll::Ready(Err(yamux::ConnectionError::TooManyStreams)) => {
-                    // 局部流数达上限只拒该次开流请求，不能连累同一连接上其它存活流。
+
                     let _ = slot.send(Err(MuxError::Open {
                         detail: "出站并发流数达上限".to_string(),
                     }));
@@ -331,7 +329,6 @@ where
             }
         }
 
-        // ③ 入站收流 + 连接 I/O 推进（`poll_next_inbound` 就是整条连接的进度泵）。
         loop {
             match Pin::new(&mut self.connection).poll_next_inbound(cx) {
                 Poll::Ready(Some(Ok(stream))) => self.deliver(stream),
@@ -340,7 +337,7 @@ where
                         detail: error.to_string(),
                     }));
                 }
-                // 对端正常关闭：driver 下班（已有流继续读到各自 EOF）。
+
                 Poll::Ready(None) => return Poll::Ready(Ok(())),
                 Poll::Pending => return Poll::Pending,
             }

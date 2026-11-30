@@ -1,10 +1,3 @@
-//! Root-session quota ledger.
-//!
-//! v4.4 P1-3(MUST 铁闸 2):状态权威是 `qaqh.db` 的 `quota_reservations`
-//! 表。旧的「`quota/<root>/ledger.jsonl` 全量 replay、无超时 `file.lock()`
-//! 与逐条 `sync_all()`」(L-02)整体删除:预算判定与预留行写入落在同一个
-//! SQLite 写事务里(串行写执行器 = 互斥),durable-before-ack 语义由 WAL +
-//! synchronous=FULL 的提交保证。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -32,7 +25,7 @@ impl QuotaKind {
 }
 
 impl QuotaKind {
-    /// DB 词表(与 sidecar 吸入、`quota_reservations.kind` 列逐字对齐)。
+
     fn as_db_str(self) -> &'static str {
         match self {
             Self::Spawn => "spawn",
@@ -54,8 +47,6 @@ impl ReleaseReason {
     }
 }
 
-/// 闭包内的业务错误经 `DbError::Workspace` 穿墙,原样回到调用方(信封
-/// 文案是对外契约,不得套一层数据库错误话术)。
 fn business_error(error: DbError) -> String {
     match error {
         DbError::Workspace(message) => message,
@@ -114,14 +105,12 @@ pub struct QuotaSnapshot {
     pub hard_limit: u64,
 }
 
-/// One root session's durable quota ledger.
 pub struct QuotaLedger {
     root_session_id: String,
     limits: QuotaLimits,
     db: Arc<Db>,
 }
 
-// `Db` 本身不暴露 Debug(执行器句柄无诊断价值),ledger 只印可得字段。
 impl std::fmt::Debug for QuotaLedger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QuotaLedger")
@@ -132,7 +121,7 @@ impl std::fmt::Debug for QuotaLedger {
 }
 
 impl QuotaLedger {
-    /// Bind one root session's ledger to the business database.
+
     pub fn open(root_session_id: &str, limits: QuotaLimits, db: Arc<Db>) -> Result<Self, String> {
         if root_session_id.is_empty() {
             return Err("quota root_session_id must not be empty".into());
@@ -144,7 +133,6 @@ impl QuotaLedger {
         })
     }
 
-    /// 预留行落库所在数据库(诊断/测试用)。
     pub fn db(&self) -> &Arc<Db> {
         &self.db
     }
@@ -156,9 +144,7 @@ impl QuotaLedger {
     pub fn limits(&self) -> QuotaLimits {
         self.limits
     }
-    /// Durably reserve capacity. The returned reservation is the ack the
-    /// caller may use before performing the protected side effect; the
-    /// budget check and the INSERT share one SQLite write transaction.
+
     pub fn reserve(
         &mut self,
         kind: QuotaKind,
@@ -220,16 +206,15 @@ impl QuotaLedger {
         })
     }
 
-    /// Commit a held reservation. Duplicate commit is idempotent.
     pub fn commit(&mut self, reservation_id: &str) -> Result<(), String> {
         let reservation_id = reservation_id.to_string();
         self.db
             .write_blocking(move |conn| -> Result<(), DbError> {
                 let tx = conn.transaction()?;
                 match quota::get_reservation(&tx, &reservation_id)? {
-                    // 已是终态(committed/released) = 重复 commit 幂等。
+
                     Some(stored) if stored.state != "held" => {}
-                    // amount 由行自身携带,held→committed 只改 state,SUM 即口径。
+
                     Some(_) => {
                         quota::settle(&tx, &reservation_id, "committed", None, now_ms())?;
                     }
@@ -245,7 +230,6 @@ impl QuotaLedger {
             .map_err(business_error)
     }
 
-    /// Release a held reservation. Duplicate release is idempotent.
     pub fn release(&mut self, reservation_id: &str, reason: ReleaseReason) -> Result<(), String> {
         let reservation_id = reservation_id.to_string();
         self.db
@@ -274,7 +258,6 @@ impl QuotaLedger {
             .map_err(business_error)
     }
 
-    /// Release spawn reservations whose child has no canonical edge.
     pub fn reconcile_spawns(
         &mut self,
         canonical_children: &HashSet<String>,
@@ -346,8 +329,7 @@ mod tests {
 
     #[test]
     fn ledger_never_touches_files_any_more() {
-        // 歼灭自证(铁闸 2 运行期零残留):整条写路径跑完后,数据根下不得
-        // 再出现 quota/ 目录或 ledger.jsonl——状态只在 qaqh.db 里。
+
         let dir = tempfile::tempdir().unwrap();
         let mut ledger = open_ledger(&dir, 100, 200);
         ledger
@@ -360,7 +342,7 @@ mod tests {
 
     #[test]
     fn durability_survives_a_new_database_handle() {
-        // 旧 reopen 语义的 DB 等价物:第二个 Db 句柄(独立连接)看到同样的账。
+
         let dir = tempfile::tempdir().unwrap();
         let mut ledger = open_ledger(&dir, 100, 200);
         ledger

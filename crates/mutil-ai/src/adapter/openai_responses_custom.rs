@@ -41,10 +41,6 @@ pub(super) fn find_custom_call_key(
     None
 }
 
-/// Some compatible endpoints (notably DeepSeek) document the custom tool-call
-/// output item without an `input` field. Match accumulated stream calls by
-/// `call_id` / `item_id` rather than `output` array position so reordered or
-/// sparse output items still recover their streamed input.
 pub(super) fn backfill_custom_inputs(
     custom_calls: &BTreeMap<usize, CustomToolAccumulator>,
     response: &mut Value,
@@ -147,8 +143,6 @@ pub(super) fn parse_custom_item(item: &Value) -> Result<NativeToolCall> {
     Ok(call)
 }
 
-/// Parse a completed custom item, allowing a streamed snapshot to stand in
-/// when the terminal item omits `input` (DeepSeek's documented item shape).
 pub(super) fn parse_custom_item_with_fallback(
     item: &Value,
     fallback_input: Option<&str>,
@@ -264,8 +258,6 @@ fn accumulator_part_for_complete(acc: ResponsesPartAccumulator) -> Result<Option
     Ok(accumulator_to_part(acc))
 }
 
-/// Validates streamed `custom_tool_call` records against terminal parts and
-/// backfills any omitted streamed items in `output_index` order.
 pub(super) fn reconcile_and_backfill_streamed_calls(
     normalized: &mut ChatResponse,
     parts: &mut BTreeMap<usize, ResponsesPartAccumulator>,
@@ -310,10 +302,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
     }
 
     if normalized.message.parts.is_empty() && (!parts.is_empty() || !validated_custom.is_empty()) {
-        // Compatible endpoints that omit the authoritative `output` array on
-        // `response.completed` still streamed their items through
-        // `output_item.done`; merge standard parts and custom calls by
-        // `output_index` so interleaved order is preserved.
+
         let mut merged: BTreeMap<usize, Part> = BTreeMap::new();
         for (idx, acc) in std::mem::take(parts) {
             if let Some(part) = accumulator_part_for_complete(acc)? {

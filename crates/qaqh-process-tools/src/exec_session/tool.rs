@@ -59,23 +59,21 @@ pub struct ExecCommandArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellName {
-    // POSIX bash. On Windows resolves a native bash-compatible engine when
-    // present, else Git-for-Windows/MSYS2 bash; never the WSL wrapper.
+
     Bash,
-    // Explicit Windows alias of `bash` (same resolution; disambiguates when platform guessing is risky).
+
     #[serde(rename = "bash4windows")]
     Bash4Windows,
-    // zsh (macOS default).
+
     Zsh,
-    // POSIX sh.
+
     Sh,
-    // PowerShell 7+ (`pwsh.exe`).
+
     Pwsh,
 }
 
 impl ShellName {
-    /// 映射回 [`crate::exec::shell::Shell::from_name`] 接受的显式壳名
-    /// （resolve_shell 的 requested 路径按名解析）。
+
     pub(crate) fn config_name(&self) -> &'static str {
         match self {
             ShellName::Bash | ShellName::Bash4Windows => "bash",
@@ -171,8 +169,7 @@ impl From<ExecCommandResult> for ExecSessionToolOutput {
 pub struct ExecCommandTool;
 
 impl ExecCommandTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥
-    /// （[`crate::v2`]）经此入口复用业务逻辑，失败经 `to_v2_failure` 映射。
+
     #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
@@ -238,11 +235,9 @@ impl ExecCommandTool {
         if args.tty && !env.iter().any(|(key, _)| key == "TERM") {
             env.push(("TERM".into(), "xterm-256color".into()));
         }
-        // config [exec.env] 用户授权注入面（daemon 热重载实时更新；层序见
-        // exec::env_overlay 模块注释）。
+
         env.extend(crate::exec::env_overlay::snapshot());
-        // pager/编辑器/凭据提示解除（harness 最终权威）：tty 路径 git 内置
-        // less 分页必挂死，见 forced_child_env 文档。
+
         env.extend(crate::exec::direct::forced_child_env());
         let host = context.exec_host.as_ref().ok_or_else(|| {
             ToolExecutionError::from(ToolError::new(
@@ -277,7 +272,7 @@ impl ExecCommandTool {
 pub struct WriteStdinTool;
 
 impl WriteStdinTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法（同 [`ExecCommandTool`]）。
+
     #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
@@ -296,8 +291,7 @@ impl WriteStdinTool {
         }
         let default_yield = if args.chars.is_empty() { 5_000 } else { 250 };
         let yield_time_ms = args.yield_time_ms.unwrap_or(default_yield);
-        // codex 同款双轨：空读是长轮询通道（上限 300s，进程退出即返回），
-        // 非空写入保持短窗上限让交互 stdin 响应快。
+
         let (min_yield, max_yield) = if args.chars.is_empty() {
             (5_000, 300_000)
         } else {
@@ -333,7 +327,7 @@ fn output_budget(
     policy_default: Option<u32>,
     requested: Option<u32>,
 ) -> Result<u32, ToolExecutionError> {
-    // P0-2：上限随 ToolCallContext 显式到达（fold policy 在执行入口注入）。
+
     let budget = requested.unwrap_or(policy_default.unwrap_or(32_000));
     if !(1..=200_000).contains(&budget) {
         return Err(

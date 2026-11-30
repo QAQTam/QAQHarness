@@ -1,9 +1,3 @@
-//! SessionOwner → RingingV3 事件直通泵（v4.10 P5-1 建立;P5-4 自 `projection`
-//! 更名收敛:contract→v3 投影辅助已全部拆除,本模块只剩帧直通与删除守卫）。
-//!
-//! 直通纪律:除 `PinnedCompactionChanged`（同步 SessionRuntime 内存摘要）一处
-//! 簿记外,帧原样 `runtime.emit`;代际权威在 DB 与 `SessionRuntime`
-//! （`timeline_epoch` 随截断事件直通覆盖,无二级簿）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +38,6 @@ fn removal_receiver(session_id: &SessionId) -> tokio::sync::watch::Receiver<bool
     receiver
 }
 
-/// 泵存活守卫：会话删除（`notify_removed`）或泵自身退出时,清理在册状态。
 struct RemovalGuard(SessionId);
 
 impl Drop for RemovalGuard {
@@ -144,10 +137,9 @@ pub(crate) async fn run(
     }
 }
 
-/// v3 帧直通:仅内存摘要一处簿记,其余原样出线(零结构翻译)。
 fn project_frame(runtime: &Arc<SessionRuntime>, frame: qaqh_ringing_v3::SessionEventFrame) {
     if let SessionEvent::PinnedCompactionChanged { summary, .. } = &frame.event {
-        // 内存侧摘要仍由 runtime 持有(快照/首屏共享),事件透传前先同步。
+
         if let Some(compact) = summary.clone() {
             runtime.compact(compact);
         }

@@ -16,8 +16,7 @@ pub(crate) async fn handle(
             peers: u32::try_from(backend.state.peers.load(Ordering::Relaxed)).unwrap_or(u32::MAX),
         }),
         SystemRequest::Activity => {
-            // v4.12 P6-3：活动快照是各树快照的纯内存聚合（无 IO、无 Actor
-            // 往返），直接同步读——不为它绕一圈阻塞池。
+
             let (_, sessions) = backend.service.activity_snapshot();
             let active_sessions = sessions
                 .iter()

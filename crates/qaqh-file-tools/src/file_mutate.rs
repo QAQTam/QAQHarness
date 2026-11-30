@@ -1,4 +1,3 @@
-//! Mutation tools: write, delete（统一编辑入口见 edit/ 模块的 edit 工具）。
 
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -14,9 +13,6 @@ use super::file_shared::{
 };
 use crate::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
-// ── Shared helpers ──
-
-/// write 失败消息：按 io 错误种类给针对性 hint（模型可直接执行，不猜测）。
 fn write_error(path: &str, error: &std::io::Error) -> String {
     use std::io::ErrorKind;
     let hint = match error.kind() {
@@ -35,10 +31,6 @@ fn write_error(path: &str, error: &std::io::Error) -> String {
     format!("[ERROR] Cannot write {path}: {error} [HINT] {hint}")
 }
 
-/// 文件变更工具的展示摘要：只承载路径 + 变更元信息。
-///
-/// 这里刻意不采用 `output` 首行：`output` 是模型面文本，可能自带工具名和
-/// `[OK]` 终态标记；展示面已有 header 与结构化 state，再回捞文本必然重复。
 pub fn mutation_change_summary(path: &str, added: u32, removed: u32) -> String {
     if added == 0 && removed == 0 {
         format!("{path} · no changes")
@@ -111,22 +103,6 @@ pub fn resolve_mutation_path(ctx: &ToolCallContext, raw_path: &str) -> String {
         .to_string()
 }
 
-/// 回收站根目录。默认 `<workspace>/.qaqh/trash/`。
-///
-/// 为什么不默认搬到 `data_dir()` 下——尽管"备份放在工作区之外"才是一贯原则：
-/// `delete` 的快路径是 **rename**，
-/// 而跨卷 rename 必然失败（`EXDEV`）。家目录与工程分处不同卷是常见部署
-/// （Windows 上 `C:\Users` + `D:\project`；macOS 外接盘），默认搬出去会让**每一次**
-/// 删除退化成整份复制（文件），或者干脆拒绝（目录，见下方 `cross_device_dir` 分支）
-/// ——那比"备份留在工作区里"糟得多。
-///
-/// 留在工作区里之所以安全：`delete` 的逆操作就是 `.qaqh/trash/` 里的副本，它属于
-/// 工具自己的落盘物，`grep`/`glob` 默认忽略 `.qaqh`。历史背景：PR-B1 曾把
-/// `.qaqh` 加进工作区变更扫描的 `exclude_dirs`（那次扫描一次报出 9337 个变更、
-/// 单条注入 ≈1.2–3.5 MB）；该扫描器（`qaqh-spy`）已于 2026-10-31 整体移除。
-///
-/// `QAQH_TRASH_DIR` 可覆盖：给"就是想把备份放到别处/别盘"的用法（自己承担跨卷
-/// 复制代价），也给测试隔离。
 fn trash_dir(ctx: &ToolCallContext) -> PathBuf {
     if let Ok(dir) = std::env::var("QAQH_TRASH_DIR")
         && !dir.is_empty()
@@ -142,19 +118,12 @@ fn trash_dir(ctx: &ToolCallContext) -> PathBuf {
     root.join(".qaqh/trash")
 }
 
-/// trash 条目的展示路径。
-///
-/// 在工作区内时给相对形（`.qaqh/trash/x.<ts>`）——短、对模型友好，且与既有
-/// 文案/断言口径一致；被 `QAQH_TRASH_DIR` 搬到工作区外时**只能**给绝对路径，
-/// 因为相对形在那儿指向一个并不存在的落点（照旧硬编码 `.qaqh/trash/` 就是假线索）。
 fn trash_display_path(trash: &Path, project_root: &Path) -> String {
     trash
         .strip_prefix(project_root)
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| trash.to_string_lossy().to_string())
 }
-
-// ── write ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -192,13 +161,13 @@ pub struct WriteOutput {
 }
 
 pub struct WriteTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl WriteTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -255,9 +224,6 @@ impl WriteTool {
             }
         }
 
-        // 工具侧账本自动防漂移（模型无需回传 hash）：未显式带 expected_hash 时，
-        // 用最近一次 read/edit/write 记录的指纹校验。失配 = 文件在工具外被修改，
-        // 覆盖会丢掉外部改动 → 拒绝并提示重新 read（read 后账本自动刷新）。
         if expected_hash.is_empty()
             && let Some(known) = self.files.last_hash(&path)
         {
@@ -276,7 +242,6 @@ impl WriteTool {
             }
         }
 
-        // 统一在 LF 视图计算 diff（dry_run 文本预览 + 展示平面共用，不重复计算）。
         let (old_norm, _) = normalize_newlines(old_content.as_deref().unwrap_or(""));
         let preview = if append {
             format!("{normalized_old}{content}")
@@ -333,7 +298,7 @@ impl WriteTool {
             };
             match file.write_all(content.as_bytes()) {
                 Ok(_) => {
-                    // 账本记录 append 后**整个文件**的指纹（磁盘上的真实状态）。
+
                     let full = match &old_content {
                         Some(old) => format!("{old}{content}"),
                         None => content.clone(),
@@ -427,8 +392,6 @@ impl WriteTool {
     }
 }
 
-// ── delete ──
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteArgs {
@@ -447,13 +410,13 @@ pub struct DeleteOutput {
 }
 
 pub struct DeleteTool {
-    /// 会话私有文件运行时状态（账本 + 读缓存；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl DeleteTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -471,9 +434,6 @@ impl DeleteTool {
             ));
         }
 
-        // 工具侧账本防漂移：删除是破坏性操作——若文件在工具外被修改，
-        // 模型基于过期认知删除会丢失外部改动 → 拒绝并提示重新 read。
-        // 读失败（二进制/权限）则跳过校验（账本里也不会有对应记录）。
         if let Ok(raw) = std::fs::read_to_string(&path) {
             let (lf, _) = normalize_newlines(&raw);
             if let Some(known) = self.files.last_hash(&path) {
@@ -611,22 +571,13 @@ impl DeleteTool {
         }
     }
 
-
-// ── Registration ──
-
 }
 
-/// Compatibility entry retained until `confirm_apply` is typed (Wave 6).
-///
-/// Production registration uses [`WriteTool`] directly and therefore never
-/// takes this bridge. This helper only preserves the existing in-process
-/// confirm-apply call shape.（P0-2：原 ambient 钩子语境删除——测试自建显式 ctx。）
 #[cfg(test)]
 pub(super) fn exec_write_file(args: &Value) -> crate::support::test_wire::TestToolResult {
     exec_write_file_with(&crate::FileRuntime::default(), args)
 }
 
-/// 共享账本的变体（read→write/STALE 链路用同一份 FileRuntime）。
 #[cfg(test)]
 pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> crate::support::test_wire::TestToolResult {
     let ctx = test_tool_context_in(".", "write-compat", std::time::Duration::from_secs(60));
@@ -638,16 +589,11 @@ pub(super) fn exec_write_file_with(files: &crate::FileRuntime, args: &Value) -> 
     )
 }
 
-
-/// 测试专用显式语境（P0-2：ambient 钩子语境删除后的等价物——原形是
-/// 「执行线程 TLS 快照」，现在由测试按需自建，无任何线程态读取）。
 #[cfg(test)]
 pub(crate) fn test_tool_context(call_id: &str, timeout: Duration) -> ToolCallContext {
     test_tool_context_in(".", call_id, timeout)
 }
 
-/// workspace 可指认的变体：需要临时仓库作根的测试用（Commit1 过渡期，
-/// 原形读执行线程 TLS 的 CURRENT_WORKSPACE；Commit3 收尾后 TLS 语义整体退役）。
 #[cfg(test)]
 pub(crate) fn test_tool_context_in(
     workspace: &str,
@@ -687,11 +633,8 @@ mod tests {
     };
     use std::sync::{Mutex, OnceLock};
 
-    /// 串行所有涉及 trash 环境变量/落点的用例：`QAQH_TRASH_DIR` 是进程级状态，
-    /// 而 cargo 默认多线程跑测试。
     static DELETE_LOCK: Mutex<()> = Mutex::new(());
 
-    /// Claude 标准拼写 `file_path`：接收端接受，模型面 schema 不变。
     #[test]
     fn claude_style_file_path_is_accepted_without_touching_the_schema() {
         let write: WriteArgs =
@@ -714,22 +657,17 @@ mod tests {
         }
     }
 
-    /// 测试隔离：写/删路径都会 `journal::record_change`，而 SMJ 落在
-    /// `platform::data_dir()` —— 不设隔离就是往**真实用户数据根**里写测试记录。
-    /// 口径同 `journal.rs` 的 `with_temp_journal`；本模块用例多且共用 `test_ctx`，
-    /// 所以用进程级 `OnceLock` 一次钉住，不逐个包裹。
     static JOURNAL_ISOLATION: OnceLock<tempfile::TempDir> = OnceLock::new();
 
     fn isolate_journal_root() {
         JOURNAL_ISOLATION.get_or_init(|| {
             let dir = tempfile::tempdir().expect("journal tempdir");
-            // SAFETY: 在本模块首次构造 ToolCallContext 之前执行，此后只读不改。
+
             unsafe { std::env::set_var("QAQH_JOURNAL_DIR", dir.path()) };
             dir
         });
     }
 
-    /// 成功面读 typed 输出（wire 载荷），失败面读模型/展示文本（错误通道仍是活的）。
     fn write(args: Value) -> Value {
         exec_write_file(&args).output.clone()
     }
@@ -762,7 +700,6 @@ mod tests {
         execute_write_with(&crate::FileRuntime::default(), root, args)
     }
 
-    /// 共享账本的变体（read→write/STALE 链路用同一份 FileRuntime）。
     fn execute_write_with(
         files: &crate::FileRuntime,
         root: &Path,
@@ -784,7 +721,6 @@ mod tests {
         execute_delete_with(&crate::FileRuntime::default(), root, args)
     }
 
-    /// 共享账本的变体。
     fn execute_delete_with(
         files: &crate::FileRuntime,
         root: &Path,
@@ -827,7 +763,7 @@ mod tests {
         assert_eq!(out["lines_removed"], json!(1));
         assert_eq!(out["first_changed_line"], json!(2));
         assert_eq!(out["created"], json!(false));
-        // wire 面只回统计，不回正文（内容/diff 都不入序列化载荷）。
+
         assert!(!out.to_string().contains("CHANGED"), "content echo leaked: {out}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -934,7 +870,7 @@ mod tests {
         let path = dir.path().join("mixed.txt");
         std::fs::write(&path, "a\r\nb\rc\n").unwrap();
         let raw_path = path.to_string_lossy().to_string();
-        // P0-2：read 与 write 共享同一份 FileRuntime（账本实例化）。
+
         let files = crate::FileRuntime::default();
         files.record_read(&raw_path, "a\nb\nc\n", 3);
         let result = execute_write_with(
@@ -987,7 +923,7 @@ mod tests {
         );
         assert!(!path.exists());
         let trash_path = result.output["trash_path"].as_str().unwrap();
-        // 默认落点在工作区内 → 展示给相对形（短，且与既有模型文案口径一致）。
+
         assert!(
             trash_path.starts_with(".qaqh/trash/"),
             "工作区内 trash 应给相对形，实得 {trash_path}"
@@ -996,9 +932,7 @@ mod tests {
             dir.path().join(trash_path).exists(),
             "trash 副本必须真的存在：{trash_path}"
         );
-        // 默认落点仍在工作区内：那是 rename 快路径的前提（跨卷 rename 会 EXDEV，
-        // 默认搬出去 = 每次删除都退化成整份复制 / 目录直接拒删）。
-        // 名字带时间戳后缀，同名连续删除不得互相覆盖。
+
         let file_name = Path::new(trash_path)
             .file_name()
             .unwrap()
@@ -1010,8 +944,6 @@ mod tests {
         );
     }
 
-    /// 删除的语义是「整份内容移出」：原件必须逐字节进 trash（含 CRLF 原样保留），
-    /// 且删除本身不往 wire 里回正文。
     #[test]
     fn delete_moves_the_original_bytes_to_trash() {
         let _guard = DELETE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1038,8 +970,6 @@ mod tests {
         );
     }
 
-    /// `QAQH_TRASH_DIR` 生效时备份必须完全落在工作区之外——这是"我愿意承担跨卷
-    /// 复制代价，就是不想让 trash 待在工程目录里"的显式出口。
     #[test]
     fn delete_honors_trash_dir_override() {
         let _guard = DELETE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1048,20 +978,19 @@ mod tests {
         let path = dir.path().join("out-trash.txt");
         std::fs::write(&path, "bye\n").unwrap();
 
-        // SAFETY: DELETE_LOCK 串行本模块所有 trash 相关用例；用完立刻撤掉。
         unsafe { std::env::set_var("QAQH_TRASH_DIR", outside.path()) };
         let typed: DeleteArgs = serde_json::from_value(json!({ "path": path })).expect("delete args decode");
         let result = crate::support::test_wire::wire_of(
             || DeleteTool { files: crate::FileRuntime::default() }.execute(&test_ctx(dir.path()), typed),
             |out| format!("deleted {}", out.path),
         );
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::remove_var("QAQH_TRASH_DIR") };
 
         assert!(result.is_success(), "{}", result.model_text());
         let trash_path = result.output["trash_path"].as_str().unwrap();
         let trash = Path::new(trash_path);
-        // 搬出工作区后相对形就是假线索，必须给绝对路径。
+
         assert!(
             trash.is_absolute(),
             "工作区外的 trash 必须给绝对路径，实得 {trash_path}"
@@ -1075,7 +1004,7 @@ mod tests {
             !trash.starts_with(dir.path()),
             "覆盖后不得有任何副本留在工作区内：{trash_path}"
         );
-        // 工作区里除了被删文件消失，不该多出 .qaqh/trash。
+
         assert!(
             !dir.path().join(".qaqh").join("trash").exists(),
             "覆盖生效后不得回退创建 .qaqh/trash"
@@ -1098,7 +1027,7 @@ mod tests {
         let path = dir.path().join("stale.txt");
         std::fs::write(&path, "original\n").unwrap();
         let raw_path = path.to_string_lossy().to_string();
-        // P0-2：read 与 delete 共享同一份 FileRuntime（账本实例化）。
+
         let files = crate::FileRuntime::default();
         files.record_read(&raw_path, "original\n", 1);
         std::fs::write(&path, "changed outside\n").unwrap();

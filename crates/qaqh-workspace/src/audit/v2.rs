@@ -1,25 +1,3 @@
-//! Audit v2 —— 结构化、链式、可验证的工具审计账本。
-//!
-//! 与 v1 CSV
-//! （`audit.csv`）**双写**：CSV 保持既有列语义（仅尾部追加新列），v2 是
-//! 主账本——每条事件一行 JSONL，字段自描述、哈希链可验证：
-//!
-//! - **时间**：`ts`（RFC3339 纳秒 UTC）+ `ts_mono_ns`（进程单调时钟）+
-//!   `seq`（跨重启连续的全局序号）+ `boot_id`（每次进程启动唯一）；
-//! - **行为**：`actor`（主体链 session/call_id）+ `tool` + `decision` +
-//!   `result`（含 machine-readable `error_code`）；
-//! - **对象**：`objects[]`（路径 + before/after 内容指纹，取自 file_state
-//!   账本的 LF 规范视图 hash）；
-//! - **完整性**：`hash = sha256(prev_hash + "\n" + canonical_json)`，
-//!   `prev_hash` 串成链；[`verify_ledger`] 校验链、序号连续、schema；
-//! - **隐私**：参数**永不落明文**（只有 `args.hash` / `args.bytes`，遵守
-//!   workspace v2 spec 硬规则 9）；对象只存路径与指纹；
-//! - **恢复**：进程重启后从账本尾部续接 seq/hash；崩溃撕裂的尾行移入
-//!   `<active>.torn` 侧车（证据保留）后修复，链继续。
-//!
-//! 轮转：活动文件超过 [`MAX_BYTES`] 时 `v2.jsonl` → `v2.jsonl.1`（旧代顺移，
-//! 最多 [`GENERATIONS`] 代）；**链跨段连续**，[`verify_ledger`] 按段序校验。
-//! rotate 只做 rename，绝不 truncate——审计记录宁可多留不可丢。
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -29,23 +7,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-/// v2 账本 schema 标识（每条记录都带；读侧据此判定格式）。
 pub const SCHEMA: &str = "qaqh.audit/v2";
-/// 活动文件大小上限（字节）。达到后 rotate。
+
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// 保留的历史代数：`v2.jsonl.1` .. `v2.jsonl.{GENERATIONS}`。
+
 pub const GENERATIONS: u32 = 3;
-/// 活动文件名（位于账本根目录内）。
+
 pub const ACTIVE_FILE: &str = "v2.jsonl";
 
-/// rotate 判定 + append + 链状态更新的进程内串行化。
 static APPEND_LOCK: Mutex<()> = Mutex::new(());
 
-/// 每活动文件的链状态（seq 高水位 + 链头 hash），按路径缓存。
 static CHAIN: LazyLock<Mutex<HashMap<PathBuf, ChainState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 进程启动标识：pid + 进程内首次取用的时间戳（无需随机数依赖，跨进程唯一）。
 static BOOT_ID: LazyLock<String> = LazyLock::new(|| {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -54,26 +28,19 @@ static BOOT_ID: LazyLock<String> = LazyLock::new(|| {
     format!("{:x}-{:x}", std::process::id(), nanos)
 });
 
-/// 单调时钟原点（进程内）。
 static MONO_START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 记录模型
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// 事件种类（闭集；新增走 schema 评审，读侧未知值容忍）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditKind {
-    /// 高风险副作用执行前写入的 durable intent barrier。
+
     ToolIntent,
-    /// 工具调用到达终态（成功/失败/取消/后台化）。
+
     ToolCall,
-    /// 工具调用在授权或前置检查阶段被拒绝，未进入执行。
+
     ToolRejected,
 }
 
-/// 发起主体类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActorKind {
@@ -83,41 +50,33 @@ pub enum ActorKind {
     System,
 }
 
-/// 主体链：谁、在哪个会话、哪次调用、是否沙箱。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
     pub kind: ActorKind,
-    /// 操作系统登录用户（真实主体；取不到时 `unknown`）。
+
     pub user: String,
-    /// 会话 seed。
+
     pub session: String,
-    /// 工具调用 id（与消息面 `tool_use_id` 同源）。
+
     pub call_id: String,
-    /// 子代理沙箱上下文。
+
     pub sandbox: bool,
 }
 
-/// 工具面元数据（权限上下文的单一事实源）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolInfo {
     pub name: String,
     pub action: String,
-    /// 能力类别：`read` | `write` | `exec` | `net`。
+
     pub category: String,
-    /// MCP 动态工具的 server 侧原名（内置工具为 None）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_name: Option<String>,
-    /// 生效权限档位（1..=4；取不到时 None）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_level: Option<u8>,
 }
 
-/// 授权决策。
-///
-/// `outcome` 词汇表：`auto`（策略自动放行，含 MCP D5 快路径）、
-/// `user_approved`（用户显式批准的一次性凭证）、`sandbox_auto`（子代理
-/// 沙箱内自动批准）、`challenge_required`（需要审批但通道不可用）、
-/// `rejected`（授权/前置检查拒绝）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     pub outcome: String,
@@ -125,19 +84,17 @@ pub struct Decision {
     pub reason: Option<String>,
 }
 
-/// 参数元数据——**永不携带明文**（spec 硬规则 9）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArgsMeta {
-    /// SHA-256 十六进制（与 v1 CSV `args_hash` 同源）。
+
     pub hash: String,
-    /// 序列化后的参数字节数。
+
     pub bytes: u64,
 }
 
-/// 结果元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultMeta {
-    /// `ok` | `error` | `partial` | `cancelled` | `backgrounded`。
+
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
@@ -146,22 +103,20 @@ pub struct ResultMeta {
     pub retry_count: u32,
 }
 
-/// 操作对象描述符（可追溯到"对什么做了操作"）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditObject {
-    /// `file` | `process` | `net` | `mcp` | `skill` | `session`（当前实现产出 file）。
+
     pub kind: String,
-    /// 对象标识：文件为路径（workspace 相对或绝对，由工具原文决定）。
+
     pub path: String,
-    /// 操作前内容指纹（file_state LF 规范视图 hash；未知为 None）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_sha: Option<String>,
-    /// 操作后内容指纹。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_sha: Option<String>,
 }
 
-/// 调用方填充的事件体；[`append_event`] 补齐信封（seq/boot/时间/链）后落盘。
 #[derive(Debug, Clone)]
 pub struct Event {
     pub kind: AuditKind,
@@ -171,47 +126,43 @@ pub struct Event {
     pub args: ArgsMeta,
     pub result: Option<ResultMeta>,
     pub objects: Vec<AuditObject>,
-    /// v4.9 因果头（ADR-0049 §决策三）：parent/turn/origin/冻结面/产物 Blob/
-    /// 强类型资源/终态闭集。空值整体省略（旧账本哈希保持可验）。
+
     pub causal: CausalMeta,
 }
 
-/// v4.9 因果头（ADR-0049 §决策三·5）。全部字段可选；`is_empty` 的记录在
-/// canonical JSON 中整体省略 `causal` 键，保证旧记录哈希在 schema 演进后
-/// 仍可重算校验。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CausalMeta {
-    /// 父会话 seed（子代理血缘）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
-    /// 回合 id（session loop 的 turn 标识）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
-    /// 父调用 id（PTC 子调用 `<parent>:ptc:<seq>` 串链）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_call_id: Option<String>,
-    /// 工具来源（Native 或动态 MCP 双网关）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_origin: Option<ToolOrigin>,
-    /// 首回合冻结面指纹（hex）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_surface_hash: Option<String>,
-    /// 策略指纹（hex）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_hash: Option<String>,
-    /// 产物 Blob 引用（content_hash + len 零拷贝存证）。
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifact_blobs: Vec<BlobRef>,
-    /// 强类型资源事实（路径 + 前后内容哈希；原始参数明文永不入账）。
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<ResourceAudit>,
-    /// 终态闭集（写入/Opaque 工具必有；老字段 `result.status` 保持兼容双写）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalState>,
 }
 
 impl CausalMeta {
-    /// 全空判定（canonical JSON 整体省略的依据）。
+
     pub fn is_empty(&self) -> bool {
         self.parent_session_id.is_none()
             && self.turn_id.is_none()
@@ -225,29 +176,26 @@ impl CausalMeta {
     }
 }
 
-/// 工具来源（闭集）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOrigin {
-    /// 内置 Native 工具。
+
     Native,
-    /// 动态 MCP 双网关调用（`mcp_call(server, tool)`）。
+
     Mcp { server: String, tool: String },
 }
 
-/// 产物 Blob 引用（sha256 hex + 字节数）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobRef {
     pub hash: String,
     pub len: u64,
 }
 
-/// 强类型资源审计事实（与 v2 `ResourceAccess` 对齐；隐私红线：只记哈希）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceAudit {
-    /// `read` | `write` | `delete` | `network` | `opaque_exec`。
+
     pub op: String,
-    /// 路径或主机名（`exec_command` 只记脱敏可执行名与 workdir）。
+
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_sha: Option<String>,
@@ -255,35 +203,33 @@ pub struct ResourceAudit {
     pub after_sha: Option<String>,
 }
 
-/// 终态闭集（ADR-0049 §决策三·5）：`ToolIntent` 屏障之后的严格七值。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalState {
-    /// 授权/策略拒绝（未执行任何副作用）。
+
     Rejected,
-    /// 波次短路（前序写/独占失败后跳过；携带肇因 call_id）。
+
     Skipped { cause_call_id: String },
-    /// 成功。
+
     Succeeded,
-    /// 失败（阶段 + 机器码）。
+
     Failed { stage: String, code: String },
-    /// 取消。
+
     Cancelled,
-    /// 已越过 Intent 屏障但副作用未知（崩溃/强杀/超取消宽限）。
+
     Indeterminate { reason: String },
 }
 
-/// 落盘后的完整记录（JSONL 一行）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub schema: String,
     pub kind: AuditKind,
-    /// 全局单调序号（跨重启连续；缺口 = 丢失证据）。
+
     pub seq: u64,
     pub boot_id: String,
-    /// RFC3339 纳秒 UTC（展示用；排序权威是 seq/ts_mono_ns）。
+
     pub ts: String,
-    /// 进程单调时钟（纳秒）。
+
     pub ts_mono_ns: u64,
     pub actor: Actor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,18 +241,16 @@ pub struct Record {
     pub result: Option<ResultMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<AuditObject>,
-    /// v4.9 因果头（空整体省略；旧记录反序列化为默认空值且不参与序列化，
-    /// 哈希重算逐字节一致）。
+
     #[serde(default, skip_serializing_if = "CausalMeta::is_empty")]
     pub causal: CausalMeta,
-    /// 前一条记录的 hash；链头为 ""。
+
     pub prev_hash: String,
-    /// 本条 hash；空串 = 计算中间态（序列化时省略，不落盘）。
+
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
 }
 
-/// 写入/序列化错误（调用方必须显式处理，禁止静默吞掉）。
 #[derive(Debug)]
 pub enum AuditError {
     Io(std::io::Error),
@@ -358,21 +302,14 @@ impl ChainState {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 路径与身份
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// 活动账本文件：`{root}/v2.jsonl`。
 pub fn active_path(root: &Path) -> PathBuf {
     root.join(ACTIVE_FILE)
 }
 
-/// 第 `generation` 代 rotate 文件：`v2.jsonl.1` / `.2` / …。
 pub fn rotated_path(root: &Path, generation: u32) -> PathBuf {
     root.join(format!("{ACTIVE_FILE}.{generation}"))
 }
 
-/// 操作系统登录用户名（真实主体；取不到时 `unknown`）。
 pub fn current_user() -> String {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
@@ -389,25 +326,14 @@ fn mono_ns() -> u64 {
     MONO_START.elapsed().as_nanos() as u64
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 写入
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// 追加一条事件：补齐信封、计算链哈希、落盘，返回落盘记录。
-///
-/// 调用方负责把语义字段填好；本函数是唯一的信封/链权威。
 pub fn append_event(root: &Path, event: Event) -> Result<Record, AuditError> {
     append_event_with_limit(root, event, MAX_BYTES)
 }
 
-/// [`append_event`] 的可测形态（rotate 阈值显式注入）。
 fn append_event_with_limit(root: &Path, event: Event, limit: u64) -> Result<Record, AuditError> {
     std::fs::create_dir_all(root)?;
     let path = active_path(root);
-    // L-13（P1-0d + P2-closeout 竞态修正）：`recover_state` 含 `.torn` 追加与
-    // `fs::write` 截断覆写，必须在 `APPEND_LOCK` 内串行执行；通过先在短锁内
-    // 查 `CHAIN`、放锁后再调 `recover_state`，既消除了 `APPEND→CHAIN` 嵌套
-    // 磁盘 IO，又彻底杜绝锁外并发恢复覆写他线程已落盘记录的竞态。
+
     let _guard = APPEND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     rotate_if_needed(root, limit);
     let cached = CHAIN
@@ -451,15 +377,14 @@ fn append_event_with_limit(root: &Path, event: Event, limit: u64) -> Result<Reco
     payload.push('\n');
 
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    // 商业审计基线：账本文件仅属主可读写（Unix；Windows 依赖继承 ACL）。
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     file.write_all(payload.as_bytes())?;
-    // P4 A1: intent/terminal records are only acknowledged after content is
-    // durable. `sync_data` matches the WAL barrier choice (content, not metadata).
+
     file.sync_data()?;
 
     {
@@ -475,10 +400,6 @@ fn append_event_with_limit(root: &Path, event: Event, limit: u64) -> Result<Reco
     Ok(record)
 }
 
-/// 链哈希：`sha256(prev_hash + "\n" + canonical_json(record without hash))`。
-///
-/// canonical_json 由 serde 按结构体字段声明顺序序列化（无 map 遍历），
-/// 因此同一条记录在任何进程/时间点重算都得到相同字节。
 fn record_hash(record: &Record) -> Result<String, AuditError> {
     let mut canonical = record.clone();
     canonical.hash.clear();
@@ -490,13 +411,10 @@ fn record_hash(record: &Record) -> Result<String, AuditError> {
     Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
 }
 
-/// 超限则 rotate：`v2.jsonl` → `v2.jsonl.1`，旧代顺移，最老一代删除。
-///
-/// 与 v1 同款语义：只 rename 不 truncate；链哈希跨段连续，与文件边界无关。
 fn rotate_if_needed(root: &Path, limit: u64) {
     let path = active_path(root);
     let Ok(meta) = std::fs::metadata(&path) else {
-        return; // 不存在：无需 rotate
+        return;
     };
     if meta.len() < limit {
         return;
@@ -512,17 +430,11 @@ fn rotate_if_needed(root: &Path, limit: u64) {
     let first = rotated_path(root, 1);
     let _ = std::fs::remove_file(&first);
     if let Err(e) = std::fs::rename(&path, &first) {
-        // rename 失败（跨卷/权限/占用）：继续 append 到原文件——宁可继续
-        // 增长，也不丢记录。
+
         log::error!("audit v2: rotate {} failed: {e}", path.display());
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 恢复（进程重启 / 崩溃撕裂尾行）
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// 从账本尾部恢复链状态：优先活动文件，其次最近的 rotate 代。
 fn recover_state(root: &Path, active: &Path) -> ChainState {
     let mut candidates = vec![active.to_path_buf()];
     for generation in 1..=GENERATIONS {
@@ -536,10 +448,6 @@ fn recover_state(root: &Path, active: &Path) -> ChainState {
     ChainState::genesis()
 }
 
-/// 读单个文件恢复 (seq, hash)。返回 None = 文件不存在/为空/无一条可解析。
-///
-/// 崩溃撕裂的尾行（无 `\n` 结尾）先移入 `<file>.torn` 侧车保留证据，再把
-/// 该文件截断到最后一个完整行——不静默丢弃任何字节。
 fn recover_from_file(path: &Path) -> Option<ChainState> {
     let mut bytes = std::fs::read(path).ok()?;
     if bytes.is_empty() {
@@ -581,34 +489,29 @@ fn recover_from_file(path: &Path) -> Option<ChainState> {
         })
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 校验
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// 校验发现的问题（首个即返回；`Display` 给出可读定位）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyProblem {
-    /// 尾行无换行符结尾（崩溃撕裂；下次 append 会修复并保留到 `.torn`）。
+
     TornTail { segment: String, line: u64 },
-    /// 行无法解析为 v2 记录。
+
     Unparsable {
         segment: String,
         line: u64,
         detail: String,
     },
-    /// schema 标识不是 `qaqh.audit/v2`。
+
     SchemaMismatch {
         segment: String,
         line: u64,
         found: String,
     },
-    /// 记录内容与自身 hash 不符（篡改/损坏）。
+
     HashMismatch {
         segment: String,
         line: u64,
         seq: u64,
     },
-    /// prev_hash 与上一条记录的 hash 不衔接（删行/换行/跨段丢失）。
+
     ChainBroken {
         segment: String,
         line: u64,
@@ -616,7 +519,7 @@ pub enum VerifyProblem {
         expected: String,
         found: String,
     },
-    /// 序号不连续（丢记录）。
+
     SeqGap {
         segment: String,
         line: u64,
@@ -667,22 +570,19 @@ impl std::fmt::Display for VerifyProblem {
     }
 }
 
-/// 校验结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyReport {
     pub ok: bool,
     pub records: u64,
     pub first_seq: Option<u64>,
     pub last_seq: Option<u64>,
-    /// 实际参与校验的段（按时间从旧到新）。
+
     pub segments: Vec<String>,
-    /// 历史被 rotate 截断（首条 seq > 1）——不是错误，是事实标注。
+
     pub truncated_history: bool,
     pub problem: Option<VerifyProblem>,
 }
 
-/// 校验整个账本：按段序（`.3 → .2 → .1 → 活动`）逐条检查 schema、链哈希、
-/// prev_hash 衔接与 seq 连续性。
 pub fn verify_ledger(root: &Path) -> VerifyReport {
     let mut report = VerifyReport {
         ok: true,
@@ -726,7 +626,7 @@ pub fn verify_ledger(root: &Path) -> VerifyReport {
         let torn_tail = !bytes.ends_with(b"\n");
         let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
         if torn_tail {
-            // 残缺尾行单独报告（不参与链校验）。
+
             lines.pop();
         }
         for (index, line) in lines.iter().enumerate() {
@@ -820,12 +720,6 @@ pub fn verify_ledger(root: &Path) -> VerifyReport {
     report
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// v4.9：ToolIntent → 终态闭环（ADR-0049 §决策三·5）
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// 超取消宽限 / 崩溃恢复路径：为已越过 Intent 屏障、副作用未知的调用落账
-/// `Indeterminate` 终态（显式写账，绝不静默补写 `Succeeded`）。
 pub fn mark_indeterminate(
     root: &Path,
     actor: Actor,
@@ -859,7 +753,6 @@ pub fn mark_indeterminate(
     )
 }
 
-/// 遍历全部段的可解析记录（按段序从旧到新）。
 fn iter_records(root: &Path) -> Vec<Record> {
     let mut segments: Vec<PathBuf> = Vec::new();
     for generation in (1..=GENERATIONS).rev() {
@@ -889,9 +782,6 @@ fn iter_records(root: &Path) -> Vec<Record> {
     records
 }
 
-/// 崩溃/强杀恢复扫描：找到写了 [`AuditKind::ToolIntent`] 却没有任何同
-/// `call_id` 终态记录的调用——恢复侧据此显式补账 `Indeterminate`（或人工
-/// 核实后补 `Succeeded`/`Failed`），闭环 Intent 屏障语义。
 pub fn find_unresolved_intents(root: &Path) -> Vec<Record> {
     let records = iter_records(root);
     let resolved: std::collections::HashSet<String> = records
@@ -967,7 +857,6 @@ mod tests {
             .collect()
     }
 
-    /// 清空进程内链缓存，模拟"新进程首次 append"的恢复路径。
     fn clear_chain_cache() {
         CHAIN.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
@@ -1041,7 +930,7 @@ mod tests {
     fn rotation_keeps_the_chain_across_segments() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        // limit=1：第二条起每次 append 前都触发 rotate（5 条 → .3/.2/.1/活动）。
+
         for index in 0..5 {
             append_event_with_limit(root, event(&format!("c{index}")), 1).expect("append");
         }
@@ -1069,7 +958,7 @@ mod tests {
         let first = append_event(root, event("c1")).expect("append first");
         let second = append_event(root, event("c2")).expect("append second");
 
-        clear_chain_cache(); // 模拟进程重启（内存态丢失）
+        clear_chain_cache();
 
         let third = append_event(root, event("c3")).expect("append after restart");
         assert_eq!(third.seq, 3, "seq must continue across restarts");
@@ -1093,7 +982,7 @@ mod tests {
         bytes.extend_from_slice(b"{\"schema\":\"qaqh.audit/v2\",\"seq\":3");
         std::fs::write(&path, bytes).expect("write torn tail");
 
-        clear_chain_cache(); // 重启后首次 append 走恢复路径
+        clear_chain_cache();
 
         let third = append_event(root, event("c3")).expect("append after torn tail");
         assert_eq!(third.seq, 3);
@@ -1130,7 +1019,7 @@ mod tests {
             "got {:?}",
             report.problem
         );
-        // 校验不修改账本：撕裂字节仍在原文件。
+
         let raw = std::fs::read_to_string(&path).expect("read after verify");
         assert!(raw.contains("{\"half\":"));
     }
@@ -1150,11 +1039,6 @@ mod tests {
         assert_eq!(mode, 0o600, "audit ledger must be owner-only, got {mode:o}");
     }
 
-    /// L-13 反证：首次冷启动恢复遇到 torn 尾且多线程并发 `append_event` 时，
-    /// 若 `recover_state`（含 `.torn` 追加与 `fs::write` 截断覆写）在 `APPEND_LOCK`
-    /// 外并发执行，多条线程会重复写 `.torn` 甚至用旧快照覆写抹掉他线程刚
-    /// 落盘的记录。修复后恢复在 `APPEND_LOCK` 内（`CHAIN` 锁外）串行执行，
-    /// `.torn` 恰 1 条、全部记录与哈希链 100% 完整。
     #[test]
     fn concurrent_first_append_with_torn_tail_preserves_all_records_and_chain() {
         use std::sync::{Arc, Barrier};
@@ -1214,10 +1098,6 @@ mod tests {
         }
     }
 
-
-// ── v4.9 因果链升级反证（ADR-0049 §决策三）────────────────────────────────
-
-/// 因果头齐全的新记录：链校验保持全绿。
 #[test]
 fn causal_headers_flow_through_the_hash_chain() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1281,17 +1161,16 @@ fn causal_headers_flow_through_the_hash_chain() {
     assert!(report.ok, "causal-rich record must verify: {report:?}");
 }
 
-/// schema 演进兼容：旧格式记录（无 causal 键）重算哈希逐字节一致。
 #[test]
 fn legacy_records_without_causal_key_still_verify() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    // 写入带因果头的记录再手工截去 "causal" 字段 → 模拟旧账本行。
+
     let record = append_event(root, event("legacy-call")).expect("append");
     let path = active_path(root);
     let bytes = std::fs::read(&path).expect("read");
     let line = String::from_utf8(bytes).expect("utf8");
-    // 记录本身是空 causal → 序列化时整体省略；此处直接断言不出现键名。
+
     assert!(
         !line.contains("\"causal\""),
         "empty causal must be omitted from canonical JSON: {line}"
@@ -1301,12 +1180,11 @@ fn legacy_records_without_causal_key_still_verify() {
     assert_eq!(record.seq, 1);
 }
 
-/// 超取消宽限：显式落账 Indeterminate；崩溃路径：find_unresolved_intents 捕获。
 #[test]
 fn intent_barrier_closes_with_indeterminate_and_recovery_scan() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    // ① 崩溃模拟：只写 Intent，无终态。
+
     append_event(
         root,
         Event {
@@ -1337,7 +1215,6 @@ fn intent_barrier_closes_with_indeterminate_and_recovery_scan() {
     assert_eq!(unresolved.len(), 1, "crashed intent must be flagged");
     assert_eq!(unresolved[0].actor.call_id, "call-crash");
 
-    // ② 恢复侧补账 Indeterminate（显式，不伪装成功）。
     mark_indeterminate(
         root,
         actor("call-crash"),
@@ -1356,8 +1233,6 @@ fn intent_barrier_closes_with_indeterminate_and_recovery_scan() {
     )
     .expect("indeterminate terminal");
 
-    // ③ 超取消宽限路径：Timeout 后显式 Indeterminate（call-timeout 无 Intent 未
-    // 闭合问题，因为终态已落）。
     mark_indeterminate(
         root,
         actor("call-timeout"),
@@ -1384,7 +1259,6 @@ fn intent_barrier_closes_with_indeterminate_and_recovery_scan() {
     assert!(report.ok, "indeterminate records must verify: {report:?}");
 }
 
-/// 隐私红线：参数明文 0 落盘（含 sk-secret-token 的调用原文只以哈希入账）。
 #[test]
 fn raw_args_plaintext_never_reach_the_ledger() {
     let dir = tempfile::tempdir().expect("tempdir");

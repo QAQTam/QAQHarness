@@ -1,11 +1,3 @@
-//! 测试夹具：**测试专用** RSA 私钥 + 可编程的本地 OIDC 提供方。
-//!
-//! 为什么需要固定私钥：`aws-lc-rs` 不生成 RSA 密钥（只有签名/验签），而 ID token 的
-//! 校验路径必须真跑一遍 RS256。这把密钥随仓库公开、只用于测试，
-//! 不具备也不代表任何生产权限。
-//!
-//! 为什么需要本地提供方：ISSER/端点可注入（[`crate::SiwcConfig`]），
-//! 于是「注册 → 回访 → 刷新 → 撤销」能在离线、确定性的条件下端到端跑通。
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -19,7 +11,6 @@ use serde_json::{Value, json};
 use qaqh_oauth_core::util::base64url_decode;
 use qaqh_oauth_core::util::base64url_encode;
 
-/// 测试私钥（PKCS#8, RSA-2048）。**仅供测试。**
 const TEST_PKCS8_B64: &str = "\
 MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCvk8RMlNUwt5cN\
 8NWR0vdgMvotFqz3WP8eQZfkBovMcWoBuG7d2X15kOMjHp1S8bmb9HYTms14/od9\
@@ -48,7 +39,6 @@ XYZQ3b5pV+d03ur8D4E/ZfQ7mQ5+3z7Q4w9BXj+OcDWr5vjFnRiP39tYo4t4GGw6\
 ud0a6t2F7x6gbKoGe1lnxoahX5YvFyBjJJYzadkWMgNOBgt6T2NrRkEFzat5vUpp\
 Egz0hNwij3U5a+LuiJ8D2A==";
 
-/// 公开模数（与测试私钥配对，供 mock JWKS 使用）。
 pub const TEST_JWK_N: &str = "r5PETJTVMLeXDfDVkdL3YDL6LRas91j_HkGX5AaLzHFqAbhu3dl9eZDjIx6dUvG5m_R2E5rNeP6HfRsv9zNHggDywfkkdGJcvbJ8OTLJeZM1twZv_NNIj9P_SKak7gy-K5_-Ugl7ptsnPllU-5Jhgj9zmyTpK2hE35JY_2uflelB3SDg-rHR3Hp67ThMzDfZ3jQsUyAnyApD9FbWVlCwYF96tyN8lebQ_pPDRRUXi7snBcqZJ2UlS9r1Q0bMIucIZx_i2g8SB2L2V8tT8KVloaqRLBj3143dqFxwivIRu9R9eLHFQhoIouOpZRQDpJMNDkeySFXCx01lwMGFE8-p9Q";
 
 pub const TEST_KID: &str = "test-kid";
@@ -58,7 +48,6 @@ fn key_pair() -> aws_lc_rs::signature::RsaKeyPair {
     aws_lc_rs::signature::RsaKeyPair::from_pkcs8(&der).expect("fixture key pkcs8")
 }
 
-/// 用测试私钥签一段 JWT（RS256）。
 pub fn sign_id_token(claims: &Value) -> String {
     let header =
         base64url_encode(format!(r#"{{"alg":"RS256","kid":"{TEST_KID}","typ":"JWT"}}"#).as_bytes());
@@ -80,7 +69,6 @@ pub fn sign_id_token(claims: &Value) -> String {
     format!("{signing_input}.{}", base64url_encode(&signature))
 }
 
-/// 一份标准 claims（身份校验单测与 mock 共用）。
 pub fn claims_json(issuer: &str, client_id: &str, nonce: &str) -> Value {
     json!({
         "iss": issuer,
@@ -94,25 +82,24 @@ pub fn claims_json(issuer: &str, client_id: &str, nonce: &str) -> Value {
     })
 }
 
-/// mock 提供方的可变状态。
 #[derive(Debug)]
 pub struct MockState {
-    /// 本流程的 nonce（由测试在触发回调前写入）。
+
     pub nonce: String,
-    /// 注册回调会下发的 client_id。
+
     pub issued_client_id: String,
     pub subject: String,
-    /// 是否授予套餐用量 scope（false = 只登录，未授权套餐）。
+
     pub grant_sharing: bool,
-    /// token 响应注入：非 200 时返回错误体。
+
     pub token_status: u16,
     pub token_error_code: Option<String>,
     pub expires_in_secs: u64,
     pub earliest_refresh_at: Option<String>,
-    /// 收到的 token / revoke 请求（表单键值），供断言。
+
     pub token_requests: Vec<Vec<(String, String)>>,
     pub revoke_requests: Vec<Vec<(String, String)>>,
-    /// 计数：每次换码/刷新递增，用于生成不同的 token 串。
+
     pub token_serial: u64,
 }
 
@@ -134,7 +121,6 @@ impl Default for MockState {
     }
 }
 
-/// 本地 OIDC 提供方（discovery / token / jwks / revoke / models）。
 pub struct MockOidc {
     pub issuer: String,
     pub api_base: String,
@@ -207,7 +193,6 @@ impl MockOidc {
         self.with_state(|state| state.revoke_requests.clone())
     }
 
-    /// 扮演浏览器：把一次性 code 送回回环回调。
     pub fn deliver_callback(
         &self,
         redirect_uri: &str,
@@ -359,7 +344,7 @@ fn serve(issuer: &str, state: &Arc<Mutex<MockState>>, mut stream: TcpStream) {
                 .expect("state")
                 .revoke_requests
                 .push(parse_form(&body));
-            // 文档：空 200 即撤销成功。
+
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         }

@@ -1,9 +1,3 @@
-//! tool_calls 领域直查(v4.10 P5-1 自 `store.rs` 领域拆分):**结构化状态列 +
-//! V3 视图 postcard BLOB** 单一权威,禁止旧 `state_json` 糊(spec §1.2)。
-//!
-//! 状态词表(spec 冻结):`pending` / `awaiting_interaction` / `running` /
-//! `cancelling` / `succeeded` / `failed` / `cancelled` / `indeterminate`。
-//! 终态(succeeded/failed/cancelled/indeterminate)一旦落库不可改写。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -11,10 +5,8 @@ use super::DbError;
 use super::util::{now_ms, postcard_encode};
 use qaqh_ringing_v3::{CodeDeltaView, ToolArtifactView, ToolCallStatus, ToolEffectView, ToolFailureView, ToolMetricsView};
 
-/// 终态状态集合;落库后不可再写。
 pub const TERMINAL_STATUSES: [&str; 4] = ["succeeded", "failed", "cancelled", "indeterminate"];
 
-/// 业务状态字符串 → V3 `ToolCallStatus`(读取边界唯一映射)。
 pub fn status_to_view(status: &str) -> Result<ToolCallStatus, DbError> {
     match status {
         "pending" => Ok(ToolCallStatus::Pending),
@@ -31,7 +23,6 @@ pub fn status_to_view(status: &str) -> Result<ToolCallStatus, DbError> {
     }
 }
 
-/// 声明(pending)与进入执行(running)共用的行 upsert。
 #[derive(Debug, Clone)]
 pub struct ToolCallUpsert {
     pub call_id: String,
@@ -63,8 +54,6 @@ pub fn upsert_tool_call(conn: &mut Connection, call: &ToolCallUpsert) -> rusqlit
     Ok(())
 }
 
-/// 非终态状态迁移(pending → awaiting_interaction/running/cancelling)。
-/// 终态只能经 [`finish_tool_call`];不提供终态直写口。
 pub fn set_tool_call_status(
     conn: &mut Connection,
     call_id: &str,
@@ -78,9 +67,6 @@ pub fn set_tool_call_status(
     Ok(())
 }
 
-/// 工具调用终态落库载荷(行与 `ToolCallUpdated` 事件的共同来源)。
-/// `view`/`failure` 由 `ToolSettlement` 直接携带(P5-0 冻结形状),postcard 落
-/// `view_postcard`/`failure_postcard`;禁止写入 `internal_cause_chain`。
 #[derive(Debug, Clone)]
 pub struct ToolCallFinish {
     pub call_id: String,
@@ -88,7 +74,7 @@ pub struct ToolCallFinish {
     pub turn_id: String,
     pub tool_name: String,
     pub args_json: Option<String>,
-    /// 终态:'succeeded'|'failed'|'cancelled'|'indeterminate'。
+
     pub status: &'static str,
     pub exec_session_id: Option<String>,
     pub interaction_id: Option<String>,
@@ -171,7 +157,6 @@ pub fn finish_tool_call(conn: &mut Connection, finish: &ToolCallFinish) -> rusql
     Ok(())
 }
 
-/// 结构化工具调用行(读取面;BLOB 列在读取时解码,坏数据 fail-closed)。
 #[derive(Debug, Clone)]
 pub struct ToolCallRow {
     pub call_id: String,
@@ -200,7 +185,6 @@ const TOOL_CALL_COLUMNS: &str =
      output_truncated, diff_text, code_delta_blob, metrics_blob, effects_blob, view_postcard, \
      failure_postcard, exec_session_id, interaction_id, started_at_ms, finished_at_ms";
 
-/// postcard 解码失败 → rusqlite 映射错误(坏数据 fail-closed,不静默降级)。
 fn blob_field<T: serde::de::DeserializeOwned>(
     who: &str,
     label: &str,
@@ -247,7 +231,6 @@ fn map_tool_call_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ToolCallRow> {
     })
 }
 
-/// 按 call_id 精确查找(settle 事件从已提交行构建,不重新推断)。
 pub fn tool_call_by_id(
     conn: &Connection,
     call_id: &str,
@@ -260,7 +243,6 @@ pub fn tool_call_by_id(
     stmt.query_row([call_id], map_tool_call_row).optional()
 }
 
-/// 未完成调用:快照必须包含非终态卡片。
 pub fn unfinished_tool_calls(
     conn: &Connection,
     session_id: &str,
@@ -296,7 +278,6 @@ pub fn tool_calls_for_turn(
     rows.collect()
 }
 
-/// 按回合集合读取(fork/撤回邻域;`turn_ids` 以绑定列表传入)。
 pub fn tool_calls_for_turns(
     conn: &Connection,
     session_id: &str,
@@ -323,7 +304,6 @@ fn read_tool_calls_where(
     rows.collect()
 }
 
-/// 未完成调用的行数(restart recovery 统计)。
 pub fn unfinished_tool_call_count(conn: &Connection) -> rusqlite::Result<usize> {
     conn.query_row(
         "SELECT COUNT(*) FROM tool_calls
@@ -333,7 +313,6 @@ pub fn unfinished_tool_call_count(conn: &Connection) -> rusqlite::Result<usize> 
     )
 }
 
-/// 派生子代理血缘权威:`SubagentSpawned` effect 所在的调用行(spawn 名/子会话)。
 pub fn calls_with_spawn_effects(conn: &Connection, session_id: &str) -> rusqlite::Result<Vec<ToolCallRow>> {
     let sql = format!(
         "SELECT {TOOL_CALL_COLUMNS}
@@ -355,7 +334,6 @@ pub fn calls_with_spawn_effects(conn: &Connection, session_id: &str) -> rusqlite
         .collect())
 }
 
-/// 全库 spawn 血缘扫描(spawn_names 投影)。
 pub fn all_calls_with_spawn_effects(conn: &Connection) -> rusqlite::Result<Vec<ToolCallRow>> {
     let sql = format!(
         "SELECT {TOOL_CALL_COLUMNS}
@@ -377,8 +355,6 @@ pub fn all_calls_with_spawn_effects(conn: &Connection) -> rusqlite::Result<Vec<T
         .collect())
 }
 
-/// restart recovery:全部未终态调用按 `failed`(daemon_restart)收口。
-/// 在 recovery 事务内执行,与 exec/turns/interactions 收口同事务提交。
 pub fn recover_unfinished_tool_calls_tx(
     tx: &rusqlite::Transaction<'_>,
     failure: &ToolFailureView,
@@ -394,7 +370,6 @@ pub fn recover_unfinished_tool_calls_tx(
     Ok(changed)
 }
 
-/// 供快照判定「是否有未终态调用」的轻量读口。
 pub fn has_unfinished_tool_calls(conn: &Connection, session_id: &str) -> rusqlite::Result<bool> {
     let found: Option<i64> = conn
         .query_row(

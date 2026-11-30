@@ -33,7 +33,6 @@
 //! `yamux` 规范里**没有单向流**，所以本后端的 `open_uni`/`accept_uni` 一律
 //! [`MuxError::Unsupported`]——这是能力差异，不是缺实现，必须在 `v4.8` 之前就知道。
 
-// Windows Named Pipe 的 Owner-Only DACL 需要局限在单个 FFI 模块内的 unsafe。
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 

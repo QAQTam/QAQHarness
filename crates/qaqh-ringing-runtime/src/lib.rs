@@ -1,5 +1,3 @@
-//! Ringing daemon runtime state that sits beside the session owner:
-//! command receipts, large content, leases, and device records.
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 

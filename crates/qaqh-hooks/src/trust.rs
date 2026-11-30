@@ -1,13 +1,3 @@
-//! 独立信任存储:`<data_dir>/security/workspace-hook-trust-v1.json`。
-//!
-//! 语义(调研拍板):
-//! - 全局/配置来源的 hooks **始终可信**;只有项目作用域(`<root>/.qaqh/hooks/`)
-//!   的 hooks 需要本存储的 trust 记录。
-//! - 记录按 workspace 绝对路径(规范化)索引,携带项目 hook 声明的 sha256
-//!   digest:项目 hook 集变化(digest 不匹配)= 视为未信任,要求重新批准
-//!   (ZCode hookDeclarationDigest / codex Modified 同律)。
-//! - 存储损坏 = fail-closed:全部项目 hooks 按未信任处理并打错误日志,
-//!   绝不静默重置(ZCode 踩过的 UI/runtime 分歧坑)。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,9 +10,9 @@ const TRUST_STORE_VERSION: u32 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceTrustRecord {
     pub trusted: bool,
-    /// 批准时项目作用域 hook 声明的 digest(sha256 hex)。
+
     pub hook_digest: String,
-    /// RFC3339 UTC。
+
     pub decided_at: String,
 }
 
@@ -41,16 +31,15 @@ impl TrustStoreFile {
     }
 }
 
-/// 独立信任存储;进程内持有,写盘原子(temp + rename)。
 pub struct HookTrustStore {
     path: PathBuf,
     state: TrustStoreFile,
-    /// 解析失败标记:损坏后所有写路径拒绝,防止用空存储覆盖用户数据。
+
     corrupt: bool,
 }
 
 impl HookTrustStore {
-    /// 加载;文件不存在 = 空存储,解析失败 = corrupt(fail-closed)。
+
     pub fn load(path: PathBuf) -> Self {
         let state = match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<TrustStoreFile>(&text) {
@@ -99,12 +88,10 @@ impl HookTrustStore {
         }
     }
 
-    /// 查询某 workspace 的信任状态:None = 从未批准。
     pub fn record(&self, workspace_root: &Path) -> Option<&WorkspaceTrustRecord> {
         self.state.workspaces.get(&normalize_root(workspace_root))
     }
 
-    /// 批准(或撤销)某 workspace 的项目 hooks;digest 必须是当次声明集合。
     pub fn set_trust(
         &mut self,
         workspace_root: &Path,
@@ -129,9 +116,7 @@ impl HookTrustStore {
     fn persist(&self) -> Result<(), TrustStoreError> {
         let text = serde_json::to_string_pretty(&self.state)
             .map_err(|error| TrustStoreError::Io(std::io::Error::other(error)))?;
-        // v4.5 P2-2a（plan §三.4-3 同步清扫）：定名 `.json.tmp` + rename 的
-        // 手写原子写（且**从不 fsync**）退役，改 `tempfile::NamedTempFile`：
-        // 同目录唯一临时名、`sync_all` 后 `persist` 原子替换、失败即 drop 清理。
+
         let parent = self
             .path
             .parent()
@@ -171,7 +156,6 @@ impl std::fmt::Display for TrustStoreError {
     }
 }
 
-/// workspace 路径规范化:绝对化 + 小写化盘符(digest 索引键稳定)。
 pub fn normalize_root(root: &Path) -> String {
     let text = root.to_string_lossy().replace('\\', "/");
     if let Some((drive, rest)) = text.split_once(':') {
@@ -181,9 +165,6 @@ pub fn normalize_root(root: &Path) -> String {
     }
 }
 
-/// 项目作用域 hook 声明集合的 digest:对「每条 (事件, matcher, command/url,
-/// timeout, async, on_failure, 来源文件相对路径) 规范行」排序后 sha256。
-/// 任何增删改都会改变 digest → 重新要求批准。
 pub fn project_hooks_digest(lines: &[String]) -> String {
     let mut hasher = Sha256::new();
     let mut sorted = lines.to_vec();
@@ -193,7 +174,7 @@ pub fn project_hooks_digest(lines: &[String]) -> String {
         hasher.update(b"\n");
     }
     let digest = hasher.finalize();
-    // v4.5 P2-2a（plan §三.4-2）：`hex::encode` 取代逐字节 format 循环。
+
     hex::encode(digest)
 }
 
@@ -226,7 +207,7 @@ mod tests {
             assert!(record.trusted);
             assert_eq!(record.hook_digest, digest_a);
         }
-        // digest 变化 = 未信任。
+
         {
             let store = HookTrustStore::load(path);
             let record = store.record(root).unwrap();

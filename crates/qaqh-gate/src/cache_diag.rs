@@ -1,12 +1,3 @@
-//! 请求前缀缓存分叉诊断（只存摘要哈希与长度，零明文留存）。
-//!
-//! 开关：`QAQH_CACHE_DIFF_LOG`
-//! - `0` / `false` / `off`：完全关闭，零追踪、零日志；
-//! - `1` / `true` / `all` / `verbose`：第 2 轮起每轮打 `INFO` 诊断日志；
-//! - 未设置（默认）：轻量追踪最近会话的前缀指纹，仅在第 2 轮起实测
-//!   `cache_reported == true && prompt_cache_hit_tokens == 0` 时打 `WARN`，
-//!   指出第一个发生分叉的段（`route` / `tools` / `system` / `message #N`），
-//!   或确认所有前缀段逐字节一致（锁定为上游驱逐 / TTL 过期 / 路由副本漂移）。
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -15,7 +6,6 @@ use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
 
 use crate::types::ProviderConfig;
 
-/// 进程内最多保留的会话指纹条数（每条仅几 KB 哈希，上限 < 512 KB）。
 const MAX_TRACKED_SESSIONS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +134,6 @@ pub(crate) struct PendingDiag {
     fingerprint: RequestFingerprint,
 }
 
-/// 在发往 provider 之前采集当前请求的分段指纹。关闭开关或无会话标识时返回 `None`。
 pub(crate) fn begin(
     provider: &ProviderConfig,
     messages: &[Message],
@@ -167,7 +156,7 @@ pub(crate) fn begin(
 }
 
 impl PendingDiag {
-    /// 流结束拿到 usage 后对照上一轮指纹并更新基线（日志格式化与输出一律在锁外完成）。
+
     pub(crate) fn finish(self, usage: Option<&UsageInfo>) {
         let Some(usage) = usage else {
             return;
@@ -372,7 +361,7 @@ fn fingerprint_message(msg: &Message) -> MessageFingerprint {
                 d.update(text.as_bytes());
             }
             ContentBlock::Reasoning { reasoning, .. } => {
-                // `kind` 仅用于 UI 区分摘要/全文，不进入任何 wire 请求体，不纳入指纹。
+
                 d.update_tag("reasoning");
                 d.update(reasoning.as_bytes());
             }
@@ -652,7 +641,6 @@ mod tests {
         ];
         let fp_base = fingerprint_request(&p, &base_msgs, Some(&tools), 1024, Some("high"));
 
-        // 1. Route (prompt_cache_key / effort) changed
         let mut p_key = p.clone();
         p_key.prompt_cache_key = None;
         let fp_route = fingerprint_request(&p_key, &base_msgs, Some(&tools), 1024, Some("high"));
@@ -661,7 +649,6 @@ mod tests {
             other => panic!("expected route divergence, got {other:?}"),
         }
 
-        // 2. Tools added
         let tools_more = vec![
             sample_tool("read", "read file"),
             sample_tool("mcp__git__status", "status"),
@@ -674,7 +661,6 @@ mod tests {
             other => panic!("expected tools divergence, got {other:?}"),
         }
 
-        // 3. System section mutated ([Project instructions])
         let msgs_sys = vec![
             sys_msg("intro\n[Environment]\nworkspace: /a\n[Project instructions]\nrule 1 updated"),
             Message::user("turn 1"),
@@ -687,7 +673,6 @@ mod tests {
             other => panic!("expected system section divergence, got {other:?}"),
         }
 
-        // 4. Historical message mutated (e.g. opaque item appeared on turn 2)
         let msgs_mut = vec![
             sys_msg("intro\n[Environment]\nworkspace: /a\n[Project instructions]\nrule 1"),
             Message::user("turn 1 mutated"),

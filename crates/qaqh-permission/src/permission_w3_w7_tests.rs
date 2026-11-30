@@ -1,5 +1,3 @@
-//! W3/W7 审计整改反证(自 permission.rs 内联模块迁出,宪法第 8 条:
-//! 生产文件净行数只减不增)。断言语义与归属不变。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -14,7 +12,6 @@ fn shell_cwd_and_patch_targets_enter_authorization_resources() {
     let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
     let inside_ws = |p: &std::path::Path| p.starts_with(&ws_canon) || p.starts_with(&ws);
 
-    // 执行会话命令入口：workdir 必须进授权资源。
     let res = extract_target_paths_in(
         "exec_command",
         &serde_json::json!({ "cmd": "ls", "workdir": "./src" }),
@@ -27,7 +24,6 @@ fn shell_cwd_and_patch_targets_enter_authorization_resources() {
     );
     assert!(inside_ws(&res[0]), "exec cwd not under ws: {:?}", res[0]);
 
-    // W3：apply_patch 目标从 patch 文本解析进授权资源（两条目标）。
     let res2 = extract_target_paths_in(
         "apply_patch",
         &serde_json::json!({"patch": "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-old\n+new\n*** Add File: src/new.rs\n+seed\n*** End Patch"}),
@@ -35,7 +31,6 @@ fn shell_cwd_and_patch_targets_enter_authorization_resources() {
     );
     assert_eq!(res2.len(), 2, "patch targets missing: {res2:?}");
 
-    // W7：相对路径以工作区根为基准（与执行侧一致），不再绑进程 cwd。
     for p in res2.iter().chain(res.iter()) {
         assert!(inside_ws(p), "resource not under ws: {:?}", p);
     }
@@ -75,8 +70,7 @@ fn patch_target_paths_parses_codex_headers() {
 
 #[test]
 fn exec_approval_summary_flags_unenforced_sandbox() {
-    // 审计 H1：无强制后端的平台上，审批摘要必须带「无沙箱」警告，
-    // 用户不得带着「命令在沙箱内」的错觉放行 exec_command。
+
     let summary = summarize_permission_action(
         "exec_command",
         &serde_json::json!({ "cmd": "ls", "workdir": "/repo" }),
@@ -130,11 +124,7 @@ fn exec_permission_action_summary_uses_command_and_is_bounded() {
 
 #[test]
 fn read_outside_workspace_auto_approves_at_every_tier() {
-    // 2026-10-05 读自由规则（取代旧 W3/W7「工作区外读弹审批」契约）：
-    // 读取完全不受工作区限制——read/grep/glob 等在任意档位、任意路径下
-    // 都自动放行；敏感路径守卫（会话文件/凭据）在 needs_permission 前段
-    // 独立拦截，不受本规则影响。子代理沙箱的跨 workspace 拒读在 admit
-    // 层兜底（见 authorization.rs 测试）。
+
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -178,9 +168,6 @@ fn read_outside_workspace_auto_approves_at_every_tier() {
     }
 }
 
-/// 回归（Windows）：纯根信任条目不得被 `canonicalize` 折成当前盘根。
-/// `canonicalize("/")` 在 Windows 得到 `C:\`（当前盘），会让 `/` 这样的
-/// 分隔符垃圾条目逃过 `trimmed_key` 的 fail-open 守卫 → 全盘 AutoApprove。
 #[test]
 #[cfg_attr(
     not(target_os = "windows"),
@@ -196,7 +183,7 @@ fn root_only_trust_entry_is_not_resolved_to_current_drive_root() {
             "root-only entry {bogus:?} must stay root-only, got {resolved:?}"
         );
     }
-    // 真实子路径仍走 canonicalize（存在性解析语义不变）。
+
     let tmp = tempfile::tempdir().unwrap();
     let resolved = resolve_target_path(tmp.path().to_path_buf());
     assert_eq!(

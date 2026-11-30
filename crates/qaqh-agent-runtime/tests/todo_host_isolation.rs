@@ -1,11 +1,3 @@
-//! P2-1b 反证：todo 工具面的 `TodoHost` 随注册期注入 `ToolManager`，
-//! 同一测试进程内两套宿主并发服务互不串台。
-//!
-//! 旧实现（`qaqh-workspace::todo::install_host` 全局 `OnceLock` 槽 +
-//! `install_memory_host` 夹具）在本文件必红：第二次安装被静默忽略，两个
-//! port 的 `todo_write` 全部落到同一份内存存储——B 侧断言（只见到自己的
-//! 清单、A 侧 items 计数）逐一失败。新实现：`build_tool_manager` 在构造期
-//! 显式接收 `Arc<dyn TodoHost>`，无进程级安装步骤，也无需任何测试串行锁。
 
 #![allow(clippy::unwrap_used)]
 
@@ -42,9 +34,6 @@ fn two_todo_hosts_never_cross_contaminate() {
     );
     let exec_sessions = Arc::new(ExecSessionManager::new());
 
-    // 同 `concurrent_tool_ports_p0_2`：D6-3 契约要求 `SessionOwner::new` 在宿主 runtime
-    // 上起泵任务，库内不再自建兜底 runtime；裸 `std::thread` 里必须显式 `enter()` 一套
-    // 共享 runtime，否则 `Handle::current()` 直接 panic。
     let owner_rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -115,7 +104,7 @@ fn two_todo_hosts_never_cross_contaminate() {
         "B 宿主不得混入对方条目: {:?}",
         store_b.items
     );
-    // 旧全局槽串台的直接判据：任一宿主里都不得出现对方的会话键。
+
     assert!(
         host_b.load_todo("iso-A").expect("probe B/A").is_none(),
         "host B must never hold session iso-A's list"

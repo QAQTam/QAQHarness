@@ -1,38 +1,18 @@
-//! Single source of truth for per-session tool modes.
-//!
-//! BUG-013 / REFACTOR-ROADMAP 刀6: the preset table used to live in
-//! `qaqh-runtime::agent`, the daemon validation whitelist lived in `qaqh-runtime`,
-//! the prompt special-case lived in `qaqh-config`, and every shell invented
-//! its own `minimal:dsh` literal. Adding or changing a preset therefore
-//! touched four crates.
-//!
-//! All names, tool sets, and model-facing projections now live here. The
-//! runtime crates only consume this contract and never redefine it.
 
-/// Full tool set, restored after any minimal/custom mode.
 pub const STANDARD: &str = "standard";
 
-/// Minimal tier A: exec + file four-piece + search + confirm.
 pub const MINIMAL: &str = "minimal";
 
-/// Minimal tier B: reduced six-tool set.
 pub const MINIMAL_B: &str = "minimal:b";
 
-/// Minimal tier C: smallest stress-test set.
 pub const MINIMAL_C: &str = "minimal:c";
 
-/// User-selected allowlist supplied through `custom_tools`.
 pub const CUSTOM: &str = "custom";
 
-/// Every mode accepted by session creation and `session.settings.patch`.
 pub const KNOWN_MODES: &[&str] = &[STANDARD, MINIMAL, MINIMAL_B, MINIMAL_C, CUSTOM];
 
-/// Minimal-family modes share no-fold policy; the former minimal system prompt
-/// special-case (once reserved for the retired `minimal:dsh` preset) has been
-/// removed, so every mode now uses the full prompt.
 pub const MINIMAL_PREFIX: &str = "minimal";
 
-/// Minimal tier A (internal registration keys).
 pub const MINIMAL_TOOLS: &[&str] = &[
     "exec_command",
     "write_stdin",
@@ -44,7 +24,6 @@ pub const MINIMAL_TOOLS: &[&str] = &[
     "confirm_apply",
 ];
 
-/// Minimal tier B (internal registration keys).
 pub const MINIMAL_TOOLS_B: &[&str] = &[
     "exec_command",
     "write_stdin",
@@ -55,7 +34,6 @@ pub const MINIMAL_TOOLS_B: &[&str] = &[
     "confirm_apply",
 ];
 
-/// Minimal tier C (internal registration keys).
 pub const MINIMAL_TOOLS_C: &[&str] = &[
     "exec_command",
     "write_stdin",
@@ -64,21 +42,14 @@ pub const MINIMAL_TOOLS_C: &[&str] = &[
     "confirm_apply",
 ];
 
-/// Returns `true` for every mode accepted by the daemon action whitelist.
 pub fn is_known(mode: &str) -> bool {
     matches!(mode, STANDARD | MINIMAL | MINIMAL_B | MINIMAL_C | CUSTOM)
 }
 
-/// Returns `true` for the minimal family. Callers must validate unknown names
-/// before using this for fold-policy decisions.
 pub fn is_minimal_family(mode: &str) -> bool {
     mode.starts_with(MINIMAL_PREFIX)
 }
 
-/// The internal tool allowlist for a fixed preset.
-///
-/// `standard`, `custom`, the empty legacy value, and unknown names return
-/// `None`; those cases are interpreted by the caller.
 pub fn preset_tools(mode: &str) -> Option<&'static [&'static str]> {
     match mode {
         MINIMAL => Some(MINIMAL_TOOLS),

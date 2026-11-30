@@ -1,19 +1,9 @@
-//! BUG-2026-09-13-15 + 2026-10-03 三档迁移:permission_level 配置面回归测试。
-//!
-//! 2026-10-03 起权限为三档制(read-only / workspace-write / skip-permissions),
-//! 取代旧 L1–L4。本文件守卫两条不变式:
-//! 1. 写入口(`ConfigPatch.permissionLevel`)拒绝 1..=3 之外的值,且不污染已加载
-//!    配置(校验先于变更);
-//! 2. 磁盘旧数值在 load 阶段迁移(1/2→read-only,3→workspace-write,
-//!    4→skip-permissions);无法识别的值 fail-closed 收敛到最严档 1,绝不静默
-//!    放大权限。
 
 use std::io::Write;
 
 use qaqh_workspace::PermissionLevel;
 use qaqh_workspace::permission::{ToolCategory, needs_permission};
 
-/// 写入口:非法 permissionLevel 必须被拒绝,且不污染配置。
 #[test]
 fn config_patch_rejects_invalid_permission_level_without_mutating() {
     let mut cfg = qaqh_config::Config {
@@ -36,7 +26,6 @@ fn config_patch_rejects_invalid_permission_level_without_mutating() {
         );
     }
 
-    // 合法值 1..=4 照常写入（含 4=sandbox-run）。
     for valid in [1u64, 2, 3, 4] {
         let patch_ok: qaqh_profile::ConfigPatch =
             serde_json::from_value(serde_json::json!({ "permissionLevel": valid }))
@@ -46,14 +35,13 @@ fn config_patch_rejects_invalid_permission_level_without_mutating() {
     }
 }
 
-/// 加载面:磁盘上的旧四档数值迁移到新三档,语义单调不放大。
 #[test]
 fn config_load_migrates_legacy_four_tier_values() {
     for (legacy, expect_tier) in [
-        (1u8, PermissionLevel::ReadOnly),      // 旧 MaxLockdown
-        (2, PermissionLevel::ReadOnly),        // 旧 ReadFree ≈ read-only
-        (3, PermissionLevel::WorkspaceWrite),  // 旧 WorkspaceFree
-        (4, PermissionLevel::SkipPermissions), // 旧 Unrestricted
+        (1u8, PermissionLevel::ReadOnly),
+        (2, PermissionLevel::ReadOnly),
+        (3, PermissionLevel::WorkspaceWrite),
+        (4, PermissionLevel::SkipPermissions),
     ] {
         let temp_home = std::env::temp_dir().join(format!(
             "qaqh-permission-mig-{}-{}-{}",
@@ -89,16 +77,14 @@ fn config_load_migrates_legacy_four_tier_values() {
     }
 }
 
-/// 加载面:新键 permission_tier 严格 1..=3;同时存在时新键优先于旧键
-/// (防旧键数字歧义越权)。
 #[test]
 fn config_load_prefers_tier_key_and_validates_range() {
     for (tier, level, expect) in [
-        (1u8, Some(4u8), PermissionLevel::ReadOnly), // 新键胜过旧键
-        (3, Some(1), PermissionLevel::SkipPermissions), // 新键胜过旧键
-        (4, None, PermissionLevel::SandboxRun), // 档位 4 = sandbox-run（ADR 2026-10-09 决策 5）
-        (5, None, PermissionLevel::ReadOnly),   // 新键越界 → 最严档
-        (0, Some(3), PermissionLevel::ReadOnly), // 新键越界 → 最严档
+        (1u8, Some(4u8), PermissionLevel::ReadOnly),
+        (3, Some(1), PermissionLevel::SkipPermissions),
+        (4, None, PermissionLevel::SandboxRun),
+        (5, None, PermissionLevel::ReadOnly),
+        (0, Some(3), PermissionLevel::ReadOnly),
     ] {
         let temp_home = std::env::temp_dir().join(format!(
             "qaqh-permission-tier-{}-{}-{}",
@@ -137,7 +123,6 @@ fn config_load_prefers_tier_key_and_validates_range() {
     }
 }
 
-/// 加载面:磁盘上手写的非法 permission_level 不得静默变成免审档。
 #[test]
 fn config_load_clamps_invalid_persisted_permission_level() {
     for raw in [0u8, 5, 255] {
@@ -176,7 +161,6 @@ fn config_load_clamps_invalid_persisted_permission_level() {
             "persisted permission_level={raw} must conservatively resolve to read-only"
         );
 
-        // 端到端反证:加载出来的最严档对 workspace 内写仍要求审批。
         let workspace = temp_home.join("ws");
         std::fs::create_dir_all(&workspace).expect("create workspace");
         let decision = needs_permission(

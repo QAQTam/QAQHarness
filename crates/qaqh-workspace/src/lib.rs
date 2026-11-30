@@ -1,8 +1,3 @@
-//! ToolManager framework — tool registration, execution, and lifecycle.
-//!
-//! v4.9 P4-4：v1 `register(mgr)` 注册器已处决；模型面与执行面由 v2
-//! `NativeToolRegistry` 单源装配（见 `registration::build_session_tool_surface`），
-//! 本 crate 自有工具在 `crate::v2` 上实现 `AsyncTool` 契约。
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 pub use qaqh_file_tools::confirm_apply;
@@ -24,23 +19,18 @@ mod execution_audit;
 pub use qaqh_file_tools::file_glob;
 pub use qaqh_file_tools::file_mutate;
 pub use qaqh_file_tools::file_query;
-// FS 核心层（原独立 crate `qaqh-fs-core`，2026-10-31 并入 file-tools）。
-// P0-2：file_cache 模块随进程级单例一并退役（读缓存并入 FileRuntime 实例）。
+
 pub use qaqh_file_tools::file_shared;
 pub use qaqh_file_tools::file_state;
-// P2(d) 拆分：文件/进程工具组 crate。`qaqh_workspace::X` 旧路径全部经
-// re-export 保持不变；门面留守 manager/runtime/registration/execution/
-// authorization/audit + todo/ask_user/skill/dashboard。
+
 pub use qaqh_file_tools::read_image;
 pub use qaqh_file_tools::support::{json_err, json_err_string, json_ok};
 pub mod runtime;
 mod safety;
 pub mod skill;
-// SDK 主体已拆至 qaqh-tool-core；tool_api 为纯 re-export shim。
+
 pub mod tool_api;
-/// v4.9：v2 契约门面 re-export（runtime 按“不直接依赖 tool-core”的架构约束
-/// 经本门面取 `ErasedAsyncTool` 等类型；只加不改）。本 crate 自身的迁移面是
-/// `crate::v2`（mod），宿主走 `tool_core_v2`。
+
 pub use qaqh_tool_core::v2 as tool_core_v2;
 mod web;
 pub mod v2;
@@ -58,23 +48,18 @@ pub mod registration;
 
 pub mod manager;
 pub mod official_web;
-/// Permission engine: tool categories, levels, trusted folders.
+
 pub use qaqh_permission::permission;
 
 pub mod audit;
 
 pub use qaqh_file_tools::journal;
-// 壳探测引导：daemon 启动期调用一次（与 cache_system_path/detect_os_info 同批），
-// 把「探测到的壳」钉进进程状态，保证 exec 的可用性探测与实际派生同源。
+
 pub use exec::{bootstrap as bootstrap_exec_shell, register_shell as register_exec_shell};
 pub use manager::ToolManager;
-/// v4.6 P3-2：运行期能力 → `qaqh_core_vocab::ToolCatalog` 单向投影（V3 目录唯一入口）。
+
 pub use manager::catalog::project_tool_catalog;
-// PR-1-1 / B1: authorization & permission vocabulary at the crate root —
-// loop-side references stay `qaqh_workspace::X` without naming submodules.
-// v4.10 P5-3：进程级全局信任函数（trust_folder / authorize_call_with_context）
-// 已随进程级全局信任槽物理删除；信任目录的唯一权威是
-// `TrustedFolderStore`（QaqhService 持有，随 ToolPolicySnapshot 下传）。
+
 pub use authorization::{
     Admission, ApprovalError, AuthorizedToolCall, PermissionChallenge, ToolInvocation,
     TrustedFolderStore, admit, admit_with_context, load_persisted_trusted_folders,
@@ -86,10 +71,6 @@ pub use permission::{
 };
 pub use safety::SafetyVerdict;
 
-/// Return current time as "UTC+8 YYYY-MM-DD HH:MM" (matching the [timeis:] prefix convention).
-///
-/// 本函数曾是 types 版 `now_utc8` 的**逐字重复实现**（含同款手写日历换算）。
-/// v4.5 P2-2a（plan §三.4-5）：重复体物理删除，转发到 chrono 化的单源。
 pub fn now_utc8() -> String {
     qaqh_types::platform::now_utc8()
 }
@@ -100,8 +81,6 @@ pub use qaqh_tool_core::JsonArgs;
 
 pub use qaqh_types::{ToolImage, ToolOutputPayload, ToolStatus};
 
-// ── P0-2：线程局部状态与 TEST_RUNTIME_SERIAL 已随 actor/ambient 视图退役 ──
-
 pub use qaqh_tool_core::{
     EXEC_PROGRESS_CHANNEL_CAPACITY, ExecOutputStream, ExecProgressEvent, ExecProgressSender,
     ExecProgressTotals, bounded_exec_progress_channel,
@@ -109,49 +88,43 @@ pub use qaqh_tool_core::{
 
 pub use qaqh_tool_core::ToolEffect;
 
-/// Structured error type for tool operations.
-///
-/// Replaces `"[ERROR]"` / `"[PARTIAL]"` / `"[CANCELLED]"` prefix conventions
-/// with a typed enum so callers can match on error categories instead of
-/// string prefixes.
 #[derive(Debug, Clone)]
 pub enum ToolError {
-    /// Tool manager not initialised or Mutex poisoned.
+
     ManagerUnavailable,
-    /// Unknown tool name requested.
+
     UnknownTool { name: String },
-    /// Session mismatch between authorization proof and active runtime.
+
     SessionMismatch,
-    /// Permission denied for the requested operation.
+
     PermissionDenied { reason: String },
-    /// Operation cancelled by user.
+
     Cancelled,
-    /// Invalid or malformed arguments.
+
     InvalidArgs { message: String },
-    /// IO / filesystem error.
+
     Io {
         tool: String,
         path: String,
         message: String,
     },
-    /// Resource mismatch — invocation targets different resources than authorized.
+
     ResourceMismatch,
-    /// Runtime context not initialised.
+
     RuntimeNotInitialized,
-    /// Durable audit barrier failed; the handler must not run.
+
     AuditUnavailable { message: String },
-    /// Result-side audit failed after execution; side effects are
-    /// indeterminate and subsequent high-risk tools are quarantined.
+
     AuditQuarantined { message: String },
-    /// Tool-specific error with a machine-readable code.
+
     ToolSpecific {
         tool: String,
         code: String,
         message: String,
     },
-    /// Partial failure — operation did not complete.
+
     Partial { message: String },
-    /// Generic internal error.
+
     Internal { message: String },
 }
 
@@ -225,10 +198,7 @@ impl std::fmt::Display for ToolError {
 }
 
 impl ToolError {
-    /// Machine-readable 错误码（审计/遥测用）。
-    ///
-    /// 与 [`Self::into_result`] 的 code 单一来源：改这里即同时改模型面与
-    /// 审计账本，避免两处映射漂移。
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::ManagerUnavailable => "manager_unavailable",
@@ -270,8 +240,6 @@ impl ToolError {
         ToolOutputPayload::error_with(code, message, retryable, hint.map(str::to_string))
     }
 }
-
-// ── parse helpers ──
 
 pub fn parse_arg(args: &str, key: &str) -> String {
     qaqh_types::arg::parse_arg(args, key).unwrap_or_default()

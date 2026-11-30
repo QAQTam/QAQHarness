@@ -1,34 +1,3 @@
-//! exec::pty_exec — tty=true 的 PTY 执行路径（codex unified_exec oneshot 范式）。
-//!
-//! # 与 direct_exec（tty=false 管道路径）的分工
-//!
-//! 同一 `exec` 工具的两种对称后端（codex `tools/handlers/shell_spec.rs` 的
-//! `tty` 参数语义：*"True allocates a PTY; false or omitted uses plain
-//! pipes"*）：
-//!
-//! - **tty=false（缺省）**：继续走 `direct_exec` 的成熟管道路径——
-//!   stdout/stderr 分流、有界泵读、settle 兜底、`captured_full` 权威。
-//!   stdio/err 行为与替换前完全一致（验证点 1）。
-//! - **tty=true**：本模块。qaqh-pty PTY 后端 + `qaqh_sandbox::prepare_pty_launch`
-//!   （helper 从文件读 policy、不重定向 stdin）。单合流终端流，进度事件
-//!   **原样携带 ANSI 转义**推给前端（验证点 2：渲染层拿到的是实时终端流）；
-//!   模型侧 tool result 经 `strip_ansi` + `char_truncate`（验证点 4：
-//!   meta 与实际输出一致，不带控制序列噪声）。
-//!
-//! # 本轮刻意采用的 oneshot 生命周期（codex `oneshot.rs` 对齐）
-//!
-//! timeout 到点 = `kill_group` 终止并收割（**不**移交后台）；`cancellation`
-//! 同理。`background_after_secs` 在 tty 路径直接报参数错——它依赖
-//! `ProcessRegistry` 托管 `std::process::Child`，PTY 会话的后台移交归入
-//! 下一轮（write_stdin / 严格 timeout / 进程监听）统一研判，避免半吊子
-//! 双语义。孙进程持 slave 导致 master 不 EOF 的情形按"有界 join +
-//! truncated 保守提示"处理（与管道路径的 settle 语义同形）。
-//!
-//! # 权限与沙箱
-//!
-//! 审批面不变（`ToolRisk::Destructive` + `ToolCategory::Exec` 在 handler
-//! 层，本模块不可见）；沙箱经 `prepare_pty_launch` 保持强制（Landlock/
-//! seccomp/bwrap），失败 fail closed（验证点 3）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,12 +6,9 @@ use crate::{ExecOutputStream, ExecProgressSender};
 
 use super::truncate::{clean_pty_model_text, char_truncate};
 
-/// PTY 路径的轮询粒度（与 direct_exec 主循环一致）。
 const POLL_TICK: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// tty=true 的 exec 执行入口。参数面与 `direct_exec_sandboxed` 对齐，但
-/// 没有 `background_after_secs`（见模块文档）。
-#[allow(clippy::too_many_arguments)] // 参数面塑形归 P3（unified_exec manager）
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pty_exec(
     argv: &[String],
     env: Option<&[(String, String)]>,
@@ -62,8 +28,7 @@ pub(crate) fn pty_exec(
     };
 
     let Some(spec) = sandbox else {
-        // tty 路径必须有 spec（含 None 后端）以便统一走 prepare_pty_launch；
-        // handler 层 ctx.sandbox_spec() 恒有值，这里只做防御。
+
         return failure_output(
             &display_name,
             "SANDBOX SPEC MISSING: tty path requires a sandbox spec",
@@ -72,30 +37,25 @@ pub(crate) fn pty_exec(
     let launch = match qaqh_sandbox::prepare_pty_launch(argv, cwd, spec) {
         Ok(launch) => launch,
         Err(error) => {
-            // fail closed：策略解析/降级失败绝不放行。
+
             return failure_output(&display_name, &format!("SANDBOX PREPARE FAILED: {error}"));
         }
     };
     let sandbox_backend = launch.backend;
     let payload_path = launch.payload_path.clone();
 
-    // 审计 M1 延续：env_clear + 最小白名单；PTY 需要 TERM 才有正常终端行为
-    // （daemon 常无 TERM），缺省补 xterm-256color。
     let mut session_spec = qaqh_pty::SessionSpec::new(launch.argv);
     session_spec.cols = 160;
     let mut env_pairs = super::direct::minimal_child_env();
     if !env_pairs.iter().any(|(key, _)| key == "TERM") {
         env_pairs.push(("TERM".to_string(), "xterm-256color".to_string()));
     }
-    // config [exec.env] 用户授权注入面（daemon 热重载实时更新；层序见
-    // env_overlay 模块注释）。
+
     env_pairs.extend(crate::exec::env_overlay::snapshot());
     if let Some(env) = env {
         env_pairs.extend(env.iter().cloned());
     }
-    // pager/编辑器/凭据提示解除（harness 最终权威，压过调用方 env）：tty
-    // 路径 TERM=xterm-256color 下 git 内置 less 分页必挂死，见
-    // [`super::direct::forced_child_env`] 文档。
+
     env_pairs.extend(super::direct::forced_child_env());
     session_spec.env = env_pairs;
     session_spec.cwd = cwd.map(std::path::PathBuf::from);
@@ -119,12 +79,8 @@ pub(crate) fn pty_exec(
         return failure_output(&display_name, &format!("PTY NONBLOCK FAILED: {error}"));
     }
 
-    // 合流读线程：PTY master → forward_progress（ANSI 原样合帧推流，
-    // HeadTailBuffer 有界捕获经信道交回）。master EOF（子进程退出且
-    // slave 全关）即正常出口；孙进程持 slave 时由 seal 侧有界 join 兜底。
     let proc_id = crate::process_registry::ProcessRegistry::register(&display_name);
-    // os_pid（会话 leader）与 stdin writer 入册：现有 kill 路径的 killpg
-    // 由此覆盖 PTY 会话组；write_stdin 时代 writer 已就位。
+
     crate::process_registry::ProcessRegistry::attach_pty_session(proc_id, handle.pid, io.writer);
     let (done_tx, done_rx) = std::sync::mpsc::channel::<PumpOutcome>();
     let reader_tool_call_id = tool_call_id.to_string();
@@ -139,7 +95,6 @@ pub(crate) fn pty_exec(
         )
     });
 
-    // 轮询收割（oneshot 语义：超时/取消 = kill_group 终止）。
     let deadline = start_time + std::time::Duration::from_secs(timeout_secs);
     let mut exit_code: Option<i32> = None;
     let mut timed_out = false;
@@ -174,20 +129,14 @@ pub(crate) fn pty_exec(
         }
     }
 
-    // ConPTY：输出管道写端由 master 侧持有，子进程退出/组杀后必须显式关
-    // 终端，读线程才能见到 EOF；Unix 下是 no-op。
     handle.close_terminal();
 
-    // seal：有界等待读线程信号（EOF / kill 后 slave 关闭 → 通常立即返回；
-    // 孙进程持 slave → SEAL_JOIN_BUDGET 到期放弃，truncated 保守提示）。
-    // 对齐 direct.rs / ddcd606 契约：绝不调用 reader_handle.join()，防止孙进程持 slave 导致读线程阻塞时主线程永久挂死。
     let join_deadline = std::time::Instant::now() + super::pipe::SEAL_JOIN_BUDGET;
     let outcome = recv_pump(&done_rx, join_deadline).unwrap_or_default();
     let hard_trunc = !outcome.saw_eof;
 
     crate::process_registry::ProcessRegistry::mark_exited(proc_id, exit_code.unwrap_or(-1));
 
-    // denial 证据链与管道路径同形（M1 脱敏）。
     let injected_secrets: Vec<String> = env
         .map(|pairs| {
             pairs
@@ -222,8 +171,7 @@ pub(crate) fn pty_exec(
         );
     }
     let total_chars = cleaned.chars().count();
-    // truncated 口径与管道路径对齐：硬截（未 EOF）或捕获省略（洪峰中段
-    // 被丢弃）都必须让模型知道"看到的不完整"。
+
     let (output_str, truncated) =
         if total_chars > max_output_chars as usize || hard_trunc || outcome.omitted > 0 {
             (char_truncate(&cleaned, max_output_chars), true)
@@ -237,10 +185,7 @@ pub(crate) fn pty_exec(
         command: display_name,
         exit_code,
         output: output_str,
-        // 合流终端流没有独立的 stderr；display 面以 stdout 呈现（与
-        // codex unified_exec 的单流响应一致）。
-        // Final display keeps the original terminal stream for ANSI-aware
-        // renderers; the model-facing `output` above remains ANSI-free.
+
         stdout: outcome.text,
         stderr: String::new(),
         truncated,
@@ -269,22 +214,19 @@ fn failure_output(command: &str, message: &str) -> super::direct::ExecOutput {
     }
 }
 
-/// 读线程的产出（经信道交回主线程，避免任何共享可变态）。
 #[derive(Default)]
 struct PumpOutcome {
     saw_eof: bool,
-    /// lossy 文本（HeadTailBuffer 头尾拼合）。
+
     text: String,
-    /// 观测总字节（含被缓冲丢弃的中段）。
+
     bytes: usize,
-    /// 捕获缓冲丢弃的中段字节（HeadTailBuffer omitted）。
+
     omitted: usize,
-    /// 协议侧丢弃字节（progress 通道满被丢——前端有界消费）。
+
     protocol_dropped: u64,
 }
 
-/// seal 侧有界 recv：超时或线程消失按放弃处理（Outcome 走 default →
-/// saw_eof=false → truncated 保守提示）。
 fn recv_pump(
     rx: &std::sync::mpsc::Receiver<PumpOutcome>,
     deadline: std::time::Instant,
@@ -296,17 +238,10 @@ fn recv_pump(
     rx.recv_timeout(deadline - now).ok()
 }
 
-/// 合帧阈值：攒够即发（大输出时帧率受此约束的下一档）。
 const FRAME_FLUSH_BYTES: usize = 64 * 1024;
-/// 合帧窗口：不足阈值也按时冲刷（交互式输出的实时性下限）。
+
 const FRAME_FLUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// 合流泵：master 读端 → HeadTailBuffer 有界捕获（codex `OutputBuffers`
-/// 语义，1 MiB 顶）+ 合帧 progress 推流（ANSI 原样；帧率 ≤
-/// max(4KB/帧, 20 帧/s)，洪峰撞缓冲不撞协议）。
-///
-/// 退出条件与 `drain_pipe_to_registry` 同构：`Ok(0)` = 真 EOF；其他读错误
-/// 放弃（saw_eof=false）。
 fn pump_pty_output(
     mut reader: Box<dyn std::io::Read + Send>,
     progress_tx: Option<ExecProgressSender>,

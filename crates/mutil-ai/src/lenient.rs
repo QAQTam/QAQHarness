@@ -1,26 +1,6 @@
-//! Lenient JSON value parsing for provider tool-call arguments.
-//!
-//! Wire-hardening only: models behind compat gateways sometimes emit *relaxed
-//! JSON* in function arguments — unquoted scalar values (most commonly
-//! glob-like strings such as `*.rs`), single-quoted strings, and trailing
-//! commas. Standard `serde_json` rejects all of it, so the argument historically
-//! reached the tool layer as a raw string and the typed tool rejected it
-//! ("invalid type: string, expected struct …").
-//!
-//! The repair is deliberately conservative:
-//! - strict parse first — a valid payload is never touched;
-//! - the rewriter only quotes unquoted scalars, rewrites single-quoted strings,
-//!   and strips trailing commas — keys are expected to stay quoted (observed
-//!   provider behavior quotes keys consistently and slips only on values);
-//! - if the repaired text still fails to parse, the caller gets `None` (or the
-//!   original string passthrough) exactly like before — fail-open to the
-//!   previous behavior, never to invented data.
 
 use serde_json::Value;
 
-/// Parse a JSON payload; on strict failure attempt a conservative repair.
-///
-/// Returns `None` only when neither the original nor the repaired text parses.
 pub fn parse(value: &str) -> Option<Value> {
     if let Ok(parsed) = serde_json::from_str(value) {
         return Some(parsed);
@@ -29,16 +9,10 @@ pub fn parse(value: &str) -> Option<Value> {
     serde_json::from_str(&repaired).ok()
 }
 
-/// SDK-facing shim matching the historical `parse_json_or_string` contract:
-/// unparseable input is returned as `Value::String` (never an error).
 pub fn value_or_string(value: &str) -> Value {
     parse(value).unwrap_or_else(|| Value::String(value.to_owned()))
 }
 
-/// Attempt to repair *relaxed JSON* into parseable JSON.
-///
-/// Returns `None` when no repair rule applies or the repaired text is still
-/// not valid JSON — callers must then keep the original string.
 pub fn repair(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -53,18 +27,10 @@ pub fn repair(value: &str) -> Option<String> {
         .map(|_| repaired)
 }
 
-/// Single-pass rewriter over the raw bytes of a JSON document.
-///
-/// - double-quoted strings: copied verbatim (escapes included);
-/// - single-quoted strings: rewritten to double-quoted, inner `"` escaped;
-/// - `,` directly followed by `}` / `]` (whitespace allowed): dropped;
-/// - after `:`: an unquoted scalar value is quoted and escaped. Bareword
-///   scanning is brace-depth aware so glob patterns like `*.{ts,js,tsx}`
-///   survive as a single value.
 fn rewrite(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 16);
     let mut i = 0usize;
-    // Byte offset in `out` of a comma that may turn out to be trailing.
+
     let mut pending_comma: Option<usize> = None;
 
     while i < bytes.len() {
@@ -104,7 +70,7 @@ fn rewrite(bytes: &[u8]) -> String {
                 i = quote_bareword_value(bytes, i, &mut out);
             }
             c if (c as char).is_ascii_whitespace() => {
-                // Whitespace does not resolve a pending comma.
+
                 out.push(c as char);
                 i += 1;
             }
@@ -118,8 +84,6 @@ fn rewrite(bytes: &[u8]) -> String {
     out
 }
 
-/// Copy a double-quoted string body (starting after the opening quote) until
-/// the closing quote; `out` receives the raw bytes including the terminator.
 fn copy_string(bytes: &[u8], mut i: usize, out: &mut String, quote: u8) -> usize {
     while i < bytes.len() {
         let c = bytes[i];
@@ -138,7 +102,6 @@ fn copy_string(bytes: &[u8], mut i: usize, out: &mut String, quote: u8) -> usize
     i
 }
 
-/// Rewrite a single-quoted string body to a double-quoted one.
 fn rewrite_single_quoted(bytes: &[u8], mut i: usize, out: &mut String) -> usize {
     while i < bytes.len() {
         let c = bytes[i];
@@ -161,9 +124,6 @@ fn rewrite_single_quoted(bytes: &[u8], mut i: usize, out: &mut String) -> usize 
     i
 }
 
-/// After a `:`: if the next non-whitespace byte starts a bareword scalar
-/// (not a quote, structure, number, or JSON literal), quote and escape it.
-/// Returns the next scan position.
 fn quote_bareword_value(bytes: &[u8], start: usize, out: &mut String) -> usize {
     let mut i = start;
     while i < bytes.len() && (bytes[i] as char).is_ascii_whitespace() {
@@ -183,8 +143,7 @@ fn quote_bareword_value(bytes: &[u8], start: usize, out: &mut String) -> usize {
     let (raw, next) = bareword_end(bytes, i);
     let literal = String::from_utf8_lossy(raw);
     match serde_json::from_str::<Value>(&literal) {
-        // A bareword that is itself a valid non-string JSON literal
-        // (number/bool/null) stays raw; everything else gets quoted.
+
         Ok(v) if !v.is_string() => out.push_str(&literal),
         _ => {
             out.push('"');
@@ -204,9 +163,6 @@ fn quote_bareword_value(bytes: &[u8], start: usize, out: &mut String) -> usize {
     next
 }
 
-/// A bareword value ends at the first structural char at brace-depth 0
-/// (`,` `}` `]`); braces/brackets inside the bareword raise depth so glob
-/// patterns like `*.{ts,js,tsx}` survive as one value.
 fn bareword_end(bytes: &[u8], start: usize) -> (&[u8], usize) {
     let mut i = start;
     let mut depth: usize = 0;
@@ -238,8 +194,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Regression vectors lifted verbatim from qaqh-backend daemon log
-    /// (`Responses 收口流条目参数损坏`) — glm-5.3-flash relaxed-JSON args.
     #[test]
     fn daemon_log_glob_vectors_repair() {
         let cases = [
@@ -308,7 +262,7 @@ mod tests {
 
     #[test]
     fn literal_barewords_stay_raw() {
-        // A bareword that parses as a non-string JSON literal is preserved.
+
         assert_eq!(
             parse(r#"{"a":NaN,"b":Infinity}"#),
             Some(json!({"a": "NaN", "b": "Infinity"}))

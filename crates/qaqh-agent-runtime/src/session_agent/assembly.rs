@@ -1,6 +1,3 @@
-//! Production assembly for the session loop: provider request spec and the
-//! tool policy snapshot are derived from the effective session config
-//! instead of being hard-coded at the spawn site.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -13,11 +10,6 @@ use crate::provider_job::ProviderRequestSpec;
 use crate::session_loop::SessionLoop;
 use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
 
-/// Provider request parameters for one session.
-///
-/// The wire protocol, model, token budget, reasoning effort and tool catalog
-/// are all bound into the request identity, so they must come from the
-/// effective config rather than a fixed constructor.
 pub fn provider_spec(
     config: &qaqh_config::Config,
     tools: Vec<qaqh_types::ToolDef>,
@@ -80,8 +72,7 @@ pub fn provider_spec(
     if !tools.is_empty() {
         spec = spec.with_tools(tools);
     }
-    // `handoff` 是控制面工具，不受会话/全局 allowlist 约束：minimal 档连 `ask`
-    // 都不带，若它也被过滤掉，模型就没有逃生阀，只会在撞墙时 400。
+
     crate::handoff::ensure_declared(&mut spec.tools);
     let effort = config.reasoning_effort.trim();
     if !effort.is_empty() {
@@ -90,12 +81,6 @@ pub fn provider_spec(
     Ok(spec)
 }
 
-/// 把 `EndpointCompat` 投影到 wire 无关的 `ProviderConfig`。
-///
-/// 此前 preset / 用户配置里的 `responses_*` 字段没有任何消费方：本函数曾只用
-/// `ResponsesCompat::default()`，DeepSeek preset 的 `responses_effort_max = "max"`
-/// 等适配配置全部落空。`apply_patch_input_format` 等原生工具位由 gate 侧单独
-/// 消费，不在这张表里。
 fn apply_endpoint_compat(
     mut provider: qaqh_gate::ProviderConfig,
     compat: &qaqh_types::EndpointCompat,
@@ -120,23 +105,6 @@ fn apply_endpoint_compat(
     provider
 }
 
-/// DeepSeek OAuth（`api.deepseek.com` Responses）的**端点事实**。
-///
-/// 依据 api-docs.deepseek.com/guides/responses_api（2026-11-01）：
-/// - `reasoning.effort` 支持 `none/low/high/max`——上限是 `max`，不是 OpenAI 的
-///   `high`；`xhigh` 由端点自行映射为 `high`；
-/// - `include` **不支持**（静默忽略）——思维链以明文 `reasoning` item 返回，
-///   回放走 `echo_reasoning_content`，无需 encrypted_content；
-/// - `web_search` 仅 `deepseek-v4-pro` 支持：flash 静默忽略，v4-pro 按次数计费
-///   （`usage.server_tool_use`）；
-/// - `apply_patch` 不再强制走 `freeform`（保留由 `EndpointCompat::apply_patch_input_format`
-///   决定的默认 `function_json`）：DeepSeek 底层 DSML 对普通 `function` 的
-///   string 参数本来就免 JSON 转义，而强制 `{"type":"custom","name":"apply_patch"}`
-///   会抹掉工具 `description` 与 `dry_run` 字段（连带 `confirm_apply` 预检流程）。
-///
-/// 这些是端点事实而非用户偏好，且 OAuth 凭据被 origin 校验钉死在该端点上
-/// （`provider_job::resolve_provider_credential`），所以在 config.compat 之后
-/// 无条件收口——与 ChatGPT plan 路由的 `siwc_plan` 收口同一设计。
 fn apply_deepseek_responses_facts(provider: &mut qaqh_gate::ProviderConfig, model: &str) {
     let compat = &mut provider.responses_compat;
     compat.effort_max = "max".into();
@@ -144,13 +112,6 @@ fn apply_deepseek_responses_facts(provider: &mut qaqh_gate::ProviderConfig, mode
     compat.web_search &= model.starts_with("deepseek-v4-pro");
 }
 
-/// Tool execution policy for the given permission tier and sandbox role.
-///
-/// `os_sandbox_enabled` is the effective config switch; it is resolved once
-/// here and carried in the snapshot so the tool dispatch path never rebuilds
-/// the spec from a literal. Role (`SandboxMode`), permission tier and the OS
-/// sandbox switch stay independent: disabling the sandbox is not a shortcut
-/// past admission or approvals.
 pub fn tool_policy(
     workspace_root: impl Into<PathBuf>,
     permission_level: u8,
@@ -175,52 +136,45 @@ pub fn tool_policy(
     }
 }
 
-/// Enabled tool definitions for the session's tool manager.
 pub fn tool_defs(manager: &qaqh_workspace::ToolManager) -> Vec<qaqh_types::ToolDef> {
     manager.filtered_defs()
 }
 
-/// Sandbox role for a subagent actor.
 pub fn subagent_sandbox() -> qaqh_workspace::tool_api::SandboxMode {
     qaqh_workspace::tool_api::SandboxMode::Subagent
 }
 
-/// Resolve the workspace root a session executes in.
 pub fn workspace_root(cwd: Option<String>, fallback: &Path) -> PathBuf {
     cwd.map(PathBuf::from)
         .unwrap_or_else(|| fallback.to_path_buf())
 }
 
-/// Inputs that legitimately differ between a root session and a subagent.
 pub struct SpawnInput<'a> {
     pub session_id: &'a str,
-    /// 会话 owner:业务落库、事件广播与工具生命周期句柄的唯一来源。
+
     pub owner: Arc<SessionOwner>,
-    /// Effective config for this session (already merged with subagent overrides).
+
     pub config: &'a qaqh_config::Config,
-    /// Session-level tool mode names. Empty = no session-level restriction.
+
     pub allowed_tools: Vec<String>,
-    /// Global configuration ceiling. `Some(empty)` means no tools.
+
     pub global_allowed_tools: Option<Vec<String>>,
     pub permission_level: u8,
     pub sandbox: qaqh_workspace::tool_api::SandboxMode,
     pub workspace_root: PathBuf,
     pub exec_sessions: Arc<qaqh_process_tools::exec_session::ExecSessionManager>,
-    /// v4.5 P2-1b：todo 工具面宿主——注册期显式注入（无进程级全局槽）。
+
     pub todo_host: Arc<dyn qaqh_workspace::todo::TodoHost>,
-    /// ADR-0033：回合边界 workspace 重解析钩子（registry 注入；`None` = 不解析）。
+
     pub workspace_resolver: Option<crate::session_loop::WorkspaceResolver>,
-    /// v4.9：宿主按会话画像注入的 v2 工具（gitx/subagent/goal/task 面）。
+
     pub extra_v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool>,
-    /// v4.10 P5-3：显式信任目录库（QaqhService 持有；装配期取快照喂
-    /// `ToolPolicySnapshot.trusted_dirs`，持久 scope 批准经它落盘）。
-    /// `None` = 无宿主装配（裸注册表测试）——快照为空集且持久信任写入
-    /// 降级为 no-op（只保留会话内 trust）。
+
     pub trusted_store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>,
 }
 
 impl<'a> SpawnInput<'a> {
-    /// Root session: allowlist and permission tier come from the effective config.
+
     pub fn for_session(
         session_id: &'a str,
         config: &'a qaqh_config::Config,
@@ -251,7 +205,6 @@ impl<'a> SpawnInput<'a> {
     }
 }
 
-/// Resolve the persisted session tool mode into its internal registration keys.
 pub fn session_tool_allowlist(
     tool_mode: &str,
     custom_tools: &[String],
@@ -271,12 +224,6 @@ pub fn session_tool_allowlist(
     Err(format!("unknown session tool mode {tool_mode:?}"))
 }
 
-/// Assemble one session loop: tool manager → provider spec → tool port → loop.
-///
-/// Ordering matters: the tool manager must be initialised before the provider
-/// spec is derived from `filtered_defs()` — otherwise the model is told about a
-/// tool catalog the allowlist never approved. Business persistence, event
-/// broadcast and tool lifecycle reporting all ride the owner.
 pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
     let SpawnInput {
         session_id,
@@ -313,18 +260,14 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         tool_defs(&manager)
     };
     let mut provider = provider_spec(config, defs)?;
-    // `session_title` 是根会话的自命名工具：子代理不进会话列表，声明无意义；
-    // 用户命名（客户端 create 带名 / rename 过）的会话永不声明；auto 标题保留
-    // 修订能力（任务需求变化时模型可重新生成）。
+
     if sandbox == qaqh_workspace::tool_api::SandboxMode::Main {
         let (title, source) = owner.title_state();
         if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
             crate::session_title::ensure_declared(&mut provider.tools);
         }
     }
-    // v4.10 P5-3：持久信任快照进 policy（旧实现装配期恒空集，信任只来自
-    // 运行期 trust_dir；现在持久层 `trusted_folders.snapshot()` 与会话内存
-    // trust 合并成同一 `trusted_dirs` 口径，spec §2 数据流矩阵第 3 行）。
+
     let persisted_trusted_dirs = trusted_store
         .as_ref()
         .map(|store| store.snapshot())
@@ -345,10 +288,9 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         exec_sessions,
     ));
     port.set_trusted_store(trusted_store);
-    // v4.9：权威 Native 注册表装配期注入（首回合冻结面 + executor cutover 源）。
+
     port.install_native_registry(surface.registry);
-    // 会话可视化目录（widget-directive 协议 §2）：fragment 唯一合法落点。
-    // 建目录失败只 warn——widget 通道 best-effort，不得阻塞会话启动。
+
     let widgets_dir = workspace_root
         .join(".qaqh")
         .join("widgets")
@@ -366,8 +308,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         provider,
         workspace_root.clone(),
     );
-    // ADR-0038:hooks 装配(config + 全局/项目目录 + trust store);
-    // 无 hook 声明 = None,运行循环零开销。失败只 warn 不阻会话。
+
     if let Some(hooks) = crate::session_hooks::SessionHooks::spawn(
         session_id,
         owner,
@@ -377,7 +318,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
     ) {
         loop_.set_hooks(Arc::new(hooks));
     }
-    // ADR-0033：回合边界 workspace 重解析（绑定会话下一回合自动落 worktree）。
+
     if let Some(resolver) = workspace_resolver {
         loop_.set_workspace_resolver(resolver);
     }
@@ -390,7 +331,7 @@ mod tests {
 
     #[test]
     fn deepseek_responses_facts_are_pinned_to_the_official_endpoint_contract() {
-        // 生产路径每次 build 都是新 provider：flash 与 v4-pro 各自收口一次。
+
         let flash = qaqh_gate::ProviderConfig::responses(
             "https://api.deepseek.com",
             "",
@@ -401,9 +342,9 @@ mod tests {
         apply_deepseek_responses_facts(&mut flash, "deepseek-flash");
         assert_eq!(flash.responses_compat.effort_max, "max");
         assert!(!flash.responses_compat.send_include);
-        // flash：服务端 web_search 关（不支持）。
+
         assert!(!flash.responses_compat.web_search);
-        // 默认 EndpointCompat 保持 function_json（带 description 与 dry_run），不强制 freeform。
+
         assert!(!flash.responses_compat.apply_patch_freeform);
 
         let pro = qaqh_gate::ProviderConfig::responses(
@@ -460,8 +401,6 @@ mod tests {
         assert!(provider.responses_compat.apply_patch_freeform);
     }
 
-    // v4.12 P6-3：`test_owner()` 建 owner 时在宿主 runtime 上挂泵任务，
-    // 裸 `#[test]` 没有 reactor——本用例升 `#[tokio::test]`。
     #[tokio::test]
     async fn for_session_takes_the_allowlist_only_when_it_is_enabled() {
         let mut config = qaqh_config::Config::default();
@@ -490,7 +429,6 @@ mod tests {
         );
         assert_eq!(restricted.permission_level, 2);
 
-        // Disabled allowlist = 空名单 = 不限制（不是「一个工具都不给」）。
         config.tool_allowlist_enabled = false;
         let open = {
             let owner = test_owner();

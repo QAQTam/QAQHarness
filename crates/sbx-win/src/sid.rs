@@ -1,15 +1,11 @@
-//! SID 构造/解析/生成。二进制布局自建(避免 ntapi 依赖),
-//! 随机性用 SystemPrng(不引入第三方 rand)。
 
 use windows::Win32::Security::Cryptography::ProcessPrng;
 
 pub const SID_REVISION: u8 = 1;
 
-/// SECURITY_NT_AUTHORITY (S-1-5-...) / SECURITY_WORLD_SID_AUTHORITY (S-1-1-0)
 pub const NT_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 5];
 pub const WORLD_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 1];
 
-/// 按二进制 SID 布局拼装:Revision(1) + SubAuthorityCount(1) + IdentifierAuthority(6) + SubAuthorities(4×N, LE)
 pub fn build_sid(authority: &[u8; 6], subauthorities: &[u32]) -> Vec<u8> {
     let mut v = Vec::with_capacity(8 + 4 * subauthorities.len());
     v.push(SID_REVISION);
@@ -21,16 +17,10 @@ pub fn build_sid(authority: &[u8; 6], subauthorities: &[u32]) -> Vec<u8> {
     v
 }
 
-/// Everyone(S-1-1-0):受限令牌的兜底 restricting SID——
-/// DACL 授予 Everyone 的写(如临时目录)对受限检查可见。
 pub fn everyone_sid() -> Vec<u8> {
     build_sid(&WORLD_AUTHORITY, &[0])
 }
 
-/// 生成 capability SID:S-1-5-21-<a>-<b>-<c>-<rid>,各段非零随机。
-/// 随机源用 ProcessPrng(SystemPrng 在部分新系统已不再导出,ProcessPrng 为其继任)。
-/// 按 workspace 持久化属 M1 正式版(spike 阶段每次运行新生成,
-/// DACL 里是否已有同 SID 的 ACE 由 acl::has_ace 幂等兜底)。
 pub fn capability_sid() -> std::result::Result<Vec<u8>, String> {
     let mut buf = [0u8; 20];
     if !unsafe { ProcessPrng(&mut buf) }.as_bool() {
@@ -50,14 +40,13 @@ pub fn capability_sid() -> std::result::Result<Vec<u8>, String> {
     ))
 }
 
-/// "S-1-5-21-a-b-c-r" 字符串解析(供 --cap-sid 复用)。
 pub fn parse_sid(text: &str) -> Result<Vec<u8>, String> {
     let parts: Vec<&str> = text.trim().split('-').collect();
     if parts.len() < 3 || parts[0] != "S" {
         return Err(format!("not a SID string: {text:?}"));
     }
     let revision: u8 = parts[1].parse().map_err(|e| format!("{e}"))?;
-    // IdentifierAuthority 是 48 位大端,字符串形态是十进制单值
+
     let authority_val: u64 = parts[2].parse().map_err(|e| format!("{e}"))?;
     let subs: Vec<u32> = parts[3..]
         .iter()
@@ -73,7 +62,6 @@ pub fn parse_sid(text: &str) -> Result<Vec<u8>, String> {
     Ok(v)
 }
 
-/// "S-1-5-21-a-b-c-r" 展示形态(手工格式化,不走 ConvertSidToStringSidW)。
 pub fn sid_to_string(sid: &[u8]) -> String {
     if sid.len() < 8 || sid[1] as usize * 4 + 8 != sid.len() {
         return "<invalid sid>".to_string();

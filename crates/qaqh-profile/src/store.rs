@@ -1,8 +1,3 @@
-//! providers.toml 持久化存储与安全原子修改。
-//!
-//! 核心安全策略：
-//! 1. `delete_provider` / `delete_model` 前校验引用完整性（default_model_selection），杜绝悬挂引用；
-//! 2. 采用 tmp-write + rename 原子写入，防止断电导致配置损坏。
 
 use crate::model::{ModelDef, ModelSelection, ProfilesDocument, ProviderDef};
 use std::fs;
@@ -35,7 +30,7 @@ pub struct ProfilesStore {
 }
 
 impl ProfilesStore {
-    /// 载入已有配置文件；若文件不存在，则写入标准默认模板
+
     pub fn load_or_create(path: &Path) -> Result<Self, ProfileStoreError> {
         if path.exists() {
             let content = fs::read_to_string(path)?;
@@ -58,7 +53,6 @@ impl ProfilesStore {
         }
     }
 
-    /// 当前完整的配置只读引用
     pub fn document(&self) -> &ProfilesDocument {
         &self.doc
     }
@@ -77,8 +71,6 @@ impl ProfilesStore {
         self.doc.revision = self.doc.revision.saturating_add(1);
     }
 
-    /// 原子批量修订：闭包修改文档并返回是否发生实质变化；
-    /// 仅当 `changed == true` 时递增一次 `revision` 并原子落盘。
     pub fn mutate_if_changed<F>(&mut self, mutate: F) -> Result<bool, ProfileStoreError>
     where
         F: FnOnce(&mut ProfilesDocument) -> bool,
@@ -142,11 +134,6 @@ impl ProfilesStore {
         self.save()
     }
 
-    /// 原子保存至磁盘
-    ///
-    /// v4.5 P2-2a（plan §三.4-3 同步清扫）：定名 `.toml.tmp` + rename 的手写
-    /// 原子写改 `tempfile::NamedTempFile`（同目录唯一临时名 + sync + persist
-    /// 原子替换，失败自动清理）。
     pub fn save(&self) -> Result<(), ProfileStoreError> {
         let serialized = toml::to_string_pretty(&self.doc)?;
         let parent = self
@@ -163,7 +150,6 @@ impl ProfilesStore {
             .map_err(|error| ProfileStoreError::from(error.error))
     }
 
-    /// 新增或更新一个 Provider
     pub fn upsert_provider(
         &mut self,
         id: String,
@@ -184,7 +170,6 @@ impl ProfilesStore {
         Ok(())
     }
 
-    /// 删除一个 Provider（先检查 default_model_selection 是否在引用）
     pub fn delete_provider(&mut self, id: &str) -> Result<(), ProfileStoreError> {
         if self
             .doc
@@ -256,7 +241,6 @@ mod tests {
             "m"
         );
 
-        // 重新从磁盘读取，验证持久化无误
         let reloaded = ProfilesStore::load_or_create(&path).expect("reload");
         assert_eq!(
             reloaded

@@ -1,18 +1,3 @@
-//! SIWC 会话管理：登录流程、账户选择、刷新单飞、登出撤销。
-//!
-//! # 为什么流程跑在**专用 std 线程**上
-//!
-//! 授权是「等浏览器回来」的长事务（10 分钟量级），daemon 的服务面 handler 是同步
-//! 调用（`QaqhService::handle`）。把它挂在请求线程上会让一次登录占住一个 axum worker；
-//! 挂在 tokio 里则要在同步上下文里造 runtime。这里的选择：**起一条 std 线程等回环回调**，
-//! 服务面只做「开工」与「查状态」两个短动作。
-//!
-//! # 两条不可交换的顺序
-//!
-//! 1. **注册先落盘，再换码。** 一次性 code 可能过期，但「注册已成立」是既成事实；
-//!    反过来写就会在换码失败后丢掉下发的 client_id，下次登录又会注册一个新 app。
-//! 2. **刷新先落盘，再使用。** refresh token 是旋转式的：崩溃或取消时若新 token
-//!    只在内存里，唯一的后继凭据就丢了。落盘即检查点（`pending_refresh` 标记）。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,25 +17,21 @@ use crate::protocol::{self, Discovery};
 use crate::store::{CredentialStore, PendingRegistration, ProfileStatus, StoredProfile, TokenSet};
 use qaqh_oauth_core::util::{now_ms, random_transaction_value};
 
-/// discovery / JWKS 的缓存时长（都对**可用性**敏感，不对正确性敏感：
-/// 未知 kid 会强制重取，见 [`SiwcManager::verify_identity`]）。
 const DISCOVERY_TTL_MS: u64 = 10 * 60 * 1000;
 const JWKS_TTL_MS: u64 = 5 * 60 * 1000;
 
-/// 运行配置。生产默认即官方坐标；issuer/api_base 可注入是**为了可测**——
-/// 回环端到端测试需要一个可控的 OIDC 提供方，而不是去改环境变量。
 #[derive(Debug, Clone)]
 pub struct SiwcConfig {
     pub issuer: String,
     pub api_base: String,
     pub resource: String,
     pub scopes: String,
-    /// 回环首选端口；被占用则回退临时端口。
+
     pub callback_port: u16,
     pub http_timeout: Duration,
-    /// `agent_name_hint`：应用真名，仅在首次注册时发送。
+
     pub app_name: String,
-    /// 到期前多久触发刷新。
+
     pub refresh_window_ms: u64,
 }
 
@@ -69,23 +50,18 @@ impl Default for SiwcConfig {
     }
 }
 
-/// 发起一次登录的可选项。
 #[derive(Debug, Clone, Default)]
 pub struct SignInOptions {
-    /// 指定要（重新）登录的已有 profile；缺省 = 活动 profile，或新建。
+
     pub profile_id: Option<String>,
-    /// 显式新建一个独立注册（「添加账户」）。
+
     pub new_profile: bool,
-    /// 展示名（重名会自动加序号）。
+
     pub label: Option<String>,
-    /// 用户主动开启套餐用量时置真（`prompt=consent`）。
+
     pub reconsent: bool,
 }
 
-/// 登录已开工：把 `authorize_url` 交给**宿主**（Tauri）用系统浏览器打开。
-///
-/// 刻意不由本 crate 打开浏览器：daemon 是无 UI 语境，浏览器归属宿主，
-/// 且「让 daemon 去 spawn 进程」会平白引入一类失败面。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInStart {
     pub flow_id: String,
@@ -94,7 +70,6 @@ pub struct SignInStart {
     pub expires_at_ms: u64,
 }
 
-/// 一次登录流程的终态/进行态。
 #[derive(Debug, Clone)]
 pub enum FlowState {
     Pending,
@@ -109,16 +84,15 @@ struct ActiveFlow {
     expires_at_ms: u64,
 }
 
-/// SIWC 会话管理器。**一个进程一个**（daemon 持有；Tauri 宿主经服务面访问）。
 pub struct SiwcManager {
     dir: PathBuf,
     config: SiwcConfig,
     http: Http,
     host_id: String,
     store: CredentialStore,
-    /// 串行化所有 store 写（进程内单写者）。
+
     write_lock: Mutex<()>,
-    /// 刷新单飞：单独一把锁，避免把网络往返压在写锁上。
+
     refresh_lock: Mutex<()>,
     flows: Mutex<Option<ActiveFlow>>,
     discovery: Mutex<Option<(String, Discovery, u64)>>,
@@ -126,7 +100,7 @@ pub struct SiwcManager {
 }
 
 impl SiwcManager {
-    /// 在 `dir` 下建立凭据/ host 目录并载入既有状态。
+
     pub fn new(dir: PathBuf, config: SiwcConfig) -> Result<Self, SiwcError> {
         let host_id = HostIdStore::new(&dir).load_or_create()?;
         let http = Http::new(config.http_timeout);
@@ -162,18 +136,13 @@ impl SiwcManager {
         &self.host_id
     }
 
-    /// UI 的 Manage usage 深链（唯一真源，FE 不得各自硬编码）。
     pub fn usage_url() -> &'static str {
         protocol::USAGE_URL
     }
 
-    // ── 读面 ────────────────────────────────────────────────────────────────
-
-    /// 会话状态投影。**结构上不含 token 字段。**
     pub fn status(&self) -> Value {
         let file = self.store.load();
-        // 「connecting」只属于**进行中**的流程：终态流程会一直保留到下一次开工，
-        // 若只判「有流程在」就会把已连接的状态永远显示成「连接中」。
+
         let connecting = self
             .flows
             .lock()
@@ -206,9 +175,7 @@ impl SiwcManager {
             "sharing": active.map(|p| p.sharing()).unwrap_or(false),
             "profiles": file.profiles.len(),
             "usageUrl": Self::usage_url(),
-            // 官方 API 端点：套餐直连只允许它（请求期由 runtime 的 `provider_for`
-            // 强制）。下发出来是为了让前端**不必**硬编码这个 URL——设置页在打开
-            // OAuth 模式时要把它填进 endpoint，写死在 UI 里就是第二个真相源。
+
             "apiBase": crate::API_BASE,
         });
         if let (Some(map), Some(profile)) = (value.as_object_mut(), active) {
@@ -234,7 +201,6 @@ impl SiwcManager {
         value
     }
 
-    /// profile 列表（展示信息 + `sharing` 位，无 token）。
     pub fn profiles(&self) -> Value {
         let file = self.store.load();
         json!({
@@ -250,7 +216,6 @@ impl SiwcManager {
         })
     }
 
-    /// 一次登录流程的状态（供 FE 轮询）。
     pub fn sign_in_status(&self, flow_id: &str) -> Result<Value, SiwcError> {
         let guard = self.lock_flows()?;
         let Some(flow) = guard.as_ref() else {
@@ -295,10 +260,6 @@ impl SiwcManager {
             .map_err(|_| SiwcError::new(SiwcCode::ConnectionBusy, "登录流程锁中毒"))
     }
 
-    // ── 写面：登录 ──────────────────────────────────────────────────────────
-
-    /// 开工一次登录：绑定回环端口、生成 state/nonce/PKCE、起流程线程、
-    /// 返回需要由宿主用系统浏览器打开的授权 URL。
     pub fn begin_sign_in(
         self: &Arc<Self>,
         options: SignInOptions,
@@ -327,14 +288,14 @@ impl SiwcManager {
                     "已有一次登录在进行中：请先完成或取消它",
                 ));
             }
-            // 终态流程/过期流程在新一次开工时被顶掉。
+
             *guard = None;
         }
 
         let prepared = self.prepare_sign_in(&options)?;
         let listener = CallbackListener::bind(self.config.callback_port)?;
         let redirect_uri = listener.redirect_uri().to_owned();
-        // 端口是诊断信息（回环端口可变，出错时用户/支持需要知道实际用了哪个）。
+
         log::info!("[siwc] 登录回环监听就绪：{}", listener.port());
 
         let state_value = random_transaction_value();
@@ -355,7 +316,7 @@ impl SiwcManager {
                 nonce: &nonce,
                 code_challenge: &challenge,
                 host_id: &self.host_id,
-                // 回访不得再带 agent_name_hint（文档：它是注册期元数据）。
+
                 agent_name_hint: prepared
                     .saved_client_id
                     .is_none()
@@ -426,7 +387,6 @@ impl SiwcManager {
         })
     }
 
-    /// 取消进行中的登录（幂等）。
     pub fn cancel_sign_in(&self, flow_id: &str) -> Result<(), SiwcError> {
         let guard = self.lock_flows()?;
         match guard.as_ref() {
@@ -442,12 +402,11 @@ impl SiwcManager {
         }
     }
 
-    /// 切换活动 profile。
     pub fn select_profile(&self, profile_id: &str) -> Result<Value, SiwcError> {
         let _guard = self.lock_writes()?;
         let mut file = self.store.load();
         if file.profile(profile_id).is_none() {
-            // 尚在注册中的条目也给一条明确指引，而不是「不存在」。
+
             if file.pending(profile_id).is_some() {
                 return Err(SiwcError::new(
                     SiwcCode::ProfileNotFound,
@@ -464,10 +423,6 @@ impl SiwcManager {
         Ok(self.status())
     }
 
-    /// 登出：**先撤销远端会话，再清本地凭据**；保留注册与 host id。
-    ///
-    /// 网络失败（可重试档）不算登出失败：本地清干净，但如实回报
-    /// `revoked: false`，让 UI 提示用户可去 ChatGPT 设置里断开。
     pub fn sign_out(&self, profile_id: Option<&str>) -> Result<Value, SiwcError> {
         let target = {
             let file = self.store.load();
@@ -504,12 +459,6 @@ impl SiwcManager {
         }))
     }
 
-    // ── 推理面：取 access token（含刷新单飞）─────────────────────────────────
-
-    /// 取当前（或指定）profile 的 access token，必要时先刷新。
-    ///
-    /// 调用方（runtime）每次 turn 取一次即可：本方法不在 daemon 里缓存 token，
-    /// 只缓存**刷新**这一动作的并发（[`Self::refresh_lock`]）。
     pub fn access_token(&self, profile_id: Option<&str>) -> Result<String, SiwcError> {
         let file = self.store.load();
         let profile = match profile_id {
@@ -553,21 +502,18 @@ impl SiwcManager {
         self.refresh_access_token(&profile.id, set, false)
     }
 
-    /// 刷新（单飞）。`forced=false` 时不刷新仍在窗口内的缓存 token；
-    /// `forced=true`（401 恢复）跳过该捷径。返回 access token。
     fn refresh_access_token(
         &self,
         profile_id: &str,
         observed: TokenSet,
         forced: bool,
     ) -> Result<String, SiwcError> {
-        // 单飞：同一 profile 的并发刷新会互相作废（旋转式 token）。
+
         let _guard = self
             .refresh_lock
             .lock()
             .map_err(|_| SiwcError::new(SiwcCode::ConnectionBusy, "刷新锁中毒"))?;
 
-        // 拿到锁后重读：另一个线程可能已经刷完。
         let profile = {
             let file = self.store.load();
             file.profile(profile_id).cloned().ok_or_else(|| {
@@ -599,7 +545,6 @@ impl SiwcManager {
                 )
             })?;
 
-        // 文档：早于 earliest_refresh_at 的刷新会被拒 → 先给可重试档，别空转。
         if let Some(earliest) = current.earliest_refresh_at_ms
             && earliest > now_ms()
         {
@@ -634,26 +579,22 @@ impl SiwcManager {
         };
         let refreshed = TokenSet {
             access_token: Some(access_token.clone()),
-            // 旋转：新 refresh token 必须接手旧的（缺省则保留旧值）。
+
             refresh_token: tokens.refresh_token.clone().or(Some(refresh_token)),
             id_token: tokens.id_token.clone().or(current.id_token.clone()),
             expires_at_ms: Some(now_ms() + tokens.expires_in_secs.unwrap_or(3600) * 1000),
             earliest_refresh_at_ms: tokens.earliest_refresh_at_ms,
         };
-        // **先落盘再使用**：这就是旋转式 refresh token 的检查点。
+
         self.write_tokens(profile_id, &refreshed, true)?;
         Ok(access_token)
     }
 
-    /// 拉取模型目录（供模型选择器；切账户后必须重取）。
     pub fn list_models(&self, profile_id: Option<&str>) -> Result<Vec<ModelInfo>, SiwcError> {
         let token = self.access_token(profile_id)?;
         models::list_models(&self.http, &self.config.api_base, &token)
     }
 
-    // ── 内部：登录流程 ──────────────────────────────────────────────────────
-
-    /// 解析本次登录的目标：已有 profile（复用其 client_id / hints）或新建注册。
     fn prepare_sign_in(&self, options: &SignInOptions) -> Result<PreparedSignIn, SiwcError> {
         let file = self.store.load();
         let label = file.next_label(options.label.as_deref());
@@ -707,8 +648,7 @@ impl SiwcManager {
         ))
     }
 
-    /// 流程线程主体：等回调 → 落注册 → 换码 → 验身份 → 落凭据。
-    #[allow(clippy::too_many_arguments)] // 流程上下文一次性传递，收成结构体只会换个地方堆。
+    #[allow(clippy::too_many_arguments)]
     fn run_sign_in(
         self: &Arc<Self>,
         profile_id: &str,
@@ -729,7 +669,7 @@ impl SiwcManager {
         if cancel.load(Ordering::Relaxed) {
             return Err(SiwcError::new(SiwcCode::SignInCancelled, "登录已取消"));
         }
-        // 顺序不可反：注册先落盘（code 会过期，注册不会）。
+
         self.persist_registration(profile_id, label, &callback.client_id)?;
 
         let discovery = self.discovery()?;
@@ -752,7 +692,6 @@ impl SiwcManager {
         Ok(profile_id.to_owned())
     }
 
-    /// 新注册回调下发 client_id 后**立即**落盘（pending），避免换码失败后重注册。
     fn persist_registration(
         &self,
         profile_id: &str,
@@ -790,7 +729,6 @@ impl SiwcManager {
         }
     }
 
-    /// 落最终凭据与身份。
     fn finish_registration(
         &self,
         profile_id: &str,
@@ -804,8 +742,7 @@ impl SiwcManager {
         if let Some(existing) = file.profile(profile_id)
             && existing.subject != identity.subject
         {
-            // 回访必须回到同一个账户：文档明确不得组合「一个注册的 client_id」
-            // 与「另一个注册的 token」。
+
             return Err(SiwcError::new(
                 SiwcCode::AccountMismatch,
                 "本次登录返回了另一个 ChatGPT 账户：请选择原账户或新建一个账户",
@@ -885,7 +822,6 @@ impl SiwcManager {
         self.store.save(&file)
     }
 
-    /// 判定凭据不可用 → 清 token、保留注册。
     fn clear_credentials(&self, profile_id: &str, status: ProfileStatus) -> Result<(), SiwcError> {
         let _guard = self.lock_writes()?;
         let mut file = self.store.load();
@@ -896,7 +832,6 @@ impl SiwcManager {
         self.store.save(&file)
     }
 
-    /// 撤销远端可再生会话（登出路径）。返回 `Ok(true)` = 已确认撤销。
     fn revoke_if_possible(&self, profile_id: &str) -> Option<bool> {
         let file = self.store.load();
         let profile = file.profile(profile_id)?;
@@ -924,14 +859,12 @@ impl SiwcManager {
         ) {
             Ok(()) => Some(true),
             Err(e) => {
-                // 文档：未确认撤销也要清本地，但要如实告知（用户可在 ChatGPT 设置里断开）。
+
                 log::warn!("[siwc] 远端撤销未确认：{e}");
                 Some(false)
             }
         }
     }
-
-    // ── 内部：discovery / JWKS / 身份 ────────────────────────────────────────
 
     fn discovery(&self) -> Result<Discovery, SiwcError> {
         if let Ok(cache) = self.discovery.lock()
@@ -959,7 +892,7 @@ impl SiwcManager {
         }
         let response = self.http.get(jwks_uri, None)?;
         if !response.is_success() {
-            // 密钥服务不可用 = **可用性**故障，不是身份无效。
+
             return Err(SiwcError::new(
                 SiwcCode::IdentityVerificationUnavailable,
                 format!("JWKS HTTP {}", response.status),
@@ -973,7 +906,6 @@ impl SiwcManager {
         Ok(keys)
     }
 
-    /// 验 ID token。`returning` 表示回访（此时 `client_id` 是已存注册）。
     fn verify_identity(
         &self,
         id_token: Option<&str>,
@@ -991,7 +923,7 @@ impl SiwcManager {
         let parts = crate::identity::split_id_token(token)?;
         let keys = self.fetch_jwks(&discovery.jwks_uri, false)?;
         if crate::identity::verify_signature(&parts, &keys).is_err() {
-            // 未知 kid 常见于密钥轮换：强制重取一次再判，且**不**据此清凭据。
+
             let fresh = self.fetch_jwks(&discovery.jwks_uri, true)?;
             crate::identity::verify_signature(&parts, &fresh)?;
         }

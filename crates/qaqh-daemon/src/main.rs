@@ -2,7 +2,7 @@
 
 mod server;
 mod v3_bridge;
-// v4.6 P3-4：RingingV3 服务端（物理隔离目录，ADR-0042 铁律 3）。
+
 mod v3_server;
 mod zed_integration;
 
@@ -11,17 +11,9 @@ use qaqh_client::v3::{ClientError, V3Client};
 use qaqh_ringing_v3::{
     ControlRequest, ControlResponse, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
 };
-// SplitFileLogger 的 `writeln!(file, ...)`(MutexGuard<File>)需要 Write trait。
+
 use std::io::Write as _;
 
-/// 诊断日志 sink：daemon 此前无任何 logger 初始化，agent loop（前 msgloop crate，现
-/// runtime/agent）的 [COMPACT]/[TURN] 等 log::error/warn 全部丢弃，压缩失败等原因无从追查。
-/// 追加写入 `<数据目录>/qaqh-daemon.log`（Windows: `%USERPROFILE%\.qaqh`）。
-///
-/// gate 诊断拆分：`qaqh_gate::*` 目标（wire 级参数/身份埋点）与 daemon.log 里
-/// file_cache 之类的高频日志彻底分流到 `<数据目录>/qaqh-gate.log`——主日志
-/// 被 CACHE invalidated 刷屏后，wire 排查只能靠翻页。路由键是 log target 前缀，
-/// 格式与主日志一致；gate 文件打开失败时全部回退主日志（诊断可丢，日志不能丢）。
 fn init_file_logging() {
     struct SplitFileLogger {
         daemon: std::sync::Mutex<std::fs::File>,
@@ -57,8 +49,7 @@ fn init_file_logging() {
         }
         fn flush(&self) {}
     }
-    // 与 platform::data_dir() 同根：多实例（QAQH_DATA_DIR）时日志必须落在
-    // 各自数据根，否则两个 daemon 混写同一文件（冒烟测试实证）。
+
     let open = |name: &str| {
         std::fs::OpenOptions::new()
             .create(true)
@@ -78,7 +69,7 @@ fn init_file_logging() {
 }
 
 fn main() {
-    // helper 子命令（stdin 协议与 PTY 模式共用 helper_main 的 argv 分发）。
+
     if matches!(
         std::env::args().nth(1).as_deref(),
         Some(qaqh_sandbox::HELPER_SUBCOMMAND) | Some(qaqh_sandbox::HELPER_PTY_SUBCOMMAND)
@@ -91,12 +82,11 @@ fn main() {
         Some("status") => status(),
         Some("stop") => stop(),
         Some("acp") => {
-            // Zed 等 ACP 宿主拉起的 stdio 桥:stdout 是 JSON-RPC 协议通道,
-            // 诊断一律走 stderr/文件日志,不得污染 stdout。
+
             let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
             let result = runtime.block_on(async {
                 let result = qaqh_acp::run_stdio().await;
-                // P1-1 后与 server/run 分支同形：在宿主 runtime 内 await。
+
                 qaqh_mcp::shutdown_global().await;
                 result
             });
@@ -106,17 +96,14 @@ fn main() {
             }
         }
         Some("run") | Some("--acp") | None => {
-            // Preserve the complete interactive PATH for workers; OS/toolchain
-            // probing runs once here at daemon startup (populates prompt.rs
-            // OS_INFO/TOOLS_INFO for {{OS}}/{{TOOLS}} in the system prompt).
+
             qaqh_runtime::cache_system_path();
             qaqh_runtime::detect_shell();
             qaqh_runtime::detect_os_info();
             let capabilities = qaqh_sandbox::configure_from_current_exe();
             log::info!("sandbox capabilities: {capabilities:?}");
             if args.iter().any(|arg| arg == "--acp") {
-                // 本地一次性接线:把 agent_servers 条目写进 Zed 设置(若 Zed
-                // 在装)。失败只报告,daemon 照常启动。
+
                 match std::env::current_exe() {
                     Ok(exe) => match zed_integration::install(&exe) {
                         Ok(report) => {
@@ -134,8 +121,7 @@ fn main() {
             let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
             let result = runtime.block_on(async {
                 let result = server::run().await;
-                // MCP 优雅收尾（同上）：显式 shutdown_all 防子进程孤儿，
-                // 且必须在宿主 runtime 仍被驱动时 await（P1-1）。
+
                 qaqh_mcp::shutdown_global().await;
                 result
             });
@@ -156,8 +142,6 @@ fn main() {
     }
 }
 
-/// CLI 一次性 V3 连接口径:本地 IPC(`daemon.endpoint`),不拉起 daemon。
-/// V2 HTTP 控制面(daemon.json 与 control 面路由)随 v4.8 物理退役。
 fn status() {
     let outcome = tokio::runtime::Runtime::new()
         .map_err(|error| error.to_string())
@@ -207,8 +191,7 @@ fn stop() {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-                // daemon 回完 StopAck 即进入停机流程,连接可能抢先关闭:
-                // Transport 级失败在 stop 语义里等价于"请求已送达"。
+
                 match client
                     .call(ControlRequest::System(SystemRequest::Stop {
                         graceful: true,
@@ -239,12 +222,6 @@ fn stop() {
         Err(error) => eprintln!("{error}"),
     }
 }
-
-// ───────────────────────── todo CLI(V3 单栈:查询走 Session 域) ─────────────────────────
-//
-// 路线:`connect_local` → `SessionRequest::List`(缺省 seed 时仅一个活跃会话
-// 自动取用)→ `GetTodos` 快照。`todo set` 已随 RingingV2 命令面退役——todo
-// 写入统一走会话内 TodoWrite 工具(进程内互斥/推送链路不受 CLI 直写破坏)。
 
 fn todo_cli(args: &[String]) -> i32 {
     let Some(action) = args.first().map(String::as_str) else {
@@ -379,7 +356,6 @@ fn print_todos(snapshot: &qaqh_ringing_v3::TodoListSnapshot) {
     );
 }
 
-
 fn cli_instance_id() -> String {
     format!(
         "cli-{}-{}",
@@ -391,24 +367,11 @@ fn cli_instance_id() -> String {
     )
 }
 
-// ───────────────────────── mcp CLI（PR-M3-2 路线 B：显式导入） ─────────────────────────
-//
-// 路线：扫描外部 MCP 配置（Codex `~/.codex/config.toml` / Claude Code 用户级
-// `~/.claude.json` / opencode `~/.config/opencode/opencode.json` /
-// 项目级 `.mcp.json`）→ 默认 dry-run 列出候选 → `--exec`
-// 写入 QAQH config.toml [mcp.servers] + secrets.toml [secrets.mcp]
-// （env 占位符化，D4 信任边界不扩）。项目级源是仓库内他人提交的文件——
-// 每个 server 必须逐个确认（供应链面，设计见 mcp_import.rs 头注）。
-//
-// 用法：
-//   qaqh-daemon mcp import --from codex|claude|opencode|claude-project|generic [--root DIR] [--exec]
-
 fn mcp_cli(args: &[String]) -> i32 {
     use qaqh_config::mcp_import::{ExternalServer, ExternalSource};
     use qaqh_types::ConfigStore;
     use std::path::Path;
 
-    // args[0] = 子命令（import）；未来可扩 list/remove 等。
     let args = match args.first().map(String::as_str) {
         Some("import") => &args[1..],
         Some(other) => {
@@ -482,7 +445,6 @@ fn mcp_cli(args: &[String]) -> i32 {
         return 2;
     }
 
-    // 扫描候选。
     let servers: Vec<ExternalServer> = match source {
         ExternalSource::Codex => {
             let paths = qaqh_config::mcp_import::default_user_paths();
@@ -501,8 +463,7 @@ fn mcp_cli(args: &[String]) -> i32 {
             qaqh_config::mcp_import::scan_claude(&path, ExternalSource::ClaudeProject)
         }
         ExternalSource::Generic => {
-            // ADR-0025：任意 IDE 的 JSON 配置（mcpServers/mcp/context_servers/
-            // servers 四键自动识别），走 B 路线显式导入 + 逐 server 审批。
+
             let path = Path::new(root.as_deref().unwrap_or("."));
             qaqh_config::mcp_import::scan_generic_json(path, ExternalSource::Generic)
         }
@@ -516,7 +477,6 @@ fn mcp_cli(args: &[String]) -> i32 {
         return 0;
     }
 
-    // 候选展示 + 审批面。
     println!(
         "found {} MCP server(s) from {}:",
         servers.len(),
@@ -539,10 +499,9 @@ fn mcp_cli(args: &[String]) -> i32 {
         return 0;
     }
 
-    // --exec：审批回调 + 写入。
     let confirm = |server: &ExternalServer| -> bool {
         if source != ExternalSource::ClaudeProject && source != ExternalSource::Generic {
-            return true; // 用户级源：文件本就属于当前用户，不重复确认。
+            return true;
         }
         print!(
             "import {} from external config ({}) (may contain third-party commands)? [y/N] ",
@@ -599,22 +558,6 @@ fn mcp_cli(args: &[String]) -> i32 {
     0
 }
 
-// ───────────────────────── marketplace CLI（ADR-0022） ─────────────────────────
-//
-// 市场注册/安装的用户面。正典清单 = `.agents/plugins/marketplace.json`（中立
-// 命名空间，Codex 原生读、occ 配套补丁读）；安装投影面见 qaqh-marketplace
-// installer 模块注。
-//
-// 用法：
-//   qaqh-daemon marketplace add --name <n> (--url <git-url> | --local <dir>)
-//   qaqh-daemon marketplace list
-//   qaqh-daemon marketplace remove --name <n>
-//   qaqh-daemon marketplace update --name <n>
-//   qaqh-daemon marketplace install --marketplace <m> --plugin <p>
-//       --target qaqh|codex|claude [--exec]
-//   qaqh-daemon marketplace installed [--target qaqh|codex|claude]
-//   qaqh-daemon marketplace uninstall --plugin <p> --target qaqh|codex|claude [--exec]
-
 fn marketplace_cli(args: &[String]) -> i32 {
     use qaqh_marketplace::installer::{self, HostTarget};
     use qaqh_marketplace::manifest;
@@ -627,7 +570,6 @@ fn marketplace_cli(args: &[String]) -> i32 {
             .filter(|path| !path.as_os_str().is_empty())
     }
 
-    /// `--flag value` 提取。
     fn flag(args: &[String], name: &str) -> Option<String> {
         args.iter()
             .position(|a| a == name)
@@ -798,8 +740,6 @@ fn marketplace_cli(args: &[String]) -> i32 {
                 return 0;
             }
 
-            // --exec。市场内容 = 第三方供应链面：MCP server 逐个确认；
-            // skill 拷贝随 --exec 直接执行（计划已在上一步 dry-run 呈现）。
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
                 use qaqh_types::ConfigStore;
@@ -840,7 +780,7 @@ fn marketplace_cli(args: &[String]) -> i32 {
                 }
                 report
             } else {
-                // codex/claude 目标无 MCP 导入（plan 阶段已拒），config 参数不触达。
+
                 let mut unused = qaqh_config::config::McpConfig::default();
                 match installer::execute(&plan, &|_| true, &mut unused, &secrets, &home) {
                     Ok(report) => report,

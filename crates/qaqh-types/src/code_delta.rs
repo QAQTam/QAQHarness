@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Timestamped code-change record used by tool execution and audit logging.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodeDeltaRecord {
     pub timestamp: u64,

@@ -1,22 +1,3 @@
-//! Session / Command / ToolCatalog 三域门面（同一份"会话运行时"状态）。
-//!
-//! ## 骨架期的回合语义（写清楚，免得被当成假数据）
-//!
-//! `SendPrompt` 会跑一个**真实的回合骨架**：用户块 → `TurnStarted` →
-//! 工具调用视图（`ToolCallUpdated` ×2）→ 执行会话视图 + 输出增量 → 答案块
-//! （`BlockFinal`）→ `TurnFinished`。它不接模型、不接工具执行器，但**事件形状、
-//! 定序、游标、外置规则全是最终形状**，所以前端与守卫拿到的字节流不是玩具。
-//!
-//! 输出内容就是输入文本本身（"echo"）：这不是偷懒，而是让守卫能**精确对账**
-//! （发布字节数 == 收到字节数），任何合帧/分片丢字节都会立刻被抓出来。
-//! `v4.7` 把这一段换成真 AgentLoop 时，替换点只有 `run_skeleton_turn` 一个函数。
-//!
-//! ## 大输出一律外置
-//!
-//! 超过 [`ServerConfig::inline_budget_bytes`] 的输出**不内联**：正文进内容寻址
-//! blob 库，客户端在 `BlobTransfer` 流上按分片收，`ExecOutputDelta` 只发一个
-//! `spilled: true` 的短预览。这条规则是 `ADR-0035`/铁律 6 的"大输出外置"在
-//! V3 上的落点。
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -41,18 +22,16 @@ use super::super::state::ServerState;
 use super::super::util::now_ms;
 use super::{BlobPush, CallContext};
 
-/// Session 门面骨架实现。
 pub(crate) struct SkeletonSession {
     state: Arc<ServerState>,
 }
 
 impl SkeletonSession {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 取会话并做**作用域检查**（越权一律当场拒绝，不泄漏会话是否存在之外的信息）。
     fn session_for(
         &self,
         context: &CallContext,
@@ -70,7 +49,6 @@ impl SkeletonSession {
         Ok(session)
     }
 
-    /// 处理一条 Session 请求。
     pub(crate) async fn handle_session(
         &self,
         context: &CallContext,
@@ -152,7 +130,7 @@ impl SkeletonSession {
             }
             SessionRequest::Delete { session_id } => {
                 let session = self.session_for(context, &session_id)?;
-                // 先广播再摘表：订阅者要能收到"它没了"，而不是静默消失。
+
                 session.emit(SessionEvent::SessionRemoved {
                     session_id: session_id.clone(),
                 });
@@ -179,7 +157,6 @@ impl SkeletonSession {
         }
     }
 
-    /// 处理一条 Command 请求。
     pub(crate) async fn handle_command(
         &self,
         context: &CallContext,
@@ -257,7 +234,6 @@ impl SkeletonSession {
         }
     }
 
-    /// 处理一条 Workspace 请求（骨架期：Owner 权限先验，真实现随 `v4.7 P3-5d` 接盘）。
     pub(crate) async fn handle_workspace(
         &self,
         context: &CallContext,
@@ -276,7 +252,6 @@ impl SkeletonSession {
         ))
     }
 
-    /// 处理一条 ToolCatalog 请求。
     pub(crate) async fn handle_catalog(
         &self,
         context: &CallContext,
@@ -292,7 +267,6 @@ impl SkeletonSession {
         }
     }
 
-    /// 骨架回合（`v4.7` 的唯一替换点）。
     async fn run_skeleton_turn(
         &self,
         context: &CallContext,
@@ -301,12 +275,11 @@ impl SkeletonSession {
         text: String,
         attachments: Vec<ContentRef>,
     ) -> Result<CommandResponse, RpcError> {
-        // 原子检查空闲并切换为 Running，防止并发投递竞争（全会话驱动权已由 ADR-0048 永久废除）。
+
         session.try_begin_turn()?;
         let session_id = session.id.clone();
         let attachment_count = attachments.len();
 
-        // ② 用户块 + 回合开始。
         session.append_block(
             BlockKind::User,
             ContentRef::Inline { text: text.clone() },
@@ -326,7 +299,6 @@ impl SkeletonSession {
             started_at_ms: now_ms(),
         });
 
-        // ③ 工具调用视图（`Running` → `Succeeded`），跨页归属靠 `tool_call_id`。
         let exec_ordinal = session.metrics.exec_sessions.fetch_add(1, Ordering::SeqCst) + 1;
         let exec_id = skeleton_exec_id(exec_ordinal);
         let tool_call_id =
@@ -347,7 +319,7 @@ impl SkeletonSession {
             exec_session_id: Some(exec_id.clone()),
             interaction_id: None,
             effects: Vec::new(),
-            // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+
             view: None,
             failure: None,
         };
@@ -358,14 +330,13 @@ impl SkeletonSession {
         });
         session.begin_tool_call();
 
-        // ④ 执行会话视图 + 输出增量（大输出外置）。
         let output = text.as_bytes().to_vec();
         let inline_budget = self.state.config.inline_budget_bytes;
         let spilled = output.len() > inline_budget;
         let content_ref = if spilled {
             let hash = self.state.blobs.put(output.clone());
             let len = output.len() as u64;
-            // 入队推送：连接层会核验权限后开一条 BlobTransfer 流。
+
             let _ = context.blob_pushes.send(BlobPush {
                 session_id: session_id.clone(),
                 hash,
@@ -434,7 +405,6 @@ impl SkeletonSession {
             }
         }
 
-        // ⑤ 工具调用收口 + 工具结果块。
         session.end_tool_call();
         let finished_view = ToolCallView {
             tool_call_id: tool_call_id.clone(),
@@ -452,7 +422,7 @@ impl SkeletonSession {
             exec_session_id: Some(exec_id),
             interaction_id: None,
             effects: Vec::new(),
-            // P5-0 仅冻结形状：view/failure 结构化投影由 P5-1/P5-4 接通。
+
             view: None,
             failure: None,
         };
@@ -467,7 +437,6 @@ impl SkeletonSession {
             Some(tool_call_id),
         );
 
-        // ⑥ 答案块（全文以引用给出）+ 终态。
         let answer_block = session.append_block(BlockKind::Answer, content_ref.clone(), None);
         let block_id = skeleton_block_id(answer_block.ord);
         session.emit(SessionEvent::BlockFinal {
@@ -492,7 +461,6 @@ impl SkeletonSession {
     }
 }
 
-/// 取不超过 `max_bytes` 的前缀（**不切碎 UTF-8 码点**）。
 fn preview_of(text: &str, max_bytes: usize) -> &str {
     let mut end = text.len().min(max_bytes);
     while end > 0 && !text.is_char_boundary(end) {
@@ -501,7 +469,6 @@ fn preview_of(text: &str, max_bytes: usize) -> &str {
     text.split_at(end).0
 }
 
-/// 按字节预算切块（同样不切碎码点；单码点超过预算时优先保证不切碎）。
 fn chunk_text(text: &str, chunk_bytes: usize) -> Vec<&str> {
     let budget = chunk_bytes.max(1);
     let mut chunks = Vec::new();
@@ -512,7 +479,7 @@ fn chunk_text(text: &str, chunk_bytes: usize) -> Vec<&str> {
             end -= 1;
         }
         if end == 0 {
-            // 单码点就超过预算：整码点切出去，绝不切碎它（切碎会造出非法 UTF-8）。
+
             end = rest
                 .chars()
                 .next()
@@ -526,7 +493,6 @@ fn chunk_text(text: &str, chunk_bytes: usize) -> Vec<&str> {
     chunks
 }
 
-/// 骨架期工具目录（**不带 schema**；真投影在 `v4.7` 接 `project_tool_catalog`）。
 fn skeleton_catalog(mode: ToolMode) -> ToolCatalog {
     let entry = |name: &str,
                  group: ToolGroup,
@@ -617,7 +583,6 @@ fn skeleton_catalog(mode: ToolMode) -> ToolCatalog {
     ToolCatalog::new(mode, entries)
 }
 
-/// 权限审批视图（骨架期只发审批：`Ask` 需要真模型回合）。
 #[cfg(test)]
 pub(crate) fn permission_interaction(
     interaction_id: qaqh_core_vocab::InteractionId,
@@ -690,7 +655,6 @@ mod smoke {
             .expect("翻页必须可用");
         assert!(matches!(page, SessionResponse::Page(_)));
 
-        // 代际失配必须 StaleCursor（绝不"尽量拼一下"）。
         let stale = rig
             .backend
             .session
@@ -713,10 +677,10 @@ mod smoke {
             .handle_catalog(&context, ToolCatalogRequest::Get { session_id })
             .await
             .expect("目录必须可用");
-        // `ToolCatalogResponse` 只有一个变体：不需要兜底臂，编译器帮忙盯着。
+
         let ToolCatalogResponse::Catalog(catalog) = catalog;
         assert_eq!(catalog.mode, ToolMode::Standard);
-        // 按名字升序，且一个 schema 都没带（目录是选择面，不是声明面）。
+
         assert!(catalog.entry("exec_command").is_some());
         assert!(catalog.len() >= 3);
         let names: Vec<&str> = catalog.entries.iter().map(|e| e.name.as_str()).collect();

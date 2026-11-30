@@ -1,18 +1,7 @@
-//! Windows sbx 后端的适配面(方向恒为 "qaqh 适配 sbx",win-sandbox-rs 宪法第 2 条)。
-//!
-//! - [`map_policy`]:[`SandboxSpec`] → `sbx_win::policy::SbxPolicy` 纯映射
-//!   (SbxPolicy 的 JSON 是冻结契约;本模块只搬字段,不做文件系统副作用)。
-//! - [`resolve_windows_backend`]:显式请求的 Windows 后端可行性校验
-//!   (redirect 需要 workspace + ProjFS 可选功能)。
-//!
-//! 已知如实丢弃/降级(均记录在 capability detail 与结构化日志):
-//! - `max_open_files`:Job 对象无对应限额,丢弃;
-//! - TokenPlane 的 `network: Deny` 零强制(token 后端只滤写,读/网透传)。
 
 use qaqh_types::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
 use sbx_win::policy::{IsolationKind, NetworkPolicy as SbxNetworkPolicy, SbxPolicy};
 
-/// 转正开关（CLEAN-3/T10）：`QAQH_SBX_REDIRECT=0` 退出 Auto→Redirect 晋升。
 pub fn redirect_promoted() -> bool {
     !matches!(
         std::env::var("QAQH_SBX_REDIRECT").as_deref(),
@@ -20,8 +9,6 @@ pub fn redirect_promoted() -> bool {
     )
 }
 
-/// 纯映射:SandboxSpec → SbxPolicy。隔离后端恒 Token(AC 后端留实验档,
-/// 不接生产;调研报告 §3)。
 pub fn map_policy(spec: &SandboxSpec) -> SbxPolicy {
     let resolved_redirect = matches!(
         resolve_windows_backend(spec),
@@ -54,13 +41,6 @@ pub fn map_policy(spec: &SandboxSpec) -> SbxPolicy {
     }
 }
 
-/// 显式与自动 Windows 后端的可行性解析。`Ok(None)` = 沙箱禁用或非 Windows 后端请求;
-/// `Err` = 显式请求但环境不满足(fail closed)。
-///
-/// 转正（CLEAN-3/T10 + ADR-0040）：`Auto` 在 Windows 上不再 fail-open——工作区 +
-/// ProjFS 可用时优先选 `WindowsRedirect`（最强写隔离，turn 结束同步 merge），
-/// 否则自动回落 `WindowsToken`（受限令牌 + DACL 写隔离）。
-/// `QAQH_SBX_REDIRECT=0` 可整体退出 Redirect 晋升、固定使用 `WindowsToken`。
 pub fn resolve_windows_backend(spec: &SandboxSpec) -> Result<Option<SandboxBackend>, String> {
     if !spec.enabled {
         return Ok(None);
@@ -101,9 +81,6 @@ pub fn resolve_windows_backend(spec: &SandboxSpec) -> Result<Option<SandboxBacke
     }
 }
 
-/// 映射 + 序列化为 SbxPolicy JSON(冻结契约形态)。Windows 旁路的取用面;
-/// 恒返回 `Some`(模块本身 cfg(windows)),Option 形态是为调用方的
-/// 平台无关代码好写。
 pub fn policy_json_for_exec(spec: &SandboxSpec) -> Option<String> {
     let policy = map_policy(spec);
     serde_json::to_string(&policy)
@@ -157,9 +134,6 @@ mod tests {
         );
     }
 
-    /// 转正（CLEAN-3/T10 + ADR-0040）：Auto + workspace + ProjFS 可用 → 晋升
-    /// WindowsRedirect；ProjFS 不可用回落 WindowsToken。
-    /// 断言按宿主 ProjFS 实况分支，两台机器上都诚实。
     #[test]
     fn auto_promotes_to_redirect_when_projfs_available() {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -173,19 +147,18 @@ mod tests {
         }
     }
 
-    /// 退出开关：`QAQH_SBX_REDIRECT=0` 时 Auto 不晋升 Redirect，回落 WindowsToken。
     #[test]
     fn auto_promotion_can_be_opted_out() {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-        // SAFETY: 全测试经 SERIAL 互斥串行，无并发线程读取环境变量。
+
         unsafe { std::env::set_var("QAQH_SBX_REDIRECT", "0") };
         let spec = SandboxSpec::workspace_write(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         assert_eq!(
             resolve_windows_backend(&spec).expect("auto"),
             Some(SandboxBackend::WindowsToken)
         );
-        // SAFETY: 同上，持有 SERIAL 锁后才改动环境。
+
         unsafe { std::env::remove_var("QAQH_SBX_REDIRECT") };
     }
 }

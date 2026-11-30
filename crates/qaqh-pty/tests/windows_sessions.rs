@@ -1,12 +1,3 @@
-//! PTY 会话冒烟测试（Windows ConPTY）。
-//!
-//! 回归锚（两代缺陷各有一条断言）：
-//! 1. spawn 后 master 即 drop → ClosePseudoConsole → conhost 关闭 → 子进程
-//!    被终止、输出丢失（"tty=true 无输出 + exit -1" 的根因）；
-//! 2. 反向踩坑：master 保留但收割后不关终端 → ConPTY 输出管道写端由 master
-//!    侧持有，子进程退出**不会**产生 EOF，读线程被永久钉死。
-//! 契约：master 存活期间输出完整捕获；子进程退出后 EOF 不会自行到来；
-//! close_terminal 后 EOF 确定性到达并携带全部输出。
 
 #![cfg(windows)]
 
@@ -58,7 +49,6 @@ fn conpty_output_is_captured_and_eof_arrives_on_terminal_close() {
         let _ = eof_tx.send(());
     });
 
-    // 等待子进程退出（收割）。
     let deadline = Instant::now() + Duration::from_secs(10);
     let exit = loop {
         match handle.try_wait().expect("try_wait") {
@@ -76,15 +66,12 @@ fn conpty_output_is_captured_and_eof_arrives_on_terminal_close() {
         }
     };
 
-    // ConPTY 契约：写端由 master 侧持有，退出后 EOF 不会自行到来。
-    // （master 被提前 drop 的旧缺陷在这里表现为"读空即 EOF"。）
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         eof_rx.try_recv().is_err(),
         "ConPTY output pipe must stay open while the master is alive"
     );
 
-    // 收割后关终端 → EOF 确定性到达，且携带完整输出。
     handle.close_terminal();
     eof_rx
         .recv_timeout(Duration::from_secs(5))

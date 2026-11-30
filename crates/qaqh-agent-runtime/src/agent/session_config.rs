@@ -1,4 +1,3 @@
-//! Resolve the selected catalog model; invalid configuration stops execution.
 
 pub fn session_effective_config(
     owners: &qaqh_session::owner::OwnerDirectory,

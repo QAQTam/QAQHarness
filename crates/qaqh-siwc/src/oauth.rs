@@ -1,41 +1,31 @@
-//! OAuth 面：授权 URL 构造、换码、刷新、撤销。
-//!
-//! 三个「必须逐字一致」的位置由类型固定下来：authorize 的 `redirect_uri`、
-//! token 交换的 `redirect_uri`、以及 PKCE `code_verifier` 的归属尝试。
-//!
-//! 刷新是**旋转式**的：每次成功刷新返回新的 refresh token（30 天重置）。
-//! 因此这里的 `refresh` 只负责「发请求 + 校验响应」，**落盘检查点与单飞串行化
-//! 在 [`crate::manager`]**——否则一次取消就可能丢弃唯一的后继 token。
 
 use serde_json::Value;
 
 use crate::error::{SiwcCode, SiwcError};
 use crate::http::Http;
 
-/// authorize 请求参数。
 #[derive(Debug, Clone)]
 pub struct AuthorizeParams<'a> {
-    /// 首次注册用 [`crate::protocol::DYNAMIC_CLIENT_ID`]；回访用**下发的** client_id。
+
     pub client_id: &'a str,
     pub redirect_uri: &'a str,
     pub state: &'a str,
     pub nonce: &'a str,
     pub code_challenge: &'a str,
-    /// host 标识（必带）。
+
     pub host_id: &'a str,
-    /// 应用真名（**仅首次注册带**）。
+
     pub agent_name_hint: Option<&'a str>,
-    /// 回访的可选 hint（上次成功的 id_token）。
+
     pub id_token_hint: Option<&'a str>,
-    /// 回访的可选邮箱 hint。
+
     pub login_hint: Option<&'a str>,
-    /// 仅当用户主动去设置里开启套餐用量时置真（`prompt=consent`）。
+
     pub reconsent: bool,
     pub scope: &'a str,
     pub resource: &'a str,
 }
 
-/// 构造授权 URL（system browser 打开；**不**在内嵌 webview 里跑）。
 pub fn authorize_url(
     authorization_endpoint: &str,
     params: &AuthorizeParams<'_>,
@@ -75,7 +65,6 @@ pub fn authorize_url(
     Ok(url.into())
 }
 
-/// token 端点响应（换码与刷新同形状）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenResponse {
     pub access_token: Option<String>,
@@ -83,14 +72,12 @@ pub struct TokenResponse {
     pub id_token: Option<String>,
     pub expires_in_secs: Option<u64>,
     pub earliest_refresh_at_ms: Option<u64>,
-    /// **实际授予**的 scope（不是我们请求的）。
+
     pub scopes: Vec<String>,
 }
 
 impl TokenResponse {
-    /// 严格解析：`scope` 必须存在；有 access_token 就必须伴 `token_type=bearer`
-    /// 与正的 `expires_in`；请求了 `offline_access` 却没有 refresh_token 视为不完整。
-    /// （与 DevKit `tokenFields` 的判定同形。）
+
     pub fn from_json(value: &Value) -> Result<Self, SiwcError> {
         let invalid = |message: String| SiwcError::new(SiwcCode::InvalidTokenResponse, message);
         let scope = value
@@ -162,9 +149,8 @@ impl TokenResponse {
     }
 }
 
-/// `2026-10-14T00:00:00Z` → epoch ms（不引时间库；只解析文档字段形态）。
 fn parse_rfc3339_ms(text: &str) -> Option<u64> {
-    // 期望 `YYYY-MM-DDTHH:MM:SS(.fff)?Z`
+
     let (date, rest) = text.split_once('T')?;
     let mut date_parts = date.split('-');
     let year: i64 = date_parts.next()?.parse().ok()?;
@@ -187,7 +173,6 @@ fn parse_rfc3339_ms(text: &str) -> Option<u64> {
     Some(secs.saturating_mul(1000))
 }
 
-/// Howard Hinnant 的 civil→days 算法（UTC，1970-01-01 为 0）。
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
@@ -198,8 +183,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// `POST token_endpoint`，`grant_type=authorization_code`。
-/// **无 client secret**（公开客户端）。
 pub fn exchange_code(
     http: &Http,
     token_endpoint: &str,
@@ -223,8 +206,6 @@ pub fn exchange_code(
     token_response_from(response)
 }
 
-/// `POST token_endpoint`，`grant_type=refresh_token`。
-/// 省略 `scope` 以保留原授权。
 pub fn refresh(
     http: &Http,
     token_endpoint: &str,
@@ -264,9 +245,6 @@ fn token_response_from(response: crate::http::HttpResponse) -> Result<TokenRespo
     TokenResponse::from_json(&value).map_err(|e| e.with_request_id(response.request_id.clone()))
 }
 
-/// `POST revocation_endpoint`：撤销可再生会话（登出时先撤销再清本地）。
-///
-/// 空 200 即成功（含已失效 token）；5xx 是可重试的传输故障。
 pub fn revoke(
     http: &Http,
     revocation_endpoint: &str,
@@ -298,7 +276,7 @@ mod tests {
 
     #[test]
     fn pkce_matches_rfc7636_appendix_b() {
-        // RFC 7636 Appendix B 的官方示例向量。
+
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         assert_eq!(
             qaqh_oauth_core::util::pkce_challenge(verifier),
@@ -388,7 +366,6 @@ mod tests {
         assert_eq!(parsed.expires_in_secs, Some(3600));
         assert!(parsed.earliest_refresh_at_ms.is_some());
 
-        // 缺 scope：无法确认授权面 → 不完整。
         let mut no_scope = good.clone();
         no_scope.as_object_mut().expect("obj").remove("scope");
         assert_eq!(
@@ -398,7 +375,6 @@ mod tests {
             SiwcCode::InvalidTokenResponse
         );
 
-        // offline_access 已授予却无 refresh_token → 不完整。
         let mut no_refresh = good.clone();
         no_refresh
             .as_object_mut()
@@ -411,12 +387,10 @@ mod tests {
             SiwcCode::InvalidTokenResponse
         );
 
-        // token_type 非 bearer → 不完整。
         let mut bad_type = good.clone();
         bad_type["token_type"] = serde_json::json!("mac");
         assert!(TokenResponse::from_json(&bad_type).is_err());
 
-        // 有 offline_access 却完全没给凭据 → 不完整。
         let empty = serde_json::json!({
             "token_type": "Bearer",
             "expires_in": 3600,

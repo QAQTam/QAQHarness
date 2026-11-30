@@ -1,20 +1,4 @@
-//! QaqhFFI —— Rust core 的移动端 UniFFI 绑定面（Android 先行，HarmonyOS NAPI 同理）。
-//!
-//! 设计原则（会话已批准的计划）：
-//! - **控制面窄类型**：connect / pair / attach / 流状态（`StreamStatus`）；
-//! - **数据面 JSON passthrough**：事件、快照、ack、service 响应按契约 serde
-//!   序列化成 JSON 字符串过桥——契约唯一权威在 `qaqh-ringing` / `qaqh-ringing-v3`，
-//!   本层不做二次建模，Kotlin 侧模型只消费 JSON；
-//! - 传输知识（lease 续租/重协商、退避重连、cursor、SSE 解码、TLS pin）全部
-//!   内聚在 `qaqh-client`，FFI 不重复。
-//!
-//! 编排契约（与 TUI `qaqh-tui-app/src/runtime.rs` 一致）：
-//! `connect → attach(seed) → activate_stream(seed)`；收到
-//! `StreamStatus::Open` 后调用方应重新 `bootstrap_json` 刷新快照
-//! （快照不进流）；`on_reset` 后同样 re-baseline。
 
-// uniffi 生成的 scaffolding 含大量无法标注 SAFETY 的 unsafe 块（extern "C"
-// 桥接面），覆盖 workspace 的 clippy deny——本 crate 手写代码无 unsafe。
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 uniffi::setup_scaffolding!();
@@ -37,12 +21,8 @@ use qaqh_client::{
 };
 use qaqh_ringing::{CommandTarget, RingingCommand, RingingV2ApprovalRespondRequest};
 
-/// 单次请求级超时（移动端网络不可假设；流式任务不受此限）。
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
-// ── 值对象 ────────────────────────────────────────────────────────────────
-
-/// 配对成功结果；`device_token` 明文只此一次，调用方负责立即入库。
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct PairResult {
     pub device_id: String,
@@ -52,7 +32,6 @@ pub struct PairResult {
     pub protocol_version: u32,
 }
 
-/// 当前租约的协商结果（ClientV2SessionState 的窄投影）。
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct LeaseState {
     pub client_instance_id: String,
@@ -62,8 +41,6 @@ pub struct LeaseState {
     pub renew_interval_ms: u64,
 }
 
-/// v2 单流状态（`qaqh_client::V2StreamStatus` 的窄映射；`ReconnectReason`
-/// 序列化成 `lagged:<n>` / `stream_terminated:<code>` 字符串）。
 #[derive(uniffi::Enum, Debug, Clone)]
 pub enum StreamStatus {
     Connecting,
@@ -109,20 +86,17 @@ impl From<V2StreamStatus> for StreamStatus {
     }
 }
 
-/// 外推事件回调（Rust 后台线程 → JVM；Kotlin 侧自行 marshal 到 UI 线程）。
 #[uniffi::export(callback_interface)]
 pub trait CoreHandlers: Send + Sync {
-    /// 单流事件帧；`event_json` 是 `SessionEvent`（tag="type" snake_case）。
+
     fn on_event(&self, session_id: String, seq: u64, event_json: String);
-    /// 服务端 resync_required：调用方应重新 bootstrap 再继续。
+
     fn on_reset(&self, session_id: String, reason: String);
-    /// 单流状态迁移（每 seed 一条）。
+
     fn on_status(&self, session_id: String, status: StreamStatus);
-    /// 字节级存活信号（含 15s keepalive）。
+
     fn on_liveness(&self);
 }
-
-// ── Android 日志 ─────────────────────────────────────────────────────────
 
 #[cfg(target_os = "android")]
 fn init_android_logger() {
@@ -135,8 +109,6 @@ fn init_android_logger() {
 
 #[cfg(not(target_os = "android"))]
 fn init_android_logger() {}
-
-// ── 工具 ────────────────────────────────────────────────────────────────
 
 async fn with_timeout<T>(
     future: impl Future<Output = Result<T, ClientError>>,
@@ -161,9 +133,6 @@ fn parse_json(raw: &str) -> Result<Value, CoreError> {
     })
 }
 
-// ── 顶层入口 ─────────────────────────────────────────────────────────────
-
-/// 手机侧配对：消费一次性 `pairing_token` 换 `device_token`（免鉴权端点）。
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn pair_device(
     base_url: String,
@@ -190,9 +159,6 @@ pub async fn pair_device(
     })
 }
 
-/// 连接 daemon（remote 直连模式）：open 租约 + 起续租/attach 重放后台任务。
-///
-/// 之后调用方负责 `attach(seed) → activate_stream(seed)` 编排。
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn connect_client(
     base_url: String,
@@ -201,7 +167,7 @@ pub async fn connect_client(
     handlers: Box<dyn CoreHandlers>,
 ) -> Result<Arc<QaqhClient>, CoreError> {
     init_android_logger();
-    // Box → Arc：4 个回调闭包共享同一个 foreign 句柄。
+
     let handlers: Arc<dyn CoreHandlers> = handlers.into();
     let bridge = ClientHandlers {
         on_v2_event: {
@@ -239,14 +205,13 @@ pub async fn connect_client(
     Ok(Arc::new(QaqhClient { inner: client }))
 }
 
-/// 已连接的 Ringing v2 客户端句柄。
 #[derive(uniffi::Object)]
 pub struct QaqhClient {
     inner: Client,
 }
 
 impl Drop for QaqhClient {
-    /// `close()` 幂等（watch send），显式 close 后再 Drop 无害。
+
     fn drop(&mut self) {
         self.inner.close();
     }
@@ -254,9 +219,7 @@ impl Drop for QaqhClient {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl QaqhClient {
-    // ── 流编排 ──
 
-    /// 当前租约状态（open 协商结果；壳层状态机的 Connected 字段来源）。
     pub async fn lease_state(&self) -> Option<LeaseState> {
         let state = self.inner.v2_session_state().await?;
         Some(LeaseState {
@@ -268,13 +231,11 @@ impl QaqhClient {
         })
     }
 
-    /// attach 一个 seed（SessionResume 命令；租约重协商后由 client 自动重放）。
     pub async fn attach(&self, session_id: String) -> Result<String, CoreError> {
         let ack = with_timeout(self.inner.attach(&session_id)).await?;
         to_json_string(&ack)
     }
 
-    /// 起一个 seed 的常驻单流（事件走 `CoreHandlers.on_event`）。
     pub async fn activate_stream(&self, session_id: String) -> Result<(), CoreError> {
         self.inner.activate_stream(&session_id).await;
         Ok(())
@@ -285,15 +246,11 @@ impl QaqhClient {
         Ok(())
     }
 
-    /// bootstrap 快照（SessionState JSON，含 `seq` 水位）。流 Open / on_reset
-    /// 之后都应重新拉取。
     pub async fn bootstrap_json(&self, session_id: String) -> Result<String, CoreError> {
-        // FFI 客户端暂保持全量 bootstrap;尾窗为桌面壳 opt-in。
+
         let bootstrap = with_timeout(self.inner.bootstrap(&session_id, None)).await?;
         to_json_string(&bootstrap)
     }
-
-    // ── 查询（QueryRequest 12 变体逐一出口）──
 
     pub async fn session_list_json(&self) -> Result<String, CoreError> {
         let mut value = with_timeout(self.inner.query(QueryRequest::SessionList)).await?;
@@ -387,10 +344,6 @@ impl QaqhClient {
         )
     }
 
-    // ── 命令 ──
-
-    /// 通用命令逃生口：`command_json` 是 `RingingCommand` 的 JSON（tag="type"）。
-    /// `session_id = None` → `CommandTarget::Global`。
     pub async fn send_command_json(
         &self,
         session_id: Option<String>,
@@ -414,7 +367,6 @@ impl QaqhClient {
         to_json_string(&ack)
     }
 
-    /// `tool.permission.respond`（device 侧 daemon 强制 `trust_folder=false`）。
     pub async fn respond_tool_permission(
         &self,
         session_id: String,
@@ -433,7 +385,6 @@ impl QaqhClient {
         .await
     }
 
-    /// `interaction.ask.respond`；`answers_json` 是 `Vec<AskAnswer>` 的 JSON。
     pub async fn respond_ask(
         &self,
         session_id: String,
@@ -455,7 +406,6 @@ impl QaqhClient {
         .await
     }
 
-    /// `conversation.send_message`（纯文本便捷面；富内容用 `send_command_json`）。
     pub async fn send_message(
         &self,
         session_id: String,
@@ -480,7 +430,6 @@ impl QaqhClient {
         .await
     }
 
-    /// `conversation.cancel`。
     pub async fn cancel_turn(
         &self,
         session_id: String,
@@ -493,15 +442,11 @@ impl QaqhClient {
         .await
     }
 
-    // ── device 审批面 ──
-
-    /// 不透明 challenge 列表（`RingingV2DeviceChallenges` JSON）。
     pub async fn device_challenges_json(&self, session_id: String) -> Result<String, CoreError> {
         let challenges = with_timeout(self.inner.device_challenges(&session_id)).await?;
         to_json_string(&challenges)
     }
 
-    /// 审批应答（一次性消费 challenge）→ 命令 ack JSON。
     pub async fn respond_device_approval(
         &self,
         session_id: String,
@@ -525,8 +470,6 @@ impl QaqhClient {
         to_json_string(&ack)
     }
 
-    // ── 账号/白名单服务面（siwc.* / dsaccount.* 18 个）──
-
     pub async fn service_json(
         &self,
         method: String,
@@ -540,9 +483,6 @@ impl QaqhClient {
         Ok(value.to_string())
     }
 
-    // ── content ──
-
-    /// 下载并做 sha256 校验（ContentRef 内含摘要）。
     pub async fn download_content(&self, content_ref: String) -> Result<Vec<u8>, CoreError> {
         let reference = parse_json(&content_ref).and_then(|value| {
             serde_json::from_value(value).map_err(|error| CoreError::Protocol {
@@ -552,7 +492,6 @@ impl QaqhClient {
         with_timeout(self.inner.download_content(&reference)).await
     }
 
-    /// 上传二进制（如手机相册图）→ `ContentRef` JSON。
     pub async fn upload_content(
         &self,
         session_id: String,
@@ -564,8 +503,6 @@ impl QaqhClient {
         to_json_string(&reference)
     }
 
-    /// 停全部后台任务（续租 + 流）。幂等。（不叫 close：uniffi 生成的
-    /// Disposable.close() 是对象销毁语义，避免冲突。）
     pub fn shutdown(&self) {
         self.inner.close();
     }
@@ -664,7 +601,6 @@ mod tests {
         assert!(matches!(result, Err(CoreError::Discovery { .. })));
     }
 
-    /// 什么都不做的回调桩(错误路径测试用,连不上就不会收到事件)。
     struct TestHandlers;
     impl CoreHandlers for TestHandlers {
         fn on_event(&self, _session_id: String, _seq: u64, _event_json: String) {}

@@ -1,13 +1,8 @@
-//! Ringing runtime state beside the session owner.
-//!
-//! Binary session content is stored in the same SQLite database as the session
-//! rows. Loop residency belongs to the registry; this hub only stores content.
 
 use std::sync::Arc;
 
 use qaqh_session::db::{self, Db, DbError};
 
-/// Ringing daemon runtime state.
 pub struct RingingHub {
     epoch: String,
     db: Arc<Db>,
@@ -59,7 +54,6 @@ impl RingingHub {
         Ok(content_id)
     }
 
-    /// Store content without blocking the calling async runtime worker.
     pub async fn put_content_async(
         &self,
         session_id: &str,
@@ -109,7 +103,6 @@ impl RingingHub {
         })
     }
 
-    /// Read session-scoped content without blocking the calling async runtime worker.
     pub async fn get_content_async(
         &self,
         session_id: &str,
@@ -142,7 +135,6 @@ impl RingingHub {
         })
     }
 
-    /// List content owners without blocking the calling async runtime worker.
     pub async fn content_sessions_async(&self, content_id: &str) -> Result<Vec<String>, DbError> {
         let owned_content_id = content_id.to_string();
         self.db

@@ -40,61 +40,29 @@ pub(crate) fn secure_http_client() -> reqwest::Client {
         .expect("static SDK HTTP client configuration must be valid")
 }
 
-/// A provider adapter.
-///
-/// The adapter receives a provider-neutral [`ChatRequest`] and is responsible
-/// for:
-///
-/// 1. calling the crate's normalization layer;
-/// 2. serializing the normalized conversation to the provider wire format;
-/// 3. mapping the provider response back to [`crate::ChatResponse`].
 #[async_trait]
 pub trait ModelAdapter: Send + Sync {
-    /// Stable identifier of the provider behind this adapter,
-    /// e.g. `"anthropic-messages"`.
+
     fn provider_name(&self) -> &'static str;
 
-    /// Model identifier used for this adapter, e.g. `"claude-sonnet-4"`.
     fn model_name(&self) -> &str;
 
-    /// Complete a request with default [`RequestOptions`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the request cannot be normalized, the provider
-    /// rejects it, or the response fails to parse.
     async fn complete(&self, request: &ChatRequest) -> Result<crate::ChatResponse> {
         let options = RequestOptions::default();
         self.complete_with(request, &options).await
     }
 
-    /// Complete a request with explicit [`RequestOptions`].
-    ///
-    /// This is the primary entry point for non-streaming inference: the
-    /// adapter normalizes the [`ChatRequest`], serializes it to the provider
-    /// wire format, sends it, and parses the response back into
-    /// [`crate::ChatResponse`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the request cannot be normalized or validated,
-    /// the provider returns an error status, or the response fails to parse.
     async fn complete_with(
         &self,
         request: &ChatRequest,
         options: &RequestOptions,
     ) -> Result<crate::ChatResponse>;
 
-    /// Start a streaming response with default request options.
     async fn stream(&self, request: &ChatRequest) -> Result<ModelStream> {
         let options = RequestOptions::default();
         self.stream_with(request, &options).await
     }
 
-    /// Start a streaming response.
-    ///
-    /// The default implementation reports that streaming is unsupported.
-    /// Built-in adapters override this method.
     async fn stream_with(
         &self,
         _request: &ChatRequest,
@@ -259,7 +227,7 @@ pub(crate) async fn prepare_headers(
 ) -> Result<HeaderMap> {
     let mut headers = base_headers.clone();
     transport.apply_to_async(&mut headers, options).await?;
-    // Sensitivity is log metadata, not a wire change. Mark custom auth as well.
+
     for value in headers.values_mut() {
         value.set_sensitive(true);
     }
@@ -363,8 +331,7 @@ pub(crate) fn apply_provider_request_options(
         && let Some(mode) = options.tool_call_content
         && let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
     {
-        // Tripwire: 非空 content 是真实转录数据，任何模式下都不得被改写。
-        // 0.5.0 曾无条件清空（消费方模型"失忆"五个月），此断言保证回归即炸。
+
         let non_empty_before: Vec<usize> = messages
             .iter()
             .enumerate()
@@ -376,12 +343,7 @@ pub(crate) fn apply_provider_request_options(
             if !message.get("tool_calls").is_some_and(Value::is_array) {
                 continue;
             }
-            // Only shape EMPTY content. Non-empty assistant text next to
-            // tool_calls is real transcript data: clobbering it here silently
-            // blinded consumers' models (qaqh-backend regression, fixed
-            // 2026-10-14 — the model lost its own previous narration and kept
-            // re-deriving context in its reasoning). Consumers that truly need
-            // to strip non-empty content must use `request_transform`.
+
             let content_empty = match message.get("content") {
                 None | Some(Value::Null) => true,
                 Some(Value::String(s)) => s.is_empty(),
@@ -1026,10 +988,6 @@ where
         .await
 }
 
-/// Normalize a request with protocol defaults plus profile overrides.
-///
-/// System placement is an OpenAI-protocol capability: Anthropic and Gemini
-/// keep merged top-level system behavior regardless of the profile.
 pub(crate) fn normalize_for_protocol(
     request: &crate::types::ChatRequest,
     protocol: crate::normalize::Protocol,
@@ -1052,10 +1010,6 @@ pub(crate) fn normalize_for_protocol(
 
 #[cfg(test)]
 mod tool_call_content_tests {
-    //! 回归：`ToolCallContentMode` 只允许整形**空** content。
-    //! 0.5.0 及之前会把带 tool_calls 的 assistant 消息的非空 content
-    //! 一并清掉（Null 置 null / Omit 删键 / Empty 置空串），导致消费方
-    //! 模型看不到自己历史轮的可见文本。
 
     use super::apply_provider_request_options;
     use crate::normalize::Protocol;

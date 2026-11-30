@@ -1,25 +1,5 @@
-//! PR-M3-2 验收（PLAN §4 出口）：`cargo test -p qaqh-config --test mcp_import`
-//! 全绿。
-//!
-//! 覆盖（A 只读合并 + B 显式导入）：
-//!
-//! | 用例 | 覆盖 |
-//! |---|---|
-//! | `scan_codex_parses_toml` | `[mcp_servers]` TOML 解析（command/args/env） |
-//! | `scan_claude_parses_stdio_and_http` | stdio + http/sse 两形态 |
-//! | `merge_external_prefixes_and_avoids_collisions` | `ext-<src>-` 前缀；本地优先；非法 transport 跳过 |
-//! | `merge_external_respects_switch` | `import_external=false` → None |
-//! | `scan_opencode_parses_local_and_remote` | opencode local(command 数组拆分)/remote + enabled:false 跳过 |
-//! | `merge_external_merges_opencode_source` | opencode 源以前缀 `ext-opencode-` 并入 |
-//! | `import_writes_config_and_secretizes_env` | config 写入 + env 占位符化 + secrets 往返 |
-//! | `import_skips_existing_and_respects_rejection` | 碰撞跳过 + 审批拒绝 |
-//! | `external_only_servers_auto_enable_gate` | ADR-0025：无手写 [mcp] 段、只有外部 server 时总闸自动开；显式 false 仍生效 |
-//!
-//! 信任边界用例（D4）：项目级源只能经 import_servers + confirm 回调——
-//! merge_external 的扫描路径永不触碰项目级文件（结构上不可能：只收用户级
-//! 路径参数）。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 
@@ -29,8 +9,6 @@ use qaqh_config::mcp_import::{
 };
 use qaqh_config::secrets::SecretStore;
 use qaqh_types::ConfigStore;
-
-// ── fixture ──
 
 const CODEX_TOML: &str = r#"
 model = "gpt-5"
@@ -115,8 +93,6 @@ fn base_cfg(import_external: bool) -> qaqh_config::config::McpConfig {
     }
 }
 
-// ── 扫描 ──
-
 #[test]
 fn scan_codex_parses_toml() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,9 +131,9 @@ fn scan_opencode_parses_local_and_remote() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_opencode(dir.path());
     let servers = scan_opencode(&path);
-    // enabled:false 的 off 条目被跳过，只剩 2 个。
+
     assert_eq!(servers.len(), 2);
-    // remote 形态：url + headers。
+
     let context7 = servers.iter().find(|s| s.name == "context7").unwrap();
     assert_eq!(context7.url, "https://mcp.context7.com/mcp");
     assert_eq!(
@@ -165,7 +141,7 @@ fn scan_opencode_parses_local_and_remote() {
         Some("Bearer t-9")
     );
     assert_eq!(context7.source, ExternalSource::Opencode);
-    // local 形态：command 数组首项为 binary，余项为 args；environment → env。
+
     let codegraph = servers.iter().find(|s| s.name == "codegraph").unwrap();
     assert_eq!(codegraph.command, "codegraph");
     assert_eq!(codegraph.args, vec!["serve", "--mcp"]);
@@ -181,8 +157,6 @@ fn scan_opencode_missing_file_is_empty() {
     let servers = scan_opencode(&dir.path().join("not-exist.json"));
     assert!(servers.is_empty(), "缺文件 → 空结果不报错");
 }
-
-// ── 解析面补全（ADR-0025）：新形态 + 通用 IDE 键 ──
 
 #[test]
 fn scan_claude_accepts_streamable_http_and_url_only_entries() {
@@ -250,8 +224,7 @@ Authorization = "Bearer t"
 
 #[test]
 fn scan_generic_json_accepts_context_servers() {
-    // Zed settings 的 `context_servers` 结构（官方文档已核实）：command 数组
-    // + environment，或 url + headers。source 仅决定合并前缀。
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("zed-context.json");
     std::fs::write(
@@ -302,7 +275,7 @@ fn merge_external_merges_opencode_source() {
         report.merged.iter().any(|n| n == "ext-opencode-codegraph"),
         "报告含 opencode 条目：{report:?}"
     );
-    // transport 推导：local → Stdio，remote → Http。
+
     assert!(matches!(
         cfg.servers.get("ext-opencode-codegraph").unwrap().transport,
         qaqh_config::config::McpTransportKind::Stdio
@@ -319,7 +292,7 @@ fn merge_external_prefixes_and_avoids_collisions() {
     let codex = write_codex(dir.path());
     let claude = write_claude(dir.path());
     let mut cfg = base_cfg(true);
-    // 碰撞样本：ext- 前缀名已被本地占用 → 本地优先跳过。
+
     cfg.servers.insert(
         "ext-codex-context7".to_owned(),
         cfg.servers.get("local").unwrap().clone(),
@@ -336,9 +309,9 @@ fn merge_external_prefixes_and_avoids_collisions() {
         vec!["ext-codex-context7"],
         "碰撞：本地优先（D4 手写面权威）"
     );
-    // 本地面未被破坏。
+
     assert!(cfg.servers.contains_key("local"));
-    // 合并后的 server 可推导 transport（http 源 → Http）。
+
     assert!(matches!(
         cfg.servers.get("ext-claude-deepwiki").unwrap().transport,
         qaqh_config::config::McpTransportKind::Http
@@ -374,15 +347,6 @@ fn merge_external_missing_files_are_empty() {
     );
 }
 
-// ── 默认开总闸（ADR-0025）──
-
-/// 旧实现把 `enabled` 在 `map_mcp_config` 里按**手写** servers 折叠成 bool，
-/// 而 `merge_external` 在其后只加 servers 不改总闸 ⇒「只有 Codex/Claude
-/// 用户级配置、没手写 [mcp] 段」这一最常见形态下外部 server 全被
-/// `mcp_disabled` 拒绝、prime 直接 return、工具永不投影。
-///
-/// 现在 `enabled` 保留 `Option`，`effective_enabled()` 按合并后的 servers
-/// 推导；本用例是该不变量的配对闸门（反证见 ADR-0025 落地清单）。
 #[test]
 fn external_only_servers_auto_enable_gate() {
     let dir = tempfile::tempdir().unwrap();
@@ -392,7 +356,6 @@ fn external_only_servers_auto_enable_gate() {
         opencode: dir.path().join("missing-opencode.json"),
     };
 
-    // 模拟 Config::load() 在没有 [mcp] 段时的产物
     let mut cfg = qaqh_config::config::McpConfig::default();
     assert!(!cfg.effective_enabled(), "零配置仍关");
 
@@ -403,15 +366,12 @@ fn external_only_servers_auto_enable_gate() {
         "有 server（含外部导入）即开 —— 总闸不得在合并前算死"
     );
 
-    // 显式 kill switch 不被外部合并覆盖
     cfg.enabled = Some(false);
     assert!(
         !cfg.effective_enabled(),
         "用户显式 [mcp].enabled=false 仍然生效"
     );
 }
-
-// ── B：显式导入 ──
 
 fn sample_external() -> ExternalServer {
     ExternalServer {
@@ -436,8 +396,6 @@ fn import_writes_config_and_secretizes_env() {
     let report = import_servers(&[sample_external()], &all, &mut cfg, &secrets).expect("import ok");
     assert_eq!(report.imported, vec!["context7"]);
 
-    // config：原名进入 [mcp.servers]，env 值已占位符化（无明文残留；键原样
-    // 保留——大小写对某些 server 有意义，仅 secret 名 lowercase）。
     let server = cfg.servers.get("context7").expect("imported");
     let env_value = server.env.get("Context7_API_Key").expect("key preserved");
     assert_eq!(
@@ -450,12 +408,11 @@ fn import_writes_config_and_secretizes_env() {
             .contains("secret-value-1")
     );
 
-    // secrets 往返：明文可取回。
     assert_eq!(
         secrets.load_mcp("mcp-context7-context7_api_key").as_deref(),
         Some("secret-value-1")
     );
-    let _ = store; // save_with 由调用方（CLI）执行；此处只验库函数语义
+    let _ = store;
 }
 
 #[test]
@@ -469,7 +426,6 @@ fn import_skips_existing_and_respects_rejection() {
     assert_eq!(report.rejected, vec!["context7"], "审批拒绝");
     assert!(!cfg.servers.contains_key("context7"));
 
-    // 碰撞：同名已存在 → skip。
     let approve_all = |_: &ExternalServer| true;
     let _ = import_servers(&[sample_external()], &approve_all, &mut cfg, &secrets).unwrap();
     let report = import_servers(&[sample_external()], &approve_all, &mut cfg, &secrets).unwrap();
@@ -479,9 +435,7 @@ fn import_skips_existing_and_respects_rejection() {
 
 #[test]
 fn merge_scan_never_touches_project_level() {
-    // D4 结构性守卫：merge_external 只接受显式传入的用户级路径结构体——
-    // 项目级 .mcp.json 不在任何默认扫描路径里（default_user_paths 只返回
-    // ~/.codex/config.toml、~/.claude.json 与 opencode.json 三个用户级路径）。
+
     let paths = mcp_import::default_user_paths();
     assert!(paths.codex.ends_with(".codex/config.toml"));
     assert!(paths.claude.ends_with(".claude.json"));

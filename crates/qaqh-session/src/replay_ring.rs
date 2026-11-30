@@ -1,6 +1,3 @@
-//! 会话事件有界回放尾:用于重连断线追帧与防止高频大帧撑爆内存。
-//!
-//! v4.10 P5-1:帧类型为 `qaqh_ringing_v3::SessionEventFrame`,零旧契约依赖。
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -9,16 +6,9 @@ use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
 
 use crate::owner::EVENT_CHANNEL_CAPACITY;
 
-/// 回放尾预算(P0-2026-11-10 报告 §6 H1'):帧数覆盖广播深度,字节预算
-/// 防 exec 大帧撑爆内存。超出覆盖范围的远古游标仍走快照 resync——回放尾
-/// 消灭的是「缺口即掐流」的活锁,不是 resync 本身。
 const REPLAY_FRAME_CAP: usize = 2 * EVENT_CHANNEL_CAPACITY;
 const REPLAY_BYTE_CAP: usize = 4 * 1024 * 1024;
 
-/// 会话事件回放尾。定序纪律:「先入环、后广播」(`emit`)与「先 grab receiver、
-/// 后读环」(`attach_after`)交错时,每帧要么已在环内被 replay 覆盖,要么其
-/// send 晚于 receiver 订阅由转发直送;两处重合同时由转发侧水位去重。
-/// 论证见 P0-2026-11-10 报告 §6 H1'。
 #[derive(Default)]
 pub struct ReplayRing {
     state: Mutex<RingState>,
@@ -30,8 +20,6 @@ struct RingState {
     bytes: usize,
 }
 
-/// 一帧的粗算占用:结构体本体 + 主要堆文本。预算是护栏不是精确账本——
-/// 低速率大条目(TimelineAppended 等)走 serde 实测,高频 delta 直取字段。
 fn frame_footprint(frame: &SessionEventFrame) -> usize {
     std::mem::size_of::<SessionEventFrame>() + event_heap_bytes(&frame.event)
 }
@@ -79,8 +67,6 @@ impl ReplayRing {
         }
     }
 
-    /// `after_seq` = 客户端游标(exclusive 语义):「跳过 `seq < 游标`,
-    /// 处理 `seq >= 游标`」。`None` = 无游标 live 直推(不回放既有帧)。
     pub(crate) fn slice_after(&self, after_seq: Option<u64>) -> ReplaySlice {
         let ring = self
             .state
@@ -94,7 +80,7 @@ impl ReplayRing {
             };
         };
         let (Some(head), Some(back)) = (ring.frames.front(), ring.frames.back()) else {
-            // 本 epoch 内一帧未发:无东西可补,live 直推。
+
             return ReplaySlice {
                 frames: Vec::new(),
                 watermark: None,
@@ -102,7 +88,7 @@ impl ReplayRing {
             };
         };
         if head.meta.seq > after {
-            // 游标与环首之间的事件已被淘汰——回放尾兜不住,回到快照 resync。
+
             return ReplaySlice {
                 frames: Vec::new(),
                 watermark: None,
@@ -127,14 +113,12 @@ impl ReplayRing {
 
 pub struct ReplaySlice {
     pub frames: Vec<SessionEventFrame>,
-    /// 本次补发的最大 seq;转发端跳过 `seq <= watermark` 的 receiver 重帧。
+
     pub watermark: Option<u64>,
-    /// 游标早于回放尾覆盖范围——只能快照重同步。
+
     pub gap: bool,
 }
 
-/// 读面原子 attach 结果(spec §1.3 冻结名):receiver 已先于环读取建立,
-/// 补发与 live 无缝且无重。
 pub struct AttachResult {
     pub replay: ReplaySlice,
     pub receiver: tokio::sync::broadcast::Receiver<SessionEventFrame>,

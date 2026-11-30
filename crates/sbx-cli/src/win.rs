@@ -1,12 +1,3 @@
-//! sbx.exe:沙箱 CLI 测试驱动(CI 与验收的第一公民界面)。
-//!
-//!   sbx run --policy p.json [--workspace DIR] [--isolation token|appcontainer] [--timeout-secs N]
-//!           [--redirect] [--changes merge|discard|report]
-//!           [--scratch DIR] [--cwd DIR] [--journal FILE] -- <cmdline...>
-//!   sbx selftest                       验收场景(spec A1/A2 形态 + M2 redirect turn)
-//!   sbx cleanup --workspace DIR        按 ACE 台账撤销本工作区全部 cap-SID ACE
-//!   sbx doctor [--workspace DIR]       capability 上报 + Everyone-writable 扫描 + AC 自检
-//!   sbx sidgen / sbx normalize <path>
 
 use sbx_win::{
     acceptance, acl, appcontainer, capability, console, desktop, env, events, feedback,
@@ -32,7 +23,6 @@ sbx — Windows 受限令牌沙箱(TokenPlane)+ ProjFS 重定向(RedirectPlane)
   sbx normalize <path>
 ";
 
-/// turn 边界处置(默认 report:变更保持 pending,不落盘)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChangesMode {
     Merge,
@@ -81,7 +71,6 @@ fn cmd_doctor(args: &[String]) -> i32 {
         eprintln!("note: 进程处于提权状态;零提权主张(G2)需在非提权环境验证");
     }
 
-    // --workspace DIR:Everyone-writable 扫描(TokenPlane 隐式写出口定位)
     let mut workspace: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -123,7 +112,6 @@ fn cmd_doctor(args: &[String]) -> i32 {
         }
     }
 
-    // ProjFS 可用性(M2 RedirectPlane 承载层;ADR-0003)
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -135,7 +123,6 @@ fn cmd_doctor(args: &[String]) -> i32 {
         .unwrap_or_default()
     );
 
-    // AppContainer in-process 自检(profile 可建 → lowbox 令牌 → 能力 SID 断言)
     println!(
         "{}",
         serde_json::to_string_pretty(&ac_selftest()).unwrap_or_default()
@@ -144,10 +131,6 @@ fn cmd_doctor(args: &[String]) -> i32 {
     0
 }
 
-/// AC 后端自检(诊断命令,任何一步失败都以 JSON 字段如实上报,不 panic):
-/// 1. profile 可建/可删(unelevated 写 HKCU);
-/// 2. 授 internetClient 的 lowbox 令牌:能力 SID 必须出现在 TokenCapabilities;
-/// 3. 空 capability 令牌:网络能力必须缺席(内核断网的令牌级证据)。
 fn ac_selftest() -> serde_json::Value {
     let name = format!("sbxdoctest{}", appcontainer::random_suffix());
     let mut out = serde_json::Map::new();
@@ -295,8 +278,7 @@ fn cmd_cleanup(args: &[String]) -> i32 {
         println!("cleanup: no ledger for {} (nothing to do)", ws.display());
         return 0;
     };
-    // 逐行取 sid/kind(历史台账/隔离切换后可能混有多个 SID;kind 区分文件/注册表),
-    // 缺省回落 store sid / file
+
     let mut entries: Vec<(String, Option<String>, Vec<u8>, policy::AceTarget)> = content
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -334,9 +316,7 @@ fn cmd_cleanup(args: &[String]) -> i32 {
             missing += 1;
             continue;
         }
-        // 优先按 SDDL 快照整树恢复(覆盖沙箱内进程追加过的自定义 ACE);
-        // 仅当该路径仍挂着 cap-SID ACE 时才动用户文件,否则不动。
-        // 无快照(旧台账)回落到逐 ACE 撤销。
+
         let still_has_cap = acl::has_ace_for(&path, *kind, sid_bytes, policy::AceMode::Allow)
             .unwrap_or(false)
             || acl::has_ace_for(&path, *kind, sid_bytes, policy::AceMode::Deny).unwrap_or(false);
@@ -363,7 +343,7 @@ fn cmd_cleanup(args: &[String]) -> i32 {
         ws.display()
     );
     if failed == 0 {
-        // 若该工作区绑定了 AppContainer profile,一并删除(SID 消失后残留 ACE 天然失效)
+
         if let Ok(Some(id)) = sidstore::read_identity(&ws) {
             if let Some(name) = id.ac_name {
                 let _ = appcontainer::delete_profile(&name);
@@ -532,11 +512,8 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     };
 
-    // 隔离后端:CLI 覆盖 > 策略字段(缺省 token)
     let isolation_kind = o.isolation.unwrap_or(spec.isolation);
 
-    // M2 重定向(RedirectPlane):CLI 覆盖 > 策略字段。约束(store = 工作区
-    // 只读基底;承载层 = ProjFS;视图 DACL 与 AC 组合未实证):
     let redirect = o.redirect || spec.redirect;
     if redirect {
         if o.workspace.is_none() {
@@ -556,8 +533,6 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     }
 
-    // capabilities:仅 appcontainer 后端消费。token 后端忽略(字段只增权、不削弱
-    // 隔离,忽略是安全的),但响亮提示,防调用方误以为网络策略已生效。
     let capability_sids: Vec<Vec<u8>> = match isolation_kind {
         IsolationKind::AppContainer => {
             let mut sids = Vec::with_capacity(spec.capabilities.len());
@@ -583,7 +558,6 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     };
 
-    // workspace 模式:身份持久化(SID/容器名)+ 台账 + 默认 journal
     let (identity, journal_path): (sidstore::Identity, Option<PathBuf>) = match &o.workspace {
         Some(ws) => match sidstore::load_or_create_identity(ws, isolation_kind) {
             Ok((id, created)) => {
@@ -662,7 +636,6 @@ fn cmd_run(args: &[String]) -> i32 {
     }
     let view_root = scratch.join("view");
 
-    // journal:显式 --journal > workspace 默认 > stderr
     let sink: Box<dyn events::EventSink> = match journal_path {
         Some(p) => match open_journal(&p) {
             Ok(f) => Box::new(events::JsonlSink::new(f)),
@@ -686,8 +659,6 @@ fn cmd_run(args: &[String]) -> i32 {
         "redirect": redirect,
     })));
 
-    // 子进程令牌按隔离后端构造(均为进程主令牌的直接子令牌,免提权):
-    // token → WRITE_RESTRICTED 受限令牌;appcontainer → NtCreateLowBoxToken lowbox
     let child_token = match isolation_kind {
         IsolationKind::Token => {
             match token::create_restricted_token(&[cap.clone(), sid::everyone_sid()]) {
@@ -709,12 +680,6 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     };
 
-    // spawn 前 ACL 计划:
-    // - redirect:工作区内的授权目标重定向进视图(ACE 挂视图侧对象,真实
-    //   工作区不挂任何 cap ACE——子进程直捣真实路径时内核无 ACE 可匹配);
-    //   工作区外维持就地。视图 ACE 挂在 scratch 下的临时视图,不进台账、
-    //   cleanup 无涉(视图随 turn 消亡)。
-    // - 非 redirect:全部就地(M1 语义)。
     let (mut plan, view_split) = if redirect {
         let ws = o.workspace.as_deref().expect("checked above");
         match redirect::split_plan(&spec, &cap, ws, &view_root) {
@@ -736,7 +701,7 @@ fn cmd_run(args: &[String]) -> i32 {
         sid: cap.clone(),
         inherit_tree: true,
         precreate: policy::Precreate::None,
-        // scratch 恒为写授权目标;appcontainer 后端需要 FULL 掩码
+
         full_mask: isolation_kind == IsolationKind::AppContainer,
         kind: policy::AceTarget::File,
     });
@@ -748,9 +713,6 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     };
 
-    // ACE 台账(cleanup 的输入;仅 workspace 模式记录)。
-    // sddl = apply 之前该路径的原始 DACL 快照 —— cleanup 据此整树恢复,
-    // 覆盖"沙箱内进程对可写文件追加过自定义 ACE"的残留场景。
     if let Some(ws) = &o.workspace {
         let ledger_path = sidstore::ledger_path(ws);
         if let Some(dir) = ledger_path.parent() {
@@ -783,8 +745,6 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     }
 
-    // 启动重定向 turn:视图生命周期 = 本进程(随 sbx run 起、随 turn 止;
-    // 水合由本进程服务,子进程不接触 store)
     let turn = match &view_split {
         Some(view_ops) => {
             let ws = o.workspace.as_deref().expect("checked above");
@@ -816,8 +776,7 @@ fn cmd_run(args: &[String]) -> i32 {
     };
 
     let env_pairs = env::minimal_child_env(&scratch_tmp, &scratch_home);
-    // cwd:redirect 下默认 = 视图根(agent 在工作区视图内工作);显式 --cwd
-    // 若位于工作区内则映射进视图,工作区外原样
+
     let cwd = match (&o.cwd, &turn) {
         (Some(c), Some(_)) => {
             match redirect::workspace_rel(o.workspace.as_deref().expect("checked above"), c) {
@@ -859,7 +818,6 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     };
 
-    // 超时:轮询 try_wait,到点 kill_tree(整棵),再收割
     let deadline = o
         .timeout_secs
         .map(|s| Instant::now() + Duration::from_secs(s));
@@ -898,15 +856,11 @@ fn cmd_run(args: &[String]) -> i32 {
     let _ = err.flush();
     eprintln!("[sbx] exit code: {} (0x{:08X})", exit.code, exit.code);
 
-    // deny-steer:内核拒绝 → 冻结导流文案
     let stderr_text = console::decode_console_bytes(&exit.stderr);
     if feedback::is_likely_sandbox_denied(exit.code, &stderr_text) {
         eprint!("{}", feedback::DENIAL_FEEDBACK);
     }
 
-    // turn 边界(redirect 模式):观察流 + diff + 按 --changes 处置。
-    // 默认 report:变更保持 pending(store 不动),视图 upper 留在 scratch
-    // 供事后检查;merge/discard 失败 = 可能已部分落盘,响亮报错退 74。
     if let Some(turn) = &turn {
         for n in turn.take_notifications() {
             let (kind, path, dest) = match &n {

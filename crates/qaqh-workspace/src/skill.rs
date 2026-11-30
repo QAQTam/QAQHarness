@@ -1,10 +1,5 @@
-//! Agent Skill 工具（单工具）：`skill_list`。
-//!
-//! 无激活语义：不带 `name` 列技能目录（仅元数据）；带 `name` 列该技能的
-//! 内部资源——磁盘技能给绝对路径，模型用标准 `read` 直读；bundled 嵌入
-//! 技能内容随响应直接返回（read 够不到二进制内嵌文件）。
 
-#![allow(clippy::result_large_err)] // TypedTool's frozen public error boundary.
+#![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
 
@@ -17,7 +12,7 @@ use crate::tool_api::{
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// List skills, or list one skill's internal files.
+
 pub struct SkillListArgs {
     /// Skill name (exact match from the current catalog). Omit to list the whole catalog.
     pub name: Option<String>,
@@ -66,8 +61,7 @@ pub struct SkillListOutput {
 pub struct SkillListTool;
 
 impl SkillListTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
-    /// 经此入口复用业务逻辑。
+
     #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,

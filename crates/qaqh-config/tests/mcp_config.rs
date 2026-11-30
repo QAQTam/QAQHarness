@@ -1,9 +1,5 @@
-//! PR-M1-1 验收（PLAN §4）：`[mcp]` 解析 + fail-fast 校验 + 持久层往返。
-//!
-//! 路径隔离手法沿用 config.rs 内联测试惯例（tempdir + 显式路径 load，
-//! 不触碰全局 platform 路径，无共享状态，无需 TEST_RUNTIME_SERIAL）。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例）
+#![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
 
@@ -15,8 +11,6 @@ fn load_toml(tag: &str, content: &str) -> qaqh_config::ConfigResult<Config> {
     load_toml_with_secrets(tag, content, &[])
 }
 
-/// E-4 起 `${secret:name}` 引用必须在 secrets.toml 注册（fail-fast）——
-/// 需要占位符的夹具先经 `named` 注册。
 fn load_toml_with_secrets(
     tag: &str,
     content: &str,
@@ -37,8 +31,6 @@ fn load_toml_with_secrets(
     result
 }
 
-// ── 正常路径 ──
-
 #[test]
 fn absent_section_defaults_to_disabled() {
     let cfg = load_toml("absent", "lang = \"zh-CN\"\n").expect("load 应成功");
@@ -51,7 +43,6 @@ fn absent_section_defaults_to_disabled() {
     );
 }
 
-/// 资源清单注入是 opt-in：缺省 false，显式 `true` 才回写历史。
 #[test]
 fn resource_env_block_injection_is_opt_in() {
     let default = McpConfig::default();
@@ -118,7 +109,7 @@ max_concurrent_calls = 2
         Some("${secret:context7_key}"),
         "env 原样保存，secret 占位符不求值"
     );
-    // 默认值：resources 开、超时 60s、并发 1、无白名单、无 cwd
+
     assert!(c7.resources_enabled);
     assert_eq!(c7.default_timeout_secs, 60);
     assert_eq!(c7.max_concurrent_calls, 1);
@@ -134,8 +125,6 @@ max_concurrent_calls = 2
     assert_eq!(figma.max_concurrent_calls, 2);
     assert!(figma.cwd.is_empty(), "未配 cwd → 空（继承 daemon cwd）");
 }
-
-// ── fail-fast 校验 ──
 
 #[test]
 fn rejects_illegal_server_name() {
@@ -189,8 +178,7 @@ fn rejects_timeout_out_of_range() {
 
 #[test]
 fn rejects_concurrency_out_of_range() {
-    // T-8-1 / O-4：上限从 64 收紧到 16。64 是**旧上限**，现在必须被拒绝
-    // （回归锁：防止上限被改回 64）。
+
     let err = load_toml(
         "badconc",
         "[mcp.servers.x1]\ncommand = \"npx\"\nmax_concurrent_calls = 64\n",
@@ -199,10 +187,6 @@ fn rejects_concurrency_out_of_range() {
     assert!(err.to_string().contains("1..=16"), "实际错误: {err}");
 }
 
-/// T-8-1 验收：单 server 并发上限收紧到 `1..=16`（安全审查 P1-1 / O-4）。
-///
-/// 16 是上限内的合法值；17 越界必须 fail-fast 拒绝。收紧前 `1..=64` 会
-/// 放行 17..=64，本用例在收紧前对 17 的 `expect_err` 会失败。
 #[test]
 fn mcp_concurrency_ceiling_16() {
     let cfg = load_toml(
@@ -219,8 +203,6 @@ fn mcp_concurrency_ceiling_16() {
     .expect_err("并发 17 必须被拒绝（上限 16）");
     assert!(err.to_string().contains("1..=16"), "实际错误: {err}");
 }
-
-// ── 持久层往返（serde 层，不经过运行时映射）──
 
 #[test]
 fn persistent_roundtrip_keeps_mcp_section() {
@@ -265,8 +247,6 @@ fn persistent_roundtrip_keeps_mcp_section() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-// ── 运行时类型守卫（防误用）──
 
 #[test]
 fn runtime_default_matches_design() {

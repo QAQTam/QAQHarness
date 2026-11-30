@@ -1,10 +1,3 @@
-//! worktree 注册表：`{source_root}/.qaqh/worktree/registry.json`。
-//!
-//! 管理事实源（ADR-0041 决策 6）：注册表只登记**本 crate 创建**的 worktree；
-//! 绕过工具手工创建的由 [`crate::git::worktree_list`] 发现式展示为 unmanaged。
-//! 落盘原子：tempfile 同目录写 + persist 整体替换。owner 绑定是进程内
-//! compare-and-set（v1 单 daemon 进程强一致；跨进程粒度留 v2 的 per-worktree
-//! gitdir 文件形态，即 codex `metadata.rs` 的 `persist_noclobber` 手法）。
 
 use std::path::{Path, PathBuf};
 
@@ -12,13 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{GitxError, Result};
 
-/// 注册表文件路径：`{base_dir}/registry.json`。
 #[must_use]
 pub fn registry_path(base_dir: &Path) -> PathBuf {
     base_dir.join("registry.json")
 }
 
-/// 当前毫秒时间戳；时钟异常时取 0（不 panic，注册时间戳不是安全关键路径）。
 #[must_use]
 pub fn now_epoch_ms() -> i64 {
     std::time::SystemTime::now()
@@ -27,9 +18,6 @@ pub fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 一条 worktree 登记。
-///
-/// 序列化形态是内部文件格式（非 wire 契约），不参与 ts/C# 导出。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeRecord {
     pub id: String,
@@ -41,14 +29,13 @@ pub struct WorktreeRecord {
     pub created_at_ms: i64,
 }
 
-/// 注册表：加载-变更-原子保存的最小包装。
 pub struct Registry {
     file_path: PathBuf,
     records: Vec<WorktreeRecord>,
 }
 
 impl Registry {
-    /// 文件缺失 = 空注册表（首次使用即空，不视为错误）。
+
     pub fn load(base_dir: &Path) -> Result<Self> {
         let file_path = registry_path(base_dir);
         let records = match std::fs::read_to_string(&file_path) {
@@ -59,7 +46,6 @@ impl Registry {
         Ok(Self { file_path, records })
     }
 
-    /// 原子落盘：tempfile 同目录 + persist 整体替换。
     fn save(&self) -> Result<()> {
         let parent = self
             .file_path
@@ -81,20 +67,16 @@ impl Registry {
         &self.records
     }
 
-    /// 按 id 查找。
     #[must_use]
     pub fn find(&self, id: &str) -> Option<&WorktreeRecord> {
         self.records.iter().find(|record| record.id == id)
     }
 
-    /// 追加并落盘。
     pub fn insert(&mut self, record: WorktreeRecord) -> Result<()> {
         self.records.push(record);
         self.save()
     }
 
-    /// 原子绑定 owner：已占用且非同一会话 → [`GitxError::OwnerConflict`]；
-    /// 同一会话重复绑定幂等成功。成功即落盘。
     pub fn bind_owner(&mut self, id: &str, session_id: &str) -> Result<WorktreeRecord> {
         let current = self
             .find(id)
@@ -117,7 +99,6 @@ impl Registry {
         Ok(bound)
     }
 
-    /// 释放 owner：无 owner 幂等成功；他人持有 → [`GitxError::NotOwner`]。
     pub fn unbind_owner(&mut self, id: &str, session_id: &str) -> Result<()> {
         let current = self
             .find(id)
@@ -135,7 +116,6 @@ impl Registry {
         }
     }
 
-    /// 摘除一条登记并落盘，返回被摘除的记录。
     pub fn remove(&mut self, id: &str) -> Result<WorktreeRecord> {
         let index = self
             .records
@@ -191,9 +171,9 @@ mod tests {
         assert!(registry.bind_owner("0199wt-0001", "ses-1").is_ok());
         let conflict = registry.bind_owner("0199wt-0001", "ses-2");
         assert!(matches!(conflict, Err(GitxError::OwnerConflict(_, _))));
-        // 同会话幂等。
+
         assert!(registry.bind_owner("0199wt-0001", "ses-1").is_ok());
-        // 释放后可被他人绑定。
+
         registry.unbind_owner("0199wt-0001", "ses-1").unwrap();
         assert!(registry.bind_owner("0199wt-0001", "ses-2").is_ok());
     }

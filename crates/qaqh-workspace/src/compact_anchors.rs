@@ -1,8 +1,6 @@
-//! Formatting of explicit workspace and task snapshots for compact requests.
 
 use crate::todo::{TodoMode, TodoStatus, TodoStore};
 
-/// Render only the supplied snapshots; no ambient workspace or filesystem access.
 pub fn render(file_summary: &str, todos: Option<&TodoStore>) -> String {
     let mut out = String::new();
     if !file_summary.is_empty() {

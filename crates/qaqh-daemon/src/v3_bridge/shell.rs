@@ -138,7 +138,7 @@ async fn resolve_shell_cwd(
     let Some(session_id) = session_id else {
         return Ok(requested);
     };
-    // 会话行快照是纯 SQLite 叶子：就地阻塞池。
+
     let service = backend.service.clone();
     let sessions = tokio::task::spawn_blocking(move || {
         service.list_sessions(true).map_err(|error| error.to_string())

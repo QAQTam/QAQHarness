@@ -1,22 +1,3 @@
-//! A minimal agent runtime built entirely on the public `mutil-ai` API.
-//!
-//! This file is intentionally an example, not a crate export. It shows the
-//! smallest useful loop a downstream project can copy and adapt:
-//!
-//! 1. keep its own conversation history;
-//! 2. call [`ModelAdapter::complete_with`];
-//! 3. execute requested tools;
-//! 4. append tool results and continue until the model returns text.
-//!
-//! Production runtimes will usually replace `ToolRegistry` and the fixed
-//! `max_steps` policy with their own permissions, cancellation, tracing, and
-//! scheduling logic.
-//!
-//! Run with:
-//!
-//! ```bash
-//! cargo run --example minimal_agent
-//! ```
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -29,18 +10,15 @@ use mutil_ai::{
 };
 use serde_json::json;
 
-/// The final result of one agent run.
 #[derive(Debug, Clone)]
 struct AgentReply {
     text: String,
-    /// Every assistant message produced during the run, including tool-call
-    /// turns.
+
     steps: Vec<Message>,
-    /// Tool results collected during the run.
+
     tool_results: Vec<ToolResult>,
 }
 
-/// A tool implemented by the downstream runtime.
 #[async_trait]
 trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
@@ -87,7 +65,6 @@ where
     FunctionTool::new(ToolSpec::new(name, description, parameters), function)
 }
 
-/// A minimal registry owned by the example runtime.
 #[derive(Default, Clone)]
 struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
@@ -192,7 +169,6 @@ impl AgentBuilder {
     }
 }
 
-/// The minimal runtime loop. It deliberately stays outside `mutil-ai`.
 struct Agent {
     model: Arc<dyn ModelAdapter>,
     system: Option<String>,

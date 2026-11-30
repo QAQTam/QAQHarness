@@ -1,14 +1,3 @@
-//! 会话侧 hooks glue(ADR-0038):qaqh-hooks 机制层与 SessionLoop 的唯一桥。
-//!
-//! 职责:装配期做一次 discovery(trust store + config hooks + 全局/项目
-//! 目录),持有 [`Dispatch`] 所需状态;运行通知经 mpsc 转发到日志(V3 wire
-//! 无 Hook 事件,P5-1 起 hook 通知不再进 owner 事件面)。各门的调用点在
-//! session_loop: UserPromptSubmit / PreToolUse / PermissionRequest /
-//! PostToolUse / Stop。
-//!
-//! 项目作用域信任:独立 trust store(`<data_dir>/security/`),digest 匹配才
-//! 放行;批准入口复用既有权限交互的 `trust_folder` 应答(session_loop 侧
-//! 调 [`SessionHooks::trust_project`]),不新增 wire 命令。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +10,6 @@ use qaqh_hooks::{
 };
 use tokio::sync::mpsc;
 
-/// 单会话 hooks 运行时;registry 为空时不构造(零开销路径)。
 pub struct SessionHooks {
     session_id: String,
     registry: HookRegistry,
@@ -34,9 +22,7 @@ pub struct SessionHooks {
 }
 
 impl SessionHooks {
-    /// 装配期构造。`workspace_root` 是项目 hooks 发现与 digest 的根;
-    /// 无任何 hook 声明时返回 None(运行循环零分支开销)。
-    /// `owner` 参数保留以稳定装配面(P5-1 起 hook 通知不再进 owner 事件面)。
+
     pub fn spawn(
         session_id: &str,
         owner: Arc<qaqh_session::owner::SessionOwner>,
@@ -77,8 +63,7 @@ impl SessionHooks {
                 emit_notice(notice);
             }
         });
-        // forwarder 与会话同生命周期:recv 随 tx 关闭而退出;drop JoinHandle
-        // = detach,不取消任务。
+
         drop(forwarder);
 
         Some(Self {
@@ -93,7 +78,6 @@ impl SessionHooks {
         })
     }
 
-    /// 构造一次门派发;cwd/turn/call 由调用点供给。
     pub fn dispatch(&self, cwd: &str) -> Dispatch<'_> {
         Dispatch {
             registry: &self.registry,
@@ -114,8 +98,6 @@ impl SessionHooks {
         }
     }
 
-    /// 项目 hooks 信任批准(复用权限交互的 trust_folder 应答)。
-    /// 成功 = 写独立 trust store + 原子翻转本会话放行位。
     pub fn trust_project(&self) {
         let Some(root) = self.project_root.as_ref() else {
             return;
@@ -137,13 +119,10 @@ impl SessionHooks {
         }
     }
 
-    /// 项目 hooks 是否已放行(诊断)。
     pub fn project_trusted(&self) -> bool {
         self.project_trusted.load(Ordering::Acquire)
     }
 
-    /// UserPromptSubmit 门。`typed` = 用户亲手输入(自动唤醒回合只观察,
-    /// grok 同律:可 block 的只有人敲的 prompt)。
     pub async fn prompt_gate(&self, prompt: &str, typed: bool, cwd: &str) -> qaqh_hooks::PromptOutcome {
         let dispatch = self.dispatch(cwd);
         if !typed || !dispatch.has_hooks(HookEventName::UserPromptSubmit) {
@@ -152,7 +131,6 @@ impl SessionHooks {
         dispatch.prompt(prompt).await
     }
 
-    /// PreToolUse 门。返回 None = 无相关 hook(调用点零成本直通)。
     pub async fn pre_tool_use_gate(
         &self,
         tool_name: &str,
@@ -166,7 +144,6 @@ impl SessionHooks {
         Some(dispatch.pre_tool_use(tool_name, tool_input).await)
     }
 
-    /// PermissionRequest 门(权限交互升起前预答)。
     pub async fn permission_gate(
         &self,
         tool_name: &str,
@@ -180,7 +157,6 @@ impl SessionHooks {
         Some(dispatch.permission_request(tool_name, tool_input).await)
     }
 
-    /// PostToolUse 门(工具结算后;可替换模型可见输出/追加上下文)。
     pub async fn post_tool_use_gate(
         &self,
         tool_name: &str,
@@ -195,8 +171,6 @@ impl SessionHooks {
         Some(dispatch.post_tool_use(tool_name, tool_input, tool_output).await)
     }
 
-    /// Stop 门。`stop_hook_active` = 本回合已经因 Stop block 续跑过一次
-    /// (防环:第二次 Stop 不再门控)。
     pub async fn stop_gate(
         &self,
         last_assistant_message: Option<&str>,
@@ -210,8 +184,6 @@ impl SessionHooks {
         Some(dispatch.stop(last_assistant_message, stop_hook_active).await)
     }
 
-    /// 观察事件(SessionStart/SessionEnd/Interrupt/StopFailure/StopCancelled/
-    /// PermissionDenied/PostToolUseFailure)。
     pub async fn observe(
         &self,
         event: HookEventName,
@@ -237,7 +209,7 @@ fn emit_notice(notice: HookRunNotice) {
             turn_id,
             call_id,
         } => {
-            // V3 wire 无 Hook 事件(P5-1):hook 执行本身保留,通知降级为日志。
+
             log::info!(
                 "[hooks] run {run_id} started event={} hook={hook_name} turn={turn_id:?} call={call_id:?}",
                 event.key()
@@ -265,7 +237,6 @@ fn emit_notice(notice: HookRunNotice) {
     }
 }
 
-/// 权限档 → hook 信封 permission_mode 展示值。
 fn permission_mode_name(level: u8) -> &'static str {
     match level {
         1 => "read-only",

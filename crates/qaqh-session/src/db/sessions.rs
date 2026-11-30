@@ -1,8 +1,3 @@
-//! sessions 领域直查(v4.10 P5-1 自 `store.rs` 领域拆分):会话行、列表、
-//! 元数据补丁、handoff 工作链、树删除与 team_mode 根开关。
-//!
-//! 全部函数接收 `&Connection`,由调用方在 `Db::write`/`Db::read` 闭包内组合成
-//! 短事务。不做 Repository 抽象。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -10,11 +5,6 @@ use super::DbError;
 use super::util::now_ms;
 use qaqh_core_vocab::{ModelSelection, SettingOverride};
 
-// ---------------------------------------------------------------------------
-// sessions
-// ---------------------------------------------------------------------------
-
-/// 新会话入库(meta 快照即列)。
 #[derive(Debug, Clone)]
 pub struct NewSession {
     pub session_id: String,
@@ -76,7 +66,6 @@ pub fn session_tree(conn: &Connection, root: &str) -> rusqlite::Result<Vec<Strin
         .collect()
 }
 
-/// Delete a business session and its descendants in one transaction.
 pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<String>, DbError> {
     let tx = conn.transaction()?;
     let ids = session_tree(&tx, root)?;
@@ -93,8 +82,7 @@ pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<Stri
             "interactions",
             "turns",
             "session_goals",
-            // session_todos* 无外键(孤儿 todo.json 不得拖垮启动),
-            // 行的生命周期在这里显式收口。
+
             "session_todos",
             "session_todo_state",
         ] {
@@ -107,9 +95,6 @@ pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<Stri
     Ok(ids)
 }
 
-/// Spawn 期登记:行不存在则插入默认行,已存在则不动(幂等)。
-/// 血缘后补:spawn 先建行、拿到父会话后再把 `parent_session_id` 补上——
-/// 只在当前为 NULL 时写,不覆盖已有的明确血缘。
 pub fn ensure_session(
     conn: &mut Connection,
     session_id: &str,
@@ -135,7 +120,6 @@ pub fn ensure_session(
     Ok(())
 }
 
-/// 单会话业务行(元数据读取用)。
 #[derive(Debug, Clone)]
 pub struct SessionRow {
     pub session_id: String,
@@ -151,7 +135,7 @@ pub struct SessionRow {
     pub ephemeral: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    /// ADR-0016:handoff 工作链直接前驱(NULL = 非交接会话)。
+
     pub handoff_from_session_id: Option<String>,
 }
 
@@ -190,7 +174,6 @@ pub fn session_row(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
     .optional()
 }
 
-/// 行 + 回合计数,一次读取(session_meta 组装用)。
 pub fn session_row_with_turn_count(
     conn: &Connection,
     session_id: &str,
@@ -230,8 +213,6 @@ pub fn turn_count(conn: &Connection, session_id: &str) -> rusqlite::Result<i64> 
     )
 }
 
-/// 会话列表行:列表页直接查询,不重建投影(列与 [`SessionRow`] 对齐,另带
-/// 回合计数)。
 #[derive(Debug, Clone)]
 pub struct SessionListRow {
     pub session_id: String,
@@ -247,7 +228,7 @@ pub struct SessionListRow {
     pub ephemeral: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    /// ADR-0016 血缘:内核 fork 写入的直接前驱。
+
     pub handoff_from_session_id: Option<String>,
 }
 
@@ -291,12 +272,10 @@ pub fn list_sessions(
     rows.collect()
 }
 
-/// 元数据补丁的 SQLite 列投影:出现的字段写列,未出现的不动。
-/// `model_selection` 的 `Use` 落 JSON、`Inherit` 清列(跟随全局默认)。
 #[derive(Debug, Clone, Default)]
 pub struct SessionColumnPatch {
     pub title: Option<String>,
-    /// 标题来源业务列(`user`/`auto`/`migration`),不进契约;`None` = 不动该列。
+
     pub title_source: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,
@@ -317,7 +296,7 @@ pub fn update_session_columns(
 ) -> rusqlite::Result<usize> {
     let mut sets: Vec<String> = vec!["updated_at_ms = ?1".to_string()];
     let mut values: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now_ms())];
-    // 文本列统一字符串入参;JSON 列先序列化;`None` = 不动该列。
+
     let mut push_column = |column: &str, value: Option<String>| {
         if let Some(value) = value {
             values.push(Box::new(value) as Box<dyn rusqlite::ToSql>);
@@ -399,7 +378,6 @@ pub fn session_exists(conn: &Connection, session_id: &str) -> rusqlite::Result<b
     Ok(found.is_some())
 }
 
-/// 元数据标量补丁(title/model/cwd/...)。
 #[derive(Debug, Default, Clone)]
 pub struct SessionMetaPatch {
     pub title: Option<String>,
@@ -414,7 +392,6 @@ pub struct SessionMetaPatch {
     pub ephemeral: Option<bool>,
 }
 
-/// 更新单个标量 meta 字段(title/model/effort/mode/...)并触碰 updated_at。
 pub fn patch_session_meta(
     conn: &mut Connection,
     session_id: &str,
@@ -470,8 +447,6 @@ pub fn patch_session_meta(
     Ok(())
 }
 
-/// ADR-0033:AgentTeam 根开关(sessions.team_mode)。仅根会话可置位,
-/// 后代继承存活根的模式——写入只经本函数,读取用 session_team_mode。
 pub fn set_session_team_mode(
     conn: &Connection,
     session_id: &str,
@@ -484,7 +459,6 @@ pub fn set_session_team_mode(
     )
 }
 
-/// 读取根开关:会话不存在返回 false(缺省关,与旧行为一致)。
 pub fn session_team_mode(conn: &Connection, session_id: &str) -> bool {
     conn.query_row(
         "SELECT team_mode FROM sessions WHERE session_id = ?1",
@@ -495,7 +469,6 @@ pub fn session_team_mode(conn: &Connection, session_id: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// 时间线代际读取(分页 StaleCursor 门禁的权威来源;快照携带)。
 pub fn timeline_epoch(conn: &Connection, session_id: &str) -> rusqlite::Result<u64> {
     conn.query_row(
         "SELECT timeline_epoch FROM sessions WHERE session_id = ?1",

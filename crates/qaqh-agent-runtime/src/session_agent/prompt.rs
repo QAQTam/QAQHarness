@@ -1,32 +1,18 @@
-//! Deterministic system prompt rebuilt at each turn from current configuration.
-//!
-//! v4.9 分层与 KV Cache 静态/动态硬边界（ADR-0049 §决策七）：
-//! - **Layer 0** 静态核心前缀：代码风格铁律 + 思考执行闭环 + 精炼输出规范；
-//! - **Layer 1** 模型分层增量槽（[`PromptTier`]）；
-//! - **Layer 2** 工具门控路由表（仅列 `spec.tools` 真实在场工具）与门控静态段；
-//! - `[Environment]` 是静态/动态硬边界：边界之前逐字节与 `cwd`/`session_id` 无关
-//!   （守卫测试强制），`[Environment]` 之后才是 workspace、技能目录、AGENTS.md、
-//!   `OS_INFO`/`TOOLS_INFO` 等动态会话尾缀。
 
 use std::path::Path;
 
 use crate::agent::prompt::{OS_INFO, TOOLS_INFO};
 use crate::provider_job::ProviderRequestSpec;
 
-/// Maximum bytes of project instructions in the system prompt.
 const MAX_AGENTS_BYTES: usize = 16 * 1024;
 
-/// 模型分层：Layer 1 增量槽按档位给一节常量指导文本。
-///
-/// 判定是纯函数（模型名启发式），不读任何外部状态；`Guided` 优先命中
-/// 小模型标记，其次 `Frontier` 命中旗舰标记，其余落 `Balanced`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptTier {
-    /// 旗舰模型：最小指导。
+
     Frontier,
-    /// 中档模型：标准指导。
+
     Balanced,
-    /// 小模型（mini/flash/haiku/nano/lite/small）：步骤强化。
+
     Guided,
 }
 
@@ -72,9 +58,6 @@ impl PromptTier {
     }
 }
 
-/// Layer 2 工具路由表：控制面工具（不走 port、不在冻结注册表内）的静态条目。
-/// 其余条目来自 `FrozenToolSurface::prompt_routing_entries()`（仅冻结面内
-/// 真实在场工具，幽灵工具从结构上不可能出现）。
 const CONTROL_PLANE_HINTS: [(&str, &str); 2] = [
     (
         "handoff",
@@ -86,10 +69,6 @@ const CONTROL_PLANE_HINTS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Build the deterministic system prompt for one session.
-///
-/// Contains workspace, model, declared tools and current project instructions.
-/// `routing` 来自冻结面 `prompt_routing_entries()`（首回合冻结后逐字节稳定）。
 pub fn system_prompt(
     spec: &ProviderRequestSpec,
     cwd: &Path,
@@ -106,7 +85,6 @@ pub fn system_prompt(
 
     let mut prompt = String::new();
 
-    // ── Layer 0：静态核心前缀（与模型/会话/工作区完全无关）──────────
     prompt.push_str(
         "You are QAQ, an autonomous coding agent operating on the user's workspace.\n\
          Work through the available tools. Prefer small, verifiable steps; report \
@@ -142,10 +120,8 @@ pub fn system_prompt(
          5. Report what changed, what was verified, and what remains uncertain.\n",
     );
 
-    // ── Layer 1：模型分层增量槽 ─────────────────────────────────────
     prompt.push_str(PromptTier::for_model(&spec.provider.model).slot());
 
-    // ── Layer 2：工具门控路由表 + 门控静态段 ────────────────────────
     if !tool_names.is_empty() {
         let mut table = String::from("\n[Tool routing]\n");
         let entries = routing
@@ -161,8 +137,7 @@ pub fn system_prompt(
         }
         prompt.push_str(&table);
     }
-    // 交接是控制面能力，与 allowlist 无关，但工具面冻结后恒在场；仍按真实
-    // 工具面门控，保证「提示词提及的工具名 ⊆ spec.tools」守卫恒真。
+
     if present("handoff") {
         prompt.push_str(
             "\n[Context handoff]\n\
@@ -190,8 +165,7 @@ pub fn system_prompt(
              final answer.\n",
         );
     }
-    // 命名指令与工具声明同进同退：用户命名或子代理会话都不出现；auto 标题
-    // 保留修订能力，指令随之常驻。
+
     let can_name_session = present(crate::session_title::TOOL_NAME);
     if can_name_session {
         prompt.push_str(
@@ -215,13 +189,8 @@ pub fn system_prompt(
         prompt.push_str(&bundled);
     }
 
-    // ── KV Cache 静态/动态硬边界 ───────────────────────────────────
-    // 此后内容依赖 cwd / session_id / 启动期探测快照。守卫测试
-    // `kv_cache_static_prefix_is_byte_stable` 保证边界之前在不同 cwd +
-    // session_id 下逐字节相等。
     prompt.push_str(&format!("\n[Environment]\nworkspace: {}\n", cwd.display()));
-    // widgets_dir 以正斜杠形态注入（Windows 亦然）：marker 的 JSON payload 里
-    // 路径零反斜杠转义，模型可原样复制（widget-directive §5 合规最大故障源）。
+
     prompt.push_str(&format!(
         "widgets_dir: {}\n",
         cwd.join(".qaqh")
@@ -270,7 +239,6 @@ fn read_agents_instructions(cwd: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// 注册冒烟桩（宿主经注册期注入，v4.5 P2-1b；schema/prompt 面断言不触达执行）。
     struct StubTaskHost;
     impl qaqh_subagent::TaskBoardHost for StubTaskHost {
         fn task_create(
@@ -306,8 +274,7 @@ mod tests {
     }
 
     fn spec_with_collaboration_tools() -> ProviderRequestSpec {
-        // v4.9 P4-4：v2 权威面（v1 协作注册器已处决）——task_* 五件经
-        // `collaboration_v2_tools` 挂进注册表，词表逐条不变。
+
         let surface = qaqh_workspace::registration::build_session_tool_surface(
             std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default()),
             qaqh_subagent::v2::collaboration_v2_tools(std::sync::Arc::new(StubTaskHost)),
@@ -317,8 +284,7 @@ mod tests {
             qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        // handoff 是会话级控制面工具，注册在 SessionLoop 装配期而非基础注册表
-        // ——测试面与生产一致，显式并入其 ToolDef。
+
         let mut tools = {
             let manager = manager
                 .lock()
@@ -330,8 +296,6 @@ mod tests {
         spec
     }
 
-    /// 切片F 闸门：协作工具在场 → policy 在场；工具缺席 → policy 缺席。
-    /// lead 与子级拿到逐字节相同的 policy 段（静态文本，无会话插值）。
     #[test]
     fn team_policy_rides_with_the_collaboration_tool_surface() {
         let cwd = std::env::temp_dir();
@@ -346,7 +310,6 @@ mod tests {
         let without_tools = system_prompt(&bare, &cwd, "s1", &[]);
         assert!(!without_tools.contains("[Team policy]"));
 
-        // 稳定前缀：两个会话的 policy 段逐字节一致。
         let other = system_prompt(&spec_with_collaboration_tools(), &cwd, "s2", &[]);
         let extract = |prompt: &str| {
             prompt
@@ -449,8 +412,6 @@ mod tests {
         );
         assert!(!system_prompt(&bare, &cwd, "s1", &[]).contains("[Tool routing]"));
 
-        // 生产路径：条目来自冻结面 prompt_routing_entries()；此处注入同源
-        // （v2 spec routing_hint）样例，验证门控渲染。
         let routing = sample_routing();
         let full = system_prompt(&spec_with_collaboration_tools(), &cwd, "s1", &routing);
         assert!(full.contains("[Tool routing]"));
@@ -462,7 +423,6 @@ mod tests {
         assert!(!full.contains("- nonexistent_tool:"));
     }
 
-    /// 冻结面路由样例（与 v2 spec routing_hint 同源；覆盖 file/todo/交互面）。
     fn sample_routing() -> Vec<(String, String)> {
         [
             (
@@ -484,7 +444,6 @@ mod tests {
         .collect()
     }
 
-    /// 守卫 ②：KV Cache 静态前缀在不同 session_id + 不同 cwd 下逐字节相等。
     #[test]
     fn kv_cache_static_prefix_is_byte_stable() {
         let dir_a = tempfile::tempdir().unwrap();
@@ -506,8 +465,6 @@ mod tests {
         assert!(p1.contains(boundary));
     }
 
-    /// 守卫 ①：提示词提及的工具名（反引号 snake_case 词）必须全部注册在
-    /// spec.tools 内；已退役工具名零出现。
     #[test]
     fn zero_ghost_tools_in_prompt() {
         let cwd = tempfile::tempdir().unwrap();
@@ -521,7 +478,7 @@ mod tests {
             .iter()
             .map(|tool| tool.function.name.as_str())
             .collect();
-        // v4.8 已退役 / 永不注册的工具名（bundled skills 曾经的幽灵引用）。
+
         const RETIRED: [&str; 15] = [
             "skill_activate",
             "skill_resource",
@@ -540,8 +497,6 @@ mod tests {
             "interject_agent",
         ];
 
-        // 抽取反引号包裹的 snake_case 词（工具名形态）；[Project instructions]
-        // 是外部输入不属提示词单源，本测试 cwd 无 AGENTS.md 天然排除。
         let mut mentioned: Vec<&str> = Vec::new();
         for (index, segment) in prompt.split('`').enumerate() {
             if index % 2 == 1
@@ -562,11 +517,9 @@ mod tests {
             if registered.contains(token) {
                 continue;
             }
-            // 非注册词（路径/参数名/普通标识符）允许存在；注册词必须真实在场
-            // —— 已由 registered 集合判定。这里断言退役名单零泄漏即守卫本体。
+
         }
-        // 路由表覆盖度：测试面真实注册的核心工具必须有一条路由行
-        // （worktree_*/goal 面经 SESSION_TOOL_REGISTRARS 注册，不在此桩面）。
+
         for name in ["read", "copy_range", "todo_write", "ask", "handoff"] {
             assert!(registered.contains(name), "{name} must be registered");
             assert!(
@@ -576,7 +529,6 @@ mod tests {
         }
     }
 
-    /// OS_INFO / TOOLS_INFO 启动期探测正式接通动态尾缀。
     #[test]
     fn os_and_toolchain_probes_reach_the_dynamic_suffix() {
         let _ = OS_INFO.set("test-os".to_string());
@@ -593,7 +545,6 @@ mod tests {
         assert!(tail.contains("os: test-os"), "probes belong to the dynamic suffix");
     }
 
-    /// 门控静态微块：ask/exec_command 在场才注入对应 bundled 微块。
     #[test]
     fn bundled_micro_blocks_follow_tool_surface() {
         let cwd = std::env::temp_dir();

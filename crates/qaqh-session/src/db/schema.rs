@@ -1,18 +1,3 @@
-//! 纯血业务 schema(v4.10 P5-1):`SCHEMA_VERSION = 20`,**零迁移阶梯**。
-//!
-//! 版本策略(spec §1.2 Fail-Closed):库版本不等于 20(无论是旧 5..13 阶梯产物
-//! 还是未来未知代际)一律 `DbError::UnsupportedSchema`,禁止任何
-//! `ALTER TABLE` / migrate-on-read 历史兼容路径——删库重建是唯一的升级方式。
-//!
-//! 结构化纪律:
-//! - `tool_calls` 直接存强类型列 + postcard BLOB(`view_postcard` /
-//!   `failure_postcard` / `code_delta_blob` / `metrics_blob` / `effects_blob`),
-//!   禁止旧 `state_json` 糊;
-//! - `turns` 终态走 `terminal`/`error_code`/`error_message`/`usage_blob`
-//!   强类型列,不设 outcome 黑洞 JSON;
-//! - `blocks.payload_json` 存 `qaqh_ringing_v3::BlockView` serde,
-//!   `interactions.payload_json` 存 `qaqh_ringing_v3::InteractionView` serde,
-//!   `exec_sessions.state_json` 存 `qaqh_core_vocab::ExecSessionState` serde。
 
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -20,7 +5,6 @@ use super::DbError;
 
 pub const SCHEMA_VERSION: u32 = 20;
 
-/// 纯血门禁:低于本版本的存量库(含旧 5..13 阶梯)直接拒绝打开。
 pub const MIN_SUPPORTED_SCHEMA: u32 = 20;
 
 const DDL: &str = r#"
@@ -276,10 +260,8 @@ CREATE INDEX idx_quota_reservations_root ON quota_reservations(root_session_id, 
 CREATE INDEX idx_quota_reservations_child ON quota_reservations(child_session_id);
 "#;
 
-/// 初始化 schema:空库建 v20;已有库版本必须恰为 20,否则 Fail-Closed 拒绝
-/// (spec §1.2:禁止任何 migrate-on-read / ALTER 升级路径)。
 pub fn initialize(conn: &mut Connection) -> Result<(), DbError> {
-    // 版本读取、DDL 和版本提交共用写事务,避免并发启动重复决定迁移。
+
     let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
     tx.execute(
         "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -289,13 +271,13 @@ pub fn initialize(conn: &mut Connection) -> Result<(), DbError> {
         row.get(0)
     })?;
     match existing {
-        // 空库:直接建 v20。
+
         None => {
             tx.execute_batch(DDL)?;
         }
-        // 恰为当前版本:幂等重开。
+
         Some(found) if found == SCHEMA_VERSION => {}
-        // 其余一律拒绝:旧的 5..13 阶梯库、未来未知代际,同一条 Fail-Closed 路。
+
         Some(found) => {
             return Err(DbError::UnsupportedSchema {
                 found,

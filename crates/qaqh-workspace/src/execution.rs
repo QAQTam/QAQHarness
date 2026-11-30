@@ -1,9 +1,3 @@
-//! Authorized tool execution and context-aware admission（v4.9 P4-4 终局形态）。
-//!
-//! v1 `ErasedTool` 执行路径（prepare/finalize 三阶段 + tool_side_fold）已随
-//! v1 SDK 处决。唯一执行入口是 [`dispatch_authorized_v2`]：授权核验、
-//! high-risk 审计对等（quarantine 检查 + ToolIntent 屏障 + before/after
-//! 内容指纹）与波次调度全部落在 v2 注册表上。
 
 use crate::authorization::{Admission, AuthorizedToolCall, ToolInvocation, admit};
 use std::collections::HashSet;
@@ -12,11 +6,8 @@ use std::time::{Duration, Instant};
 use crate::permission::PermissionLevel;
 use crate::tool_api::{CancellationToken, SandboxMode, ToolCallContext, ToolCallSource};
 
-/// exec 输出字符上限（原 `tool_side_fold::StandardPolicy` 的单一缺省档，
-/// 随 fold policy 迁移到执行入口；工具显式 `max_output_chars` 仍可覆盖）。
 pub(crate) const EXEC_MAX_OUTPUT_CHARS: u32 = 32_000;
 
-/// Return type for tool execution.
 #[derive(Debug)]
 pub struct ToolExecResult {
     pub content: String,
@@ -24,20 +15,14 @@ pub struct ToolExecResult {
     pub result: crate::ToolOutputPayload,
     pub code_delta: Option<qaqh_types::CodeDeltaRecord>,
     pub effects: Vec<crate::ToolEffect>,
-    /// 契约终态(spec §4.2):typed 执行器(执行会话类工具)直接给出
-    /// completed/yielded/failed 等事实;None 时按 success/error 派生。
-    /// 不再从模型正文 JSON 推断任何状态。
+
     pub outcome: Option<qaqh_types::ToolCallOutcome>,
-    /// V3 前端面强类型视图（P5-2 spec §2：`ToolSettlement.view` 的权威来源，
-    /// 经 `dispatch_authorized_v2_with_causal` 直接透传，禁止恒传 None）。
+
     pub view: Option<qaqh_tool_core::v2::V3ToolView>,
-    /// V3 前端面脱敏失败卡（v2 失败终态直携；拒绝类终态的失败卡由
-    /// agent-runtime 结算面统一生产）。
+
     pub failure: Option<qaqh_tool_core::v2::V3ToolFailure>,
 }
 
-/// wire 投影边界的工具结果载荷构造单点（v4.10 P5-2→P5-4）：agent-runtime 只
-/// 透传模型文本与成败，`ToolOutputPayload` 的构造收敛在本模块。
 pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_types::ToolOutputPayload {
     if ok {
         qaqh_types::ToolOutputPayload::ok(text)
@@ -46,9 +31,6 @@ pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_types::ToolOutputPayload {
     }
 }
 
-/// Parse, admit, and execute a call under an explicit [`ToolCtx`](crate::runtime::ToolCtx)
-/// (PR-3-2): serve / CLI / tests assemble the context per call instead of
-/// pre-mutating ambient state. v4.9 P4-4：执行走 v2 调度（async）。
 pub async fn execute_with_context(
     name: &str,
     args: &str,
@@ -57,8 +39,7 @@ pub async fn execute_with_context(
     ctx: &crate::runtime::ToolCtx,
 ) -> ToolExecResult {
     let started = Instant::now();
-    // Fail closed：显式上下文缺会话等价于旧“runtime 未初始化”。
-    // （无会话 = 无主体身份，拒绝事件无从归属，不落审计。）
+
     if ctx.session_id.is_empty() {
         return failure(name, crate::ToolError::RuntimeNotInitialized);
     }
@@ -100,14 +81,14 @@ pub async fn execute_with_context(
             return failure(&resolved_name, error);
         }
     };
-    // workspace/sandbox 显式来自 ToolCtx——不再读写任何线程态。
+
     let workspace_root = match ctx.workspace_root.as_deref() {
         Some(root) if !root.is_empty() && root != "." => {
             crate::permission::resolve_target_path(std::path::PathBuf::from(root))
         }
         _ => crate::runtime::active_workspace_root(),
     };
-    // 能力类别来自 handler 声明（单一事实源）；查不到时保守回退 Write。
+
     let category = crate::runtime::lookup_category(&resolved_name)
         .unwrap_or(crate::permission::ToolCategory::Write);
     let invocation = ToolInvocation {
@@ -117,7 +98,7 @@ pub async fn execute_with_context(
         args,
         category,
     };
-    // admit 消费 invocation；拒绝路径需要完整授权快照来落审计。
+
     let audit_invocation = invocation.clone();
 
     match admit(
@@ -127,8 +108,7 @@ pub async fn execute_with_context(
         &HashSet::new(),
     ) {
         Admission::Authorized(authorized) => {
-            // 显式上下文的收口：直接把它落成 `ToolCallContext`（sandbox 从
-            // ToolCtx 显式到达）。
+
             let permission_level = PermissionLevel::from_u8(ctx.permission_level);
             let context_workspace = {
                 if ctx.workspace_root.is_none() || ctx.workspace_root.as_deref() == Some(".") {
@@ -158,7 +138,7 @@ pub async fn execute_with_context(
                 source: ToolCallSource::Model,
             };
             context.exec_max_output_chars = Some(EXEC_MAX_OUTPUT_CHARS);
-            // serve/CLI 面走进程快照 manager（v2-only 基础面）。
+
             if let Some(manager) = crate::runtime::process_manager_arc() {
                 return dispatch_authorized_v2(authorized, context, &manager)
                     .await
@@ -206,11 +186,6 @@ pub async fn execute_with_context(
     }
 }
 
-/// 记录一条"未进入执行"的拒绝事件（v1 CSV + v2 账本双写）。
-///
-/// 拒绝路径没有 `ToolResult`：错误码/原因由调用方给出，主体/工具面从
-/// 授权快照提取。写失败只记日志——审计写入失败不改变工具调用结果，
-/// fail-closed 策略属配置层，另行接线。
 fn audit_rejected(
     invocation: &ToolInvocation,
     outcome: &str,
@@ -239,8 +214,7 @@ fn audit_rejected(
         retry_count: 0,
         effective_name: None,
         decision: Some(outcome.to_string()),
-        // 原因上界 512 字符：账本可读性与磁盘占用保护（截断标记不必要——
-        // 结构上仍是前缀，verify 只校验链）。
+
         decision_reason: reason.map(|text| text.chars().take(512).collect::<String>()),
         sandbox,
         objects: Vec::new(),
@@ -271,22 +245,12 @@ fn failure(_name: &str, error: crate::ToolError) -> ToolExecResult {
     }
 }
 
-// ── v4.9 P4-4：ToolDispatcher 唯一执行入口 ──────────────────────────────
-
 pub use crate::execution_audit::{AuditCausalSeed, audit_batch_skipped};
 use crate::execution_audit::{
     audit_dispatch_success, audit_dispatch_terminal, audit_high_risk_result, causal_meta_for,
     effective_name_for, quarantine_entry, tool_origin_for,
 };
 
-/// 注册表驻留工具的 v2 执行入口（ADR-0049 §决策六）。
-///
-/// 授权核验语义与 v1 入口逐条一致（session/workspace 资源一致性、取消），
-/// 核验失败落 `rejected` 审计；high-risk（category ∈ Write/Exec/Net 或
-/// `tool_scope.requires_exclusive()`）补齐 v1 审计对等：quarantine 检查、
-/// `ToolIntent` durable 屏障（对象路径从声明资源取）、成功/失败落账、
-/// 账本追加失败 quarantine。返回 `None` = 注册表未注入或工具不在册
-/// （调用方按 unknown tool Fail-Closed）；`Some` = 已终态（含核验拒绝）。
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_authorized_v2(
     call: AuthorizedToolCall,
@@ -296,7 +260,6 @@ pub async fn dispatch_authorized_v2(
     dispatch_authorized_v2_with_causal(call, context, manager, AuditCausalSeed::default()).await
 }
 
-/// 携带回合/冻结面因果头种子的 v2 授权调度入口（`agent-runtime` 专用主入口）。
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_authorized_v2_with_causal(
     call: AuthorizedToolCall,
@@ -315,7 +278,6 @@ pub async fn dispatch_authorized_v2_with_causal(
     let is_subagent_sandbox = matches!(context.sandbox, SandboxMode::Subagent);
     let name = invocation.tool_name.clone();
 
-    // 注册表快照（不在册 → None，调用方按 unknown tool 收口）。
     let registry = {
         let manager = manager
             .lock()
@@ -329,8 +291,7 @@ pub async fn dispatch_authorized_v2_with_causal(
         let spec = tool.spec();
         (spec.category, spec.risk.clone(), spec.output_budget.clone())
     };
-    // 调度器是执行层单一事实源：category ∈ {Write, Exec, Net} 或资源边界
-    // requires_exclusive()（如 mcp_call）均视为 high-risk，必须走 Intent 屏障。
+
     let tool_scope = tool.resources(&invocation.args);
     let high_risk = matches!(
         category,
@@ -339,7 +300,6 @@ pub async fn dispatch_authorized_v2_with_causal(
             | qaqh_tool_core::permission::ToolCategory::Net
     ) || tool_scope.requires_exclusive();
 
-    // ── 授权核验（与 v1 入口同律；拒绝路径落审计）──
     let reject = |code: &str,
                   reason: String,
                   invocation: &ToolInvocation,
@@ -423,7 +383,6 @@ pub async fn dispatch_authorized_v2_with_causal(
         ));
     }
 
-    // 会话文件运行时（账本与工具 handler 同源；before/after 内容指纹）。
     let file_runtime = {
         let manager = manager
             .lock()
@@ -431,9 +390,6 @@ pub async fn dispatch_authorized_v2_with_causal(
         manager.file_runtime().clone()
     };
 
-    // SafetyPolicy 最后闸门（v1 prepare_req 对等）：文件型 Destructive 工具
-    // 出工区阻断 + apply_patch Delete 越界补杀。skip-permissions bypass 下
-    // 它仍是进入 handler 前的最后一道安全闸。
     let in_workspace = crate::safety::call_in_workspace(
         &invocation.args,
         &context.workspace_root,
@@ -456,13 +412,9 @@ pub async fn dispatch_authorized_v2_with_causal(
         ));
     }
 
-    // P4 A1（v1 对等）: high-risk 工具必须先写 durable audit intent；
-    // quarantine 未解除或 intent 写失败时不得进入 handler。
-    // 声明资源在 move 前快照一次（intent 与结果账本共用同一口径）。
     let declared_resources: Vec<qaqh_tool_core::v2::ResourceAccess> = match tool_scope {
         qaqh_tool_core::v2::ResourceScope::Declared(resources) => resources,
-        // Opaque（exec/mcp/code-mode）与 None：无静态可解析对象，账本
-        // 由 artifact facts（audit_dispatch_success）承载。
+
         _ => Vec::new(),
     };
     let audit_objects = |after: bool| -> Vec<crate::audit::v2::AuditObject> {
@@ -533,8 +485,6 @@ pub async fn dispatch_authorized_v2_with_causal(
         }
     }
 
-    // ── 波次调度（单调用；并发/短路语义由 tool-core 反证锁定）──
-    // P0-2：exec 输出上限在执行入口显式落进上下文（原 fold policy 的单一档）。
     let mut dispatch_context = context.clone();
     if dispatch_context.exec_max_output_chars.is_none() {
         dispatch_context.exec_max_output_chars = Some(EXEC_MAX_OUTPUT_CHARS);
@@ -639,8 +589,7 @@ pub async fn dispatch_authorized_v2_with_causal(
             };
             let facts = qaqh_tool_core::v2::project_audit(&artifact);
             let elapsed_ms = started.elapsed().as_millis() as u64;
-            // high-risk 结果账本带 before/after 内容指纹（v1 对等）；追加
-            // 失败 → quarantine（结果不可追溯 = 副作用视为不可信）。
+
             let append = if high_risk {
                 audit_high_risk_result(
                     &invocation,
@@ -693,13 +642,13 @@ pub async fn dispatch_authorized_v2_with_causal(
                 code_delta,
                 effects,
                 outcome: outcome_state,
-                // V3 前端面视图：与模型文本同源自同一 artifact（P5-2 spec §2）。
+
                 view: Some(project_v3_view(&artifact)),
                 failure: None,
             })
         }
         Err(failure_v2) => {
-            // 模型/UI 走脱敏投影（物理剔除 internal_cause_chain）；审计保留完整 causal chain。
+
             let model_text = qaqh_tool_core::v2::project_model_failure(&failure_v2).model_text();
             let audit_reason = match &failure_v2.recovery_hint {
                 Some(hint) if !hint.is_empty() => {
@@ -765,17 +714,12 @@ pub async fn dispatch_authorized_v2_with_causal(
                 effects: Vec::new(),
                 outcome: None,
                 view: None,
-                // 脱敏失败卡与模型文本同源（P5-2 spec §2）。
+
                 failure: Some(project_v3_failure(&failure_v2)),
             })
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════
-// Tests（v4.9 P4-4：v1 路径的授权核验语义以 v2 调度重写；intent/quarantine
-// 反证在集成测试 audit_fail_closed.rs 以真实工具 + env 隔离覆盖）
-// ═══════════════════════════════════════════════════════
 
 #[cfg(test)]
 mod tests {
@@ -815,7 +759,6 @@ mod tests {
         }
     }
 
-    /// 最小 v2 工具桩：返回恒定 ack；category 可调（供 high-risk 审计路径）。
     fn fake_tool(
         name: &'static str,
         category: qaqh_tool_core::permission::ToolCategory,
@@ -870,7 +813,6 @@ mod tests {
         ErasedAsyncTool::erase(Fake { name, category })
     }
 
-    /// 以 v2 注册表装配 manager（生产装配路径的最小复刻）。
     fn mgr_with(
         tools: Vec<ErasedAsyncTool>,
     ) -> Arc<Mutex<crate::ToolManager>> {
@@ -914,7 +856,7 @@ mod tests {
         let manager = mgr_with(vec![fake_tool("known_tool", crate::permission::ToolCategory::Read)]);
         let ws = std::env::temp_dir().join("qaqh-exec-unknown");
         let call = invocation_for("s1", "c1", "ghost", serde_json::json!({}), &ws);
-        // admit 只查 invocation 词汇，不在册工具照样授权；调度层 None 收口。
+
         let result = dispatch_authorized_v2(call, ctx("s1", ws), &manager).await;
         assert!(result.is_none(), "unknown registry tool must return None");
     }
@@ -949,8 +891,7 @@ mod tests {
     async fn resource_mismatch_rejected() {
         let manager = mgr_with(vec![fake_tool("read_tool", crate::permission::ToolCategory::Read)]);
         let ws = std::env::temp_dir().join("qaqh-exec-res");
-        // 准入按 path=a.txt 快照资源；伪造成相同授权快照 + path=b.txt 的
-        // 调用（v1 同款反证构造）→ 调度期资源重算漂移。
+
         let auth = invocation_for(
             "s1",
             "c1",
@@ -1001,7 +942,7 @@ mod tests {
             .await
             .expect("happy path");
         assert!(result.success, "content: {}", result.content);
-        // ControlAck 的模型投影带工具名前缀；正文词仍在。
+
         assert!(result.content.contains("fake-ok"), "content: {}", result.content);
         assert_eq!(
             result.outcome,
@@ -1011,9 +952,7 @@ mod tests {
 
     #[tokio::test]
     async fn high_risk_tool_passes_intent_barrier_and_executes() {
-        // high-risk（Write）反证正路：quarantine 干净 + intent 可写 → 正常
-        // 执行并落结果账本。quarantine/intent 失败的 fail-closed 反证在
-        // audit_fail_closed.rs（env 隔离 + 真实 write 工具）。
+
         let manager =
             mgr_with(vec![fake_tool("write_tool", crate::permission::ToolCategory::Write)]);
         let ws = std::env::temp_dir().join("qaqh-exec-highrisk");
@@ -1026,9 +965,7 @@ mod tests {
 
     #[tokio::test]
     async fn high_risk_tool_is_blocked_while_quarantined() {
-        // 反证：quarantine marker 存在 → high-risk 拒绝。单测隔离目录
-        // （audit::audit_dir 的 unit_test_dir）内建 marker，测试后删除——
-        // RUST_TEST_THREADS=1 全局串行，无交叉污染窗口。
+
         let manager =
             mgr_with(vec![fake_tool("write_tool", crate::permission::ToolCategory::Write)]);
         let ws = std::env::temp_dir().join("qaqh-exec-quarantine");

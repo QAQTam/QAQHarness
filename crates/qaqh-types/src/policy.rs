@@ -1,34 +1,22 @@
-//! Pure policy vocabulary shared by the runtime, tools, and sandbox backend.
-//!
-//! 原独立叶子 crate（v4.5 P2-1a 物理并入 `qaqh-types`）：`qaqh-permission →
-//! qaqh-sandbox → 决策词汇 crate` 的环经并入叶子 types 彻底消除，7 个消费方
-//! 本就全部依赖 `qaqh-types`。本模块刻意不含任何文件系统访问、进程 spawn 或
-//! 平台探测——只拥有稳定的决策类型与机制 crate 消费的规范 [`SandboxSpec`]。
-//!
-//! 旧 crate 的 approval 子模块（ApprovalRegistry/ApprovalDecision/ApprovalTake）
-//! 全仓 0 消费方，随合并物理删除（git 历史可溯）。
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// Risk profile for each tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolCategory {
-    /// No side effects: read, search, skills, image, ask, process(check/wait),
-    /// and read-only git queries.
+
     Read,
-    /// Mutates files or session state: edit, task, and write-oriented git
-    /// operations.
+
     Write,
-    /// Executes arbitrary code or controls a running process: exec, process(kill/write).
+
     Exec,
-    /// Outbound network: web_fetch.
+
     Net,
 }
 
 impl ToolCategory {
-    /// Stable lowercase tag used by timeline/UI payloads.
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -39,8 +27,6 @@ impl ToolCategory {
     }
 }
 
-/// Intrinsic impact of the requested action, independent of the configured
-/// permission policy level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionRisk {
     Low,
@@ -58,43 +44,25 @@ impl PermissionRisk {
     }
 }
 
-/// Agent operating permission tier (1–3). These are presets; the policy
-/// engine remains the source of allow/deny/ask/amend decisions.
-///
-/// 2026-10-03 起为三档制(read-only / workspace-write / skip-permissions),
-/// 取代旧 L1–L4(MaxLockdown/ReadFree/WorkspaceFree/Unrestricted)。旧配置数值
-/// 在 config load 处经 [`PermissionLevel::from_legacy_u8`] 迁移;wire 上仍是
-/// 裸 u8,语义大体单调:数值越大越放行——唯一例外见 [`PermissionLevel::SandboxRun`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum PermissionLevel {
-    /// Read-only: 工作区内读自动放行;一切变更(write/exec/net)逐次审批。
-    /// fail-closed 兜底档(非法配置值一律落这里)。
+
     ReadOnly = 1,
-    /// Workspace-write: 工作区内读写自动放行;跨工作区写走一次性目录信任;
-    /// exec/net 仍逐次审批。
+
     WorkspaceWrite = 2,
-    /// Skip permissions: 显式旁路——普通工具全部自动(含 exec/net)。
-    /// 敏感路径守卫(会话文件/平台 config/skill 根)在所有档位都强制审批。
+
     SkipPermissions = 3,
-    /// Sandbox-run(ADR 2026-10-09 决策 5):exec 全部自动放行,越权写由沙箱在
-    /// 发生时刻内核拦截,拒绝经导流文案回模型;deny 形态(递归删除/secret 读/
-    /// 下载管道执行/metadata 端点)与 Net 类工具仍逐次审批——TokenPlane 网络
-    /// 未强制前,这是唯一 fail-closed 边界。需要沙箱文件写强制成立才生效。
-    ///
-    /// 单调性例外:数值比 SkipPermissions 大,但网络审批不放行;不得以数值
-    /// 大小推断档位更宽松。
+
     SandboxRun = 4,
 }
 
 impl PermissionLevel {
-    /// Lenient scalar parser: legal tiers map to themselves; any other value
-    /// conservatively degrades to the most restrictive tier.
+
     pub fn from_u8(value: u8) -> Self {
         Self::try_from_u8(value).unwrap_or(Self::ReadOnly)
     }
 
-    /// Strict scalar parser: rejects anything outside `1..=4`.
     pub fn try_from_u8(value: u8) -> Result<Self, String> {
         match value {
             1 => Ok(Self::ReadOnly),
@@ -107,14 +75,6 @@ impl PermissionLevel {
         }
     }
 
-    /// 旧 L1–L4 数值 → 新三档。`None` = 无法识别(调用方按非法值 fail-closed)。
-    ///
-    /// | 旧值 | 旧语义 | 新档 |
-    /// |---|---|---|
-    /// | 1 MaxLockdown | 一切审批 | ReadOnly(旧 L1 无对应档,唯一松动:工作区内读不再逐次弹) |
-    /// | 2 ReadFree | 读自动/变更审批 | ReadOnly(语义相同) |
-    /// | 3 WorkspaceFree | 工作区自由 | WorkspaceWrite(语义相同) |
-    /// | 4 Unrestricted | 危险旁路 | SkipPermissions(语义相同) |
     pub fn from_legacy_u8(value: u8) -> Option<Self> {
         match value {
             1 | 2 => Some(Self::ReadOnly),
@@ -132,7 +92,6 @@ impl PermissionLevel {
         self as u8
     }
 
-    /// 稳定小写标签(wire/UI 用;与档名一一对应)。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
@@ -169,12 +128,11 @@ impl PermissionLevel {
     }
 }
 
-/// Result of policy evaluation: auto-approve or request confirmation.
 #[derive(Debug)]
 pub enum PermissionDecision {
-    /// No confirmation needed — execute immediately.
+
     AutoApprove,
-    /// Confirmation required. Contains the reason and target paths for the dialog.
+
     AskUser {
         reason: String,
         paths: Vec<PathBuf>,
@@ -184,27 +142,25 @@ pub enum PermissionDecision {
     },
 }
 
-/// Enforcing backend selected for one sandbox spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxBackend {
-    /// Select the strongest backend available on the host.
+
     Auto,
-    /// Linux bubblewrap namespace/mount sandbox.
+
     LinuxBubblewrap,
-    /// Linux Landlock + seccomp helper.
+
     LinuxLandlockSeccomp,
-    /// Process-tree/resource hardening only; no filesystem/network sandbox.
+
     ProcessHardening,
-    /// Windows restricted-token sandbox (sbx TokenPlane; kernel-enforced DACL).
+
     WindowsToken,
-    /// Windows TokenPlane + ProjFS pending-overlay redirect (turn-scoped writes).
+
     WindowsRedirect,
-    /// No enforcing backend is currently wired.
+
     None,
 }
 
-/// Network policy for one exec call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkPolicy {
@@ -212,32 +168,29 @@ pub enum NetworkPolicy {
     Allow,
 }
 
-/// Canonical sandbox policy for one tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSpec {
     pub enabled: bool,
     pub backend: SandboxBackend,
     pub writable_roots: Vec<PathBuf>,
-    /// Per-file write grants (created if missing); Windows sbx 后端消费,
-    /// Linux 后端忽略。serde default 向后兼容。
+
     #[serde(default)]
     pub writable_files: Vec<PathBuf>,
-    /// Write-denied carveouts (deny 恒优先,如保护 .git);Windows sbx 后端消费。
+
     #[serde(default)]
     pub deny_write_paths: Vec<PathBuf>,
     pub network: NetworkPolicy,
     pub max_open_files: Option<u64>,
-    /// Turn-scoped pending-overlay redirect(Windows sbx 后端;缺省 false)。
+
     #[serde(default)]
     pub redirect: bool,
-    /// 工作区根(sbx 后端消费:SID 身份持久化、重定向 store 基底;
-    /// `workspace_write` 构造器自动填充,其余路径缺省 None)。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
 }
 
 impl SandboxSpec {
-    /// Default Linux-first policy: workspace-write and network deny.
+
     pub fn workspace_write(workspace_root: PathBuf) -> Self {
         Self {
             enabled: true,
@@ -252,7 +205,6 @@ impl SandboxSpec {
         }
     }
 
-    /// Explicitly disable sandbox wrapping for this call.
     pub fn disabled() -> Self {
         Self {
             enabled: false,
@@ -267,7 +219,6 @@ impl SandboxSpec {
         }
     }
 
-    /// Compose a sandbox spec based on workspace root, permission level, and sandbox toggle.
     pub fn for_permission(
         workspace_root: PathBuf,
         level: PermissionLevel,
@@ -283,11 +234,6 @@ impl SandboxSpec {
         spec
     }
 
-    /// Extend writable roots with trusted directories.
-    ///
-    /// Only an enabled sandbox can be widened: a grant must never turn an
-    /// explicitly disabled sandbox back on or leave roots behind that a later
-    /// re-enable would silently inherit.
     pub fn with_trusted_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
         if !self.enabled {
             return self;
@@ -311,7 +257,7 @@ mod tests {
         assert_eq!(PermissionLevel::from_u8(99), PermissionLevel::ReadOnly);
         assert!(PermissionLevel::try_from_u8(0).is_err());
         assert!(PermissionLevel::try_from_u8(5).is_err());
-        // 档位 4 = SandboxRun（ADR 2026-10-09 决策 5）：合法值映射到自身
+
         assert_eq!(PermissionLevel::from_u8(4), PermissionLevel::SandboxRun);
         assert_eq!(
             PermissionLevel::try_from_u8(4),
@@ -350,27 +296,23 @@ mod tests {
         assert_eq!(spec.writable_roots, vec![root.clone()]);
         assert_eq!(spec.max_open_files, Some(1024));
 
-        // for_permission: disabled toggle produces disabled spec
         let disabled_spec =
             SandboxSpec::for_permission(root.clone(), PermissionLevel::WorkspaceWrite, false);
         assert!(!disabled_spec.enabled);
         assert_eq!(disabled_spec.network, NetworkPolicy::Allow);
         assert!(disabled_spec.writable_roots.is_empty());
 
-        // for_permission: SkipPermissions allows network
         let skip_spec =
             SandboxSpec::for_permission(root.clone(), PermissionLevel::SkipPermissions, true);
         assert!(skip_spec.enabled);
         assert_eq!(skip_spec.network, NetworkPolicy::Allow);
         assert_eq!(skip_spec.writable_roots, vec![root.clone()]);
 
-        // for_permission: WorkspaceWrite denies network
         let write_spec =
             SandboxSpec::for_permission(root.clone(), PermissionLevel::WorkspaceWrite, true);
         assert!(write_spec.enabled);
         assert_eq!(write_spec.network, NetworkPolicy::Deny);
 
-        // with_trusted_roots extends writable roots without duplicating
         let trusted = PathBuf::from("/tmp/other-repo");
         let extended = write_spec.with_trusted_roots([trusted.clone(), root.clone()]);
         assert_eq!(extended.writable_roots, vec![root, trusted]);

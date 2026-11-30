@@ -1,5 +1,3 @@
-//! `SessionOwner` 回合生命周期 API(v4.10 P5-1):开回合、phase 迁移、终态与
-//! 硬截断;`TurnFinished` 携带强类型 `TurnTerminal`(spec 冻结形状)。
 
 use qaqh_core_vocab::{ActivityState, SessionId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
 use qaqh_ringing_v3::SessionEvent;
@@ -9,7 +7,7 @@ use crate::db::{self as db_store, DbError};
 use super::lifecycle::SessionOwner;
 
 impl SessionOwner {
-    /// 开回合:turn 行 + `TurnStarted`/`TurnPhaseChanged`/`ActivityChanged`。
+
     pub async fn start_turn(&self, turn_id: &str, input_id: Option<String>) -> Result<(), DbError> {
         let turn_id = turn_id.to_string();
         let session_id = self.session_id.clone();
@@ -56,7 +54,6 @@ impl SessionOwner {
         .await
     }
 
-    /// 回合非终态 phase 迁移:turns.phase 落库 + `TurnPhaseChanged`/`ActivityChanged`。
     pub async fn set_turn_phase(&self, turn_id: &str, phase: TurnPhase) -> Result<(), DbError> {
         let turn_id = turn_id.to_string();
         self.submit_request(move |pump| {
@@ -65,7 +62,6 @@ impl SessionOwner {
         .await
     }
 
-    /// 同步入队回合 phase 迁移;用于 cancel 先于唤醒工具/交互等待排入 owner 泵。
     pub fn queue_turn_phase(&self, turn_id: &str, phase: TurnPhase) {
         let turn_id = turn_id.to_string();
         self.send_request(move |pump| {
@@ -73,10 +69,6 @@ impl SessionOwner {
         });
     }
 
-    /// 回合终态:`TurnFinished` + `ActivityChanged(Idle)`。终态由 `terminal`
-    /// 变体权威表达(Completed/Failed/Cancelled → finished;Interrupted →
-    /// interrupted 状态行),phase 列由落库清空。回合收尾必须等其仍持有的
-    /// 工具/交互结算完成(session_loop 责任),这里只发布真实终态。
     pub async fn finish_turn(
         &self,
         turn_id: &str,
@@ -105,9 +97,6 @@ impl SessionOwner {
         .await
     }
 
-    /// 持久化终态写库失败时的显式内存广播口:按泵内单流序发布
-    /// `TurnFinished(Failed)` 与 `ActivityChanged(Idle)`,确保前端立即解锁并
-    /// 展示错误。
     pub async fn emit_turn_persist_failed(
         &self,
         turn_id: &str,
@@ -133,13 +122,6 @@ impl SessionOwner {
         }
     }
 
-    /// 撤回(硬截断):进泵串行执行,删除 `turn_id` **含自身**及其后的全部历史
-    /// 事实,同事务递增 `timeline_epoch`,落库成功后发布
-    /// `TimelineTruncated { timeline_epoch }`(spec §4 验收 4 的权威来源)。
-    ///
-    /// 泵串行化是这条链的定序纪律:`truncate` 与 `start_turn`/`append_block` 同队,
-    /// 「活动回合冲突」的判据在写点判定。冲突/找不到时**既不写也不发**,回执
-    /// 原样带出错误给命令面(不静默降级成「什么都没删」)。
     pub async fn truncate_from_turn(&self, turn_id: &str) -> Result<Vec<TurnId>, DbError> {
         let session_id = self.session_id.clone();
         let row_turn_id = turn_id.to_string();
@@ -184,13 +166,11 @@ impl SessionOwner {
     }
 }
 
-/// pump 内的会话 id 构造(所有 V3 事件的必填字段)。
 pub(super) fn pump_session_id(pump: &super::pump::OwnerPump) -> Result<SessionId, DbError> {
     SessionId::new(pump.session_id.clone())
         .map_err(|error| DbError::Corrupt(format!("session id: {error}")))
 }
 
-/// emit `TurnFinished` + `ActivityChanged(Idle)` 的泵内单点。
 pub(super) fn emit_turn_finished(
     pump: &super::pump::OwnerPump,
     turn_id: String,

@@ -1,8 +1,3 @@
-//! todo typed output 试点。
-//!
-//! 本模块是 `todo_write` / `todo_update` / `todo_list` 的 canonical 输出结构。
-//! legacy JSON wire、HTTP service 与 timeline display 都从这里派生；生产
-//! 执行经 inherent `execute`（v4.9 P4-4，v2 AsyncTool 桥复用）。
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,7 +14,7 @@ use super::store::{count_status, normalize_current_id, status_name};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// List session tasks.
+
 pub struct TodoListArgs {
     /// pending | in_progress | completed | cancelled.
     #[serde(default)]
@@ -43,11 +38,7 @@ pub struct TodoCounts {
 /// 一律持有 core-vocab 权威 [`qaqh_core_vocab::TodoStatus`]，严禁把
 /// `schemars`/`serde(alias)` 污染进 `qaqh-core-vocab`。
 pub enum TodoStatusArg {
-    // 变体名必须与 wire 契约一致（pending|in_progress|completed|cancelled）：
-    // typed 桥经 to_args_value 把 Args **再序列化**回 Value 交给解析层，
-    // 变体名若叫 Idle 会被 rename_all 写成 "idle"，parse_status 不认——
-    // 实测 todo_write "pending" 进 → "idle" 出 → INVALID_INPUT（G5 补跑
-    // todo_contract 红）。"pending" 别名只救反序列化，救不了序列化。
+
     Pending,
     InProgress,
     #[serde(alias = "complete")]
@@ -89,9 +80,6 @@ impl From<&TodoStatus> for qaqh_core_vocab::TodoStatus {
     }
 }
 
-// D1-1 §3.1 四合一收敛:自有 TodoItemView 定义已物理删除,输出面直接持有
-// core-vocab 唯一权威形状（owner 在 todo 工具面恒 None——多代理归属由
-// 团队板分配层填，禁止空串伪装）。
 pub use qaqh_core_vocab::TodoItemView;
 
 impl From<&TodoItem> for TodoItemView {
@@ -109,11 +97,7 @@ impl From<&TodoItem> for TodoItemView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// Replace the whole todo list with one plain-text block (one line per todo).
-// Line format: `- [ ]|~|x|- title [| description [| evidence]]` — markers:
-// `[ ]` pending, `[~]` in_progress (parallel allowed), `[x]` done, `[-]`
-// cancelled. Titles are identities: duplicates rejected; renames are
-// delete + create.
+
 pub struct TodoWriteArgs {
     /// The full todo list, plain text. Empty string clears the list.
     pub list: String,
@@ -121,7 +105,7 @@ pub struct TodoWriteArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// Set one todo item's status by its exact title (loop for batches).
+
 pub struct TodoUpdateArgs {
     /// Exact title of the target todo item.
     pub title: String,
@@ -144,8 +128,7 @@ pub struct TodoWriteOutput {
     pub total: usize,
     pub in_progress: usize,
     pub message: String,
-    /// 解析后的清单视图（模型据此校验 roundtrip；文本范式下模型刚写过
-    /// 全量，receipt 只需紧凑核对面）。
+
     #[serde(default)]
     pub items: Vec<TodoItemView>,
 }
@@ -155,19 +138,17 @@ pub struct TodoUpdateOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<TodoItemView>,
     pub message: String,
-    /// 全量快照：update 后回传完整列表状态（模型据此取下一步）。
+
     #[serde(default)]
     pub items: Vec<TodoItemView>,
 }
 
 impl TodoListOutput {
-    /// service 查询面(`todo.list`)的纯快照:不加工具信封的 timeis/status
-    /// 键——那是工具输出的遗留,不属于查询结果契约(B08 权威 DTO)。
+
     pub fn to_snapshot_value(&self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|error| format!("todo.list: {error}"))
     }
 
-    /// service/wire 共用的成功信封（保留 timeis/status 字段）。
     pub fn to_envelope_value(&self) -> Result<Value, String> {
         envelope_value(self, "todo.list")
     }
@@ -211,8 +192,7 @@ pub fn todo_list_for_typed(
     let store = host
         .load_todo(session_id)?
         .unwrap_or_else(super::host::empty_store);
-    // v2 类型生成后 filter 已是 typed enum（schema enum 由类型给出），
-    // 不再走字符串 parse_status。
+
     let filter = args.status;
     let items: Vec<TodoItemView> = store
         .items
@@ -238,7 +218,6 @@ pub fn todo_list_for_typed(
     })
 }
 
-/// `todo_write` 的 canonical mutation 路径。
 pub fn todo_write_for_typed(
     host: &dyn TodoHost,
     session_id: &str,
@@ -254,14 +233,13 @@ pub fn todo_write_for_typed(
     if session_id.is_empty() {
         return Err("no active session".into());
     }
-    // 读-改-写整体落在宿主的单个写事务内：并发 todo_write 不互踩、
-    // 不与 update/cancel 丢更新（旧全局 TODO_LOCK 的替代判据）。
+
     let value = host.mutate_todo(
         session_id,
         Box::new(move |store| {
             let replaced = store.items.len();
             store.items = parse_todo_text(&args.list)?;
-            // 重建即解除归档与 cleared 通知位；随后按新列表状态重新判定归档位。
+
             store.archived = false;
             store.cleared_notified = false;
             super::store::refresh_archive_flag(store);
@@ -289,10 +267,6 @@ pub fn todo_write_for_typed(
     serde_json::from_value(value).map_err(|error| format!("todo_write: {error}"))
 }
 
-/// `todo_update` / service `todo.set` 的 canonical mutation 路径。
-///
-/// 保留既有三种输入形态：单条 `{id,status,evidence?}`、`ids` 批量状态、
-/// `updates` 并行条目；工具面仍由 `TodoUpdateArgs` 限制为单条。
 pub fn todo_update_for_typed(
     host: &dyn TodoHost,
     session_id: &str,
@@ -305,7 +279,7 @@ pub fn todo_update_for_typed(
             "Use {\"title\", \"status\", \"evidence?\"}.",
         )
     })?;
-    // 闭包跨线程捕获必须是 owned 数据（TodoHost::mutate_todo 的 'static 约束）。
+
     let title = args.title.trim().to_string();
     if title.is_empty() {
         return Err(crate::json_err_string(
@@ -352,15 +326,12 @@ pub fn todo_update_for_typed(
     serde_json::from_value(value).map_err(|error| format!("todo_update: {error}"))
 }
 
-/// service 查询面(`todo.list`)的纯快照入口:typed 解析后不经工具信封。
-/// `status` 与 todo 工具同词表(pending|in_progress|completed|cancelled)。
 pub fn todo_list_snapshot_value(
     host: &dyn TodoHost,
     session_id: &str,
     status: Option<&str>,
 ) -> Result<Value, String> {
-    // 无过滤也必须是 `{}` 而不是 `Null`:`TodoListArgs` 是 struct,`null`
-    // 解不出来(service 面无 status 查询曾因此 400,真机验收实证)。
+
     let args = match status {
         None => serde_json::json!({}),
         Some(status) => serde_json::json!({ "status": status }),
@@ -368,11 +339,8 @@ pub fn todo_list_snapshot_value(
     todo_list_for_typed(host, session_id, &args)?.to_snapshot_value()
 }
 
-/// service 面直接返回 canonical Value，避免 `parse_json_string`。
 pub fn todo_list_value_for(host: &dyn TodoHost, session_id: &str, args: &Value) -> Result<Value, String> {
-    // service 信封把会话键与业务参数放在同一对象；typed args 只接受 status，
-    // 且 `TodoListArgs` 开了 `deny_unknown_fields`——会话键必须剥掉，
-    // 否则 `todo.list` 会以 `invalid todo_list args` 失败。
+
     let mut tool_args = args.clone();
     if let Some(object) = tool_args.as_object_mut() {
         object.remove("session_id");
@@ -417,7 +385,7 @@ fn legacy_error_to_tool_error(raw: String) -> ToolError {
     error
 }
 
-#[allow(clippy::result_large_err)] // TypedTool's frozen public error boundary.
+#[allow(clippy::result_large_err)]
 fn to_args_value<T: Serialize>(args: &T) -> Result<Value, ToolExecutionError> {
     serde_json::to_value(args).map_err(|error| {
         ToolExecutionError::Recoverable(ToolError::invalid_arguments(format!(
@@ -426,14 +394,12 @@ fn to_args_value<T: Serialize>(args: &T) -> Result<Value, ToolExecutionError> {
     })
 }
 
-/// `todo_write`：宿主在注册期注入（工具实例显式持有 `Arc<dyn TodoHost>`）。
 pub struct TodoWriteTool {
     pub host: Arc<dyn TodoHost>,
 }
 
 impl TodoWriteTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
-    /// 经此入口复用业务逻辑。
+
     #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
@@ -445,13 +411,12 @@ impl TodoWriteTool {
     }
 }
 
-/// `todo_update`：宿主在注册期注入。
 pub struct TodoUpdateTool {
     pub host: Arc<dyn TodoHost>,
 }
 
 impl TodoUpdateTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法（同 [`TodoWriteTool`]）。
+
     #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
@@ -462,6 +427,3 @@ impl TodoUpdateTool {
         todo_update_for_typed(&*self.host, &ctx.session_id, &args).map_err(recoverable)
     }
 }
-
-// `TodoListTool` 已从模型工具面退役（双工具收敛）：只读列表由
-// `todo_list_for` / `todo_list_value_for` 继续服务 HTTP service 与 CLI。

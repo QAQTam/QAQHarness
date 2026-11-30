@@ -111,7 +111,7 @@ fn native_requests_are_responses_only_and_detect_legacy_conflicts() {
     let request = ChatRequest::user("test").tool_declarations([ToolDeclaration::Tool {
         tool: custom("apply_patch"),
     }]);
-    // Responses is the only wire allowed to carry native declarations.
+
     let (normalized, _) = normalize(&request, Protocol::OpenAiResponses).unwrap();
     assert_eq!(normalized.tools.len(), 0);
     for protocol in [

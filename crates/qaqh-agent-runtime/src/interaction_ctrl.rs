@@ -1,11 +1,3 @@
-//! 权限/Ask 交互控制（自 `session_loop.rs` 拆出,v4.6 P3-0 Fail-Closed 口径）。
-//!
-//! 职责边界:
-//! - 权限与 ask 的应答槽(oneshot)登记、升起、等待、清理;
-//! - 挂起交互台账(回合取消/中断时统一取消,严禁幽灵审批卡);
-//! - 状态机 `AwaitingInteraction` 阶段的进入/退出由本模块在升起/收口点驱动;
-//! - [`InteractionPort`](crate::ports::InteractionPort) 的会话内实现落在本
-//!   类型上,工具执行器经 trait 视图调用。
 
 use qaqh_core_vocab::{ActivityState, InteractionId, ToolCallId, TurnId};
 use qaqh_ringing_v3::PermissionRequestView;
@@ -17,7 +9,6 @@ use crate::ports::{AskReply, BoxFuture, InteractionPort, PermissionAnswer, Sessi
 use crate::session_loop::SessionLoop;
 use crate::tool_dispatch::{settle_cancelled, settle_failed, settle_finished_text};
 
-/// 交互面共同收口:清槽 + 退出 AwaitingInteraction 阶段。
 fn clear_permission_slot(this: &SessionLoop, call_id: &str, interaction_id: &InteractionId) {
     this.permissions
         .lock()
@@ -60,7 +51,6 @@ pub(crate) fn pending_slot_counts(this: &SessionLoop) -> (usize, usize, usize) {
     )
 }
 
-/// 回合取消 watch 的等待助手(取消即返回)。
 pub(crate) async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {
     while !*cancel.borrow() {
         if cancel.changed().await.is_err() {
@@ -70,7 +60,7 @@ pub(crate) async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {
 }
 
 impl SessionLoop {
-    /// 状态机阶段助手:进入 AwaitingInteraction。
+
     pub(crate) fn enter_awaiting_phase(
         &self,
         interaction_id: InteractionId,
@@ -81,17 +71,15 @@ impl SessionLoop {
             sm.enter_awaiting_interaction(interaction_id, call_id);
             sm.active_turn.as_ref().map(|active| active.turn_id.clone())
         };
-        // D1-1 §2.3:交互等待(ask 卡 / 权限审批)同步进活动快照。
+
         self.emit_activity(ActivityState::WaitingUser, turn_id.as_ref());
     }
 
-    /// 状态机阶段助手:交互收口,回到工具批次执行态。
     pub(crate) fn exit_awaiting_phase(&self) {
         let (turn_id, resumed) = {
             let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             sm.exit_awaiting_interaction();
-            // D1-1 §2.3:取消竞态下不回发 Running(Cancelling 已由 reducer 发射,
-            // 终态 Idle 由 finish_turn 承接);正常恢复才发 Running。
+
             let cancel_requested = sm
                 .active_turn
                 .as_ref()
@@ -104,7 +92,6 @@ impl SessionLoop {
         }
     }
 
-    /// 权限交互:登记 oneshot、升起交互、等待应答。Ok(None) = 回合取消。
     pub(crate) async fn request_permission(
         &self,
         turn: &TurnId,
@@ -114,7 +101,7 @@ impl SessionLoop {
     ) -> Result<Option<(InteractionId, PermissionAnswer)>, DbError> {
         let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
             .expect("interaction id is loop-generated");
-        // 等待迁移实时可见且快照一致(E07):awaiting_interaction 落库,owner 泵定序。
+
         crate::session_interaction::tool_awaiting_interaction(&self.owner, call_id, interaction_id.as_str())
             .await?;
         let (tx, rx) = oneshot::channel();
@@ -168,7 +155,6 @@ impl SessionLoop {
         Ok(Some((interaction_id, answer)))
     }
 
-    /// ask 交互:问题即请求,答案即工具结果。
     pub(crate) async fn run_ask(
         &self,
         turn: &TurnId,
@@ -257,8 +243,6 @@ impl SessionLoop {
         Ok((true, text))
     }
 
-    /// ADR-0038 PermissionDenied 观察事件(拒绝面统一收口:hook deny /
-    /// 策略 deny / 用户拒绝)。
     pub(crate) async fn observe_permission_denied(
         &self,
         tool_name: &str,
@@ -287,7 +271,6 @@ impl SessionLoop {
     }
 }
 
-/// [`InteractionPort`] 会话内实现:工具执行器与驱动器经 trait 视图调用。
 impl InteractionPort for SessionLoop {
     fn request_permission(
         &self,

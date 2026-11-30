@@ -1,23 +1,15 @@
-//! 模型发现：`GET {api_base}/models`（用同一 access token）。
-//!
-//! 文档要点：
-//! - 只保留 `visibility == "list"` 的项，并**保持服务端顺序**；
-//! - `display_name` 给 UI 显示，`slug` 才是请求里用的 `model`；
-//! - 用户切 ChatGPT 账户后必须重新取（额度与可用模型跟着账户走）。
 
 use serde_json::Value;
 
 use crate::error::{SiwcCode, SiwcError};
 use crate::http::Http;
 
-/// 模型选择器的一项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
     pub slug: String,
     pub display_name: String,
 }
 
-/// 拉取可用模型目录。
 pub fn list_models(
     http: &Http,
     api_base: &str,
@@ -44,10 +36,6 @@ pub fn list_models(
     parse_models(&value)
 }
 
-/// 解析 `{"models":[{slug, display_name, visibility}]}`。
-///
-/// 缺 `visibility` 的项**保留**：文档只要求「只展示 `visibility == "list"`」，
-/// 而把字段缺失一律当隐藏会让一次上游字段调整变成空选择器。
 pub fn parse_models(value: &Value) -> Result<Vec<ModelInfo>, SiwcError> {
     let items = value
         .get("models")
@@ -101,7 +89,7 @@ mod tests {
             vec!["gpt-6.1-sol", "gpt-6.1-mini", "no-visibility-field"]
         );
         assert_eq!(models[0].display_name, "GPT-6.1 Sol");
-        // display_name 缺失时回退 slug（UI 至少能显示点东西）。
+
         assert_eq!(models[2].display_name, "no-visibility-field");
     }
 

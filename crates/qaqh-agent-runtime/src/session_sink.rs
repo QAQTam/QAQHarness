@@ -1,11 +1,3 @@
-//! [`SessionSink`](crate::ports::SessionSink) 的会话内实现:对接 SessionOwner
-//! 的落库与广播面(P5-1 owner 直产 v3::SessionEvent)。
-//!
-//! Fail-Closed 口径与 v4.9 完全一致:
-//! - seal/收口写库失败严禁假报完成,广播 `TurnFinished(Failed)` + `Idle` 后
-//!   由驱动器把回合判死(`response_persist_failed`);
-//! - 终态落库返回 [`TurnTerminalResolution`],本模块单点触发 stop-hook 观察
-//!   与一次终态端口通知(消除双重触发)。
 
 use std::sync::Arc;
 
@@ -21,8 +13,6 @@ use crate::provider_job::ProviderOutcome;
 use crate::session_loop::{SessionLoop, TurnTerminalNotice};
 use crate::session_persist::{self, InterruptReason, inject_failed_tool_results};
 
-/// D1-1 §2：活动快照事件出口——`(state, turn_id)` 纯内存转发（无 IO、无
-/// Actor 消息往返；qaqh-runtime 侧写 RootHandle cells 单权威，亚微秒临界区）。
 pub type ActivityEmit = dyn Fn(ActivityState, Option<&TurnId>) + Send + Sync;
 
 impl SessionSink for SessionLoop {
@@ -126,8 +116,7 @@ impl SessionSink for SessionLoop {
         let turn = turn_id.clone();
         let this = self;
         Box::pin(async move {
-            // 取消终态先清挂起交互(任一落库失败 → Fail-Closed 判死,与
-            // v4.9 finish_cancelled 同构)。
+
             let resolution = match &terminal {
                 TurnTerminal::Completed => {
                     session_persist::persist_completed(&owner, &turn, usage).await
@@ -211,9 +200,7 @@ impl SessionSink for SessionLoop {
     }
 
     fn emit_activity(&self, state: ActivityState, turn_id: Option<&TurnId>) {
-        // D1-1 §2：事件驱动活动快照——转发给装配期注入的出口（None = 独立
-        // 测试装配保持现语义：owner 泵自带 ActivityChanged 广播）。先克隆
-        // Arc 释放读锁再调用，回调内部持 cells 写锁，不嵌套本锁。
+
         let out = self
             .activity_out
             .read()
@@ -225,7 +212,6 @@ impl SessionSink for SessionLoop {
     }
 }
 
-/// ADR-0038:取消/失败终态 → StopCancelled/StopFailure 观察。
 async fn observe_stop_hook(
     this: &SessionLoop,
     event: qaqh_hooks::HookEventName,
@@ -250,7 +236,6 @@ async fn observe_stop_hook(
     }
 }
 
-/// ADR-0014:终态落库后通知端口。端口未注入或回合槽已换 = 静默跳过。
 fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, error: Option<String>) {
     let Some(port) = this.terminal_port_ref() else {
         return;
@@ -270,9 +255,6 @@ fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, er
     });
 }
 
-
-/// `finish_turn` 的取消/中断路径批量取消挂起交互(经 InteractionPort 语义,
-/// 由 interaction_ctrl 提供)。
 impl SessionLoop {
     pub(crate) async fn resolve_pending_interactions(&self) -> Result<(), DbError> {
         let pending = self

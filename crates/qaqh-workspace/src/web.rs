@@ -1,16 +1,3 @@
-//! Web tools — fetch a URL, and (on official-tool profiles) search the web.
-//!
-//! `web_fetch` has two execution paths, chosen per call by
-//! [`ToolCallContext::official_web`]:
-//!
-//! - **官方工具面**（`EndpointCompat::official_web_tools`）→ `POST /v1/tools/fetch`，
-//!   平台直接返回 Markdown，跳过 `html2text`；
-//! - **其余 profile** → 本模块自实现的异步 `reqwest` + `html2text` 抓取。
-//!
-//! `search` **没有**自实现版本（本地 Bing-RSS 解析器已退役）：它只在官方工具面
-//! 的 profile 上被 runtime 放进模型工具清单（`session_agent::assembly::tool_defs`）。
-//! 工具名必须是 canonical `search`：Responses 端点若保留该名，由 gate 的
-//! `search_function_alias` 出站改名（`qaqh-gate/src/responses_sdk.rs`）。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,8 +29,7 @@ pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
         .expect("reqwest client must build")
 }
 
-/// HTTP 抓取核心（真 async；512 KiB 上限 + HTML→text）。
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+#[allow(clippy::result_large_err)]
 pub(crate) async fn fetch_readable(
     client: reqwest::Client,
     url: String,
@@ -103,15 +89,11 @@ pub(crate) async fn fetch_readable(
     })
 }
 
-/// 官方抓取路径的正文上限（字符）：官方 `content` 是整页 Markdown，不做上限
-/// 会把一次抓取变成几十万 token。与自实现路径的 120k 读取上限同口径。
 const MAX_OFFICIAL_BODY_CHARS: usize = 120_000;
 
-/// 单条搜索结果的正文上限（字符）。四条一页时总量仍可控。
 const MAX_SEARCH_HIT_CHARS: usize = 4_000;
 
-/// 官方抓取：正文已是 Markdown，跳过 `html2text`；其余（落盘/journal）与自实现共用。
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+#[allow(clippy::result_large_err)]
 pub(crate) fn fetch_official(
     ctx: &ToolCallContext,
     backend: &crate::tool_api::OfficialWebBackend,
@@ -139,7 +121,6 @@ pub(crate) fn fetch_official(
     Ok(persist_output(ctx, output, readable))
 }
 
-/// 落盘 + journal 记录 + `[saved to …]` 前缀（两条抓取路径共用一份实现）。
 pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readable: String) -> String {
     let Some(output) = output else {
         return readable;
@@ -157,9 +138,7 @@ pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readab
         Some(&readable),
         "ok",
     );
-    // Lead with a save marker: plain-text folding keeps the first line,
-    // so a folded historical result still tells the model where the
-    // content lives — it can `read` the file instead of re-fetching.
+
     format!(
         "[saved to {}]\n{}",
         display_workspace_path(ctx, &target),
@@ -167,10 +146,6 @@ pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readab
     )
 }
 
-/// 官方搜索工具（canonical 名 `search`）。
-///
-/// 只有在 `ToolCallContext::official_web` 非空时才有意义；runtime 会按配置把它
-/// 从其它 profile 的工具清单里摘掉，`run` 里的 `None` 分支只是防御。
 pub struct SearchTool;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -194,8 +169,7 @@ pub struct WebSearchOutput {
 }
 
 impl SearchTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
-    /// 经此入口复用业务逻辑。
+
     #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
@@ -229,7 +203,6 @@ impl SearchTool {
     }
 }
 
-/// 把官方结果渲染成模型可读的纯文本（标题 / URL / 摘要 / 可选正文）。
 fn render_hits(query: &str, hits: &[crate::tool_api::OfficialHit]) -> String {
     if hits.is_empty() {
         return format!("No results for {query:?}.");
@@ -281,9 +254,7 @@ fn web_fetch_payload_error(
     message: impl Into<String>,
     hint: &str,
 ) -> ToolExecutionError {
-    // detail 是人读一句话（模型面与 error 槽共用）；hint 走结构化槽。
-    // 此前把 §7 JSON 信封塞进 detail——模型与展示面拿到的都是一坨 JSON
-    // （2026-10-03 拆考古层时一并清除，无兼容包袱）。
+
     web_error(
         ToolErrorKind::Execution,
         code,
@@ -551,8 +522,7 @@ mod tests {
 
     #[test]
     fn web_fetch_schema_is_type_generated() {
-        // v4.9 P4-4：v1 注册面已处决；擦除期 input_schema 同出 schema_of，
-        // 直测类型生成即可守卫模型面形状。
+
         let schema = crate::tool_api::schema::schema_of::<WebFetchArgs>();
         assert!(
             schema["properties"]["url"].is_object(),

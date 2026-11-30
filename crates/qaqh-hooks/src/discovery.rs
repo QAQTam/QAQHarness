@@ -1,14 +1,3 @@
-//! Hook 发现:三个来源归一化为一张注册表。
-//!
-//! | 来源 | 路径 | 信任 |
-//! |------|------|------|
-//! | Config | config.toml `[[hooks.<Event>]]` | 始终可信 |
-//! | Global | `<data_dir>/hooks/*.json` | 始终可信 |
-//! | Project | `<workspace_root>/.qaqh/hooks/*.json` | 需 trust store 批准 |
-//!
-//! 项目作用域的信任粒度 = workspace + 声明 digest:hook 集任何增删改都会
-//! 使既有批准失效。未知事件名/非法 matcher/非法 handler → 跳过该组并收集
-//! 警告(grok 同律:共享的 Claude/Cursor settings 文件照常装载)。
 
 use std::path::{Path, PathBuf};
 
@@ -40,19 +29,19 @@ impl HookSource {
 
 #[derive(Debug, Clone)]
 pub struct HookEntry {
-    /// 展示名:`<Event>#<basename>#<序号>`。
+
     pub name: String,
     pub event: HookEventName,
     pub matcher: Option<HookMatcher>,
     pub handler: crate::config::HookHandler,
     pub handler_kind: HandlerKind,
     pub source: HookSource,
-    /// 相对 command 的解析基准目录(声明文件所在目录)。
+
     pub source_dir: PathBuf,
 }
 
 impl HookEntry {
-    /// 命令/URL 的稳定摘要(展示与 digest)。
+
     pub fn target(&self) -> &str {
         match self.handler_kind {
             HandlerKind::Command => self.handler.command.as_deref().unwrap_or(""),
@@ -81,7 +70,7 @@ impl HookRegistry {
             .iter()
             .filter(|entry| entry.event == event)
             .collect();
-        // 稳定序:先按来源(Config < Global < Project)再按声明序。
+
         selected.sort_by_key(|entry| match &entry.source {
             HookSource::Config => 0u8,
             HookSource::GlobalFile { .. } => 1,
@@ -90,7 +79,6 @@ impl HookRegistry {
         selected
     }
 
-    /// 项目作用域声明的 digest 输入行(顺序无关,trust.rs 内部排序)。
     pub fn project_digest_lines(&self) -> Vec<String> {
         self.entries
             .iter()
@@ -114,14 +102,12 @@ impl HookRegistry {
 pub struct Discovery {
     pub registry: HookRegistry,
     pub warnings: Vec<String>,
-    /// 项目作用域 digest(即使未信任也要算,信任批准面用它)。
+
     pub project_digest: Option<String>,
-    /// 项目 hooks 当前是否已信任(digest 匹配)。
+
     pub project_trusted: bool,
 }
 
-/// 归一化装载。`config_dir` = config.toml 所在目录(相对 command 的解析基准,
-/// None = data_dir)。
 pub fn load(
     config_hooks: &HookEventsConfig,
     data_dir: &Path,
@@ -209,7 +195,6 @@ fn json_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// hooks JSON 文件形态:`{"hooks": {"<Event>": [...]}}`(grok/Claude 同形)。
 #[derive(serde::Deserialize)]
 struct HooksFile {
     hooks: HookEventsConfig,
@@ -340,7 +325,7 @@ mod tests {
         assert_eq!(discovery.registry.hooks_for(HookEventName::PreToolUse).len(), 1);
         assert_eq!(discovery.registry.hooks_for(HookEventName::Stop).len(), 1);
         assert_eq!(discovery.registry.hooks_for(HookEventName::PostToolUse).len(), 1);
-        // 项目 hooks 未批准:digest 在,trusted = false。
+
         assert!(discovery.project_digest.is_some());
         assert!(!discovery.project_trusted);
     }

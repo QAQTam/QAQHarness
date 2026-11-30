@@ -57,10 +57,6 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
     let initial_id = "01JINITIALV3SESSION0000000";
     insert_session(&service, initial_id, "initial", &cwd);
 
-    // Seed an input block + a compaction block on initial_id so snapshot/page verify compaction separation.
-    // v4.10 P5-1:payload 一律 V3 serde。压缩块双读:tail 窗口按 `BlockView`
-    // 解析(System 块),pinned 投影按 `CompactionSummary` 解析——夹具取两类
-    // 字段的超集(serde 默认忽略未知字段),两种权威读法同份载荷都成立。
     let input_entry = qaqh_ringing_v3::BlockView {
         block_id: qaqh_core_vocab::BlockId::new("blk-input-1").expect("block id"),
         turn_id: Some(qaqh_core_vocab::TurnId::new("turn-1").expect("turn id")),
@@ -82,11 +78,11 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
         subagent_terminal: None,
     };
     let compaction_json = serde_json::json!({
-        // CompactionSummary 读法:
+
         "pinned_at_ms": 0,
         "blocks_compacted": 1,
         "summary": "pinned summary",
-        // BlockView 读法(System 块,turn_id NULL → kind 列 'compaction'):
+
         "block_id": "compaction-1",
         "turn_id": null,
         "ord": 2,
@@ -190,7 +186,6 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
     .await
     .expect("connect_local");
 
-    // 1. Account RPCs over real RealBackend decode cleanly into AccountResponse variants.
     assert!(matches!(
         client
             .call(ControlRequest::Account(AccountRequest::SiwcStatus))
@@ -227,7 +222,6 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
         ControlResponse::Account(AccountResponse::DsSignInPoll(_))
     ));
 
-    // 2. Compaction is pinned separately and excluded from tail_blocks & TranscriptPage.
     let initial_sid = SessionId::new(initial_id).expect("valid id");
     let snapshot = match client
         .call(ControlRequest::Session(
@@ -250,8 +244,7 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
             .map(|c| c.summary.as_str()),
         Some("pinned summary")
     );
-    // v4.10 P5-1:压缩块是 first-class 时间线块(System kind,turn_id NULL),
-    // tail/page 不再排除它;pinned_compaction 与之并存(同份载荷双读)。
+
     assert_eq!(snapshot.tail_blocks.len(), 2);
     assert_eq!(snapshot.tail_blocks[0].kind, BlockKind::User);
     assert_eq!(snapshot.tail_blocks[1].kind, BlockKind::System);
@@ -272,7 +265,6 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
     assert_eq!(page.blocks.len(), 2);
     assert_eq!(page.blocks[0].kind, BlockKind::User);
 
-    // 3. Session created in SQLite AFTER RealBackend::new is discoverable via List & Snapshot.
     let dynamic_id = "01JDYNAMICV3SESSION0000000";
     insert_session(&service, dynamic_id, "dynamic child", &cwd);
     let dynamic_sid = SessionId::new(dynamic_id).expect("valid dynamic id");
@@ -307,7 +299,6 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
         ControlResponse::Session(SessionResponse::Snapshot(_))
     ));
 
-    // 4. Direct attach_session on a dormant session without prior SessionRequest::Attach starts its projector.
     let mut events = client
         .attach_session(&dynamic_sid, 0)
         .await
@@ -395,7 +386,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         })
         .expect("create session with custom_tools and ms timestamps");
 
-    // 1x1 valid PNG bytes.
     let png_bytes: Vec<u8> = vec![
         0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
         b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
@@ -419,8 +409,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         .expect("store attachment");
     let attach_hash = ContentHash::from_hex(&attach_hex).expect("attachment hash");
 
-    // v4.10 P5-1:blocks.payload_json 一律 V3 `BlockView` serde;夹具直接构造
-    // V3 形状(图片/附件走内容寻址 hash 引用,base64 内联已退役)。
     let input_entry = BlockView {
         block_id: BlockId::new("blk-u1").expect("block id"),
         turn_id: Some(TurnId::new("turn-gap-1").expect("turn id")),
@@ -717,7 +705,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             .await
             .expect("connect_local");
 
-    // 1. SessionSummary & Snapshot carry custom_tools and true millisecond timestamps.
     let sid = SessionId::new(session_id).expect("sid");
     let list = match client
         .call(ControlRequest::Session(SessionRequest::List {
@@ -760,7 +747,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         Some("in-gap-1")
     );
 
-    // 2. BlockView rich fields + raw PNG blob fetch (no base64).
     let u1 = snap
         .tail_blocks
         .iter()
@@ -786,11 +772,10 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     assert_eq!(a1.model.as_deref(), Some("deepseek-chat"));
     assert_eq!(a1.generated_ms, Some(321));
     let usage = a1.usage.expect("block usage");
-    // total_input prefers hit + miss = 80 + 40 = 120 over prompt_tokens=100.
+
     assert_eq!(usage.input_tokens, 120);
     assert_eq!(usage.cached_input_tokens, Some(80));
 
-    // 3. ToolCallView rich fields.
     assert_eq!(snap.tool_calls.len(), 1);
     let call = &snap.tool_calls[0];
     assert_eq!(call.turn_id.as_ref().map(|id| id.as_str()), Some("turn-gap-1"));
@@ -810,7 +795,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         ToolEffectView::SubagentSpawned { name, .. } if name == "worker"
     ));
 
-    // 4. ExecSessionSnapshot rich fields.
     assert_eq!(snap.exec_sessions.len(), 1);
     let exec = &snap.exec_sessions[0];
     assert_eq!(exec.state, ExecSessionStateView::Running);
@@ -821,7 +805,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         Some("call-gap-1")
     );
 
-    // 5. InteractionView structured permission (no JSON string in body).
     assert_eq!(snap.pending_interactions.len(), 1);
     let ia = &snap.pending_interactions[0];
     assert_eq!(ia.body, "Requires write approval");
@@ -834,7 +817,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         Some("write")
     );
 
-    // 6. ProviderPresetView uses typed Wire + CredentialSource enums.
     let presets = match client
         .call(ControlRequest::Config(ConfigRequest::ListProviderPresets))
         .await
@@ -850,13 +832,9 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     assert_eq!(ds.wire, Wire::Responses);
     assert_eq!(ds.credential, CredentialSource::DeepseekAccount);
 
-    // 7. Live event projections: AnswerDelta incremental diff, ToolArgumentsDelta metadata,
-    //    ToolCallUpdated preserves args across state changes, ProviderRetrying max_attempts,
-    //    HandoffSealed fields, and TimelineTruncated removed_turn_ids.
     let mut events = client.attach_session(&sid, 0).await.expect("attach_session");
     let owner = service.owners().get_or_create(session_id);
-    // v4.10 P5-1:owner 是 V3 事件的唯一定序者——live 面直接驱动 owner V3 API
-    // (不再经 contract 事件投影);工具卡落库须有真实 turn 行(FK)。
+
     owner
         .start_turn("turn-live-2", None)
         .await
@@ -913,7 +891,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         .truncate_from_turn("turn-gap-1")
         .await
         .expect("truncate_from_turn");
-    // turn-live-2 也是真实回合行(工具卡 FK),同窗一并移除。
+
     assert_eq!(removed.len(), 2);
 
     let mut answer_text = String::new();
@@ -953,7 +931,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             SessionEvent::ToolCallUpdated { call, .. }
                 if call.tool_call_id == ToolCallId::new("call-live-2").unwrap() =>
             {
-                // declare 事件携带完整参数快照(与 bootstrap 工具卡同形状)。
+
                 if call.status == ToolCallStatus::Pending {
                     assert!(
                         call.args.is_some(),
@@ -984,7 +962,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             SessionEvent::TimelineTruncated {
                 removed_turn_ids, ..
             } => {
-                // turn-live-2 也是真实回合行(工具卡 FK),与 turn-gap-1 同窗移除。
+
                 assert_eq!(
                     removed_turn_ids,
                     vec![
@@ -998,11 +976,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         }
     }
 
-    // 8. Image upload + image-only SendPrompt：ADR-0048 后**驱动位闸门已消失**——
-    //    请求不再要求先 Attach/持有驱动位，直接穿透桥层到达 agent 运行时。本测试的
-    //    合成会话未配置 provider，收到的运行时 provider 校验错误正是"闸门已消失"
-    //    的见证：旧栈此处会先得到 `PermissionDenied`（"只有当前驱动端可以投递用户
-    //    输入"），根本走不到 provider 校验。
     let img_hash = client
         .upload_blob(&sid, &png_bytes)
         .await
@@ -1039,9 +1012,6 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
 }
 
-// ── v4.12 P6-1：`json_call` 绕路拔除后的行为回归 ───────────────────────────
-
-/// 造一套真 `RealBackend`（不绑 IPC：本组测试直接驱动层内 handler）。
 async fn typed_service_backend(service: &QaqhService) -> (RealBackend, Arc<ServerState>) {
     let hub = Arc::new(RingingHub::with_database(
         "typed-epoch",
@@ -1073,7 +1043,6 @@ async fn typed_service_backend(service: &QaqhService) -> (RealBackend, Arc<Serve
     (backend, state)
 }
 
-/// 主设备上下文（与本机 IPC 同一条 `LocalOsUser` 认证路径）。
 fn typed_owner_context(state: &ServerState) -> CallContext {
     let os_user =
         std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
@@ -1093,9 +1062,6 @@ fn typed_owner_context(state: &ServerState) -> CallContext {
     }
 }
 
-/// P6-1 行为回归：`config.load` / `config.get(tools)` / `todo.list` /
-/// `skills.catalog` / `provider.model.upsert` 改走强类型服务方法后，对外
-/// 行为必须逐项等价——且值来自真实服务面（不是空壳转发）。
 #[tokio::test]
 async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1104,7 +1070,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     let session_id = "01JTYPEDSERVICE0000000000";
     insert_session(&service, session_id, "typed service", &cwd);
 
-    // 项目级技能落盘：`skills.catalog` 必须真扫到它。
     let skill_dir = temp
         .path()
         .join(".qaqh")
@@ -1117,7 +1082,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     )
     .expect("write skill");
 
-    // 待办种子：`todo.list` 必须直出权威快照（items/current_id/counts）。
     {
         use qaqh_workspace::todo::{TodoHost, TodoItem, TodoStatus as StoredTodoStatus, TodoStore};
         TodoHost::mutate_todo(
@@ -1150,7 +1114,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     let (backend, state) = typed_service_backend(&service).await;
     let context = typed_owner_context(&state);
 
-    // 1. config.load：ConfigDto 的 camelCase 键仍在。
     let full = super::config_account::handle_config(&backend, &context, ConfigRequest::LoadFull)
         .await
         .expect("config.load");
@@ -1165,7 +1128,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
             .map(|object| object.keys().cloned().collect::<Vec<_>>())
     );
 
-    // 2. GetSection(Tools)：仍只暴露那两个键（原 json_call 路径的切片口径）。
     let tools = super::config_account::handle_config(
         &backend,
         &context,
@@ -1182,7 +1144,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     assert!(tools.get("toolAllowlistEnabled").is_some());
     assert!(tools.get("toolAllowlist").is_some());
 
-    // 3. todo.list：强类型快照直出（计数与 current_id 和种子一致）。
     let todos = super::session::handle_session(
         &backend,
         &context,
@@ -1208,7 +1169,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     assert_eq!(snapshot.counts.completed, 0);
     assert_eq!(snapshot.counts.cancelled, 0);
 
-    // 4. skills.catalog：强类型视图直出，且真的扫到了落盘的项目级技能。
     let skills = super::session::handle_session(
         &backend,
         &context,
@@ -1239,7 +1199,6 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     assert_eq!(probe.description, "typed catalog probe");
     assert!(probe.path.ends_with("SKILL.md"));
 
-    // 5. provider.model.upsert：非法载体一律 Fail-Closed，且拒绝发生在写盘前。
     let missing_id = super::config_account::handle_config(
         &backend,
         &context,

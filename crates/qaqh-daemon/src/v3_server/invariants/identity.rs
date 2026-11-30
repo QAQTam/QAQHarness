@@ -1,11 +1,3 @@
-//! 守卫④：**身份单权威不可伪造**（`ADR-0042` 铁律 5）。
-//!
-//! 覆盖 5 条安全边界：
-//! 1. 跨设备越权读他人会话 / 写他人 shell → `PermissionDenied`；
-//! 2. 低 scope 调 9 条管理面 → 全拒，且主设备同调用通过；
-//! 3. 冒充 `client_instance_id` 无效；未知令牌握手被拒；
-//! 4. **幂等表设备隔离**：设备端重放主设备刚用过的 `command_id`，不得拿到主设备回执；
-//! 5. **Blob 推送授权隔离**：向主设备独占会话推 Blob，未授权的已配对设备不得收到。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +40,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         harness::connect(device_transport, harness::device_hello("guard-04-device")).await;
     let mut device_blobs = device.take_blob_inbox().expect("设备 blob 收件箱");
 
-    // ── ① 越权访问他人会话 & shell ──
     let error = device
         .call(ControlRequest::Session(
             SessionRequest::GetSessionSnapshot {
@@ -70,7 +61,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect_err("已配对设备不得写主设备的 shell");
     assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
 
-    // ── ② 低 scope 调管理面：逐条当场拒绝 ──
     let admin = admin_surface(&session_id);
     assert_eq!(admin.len(), 9);
     for (index, request) in admin.into_iter().enumerate() {
@@ -82,7 +72,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
     }
 
-    // ── ④ 幂等表设备隔离：设备端重放主设备的 command_id 绝不能拿到主设备的回执 ──
     let owner_list = owner
         .call_idempotent(
             "shared-owner-cmd-id",
@@ -100,7 +89,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect_err("设备端用主设备的 command_id 必须独立鉴权并被拒绝，绝不能命中主设备缓存");
     assert_eq!(device_replay_err.code(), Some(ErrorCode::PermissionDenied));
 
-    // ── ⑤ Blob 推送授权隔离：主设备独占会话的大输出不得广播给未授权设备 ──
     let secret_blob = b"secret-owner-session-blob".to_vec();
     let secret_hash = state.blobs.put(secret_blob.clone());
     let _ = state.push_bus.send(BlobPush {
@@ -115,7 +103,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         "未授权设备绝不能收到他人会话外置的 Blob"
     );
 
-    // ── ② 对照：主设备同调用通过 ──
     owner
         .call(ControlRequest::Session(
             SessionRequest::GetSessionSnapshot {
@@ -128,7 +115,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect("主设备必须能读自己的会话");
     assert!(!state.shutdown_requested());
 
-    // ── ③ 冒充实例名拿不到主设备作用域或未授权会话 ──
     let (spoof_transport, spoof_server_transport) = factory.pair().await;
     let (_spoof_server, _spoof_task) =
         harness::spawn_server(spoof_server_transport, Arc::clone(&state)).await;
@@ -161,7 +147,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect_err("冒充实例名不得取得主设备管理面权限");
     assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
 
-    // ── ③ 未知令牌连握手都过不去 ──
     let (unknown_transport, unknown_server_transport) = factory.pair().await;
     let (_unknown_server, _unknown_task) =
         harness::spawn_server(unknown_server_transport, Arc::clone(&state)).await;

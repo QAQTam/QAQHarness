@@ -1,19 +1,3 @@
-//! `read_image` tool — load an image into the model's own visual context.
-//!
-//! Unlike the former `image_query` tool (which forwarded images to an
-//! external vision model), `read_image` attaches the image directly to the
-//! tool result message. The gate lowers attached images into provider-native
-//! media parts (`image_url` / `input_image`) on the next request, so a
-//! vision-capable main model sees the pixels itself.
-//!
-//! Sources:
-//! - `image_index`: an image uploaded in the current conversation
-//!   (registered by engine_input when the user attaches one).
-//! - `path`: an image file inside the workspace (admission authorizes the
-//!   path resource before the handler runs).
-//!
-//! Rejections are actionable: the error tells the model to stop retrying,
-//! inform the user, and fall back to a text-only approach.
 
 pub mod image_utils;
 
@@ -30,23 +14,15 @@ use serde_json::json;
 use crate::file_mutate::{mutation_error, resolve_mutation_path};
 use crate::tool_api::{ToolCallContext, ToolExecutionError};
 
-/// Raw byte cap before decoding (~20 MB).
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
-// ── Global image registry ─────────────────────────────────────────────
-///
-/// Stores uploaded images keyed by session seed so read_image can look them
-/// up by index without the LLM needing the raw base64 data. Images are
-/// **peeked** (cloned) on lookup and never consumed — repeated reads across
-/// turns must keep working while the upload stays in context.
 static IMAGE_REGISTRY: std::sync::LazyLock<Mutex<HashMap<String, Vec<ImageEntry>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Registry 条目（A-2 L0 索引化）：只持有磁盘引用，不再常驻 base64。
 #[derive(Clone)]
 struct ImageEntry {
     mime_type: String,
-    /// 内容寻址 id = sha256(base64 文本)（字节已由 qaqh_types::image_store 落盘）。
+
     sha256: String,
 }
 
@@ -57,7 +33,6 @@ pub struct ImageRegistryMemoryStats {
     pub heap_estimate_bytes: u64,
 }
 
-/// Return metadata-only registry gauges; image bodies remain on disk.
 pub fn memory_stats() -> ImageRegistryMemoryStats {
     let Ok(registry) = IMAGE_REGISTRY.lock() else {
         return ImageRegistryMemoryStats::default();
@@ -90,11 +65,6 @@ pub fn memory_stats() -> ImageRegistryMemoryStats {
     stats
 }
 
-/// Register an uploaded image for a session. Called from engine_input.
-///
-/// A-2 L0：字节外置磁盘（内容寻址，幂等去重），registry 只留 `{mime, sha256}`
-/// 索引；`peek_image` 时按需读盘。落盘失败返回 `Err`——调用方必须上报
-/// （I20），不能再把"上传失败"与"图片离开上下文"混成同一种静默结果。
 pub fn store_image(session_id: &str, mime_type: &str, data: &str) -> Result<(), String> {
     let sha256 = qaqh_types::image_store::store_image_b64(data, mime_type)
         .map_err(|error| format!("image persist failed: {error}"))?;
@@ -110,8 +80,6 @@ pub fn store_image(session_id: &str, mime_type: &str, data: &str) -> Result<(), 
     Ok(())
 }
 
-/// 按 ImageRef 重建 registry 条目（resume 路径专用）：磁盘文件已在场，
-/// 无需任何字节，O(1) 登记。
 pub fn register_image_ref(session_id: &str, mime_type: &str, sha256: &str) {
     if let Ok(mut reg) = IMAGE_REGISTRY.lock() {
         reg.entry(session_id.to_string())
@@ -123,19 +91,12 @@ pub fn register_image_ref(session_id: &str, mime_type: &str, sha256: &str) {
     }
 }
 
-/// Drop all registered images for a session.
-///
-/// Called before rebuilding the registry from persisted message history
-/// (session restore) so repeated restores never shift the indices.
 pub fn reset_images(session_id: &str) {
     if let Ok(mut reg) = IMAGE_REGISTRY.lock() {
         reg.remove(session_id);
     }
 }
 
-/// Peek at an image by index — returns base64 text without removing.
-///
-/// 磁盘读取在锁外执行（几 MB 文本，ms 级），不阻塞其它 seed 的 registry 操作。
 pub fn peek_image(session_id: &str, index: usize) -> Option<(String, String)> {
     let entry = {
         let reg = IMAGE_REGISTRY.lock().ok()?;
@@ -146,9 +107,6 @@ pub fn peek_image(session_id: &str, index: usize) -> Option<(String, String)> {
     Some((entry.mime_type.clone(), data))
 }
 
-// ── Typed output / handler ────────────────────────────────────────────
-
-// Load image into visual context (by image_index or file path).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadImageArgs {
@@ -176,8 +134,8 @@ pub struct ReadImageOutput {
 pub struct ReadImageTool;
 
 impl ReadImageTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -262,10 +220,9 @@ impl ReadImageTool {
         })
     }
 
-
 }
 
-#[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+#[allow(clippy::result_large_err)]
 fn read_image_file(
     ctx: &ToolCallContext,
     path: &str,
@@ -310,7 +267,6 @@ fn read_image_file(
     Ok((bytes, full.display().to_string()))
 }
 
-/// Compatibility entry retained for existing in-process tests.
 #[cfg(test)]
 pub(super) fn handle_read_image(args: serde_json::Value) -> crate::support::test_wire::TestToolResult {
     let call_ctx = crate::file_mutate::test_tool_context("read-image-compat", Duration::from_secs(30));
@@ -322,16 +278,12 @@ pub(super) fn handle_read_image(args: serde_json::Value) -> crate::support::test
     )
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 仅串行本模块修改 `QAQH_DATA_DIR` 环境变量的测试。
     static IMAGE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// A minimal valid PNG (1×1 pixel, red)
     fn test_png_bytes() -> Vec<u8> {
         vec![
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
@@ -349,7 +301,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("qaqh-read-img-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
         let session_id = "read_image_registry_test";
         store_image(session_id, "image/png", "Zm9v").expect("store");
@@ -357,34 +309,33 @@ mod tests {
             peek_image(session_id, 0),
             Some(("image/png".into(), "Zm9v".into()))
         );
-        // Peek again — must still be there (no consume semantics).
+
         assert_eq!(
             peek_image(session_id, 0),
             Some(("image/png".into(), "Zm9v".into()))
         );
         assert_eq!(peek_image(session_id, 1), None);
         assert_eq!(peek_image("other-seed", 0), None);
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn reset_then_replay_keeps_indices_stable() {
-        // 模拟 session restore：先 reset 再按历史顺序重放注册，
-        // 重复 restore 不产生重复条目、不移动索引。
+
         let _serial = IMAGE_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("qaqh-read-img-reset-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
         let session_id = "read_image_reset_test";
         store_image(session_id, "image/png", "AAA").expect("store");
         store_image(session_id, "image/jpeg", "BBB").expect("store");
         reset_images(session_id);
-        reset_images(session_id); // 幂等
+        reset_images(session_id);
         store_image(session_id, "image/png", "AAA").expect("store");
         store_image(session_id, "image/jpeg", "BBB").expect("store");
         assert_eq!(
@@ -396,21 +347,20 @@ mod tests {
             Some(("image/jpeg".into(), "BBB".into()))
         );
         assert_eq!(peek_image(session_id, 2), None);
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn register_image_ref_rebuilds_peek_without_bytes() {
-        // A-2 L0 resume 重建路径：ImageRef 已在场（磁盘有文件），
-        // register_image_ref 零字节登记，peek 读盘还原。
+
         let _serial = IMAGE_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("qaqh-read-img-ref-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
 
         let b64 = "aW1hZ2UtcmVmLXJlYnVpbGQ=";
@@ -422,7 +372,7 @@ mod tests {
             peek_image(session_id, 0),
             Some(("image/jpeg".into(), b64.into()))
         );
-        // 重复重建幂等（reset + 重放，索引稳定）。
+
         reset_images(session_id);
         register_image_ref(session_id, "image/jpeg", &sha);
         assert_eq!(
@@ -430,7 +380,6 @@ mod tests {
             Some(("image/jpeg".into(), b64.into()))
         );
 
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -452,7 +401,7 @@ mod tests {
         let images = output.image.iter().cloned().collect::<Vec<_>>();
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].data, "AAAA");
-        // 图片字节只走 `image` 槽（`serde(skip)`），绝不进入 wire 序列化面。
+
         let wire = serde_json::to_value(&output).expect("serialize read_image output");
         assert!(
             !wire.to_string().contains("AAAA"),
@@ -463,8 +412,7 @@ mod tests {
 
     #[test]
     fn missing_args_fail_without_session() {
-        // No args at all → argument error (before any capability check side
-        // effects beyond the enabled probe).
+
         let result = handle_read_image(serde_json::json!({}));
         assert!(!result.is_success());
     }

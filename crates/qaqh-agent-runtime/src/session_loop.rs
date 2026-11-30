@@ -1,13 +1,3 @@
-//! 会话回合循环:owner 驱动的 输入 → provider → 流式增量 → 工具 → 终态。
-//!
-//! v4.10 P5-2:本文件只保留控制句柄与共享资源槽;全部运行职责落位如下——
-//! - 决策:纯内存 Effect 状态机 [`crate::loop_sm`]（`step` 是唯一转移函数）;
-//! - I/O:4 个窄 Trait [`crate::ports`]（ProviderPort / ToolExecutor /
-//!   InteractionPort / SessionSink）,会话内实现都落在本类型上;
-//! - 执行:薄异步驱动器 [`crate::loop_driver`]（效果 → port 调用 → 完成回灌）;
-//! - 交互: [`crate::interaction_ctrl`]（权限/ask 槽位）;
-//! - 工具派发: [`crate::tool_dispatch`] + [`crate::tool_batch`]（波次 + 短路）;
-//! - 命令层映射与上下文组装: [`crate::session_input`]。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,13 +24,8 @@ use crate::tool_job::WorkspaceToolPort;
 pub use crate::ports::{LoopError, TurnTerminalNotice, TurnTerminalPort, WorkspaceResolver};
 pub(crate) use crate::ports::{read_clone, spawn_task};
 
-/// turn 级重发预算:同一 turn 内因瞬态 provider 失败(见
-/// [`crate::provider_job::retryable_failure`])原样重发的额外尝试次数。
 pub(crate) const MAX_TURN_RETRIES: u32 = 1;
 
-
-
-/// 回合循环:一个会话一个实例;回合互斥、输入排队、交互登记都在这里。
 pub struct SessionLoop {
     pub(crate) session_id: String,
     pub(crate) owner: Arc<SessionOwner>,
@@ -48,35 +33,32 @@ pub struct SessionLoop {
     pub(crate) lifecycle: qaqh_session::owner::ToolLifecycle,
     spec: RwLock<ProviderRequestSpec>,
     cwd: RwLock<PathBuf>,
-    /// 纯内存状态机(唯一决策面;所有转移经 `loop_sm::step`)。
+
     pub(crate) sm: Mutex<LoopState>,
-    /// 活跃回合的驱动器资源(取消 watch / 消息流 / 重发素材)。
+
     pub(crate) runtime: Mutex<Option<TurnRuntime>>,
-    /// 驱动器消息通道(控制面预扣效果 + 异步完成回灌)。
+
     pub(crate) effects_tx: mpsc::UnboundedSender<DriverMsg>,
-    /// 驱动任务句柄(shutdown 等待退出)。
+
     pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// 最近一次 provider 轮的实测占用(页脚/折叠口径,跨回合生效;
-    /// truncate 后清零——与 v4.9 last_context 同生命周期)。
+
     pub(crate) last_occupancy: Mutex<Option<qaqh_types::ContextUsage>>,
-    /// 最近一次回合活动的毫秒时钟(idle 卸载的判据)。
+
     last_activity_ms: AtomicU64,
-    /// 回合收口→排水衔接窗口:清掉 active_turn 到 ScheduleNextQueuedTurn/drain_next
-    /// 消费队首之前保持为 true,消除跨回合空窗假醒,同时不把空闲 QueueOnly 误判在飞。
+
     pub(crate) draining: AtomicBool,
-    /// D1-1 §2:事件驱动活动快照出口(RootHandle cells 单权威写入端,装配期
-    /// 注入一次)。None = 独立测试装配,保持 owner 泵广播的现语义。
+
     pub(crate) activity_out: RwLock<Option<Arc<crate::session_sink::ActivityEmit>>>,
-    /// ADR-0014:终态通知端口(registry 注入;未注入 = 不回传)。
+
     terminal_port: RwLock<Option<TurnTerminalPort>>,
-    /// ADR-0038:生命周期 hooks(None = 无 hook 声明,零开销直通)。
+
     pub(crate) hooks: Arc<HooksCell>,
-    /// ADR-0041:回合边界 workspace 重解析钩子(装配期注入)。
+
     workspace_resolver: RwLock<Option<WorkspaceResolver>>,
-    // ── 交互槽位(interaction_ctrl 持有语义) ──
+
     pub(crate) permissions: Mutex<HashMap<String, tokio::sync::oneshot::Sender<PermissionAnswer>>>,
     pub(crate) asks: Mutex<HashMap<String, tokio::sync::oneshot::Sender<AskReply>>>,
-    /// 本回合升起、未决的交互 id(中断时统一取消)。
+
     pub(crate) pending_interactions: Mutex<Vec<qaqh_core_vocab::InteractionId>>,
 }
 
@@ -112,7 +94,7 @@ impl SessionLoop {
             asks: Mutex::new(HashMap::new()),
             pending_interactions: Mutex::new(Vec::new()),
         });
-        // 驱动任务:弱引用挂接,SessionLoop 析构后自然退出。
+
         let weak = Arc::downgrade(&loop_);
         let driver = spawn_task(async move {
             run_driver(weak, effects_rx).await;
@@ -121,7 +103,6 @@ impl SessionLoop {
         loop_
     }
 
-    /// ADR-0038:注入会话 hooks(装配期调用)。SessionStart 观察事件在此触发。
     pub fn set_hooks(&self, hooks: Arc<crate::session_hooks::SessionHooks>) {
         self.hooks.set(Arc::clone(&hooks));
         let cwd = self.current_cwd().to_string_lossy().to_string();
@@ -147,7 +128,6 @@ impl SessionLoop {
         self.hooks.get()
     }
 
-    /// 当前工作目录(hook 信封 cwd / trust 判据)。
     pub(crate) fn current_cwd(&self) -> PathBuf {
         read_clone(&self.cwd)
     }
@@ -156,7 +136,6 @@ impl SessionLoop {
         &self.session_id
     }
 
-    /// ADR-0014:注入终态通知端口(registry 装配时调用)。
     pub fn set_terminal_port(&self, port: TurnTerminalPort) {
         *self
             .terminal_port
@@ -164,8 +143,6 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(port);
     }
 
-    /// D1-1 §2:注入活动快照出口(装配期单次;每次发射短读锁纯内存转发,
-    /// 零 IO、零 Actor 往返)。
     pub fn set_activity_out(&self, out: Option<Arc<crate::session_sink::ActivityEmit>>) {
         *self
             .activity_out
@@ -180,7 +157,6 @@ impl SessionLoop {
             .clone()
     }
 
-    /// ADR-0041:装配期注入 workspace 重解析钩子(registry 侧捕获 owners)。
     pub fn set_workspace_resolver(&self, resolver: WorkspaceResolver) {
         *self
             .workspace_resolver
@@ -188,7 +164,6 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(resolver);
     }
 
-    /// 当前会话实时工具目录(模型能力由调用方解析后传入)。
     pub fn tool_catalog(
         &self,
         mode: ToolMode,
@@ -197,13 +172,6 @@ impl SessionLoop {
         self.port.tool_catalog(mode, capabilities)
     }
 
-    /// 本回合生效的工作区根:注册表绑定落 worktree 时热切换端口快照与环境块
-    /// cwd(ADR-0041 决策 3/4 的派生式同步)。
-    ///
-    /// 只在回合边界调用(工具调用互斥,无并发回合),切换经
-    /// [`WorkspaceToolPort::swap_workspace_root`] 连沙箱 spec 一起重派生;
-    /// 解析为 `None` / 与当前相同 / 未注入钩子时保持现状,绝不静默沿用失效
-    /// 路径——失效回退的响亮 warn 在 `ensure_session_workspace` 里。
     pub(crate) fn effective_workspace(&self) -> PathBuf {
         let current = read_clone(&self.cwd);
         let Some(resolver) = read_clone(&self.workspace_resolver) else {
@@ -228,7 +196,6 @@ impl SessionLoop {
         resolved
     }
 
-    /// 当前活动回合(无则 None)。
     pub fn active_turn(&self) -> Option<String> {
         self.sm
             .lock()
@@ -238,8 +205,6 @@ impl SessionLoop {
             .map(|active| active.turn_id.as_str().to_string())
     }
 
-    /// 循环侧活动状态(契约三态):活动回合 = Running,空闲 = Idle。
-    /// 等待用户由 [`Self::waiting_user`] 单独表达。
     pub fn activity_state(&self) -> ActivityState {
         if self.sm
             .lock()
@@ -253,27 +218,21 @@ impl SessionLoop {
         }
     }
 
-    /// 回合内挂起交互(权限/ask 应答槽非空)。
     pub fn waiting_user(&self) -> bool {
         !self.permissions.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
             || !self.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
     }
 
-    /// 当前是否有回合在飞(含驱动器收口→排水衔接窗口;空闲态显式 QueueOnly
-    /// 只入队不触发回合,不计入在飞)。
     pub fn turn_inflight(&self) -> bool {
         self.active_turn().is_some() || self.draining.load(Ordering::Acquire)
     }
 
-    /// 距最近一次回合活动(开回合/收尾)的秒数,idle 卸载判据。
     pub fn idle_secs(&self) -> u64 {
         let last = self.last_activity_ms.load(Ordering::Acquire) as i64;
         let delta = unix_now_ms() - last;
         u64::try_from(delta).unwrap_or(0) / 1000
     }
 
-    /// 待处理输入数:排队输入 + 活动回合未合并的 steer。
-    /// wait_agent 的输入到达检测只看这个,不依赖任何持久化游标。
     pub fn pending_inputs(&self) -> usize {
         let queue = self
             .sm
@@ -290,16 +249,13 @@ impl SessionLoop {
         queue + steers
     }
 
-    /// 关停(abandon 语义):取消活动回合、丢弃排队输入、释放交互应答槽。
-    /// 不等待回合任务退出——owner 泵线程持有全部落库职责,任务收尾与
-    /// 实例生命周期解耦;回合任务感知取消后自行把挂起交互按 Cancelled 结算。
     pub fn abandon(&self) {
         let effects = {
             let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             self.draining.store(false, Ordering::Release);
             loop_sm_step(&mut sm, LoopInput::Abandon)
         };
-        // 同步可执行面:取消信号 + 交互槽清空(与 v4.9 abandon 同序)。
+
         if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
         }
@@ -320,8 +276,6 @@ impl SessionLoop {
         let _ = effects;
     }
 
-    /// 输入入口:空闲开回合;活动中 Transcript 立即落块,Steer/Interject
-    /// 合并进下一轮,其余入队(下一回合)。
     pub fn send_input(self: &Arc<Self>, input: SessionTurnInput) -> Result<(), LoopError> {
         let merges_into_round = matches!(
             input.input_purpose,
@@ -341,8 +295,7 @@ impl SessionLoop {
                     .map(|active| active.turn_id.clone())
                     .expect("active turn checked above");
                 drop(sm);
-                // Steer/Interject 立即落块(durable Transcript),文本与 widget
-                // 快照并入下一轮请求(§4:两者都是落库的 durable 事实)。
+
                 let block = owner_input_block(&turn_id, &queued);
                 self.owner.queue_block(block)?;
                 let mut runtime =
@@ -358,11 +311,10 @@ impl SessionLoop {
             sm.queued_inputs.push_back(queued);
             return Ok(());
         }
-        // 空闲开回合:同步步进状态机(PersistStartTurn 交给驱动器执行),
-        // 取消 watch 与运行态槽先建——cancel_turn 在驱动器开工前必须可信号。
+
         let effects = loop_sm_step(&mut sm, LoopInput::SendInput(queued));
         drop(sm);
-        // 空闲态 QueueOnly 只入队不开回合:不分配悬空 TurnRuntime,也不刷新活动时钟。
+
         if effects.is_empty() {
             return Ok(());
         }
@@ -382,7 +334,6 @@ impl SessionLoop {
         Ok(())
     }
 
-    /// 取消活动回合(给出的 turn_id 不匹配时忽略,返回是否生效)。
     pub fn cancel_turn(&self, turn_id: Option<&str>) -> bool {
         let effects = {
             let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -399,13 +350,11 @@ impl SessionLoop {
             });
             loop_sm_step(&mut sm, LoopInput::CancelTurn { turn_id: input_turn_id })
         };
-        // 取消信号必须同步到达(在飞 provider/工具/交互靠 watch 收口)。
+
         if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
         }
-        // EmitTurnPhase 是同步可执行效果( owner 泵排队写),就地执行以保持
-        // 事件序(Cancelling 先于排水期结算);EmitActivity 同律——Cancelling
-        // 必须即时进 cells 快照,不得排在驱动器完成的 Idle 之后;其余效果交驱动器。
+
         let mut deferred = Vec::new();
         for effect in effects {
             match effect {
@@ -422,24 +371,14 @@ impl SessionLoop {
         true
     }
 
-    /// 撤回:`turn_id` **含自身**及其后的历史硬截断,由 owner 泵落库并发布
-    /// `TimelineTruncated`。在飞回合的冲突判据在写点(owner 泵)裁决,这里不重复
-    /// 设一道锁——两处判据迟早会漂移。
-    ///
-    /// 截断成功后把回合级内存标记一并作废:`handed_off`/`slimmed` 只是
-    /// 「每回合最多一次」的节流缓存,留着会指向一条已不存在的回合;`last_context`
-    /// 是上一次 provider 反馈的占用,历史变短后它高估上下文,宁可等下次反馈重算,
-    /// 也不拿旧值去算 handoff 压力。
     pub async fn truncate_turn(&self, turn_id: &str) -> Result<(), LoopError> {
-        // v4.12 P6-3：`truncate_from_turn` 是 owner 泵上的异步写。调用链
-        // `命令层 → 目标树 RootActor → 本函数` 现在全程在宿主 runtime 上，
-        // 树锁在进入本函数前已释放，直接 await（同步→异步桥已物理拆除）。
+
         self.owner.truncate_from_turn(turn_id).await?;
         self.sm
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .reset_history_marks();
-        // 历史变短后旧占用高估上下文,宁可等下次反馈重算。
+
         *self
             .last_occupancy
             .lock()
@@ -447,7 +386,6 @@ impl SessionLoop {
         Ok(())
     }
 
-    /// 工具权限应答(call_id 不匹配 = 忽略)。
     pub fn respond_permission(&self, call_id: &str, answer: PermissionAnswer) -> bool {
         let sender = self
             .permissions
@@ -459,7 +397,6 @@ impl SessionLoop {
             .unwrap_or(false)
     }
 
-    /// ask 交互应答(interaction_id 不匹配 = 忽略)。
     pub fn respond_interaction(
         &self,
         interaction_id: &str,
@@ -486,12 +423,10 @@ impl SessionLoop {
         }
     }
 
-    /// 本会话是否已完成首回合工具面冻结(`qaqh-runtime` 控制面写入闸)。
     pub fn is_tool_surface_frozen(&self) -> bool {
         self.port.is_surface_frozen()
     }
 
-    /// 配置重载后同步 provider、工具目录与执行策略(下一轮生效)。
     pub fn reload_runtime(
         &self,
         mut spec: ProviderRequestSpec,
@@ -503,10 +438,9 @@ impl SessionLoop {
             .port
             .update_tool_allowlists(allowed_tools, global_allowed_tools);
         spec.tools = (!tools.is_empty()).then_some(tools);
-        // 重载后的清单来自 allowlist 过滤,必须把控制面工具补回去。
+
         crate::handoff::ensure_declared(&mut spec.tools);
-        // `session_title` 只对根会话、且无标题或 auto 标题时在场(任务需求变化
-        // 时可修订;客户端起过名的会话永不声明)。
+
         if policy.sandbox == qaqh_workspace::tool_api::SandboxMode::Main {
             let (title, source) = self.owner.title_state();
             if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
@@ -524,9 +458,8 @@ impl SessionLoop {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = spec;
     }
 
-    /// 关停:取消活动回合并等待驱动任务退出。
     pub async fn shutdown(self: Arc<Self>) {
-        // ADR-0038:SessionEnd 观察(先于槽位拆除,hook 能看到完整会话态)。
+
         if let Some(hooks) = self.hooks_ref() {
             let cwd = self.current_cwd().to_string_lossy().to_string();
             hooks
@@ -555,16 +488,12 @@ impl SessionLoop {
         }
     }
 
-    /// 从 SQLite blocks/turns 组装 provider 消息流(测试/诊断面;驱动器在
-    /// 开回合执行点经 SessionSink::snapshot + session_input::assemble_messages
-    /// 走同一投影)。
     #[cfg(test)]
     pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_types::Message>, LoopError> {
         let snapshot = self.owner.snapshot().await?;
         Ok(crate::session_input::assemble_messages(&self.session_id, &snapshot))
     }
 
-    /// 发送时刻的回合配置快照(spec 投影,状态机折叠判定的测量输入)。
     pub(crate) fn turn_config(&self) -> TurnConfig {
         let spec = self.current_spec();
         TurnConfig {
@@ -581,7 +510,6 @@ impl SessionLoop {
             .clone()
     }
 
-    /// 最近一次 provider 反馈的实测占用(footer/交接台账口径)。
     pub(crate) fn last_context(&self) -> Option<qaqh_types::ContextUsage> {
         self.last_occupancy
             .lock()
@@ -594,7 +522,6 @@ impl SessionLoop {
             .store(unix_now_ms().max(0) as u64, Ordering::Release);
     }
 
-    /// 排队输入弹出口(驱动器排水执行面)。
     pub(crate) fn pop_queued_input(&self) -> Option<QueuedTurnInput> {
         self.sm
             .lock()
@@ -608,15 +535,12 @@ impl SessionLoop {
         crate::interaction_ctrl::pending_slot_counts(self)
     }
 
-    /// 状态机步进单点(驱动器与控制面共用;锁外执行效果)。
     pub(crate) fn step_sm(&self, input: LoopInput) -> Vec<LoopEffect> {
         let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop_sm_step(&mut sm, input)
     }
 }
 
-/// 状态机步进的自由函数形态(避免与 [`SessionLoop::step_sm`] 的锁序纠缠)。
 pub(crate) fn loop_sm_step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
     crate::loop_sm::step(state, input)
 }
-

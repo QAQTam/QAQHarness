@@ -17,23 +17,19 @@ use crate::types::{
     ChatResponse, NativeToolCall, ReasoningKind, ResponseMetadata, ServerToolState, Usage,
 };
 
-/// A boxed provider-neutral stream of model events.
 pub type ModelStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send + 'static>>;
 
-/// Opt-in transport reconnect policy for an already-started SSE stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamReconnectPolicy {
-    /// Maximum number of reconnect attempts before the stream fails.
+
     pub max_attempts: u32,
-    /// Delay between attempts, used when neither the server nor the parser
-    /// supplied a `retry` hint.
+
     pub delay: Duration,
-    /// Refuse reconnect when no SSE event id has been observed.
+
     pub require_event_id: bool,
-    /// Refuse reconnect delays above this cap (including server retry hints).
+
     pub max_delay: Duration,
-    /// Suppress a replayed suffix only when the server guarantees replay semantics.
-    /// Off by default: inherited SSE IDs are not unique event identifiers.
+
     pub deduplicate_replay: bool,
 }
 
@@ -50,139 +46,121 @@ impl Default for StreamReconnectPolicy {
 }
 
 impl StreamReconnectPolicy {
-    /// Creates the default policy: 2 attempts, 250 ms delay, requiring an
-    /// event id.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Sets the maximum number of reconnect attempts.
     pub fn max_attempts(mut self, max_attempts: u32) -> Self {
         self.max_attempts = max_attempts;
         self
     }
 
-    /// Sets the delay between reconnect attempts.
     pub fn delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
     }
 
-    /// Sets whether reconnecting requires an observed SSE event id.
     pub fn require_event_id(mut self, require_event_id: bool) -> Self {
         self.require_event_id = require_event_id;
         self
     }
 
-    /// Sets the maximum permitted reconnect delay.
     pub fn max_delay(mut self, max_delay: Duration) -> Self {
         self.max_delay = max_delay;
         self
     }
 
-    /// Enables suffix replay suppression for servers with documented resume semantics.
     pub fn deduplicate_replay(mut self, enabled: bool) -> Self {
         self.deduplicate_replay = enabled;
         self
     }
 }
 
-/// A provider-neutral streaming event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
-    /// The HTTP response was accepted and the stream is starting.
+
     Start {
         provider: &'static str,
         model: String,
         metadata: ResponseMetadata,
     },
-    /// Incremental assistant-visible text.
+
     TextDelta { text: String },
-    /// Incremental reasoning summary or readable reasoning text.
+
     ReasoningDelta { kind: ReasoningKind, text: String },
-    /// Incremental tool-call data.
-    ///
-    /// `index` identifies the tool call within the assistant message.
+
     ToolCallDelta {
         index: usize,
         id: Option<String>,
         name: Option<String>,
         arguments_delta: String,
     },
-    /// The complete tool arguments accumulated so far for a call.
+
     ToolCallProgress {
         index: usize,
         id: Option<String>,
         name: Option<String>,
         arguments_so_far: String,
     },
-    /// Raw custom input progress. This event is not proof of completion.
+
     NativeToolProgress {
         index: usize,
         item_id: Option<String>,
-        /// Canonical call id when the provider has already announced it.
+
         call_id: Option<String>,
-        /// Tool name when the provider has already announced it.
+
         name: Option<String>,
-        /// The exact fragment carried by this delta frame.
+
         delta: String,
         input_so_far: String,
     },
-    /// A completed native item. Applications must still apply cancellation and
-    /// response-level scheduling policy before executing a write.
+
     NativeToolCompleted { index: usize, call: NativeToolCall },
-    /// A provider-hosted or built-in tool changed state.
+
     ServerToolStatus {
         tool: String,
         call_id: Option<String>,
         state: ServerToolState,
     },
-    /// Usage reported during the stream. Providers may send this only at the end.
+
     Usage { usage: Usage },
-    /// A server-directed SSE retry delay.
+
     Retry { delay: Duration },
-    /// The SDK scheduled a retry or reconnect with stable metadata.
+
     Retrying {
         attempt: u32,
         max_attempts: u32,
         delay: Duration,
         reason: String,
     },
-    /// A recoverable stream error. Terminal errors are returned as `Err`.
+
     Error { error: StreamError },
-    /// The stream completed and the SDK assembled a normal response.
-    ///
-    /// Consumers that persist conversation history should append
-    /// `response.message`, not reconstruct it from deltas.
+
     Done {
         response: Box<ChatResponse>,
         finish_reason: Option<String>,
     },
 }
 
-/// Stable, content-free metadata for a recoverable stream error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamError {
-    /// The error classification, safe to match on.
+
     pub kind: ErrorKind,
-    /// A human-readable description without request content.
+
     pub message: String,
-    /// Whether the SDK or caller may retry the request.
+
     pub recoverable: bool,
 }
 
-/// Provider-specific mapper from one SSE message to zero or more events.
 pub(crate) trait SseMapper: Send + Unpin + 'static {
     fn configure_limits(&mut self, _limits: ResponseLimits) {}
     fn map(&mut self, message: SseMessage) -> Result<Vec<StreamEvent>>;
 
-    /// Whether a clean EOF is a valid terminal condition for this protocol.
     fn eof_is_terminal(&self) -> bool {
         true
     }
 
-    /// The SSE parser used by [`SseStream`] for this protocol. Adapters may
-    /// override it to opt into e.g. [`crate::sse::TailPolicy::Flush`].
     fn sse_parser(&self) -> SseParser {
         SseParser::new()
     }
@@ -478,7 +456,7 @@ where
         let bytes = message.data.len()
             + message.id.as_ref().map_or(0, String::len)
             + message.event.as_ref().map_or(0, String::len);
-        // An oversized event cannot participate in safe bounded replay matching.
+
         if bytes > MAX_REPLAY_BYTES {
             self.recent_events.clear();
             self.recent_bytes = 0;
@@ -782,18 +760,12 @@ where
     }
 }
 
-/// Await the next stream event without requiring the caller to import
-/// `futures_util::StreamExt`.
 pub async fn next_event(stream: &mut ModelStream) -> Option<Result<StreamEvent>> {
     use std::future::poll_fn;
 
     poll_fn(|cx| stream.as_mut().poll_next(cx)).await
 }
 
-/// Collect a stream into the final response while preserving all events.
-///
-/// This is mainly useful for tests and for applications that intentionally do
-/// not render tokens incrementally.
 pub async fn collect_stream(mut stream: ModelStream) -> Result<ChatResponse> {
     while let Some(event) = next_event(&mut stream).await {
         if let StreamEvent::Done { response, .. } = event? {

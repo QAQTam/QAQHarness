@@ -1,11 +1,3 @@
-//! ADR-0016 切片 1：封箱 → 内核 fork 的延时调度（service 层挂钩）。
-//!
-//! 终态路由闭包（RootDirectory 建树时注入）在每个回合终态都会进
-//! [`schedule_after_terminal`]：会话已封箱且仍是链头时，起一个 tokio 任务在
-//! `FORK_DELAY_MS` 阅读窗后执行 fork。fork 本体在
-//! [`crate::actors::RootDirectory::fork_handoff_successor`]（目录编排形态），
-//! 幂等闸在建行闭包里——本模块只负责「什么时候去试」，不是「要不要 fork」
-//! 的权威；调度与 sweep 撞车也不会开出两条后继。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,7 +38,7 @@ pub(crate) fn schedule_after_terminal_with_delay(
         return None;
     }
     if tokio::runtime::Handle::try_current().is_err() {
-        // 没有 runtime 上下文就起不了延时任务：兜底扫描（切片 3）会补上。
+
         log::warn!("[handoff-fork] no tokio runtime; fork for {session_id} deferred to sweep");
         return None;
     }
@@ -54,8 +46,7 @@ pub(crate) fn schedule_after_terminal_with_delay(
     let sealed = session_id.to_string();
     Some(tokio::spawn(async move {
         tokio::time::sleep(delay).await;
-        // v4.12 P6-3：fork 本体（ensure_loaded / SendRinging）已是原生 async，
-        // 直接 await——不再借阻塞池绕同步桥。
+
         match directory.fork_handoff_successor(&sealed).await {
             Ok(Some(successor)) => log::info!("[handoff-fork] {sealed} → {successor}"),
             Ok(None) => {}

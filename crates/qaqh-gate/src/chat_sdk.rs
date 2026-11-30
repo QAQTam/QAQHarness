@@ -1,16 +1,3 @@
-//! OpenAI Chat Completions transport built on the `mutil-ai` SDK (Phase 1
-//! strangler). Same contract-preserving rules as `messages_sdk`; endpoint
-//! quirks (thinking shapes, cache-token field, tool-call content encoding,
-//! stream usage opt-in) are expressed as a declarative `ProviderProfile` +
-//! `ProviderRequestOptions` instead of wire-level branches.
-//!
-//! Deliberate deltas from the retired hand-written client:
-//! - mid-history `system` messages are hoisted to the top-level system by the
-//!   SDK normalizer (they were inline before; only ordering changes);
-//! - message-level `name` fields are not representable in the SDK's neutral
-//!   model and are dropped (cosmetic; content is unchanged);
-//! - DSML textual tool-call detection stays removed (2026-10-05 decision:
-//!   structured `tool_calls` only).
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -57,13 +44,6 @@ fn build_chat_url(base_url: &str, chat_path: Option<&str>) -> String {
     }
 }
 
-/// Project harness history onto the SDK's neutral model for Chat
-/// Completions. Harness-level semantics preserved: `read_image` placeholders
-/// with session-global numbering (continuing from `image_index_base`), and
-/// tool-result images downgraded to synthetic `user` media messages that are
-/// flushed only after the whole tool batch (an assistant message with
-/// `tool_calls` must be followed by its tool messages, or strict endpoints
-/// answer HTTP 400 — BUG-2026-09-16-01).
 pub(crate) fn project_chat_messages(
     provider: &ProviderConfig,
     messages: Vec<Message>,
@@ -76,9 +56,6 @@ pub(crate) fn project_chat_messages(
     let mut synthetic_thinking_out_indices: Vec<usize> = Vec::new();
     let mut img_idx = image_index_base;
 
-    // WIRE-LOSS 断言基线：store 视图里带可见文本的 assistant 消息（提前
-    // 取快照——messages 随后按值迭代）。2026-10-14 事故哨兵：SDK 层曾在
-    // 序列化后处理中静默丢弃 content，模型因此看不到自己的历史叙述。
     let expected: Vec<(usize, String)> = messages
         .iter()
         .enumerate()
@@ -103,8 +80,7 @@ pub(crate) fn project_chat_messages(
         }
         match msg.role.as_str() {
             "system" | "developer" => {
-                // `developer`（Responses 注入角色）在 Chat 协议降级为 system；
-                // 只取首个 text 块，与退役前形态一致。
+
                 if let Some(tb) = msg.content.iter().find_map(|b| match b {
                     ContentBlock::Text { text } => Some(text.clone()),
                     _ => None,
@@ -156,14 +132,12 @@ pub(crate) fn project_chat_messages(
                         ContentBlock::Text { text } => content.push_str(text),
                         ContentBlock::Reasoning { reasoning: r, .. } => reasoning.push_str(r),
                         ContentBlock::ToolUse { id, name, input } => {
-                            // Null input（上游参数不可还原）在 wire 层折叠成 {}，
-                            // 端点不接受 "arguments": "null"（T-7-1）。
+
                             let mut call = WireToolCall::new(
                                 name.clone(),
                                 super::sdk_common::wire_tool_input(input),
                             );
-                            // 0.4.0 rejects an empty explicit id; leave it unset so
-                            // the SDK's normalizer assigns a collision-free one.
+
                             call.id = if id.is_empty() {
                                 None
                             } else {
@@ -194,8 +168,7 @@ pub(crate) fn project_chat_messages(
                 }
             }
             "tool" => {
-                // 跨轮丢弃：位于最后一条 user 消息之前的工具图属于已消化回合，
-                // 不再重发（见 sdk_common::stale_image_boundary）。
+
                 let stale = stale_boundary.is_some_and(|boundary| msg_index < boundary);
                 let mut dropped = 0usize;
                 let mut parts: Vec<Part> = Vec::new();
@@ -218,9 +191,7 @@ pub(crate) fn project_chat_messages(
                             tr.is_error = !result.is_success();
                             parts.push(Part::ToolResult(tr));
                         }
-                        // 工具产出的图片（read_image）：OpenAI 兼容端点的 tool
-                        // 消息只接受字符串 content，图片降级为合成 user 消息
-                        // （opencode 同款策略），攒到整批 tool 消息之后再落盘。
+
                         ContentBlock::Image { mime_type, data } => {
                             if stale {
                                 dropped += 1;
@@ -256,9 +227,6 @@ pub(crate) fn project_chat_messages(
         }
     }
 
-    // WIRE-LOSS 校验：投影后逐条比对（与 expected 同口径——只取带非空可见文本且
-    // 非合成 `[Thinking complete]` 占位的 assistant 消息，避免纯 tool_call 消息
-    // 导致整条列表错位假阳性）。
     let mut produced = out.iter().enumerate().filter_map(|(out_idx, w)| {
         if w.role != Role::Assistant || synthetic_thinking_out_indices.contains(&out_idx) {
             return None;
@@ -333,9 +301,6 @@ fn convert_tools(tools: Option<Vec<ToolDef>>) -> Vec<ToolSpec> {
         .collect()
 }
 
-/// 端点差异声明化：thinking 三形态、reasoning 字段别名与回放、max_tokens 语义。
-/// MiniMax 的 `{"type":"adaptive"}` + `reasoning_split` 是静态字段，落在
-/// `build_chat_request` 的 `extra_body`（受 supports_thinking 门控）。
 fn chat_profile(provider: &ProviderConfig) -> Arc<ProviderProfile> {
     let mut p = ProviderProfile::new("qaqh-chat-compatible");
     p.reasoning.aliases.response_text = vec![
@@ -349,8 +314,7 @@ fn chat_profile(provider: &ProviderConfig) -> Arc<ProviderProfile> {
     } else {
         ReasoningReplayPolicy::Never
     };
-    // 首条 system 提顶为前导项，运行时动态注入（skills catalog/envelope）
-    // 留在历史原位——保住端点侧 prefix-cache 只从注入点向后失效。
+
     p.normalize.system_placement = mutil_ai::SystemPlacement::FirstToTopRestInPlace;
     p.reasoning.thinking = if !provider.supports_thinking {
         ThinkingRequestProfile::None
@@ -374,7 +338,7 @@ fn build_adapter(
 ) -> (EndpointAdapter, Arc<RetryHub>) {
     let full = build_chat_url(&provider.base_url, provider.chat_path.as_deref());
     let (base, path) = split_url(&full);
-    // 凭据头由 provider 决定（账号类凭据不是 Bearer）。
+
     let mut spec = EndpointSpec::new(
         ProtocolSurface::OpenAiChat,
         base,
@@ -384,7 +348,7 @@ fn build_adapter(
     spec.profile = ProfileSelector::Custom(chat_profile(provider));
     let mut transport = mutil_ai::TransportConfig::default();
     transport.user_agent = HeaderValue::from_static(qaqh_types::QAQH_USER_AGENT);
-    // SDK 建连前重试只经 audit sink 可见——转发为 harness 的 Retrying 事件。
+
     let hub = Arc::new(RetryHub::new(policy.max_retries));
     transport.audit_sink = Some(hub.clone());
     transport.audit_config = mutil_ai::AuditConfig {
@@ -412,17 +376,7 @@ fn build_options(
         options.idle_timeout = Some(policy.idle_timeout);
     }
     let switches = ProviderRequestOptions {
-        // 空 content 的 assistant tool-call 消息恢复**键缺席**形态（初始契约，
-        // `default_provider_tool_history_is_unchanged` canary）。
-        //
-        // 为什么不是 None（Auto）：mutil-ai 0.6.0 的 openai_chat 适配器把空文本
-        // 序列化成显式 `"content": null`（adapter/openai_chat.rs:560），Auto 即
-        // 「保持适配器默认」——部分严格的 OpenAI 兼容网关不接受 null。
-        // 为什么不是 Null/Empty：会改写形态且无端点要它。
-        // 为什么 Omit 安全：SDK 侧 tripwire（adapter/mod.rs:367-403）保证
-        // **非空** assistant content 在任何模式下都原样保留（3d1eb51 的语义
-        // 回归修复不再可能被破坏）；Omit 只把「空文本」的键摘掉，与迁移前
-        // 自研 wire 的形状逐字节一致。
+
         tool_call_content: Some(mutil_ai::ToolCallContentMode::Omit),
         include_stream_usage: streaming.then_some(provider.include_stream_usage),
         do_sample: streaming.then_some(provider.do_sample).flatten(),
@@ -436,9 +390,6 @@ fn build_options(
     options
 }
 
-/// 流式请求体：thinking 门控、reasoning_effort（含 allowlist 吸附）、
-/// OpenRouter `provider.require_parameters`、`user_id` 透传——
-/// 全部经 profile/typed-switch/extra_body 表达，无运营商名判断。
 fn build_chat_request(
     provider: &ProviderConfig,
     projected: Vec<WireMessage>,
@@ -500,9 +451,6 @@ fn build_chat_request(
     request
 }
 
-/// Chat-completions usage：缓存 token 字段名按端点声明选取（`CacheTokenField`），
-/// 从 SDK 保留的原生 usage JSON 读取。字段名差异留在本函数，口径与 `extras`
-/// 交给 [`usage::normalize`]。
 fn usage_to_info_chat(cache_field: &CacheTokenField, u: &WireUsage) -> UsageInfo {
     let raw = u.raw.as_ref();
     let get = |key: &str| -> Option<u32> {
@@ -553,8 +501,7 @@ fn usage_to_info_chat(cache_field: &CacheTokenField, u: &WireUsage) -> UsageInfo
         usage::UsageSeed {
             prompt_tokens: pt,
             completion_tokens: ct,
-            // chat 端点自报的 total 历史上没被采用（一律 prompt + completion），
-            // 保持原口径不动。
+
             total_tokens: None,
             cache_hit_tokens: hit,
             cache_miss_tokens: miss,
@@ -565,7 +512,7 @@ fn usage_to_info_chat(cache_field: &CacheTokenField, u: &WireUsage) -> UsageInfo
     )
 }
 
-#[allow(clippy::too_many_arguments)] // strangler 内部管道函数（PLAN D-5 同口径）
+#[allow(clippy::too_many_arguments)]
 async fn run_sdk_stream(
     adapter: &EndpointAdapter,
     request: &ChatRequest,
@@ -592,7 +539,7 @@ async fn run_sdk_stream(
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // 与 consume 同形（strangler 内部函数）
+#[allow(clippy::too_many_arguments)]
 async fn consume(
     adapter: &EndpointAdapter,
     request: &ChatRequest,
@@ -640,11 +587,7 @@ async fn consume(
             }
             Ok(SdkEvent::Start { .. }) => {}
             Ok(SdkEvent::TextDelta { text }) => {
-                // content 一律是正文。思考只认端点声明的 reasoning 字段
-                // （reasoning_content / reasoning / thinking / analysis_content，
-                // 见 chat_profile 的 aliases，由 SDK 在 ReasoningDelta 上报）；
-                // 不再对正文做 `<think>` 字面量切分——那会把正文里恰好出现该
-                // 字面量之后的全部文本误判进思考链（见 ADR-0023）。
+
                 state.text.push_str(&text);
                 on_event(StreamEvent::ContentDelta(text));
             }
@@ -660,11 +603,7 @@ async fn consume(
                 name,
                 arguments_delta,
             }) => {
-                // id/name 只在首帧采集（与退役前 or_insert 语义一致），
-                // 仅参数增量触发进度事件；无参数的首帧不发帧（旧实现同）。
-                // 0.4.0 起 SDK 不再为缺 id 的 chat 帧伪造 call_{index}；这里补一个
-                // 非空且全局唯一的 id——runtime 时间线以 `tool:<id>` 为键，且 0.4.0
-                // 归一器拒绝空 id 与跨轮重复 id。
+
                 let entry = state.tools.entry(index).or_insert_with(|| {
                     (
                         id.filter(|s| !s.is_empty())
@@ -717,16 +656,13 @@ async fn consume(
                 response,
                 ..
             }) => {
-                // ADR-0018：finish_reason 缺席 = SDK 在 EOF 的合成收口
-                // （真终态帧从未到达）——上游掐流按失败处理，不得把半截
-                // 流洗成完成响应。真实终态恒带 finish_reason。
+
                 let Some(fr) = finish_reason else {
                     interrupted = Some("upstream closed stream before terminal event".to_string());
                     break;
                 };
                 state.stop = Some(fr);
-                // 旧实现在 [DONE] 收口时 usage 已由末帧事件覆盖；此处兜底
-                // 一次确保 Done 载荷非空（部分端点只在末帧带 usage）。
+
                 if state.usage.is_none()
                     && let Some(usage) = response.usage.as_ref()
                 {
@@ -739,8 +675,7 @@ async fn consume(
                 if matches!(e, SdkError::Cancelled) {
                     return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
                 }
-                // 流中传输断裂与建连前同律:类别随 Error 事件上抛(此前只留
-                // 字符串),runtime 依 ErrorKind 判定 turn 级重发。
+
                 on_event(StreamEvent::Error {
                     kind: e.kind(),
                     message: e.to_string(),
@@ -756,9 +691,7 @@ async fn consume(
         return Outcome::Completed;
     }
     if state.had_output() {
-        // ADR-0018：掐流就是失败，不得伪造 Done 把半截输出洗成完成。
-        // 已流出的碎片经 ContentDelta 如实保留；真实原因随 Err 上抛，
-        // runtime 按 StartedUnknown 结算为 provider_failed（部分文本仍落盘）。
+
         let why = interrupted.unwrap_or_else(|| "upstream closed stream mid-content".to_string());
         log::warn!("OpenAI SSE interrupted mid-stream: {why}");
         return Outcome::Fatal(anyhow::anyhow!("{why}"));
@@ -769,7 +702,7 @@ async fn consume(
     Outcome::EmptyStream
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_stream_chat(
     provider: &ProviderConfig,
     model: &str,
@@ -781,7 +714,7 @@ pub async fn chat_stream_chat(
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
-    // 历史一律全量发送：gate 侧不做增量过滤。
+
     let request = build_chat_request(
         provider,
         project_chat_messages(provider, messages, 0),
@@ -797,8 +730,7 @@ pub async fn chat_stream_chat(
 
     let cache_field = provider.cache_field.clone();
     let api_key = provider.api_key.as_str();
-    // SDK 负责 HTTP 层重试（429/5xx/transport、Retry-After、Retrying 事件）；
-    // 驱动只补它没覆盖的一类：2xx 后空流掐断，整请求重试无损。
+
     let mut attempt = 0u32;
     loop {
         attempt += 1;
@@ -890,7 +822,6 @@ mod tests {
         );
     }
 
-    /// 复现 BUG-2026-09-16-01：合成 media user 消息不得插在两条 tool 消息之间。
     #[test]
     fn media_flushed_after_whole_tool_batch() {
         let assistant = qa_msg(
@@ -936,7 +867,7 @@ mod tests {
                 Role::Custom(_) => "other",
             })
             .collect();
-        // user, assistant, tool, tool, user(media), user(media)
+
         assert_eq!(
             roles,
             vec!["user", "assistant", "tool", "tool", "user", "user"],
@@ -949,7 +880,6 @@ mod tests {
         assert!(has_image, "media 消息须带 Image part");
     }
 
-    /// 跨轮丢弃：边界之前的工具图不重发像素，工具结果正文带说明行。
     #[test]
     fn stale_tool_images_are_stubbed_across_user_boundary() {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
@@ -1007,8 +937,7 @@ mod tests {
             !fresh.content.contains("image removed from replay"),
             "当轮工具结果不得带说明行"
         );
-        // stale 的图不再产生合成 media 消息；fresh 的图在其后（pending_media
-        // 整批 flush 在 out 末尾）。
+
         let media: Vec<_> = out
             .iter()
             .filter(|m| {
@@ -1035,7 +964,7 @@ mod tests {
         assert!(
             matches!(&assistant.parts[0], Part::Text { text, .. } if text == "[Thinking complete]")
         );
-        // supports_reasoning_content=true（openai() 构造缺省）→ reasoning part 在
+
         assert!(matches!(&assistant.parts[1], Part::Reasoning(_)));
 
         let mut no_replay = provider();
@@ -1135,7 +1064,7 @@ mod tests {
             req.extra_body["reasoning_effort"],
             serde_json::json!("high")
         );
-        // none/minimal 类关闭值被提升为 low（QAQ 永远思考）
+
         let req = build_chat_request(
             &p,
             vec![WireMessage::user("hi")],
@@ -1173,7 +1102,7 @@ mod tests {
             req.extra_body["provider"],
             serde_json::json!({"require_parameters": true})
         );
-        // 无工具时不发
+
         let req = build_chat_request(
             &p,
             vec![WireMessage::user("hi")],

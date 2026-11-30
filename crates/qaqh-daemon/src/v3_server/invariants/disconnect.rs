@@ -1,4 +1,3 @@
-//! 守卫③：**断联不杀进程 + 幂等回执 + 非零偏移续读无误报缺口**（`ADR-0042` 铁律 4/5）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +13,6 @@ use crate::v3_server::harness::{self, BackendFactory};
 pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     let state = harness::state();
 
-    // ── 第一个连接 ──
     let (client_transport, server_transport) = factory.pair().await;
     let (_server, _server_task) = harness::spawn_server(server_transport, Arc::clone(&state)).await;
     let client_a = harness::connect(client_transport, harness::owner_hello("guard-03")).await;
@@ -55,7 +53,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         "首次投递必须只开一个回合"
     );
 
-    // ── 断联 ──
     drop(client_a);
     for _ in 0..300 {
         if session.attached().is_empty() {
@@ -73,7 +70,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     );
     shell.push_output(Bytes::from_static(b"after-disconnect\n"));
 
-    // ── 第二个连接：重放同一个 command_id ──
     let (client_transport, server_transport) = factory.pair().await;
     let (_server2, _server_task2) =
         harness::spawn_server(server_transport, Arc::clone(&state)).await;
@@ -103,7 +99,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         "重放不得再执行一次回合"
     );
 
-    // ── 非零偏移续读：只拉断联之后的新字节，gap 必须为 0 ──
     let mut pty = client_b
         .attach_shell(&shell_id, pre_disconnect_offset)
         .await

@@ -1,17 +1,3 @@
-//! `confirm_apply`：dry-run 后的内存直提。
-//!
-//! 写工具（apply_patch / write）以 `dry_run=true` 通过验证时返回 `pending_id`
-//! （参数已暂存在 `pending` 注册表）。模型向用户确认后调本工具：**从注册表取出
-//! 参数重放执行路径**——模型不需要重新输出 patch / content（消除二次输出）。
-//!
-//! - `action=apply`：重放 → 落盘（write 的 expected_hash 校验拦截 dry-run 之后
-//!   发生的外部改动；apply_patch 等内容匹配工具天然防漂移）。
-//! - `action=discard`：丢弃 pending，不落盘。
-//! - pending 一次性（apply 或 discard 都消费）；过期（30 分钟）或不存在 →
-//!   `PENDING_NOT_FOUND_OR_EXPIRED`。
-//!
-//! v4.9 P4-4：重放面直接走内层工具的 inherent `execute`（v1 typed 适配壳
-//! 已处决）；内层失败以精确 [`ToolExecutionError`] 上抛，不再压扁成 wire 信封。
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -48,13 +34,13 @@ pub struct ConfirmApplyOutput {
 }
 
 pub struct ConfirmApplyTool {
-    /// 会话私有文件运行时状态（透传给 write / apply_patch 回放；P0-2 实例化）。
+
     pub files: crate::FileRuntime,
 }
 
 impl ConfirmApplyTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 `AsyncTool::run` 桥接）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -211,8 +197,7 @@ mod tests {
         );
         let data = result.output.clone();
         if data.as_object().is_none_or(|o| o.is_empty()) {
-            // v2 错误路径：结构化 error 槽是 code 的单一事实源（v1 信封的
-            // JSON 模型面已随 P4-4 处决，model_text 不再是 JSON）。
+
             if let Some(error) = &result.payload.error {
                 return serde_json::json!({
                     "status": "error",
@@ -220,7 +205,7 @@ mod tests {
                     "message": error.message,
                 });
             }
-            // 无结构化 data → 尝试解析错误 JSON；失败则按状态兜底。
+
             let raw = result.model_text();
             let mut v = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
             if v.get("code").is_none() {

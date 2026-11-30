@@ -1,5 +1,3 @@
-//! qaqh-pty Unix 会话集成测试：PTY/管道双后端、会话 leader、stdin 续写、
-//! 组级终止。全部 `#[cfg(unix)]`；Windows 由 P3 的 ConPTY 路径另行覆盖。
 
 #![cfg(unix)]
 
@@ -8,8 +6,6 @@ use std::time::{Duration, Instant};
 
 use qaqh_pty::{SessionKind, SessionSpec, kill_session_group, spawn_pipe, spawn_pty, wait_session};
 
-/// 看门狗：任何测试卡死时按组杀掉 `pid` 并让测试失败，避免单线程测试池
-/// （workspace `RUST_TEST_THREADS=1`）整体挂起。
 struct Watchdog {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -27,7 +23,7 @@ impl Watchdog {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // SAFETY: kill(2) 无指针参与；负数 pgid 按进程组投递。
+
             unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
             panic!("qaqh-pty test watchdog fired: {label}");
         });
@@ -112,8 +108,6 @@ fn pty_child_is_session_leader() {
     let mut session = spawn_pty(&spec).expect("spawn pty");
     let watchdog = Watchdog::arm("session leader", session.pid);
 
-    // portable-pty 在 Unix 上以 setsid 建立 PTY 子进程 → PID == PGID。
-    // SAFETY: getpgid(2) 只读取进程表，无指针参与。
     let pgid = unsafe { libc::getpgid(session.pid as libc::pid_t) };
     assert_eq!(
         pgid, session.pid as libc::pid_t,
@@ -137,7 +131,7 @@ fn pty_stdin_roundtrip_with_eot() {
         .writer
         .write_all(b"hello-pty\n")
         .expect("write stdin");
-    // Ctrl-D（EOT）：规范模式下终结当前行并触发 EOF。
+
     session.writer.write_all(b"\x04").expect("write EOT");
     session.writer.flush().expect("flush");
 

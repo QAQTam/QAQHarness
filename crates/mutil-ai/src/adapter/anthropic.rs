@@ -28,19 +28,15 @@ use crate::types::{
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
 
-/// Entry point for Anthropic adapters.
-///
-/// See [`Anthropic::messages`] to construct an [`AnthropicMessages`] adapter.
 pub struct Anthropic;
 
 impl Anthropic {
-    /// Use the Anthropic Messages API.
+
     pub fn messages(model: impl Into<String>) -> AnthropicMessages {
         AnthropicMessages::new(model)
     }
 }
 
-/// Adapter for `POST /v1/messages`.
 pub struct AnthropicMessages {
     model: String,
     api_key: Option<String>,
@@ -51,7 +47,7 @@ pub struct AnthropicMessages {
 }
 
 impl AnthropicMessages {
-    /// Create an adapter for the given Anthropic model.
+
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
@@ -63,26 +59,21 @@ impl AnthropicMessages {
         }
     }
 
-    /// Set an explicit API key, taking precedence over `ANTHROPIC_API_KEY`.
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
         self
     }
 
-    /// Override the default base URL (`https://api.anthropic.com/v1`),
-    /// e.g. for gateways or self-hosted proxies speaking the same protocol.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
     }
 
-    /// Override the retry policy used for failed requests.
     pub fn retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
         self.retry_policy = retry_policy;
         self
     }
 
-    /// Configure transport-level settings (timeouts, proxies, audit hooks).
     pub fn transport(mut self, transport: TransportConfig) -> Self {
         self.transport = transport;
         self
@@ -373,8 +364,7 @@ pub(crate) fn to_anthropic_body(
     for message in &normalized.messages {
         match message.role {
             ExternalRole::System | ExternalRole::Developer => {
-                // Anthropic always merges system text (see `SystemPlacement`);
-                // an in-place developer message is demoted to a user turn.
+
                 push_anthropic_message(
                     &mut messages,
                     "user",
@@ -430,8 +420,6 @@ pub(crate) fn to_anthropic_body(
         }
     }
 
-    // Exactly one message-level marker per request, on the last cacheable
-    // block of the trailing message (walk back past thinking-only tails).
     if request.prompt_cache {
         mark_last_cacheable_block(&mut messages);
     }
@@ -443,8 +431,7 @@ pub(crate) fn to_anthropic_body(
     });
 
     if let Some(system) = &normalized.system {
-        // Explicit breakpoints require the array form of `system`; the plain
-        // string shape must stay byte-identical when caching is off.
+
         body["system"] = if request.prompt_cache {
             json!([{
                 "type": "text",
@@ -467,9 +454,7 @@ pub(crate) fn to_anthropic_body(
                 })
             })
             .collect();
-        // One marker on the last tool caches the whole tools section; later
-        // additions must append after it so toggling them only churns the
-        // small tail (Claude Code's ordering discipline).
+
         if request.prompt_cache
             && let Some(last) = tools.last_mut()
             && let Some(object) = last.as_object_mut()
@@ -540,10 +525,6 @@ fn ephemeral_marker() -> Value {
     json!({ "type": "ephemeral" })
 }
 
-/// Places a single `cache_control` marker on the last cacheable content block,
-/// walking backwards across messages: Anthropic rejects breakpoints on
-/// `thinking`/`redacted_thinking`, so a thinking-only tail must not swallow the
-/// breakpoint entirely.
 fn mark_last_cacheable_block(messages: &mut [Value]) {
     const CACHEABLE: [&str; 5] = ["text", "image", "document", "tool_result", "tool_use"];
     for message in messages.iter_mut().rev() {
@@ -1196,9 +1177,6 @@ mod tests {
             json!({"type": "ephemeral"})
         );
 
-        // Exactly one message-level marker; the thinking tail cannot hold it,
-        // and the normalizer pairs the dangling tool_use with a synthesized
-        // tool_result, so the marker lands on that final cacheable block.
         let marked: Vec<&Value> = body["messages"]
             .as_array()
             .unwrap()

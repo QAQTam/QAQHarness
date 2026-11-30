@@ -1,14 +1,3 @@
-//! 回环回调监听器（RFC 8252 原生应用风格），**只监听 127.0.0.1**。
-//!
-//! 机械层（端口回退、Host/路径/state 守卫、拒绝页与落点页响应）在
-//! `qaqh_oauth_core::loopback`——与 `qaqh-siwc` 同一套纪律（那边已经踩过这些坑）。
-//! 本文件只留 DeepSeek 产品投影：
-//!
-//! - 错误码与文案映射（`DsCode::{Callback, Cancelled, Expired}`）；
-//! - `access_denied` 的语义是「用户没授权」：这是**取消**，不是失败；
-//! - 回调只接收**一次性 code**：token 的交换发生在服务端到服务端的那一步；
-//! - `redirect_uri` 由 `protocol::callback_uri` 的固定形状给出（core 的
-//!   `http://127.0.0.1:{port}{CALLBACK_PATH}` 与之逐字一致，测试锁死）。
 
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -20,41 +9,32 @@ use qaqh_oauth_core::loopback::{
 use crate::error::{DsCode, DsError};
 use crate::protocol::CALLBACK_PATH;
 
-/// core 的构造差异点：DeepSeek 固定回调路径、日志前缀与落点页（无脚本、无外链）。
 static OPTIONS: LoopbackOptions<'static> = LoopbackOptions {
     callback_path: CALLBACK_PATH,
     log_target: "[dsaccount]",
     success_html: "<!doctype html><html lang=\"zh\"><meta charset=\"utf-8\"><title>返回应用</title><body style=\"font:15px system-ui;max-width:32rem;margin:15vh auto\"><h1 style=\"font-size:20px\">可以返回应用了</h1><p>应用正在核对你的 DeepSeek 账号，这个标签页可以关闭。</p></body></html>",
 };
 
-/// 一台回环监听器 = 一次授权尝试的 `redirect_uri`。
 #[derive(Debug)]
 pub struct CallbackListener {
     inner: CoreListener,
 }
 
 impl CallbackListener {
-    /// 绑定回环端口。首选端口被占用时**回退到临时端口**并记日志：端口可变
-    /// （scheme/host/path 不可变），而失败会让「另一个实例正在登录」变成用户
-    /// 不可理解的报错。
+
     pub fn bind(preferred_port: u16) -> Result<Self, DsError> {
         let inner = CoreListener::bind(preferred_port, &OPTIONS).map_err(map_error)?;
         Ok(Self { inner })
     }
 
-    /// 必须与 `auth_init`、换码两处逐字一致。
     pub fn redirect_uri(&self) -> &str {
         self.inner.redirect_uri()
     }
 
-    /// 实际端口（首选端口被占时会变）。
     pub fn port(&self) -> u16 {
         self.inner.port()
     }
 
-    /// 等待一次性回调，成功返回 `code`。
-    ///
-    /// `cancel` 由调用方持有（用户取消 / 进程收尾）。
     pub fn wait(
         &self,
         state: &str,
@@ -90,7 +70,6 @@ fn callback_failure(reason: &str) -> DsError {
     DsError::new(DsCode::Callback, format!("回环监听失败: {reason}"))
 }
 
-/// state 已校验、落点页已回，剩下的是 DeepSeek 侧的产品判定。
 fn code_from(event: &CallbackEvent) -> Result<String, DsError> {
     if let Some(error) = event
         .params
@@ -113,7 +92,7 @@ fn code_from(event: &CallbackEvent) -> Result<String, DsError> {
 }
 
 fn callback_error(error: &str) -> DsError {
-    // `access_denied` 的语义是「用户没授权」：这是**取消**，不是失败。
+
     if error == "access_denied" {
         return DsError::new(DsCode::Cancelled, "用户在浏览器中拒绝了授权");
     }
@@ -167,7 +146,6 @@ mod tests {
         let worker =
             std::thread::spawn(move || listener.wait("s1", Duration::from_secs(5), &cancel));
 
-        // 1) 错误 Host。
         assert!(
             get(
                 port,
@@ -176,7 +154,7 @@ mod tests {
             )
             .contains("400")
         );
-        // 2) 错误路径（`/callback` 不是 `/oauth/callback`）。
+
         assert!(
             get(
                 port,
@@ -185,7 +163,7 @@ mod tests {
             )
             .contains("404")
         );
-        // 3) state 不匹配。
+
         assert!(
             get(
                 port,
@@ -194,7 +172,7 @@ mod tests {
             )
             .contains("400")
         );
-        // 4) state 出现两次（重放/拼接）同样拒绝。
+
         assert!(
             get(
                 port,
@@ -203,7 +181,7 @@ mod tests {
             )
             .contains("400")
         );
-        // 5) 正确回调。
+
         let response = get(
             port,
             "/oauth/callback?code=the-code&state=s1",

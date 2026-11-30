@@ -44,8 +44,7 @@ pub(super) async fn create(
     if tool_mode != Some(ToolMode::Custom) && custom_tools.is_some() {
         return Err(bad_request("custom_tools 仅在 Custom 工具模式下有效"));
     }
-    // v4.12 P6-3：`create_session_command` 是原生 async（内部已把目录读与
-    // 业务行写落到阻塞池），这里直接 await。
+
     let id = backend
         .service
         .create_session_command(
@@ -105,7 +104,7 @@ pub(super) async fn list(
     include_archived: bool,
 ) -> Result<SessionResponse, RpcError> {
     let service = backend.service.clone();
-    // 纯 SQLite 叶子读（行快照 + 补充列）：就地阻塞池，不压 async worker。
+
     let (sessions, mut extras) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(include_archived)
@@ -141,7 +140,7 @@ pub(super) async fn summary(
 ) -> Result<SessionSummary, RpcError> {
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
-    // 纯 SQLite 叶子读（行快照 + 单行）：就地阻塞池。
+
     let (sessions, row) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(true)
@@ -194,7 +193,7 @@ pub(super) async fn respond_interaction(
     let service = backend.service.clone();
     let raw = session_id.as_str().to_string();
     let wanted = interaction_id.as_str().to_string();
-    // 纯 SQLite 叶子读（待处置交互行）：就地阻塞池。
+
     let interaction = tokio::task::spawn_blocking(move || {
         let interactions = service
             .owners()
@@ -222,7 +221,7 @@ pub(super) async fn respond_interaction(
             InternalSessionCommand::RespondPermission {
                 call_id: call_id.ok_or_else(|| internal("permission interaction 缺 call_id"))?,
                 approved: false,
-                // 拒绝不授予任何作用域：`Once` 是不落信任库的最小值。
+
                 scope: qaqh_core_vocab::PermissionGrantScope::Once,
             }
         }
@@ -265,7 +264,6 @@ pub(super) async fn stop_exec(
     Ok(CommandResponse::CancelAccepted)
 }
 
-/// 投递一个内部会话命令（跨树 0 共享互斥锁，命令自带目标 `SessionId`）。
 pub(super) async fn dispatch(
     service: &QaqhService,
     session_id: &SessionId,

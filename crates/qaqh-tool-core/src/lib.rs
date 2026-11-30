@@ -1,24 +1,10 @@
-//! qaqh-tool-core — Tool SDK 核心（P2 crate 拆分，研究文档 §4）。
-//!
-//! 从 `qaqh-workspace` 拆出的工具契约单一事实源：v2 异步工具契约
-//! （[`v2`]）、v1 残余共享底座（[`tool_api`]）与 SDK 根类型
-//! （[`ToolRisk`] / [`ToolEffect`] / [`JsonArgs`]）。
-//!
-//! v4.9 P4-4：v1 `TypedTool` / `ToolOutcome` / display 投影 / 动态适配器与
-//! `tool_capabilities` 硬编码表已物理处决；v2 `AsyncTool` 是唯一工具实现面。
-//!
-//! 消费者只需本 crate 即可实现/适配工具（MCP/LSP 动态工具、subagent 内部
-//! 工具面），无需依赖 `qaqh-workspace` 门面。门面经 re-export 保持
-//! `qaqh_workspace::tool_api::*` 等既有路径兼容。
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #[cfg(feature = "native-tool-plan")]
 pub mod model_tool_plan;
 pub mod permission;
 pub mod tool_api;
-// v4.9 v2 契约（ADR-0049）：AsyncTool / ToolArtifact / ToolFailure /
-// ResourceScope / FrozenToolSurface。与 v1 tool_api 物理隔离，P4-3 全量
-// 迁移、P4-4 处决 v1 前共存。
+
 pub mod v2;
 
 pub use tool_api::{
@@ -29,9 +15,6 @@ pub use tool_api::{
     ToolSource, ToolStatus,
 };
 
-// ── SDK 根类型（自 qaqh-workspace/lib.rs 迁入）─────────────────────────
-
-/// Risk level for tool operations, replacing per-handler safety functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolRisk {
     ReadOnly,
@@ -40,15 +23,9 @@ pub enum ToolRisk {
     Administrative,
 }
 
-/// Trusted, typed state transitions emitted by tool handlers.
-///
-/// Keeping this wrapper generic lets the runtime add other effect families
-/// without widening the textual tool-result protocol.
 #[derive(Debug, Clone)]
 pub enum ToolEffect {
-    /// A colleague conversation has been created (ADR-0033: 同事=会话) and its
-    /// task delivered. Fields mirror the frozen `ToolEffectInfo::SubagentSpawned`
-    /// projection one-to-one — the spawn effect has no runtime-only fields.
+
     SubagentSpawned {
         child_session_id: String,
         name: String,
@@ -56,7 +33,6 @@ pub enum ToolEffect {
     },
 }
 
-/// Typed access to tool arguments (v1 legacy helper).
 pub trait JsonArgs {
     fn s(&self, key: &str) -> String;
     fn s_or(&self, key: &str, default: &str) -> String;
@@ -83,22 +59,16 @@ impl JsonArgs for serde_json::Value {
     }
 }
 
-// ── exec 进度出口（非阻塞；09-18 展示契约 §5）────────────────────────
-
-/// exec 子进程输出进度帧。有界 channel 有意丢弃超限帧，保留跨流交错观测
-/// 顺序，流内顺序精确。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecProgressEvent {
     pub tool_call_id: String,
     pub stream: ExecOutputStream,
     pub seq: u64,
     pub chunk: String,
-    /// 截至本帧的累计观测字节（成功入队 + 被有界 channel 丢弃）。
-    /// 由 [`ExecProgressSender`] 统一填写，构造方填 0 即可。
+
     pub bytes_total: u64,
 }
 
-/// 进度字节总量句柄：与 sender 共享计数器；sender 全部 drop 后仍可读终值。
 #[derive(Clone, Debug, Default)]
 pub struct ExecProgressTotals {
     emitted: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -106,7 +76,7 @@ pub struct ExecProgressTotals {
 }
 
 impl ExecProgressTotals {
-    /// 累计观测字节（09-18 展示契约 §5.1：含被丢弃与被尾部裁剪的部分）。
+
     pub fn total_bytes(&self) -> u64 {
         self.emitted.load(std::sync::atomic::Ordering::Relaxed)
             + self.dropped.load(std::sync::atomic::Ordering::Relaxed)
@@ -132,7 +102,6 @@ impl ExecOutputStream {
     }
 }
 
-/// Nonblocking progress sender. Pipe readers must never wait for a slow UI.
 #[derive(Clone)]
 pub struct ExecProgressSender {
     sink: std::sync::Arc<dyn Fn(ExecProgressEvent) -> bool + Send + Sync>,
@@ -141,8 +110,7 @@ pub struct ExecProgressSender {
 }
 
 impl ExecProgressSender {
-    /// Host-owned progress destination; return false when the frame is dropped.
-    /// The sink must enqueue without waiting for the UI or performing I/O.
+
     pub fn with_sink(sink: impl Fn(ExecProgressEvent) -> bool + Send + Sync + 'static) -> Self {
         Self {
             sink: std::sync::Arc::new(sink),
@@ -162,7 +130,7 @@ impl ExecProgressSender {
                 .dropped_bytes
                 .load(std::sync::atomic::Ordering::Relaxed);
         if !(self.sink)(event) {
-            // 出口拒收：从 emitted 挪到 dropped（总量口径不变）。
+
             self.emitted_bytes
                 .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
             self.dropped_bytes
@@ -175,7 +143,6 @@ impl ExecProgressSender {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// 与本 sender 共享计数的总量句柄（供 runtime 在 seal 时读终值）。
     pub fn totals(&self) -> ExecProgressTotals {
         ExecProgressTotals {
             emitted: self.emitted_bytes.clone(),
@@ -186,7 +153,7 @@ impl ExecProgressSender {
 
 impl std::fmt::Debug for ExecProgressSender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // 手动实现：`ToolCallContext` derive Debug，进度出口不实现 Debug。
+
         f.debug_struct("ExecProgressSender")
             .field("dropped_bytes", &self.dropped_bytes())
             .finish_non_exhaustive()

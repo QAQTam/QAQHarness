@@ -1,11 +1,3 @@
-//! DeepSeek 账号目录对账（best-effort 收敛进 `providers.toml`）。
-//!
-//! v4.12 P6-2 自 `service/handlers/providers.rs` 拆出：原文件 828 行超
-//! 600 行门禁，且这些函数与 BYOK 目录写面（`catalog.rs`）没有共享可变状态。
-//!
-//! 语义红线（勿"顺手简化"）：
-//! - 失败只记日志、不阻断 `dsaccount.*` 返回值（best-effort 口径）；
-//! - 缺关键上下文/输出上限的模型条目一律不落盘（绝不猜测或虚构上限）。
 
 use qaqh_dsaccount::service::DsAccountModel;
 use qaqh_profile::{ModelDef, ModelDefaults, ModelSelection, ProfilesDocument, ProviderDef};
@@ -17,8 +9,7 @@ use crate::service::QaqhService;
 use crate::service::providers::catalog::{load_catalog, refresh_config};
 
 impl QaqhService {
-    /// 把 DeepSeek 账号模型目录原子收敛进 `providers.toml`。
-    /// 失败只记日志，不阻断 `dsaccount.models` / `dsaccount.sign_in.status` 正常返回。
+
     pub(crate) async fn reconcile_dsaccount_catalog(
         &self,
         inference_origin: &str,
@@ -46,8 +37,6 @@ impl QaqhService {
         }
     }
 
-    /// best-effort 拉取 DeepSeek 账号远端 `/models` 并原子收敛目录；
-    /// 即使远端拉取失败，仍保证 `DeepseekAccount` Provider 骨架先落盘。
     pub(crate) async fn sync_dsaccount_catalog_best_effort(&self) {
         let Ok(manager) = self.dsaccount() else {
             return;
@@ -91,8 +80,6 @@ fn strict_string_array(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-/// 将 DeepSeek 账号 `/models` 条目与现有目录 [`ModelDef`] 合并；
-/// 缺关键上下文/输出上限时返回 `None`，绝不猜测或虚构上限。
 pub(crate) fn merge_dsaccount_model(
     raw: &DsAccountModel,
     existing: Option<&ModelDef>,
@@ -214,8 +201,6 @@ fn allocate_dsaccount_provider_id(providers: &BTreeMap<String, ProviderDef>) -> 
     unreachable!()
 }
 
-/// 幂等把 DeepSeek OAuth 服务商与可用模型列表写入 [`ProfilesDocument`]。
-/// 返回 `true` 表示文档发生实质变更，需要递增 `revision` 并落盘。
 pub(crate) fn reconcile_dsaccount_document(
     doc: &mut ProfilesDocument,
     inference_origin: &str,

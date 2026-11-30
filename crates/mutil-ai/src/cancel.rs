@@ -4,10 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::watch;
 
-/// A cloneable cooperative cancellation handle.
-///
-/// Clones share the same cancellation state. Calling [`Self::cancel`] wakes
-/// every task currently waiting on [`Self::cancelled`].
 #[derive(Clone)]
 pub struct CancellationToken {
     state: Arc<CancelState>,
@@ -20,7 +16,7 @@ struct CancelState {
 }
 
 impl CancellationToken {
-    /// Creates a token that is not cancelled.
+
     pub fn new() -> Self {
         let (sender, receiver) = watch::channel(false);
         Self {
@@ -32,21 +28,16 @@ impl CancellationToken {
         }
     }
 
-    /// Return whether cancellation has already been requested.
     pub fn is_cancelled(&self) -> bool {
         self.state.cancelled.load(Ordering::Acquire)
     }
 
-    /// Request cancellation. This operation is idempotent.
     pub fn cancel(&self) {
         if !self.state.cancelled.swap(true, Ordering::AcqRel) {
             let _ = self.state.sender.send(true);
         }
     }
 
-    /// Wait until cancellation is requested.
-    ///
-    /// This returns immediately when the token is already cancelled.
     pub async fn cancelled(&self) {
         let mut receiver = self.receiver.clone();
         if *receiver.borrow() {

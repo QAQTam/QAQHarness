@@ -1,16 +1,12 @@
-//! Workspace path normalization shared by SQLite registration and runtime checks.
 
 use std::path::Path;
 
-/// Canonicalize a workspace path while preserving native separators.
 pub fn canonical_cwd(path: &Path) -> String {
     #[cfg(windows)]
     {
         match std::fs::canonicalize(path) {
             Ok(path) => {
-                // v4.5 P2-2a（plan §三.4-4）：朴素 `strip_prefix("\\\\?\\")`
-                // 退役，剥 verbatim 交 `dunce` 单源；`\\?\UNC\…` 不再被剥成
-                // 去根的坏相对路径。
+
                 let value = qaqh_types::platform::strip_verbatim(&path);
                 value.to_string_lossy().replace('/', "\\")
             }
@@ -25,7 +21,6 @@ pub fn canonical_cwd(path: &Path) -> String {
     }
 }
 
-/// Normalize cwd values written by older non-Windows versions.
 pub fn repair_legacy_backslash_cwd(cwd: &str) -> String {
     #[cfg(windows)]
     {
