@@ -11,7 +11,7 @@ use qaqh_ringing_v3::{
     PairingResponse, SessionEvent, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
     WorkspaceRequest,
 };
-use qaqh_runtime::QaqhService;
+use qaqh_engine::QaqhService;
 use qaqh_v3_transport::bind_local_ipc;
 use tokio::sync::watch;
 

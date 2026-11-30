@@ -5,14 +5,10 @@ members = [
     "crates/qaqh-gate",
     "crates/qaqh-config",
     "crates/qaqh-core-vocab",
-    "crates/qaqh-profile",
     "crates/qaqh-skills",
-    "crates/qaqh-hooks",
     "crates/qaqh-types",
     "crates/qaqh-auth",
-    "crates/qaqh-memwatch",
-    "crates/qaqh-agent-runtime",
-    "crates/qaqh-runtime",
+    "crates/qaqh-engine",
     "crates/qaqh-ringing-v3",
     "crates/qaqh-v3-transport",
     "crates/qaqh-daemon",
@@ -43,7 +39,7 @@ exclude = [
 [workspace.dependencies]
 mutil-ai = { version = "0.8.0", path = "crates/mutil-ai" }
 # 精确锁（不用 ^）：避免 cargo update 把 SDK 漂到未验证的版本。3.10.0 为
-# crates.io 最新稳定（2026-11-12）；qaqh-mcp 生产/dev、qaqh-runtime dev 全部
+# crates.io 最新稳定（2026-11-12）；qaqh-mcp 生产/dev、qaqh-engine dev 全部
 # 继承本行，见 ADR-0025。reqwest 0.13 / process-wrap 10 与之对齐。
 rmcp = { version = "=3.10.0", default-features = false, features = ["client", "transport-child-process"] }
 

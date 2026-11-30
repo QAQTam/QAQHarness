@@ -12,7 +12,7 @@ fn config_patch_rejects_invalid_permission_level_without_mutating() {
     };
 
     for invalid in [0u64, 5, 255] {
-        let patch: qaqh_profile::ConfigPatch =
+        let patch: qaqh_config::profile::ConfigPatch =
             serde_json::from_value(serde_json::json!({ "permissionLevel": invalid }))
                 .expect("deserialize patch");
         let result = qaqh_config::dto::apply_patch(&mut cfg, &patch);
@@ -27,7 +27,7 @@ fn config_patch_rejects_invalid_permission_level_without_mutating() {
     }
 
     for valid in [1u64, 2, 3, 4] {
-        let patch_ok: qaqh_profile::ConfigPatch =
+        let patch_ok: qaqh_config::profile::ConfigPatch =
             serde_json::from_value(serde_json::json!({ "permissionLevel": valid }))
                 .expect("deserialize patch");
         qaqh_config::dto::apply_patch(&mut cfg, &patch_ok).expect("valid level applies");
@@ -59,7 +59,7 @@ fn config_load_migrates_legacy_four_tier_values() {
         writeln!(file, "permission_level = {legacy}").expect("write config.toml");
         drop(file);
 
-        let store = qaqh_types::ConfigStore::new(config_path);
+        let store = qaqh_config::persistent::ConfigStore::new(config_path);
         let cfg = qaqh_config::Config::load_from_paths_with(
             store,
             qaqh_config::secrets::SecretStore::new(temp_home.join("secrets.toml")),
@@ -107,7 +107,7 @@ fn config_load_prefers_tier_key_and_validates_range() {
         }
         drop(file);
 
-        let store = qaqh_types::ConfigStore::new(config_path);
+        let store = qaqh_config::persistent::ConfigStore::new(config_path);
         let cfg = qaqh_config::Config::load_from_paths_with(
             store,
             qaqh_config::secrets::SecretStore::new(temp_home.join("secrets.toml")),
@@ -142,7 +142,7 @@ fn config_load_clamps_invalid_persisted_permission_level() {
         writeln!(file, "permission_level = {raw}").expect("write config.toml");
         drop(file);
 
-        let store = qaqh_types::ConfigStore::new(config_path);
+        let store = qaqh_config::persistent::ConfigStore::new(config_path);
         let cfg = qaqh_config::Config::load_from_paths_with(
             store,
             qaqh_config::secrets::SecretStore::new(temp_home.join("secrets.toml")),

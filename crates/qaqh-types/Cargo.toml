@@ -6,7 +6,6 @@ license.workspace = true
 description = "QAQ-Harness shared type definitions"
 
 [dependencies]
-qaqh-hooks = { path = "../qaqh-hooks" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `no-serde-warnings`：ts-rs 的 serde-compat 对 `#[serde(alias = "…")]` 这类
@@ -14,7 +13,6 @@ serde_json = "1"
 # 输入，不影响生成的 TS 类型，故关闭该告警。
 ts-rs = { version = "12", features = ["serde-compat", "serde-json-impl", "no-serde-warnings"], optional = true }
 sha2 = "0.11"
-toml = "1.1"
 hex = { workspace = true }
 chrono = { workspace = true }
 dunce = { workspace = true }
@@ -31,6 +29,9 @@ libc = { workspace = true }
 [features]
 # web 端 TS 类型生成（ts-rs，单一真相）：config-revamp C1 同款 feature-gate，默认关
 ts = ["dep:ts-rs"]
+
+[dev-dependencies]
+toml = "1.1"
 
 [lints]
 workspace = true

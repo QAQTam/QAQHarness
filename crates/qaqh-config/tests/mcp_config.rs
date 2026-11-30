@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use qaqh_config::config::{McpConfig, McpTransportKind};
 use qaqh_config::{Config, secrets::SecretStore};
-use qaqh_types::{ConfigStore, PersistentConfig, PersistentMcpConfig, PersistentMcpServerConfig};
+use qaqh_config::persistent::{
+    ConfigStore, PersistentConfig, PersistentMcpConfig, PersistentMcpServerConfig,
+};
 
 fn load_toml(tag: &str, content: &str) -> qaqh_config::ConfigResult<Config> {
     load_toml_with_secrets(tag, content, &[])

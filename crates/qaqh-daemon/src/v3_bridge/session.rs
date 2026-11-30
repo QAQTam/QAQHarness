@@ -4,13 +4,13 @@ mod mappings;
 mod team;
 mod views;
 
-use qaqh_agent_runtime::session_input::{InputImage, SessionTurnInput};
+use qaqh_engine::session_input::{InputImage, SessionTurnInput};
 use qaqh_core_vocab::ContentRef;
 use qaqh_ringing_v3::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
     SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
-use qaqh_runtime::actors::InternalSessionCommand;
+use qaqh_engine::actors::InternalSessionCommand;
 
 use super::{RealBackend, bad_request, internal};
 use crate::v3_server::facade::CallContext;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use qaqh_config::config::{Config, interpolate_secret_placeholders, secret_placeholder_names};
 use qaqh_config::secrets::SecretStore;
-use qaqh_types::ConfigStore;
+use qaqh_config::persistent::ConfigStore;
 
 fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("qaqh-mcp-secrets-{tag}-{}", std::process::id()));
