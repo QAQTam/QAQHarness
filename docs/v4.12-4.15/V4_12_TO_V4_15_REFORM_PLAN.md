@@ -1,6 +1,6 @@
 # V4.12–V4.15 反腐清场、机构改革、树干锁死与硬标准测试执行蓝图（27.0.0 准入定版）
 
-> **状态**：`v4.12 已实施并合入 main（4.12.0）；v4.13–v4.15 待实施（其切片规格随前置版本收官补齐）` · 2026-11-29（2026-11-30 落档 v4.12 ADR-0054、切片规格及 v4.12 封板台账） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)、[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)
+> **状态**：`v4.12 已实施并合入 main（4.12.0）；v4.13 已落档 ADR-0056 与 P7-0..P7-4 刚性规格（待实施）；v4.14–v4.15 待实施（其切片规格随前置版本收官补齐）` · 2026-11-29（2026-11-30 落档 v4.12 ADR-0054/规格/封板台账与 v4.13 ADR-0056/P7-0..P7-4 规格） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](../adr/0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)、[ADR-0054](../adr/0054-v4-12-async-service-and-v2-ghost-demolition.md)、[ADR-0056](../adr/0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md)
 >
 > **所有者拍板锁定**：
 > 1. **不 fork Codex**，坚定延续 QAQHarness 自有护城河（RingingV3 纯血二进制多路流 + `qaqh-gpui` + 四端点平等网关 + `sbx-win` + Per-Root Actor + SQLite 单权威）；
@@ -150,19 +150,31 @@ cargo test --locked -j2 -p qaqh-runtime --test cross_root_isolation -- --nocaptu
 ## 五、`v4.13`（第二刀）：拆二道泵、清轮询补丁、收敛多胞胎与 Loop 树干剥权
 
 > **版本目标**：消灭**老虎 3**（`projector.rs` 二道泵 + 250ms SQLite 轮询）、**老虎 4**（生产 `sleep` 轮询与 3s 僵尸巡检）、**老虎 5**（0 调用者的 `ModelToolPlan`）、**苍蝇 1**（多胞胎 DTO），并完成 **Loop 轻量化树干剥权**（不追求过度抽象，精准拔除 5 项寄生职责，把纯树干锁死进独立目录 `turn_engine/`）。
+>
+> **架构 ADR**：[ADR-0056](../adr/0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md)（`已采纳（未实施）` · 2026-11-30 基于 `main @ 14ec6404` 实码核查定稿）。
+
+### `v4.13` 刚性切片规格（2026-11-30 定稿，接力施工与审阅以此为准）
+
+| 切片 | 设计规格 |
+|---|---|
+| `P7-0` | [specs/v4.13/P7-0-single-event-bus-and-demolish-projector.spec.md](specs/v4.13/P7-0-single-event-bus-and-demolish-projector.spec.md) |
+| `P7-1` | [specs/v4.13/P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md](specs/v4.13/P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md) |
+| `P7-2` | [specs/v4.13/P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md](specs/v4.13/P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md) |
+| `P7-3` | [specs/v4.13/P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md](specs/v4.13/P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md) |
+| `P7-4` | [specs/v4.13/P7-4-v4130-seal-and-reviewer-gate.spec.md](specs/v4.13/P7-4-v4130-seal-and-reviewer-gate.spec.md) |
 
 | 切片 | 核心职责 | 允许修改白名单 | 物理清零 / 验收红线 |
 |---|---|---|---|
-| **P7-0** | **拆除 `v3_bridge/projector.rs` 二道泵与 250ms SQLite 轮询** | `crates/qaqh-session/src/owner/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-daemon/src/v3_server/**` | 删除会话由 `SessionOwner` 直接广播 `SessionEvent::SessionRemoved`；`v3_server` 会话事件流直接消费 `SessionOwner::attach_after`（保留 `bus.rs` 背压合帧与 6 大不变量守卫）；**物理删除** `crates/qaqh-daemon/src/v3_bridge/projector.rs`；补红→绿反证：删除会话 `< 50ms` 内订阅端收到 `SessionRemoved` |
-| **P7-1** | **清剿生产路径 `thread::sleep` 轮询与 3s 僵尸巡检** | `crates/qaqh-session/src/db/read_pool.rs`、`crates/qaqh-daemon/src/server.rs`、`crates/qaqh-oauth-core/src/loopback.rs`、`crates/qaqh-runtime/src/shell/mod.rs`、`crates/qaqh-ringing-runtime/src/pairing.rs`、`crates/qaqh-tool-core/src/tool_api/context.rs` | `db/read_pool.rs` 用 `Condvar` / `tokio::sync::Semaphore` 取代 `sleep(100ms/40ms)`；`server.rs` 删除 3s 全表锁 `warn_stale_running` 巡检；`loopback.rs` 改异步 `tokio::net::TcpListener` 取代 `sleep(ACCEPT_POLL)`；仅 OS 级必然轮询（PTY/Win32）加显式 `// ALLOW-POLL: <原因>` 白名单 |
-| **P7-2** | **多胞胎 DTO 归一 + 处置 `ModelToolPlan` 死代码** | `crates/qaqh-core-vocab/src/**`、`crates/qaqh-ringing-v3/src/**`、`crates/qaqh-tool-core/src/**`、`crates/qaqh-workspace/src/**`、`crates/qaqh-gitx/src/**`、`crates/qaqh-agent-runtime/src/**`、`crates/qaqh-subagent/src/**`、`crates/qaqh-gate/src/**`、`crates/qaqh-types/src/**` | 全仓唯一权威定义：`TodoItemView` / `TodoListSnapshot`（4→1）、`WorktreeView`（3→1）、`InterAgentDelivery` / `InterAgentEnvelope`（3→1）、`ToolError`（3→1）、`UsageInfo` / `GoalStatus` / `PermissionGrantScope` / `InputPurpose` / `ExecSessionState`（2→1）；物理删除 0 生产调用者的 `qaqh-tool-core/src/model_tool_plan.rs` 与 `qaqh-gate` `native-tool-plan` 分支 |
-| **P7-3** | **Loop 轻量化树干剥权与插件插槽固化** | `crates/qaqh-agent-runtime/src/**`、`crates/qaqh-gate/src/**`、`crates/qaqh-session/src/**`、`crates/qaqh-workspace/src/**` | ① 建立独立薄目录 `crates/qaqh-agent-runtime/src/turn_engine/`（仅含状态机 `loop_sm` + 薄驱动器 + 端口 Trait + `TurnDirective`，**总非测试代码 `<= 1,500` 行**，核心结构体字段 `<= 8` 个）；<br>② **重试上提**：将瞬态重试/退避与 A/B/D 路续写抽出为 `ModelLayer`（`RetryLayer` / `ContinuationLayer`），Loop 只消费单次完整 `ProviderOutcome`；<br>③ **消灭特权工具硬编码**：删除 `tool_dispatch.rs` 中 `is_control_plane_tool("ask_user" \| "handoff" \| "session_title")`，改由工具经统一 `ToolCapabilities` + `TurnDirective::Terminate` / `PauseForInteraction` 反向通知树干；<br>④ **四大寄生职责剥离**：`InteractionBroker`（3 把交互 `Mutex` 移出 `SessionLoop`）、`ContextManager`（历史重建/折叠/提示词/`<widget-state>`）、`Handoff` 镜像落盘归 `qaqh-session`、`SpillGate` 挂入工具执行中间件 |
-| **P7-4** | **`v4.13` 收官验收、版本 `4.13.0` 与合入门禁** | 根 `Cargo.toml`、`Cargo.lock`、`docs/v4.12-4.15/**`、`docs/adr/**` | 树干目录 `<= 1,500` 行且零具体工具名/业务词；`v3_server` 六大不变量 + `qaqh-agent-runtime` 全部单测全绿；bump `4.13.0` |
+| **P7-0** | **拆除 `v3_bridge/projector.rs` 二道泵与 250ms SQLite 轮询** | `crates/qaqh-session/src/owner/**`、`crates/qaqh-daemon/src/v3_bridge/**`、`crates/qaqh-daemon/src/v3_server/**`、`crates/qaqh-runtime/src/service/session_ops.rs` | 删除会话由 `OwnerDirectory::delete_session_tree` 主动向受影响 `SessionOwner` 广播 `SessionEvent::SessionRemoved`；`RealBackend::serve_session_events` 直接消费 `SessionOwner::attach_after` 并复用 `v3_server::bus::DeltaCoalescer`（保留 `SkeletonBackend` 供 6 大不变量守卫与新增实后端不变量验证）；**物理删除** `crates/qaqh-daemon/src/v3_bridge/projector.rs`；补红→绿反证：删除会话 `< 50ms` 内订阅端收到 `SessionRemoved` |
+| **P7-1** | **清剿生产路径 `thread::sleep` 轮询与 3s 僵尸巡检** | `crates/qaqh-daemon/src/server.rs`、`crates/qaqh-oauth-core/src/loopback.rs`、`crates/qaqh-runtime/src/registry/mod.rs`、`crates/qaqh-runtime/src/shell/mod.rs`、`crates/qaqh-dsaccount/src/manager.rs`、`crates/qaqh-process-tools/src/**`、`crates/sbx-cli/src/win.rs`、`crates/qaqh-session/src/db/read_pool.rs`（已用 `Condvar`，仅核验） | `server.rs` 删除 3s 全表锁 `warn_stale_running` 巡检；`loopback.rs` 改 `tokio::net::TcpListener` 消灭 `ACCEPT_POLL=20ms`；`registry/mod.rs` 改 `Notify`/async 取消消灭 `PROBE_POLL=10ms`；`shell/mod.rs` 改事件驱动退场消灭 `SHELL_EXIT_POLL=100ms`；`dsaccount/manager.rs` 改异步等待；仅 OS 级必然轮询（`qaqh-process-tools` PTY/pipe/进程收割、`sbx-cli/win.rs`）标注 `// ALLOW-POLL: <原因>`（ADR-0055 第 3 类机器豁免） |
+| **P7-2** | **多胞胎 DTO 归一 + 处置 `ModelToolPlan` 死代码** | `crates/qaqh-core-vocab/src/**`、`crates/qaqh-ringing-v3/{src/**,protocol_rev.txt}`、`crates/qaqh-tool-core/{Cargo.toml,src/**}`、`crates/qaqh-workspace/src/**`、`crates/qaqh-gitx/src/**`、`crates/qaqh-agent-runtime/src/**`、`crates/qaqh-subagent/src/**`、`crates/qaqh-gate/{Cargo.toml,src/**}`、`crates/qaqh-types/src/**`、`crates/qaqh-runtime/Cargo.toml` | 全仓唯一权威定义（`TodoItemView` / `GoalStatus` / `PermissionGrantScope` / `ExecSessionState` 已在 `14ec6404` 为 1）：清理 `qaqh-core-vocab` 4 个零消费桩定义（`TodoListSnapshot`/`InputPurpose`/`WorktreeView`/`InterAgentEnvelope`），提级 `InterAgentDelivery` 至 `qaqh-core-vocab`，语义更名 `qaqh-gitx::ManagedWorktreeRecord` / `qaqh-types::ProviderUsage` / `qaqh-workspace::WorkspaceToolError` 并收敛 `ToolError` 为单权威；递增 `protocol_rev.txt`（`2 → 3`）；物理删除 `qaqh-tool-core/src/model_tool_plan.rs` 与 `qaqh-gate` `native-tool-plan` 分支 |
+| **P7-3** | **Loop 轻量化树干剥权与插件插槽固化** | `crates/qaqh-agent-runtime/src/**`、`crates/qaqh-tool-core/src/**`、`crates/qaqh-gate/src/**`、`crates/qaqh-session/src/**`、`crates/qaqh-workspace/src/**` | ① 建立独立薄目录 `crates/qaqh-agent-runtime/src/turn_engine/`（仅含状态机 `loop_sm` + 薄驱动器 + 端口 Trait + `TurnDirective`，**总非测试代码 `<= 1,500` 行**，单文件 `< 450` 行，核心结构体字段 `<= 8` 个）；<br>② **重试与续写上提**：瞬态重试/退避与 A/B/D 路续写抽出为 `RetryLayer` / `ContinuationLayer`，树干只消费单次完整 `ProviderOutcome`；<br>③ **消灭特权工具硬编码**：删除 `tool_dispatch.rs` 中 `is_control_plane_tool("ask" \| "handoff" \| "set_title")`，改由工具经统一 `ToolCapabilities` + `TurnDirective` 反向通知树干；<br>④ **四大寄生职责剥离 + ADR-0053 接缝**：`InteractionBroker`（按任意 `SessionId` 寻址，不绑 root）、`ContextManager`（历史重建/折叠/提示词/`<widget-state>`）、`HandoffSuccessorHook` 与落盘归 `qaqh-session`、`SpillGate` 挂入工具执行中间件 |
+| **P7-4** | **`v4.13` 收官验收、版本 `4.13.0` 与合入门禁** | 根 `Cargo.toml`、`Cargo.lock`、`docs/v4.12-4.15/**`、`docs/adr/**` | 树干目录 `<= 1,500` 行且零具体工具名/业务词；`v3_server` 六大不变量 + `qaqh-agent-runtime` 全部单测全绿；`../qaqh-gpui` 对齐 `protocol_rev = 3`；bump `4.13.0` |
 
 ### `v4.13` 越界停机条件
 1. 拆除 `projector.rs` 后 `v3_server` 六大跨代不变量守卫（特别是 `guard_01` 原子回放尾与 `guard_02` 四流背压延迟）任一失败超过 2 轮；
-2. 收敛 `TodoItemView` / `WorktreeView` 导致 V3 线缆字段实变时，必须同步递增 `protocol_rev.txt` 并登记交接清单，严禁静默改字段；
-3. `P7-3` 树干剥权禁止把既有逻辑原样挪文件改个名字敷衍（`turn_engine/` 内必须物理清零 `"handoff"` / `"session_title"` / `"ask_user"` / `"<widget-state>"` / `MAX_TURN_RETRIES`）。
+2. 收敛 `qaqh-core-vocab` 多胞胎 DTO 导致 `PROTOCOL_FINGERPRINT` 变化（即使 V3 线缆字段未变），必须同步递增 `protocol_rev.txt`（`2 → 3`）并登记 `../qaqh-gpui` 交接清单，严禁静默漂移；
+3. `P7-3` 树干剥权禁止把既有逻辑原样挪文件改个名字敷衍（`turn_engine/` 内必须物理清零 `"handoff"` / `"set_title"` / `"session_title"` / `"ask"` / `"ask_user"` / `"<widget-state>"` / `MAX_TURN_RETRIES`）。
 
 ### `v4.13` 机器验收脚本（P7-4 终检必全绿）
 ```bash
@@ -172,15 +184,15 @@ export CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-backend/target
 test ! -e crates/qaqh-daemon/src/v3_bridge/projector.rs
 test ! -e crates/qaqh-tool-core/src/model_tool_plan.rs
 
-for sym in TodoItemView TodoListSnapshot WorktreeView InterAgentEnvelope InterAgentDelivery UsageInfo GoalStatus PermissionGrantScope InputPurpose ExecSessionState; do
-  count=$(rg -n "^pub (struct|enum) ${sym}\b" crates/ | wc -l)
+for sym in TodoItemView TodoListSnapshot WorktreeView InterAgentEnvelope InterAgentDelivery UsageInfo GoalStatus PermissionGrantScope InputPurpose ExecSessionState ToolError; do
+  count=$(rg -n "^pub (struct|enum) ${sym}\b" crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**' | wc -l)
   test "$count" -eq 1 || { echo "DUPLICATE SYMBOL: $sym (count=$count)"; exit 1; }
 done
 
-! rg -n 'native-tool-plan|ModelToolPlan|warn_stale_running|is_control_plane_tool' crates/
-! rg -n '"handoff"|"session_title"|"ask_user"|"<widget-state>"|MAX_TURN_RETRIES' crates/qaqh-agent-runtime/src/turn_engine/
+! rg -n 'native-tool-plan|ModelToolPlan|warn_stale_running|is_control_plane_tool' crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**'
+! rg -n '"handoff"|"set_title"|"session_title"|"ask"|"ask_user"|"<widget-state>"|MAX_TURN_RETRIES' crates/qaqh-agent-runtime/src/turn_engine/
 
-# 树干目录总非测试行数 <= 1500
+# 树干目录总非测试行数 <= 1500，单文件 < 450
 python3 - <<'EOF'
 import os
 total = 0
