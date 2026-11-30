@@ -1667,7 +1667,7 @@ fn anthropic_usage_scenario(input_tokens: u32, cache_read: u32) -> Vec<mock_serv
     ]
 }
 
-fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_types::UsageInfo {
+fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_types::ProviderUsage {
     events
         .iter()
         .rev()
@@ -1697,7 +1697,7 @@ fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
 
 #[test]
 fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
-    fn run(mock: &MockServer, session: &str) -> qaqh_types::UsageInfo {
+    fn run(mock: &MockServer, session: &str) -> qaqh_types::ProviderUsage {
         let provider = make_anthropic_provider(mock);
         let mut events = Vec::new();
         let result = TEST_RT.block_on(qaqh_gate::chat_stream(

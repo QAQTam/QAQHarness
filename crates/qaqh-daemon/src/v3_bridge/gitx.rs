@@ -100,7 +100,7 @@ pub(super) async fn handle(
 
 fn list_worktrees(
     service: &qaqh_runtime::QaqhService,
-) -> Result<Vec<qaqh_gitx::WorktreeView>, RpcError> {
+) -> Result<Vec<qaqh_gitx::ManagedWorktreeRecord>, RpcError> {
     let roots = service
         .owners()
         .db()
@@ -125,7 +125,7 @@ fn list_worktrees(
 
 fn list_worktrees_in_roots(
     roots: Vec<PathBuf>,
-) -> Result<Vec<qaqh_gitx::WorktreeView>, RpcError> {
+) -> Result<Vec<qaqh_gitx::ManagedWorktreeRecord>, RpcError> {
     let mut seen = BTreeSet::new();
     let mut worktrees = Vec::new();
     for root in roots {
@@ -157,7 +157,7 @@ fn canonical_key(path: &Path) -> Result<String, RpcError> {
         })
 }
 
-fn map_worktree(worktree: qaqh_gitx::WorktreeView) -> Result<WorktreeView, RpcError> {
+fn map_worktree(worktree: qaqh_gitx::ManagedWorktreeRecord) -> Result<WorktreeView, RpcError> {
     let session_id = worktree
         .owner_session_id
         .map(|id| {

@@ -497,11 +497,11 @@ pub enum StreamEvent {
     WebSearchStatus(String),
     Done {
         raw_message: Message,
-        usage: Option<qaqh_types::UsageInfo>,
+        usage: Option<qaqh_types::ProviderUsage>,
         stop_reason: Option<String>,
     },
 
-    UsageUpdate(qaqh_types::UsageInfo),
+    UsageUpdate(qaqh_types::ProviderUsage),
 
     Error {
         kind: ErrorKind,

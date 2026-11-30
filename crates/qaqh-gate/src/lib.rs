@@ -14,8 +14,6 @@ mod usage;
 mod usage_semantics;
 
 pub use anyhow::Error as GateError;
-#[cfg(feature = "native-tool-plan")]
-pub use qaqh_tool_core::model_tool_plan::ModelToolPlan;
 pub use request_context::RequestContext;
 pub use transport::RetryPolicy;
 pub use types::{ErrorKind, ProviderConfig, ProviderKind, ResponsesCompat, StreamEvent};
@@ -23,37 +21,6 @@ pub use types::{ErrorKind, ProviderConfig, ProviderKind, ResponsesCompat, Stream
 use qaqh_types::{Message, ToolDef};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-
-#[cfg(feature = "native-tool-plan")]
-#[allow(clippy::too_many_arguments)]
-pub async fn chat_stream_responses_with_plan(
-    provider: &ProviderConfig,
-    messages: Vec<Message>,
-    plan: &ModelToolPlan,
-    namespace_descriptions: &std::collections::HashMap<String, String>,
-    max_tokens: u32,
-    effort: Option<String>,
-    user_id: Option<String>,
-    cancel: Option<&Arc<AtomicBool>>,
-    on_event: &mut (dyn FnMut(StreamEvent) + Send),
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        matches!(provider.kind, ProviderKind::Responses),
-        "native tool plans require Responses"
-    );
-    responses_sdk::chat_stream_responses_plan(
-        provider,
-        messages,
-        plan,
-        namespace_descriptions,
-        max_tokens,
-        effort,
-        user_id,
-        cancel,
-        on_event,
-    )
-    .await
-}
 
 #[allow(clippy::string_slice)]
 #[allow(clippy::too_many_arguments)]
@@ -75,7 +42,7 @@ pub async fn chat_stream(
         effort.as_deref(),
         user_id.as_deref(),
     );
-    let mut last_usage: Option<qaqh_types::UsageInfo> = None;
+    let mut last_usage: Option<qaqh_types::ProviderUsage> = None;
     let mut observed = |event: StreamEvent| {
         match &event {
             StreamEvent::Done {

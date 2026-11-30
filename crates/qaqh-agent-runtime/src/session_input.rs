@@ -13,26 +13,7 @@ use crate::loop_sm::{QueuedTurnInput, TurnConfig};
 
 pub(crate) const WIDGET_STATE_NAME: &str = "qaqh_widget_state";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum InterAgentDelivery {
-    Queue,
-    #[default]
-    Trigger,
-    Interrupt,
-    Steer,
-    Interject,
-}
-
-impl InterAgentDelivery {
-
-    pub const fn triggers_idle_turn(self) -> bool {
-        matches!(self, Self::Trigger | Self::Interrupt)
-    }
-
-    pub const fn interrupts_turn(self) -> bool {
-        matches!(self, Self::Interrupt)
-    }
-}
+pub use qaqh_core_vocab::InterAgentDelivery;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterAgentEnvelope {

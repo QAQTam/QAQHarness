@@ -9,7 +9,7 @@ pub const GITX_SCHEMA: &str = "qaqh.ringing.gitx/v1";
 /// `missing_dir` 对齐 `WorkspaceEntry` 惯例：注册表里登记了但盘上已不在
 /// （手工删除/清理工具扫掉），前端应展示为失效态并引导 prune。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct WorktreeView {
+pub struct ManagedWorktreeRecord {
     pub schema: String,
     pub id: String,
     /// 完整 branch 名（不含 `refs/heads/` 前缀）。
@@ -80,7 +80,7 @@ pub struct WorktreeBindingView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GitxWorktreeListResult {
     /// 注册表登记的 managed worktree（含 `missing_dir` 失效态）。
-    pub worktrees: Vec<WorktreeView>,
+    pub worktrees: Vec<ManagedWorktreeRecord>,
     /// 发现式枚举出的 unmanaged linked worktree 路径（手工 `git worktree add`
     /// 等绕过工具的产物，按 ADR-0041 决策 6 不享受自动放行）。
     pub unmanaged_paths: Vec<String>,
@@ -89,7 +89,7 @@ pub struct GitxWorktreeListResult {
 /// `gitx.worktree_create` 结果。`attach = true` 时 `binding` 必有。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GitxWorktreeCreateResult {
-    pub worktree: WorktreeView,
+    pub worktree: ManagedWorktreeRecord,
     pub binding: Option<WorktreeBindingView>,
 }
 

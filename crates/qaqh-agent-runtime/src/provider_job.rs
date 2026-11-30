@@ -1,5 +1,5 @@
 
-use qaqh_types::{Message, ToolDef, UsageInfo};
+use qaqh_types::{Message, ProviderUsage, ToolDef};
 use std::{
     sync::{
         Arc,
@@ -77,7 +77,7 @@ pub struct ProviderOutcome {
     pub evidence: Evidence,
     pub message: Option<Message>,
     pub opaque_items: Vec<serde_json::Value>,
-    pub usage: Option<UsageInfo>,
+    pub usage: Option<ProviderUsage>,
 
     pub generated_ms: Option<u64>,
     pub stop_reason: Option<String>,

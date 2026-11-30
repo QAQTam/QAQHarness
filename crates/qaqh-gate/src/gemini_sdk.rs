@@ -12,7 +12,7 @@ use mutil_ai::{
 use reqwest::header::HeaderValue;
 
 use crate::usage;
-use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
+use qaqh_types::{ContentBlock, Message, ToolDef, ProviderUsage};
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, apply_management_headers,
@@ -312,7 +312,7 @@ fn build_request(
     request
 }
 
-fn usage_to_info(u: &WireUsage) -> UsageInfo {
+fn usage_to_info(u: &WireUsage) -> ProviderUsage {
     let prompt = u.input_tokens.unwrap_or(0) as u32;
     let completion = u.output_tokens.unwrap_or(0) as u32;
     let hit = u.cache_read_tokens.unwrap_or(0) as u32;

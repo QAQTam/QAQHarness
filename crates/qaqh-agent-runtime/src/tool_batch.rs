@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use qaqh_core_vocab::{BlockId, ContentRef, ToolCallId, TurnId};
 use qaqh_ringing_v3::{BlockKind, BlockView, ImageRefView};
 #[cfg(test)]
-use qaqh_types::{Message, UsageInfo};
+use qaqh_types::{Message, ProviderUsage};
 use tokio::sync::watch;
 
 use crate::ports::{BoxFuture, HookDirectives, ToolBatch, ToolBatchOutcome, ToolExecutor};
@@ -52,7 +52,7 @@ impl SessionLoop {
     pub(crate) async fn execute_tool_batch(
         &self,
         turn: &TurnId,
-        usage: Option<UsageInfo>,
+        usage: Option<ProviderUsage>,
         tool_uses: &[(String, String, serde_json::Value)],
         cancel_rx: &watch::Receiver<bool>,
         hook_cwd: &str,

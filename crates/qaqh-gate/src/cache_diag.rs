@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
+use qaqh_types::{ContentBlock, Message, ToolDef, ProviderUsage};
 
 use crate::types::ProviderConfig;
 
@@ -157,7 +157,7 @@ pub(crate) fn begin(
 
 impl PendingDiag {
 
-    pub(crate) fn finish(self, usage: Option<&UsageInfo>) {
+    pub(crate) fn finish(self, usage: Option<&ProviderUsage>) {
         let Some(usage) = usage else {
             return;
         };
