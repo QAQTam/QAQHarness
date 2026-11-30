@@ -11,7 +11,8 @@ use crate::ports::{BoxFuture, HookDirectives, ToolBatch, ToolBatchOutcome, ToolE
 use crate::session_input::tool_result_message;
 use crate::session_loop::{LoopError, SessionLoop};
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
-use crate::tool_dispatch::{is_control_plane_tool};
+use crate::control_plane::{capabilities_of, control_plane_tool};
+use qaqh_tool_core::v2::ControlPlaneKind;
 use crate::tool_job::{ToolAdmission, ToolRequest};
 
 type DispatchResult = Result<(bool, String, Vec<ImageRefView>), LoopError>;
@@ -59,7 +60,7 @@ impl SessionLoop {
         hook_rewrites: &HashMap<String, serde_json::Value>,
         hook_denials: &HashMap<String, String>,
         hook_asks: &HashMap<String, String>,
-    ) -> Option<(Vec<Message>, bool)> {
+    ) -> Option<(Vec<Message>, qaqh_tool_core::v2::TurnDirective)> {
         let outcome = self
             .execute_tool_batch_outcome(turn, tool_uses, cancel_rx, hook_cwd, hook_rewrites, hook_denials, hook_asks)
             .await;
@@ -67,7 +68,7 @@ impl SessionLoop {
             let _ = usage;
             return None;
         }
-        Some((outcome.model_messages, outcome.handed_off))
+        Some((outcome.model_messages, outcome.directive))
     }
 }
 
@@ -87,7 +88,7 @@ impl SessionLoop {
     ) -> ToolBatchOutcome {
         let mut outcome = ToolBatchOutcome {
             results: Vec::new(),
-            handed_off: false,
+            directive: qaqh_tool_core::v2::TurnDirective::default(),
             model_messages: Vec::with_capacity(tool_uses.len()),
             persist_failure: None,
         };
@@ -248,7 +249,7 @@ impl SessionLoop {
             };
             if !ok
                 && !*cancel_rx.borrow()
-                && !is_control_plane_tool(name)
+                && !capabilities_of(name).control_plane
                 && self.port.is_writeish(name, &effective_input)
             {
                 skip_cause = Some(call_id.clone());
@@ -268,7 +269,7 @@ impl SessionLoop {
         hook_denials: &HashMap<String, String>,
         hook_asks: &HashMap<String, String>,
     ) -> bool {
-        if is_control_plane_tool(name)
+        if capabilities_of(name).control_plane
             || hook_denials.contains_key(call_id)
             || hook_asks.contains_key(call_id)
             || !self.port.is_parallel_read_only(name, effective_input)
@@ -353,12 +354,15 @@ impl SessionLoop {
                 (false, "tool dispatch failed".to_string(), Vec::new())
             }
         };
-        if name == crate::handoff::TOOL_NAME && ok {
-            outcome.handed_off = true;
+        if ok
+            && control_plane_tool(name)
+                .is_some_and(|tool| tool.kind == ControlPlaneKind::Handoff)
+        {
+            outcome.directive = qaqh_tool_core::v2::TurnDirective::TerminateTurn { sealed: true };
         }
         outcome.results.push(settled_outcome(call_id, name, ok));
         let text = self.append_context_footer(text);
-        let text = if is_control_plane_tool(name) {
+        let text = if capabilities_of(name).control_plane {
             text
         } else if let Some(hooks) = self.hooks_ref() {
             let gate = hooks
@@ -665,7 +669,7 @@ mod tests {
         .expect("parallel read-only barrier must not deadlock")
         .expect("batch continues");
 
-        assert!(!handed_off);
+        assert_eq!(handed_off, qaqh_tool_core::v2::TurnDirective::Continue);
         assert!(
             peak.load(Ordering::SeqCst) >= 2,
             "expected concurrent execution >= 2, got {}",

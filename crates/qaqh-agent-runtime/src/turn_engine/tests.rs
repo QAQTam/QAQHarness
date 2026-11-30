@@ -170,7 +170,7 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
         results: vec![settled("call_1", true)],
-        handed_off: false,
+        directive: qaqh_tool_core::v2::TurnDirective::Continue,
     });
     assert!(matches!(effects[0], LoopEffect::FoldModelToolOutputs), "{effects:?}");
     assert!(matches!(effects[1], LoopEffect::CallProvider { round: 1, .. }), "{effects:?}");
@@ -192,7 +192,7 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
         results: vec![settled("call_2", true)],
-        handed_off: false,
+        directive: qaqh_tool_core::v2::TurnDirective::Continue,
     });
     let LoopEffect::FinishTurn { terminal, .. } = &effects[0] else {
         panic!("二次压线必须判死: {effects:?}");
@@ -226,7 +226,7 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
         results: vec![settled("call_handoff", true)],
-        handed_off: true,
+        directive: qaqh_tool_core::v2::TurnDirective::TerminateTurn { sealed: true },
     });
     let LoopEffect::FinishTurn { terminal, usage, .. } = &effects[0] else {
         panic!("交接即终局: {effects:?}");
