@@ -22,6 +22,7 @@ pub(crate) use crate::ports::{read_clone, spawn_task};
 
 pub struct SessionLoop {
     pub(crate) engine: Arc<TurnEngine>,
+    pub(crate) runtime: Mutex<Option<crate::turn_runtime::TurnRuntime>>,
     pub(crate) owner: Arc<SessionOwner>,
     pub(crate) port: Arc<WorkspaceToolPort>,
     pub(crate) lifecycle: qaqh_session::owner::ToolLifecycle,
@@ -55,6 +56,7 @@ impl SessionLoop {
         let lifecycle = owner.lifecycle();
         let loop_ = Arc::new(Self {
             engine,
+            runtime: Mutex::new(None),
             owner,
             port,
             lifecycle,
@@ -190,7 +192,6 @@ impl SessionLoop {
     pub fn pending_inputs(&self) -> usize {
         let queue = self.engine.queued_inputs();
         let steers = self
-            .engine
             .runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -203,7 +204,7 @@ impl SessionLoop {
         let _ = self.engine.step(LoopInput::Abandon);
         self.engine.draining.store(false, Ordering::Release);
 
-        if let Some(runtime) = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+        if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
         }
         self.broker.clear_session(&self.engine.session_id);
@@ -229,7 +230,7 @@ impl SessionLoop {
                 let block = owner_input_block(&turn_id, &queued);
                 self.owner.queue_block(block)?;
                 let mut runtime =
-                    self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(runtime) = runtime.as_mut() {
                     runtime.steers.push(queued.text);
                     if let Some(widget) = queued.widget_context {
@@ -256,8 +257,8 @@ impl SessionLoop {
         } else {
             None
         };
-        let runtime = crate::turn_engine::TurnRuntime::new(trigger);
-        *self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
+        let runtime = crate::turn_runtime::TurnRuntime::new(trigger);
+        *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
         self.engine.touch_activity();
         self.engine.send_effects(effects).map_err(|_| LoopError::Closed)?;
         Ok(())
@@ -280,7 +281,7 @@ impl SessionLoop {
         });
         let effects = self.engine.step(LoopInput::CancelTurn { turn_id: input_turn_id });
 
-        if let Some(runtime) = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+        if let Some(runtime) = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             let _ = runtime.cancel.send(true);
         }
 
@@ -417,7 +418,6 @@ impl SessionLoop {
         TurnConfig {
             context_window: spec.context_window,
             auto_compact_threshold: spec.auto_compact_threshold,
-            max_turn_retries: crate::model_layers::RetryLayer::default().budget(),
         }
     }
 

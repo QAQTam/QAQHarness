@@ -12,12 +12,11 @@ use super::effect::LoopEffect;
 use super::input::LoopInput;
 use super::ports::{DriverMsg, TurnEnginePorts};
 use super::reducer;
-use super::state::{LoopState, QueuedTurnInput, TurnRuntime};
+use super::state::{LoopState, QueuedTurnInput};
 
 pub struct TurnEngine {
     pub(crate) session_id: String,
     pub(crate) sm: Mutex<LoopState>,
-    pub(crate) runtime: Mutex<Option<TurnRuntime>>,
     pub(crate) effects_tx: mpsc::UnboundedSender<DriverMsg>,
     pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) draining: AtomicBool,
@@ -30,7 +29,6 @@ impl TurnEngine {
         let engine = Arc::new(Self {
             session_id,
             sm: Mutex::new(LoopState::new()),
-            runtime: Mutex::new(None),
             effects_tx,
             driver: Mutex::new(None),
             draining: AtomicBool::new(false),

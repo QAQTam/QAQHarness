@@ -252,7 +252,7 @@ fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, er
         return;
     };
     let trigger = this
-        .engine.runtime
+        .runtime
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
