@@ -1,6 +1,6 @@
 # ADR-0056: `v4.13` 拆二道泵、清生产轮询、多胞胎 DTO 归一与 Loop 树干剥权（`turn_engine/`）
 
-状态: `已采纳（未实施 · 排期 v4.13 P7-0..P7-4）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[ADR-0054](0054-v4-12-async-service-and-v2-ghost-demolition.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §五 · **决策人：仓库所有者**
+状态: `已采纳并实施（v4.13 P7-0..P7-4）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、6、8、10、12、13、14 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0050](0050-v4-10-session-loop-effect-sm-sqlite-and-per-root-actor.md)、[ADR-0053](0053-agent-teammate-peer-model.md)、[ADR-0054](0054-v4-12-async-service-and-v2-ghost-demolition.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)、[V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) §五 · **决策人：仓库所有者**
 
 > 一句话：在 `v4.12` 纯异步服务化 + 注释清剿基线（`main @ 14ec6404`）上，通过 `P7-0`–`P7-4` 五个受控切片完成**第二刀历史包袱卸载**：① 物理删除 `v3_bridge/projector.rs` 二道泵与 250ms SQLite 轮询，建立 `SessionOwner → V3Stream` 事件单总线；② 清剿生产路径的 `std::thread::sleep` 轮询与 `server.rs` 3s 僵尸回执巡检，对 OS 必然轮询建立机器可验的 `// ALLOW-POLL:` 登记豁免；③ 收敛全仓残存 7 组多胞胎 DTO 为单源定义并物理删除 0 生产调用者的 `ModelToolPlan` / `native-tool-plan`；④ 将 `qaqh-agent-runtime` 9,018 行生产代码中的纯 Loop 调度树干隔离锁死进 `turn_engine/`（`<= 1,500` 生产行、单文件 `< 450` 行、核心结构体 `<= 8` 字段、零具体工具名），同时为 `27.0.0-alpha.1`（ADR-0053）预留 `InteractionBroker`（任意 `SessionId` 对称）与 `HandoffSuccessorHook` 接缝。
 
@@ -98,8 +98,26 @@
 
 所有切片规格统一落于 `docs/v4.12-4.15/specs/v4.13/`，严格遵循 `handoff` 一会话一切片协议（统一在平级 worktree `../qaqh-wt-v4.13` / 分支 `refactor/v4.13-single-bus-dedup-and-turn-trunk` 施工）：
 
-- [ ] `P7-0`：[P7-0-single-event-bus-and-demolish-projector.spec.md](../v4.12-4.15/specs/v4.13/P7-0-single-event-bus-and-demolish-projector.spec.md)
-- [ ] `P7-1`：[P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md](../v4.12-4.15/specs/v4.13/P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md)
-- [ ] `P7-2`：[P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md](../v4.12-4.15/specs/v4.13/P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md)
-- [ ] `P7-3`：[P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md](../v4.12-4.15/specs/v4.13/P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md)
-- [ ] `P7-4`：[P7-4-v4130-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.13/P7-4-v4130-seal-and-reviewer-gate.spec.md)
+- [x] `P7-0`：`2bcc4229` — [P7-0-single-event-bus-and-demolish-projector.spec.md](../v4.12-4.15/specs/v4.13/P7-0-single-event-bus-and-demolish-projector.spec.md)
+- [x] `P7-1`：`4e7686a0` — [P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md](../v4.12-4.15/specs/v4.13/P7-1-purge-prod-sleep-and-stale-receipt-sweep.spec.md)
+- [x] `P7-2`：`95fd02d9` — [P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md](../v4.12-4.15/specs/v4.13/P7-2-dedup-multi-twin-dtos-and-kill-model-tool-plan.spec.md)
+- [x] `P7-3`：`3b1c19d8` → `f2631ae5`（S1a/S1b/S2/S3/S4/S5/S6 七提交） — [P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md](../v4.12-4.15/specs/v4.13/P7-3-turn-engine-trunk-extraction-and-plugin-seams.spec.md)
+- [x] `P7-4`：封板提交（版本 `4.13.0` + 台账/ADR 回写） — [P7-4-v4130-seal-and-reviewer-gate.spec.md](../v4.12-4.15/specs/v4.13/P7-4-v4130-seal-and-reviewer-gate.spec.md)
+
+### 五.1 实测数据回写（2026-11-30）
+
+| 项 | 实测值 |
+|---|---|
+| `turn_engine/` 非测试生产行 | **1,070**（`driver.rs` 94 / `effect.rs` 20 / `engine.rs` 188 / `input.rs` 45 / `mod.rs` 8 / `ports.rs` 50 / `reducer.rs` 400 / `state.rs` 265），红线 `<= 1,500` |
+| 单文件上限 | 最大 `reducer.rs` 400 行，红线 `< 450` |
+| `TurnEngine` 字段数 | **7**（`session_id`/`sm`/`runtime`/`effects_tx`/`driver`/`draining`/`last_activity_ms`），红线 `<= 8` |
+| `LoopEffect` 变体数 | **9**，红线 `<= 9` |
+| 树干业务词 | `"handoff"`/`"set_title"`/`"session_title"`/`"ask"`/`"ask_user"`/`"<widget-state>"`/`MAX_TURN_RETRIES` 命中 **0** |
+| `is_control_plane_tool` 全仓命中 | **0**（能力位改由 `control_plane.rs` 唯一声明表 + `ControlPlaneCapabilities` 承载） |
+| `qaqh-agent-runtime` 单测 | **115 绿**（原 103 未弱化 + 新增 12：能力位 2 / InteractionBroker 3 / RetryLayer 5 / 后继钩子 1 / 429 端到端重试 1） |
+| `qaqh-tool-core` 单测 | **61 绿**（新增 `v2::turn` 2） |
+| `qaqh-daemon --bin qaqh-daemon` | **72 绿**（`--test-threads=1`） |
+| 红→绿反证 | `RetryLayer` 预算置 `0` 时端到端 429 重发测试必红（仅 1 次请求），预算 `1` 转绿 |
+| `ALLOW-POLL` 登记 | 22 处（`qaqh-process-tools` 14 / `sbx-cli` 1 / runtime registry+shell 2 / `dsaccount` 退避 1 / 测试侧 2 / `exec_session/manager.rs` 测试段 1 等，明细见 `P7-1` 提交说明） |
+| `protocol_rev` / `PROTOCOL_FINGERPRINT` | `3`（`P7-2` 递增，构建期生成指纹未在本切片改动） |
+| 未验范围 | Windows 实机运行未验（`x86_64-pc-windows-msvc` 交叉 `cargo check` 因宿主缺 MSVC C 工具链无法完成 `aws-lc-sys`）；`qaqh-gpui` 姐妹仓 `Cargo.lock` 刷新与 `check-capabilities.py` 待合入 `main` 后同窗执行；跨平台 GUI/真机行为未验 |
