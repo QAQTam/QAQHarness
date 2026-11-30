@@ -1,4 +1,3 @@
-//! Session-scoped process execution, bounded capture, and lifecycle publication.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -33,7 +32,7 @@ pub struct ExecSessionManager {
 #[derive(Default)]
 struct ManagerInner {
     state: Mutex<ManagerState>,
-    /// D1-2 层 2/3（ADR-0051）：exec 资源护栏（wrap_argv + 靶标挂载 + 归因）。
+
     guard: Arc<super::resource_guard::ExecResourceGuard>,
 }
 
@@ -81,7 +80,7 @@ struct ManagedSession {
     input_write_in_flight: Arc<AtomicBool>,
     #[cfg(any(unix, windows))]
     process: Mutex<ProcessControl>,
-    /// D1-2：本会话的护栏（consume/telemetry 路径读用）。
+
     guard: Option<Arc<super::resource_guard::ExecResourceGuard>>,
 }
 
@@ -98,10 +97,9 @@ struct SessionCore {
     active_slot_released: bool,
     finished_at_ms: Option<i64>,
     stream_dropped_bytes: u64,
-    /// tty 会话的模型侧重排重建器（ConPTY 行重排签名跨读持有）；pipe 为 None。
+
     model_reflower: Option<crate::exec::truncate::ConptyReflower>,
-    /// D1-2 层 3：finalize 阶段缓存的 OOM 归因（消除 finalize 先于 poll 的
-    /// 竞态——result_from_core 只读本缓存）。
+
     resource_oom: Option<super::resource_guard::OomKillFact>,
 }
 
@@ -116,7 +114,7 @@ enum ProcessControl {
 
 #[cfg(any(unix, windows))]
 impl ProcessControl {
-    /// 靶标挂载用 pid（Sbx 沙箱会话护栏不适用——spec §2.1 边界，返回 None）。
+
     fn guard_pid(&self) -> Option<u32> {
         match self {
             #[cfg(any(unix, windows))]
@@ -157,8 +155,6 @@ impl ProcessControl {
         }
     }
 
-    /// Post-reap console teardown: on Windows closes the ConPTY master so
-    /// the terminal source reaches EOF (see qaqh_pty::SpawnedSession).
     fn close_terminal(&mut self) {
         match self {
             #[cfg(any(unix, windows))]
@@ -206,8 +202,6 @@ impl ExecSessionManager {
         manager
     }
 
-    /// D1-2 层 2：护栏配置热重载通道（service 侧 config 重载后刷新快照；
-    /// 在飞会话不中断，新会话生效）。
     pub fn update_resource_guard(&self, config: super::resource_guard::ResourceGuardConfig) {
         self.inner.guard.update_config(config);
     }
@@ -244,9 +238,7 @@ impl ExecSessionManager {
         let max_output_bytes = request.max_output_bytes;
         let cancellation = Arc::clone(&request.cancellation);
         let id = ExecSessionId::new(format!("execs_{}", ulid::Ulid::generate()));
-        // D1-2 层 2b：argv 包装（per-exec systemd scope；探测不可用/未启用
-        // 原样返回）。Sbx 沙箱会话护栏不适用（spec §2.1 边界），其 spawn 仍
-        // 用原始 request.argv。
+
         let (argv, mut guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
         let build_spec = |argv: Vec<String>, wrapped: bool| qaqh_pty::SessionSpec {
             argv,
@@ -371,7 +363,7 @@ impl ExecSessionManager {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             state.sessions.insert(id.to_string(), Arc::clone(&session));
         }
-        // D1-2 层 2a：spawn 后挂载子进程靶标（oom_score_adj / Job）。
+
         let guard_pid = session.process.lock().unwrap_or_else(|e| e.into_inner()).guard_pid();
         self.inner.guard.attach_after_spawn(id.as_str(), guard_pid, guard_unit);
         session.publisher.upsert(session.view());
@@ -512,7 +504,6 @@ impl ExecSessionManager {
             .map(|session| session.owner_session_id.clone())
     }
 
-    /// Stop every live child during daemon shutdown and wait for final owner facts.
     pub fn shutdown(&self) {
         let sessions = {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -522,7 +513,6 @@ impl ExecSessionManager {
         self.stop_and_wait(&sessions, StopPending::Shutdown);
     }
 
-    /// Terminate only this conversation's processes before its rows are removed.
     pub fn shutdown_session(&self, owner_session_id: &str) -> Result<(), String> {
         let sessions = self
             .inner
@@ -534,7 +524,7 @@ impl ExecSessionManager {
             .filter(|session| session.owner_session_id == owner_session_id)
             .cloned()
             .collect::<Vec<_>>();
-        // P5-1:删除会话的强制杀按调用点语义落 vocab Shutdown(原 Terminate)。
+
         self.stop_and_wait(&sessions, StopPending::Shutdown);
         for session in &sessions {
             if session
@@ -658,8 +648,7 @@ impl ExecSessionManager {
             } else if core.stop_reason.is_some() {
                 (false, true)
             } else {
-                // P5-1:stop-pending 是进程控制细节,上报状态保持 Running
-                //(vocab 状态机无 Stopping 变体)。
+
                 core.stop_reason = Some(reason);
                 core.stop_started = Some(Instant::now());
                 (true, true)
@@ -773,13 +762,7 @@ fn result_from_core(
         .iter()
         .map(|chunk| chunk.text.as_str())
         .collect::<String>();
-    // tty 会话的模型侧出口：先重建 ConPTY 行重排（exec 会话 ID / repo 名在
-    // 80 列边界被 `CRLF+CSI+重发字符` 撕裂的根源，跨读尾巴由 reflower 持有；
-    // EOF 后 flush 未决尾巴），再剥控制序列并规范化换行（与 exec::pty_exec
-    // 的 clean_pty_model_text 契约同形）：pwsh 在 ConPTY 下会注入 DEC 私有
-    // 模式（?9001/?1004/?25）、OSC 标题与彩色表格帧，pipe 会话里原生程序
-    // 也可能自发上色。前端 progress/transcript 面保持原样 ANSI，渲染层自行
-    // 消费；预算与偏移按原始字节计，此处只净化文本。
+
     let output = match core.model_reflower.as_mut() {
         Some(reflower) => {
             let mut joined = reflower.feed(&raw_output);
@@ -844,9 +827,7 @@ fn result_from_core(
         input_bytes_written,
         resource_oom: None,
     };
-    // D1-2 层 3：OOM 终态事实（finalize 缓存直读）；未命中且护栏在场时按
-    // 冻结触发条件追加一次按需 `[resource]` 遥测行（零后台轮询线程——读与
-    // 写都只发生在本返回瞬间）。
+
     if let Some(fact) = core.resource_oom.clone() {
         result.resource_oom = Some(qaqh_tool_core::tool_api::ResourceOomFact {
             scope: fact.scope,
@@ -913,11 +894,7 @@ fn spawn_reader(
     std::thread::Builder::new()
         .name(format!("exec-read-{}", session.id.as_str()))
         .spawn(move || {
-            // 单次 read 拉 64KiB（对齐 exec::pipe 的 MAX_READ_CHUNK），把洪峰的
-            // publish/信箱条目数按 32x 削减。wire 帧帽不因此变大：append_text
-            // 内部仍按 MAX_EVENT_BYTES 切块分账 offset，publish_chunks 只把
-            // 同一批的同源相邻段合回一帧；解码最坏 ×3 膨胀仍 < ADR-0030 的
-            // 泵批帽 EXEC_OUTPUT_COALESCE_MAX_BYTES(256KiB)。
+
             let mut buffer = [0u8; 64 * 1024];
             loop {
                 match reader.read(&mut buffer) {
@@ -967,10 +944,7 @@ fn publish_chunks(session: &ManagedSession, chunks: &[OutputChunk], core: &Sessi
     if chunks.is_empty() {
         return;
     }
-    // 一批 chunks 恒同源且 offset 连续：它们来自同一次 append_bytes/
-    // finish_source 调用，capture 在同一把锁内顺序分配 offset。合帧只改
-    // 可观测的帧边界（更少、更大），offset 语义与日志字节完全不变
-    // （ADR-0030 补充决策；定序不变量仍在泵侧）。
+
     debug_assert!(
         chunks.windows(2).all(|w| w[0].source == w[1].source
             && w[0].end_offset == w[1].start_offset),
@@ -995,8 +969,6 @@ fn publish_chunks(session: &ManagedSession, chunks: &[OutputChunk], core: &Sessi
     );
 }
 
-/// 内部 OutputSource → 上报词汇源。Terminal→Stdout:PTY 合流,V3 wire 无
-/// Terminal 字段(Escalation 归 P5-2)。
 fn vocab_source(source: OutputSource) -> ExecOutputSource {
     match source {
         OutputSource::Stdout | OutputSource::Terminal => ExecOutputSource::Stdout,
@@ -1066,8 +1038,6 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
     }
     session.changed.notify_all();
 
-    // ConPTY 契约：子进程退出不产生输出管道 EOF（写端由 master 侧持有）。
-    // 收割即关终端，EOF 确定性到来；Unix 下是 no-op。
     {
         let mut process = session.process.lock().unwrap_or_else(|e| e.into_inner());
         process.close_terminal();
@@ -1139,8 +1109,7 @@ fn request_stop_inner(session: &ManagedSession, reason: StopPending) {
         {
             false
         } else {
-            // P5-1:stop-pending 是进程控制细节,上报状态保持 Running
-            //(vocab 状态机无 Stopping 变体)。
+
             core.stop_reason = Some(reason);
             core.stop_started = Some(Instant::now());
             true
@@ -1274,8 +1243,7 @@ fn finalize_session(
     exit: Option<qaqh_pty::SessionExit>,
     watch_failed: bool,
 ) {
-    // 脱锁采集 OOM 事实：exit 0 零开销跳过；非零退出时在持 session.core 锁之外
-    // 调 systemctl，防止双锁同步阻塞 poll 路径。
+
     let effective_exit_code = {
         let mut core = session.core.lock().unwrap_or_else(|e| e.into_inner());
         if core.finalized {
@@ -1381,8 +1349,7 @@ fn finalize_session(
         .publisher
         .finish(view, std::mem::take(&mut transcript), truncated);
     session.changed.notify_all();
-    // 护栏句柄释放（含 `systemctl reset-failed` 子进程调用）放在终态回执
-    // 之后——生命周期收尾不得阻塞 poll 端的 terminal→finish 可见性。
+
     inner.guard.registry().release(session.id.as_str());
     if release_slot {
         release_active(&inner, &session.owner_session_id);
@@ -1595,9 +1562,6 @@ fn failed_outcome(code: &str, message: String) -> ToolCallOutcome {
     }
 }
 
-/// 负退出码 = Windows NTSTATUS（0xC0000142 加载/控制台初始化失败、
-/// 0xC0000005 访问冲突…）。十进制 i32 对人不友好，补一个十六进制位型，
-/// 让「进程根本没跑起来」与「命令返回非零」在错误信息里可分辨。
 fn status_suffix(exit_code: i32) -> String {
     if exit_code < 0 {
         format!(" (0x{:08X})", exit_code as u32)
@@ -1626,7 +1590,7 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(all(test, unix))]
-// 测试代码豁免 unwrap_used(P5-1 环境纪律:测试面可 allow)。
+
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::super::capture::ExecOutputWatermark;
@@ -1861,11 +1825,6 @@ mod tests {
         manager.shutdown();
     }
 
-    // ── D1-2 反证 3 分层 B / 反证 4 ────────────────────────────────────────
-
-    /// 把真实 `ExecSessionManager` 桥成 `ExecSessionHost`——反证 3 分层 B 经
-    /// v2 擦除面端到端驱动（真实 scope → OOM 击杀 → `resource_oom` 事实 →
-    /// `ToolFailure::resource_oom` 失败卡），不是假桩。
     #[derive(Debug)]
     struct ManagerExecHost {
         manager: Arc<ExecSessionManager>,
@@ -1954,15 +1913,6 @@ mod tests {
         }
     }
 
-    /// 反证 3 分层 B（`systemd --user` 可用的实机必跑；不可用 gate 跳过并
-    /// 打印如实登记）：`MemoryMax=64 MiB` + `MemorySwapMax=0` + 无
-    /// `--collect` 的显式 scope 跑故意超限分配子进程 → 仅子进程被杀（宿主
-    /// 与 manager 存活且能继续执行普通命令）、`systemctl --user show` 归因
-    /// 命中 `Result=oom-kill`（经 `resource_oom` 事实承载）、v2 出口产出
-    /// `ToolFailure(Resource / resource_oom_killed)`、`release()` 后
-    /// `reset-failed` 无残留失败 unit。
-    /// 红证明：拆掉 `v2.rs` 的 `resource_oom` 分支或给 scope 误加
-    /// `--collect`（unit 属性被 GC 成 `Result=success`）→ 本测试必红。
     #[tokio::test]
     async fn exec_memory_limit_kills_only_child_and_reports_oom_failure_card() {
         use crate::exec_session::resource_guard::guard_test_support::ConfigGuard;
@@ -1978,12 +1928,10 @@ mod tests {
             );
             return;
         }
-        // 残留断言取前后差集（机器上可能有历史遗留失败 unit，与本测试无关）。
+
         let failed_units_before = failed_qaqh_exec_units();
         let mib = 1024 * 1024;
-        // 注意：本反证刻意**不设 MemoryHigh**——MemoryHigh 节流会让匿名页
-        // （无 swap 可回收）陷入直接回收活锁、永远到不了 MemoryMax（实测
-        // 复现）；MemoryMax 硬斩杀路径必须无阻冲线才能确定性触达。
+
         let _config = ConfigGuard::set(ResourceGuardConfig {
             enabled: true,
             memory_high_bytes: None,
@@ -2011,7 +1959,7 @@ mod tests {
             official_web: None,
             source: ToolCallSource::Model,
         });
-        // 故意超限分配：192 MiB 物化进 shell 变量（64 MiB MemoryMax 必触发）。
+
         let failure = qaqh_tool_core::v2::ErasedAsyncTool::erase(crate::exec_session::ExecCommandTool)
             .run(
                 context.clone(),
@@ -2042,7 +1990,7 @@ mod tests {
             "失败卡必须携带降级建议，实测 {:?}",
             failure.recovery_hint
         );
-        // 仅子进程被杀：同一 manager/host 立即再跑一条普通命令必须完好返回。
+
         let survivor = qaqh_tool_core::v2::ErasedAsyncTool::erase(crate::exec_session::ExecCommandTool)
             .run(
                 context,
@@ -2056,7 +2004,7 @@ mod tests {
                 if text.contains("alive")),
             "幸存命令输出异常: {survivor:?}"
         );
-        // release() 后 reset-failed：不得残留本测试新建的失败 unit。
+
         let residue = failed_qaqh_exec_units();
         let stale: Vec<&String> = residue
             .iter()
@@ -2069,7 +2017,6 @@ mod tests {
         manager.shutdown();
     }
 
-    /// 当前 failed 状态的 qaqh-exec-* unit 集合。
     fn failed_qaqh_exec_units() -> Vec<String> {
         let Ok(output) = std::process::Command::new("systemctl")
             .arg("--user")
@@ -2088,10 +2035,6 @@ mod tests {
             .collect()
     }
 
-    /// 反证 4：长跑 `sleep` 轮询返回含冻结格式 `[resource] tree_rss=`（GiB
-    /// 两位小数）遥测行；线程守卫 `/proc/self/task/*/comm` 在 start/poll
-    /// 前后除既有 `exec-watch-*`/`exec-read-*` 外零新增线程名。
-    /// 红证明：改成后台轮询线程实现 → 线程守卫红。
     #[test]
     fn exec_poll_appends_on_demand_resource_telemetry_without_polling_thread() {
         use super::super::resource_guard::resource_guard_tests::task_thread_names;
@@ -2129,8 +2072,7 @@ mod tests {
             "遥测行缺失或格式漂移: {combined:?}"
         );
         let after_poll = task_thread_names();
-        // 线程守卫：剥掉既有 watch/read 线程（名字含会话 ULID）后，前后集合
-        // 必须恒等——任何「后台遥测轮询线程」实现都会在这里现形。
+
         let persistent = |names: &std::collections::HashSet<String>| {
             names
                 .iter()

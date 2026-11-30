@@ -1,7 +1,3 @@
-//! v4.9 P4-4：apply_patch 越界 Delete 的安全闸反证（v2 调度路径）。
-//!
-//! skip-permissions bypass 下，`SafetyPolicy` 仍是文件型 Destructive/越界
-//! Delete 进入 handler 前的最后闸门（`dispatch_authorized_v2` 内联执行）。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -101,7 +97,6 @@ async fn apply_patch_delete_outside_workspace_is_blocked_by_safety_policy() {
         assert!(outside_abs.exists(), "outside_abs.txt must not be deleted");
     }
 
-    // Inside-workspace delete still works normally.
     let inside_patch = "*** Begin Patch\n*** Delete File: inside.txt\n*** End Patch";
     let ok_inside = run_apply_patch(&mgr, &ws, inside_patch, false).await;
     assert!(
@@ -111,8 +106,6 @@ async fn apply_patch_delete_outside_workspace_is_blocked_by_safety_policy() {
     );
     assert!(!inside.exists(), "inside.txt must be deleted");
 
-    // Non-destructive add outside workspace stays allowed under SkipPermissions
-    // (ownership remains with admission layer, not SafetyPolicy).
     let add_outside = "*** Begin Patch\n*** Add File: ../added_outside.txt\n+ok\n*** End Patch";
     let ok_add = run_apply_patch(&mgr, &ws, add_outside, false).await;
     assert!(

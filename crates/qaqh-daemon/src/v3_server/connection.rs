@@ -1,4 +1,3 @@
-//! V3 服务端：接受循环 + 十一域静态分派 + 鉴权推送（`ADR-0042` 铁律 2/4/5/6）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,13 +23,12 @@ async fn wait_true(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&flag| flag).await;
 }
 
-/// 一条连接上共享的状态（所有逻辑流看到的是同一个身份）。
 pub(crate) struct ConnectionState {
     control_claimed: AtomicBool,
     identity: std::sync::Mutex<Option<Arc<ConnectionIdentity>>>,
     cancel: watch::Sender<bool>,
     blob_pushes: mpsc::UnboundedSender<BlobPush>,
-    /// 本连接附着过的会话（收摊时据此撤销附着与驱动权，并约束推送范围）。
+
     attached_sessions: Arc<std::sync::Mutex<std::collections::BTreeSet<SessionId>>>,
 }
 
@@ -69,7 +67,6 @@ impl ConnectionState {
         self.cancel.subscribe()
     }
 
-    /// 取消整条连接（吊销/停机/收摊）。
     pub(crate) fn cancel(&self) {
         self.cancel.send_replace(true);
     }
@@ -82,7 +79,6 @@ impl ConnectionState {
         Arc::clone(&self.attached_sessions)
     }
 
-    /// 收摊：把本连接留下的附着与驱动权全部撤掉。
     fn teardown<B: V3Backend>(&self, backend: &B) {
         let Some(identity) = self.identity() else {
             return;
@@ -92,7 +88,7 @@ impl ConnectionState {
 }
 
 impl<T: MuxTransport, B: V3Backend> V3Server<T, B> {
-    /// 跑接受循环，直到传输层关闭或本端收摊。
+
     pub(crate) async fn serve(self: Arc<Self>) -> Result<(), ServerError> {
         self.state.peers.fetch_add(1, Ordering::Relaxed);
         let (connection, cancel_rx, blob_rx) = ConnectionState::new();
@@ -142,7 +138,6 @@ async fn accept_loop<T: MuxTransport, B: V3Backend>(
     }
 }
 
-/// 服务端推 blob 的任务（每条连接一个；**严格按身份 + 会话授权过滤**）。
 async fn blob_pump<T: MuxTransport, B: V3Backend>(
     server: Arc<V3Server<T, B>>,
     connection: Arc<ConnectionState>,
@@ -164,7 +159,7 @@ async fn blob_pump<T: MuxTransport, B: V3Backend>(
                 Err(_) => return,
             },
         };
-        // 鉴权门禁：未认证 / 已吊销 / 无权访问目标会话 / 广播模式下未附着目标会话 → 严禁推送。
+
         let Some(identity) = connection.identity() else {
             continue;
         };
@@ -227,7 +222,7 @@ async fn serve_stream<T: MuxTransport, B: V3Backend>(
     };
     match kind {
         StreamKind::Control => {
-            // 原子抢占单控制流席位，防并发开两条 Control 流竞态绕过。
+
             if connection.control_claimed.swap(true, Ordering::SeqCst) {
                 log::warn!("v3_conn: 第二条 Control 流被拒（一问一答面必须单流）");
                 return;
@@ -236,7 +231,7 @@ async fn serve_stream<T: MuxTransport, B: V3Backend>(
                 return;
             };
             connection.set_identity(Arc::clone(&identity));
-            // 吊销哨兵 → 整条连接收摊；正常断联时随 conn_cancel 一起退出，绝不泄漏任务。
+
             let mut revoked = identity.revoked.clone();
             let mut conn_cancel = connection.subscribe_cancel();
             let cancel_handle = Arc::clone(&connection);
@@ -394,7 +389,6 @@ async fn serve_control<T: MuxTransport, B: V3Backend>(
     }
 }
 
-/// 执行一条控制面调用（**幂等键绑定 `DeviceKey`**，严禁跨设备串话）。
 async fn execute<T: MuxTransport, B: V3Backend>(
     server: &V3Server<T, B>,
     context: &CallContext,
@@ -469,7 +463,7 @@ async fn execute<T: MuxTransport, B: V3Backend>(
                     response,
                 };
                 if pairing_secret {
-                    // Pairing credentials never enter durable receipts; only invite creation is replayable in memory.
+
                     if replayable_pairing_secret {
                         return (*server.state.receipts.finish(
                             device,

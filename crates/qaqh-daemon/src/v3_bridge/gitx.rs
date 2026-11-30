@@ -1,4 +1,3 @@
-//! Production RingingV3 Gitx domain.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,7 +11,6 @@ use super::bad_request;
 use super::internal;
 use super::{CallContext, RealBackend};
 
-/// Handle one Gitx RPC.
 pub(super) async fn handle(
     backend: &RealBackend,
     context: &CallContext,
@@ -23,7 +21,7 @@ pub(super) async fn handle(
             backend.session_for(context, &session_id).await?;
             let service = backend.service.clone();
             let session = session_id.as_str().to_string();
-            // 纯 git2 叶子（工作区解析 + status）：就地阻塞池。
+
             let status = tokio::task::spawn_blocking(move || {
                 let root = super::workspace::effective_session_workspace(&service, &session)
                     .map_err(bad_request)?;
@@ -48,7 +46,7 @@ pub(super) async fn handle(
             backend.session_for(context, &session_id).await?;
             let service = backend.service.clone();
             let session = session_id.as_str().to_string();
-            // 纯 git2 叶子（工作区解析 + diff）：就地阻塞池。
+
             let diff = tokio::task::spawn_blocking(move || {
                 let root = super::workspace::effective_session_workspace(&service, &session)
                     .map_err(bad_request)?;
@@ -73,7 +71,7 @@ pub(super) async fn handle(
             }
             let service = backend.service.clone();
             let session = session_id.as_str().to_string();
-            // 纯 git2 叶子（工作区解析 + commit）：就地阻塞池。
+
             let commit = tokio::task::spawn_blocking(move || {
                 let root = super::workspace::effective_session_workspace(&service, &session)
                     .map_err(bad_request)?;
@@ -88,7 +86,7 @@ pub(super) async fn handle(
         GitxRequest::Worktrees => {
             context.identity.require_owner("Gitx::Worktrees")?;
             let service = backend.service.clone();
-            // 纯 git2 叶子（工作区枚举 + worktree 列表）：就地阻塞池。
+
             let worktrees = tokio::task::spawn_blocking(move || list_worktrees(&service))
                 .await
                 .map_err(|error| internal(format!("gitx worktrees task: {error}")))??

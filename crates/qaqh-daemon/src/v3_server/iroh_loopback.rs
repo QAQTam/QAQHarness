@@ -1,8 +1,3 @@
-//! `iroh` 1.5 本机回环传输后端（仅测试矩阵使用，`ADR-0042` r5 铁律 5）。
-//!
-//! - 仅以 `dev-dependency` 引入，沿用 `ADR-0039` `tls-aws-lc-rs` 单一 provider；
-//! - 使用 `presets::Minimal` + `127.0.0.1:0` 绑定（零 relay、零 DNS、零外网依赖）；
-//! - 实现与 `YamuxTransport` 完全同构的 [`MuxTransport`]，六大守卫同体参数化双跑。
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -18,7 +13,6 @@ use qaqh_ringing_v3::RINGING_V3_ALPN;
 use qaqh_v3_transport::{MuxError, MuxTransport};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// 把 `iroh` 一对 `(SendStream, RecvStream)` 粘成统一的双向流。
 pub(crate) struct IrohBiStream {
     send: SendStream,
     recv: RecvStream,
@@ -72,7 +66,6 @@ impl Drop for IrohLifetime {
     }
 }
 
-/// `iroh` 回环后端（可克隆句柄；最后一个克隆销毁即关闭底层 QUIC 连接）。
 #[derive(Clone)]
 pub(crate) struct IrohTransport {
     conn: Connection,
@@ -113,7 +106,7 @@ impl MuxTransport for IrohTransport {
 
     async fn open_bi(&self) -> Result<Self::BiStream, MuxError> {
         let (send, recv) = self.conn.open_bi().await.map_err(map_conn_error)?;
-        // Server-initiated bi-streams are background blob pushes; keep interactive client streams ahead.
+
         let _ = send.set_priority(if self.is_server { -10 } else { 10 });
         Ok(IrohBiStream { send, recv })
     }
@@ -133,7 +126,6 @@ impl MuxTransport for IrohTransport {
     }
 }
 
-/// 在 `127.0.0.1:0` 建立一对已握手完毕的 `iroh` 回环连接 `(client, server)`。
 pub(crate) async fn iroh_loopback_pair() -> (IrohTransport, IrohTransport) {
     let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let transport_config = QuicTransportConfig::builder()

@@ -1,4 +1,3 @@
-//! Production RingingV3 Workspace domain.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +10,6 @@ use super::bad_request;
 use super::internal;
 use super::{CallContext, RealBackend};
 
-/// Handle one Workspace RPC.
 pub(super) async fn handle(
     backend: &RealBackend,
     context: &CallContext,
@@ -21,7 +19,7 @@ pub(super) async fn handle(
         WorkspaceRequest::List => {
             context.identity.require_owner("Workspace::List")?;
             let service = backend.service.clone();
-            // 纯 SQLite 叶子（工作区清单）：就地阻塞池。
+
             let entries = tokio::task::spawn_blocking(move || {
                 service
                     .owners()
@@ -124,11 +122,6 @@ pub(super) async fn handle(
     }
 }
 
-/// Resolve a session's effective tool workspace, including its Gitx worktree binding.
-///
-/// This mirrors the runtime's session workspace contract: an explicit cwd is
-/// authoritative, a live worktree binding wins, and an unbound session receives
-/// its deterministic per-session workspace under the data root.
 pub(super) fn effective_session_workspace(
     service: &QaqhService,
     session_id: &str,
@@ -174,15 +167,12 @@ pub(super) fn effective_session_workspace(
     }
 }
 
-/// Return whether a path is the workspace root itself or one of its descendants.
 pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
     let path = qaqh_types::platform::strip_verbatim(path);
     let root = qaqh_types::platform::strip_verbatim(root);
     path.starts_with(root)
 }
 
-// v4.10 P5-1:WorkspaceMeta/Entry 自旧契约迁入 `db::workspace`(同形 DTO),
-// 本映射只做 id 校验 + 类型搬运。
 fn map_entry(entry: qaqh_session::db::workspace::WorkspaceEntry) -> Result<WorkspaceEntry, RpcError> {
     let id = WorkspaceId::new(entry.id)
         .map_err(|error| bad_request(format!("invalid persisted workspace id: {error}")))?;

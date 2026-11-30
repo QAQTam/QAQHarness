@@ -1,15 +1,3 @@
-//! 一次性探针（debug）：把 gate 的真实出站请求打到本机 provider，逐帧打印
-//! `StreamEvent`，用于定位「上游工具调用无响应」这类 wire 级问题。
-//!
-//! ```sh
-//! QAQH_GATE_PROBE_URL=http://127.0.0.1:18899/v1 \
-//! QAQH_GATE_PROBE_WIRE=responses \
-//! cargo run -p qaqh-gate --example gate_wire_probe
-//! ```
-//!
-//! 配合 `scripts/wire-capture-proxy.mjs` 使用：把 `QAQH_WIRE_TARGET` 指向真实
-//! provider，`QAQH_GATE_PROBE_URL` 指向抓包代理，即可同时拿到「我们发了什么」
-//! 与「上游回了什么」。
 
 use qaqh_gate::{ProviderConfig, StreamEvent, chat_stream};
 use qaqh_types::{ContentBlock, Message, ToolDef, ToolFunction};
@@ -148,7 +136,7 @@ fn describe(ev: &StreamEvent) -> String {
 }
 
 fn main() {
-    // gate 原生 async（P0-1）：诊断探针自带最小驱动 runtime（仅此二进制）。
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -172,12 +160,12 @@ async fn probe() {
             &url,
             "probe-key",
             &model,
-            None,               // user_id_mode
-            None,               // chat_path
-            Default::default(), // thinking_mode
-            Default::default(), // cache_field
-            false,              // supports_thinking
-            None,               // do_sample
+            None,
+            None,
+            Default::default(),
+            Default::default(),
+            false,
+            None,
         ),
         _ => ProviderConfig::responses(&url, "probe-key", &model, None),
     };

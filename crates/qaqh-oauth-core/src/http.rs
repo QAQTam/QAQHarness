@@ -1,9 +1,3 @@
-//! HTTP 机械层：同步外观，异步 `reqwest` 传输。
-//!
-//! OAuth 流程可能跑在专用 std 线程，也可能由 Tokio `spawn_blocking` 调用；
-//! 两者都不能直接使用 `reqwest::blocking`。`run_async` 在 ambient runtime
-//! 存在时用 `block_in_place + Handle::block_on`，否则临时建 current-thread
-//! runtime，确保调用线程语义稳定。
 
 use std::future::Future;
 use std::time::Duration;
@@ -11,18 +5,15 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::runtime::Handle;
 
-/// 单次 HTTP 结果（状态、原文、request id）。
 #[derive(Debug, Clone)]
 pub struct RawResponse {
     pub status: u16,
-    /// 原始响应体。**是否可进日志由产品层判断**（某些端点会回显凭据）。
+
     pub body: String,
-    /// 诊断用 request id（`x-request-id` / `openai-request-id`，取到为止）。
+
     pub request_id: Option<String>,
 }
 
-/// 传输层失败。两类都属**可用性**问题而非凭据结论——映射到什么错误码
-/// 由 provider crate 决定（旧语义：siwc `Transport`、dsaccount `Network`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpFailure {
     pub kind: HttpFailureKind,
@@ -31,20 +22,19 @@ pub struct HttpFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpFailureKind {
-    /// 连不上、超时、TLS。
+
     Transport,
-    /// 状态与头都在，读正文失败。
+
     BodyRead,
 }
 
-/// 带超时的同步 HTTP 客户端。
 #[derive(Debug, Clone)]
 pub struct HttpAgent {
     client: reqwest::Client,
 }
 
 impl HttpAgent {
-    /// `deny_redirects = true` 时 3xx 原样返回（调用方自行判断）。
+
     pub fn new(timeout: Duration, user_agent: &str, deny_redirects: bool) -> Self {
         let mut builder = reqwest::Client::builder()
             .timeout(timeout)
@@ -57,7 +47,6 @@ impl HttpAgent {
         }
     }
 
-    /// GET（`headers` 为额外请求头；accept: application/json 恒带）。
     pub fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<RawResponse, HttpFailure> {
         let mut request = self.client.get(url).header("accept", "application/json");
         for (name, value) in headers {
@@ -66,7 +55,6 @@ impl HttpAgent {
         Self::run_async(Self::execute(request))?
     }
 
-    /// form-urlencoded POST（OAuth token / revocation 端点的唯一形态）。
     pub fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<RawResponse, HttpFailure> {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         for (name, value) in form {
@@ -81,7 +69,6 @@ impl HttpAgent {
         Self::run_async(Self::execute(request))?
     }
 
-    /// JSON POST。
     pub fn post_json(
         &self,
         url: &str,
@@ -99,7 +86,6 @@ impl HttpAgent {
         Self::run_async(Self::execute(request))?
     }
 
-    /// **无正文、无 `content-type`** 的 POST（某些平台的登出端点只认这个形状）。
     pub fn post_empty(
         &self,
         url: &str,

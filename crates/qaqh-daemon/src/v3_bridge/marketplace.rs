@@ -1,8 +1,3 @@
-//! Production RingingV3 Marketplace domain.
-//!
-//! The catalog is derived only from registered marketplace manifests. V3 has no
-//! host-target field, so this domain manages the Qaqh host projection; Codex and
-//! Claude installation records remain owned by the native host control plane.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +12,6 @@ use super::{CallContext, RealBackend};
 
 static MARKETPLACE_MUTATION: Mutex<()> = Mutex::new(());
 
-/// Handle one Marketplace RPC.
 pub(super) async fn handle(
     _backend: &RealBackend,
     context: &CallContext,
@@ -26,7 +20,7 @@ pub(super) async fn handle(
     match request {
         MarketplaceRequest::Search { query, limit } => {
             let home = home_dir()?;
-            // 市场目录是磁盘扫叶子：就地阻塞池。
+
             let catalog = tokio::task::spawn_blocking(move || load_catalog(&home))
                 .await
                 .map_err(|error| internal(format!("marketplace catalog task: {error}")))??;

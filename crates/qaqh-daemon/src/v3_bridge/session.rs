@@ -1,4 +1,3 @@
-//! Production Session, Command and ToolCatalog facade over the real service.
 
 mod commands;
 mod mappings;
@@ -147,7 +146,7 @@ pub(crate) async fn handle_session(
             token_budget,
         } => {
             backend.session_for(context, &session_id).await?;
-            // goal 行写是纯 SQLite 叶子：就地阻塞池。
+
             let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
             tokio::task::spawn_blocking(move || {
                 service
@@ -162,7 +161,7 @@ pub(crate) async fn handle_session(
         }
         SessionRequest::ClearGoal { session_id } => {
             backend.session_for(context, &session_id).await?;
-            // goal 行删除是纯 SQLite 叶子：就地阻塞池。
+
             let (service, id) = (backend.service.clone(), session_id.as_str().to_string());
             tokio::task::spawn_blocking(move || {
                 service
@@ -177,7 +176,7 @@ pub(crate) async fn handle_session(
         }
         SessionRequest::GetTodos { session_id } => {
             backend.session_for(context, &session_id).await?;
-            // `.qaqh/` 待办快照是磁盘读叶子：就地阻塞池。
+
             let service = backend.service.clone();
             let id = session_id.as_str().to_string();
             let todos = tokio::task::spawn_blocking(move || {
@@ -249,7 +248,7 @@ pub(crate) async fn handle_command(
                 let ContentRef::Blob { hash, .. } = attachment else {
                     return Err(bad_request("附件必须是已上传的 Blob 引用"));
                 };
-                // 载荷在 blob 通道、由消费端按哈希取；`len` 不随引用传递（落 0）。
+
                 stored.push(ContentRef::Blob { hash, len: 0 });
             }
             let mut image_blocks = Vec::with_capacity(images.len());
@@ -365,7 +364,7 @@ async fn skills_catalog(
             if !session.can_access(&context.identity.device) {
                 continue;
             }
-            // 会话工作区解析（DB 读）+ 规范化（FS）都是叶子：就地阻塞池。
+
             let service = backend.service.clone();
             let id = session.id.as_str().to_string();
             let root = tokio::task::spawn_blocking(move || {
@@ -390,7 +389,7 @@ async fn skills_catalog(
             ));
         }
     }
-    // skills 扫描是磁盘叶子：就地阻塞池。
+
     let service = backend.service.clone();
     let catalog = tokio::task::spawn_blocking(move || {
         service

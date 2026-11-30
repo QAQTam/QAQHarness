@@ -1,10 +1,3 @@
-//! gate::transport — SDK 桥接层共享的传输零件。
-//!
-//! HTTP/SSE/重试已整体移交 mutil-ai（`messages_sdk` / `chat_sdk` /
-//! `responses_sdk` + `sdk_common`）；本模块只保留仍被复用的可取消睡眠、
-//! `RetryPolicy`（gate 侧旋钮，编译成 SDK 策略）、错误描述表和 `SseTrace` 诊断。
-//! gate 不持有任何 tokio runtime：流式入口全部是原生 `async fn`，
-//! 直接跑在宿主（daemon / runtime）的 Tokio Runtime 上。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,21 +7,16 @@ use qaqh_types::Message;
 
 use super::types::StreamEvent;
 
-// 与官方客户端会话重试策略对齐（opencode session/retry.ts：2s 初始、翻倍；
-// 本常量 5 = 1 次原始请求 + 4 次重试），吸收网关瞬时 5xx  burst。
 pub(crate) const MAX_RETRIES: u32 = 5;
-// 对齐 codex（200ms）与 opencode（2s）的折中：整请求重发的协议适配层成本下取 1s。
+
 pub(crate) const BASE_DELAY_SECS: u64 = 1;
-/// 空闲看门狗：流连续无新字节超过此时长视为半开连接（对齐 opencode
-/// wrapSSE / codex stream_idle_timeout 的 300s；需大于最长 thinking 静默期）。
+
 pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) fn is_cancelled(cancel: Option<&Arc<AtomicBool>>) -> bool {
     cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false)
 }
 
-/// 可取消重试退避睡眠。守卫/减法语义与旧同步版逐字等价（BUG-2026-09-13-21），
-/// 只是线程睡眠换成了 Tokio 计时器——不占 OS 线程，取消最迟 100ms 粒度生效。
 pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: Option<&Arc<AtomicBool>>) -> bool {
     let start = std::time::Instant::now();
     loop {
@@ -39,27 +27,21 @@ pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: Option<&Arc<Atomi
         if elapsed >= delay {
             return false;
         }
-        // 守卫采样与本次减法之间 elapsed 可能已越过 delay（纳秒级竞争窗口）。
-        // Duration 的 `Sub` 是无条件 panic（debug 与 release 皆然，见
-        // BUG-2026-09-13-21）→ 用 checked_sub 饱和到 ZERO。
+
         let remaining = delay.checked_sub(elapsed).unwrap_or(Duration::ZERO);
         tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
     }
 }
 
-/// 每端点重试策略（对齐 codex `ModelProviderInfo` 的 request_max_retries /
-/// stream_idle_timeout 三元组）。由端点的 `EndpointCompat.retry`（TOML）编译
-/// 而来；缺省值即现行全局常量，行为零变化。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryPolicy {
-    /// 最大尝试次数（含首次；`5` = 1 次原始请求 + 4 次重试，与既有
-    /// `MAX_RETRIES` 语义一致）。
+
     pub max_retries: u32,
-    /// 首次重试的基础退避（指数翻倍 + ±10% jitter，封顶 `max_delay`）。
+
     pub base_delay: Duration,
-    /// 单次等待上限。
+
     pub max_delay: Duration,
-    /// 流空闲看门狗：连续无新字节超过此时长视为半开连接。
+
     pub idle_timeout: Duration,
 }
 
@@ -75,14 +57,12 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// T10 贯通终点：把 TOML 来的 `RetrySpec`（零值 = 未设置）编译为策略，
-    /// 未设置字段回落内置缺省。
+
     pub fn from_spec(spec: Option<&qaqh_types::RetrySpec>) -> Self {
         let mut policy = Self::default();
         if let Some(spec) = spec {
             if spec.max_retries > 0 {
-                // BUG-2026-09-13-02：无上限的 max_retries 会放大退避溢出面；
-                // 32 次已是荒谬级的重试预算，超出按上限截断。
+
                 policy.max_retries = spec.max_retries.min(32);
             }
             if spec.base_delay_secs > 0 {
@@ -98,13 +78,9 @@ impl RetryPolicy {
         policy
     }
 
-    /// 第 `attempt` 次失败后的等待时长（attempt 从 1 计）：
-    /// `base_delay * 2^(attempt-1)`，±10% jitter，封顶 `max_delay`。
     pub fn delay_for(&self, attempt: u32) -> Duration {
         let base_ms = self.base_delay.as_millis() as u64;
-        // BUG-2026-09-13-02：attempt 无上限时 2u64.pow 会溢出——debug panic /
-        // release 回绕为 0（退避塌缩 → 重试风暴）。checked_pow 饱和到 u64::MAX，
-        // 下游 saturating_mul + min(max_delay) 正确封顶。
+
         let mult = 2u64
             .checked_pow(attempt.saturating_sub(1))
             .unwrap_or(u64::MAX);
@@ -118,13 +94,12 @@ fn backoff_delay(attempt: u32) -> Duration {
     RetryPolicy::default().delay_for(attempt)
 }
 
-/// 返回 `base_ms * U(0.9, 1.1)`，不引入 rand 依赖（纳秒时钟低位已足够打散）。
 fn jitter_ms(base_ms: u64) -> u64 {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() as u64)
         .unwrap_or(0);
-    // factor ∈ [0.900, 1.100]
+
     let factor = ((nanos % 201) as f64) / 1000.0 + 0.9;
     ((base_ms as f64) * factor) as u64
 }
@@ -142,9 +117,6 @@ pub(crate) fn http_error_description(status: u16) -> &'static str {
     }
 }
 
-/// 空请求保护（流式收口）：投影后无任何可发送内容（如 responses 的 `input: []`）时
-/// 发一个空 assistant 的 Done，让 runtime 正常完成本回合（而不是把 400 当 Fatal）。
-/// 本地短路，**零 HTTP 请求**。
 pub(crate) fn empty_request_noop_done_event() -> StreamEvent {
     StreamEvent::Done {
         raw_message: Message {
@@ -154,19 +126,15 @@ pub(crate) fn empty_request_noop_done_event() -> StreamEvent {
             content: Vec::new(),
         },
         usage: None,
-        // 非掐流：`Some` 让 runtime 的"不完整回合续写"判定放行。
+
         stop_reason: Some("stop".into()),
     }
 }
 
-/// `QAQH_SSE_TRACE=<path>`：将 gate 派生的每个流式事件按到达序追加写入文件
-/// （`<seq>\t<自流起始的毫秒>\t<类型>\t<长度>`），用于核对 reasoning/content/tool
-/// 在链路的忠实流转与先后顺序，并诊断高速流下的吞吐塌陷/排流模式
-/// （相邻行间隔突增 = 上游断供或本地背压）。不设该变量时零开销。
 pub(crate) struct SseTrace {
     pub(crate) file: Option<std::fs::File>,
     pub(crate) seq: u64,
-    /// 流起始时刻：逐事件记录耗时，诊断高速流掐流前的吞吐模式。
+
     start: std::time::Instant,
 }
 
@@ -221,11 +189,11 @@ mod tests {
         let d1 = backoff_delay(1);
         let d2 = backoff_delay(2);
         let d3 = backoff_delay(3);
-        // 基数 1s + jitter：期望值区间 [0.9, 1.1] × 2^(n-1) s
+
         assert!(d1 >= Duration::from_millis(900) && d1 <= Duration::from_millis(1100));
         assert!(d2 >= Duration::from_millis(1800) && d2 <= Duration::from_millis(2200));
         assert!(d3 >= Duration::from_millis(3600) && d3 <= Duration::from_millis(4400));
-        // 高次 attempt 封顶 30s
+
         let dmax = backoff_delay(20);
         assert!(dmax <= Duration::from_secs(30));
     }
@@ -241,13 +209,11 @@ mod tests {
         let d2 = policy.delay_for(2);
         assert!(d1 >= Duration::from_millis(900) && d1 <= Duration::from_millis(1100));
         assert!(d2 >= Duration::from_millis(1800) && d2 <= Duration::from_millis(2200));
-        // 封顶：8s 基数被 max_delay=5s 截断（含 jitter 上界）。
+
         let d3 = policy.delay_for(4);
         assert!(d3 <= Duration::from_millis(5500));
     }
 
-    // BUG-2026-09-13-02 回归：attempt 极大时不得 panic（debug）也不得塌缩到
-    // 0（release 回绕），必须被 max_delay 正确封顶。
     #[test]
     fn delay_for_overflow_attempt_saturates_instead_of_panic_or_collapse() {
         let policy = RetryPolicy {
@@ -255,8 +221,7 @@ mod tests {
             max_delay: Duration::from_secs(30),
             ..Default::default()
         };
-        // 2^64 起全部溢出（首爆点 attempt=65）；u64::pow 在 debug 下 panic、
-        // release 下回绕——修复后此处必须返回封顶值。
+
         let d65 = policy.delay_for(65);
         assert!(d65 <= Duration::from_secs(30));
         assert!(d65 >= Duration::from_secs(27));
@@ -275,12 +240,6 @@ mod tests {
         assert_eq!(policy.max_retries, 32);
     }
 
-    // ---- BUG-2026-09-13-21：Duration 减法下溢防护回归 ----
-
-    /// 复刻竞争窗口：`while start.elapsed() < delay` 守卫与 `delay - elapsed`
-    /// 是两次独立采样，守卫通过后 elapsed 越过 delay 时旧的裸减法会 panic
-    /// （`overflow when subtracting durations`）。用「两次采样」测试模型直接
-    /// 命中该结构：守卫采样恰好通过，减法采样被推过 delay。
     #[tokio::test]
     async fn sleep_with_cancel_tolerates_elapsed_past_delay() {
         fn guard_passes(guard_sample: Duration, delay: Duration) -> bool {
@@ -292,19 +251,17 @@ mod tests {
 
         let delay = Duration::from_millis(1);
         let guard_sample = Duration::from_micros(999);
-        // 守卫通过（第一次采样）
+
         assert!(guard_passes(guard_sample, delay));
-        // 竞争夺取：减法用的第二次采样已越过 delay
+
         let sub_sample = Duration::from_millis(2);
-        // 修复前 `delay - sub_sample` 在此 panic，修复后饱和为 ZERO
+
         assert_eq!(remaining_checked(sub_sample, delay), Duration::ZERO);
 
-        // 端到端：真实函数在 delay 极小、必然越界的场景下不 panic 且正常返回
         let cancel = Arc::new(AtomicBool::new(false));
         assert!(!sleep_with_cancel(Duration::from_nanos(1), Some(&cancel)).await);
     }
 
-    /// 过期 / 零值 delay 防御：不 panic，且不误报取消。
     #[tokio::test]
     async fn sleep_with_cancel_tolerates_expired_delay() {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -312,7 +269,6 @@ mod tests {
         assert!(!sleep_with_cancel(Duration::ZERO, None).await);
     }
 
-    /// 高频防抖：极小 delay 反复调用，暴露任何残留的窗口下溢。
     #[tokio::test]
     async fn sleep_with_cancel_repeatedly_does_not_panic() {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -321,7 +277,6 @@ mod tests {
         }
     }
 
-    /// 取消语义：cancel 置位后睡眠立即返回 true（不再等满 delay）。
     #[tokio::test]
     async fn sleep_with_cancel_returns_early_when_cancelled() {
         let cancel = Arc::new(AtomicBool::new(false));

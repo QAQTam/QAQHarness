@@ -1,26 +1,20 @@
-//! D1-2 层 2 配置面（ADR-0051）：`[exec.resource_guard]` 段的解析与校验。
-//!
-//! 解析与校验全部在本模块（`config.rs` 上帝文件仅 ≤10 行薄接线）；缺省值
-//! 即安全默认（enabled=true、oom_score_adj=600 clamp 500..=700、阈值走
-//! 自动公式）。
 
 use serde::{Deserialize, Serialize};
 
-/// `[exec.resource_guard]` 段（config.toml / persisted DTO 同形）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResourceGuardConfigDto {
-    /// 缺省 true：Linux systemd 可用时生效 scope；Windows 恒可用 Job。
+
     pub enabled: bool,
-    /// `None` = 自动公式（`max(512 MiB, min(60% * total, total − 2 GiB))`）。
+
     pub memory_high_bytes: Option<u64>,
-    /// `None` = 自动公式（`max(768 MiB, min(75% * total, total − 1200 MiB))`）。
+
     pub memory_max_bytes: Option<u64>,
-    /// `None` = 默认 512 MiB（`0` = 禁用 swap，防大 swap 掩盖硬斩杀）。
+
     pub memory_swap_max_bytes: Option<u64>,
-    /// 可选 CPUQuota 百分比（1..=100）。
+
     pub cpu_quota_percent: Option<u8>,
-    /// 装载期 clamp 500..=700（非特权进程内核允许的单向窗口）。
+
     pub oom_score_adj: i32,
 }
 
@@ -38,8 +32,7 @@ impl Default for ResourceGuardConfigDto {
 }
 
 impl ResourceGuardConfigDto {
-    /// 解析校验：clamp `oom_score_adj` 与 `cpu_quota_percent`（越界值收敛进
-    /// 合法窗口——护栏是加固层，宁可收敛不放弃）。
+
     pub fn sanitized(self) -> Self {
         Self {
             enabled: self.enabled,
@@ -51,7 +44,6 @@ impl ResourceGuardConfigDto {
         }
     }
 
-    /// 转换为持久化 DTO；全缺省返回 `None` 避免污染未声明配置的 `config.toml`。
     pub fn to_persistent(&self) -> Option<qaqh_types::PersistentResourceGuardConfig> {
         let sanitized = self.clone().sanitized();
         if sanitized == Self::default() {
@@ -68,7 +60,6 @@ impl ResourceGuardConfigDto {
     }
 }
 
-/// 持久化 `[exec.resource_guard]` → 运行时配置 DTO（含缺省合并与装载期 clamp）。
 pub fn from_persistent(
     persisted: Option<&qaqh_types::PersistentResourceGuardConfig>,
 ) -> ResourceGuardConfigDto {
@@ -90,8 +81,6 @@ pub fn from_persistent(
 mod resource_guard_config_tests {
     use super::ResourceGuardConfigDto;
 
-    /// 反证：越界 `oom_score_adj` 装载期 clamp 500..=700（旧实现若直传会导致
-    /// 非特权写 `oom_score_adj` 被内核拒绝且无护栏）。
     #[test]
     fn oom_score_adj_clamped_on_load() {
         let low = ResourceGuardConfigDto {
@@ -111,7 +100,6 @@ mod resource_guard_config_tests {
         assert!(default.enabled, "缺省 enabled=true");
     }
 
-    /// cpu_quota 越界收敛 1..=100；未知键 Fail-Closed 拒绝。
     #[test]
     fn cpu_quota_clamped_and_unknown_keys_denied() {
         let sanitized = ResourceGuardConfigDto {

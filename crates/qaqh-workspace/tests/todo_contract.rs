@@ -1,7 +1,3 @@
-//! todo 模型工具面契约（v4.9 P4-4 v2 路径）。
-//!
-//! v2 wire 不再携带结构化 `data`：模型面 = artifact 摘要，权威状态 =
-//! TodoHost 端口（`todo_status_json` 直读宿主，前端经 V3 视图取条目）。
 
 use serde_json::json;
 
@@ -19,9 +15,6 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
         .map(|definition| definition.function.name.as_str())
         .collect();
 
-    // 文本范式（本版本）：模型工具面收敛为 todo_write / todo_update 双工具。
-    // 完整列表由 write 的全量文本覆写 + output 快照携带；
-    // 只读 todo_list 从模型面退役（`todo_list_for` 保留给 HTTP service）。
     assert!(names.contains(&"todo_write"), "missing todo_write");
     assert!(names.contains(&"todo_update"), "missing todo_update");
     let todo_prefixed: Vec<_> = names
@@ -34,7 +27,7 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
         2,
         "exactly the two text-format todo tools must be exposed, got {todo_prefixed:?}"
     );
-    // 旧聚合工具 todo / task 别名 / 只读 todo_list 都不得再暴露。
+
     assert!(!names.contains(&"todo"));
     assert!(!names.contains(&"task"));
     assert!(
@@ -68,7 +61,7 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
         json!("string"),
         "todo_write takes one plain-text block (apply_patch-style), not an items array"
     );
-    // 全量覆写语义守卫：描述必须声明 full-replace（防 append 语义回潮）。
+
     assert!(
         write.function.description.contains("full-replace"),
         "todo_write description must advertise full-replace semantics"
@@ -99,14 +92,11 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
 
 #[tokio::test]
 async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
-    // v4.4 P1-3：todo 权威已入 DB（经 TodoHost 端口）。这里自建内存宿主
-    // （session key = "todo-contract"，装配期显式注入，与测试读回的宿主
-    // 同一实例）。v4.9 P4-4：执行走 v2 调度（async）。
+
     let todo_host: std::sync::Arc<dyn qaqh_workspace::todo::TodoHost> =
         std::sync::Arc::new(qaqh_workspace::todo::MemoryTodoHost::default());
     qaqh_workspace::runtime::init_tools(vec![], std::sync::Arc::clone(&todo_host));
-    // 显式上下文。刻意用最严档 read-only：todo_* 是会话内状态工具，
-    // permission 层对其豁免（永不弹确认），本测试同时验证这一点。
+
     let ctx = qaqh_workspace::runtime::ToolCtx {
         session_id: "todo-contract".into(),
         permission_level: 1,
@@ -114,7 +104,6 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
         sandbox: None,
     };
 
-    // write：全量文本覆写（apply_patch 范式，一行一条）。
     let create = qaqh_workspace::execution::execute_with_context(
         "todo_write",
         serde_json::json!({"list": "- [ ] Working | item 0\n- [ ] Done | item 1\n- [ ] Cancelled | item 2\n- [ ] Waiting | item 3"})
@@ -127,7 +116,6 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
     .await;
     assert!(create.success, "create failed: {}", create.content);
 
-    // update：按 title 精确翻转（无 ID）。
     let working = qaqh_workspace::execution::execute_with_context(
         "todo_update",
         r#"{"title":"Working","status":"in_progress"}"#,
@@ -170,13 +158,12 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
         cancelled.content
     );
 
-    // 权威状态从宿主端口直读：四个终态分布必须与文本覆写一致。
     let status: serde_json::Value = serde_json::from_str(
         &qaqh_workspace::todo::todo_status_json(&*todo_host, "todo-contract").expect("status JSON"),
     )
     .expect("parse status JSON");
     assert_eq!(status["mode"], "manual");
-    // current 收敛到第一个 in_progress；id == title。
+
     assert_eq!(status["current_id"], "Working");
     assert_eq!(status["current_title"], "Working");
     assert_eq!(status["pending"], 1);
@@ -189,14 +176,10 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
     assert_eq!(items[1]["evidence"], "verified");
     assert_eq!(items[2]["status"], "cancelled");
 
-    // 宿主态清单干净（无 legacy Goal 强制归一化）。
     let store = qaqh_workspace::todo::load_todo_for(&*todo_host, "todo-contract").expect("load todo");
     assert_eq!(store.mode, qaqh_workspace::todo::TodoMode::Manual);
 }
 
-/// web_fetch 的 `output` 是真实写目标（web.rs 里无条件 `fs::write`），
-/// 必须与 journal 的 `out` 同款进授权资源；否则审批清单看不到写目标，
-/// `all_within_workspace` / trust folder 边界对 web_fetch 全部失明。
 #[test]
 fn web_fetch_output_enters_authorization_resources() {
     let dir = tempfile::tempdir().unwrap();
@@ -208,7 +191,7 @@ fn web_fetch_output_enters_authorization_resources() {
         &serde_json::json!({"url": "https://example.com", "output": "notes/page.md"}),
         &workspace,
     );
-    // 无 output 参数的 web_fetch（只读正文）不得凭空产生写目标。
+
     let read_only = qaqh_workspace::permission::extract_target_paths_in(
         "web_fetch",
         &serde_json::json!({"url": "https://example.com"}),

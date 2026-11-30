@@ -1,36 +1,23 @@
-//! `qaqh-daemon --acp`:把 QAQHarness 注册进 Zed 的 `agent_servers`。
-//!
-//! 这是用户在本机敲的**本地安装动作**(等价 `code --install-extension`),
-//! 与"远端 daemon 不得碰本机文件"的边界不冲突:远端场景走不到这个 flag。
-//!
-//! Zed 的 settings.json 是 JSONC(允许注释/尾逗号)。这里做**注释保留的
-//! 增量编辑**,绝不整文件重排:v4.5 P2-2b 起解析与拼接交给
-//! `jsonc-parser` 的 CST(基线 480 行手写状态机物理删除),改动只落在
-//! `append`/`set_value` 命中的节点;写回前留一份 `.qaqh-bak`。
 
 use std::path::{Path, PathBuf};
 
 use jsonc_parser::cst::{CstInputValue, CstObjectProp, CstRootNode};
 use jsonc_parser::ParseOptions;
 
-/// `agent_servers` 里我们的条目键(Zed 新线程菜单里的显示名)。
 const AGENT_KEY: &str = "QAQHarness";
 
-/// 注册动作(报告用)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// 条目已在且指向本二进制,不写盘。
+
     Already,
-    /// 顶层新增 `agent_servers`(或文件为空/新建)。
+
     Inserted,
-    /// 在既有 `agent_servers` 对象内新增条目。
+
     InsertedNested,
-    /// 既有条目指向别处,替换为本二进制。
+
     Updated,
 }
 
-/// Zed 用户设置文件路径;`None` = 该平台配置目录不存在(Zed 未安装过)。
-/// `QAQH_ZED_SETTINGS` 显式覆盖(测试/非标准安装)。
 pub fn settings_path() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("QAQH_ZED_SETTINGS")
         && !path.trim().is_empty()
@@ -56,7 +43,6 @@ pub fn settings_path() -> Option<PathBuf> {
     Some(dir.join("settings.json"))
 }
 
-/// 期望的条目 wire 形态。`command` 用正斜杠(Zed Windows 接受,免去转义)。
 fn desired_entry(command: &str) -> CstInputValue {
     CstInputValue::Object(vec![
         ("type".to_owned(), CstInputValue::String("custom".to_owned())),
@@ -72,10 +58,8 @@ fn normalize(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-/// 手动接入提示(找不到 Zed 配置目录时的出路)。
 fn manual_snippet(command: &str) -> String {
-    // 序列化同样交给 CST(空文档 set_value 后的 pretty 输出),
-    // `desired_entry` 保持全文件唯一形状源。
+
     let scratch = CstRootNode::parse("", &jsonc_options()).expect("空文本必可解析");
     scratch.set_value(desired_entry(command));
     let entry = scratch.to_string();
@@ -100,8 +84,6 @@ fn indent(text: &str, spaces: usize) -> String {
         .join("\n")
 }
 
-/// 把本二进制注册进 Zed 设置;返回给用户的报告。失败(找不到目录/文件病态)
-/// 只报告不改盘,daemon 启动继续。
 pub fn install(command_exe: &Path) -> Result<String, String> {
     let command = normalize(&command_exe.to_string_lossy());
     let Some(path) = settings_path() else {
@@ -133,17 +115,6 @@ pub fn install(command_exe: &Path) -> Result<String, String> {
     })
 }
 
-// ──────────────────── JSONC 编辑（jsonc-parser CST） ────────────────────
-//
-// 基线在此手写的词法分类(Class/classify)、注释剥离(strip_comments)、
-// 字节区间定位(top_level_close/member_value_span)、逗号试探(needs_comma)
-// 与拼接全部物理删除:注释/空白的**逐字节保留**、尾逗号风格跟随、增量
-// 写回改由 `jsonc-parser` 的 CST(一等编辑 API)承担。
-
-/// Zed 设置 = 标准 JSONC:允许注释与尾逗号,其余严格 JSON(fail-closed)。
-/// dprint jsonc-parser 的默认 `ParseOptions` 极宽松(单引号、十六进制、
-/// 缺逗号等 JSON5 行为全开),逐项收紧到与旧实现剥离注释后交给
-/// `serde_json` 的严格 JSON 面一致。
 fn jsonc_options() -> ParseOptions {
     ParseOptions {
         allow_comments: true,
@@ -159,8 +130,6 @@ fn jsonc_options() -> ParseOptions {
     }
 }
 
-/// 条目是否已指向本二进制。与旧实现逐字段一致:type=`custom`、
-/// command 斜杠归一后相等、args 恰为 `["acp"]`。
 fn entry_is_wired(entry: &CstObjectProp, command: &str) -> bool {
     let Some(value) = entry.value().and_then(|node| node.to_serde_value()) else {
         return false;
@@ -177,15 +146,11 @@ fn entry_is_wired(entry: &CstObjectProp, command: &str) -> bool {
         && args.first().and_then(serde_json::Value::as_str) == Some("acp")
 }
 
-/// 把 `command` 指向的本二进制拼进设置文本。纯函数:输入原文,输出新文
-/// 与动作,便于单测覆盖全部拼接分支。语义判定与定位走 CST 树
-/// (`get`/`object_value`),改动走 `append`/`set_value`,除被编辑节点外
-/// 原文逐字节保留(含注释/空白/尾逗号风格)。
 fn wire_entry(text: &str, command: &str) -> Result<(String, Action), String> {
     let root = CstRootNode::parse(text, &jsonc_options())
         .map_err(|error| format!("settings.json 无法解析(Zed 设置已是病态): {error}"))?;
     let is_new_file = text.trim().is_empty();
-    // 空文件/新建:根无值 → 造对象;非空:根值必须是对象(否则病态,不碰盘)。
+
     let Some(root_object) = (if is_new_file {
         root.object_value_or_create()
     } else {
@@ -196,8 +161,7 @@ fn wire_entry(text: &str, command: &str) -> Result<(String, Action), String> {
     let action = match root_object.get("agent_servers") {
         Some(existing) => {
             let Some(servers) = existing.object_value() else {
-                // 相对基线的**显式行为修正**(ADR-0044 登记):旧扫描器对
-                // 非对象 `agent_servers` 也会拼出坏 JSON 写盘,现 fail-closed。
+
                 return Err("settings.json 的 agent_servers 不是 JSON 对象(Zed 设置已是病态)".to_owned());
             };
             match servers.get(AGENT_KEY) {

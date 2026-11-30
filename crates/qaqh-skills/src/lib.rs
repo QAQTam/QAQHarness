@@ -1,24 +1,13 @@
-//! Agent Skills（极简运行时）：发现、frontmatter 解析、目录渲染、资源枚举。
-//!
-//! codex 式渐进披露，无激活状态机。bundled 技能按编译期声明的注入策略分两派：
-//! - 门控微块（`qaqh-ask`/`qaqh-exec`）：门控工具在场时整段注入 KV Cache 静态区；
-//! - 真按需懒加载（`qaqh-host-env`/`qaqh-mcp`/`qaqh-visualize`）：目录仅一行元数据，
-//!   正文经 `skill_list(name)` 内嵌返回，不再启动灌入全文；
-//! - 磁盘技能按目录元数据列出；模型经 `skill_list` 列资源、read 直读文件；
-//! - 文件系统是唯一事实源，无信封、无预算回收、无跨回合激活集。
 
 use serde::Deserialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// 模型面唯一技能工具名。
 pub const SKILL_LIST_TOOL: &str = "skill_list";
 
-/// 嵌入 bundled 技能包：编译期打入二进制，不落盘，正文随会话初始化注入。
 static BUNDLED: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/assets/bundled");
 
-/// include_dir 的 `files()` 只列直接子项，bundled 根下全是技能目录——递归收集。
 fn collect_embedded_files<'a>(
     dir: &'a include_dir::Dir<'a>,
     out: &mut Vec<&'a include_dir::File<'a>>,
@@ -41,14 +30,12 @@ const MAX_NAME_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 1_024;
 const MAX_CATALOG_DESCRIPTION_CHARS: usize = 600;
 
-/// 磁盘发现位置：项目（工作区）或用户（home）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillScope {
     Project,
     User,
 }
 
-/// 技能来源。Bundled 表示编译期嵌入包（只读，正文随初始化注入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillOrigin {
     Project,
@@ -60,7 +47,7 @@ pub enum SkillOrigin {
 pub struct SkillMetadata {
     pub name: String,
     pub description: String,
-    /// 磁盘技能为 SKILL.md 绝对路径；bundled 为展示用伪路径。
+
     pub path: PathBuf,
     pub scope: SkillScope,
     pub origin: SkillOrigin,
@@ -85,8 +72,6 @@ pub struct SkillCatalog {
     pub diagnostics: Vec<SkillDiagnostic>,
 }
 
-/// 一个技能的内部资源。磁盘技能给绝对路径（模型用 read 直读）；
-/// 嵌入技能直接给内容（read 够不到二进制内嵌文件）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillResourceSource {
     Disk { absolute_path: PathBuf },
@@ -100,8 +85,6 @@ pub struct SkillResource {
     pub source: SkillResourceSource,
 }
 
-/// 技能根（按优先级降序）：工作区 `.qaqh/skills` > 工作区 `.agents/skills`
-/// > 用户 `~/.qaqh/skills` > 用户 `~/.agents/skills`。
 fn discovery_roots_with_home(workspace: &Path, home: Option<&Path>) -> Vec<(PathBuf, SkillScope)> {
     let workspace = absolutize(workspace);
     let mut roots = vec![
@@ -115,8 +98,6 @@ fn discovery_roots_with_home(workspace: &Path, home: Option<&Path>) -> Vec<(Path
     roots
 }
 
-/// 磁盘技能发现根（bundled 嵌入包不在内：只读、不可写）。
-/// 权限引擎把它当权威指令写入面（审计 2026-10-01 H2）。
 pub fn skill_roots(workspace: &Path) -> Vec<PathBuf> {
     discovery_roots_with_home(workspace, home_dir().as_deref())
         .into_iter()
@@ -124,13 +105,10 @@ pub fn skill_roots(workspace: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 动态发现：磁盘四根 + 嵌入 bundled。同名技能只保留优先级最高者，
-/// 被遮蔽者记 warning。
 pub fn discover(workspace: &Path) -> SkillCatalog {
     discover_with_home(workspace, home_dir().as_deref())
 }
 
-/// 测试/宿主钩子：显式指定 home。生产走 [`discover`]。
 pub fn discover_with_home(workspace: &Path, home: Option<&Path>) -> SkillCatalog {
     let mut catalog = SkillCatalog::default();
     let mut seen_names: std::collections::HashMap<String, ()> = std::collections::HashMap::new();
@@ -149,8 +127,7 @@ pub fn discover_with_home(workspace: &Path, home: Option<&Path>) -> SkillCatalog
         }
     }
     append_embedded(&mut catalog, &mut seen_names);
-    // 磁盘同名技能遮蔽 bundled：目录里磁盘条目生效，但 bundled 微块正文在
-    // KV Cache 静态区无法按 cwd 收回——给出 warning 提示命名冲突。
+
     let bundled_names: std::collections::HashSet<String> = bundled_skill_files()
         .into_iter()
         .map(|(name, _)| name)
@@ -244,7 +221,6 @@ fn add_disk_skill(
     }
 }
 
-/// 嵌入 bundled：仅收录未被磁盘技能遮蔽的名字。
 fn append_embedded(
     catalog: &mut SkillCatalog,
     seen_names: &mut std::collections::HashMap<String, ()>,
@@ -290,7 +266,6 @@ fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "target" | ".git")
 }
 
-/// 防注入：元数据压成单行，防止目录/信封被伪造换行拆开。
 fn sanitize_single_line(raw: &str) -> String {
     raw.chars()
         .map(|character| {
@@ -312,8 +287,6 @@ struct Frontmatter {
     description: String,
 }
 
-/// 解析 `---\n…\n---\n` 边界，返回 (frontmatter, body)。嵌入与磁盘统一
-/// 在此归一换行（Windows 检出的 CRLF 同样成立），并剥离 BOM。
 fn split_skill_file(raw: &str) -> Result<(String, String), String> {
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let normalized = if raw.contains('\r') {
@@ -331,7 +304,7 @@ fn split_skill_file(raw: &str) -> Result<(String, String), String> {
         .find("\n---\n")
         .or_else(|| remainder.strip_suffix("\n---").map(|body| body.len()))
         .ok_or("unclosed YAML frontmatter")?;
-    // body 按 `normalized` 坐标取：remainder 偏移 4，闭合标记 `\n---\n` 长 5。
+
     let body_start = close + 4 + 5;
     let body = normalized
         .get(body_start..)
@@ -430,13 +403,11 @@ fn parse_disk_metadata(
     ))
 }
 
-/// Bundled 注入策略（编译期一次性声明；渲染期按当前工具集门控）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BundledPolicy {
-    /// 门控微块：门控工具在场时全文注入 KV Cache 静态区；缺席则整段缺席。
+
     MicroBlock { gate: &'static str },
-    /// 真按需懒加载：目录仅一行元数据，正文经 `skill_list(name)` 内嵌返回；
-    /// `gate` 为 `Some` 时目录项仅在门控工具在场时出现。
+
     Lazy { gate: Option<&'static str> },
 }
 
@@ -447,12 +418,11 @@ fn bundled_policy(name: &str) -> BundledPolicy {
         "qaqh-visualize" => BundledPolicy::Lazy {
             gate: Some("visualize"),
         },
-        // qaqh-host-env / qaqh-mcp 及未来新增 bundled 包默认懒加载。
+
         _ => BundledPolicy::Lazy { gate: None },
     }
 }
 
-/// 收集 bundled SKILL.md 为 (name, body)，按名字稳定排序。
 fn bundled_skill_files() -> Vec<(String, String)> {
     let mut files = Vec::new();
     collect_embedded_files(&BUNDLED, &mut files);
@@ -483,8 +453,6 @@ fn tool_present(available_tools: &[String], gate: &str) -> bool {
     available_tools.iter().any(|name| name == gate)
 }
 
-/// KV Cache 静态区 bundled 微块：工具门控、零 IO、跨会话/工作区逐字节稳定。
-/// 仅含 `MicroBlock` 策略技能；`Lazy` 技能正文永不在此注入。
 pub fn static_bundled_section(available_tools: &[String]) -> String {
     let mut bodies = String::new();
     for (name, body) in bundled_skill_files() {
@@ -504,8 +472,6 @@ pub fn static_bundled_section(available_tools: &[String]) -> String {
     )
 }
 
-/// KV Cache 动态区 `[Skills]` 段：磁盘技能目录 + bundled 懒加载元数据行。
-/// 依赖 cwd 工作区内容（磁盘发现），必须放在静态边界之后。
 pub fn dynamic_skills_section(workspace: &Path, available_tools: &[String]) -> String {
     dynamic_skills_section_with_home(workspace, available_tools, home_dir().as_deref())
 }
@@ -525,7 +491,7 @@ pub fn dynamic_skills_section_with_home(
         .iter()
         .map(|skill| skill.name.as_str())
         .collect();
-    // bundled 懒加载条目：门控通过且未被磁盘同名技能遮蔽才出现在目录。
+
     let mut bundled_lines: Vec<(String, String)> = Vec::new();
     for (name, _) in bundled_skill_files() {
         if let BundledPolicy::Lazy { gate } = bundled_policy(&name) {
@@ -601,8 +567,6 @@ pub fn dynamic_skills_section_with_home(
     output
 }
 
-/// 枚举一个技能的内部资源（含 SKILL.md 本身）。
-/// 磁盘技能返回绝对路径；bundled 技能直接返回内容。
 pub fn skill_resources(workspace: &Path, name: &str) -> Result<Vec<SkillResource>, String> {
     skill_resources_with_home(workspace, name, home_dir().as_deref())
 }
@@ -810,11 +774,10 @@ mod tests {
         assert!(section.contains("[Skills]"));
         assert!(section.contains("- qaqh-host-env (bundled):"));
         assert!(section.contains("- qaqh-mcp (bundled):"));
-        // 懒加载技能正文永不进动态段（用正文标题判定，描述可合法提及术语）。
+
         assert!(!section.contains("### skill:"));
         assert!(!section.contains("# QAQHarness 环境变量缺失的排查与注入"));
 
-        // visualize 门控：工具缺席 → 目录项缺席。
         let tools_with_viz = [
             "visualize".to_string(),
             "ask".to_string(),

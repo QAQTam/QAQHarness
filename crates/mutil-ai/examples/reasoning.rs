@@ -2,9 +2,7 @@ use mutil_ai::{Message, Part, ProviderStateFormat, Reasoning, ReasoningKind, Rol
 use serde_json::json;
 
 fn main() {
-    // Adapters produce this shape for every provider. The opaque state below
-    // would contain an OpenAI reasoning item, an Anthropic signature, or a
-    // Gemini thoughtSignature in a real response.
+
     let message = Message::new(
         Role::Assistant,
         vec![

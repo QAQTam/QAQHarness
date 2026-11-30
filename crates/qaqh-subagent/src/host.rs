@@ -1,39 +1,12 @@
-//! 子代理宿主直连接口（Knife-1 step-2 收尾）。
-//!
-//! 主 session 与子代理 loop 均已 in-process（PR #17/#19/#21），工具 handler
-//! 就在 daemon 进程内执行，因此 `spawn_subagent` 无需再经 daemon HTTP/SSE
-//! 回连自己——直接调用宿主（daemon 进程内 AgentRegistry + RingingHub +
-//! SessionManager）提供的 actor 句柄即可。
-//!
-//! 本 trait 只依赖本地 inter-agent 词表（[`InterAgentDelivery`]）与
-//! `qaqh-core-vocab` 原语，不引用 qaqh-runtime 任何类型，也不承载命令层信封
-//! （v4.12 P6-2：跨代命令类型已随 V2 契约 crate 物理拆除），保证依赖方向
-//! `runtime → subagent` 不回环。
-//!
-//! 注入：v4.5 P2-1b 起宿主由**注册期显式传入**——daemon 装配
-//! （`QaqhService::init`）把实现打包进 `AgentRegistry` 的
-//! `SessionToolHosts`，`register(mgr, Arc<dyn SubagentHost>)` 构造工具实例；
-//! 全仓不再存在进程级 `OnceLock` 动态宿主槽（反证：
-//! `crates/qaqh-subagent/src/host_isolation_tests.rs`）。legacy HTTP/SSE 回连
-//! 降级路径已随 PR-4-2 删除。
 
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// 宿主端口回执的异步形态（v4.12 P6-3）：实现侧要跨树 Actor 消息通道完成
-/// 投递，同步阻塞桥会钉死 Tokio worker——端口因此是异步的，调用方（工具
-/// 执行面）本来就在 async 上下文里。
 pub type HostFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// inter-agent 投递方式（ADR-0014：queue 在回合边界合流；trigger/interrupt
-/// 开新/打断当前回合；steer/interject 并入运行中回合）。
-///
-/// v4.10 P5-1 依赖清零：与 ringing 契约 fact 版**同变体同 serde 形状**的本地
-/// 定义（snake_case、`Default = Trigger`）；lib.rs/host.rs 的字符串映射逻辑
-/// 不变。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterAgentDelivery {
@@ -45,10 +18,6 @@ pub enum InterAgentDelivery {
     Interject,
 }
 
-/// Result of creating an in-process subagent actor.
-///
-/// ADR-0014：子代理就是会话——创建即落会话行（血缘/白名单/模型选择）。
-/// 任务由调用方以 inter-agent 消息投递；终态经 registry 路由回传。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagent {
     pub session_id: String,
@@ -131,10 +100,10 @@ pub struct SpawnSubagentRequest<'a> {
     pub parent_session_id: &'a str,
     pub requested_name: &'a str,
     pub tools: &'a [String],
-    /// 显式 provider+model 选择；`None` = 子会话行继承父会话行的选择。
+
     pub selection: Option<&'a qaqh_types::ModelSelection>,
     pub workspace: Option<&'a str>,
-    /// ADR-0014 切片G：true = 以父会话已完成回合前缀种子化子日志（真 fork）。
+
     pub fork: bool,
 }
 
@@ -157,26 +126,19 @@ pub struct SentAgentMessage {
 pub struct WaitAgentRequest<'a> {
     pub caller_session_id: &'a str,
     pub timeout: Duration,
-    /// Cooperative cancellation probe. The host polls this between reads so a
-    /// cancelled turn does not remain blocked until the wait deadline.
-    /// `Sync` 是异步端口的硬要求：请求要跨 `.await` 存活（`HostFuture`
-    /// 必须 `Send`，v4.12 P6-3）。
+
     pub should_cancel: &'a (dyn Fn() -> bool + Sync),
-    /// Session ids (primary) or paths of the colleagues to wait on.
-    ///
-    /// Required: the wait ends once every target's canonical session run state
-    /// is settled (no active turn, not never-started). ADR-0033：wait 单语义
-    /// ——mailbox 水位等待退役，消息到达由回合边界合流承载，模型不显式等待。
+
     pub targets: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitAgentOutcome {
-    /// Every target settled (no active turn, not never-started).
+
     Settled,
-    /// The wait deadline elapsed before every target settled.
+
     TimedOut,
-    /// The surrounding turn was cancelled.
+
     Cancelled,
 }
 
@@ -261,7 +223,7 @@ pub struct TaskCreateRequest<'a> {
     pub caller_session_id: &'a str,
     pub title: &'a str,
     pub description_ref: Option<&'a str>,
-    /// advisory 文件触及范围(工作区相对前缀);空 = 不声明。
+
     pub write_scopes: &'a [String],
 }
 
@@ -282,7 +244,7 @@ pub struct TaskUpdateRequest<'a> {
     pub artifact_ref: Option<&'a str>,
     pub media_type: Option<&'a str>,
     pub acceptance: Option<&'a [String]>,
-    /// Target member (session id or path) for action=reassign; root-only.
+
     pub owner: Option<&'a str>,
 }
 
@@ -298,22 +260,20 @@ pub struct TaskCloseRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct TaskListRequest<'a> {
     pub caller_session_id: &'a str,
-    /// Filter by state: open | claimed | completed | closed | cancelled.
+
     pub state: Option<&'a str>,
-    /// Owner filter (agent path or session id); cannot combine with `unowned`.
+
     pub owner: Option<&'a str>,
-    /// Filter tasks by whether they have no owner; cannot combine with `owner`.
+
     pub unowned: Option<bool>,
-    /// Filter by derived readiness.
+
     pub ready: Option<bool>,
-    /// Zero-based result offset. Defaults to 0.
+
     pub cursor: Option<u64>,
-    /// Number of rows, 1 through 100. Defaults to 50.
+
     pub limit: Option<u64>,
 }
 
-/// write_scope 归一化(ADR-0033 切片B):trim、反斜杠归一为正斜杠、剥掉
-/// `./` 与前导 `/`,拒绝空串与超长项。advisory 数据——宽容但不接受垃圾。
 pub fn normalize_write_scope(raw: &str) -> Result<String, String> {
     let normalized: String = raw
         .trim()
@@ -333,15 +293,12 @@ pub fn normalize_write_scope(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// 前缀相交判定:补尾斜杠后做前缀比较,避免 `src` 误盖 `src2`。
 fn scope_overlaps(a: &str, b: &str) -> bool {
     let a = if a.ends_with('/') { a.to_string() } else { format!("{a}/") };
     let b = if b.ends_with('/') { b.to_string() } else { format!("{b}/") };
     a.starts_with(&b) || b.starts_with(&a)
 }
 
-/// 任务就绪派生(不入库):open 且全部依赖达标(completed/closed)。
-/// 依赖状态缺失(看板里找不到的 id)按未达标处理——fail-closed。
 pub fn task_is_ready(
     task: &TaskBoardTask,
     all: &std::collections::HashMap<String, &TaskBoardTask>,
@@ -356,8 +313,6 @@ pub fn task_is_ready(
     })
 }
 
-/// 与进行中(claimed)任务的 write_scopes 前缀相交警告——任何任务视图都携带
-/// (认领前即可预判冲突);advisory:只警告,不阻止认领或授权写入。
 pub fn write_scope_warnings(task: &TaskBoardTask, board: &[&TaskBoardTask]) -> Vec<String> {
     let mut warnings = Vec::new();
     if task.write_scopes.is_empty() {
@@ -393,8 +348,6 @@ pub struct TaskListPage {
     pub next_cursor: Option<u64>,
 }
 
-/// In-process task board host. The team aggregate is keyed by the caller's
-/// root session id; implementations must reject cross-tree access.
 pub trait TaskBoardHost: Send + Sync {
     fn task_create(&self, request: TaskCreateRequest<'_>) -> Result<TaskBoardTask, String>;
     fn task_claim(&self, request: TaskClaimRequest<'_>) -> Result<TaskBoardTask, String>;
@@ -404,51 +357,30 @@ pub trait TaskBoardHost: Send + Sync {
 }
 
 pub trait SubagentHost: Send + Sync {
-    /// 生成新 seed 并在宿主进程内注册一个 in-process 子代理 actor。
-    ///
-    /// 与 daemon `subagent.spawn` action 等价：继承 workspace（写入
-    /// SessionMeta.cwd）、应用 subagent 工具白名单。返回生成的 seed 与
-    /// canonical path；本方法不发送任务。
+
     fn spawn_subagent<'a>(
         &'a self,
         request: SpawnSubagentRequest<'a>,
     ) -> HostFuture<'a, Result<SpawnedSubagent, String>>;
 
-    /// List logical agents at or below `path_prefix` in the caller's root tree.
-    ///
-    /// Relative prefixes resolve below the caller's `AgentPath`; absolute
-    /// prefixes may select any path in the same root tree. Listing never
-    /// starts or reloads an agent.
     fn list_agents<'a>(
         &'a self,
         caller_session_id: &'a str,
         path_prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>>;
 
-    /// Deliver a canonical inter-agent message to a loaded target agent.
     fn send_agent_message<'a>(
         &'a self,
         request: SendAgentMessageRequest<'a>,
     ) -> HostFuture<'a, Result<SentAgentMessage, String>>;
 
-    /// Wait until every target colleague's session run state settles.
-    ///
-    /// ADR-0033：单语义——targets 必填；返回只报 Settled/TimedOut/Cancelled，
-    /// 各目标的状态与终态摘要由工具层快照回读。
     fn wait_agent<'a>(
         &'a self,
         request: WaitAgentRequest<'a>,
     ) -> HostFuture<'a, Result<WaitAgentOutcome, String>>;
 
-    /// Interrupt the target agent's current turn without unloading or deleting
-    /// its logical identity. Root and self interrupts are rejected.
     fn interrupt_agent<'a>(
         &'a self,
         request: InterruptAgentRequest<'a>,
     ) -> HostFuture<'a, Result<InterruptedAgent, String>>;
 }
-
-// v4.5 P2-1b：原 `static HOST / static TASK_HOST`（OnceLock 动态宿主槽）
-// 与 `install_host / install_task_host / host / task_host` 四件套已物理删除
-// ——宿主经 `register` / `register_collaboration_tools` 的构造参数进入工具
-// 实例（见 lib.rs），同进程可并存多套互不串台。

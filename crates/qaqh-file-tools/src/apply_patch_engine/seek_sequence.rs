@@ -1,5 +1,3 @@
-//! 4-tier content matching: exact → rstrip → trim → typographic-punctuation-normalised.
-//! Ported from OpenAI `codex-rs/apply-patch` (Apache-2.0).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MatchTier {
@@ -9,13 +7,6 @@ pub(crate) enum MatchTier {
     TypographicPunctuation,
 }
 
-/// Find `pattern` inside `lines` starting at `start`.
-///
-/// - `eof`: anchor the search at the end of the file (the hunk was marked
-///   `*** End of File`).
-/// - Matching passes, in order: exact, trailing-whitespace-insensitive,
-///   fully-trimmed, and typographic-punctuation-normalised (typographic
-///   dashes / quotes / special spaces → ASCII).
 pub(crate) fn seek_sequence(
     lines: &[String],
     pattern: &[String],
@@ -35,26 +26,22 @@ pub(crate) fn seek_sequence_with_tier(
         return Some((start, MatchTier::Exact));
     }
 
-    // When the pattern is longer than the available input there is no possible
-    // match. Early-return to avoid the out-of-bounds slice that would occur in
-    // the search loops below.
     if pattern.len() > lines.len() {
         return None;
     }
     let search_start = if eof && lines.len() >= pattern.len() {
-        // 上游 685270a/a95b425f：EOF 锚定无条件 clamp 到 start——带上下文的
-        // End-of-File hunk 不得匹配到上下文指定位置之前的区域。
+
         (lines.len() - pattern.len()).max(start)
     } else {
         start
     };
-    // Exact match first.
+
     for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         if lines[i..i + pattern.len()] == *pattern {
             return Some((i, MatchTier::Exact));
         }
     }
-    // Then rstrip match.
+
     for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         let mut ok = true;
         for (p_idx, pat) in pattern.iter().enumerate() {
@@ -67,7 +54,7 @@ pub(crate) fn seek_sequence_with_tier(
             return Some((i, MatchTier::TrailingWhitespace));
         }
     }
-    // Finally, trim both sides to allow more lenience.
+
     for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         let mut ok = true;
         for (p_idx, pat) in pattern.iter().enumerate() {
@@ -81,9 +68,6 @@ pub(crate) fn seek_sequence_with_tier(
         }
     }
 
-    // Most permissive pass: match after normalising common typographic Unicode
-    // punctuation to ASCII equivalents, so patches authored with plain ASCII
-    // can match source files containing typographic dashes / quotes.
     for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         let mut ok = true;
         for (p_idx, pat) in pattern.iter().enumerate() {
@@ -104,14 +88,14 @@ fn normalise(s: &str) -> String {
     s.trim()
         .chars()
         .map(|c| match c {
-            // Various dash / hyphen code-points → ASCII '-'
+
             '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
             | '\u{2212}' => '-',
-            // Fancy single quotes → '\''
+
             '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
-            // Fancy double quotes → '"'
+
             '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
-            // Non-breaking space and other odd spaces → normal space
+
             '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}'
             | '\u{2007}' | '\u{2008}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}'
             | '\u{3000}' => ' ',
@@ -153,13 +137,13 @@ mod tests {
     fn pattern_longer_than_input_returns_none() {
         let lines = to_vec(&["just one line"]);
         let pattern = to_vec(&["too", "many", "lines"]);
-        // Should not panic – must return None when pattern cannot possibly fit.
+
         assert_eq!(seek_sequence(&lines, &pattern, 0, false), None);
     }
 
     #[test]
     fn unicode_normalised_match_accepts_typographic_dash() {
-        // File contains U+2014 (em dash); patch was authored with ASCII '-'.
+
         let lines = to_vec(&["let x = a — b;"]);
         let pattern = to_vec(&["let x = a - b;"]);
         assert_eq!(seek_sequence(&lines, &pattern, 0, false), Some(0));

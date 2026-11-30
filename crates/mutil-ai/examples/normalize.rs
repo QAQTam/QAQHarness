@@ -6,7 +6,7 @@ fn main() -> mutil_ai::Result<()> {
         Message::developer("你是一个严谨的助手。"),
         Message::custom("reviewer", "这段内容来自旧版 agent。"),
         Message::assistant_with_tools("", [ToolCall::new("get_weather", json!({"city": "广州"}))]),
-        // Deliberately omit the matching tool result.
+
         Message::user("继续回答。"),
     ]);
 

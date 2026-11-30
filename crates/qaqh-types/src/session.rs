@@ -3,13 +3,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-/// Session metadata — unified persistence + runtime state.
-///
-/// Fields marked `#[serde(skip)]` are runtime-only and not persisted to meta.json.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
 pub struct SessionMeta {
-    // ── Persisted fields ──
+
     #[serde(rename = "session_id")]
     pub session_id: String,
     pub created_at: u64,
@@ -19,87 +16,57 @@ pub struct SessionMeta {
     pub model_selection: Option<ModelSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_model_selection: Option<ModelSelection>,
-    /// Number of conversation turns (one user query + its assistant/tool chain).
+
     #[serde(default)]
     pub turn_count: usize,
-    /// Monotonic revision for session settings writes.
+
     #[serde(default)]
     pub settings_revision: u64,
-    /// Number of earliest turns compacted (skipped in LLM context).
+
     #[serde(default)]
     pub compact_skip: usize,
-    /// Highest archived `msg_id` covered by the latest compaction summary.
-    ///
-    /// `messages.jsonl` remains the immutable archive. On resume the active
-    /// model view is derived as: leading system messages + the latest
-    /// `[Compacted N turns]` message + every non-summary message with
-    /// `msg_id > compact_covered_through_msg_id`. `None` means no compaction
-    /// marker has been applied.
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_covered_through_msg_id: Option<u64>,
-    /// 工具模式：standard | minimal | custom。
-    /// 空串 = standard（旧 session 零迁移兼容）；custom 时 `custom_tools` 生效。
+
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_mode: String,
-    /// 创造模式的自定义工具白名单（仅 tool_mode == "custom" 时生效）。
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_tools: Vec<String>,
-    /// 归档标记：标签 × 归档后置 true（会话停止、不出现在标签条，左侧
-    /// 列表归档组可见可恢复）。旧 meta.json 缺失该字段 = 未归档。
+
     #[serde(default)]
     pub archived: bool,
-    /// 临时会话标记（子代理）：`index=false` 写入时置 true。会话关闭时
-    /// 整个目录被删除（用完即走，磁盘零残留）；正规会话恒为 false。
-    /// 旧 meta.json 缺失该字段 = 非临时会话。
+
     #[serde(default)]
     pub ephemeral: bool,
-    /// Frozen [Environment] annotation for the first user message (P0 cache
-    /// fix). Generated once on the FIRST build_context() and reused for the
-    /// lifetime of the session — persisting it keeps the provider prefix cache
-    /// intact across daemon restarts / cross-day resumes: without persistence
-    /// the annotation is regenerated on resume with a new <today> date and an
-    /// empty file_state ledger, breaking the prefix at the first user message.
-    /// 旧 meta.json 缺失该字段 = None = 恢复后首次 build_context 重新生成
-    /// （即修复前的行为，零迁移兼容）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_annotation: Option<String>,
-    /// Provider-confirmed usage accumulated across model requests in this session.
-    ///
-    /// The single aggregation point for usage: nothing else persists these numbers,
-    /// and every consumer derives from here instead of counting separately.
+
     #[serde(default)]
     pub usage_totals: crate::UsageInfo,
-    /// Number of model requests included in `usage_totals`.
+
     #[serde(default)]
     pub usage_requests: u32,
-    /// Number of requests whose provider explicitly returned cache usage.
+
     #[serde(default)]
     pub cache_reported_requests: u32,
-    /// ADR-0016：handoff 工作链**直接前驱**（内核 fork 或客户端 fork 时与
-    /// 建行同事务写入）。`None` = 非交接会话。旧存量缺席 = None（零迁移）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_from_session_id: Option<String>,
-    /// 毫秒精度的会话创建时刻：`created_at` 的秒粒度是历史用户空间契约（冻结，
-    /// 不改），但开箱仪式这类 12s 级窗口需要毫秒——加法补一个键，旧客户端不读，
-    /// 零破坏。写方（`session.list` / `session.meta` 投影）从业务行的
-    /// `created_at_ms` 原样带入。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<u64>,
 
-    // ── Runtime fields (not persisted) ──
-    /// If set, this seed is passed as a CLI argument to the agent subprocess for auto-restore on startup.
     #[serde(skip)]
     pub resume_session: Option<String>,
-    /// 会话标题（首个用户请求启动时开始生成并冻结；persisted）。
-    /// 先写首条用户消息的截断回退标题，再由并行的异步 LLM 总结覆盖；每次写入
-    /// 都经 v2 Meta SSE 即时通知前端。
+
     pub title: Option<String>,
-    /// 会话创建时的工作目录（canonical path，persisted）。Workspace 归属判定
-    /// 基础：新会话 cwd 位于某 workspace path 内自动 attach；旧 meta.json 缺省
-    /// None = 未分组（零迁移兼容）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// True if session was restored from disk — system prompt preserved.
+
     #[serde(skip)]
     pub from_resume: bool,
 }
@@ -157,22 +124,12 @@ impl SessionMeta {
         }
     }
 
-    /// 会话列表/tab 的**展示标题**（前端契约 **G2** 定死的口径）：
-    /// `title` → `cwd` 尾段 → `session_id`。
-    ///
-    /// v3.0 冻结面上 `title` 只有两条写口：`session.create` 携带（`title_source`
-    /// 记 `user`）与 `session.rename`。字段文档那句「异步 LLM 总结覆盖」描述的是已
-    /// 拆除的旧实现（`qaqh-title` / `engine_title`，`FALLBACK_MAX_CHARS` 也不存在了；
-    /// 该字段文档本身是 ts-rs 导出物，LTS 上改一个字就是 `contract_hash` 漂移，只能
-    /// 在 v3.1 换锁时对齐）。不存在「最后一条回复」类漂移来源。
     pub fn display_title(&self) -> String {
         if let Some(title) = self.title.as_deref().filter(|s| !s.is_empty()) {
             return title.to_owned();
         }
         if let Some(cwd) = self.cwd.as_deref().filter(|s| !s.is_empty()) {
-            // 去掉尾部分隔符后取最后一段（两种分隔符都吃：cwd 可能是 Windows 路径）。
-            // 用 `rsplit_once` 而非按字节下标切——后者在 UTF-8 边界上会 panic
-            // （本 crate 的 clippy 配置 `-D clippy::string-slice`）。
+
             let trimmed = cwd.trim_end_matches(['/', '\\']);
             return match trimmed.rsplit_once(['/', '\\']) {
                 Some((_, tail)) => tail.to_owned(),
@@ -183,55 +140,30 @@ impl SessionMeta {
     }
 }
 
-/// `session.list` / `session.meta` 条目的**统一运行状态词表**（前端契约 **G2**）。
-///
-/// 2026-10-06 归一裁决：废除「worker 进程存在性」（旧 `running: bool`）语义，
-/// 会话当前状态一律用 agentloop 状态表达。权威来源是 **canonical fact 投影**
-/// （control 频道 activity + 挂起交互 + conversation 最近回合终态）——它从
-/// 持久 fact 重放，daemon 重启后可重建；live tracker 只作投影不可读时的退路。
-///
-/// 驻留语义：`canceled` / `error` 是**最近一个回合的终态**，驻留到下一回合
-/// 开始（`TurnStarted` 后进入 `working`）；`idle` 表示 loop 空闲等待输入。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
 pub enum SessionRunStatus {
-    /// daemon 本进程内没有该会话的 worker：不读投影、不做任何合成。
-    /// 未加载 ≠ idle——前端不得把本状态渲染成「空闲」。
+
     #[default]
     NotRunning,
-    /// 统一活动词表(spec-exec-session-lifecycle §4.4):与 ActivityState
-    /// 同源;失败/中断记录在回合 outcome,不再用活动状态替代历史结果。
+
     Idle,
     Running,
     WaitingUser,
     Cancelling,
 }
 
-/// `session.list` 的条目 = [`SessionMeta`] + daemon 运行期附加字段（前端契约 **G2**）。
-///
-/// 此前这个形状只活在 `qaqh-runtime` 的 `serde_json::Value` 拼装里
-/// （`to_value(&meta)` 之后再 `value["running"] = …`），三端前端只能各自手解。
-/// TUI 为此维护了 128 行手抄，而 `created_at` / `turn_count` /
-/// `tool_mode` 这几个键**它一个都没解**（`grep` 逐个为 0）——漏了没人发现，
-/// 因为手抄的失败模式是**静默的**：漏字段不报错，只让某个功能永远显示缺省值。
-///
-/// **加法式**：`session.list` 回包仍是同一个 JSON 对象（[`SessionMeta`] 的键经
-/// `flatten` 平铺，外加 `status` / `workspace_id`），wire 未变。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS), ts(export, export_to = "qaqh/"))]
 pub struct SessionListEntry {
-    /// 持久化元数据。`flatten` 让它在 wire 上与下面两个运行期字段**同层**
-    /// （历史形状如此，不能改成嵌套）。
+
     #[serde(flatten)]
     pub meta: SessionMeta,
-    /// 统一运行状态（[`SessionRunStatus`]）——daemon 投影/registry 的**实时**
-    /// 查询结果，不落盘，故不属于 [`SessionMeta`]。取代旧 `running: bool`
-    /// （worker 进程存在性语义已于 2026-10-06 废除）。
+
     #[serde(default)]
     pub status: SessionRunStatus,
-    /// 所属 workspace id；`null` = 未分组。
-    /// 只有 `session.list` 带此键，`session.meta`（单条）不带。
+
     #[serde(default)]
     pub workspace_id: Option<String>,
 }
@@ -240,7 +172,6 @@ pub struct SessionListEntry {
 mod tests {
     use super::*;
 
-    /// 每个可序列化字段都非缺省的 meta——用于 wire 契约锁。
     fn fully_populated_meta() -> SessionMeta {
         SessionMeta {
             session_id: "0123abcd".into(),
@@ -270,11 +201,6 @@ mod tests {
         }
     }
 
-    /// **G2 回归闸（产出方契约）**：`session.list` 的条目形状。
-    ///
-    /// 这份键表是**手工维护的 wire 契约**——不是从类型推导出来的（那样就成了
-    /// 同义反复）。`SessionMeta` 增删字段必须同步改这里，这正是目的：让每一次
-    /// 形状变更都显式过一次评审，而不是悄悄漂走。
     #[test]
     fn session_list_entry_wire_keys_are_locked() {
         let entry = SessionListEntry {
@@ -292,7 +218,7 @@ mod tests {
         keys.sort_unstable();
 
         let mut expected = vec![
-            // ── SessionMeta 的持久化字段（全量，含手抄时代漏掉的那些）──
+
             "archived",
             "cache_reported_requests",
             "compact_covered_through_msg_id",
@@ -309,7 +235,7 @@ mod tests {
             "requested_model_selection",
             "session_id",
             "settings_revision",
-            // ── 运行期附加字段 ──
+
             "status",
             "title",
             "tool_mode",
@@ -322,7 +248,6 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(keys, expected, "session.list 条目的 wire 键集合变了");
 
-        // 运行期字段**不落 wire**：`#[serde(skip)]` 掉了就必须一直是掉的。
         for runtime_only in ["resume_session", "from_resume"] {
             assert!(
                 !wire.as_object().unwrap().contains_key(runtime_only),
@@ -331,11 +256,6 @@ mod tests {
         }
     }
 
-    /// **G2 回归闸（消费方需求）**：类型化后逐字段可达，且往返无损。
-    ///
-    /// 断言刻意贴着「前端真正要用的那几个」写——TUI 手抄件当年只解出这一小撮，
-    /// 其余全部漏掉；这份测试保证漏掉的那些**在类型上够得着**（而不是逼前端
-    /// 回头去 `value.get("…")`）。
     #[test]
     fn session_list_entry_recovers_fields_the_hand_parse_dropped() {
         let entry = SessionListEntry {
@@ -346,25 +266,21 @@ mod tests {
         let wire = serde_json::to_value(&entry).expect("serialize");
         let back: SessionListEntry = serde_json::from_value(wire.clone()).expect("deserialize");
 
-        // 手抄时代一个都没解的字段（grep 逐个为 0）。
         assert_eq!(back.meta.created_at, 1);
         assert_eq!(back.meta.turn_count, 4);
         assert_eq!(back.meta.settings_revision, 8);
         assert_eq!(back.meta.tool_mode, "custom");
-        // 连带的其余持久化字段同样够得着。
+
         assert_eq!(back.meta.compact_skip, 5);
         assert_eq!(back.meta.custom_tools, vec!["bash".to_string()]);
         assert_eq!(back.meta.usage_requests, 6);
         assert_eq!(back.meta.cache_reported_requests, 7);
 
-        // 运行期字段是**类型上的字段**，不再靠 `value["running"]`。
         assert_eq!(back.status, SessionRunStatus::Running);
         assert_eq!(back.workspace_id.as_deref(), Some("w1"));
 
-        // 往返无损（flatten 下 Option/skip_serializing_if 语义不得变）。
         assert_eq!(serde_json::to_value(&back).unwrap(), wire);
 
-        // 未分组会话（无 workspace）仍须带键——历史形状是 `null`，不是缺键。
         let entry = SessionListEntry {
             meta: fully_populated_meta(),
             status: SessionRunStatus::NotRunning,
@@ -378,8 +294,6 @@ mod tests {
         );
     }
 
-    /// 统一状态词表在 wire 上是 snake_case 字符串，且缺省 = `not_running`
-    /// （旧回包缺 `status` 键时不得被误读成 idle）。
     #[test]
     fn session_run_status_wire_vocabulary_is_locked() {
         assert_eq!(
@@ -394,15 +308,12 @@ mod tests {
             serde_json::from_value::<SessionRunStatus>(serde_json::json!("running")).unwrap(),
             SessionRunStatus::Running
         );
-        // 没有 `#[serde(other)]` 兜底臂：未知取值必须**响亮地失败**而不是
-        // 静默降级成一个错的状态（对齐 InteractionKind 的决策记录）。
-        // 用已从词表移除的 `waiting_plan` 作反例。
+
         assert!(
             serde_json::from_value::<SessionRunStatus>(serde_json::json!("waiting_plan")).is_err()
         );
     }
 
-    /// 展示标题口径（G2 一并定死，三端共用）。
     #[test]
     fn display_title_prefers_title_then_cwd_tail_then_session() {
         let mut meta = SessionMeta {
@@ -413,7 +324,6 @@ mod tests {
         };
         assert_eq!(meta.display_title(), "Bun 引导 daemon");
 
-        // title 缺失 → cwd 尾段（Windows 分隔符同样吃）。
         meta.title = Some(String::new());
         assert_eq!(meta.display_title(), "proj");
         meta.cwd = Some("F:\\code\\qaqh\\".into());
@@ -421,7 +331,6 @@ mod tests {
         meta.cwd = Some("qaqh".into());
         assert_eq!(meta.display_title(), "qaqh");
 
-        // 都没有 → session_id。
         meta.cwd = None;
         assert_eq!(meta.display_title(), "0123abcd");
     }
@@ -453,7 +362,7 @@ mod tests {
 
     #[test]
     fn legacy_session_metadata_defaults_tool_mode_to_standard() {
-        // 旧 meta.json 无 tool_mode/custom_tools → 零迁移兼容（standard）。
+
         let meta: SessionMeta = serde_json::from_str(
             r#"{
             "session_id":"s","created_at":0,"updated_at":0,"model":"m",
@@ -476,7 +385,7 @@ mod tests {
         let back: SessionMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(back.tool_mode, "custom");
         assert_eq!(back.custom_tools, vec!["bash", "edit"]);
-        // standard 时空 custom_tools 不落盘（skip_serializing_if）
+
         let meta2 = SessionMeta {
             tool_mode: "minimal".to_string(),
             ..Default::default()
@@ -508,7 +417,7 @@ mod tests {
 
     #[test]
     fn frozen_annotation_round_trips_and_legacy_meta_defaults_to_none() {
-        // 旧 meta.json 无 frozen_annotation → None（零迁移，恢复后重新生成）。
+
         let legacy: SessionMeta = serde_json::from_str(
             r#"{
             "session_id":"s","created_at":0,"updated_at":0,"model":"m","message_count":0
@@ -517,7 +426,6 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.frozen_annotation, None);
 
-        // 有值时 round-trip 保真；None 时不落盘（skip_serializing_if）。
         let meta = SessionMeta {
             frozen_annotation: Some(
                 "<workspace_path>F:\\proj</workspace_path>\n<today>2026-09-10</today>".into(),

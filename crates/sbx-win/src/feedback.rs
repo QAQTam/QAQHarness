@@ -1,5 +1,3 @@
-//! deny-steer 反馈(spec §5.7):把内核拒绝翻译成模型可执行的导流指引。
-//! 文案冻结;关键词启发式对齐 codex is_likely_sandbox_denied。
 
 pub const DENIAL_FEEDBACK: &str = "[win-sbx] 写入受沙箱保护的路径被拒绝(内核 DACL 策略)。\n受保护的文件请改用受管控的文件工具(走权限审批),或在 exec_command 中设置 with_escalated_permissions: true 并附带 justification(提权摘要)向用户申请提权。\n";
 
@@ -12,7 +10,6 @@ const KEYWORDS: &[&str] = &[
     "权限不足",
 ];
 
-/// 退出码非零且 stderr 命中拒绝特征 → 疑似沙箱拒绝(尽力而为,与 Linux 侧同构)。
 pub fn is_likely_sandbox_denied(exit_code: u32, stderr_text: &str) -> bool {
     if exit_code == 0 {
         return false;
@@ -21,11 +18,6 @@ pub fn is_likely_sandbox_denied(exit_code: u32, stderr_text: &str) -> bool {
     KEYWORDS.iter().any(|k| hay.contains(k))
 }
 
-/// 从命令文本启发式提取疑似写目标(ADR 2026-10-09 v2a)。
-///
-/// 内核不回报被拒路径,这里只能从命令形态猜:重定向目标、写类 cmdlet 的
-/// -Path/-OutFile 值、tee/cp/mv 的目标。结果仅供导流文案展示,可能漏报
-/// 也可能误报,不作为授权依据。
 pub fn candidate_write_targets(command: &str) -> Vec<String> {
     let words: Vec<String> = command.split_whitespace().map(str::to_string).collect();
     const WRITE_CMDLETS: &[&str] = &[
@@ -59,7 +51,7 @@ pub fn candidate_write_targets(command: &str) -> Vec<String> {
         } else {
             String::new()
         };
-        // 重定向:独立算符(> >> 2> &>)取下一个词;黏连形态(>/path)取词尾
+
         if matches!(word.as_str(), ">" | ">>" | "2>" | "2>>" | "&>" | "&>>") {
             if let Some(next) = words.get(idx + 1) {
                 push_target(next, &mut targets);
@@ -74,7 +66,7 @@ pub fn candidate_write_targets(command: &str) -> Vec<String> {
             }
             continue;
         }
-        // 写类 cmdlet 的目标 flag(-Path/-OutFile/-FilePath/-Destination)
+
         if lower.starts_with('-')
             && matches!(
                 lower.as_str(),
@@ -88,7 +80,7 @@ pub fn candidate_write_targets(command: &str) -> Vec<String> {
             }
             continue;
         }
-        // cmdlet 名直接跟裸目标(New-Item C:\x / Out-File out.txt / cp a b)
+
         let prev_prev = if idx > 1 {
             words[idx - 2].to_lowercase()
         } else {
@@ -105,7 +97,6 @@ pub fn candidate_write_targets(command: &str) -> Vec<String> {
     targets
 }
 
-/// 导流文案 + 疑似被拒写目标(v2a:模型在环,路径不准可自我纠正)。
 pub fn denial_feedback_with_targets(command: &str) -> String {
     let targets = candidate_write_targets(command);
     if targets.is_empty() {

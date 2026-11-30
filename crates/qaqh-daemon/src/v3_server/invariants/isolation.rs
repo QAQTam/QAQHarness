@@ -1,4 +1,3 @@
-//! 守卫②：**多流背压隔离 + 量化延迟上界**（`ADR-0042` 第四节第 10 条）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,7 +75,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     let b_arrivals: Arc<std::sync::Mutex<Vec<Duration>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
 
-    // 洪峰 1：会话 A 的增量洪峰
     let flood_session = {
         let session = Arc::clone(&session_a);
         let stop = Arc::clone(&stop);
@@ -99,7 +97,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
             index
         })
     };
-    // 洪峰 2：PTY 刷屏
+
     let flood_pty = {
         let handle = Arc::clone(&flood_handle);
         let stop = Arc::clone(&stop);
@@ -118,7 +116,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
             index
         })
     };
-    // 洪峰 3：大 blob 分片推送
+
     let flood_blob = {
         let bus = state.push_bus.clone();
         let stop = Arc::clone(&stop);
@@ -133,7 +131,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
             pushes
         })
     };
-    // 会话 B 的心跳（每 5ms 一条）
+
     let heartbeat = {
         let session = Arc::clone(&session_b);
         let stop = Arc::clone(&stop);
@@ -196,7 +194,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         })
     };
 
-    // 先确认三条洪峰都真实建立，避免快速后端在采样期间提前跑完最低负载。
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if a_frames.load(Ordering::Relaxed) > 100
@@ -218,7 +215,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         )
     });
 
-    // ── 阶段 1：控制面 RTT ──
     let mut control = Vec::with_capacity(CONTROL_SAMPLES);
     for _ in 0..CONTROL_SAMPLES {
         let started = Instant::now();
@@ -229,7 +225,6 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         control.push(started.elapsed());
     }
 
-    // ── 阶段 2：PTY 回显 RTT ──
     let mut pty = Vec::with_capacity(PTY_SAMPLES);
     for index in 0..PTY_SAMPLES {
         let marker = format!("e{index:04}\n");

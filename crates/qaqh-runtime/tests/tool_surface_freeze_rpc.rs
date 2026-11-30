@@ -1,10 +1,3 @@
-//! v4.9 首回合工具面冻结控制面闸门反证（ADR-0049 §决策五）。
-//!
-//! 隔离进程与临时 QAQH_DATA_DIR：
-//! 1. `turn_count == 0` 时 `set_tool_mode` 与 `patch_session_settings(tools)` 允许落库；
-//! 2. 首个 turn 开始后（`turn_count > 0`），两处工具配置 RPC 一律 Fail-Closed 拒绝且
-//!    SQLite `tool_mode` / `custom_tools` 保持冻结前原文不变；
-//! 3. 仅改 `model_selection`（`tools == None`）不触发工具面冻结拒绝。
 
 use qaqh_ringing_v3::{SessionSettingsPatch, ToolsSettingPatch};
 use qaqh_runtime::{QaqhError, QaqhService};
@@ -18,7 +11,7 @@ fn service() -> &'static QaqhService {
         static TMP: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         let tmp = TMP.get_or_init(|| {
             let tmp = tempfile::tempdir().expect("isolated data root tempdir");
-            // SAFETY: OnceLock 初始化窗口内的单次进程级设置，此后只读。
+
             unsafe {
                 std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
                 std::env::set_var("HOME", tmp.path());
@@ -69,7 +62,6 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
         })
         .expect("create session row");
 
-    // 1. turn_count == 0: set_tool_mode 与 patch_session_settings(tools) 均可修改。
     service
         .set_tool_mode(session_id, qaqh_types::tool_mode::MINIMAL)
         .await
@@ -97,7 +89,6 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
     assert_eq!(row.custom_tools, vec!["read".to_string()]);
     assert_eq!(row.settings_revision, rev2);
 
-    // 2. 首个 turn 开启后（turn_count > 0）：Fail-Closed 拒绝且绝不污染 SQLite。
     service
         .owners()
         .db()
@@ -140,7 +131,6 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
     assert_eq!(row_after_refusal.custom_tools, vec!["read".to_string()]);
     assert_eq!(row_after_refusal.settings_revision, rev2);
 
-    // 3. 仅改 model_selection（不含 tools）仍放行。
     let rev3 = service
         .patch_session_settings(
             session_id,

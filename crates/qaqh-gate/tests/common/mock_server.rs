@@ -1,8 +1,4 @@
-//! Mock OpenAI-compatible server for integration testing the gate.
 
-// 共享夹具：每个测试二进制只消费其中一部分（如 response_stream_limits 用
-// `Sequential`，codex_protocol_fixtures 用 `Fixed`），编译器按单二进制统计
-// dead_code 会误报未消费的另一半。夹具形状按「全集」维护，统一放行。
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,9 +9,6 @@ use std::time::Duration;
 use serde_json::json;
 use tiny_http::{Header, Response, Server, StatusCode};
 
-// ── SseChunk ──────────────────────────────────────────────────────────
-
-/// One SSE data event, a delay, or an HTTP error.
 #[derive(Clone)]
 pub enum SseChunk {
     Data(serde_json::Value),
@@ -23,11 +16,9 @@ pub enum SseChunk {
     #[allow(dead_code)]
     Delay(Duration),
     HttpError(u16, serde_json::Value),
-    /// HTTP error with extra response headers（`retry-after` 封顶回归用）。
+
     HttpErrorWithHeaders(u16, serde_json::Value, ScenarioHeaders),
-    /// A complete application/json body (non-streaming responses, e.g. the
-    /// sync/compact path). Mutually exclusive with SSE chunks: it must be the
-    /// only element of the scenario.
+
     JsonBody(serde_json::Value),
 }
 
@@ -40,8 +31,6 @@ impl SseChunk {
         Self::delta(json!({"reasoning_content": text}))
     }
 
-    /// A tool-call delta (OpenAI native format). `args` is the full
-    /// arguments JSON string for this chunk.
     pub fn tool_call(index: u32, id: &str, name: &str, args: &str) -> Self {
         Self::delta(json!({
             "tool_calls": [{
@@ -59,7 +48,6 @@ impl SseChunk {
         }))
     }
 
-    /// Finish chunk with an optional usage object.
     pub fn finish(reason: &str, usage: Option<serde_json::Value>) -> Self {
         let mut obj = json!({
             "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }]
@@ -70,7 +58,6 @@ impl SseChunk {
         SseChunk::Data(obj)
     }
 
-    /// `data: [DONE]\n\n`
     pub fn done() -> Self {
         SseChunk::Raw("[DONE]".into())
     }
@@ -83,19 +70,15 @@ impl SseChunk {
         SseChunk::HttpError(status, json!({"error": {"message": message}}))
     }
 
-    /// HTTP error carrying extra response headers（BUG-2026-09-13-22：注入超大
-    /// `retry-after` 以断言封顶行为）。
     pub fn error_with_headers(status: u16, message: &str, headers: ScenarioHeaders) -> Self {
         SseChunk::HttpErrorWithHeaders(status, json!({"error": {"message": message}}), headers)
     }
 
-    /// A plain `application/json` body, for the non-streaming sync path.
     pub fn json_body(body: serde_json::Value) -> Self {
         SseChunk::JsonBody(body)
     }
 }
 
-/// Standard usage info JSON.
 pub fn usage(prompt: u32, completion: u32) -> serde_json::Value {
     json!({
         "prompt_tokens": prompt,
@@ -120,31 +103,26 @@ pub fn usage_with_cache(
     })
 }
 
-// ── MockServer ───────────────────────────────────────────────────────
-
-/// 附加到该场景所有响应的额外响应头（如 `retry-after`）。
 pub type ScenarioHeaders = Vec<(&'static str, String)>;
 
 enum ScenarioSource {
-    /// Same scenario for every request.
+
     Fixed(Vec<SseChunk>),
-    /// Rotating scenarios, one per request.
+
     Sequential(Vec<Vec<SseChunk>>),
-    /// Fixed scenario + extra response headers.
+
     FixedWithHeaders(Vec<SseChunk>, ScenarioHeaders),
 }
 
-/// A tiny HTTP server that responds to any request (path and method are
-/// ignored) with predefined SSE scenarios.
 pub struct MockServer {
     pub port: u16,
     handle: Option<thread::JoinHandle<()>>,
     stop: Arc<Mutex<bool>>,
-    /// Number of requests handled.
+
     pub request_count: Arc<AtomicUsize>,
-    /// Last request body (for inspection).
+
     pub last_request_body: Arc<Mutex<Option<String>>>,
-    /// Last request path + query (for inspection; e.g. Gemini's `key` / `alt`).
+
     pub last_request_url: Arc<Mutex<Option<String>>>,
 }
 
@@ -243,8 +221,6 @@ fn run_server(
             }
         };
 
-        // Get the scenario (+ extra response headers) for this request. The
-        // index is assigned at accept time so Sequential keeps arrival order.
         let (scenario, headers) = {
             let mut src = source.lock().expect("source lock");
             match &mut *src {
@@ -259,11 +235,6 @@ fn run_server(
         };
         request_count.fetch_add(1, Ordering::SeqCst);
 
-        // Serve on its own thread: concurrent clients must not block each
-        // other — a slow scenario (Delay chunks, e.g. the concurrent-stream
-        // counter-proof) hangs only its own connection, while the accept
-        // loop keeps taking new connections and MockServer::drop stays
-        // prompt. Worker threads are detached by design.
         let lb = last_body.clone();
         let lu = last_url.clone();
         thread::spawn(move || {
@@ -271,7 +242,7 @@ fn run_server(
             let url = req.url().to_string();
             let mut body = String::new();
             if req.as_reader().read_to_string(&mut body).is_ok() {
-                // body read successfully
+
             }
             *lb.lock().expect("body lock") = Some(body);
             *lu.lock().expect("url lock") = Some(url);
@@ -281,19 +252,16 @@ fn run_server(
 }
 
 impl MockServer {
-    /// Serve the same scenario for every request.
+
     pub fn new(scenario: Vec<SseChunk>) -> Self {
         Self::spawn(ScenarioSource::Fixed(scenario))
     }
 
-    /// Serve scenarios in rotation, one per request.
     pub fn new_sequential(scenarios: Vec<Vec<SseChunk>>) -> Self {
         Self::spawn(ScenarioSource::Sequential(scenarios))
     }
 
-    /// Serve the same scenario for every request, with extra response headers
-    /// (BUG-2026-09-13-22 回归：注入超大 `retry-after` 供封顶断言)。
-    #[allow(dead_code)] // 供后续带自定义头的用例复用（当前仅 HttpErrorWithHeaders 路径使用）
+    #[allow(dead_code)]
     pub fn new_with_headers(scenario: Vec<SseChunk>, headers: ScenarioHeaders) -> Self {
         Self::spawn(ScenarioSource::FixedWithHeaders(scenario, headers))
     }
@@ -335,7 +303,6 @@ impl MockServer {
         guard.as_ref().and_then(|s| serde_json::from_str(s).ok())
     }
 
-    /// Path + query of the last request (e.g. `/models/x:streamGenerateContent?key=…&alt=sse`).
     pub fn last_request_url(&self) -> Option<String> {
         self.last_request_url
             .lock()

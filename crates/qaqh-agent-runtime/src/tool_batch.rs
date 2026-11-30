@@ -1,15 +1,3 @@
-//! 工具批次波次调度与写失败短路（从 `session_loop.rs` 拆出，ADR-0049 §决策六）。
-//!
-//! - 连续 ≥ 2 个满足「非控制面 ∧ 无 hook deny/ask ∧ `is_parallel_read_only` ∧
-//!   `ToolAdmission::Authorized`」的调用组成只读波次，经 `tokio::task::JoinSet`
-//!   真正并发执行；
-//! - 所有波次与串行调用按原始 `tool_uses` 声明顺序向 `SessionOwner` 与模型
-//!   `messages` 结算；
-//! - 写/串行/独占工具执行失败（且非回合取消）时短路同回合剩余调用：不执行
-//!   handler，直接记录 `audit_batch_skipped`（`TerminalState::Skipped`）并以
-//!   `is_error = true` 回传 `[SKIPPED]` 事实；
-//! - tool_result 块落库失败 Fail-Closed 上抛（`persist_failure`），终态收口
-//!   由驱动器单点执行（v4.10 P5-2）。
 
 use std::collections::HashMap;
 
@@ -28,8 +16,6 @@ use crate::tool_job::{ToolAdmission, ToolRequest};
 
 type DispatchResult = Result<(bool, String, Vec<ImageRefView>), LoopError>;
 
-/// 工具结果块构造单点：V3 `BlockView` 的 `ToolResult` 变体,`ord=0` 由 owner
-/// 落库回填;图片随块携带内容寻址引用。
 pub(crate) fn tool_result_block(
     call_id: &str,
     turn: &TurnId,
@@ -60,8 +46,6 @@ pub(crate) fn tool_result_block(
     }
 }
 
-/// 测试直调面(与 v4.9 签名一致):持久化失败折叠为 `None`,终态由测试外
-/// 场景自行裁决。
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 impl SessionLoop {
@@ -89,7 +73,7 @@ impl SessionLoop {
 
 #[allow(clippy::too_many_arguments)]
 impl SessionLoop {
-    /// 执行一轮助手消息声明的全部工具调用(驱动器入口:hook 改写已应用)。
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_tool_batch_outcome(
         &self,
@@ -165,7 +149,6 @@ impl SessionLoop {
                 continue;
             }
 
-            // 探测从 idx 开始的连续可并发只读段长度。
             let mut wave_len = 0usize;
             for (c_id, c_name, c_raw) in &tool_uses[idx..] {
                 let c_input = hook_rewrites
@@ -187,9 +170,7 @@ impl SessionLoop {
 
             if wave_len >= 2 {
                 let wave_end = idx + wave_len;
-                // 只读波次真并发:借用 future 在同一任务内并发轮询(与 v4.9
-                // JoinSet 波次语义一致,顺序结算由 join_all 的有序结果保证)。
-                // 生效入参先收集成 owned 借用底座,future 只借用本块局部。
+
                 let wave_calls: Vec<(String, String, serde_json::Value)> = tool_uses
                     [idx..wave_end]
                     .iter()
@@ -322,8 +303,6 @@ impl SessionLoop {
         }
     }
 
-    /// 单个批次项结算:PostToolUse 门 → 上下文页脚 → tool_result 块落库 →
-    /// 模型消息。落库失败 → `persist_failure`(驱动器 Fail-Closed 收口)。
     #[allow(clippy::too_many_arguments)]
     async fn settle_batch_item(
         &self,
@@ -431,8 +410,6 @@ fn settled_outcome(call_id: &str, tool_name: &str, ok: bool) -> crate::loop_sm::
     }
 }
 
-/// [`ToolExecutor`] 会话内实现:驱动器经 trait 视图调用(hook 改写已在
-/// 批次入口应用完毕)。
 impl ToolExecutor for SessionLoop {
     fn execute_batch(&self, batch: ToolBatch) -> BoxFuture<'_, ToolBatchOutcome> {
         Box::pin(async move {

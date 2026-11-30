@@ -77,7 +77,6 @@ fn cpu_time() -> Duration {
     let end_comm = stat.rfind(')').expect("stat has comm");
     let fields: Vec<&str> = stat[end_comm + 2..].split_whitespace().collect();
 
-    // Fields 14 and 15 (utime, stime), zero-based after field 3.
     let utime: u64 = fields[11].parse().expect("utime");
     let stime: u64 = fields[12].parse().expect("stime");
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -182,7 +181,7 @@ fn report(label: &str, samples: &[Duration], events: usize) {
 #[cfg(target_os = "linux")]
 #[ignore = "performance comparison; run with --ignored --nocapture"]
 fn compare_10k_tokens_per_second_cpu() {
-    const TOKENS: usize = 200_000; // 20 seconds at 10,000 tok/s
+    const TOKENS: usize = 200_000;
     const ROUNDS: usize = 10;
 
     for events_per_chunk in [1, 10, 100] {

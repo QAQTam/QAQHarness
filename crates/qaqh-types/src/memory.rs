@@ -1,17 +1,13 @@
-//! Lightweight, allocation-free heap-size estimates for runtime diagnostics.
-//!
-//! These values are intentionally estimates: allocator metadata, hash-table
-//! buckets, shared backing storage, and fragmentation are not observable here.
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemoryUsageEstimate {
-    /// Sum of owned string/value payload lengths (not wire JSON length).
+
     pub payload_bytes: u64,
-    /// Textual content subset of `payload_bytes`.
+
     pub text_bytes: u64,
-    /// Inline image bytes subset of `payload_bytes`.
+
     pub image_bytes: u64,
-    /// Approximate heap size using capacities plus inline object storage.
+
     pub heap_estimate_bytes: u64,
     pub item_count: u64,
 }

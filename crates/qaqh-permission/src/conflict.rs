@@ -1,15 +1,6 @@
-//! Write-conflict detection for tool execution.
-//!
-//! Detects same-file write conflicts among pending tool calls and groups them
-//! into serial execution sets to avoid race conditions. Moved here from the
-//! loop crate (PR-1-3 / B3): tool-orchestration semantics belong to the tool
-//! crate. The API takes `(tool_name, args)` pairs — no dependency on any
-//! conversation-state crate.
 
 use std::collections::{HashMap, HashSet};
 
-/// Extract file paths that a tool writes to (mutates).
-/// Returns empty vec for read-only and non-file tools.
 pub fn file_write_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
     let action = if tool_name == "file" {
@@ -23,7 +14,7 @@ pub fn file_write_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String
             paths.extend(paths_from_args(args));
         }
         "move" | "copy" => {
-            // Both source and dest are affected; dest is the write target
+
             if let Some(p) = args.get("dest").and_then(|v| v.as_str()) {
                 paths.push(p.to_string());
             }
@@ -32,22 +23,17 @@ pub fn file_write_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String
             }
         }
         "todo_list" | "todo_update" | "todo_write" => {
-            // Todo is session state rather than a workspace file, but multiple
-            // model calls in one tool round still share one ordered ID stream.
-            // A synthetic conflict key preserves model call order even when a
-            // provider ignores the guidance to use one create(items=[...]).
+
             paths.push("__qaqh_todo__".to_string());
         }
         "copy_range" => {
-            // M1：写目标是 target_path（source_path 为读端，不参与写冲突）。
+
             if let Some(p) = args.get("target_path").and_then(|v| v.as_str()) {
                 paths.push(p.to_string());
             }
         }
         "apply_patch" => {
-            // M1：目标在 patch 文本里（Codex 格式头），解析后按同文件分组；
-            // canonical 键 `input`（Codex 惯例）与旧拼写 `patch` 同权读取——
-            // 漏读任何一个，同文件双 apply_patch 就会退回并行竞态（M1 历史坑）。
+
             if let Some(patch) = args
                 .get("input")
                 .or_else(|| args.get("patch"))
@@ -63,27 +49,15 @@ pub fn file_write_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String
     paths
 }
 
-/// 路径字段的**单一事实源**。
-///
-/// 同一份模型 args 会被两个消费方各解析一次：调度层判写冲突
-/// （[`resolve_write_conflicts`]）、执行前判授权资源
-/// （`permission::extract_target_paths_in`）。两边口径一旦分叉，语义就会分裂成
-/// "调度器以为不冲突 + 授权器以为没有写目标"。
-///
-/// 历史坑（2026-10-19 实测）：`edit` 的 wire 拼写从 `path` 迁到 Claude 规范的
-/// `file_path`，工具侧只加了 serde rename/alias，这两个消费方还在读旧键，
-/// 于是 `file_write_paths` 返回空 → 同文件双 `edit` 被判无冲突 → 并行执行 →
-/// 后写覆盖先写（丢更新），并伴随 `MoveFileEx` 的 `ERROR_ACCESS_DENIED`。
-/// 新工具改字段名时改这里，不要再各写一份。
 pub fn paths_from_args(args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
-    // 单数拼写：canonical 与历史/别名写法。
+
     for key in ["path", "file_path", "file"] {
         if let Some(path) = args.get(key).and_then(|value| value.as_str()) {
             push_unique(&mut paths, path);
         }
     }
-    // 复数拼写。
+
     if let Some(arr) = args.get("paths").and_then(|value| value.as_array()) {
         for value in arr {
             if let Some(path) = value.as_str() {
@@ -101,8 +75,6 @@ fn push_unique(paths: &mut Vec<String>, path: &str) {
     paths.push(path.to_string());
 }
 
-/// Detect same-file write conflicts among pending tools and group them
-/// into serial execution sets. Returns (serial_groups, serial_after_indices).
 pub fn resolve_write_conflicts(
     pending: &[(String, serde_json::Value)],
 ) -> (Vec<Vec<usize>>, HashSet<usize>) {
@@ -238,9 +210,6 @@ mod tests {
         assert_eq!(serial_after, HashSet::from([1, 3]));
     }
 
-    /// 回归（2026-10-19）：`edit` 的 wire 拼写迁到 `file_path` 后，冲突检测只因
-    /// 为读不到 `path` 就把同文件双写判成并行，导致丢更新 + Windows 上
-    /// `MoveFileEx` 撞车报 `ERROR_ACCESS_DENIED`。canonical 拼写必须能成组。
     #[test]
     fn edit_file_path_spelling_is_serialized() {
         let pending = vec![
@@ -260,7 +229,6 @@ mod tests {
         assert_eq!(serial_after, HashSet::from([1]));
     }
 
-    /// 同一文件、两种拼写混用，仍必须判为冲突（alias 迁移期常见）。
     #[test]
     fn mixed_path_spellings_still_conflict() {
         let pending = vec![
@@ -280,7 +248,6 @@ mod tests {
         assert_eq!(serial_after, HashSet::from([1]));
     }
 
-    /// 不同文件的 canonical 拼写不能因为加了别名兜底而被误并组。
     #[test]
     fn distinct_file_path_targets_stay_parallel() {
         let pending = vec![

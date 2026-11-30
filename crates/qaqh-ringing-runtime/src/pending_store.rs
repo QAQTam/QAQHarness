@@ -1,14 +1,3 @@
-//! Pending command store — Ringing V1 command idempotency + 4096 cap.
-//!
-//! v4.4 P1-3（MUST 铁闸 2）：权威是 `qaqh.db` 的 `command_receipts` 表。
-//! 旧的 `ringing-command-receipts.json` 全量覆写（L-06）与
-//! `Instant + persistence_path` 的内存索引整体删除；TTL/容量裁剪都是 SQL。
-//! 调用点已在阻塞池（P1-0a），方法保持 sync——`write_blocking` 与串行写
-//! 执行器同步返回，预留成功即已 COMMIT，durable-before-ack 由 WAL +
-//! synchronous=FULL 保证（不再是 best-effort 文件写）。
-//! DB 故障在幂等闸门上按 **fail-closed** 处理：record 返回 `Err(())`
-//! （调用方视作 Mismatch，不派发执行）、status 返回 `None`（unknown，
-//! SDK 不得自动重试副作用）——两者都绝不伪装成「可安全执行」。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,10 +10,6 @@ use crate::receipt::{
     SyncCommandResult,
 };
 
-/// Retention metadata for `PendingCommandStore::new()` and persistent stores.
-///
-/// This is a bounded reconciliation cache, not an execution ledger. Missing
-/// receipts mean an unknown outcome, not proof that a command did not execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReceiptPolicy {
@@ -39,10 +24,7 @@ pub struct ReceiptPolicy {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum ReceiptOwnerScope {
-    /// §5（2026-10-23 审查）：回执 owner 是**稳定身份键**（device 身份为
-    /// `device_id`，admin 为 open 时自报的 instance id），不是临时
-    /// `client_session_id`。换连接（重开 lease）后同一 command_id 仍可对账，
-    /// 重复提交返回原回执；不同身份冒用同一 command_id 仍被指纹守卫拒绝。
+
     IdentityInstanceKey,
 }
 
@@ -60,7 +42,6 @@ pub enum ReceiptPersistence {
     BestEffort,
 }
 
-/// Uses the same values as the receipt retention and insertion paths.
 pub const RECEIPT_POLICY: ReceiptPolicy = ReceiptPolicy {
     ttl_secs: 300,
     max_entries: 4096,
@@ -72,12 +53,10 @@ pub const RECEIPT_POLICY: ReceiptPolicy = ReceiptPolicy {
 pub struct PendingCommandStore {
     db: Arc<Db>,
     max_entries: usize,
-    /// 冻结告警限频状态（command_id → 上次告警 ms）。刻意不落库：
-    /// 与旧实现「纯内存限频、重启后重新计」同律，重启后重复告警可接受。
+
     warn_state: Mutex<HashMap<String, u64>>,
 }
 
-// `Db` 不暴露 Debug(执行器句柄无诊断价值)。
 impl std::fmt::Debug for PendingCommandStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingCommandStore")
@@ -86,7 +65,6 @@ impl std::fmt::Debug for PendingCommandStore {
     }
 }
 
-/// 冻结告警条目：Accepted/Running 超时无终态的 receipt 快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleRunningReceipt {
     pub command_id: String,
@@ -95,7 +73,6 @@ pub struct StaleRunningReceipt {
     pub client_session_id: Option<String>,
 }
 
-/// v2 command 的已有 receipt 视图（含指纹，供重放时做 payload 校验）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingCommandReceipt {
     pub state: CommandReceiptState,
@@ -107,8 +84,7 @@ pub struct ExistingCommandReceipt {
 }
 
 impl PendingCommandStore {
-    /// Receipt 权威在 `command_receipts`；只保存哈希，不把命令正文、
-    /// 用户文本或附件元数据写入库表。
+
     pub fn new(db: Arc<Db>) -> Self {
         Self {
             db,
@@ -142,8 +118,6 @@ impl PendingCommandStore {
         }
     }
 
-    /// 行 → 视图。state/payload 词表解不动即 `None`（数据损坏 fail-closed
-    /// 当 unknown，并留 error 痕——不伪装回执，也不回退文件）。
     fn row_to_existing(row: &receipts::ReceiptRow) -> Option<ExistingCommandReceipt> {
         let state = Self::state_from_db(&row.state)?;
         let result = match row.result_json.as_deref() {
@@ -179,21 +153,17 @@ impl PendingCommandStore {
         })
     }
 
-    /// 记录 accepted。返回 false 表示重复（已 accepted 且未过期）。
     pub fn record(&mut self, command_id: &str) -> bool {
         self.record_fingerprint(command_id, command_id)
             .unwrap_or(false)
     }
 
-    /// 预留 receipt；相同 ID 不同 payload 是协议错误。
-    #[allow(clippy::result_unit_err)] // 空错误类型为既有信号量语义
+    #[allow(clippy::result_unit_err)]
     pub fn record_fingerprint(&mut self, command_id: &str, fingerprint: &str) -> Result<bool, ()> {
         self.record_fingerprint_owned(command_id, fingerprint, None)
     }
 
-    /// `owner` 是稳定身份键（`RECEIPT_POLICY.owner_scope`）；参数名保留
-    /// `client_session_id` 以兼容持久化字段，语义已按 §5 收紧为身份键。
-    #[allow(clippy::result_unit_err)] // 空错误类型为既有信号量语义
+    #[allow(clippy::result_unit_err)]
     pub fn record_fingerprint_for_session(
         &mut self,
         command_id: &str,
@@ -225,11 +195,10 @@ impl PendingCommandStore {
             let existing = receipts::get(&tx, &command_id)?;
             if let Some(row) = existing.as_ref() {
                 let fresh = row.accepted_at_ms >= Self::ttl_cutoff_ms(now_ms)
-                    // 未来时间戳同样 unknown（不可信时钟不得续命幂等表）。
+
                     && row.accepted_at_ms <= now_ms as i64;
                 if fresh {
-                    // 词表损坏的行不能证明「原回执存在」——既不 Duplicate
-                    // 放行,也不覆盖现场;按 Mismatch fail-closed 并留痕。
+
                     if Self::state_from_db(&row.state).is_none() {
                         log::error!(
                             "[receipt] stored row {} has unparseable state vocabulary",
@@ -242,7 +211,7 @@ impl PendingCommandStore {
                     {
                         return Ok(Admit::Mismatch);
                     }
-                    return Ok(Admit::Duplicate); // 重复：已接受且在 TTL 内
+                    return Ok(Admit::Duplicate);
                 }
             }
             tx.execute("DELETE FROM command_receipts WHERE command_id = ?1", [&command_id])?;
@@ -266,7 +235,7 @@ impl PendingCommandStore {
         match outcome {
             Ok(Admit::New) => Ok(true),
             Ok(Admit::Duplicate) => Ok(false),
-            // 指纹/owner 冲突与 DB 故障都是 Err——闸门 fail-closed，不派发执行。
+
             Ok(Admit::Mismatch) => Err(()),
             Err(error) => {
                 log::error!("[receipt] reservation gate storage failure, failing closed: {error}");
@@ -293,7 +262,6 @@ impl PendingCommandStore {
         row.accepted_at_ms >= Self::ttl_cutoff_ms(now_ms) && row.accepted_at_ms <= now_ms as i64
     }
 
-    /// 转发失败回滚预留。
     pub fn rollback(&mut self, command_id: &str) {
         let command_id = command_id.to_string();
         if let Err(error) = self
@@ -327,7 +295,6 @@ impl PendingCommandStore {
         self.mark_terminal_with_result(command_id, state, event_id, error_code, None);
     }
 
-    /// 终态落库，同时记录可被 v2 ACK/status 回放的 typed payload。
     pub fn mark_terminal_with_result(
         &mut self,
         command_id: &str,
@@ -355,9 +322,6 @@ impl PendingCommandStore {
         }
     }
 
-    /// 同步命令终态（B05）：完整 result/operation/revision 落 receipt，
-    /// ACK 丢失后重放原 command_id 或轮询 status 都能恢复原结果。
-    /// `succeeded` 且不调用此方法 = 引擎类命令（无同步结果，不伪造）。
     pub fn mark_terminal_sync(&mut self, command_id: &str, sync_result: SyncCommandResult) {
         let command_id = command_id.to_string();
         let sync_json = match serde_json::to_string(&sync_result) {
@@ -384,16 +348,6 @@ impl PendingCommandStore {
         }
     }
 
-    /// 巡检 Accepted/Running 超时无终态的 receipt 并告警（返回告警清单）。
-    ///
-    /// 冻结事故（2026-09-02，session 692d1605 t7）："ConversationCancel accepted
-    /// 但永无终态"的僵尸只能靠人肉轮询发现。此方法由 daemon 周期任务调用：
-    /// 超过 `warn_after` 未达终态即 WARN，同一 receipt 按 `repeat_interval`
-    /// 限频重复告警，直至终态折叠。纯内存限频状态，不触发 persist。
-    ///
-    /// 折叠窗口只有 `RECEIPT_TTL`：过了 TTL 的条目幂等表已不再认它，继续告警
-    /// 只会把日志刷满（2026-10-05 实测 2487 条同源告警）。这里直接把过期条目
-    /// 摘掉，告警只覆盖 `warn_after..TTL` 这段真正还有救的窗口。
     pub fn warn_stale_running(
         &mut self,
         warn_after: Duration,
@@ -402,7 +356,7 @@ impl PendingCommandStore {
         let now_ms = unix_millis();
         let repeat_ms = repeat_interval.as_millis() as u64;
         let cutoff = Self::ttl_cutoff_ms(now_ms);
-        // 巡检顺带物理摘除过期行（原实现如此：过 TTL 的僵尸不再占告警面）。
+
         let candidates = self
             .db
             .write_blocking(move |conn| -> Result<Vec<receipts::ReceiptRow>, qaqh_session::db::DbError> {
@@ -472,7 +426,6 @@ impl PendingCommandStore {
         })
     }
 
-    /// v2 status view: same receipt plus the typed terminal payload.
     pub fn v2_status_for_session(
         &self,
         command_id: &str,
@@ -490,7 +443,6 @@ impl PendingCommandStore {
         })
     }
 
-    /// Existing receipt for a replayed `command_id`, scoped to its owning lease.
     pub fn existing_receipt_for_session(
         &self,
         command_id: &str,
@@ -499,8 +451,6 @@ impl PendingCommandStore {
         self.existing_row(command_id, client_session_id)
     }
 
-    /// 三条读路径的共同闸门：行存在、在 TTL 内、owner 匹配；
-    /// DB 故障与损坏数据都是 `None`（unknown，SDK 不得自动重试副作用）。
     fn existing_row(&self, command_id: &str, client_session_id: &str) -> Option<ExistingCommandReceipt> {
         let command_id = command_id.to_string();
         let owner = client_session_id.to_string();
@@ -539,8 +489,6 @@ mod tests {
         (dir, PendingCommandStore::new(db))
     }
 
-    /// 过 TTL 的条目不再参与幂等，也不该继续占着日志（2026-10-05 实测 2487 条
-    /// 同源 `stuck in Running` 告警全部来自早已过期的僵尸条目）。
     #[test]
     fn expired_receipts_are_pruned_instead_of_warning_forever() {
         let (_dir, mut store) = test_store();
@@ -550,7 +498,7 @@ mod tests {
                 .record_fingerprint_for_session(uuid_command, "fp", "session-a")
                 .expect("first accept")
         );
-        // 用 SQL 把行龄推过期——不靠私有字段,过期判据走的是同一条 TTL 口径。
+
         let aged_row = receipts::ReceiptRow {
             command_id: uuid_command.to_string(),
             fingerprint: "fp".to_string(),
@@ -618,21 +566,21 @@ mod tests {
     fn stale_running_receipts_are_warned_and_rate_limited() {
         let (_dir, mut store) = test_store();
         assert!(store.record("cmd-stuck"));
-        // 0s 阈值：任何 Accepted/Running 立即命中。
+
         let first = store.warn_stale_running(Duration::ZERO, Duration::from_secs(60));
         assert_eq!(first.len(), 1, "stale receipt must be reported once");
         assert_eq!(first[0].command_id, "cmd-stuck");
         assert_eq!(first[0].state, CommandReceiptState::Accepted);
-        // 限频：重复间隔内再次巡检不再报告。
+
         let second = store.warn_stale_running(Duration::ZERO, Duration::from_secs(60));
         assert!(
             second.is_empty(),
             "repeat within interval must be suppressed"
         );
-        // 限频归零（间隔 0）：再次报告。
+
         let third = store.warn_stale_running(Duration::ZERO, Duration::ZERO);
         assert_eq!(third.len(), 1, "repeat_interval=0 re-warns");
-        // 终态折叠后不再告警。
+
         store.mark_terminal("cmd-stuck", CommandReceiptState::Succeeded, None, None);
         let fourth = store.warn_stale_running(Duration::ZERO, Duration::ZERO);
         assert!(fourth.is_empty(), "terminal receipts are never stale");

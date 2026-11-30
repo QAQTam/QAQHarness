@@ -1,23 +1,8 @@
-//! `AgentRegistry::spawn` —— 只借用父模块（`super`）的既有定义与状态，
-//! 不在这里新增字段。
 
 use super::*;
 
 use crate::error::{QaqhError, QaqhResult};
 
-// ADR-0014 切片 D/E：会话工具面的单一事实源——agent 面（spawn/send/wait/
-// list/cancel）+ worktree 面（worktree_*，ADR-0041）。增删会话工具必须经
-// `SessionToolHosts::registrars`（v4.5 P2-1b：原四张 const 注册器表随进程级
-// 进程级 `OnceLock` 动态宿主槽一并删除，改为宿主束的注册期闭包构造），
-// 白名单天花板仍在 assemble 的 apply_init 生效。画像矩阵：
-// - 子·非 team（原 AGENT）：agent 五件 + gitx；
-// - 子·team（原 TEAM）：task 五件 + gitx（留言板词表已随 ADR-0033-agent-team
-//   退役，不得复活）；
-// - 根·非 team（原 ROOT）：agent 五件 + gitx + goal 三件（子会话是派生瞬时体，
-//   goal 只挂根，ADR-0015）；
-// - 根·team（原 ROOT_TEAM）：agent + task + gitx + goal。
-
-/// 会话绑定的 cwd(业务库 `sessions.cwd`),空串/`.` 视为未绑定。
 pub(crate) fn session_cwd(
     owners: &qaqh_session::owner::OwnerDirectory,
     session_id: &str,
@@ -32,24 +17,12 @@ pub(crate) fn session_cwd(
         .filter(|cwd| !cwd.is_empty() && cwd != ".")
 }
 
-/// ADR-0041：会话 workspace 的回合边界重解析闭包。
-///
-/// 单一路径复用 [`ensure_session_workspace`]（含绑定 fallback 与失效响亮
-/// warn）；解析失败（如用户工作区消失）返回 `None`，loop 侧保持现状。
 pub(crate) fn workspace_resolver(
     owners: std::sync::Arc<qaqh_session::owner::OwnerDirectory>,
 ) -> qaqh_agent_runtime::session_loop::WorkspaceResolver {
     std::sync::Arc::new(move |session_id: &str| ensure_session_workspace(&owners, session_id).ok())
 }
 
-/// Resolve the directory a session's tools run in.
-///
-/// A session without a bound workspace gets the default session workspace,
-/// created on demand. That exact path is what the model is told about, what the
-/// sandbox receives as a writable root and what the process starts in, so it has
-/// to exist before the first `exec` — otherwise the sandbox preparation fails.
-/// A workspace the user picked must already exist; creating an empty directory
-/// with the same name would silently hide a vanished project.
 pub(crate) fn ensure_session_workspace(
     owners: &qaqh_session::owner::OwnerDirectory,
     session_id: &str,
@@ -69,9 +42,7 @@ pub(crate) fn ensure_session_workspace(
                     format!("create session workspace {}: {error}", path.display())
                 })?;
             }
-            // ADR-0041 决策 3/4：绑定会话的工具 workspace 动态落到 worktree 根；
-            // `sessions.cwd` 保持源工作区（`.qaqh` 工件锚点）。绑定失效（worktree
-            // 目录被清理）时响亮回退到 cwd，绝不静默沿用 worktree 假设。
+
             match qaqh_gitx::WorktreeManager::new(&path).record_for_session(session_id) {
                 Ok(Some(record)) if record.path.is_dir() => return Ok(record.path),
                 Ok(Some(record)) => {
@@ -107,10 +78,7 @@ pub(crate) fn ensure_session_workspace(
 }
 
 impl AgentRegistry {
-    /// Register a root session as `/root`.
-    ///
-    /// This is idempotent for the same root session. A conflicting agent id or
-    /// path is rejected instead of silently replacing logical metadata.
+
     pub fn register_root_agent(
         &mut self,
         session_id: &str,
@@ -155,9 +123,6 @@ impl AgentRegistry {
         self.spawn_session_inprocess(session_id)
     }
 
-    /// V2 spawn path: allocate a tree-relative child path, create the actor,
-    /// and register logical metadata before the caller commits the canonical
-    /// `SubagentSpawned` edge.
     pub(crate) fn spawn_subagent_v2(
         &mut self,
         session_id: &str,
@@ -198,8 +163,6 @@ impl AgentRegistry {
             .into());
         }
 
-        // Explicit request first: the child business row must carry the path
-        // the caller named, not a value inferred from parent metadata.
         let requested = options
             .workspace
             .map(str::trim)
@@ -227,9 +190,7 @@ impl AgentRegistry {
             None => session_cwd(&self.owners, session_id)
                 .or_else(|| session_cwd(&self.owners, parent_session_id))
                 .unwrap_or_else(|| {
-                    // 父子会话都没有工作区：落默认工作根（与
-                    // `load_session_workspace` 同源），绝不兜底进程 cwd——
-                    // daemon 的进程 cwd 是安装目录。
+
                     qaqh_types::platform::default_session_workspace_dir(session_id)
                         .to_string_lossy()
                         .into_owned()
@@ -243,24 +204,20 @@ impl AgentRegistry {
             .map_err(QaqhError::message)?
             .ok_or_else(|| QaqhError::not_found("subagent parent session not found"))?
             .model_selection;
-        // 显式指定的 selection 优先；否则子会话行继承父会话行的选择。
-        // v4.10 P5-1:业务行 model_selection 改存 vocab 类型,落库前统一升格为
-        // `SettingOverride::Use`(显式绑定)。
+
         let child_selection = options
             .selection
             .cloned()
             .map(crate::session_meta::model_selection_to_vocab)
             .or(parent_row_selection)
             .map(qaqh_core_vocab::SettingOverride::Use);
-        // 业务权威先行:子会话行落 SQLite(血缘 = 父会话, cwd 一并落库)。
+
         self.owners
             .ensure_session(session_id, Some(parent_session_id), options.ephemeral)
             .map_err(|error| {
                 format!("ensure child business session row for {session_id}: {error}")
             })?;
-        // ADR-0014：工具白名单落会话行（reload 的唯一事实源）。空白名单 =
-        // STANDARD（无会话级限制）；非空 = CUSTOM。档位与普通会话同律：
-        // 装配时从有效 config 解析，不存在运行时继承链。
+
         let (tool_mode, custom_tools) = if options.tools.is_empty() {
             (qaqh_types::tool_mode::STANDARD.to_string(), Vec::new())
         } else {
@@ -296,8 +253,6 @@ impl AgentRegistry {
             })
             .map_err(|error| format!("persist child cwd for {session_id}: {error}"))?;
 
-        // ADR-0014 切片G：真 fork —— 子会话行就绪后、loop 装配前种子化日志。
-        // 子级首个回合的 assemble_context 即含父级已完成历史（无损）。
         if options.fork {
             let parent = parent_session_id.to_string();
             let child = session_id.to_string();
@@ -349,10 +304,9 @@ impl AgentRegistry {
         } else {
             self.supervisor.root_of(parent_session)
         };
-        // Durable reservation must exist before the child actor can perform
-        // any side effect.
+
         let reservation = self.reserve_spawn(&root_session, session_id)?;
-        // ADR-0014：子代理就是会话——同一条装配路径，sandbox 由血缘派生。
+
         if let Err(error) = self.spawn_session_inprocess(session_id) {
             let _ = self.release_spawn(
                 &root_session,
@@ -424,9 +378,7 @@ impl AgentRegistry {
         let session = crate::session_meta::read(&self.owners, session_id)
             .ok_or_else(|| format!("session metadata unavailable for {session_id}"))?;
         let owner = self.owners.get_or_create(session_id);
-        // v4.5 P2-1b：会话工具面宿主束由 `QaqhService::init` 注入（原 daemon
-        // 装配期 5 个进程级 `install_*_host` 槽已物理删除）。未注入即响亮
-        // 报错——fail-closed，不做无宿主降级。
+
         let hosts = self
             .tool_hosts
             .as_ref()
@@ -445,14 +397,13 @@ impl AgentRegistry {
             self.exec_sessions(),
             Arc::clone(&hosts.todo),
         )?;
-        // ADR-0014：sandbox 角色由血缘派生——会话行有父即子代理 sandbox。
-        // ADR-0015：goal 工具面仅根会话注入。
+
         let is_child = self
             .owners
             .session_parent(session_id)
             .map_err(QaqhError::message)?
             .is_some();
-        // ADR-0033:协作面按根 team_mode 条件注册(后代继承存活根的模式)。
+
         let root_session_id = if is_child {
             self.owners
                 .session_parent(session_id)
@@ -476,20 +427,17 @@ impl AgentRegistry {
         if is_child {
             input.sandbox = qaqh_agent_runtime::session_agent::assembly::subagent_sandbox();
         }
-        // v4.10 P5-3：显式信任目录库随 SpawnInput 进装配（快照喂 policy，
-        // 持久 scope 批准经它落盘——进程级 static 全局已删）。
+
         input.trusted_store = Some(Arc::clone(&self.trusted_folders));
-        // v4.9：v2 权威面按同一画像注入（与 registrars 词表逐条对应）。
+
         let extra_v2_tools = hosts.v2_tools(is_child, team_mode);
         input.extra_v2_tools = extra_v2_tools;
         let loop_ = qaqh_agent_runtime::session_agent::assembly::assemble(input)?;
-        // ADR-0033：终态回传路由注入（loop 报告终态，registry 判定血缘）。
+
         if let Some(router) = &self.terminal_router {
             loop_.set_terminal_port(router.clone());
         }
-        // D1-1 §2：事件驱动活动快照接线——闭包捕获本树 RootHandle，写 cells
-        // 单权威（亚微秒纯内存转发，无 IO、无 Actor 消息往返）。无目录回指的
-        // 独立注册表（单测/standalone）保持 None = 派生回退语义。
+
         if let Some(directory) = self.directory.get()
             && let Some(handle) = directory.tree_handle(&self.root)
         {
@@ -501,8 +449,7 @@ impl AgentRegistry {
                 },
             )));
         }
-        // ADR-0041：回合边界 workspace 重解析——绑定会话的下一回合自动落到
-        // worktree 根（或解绑/移除后回到源工作区），无需 AgentReloadConfig 广播。
+
         loop_.set_workspace_resolver(workspace_resolver(std::sync::Arc::clone(&self.owners)));
 
         self.instances.insert(
@@ -517,23 +464,18 @@ impl AgentRegistry {
         Ok(())
     }
 
-    /// ADR-0014：子代理就是会话——冷会话一律走普通 get-or-spawn。
-    /// 血缘在会话行里，reload 不需要父加载，也不需要内存 spawn 档案。
     pub(super) fn ensure_loaded_for_command(&mut self, session_id: &str) -> QaqhResult<()> {
         self.get_or_spawn(session_id)
     }
 
-    /// T-1-4：登记父会话 → 子代理的派生关系（幂等）。
     pub(super) fn link_subagent(&mut self, parent: &str, child: &str) -> QaqhResult<()> {
         self.supervisor.link(parent, child).map_err(QaqhError::from)
     }
 
-    /// T-1-4：父会话当前登记的子代理 seed（排序后返回，便于日志与测试）。
     pub(super) fn children_of(&self, parent: &str) -> Vec<String> {
         self.supervisor.children_of(parent)
     }
 
-    /// T-1-4 测试/运维只读视图：父会话登记的子代理 seed。
     #[doc(hidden)]
     pub fn subagent_children(&self, parent: &str) -> Vec<String> {
         self.children_of(parent)
@@ -545,8 +487,6 @@ mod tests {
     use crate::tool_hosts::SessionToolHosts;
     use std::sync::Arc;
 
-    // 注册冒烟桩（v4.5 P2-1b：注册器改宿主束闭包构造，无全局槽；
-    // 断言只看词表，不触达执行路径）。
     struct StubSubagent;
     impl qaqh_subagent::SubagentHost for StubSubagent {
         fn spawn_subagent<'a>(
@@ -660,7 +600,7 @@ mod tests {
 
     fn manager_for(is_child: bool, team_mode: bool) -> qaqh_workspace::ToolManager {
         let hosts = stub_hosts();
-        // v4.9 P4-4：v2 权威面（v1 注册器已处决），词表断言走同一投影。
+
         let tools = hosts.v2_tools(is_child, team_mode);
         let registry = qaqh_tool_core::v2::NativeToolRegistry::build(tools)
             .expect("v2 registry names are unique across tool groups");
@@ -669,9 +609,6 @@ mod tests {
         mgr
     }
 
-    /// ADR-0033 闸门：基础面 = agent 五件 + worktree 面（ADR-0041）；
-    /// team 开启的会话再加 task_* 五件；留言板词表不得复活。
-    /// 注册器列表被削（回到悬置状态）时本测试必须红。
     #[test]
     fn team_mode_switches_the_collaboration_surface() {
         let agent = manager_for(true, false);

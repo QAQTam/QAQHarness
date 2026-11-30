@@ -1,9 +1,3 @@
-//! Production RingingV3 filesystem domain.
-//!
-//! Paths are always relative to the calling session's effective workspace. The
-//! resolver rejects absolute/parent traversal, resolves the nearest existing
-//! ancestor to catch symlink escapes, and blocks QAQ-Harness self-administration
-//! files even when a workspace is deliberately pointed at the data root.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -16,7 +10,6 @@ use super::bad_request;
 use super::internal;
 use super::{CallContext, RealBackend};
 
-/// Handle one Fs RPC.
 pub(super) async fn handle(
     backend: &RealBackend,
     context: &CallContext,
@@ -25,7 +18,7 @@ pub(super) async fn handle(
     match request {
         FsRequest::Stat { session_id, path } => {
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
-            // 纯 FS 叶子（stat）：就地阻塞池。
+
             tokio::task::spawn_blocking(move || {
                 let metadata = fs::symlink_metadata(&safe.joined)
                     .map_err(|error| map_io("stat", &path, error))?;
@@ -53,7 +46,7 @@ pub(super) async fn handle(
                 )));
             }
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
-            // 纯 FS 叶子（区间读）：就地阻塞池。
+
             tokio::task::spawn_blocking(move || {
                 let mut file =
                     fs::File::open(&safe.resolved).map_err(|error| map_io("read", &path, error))?;
@@ -151,7 +144,7 @@ async fn resolve_request_path(
     backend.session_for(context, session_id).await?;
     let service = backend.service.clone();
     let session = session_id.as_str().to_string();
-    // 会话工作区解析（DB 读）+ 路径规范化（FS）都是叶子：就地阻塞池。
+
     let root = tokio::task::spawn_blocking(move || {
         super::workspace::effective_session_workspace(&service, &session).map_err(bad_request)
     })
@@ -223,7 +216,6 @@ fn validate_relative_path(raw: &str) -> Result<PathBuf, RpcError> {
     Ok(relative)
 }
 
-/// Canonicalize the nearest existing ancestor, then append the missing suffix.
 fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
     let mut cursor = path.to_path_buf();
     let mut missing = Vec::new();

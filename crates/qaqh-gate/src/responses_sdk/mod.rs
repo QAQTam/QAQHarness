@@ -1,14 +1,3 @@
-//! OpenAI Responses API transport built on the `mutil-ai` SDK (Phase 1
-//! strangler). Replaces `responses_api.rs`; endpoint quirks become a
-//! declarative `ProviderProfile` + typed request switches:
-//! - `ResponsesCompat` knobs → `server_tools`(web_search), `include_encrypted`,
-//!   `prompt_cache_key`/`user` switches, effort clamp (pure ladder math, no
-//!   model-name specials);
-//! - provider output items (`reasoning`/`web_search_call`/`message`) are
-//!   replayed verbatim through `Part::ProviderItem` (OpenAiResponses state);
-//! - `response.incomplete` keeps the legacy terminal contract (SDK surfaces it
-//!   as a stream error; the bridge re-reads it as a normal Done carrying the
-//!   truncation reason and the authoritative output items).
 
 mod projection;
 mod reconcile;
@@ -47,9 +36,6 @@ use reqwest::header::HeaderValue;
 use crate::usage;
 use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
 
-/// feature `native-tool-plan` 关闭时的占位类型：**不可构造**，因此流式路径上的
-/// `plan: Option<&ModelToolPlan>` 恒为 `None`，原生工具调用一律 fail-closed
-/// （见下面的 `adapt_native` stub）。
 #[cfg(not(feature = "native-tool-plan"))]
 #[derive(Debug)]
 pub(super) enum ModelToolPlan {}
@@ -83,9 +69,6 @@ fn build_responses_url(base_url: &str, responses_path: Option<&str>) -> String {
     }
 }
 
-/// QAQ 稳定工具名 → 端点名（`search` 在部分 Responses 端点是保留名）。
-/// 映射只允许 confinement 在本适配器：授权、执行、事件与持久化历史继续用
-/// canonical 名，出/入站各反转一次（与退役前一致）。
 fn provider_function_name<'a>(name: &'a str, compat: &'a ResponsesCompat) -> &'a str {
     if name != "search" {
         return name;
@@ -104,9 +87,6 @@ pub(super) fn canonical_function_name(name: &str, compat: &ResponsesCompat) -> S
     }
 }
 
-/// Clamp a requested reasoning effort to the endpoint's declared upper bound
-/// (pure ladder math on `ResponsesCompat::effort_max`; no model-name specials
-/// — the muse `xhigh` bound now flows through the endpoint config).
 fn clamp_effort(effort: Option<String>, max: &str) -> ReasoningEffort {
     let requested = effort
         .as_deref()
@@ -128,10 +108,6 @@ fn clamp_effort(effort: Option<String>, max: &str) -> ReasoningEffort {
     }
 }
 
-/// Port of the retired schema sanitizer: OpenAI-compatible endpoints reject
-/// or silently misbehave on JSON-schema members outside this allowlist
-/// (`format`, `default`, custom keywords …), so the wire copy is reduced to
-/// the structural subset before sending.
 fn sanitize_openai_schema(value: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     const TYPES: &[&str] = &[
@@ -276,10 +252,9 @@ fn sanitize_openai_schema(value: &serde_json::Value) -> serde_json::Value {
 
 fn responses_profile() -> Arc<ProviderProfile> {
     let mut p = ProviderProfile::new("qaqh-responses-compatible");
-    // instructions 首条提顶 + 后续注入原位 developer item（PR#1 策略）。
+
     p.normalize.system_placement = mutil_ai::SystemPlacement::FirstToTopRestInPlace;
-    // 内置 web_search 是服务端执行工具——Responses 端点族的这一能力由开关声明，
-    // compat.web_search=false 的端点只是不塞 server_tools，能力位保持开不影响 wire。
+
     p.capabilities.server_side_state = true;
     Arc::new(p)
 }
@@ -295,7 +270,7 @@ fn build_adapter(
         ProtocolSurface::OpenAiResponses,
         base,
         path,
-        // 凭据头由 provider 决定（账号类凭据不是 Bearer）。
+
         provider.auth_style(),
     );
     spec.profile = ProfileSelector::Custom(responses_profile());
@@ -322,35 +297,23 @@ fn build_options(provider: &ProviderConfig, policy: &GateRetryPolicy) -> Request
     options.timeout = Some(REQUEST_TOTAL_TIMEOUT);
     options.response_limits = roomy_response_limits();
     let mut switches = ProviderRequestOptions::default();
-    // plan 直连路由**要**下发 `prompt_cache_key`：官方 preview-limitations 的禁用
-    // 清单只有 `prompt_cache_retention`（见 SIWC_PLAN_FORBIDDEN_EXTRA_FIELDS），
-    // 没有 `prompt_cache_key`；codex 在同一路由上总是发它（codex-rs/core/src/
-    // client.rs:1049）。此前按「同族」一并屏蔽是误判，直接后果是 store:false 的
-    // 无状态请求每轮都拿不到前缀缓存。
+
     if let Some(ref pk) = provider.prompt_cache_key {
         switches.prompt_cache_key = Some(pk.clone());
     }
     options.provider_request = switches;
     apply_management_headers(provider, None, &mut options, false);
-    // OAuth 账号面头（ChatgptPlan 凭据来源注入）：多账号/工作区按 id_token
-    // claim 路由 + FedRAMP 标记。空 Vec = 普通端点，一个头都不加。
+
     for (name, value) in &provider.chatgpt_account_headers {
         insert_header(&mut options, name, value);
     }
-    // DeepSeek OAuth 账号面头（DeepseekAccount 凭据来源注入）：会话粘性路由与
-    // 缓存亲和头（x-deepseek-harness-session-id / x-deepseek-harness-user-id）。
+
     for (name, value) in &provider.deepseek_account_headers {
         insert_header(&mut options, name, value);
     }
     options
 }
 
-/// 「ChatGPT 套餐用量」直连路由**禁用**的请求字段
-/// （`developers.openai.com/siwc/token-sharing-open-source/preview-limitations`）。
-///
-/// 之所以做成「无论谁塞进来都摘掉」而不是「记得别塞」：被禁字段一旦上线就是
-/// 400 `subscription_sharing_unsupported_capability`，而该错误码按文档意味着
-/// **我方发错了字段**——它不该靠人工 review 守住。
 const SIWC_PLAN_FORBIDDEN_EXTRA_FIELDS: &[&str] = &[
     "background",
     "conversation",
@@ -370,10 +333,6 @@ const SIWC_PLAN_FORBIDDEN_EXTRA_FIELDS: &[&str] = &[
     "user",
 ];
 
-/// plan 模式的最终收口：清结构化字段 + 摘掉被禁成员 + 关闭 hosted 工具。
-///
-/// 放在 [`build_request`] 的**最后**一步：任何先于它的代码路径（现在的或将来加的）
-/// 塞进来的被禁字段都会被摘掉，不依赖调用方自觉。
 fn apply_siwc_plan(provider: &ProviderConfig, request: &mut ChatRequest) {
     if !provider.responses_compat.siwc_plan {
         return;
@@ -386,13 +345,6 @@ fn apply_siwc_plan(provider: &ProviderConfig, request: &mut ChatRequest) {
     strip_reasoning_content_for_plan(request);
 }
 
-/// plan 直连路由上 `reasoning` 回放 item 的 `content` 数组是**禁写**字段：
-/// schema 上限 0 条，非空即 HTTP 400 `Invalid 'input[N].content': array too
-/// long. Expected an array with maximum length 0`（OAuth ChatGPT 线上实测，
-/// 任何工具调用后的下一回合回放历史时触发）。`content` 的两条来源——
-/// 原样回放的 provider item（模型产出的 reasoning text）与派生合成的旧形态
-/// （`project_responses_messages` 显式构造）——都统一在这里摘除，不依赖投影侧
-/// 自觉（与 extra_body 收口同一设计：被禁内容一旦上线就是 400）。
 fn strip_reasoning_content_for_plan(request: &mut ChatRequest) {
     for msg in &mut request.messages {
         for part in &mut msg.parts {
@@ -427,9 +379,7 @@ fn build_request(
         .unwrap_or_default()
         .into_iter()
         .filter_map(|td| {
-            // freeform 收口：DeepSeek Responses 端点的 custom 工具**只认**
-            // `{"type":"custom","name":"apply_patch"}`（其他名称 400），裸文本
-            // 输入即 V4A 补丁。空 description = 最小形状（mutil-ai 契约）。
+
             if compat.apply_patch_freeform && td.function.name == "apply_patch" {
                 declarations.push(ToolDeclaration::Tool {
                     tool: ScopedToolDeclaration::Custom {
@@ -451,12 +401,11 @@ fn build_request(
     if !declarations.is_empty() {
         request.tool_declarations = declarations;
     }
-    // 服务端内置搜索工具（模型可自主触发）：typed server_tools，非 wire 手拼。
-    // plan 直连路由不提供 hosted 工具（web search 在该路由也受账户策略约束）→ 不发。
+
     if compat.web_search && !compat.siwc_plan {
         request.server_tools = vec![ServerTool::WebSearch];
     }
-    // plan 直连路由禁用 `max_output_tokens`（见 SIWC_PLAN_FORBIDDEN_EXTRA_FIELDS）。
+
     if max_tokens > 0 && !compat.siwc_plan {
         request.max_output_tokens = Some(max_tokens);
     }
@@ -472,7 +421,7 @@ fn build_request(
             .map(|r| r.include_encrypted(true))
             .or_else(|| Some(ReasoningConfig::new().include_encrypted(true)));
     }
-    // 旧 wire 契约保留成员：store=false（无服务端会话）、并行工具调用。
+
     request
         .extra_body
         .insert("store".into(), serde_json::json!(false));
@@ -480,7 +429,7 @@ fn build_request(
         request
             .extra_body
             .insert("parallel_tool_calls".into(), serde_json::json!(true));
-        // `user` 字段在 plan 直连路由被禁（不以 provider 的 supports_user 为准）。
+
         if compat.supports_user
             && !compat.siwc_plan
             && let Some(uid) = user_id.filter(|s| !s.is_empty())
@@ -490,7 +439,7 @@ fn build_request(
                 .insert("user".into(), serde_json::json!(uid));
         }
     }
-    // 收口放在最后：上面任何分支（含将来新增的）塞进来的被禁字段都在这被摘掉。
+
     apply_siwc_plan(provider, &mut request);
     request
 }
@@ -574,11 +523,7 @@ pub(super) fn adapt_native(
         namespace: call.namespace.clone(),
         name: call.name.clone(),
     };
-    // Responses may omit the default `functions` namespace for both function
-    // and custom calls (Codex's ToolName::with_default_namespace). Resolve only
-    // that default against the frozen declarations; an exact flat declaration
-    // wins, and explicit/other namespaces are never guessed. Keep `call` intact
-    // so history and replay retain the provider's original representation.
+
     if address.namespace.is_none() && !plan.entries().iter().any(|e| e.address == address) {
         let default_address = qaqh_tool_core::model_tool_plan::ModelToolAddress {
             namespace: Some("functions".into()),
@@ -638,8 +583,6 @@ pub(super) fn adapt_native(
     ])
 }
 
-/// feature 关闭时的 fail-closed 实现：不解析原生调用，也不放行——与「provider 回来
-/// 了原生调用但没有人给过 plan」的错误语义完全一致。
 #[cfg(not(feature = "native-tool-plan"))]
 pub(super) fn adapt_native(
     _call: &mutil_ai::NativeToolCall,
@@ -650,10 +593,6 @@ pub(super) fn adapt_native(
     ))
 }
 
-/// Responses usage：`input_tokens`/`output_tokens` +
-/// `input_tokens_details.cached_tokens` +
-/// `output_tokens_details.reasoning_tokens`（DeepSeek 语境口径），
-/// cache miss 仅在端点上报 cached 时给出（与退役前一致）。
 fn usage_to_info_responses(u: &WireUsage) -> UsageInfo {
     let input = u.input_tokens.unwrap_or(0) as u32;
     let output = u.output_tokens.unwrap_or(0) as u32;
@@ -690,11 +629,10 @@ fn server_tool_status_name(state: ServerToolState) -> &'static str {
 struct Resps {
     text: String,
     reasoning: String,
-    /// 思考类别（**首帧可展示类别胜出**，规则同 `sdk_common::StreamState`）。
+
     reasoning_kind: Option<qaqh_types::ReasoningKind>,
     tools: HashMap<usize, (String, String, String)>,
-    /// Display-only byte watermark. Never use item ids as tool call ids and
-    /// never replay a cumulative snapshot as another argument delta.
+
     tool_progress: HashMap<usize, usize>,
     had_native_output: bool,
     usage: Option<UsageInfo>,
@@ -713,7 +651,7 @@ impl Resps {
         if previous.is_some() && args.len() <= sent {
             return;
         }
-        // An empty first frame opens the card before a long write starts.
+
         on_event(StreamEvent::ToolCallProgress {
             index,
             id: id.clone(),
@@ -799,10 +737,7 @@ async fn consume(
                     .tools
                     .entry(index)
                     .or_insert_with(|| (String::new(), String::new(), String::new()));
-                // **参数增量帧的 `id` 是 item id（`fc_1`），不是 `call_id`**：
-                // 只有同时带函数名的块起始帧才配当身份来源。谁先到算谁的旧写法
-                // 会把 item id 当 call id 收进缓冲——下一轮回放的
-                // `function_call_output` 就再也对不上这次调用。
+
                 let named = name.as_deref().is_some_and(|n| !n.is_empty());
                 if named {
                     adopt_identity(&mut entry.0, id.as_deref());
@@ -831,7 +766,7 @@ async fn consume(
                     .tools
                     .entry(index)
                     .or_insert_with(|| (String::new(), String::new(), String::new()));
-                // 累计帧的 id/name 来自 SDK 累计器里的 `call_id`/函数名，权威。
+
                 adopt_identity(&mut entry.0, id.as_deref());
                 let canonical = name
                     .as_deref()
@@ -844,11 +779,7 @@ async fn consume(
                     })
                     .unwrap_or_default();
                 adopt_identity(&mut entry.1, Some(canonical.as_str()));
-                // 字节水位守卫（与 messages_sdk 同款不变量）：累计快照只增不回退。
-                // 网关/SDK 的 `arguments_so_far` 可能滞后于已 append 的 delta——
-                // 无守卫的赋值会把缓冲**截短**，拼出非法 JSON；下游一旦解析失败，
-                // 旧代码会伪造 `{}` 当参数，模型就看到「missing field `patch`」
-                // 这种假错（参数明明发过）。这里宁可用已累积的更长缓冲。
+
                 if arguments_so_far.len() > entry.2.len() {
                     entry.2 = arguments_so_far;
                 }
@@ -912,12 +843,7 @@ async fn consume(
                 response,
                 finish_reason,
             }) => {
-                // ADR-0018：raw = SSE chunk 数组（而非 response 对象）= SDK
-                // 在 EOF 的合成收口，response.completed 从未到达 → 上游掐流
-                // 按失败处理，不得洗成完成。真 completed 的 raw 是 response
-                // 对象；其 finish_reason 只携带 incomplete_details.reason
-                // （正常完成缺席 → 下方映射 "stop"）。判别式依赖 retain_raw
-                // 恒 true（roomy_response_limits 钉死）。
+
                 if response.raw.is_array() {
                     if plan.is_some() {
                         return Outcome::Fatal(anyhow::anyhow!(
@@ -927,8 +853,7 @@ async fn consume(
                     interrupted = Some("upstream closed stream before terminal event".to_string());
                     break;
                 }
-                // Terminal-only providers still need a card. Streamed calls
-                // already emitted their arguments; never feed them twice.
+
                 let frames: Vec<(usize, String, String, String)> = response
                     .message
                     .parts
@@ -951,9 +876,7 @@ async fn consume(
                         .find(|(_, (known_id, _, _))| known_id == &id)
                     {
                         if let Some(sent) = resp.tool_progress.get(slot) {
-                            // Some gateways send added + done, without any
-                            // argument delta. The empty opening frame isn't
-                            // proof that arguments have already been delivered.
+
                             if *sent == 0 && streamed_args.is_empty() {
                                 on_event(StreamEvent::ToolCallProgress {
                                     index: *slot,
@@ -972,9 +895,7 @@ async fn consume(
                         args_chunk,
                     });
                 }
-                // completed → stop "stop"；incomplete_details.reason 原样
-                // 上抛（runtime 分类为 Length/Incomplete）。合成收口已在
-                // 上方按掐流失败处理，不会走到这里（ADR-0018）。
+
                 let stop = match finish_reason {
                     Some(fr) => Some(fr),
                     None => Some("stop".to_string()),
@@ -1010,8 +931,7 @@ async fn consume(
                 if matches!(e, SdkError::Cancelled) {
                     return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
                 }
-                // response.incomplete / response.failed 以事件原文形式落到这里：
-                // 前者是带截断原因的正常终态，后者维持旧 Fatal 语义。
+
                 if let SdkError::ProviderStream(raw) = &e
                     && let Some(term) = interpret_provider_stream(raw, &compat)
                 {
@@ -1021,8 +941,7 @@ async fn consume(
                         ));
                     }
                     if term.is_failed {
-                        // 带内失败原文交给 SDK 分类（response.failed 的 error.code /
-                        // 文案），不再由 gate 自己认字。
+
                         on_event(StreamEvent::Error {
                             kind: e.kind(),
                             message: term.failure_message.clone(),
@@ -1035,7 +954,7 @@ async fn consume(
                     if let Some(u) = term.usage.clone() {
                         on_event(StreamEvent::UsageUpdate(u));
                     }
-                    // 旧 emit_done 顺序：reasoning 缓冲 → text 缓冲 → items 派生块
+
                     let mut blocks: Vec<ContentBlock> = Vec::new();
                     if !resp.reasoning.is_empty() {
                         blocks.push(ContentBlock::Reasoning {
@@ -1048,7 +967,7 @@ async fn consume(
                         blocks.push(ContentBlock::text(&text));
                     }
                     blocks.extend(term.raw_message.content);
-                    // 截断终态同样可能不带 function_call 条目：按流补齐。
+
                     reconcile_streamed_tool_calls(&mut blocks, &resp.tools);
                     on_event(StreamEvent::Done {
                         raw_message: Message {
@@ -1073,8 +992,7 @@ async fn consume(
                     });
                     return Outcome::Fatal(anyhow::anyhow!(msg));
                 }
-                // Connection/Timeout 容忍路径此前不带类别上抛;turn 级重发
-                // 判定需要 ErrorKind,与上方立即 Fatal 分支同律补发事件。
+
                 on_event(StreamEvent::Error {
                     kind: e.kind(),
                     message: e.to_string(),
@@ -1086,8 +1004,7 @@ async fn consume(
     }
 
     if resp.had_output() {
-        // ADR-0018：掐流就是失败，不得伪造 Done 把半截输出洗成完成。
-        // 原生工具 plan 流本就 fail-closed；其余 wire 同律带真实原因上抛。
+
         if plan.is_some() {
             return Outcome::Fatal(anyhow::anyhow!("native tool plan stream interrupted"));
         }
@@ -1120,7 +1037,7 @@ async fn run_sdk_stream(
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_stream_responses(
     provider: &ProviderConfig,
     model: &str,
@@ -1133,8 +1050,7 @@ pub async fn chat_stream_responses(
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
     let projected = project_responses_messages(&messages, &provider.responses_compat);
-    // 空输入保护：`input: []` 会被上游判 400 且不可重试 → 整回合 Fatal。
-    // 与退役前同语义：本地收口，零 HTTP 请求（instructions 单条不算 input）。
+
     if projected.iter().all(|m| m.role == Role::System) {
         log::warn!("responses: input 为空（无任何可投影消息），本地短路，不发请求");
         on_event(empty_request_noop_done_event());
@@ -1146,7 +1062,7 @@ pub async fn chat_stream_responses(
     let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, model, &policy);
     let options = build_options(provider, &policy);
-    // SDK 负责 HTTP 层重试；驱动只补空流掐断的整请求重试（同其余三面）。
+
     let mut attempt = 0u32;
     loop {
         attempt += 1;

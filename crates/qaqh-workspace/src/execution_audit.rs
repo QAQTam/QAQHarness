@@ -1,10 +1,8 @@
-//! v2 工具执行与波次跳过的审计因果投影助手（自 `execution.rs` 拆分以控制单文件规模）。
 
 use std::time::Instant;
 
 use crate::authorization::ToolInvocation;
 
-/// 回合与冻结面因果头种子（由 `agent-runtime` 从当前 turn 与冻结状态传入）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditCausalSeed {
     pub turn_id: Option<String>,
@@ -94,7 +92,6 @@ fn resource_audits_for(
         .collect()
 }
 
-/// 波次短路跳过审计（前序写/独占失败后记录 `TerminalState::Skipped`）。
 pub fn audit_batch_skipped(
     invocation: &ToolInvocation,
     cause_call_id: &str,
@@ -147,7 +144,6 @@ pub fn audit_batch_skipped(
     }
 }
 
-/// high-risk 结果账本（v1 对等）：grant/objects/before-after 指纹齐全。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn audit_high_risk_result(
     invocation: &ToolInvocation,
@@ -196,7 +192,6 @@ pub(crate) fn audit_high_risk_result(
     crate::audit::append_audit(&entry)
 }
 
-/// result 审计追加失败后的 quarantine 账目（与结果账本同形态，status=error）。
 pub(crate) fn quarantine_entry(
     invocation: &ToolInvocation,
     reason: &str,
@@ -241,8 +236,6 @@ pub(crate) fn quarantine_entry(
     }
 }
 
-/// v2 调度终态审计（成功与失败共用形态；审计 v2 CausalMeta 直通）。
-/// 追加结果返回给调用方（high-risk 路径据此 quarantine）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn audit_dispatch_terminal(
     invocation: &ToolInvocation,
@@ -283,7 +276,6 @@ pub(crate) fn audit_dispatch_terminal(
     crate::audit::append_audit(&entry)
 }
 
-/// v2 调度成功审计（artifact facts 直通；blob 引用入存证）。
 pub(crate) fn audit_dispatch_success(
     invocation: &ToolInvocation,
     started: Instant,

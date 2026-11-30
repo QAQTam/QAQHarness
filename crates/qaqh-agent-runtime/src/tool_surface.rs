@@ -1,18 +1,13 @@
-//! 首回合冻结工具面、白名单交集、并发只读分类与批次跳过审计（ADR-0049 §决策五）。
 
 use std::sync::Arc;
 
 use crate::tool_job::{ToolRequest, WorkspaceToolPort};
 
-/// 首回合冻结的工具面快照。
 pub(crate) struct FrozenSurfaceState {
     pub(crate) surface: Arc<qaqh_tool_core::v2::FrozenToolSurface>,
     pub(crate) defs: Vec<qaqh_types::ToolDef>,
 }
 
-/// 会话级白名单与全局天花板的 Fail-Closed 交集。
-///
-/// 两侧均为 `Some` 且交集为空时返回 `Some(vec![])`（零工具），绝不回退全开。
 pub(crate) fn effective_allowlist(
     allowed: Option<Vec<String>>,
     global: Option<Vec<String>>,
@@ -31,21 +26,17 @@ pub(crate) fn effective_allowlist(
 }
 
 impl WorkspaceToolPort {
-    /// 装配期注入权威 Native 注册表（一次性；重复注入被忽略并告警）。
+
     pub fn install_native_registry(&self, registry: qaqh_tool_core::v2::NativeToolRegistry) {
         if self.registry.set(Arc::new(registry)).is_err() {
             log::warn!("[TOOLS] native registry already installed; ignoring re-install");
         }
     }
 
-    /// 本会话是否已完成首回合工具面冻结（`set_tool_mode` / RPC 修改闸门）。
     pub fn is_surface_frozen(&self) -> bool {
         self.frozen.get().is_some()
     }
 
-    /// 首回合冻结面。首次消费（第一条消息的系统提示词构建）即冻结；
-    /// 注册表未注入（如最小测试装配）时不冻结、返回 `None`，调用方回退
-    /// 静态路由表。
     pub fn tool_surface(&self) -> Option<Arc<qaqh_tool_core::v2::FrozenToolSurface>> {
         if let Some(state) = self.frozen.get() {
             return Some(Arc::clone(&state.surface));
@@ -85,7 +76,6 @@ impl WorkspaceToolPort {
         Some(Arc::clone(&state.surface))
     }
 
-    /// 冻结面的 prompt Layer 2 路由条目（仅冻结面内真实在场工具）。
     pub fn prompt_routing_entries(&self) -> Vec<(String, String)> {
         self.tool_surface()
             .map(|surface| {
@@ -98,7 +88,6 @@ impl WorkspaceToolPort {
             .unwrap_or_default()
     }
 
-    /// 最近一次被冻结面拒绝的勾选修改原因（可观测的 Fail-Closed）。
     pub fn surface_refusal(&self) -> Option<String> {
         self.surface_refusal
             .lock()
@@ -106,11 +95,6 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    /// Replace the per-session and global tool filters, returning the catalog
-    /// that the model may use after both filters are applied.
-    ///
-    /// v4.9 Fail-Closed：首回合冻结后本调用整体拒绝——模型面保持冻结时刻
-    /// 目录，拒绝原因落在 [`Self::surface_refusal`]（前端勾选 RPC 的拒绝闸）。
     pub fn update_tool_allowlists(
         &self,
         allowed_tools: Vec<String>,
@@ -137,8 +121,6 @@ impl WorkspaceToolPort {
         manager.filtered_defs()
     }
 
-    /// 仅当注册表在册、`Concurrency::Parallel`、`ToolCategory::Read` 且资源边界
-    /// 无独占约束（`!requires_exclusive()`）时返回 `true`。
     pub fn is_parallel_read_only(&self, name: &str, args: &serde_json::Value) -> bool {
         let registry = self.registry.get().cloned().or_else(|| {
             self.manager
@@ -159,12 +141,10 @@ impl WorkspaceToolPort {
             && !tool.resources(args).requires_exclusive()
     }
 
-    /// 写/串行/独占或未知工具均视为 `writeish`（Fail-Closed）。
     pub fn is_writeish(&self, name: &str, args: &serde_json::Value) -> bool {
         !self.is_parallel_read_only(name, args)
     }
 
-    /// 为一次派发构造带 turn_id、冻结面哈希和策略哈希的因果头种子。
     pub(crate) fn causal_seed_for_turn(
         &self,
         turn_id: &str,
@@ -186,7 +166,6 @@ impl WorkspaceToolPort {
         }
     }
 
-    /// 波次短路跳过时记录 `TerminalState::Skipped` 审计事件。
     pub fn record_skipped_call(&self, request: &ToolRequest, cause_call_id: &str) {
         let args = serde_json::from_slice::<serde_json::Value>(&request.args)
             .unwrap_or(serde_json::Value::Null);
@@ -238,7 +217,7 @@ mod tests {
             effective_allowlist(None, Some(vec!["grep".into()])),
             Some(vec!["grep".into()])
         );
-        // 无交集 → Some([])（零工具），绝不回退 None（全量）。
+
         assert_eq!(
             effective_allowlist(Some(vec!["read".into()]), Some(vec!["grep".into()])),
             Some(Vec::new())

@@ -1,12 +1,3 @@
-//! v4.9 P4-3：文件工具面的 `AsyncTool` v2 迁移（ADR-0049 §决策四）。
-//!
-//! 每个工具在同一 struct 上实现 [`AsyncTool`]：`spec()` 单源自声明元数据、
-//! `resources()` 从强类型参数声明三态资源边界（取代 `extract_files_affected`
-//! 裸 JSON 猜路径）、`run()` 全限定复用 v1 [`TypedTool::run`] 业务逻辑并把
-//! 输出收敛为封闭 [`ToolArtifact`]（失败经 `to_v2_failure` 桥映射）。
-//!
-//! P4-4 删除 v1 trait 后，本文件成为文件工具的唯一实现面；届时 v1 `run`
-//! 体下沉为 inherent 方法，trait 块随之消亡。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,9 +22,6 @@ use crate::grep_tool::GrepTool;
 use crate::read_image::ReadImageTool;
 use crate::FileRuntime;
 
-// ── 能力常量（与 tool_capabilities 迁移表逐项一致；守卫测试防漂移）──────
-
-/// 纯只读：可并行、幂等、workspace 绑定。
 const READ_ONLY: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Parallel,
     streaming: false,
@@ -44,13 +32,11 @@ const READ_ONLY: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-/// 纯只读且产图（read_image）。
 const READ_ONLY_IMAGE: ToolCapabilities = ToolCapabilities {
     image_output: true,
     ..READ_ONLY
 };
 
-/// 工作区变更：串行、非幂等。
 const MUTATING: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Serial,
     streaming: false,
@@ -61,13 +47,11 @@ const MUTATING: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-/// 工作区变更且可回带产图（confirm_apply 透传 pending 图像）。
 const MUTATING_IMAGE: ToolCapabilities = ToolCapabilities {
     image_output: true,
     ..MUTATING
 };
 
-/// spec 构造（描述沿用 v1 meta 电报体；hint 沿用 prompt.rs Layer 2 路由表）。
 #[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
@@ -92,12 +76,9 @@ fn spec_of(
     }
 }
 
-/// v2 失败桥：inherent `execute` 的 v1 错误 → 冻结 [`ToolFailure`]。
 fn to_failure(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
     error.to_v2_failure()
 }
-
-// ── read ────────────────────────────────────────────────────────────────
 
 fn read_requests(args: &crate::file_query::ReadArgs) -> Vec<crate::file_query::ReadRequest> {
     args.requests.clone().unwrap_or_else(|| {
@@ -149,8 +130,6 @@ impl AsyncTool for ReadTool {
     }
 }
 
-/// read 事实收敛：单文件逐字段展开；批量读取以路径列表 + 拼接正文诚实表达
-/// （封闭契约暂无多文件变体，v4.10 补变体后切换）。
 fn read_artifact_of(
     tool: &ReadTool,
     ctx: &Arc<ToolCallContext>,
@@ -180,8 +159,6 @@ fn read_artifact_of(
         line_count,
     })
 }
-
-// ── glob ────────────────────────────────────────────────────────────────
 
 impl AsyncTool for GlobTool {
     type Args = crate::file_glob::GlobArgs;
@@ -222,8 +199,6 @@ impl AsyncTool for GlobTool {
         })
     }
 }
-
-// ── grep ────────────────────────────────────────────────────────────────
 
 impl AsyncTool for GrepTool {
     type Args = crate::grep_tool::GrepArgs;
@@ -268,8 +243,6 @@ impl AsyncTool for GrepTool {
     }
 }
 
-// ── edit ────────────────────────────────────────────────────────────────
-
 impl AsyncTool for EditTool {
     type Args = crate::edit::handler::EditArgs;
 
@@ -313,8 +286,6 @@ impl AsyncTool for EditTool {
         })
     }
 }
-
-// ── write ───────────────────────────────────────────────────────────────
 
 impl AsyncTool for WriteTool {
     type Args = crate::file_mutate::WriteArgs;
@@ -375,8 +346,6 @@ fn write_artifact_of(
     })
 }
 
-// ── delete ──────────────────────────────────────────────────────────────
-
 impl AsyncTool for DeleteTool {
     type Args = crate::file_mutate::DeleteArgs;
 
@@ -418,10 +387,6 @@ impl AsyncTool for DeleteTool {
     }
 }
 
-// ── apply_patch ─────────────────────────────────────────────────────────
-
-/// 从补丁头提取目标路径（与引擎同一 header 语法，非裸 JSON 猜键）。
-/// 无可解析头时按最保守档 `Opaque`（调度独占 + 审计显式标注）。
 fn patch_scope(input: &str) -> ResourceScope {
     let mut resources = Vec::new();
     for line in input.lines() {
@@ -514,8 +479,6 @@ fn patch_artifact_of(
     })
 }
 
-// ── copy_range ──────────────────────────────────────────────────────────
-
 impl AsyncTool for CopyRangeTool {
     type Args = crate::copy_range::CopyRangeArgs;
 
@@ -566,8 +529,6 @@ impl AsyncTool for CopyRangeTool {
     }
 }
 
-// ── confirm_apply ───────────────────────────────────────────────────────
-
 impl AsyncTool for ConfirmApplyTool {
     type Args = crate::confirm_apply::ConfirmApplyArgs;
 
@@ -585,8 +546,7 @@ impl AsyncTool for ConfirmApplyTool {
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
-        // 目标路径在 pending（一次性 store，取走即焚）解析前不可静态可知；
-        // 诚实标注 Opaque，调度独占由 run 侧精确失败收口。
+
         ResourceScope::Opaque(qaqh_tool_core::v2::OpaqueBoundary::ProgrammaticSubcalls)
     }
 
@@ -641,8 +601,6 @@ fn confirm_apply_artifact_of(
     })
 }
 
-// ── read_image ──────────────────────────────────────────────────────────
-
 impl AsyncTool for ReadImageTool {
     type Args = crate::read_image::ReadImageArgs;
 
@@ -691,9 +649,6 @@ impl AsyncTool for ReadImageTool {
     }
 }
 
-// ── 装配入口 ────────────────────────────────────────────────────────────
-
-/// 文件工具 v2 全量面（注册顺序与 v1 `registration.rs` 词表一致）。
 pub fn v2_tools(files: &FileRuntime) -> Vec<ErasedAsyncTool> {
     vec![
         ErasedAsyncTool::erase(ReadTool {

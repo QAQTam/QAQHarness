@@ -1,10 +1,3 @@
-//! Blob 门面：大输出/图片的**外置端**（`ADR-0042` 铁律 6："大输出一律外置"）。
-//!
-//! ## 分块必须让出
-//!
-//! 一次 8 MiB 的推送如果"一口气写完"，同一条多路复用连接上的 PTY 回显与
-//! 控制面 RTT 会被自己的队列顶到几十毫秒。每块之后 `yield_now()` 让出去，
-//! 让 driver 有机会把其它流的帧插进来。
 
 use std::sync::Arc;
 
@@ -20,18 +13,16 @@ use super::super::error::rpc;
 use super::super::state::ServerState;
 use super::super::util::now_ms;
 
-/// Blob 门面骨架实现。
 pub(crate) struct SkeletonBlob {
     state: Arc<ServerState>,
 }
 
 impl SkeletonBlob {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 把一段字节外置为 blob，返回引用。
     #[cfg(test)]
     #[allow(dead_code)]
     pub(crate) fn spill(&self, bytes: Vec<u8>) -> ContentRef {
@@ -40,7 +31,6 @@ impl SkeletonBlob {
         ContentRef::Blob { hash, len }
     }
 
-    /// 按窗口分块推送一个 blob（含 0 字节显式尾帧），返回实际推送字节数。
     pub(crate) async fn push<W>(
         &self,
         writer: &mut W,
@@ -124,7 +114,7 @@ where
             )
         })?;
         offset = end;
-        // 每块让出、每 128 KiB 喘息 2ms：Blob 是"能等的"，避免填满管道/QUIC 发送窗口把控制面/PTY 挤在后面。
+
         if seq.is_multiple_of(2) {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         } else {

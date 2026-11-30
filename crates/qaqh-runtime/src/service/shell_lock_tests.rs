@@ -1,7 +1,3 @@
-//! L-11 反证：shell 写入不得等待任何树内注册表锁（v4.10 P5-3：中央
-//! `registry` 锁已由 Per-Root Actor 的每树串行化锁取代——持有某一棵树的
-//! 锁绝不能把用户 shell 的 stdin 写入也钉死）。
-
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -10,8 +6,6 @@ use super::*;
 const OWNER: &str = "device-shell-lock-regression";
 const FAST_PATH_MAX: Duration = Duration::from_millis(10);
 
-/// 与 init 同构的两段装配（省去 MCP/热重载副作用）：先建 service（roots 空
-/// 槽）→ 宿主束以克隆装配（共享同一 `Arc<OnceLock>`）→ 目录回填槽位。
 async fn isolated_service() -> (tempfile::TempDir, QaqhService) {
     let dir = tempfile::tempdir().expect("isolated data root");
     let owners = Arc::new(
@@ -41,9 +35,6 @@ async fn isolated_service() -> (tempfile::TempDir, QaqhService) {
     (dir, service)
 }
 
-/// v4.12 P6-3：shell 面已原生异步（PTY 叶子在阻塞池），本用例随之进 Tokio；
-/// 专用线程实拿并持续持有 `tree.lock()`（同步屏障确认已持锁，且主任务先用
-/// `try_lock().is_err()` 证真），同时发起 `shell_stdin` 验证不互堵。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_write_remains_responsive_while_registry_lock_is_held() {
     let (_dir, service) = isolated_service().await;
@@ -52,9 +43,6 @@ async fn shell_write_remains_responsive_while_registry_lock_is_held() {
         .await
         .expect("open shell before taking the tree lock");
 
-    // 旧实现（中央锁形态）先取 registry guard 再写 stdin，写入线程会一直卡到
-    // guard 释放。用有界等待等回执，让旧实现响亮超时而不是把测试进程永久挂住。
-    // 这里先确保一棵树存在，再由专用持锁线程真正持有它的树内串行化锁。
     let _handle = service
         .root_directory()
         .ensure_tree("lock-test-root")

@@ -1,18 +1,3 @@
-//! A small, provider-neutral AI SDK designed for learning.
-//!
-//! The important idea in this crate is the split between:
-//!
-//! 1. an **internal message model** that can represent messy agent histories;
-//! 2. a **normalization layer** that turns that model into a clean, strict
-//!    provider-facing conversation;
-//! 3. provider adapters that only serialize the normalized form.
-//!
-//! This keeps role conversion and tool-call repair in one place.
-//!
-//! The crate intentionally stops at the model request/response boundary.
-//! Conversation loops, tool execution, permissions, and agent scheduling belong
-//! to the downstream application. See `examples/minimal_agent.rs` for a small
-//! runtime built only from the public API.
 
 mod adapter;
 mod audit;

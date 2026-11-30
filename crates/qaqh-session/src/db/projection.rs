@@ -1,8 +1,3 @@
-//! 行 → V3 视图投影(v4.10 P5-1 自 view.rs 领域拆分):`ToolCallView` /
-//! `ExecSessionSnapshot` / `BlockView` / 子代理摘要的唯一转换点。
-//!
-//! 快照与事件共用同一条投影路径(settle 事件从已提交行读取),保证
-//! bootstrap 与实时面永不漂移。坏数据 fail-closed(`Corrupt`),不静默降级。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -34,7 +29,6 @@ pub(super) fn parse_typed<T: serde::de::DeserializeOwned>(
     serde_json::from_str(text).map_err(|error| DbError::Corrupt(format!("{who} {label}: {error}")))
 }
 
-/// blocks 行 → V3 `BlockView`(payload 是唯一权威;`ord` 列权威回填)。
 pub fn block_view(block: &super::timeline::BlockRow) -> Result<BlockView, DbError> {
     let text = block.payload_json.as_deref().ok_or_else(|| {
         DbError::Corrupt(format!("block {} has no payload_json", block.block_id))
@@ -44,7 +38,6 @@ pub fn block_view(block: &super::timeline::BlockRow) -> Result<BlockView, DbErro
     Ok(view)
 }
 
-/// 结构化行 → V3 `ToolCallView`(小内容内联,外置输出走 Blob)。
 pub fn tool_call_view(conn: &Connection, call: &ToolCallRow) -> Result<ToolCallView, DbError> {
     let who = format!("tool call {}", call.call_id);
     let output = match (&call.output_content_id, &call.output_text) {
@@ -105,7 +98,6 @@ pub fn tool_call_view(conn: &Connection, call: &ToolCallRow) -> Result<ToolCallV
     })
 }
 
-/// session_contents BLOB 长度(O(1) 元数据,不读正文)。
 fn content_len(conn: &Connection, session_id: &str, content_id: &str) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COALESCE(length(bytes), 0) FROM session_contents
@@ -117,7 +109,6 @@ fn content_len(conn: &Connection, session_id: &str, content_id: &str) -> rusqlit
     .map(|len| len.unwrap_or(0))
 }
 
-/// 执行会话行 → V3 快照(状态机映射见下;不重新推断)。
 pub fn exec_session_view(
     conn: &Connection,
     row: &ExecSessionRow,
@@ -192,8 +183,6 @@ pub fn exec_session_view(
     })
 }
 
-/// vocab `ExecSessionState` → V3 `ExecSessionStateView`(process-tools 状态机
-/// 一比一映射;`Failed` 是中断收口,vocab 无 `Stopping` 中间态)。
 pub fn map_exec_state(state: &qaqh_core_vocab::ExecSessionState) -> ExecSessionStateView {
     use ExecSessionStateView as V;
     match state {
@@ -240,8 +229,6 @@ fn map_stop_reason(reason: ExecStopReason) -> ExecCancelReasonView {
     }
 }
 
-/// 子代理花名册:spawn 工具调用的 `SubagentSpawned` effect 是血缘权威,
-/// 子会话业务回合终态推导状态。
 pub fn load_subagents(conn: &Connection, session_id: &str) -> Result<Vec<SubagentSummary>, DbError> {
     let mut subagents = Vec::new();
     for call in super::tool_calls::calls_with_spawn_effects(conn, session_id)? {
@@ -264,7 +251,6 @@ pub fn load_subagents(conn: &Connection, session_id: &str) -> Result<Vec<Subagen
     Ok(subagents)
 }
 
-/// 子会话终态 → TeamAgentStatus(ADR-0018:outcome 权威,不猜)。
 fn child_team_status(conn: &Connection, child_session_id: &str) -> Result<TeamAgentStatus, DbError> {
     let terminal = turns::last_turn_terminal(conn, child_session_id)?.map(|(_, terminal)| terminal);
     Ok(match terminal {
@@ -277,7 +263,6 @@ fn child_team_status(conn: &Connection, child_session_id: &str) -> Result<TeamAg
     })
 }
 
-/// 最新压缩摘要(kind='compaction' 块的 `CompactionSummary` payload)。
 pub fn latest_compaction(
     conn: &Connection,
     session_id: &str,
@@ -298,7 +283,6 @@ pub fn latest_compaction(
     Ok(Some(summary))
 }
 
-/// `sessions.tool_mode` → vocab `ToolMode`(Custom 白名单已在行内)。
 pub fn tool_mode_column(
     _conn: &Connection,
     session_id: &str,

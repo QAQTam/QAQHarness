@@ -1,12 +1,3 @@
-//! Config / Account / Pairing 三个域合并成一个门面（同一把"本机配置与凭据"的锁）。
-//!
-//! ## 骨架期哪些是真的
-//!
-//! - `Pairing::ListDevices` / `Pairing::RevokeDevice`：**真实现**。设备表就在身份表里，
-//!   吊销即置哨兵（踢流由连接层落实）。这是守卫⑤要用的能力，不实现就没法证明。
-//! - `Pairing::CreateInvite` / `Redeem`：`Unavailable`。真配对要挑战-应答 + 二维码 +
-//!   令牌安全落盘，属于 `v4.7` 的活；在这里返回一个假邀请码只会让人以为能连。
-//! - `Config::*` / `Account::*`：`Unavailable`（要接 `qaqh-config` / `qaqh-dsaccount`）。
 
 use std::sync::Arc;
 
@@ -19,18 +10,16 @@ use super::super::error::not_wired;
 use super::super::state::ServerState;
 use super::CallContext;
 
-/// Config / Account / Pairing 门面骨架实现。
 pub(crate) struct SkeletonConfigAccount {
     state: Arc<ServerState>,
 }
 
 impl SkeletonConfigAccount {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 处理一条 Config 请求。
     pub(crate) async fn handle_config(
         &self,
         context: &CallContext,
@@ -55,7 +44,6 @@ impl SkeletonConfigAccount {
         ))
     }
 
-    /// 处理一条 Account 请求。
     pub(crate) async fn handle_account(
         &self,
         context: &CallContext,
@@ -80,7 +68,6 @@ impl SkeletonConfigAccount {
         ))
     }
 
-    /// 处理一条 Pairing 请求。
     pub(crate) async fn handle_pairing(
         &self,
         context: &CallContext,
@@ -95,7 +82,7 @@ impl SkeletonConfigAccount {
                     .iter()
                     .flat_map(|session| session.attached().into_keys().collect::<Vec<_>>())
                     .collect();
-                // 已吊销的设备不再出现在配对表里：吊销＝解绑，不是"打个标记还挂着"。
+
                 let devices = self
                     .state
                     .identity

@@ -1,10 +1,3 @@
-//! `quota_reservations` 的行级原语(v4.4 P1-3,MUST 铁闸 2)。
-//!
-//! 取代 `quota/<root>/ledger.jsonl` 的「无超时文件锁 + 全量 replay + 逐条
-//! fsync」(L-02):预算判定的读与预留行的写落在调用方的同一个写事务里,
-//! 串行写执行器天然互斥;词表(spawn/message/content/tool、held/committed/
-//! released、release reason)由 `qaqh-agent-runtime` 的 `QuotaLedger` 侧
-//! 维护,本模块只认字符串列值。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -12,15 +5,14 @@ use super::DbError;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QuotaTotals {
-    /// state='held' 行的 amount 合计。
+
     pub held: u64,
-    /// state='committed' 行的 amount 合计。
+
     pub committed: u64,
-    /// state='held' 的行数(预留笔数)。
+
     pub held_count: u64,
 }
 
-/// 预算水位:held 与 committed 同计 `total_used`(旧 LedgerState::total_used 同律)。
 pub fn used_totals(conn: &Connection, root_session_id: &str) -> Result<QuotaTotals, DbError> {
     let (held, committed, count): (i64, i64, i64) = conn.query_row(
         "SELECT \
@@ -48,8 +40,6 @@ pub struct NewReservation<'a> {
     pub reserved_at_ms: i64,
 }
 
-/// INSERT 一条 held 预留;重复 id 主键冲突当场响(旧 replay 的
-/// 「duplicate reservation = 损坏」同律)。
 pub fn insert_reserved(conn: &Connection, row: &NewReservation<'_>) -> Result<(), DbError> {
     conn.execute(
         "INSERT INTO quota_reservations \
@@ -71,7 +61,7 @@ pub fn insert_reserved(conn: &Connection, row: &NewReservation<'_>) -> Result<()
 
 #[derive(Debug, Clone)]
 pub struct StoredReservation {
-    /// held | committed | released。
+
     pub state: String,
     pub amount: u64,
 }
@@ -94,8 +84,6 @@ pub fn get_reservation(
         .optional()?)
 }
 
-/// held → 终态迁移。返回受影响行数(0 = 并发下已被别的写者定结,调用方
-/// 据此做幂等判定)。
 pub fn settle(
     conn: &Connection,
     reservation_id: &str,
@@ -112,8 +100,6 @@ pub fn settle(
     Ok(changed)
 }
 
-/// 本 root 下仍 held、child 不在 canonical 集合中的 spawn 预留
-/// (reconciliation 候选;过滤语义与旧 reconcile_spawns 逐条对齐)。
 pub fn stale_spawn_reservations(
     conn: &Connection,
     root_session_id: &str,

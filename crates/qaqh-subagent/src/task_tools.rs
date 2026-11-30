@@ -1,5 +1,3 @@
-//! Task board tools backed by the in-process [`TaskBoardHost`].
-
 
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use schemars::JsonSchema;
@@ -18,8 +16,7 @@ pub struct TaskCreateArgs {
     /// Optional sha256 content id for the full description.
     #[serde(default)]
     description_ref: Option<String>,
-    // Advisory write scopes: overlap with in-progress tasks is reported as a
-    // warning, never a block.
+
     /// Advisory workspace-relative file or directory prefixes this task expects to modify.
     #[serde(default)]
     write_scopes: Option<Vec<String>>,
@@ -112,14 +109,13 @@ impl TaskListOutput {
     }
 }
 
-/// `task_create`：任务板宿主在注册期注入（v4.5 P2-1b，无全局槽）。
 pub struct TaskCreateTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
 impl TaskCreateTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -137,14 +133,13 @@ impl TaskCreateTool {
     }
 }
 
-
 pub struct TaskClaimTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
 impl TaskClaimTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -162,14 +157,13 @@ impl TaskClaimTool {
     }
 }
 
-
 pub struct TaskUpdateTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
 impl TaskUpdateTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -191,14 +185,13 @@ impl TaskUpdateTool {
     }
 }
 
-
 pub struct TaskCloseTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
 impl TaskCloseTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -217,14 +210,13 @@ impl TaskCloseTool {
     }
 }
 
-
 pub struct TaskListTool {
     pub host: std::sync::Arc<dyn TaskBoardHost>,
 }
 
 impl TaskListTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -247,7 +239,6 @@ impl TaskListTool {
         })
     }
 }
-
 
 fn task_error(code: &str, message: impl Into<String>) -> ToolExecutionError {
     let kind = match code {

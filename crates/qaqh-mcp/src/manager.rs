@@ -1,11 +1,3 @@
-//! [`McpManager`]：daemon 级 MCP 客户端生命周期容器（设计 §3 / §10-6）。
-//!
-//! - 归属：`QaqhService` 组装（设计 §10-6 决议），本 crate 只提供容器与
-//!   全局槽位（OnceLock 模式，照抄 `qaqh-workspace` 的全局槽惯例）。
-//! - 语义：配置声明即信任（D4/D5）；daemon 启动不做网络操作——连接全部
-//!   lazy（[`McpManager::get_or_connect`] → [`ServerConnection::ensure_connected`]）。
-//! - 关闭：[`McpManager::shutdown_all`] 置 `shutting_down` 闸（对齐
-//!   AgentRegistry 同名字段语义）→ 逐连接优雅关闭；`Drop` 为兜底网络。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +9,6 @@ use crate::connection::{ConnStatus, ConnectFactory, LifecycleSettings, ServerCon
 use crate::error::{McpError, McpErrorKind};
 use qaqh_config::config::McpConfig;
 
-/// P2-1：[`McpManager::apply_config`] 的 diff 报告（热重载日志/观测用）。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ApplyReport {
     pub added: Vec<String>,
@@ -26,33 +17,28 @@ pub struct ApplyReport {
     pub kept: Vec<String>,
 }
 
-/// daemon 级单例：配置快照 + 连接表 + 关闭闸。
-///
-/// 配置热重载已落地（P2-1，设计 §6）——[`McpManager::apply_config`] 换入新 `[mcp]` 快照。
 pub struct McpManager {
-    /// 配置面（P2-1 热重载可换；读点短临界区 clone）。
+
     cfg: StdMutex<McpConfig>,
     settings: LifecycleSettings,
     gate: Arc<AtomicBool>,
     conns: StdMutex<BTreeMap<String, Arc<ServerConnection>>>,
-    /// None → 生产工厂（adapter stdio）；测试注入 in-memory。
+
     factory_override: Option<ConnectFactory>,
-    /// `${secret:name}` 解析源（连接时读取；见 adapter.rs）。
+
     secret_store: SecretStore,
 }
 
 impl McpManager {
-    /// 生产构造：默认生命周期参数 + adapter 工厂。
+
     pub fn new(cfg: McpConfig) -> Arc<Self> {
         Self::build(cfg, LifecycleSettings::default(), None, None)
     }
 
-    /// 生产工厂 + 自定义生命周期参数（测试需要缩短 10s 超时/5s 冷却）。
     pub fn with_settings(cfg: McpConfig, settings: LifecycleSettings) -> Arc<Self> {
         Self::build(cfg, settings, None, None)
     }
 
-    /// 生产工厂 + 自定义 secret store（测试插值/多实例数据根）。
     pub fn with_secret_store(
         cfg: McpConfig,
         settings: LifecycleSettings,
@@ -61,7 +47,6 @@ impl McpManager {
         Self::build(cfg, settings, None, Some(secret_store))
     }
 
-    /// 测试/扩展构造：自定义生命周期参数与 connect 工厂。
     pub fn with_connect_factory(
         cfg: McpConfig,
         settings: LifecycleSettings,
@@ -86,12 +71,10 @@ impl McpManager {
         })
     }
 
-    /// 禁用配置的空 manager（全局槽位默认值；所有调用报 `mcp_disabled`）。
     pub fn disabled() -> Arc<Self> {
         Self::new(McpConfig::default())
     }
 
-    /// 配置快照（P2-1 热重载下配置可变——返回 clone 而非引用）。
     pub fn config(&self) -> McpConfig {
         self.lock_cfg().clone()
     }
@@ -108,35 +91,22 @@ impl McpManager {
         *self.lock_cfg() = cfg;
     }
 
-    /// `shutting_down` 闸状态。
     pub fn shutting_down(&self) -> bool {
         self.gate.load(Ordering::Relaxed)
     }
 
-    /// 已纳管的连接（只读查看，不触发连接；测试/指标/投影批次用）。
     pub fn connection(&self, server: &str) -> Option<Arc<ServerConnection>> {
         self.lock_conns().get(server).cloned()
     }
 
-    /// 全部已纳管连接快照（投影批次遍历用；不触发连接）。
     pub fn connections(&self) -> Vec<Arc<ServerConnection>> {
         self.lock_conns().values().cloned().collect()
     }
 
-    /// P2-1：热重载——新 `[mcp]` 配置并入运行时（免重启 daemon）。
-    ///
-    /// diff 语义（保连优先）：
-    /// - **kept**：server 配置未变 → 连接原样保留（idle 回收/调用中状态不丢）；
-    /// - **updated**：配置变了 → 旧连接关闭、以新配置重新纳管（下次调用重连）；
-    /// - **removed**：从配置删除 → 关闭并移除；
-    /// - 总闸有效值（`effective_enabled`）变化：`false` → 全部关闭（配置面保留，重开即恢复）；
-    /// - `idle_shutdown_secs` 变化仅更新 manager 层（已有连接的 idle 参数待
-    ///   下次自然重连后生效——文档化决策，避免全量重建）。
     pub async fn apply_config(self: &Arc<Self>, new_cfg: McpConfig) -> ApplyReport {
         let mut report = ApplyReport::default();
         let old_servers = self.snapshot_cfg().servers;
 
-        // 1) diff：删除/变更 → 关闭移出；未变 → kept。
         let mut removed_names = Vec::new();
         for (name, old_server_cfg) in &old_servers {
             match new_cfg.servers.get(name) {
@@ -159,14 +129,12 @@ impl McpManager {
         }
         report.removed = removed_names;
 
-        // 2) 新增（不在旧配置的名单）——lazy 语义：不主动连，下次调用/prime 连。
         for name in new_cfg.servers.keys() {
             if !old_servers.contains_key(name) {
                 report.added.push(name.clone());
             }
         }
 
-        // 3) 总闸：enabled=false → 全停（配置面保留；重开闸即恢复 lazy 连接）。
         if !new_cfg.effective_enabled() {
             let conns: Vec<Arc<ServerConnection>> = {
                 let mut map = self.lock_conns();
@@ -182,11 +150,6 @@ impl McpManager {
         report
     }
 
-    /// 取连接并确保已连接（lazy connect 入口；幂等）。
-    ///
-    /// 拒绝路径（设计 §5.1）：`enabled=false` → `mcp_disabled`；闸已落下 →
-    /// `mcp_shutdown`；未知 server → `mcp_not_found`（附可用名单）；连接
-    /// 失败/超时/冷却 → 对应错误码。
     pub async fn get_or_connect(&self, server: &str) -> Result<Arc<ServerConnection>, McpError> {
         let cfg_snapshot = self.snapshot_cfg();
         if !cfg_snapshot.effective_enabled() {
@@ -230,13 +193,6 @@ impl McpManager {
         Ok(conn)
     }
 
-    /// 预热全部已声明 server（投影可见性闭环）：逐个 `get_or_connect`（幂等）。
-    ///
-    /// 没有预热时存在先有鸡还是先有蛋：连接唯一触发点是工具执行（dispatch），
-    /// 而工具要被调用必须先投影进工具表，投影只在连接后的批次里——全新
-    /// daemon 上模型永远看不到 MCP 工具。逐 server 失败只告警不短路（部分
-    /// 可用优于全部不可用）；成功连接即缓存 tools/list 并 bump 投影代数，
-    /// 下个回合边界会话 loop 按代数游标拉到批次（[`crate::bridge::projection_batch`]）。
     pub async fn prime_all(&self) {
         if !self.snapshot_cfg().effective_enabled() {
             return;
@@ -248,12 +204,6 @@ impl McpManager {
         }
     }
 
-    /// 全部已声明 server 的状态行（PR-M2-1 聚合工具 `list_servers` 数据源；
-    /// 不触发连接——未连接的 server 显示 disconnected）。
-    ///
-    /// 状态映射 [`ConnStatus`]：Connected 显示 `connected`；Cooling 显示剩余
-    /// 冷却秒数；未纳管（从未连接过）的 server 也列出（disconnected，0 工具）。
-    /// 闸已落下 → 每行标注 shutting_down。
     pub fn server_status_lines(&self) -> Vec<String> {
         let shutting = self.gate.load(Ordering::Relaxed);
         self.snapshot_cfg()
@@ -285,10 +235,6 @@ impl McpManager {
             .collect()
     }
 
-    /// 关闭全部连接并落下 `shutting_down` 闸（设计 §5.1 退出清理）。
-    ///
-    /// 闸落下后 lazy connect / 重连 / idle 重启全部被拒；已建立连接优雅关闭
-    /// （service cancel → transport close → 子进程组杀兜底）。
     pub async fn shutdown_all(&self) {
         self.gate.store(true, Ordering::Relaxed);
         let conns: Vec<Arc<ServerConnection>> = {
@@ -328,12 +274,7 @@ impl Drop for McpManager {
         if pending.is_empty() {
             return;
         }
-        // 兜底网络：有 runtime 则派生关闭任务（连接 Arc 已被移出，独立存活）；
-        // 无 runtime（daemon 退出末端）只能依赖"集成方在 runtime 结束前显式
-        // shutdown_all"的约定——rmcp 的 kill 任务需要 runtime（adapter.rs 注）。
-        //
-        // 判据与句柄同源：无 ambient runtime（daemon 退出末端）就不派生，
-        // 由「集成方在 runtime 结束前显式 shutdown_all」的约定兜住。
+
         let pending_len = pending.len();
         let spawned = tokio::runtime::Handle::try_current().ok().map(|handle| {
             handle.spawn(async move {

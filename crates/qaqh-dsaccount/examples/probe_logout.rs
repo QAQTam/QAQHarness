@@ -1,18 +1,3 @@
-//! 一次性探针：把「登出」请求的**形状**在真平台上试一遍。
-//!
-//! 为什么要它：平台对我们发出的登出请求回了
-//! `400` + `Authorization Failed (invalid token)`，而**同一个凭据**同时打得通
-//! `users/current` 与余额接口——所以要么是请求形状，要么是这个端点对凭据的要求
-//! 与其它端点不同。矩阵一次跑完，省得来回猜。
-//!
-//! ```text
-//! cargo run -p qaqh-dsaccount --example probe_logout
-//! ```
-//!
-//! 三条纪律：
-//! - **只读**本地凭据（解密取 token，不改写、不删除、不重新登录）；
-//! - 不打印 token（只打掩码）；
-//! - 任何一种形状成功都会**真的撤销授权**，所以顺序按"最可能正确"排、成功即停。
 
 use std::time::Duration;
 
@@ -20,7 +5,6 @@ use qaqh_dsaccount::client::DsClientConfig;
 use qaqh_dsaccount::http::{Http, HttpResponse};
 use qaqh_dsaccount::protocol;
 
-/// 一种请求形状（名字 + 带哪些头 + 怎么发）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     BarePost,
@@ -109,7 +93,7 @@ fn main() {
                 );
                 if (200..300).contains(&status) && winner.is_none() {
                     winner = Some(shape.label());
-                    break; // 撤销已经发生，再试别的没有意义。
+                    break;
                 }
             }
             Err(error) => println!("{:<70} → 传输失败: {}", shape.label(), error.message()),
@@ -132,7 +116,6 @@ fn pairs<'a>(headers: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a st
         .collect()
 }
 
-/// 只露出长度与首 4 字符：足够确认"就是那把"，不足以泄密。
 fn mask(token: &str) -> String {
     let head: String = token.chars().take(4).collect();
     format!("{head}…（{} 字符）", token.chars().count())

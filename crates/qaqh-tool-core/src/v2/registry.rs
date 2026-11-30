@@ -1,11 +1,3 @@
-//! 首回合冻结 Native 工具面 + 严格 Fail-Closed 策略格（ADR-0049 §决策五·8）。
-//!
-//! - [`NativeToolRegistry`]：权威 Native 注册表（不可变 `Arc<RegistrySnapshot>`）；
-//! - [`EffectiveToolPolicy::freeze`]：一次执行产出不可变
-//!   [`FrozenToolSurface`]（带 `frozen_surface_hash` 与 `policy_hash`），
-//!   后续不可原地修改；
-//! - **严格 Fail-Closed**：自定义白名单中出现未匹配/旧工具名绝不回退全放行，
-//!   严格不放行并产出结构化 [`PolicyDiagnostic`]；全未匹配返回空工具集。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -15,61 +7,54 @@ use sha2::Digest;
 use super::spec::{ErasedAsyncTool, ToolSpec};
 use super::failure::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
 
-/// 诊断级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
     Warning,
     Error,
 }
 
-/// 结构化策略诊断（Fail-Closed 的唯一补偿通道：报得出、查得到）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyDiagnostic {
     pub severity: DiagnosticSeverity,
-    /// 稳定机器码（`unknown_tool_in_allowlist` 等）。
+
     pub code: String,
     pub message: String,
-    /// 相关工具名（全局面诊断为 `None`）。
+
     pub tool: Option<String>,
 }
 
-/// 不可变注册快照：名称 → 擦除工具。
 pub struct RegistrySnapshot {
     tools: BTreeMap<String, Arc<ErasedAsyncTool>>,
-    /// 快照指纹（全部 spec 的规范序列化 sha256）。
+
     fingerprint: [u8; 32],
 }
 
 impl RegistrySnapshot {
-    /// 按名查找。
+
     pub fn get(&self, name: &str) -> Option<Arc<ErasedAsyncTool>> {
         self.tools.get(name).cloned()
     }
 
-    /// 全部工具名（声明序无关，字典序稳定）。
     pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
         self.tools.keys().map(String::as_str)
     }
 
-    /// 全部 spec 视图。
     pub fn specs(&self) -> impl Iterator<Item = &ToolSpec> + '_ {
         self.tools.values().map(|tool| tool.spec())
     }
 
-    /// 快照指纹。
     pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
 }
 
-/// 权威 Native 工具注册表（不可变；构建期即校验）。
 #[derive(Clone)]
 pub struct NativeToolRegistry {
     snapshot: Arc<RegistrySnapshot>,
 }
 
 impl NativeToolRegistry {
-    /// 构建并校验：重名即 `Registry / registry_duplicate` Fail-Closed。
+
     pub fn build(tools: Vec<ErasedAsyncTool>) -> Result<Self, ToolFailure> {
         let mut map = BTreeMap::new();
         for tool in tools {
@@ -104,12 +89,10 @@ impl NativeToolRegistry {
         })
     }
 
-    /// 不可变快照。
     pub fn snapshot(&self) -> &Arc<RegistrySnapshot> {
         &self.snapshot
     }
 
-    /// P4-4：模型面 defs 单源投影（spec + Args 生成 schema；取代 v1 `all_defs`）。
     pub fn tool_defs(&self) -> Vec<qaqh_types::ToolDef> {
         self.snapshot
             .tools
@@ -128,7 +111,6 @@ impl NativeToolRegistry {
             .collect()
     }
 
-    /// 按名查权限类别（权限决策单一事实源）。
     pub fn category_of(&self, name: &str) -> Option<crate::permission::ToolCategory> {
         self.snapshot
             .tools
@@ -137,32 +119,24 @@ impl NativeToolRegistry {
     }
 }
 
-/// 会话工具面策略（None = 权威全量；Some = 自定义白名单）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveToolPolicy {
-    /// `None`：放行权威全量；`Some`：仅放行匹配到的白名单项（Fail-Closed）。
+
     pub allowed: Option<Vec<String>>,
 }
 
 impl EffectiveToolPolicy {
-    /// 全量策略。
+
     pub fn allow_all() -> Self {
         Self { allowed: None }
     }
 
-    /// 白名单策略。
     pub fn allow_list(names: Vec<String>) -> Self {
         Self {
             allowed: Some(names),
         }
     }
 
-    /// 冻结求解：产出不可变 [`FrozenToolSurface`]。
-    ///
-    /// 严格 Fail-Closed：
-    /// - 白名单项与权威列表完全未匹配 → 该项被**排除**并产出 `Error` 级诊断；
-    /// - 全部白名单项未匹配 → 返回**空工具集** + 诊断，绝不回退全放行
-    ///   （修复 v1 `set_allowed` 的 Fail-Open 缺陷，ADR-0049 背景 §2）。
     pub fn freeze(&self, registry: &NativeToolRegistry) -> FrozenToolSurface {
         let snapshot = registry.snapshot();
         let mut resolved = BTreeSet::new();
@@ -211,9 +185,6 @@ impl EffectiveToolPolicy {
     }
 }
 
-/// 首回合冻结的不可变工具面。
-///
-/// `freeze()` 一旦执行即不可原地修改（无任何 setter）；后续回合只读消费。
 pub struct FrozenToolSurface {
     snapshot: Arc<RegistrySnapshot>,
     resolved: BTreeSet<String>,
@@ -223,41 +194,33 @@ pub struct FrozenToolSurface {
 }
 
 impl FrozenToolSurface {
-    /// 是否放行（调度与声明面唯一闸）。
+
     pub fn is_allowed(&self, name: &str) -> bool {
         self.resolved.contains(name)
     }
 
-    /// 冻结面工具名（字典序稳定）。
     pub fn tool_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.resolved.iter().map(String::as_str)
     }
 
-    /// 冻结面内工具的 spec 视图。
     pub fn specs(&self) -> impl Iterator<Item = &ToolSpec> + '_ {
         self.snapshot
             .specs()
             .filter(|spec| self.resolved.contains(spec.name.as_str()))
     }
 
-    /// 冻结面指纹（入审计与快照）。
     pub fn frozen_surface_hash(&self) -> [u8; 32] {
         self.frozen_surface_hash
     }
 
-    /// 策略指纹（入审计）。
     pub fn policy_hash(&self) -> [u8; 32] {
         self.policy_hash
     }
 
-    /// Fail-Closed 诊断（空白名单全未匹配等）。
     pub fn diagnostics(&self) -> &[PolicyDiagnostic] {
         &self.diagnostics
     }
 
-    /// 系统提示词 Layer 2 路由表条目：`(name, routing_hint)`。
-    ///
-    /// 仅覆盖冻结面内**真实在场**工具——幽灵工具从结构上不可能出现。
     pub fn prompt_routing_entries(&self) -> Vec<(&str, &str)> {
         self.specs()
             .filter_map(|spec| {
@@ -268,7 +231,6 @@ impl FrozenToolSurface {
             .collect()
     }
 
-    /// 冻结面大小。
     pub fn len(&self) -> usize {
         self.resolved.len()
     }
@@ -279,7 +241,7 @@ impl FrozenToolSurface {
 }
 
 impl ToolSpec {
-    /// 领域名（稳定字符串，入指纹与审计）。
+
     pub fn domain_name(&self) -> &'static str {
         let domain = &self.domain;
         match domain {
@@ -341,7 +303,7 @@ mod tests {
         let registry = sample_registry(&["alpha", "beta"]);
         let surface = EffectiveToolPolicy::allow_list(vec![
             "alpha".to_string(),
-            "todo".to_string(), // v4.8 已退役的旧名
+            "todo".to_string(),
         ])
         .freeze(&registry);
         assert!(surface.is_allowed("alpha"));
@@ -366,7 +328,7 @@ mod tests {
             "all-unknown allowlist must produce an empty surface"
         );
         assert_eq!(surface.diagnostics().len(), 2);
-        // Fail-Open 反证：绝不因全未匹配而回退全放行。
+
         assert!(!surface.is_allowed("alpha"));
         assert!(!surface.is_allowed("beta"));
     }

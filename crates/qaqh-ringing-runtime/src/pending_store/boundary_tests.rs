@@ -1,8 +1,3 @@
-//! Public-store fault boundaries; these do not prove HTTP dispatch exactly-once.
-//!
-//! v4.4 P1-3：receipt 权威进 `command_receipts` 后，旧的
-//! `open_persistent_at(path)` 文件夹具整体换成「独立 Db 句柄 = 重启」与
-//! `receipts::upsert` 播种（过期年龄用同一套原语词表构造，不手改私有字段）。
 
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -15,7 +10,6 @@ const COMMAND: &str = "92455601-b53a-4f25-8df5-94124676055b";
 const OWNER: &str = "lease-original";
 const FINGERPRINT: &str = "payload-and-guards-hash";
 
-/// 独立 Db 句柄 = 一次「重启」：同一文件、新执行器、新内存态。
 fn store_on(db: &Arc<Db>) -> PendingCommandStore {
     PendingCommandStore::new(Arc::clone(db))
 }
@@ -43,7 +37,6 @@ fn assert_unknown(store: &PendingCommandStore, command_id: &str, owner: &str) {
     );
 }
 
-/// 合成一条指定年龄的行（不经 wall-clock sleep）。
 fn seed_row(db: &Arc<Db>, command_id: &str, accepted_at_ms: i64, state: &str) {
     let row = receipts::ReceiptRow {
         command_id: command_id.to_string(),
@@ -190,8 +183,7 @@ fn lost_ack_status_and_replay_preserve_each_known_outcome() {
         assert_eq!(status.result, result);
         let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
         assert_eq!(replay.payload_fingerprint, status.payload_fingerprint);
-        // 回执重放与 status 轮询必须同源（v4.12 P6-2：不再经跨代转发类型，
-        // 直接逐字段对账，断言强度不降）。
+
         assert_eq!(replay.state, status.state);
         assert_eq!(replay.terminal_event_id, status.terminal_event_id);
         assert_eq!(replay.error_code, status.error_code);
@@ -215,9 +207,7 @@ fn receipts_reconcile_across_reopen_for_same_identity_but_not_other_identities()
         Some("event".into()),
         None,
     );
-    // §3/§5：owner 是稳定身份键，同一设备的连接（含重开后的新 cs）并存且
-    // 都能对账；不同设备的身份冒用同一 command_id 仍被指纹守卫拒绝。
-    // 「重启」后的 store 仍对同身份重复提交返回原回执（非错误）。
+
     let mut reloaded = store_on(&db);
     assert_eq!(
         reloaded
@@ -232,7 +222,7 @@ fn receipts_reconcile_across_reopen_for_same_identity_but_not_other_identities()
             .is_err()
     );
     assert_unknown(&store, COMMAND, "device-2");
-    // Storage retention does not grant a foreign identity authorization.
+
     assert!(store.v2_status_for_session(COMMAND, OWNER).is_some());
 }
 
@@ -255,7 +245,7 @@ fn capacity_eviction_means_unknown_and_allows_a_new_reservation() {
     }
     assert_unknown(&store, COMMAND, OWNER);
     assert!(!store.is_known(COMMAND));
-    // This is why the SDK must not automatically retry an unknown side effect.
+
     assert!(reserve(&mut store));
     assert_eq!(
         store.v2_status_for_session(COMMAND, OWNER).unwrap().state,
@@ -276,7 +266,7 @@ fn ttl_and_future_timestamp_are_unknown_not_terminal_failure() {
             reserve(&mut store),
             "absent receipt does not protect a retry"
         );
-        // 清场，下一轮时间戳重新播种。
+
         store.rollback(COMMAND);
     }
 }
@@ -292,7 +282,7 @@ fn updates_retain_original_age_instead_of_extending_ttl() {
         CommandReceiptState::Running
     );
     assert!(!reserve(&mut store));
-    store.mark_running(COMMAND); // Flush through the same persistence path.
+    store.mark_running(COMMAND);
     let written = store
         .db
         .read_blocking(|conn| {
@@ -372,13 +362,13 @@ fn persisted_rollback_survives_restart() {
 
 #[test]
 fn corrupt_row_vocabulary_is_unknown_not_fabricated() {
-    // 旧形态用坏 JSON 文件测 Decode；DB 形态的对应物是坏 state 词表行。
+
     let (_dir, db, _store0) = new_store();
     seed_row(&db, "cmd-corrupt", super::unix_millis() as i64, "quantum");
     let store = store_on(&db);
-    // 查询面：坏词表 = unknown（不伪装回执）。
+
     assert_unknown(&store, "cmd-corrupt", OWNER);
-    // 闸门面：坏词表行不得给出「重复」放行——重放必须走 Mismatch。
+
     let mut gate = store_on(&db);
     assert!(
         gate.record_fingerprint_for_session("cmd-corrupt", FINGERPRINT, OWNER)
@@ -389,18 +379,13 @@ fn corrupt_row_vocabulary_is_unknown_not_fabricated() {
 
 #[test]
 fn reservation_is_durable_immediately_after_commit() {
-    // 旧 `best_effort_persistence_does_not_promise_durable_ack` 的 DB 等价物
-    // 反转为正证：reserve 返回 true 即已 COMMIT（WAL + synchronous=FULL），
-    // 另一个 store 句柄（模拟重启）立刻能看到。文件时代「内存有、盘上没有」
-    // 的窗口在这里不存在——持久性承诺升级，用例方向随之翻正。
+
     let (_dir, db, _store0) = new_store();
     let mut store = store_on(&db);
     assert!(reserve(&mut store));
     let witness = store_on(&db);
     assert!(witness.v2_status_for_session(COMMAND, OWNER).is_some());
 }
-
-// ── B05:同步命令结果的保存与重放 ─────────────────────────────────────────
 
 use crate::SyncCommandResult;
 
@@ -419,7 +404,6 @@ fn lost_sync_ack_restores_original_result_via_replay_and_status() {
     let sample = sync_sample();
     store.mark_terminal_sync(COMMAND, sample.clone());
 
-    // 同 ID 同指纹重放:不新建执行,existing 携带原 result/operation/revision。
     assert!(!reserve(&mut store), "replay must not re-execute");
     let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
     assert_eq!(replay.state, CommandReceiptState::Succeeded);
@@ -433,7 +417,6 @@ fn lost_sync_ack_restores_original_result_via_replay_and_status() {
         "窗口内未落终态载荷的命令不得伪造 result"
     );
 
-    // status 轮询同样恢复原结果。
     let status = store.v2_status_for_session(COMMAND, OWNER).unwrap();
     assert_eq!(status.sync_result.as_ref(), Some(&sample));
 }

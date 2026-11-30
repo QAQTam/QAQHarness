@@ -1,12 +1,3 @@
-//! Session-scoped tool execution and lifecycle reporting.
-//!
-//! The port owns exactly
-//! one execution: it never re-runs a tool to "retry" a lost result, and it
-//! never reports a cancelled or dropped future as a stopped side effect.
-//!
-//! The executor behind [`WorkspaceToolPort`] is responsible for honouring the cancel
-//! flag, re-evaluating permissions and approval grants before dispatch, and telling the truth
-//! about whether anything started.
 
 use qaqh_process_tools::exec_session::ExecSessionManager;
 use qaqh_ringing_v3::PermissionRequestView;
@@ -22,59 +13,45 @@ use crate::tool_exec_host::{OwnerExecPublisher, SessionExecHost};
 use crate::tool_settlement::failed_settlement;
 use crate::tool_surface::FrozenSurfaceState;
 
-/// Everything the authorized effect pinned before dispatch.
 #[derive(Debug, Clone)]
 pub struct ToolRequest {
     pub execution_id: String,
     pub call_id: String,
     pub turn_id: String,
     pub tool_name: String,
-    /// 只读工具被取消时无需不确定性上报(直接 Cancelled)。
+
     pub read_only: bool,
-    /// Effective arguments (JSON bytes).
+
     pub args: Vec<u8>,
 }
 
-/// 工具执行产出:模型文本 + 工具图。
-///
-/// 图以原始 `ToolImage`(base64 字节)返回,由 session loop 外置落盘
-/// (内容寻址)后以 `ImageRef` 进模型上下文——port 边界不再丢弃工具产出。
 #[derive(Debug, Clone)]
 pub struct ToolExecOutput {
-    /// 模型可见文本(与旧 `content` 字段同源)。
+
     pub text: String,
-    /// 工具产出的图片;失败路径恒为空。
+
     pub images: Vec<qaqh_types::ToolImage>,
 }
 
-/// The executor's own account of how far it got. Any error that could have
-/// applied a side effect must be reported as `AfterStart`.
 #[derive(Debug, Clone)]
 pub enum ToolFailure {
-    /// Refused before anything observable happened.
+
     NotStarted(String),
-    /// Refused by permission policy, mode, or revoked approval before dispatch.
+
     Denied(String),
-    /// Executed and returned a deterministic tool-level failure (e.g. file not
-    /// found, stale hash) with structured output.
+
     TerminalError(String),
-    /// Started, and may have applied effects; the result is inconclusive.
+
     AfterStart(String),
 }
 
-/// Policy snapshot re-evaluated immediately before dispatching a tool handler.
-///
-/// The OS sandbox spec is part of the snapshot, not re-derived at dispatch:
-/// the port must execute exactly the policy the session was assembled with,
-/// including an explicitly disabled sandbox. Recomputing it at dispatch is how
-/// the config switch silently lost its consumer (report 2026-10-31 §11.2 F10).
 #[derive(Clone, Debug)]
 pub struct ToolPolicySnapshot {
     pub workspace_root: PathBuf,
     pub permission_level: qaqh_workspace::PermissionLevel,
     pub sandbox: qaqh_workspace::tool_api::SandboxMode,
     pub trusted_dirs: HashSet<PathBuf>,
-    /// Canonical sandbox policy for this session's tool calls.
+
     pub sandbox_spec: qaqh_workspace::tool_api::SandboxSpec,
 }
 
@@ -95,8 +72,6 @@ impl ToolPolicySnapshot {
         }
     }
 
-    /// Extend the trusted-directory set. Only an enabled sandbox gains writable
-    /// roots; a disabled spec must never be re-enabled by granting access.
     pub fn trust_dir(&mut self, dir: PathBuf) {
         self.sandbox_spec = self
             .sandbox_spec
@@ -106,13 +81,6 @@ impl ToolPolicySnapshot {
     }
 }
 
-// 小写 hex sha256 直接复用 `qaqh_types::sha256_hex`（v4.5 P2-2a：本 crate 的
-// 重复实现——逐字节 `format!("{byte:02x}")` 循环——物理删除，plan §三.4-2）。
-
-/// Single-use user approval bound to one exact `(call_id, execution_id, args_hash, workspace)`.
-///
-/// An approval can never be reused for another execution generation, another
-/// call, modified arguments, or a changed workspace root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolApprovalGrant {
     pub interaction_id: String,
@@ -122,12 +90,6 @@ pub struct ToolApprovalGrant {
     pub workspace_root: PathBuf,
 }
 
-/// Session-scoped default approvals ("本对话默认允许", ADR-0040).
-///
-/// Remembers user-granted category/escalation approvals for the lifetime of the
-/// current conversation in memory without mutating persistent global config.
-/// Daemon self-administration files and `.qaqh/skills` instruction roots are
-/// never covered by session default approvals.
 #[derive(Clone, Debug, Default)]
 pub struct SessionApprovalStore {
     pub allow_exec: bool,
@@ -144,17 +106,15 @@ pub struct WorkspaceToolPort {
     pub(crate) session_approvals: Mutex<SessionApprovalStore>,
     pub(crate) lifecycle: ToolLifecycle,
     pub(crate) exec_sessions: Arc<ExecSessionManager>,
-    /// ADR-0035 模型消费面泄洪闸（会话级账本，exec 会话终结即释放）。
+
     pub(crate) spill: Arc<crate::spill_gate::ExecSpillGate>,
-    /// v4.9：权威 Native 注册表（装配期注入一次）。
+
     pub(crate) registry: std::sync::OnceLock<Arc<qaqh_tool_core::v2::NativeToolRegistry>>,
-    /// v4.9：首回合冻结面（首次消费即冻结，此后只读）。
+
     pub(crate) frozen: std::sync::OnceLock<Arc<FrozenSurfaceState>>,
-    /// v4.9：最近一次勾选修改被冻结面拒绝的原因。
+
     pub(crate) surface_refusal: Mutex<Option<String>>,
-    /// v4.10 P5-3：显式信任目录库（持久 scope 批准的落盘点）。装配期注入一次
-    /// （`set_trusted_store`）；`None` = 裸装配（无宿主）——持久信任写入降级
-    /// 为 no-op（会话内 trust 保留）。
+
     pub(crate) trusted_store:
         std::sync::OnceLock<Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>>,
 }
@@ -183,14 +143,10 @@ impl WorkspaceToolPort {
         }
     }
 
-    /// v4.10 P5-3：装配期注入显式信任目录库（QaqhService 持有实例）。
-    /// 只许注入一次；重复注入以首次为准（幂等装配语义）。
     pub fn set_trusted_store(&self, store: Option<std::sync::Arc<qaqh_workspace::TrustedFolderStore>>) {
         let _ = self.trusted_store.set(store);
     }
 
-    /// Update the active policy snapshot. Any subsequent dispatch re-evaluates
-    /// permissions against this updated snapshot before invoking the handler.
     pub fn update_policy(&self, policy: ToolPolicySnapshot) {
         *self
             .policy
@@ -198,12 +154,6 @@ impl WorkspaceToolPort {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy;
     }
 
-    /// ADR-0041：绑定会话的 workspace 热切换（回合边界解析）。
-    ///
-    /// 根相同 = 无操作。根变化时整体重建快照的 workspace 侧：workspace_root
-    /// 替换 + 沙箱 spec 按同一权限档位重派生（writable_roots 必须跟随新根，
-    /// 否则 exec 沙箱仍锚定旧根），trusted_dirs 保持现状重挂。只在回合边界
-    /// 调用（`SessionLoop::effective_workspace`），不引入 dispatch 级重派生。
     pub fn swap_workspace_root(&self, root: std::path::PathBuf) {
         let mut policy = self
             .policy
@@ -226,7 +176,6 @@ impl WorkspaceToolPort {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy;
     }
 
-    /// Project the live per-session tool registry into the V3 catalog.
     pub fn tool_catalog(
         &self,
         mode: qaqh_core_vocab::ToolMode,
@@ -239,7 +188,6 @@ impl WorkspaceToolPort {
         qaqh_workspace::project_tool_catalog(&manager, mode, capabilities)
     }
 
-    /// Workspace root the current policy dispatches against.
     pub fn workspace_root(&self) -> PathBuf {
         self.policy
             .read()
@@ -248,7 +196,6 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    /// 会话沙箱角色（目录重建时决定控制面工具是否在场）。
     pub fn sandbox_mode(&self) -> qaqh_workspace::tool_api::SandboxMode {
         self.policy
             .read()
@@ -257,7 +204,6 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    /// 当前沙箱策略只读视图（workspace 热切换后 writable_roots 的断言入口）。
     pub fn sandbox_spec(&self) -> qaqh_workspace::tool_api::SandboxSpec {
         self.policy
             .read()
@@ -266,10 +212,6 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    /// Extend the trusted-directory set ("trust this folder" decisions).
-    ///
-    /// The writable roots move with it, but only while the sandbox is enabled;
-    /// see [`ToolPolicySnapshot::trust_dir`].
     pub fn trust_dir(&self, dir: PathBuf) {
         self.policy
             .write()
@@ -277,7 +219,6 @@ impl WorkspaceToolPort {
             .trust_dir(dir);
     }
 
-    /// Install a single-use approval grant for one specific `execution_id`.
     pub fn grant_approval(&self, grant: ToolApprovalGrant) {
         self.approvals
             .lock()
@@ -285,8 +226,6 @@ impl WorkspaceToolPort {
             .insert(grant.execution_id.clone(), grant);
     }
 
-    /// Record a session-scoped default approval ("本对话默认允许") for the
-    /// category / escalation tier of `details` and `args`.
     pub fn grant_session_approval(
         &self,
         details: &PermissionRequestView,
@@ -349,8 +288,6 @@ impl WorkspaceToolPort {
     }
 }
 
-/// Pre-dispatch admission verdict. `execute` re-evaluates it; this only lets
-/// the caller raise the interaction before committing a tool intent result.
 #[derive(Debug, Clone)]
 pub enum ToolAdmission {
     Authorized,
@@ -358,7 +295,6 @@ pub enum ToolAdmission {
     Denied(String),
 }
 
-/// Everything derived from one request before admission.
 pub(crate) struct PreparedCall {
     pub(crate) context: qaqh_workspace::tool_api::ToolCallContext,
     pub(crate) invocation: qaqh_workspace::ToolInvocation,
@@ -367,9 +303,7 @@ pub(crate) struct PreparedCall {
 }
 
 impl WorkspaceToolPort {
-    /// hook ask(ADR-0038):策略放行但 hook 要求人工批准时的权限详情。
-    /// category/risk 取工具描述符真值;None = 工具不在册(控制面工具不进
-    /// hook ask)。
+
     pub fn hook_ask_details(
         &self,
         tool_name: &str,
@@ -440,9 +374,7 @@ impl WorkspaceToolPort {
             workspace_root: policy.workspace_root.clone(),
             permission_level: policy.permission_level,
             sandbox: policy.sandbox,
-            // The snapshot already carries the resolved spec (config switch
-            // included). Rebuild it here and the OS sandbox silently ignores
-            // sandbox.enabled=false.
+
             sandbox_spec: policy.sandbox_spec.clone(),
             exec_default_shell: None,
             exec_max_output_chars: None,
@@ -468,7 +400,6 @@ impl WorkspaceToolPort {
         })
     }
 
-    /// Evaluate permission policy without executing anything.
     pub fn precheck(&self, request: &ToolRequest) -> ToolAdmission {
         let prepared = match self.prepare(request) {
             Ok(prepared) => prepared,
@@ -512,14 +443,13 @@ impl WorkspaceToolPort {
         }
     }
 
-    /// Content hash of the exact bytes a grant is bound to.
     pub fn args_hash(args: &[u8]) -> String {
         qaqh_types::sha256_hex(args)
     }
 }
 
 impl WorkspaceToolPort {
-    /// 调度前的拒绝:没有 Started 行,终态直落 owner。
+
     pub(crate) fn settle_failure(
         &self,
         request: &ToolRequest,
@@ -531,7 +461,7 @@ impl WorkspaceToolPort {
                 failed_settlement("permission_denied", reason, None, None)
             }
             ToolFailure::NotStarted(reason) => failed_settlement("not_started", reason, None, None),
-            // 其余变体只产生于 started 之后,走 finished。
+
             _ => return,
         };
         self.lifecycle.settled(
@@ -552,7 +482,6 @@ mod swap_workspace_root_tests {
 
     use super::{ToolPolicySnapshot, WorkspaceToolPort};
 
-    /// 构造带 lifecycle 的最小 port（owner 泵挂独立 temp db，TempDir 由测试持有）。
     fn port(dir: &tempfile::TempDir, root: &Path) -> WorkspaceToolPort {
         let owners = Arc::new(
             qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
@@ -570,8 +499,6 @@ mod swap_workspace_root_tests {
         )
     }
 
-    /// ADR-0041：workspace 热切换必须连沙箱 spec 一起重派生——writable_roots
-    /// 跟随新根，否则 exec 沙箱仍锚定旧根（切换等于没切）。
     #[tokio::test]
     async fn swap_replaces_root_and_rederives_sandbox_spec() {
         let dir = tempfile::tempdir().unwrap();
@@ -593,12 +520,10 @@ mod swap_workspace_root_tests {
             "old root must not linger"
         );
 
-        // 同根 = 无操作（幂等）。
         port.swap_workspace_root(new_root.clone());
         assert_eq!(port.workspace_root(), new_root);
     }
 
-    /// trusted_dirs 是用户明确的信任决定：workspace 切换不得把它抖掉。
     #[tokio::test]
     async fn swap_keeps_trusted_dirs_writable() {
         let dir = tempfile::tempdir().unwrap();
@@ -618,17 +543,12 @@ mod swap_workspace_root_tests {
     }
 }
 
-
-/// tool-core `V3ToolView` → ringing-v3 [`ToolArtifactView`](P5-0 冻结 1:1;
-/// 逐变体直填,不跨 crate 借类型;`ContentRef2` → vocab `ContentRef` 同构直换)。
 #[cfg(test)]
 mod frozen_surface_tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
 
-    /// 首回合冻结反证（ADR-0049 §决策五）：发首条消息（tool_surface 首次消费）
-    /// 冻结后，修改勾选的 RPC 整体被拒——目录保持冻结时刻，拒绝原因可观测。
     #[tokio::test]
     async fn allowlist_change_is_rejected_after_first_turn_freeze() {
         let dir = tempfile::tempdir().unwrap();
@@ -654,13 +574,11 @@ mod frozen_surface_tests {
         .registry;
         port.install_native_registry(registry);
 
-        // 首条消息：冻结面首次消费。
         let surface = port.tool_surface().expect("registry installed → freezes");
         let frozen_size = surface.len();
         assert!(frozen_size >= 20, "base v2 surface present, got {frozen_size}");
         assert!(surface.is_allowed("read"));
 
-        // 首回合后改勾选：Fail-Closed 拒绝。
         let defs = port.update_tool_allowlists(
             vec!["read".to_string()],
             Some(vec!["read".to_string()]),
@@ -674,7 +592,7 @@ mod frozen_surface_tests {
             .surface_refusal()
             .expect("refusal reason must be observable");
         assert!(reason.contains("frozen at first turn"), "{reason}");
-        // 冻结面本身不可变：勾选变更不改变 allowed 集。
+
         let surface_after = port.tool_surface().expect("frozen");
         assert_eq!(surface_after.len(), frozen_size);
         assert!(
@@ -690,10 +608,6 @@ mod settlement_failure_tests {
 
     use super::*;
 
-    /// 红→绿反证（P5-4 审计阻断项 #2）：`WorkspaceToolPort::execute` 必须把
-    /// `ToolExecResult.failure`（`project_v3_failure` 脱敏失败卡）原样透传到
-    /// `ToolSettlement.failure`，不得由 `exec_error_terminal` 退化成
-    /// `ErrorStage::Execution + IoFault` 抹平真实 `stage` / `retryable` / `recovery_hint`。
     #[tokio::test]
     async fn execute_preserves_v2_failure_card_from_tool_execute() {
         let dir = tempfile::tempdir().unwrap();
@@ -748,7 +662,7 @@ mod settlement_failure_tests {
             turn_id: "turn-fail-card".to_string(),
             tool_name: "read".to_string(),
             read_only: true,
-            // 故意传非法参数类型，触发 v2 参数校验（ArgsDecode）失败卡。
+
             args: br#"{"path":"foo.txt","start_line":"not_an_integer"}"#.to_vec(),
         };
         let err = port

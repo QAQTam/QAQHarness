@@ -1,9 +1,3 @@
-//! 私有桌面(codex desktop.rs 同款)。
-//!
-//! 受限子进程连接桌面也要过 DACL 写检查,默认桌面的 ACL 没有 capability SID
-//! → CreateProcessAsUserW 直接 ERROR_ACCESS_DENIED(0x80070005)。
-//! 解法:每次运行建一个 DACL 只授 capability SID 的私有桌面,
-//! 子进程的窗口/控制台全部落在里面(顺带获得窗口消息隔离)。
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE};
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
@@ -33,12 +27,10 @@ impl Drop for Desktop {
     }
 }
 
-/// SDDL_REVISION_1
 const SDDL_REVISION_1: u32 = 1;
 
-/// 创建 DACL 仅授 `cap_sid_text`(如 "S-1-5-21-...")GENERIC_ALL 的私有桌面。
 pub fn create_private_desktop(cap_sid_text: &str) -> Result<Desktop> {
-    // 名字唯一性:同进程并行创建不能撞名(撞名时 CreateDesktopW 报 ACCESS_DENIED)
+
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let sddl = format!("D:(A;;GA;;;{cap_sid_text})");
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain([0]).collect();

@@ -51,7 +51,7 @@ fn main() {
     sources.sort_by(|left, right| left.0.cmp(&right.0));
 
     let mut hasher = Sha256::new();
-    // REV 一起进哈希：同一份形状配不同 REV 必须是不同指纹。
+
     hasher.update(rev.to_le_bytes());
     for (name, text) in &sources {
         hasher.update(name.as_bytes());
@@ -96,7 +96,7 @@ fn collect_sources(prefix: &str, root: &Path, collected: &mut Vec<(String, Strin
                 stack.push(path);
                 continue;
             }
-            // 测试文件不进指纹：改一条断言不该等于改协议形状。
+
             let is_test_file = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -126,7 +126,6 @@ fn normalize(source: &str) -> Vec<u8> {
     while index < bytes.len() {
         let byte = bytes[index];
 
-        // 行注释
         if byte == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
             while index < bytes.len() && bytes[index] != b'\n' {
                 index += 1;
@@ -134,7 +133,6 @@ fn normalize(source: &str) -> Vec<u8> {
             continue;
         }
 
-        // 嵌套块注释 /* ... /* ... */ ... */
         if byte == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
             index += 2;
             let mut depth = 1usize;
@@ -152,7 +150,6 @@ fn normalize(source: &str) -> Vec<u8> {
             continue;
         }
 
-        // 原始字符串 r"..." / r#"..."# / br"..." / br#"..."#
         if let Some((prefix_len, hashes)) = match_raw_string_start(bytes, index) {
             flush_space(&mut out, &mut pending_space);
             out.extend_from_slice(&bytes[index..index + prefix_len]);
@@ -172,7 +169,6 @@ fn normalize(source: &str) -> Vec<u8> {
             continue;
         }
 
-        // 普通字符串（含 b"..." 时 `b` 当普通标识符字节先吐出，紧接着命中此分支）
         if byte == b'"' {
             flush_space(&mut out, &mut pending_space);
             out.push(b'"');
@@ -193,7 +189,6 @@ fn normalize(source: &str) -> Vec<u8> {
             continue;
         }
 
-        // 字符字面量（如 '"' / '\'' / '\x7f' / '\u{...}'）——不把生命期 `'a` 误判成字面量
         if byte == b'\'' && let Some(lit_len) = match_char_literal_len(bytes, index) {
             flush_space(&mut out, &mut pending_space);
             out.extend_from_slice(&bytes[index..index + lit_len]);
@@ -222,7 +217,7 @@ fn flush_space(out: &mut Vec<u8>, pending_space: &mut bool) {
 }
 
 fn match_raw_string_start(bytes: &[u8], index: usize) -> Option<(usize, usize)> {
-    // 若前面紧挨着标识符字节（如 `str"..."`），那不是 `r"..."`
+
     if index > 0 && is_ident_continue(bytes[index - 1]) {
         return None;
     }

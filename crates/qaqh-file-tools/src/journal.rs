@@ -1,12 +1,3 @@
-//! Session Modification Journal (SMJ).
-//!
-//! Append-only event log for workspace file mutations. The journal lives in
-//! the user data directory (not inside a repository), so it can survive a
-//! deleted working tree. It records every successful `write`, `edit`,
-//! `apply_patch`, `delete`, `copy_range`, and `web_fetch` operation with enough
-//! content-addressed data to replay a file back to a requested sequence point.
-//!
-//! Design: `docs/spec-file-mutation-delta-v2.md`
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -16,11 +7,6 @@ use std::sync::Mutex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-
-
-/// Full-file snapshots are stored as content-addressed blobs up to this size.
-/// Larger files only keep their hashes; replay reports that the full content
-/// is unavailable (the design allows a patch-only mode to be added later).
 pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
 
 /// A single append-only modification step.
@@ -52,23 +38,16 @@ pub struct Step {
     pub git_before: Option<String>,
 }
 
-/// Append serialization and the last assigned sequence for the active journal.
-/// History is loaded once per root, never rescanned for every append.
-///
-/// 显式单写者是**设计而非遗留**(见 ADR-0047,已实施):JOURNAL_IO 全局 seq
-/// 是契约,append-only 文件账本不收编进 qaqh.db。
 struct JournalWriterState {
     root: Option<PathBuf>,
     last_seq: u64,
 }
 
-// 同上:单写者口径见 ADR-0047(已实施)。
 static JOURNAL_IO: Mutex<JournalWriterState> = Mutex::new(JournalWriterState {
     root: None,
     last_seq: 0,
 });
 
-/// Root directory for the SMJ.
 pub fn journal_root() -> PathBuf {
     if let Ok(dir) = std::env::var("QAQH_JOURNAL_DIR")
         && !dir.is_empty()
@@ -78,12 +57,10 @@ pub fn journal_root() -> PathBuf {
     qaqh_types::platform::data_dir().join("journal")
 }
 
-/// `journal/steps.jsonl`
 pub fn steps_path() -> PathBuf {
     journal_root().join("steps.jsonl")
 }
 
-/// `journal/blobs/`
 pub fn blobs_dir() -> PathBuf {
     journal_root().join("blobs")
 }
@@ -96,9 +73,6 @@ fn blob_path(hash: &str) -> PathBuf {
     blobs_dir().join(hash)
 }
 
-/// Return the content hash and, for small files, store a full-file snapshot as
-/// a content-addressed blob. Large content intentionally keeps only the hash;
-/// the design allows a patch-only mode to be added later.
 fn store_blob(content: &str) -> std::io::Result<String> {
     let hash = crate::file_shared::content_hash(content);
     if content.len() > MAX_BLOB_BYTES {
@@ -126,7 +100,6 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Read all steps from disk. Corrupt/partial trailing lines are skipped.
 pub fn load_steps() -> Vec<Step> {
     read_steps(&steps_path()).unwrap_or_default()
 }
@@ -155,8 +128,6 @@ fn last_seq(steps: &[Step]) -> u64 {
     steps.iter().map(|step| step.seq).max().unwrap_or(0)
 }
 
-/// Remove a torn final record before the next append. A valid record without
-/// its final newline is completed so the next JSON value cannot concatenate.
 fn repair_trailing_record(path: &Path) -> std::io::Result<()> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -189,7 +160,6 @@ fn repair_trailing_record(path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Append a step after assigning its sequence number and writing blobs.
 fn append_step(mut step: Step) -> std::io::Result<Step> {
     let root = journal_root();
     let path = root.join("steps.jsonl");
@@ -203,10 +173,6 @@ fn append_step(mut step: Step) -> std::io::Result<Step> {
         state.last_seq = last_seq(&read_steps(&path)?);
         state.root = Some(root.clone());
     }
-
-    // Persist full snapshots before the index line so a crash never leaves an
-    // index entry pointing at a missing blob. Callers use `record_change`,
-    // which stores blobs before appending this index line.
 
     step.seq = state.last_seq.checked_add(1).ok_or_else(|| {
         std::io::Error::new(
@@ -229,18 +195,13 @@ fn append_step(mut step: Step) -> std::io::Result<Step> {
         }
         return Err(write_error);
     }
-    // Advance after the complete line reached the file, even if sync_all then
-    // reports an error; a later append must not duplicate that sequence.
+
     state.last_seq = step.seq;
     file.sync_all()?;
     Ok(step)
 }
 
-/// Record a successful file mutation in the journal.
-///
-/// This is intentionally non-fatal: if the journal cannot be written the tool
-/// result is not blocked. The return value is `None` when journaling failed.
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub fn record_change(
     session: &str,
     tool_use_id: &str,
@@ -299,7 +260,6 @@ pub fn record_change(
     }
 }
 
-/// Query journal steps with optional filters.
 pub fn query(session: Option<&str>, file: Option<&str>, since: Option<u64>) -> Vec<Step> {
     load_steps()
         .into_iter()
@@ -309,9 +269,6 @@ pub fn query(session: Option<&str>, file: Option<&str>, since: Option<u64>) -> V
         .collect()
 }
 
-/// Replay a single file up to an optional sequence point.
-///
-/// Returns `Ok(None)` when the file did not exist at the requested point.
 pub fn replay_file(file: &str, at_seq: Option<u64>) -> Result<Option<String>, String> {
     let mut steps = query(None, Some(file), None);
     steps.sort_by_key(|step| step.seq);
@@ -336,12 +293,10 @@ pub fn replay_file(file: &str, at_seq: Option<u64>) -> Result<Option<String>, St
     Ok(current)
 }
 
-/// Alias for [`replay_file`], matching the `journal replay` naming in the design.
 pub fn replay(file: &str, at_seq: Option<u64>) -> Result<Option<String>, String> {
     replay_file(file, at_seq)
 }
 
-/// Write the replayed content to `out` (or stdout when `out` is `None`).
 pub fn replay_to_path(
     file: &str,
     at_seq: Option<u64>,
@@ -388,10 +343,10 @@ mod tests {
     fn with_temp_journal<T>(f: impl FnOnce() -> T) -> T {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::set_var("QAQH_JOURNAL_DIR", dir.path()) };
         let result = f();
-        // SAFETY: 测试独占进程环境；本用例前后成对设置/恢复，测试二进制内串行执行。
+
         unsafe { std::env::remove_var("QAQH_JOURNAL_DIR") };
         result
     }

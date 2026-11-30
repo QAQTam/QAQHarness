@@ -1,18 +1,3 @@
-//! Codex-style apply-patch engine (ported from OpenAI `codex-rs/apply-patch`,
-//! Apache-2.0). Self-contained parser + content matcher for the
-//! `*** Begin Patch` patch format — NO line numbers, NO unified-diff headers.
-//!
-//! Ported surface (sync, std-fs, PathBuf instead of PathUri/ExecutorFileSystem):
-//! - `parser.rs`     — boundary checks + lenient heredoc stripping
-//! - `streaming_parser.rs` — hunk state machine (lines → Hunk list)
-//! - `seek_sequence.rs`    — 4-tier content matching (exact → rstrip → trim → typographic-punctuation-normalised)
-//! - `file_update.rs`      — chunk → replacements → new contents
-//! - `text_file.rs`        — line-ending-preserving source file abstraction
-//!
-//! Update semantics: all hunks located on the CURRENT file state, applied in
-//! order; hunks are applied one at a time, so any failure leaves the already
-//! written files in place (non-atomic — see [`EngineError::Partial`]). Paths
-//! resolve relative to the caller-supplied cwd.
 
 mod file_update;
 mod parser;
@@ -36,33 +21,25 @@ pub enum EngineError {
     },
     Compute(String),
     EmptyPatch,
-    /// 词法上在工作区内、canonicalize 后逃逸出边界的 patch 路径（workspace 内
-    /// 符号链接指向外部）。这类路径 admit 层看到的是工作区内路径、不会提权，
-    /// 属不可审批的隐蔽逃逸，引擎保持硬拒。词法上就在工作区外的路径（绝对
-    /// 路径 / `..` 逃逸）走 admit 层提权后照常落盘，不产生此错误。
+
     PathOutsideWorkspace {
         path: String,
     },
-    /// 目标路径的最终组件是符号链接：按策略拒绝（不替换链接、不穿透写）。
+
     SymlinkTarget {
         path: String,
         target: String,
     },
-    /// 多个 hunk 解析后指向同一文件（如 `a.txt` 与 `./a.txt`，或 Delete+Add）：
-    /// 落盘前拒绝（上游 a1c88e865，#37867）。
+
     DuplicatePath {
         path: String,
         detail: String,
     },
-    /// `*** Add File:` targeted a path that already exists (refused atomically
-    /// in both real apply and dry-run; Fail-Closed).
+
     WouldOverwrite {
         path: String,
     },
-    /// A hunk failed after earlier hunks were already written to disk (hunks are
-    /// applied one at a time — non-atomic, inherited from upstream codex). Carries
-    /// the already-applied and not-yet-applied patch paths so the tool layer can
-    /// state the facts instead of claiming "no partial application happened".
+
     Partial {
         error: Box<EngineError>,
         applied: Vec<String>,
@@ -106,10 +83,7 @@ impl fmt::Display for EngineError {
 }
 
 impl EngineError {
-    /// Attach "already applied / not applied" patch paths to a mid-patch
-    /// failure. Returns the error unchanged when nothing was written yet (the
-    /// first hunk failed), so the existing single-hunk failure surface — and its
-    /// error variants — stay exactly as before.
+
     fn with_partial(self, applied: Vec<String>, not_applied: Vec<String>) -> Self {
         if applied.is_empty() {
             self
@@ -138,7 +112,6 @@ impl From<std::io::Error> for EngineError {
     }
 }
 
-/// Per-file outcome of an applied patch (paths keep the patch's spelling).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct AffectedPaths {
     pub added: Vec<String>,
@@ -155,47 +128,35 @@ impl AffectedPaths {
     }
 }
 
-/// Per-file delta produced while applying (paths keep the patch's spelling;
-/// contents are the actual bytes read/written — used for stats and ledger sync).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileDelta {
     pub path: String,
-    /// 解析后的绝对路径（`resolve_workspace_path` 结果）：工具侧账本
-    /// （file_state）的唯一键。`path` 保留补丁书写形态仅用于展示。
+
     pub resolved_path: String,
     pub old: Option<String>,
     pub new: Option<String>,
 }
 
-/// Outcome of applying (or dry-running) a patch.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ApplyOutcome {
     pub affected: AffectedPaths,
     pub deltas: Vec<FileDelta>,
-    /// Non-fatal warnings when a chunk matched multiple locations (applied to first).
+
     pub ambiguity_warnings: Vec<String>,
 }
 
-/// Resolve a hunk path against the workspace root. Relative paths are joined to
-/// `cwd`; absolute paths are used as-is. Anything escaping the workspace root is
-/// rejected (the tool's permission model is workspace-bounded).
 pub(crate) fn resolve_workspace_path(cwd: &Path, path: &Path) -> Result<PathBuf, EngineError> {
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
     };
-    // BUG-2026-09-13-01：入口先词法消解 `..`（对齐 Codex PathUri：词法消解且
-    // clamp 在锚点内）。此前依赖 exists()/canonicalize 的折叠巧合拦截逃逸；
-    // 当父链无法解析时 `_ => joined.clone()` 兜底会放行含未消解 `..` 的路径，
-    // 落盘时 OS 再解析就可能越过 workspace 边界。归一化后兜底分支结构上
-    // 不可能携带 `..`，前缀比较（组件感知）也不会被字面 `..` 干扰。
+
     let joined = {
         use crate::permission::normalize_lexically;
         normalize_lexically(&joined)
     };
-    // 策略：最终组件是符号链接时拒绝（不替换链接、不穿透写），
-    // 必须在 canonicalize 之前检查——canonicalize 会把链接解析成目标。
+
     if let Ok(meta) = std::fs::symlink_metadata(&joined)
         && meta.file_type().is_symlink()
     {
@@ -207,8 +168,7 @@ pub(crate) fn resolve_workspace_path(cwd: &Path, path: &Path) -> Result<PathBuf,
             target,
         });
     }
-    // Canonicalize the parent so `..` escapes are caught; the file itself may
-    // not exist yet (Add), so canonicalize the deepest existing ancestor.
+
     let abs = if joined.exists() {
         joined.canonicalize().unwrap_or(joined.clone())
     } else {
@@ -223,18 +183,9 @@ pub(crate) fn resolve_workspace_path(cwd: &Path, path: &Path) -> Result<PathBuf,
         }
     };
     let cwd_abs = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    // Windows canonicalize returns a `\\?\`-prefixed verbatim path; strip it on
-    // both sides so the prefix comparison is meaningful.
-    // v4.5 P2-2a（plan §三.4-4）：strip 判定交 `dunce` 单源（保留名/越界
-    // verbatim 不再被朴素剥坏）。
+
     let strip_verbatim = qaqh_types::platform::strip_verbatim;
-    // 2026-10-05 权限规则：跨工作区写由 admit 层提权（patch 头路径已全部提取进
-    // 授权资源），引擎不再按 workspace 边界硬拒——词法上就在工作区外的路径
-    // （绝对路径 / `..` 逃逸，`joined` 已词法归一）在审批后照常落盘。
-    //
-    // 唯一保留的拒绝：**词法在工作区内、canonicalize 后逃逸**的路径（workspace
-    // 内符号链接指向外部）。这类路径 admit 看到的是工作区内路径、不会触发提权，
-    // 引擎若放行即 fail-open 写穿边界——与 symlink 最终组件拒绝同族，保持硬拒。
+
     let lexically_inside = strip_verbatim(&joined).starts_with(strip_verbatim(&cwd_abs));
     if lexically_inside && !strip_verbatim(&abs).starts_with(strip_verbatim(&cwd_abs)) {
         return Err(EngineError::PathOutsideWorkspace {
@@ -291,9 +242,7 @@ fn hunk_op_kind(hunk: &Hunk) -> HunkOpKind {
 }
 
 fn check_duplicate_paths(hunks: &[Hunk], cwd: &Path) -> Result<(), EngineError> {
-    // 上游 a1c88e865（#37867）：拒绝解析后指向同一文件的多个 hunk
-    // （如 `duplicate.txt` 与 `./duplicate.txt`，或 Delete+Add 同路径）。
-    // Windows 路径大小写不敏感 → 键做大小写折叠。
+
     let mut seen: std::collections::HashMap<String, HunkOpKind> = std::collections::HashMap::new();
     for hunk in hunks {
         let resolved = resolve_workspace_path(cwd, hunk.path())?;
@@ -320,8 +269,6 @@ fn check_duplicate_paths(hunks: &[Hunk], cwd: &Path) -> Result<(), EngineError> 
     Ok(())
 }
 
-/// Phase 1（纯读 + 全量内存计算）：校验全部路径、检查目录/覆盖约束、计算所有
-/// UpdateFile 的新内容。任一 hunk 失败时 0 文件落盘（真原子预检）。
 fn prepare_hunks(
     hunks: &[Hunk],
     cwd: &Path,
@@ -426,10 +373,6 @@ fn prepare_hunks(
     Ok((prepared, warnings))
 }
 
-/// Apply a `*** Begin Patch` patch to the workspace rooted at `cwd`.
-///
-/// 全量预检后再写盘：所有 hunk 先在内存中完成解析、路径校验与内容匹配计算，
-/// 全部通过才统一落盘——任何 `no_match` / `duplicate_path` 失败均保证 0 副作用。
 pub fn apply_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, EngineError> {
     let hunks = parse_patch(patch)?.hunks;
     if hunks.is_empty() {
@@ -531,8 +474,6 @@ fn commit_prepared_hunk(
     Ok(())
 }
 
-/// Dry-run: parse and fully compute every hunk against the current file state,
-/// writing nothing. Shares the exact same `prepare_hunks` pipeline as real apply.
 pub fn dry_run_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, EngineError> {
     let hunks = parse_patch(patch)?.hunks;
     if hunks.is_empty() {
@@ -627,8 +568,6 @@ mod tests {
         format!("*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch\n")
     }
 
-    /// `*** Add File:` targets an existing path: refused on real apply too,
-    /// leaving the existing file untouched.
     #[test]
     fn add_file_rejects_existing_target_without_writing() {
         let dir = tempdir().unwrap();
@@ -644,7 +583,6 @@ mod tests {
         );
     }
 
-    /// T-3-1：dry_run 对已存在路径必须显式 `WOULD_OVERWRITE`，且不落盘。
     #[test]
     fn dry_run_reports_would_overwrite_for_existing_add_target() {
         let dir = tempdir().unwrap();
@@ -660,13 +598,6 @@ mod tests {
         );
     }
 
-    // ── N-4①（PR #87 评审附带观察）：hunk 头里的路径不得是另一条 marker 行 ──
-    //
-    // 修前实测：`*** Add File: *** End Patch` 会把 marker 行当作文件名，引擎返回
-    // `Ok` 并**真的建出一个叫 `*** End Patch` 的文件**（探针跑在 2026-09-17，
-    // 目录列表出现 `["*** End Patch: bar.txt", "*** End Patch"]`）。
-
-    /// Add/Delete/Update/Move to 四种头都必须拒绝「路径 = 另一条 `***` marker」。
     #[test]
     fn marker_line_is_rejected_as_a_hunk_path() {
         let dir = tempdir().unwrap();
@@ -685,7 +616,7 @@ mod tests {
                 "expected a parse error, got: {err:?}"
             );
         }
-        // 没有任何「marker 文件名」落到盘上，源文件也没被动过。
+
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "alpha\n"
@@ -697,9 +628,6 @@ mod tests {
         assert_eq!(names, vec!["a.txt".to_string()], "got: {names:?}");
     }
 
-    /// 空路径本来就被 marker 的尾随空格卡住（`*** Add File: ` 去掉尾空格后
-    /// 不再匹配 `"*** Add File: "`），这里把该行为锁住——评审怀疑它会把
-    /// workspace 根 `pop()` 掉，实测不会（N-4②）。
     #[test]
     fn empty_hunk_path_is_a_parse_error() {
         let dir = tempdir().unwrap();
@@ -714,12 +642,10 @@ mod tests {
                 "expected a parse error, got: {err:?}"
             );
         }
-        // workspace 根还在（没有被 `pop()` 掉）。
+
         assert!(dir.path().exists());
     }
 
-    /// 控制用例：只有 `*** End Patch` 的「补丁」既不是合法开头也不是合法结尾，
-    /// 必须是 `PARSE_ERROR`（评审声称它现在返回 Ok，实测不成立）。
     #[test]
     fn end_marker_alone_is_a_parse_error() {
         let dir = tempdir().unwrap();
@@ -738,10 +664,6 @@ mod tests {
         assert!(!dir.path().join("d.txt").exists());
     }
 
-    /// 符号链接 workspace + 绝对路径：合法请求不得被拒（N-4③，评审怀疑
-    /// `joined.exists()` 的 canonicalize 与原 cwd 比对会误拒）。
-    // std::os::unix::fs::symlink 只在 Unix 存在；Windows 下本测试整体跳过，
-    // 链接语义（canonicalize 解析链接、逃逸拒绝）由 CI 的 Linux leg 覆盖。
     #[cfg(unix)]
     #[test]
     fn symlinked_workspace_accepts_absolute_paths() {
@@ -752,7 +674,6 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        // cwd 走链接，patch 用绝对真路径：改得动。
         let patch = format!(
             "*** Begin Patch\n*** Update File: {}\n@@\n-alpha\n+ALPHA\n*** End Patch\n",
             real.join("a.txt").display()
@@ -763,7 +684,6 @@ mod tests {
             "ALPHA\n"
         );
 
-        // cwd 走真路径，patch 用绝对链接路径：同样改得动。
         let patch = format!(
             "*** Begin Patch\n*** Update File: {}\n@@\n-ALPHA\n+ALPHA2\n*** End Patch\n",
             link.join("a.txt").display()
@@ -774,7 +694,6 @@ mod tests {
             "ALPHA2\n"
         );
 
-        // 但逃逸仍然被拒：workspace 内的链接指向外部时写不进去。
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let escape = real.join("escape");
@@ -788,7 +707,6 @@ mod tests {
         assert!(!outside.join("leak.txt").exists());
     }
 
-    /// T-3-1：不存在的路径照常 dry-run 通过。
     #[test]
     fn dry_run_allows_add_of_missing_path() {
         let dir = tempdir().unwrap();
@@ -797,8 +715,6 @@ mod tests {
         assert!(!dir.path().join("fresh.txt").exists());
     }
 
-    /// 2026-10-05 权限规则：词法上就在工作区外的路径（绝对路径 / `..` 逃逸）
-    /// 由 admit 层提权后照常落盘——引擎不再按 workspace 边界硬拒。
     #[test]
     fn cross_workspace_target_applies_after_admission_approval() {
         let dir = tempdir().unwrap();
@@ -807,7 +723,6 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
-        // 绝对路径：admit 从 patch 头提取到外部路径 → 提权 → 引擎放行。
         let patch = format!(
             "*** Begin Patch\n*** Add File: {}\n+cross\n*** End Patch\n",
             outside.join("new.txt").display()
@@ -819,7 +734,6 @@ mod tests {
             "cross\n"
         );
 
-        // `..` 逃逸：词法归一后落在工作区外 → 同样放行。
         let escape = "*** Begin Patch\n*** Update File: ../outside/new.txt\n@@\n-cross\n+cross2\n*** End Patch\n";
         apply_patch_engine(escape, &ws)
             .expect("'..' escape is lexically outside → admission-approved write applies");
@@ -829,15 +743,13 @@ mod tests {
         );
     }
 
-    /// `patch_stats`（统计通道）与 `parse_patch`（执行通道）的接受/拒绝面必须
-    /// 完全一致：执行成功的补丁不能数不出行数，执行拒掉的补丁也不能报出数字。
     #[test]
     fn patch_stats_accepts_exactly_what_parse_patch_accepts() {
         let cases = [
             add_file_patch("a.txt"),
-            // heredoc 包裹靠 lenient 分支放行，两边都得认。
+
             "<<'EOF'\n*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\nEOF\n".to_string(),
-            "*** Begin Patch\n*** Add File: a.txt\n+x\n".to_string(), // 缺 End Patch
+            "*** Begin Patch\n*** Add File: a.txt\n+x\n".to_string(),
             "not a patch at all".to_string(),
             String::new(),
         ];
@@ -859,7 +771,6 @@ mod tests {
         );
     }
 
-    /// 全量预检原子性：第 2 个 hunk `no_match` 时，第 1 个 hunk 绝不落盘（0 副作用）。
     #[test]
     fn no_match_on_later_hunk_leaves_earlier_files_untouched() {
         let dir = tempdir().unwrap();
@@ -882,7 +793,7 @@ mod tests {
             matches!(err, EngineError::Compute(_)),
             "expected plain Compute (zero partial writes), got {err:?}"
         );
-        // 1 号 hunk 未落盘（全量预检真原子）
+
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "alpha\n"
@@ -893,7 +804,6 @@ mod tests {
         );
     }
 
-    /// T-3-2：首个 hunk 就失败时不加 `Partial` 包装（单 hunk 失败面保持不变）。
     #[test]
     fn first_hunk_failure_is_not_wrapped() {
         let dir = tempdir().unwrap();
@@ -907,10 +817,6 @@ mod tests {
         );
     }
 
-    // ── 上游修复移植验证 ──────────────────────────────────────
-
-    /// 上游 685270a（#51203）：CRLF 文件 apply_patch 后未改动行保 CRLF，
-    /// 插入行用文件首选行尾；文件不再被整体归一成 LF。
     #[test]
     fn crlf_file_preserves_line_endings() {
         let dir = tempdir().unwrap();
@@ -925,8 +831,6 @@ mod tests {
         );
     }
 
-    /// 上游 4883b1dd52：EOF 纯插入落点 = 最后一个真实行之后
-    /// （不再受 split 表示的尾空行影响）。
     #[test]
     fn eof_pure_addition_lands_after_last_real_line() {
         let dir = tempdir().unwrap();
@@ -939,7 +843,6 @@ mod tests {
         );
     }
 
-    /// 上游 a1c88e865（#37867）：两个 hunk 解析后指向同一文件 → 落盘前拒绝。
     #[test]
     fn duplicate_resolved_paths_are_rejected() {
         let dir = tempdir().unwrap();
@@ -953,7 +856,7 @@ mod tests {
             }
             other => panic!("expected DuplicatePath, got {other:?}"),
         }
-        // 未落盘。
+
         assert_eq!(
             std::fs::read_to_string(dir.path().join("duplicate.txt")).unwrap(),
             "before\n"
@@ -969,13 +872,11 @@ mod tests {
         )
         .unwrap();
 
-        // 1. no_match 带 closest match diff
         let bad_line = "*** Begin Patch\n*** Update File: app.rs\n@@\n-    let alpha = 999;\n+    let alpha = 2;\n*** End Patch\n";
         let err = apply_patch_engine(bad_line, dir.path()).unwrap_err().to_string();
         assert!(err.contains("closest match:"), "missing closest match: {err}");
         assert!(err.contains("+    let alpha = 1;"), "missing actual line in diff: {err}");
 
-        // 2. chunk 顺序倒置检测
         let out_of_order = "*** Begin Patch\n*** Update File: app.rs\n@@\n-    let beta = 2;\n+    let beta = 3;\n@@\n-    let alpha = 1;\n+    let alpha = 2;\n*** End Patch\n";
         let err = apply_patch_engine(out_of_order, dir.path()).unwrap_err().to_string();
         assert!(
@@ -983,7 +884,6 @@ mod tests {
             "should diagnose out-of-order chunk: {err}"
         );
 
-        // 3. unified diff 行号头误用
         let unified_hdr = "*** Begin Patch\n*** Update File: app.rs\n@@ -1,3 +1,3 @@\n-fn first() {\n+fn first_v2() {\n*** End Patch\n";
         let err = apply_patch_engine(unified_hdr, dir.path()).unwrap_err().to_string();
         assert!(
@@ -991,7 +891,6 @@ mod tests {
             "should diagnose unified diff header: {err}"
         );
 
-        // 4. Add File 漏 '+' 前缀
         let missing_plus = "*** Begin Patch\n*** Add File: fresh.rs\nfn oops() {}\n*** End Patch\n";
         let err = apply_patch_engine(missing_plus, dir.path()).unwrap_err().to_string();
         assert!(
@@ -999,7 +898,6 @@ mod tests {
             "should diagnose missing '+' in Add File: {err}"
         );
 
-        // 5. Markdown 代码块包裹 / git diff / 漏前导空格 / 连续空 @@ / Delete+Add 细分
         let fenced = "```diff\n*** Begin Patch\n*** Update File: app.rs\n@@\n-x\n+y\n*** End Patch\n```\n";
         let err = apply_patch_engine(fenced, dir.path()).unwrap_err().to_string();
         assert!(err.contains("Markdown code fences"), "fenced: {err}");
@@ -1017,7 +915,6 @@ mod tests {
         let err = apply_patch_engine(del_add, dir.path()).unwrap_err().to_string();
         assert!(err.contains("use the 'write' tool"), "del_add: {err}");
 
-        // 6. 多处命中告警（仍按首命中生效，但不静默）
         std::fs::write(dir.path().join("dup.rs"), "let x = 1;\nlet y = 2;\nlet x = 1;\n").unwrap();
         let amb = "*** Begin Patch\n*** Update File: dup.rs\n@@\n-let x = 1;\n+let x = 9;\n*** End Patch\n";
         let out = apply_patch_engine(amb, dir.path()).expect("applies to first match");

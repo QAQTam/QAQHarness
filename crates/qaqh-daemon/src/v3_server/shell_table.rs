@@ -1,8 +1,3 @@
-//! Shell 独立并发句柄表（`ADR-0042` 铁律 4/6）。
-//!
-//! - 热路径全程只碰单个 `ShellHandle` 内的 `Mutex<ShellInner>`，**零中央锁**；
-//! - `output_offset`、`history` 与全部 `sinks` 处于同一把锁下：多端同看时既不乱序也不重复/漏段；
-//! - `push_output` 对多个观看者广播，单个慢观看者滞后只摘除其自身 `sink`，不影响其它端。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,23 +12,21 @@ use super::identity::DeviceKey;
 use super::lock;
 use super::state::ServerConfig;
 
-/// Shell PTY 的一个观看者附着点。
 struct ShellSink {
     tx: mpsc::Sender<(u64, Bytes)>,
     lag: watch::Sender<bool>,
 }
 
-/// 附着结果（先写完 `replay`，再接 `live`）。
 pub(crate) struct ShellAttach {
-    /// 回放块（偏移 + 字节，从请求偏移开始）。
+
     pub(crate) replay: Vec<(u64, Bytes)>,
-    /// 实时输出（每块自带起始偏移）。
+
     pub(crate) live: mpsc::Receiver<(u64, Bytes)>,
-    /// 队列溢出哨兵。
+
     pub(crate) lagged: watch::Receiver<bool>,
-    /// 服务端权威输出水位。
+
     pub(crate) attach_offset: u64,
-    /// 本观看者代际（断开时只摘自己这一代）。
+
     pub(crate) generation: u64,
 }
 
@@ -51,7 +44,6 @@ struct ShellInner {
     next_viewer: u64,
 }
 
-/// 一个 shell 句柄（**独立于连接**：断联不杀它；支持多端同时观看）。
 pub(crate) struct ShellHandle {
     pub(crate) id: String,
     pub(crate) session_id: Option<SessionId>,
@@ -61,13 +53,12 @@ pub(crate) struct ShellHandle {
 }
 
 impl ShellHandle {
-    /// 服务端权威输出水位(仅断联重放不变量测试消费)。
+
     #[cfg(test)]
     pub(crate) fn output_offset(&self) -> u64 {
         lock(&self.inner).output_offset
     }
 
-    /// 视图。
     pub(crate) fn view(&self) -> ShellView {
         let inner = lock(&self.inner);
         ShellView {
@@ -82,12 +73,10 @@ impl ShellHandle {
         }
     }
 
-    /// 调整窗口。
     pub(crate) fn resize(&self, cols: u16, rows: u16) {
         lock(&self.inner).size = (cols, rows);
     }
 
-    /// 标记结束并唤醒所有观看者收流。
     pub(crate) fn mark_exited(&self) {
         self.exited.store(true, Ordering::SeqCst);
         let mut inner = lock(&self.inner);
@@ -96,12 +85,10 @@ impl ShellHandle {
         }
     }
 
-    /// 是否已结束。
     pub(crate) fn exited(&self) -> bool {
         self.exited.load(Ordering::SeqCst)
     }
 
-    /// 产出一段 PTY 字节并广播给全部当前观看者。
     pub(crate) fn push_output(&self, bytes: Bytes) {
         let mut inner = lock(&self.inner);
         let len = bytes.len() as u64;
@@ -130,7 +117,6 @@ impl ShellHandle {
         }
     }
 
-    /// 原子附着（同一把锁下读回放 + 挂入多端观看者集合：不踢既有观看者、不丢/不重块）。
     pub(crate) fn attach(&self, from_offset: u64, config: &ServerConfig) -> ShellAttach {
         let mut inner = lock(&self.inner);
         inner.next_viewer += 1;
@@ -164,20 +150,18 @@ impl ShellHandle {
         }
     }
 
-    /// 断开单个观看者（不影响其它端）。
     pub(crate) fn detach(&self, generation: u64) {
         lock(&self.inner).sinks.remove(&generation);
     }
 }
 
-/// Shell 句柄表（**独立锁**：PTY 热路径不碰任何会话/中央锁）。
 pub(crate) struct ShellTable {
     inner: Mutex<BTreeMap<String, Arc<ShellHandle>>>,
     next: AtomicU64,
 }
 
 impl ShellTable {
-    /// 建表。
+
     pub(crate) fn new() -> Self {
         Self {
             inner: Mutex::new(BTreeMap::new()),
@@ -185,7 +169,6 @@ impl ShellTable {
         }
     }
 
-    /// 打开一个 shell。
     pub(crate) fn open(
         &self,
         session_id: Option<&SessionId>,
@@ -217,12 +200,10 @@ impl ShellTable {
         handle
     }
 
-    /// 查句柄。
     pub(crate) fn get(&self, id: &str) -> Option<Arc<ShellHandle>> {
         lock(&self.inner).get(id).cloned()
     }
 
-    /// 本设备/指定会话的 shell 列表（按 id 升序）。
     pub(crate) fn list(&self, owner: &DeviceKey, session_id: Option<&SessionId>) -> Vec<ShellView> {
         lock(&self.inner)
             .values()
@@ -234,7 +215,6 @@ impl ShellTable {
             .collect()
     }
 
-    /// 关闭并移除。
     pub(crate) fn close(&self, id: &str) -> bool {
         let handle = lock(&self.inner).remove(id);
         match handle {
@@ -246,7 +226,6 @@ impl ShellTable {
         }
     }
 
-    /// 句柄数(仅 shell 冒烟测试消费)。
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         lock(&self.inner).len()

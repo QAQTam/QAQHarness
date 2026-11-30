@@ -1,11 +1,3 @@
-//! PTY × 沙箱组合集成测试（Linux 专属）。
-//!
-//! 验证 `prepare_pty_launch` → `qaqh-pty`（PTY 后端）→ helper
-//! `__qaqh-sandbox-exec-pty` 的全链路：
-//! - Landlock 写隔离照常生效；
-//! - seccomp 网络拒绝照常生效；
-//! - helper **不**重定向 stdin（目标进程看到的是终端）；
-//! - payload 文件读取后自删。
 
 #![cfg(target_os = "linux")]
 
@@ -40,8 +32,7 @@ fn spec(workspace: &std::path::Path) -> SandboxSpec {
 }
 
 fn configure_helper_exe() {
-    // SAFETY: 测试进程单线程运行测试体（workspace 强制 RUST_TEST_THREADS=1），
-    // 且只写自有环境变量，无并发读取方。
+
     unsafe {
         std::env::set_var(
             qaqh_sandbox::HELPER_ENV,
@@ -50,7 +41,6 @@ fn configure_helper_exe() {
     }
 }
 
-/// 看门狗：防止测试卡死拖住单线程测试池。
 struct Watchdog {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -68,7 +58,7 @@ impl Watchdog {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // SAFETY: kill(2) 无指针参与。
+
             unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
             panic!("pty sandbox test watchdog fired: {label}");
         });

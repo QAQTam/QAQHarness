@@ -1,4 +1,3 @@
-//! 会话级 exec 宿主适配（从 `tool_job.rs` 拆出，遵守宪法 #8 规模管制）。
 
 use std::sync::Arc;
 
@@ -22,8 +21,7 @@ impl std::fmt::Debug for OwnerExecPublisher {
 
 impl ExecSessionPublisher for OwnerExecPublisher {
     fn upsert(&self, view: qaqh_process_tools::exec_session::manager::ExecSessionView) {
-        // vocab `ExecSessionState` 一比一透传;owner 泵内落库并广播
-        // `ExecSessionUpdated`(V3 单事件表达)。
+
         self.lifecycle
             .exec_session_upsert(qaqh_session::owner::ExecSessionUpsert {
                 exec_session_id: view.id.clone(),
@@ -55,8 +53,7 @@ impl ExecSessionPublisher for OwnerExecPublisher {
         watermark: &ExecOutputWatermark,
         stream_dropped_bytes: u64,
     ) {
-        // V3 `ExecOutputDelta` 无流别字段(PTY 合流归 Stdout 的映射在
-        // process-tools 单点完成);采集端已按到达序定序。
+
         let _ = source;
         self.lifecycle.exec_session_output(
             exec_session_id.as_str(),
@@ -132,7 +129,7 @@ impl qaqh_workspace::tool_api::ExecSessionHost for SessionExecHost {
                 self.publisher.clone(),
             )
             .map_err(exec_manager_error)?;
-        // ADR-0035 模型消费面泄洪闸（唯一闸口，薄调用）。
+
         crate::spill_gate::admit_model_face(&self.spill, &self.publisher.lifecycle, &mut result);
         Ok(exec_result_to_tool_core(result))
     }
@@ -154,7 +151,7 @@ impl qaqh_workspace::tool_api::ExecSessionHost for SessionExecHost {
                 cancellation: context.cancellation.shared_flag(),
             })
             .map_err(exec_manager_error)?;
-        // ADR-0035 模型消费面泄洪闸（唯一闸口，薄调用）。
+
         crate::spill_gate::admit_model_face(&self.spill, &self.publisher.lifecycle, &mut result);
         Ok(exec_result_to_tool_core(result))
     }

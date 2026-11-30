@@ -41,8 +41,6 @@ pub struct AskUserError {
     pub message: String,
 }
 
-/// Parse the strict freeform `ASK v1` grammar; malformed prose is never
-/// guessed at or repaired.
 pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
     let invalid = |line: usize, reason: String| AskUserError {
         code: "ask_format_invalid",
@@ -276,7 +274,6 @@ pub fn parse_ask_input(input: &str) -> Result<NormalizedAsk, AskUserError> {
     Ok(NormalizedAsk { mode, questions })
 }
 
-/// Extract the model function's single text field before parsing.
 pub fn normalize_ask_user(args: &Value) -> Result<NormalizedAsk, AskUserError> {
     let Some(object) = args.as_object() else {
         return Err(AskUserError {
@@ -299,7 +296,6 @@ pub fn normalize_ask_user(args: &Value) -> Result<NormalizedAsk, AskUserError> {
     parse_ask_input(input)
 }
 
-// Ask user questions (Ringing interaction).
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskArgs {
@@ -338,9 +334,8 @@ pub fn ask_model_input_representation() -> crate::tool_api::NativeTextRepresenta
 }
 
 impl AskTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 方法；v2 桥（crate::v2）
-    /// 经此入口复用业务逻辑。
-    #[allow(clippy::result_large_err)] // ToolExecutionError is the frozen typed boundary.
+
+    #[allow(clippy::result_large_err)]
     pub fn execute(
         &self,
         _ctx: &ToolCallContext,
@@ -365,7 +360,6 @@ impl AskTool {
     }
 }
 
-/// exec_ask_user 测试替身结果（wire 载荷 + typed Output JSON;file-tools 同款）。
 #[cfg(test)]
 #[derive(Debug)]
 pub(super) struct ExecAskResult {
@@ -380,13 +374,10 @@ impl ExecAskResult {
     }
 }
 
-/// Compatibility entry retained for existing in-process tests.
-/// v4.9 P4-4：typed 适配壳已处决——直接走 inherent execute + wire 信封。
 #[cfg(test)]
 pub(super) fn exec_ask_user(args: &Value) -> ExecAskResult {
     use crate::tool_api::{SandboxMode, ToolCallSource};
 
-    // P0-2：ambient 钩子语境删除——测试自建显式 ctx。
     let ctx = crate::tool_api::ToolCallContext {
         call_id: "ask-compat".to_string(),
         session_id: String::new(),

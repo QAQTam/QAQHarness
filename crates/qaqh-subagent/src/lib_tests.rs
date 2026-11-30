@@ -1,10 +1,6 @@
-//! `lib.rs` 单元测试(自上帝文件迁出,宪法第 8 条:生产文件净行数只减不增)。
-//! 注册冒烟/schema 断言 + 协作原语投递语义与默认命名反证。
 
 use super::*;
 
-/// 注册冒烟用桩宿主（schema 面断言不触达执行路径；执行面的宿主隔离
-/// 反证在 `src/host_isolation_tests.rs`）。
 struct StubHost;
 impl SubagentHost for StubHost {
     fn spawn_subagent<'a>(
@@ -65,7 +61,7 @@ impl TaskBoardHost for StubTaskHost {
 
 #[test]
 fn spawn_subagent_schema_never_accepts_api_keys() {
-    // v4.9 P4-4：注册面已处决；擦除期 input_schema 同出 schema_of，直测类型。
+
     let handler = qaqh_tool_core::tool_api::schema::schema_of::<SpawnSubagentArgs>();
     let properties = handler["properties"]
         .as_object()
@@ -102,7 +98,7 @@ fn agent_message_tools_are_registered_with_required_fields() {
 
 #[test]
 fn wait_agent_schema_requires_targets_and_optional_timeout() {
-    // v4.9 P4-4：擦除期 input_schema 同出 schema_of，直测类型。
+
     let handler = qaqh_tool_core::tool_api::schema::schema_of::<WaitAgentArgs>();
     assert!(
         handler["properties"]
@@ -110,7 +106,7 @@ fn wait_agent_schema_requires_targets_and_optional_timeout() {
             .expect("properties")
             .contains_key("timeout_ms")
     );
-    // ADR-0033 闸门：targets 必选（单语义 = 只等目标终态）。
+
     let required = handler["required"]
         .as_array()
         .expect("targets must be a required param");
@@ -132,7 +128,7 @@ fn interrupt_agent_schema_requires_target() {
 
 #[test]
 fn task_tools_have_closed_schemas() {
-    // v4.9 P4-4：擦除期 input_schema 同出 schema_of，逐工具直测。
+
     let closed = |schema: &serde_json::Value| {
         assert_eq!(
             schema["additionalProperties"],
@@ -149,15 +145,12 @@ fn task_tools_have_closed_schemas() {
 
 #[test]
 fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
-    // v4.9 P4-4：擦除期 input_schema 同出 schema_of，直测类型。
+
     let handler = qaqh_tool_core::tool_api::schema::schema_of::<SpawnSubagentArgs>();
     let properties = handler["properties"]
         .as_object()
         .expect("tool properties should be an object");
 
-    // ADR-0014：模型面 4 个参数（切片G 增 mode）；ADR-0018：预算/工具面
-    // 与父会话同律，system_prompt / tools / model / base_url /
-    // max_tokens / timeout 不暴露。
     let expected: Vec<&str> = vec!["task_description", "agent_name", "context", "mode"];
     assert_eq!(properties.len(), expected.len());
     for key in expected {
@@ -185,7 +178,7 @@ fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
 
 #[test]
 fn task_builder_injects_identity_and_wraps_context() {
-    // 无 context：身份提示 + 任务，无 context 段。
+
     let bare = build_subagent_task("do the thing", "", false);
     assert!(bare.contains("[SYSTEM]"));
     assert!(bare.contains(SUBAGENT_IDENTITY_PROMPT));
@@ -193,18 +186,15 @@ fn task_builder_injects_identity_and_wraps_context() {
     assert!(!bare.contains("[CONTEXT]"));
     assert!(bare.contains("you do not see the parent conversation"));
 
-    // 有 context：必须包裹在 <main_subagent_message> 内，防止子代理把
-    // 传入内容误判为自身 user 消息而直接修改项目。
     let with_ctx =
         build_subagent_task("review the diff", "repo at F:\\proj\nbranch main", false);
     assert!(with_ctx.contains(
         "<main_subagent_message>\nrepo at F:\\proj\nbranch main\n</main_subagent_message>"
     ));
     assert!(with_ctx.contains("[TASK]\nreview the diff"));
-    // 身份提示在前，任务在后。
+
     assert!(with_ctx.find("[SYSTEM]").unwrap() < with_ctx.find("[TASK]").unwrap());
 
-    // fork 措辞：继承已完成回合、不见在飞回合（切片G）。
     let forked = build_subagent_task("continue", "", true);
     assert!(forked.contains("completed turns are seeded into your context"));
     assert!(forked.contains("do not see the parent's current in-flight turn"));
@@ -225,8 +215,7 @@ fn typed_output_model_and_display_share_the_same_payload() {
         !model.contains("process_id"),
         "subagent must not expose an exec process handle: {model}"
     );
-    // ADR-0033 闸门：模型可见 JSON 恰三键（session_id/name/content）——
-    // timeis/status 信封遗留、双 ID、path 词汇一律不进模型面。
+
     let parsed: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&model).expect("spawn output model block must be valid JSON");
     assert_eq!(
@@ -309,8 +298,6 @@ fn listed_agent(path: &str, id: &str, answer: Option<&str>) -> ListedAgent {
     }
 }
 
-/// P2：`wait_agent(targets=...)` 的目标既可用路径也可用 id 寻址，
-/// 且快照带上状态面的终态摘要（替代 `process check`）。
 #[test]
 fn wait_targets_resolve_by_path_or_id_and_carry_the_outcome() {
     let listed = vec![
@@ -338,8 +325,6 @@ fn wait_targets_resolve_by_path_or_id_and_carry_the_outcome() {
     assert_eq!(by_id[0].agent_path, "/root/explore");
     assert!(by_id[0].outcome.is_none(), "未结束的目标没有终态摘要");
 }
-
-// ── ADR-0033 切片B 闸门:write_scopes 归一化/就绪派生/重叠警告 ──
 
 fn board_task(task_id: &str, state: &str, scopes: &[&str], deps: &[&str]) -> TaskBoardTask {
     TaskBoardTask {
@@ -412,17 +397,13 @@ fn scope_warnings_flag_only_claimed_overlaps_and_respect_prefix_boundary() {
         "真前缀相交才警告;src2 不算(src 边界),open 任务不作为冲突方"
     );
     assert!(write_scope_warnings(&claimed_far, &board).is_empty());
-    // open 任务也携带警告:认领前即可预判与在飞工作的冲突。
+
     assert_eq!(
         write_scope_warnings(&open_task, &board),
         vec!["write scope \"src/tests\" overlaps claimed task a"]
     );
 }
 
-// ── 协作原语投递语义与默认命名(修复 1a / 修复 5 反证) ────────────────
-
-/// 捕获投递语义与 spawn 命名的宿主;spawn 同步登记子代理花名册,
-/// 模拟 registry 的真实形状(连续默认命名逐个顺延)。
 struct DeliverySpyHost {
     deliveries: std::sync::Mutex<Vec<InterAgentDelivery>>,
     spawn_names: std::sync::Mutex<Vec<String>>,
@@ -541,10 +522,6 @@ fn collab_ctx(session: &str) -> ToolCallContext {
     }
 }
 
-/// 反证（修复 1a·2026-11-29）：省略 `mode` 必须是 trigger。旧默认 queue
-/// 把空闲队友的消息沉睡在队列里（reducer 只入队不发效果），必须再发一条
-/// 触发消息才醒——与 Team policy「让队友行动」直接矛盾。修复前本用例
-/// 必红（delivery == "queue"）。
 #[tokio::test]
 async fn send_message_defaults_to_trigger_delivery() {
     let host = DeliverySpyHost::with_children(Vec::new());
@@ -567,7 +544,6 @@ async fn send_message_defaults_to_trigger_delivery() {
     );
 }
 
-/// 修复 1a 不许矫枉过正：显式 queue 保留「投递但不唤醒」语义。
 #[tokio::test]
 async fn send_message_explicit_queue_mode_is_preserved() {
     let host = DeliverySpyHost::with_children(Vec::new());
@@ -586,9 +562,6 @@ async fn send_message_explicit_queue_mode_is_preserved() {
     assert_eq!(output.delivery, "queue");
 }
 
-/// 反证（修复 5·2026-11-29）：省略 `agent_name` 连续两次 spawn，第二次
-/// 自动落到 sub_3（首用 sub_2）。旧实现固定回落 "sub"，第二次撞
-/// /root/sub 被 spawn 侧 Fail-Closed 拒绝，本用例修复前必红。
 #[tokio::test]
 async fn default_spawn_name_skips_taken_siblings() {
     let host = DeliverySpyHost::with_children(vec![
@@ -616,8 +589,6 @@ async fn default_spawn_name_skips_taken_siblings() {
     assert_eq!(second.name, "sub_3", "连续无名 spawn 不得复用同名路径");
 }
 
-/// `/morpheus` 命名空间下省略 `agent_name` 时应回退查询 `/morpheus` 并正确顺延，
-/// 不因 `/root` 越界拒绝而退回重名 `"sub"`。
 #[tokio::test]
 async fn default_spawn_name_falls_back_to_morpheus_namespace() {
     struct MorpheusHost {
@@ -700,7 +671,6 @@ async fn default_spawn_name_falls_back_to_morpheus_namespace() {
     assert_eq!(out.name, "sub_2");
 }
 
-/// 显式名字原样透传，不做去重——显式重名就是错误（spawn 侧拒绝）。
 #[tokio::test]
 async fn explicit_spawn_name_passes_through_untouched() {
     let host = DeliverySpyHost::with_children(vec![

@@ -1,26 +1,3 @@
-//! Cross-platform sandbox capability boundary.
-//!
-//! The first production backend is Linux-only: Landlock for filesystem/TCP
-//! policy and seccomp-bpf for syscall/network denial. Other platforms still
-//! start normally and report a degraded capability set; they must not turn a
-//! missing Linux primitive into a daemon-startup failure. The degradation is
-//! however **loud**: [`wrap_command`] warns on every unenforced exec and
-//! [`configure_from_current_exe`] warns at startup, and approval UIs surface
-//! [`filesystem_and_network_isolation_enforced`] so a user never approves an
-//! exec believing it is sandboxed when it is not.
-//!
-//! ## What the sandbox does NOT do (audit 2026-10-01 M3)
-//!
-//! The Linux backends isolate **writes** (Landlock/bwrap writable_roots) and
-//! **direct outbound network** (seccomp/bwrap --unshare-net). They do not
-//! restrict **reads**: a sandboxed command can read the whole filesystem,
-//! including `~/.ssh` and other secrets, and hand the data back through its
-//! captured output. The sandbox is an exfiltration friction, not an
-//! exfiltration boundary — classify secrets accordingly.
-//!
-//! Enforcement happens in a short-lived helper process. The daemon never calls
-//! `restrict_self()` in-process: Landlock is irreversible and `pre_exec` in a
-//! multithreaded daemon is not an acceptable place to build policy.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -39,39 +16,25 @@ pub use capability::{Platform, SandboxBackend, SandboxCapabilities};
 pub use protocol::SandboxRequest;
 pub use qaqh_types::policy::{NetworkPolicy, SandboxSpec};
 
-/// Hidden subcommand used when the daemon binary acts as its own helper.
 pub const HELPER_SUBCOMMAND: &str = "__qaqh-sandbox-exec";
 
-/// PTY 模式子命令：policy 从**文件**读取（stdin 协议与 PTY 冲突——PTY 的
-/// stdin 是终端本身，且 exec 后必须保留给目标进程），应用 Landlock/seccomp
-/// 后 `execvp` 目标，**不**重定向 stdin。
 pub const HELPER_PTY_SUBCOMMAND: &str = "__qaqh-sandbox-exec-pty";
 
-/// Absolute path to the helper executable. When absent, callers use the
-/// unsandboxed process path and rely on platform capability reporting.
 pub const HELPER_ENV: &str = "QAQH_SANDBOX_EXEC";
 
-/// Result of applying a sandbox policy to a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxLaunch {
-    /// Backend actually selected after capability resolution.
+
     pub backend: SandboxBackend,
-    /// Helper request to write to child stdin; `None` for direct launchers
-    /// such as bubblewrap.
+
     pub request: Option<Vec<u8>>,
-    /// Windows sbx 后端:已映射的 SbxPolicy JSON(冻结契约形态),
-    /// 由 exec 旁路消费;其余后端恒 `None`。
+
     pub sbx_policy_json: Option<String>,
 }
 
-/// Configure the current daemon binary as the Linux helper when the kernel
-/// supports the required primitives. This function never returns an error and
-/// never prevents daemon startup.
 pub fn configure_from_current_exe() -> SandboxCapabilities {
     let capabilities = SandboxCapabilities::detect();
-    // 审计 H1：能力降级必须让操作者看见，而不是只留在 info 日志里。
-    // 非 Linux 平台（主平台是 Windows）当前没有任何强制后端，`workspace_write`
-    // + Deny 的 spec 声明纯属装饰——启动横幅必须明说。
+
     if !capabilities.filesystem_write_isolation || !capabilities.network_isolation {
         log::warn!(
             "sandbox: NO enforcement on this platform ({}); exec commands run with full user \
@@ -88,7 +51,7 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
     if capabilities.landlock && capabilities.seccomp {
         match std::env::current_exe() {
             Ok(current) => {
-                // SAFETY: daemon startup is single-threaded at this point.
+
                 unsafe {
                     std::env::set_var(HELPER_ENV, current);
                 }
@@ -103,20 +66,11 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
     capabilities
 }
 
-/// Whether exec specs on this platform are actually enforced (filesystem write
-/// isolation AND network isolation). Approval surfaces must call this instead
-/// of trusting the declared `SandboxSpec`: on Windows/macOS the spec is
-/// currently decorative (audit 2026-10-01 H1).
 pub fn filesystem_and_network_isolation_enforced() -> bool {
     let capabilities = SandboxCapabilities::detect();
     capabilities.filesystem_write_isolation && capabilities.network_isolation
 }
 
-/// Whether **this launch's plan** resolves to a backend that enforces
-/// filesystem writes. Approval surfaces must consult this rather than
-/// [`SandboxCapabilities::detect`] (audit F1/P0 + ADR-0040): detection answers
-/// "does this machine have a sandbox", while auto-approval needs "is this
-/// specific command actually inside one".
 pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     if !spec.enabled {
         return false;
@@ -139,10 +93,6 @@ pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     }
 }
 
-/// Wrap a target command with the strongest configured backend.
-///
-/// `Auto` prefers bubblewrap, then the Landlock/seccomp helper. Explicitly
-/// requested backends fail closed when their required primitive is absent.
 pub fn wrap_command(
     command: &mut Command,
     argv: &[String],
@@ -156,10 +106,7 @@ pub fn wrap_command(
             sbx_policy_json: None,
         });
     }
-    // Windows sbx 后端:显式请求 + 可行性校验 fail closed;Auto 在转正开
-    // 关开启时也进入本路径(CLEAN-3/T10:RedirectPlane 优先,ProjFS 不可用
-    // 落 TokenPlane,不再 fail-open)。映射出的 SbxPolicy JSON 随 launch
-    // 交给 exec 旁路(direct.rs cfg(windows) 分支)。
+
     #[cfg(windows)]
     if matches!(
         spec.backend,
@@ -170,8 +117,7 @@ pub fn wrap_command(
     {
         let backend = sbx_map::resolve_windows_backend(spec)?;
         let backend = backend.unwrap_or(SandboxBackend::WindowsToken);
-        // 映射用 resolved 后端：Auto 晋升 Redirect 时 SbxPolicy.redirect
-        // 必须为 true（map_policy 是读 spec.backend 的纯映射）。
+
         let mut resolved_spec = spec.clone();
         resolved_spec.backend = backend;
         let policy = sbx_map::map_policy(&resolved_spec);
@@ -196,8 +142,7 @@ pub fn wrap_command(
             ),
         });
     }
-    // 审计 H1：spec 声明与平台现实分离——非 Linux 平台当前没有强制后端，
-    // 不得静默假装「沙箱内」。降级放行（fail-open），但必须留下 warn 级证据。
+
     if !cfg!(target_os = "linux") {
         warn_spec_unenforced(spec);
         return Ok(SandboxLaunch {
@@ -210,7 +155,7 @@ pub fn wrap_command(
     let capabilities = SandboxCapabilities::detect();
     let resolved_spec = canonicalize_spec(spec)?;
     let backend = resolve_backend(spec.backend, &capabilities)?;
-    // Linux 也会降级（无 landlock/bwrap → ProcessHardening）：同样不许静默。
+
     if backend == SandboxBackend::ProcessHardening {
         warn_spec_unenforced(spec);
     }
@@ -272,8 +217,7 @@ pub fn wrap_command(
             sbx_policy_json: None,
         }),
         SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect => {
-            // 非 Windows 编译不可达(spec.backend 已在此平台经上面的分支处理);
-            // Windows 上 resolve 失败时应在此之前报错,这里保底按未强制降级。
+
             warn_spec_unenforced(spec);
             Ok(SandboxLaunch {
                 backend: SandboxBackend::None,
@@ -285,15 +229,13 @@ pub fn wrap_command(
     }
 }
 
-/// PTY 会话的沙箱启动结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtySandboxLaunch {
-    /// Backend actually selected after capability resolution.
+
     pub backend: SandboxBackend,
-    /// 交给 PTY spawn 的最终 argv（可能被改写为 helper/bwrap 前缀）。
+
     pub argv: Vec<String>,
-    /// Landlock/seccomp helper 模式的请求 payload 文件路径。helper 读取后
-    /// 自删；若 PTY spawn 失败，由调用方负责清理残留。
+
     pub payload_path: Option<PathBuf>,
 }
 
@@ -307,7 +249,7 @@ fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
         "qaqh-sandbox-pty-{}-{seq}.json",
         std::process::id()
     ));
-    // 0600：payload 含 writable_roots 等策略面，仅同用户可读。
+
     std::fs::write(&path, &payload).map_err(|error| format!("write sandbox payload: {error}"))?;
     #[cfg(unix)]
     {
@@ -317,13 +259,6 @@ fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 为 PTY 会话准备沙箱启动面（`wrap_command` 的 PTY 对偶）。
-///
-/// 与 [`wrap_command`] 的差异：helper 的 policy 走**文件**而非 stdin
-/// （PTY 的 stdin 是终端本身，且必须保留给目标进程）；bubblewrap 以纯
-/// argv 重建（无 `&mut Command` 可改写）。
-///
-/// 非 Linux 平台沿用 H1 约定：降级放行但大声告警。
 pub fn prepare_pty_launch(
     argv: &[String],
     cwd: Option<&str>,
@@ -454,8 +389,6 @@ pub fn prepare_pty_launch(
     }
 }
 
-/// 审计 H1：无强制后端时的降级证据。进程级只告警一次，避免长会话刷屏；
-/// 每次审批面仍可通过 [`filesystem_and_network_isolation_enforced`] 实时取口径。
 fn warn_spec_unenforced(spec: &SandboxSpec) {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_ok() {
@@ -551,7 +484,6 @@ fn configure_bubblewrap(
     Ok(())
 }
 
-/// Normalized reason for a filesystem sandbox denial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxDenialReason {
@@ -572,7 +504,6 @@ impl SandboxDenialReason {
     }
 }
 
-/// Structured denial event derived from a sandboxed command result.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SandboxDenial {
     pub backend: SandboxBackend,
@@ -581,9 +512,6 @@ pub struct SandboxDenial {
     pub output_snippet: String,
 }
 
-/// Classify a sandboxed command result without claiming every failure is a
-/// sandbox denial. This intentionally mirrors Codex's conservative keyword
-/// heuristic: quick shell reject codes are not treated as policy denials.
 pub fn classify_denial(
     backend: SandboxBackend,
     exit_code: Option<i32>,
@@ -628,12 +556,6 @@ pub fn classify_denial(
     })
 }
 
-/// Emit a structured denial event when a sandboxed command failed for a
-/// recognized policy reason.
-///
-/// `secrets` are values that must never reach the log verbatim (e.g. env
-/// values the caller injected into the child): the output snippet is passed
-/// through [`redact_text`] before logging (audit 2026-10-01 M1).
 pub fn record_denial_if_any(
     backend: SandboxBackend,
     exit_code: Option<i32>,
@@ -660,12 +582,6 @@ pub fn record_denial_if_any(
     );
 }
 
-/// Replace every occurrence of a known secret value with `[redacted]`.
-///
-/// Substitution runs longest-first so a value that is the prefix of another
-/// cannot leave a half-redacted residue; empty values are skipped. Callers
-/// should pre-filter trivially short values (they would shred the snippet
-/// without protecting anything).
 pub fn redact_text(text: &str, secrets: &[String]) -> String {
     let mut ordered: Vec<&str> = secrets
         .iter()
@@ -680,7 +596,6 @@ pub fn redact_text(text: &str, secrets: &[String]) -> String {
     out
 }
 
-/// Entry point for the hidden daemon subcommand.
 pub fn helper_main() -> i32 {
     #[cfg(target_os = "linux")]
     {
@@ -715,14 +630,12 @@ pub fn helper_main() -> i32 {
     }
 }
 
-/// Platform-specific capability snapshot for diagnostics and policy presets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxSupport {
     pub capabilities: SandboxCapabilities,
     pub helper_path: Option<PathBuf>,
 }
 
-/// Snapshot the current process's helper configuration.
 pub fn support() -> SandboxSupport {
     SandboxSupport {
         capabilities: SandboxCapabilities::detect(),
@@ -794,7 +707,7 @@ mod tests {
 
     #[test]
     fn redact_text_replaces_longest_first_and_skips_empty() {
-        // 审计 M1：长值是短值前缀时不得留下半截残片。
+
         let secrets = vec!["abc".to_string(), "abcdef".to_string(), String::new()];
         assert_eq!(
             redact_text("k=abcdef k2=abc k3=", &secrets),

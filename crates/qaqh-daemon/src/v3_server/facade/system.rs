@@ -1,7 +1,3 @@
-//! System 域：存活探针、活动面板、版本、停机。
-//!
-//! 这里的四个能力在骨架期就是**真**的：探针读真实计数，停机真的置停机信号，
-//! 所以守卫可以拿它们当"控制面往返"的探针（往返延迟里没有假数据掺水）。
 
 use std::sync::Arc;
 
@@ -10,18 +6,16 @@ use qaqh_ringing_v3::{RpcError, SystemRequest, SystemResponse};
 use super::super::state::ServerState;
 use super::CallContext;
 
-/// System 门面骨架实现。
 pub(crate) struct SkeletonSystem {
     state: Arc<ServerState>,
 }
 
 impl SkeletonSystem {
-    /// 构造。
+
     pub(crate) fn new(state: Arc<ServerState>) -> Self {
         Self { state }
     }
 
-    /// 处理一条 System 请求。
     pub(crate) async fn handle(
         &self,
         context: &CallContext,
@@ -49,7 +43,7 @@ impl SkeletonSystem {
                 protocol_rev: qaqh_ringing_v3::PROTOCOL_REV,
             }),
             SystemRequest::Stop { graceful } => {
-                // 停机是管理面动作：已配对设备无权替用户关掉 daemon。
+
                 context.identity.require_owner("System::Stop")?;
                 let accepted = self.state.request_shutdown(graceful);
                 Ok(SystemResponse::StopAck {

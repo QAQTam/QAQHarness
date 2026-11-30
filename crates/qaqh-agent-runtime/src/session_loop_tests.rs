@@ -1,7 +1,3 @@
-//! 新回合循环测试:Stop 回合端到端(输入 → 流式 → seal → 终态),
-//! 全部状态/事件经 SessionOwner 的 SQLite 业务表与单流广播。
-
-// 文件级（mod 外）测试的导入：ADR-0033 workspace 重解析用例在 mod 外直挂。
 use std::sync::Arc;
 
 use qaqh_session::owner::OwnerDirectory;
@@ -39,8 +35,6 @@ mod tests {
         "data: [DONE]\n\n",
     );
 
-    /// 图片用例专用串行锁：QAQH_DATA_DIR 是进程级环境，测试互斥期间不得
-    /// 有其他图片用例并发改写。自旋获取（等待方不阻塞持锁方的推进）。
     static IMAGE_TEST_SERIAL: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
@@ -80,8 +74,6 @@ mod tests {
         });
     }
 
-    /// 逐请求回放脚本并捕获请求体：第 i 个请求回放 bodies[i]（越界回放最后
-    /// 一份），请求体推入 captured 供断言。
     fn spawn_sse_script(
         server: tiny_http::Server,
         bodies: Vec<String>,
@@ -108,7 +100,6 @@ mod tests {
         });
     }
 
-    /// 最小合法 PNG（1×1，68 字节 → base64 92 字符，System.Drawing 验证可解码）。
     fn tiny_png() -> Vec<u8> {
         vec![
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
@@ -181,7 +172,7 @@ mod tests {
             true,
             None,
         );
-        // 测试要确定性结算：空流重试（ADR-0018）默认 5 次退避会超出轮询窗。
+
         provider.retry = Some(qaqh_types::RetrySpec {
             max_retries: 1,
             ..Default::default()
@@ -210,9 +201,6 @@ mod tests {
             .send_input(input("打个招呼"))
             .expect("send input");
 
-        // 事件流:TurnStarted → TurnPhaseChanged → ActivityChanged → TimelineAppended(input)
-        // → AnswerDelta(流式)→ TimelineAppended(assistant seal)
-        // → TurnFinished → ActivityChanged。
         assert!(matches!(
             recv_event(&mut rx).await,
             SessionEvent::TurnStarted { .. }
@@ -248,7 +236,6 @@ mod tests {
             other => panic!("expected turn finished, got {other:?}"),
         }
 
-        // 回合收尾后快照:turn finished、timeline 齐、无工具。
         let owner = owners.get_or_create("SES-LOOP");
         let state = owner.snapshot().await.expect("snapshot");
         assert_eq!(state.turns.len(), 1);
@@ -261,16 +248,13 @@ mod tests {
         let _ = owners;
     }
 
-    /// 回归 2026-11-17-01：read_image 的图片必须真正到达 provider 请求与
-    /// 时间线重放。旧实现里图片止步于 tool_job 边界（execute 只回传文本），
-    /// 模型永远收不到像素——zhipuai 计费侧图片 token 恒为 0。
     #[tokio::test]
     async fn tool_image_reaches_provider_request_and_replay() {
         let _serial = ImageTestSerialGuard::acquire();
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-        // SAFETY: 测试独占进程环境；串行锁内成对设置/恢复。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", &data_dir) };
 
         let ws = dir.path().join("ws");
@@ -352,14 +336,13 @@ mod tests {
             }
         }
 
-        // 第二次请求（工具结果回传轮）必须携带图片像素。
         let captured = captured.lock().unwrap_or_else(|error| error.into_inner());
         assert!(
             captured.len() >= 2,
             "工具轮必须触发第二次请求，实际 {} 次",
             captured.len()
         );
-        // 回归 2026-11-17-01 断言：第二次请求（工具结果回传轮）必须携带图片像素。
+
         let body = &captured[1];
         let tail: String = body
             .chars()
@@ -371,7 +354,6 @@ mod tests {
         );
         drop(captured);
 
-        // 时间线持久化外置引用；重放组装出兄弟 ImageRef 块。
         let state = owners
             .get_or_create("SES-LOOP")
             .snapshot()
@@ -398,19 +380,16 @@ mod tests {
             qaqh_types::ContentBlock::ImageRef { bytes_len, .. } if *bytes_len == 92
         ));
 
-        // SAFETY: 与开头的 set_var 成对恢复。
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
     }
 
-    /// 上传图片注册（read_image(image_index) 的真相源）：输入图按序登记，
-    /// gate 的 [Image #N] 占位符编号与注册表索引对齐。
     #[tokio::test]
     async fn input_images_are_registered_for_read_image_index() {
         let _serial = ImageTestSerialGuard::acquire();
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-        // SAFETY: 测试独占进程环境；串行锁内成对设置/恢复。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", &data_dir) };
 
         let (loop_, _owners, mut rx) = test_loop(dir.path()).await;
@@ -451,24 +430,21 @@ mod tests {
             "read_image(image_index=0) 必须能取回上传图"
         );
 
-        // SAFETY: 与开头的 set_var 成对恢复。
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
     }
 
-    /// 取消契约:stale/错目标的 turn_id 不取消任何东西;无目标取消生效。
     #[tokio::test]
     async fn cancel_turn_validates_the_target_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (loop_, _owners, _rx) = test_loop(dir.path()).await;
 
-        // 空闲:任何取消都不生效。
         assert!(!loop_.cancel_turn(None));
         assert!(!loop_.cancel_turn(Some("turn_stale")));
 
         loop_
             .send_input(input("长回合"))
             .expect("send input");
-        // 等回合出现(sse mock 立即完成,给 spawn 一点时间)。
+
         for _ in 0..100 {
             if loop_.active_turn().is_some() {
                 break;
@@ -539,7 +515,7 @@ mod tests {
             waiting["tool_calls"][0]["status"],
             "AwaitingInteraction"
         );
-        // 活跃回合 = 终态为空的最后一个回合(P5-1 快照不再携带 current_turn_id)。
+
         let turn_id = waiting["turns"]
             .as_array()
             .expect("turns")
@@ -573,9 +549,6 @@ mod tests {
         assert_eq!(settled["tool_calls"][0]["status"], "Cancelled");
     }
 
-    /// ADR-0018：零内容且无终态帧的流 = 空流掐断——gate 整请求重试（此处
-    /// 禁重试）后带真实原因失败，runtime 结算为 provider_failed（旧分类
-    /// provider_incomplete 留给「有终态但不可用」的响应）。
     #[tokio::test]
     async fn provider_empty_stream_finishes_turn_as_failed() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -698,14 +671,9 @@ mod tests {
         ));
     }
 
-    /// 出站不变量（钉死）：≥2 次请求的 durable 历史只能是 append——A+B+C
-    /// 每个字节逐次原样重现，任何 B'/A'（折叠、摘要、改写、重排）都不允许。
-    /// 出站前拼装的消息向量与服务端实际收到的 wire 逐条相等；工具调用、
-    /// 上下文窗口提醒、goal 注入这些侵入消息只追加、不改写历史前缀。
     #[tokio::test]
     async fn provider_requests_are_pure_append_with_no_tampering() {
-        // 哨兵串刻意取得独一无二：一旦被压缩/摘要/加前缀尾注，contains 仍为真
-        // 但 exact == 1 与「不得作为更长串子串」两条会同时抓到。
+
         const A: &str = "ALPHA-SENTINEL-SEQ01";
         const B: &str = "BRAVO-SENTINEL-SEQ02";
         const C: &str = "CHARLIE-SENTINEL-SEQ03";
@@ -722,8 +690,6 @@ mod tests {
             }
         }
 
-        /// Chat SDK 的 user 投影是 `{"role":"user","content":"..."}`；
-        /// assistant/tool 是 `content:[{...}]`。两种情况都取回可见文本。
         fn wire_text(message: &serde_json::Value) -> String {
             match message.get("content") {
                 Some(serde_json::Value::String(text)) => text.clone(),
@@ -779,7 +745,6 @@ mod tests {
         let spec = ProviderRequestSpec::new(provider, 1024);
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
-        // ── 出站前拼装：A+B+C，逐字节送出门 ──
         let first: Vec<qaqh_types::Message> = vec![
             text_msg("user", A),
             text_msg("user", B),
@@ -800,7 +765,6 @@ mod tests {
             outcome1.error
         );
 
-        // ── 侵入消息：工具调用 + 上下文窗口提醒 + goal 注入，纯追加 ──
         let mut second = first.clone();
         second.push(qaqh_types::Message {
             msg_id: None,
@@ -812,7 +776,7 @@ mod tests {
                 input: serde_json::json!({ "path": TOOL }),
             }],
         });
-        // 真实回执：网关不再补 "missing tool result"，wire 逐条等于出站前拼装。
+
         second.push(qaqh_types::Message {
             msg_id: None,
             role: "tool".into(),
@@ -863,7 +827,6 @@ mod tests {
             })
             .collect();
 
-        // 出站后 == 出站前：第一条请求 wire 逐条等于拼装的 A / B / C。
         assert_eq!(
             messages[0].len(),
             3,
@@ -880,7 +843,6 @@ mod tests {
             );
         }
 
-        // ≥2 次请求纯 append：第二次的前缀逐字节等于第一次整体。
         assert!(
             messages[1].len() > messages[0].len(),
             "第二次请求必须严格追加，实际长度 {} -> {}",
@@ -894,7 +856,6 @@ mod tests {
             bodies[1]
         );
 
-        // 不允许任何 A' / B'：哨兵必须原样出现恰好一次，且不得作为更长串的子串。
         for (round, body) in parsed.iter().enumerate() {
             let mut strings = Vec::new();
             collect_strings(body, &mut strings);
@@ -917,9 +878,6 @@ mod tests {
             }
         }
 
-        // 侵入消息原样追加进第二次请求。user 提醒/goal 是裸文本串；工具参数与
-        // 回执会被网关合法包裹（function.arguments 的 JSON、<qaqh_tool_result>
-        // 信封），只核对哨兵逐字节出现在其中，不冒充「整串相等」。
         let mut second_strings = Vec::new();
         collect_strings(&parsed[1], &mut second_strings);
         for sentinel in [REMINDER, GOAL] {
@@ -940,8 +898,7 @@ mod tests {
 
 #[cfg(test)]
 mod handoff_tests {
-    //! 行为级测试：交接真的终止回合、参数不全会响亮报错并继续推进、
-    //! 超限错误真的改写分母、硬压力真的折叠且留下可见痕迹。
+
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -954,8 +911,6 @@ mod handoff_tests {
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
 
-    /// 改写 `QAQH_DATA_DIR` 的用例都要拿这把锁：镜像落点是进程级环境变量，
-    /// 并行跑时串行化，防止互相把镜像写进对方的 tempdir。
     static QAQH_DATA_DIR_LOCK: Mutex<()> = Mutex::new(());
 
     struct Harness {
@@ -985,7 +940,6 @@ mod handoff_tests {
         format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n", head, done)
     }
 
-    /// 口径样本：裸 `prompt_tokens`=60，真实总输入 = 命中 900 + 未命中 60 = 960。
     fn cache_usage() -> serde_json::Value {
         serde_json::json!({"prompt_tokens":60,"completion_tokens":5,"total_tokens":65,
             "prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":60})
@@ -1062,7 +1016,7 @@ mod handoff_tests {
                     let mut body = String::new();
                     let _ = request.as_reader().read_to_string(&mut body);
                     requests.lock().unwrap().push(body);
-                    // 末尾一条重复供应：SDK 重试不该让测试假失败。
+
                     let (status, payload) = {
                         let script = script.lock().unwrap();
                         let mut cursor = cursor.lock().unwrap();
@@ -1109,17 +1063,12 @@ mod handoff_tests {
         }
     }
 
-    /// D1-1 §2.3 反证：活动发射点全覆盖——Running(开回合) → WaitingUser
-    /// (权限等待) → Running(交互恢复) → Idle(终态) → 第二回合 Running →
-    /// Cancelling(取消发起) → Idle，turn_id 全程携带且逐回合一致。
-    /// 旧实现 Running 恒 turn_id=None 且无 WaitingUser / Cancelling 发射点，
-    /// 本用例必红。
     #[tokio::test]
     async fn activity_emissions_cover_running_waitinguser_cancelling_idle() {
         use qaqh_core_vocab::{ActivityState, PermissionGrantScope};
 
         let dir = tempfile::tempdir().expect("tempdir");
-        // 请求 1:exec_command(escalated) 工具调用 → 权限等待;请求 2:stop 收官。
+
         let tool_call = serde_json::json!({
             "choices": [{
                 "index": 0,
@@ -1151,8 +1100,7 @@ mod handoff_tests {
         );
         let h = harness(
             dir.path(),
-            // 第 3 条起(第二回合)恒 500:provider 进入重试退避窗口,取消在
-            // 退避内落地(与 registry 侧 sse_stop_server 取消语义同律)。
+
             vec![(200, first_round), (200, text_body("首轮收官")), (500, "upstream unavailable".to_string())],
             Vec::new(),
             10_000,
@@ -1173,7 +1121,6 @@ mod handoff_tests {
         }));
         h.loop_.send_input(input("触发权限等待")).expect("send input");
 
-        // 等 WaitingUser（权限等待发射；旧实现无此发射点，必红）。
         let mut turn1: Option<String> = None;
         for _ in 0..500 {
             let snapshot = events.lock().unwrap().clone();
@@ -1200,7 +1147,6 @@ mod handoff_tests {
             "权限应答槽必须在场"
         );
 
-        // 等第一回合 Idle（工具执行 → 第二轮 provider stop → 终态）。
         for _ in 0..500 {
             let snapshot = events.lock().unwrap().clone();
             if matches!(snapshot.last(), Some((ActivityState::Idle, Some(tid))) if *tid == turn1) {
@@ -1209,8 +1155,6 @@ mod handoff_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        // 第二回合:等 Running 在场后取消(provider 500 重试退避窗口内),
-        // Cancelling 经 cancel_turn 同步发射,先于终态 Idle。
         h.loop_.send_input(input("第二轮开跑即取消")).expect("send input 2");
         let mut turn2: Option<String> = None;
         for _ in 0..500 {
@@ -1235,7 +1179,6 @@ mod handoff_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        // 完整序列断言:每个迁移 turn_id 在场且逐回合一致。
         let seq = events.lock().unwrap().clone();
         let states: Vec<ActivityState> = seq.iter().map(|(state, _)| *state).collect();
         assert_eq!(
@@ -1264,7 +1207,6 @@ mod handoff_tests {
             );
         }
     }
-
 
     async fn wait_until(
         owners: &OwnerDirectory,
@@ -1305,7 +1247,6 @@ mod handoff_tests {
             .join("\n")
     }
 
-    /// 交接 = 终局：一次请求、completed 终态、结果入库、镜像落盘。
     #[tokio::test]
     async fn handoff_ends_the_turn_and_persists_the_durable_fact() {
         let _env_guard = QAQH_DATA_DIR_LOCK
@@ -1313,9 +1254,7 @@ mod handoff_tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         let previous = std::env::var_os("QAQH_DATA_DIR");
-        // 镜像落点由 data_dir() 决定，把根指到临时目录才能断言文件真的写出来。
-        // SAFETY: 本用例在锁内独占 QAQH_DATA_DIR 的改写并在断言后还原
-        // （与幽灵回合反证用例共享同一把锁），tempdir 路径互不重叠。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", dir.path().join("root")) };
 
         let doc = serde_json::json!({
@@ -1369,14 +1308,13 @@ mod handoff_tests {
         assert!(content.contains("上下文占用"));
 
         match previous {
-            // SAFETY: 与用例开头的 set_var 配对，本用例独占该变量。
+
             Some(value) => unsafe { std::env::set_var("QAQH_DATA_DIR", value) },
-            // SAFETY: 该变量原本未设置，移除即还原环境。
+
             None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
         }
     }
 
-    /// 缺交接文档 = 工具失败并回给模型，回合继续推进（不静默、不终止）。
     #[tokio::test]
     async fn handoff_with_missing_doc_fails_loudly_and_keeps_the_loop() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1414,10 +1352,6 @@ mod handoff_tests {
         );
     }
 
-    /// 反证（规则 18）：封箱前排队的输入不得在封箱后的死线上开幽灵回合。
-    /// QueueOnly 在空闲时入队不出回合（`send_input` 的 QueueOnly 分支），
-    /// 给出确定性的「封箱前已在队内」窗口，不靠时序赛跑。
-    /// 修复前该用例必红：`finish_active` 排水会让幽灵回合吃掉脚本第 2 条。
     #[tokio::test]
     async fn handoff_seal_drops_queued_inputs_instead_of_spawning_ghost_turns() {
         let _env_guard = QAQH_DATA_DIR_LOCK
@@ -1425,14 +1359,14 @@ mod handoff_tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         let previous = std::env::var_os("QAQH_DATA_DIR");
-        // SAFETY: 锁内独占改写并在断言后还原（与镜像落点用例共享同一把锁）。
+
         unsafe { std::env::set_var("QAQH_DATA_DIR", dir.path().join("root")) };
 
         let doc = serde_json::json!({
             "handoff_doc": "## 待决\n- 幽灵回合反证",
             "work_summary": "封箱闭门"
         });
-        // 脚本第 2 条只有幽灵回合会请求到：修复后 provider 请求数恒为 1。
+
         let h = harness(
             dir.path(),
             vec![
@@ -1447,7 +1381,7 @@ mod handoff_tests {
             0.5,
         )
         .await;
-        // 空闲态 QueueOnly：只入队，不触发回合。
+
         h.loop_
             .send_input(SessionTurnInput {
                 text: "封箱前排队的输入".to_string(),
@@ -1459,8 +1393,7 @@ mod handoff_tests {
         h.loop_.send_input(input("触发交接")).expect("send input");
 
         let _ = wait_until(&h.owners, idle_with_turns).await;
-        // 幽灵回合（若存在）在 Idle 事件后的同一任务里同步 spawn，再跑一整轮
-        // SSE——留出余量让它现形，再冻结快照断言。
+
         tokio::time::sleep(Duration::from_millis(500)).await;
         let owner = h.owners.get_or_create("SES-HANDOFF");
         let state = serde_json::to_value(owner.snapshot().await.expect("snapshot"))
@@ -1477,22 +1410,17 @@ mod handoff_tests {
         );
 
         match previous {
-            // SAFETY: 与用例开头的 set_var 配对，锁内独占。
+
             Some(value) => unsafe { std::env::set_var("QAQH_DATA_DIR", value) },
-            // SAFETY: 该变量原本未设置，移除即还原环境。
+
             None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
         }
     }
 
-    /// 反证（修复 1b·2026-11-29）：排水即回合边界——队首 QueueOnly 出队时
-    /// 必须升格为触发开回合。修复前 `ScheduleNextQueuedTurn`/`drain_next`
-    /// 把队首 QueueOnly 弹回队列并遗留悬空 TurnRuntime：第二回合永不发生
-    /// （模型请求数恒 1），本用例必红；修复后 queue_only 输入成为第二回合。
-    /// 空闲态 QueueOnly「只入队不触发」的契约语义不变（见上方封箱反证）。
     #[tokio::test]
     async fn drained_queue_only_head_opens_the_next_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // 脚本第 2 条只有升格后的排水回合会请求到。
+
         let h = harness(
             dir.path(),
             vec![
@@ -1504,8 +1432,7 @@ mod handoff_tests {
             0.0,
         )
         .await;
-        // 空闲态 QueueOnly：只入队，不触发回合（契约语义，保持不变），
-        // 且不得分配悬空 TurnRuntime 或被 turn_inflight 误判为在飞。
+
         h.loop_
             .send_input(SessionTurnInput {
                 text: "排队等待回合边界的输入".to_string(),
@@ -1544,8 +1471,7 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn session_title_sets_business_row_and_stays_declared_for_revision() {
-        // 模型自命名:业务行落 title + title_source=auto,快照带新题;
-        // 工具留在声明面——任务需求变化时可重新生成(零契约新增)。
+
         let dir = tempfile::tempdir().expect("tempdir");
         let doc = serde_json::json!({ "title": "daemon 启动崩溃排查" });
         let h = harness_titled(
@@ -1576,7 +1502,7 @@ mod handoff_tests {
             timeline_tool_result(&state).contains("daemon 启动崩溃排查"),
             "回执必须入库: {state}"
         );
-        // title_source 是业务列不进快照:直读原始行验来源。
+
         let source: String = h
             .owners
             .db()
@@ -1589,8 +1515,7 @@ mod handoff_tests {
             })
             .expect("read title_source");
         assert_eq!(source, "auto");
-        // 第二轮请求体的**声明面**仍含 session_title(auto 标题可修订);
-        // 消息历史里的 tool_call 回显是合法内容,不参与断言。
+
         let requests = h.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 2);
         let declared = |body: &str| -> Vec<String> {
@@ -1616,8 +1541,7 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn session_title_regenerates_when_task_changes() {
-        // 任务需求变化:第二次调用覆盖旧题,title_source 仍为 auto,
-        // 每一轮请求体都声明命名工具。
+
         let dir = tempfile::tempdir().expect("tempdir");
         let old = serde_json::json!({ "title": "旧任务排查" });
         let new = serde_json::json!({ "title": "新任务排查" });
@@ -1686,8 +1610,7 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn session_title_refuses_to_overwrite_user_named_session() {
-        // 用户命名的会话(harness 默认 "handoff"/user):即使工具被预声明,
-        // 写口守卫也必须拒绝覆盖,title 与 title_source 原样不动。
+
         let dir = tempfile::tempdir().expect("tempdir");
         let doc = serde_json::json!({ "title": "模型想覆盖" });
         let h = harness(
@@ -1725,9 +1648,6 @@ mod handoff_tests {
         assert_eq!(source, "user");
     }
 
-    /// OpenAI chat SSE:一段增量 + 一条 error 尾帧。增量必须在前——有产出
-    /// 时 gate 才走「掐流即失败」(Fatal)而不是零产出重试,后者会消耗脚本
-    /// 第二条响应,让 turn 级重发的断言失真。
     fn mid_stream_error_body(code: &str) -> String {
         let delta =
             serde_json::json!({"choices":[{"index":0,"delta":{"content":"半截"},"finish_reason":null}]});
@@ -1736,14 +1656,12 @@ mod handoff_tests {
         format!("data: {delta}\n\ndata: {usage}\n\ndata: {error}\n\n")
     }
 
-    /// 纯文本截断:一段增量 + error 尾帧(ProviderInternal 瞬态)。
     fn truncated_text_error_body(prefix: &str) -> String {
         let delta = serde_json::json!({"choices":[{"index":0,"delta":{"content":prefix},"finish_reason":null}]});
         let error = serde_json::json!({"error":{"code":"server_error","message":"upstream exploded"}});
         format!("data: {delta}\n\ndata: {error}\n\n")
     }
 
-    /// 工具参数截断:text 前缀 + 半截 args 的 tool_calls delta + error 尾帧。
     fn truncated_tool_error_body() -> String {
         let delta = serde_json::json!({"choices":[{"index":0,"delta":{"content":"我先读取配置"},"finish_reason":null}]});
         let tool = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_x1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"conf"}}]}}]});
@@ -1751,9 +1669,6 @@ mod handoff_tests {
         format!("data: {delta}\n\ndata: {tool}\n\ndata: {error}\n\n")
     }
 
-    /// 终态响应携带参数截断的 ToolUse：finish_reason=tool_calls + 半截 args，
-    /// 没有 error 尾帧。gate finalize 落 Null input → classify → Incomplete。
-    /// 这是与流中断相邻、此前漏掉重试的那条边界。
     fn corrupt_tool_terminal_body() -> String {
         let call = serde_json::json!({"choices":[{"index":0,"delta":{"content":"我先读取配置",
             "tool_calls":[{"index":0,"id":"call_x1","type":"function",
@@ -1763,9 +1678,6 @@ mod handoff_tests {
         format!("data: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n")
     }
 
-    /// 可重试的 mid-stream error 尾帧(未识别 token → ProviderInternal 瞬态),
-    /// attempt 残段为纯文本 → A 路(prefill+seed):attempt-2 的块 = seed +
-    /// 续写段,一条块承载完整文本;失败 attempt 已见的 usage 不丢。
     #[tokio::test]
     async fn turn_retries_retryable_mid_stream_error_and_completes() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1805,7 +1717,7 @@ mod handoff_tests {
             tail_blocks.contains("半截恢复后完成"),
             "A 路续写:attempt-2 的块 = seed+续写段,一条完整块: {tail_blocks}"
         );
-        // 失败 attempt 的已见 usage(65)并入最终口径,不因失败被丢弃。
+
         assert_eq!(
             state["turns"][0]["usage"]["input_tokens"],
             serde_json::json!(60),
@@ -1820,8 +1732,6 @@ mod handoff_tests {
         );
     }
 
-    /// 不可重试类别(content_filter token → ContentFiltered):不重发,按
-    /// provider_failed 结算,真实原因随失败事实落盘。
     #[tokio::test]
     async fn turn_does_not_retry_non_retryable_mid_stream_error() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1857,7 +1767,6 @@ mod handoff_tests {
         );
     }
 
-    /// 重发预算耗尽:第二次 attempt 仍瞬态失败 → 不再重发,按失败结算。
     #[tokio::test]
     async fn turn_retry_budget_exhausted_settles_failed() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1890,9 +1799,6 @@ mod handoff_tests {
         assert_eq!(error["code"], "provider_failed", "结算形态: {error}");
     }
 
-    /// B 路:截断的工具调用 → 注入失败 ToolResult。前缀独立落盘;第二次
-    /// 请求的 body 里 assistant 消息带 tool_use(合法化 input)与失败
-    /// tool_result,模型据此重调;失败事实作为 durable fact 入库。
     #[tokio::test]
     async fn turn_retry_injects_failed_tool_result_for_truncated_calls() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1936,7 +1842,7 @@ mod handoff_tests {
             "B 路完成后无失败事实: {}",
             state["turns"][0]["terminal"]
         );
-        // 前缀独立落盘成块(它不在 attempt-2 的消息里)。
+
         let tail_blocks = serde_json::to_string(&state["tail_blocks"]).expect("tail blocks");
         assert!(
             tail_blocks.contains("我先读取配置"),
@@ -1944,8 +1850,6 @@ mod handoff_tests {
         );
     }
 
-    /// 终态 Incomplete + 损坏 ToolUse 与流中断同律：也必须走 B 路重试，
-    /// 而不是直接 provider_incomplete 判死（相邻边界漏重试的回归）。
     #[tokio::test]
     async fn terminal_corrupt_tool_retries_instead_of_failing_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1985,9 +1889,6 @@ mod handoff_tests {
         );
     }
 
-    /// A 路:纯文本截断 → prefill 前缀 + seed 续写。第二次请求带尾部
-    /// assistant 消息;attempt-2 的块 = seed + 续写段,一条块承载完整文本,
-    /// 历史不残留 prefill 临时消息。
     #[tokio::test]
     async fn turn_retry_continues_from_truncated_text() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2031,16 +1932,10 @@ mod handoff_tests {
         );
     }
 
-    /// 占用页脚 append 进工具结果正文：落库与发送同一份字节，消息即历史。
-    ///
-    /// 回归：页脚只进模型投影时，下一回合重建读回的是不带页脚的原文，
-    /// 前缀缓存从页脚位置起整段击穿（2026-11-17 复盘）。现在页脚在 dispatch
-    /// 后即拼进结果 text，落库与 tool_result_message 共用它，零字节反转。
     #[tokio::test]
     async fn context_footer_appends_into_tool_result_and_is_durable() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // 第一轮：handoff 缺正文 → 工具失败，回合继续；读数 960/1000 → 96%。
-        // 第二轮：直接收尾。第二条请求里那条工具结果应带页脚。
+
         let h = harness(
             dir.path(),
             vec![
@@ -2075,16 +1970,13 @@ mod handoff_tests {
             requests[1].contains("[#ctx 96% · 0k/1k"),
             "第二条请求的最后一条工具结果应带占用页脚（读数 960/1000）"
         );
-        // 消息即历史：页脚已拼进结果正文并落库，重放读到的必须带同一份页脚。
+
         assert!(
             timeline_tool_result(&state).contains("[#ctx 96% · 0k/1k"),
             "历史必须与发往模型的字节一致（零字节反转）"
         );
     }
 
-    /// widget 快照作为 durable Input 落库：首轮发出、次轮从历史逐字节重建。
-    /// 回归（2026-11-18）：旧形态只进请求瞬态尾，下一回合重建丢失该字节，
-    /// 前缀缓存从快照位置击穿。
     #[tokio::test]
     async fn widget_snapshot_is_durable_and_rebuilt_byte_identical() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2112,7 +2004,6 @@ mod handoff_tests {
         h.loop_.send_input(first).expect("send input");
         let state = wait_until(&h.owners, idle_with_turns).await;
 
-        // 首轮请求带快照，且快照已落库为 actor=widget-state 的 Input。
         {
             let requests = h.requests.lock().unwrap();
             assert!(
@@ -2126,7 +2017,6 @@ mod handoff_tests {
             "快照必须落库为 durable Input: {tail_blocks}"
         );
 
-        // 第二轮不带 widget_context，但重建请求仍逐字节带上同一份快照。
         h.loop_.send_input(input("次轮不带快照")).expect("send input");
         wait_until(&h.owners, |v| {
             v["activity"] == "idle"
@@ -2141,7 +2031,6 @@ mod handoff_tests {
         );
     }
 
-    /// 超限错误：分母立刻按声明值一半保守收敛，且失败码不再伪装成一般 provider 失败。
     #[tokio::test]
     async fn context_overflow_error_lowers_the_denominator() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2171,13 +2060,10 @@ mod handoff_tests {
         );
     }
 
-    /// 单一折叠阈值收口：达到用户配置的 `auto_compact_threshold` 时折叠工具结果、
-    /// 只落一条严格英文交接指令（不再双发软/硬两版），且 `[Environment]` 携带该阈值。
     #[tokio::test]
     async fn hard_pressure_folds_tool_results_and_leaves_visible_inputs() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // 800/1000 = 80%（hit 740 + miss 60），用户阈值 75%（低于旧硬阈值 95%）：
-        // 必须按用户阈值直接折叠并只注入一条英文强制指令。
+
         let usage_80 = serde_json::json!({"prompt_tokens":60,"completion_tokens":5,"total_tokens":65,
             "prompt_cache_hit_tokens":740,"prompt_cache_miss_tokens":60});
         let bad = tool_call_body(
@@ -2232,9 +2118,6 @@ mod handoff_tests {
         assert_eq!(watchdog, 1, "软硬合一后同轮只允许注入一条交接指令");
     }
 
-    /// 次回合前缀缓存回归：
-    /// 1. `[Environment]`（含 `context_fold_threshold` 与 `tools`）在首回合与次回合逐字节一致；
-    /// 2. 纯工具调用轮（无正文/无思考/无 opaque）在次回合 `assemble_context` 中不得被丢弃。
     #[tokio::test]
     async fn turn_two_preserves_pure_tool_call_round_and_system_prefix_byte_identically() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2287,10 +2170,6 @@ mod handoff_tests {
         assert!(system_text.contains("context_fold_threshold: 75%"));
     }
 
-    /// Responses 线次回合前缀缓存回归：`provider_job` 把 `ResponseOutputItem` 拆进
-    /// `outcome.opaque_items` 后，首回合内存 `messages` 必须同步回填，使首回合次轮
-    /// 与次回合 `assemble_context` 发出的 `input` 前缀逐字节一致（不得在次回合突然
-    /// 出现 `encrypted_content`/原生 item 击穿前缀缓存）。
     #[tokio::test]
     async fn responses_opaque_items_stay_byte_identical_across_turns() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2416,12 +2295,7 @@ mod handoff_tests {
         let t1_input = req_t1_r2["input"].as_array().expect("t1 input");
         let t2_input = req_t2_r1["input"].as_array().expect("t2 input");
         assert!(t2_input.len() > t1_input.len());
-        // 弱化说明（P5-1 遗留③①）：opaque（Responses `encrypted_content` 回放
-        // 锚点）不再随块落库——v3 `BlockView` 无承载字段（ringing-v3 lib.rs
-        // 「不带 opaque 上线缆」），次回合 `assemble_context` 只能由落库文本重建
-        // reasoning item，与首回合内存回填的原生 item 不再逐字节一致。因此前缀
-        // 断言按 item 类型分段：除 reasoning（重建有损，仅保类型与摘要文本）外，
-        // 逐字节一致的原回归保证不变。
+
         for (index, (t1_item, t2_item)) in t1_input.iter().zip(t2_input.iter()).enumerate() {
             if t1_item["type"] == "reasoning" {
                 assert_eq!(
@@ -2445,44 +2319,11 @@ mod handoff_tests {
         }
     }
 
-    // ── 出站口延迟 + 流式信息完整度 / 顺序回归 ────────────────────────────
-    //
-    // 复现现场（多端实测）：一句完整回答 "好的，我这就开始展开调查" 之后跟一次
-    // 工具调用，前端却呈现 "好的，" → 工具卡片 → "好的，我这就开始展开调查"。
-    //
-    // 关键前提：**上游时间顺序完全正常**。服务商按 token 分片是常态，一句话会
-    // 拆成 N 个 content delta，且全部在 tool_calls 之前到达；本 fixture 正是
-    // 连续 3 片文本 → 1 片 tool_calls → finish_reason=tool_calls，没有任何交错。
-    // 半句不是上游给的，也不是前端拆的，是内核自己造的：
-    //
-    //   provider_job.rs:259-267 ContentDelta 按 PROGRESS_INTERVAL=40ms 合并窗
-    //     发「累积前缀」→ 只有第 1 片触发 due() 首发，其余 N-1 片落在同一窗内
-    //     被吞，出站口只看到第 1 片的前缀（半句）。
-    //   provider_job.rs:282-305 ToolCallProgress 是流式帧，参数一闭合就抢发
-    //     ToolArgumentsDelta（mark_complete() 短路，不等节流窗）。
-    //   provider_job.rs:189-198 stream_once 整体返回后，run_round 才用
-    //     outcome.partial_text 补发完整文本（"final values always published"）。
-    //
-    // ⇒ 帧序：MessageDelta(半句) → ToolArgumentsDelta → MessageDelta(全句)。
-    // 文本不丢（信息完整度 OK），但工具展示帧把一句话劈成两半；前端按到达
-    // 顺序把两类帧渲染进不同区域，就成了「话没说完先调工具、事后补全」。
-    //
-    // 观测点 = owner 单流 broadcast，即 daemon `handle_events_v2` 的
-    // `attach.receiver` 拿到的同一批帧（出站口排队前的最后一站；不含 axum
-    // mpsc(64) 序列化与网络，故这是延迟**下界**，不是 TCP 到屏时间）。
-    //
-    // 已修复并转为回归守卫：工具帧落地前先把正文全文冲刷到同一个 answer
-    // block（provider_job::flush_text_before_tool），流末兜底按已发布长度
-    // 判重，不再在工具帧之后补发一帧全文。上游正常顺序下 answer 的
-    // MessageDelta 序列必须连续。
-
     use qaqh_core_vocab::ContentRef as V3ContentRef;
     use qaqh_ringing_v3::{BlockKind, SessionEvent, SessionEventFrame};
 
-    /// 服务商按 token 分片的正常顺序：3 片连续文本，全部在工具调用之前。
     const ANSWER_CHUNKS: [&str; 3] = ["好的，", "我这就开始", "展开调查"];
 
-    /// 上游时间顺序完全正常；不构造任何 content/tool_calls 交错。
     fn normal_order_answer_then_tool_sse() -> String {
         let mut frames = Vec::new();
         for text in ANSWER_CHUNKS {
@@ -2582,7 +2423,7 @@ mod handoff_tests {
                         stop_sse()
                     };
                     n += 1;
-                    // 只记第一次 respond：第二次是工具结果后的收尾请求，不算上游进门。
+
                     if n == 1 {
                         *t0.lock().unwrap() = Some(std::time::Instant::now());
                     }
@@ -2664,7 +2505,6 @@ mod handoff_tests {
             );
         }
 
-        // ① 延迟：上游内容驱动的首帧 / 回合收口末帧。
         let first = frames
             .iter()
             .find(|(f, _)| {
@@ -2688,7 +2528,6 @@ mod handoff_tests {
         );
         assert!(last_ms < 8_000, "回合收口超过 8s：{last_ms}ms");
 
-        // ② 信息完整度：区分「上游丢信息」与「流式通道丢信息」。
         eprintln!(
             "[上游] content 分片顺序 = {ANSWER_CHUNKS:?}（全部在 tool_calls 之前，时间顺序正常）"
         );
@@ -2724,8 +2563,6 @@ mod handoff_tests {
             "[完整度] seal 全文 = {seal_text:?} / 首个 ToolCallUpdated seq = {tool_declared_seq:?}"
         );
 
-        // V3 增量语义下，所有 AnswerDelta 拼接终值必须逐字等于上游完整回答
-        // （既不得停在半句等 seal 事后补，也不得发送累计全文导致重复叠加）。
         let assembled_answer: String = answer_deltas.iter().map(|(_, t)| *t).collect();
         assert_eq!(
             assembled_answer,
@@ -2745,7 +2582,6 @@ mod handoff_tests {
             );
         }
 
-        // ③ 展示顺序：answer 的 AnswerDelta 序列必须连续，中间不得夹工具展示帧。
         let first_answer_seq = answer_deltas.first().map(|(s, _)| *s);
         let last_answer_seq = answer_deltas.last().map(|(s, _)| *s);
         let interleaved: Vec<u64> = frames
@@ -2769,11 +2605,6 @@ mod handoff_tests {
     }
 }
 
-/// ADR-0033：回合边界 workspace 重解析——resolver 落新根时端口快照与环境块
-/// cwd 一并热切换（沙箱 writable roots 跟随）；None / 同根解析保持现状。
-///
-/// v4.12 P6-3：`OwnerDirectory::get_or_create` 的泵任务落宿主 runtime，
-/// 裸 `#[test]` 线程没有 reactor——本用例升 `#[tokio::test]`。
 #[tokio::test]
 async fn effective_workspace_follows_resolver_at_turn_boundary() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2796,11 +2627,9 @@ async fn effective_workspace_follows_resolver_at_turn_boundary() {
     );
     let loop_ = SessionLoop::new("SES-WSWAP", owner, port.clone(), spec, ws.clone());
 
-    // 未注入钩子：维持现状。
     assert_eq!(loop_.effective_workspace(), ws);
     assert_eq!(port.workspace_root(), ws);
 
-    // resolver 落 worktree 根：快照 + cwd 一并切换，沙箱 writable roots 跟随。
     let wt = ws.join(".qaqh").join("worktree").join("feature-wt");
     std::fs::create_dir_all(&wt).expect("create worktree dir");
     let resolved = wt.clone();
@@ -2812,7 +2641,6 @@ async fn effective_workspace_follows_resolver_at_turn_boundary() {
         "沙箱 writable roots 必须跟随新根（否则 exec 锚定旧根）"
     );
 
-    // 同根解析与 None 解析都保持现状（不抖动、不回退到失效路径）。
     assert_eq!(loop_.effective_workspace(), wt);
     loop_.set_workspace_resolver(Arc::new(|_| None));
     assert_eq!(loop_.effective_workspace(), wt);
@@ -2840,8 +2668,6 @@ mod disk_full_fail_closed_tests {
         (server, addr)
     }
 
-    /// 盘满故障注入式 SSE 响应:请求到达后先等 `release` 翻真再回放,
-    /// 给测试留出「回合已启动 → 注入盘满 → 放行响应」的确定性窗口。
     fn spawn_gated_sse_response(
         server: tiny_http::Server,
         body: String,
@@ -2862,10 +2688,6 @@ mod disk_full_fail_closed_tests {
         });
     }
 
-    /// v4.5.1 任务1(P0)红→绿反证:盘满(SQLITE_FULL)时答案块 seal 写库失败。
-    /// 旧实现 `.await.ok()` 吞错并广播 `TurnTerminal::Completed`(必红);新实现
-    /// 中止回合、事件流广播 `TurnTerminal::Failed`,错误码 `response_persist_failed`
-    /// 且盘满错误文本明确提示「磁盘空间不足，上下文未保存」,库内无 assistant 块。
     #[tokio::test]
     async fn disk_full_seal_fails_closed_instead_of_lying_completed() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2899,8 +2721,6 @@ mod disk_full_fail_closed_tests {
             Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
         ));
 
-        // 2 MiB 答案:答案块的溢出页需求远超任何小行,是撞 `max_page_count`
-        // 天花板的确定性素材(小行不会撞,2 MiB 必撞)。
         let big_answer = "x".repeat(2 * 1024 * 1024);
         let sse_body = format!(
             "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{big_answer}\"}},\"finish_reason\":null}}]}}\n\n\
@@ -2944,8 +2764,6 @@ mod disk_full_fail_closed_tests {
         }
         assert!(loop_.active_turn().is_some(), "回合必须已启动");
 
-        // 盘满故障注入:写连接的页数上限钉在当前页数 + 4 页。小行(输入块、turn 行)
-        // 照常落库,2 MiB 答案块的溢出页必然撞墙 → SQLITE_FULL → DbError::DiskFull。
         owners
             .db()
             .write_blocking(|conn| {
@@ -2959,7 +2777,6 @@ mod disk_full_fail_closed_tests {
             .expect("squeeze max_page_count");
         release.store(true, std::sync::atomic::Ordering::SeqCst);
 
-        // 事件流收集到 TurnFinished 为止;盘满时严禁出现 assistant 块落库广播。
         let terminal = loop {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
                 Ok(Ok(frame)) => match frame.event {
@@ -2989,7 +2806,6 @@ mod disk_full_fail_closed_tests {
             "盘满错误文本必须明确提示上下文未保存: {turn_error_message}"
         );
 
-        // 库内直查:turn 按 failed 收口,assistant 块从未落盘。
         owners
             .db()
             .read_blocking(|conn| {
@@ -3035,15 +2851,6 @@ mod disk_full_fail_closed_tests {
             .expect("verify db state");
     }
 
-    /// v4.5.1 PR #45 Blocker 1 + Blocker 2 端到端红→绿反证:
-    /// 当 `seal_response` 因 SQLITE_FULL 失败进入 `finish_persist_failed -> finish_failed`,
-    /// 且 `owner.finish_turn` 自身也写库失败(由 `turns` BEFORE UPDATE 触发器模拟真 0 字节
-    /// 盘满):
-    /// 1. 旧实现直接跳过广播导致前端永久挂在 Running 超时卡死(必红),新实现经
-    ///    `emit_turn_persist_failed` 必在时限内收到 `TurnEnded(Failed)`(带
-    ///    `response_persist_failed` 与盘满提示)以及 `ActivityChanged(Idle)`;
-    /// 2. 旧实现会触发 `notify_terminal` **2 次**(必红),新实现 `terminal_port`
-    ///    回调计数精确等于 `1`。
     #[tokio::test]
     async fn finish_turn_persist_failure_unlocks_ui_and_notifies_terminal_once() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3133,8 +2940,6 @@ mod disk_full_fail_closed_tests {
         }
         assert!(loop_.active_turn().is_some(), "回合必须已启动");
 
-        // 双重故障注入:1) max_page_count 让 2 MiB seal_response 撞 SQLITE_FULL;
-        // 2) turns BEFORE UPDATE 触发器让随后的 owner.finish_turn 本身也落库失败。
         owners
             .db()
             .write_blocking(|conn| {
@@ -3194,7 +2999,6 @@ mod disk_full_fail_closed_tests {
             "必须合并 finish_turn 落库失败原因: {turn_error_message}"
         );
 
-        // 等待回合槽位清零,确保 settle_terminal 与 notify_terminal 已全部收尾。
         for _ in 0..200 {
             if loop_.active_turn().is_none() {
                 break;
@@ -3211,10 +3015,6 @@ mod disk_full_fail_closed_tests {
         assert!(matches!(notices[0].terminal, TurnTerminal::Failed { .. }));
     }
 
-    /// v4.5.1 PR #45 Blocker 2 补充反证:`seal_response` 正常落库,但
-    /// `finish_completed` 内 `owner.finish_turn` 自身写库失败时,事件流仍必须
-    /// 收到 `TurnEnded(Failed)`(`response_persist_failed`)与 `ActivityChanged(Idle)`,
-    /// 且 `terminal_port` 仅触发 1 次 `Failed`(绝不假报 Completed,也不永久挂死)。
     #[tokio::test]
     async fn finish_completed_persist_failure_emits_failed_and_idle() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3354,8 +3154,6 @@ mod disk_full_fail_closed_tests {
     }
 }
 
-/// v4.6 P3-0 Fail-Closed 与回滚清理红→绿反证测试集（覆盖 interrupt / declare /
-/// inject_failed_tool_results / 交互回滚槽位清理 / interaction_resolved）。
 #[cfg(test)]
 mod p3_0_fail_closed_tests {
     use std::sync::Arc;
@@ -3516,10 +3314,6 @@ mod p3_0_fail_closed_tests {
         error_pair.expect("error pair")
     }
 
-    /// P3-0 反证 1（A 类）：`interrupt()` 内 `finish_turn` 写库失败时，旧实现
-    /// `.await.ok()` 吞错导致前端永远收不到 `TurnEnded` 与 `Idle`（必红）；新实现
-    /// 经 `emit_turn_persist_failed` 广播 `TurnEnded(Failed)` + `ActivityChanged(Idle)`，
-    /// 且 `terminal_port` 精确触发 1 次。
     #[tokio::test]
     async fn interrupt_persist_failure_unlocks_ui_and_notifies_terminal_once() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3538,8 +3332,6 @@ mod p3_0_fail_closed_tests {
             notices_hook.lock().expect("lock").push(notice);
         }));
 
-        // input 落库失败触发 `self.interrupt(&turn, InterruptReason::Crash)`，
-        // 同时 turns UPDATE 失败让 `interrupt()` 内的 `finish_turn` 撞墙。
         owners
             .db()
             .write_blocking(|conn| {
@@ -3578,9 +3370,6 @@ mod p3_0_fail_closed_tests {
         ));
     }
 
-    /// P3-0 反证 2（D 类）：`declare()` 写 `ToolCall` 块失败时，旧实现 `.await.ok()`
-    /// 吞错继续派发执行工具并破坏历史配对（必红）；新实现立即中止派发、绝不执行
-    /// 命令，回合以 `response_persist_failed` 判死。
     #[tokio::test]
     async fn declare_persist_failure_aborts_tool_dispatch_and_fails_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3640,9 +3429,6 @@ mod p3_0_fail_closed_tests {
         assert_eq!(requests.lock().expect("lock").len(), 1);
     }
 
-    /// P3-0 反证 3（D 类）：`inject_failed_tool_results` 写 `ToolResult` 块失败时，
-    /// 旧实现 `.await.ok()` 吞错并把未落库消息塞入 `messages` 发起第二次请求（必红）；
-    /// 新实现立即中止重试、只发 1 次请求并以 `response_persist_failed` 判死。
     #[tokio::test]
     async fn inject_failed_tool_results_persist_failure_aborts_retry() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3681,10 +3467,6 @@ mod p3_0_fail_closed_tests {
         );
     }
 
-    /// P3-0 反证 4（回滚清理 ×2）：`request_permission` 与 `run_ask` 在
-    /// `interaction_requested` 失败回滚时，旧实现分别泄漏 `active.pending_interactions`
-    /// 与 `inner.asks + active.pending_interactions`（必红）；新实现在活跃回合仍在场时
-    /// 立即清零全部三处内存槽。
     #[tokio::test]
     async fn interaction_requested_rollback_clears_permission_and_ask_slots() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3769,10 +3551,6 @@ mod p3_0_fail_closed_tests {
         }
     }
 
-    /// P3-0 反证 5（B 类 + C 类）：`interaction_resolved` 写库失败时，旧实现
-    /// `.await.ok()` 吞错并继续批准执行工具，留下幽灵 pending 审批卡（必红）；
-    /// 新实现在审批结算失败时立即中止工具派发（绝不执行命令）并以
-    /// `response_persist_failed` 终止回合。
     #[tokio::test]
     async fn interaction_resolved_failure_aborts_permission_and_prevents_ghost_card() {
         let dir = tempfile::tempdir().expect("tempdir");

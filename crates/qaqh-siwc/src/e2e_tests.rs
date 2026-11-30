@@ -1,11 +1,3 @@
-//! 端到端：对着本地 mock OIDC 跑完整生命周期。
-//!
-//! 覆盖的**不变量**（比覆盖代码行重要）：
-//! - 注册 → 回访 → 刷新 → 撤销 全链路；回调与换码用的 `redirect_uri` 逐字一致；
-//! - 换码用的是**下发的** client_id，回访复用同一个（不重复注册）；
-//! - 磁盘上永远没有 token 明文；服务面投影里没有 token 字段；
-//! - `invalid_grant` 才清凭据；5xx/网络故障**不清**；
-//! - 「只登录未授权套餐」是一个可表达、可判定的状态（`sharing=false`）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,7 +29,6 @@ impl Harness {
         }
     }
 
-    /// 完整走一遍「发起登录 → 浏览器回来」，返回 flow id。
     fn sign_in(&self, options: SignInOptions, client_id: Option<&str>) -> String {
         let start = self.manager.begin_sign_in(options).expect("begin sign in");
         let url = url::Url::parse(&start.authorize_url).expect("authorize url");
@@ -45,7 +36,7 @@ impl Harness {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        // mock 需要知道本次 nonce 才能签出可校验的 ID token（真实提供方从 authorize 请求得知）。
+
         self.mock.with_state(|state| {
             state.nonce = params["nonce"].clone();
         });
@@ -100,7 +91,6 @@ impl Harness {
         store.save(&file).expect("save");
     }
 
-    /// 磁盘断言仅在 Windows 编译（调用点同理），非 Windows 平台不产生 dead_code。
     #[cfg(windows)]
     fn store_text(&self) -> String {
         let store = CredentialStore::new(self.manager.dir());
@@ -124,7 +114,6 @@ fn registers_a_new_client_and_connects() {
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
-    // 首次注册：入口 client_id + 应用名 + host id 都在。
     assert_eq!(params["client_id"], "dynamic_agent_client");
     assert_eq!(params["agent_name_hint"], "QAQ-Harness 测试");
     assert_eq!(params["ext_agent_host_id"], harness.manager.host_id());
@@ -147,7 +136,6 @@ fn registers_a_new_client_and_connects() {
     let status = harness.wait_flow(&start.flow_id);
     assert_eq!(status["state"], "completed", "{status}");
 
-    // 换码用的是下发的 client_id（不是入口值），且 redirect_uri 与 authorize 逐字一致。
     let requests = harness.mock.token_requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let form: std::collections::HashMap<&str, &str> = requests[0]
@@ -160,19 +148,15 @@ fn registers_a_new_client_and_connects() {
     assert_eq!(form["resource"], "https://api.openai.com/v1");
     assert!(!form["code_verifier"].is_empty());
 
-    // 状态：已连接 + 套餐已授权 + 有 Manage usage 深链。
     let status = harness.manager.status();
     assert_eq!(status["status"], "connected");
     assert_eq!(status["sharing"], true);
     assert_eq!(status["label"], "我的 Plus");
     assert_eq!(status["email"], "user@example.com");
     assert_eq!(status["usageUrl"], crate::USAGE_URL);
-    // 官方端点由后端下发，UI 不硬编码（打开 OAuth 模式时要填进 endpoint）。
+
     assert_eq!(status["apiBase"], crate::API_BASE);
 
-    // token 明文不在磁盘、不在服务面投影里。磁盘加密是 Windows（DPAPI）专属
-    // 行为（非 Windows 明文 + 0600，见 qaqh-config::secrets），磁盘断言只在
-    // Windows 编译；服务面投影的凭据隔离在所有平台都必须成立。
     #[cfg(windows)]
     {
         let disk = harness.store_text();
@@ -194,7 +178,6 @@ fn returning_sign_in_reuses_the_issued_client_id() {
     let first_client_id = harness.active_profile().client_id;
     assert_eq!(first_client_id, "oaiapp_mock");
 
-    // 回访：client_id 换成下发的那个，且不再带 agent_name_hint；回调可省略 client_id。
     let flow_id = harness.sign_in(
         SignInOptions {
             profile_id: Some(profile_id.clone()),
@@ -214,7 +197,6 @@ fn returning_sign_in_reuses_the_issued_client_id() {
     assert_eq!(second["client_id"], "oaiapp_mock", "回访必须复用下发注册");
     assert_eq!(second["grant_type"], "authorization_code");
 
-    // 仍然只有一条注册（没有因为回访多出一个 profile）。
     let profiles = harness.manager.profiles();
     assert_eq!(profiles["profiles"].as_array().expect("array").len(), 1);
     assert_eq!(profiles["pending"].as_array().expect("array").len(), 0);
@@ -259,7 +241,6 @@ fn refresh_rotates_and_persists_before_use() {
     let refreshed = harness.manager.access_token(None).expect("refresh");
     assert_eq!(refreshed, "at-2", "应取回刷新后的新 access token");
 
-    // 旋转：新的 refresh token 必须已经落盘（检查点语义），旧的不得再是唯一凭据。
     let profile = harness.active_profile();
     let set = profile.token_set().expect("read").expect("tokens");
     assert_eq!(set.refresh_token.as_deref(), Some("rt-2"));
@@ -306,7 +287,7 @@ fn invalid_grant_clears_credentials_but_keeps_registration() {
     assert_eq!(profile.subject, "sub-fixture");
     assert_eq!(harness.manager.status()["status"], "reauth_required");
     assert_eq!(harness.manager.status()["sharing"], false);
-    // 清凭据后取 token 是「需重新登录」而不是「限流/传输错误」。
+
     assert_eq!(
         harness
             .manager
@@ -344,7 +325,7 @@ fn refresh_not_ready_is_retryable_instead_of_burning_the_token() {
     let harness = Harness::new();
     let profile_id = harness.connect();
     harness.force_expiry(&profile_id);
-    // 注入 earliest_refresh_at：文档语义是「早于该时刻的刷新会被拒」。
+
     let future = util::now_ms() + 60_000;
     let store = CredentialStore::new(harness.manager.dir());
     let mut file = store.load();
@@ -478,7 +459,6 @@ fn concurrent_sign_in_is_rejected_and_pending_state_is_visible() {
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["error"]["code"], SiwcCode::SignInCancelled.as_str());
 
-    // 取消后可以重新发起。
     harness
         .manager
         .begin_sign_in(SignInOptions::default())
@@ -489,7 +469,7 @@ fn concurrent_sign_in_is_rejected_and_pending_state_is_visible() {
 fn wrong_account_on_returning_sign_in_is_rejected() {
     let harness = Harness::new();
     let profile_id = harness.connect();
-    // 让 mock 下一次签出另一个 sub（模拟用户选了别的账户）。
+
     harness
         .mock
         .with_state(|state| state.subject = "sub-somebody-else".into());
@@ -503,7 +483,7 @@ fn wrong_account_on_returning_sign_in_is_rejected() {
     let status = harness.wait_flow(&flow_id);
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["error"]["code"], SiwcCode::AccountMismatch.as_str());
-    // 既有凭据不得被换掉。
+
     let profile = harness.active_profile();
     assert_eq!(profile.subject, "sub-fixture");
     assert_eq!(profile.client_id, "oaiapp_mock");

@@ -1,15 +1,5 @@
-//! M0 spike 验收（PR-M0-1）：
-//!
-//! 1. `default-features = false` + client/transport-child-process 组合可编译（本体已由
-//!    `cargo check -p qaqh-mcp` 证明）；
-//! 2. in-memory 双工（dev 侧 transport-io/server）上完成 `initialize → tools/list`
-//!    完整握手——证明 SDK 接入可行，协议面工作正常；
-//! 3. 已知发现回填：rmcp 3.2.0 的 child-process 传输**不设置进程组**
-//!    （全 crate 无 ProcessGroup 使用，见 PLAN §7 实测记录）——adapter 层在 M1 补。
-//!
-//! 本测试不触碰任何全局状态，无需 TEST_RUNTIME_SERIAL。
 
-#![allow(clippy::unwrap_used)] // 测试代码豁免（仓库惯例，见 clippy.toml 说明）
+#![allow(clippy::unwrap_used)]
 
 use std::time::Duration;
 
@@ -21,7 +11,6 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, ServiceExt};
 use serde_json::json;
 
-/// 最小 mock server：只声明 tools 能力并返回一个 echo 工具。
 #[derive(Debug, Default, Clone)]
 struct MockServer;
 
@@ -59,14 +48,13 @@ use std::sync::Arc;
 #[tokio::test]
 async fn initialize_and_list_tools_over_in_memory_transport()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // 全测试 10s 超时兜底：握手挂死直接失败，不悬挂 cargo test。
+
     tokio::time::timeout(Duration::from_secs(10), async {
-        // in-memory 双工：client 半端 / server 半端，各自 split 成 (read, write)
+
         let (client_half, server_half) = tokio::io::duplex(64 * 1024);
         let (c_read, c_write) = tokio::io::split(client_half);
         let (s_read, s_write) = tokio::io::split(server_half);
 
-        // server 侧：serve 完成握手后进入 waiting（显式错误归一，避免 JoinError 推断冲突）
         let server_task = tokio::spawn(async move {
             let service = match MockServer.serve((s_read, s_write)).await {
                 Ok(s) => s,
@@ -78,10 +66,8 @@ async fn initialize_and_list_tools_over_in_memory_transport()
             }
         });
 
-        // client 侧：legacy initialize 生命周期（mock server 走默认握手）
         let client = ().serve((c_read, c_write)).await?;
 
-        // M0 核心验收：tools/list 打通
         let tools = client.list_all_tools().await?;
         assert_eq!(tools.len(), 1, "mock server 应暴露恰好 1 个工具");
         assert_eq!(tools[0].name, "echo", "工具名应为 echo");
@@ -90,7 +76,6 @@ async fn initialize_and_list_tools_over_in_memory_transport()
             "input_schema 应为 JSON Schema object"
         );
 
-        // 优雅收尾：client 取消 → server waiting() 返回
         client.cancel().await?;
         let outcome = server_task
             .await

@@ -1,21 +1,3 @@
-//! `ADR-0035`：exec 洪峰的**模型消费面泄洪闸**。
-//!
-//! [ADR-0034](../docs/adr/0034-exec-flood-memory-surface.md) 把传输面（reader 合批、
-//! 同 run 合帧、`Arc<str>` 水位共享、settle 不整读）钳住了，保护的是 **daemon 存活**；
-//! 但合帧只是**限幅**——限幅后的帧仍旧一条不少地流经**模型上下文**。一个持续打日志的
-//! 合法高产进程（长构建、日志转储、`yes` 型循环）照样能把上下文窗口淹掉。
-//!
-//! 本模块补上限幅与熔断之间的中间档：**引用转发**。
-//! - 闸门装在模型消费面（本模块由 `tool_job` 的 exec 宿主调用），capture/泵面不设闸；
-//! - 单 exec 会话模型面累计直灌超 [`MODEL_FACE_BUDGET_BYTES`] 即**开闸**：本帧不再直灌，
-//!   投递一条合成通告帧（异常流量说明 + 权威日志绝对路径 + tail 预览）；
-//! - **开闸不恢复**：本会话余下输出一律不再直灌，只回轻量水位与权威日志引用；
-//! - 阈值**硬编码**，不经 `SessionSettingsPatch` 暴露（所有者 2026-11-22 裁定②）；
-//! - 客户端事件流（SSE / 会话事件泵）**不设闸**：泄洪只削模型上下文，不削人看的界面。
-//!
-//! 泄洪区本就已经存在——[ADR-0034](../docs/adr/0034-exec-flood-memory-surface.md) 决策 3
-//! 把 append-only 日志文件定为全文权威源。本模块补的只是**闸门与告示牌**：不新增存储路径，
-//! 不丢信息（全文在日志里），不杀进程（进程该跑就跑）。
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -26,64 +8,48 @@ use qaqh_process_tools::exec_session::ExecSessionResult;
 use qaqh_types::ToolCallOutcome;
 use qaqh_session::owner::ToolLifecycle;
 
-/// 模型面单 exec 会话累计直灌预算（字节，**硬编码**）。
-///
-/// 取值与 capture 侧 `MODEL_PENDING_BYTES`（256 KiB）同界：一整份"未消费模型待读缓冲"
-/// 就是单会话模型面预算。超过它的量已经不可能被一次工具调用读完，再往上直灌就是把
-/// 上下文当日志垃圾桶。取整为常量；ADR-0035 决策 3 明确不暴露给用户配置。
 pub const MODEL_FACE_BUDGET_BYTES: u64 = 256 * 1024;
 
-/// 通告帧尾部预览上限（字符）。
-///
-/// 通告要能让人/模型一眼看出"泄的是什么"，又不能自己变成新的洪峰：2 Ki 字符约
-/// 一个屏幕的尾巴，足够认出构建失败栈或日志格式。
 pub const NOTICE_TAIL_CHARS: usize = 2 * 1024;
 
-/// 通告帧标记（首行前缀）。测试与前端按此锚定，改字即破坏可观测性。
 const NOTICE_MARKER: &str = "[exec 模型面泄洪 · ADR-0035]";
 
-/// 抑制帧标记（首行前缀）。
 const SUPPRESS_MARKER: &str = "[exec 模型面抑制 · ADR-0035]";
 
-/// 单帧模型面判定结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpillVerdict {
-    /// 未开闸：本帧原样直灌。
+
     Direct,
-    /// 本帧触发开闸：本帧内容不进模型上下文，被一条合成通告取代。
+
     Spilled {
-        /// 开闸前已直灌模型上下文的累计字节。
+
         delivered_bytes: u64,
-        /// 本会话模型面累计产生的字节（含本帧）。
+
         produced_bytes: u64,
-        /// 本帧被扣下的字节。
+
         withheld_bytes: u64,
     },
-    /// 已开闸：本帧不再进模型上下文，只回轻量水位。
+
     Suppressed {
-        /// 开闸前已直灌模型上下文的累计字节。
+
         delivered_bytes: u64,
-        /// 本会话模型面累计产生的字节（含本帧）。
+
         produced_bytes: u64,
-        /// 本帧被扣下的字节。
+
         withheld_bytes: u64,
     },
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct SessionBudget {
-    /// 已直灌模型上下文的累计字节（开闸后冻结）。
+
     delivered_bytes: u64,
-    /// 模型面累计产生的字节（开闸后继续累计，用于水位报告）。
+
     produced_bytes: u64,
-    /// 是否已开闸（**不恢复**）。
+
     spilled: bool,
 }
 
-/// 会话内的 exec 模型面泄洪闸（一个会话一个）。
-///
-/// 记账键是 exec 会话 id；exec 会话终结（非 `Yielded` 终态）即释放该项，避免长会话
-/// 反复 `exec_command` 把表撑大——终结后不可能再有输出来"恢复直灌"。
 #[derive(Debug, Default)]
 pub struct ExecSpillGate {
     sessions: Mutex<HashMap<String, SessionBudget>>,
@@ -94,11 +60,6 @@ impl ExecSpillGate {
         Self::default()
     }
 
-    /// 模型消费面**唯一**入口：判定 + 就地改写模型可见文本。
-    ///
-    /// `log_path` 是该 exec 会话权威日志的绝对路径（`qaqh_session::exec_log` 单源规则
-    /// 派生）。`None` 只可能发生在业务库路径无父目录的退化装置里——此时通告照发，
-    /// 并**如实**写明"权威日志路径不可用"，绝不假装引用存在（宪规 5）。
     pub fn apply(
         &self,
         exec_session_id: &str,
@@ -114,8 +75,7 @@ impl ExecSpillGate {
                 produced_bytes,
                 withheld_bytes,
             } => {
-                // 异步 owner 泵尚未把最新输出刷进磁盘时，保留当前帧尾部作兜底预览，
-                // 避免通告里出现“日志为空”却把刚触发开闸的那段文本白白丢掉。
+
                 let frame_tail = tail_chars(&result.output, NOTICE_TAIL_CHARS);
                 let tail = log_path.map(|path| read_log_tail(path, NOTICE_TAIL_CHARS));
                 result.output = spill_notice(SpillNotice {
@@ -151,7 +111,6 @@ impl ExecSpillGate {
         verdict
     }
 
-    /// 记账 + 判定。空帧不建账（进程安静时不该凭空生成水位行）。
     fn admit(&self, exec_session_id: &str, frame_bytes: u64) -> SpillVerdict {
         if frame_bytes == 0 {
             return SpillVerdict::Direct;
@@ -188,7 +147,6 @@ impl ExecSpillGate {
             .remove(exec_session_id);
     }
 
-    /// 可观测性：该 exec 会话当前是否处于泄洪态。
     pub fn is_spilled(&self, exec_session_id: &str) -> bool {
         self.sessions
             .lock()
@@ -198,10 +156,6 @@ impl ExecSpillGate {
     }
 }
 
-/// 模型消费面接线：判定 + 就地改写（exec 宿主每个出口调**一次**，一行）。
-///
-/// 权威日志路径由 [`ToolLifecycle`] 按 `qaqh_session::exec_log` 单源规则派生，
-/// 与 owner 泵写入口同一条规则——通告指向的文件必然就是泵正在写的那个。
 pub fn admit_model_face(
     gate: &ExecSpillGate,
     lifecycle: &ToolLifecycle,
@@ -228,7 +182,6 @@ struct SpillNotice<'a> {
     frame_tail: &'a str,
 }
 
-/// 合成通告帧：异常流量说明 + 权威日志路径 + tail 预览（ADR-0035 决策 4）。
 fn spill_notice(notice: SpillNotice<'_>) -> String {
     let SpillNotice {
         exec_session_id,
@@ -305,7 +258,6 @@ fn spill_notice(notice: SpillNotice<'_>) -> String {
     text
 }
 
-/// 取字符串末尾最多 `max_chars` 个字符（UTF-8 字符边界安全）。
 fn tail_chars(text: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -321,7 +273,6 @@ struct SuppressedStatus<'a> {
     withheld_bytes: u64,
 }
 
-/// 泄洪态下的轻量水位行（ADR-0035 落地清单：泄洪后轮询不重放全量）。
 fn suppressed_status(status: SuppressedStatus<'_>) -> String {
     let SuppressedStatus {
         log_path,
@@ -354,12 +305,6 @@ fn push_log_locator(text: &mut String, log_path: Option<&Path>) {
     }
 }
 
-/// 读权威日志尾部最多 `max_chars` 个字符。
-///
-/// 语义诚实：`Ok(None)` = 日志尚不存在（还没写出任何字节）；`Err` = 读失败，**不吞**，
-/// 由通告原样转发失败原因。起点落在多字节字符中间时跳到下一个前导字节——这是
-/// "预览"的定位语义，不是权威全文读取（权威全文读取是 `qaqh_session::owner::
-/// read_exec_output_log_range`，它对非法 UTF-8 Fail-Closed）。
 fn read_log_tail(path: &Path, max_chars: usize) -> std::io::Result<Option<String>> {
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -370,8 +315,7 @@ fn read_log_tail(path: &Path, max_chars: usize) -> std::io::Result<Option<String
     if len == 0 {
         return Ok(Some(String::new()));
     }
-    // 每个字符最多 4 字节 ⇒ 取 `max_chars * 4` 字节窗口一定够装下最后 `max_chars`
-    // 个字符；窗口被文件首部截断时也不会少算。
+
     let window = (max_chars as u64).saturating_mul(4).min(len);
     let start = len - window;
     file.seek(SeekFrom::Start(start))?;
@@ -416,7 +360,6 @@ mod tests {
         }
     }
 
-    /// 预算内：帧原样直灌，文本一个字节都不改。
     #[test]
     fn frames_below_budget_pass_through_untouched() {
         let gate = ExecSpillGate::new();
@@ -431,8 +374,6 @@ mod tests {
         assert!(!gate.is_spilled("execs_01A"));
     }
 
-    /// 反证锚（红）：**不设闸**时 40 帧 × 32 KiB = 1.25 MiB 全额进模型上下文。
-    /// 设闸后同一串帧只给一条通告 + 水位行，模型面字节被钉在预算上。
     #[test]
     fn flooding_frames_collapse_to_one_notice_and_never_recover() {
         let unit = "x".repeat(32 * 1024);
@@ -490,7 +431,7 @@ mod tests {
             "开闸后每一帧都必须被抑制"
         );
         assert!(gate.is_spilled("execs_01FLOOD"), "泄洪不恢复");
-        // 模型面总字节被钉在预算 + 通告 + 水位行上，与洪峰总量无关。
+
         assert!(
             spent < MODEL_FACE_BUDGET_BYTES + 32 * 1024,
             "模型面 {spent} 字节越界（预算 {MODEL_FACE_BUDGET_BYTES}）"
@@ -501,7 +442,6 @@ mod tests {
         );
     }
 
-    /// 通告必须把模型指到**真实存在**的权威日志，并带出尾部署名内容。
     #[test]
     fn notice_points_at_authoritative_log_and_carries_tail_preview() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -529,7 +469,6 @@ mod tests {
         );
     }
 
-    /// 日志缺席 / 路径不可用时，通告如实登记，并以当前帧尾部做兜底预览。
     #[test]
     fn missing_log_is_reported_honestly() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -557,7 +496,6 @@ mod tests {
         assert!(result.output.contains("路径不可用"), "{}", result.output);
     }
 
-    /// 扣下的字节必须出现在 `omitted_bytes` 上——模型被扣了多少要说得清。
     #[test]
     fn withheld_bytes_accumulate_as_omitted() {
         let gate = ExecSpillGate::new();
@@ -573,7 +511,6 @@ mod tests {
         assert_eq!(next.omitted_bytes, 1024);
     }
 
-    /// 空帧不生成水位噪声；终结后记账释放。
     #[test]
     fn empty_frames_are_silent_and_terminal_frames_release_the_budget() {
         let gate = ExecSpillGate::new();
@@ -593,7 +530,7 @@ mod tests {
         let mut done = finished("");
         gate.apply("execs_01REL", &mut done, None);
         assert!(!gate.is_spilled("execs_01REL"), "终态释放记账");
-        // 释放后新会话重新从零记账（新 exec 会话 id 本就是新账本）。
+
         let mut fresh = frame("small");
         assert_eq!(
             gate.apply("execs_01REL", &mut fresh, None),

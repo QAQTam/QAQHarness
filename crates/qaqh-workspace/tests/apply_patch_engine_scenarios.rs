@@ -1,10 +1,3 @@
-//! Ported Codex apply-patch scenario suite (`*** Begin Patch` format).
-//!
-//! Each fixture directory: `patch.txt` + `input/` (initial state) + `expected/`
-//! (final state after applying the patch). Assertions are purely on the final
-//! filesystem snapshot (byte-exact), matching the upstream runner; scenario
-//! names containing rejects/requires/fails/empty additionally must surface an
-//! engine error.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,12 +38,8 @@ fn run_scenario(dir: &Path) {
     let patch = fs::read_to_string(dir.join("patch.txt"))
         .unwrap_or_else(|e| panic!("{name}: read patch.txt: {e}"));
 
-    // 行尾无条件保持（上游 685270a 移植后无 mode 参数；fixtures
-    // 023/024 的 CRLF / mixed line endings 期望不变——未改动行尾字节保真）。
     let result = apply_patch_engine(&patch, tmp.path());
 
-    // Intentional QAQH Fail-Closed divergence from upstream Codex:
-    // `*** Add File:` refuses to silently overwrite an existing target.
     if name == "011_add_overwrites_existing_file" {
         assert!(
             result.is_err(),
@@ -132,7 +121,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     }
 }
 
-// ── BUG-2026-09-13-01 回归：apply_patch 工作区逃逸（词法消解 `..` + 边界拦截）──
 #[cfg(test)]
 mod escape_probes {
     use qaqh_workspace::apply_patch_engine::apply_patch_engine;
@@ -142,8 +130,6 @@ mod escape_probes {
         format!("*** Begin Patch\n*** Add File: {path}\n+evil\n*** End Patch")
     }
 
-    /// 形态 A：深度未超过路径深度的 `..`——必须落盘在消解后的 workspace 内
-    /// 路径（evil.txt），且不得创建幻影中间目录、不得越界。
     #[test]
     fn dotdot_within_depth_resolves_inside_workspace() {
         let tmp = tempdir().unwrap();
@@ -163,16 +149,6 @@ mod escape_probes {
         let _ = std::fs::remove_file(&outside);
     }
 
-    /// 形态 B（2026-10-05 按新契约反转，原为 `dotdot_beyond_depth_rejected`）：
-    /// `..` 深度超过路径深度 → 词法消解落在 workspace 外 → 引擎放行
-    /// （admission owns the boundary；直接调引擎即等同"已审批"），落盘在
-    /// 消解后的外部路径。落点用测试自控的 tempdir 内目录取证，不污染真实盘符。
-    ///
-    /// ⚠ 语义备忘：`normalize_lexically` 对越深 `..` 的 clamp 锚点是**文件系统
-    /// 根**（盘根）而非 workspace 根——例如 `a/../../../../evil.txt` 从深层的
-    /// tempdir 出发可能消解到 `AppData\evil.txt` 这类真实位置。这正说明边界
-    /// 必须（也只能）由 admission 层在落盘前拦截，引擎直调（如本测试）就是在
-    /// 无守门状态下落盘。
     #[test]
     fn dotdot_beyond_depth_applies_outside_after_approval() {
         let tmp = tempdir().unwrap();
@@ -181,7 +157,6 @@ mod escape_probes {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
-        // ws/a/../../outside/evil.txt → 词法消解为 tmp/outside/evil.txt（受控目录）。
         let result = apply_patch_engine(&patch_add("a/../../outside/evil.txt"), &ws);
         assert!(
             result.is_ok(),

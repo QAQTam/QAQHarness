@@ -11,7 +11,7 @@ use futures_util::{StreamExt, stream};
 use mutil_ai::SseParser;
 use sse_stream::SseByteStream;
 
-const TOKENS_PER_CLIENT: usize = 300_000; // 30 seconds at 10,000 tok/s
+const TOKENS_PER_CLIENT: usize = 300_000;
 const ROUNDS: usize = 3;
 const EVENTS_PER_CHUNK: [usize; 2] = [1, 10];
 

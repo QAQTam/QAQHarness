@@ -1,26 +1,6 @@
-//! qaqh-subagent — 模型可控的新对话（子代理）工具面。
-//!
-//! ADR-0014：子代理**就是会话**——与普通会话同一条装配路径，血缘
-//! （`parent_session_id`）、工具白名单与 Subagent sandbox 角色由会话行承载。
-//!
-//! 1. `spawn_subagent` 经进程内 [`SubagentHost`] 创建子会话并立即返回；
-//!    任务以普通 inter-agent `ConversationSendMessage` 投递。
-//! 2. 子 loop 回合终态经 registry 的终态路由回传 canonical 结果消息到父
-//!    会话持久 mailbox（父 idle 开新回合、忙则回合边界合流）。没有
-//!    collector 线程，没有重试循环。
-//! 3. ADR-0018：子代理=会话，生命周期预算与父同律（上下文压力 → handoff）。
-//!    独立的 120s 墙钟超时清扫已退役；模型选择继承父会话行，工具面与父
-//!    会话同律（STANDARD），不再有配置面白名单/超时旋钮。
-//!
-//! ## Registration
-//!
-//! ADR-0014 切片 D：最小工具集（spawn_subagent / send_message / wait_agent /
-//! list_agents / interrupt_agent）经 `SpawnInput.tool_registrars` 进入每个
-//! 会话。切片 E：协作工具面（task_*/board_*，`register_collaboration_tools`）
-//! 同路进入每个会话——任务板按根树键控，lead 建任务、子级认领干活。
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
-#![allow(clippy::result_large_err)] // TypedTool's frozen public error boundary.
+#![allow(clippy::result_large_err)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,9 +25,6 @@ pub use host::{
     task_is_ready, write_scope_warnings,
 };
 
-/// 子代理固定身份提示：注入到子代理任务文本的 `[SYSTEM]` 段。
-/// 子代理的 base system prompt（`backend_prompt.md`）与主代理同源（同 config
-/// 加载），前缀天然一致、可命中 provider 前缀缓存；本段补充子代理专属身份约束。
 const SUBAGENT_IDENTITY_PROMPT: &str = "\
 You are a subagent engineer working in QAQ-Harness. Follow the main coding agent's \
 instructions exactly, never take unauthorized actions, and complete the assigned task faithfully.";
@@ -120,8 +97,8 @@ pub struct ListAgentsTool {
 }
 
 impl ListAgentsTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -147,7 +124,6 @@ impl ListAgentsTool {
         Ok(ListAgentsOutput { agents })
     }
 }
-
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -188,17 +164,15 @@ pub struct SendMessageTool {
 }
 
 impl SendMessageTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
         args: AgentMessageArgs,
     ) -> Result<AgentMessageOutput, ToolExecutionError> {
         let delivery = match args.mode.as_deref().map(str::trim) {
-            // 默认 trigger:协作原语「让队友行动」的语义是立刻生效;默认
-            // queue 会把空闲队友的消息沉睡在队列里,必须再发一条触发消息
-            // 才醒(2026-11-29 排查结论)。显式 queue 保留「不唤醒」语义。
+
             None | Some("") | Some("trigger") => InterAgentDelivery::Trigger,
             Some("queue") => InterAgentDelivery::Queue,
             Some("steer") => InterAgentDelivery::Steer,
@@ -214,7 +188,6 @@ impl SendMessageTool {
         handle_agent_message(&*self.host, ctx, args, delivery).await
     }
 }
-
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -250,8 +223,8 @@ pub struct WaitAgentTool {
 }
 
 impl WaitAgentTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -272,8 +245,7 @@ impl WaitAgentTool {
         let should_cancel = || ctx.cancellation.is_cancelled();
         let targets = args.targets;
         if targets.is_empty() {
-            // ADR-0033：wait 单语义——只等目标终态；mailbox 水位模式随 50ms
-            // 内存轮询一起退役，消息到达靠回合边界合流，无需模型显式等待。
+
             return Err(subagent_error(
                 "missing_targets",
                 "wait_agent: at least one target session id is required",
@@ -320,8 +292,6 @@ impl WaitAgentTool {
     }
 }
 
-
-/// 在调用方所属命名空间根（`/root` 或 `/morpheus`）列出代理；读失败退化为空切片。
 async fn list_agents_in_caller_namespace(
     host: &dyn SubagentHost,
     caller_session_id: &str,
@@ -336,7 +306,6 @@ async fn list_agents_in_caller_namespace(
     }
 }
 
-/// `targets` 模式的快照：一次 `list_agents` 读，读失败退化为空快照。
 async fn wait_agent_snapshot(
     host: &dyn SubagentHost,
     caller_session_id: &str,
@@ -349,7 +318,6 @@ async fn wait_agent_snapshot(
     wait_targets_from_listing(&listed, targets)
 }
 
-/// 把 `targets` 解析成状态快照（目标可以是 agent_path 或 agent_id）。
 fn wait_targets_from_listing(listed: &[ListedAgent], targets: &[String]) -> Vec<WaitAgentTarget> {
     if targets.is_empty() {
         return Vec::new();
@@ -396,8 +364,8 @@ pub struct InterruptAgentTool {
 }
 
 impl InterruptAgentTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -430,7 +398,6 @@ impl InterruptAgentTool {
         })
     }
 }
-
 
 async fn handle_agent_message(
     host: &dyn SubagentHost,
@@ -486,8 +453,8 @@ pub struct SpawnSubagentTool {
 }
 
 impl SpawnSubagentTool {
-    /// v4.9 P4-4：v1 `TypedTool::run` 下沉为 inherent 执行面（v2 桥 [`crate::v2`] 复用）。
-    #[allow(clippy::result_large_err)] // ToolExecutionError 是冻结的公共边界
+
+    #[allow(clippy::result_large_err)]
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -497,12 +464,6 @@ impl SpawnSubagentTool {
     }
 }
 
-
-/// 构造子代理任务文本：固定身份提示（`[SYSTEM]`）+ 显式包裹的上下文
-/// （`<main_subagent_message>`，防止子代理把传入内容当作自己的 user 消息
-/// 而直接动项目）+ 任务（`[TASK]`）。
-/// 上下文可见性措辞由 fork 派生（dsh inheritsParentContext 同口径）：
-/// fresh 不见父对话；fork 继承已完成回合、不见父级在飞回合。
 fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> String {
     let visibility = if fork {
         "You are a forked subagent: the parent's completed turns are seeded into your context; you do not see the parent's current in-flight turn."
@@ -522,8 +483,6 @@ fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> Str
     parts.join("\n\n")
 }
 
-/// 省略 `agent_name` 时的默认名:在调用方的既有子代理中取第一个空闲序号。
-/// 花名册读失败退回裸 `sub`(spawn 侧对重名 Fail-Closed,不吞错)。
 async fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> String {
     let listed = list_agents_in_caller_namespace(host, &ctx.session_id).await;
     let caller_path = listed
@@ -557,10 +516,7 @@ async fn handle_spawn_subagent(
         .filter(|value| !value.is_empty())
     {
         Some(explicit) => explicit.to_string(),
-        // 省略名字:在既有兄弟代理里取第一个空闲默认名(sub / sub_2 / …;
-        // validate_agent_name 只收 [a-z0-9_],后缀用下划线),连续无名的
-        // spawn 不再撞同一路径。显式传入的名字不去重——显式重名就是错误
-        // (spawn 侧 Fail-Closed 拒绝,见 registry/spawn.rs)。
+
         None => first_free_default_name(host, ctx).await,
     };
     validate_agent_name(&name)?;
@@ -568,9 +524,6 @@ async fn handle_spawn_subagent(
     let context = args.context.unwrap_or_default();
     let fork = args.mode.unwrap_or_default() == SpawnMode::Fork;
 
-    // ADR-0018：子代理=会话——工具面与父会话同律（空白名单 = STANDARD，
-    // 装配时从有效 config 解析），模型选择继承父会话行，生命周期预算与父
-    // 同律。不再有配置面白名单/超时旋钮，也不在工具路径读全局 config。
     let tools: Vec<String> = Vec::new();
 
     if task.trim().is_empty() {
@@ -582,15 +535,13 @@ async fn handle_spawn_subagent(
     }
     let task_text = build_subagent_task(&task, &context, fork);
 
-    // 子代理继承主代理的工作区。workspace 由显式 ToolCallContext 注入，
-    // 派生工具线程不再读取线程局部状态。为空/`.` 时不传。
     let parent_workspace = ctx.workspace_root.to_string_lossy();
     let workspace = if parent_workspace.is_empty() || parent_workspace == "." {
         None
     } else {
         Some(parent_workspace.into_owned())
     };
-    // ── 1. Create the child conversation (ADR-0014: subagent = session). ──
+
     let spawned = host
         .spawn_subagent(SpawnSubagentRequest {
             parent_session_id: &ctx.session_id,
@@ -615,8 +566,7 @@ async fn handle_spawn_subagent(
             "Check host/daemon logs.",
         ));
     }
-    // ADR-0033：seed 与 child 是同一个 UUID（历史双 ID 收编）——模型面只暴露
-    // 子会话 id 一个名字。
+
     let SpawnedSubagent {
         session_id,
         child_session_id,
@@ -628,8 +578,6 @@ async fn handle_spawn_subagent(
         "spawn seed 与 child session id 必须同值（ADR-0033 双 ID 收编）"
     );
 
-    // ── 2. Deliver the task as a canonical inter-agent message. The child's
-    // turn terminal routes the answer back to this session's mailbox. ──
     host.send_agent_message(SendAgentMessageRequest {
         caller_session_id: &ctx.session_id,
         target: &child_session_id,

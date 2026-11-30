@@ -1,18 +1,15 @@
-//! `AgentRegistry::queries` —— 只借用父模块（`super`）的既有定义与状态，
-//! 不在这里新增字段。
 
 use super::*;
 
 use crate::error::{QaqhError, QaqhResult};
 
-/// 空白答复不造 `Some`(取消/空回合没有结论,Outcome.answer 缺席才是诚实面)。
 fn non_empty_answer(text: String) -> Option<String> {
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 impl AgentRegistry {
-    /// Bounded-cardinality logical memory gauges for the daemon diagnostic API.
+
     pub fn memory_components(&self) -> Vec<qaqh_memwatch::ComponentMemory> {
         let mut worker_heap = self
             .instances
@@ -24,15 +21,14 @@ impl AgentRegistry {
         for (session_id, _instance) in &self.instances {
             session_id_bytes = session_id_bytes.saturating_add(session_id.capacity());
             worker_heap = worker_heap.saturating_add(std::mem::size_of::<AgentInstance>());
-            // ADR-0014：gauge 口径不变，血缘取内存 parent/child 索引。
+
             if self.supervisor.parent_of(session_id).is_some() {
                 subagent_workers += 1;
             } else {
                 session_workers += 1;
             }
         }
-        // 回合循环不缓存上下文:消息流每回合从 SQLite 组装,无 mailbox/索引
-        // 常驻(旧 actor 的 context/mailbox gauges 随旧框架移除)。
+
         vec![
             qaqh_memwatch::ComponentMemory {
                 name: "agent_registry.workers".into(),
@@ -71,12 +67,10 @@ impl AgentRegistry {
         ]
     }
 
-    /// Read logical metadata by stable `AgentId = session_id`.
     pub fn agent_metadata(&self, agent_id: &str) -> Option<AgentMetadata> {
         self.agent_catalog.get_by_id(agent_id).cloned()
     }
 
-    /// 运行中会话的回合循环句柄(宿主 wait_agent/诊断用)。
     pub fn loop_for(
         &self,
         session_id: &str,
@@ -87,8 +81,6 @@ impl AgentRegistry {
         })
     }
 
-    /// List logical agents for a caller, resolving relative prefixes below the
-    /// caller's path and constraining absolute prefixes to the same root tree.
     pub fn list_agents_for_caller(
         &mut self,
         caller_session_id: &str,
@@ -116,12 +108,6 @@ impl AgentRegistry {
             .list_prefix(caller.root_session_id.as_str(), &prefix))
     }
 
-    /// List logical agents with their explicit status and residency snapshot.
-    ///
-    /// Status is derived from the loop's live activity state while loaded and
-    /// from the business database once unloaded. Residency comes from the
-    /// registry's explicit lifecycle map; it is never inferred from the worker
-    /// table.
     pub fn list_agents_with_state_for_caller(
         &mut self,
         caller_session_id: &str,
@@ -145,8 +131,7 @@ impl AgentRegistry {
                 status,
                 residency,
                 created_at_ms: agent.created_at_ms,
-                // ADR-0014 终态由 canonical 回合状态承载;outcome 是该状态的
-                // 只读投影(最近终态 + answer 块),wait_agent 的结果面据此取答。
+
                 outcome,
             });
         }
@@ -179,12 +164,9 @@ impl AgentRegistry {
             if loop_.turn_inflight() {
                 return Ok((ListedAgentStatus::Running, None));
             }
-            // 装载且空闲:回合事实统一以业务库最近终态为权威(与卸载路径
-            // 同源,内存态不另立口径——旧「loaded 恒 Running」让 wait_agent
-            // 在子代理收工后永远读到 running)。
+
         }
 
-        // 未加载/装载空闲:业务库直读。运行相位优先;回合历史读最近终态。
         match self.owners.session_run_state(agent.agent_id.as_str()) {
             Ok(qaqh_session::owner::SessionRunState::Running) => {
                 Ok((ListedAgentStatus::Running, None))
@@ -205,9 +187,6 @@ impl AgentRegistry {
         }
     }
 
-    /// 最近终态权威投影(ADR-0018 outcome 面):状态 = 最近终态,outcome =
-    /// 终答(answer 块)+ 退出码。Cancelled/Interrupted 不造答案(取消没有
-    /// 结论);有回合史但终态行缺失按 PendingInit 如实呈现,不猜。
     fn last_terminal_projection(
         &self,
         session_id: &str,
@@ -252,27 +231,19 @@ impl AgentRegistry {
         })
     }
 
-    /// 目标会话内存面在飞判定(无 IO):活动回合或收口→排水衔接窗口任一存在即
-    /// 在飞。wait_agent 的 settled 判据必须叠加本面:`send_input` 同步置内存
-    /// 活动槽,`PersistStartTurn` 经驱动器异步落库,DB 的 Idle 存在落库空窗——
-    /// 单看 DB 会在子代理刚被触发时假醒(Settled);同时不把空闲态显式
-    /// `mode="queue"` (`QueueOnly`) 入队误判为在飞。
     pub fn session_inflight(&self, session_id: &str) -> bool {
         self.instances
             .get(session_id)
             .is_some_and(|instance| instance.loop_.turn_inflight())
     }
 
-    /// Resolve a caller-relative or absolute target path within the caller's
-    /// root tree.
     pub fn resolve_agent_for_caller(
         &mut self,
         caller_session_id: &str,
         target: &str,
     ) -> QaqhResult<AgentMetadata> {
         self.ensure_agent_projection(caller_session_id)?;
-        // ADR-0014：session id 寻址（可跨 root）。UUID 含 '-'，自然名
-        // （[a-z0-9_]）不含 → 无歧义。
+
         if target.contains('-') {
             if let Some(metadata) = self.agent_catalog.get_by_id(target).cloned() {
                 return Ok(metadata);
@@ -316,9 +287,6 @@ impl AgentRegistry {
             .ok_or_else(|| format!("target agent not found: {target_path}").into())
     }
 
-    /// ADR-0014：懒投影——catalog 与 supervisor 边从会话行血缘派生，名字取
-    /// `SubagentSpawned` effect（缺席回落 id 派生名）。平行权威退役：重启后
-    /// 寻址 / T-1-4 取消传播 / 超时扫描都经此重建，不需要内存档案。
     pub(super) fn ensure_agent_projection(&mut self, session_id: &str) -> QaqhResult<()> {
         if session_id.is_empty() || self.agent_catalog.get_by_id(session_id).is_some() {
             return Ok(());
@@ -350,12 +318,7 @@ impl AgentRegistry {
             .as_ref()
             .and_then(|names| names.get(session_id).cloned())
             .unwrap_or_else(|| {
-                // D1-1 止血 1 配套：fallback 名必须收敛到合法 segment 词表
-                // （[a-z0-9_]）——会话 id 含 ULID 大写，原实现产出的
-                // `sub_ses_01M8KT…` 令父权会话的冷投影（handoff 后继 fork
-                // 后的 ensure_loaded）当场 spawn 失败。无 spawn 效果记录的
-                // 会话只可能是 fork 后继/孤儿投影，名字稳定即可；正式的
-                // 成员名继承归 27.0.0-alpha.1（ADR-0053 TeamMember.name）。
+
                 format!(
                     "sub_{}",
                     session_id
@@ -436,13 +399,6 @@ impl AgentRegistry {
         self.instances.contains_key(session_id)
     }
 
-    /// v4.4 `P1-0b`（L-01.2）：运行态**值类型**快照，只读 `instances` 内存态，
-    /// 零 IO，供调用方**放掉 `registry` 锁之后**在锁外完成 DB 读写与逐行状态计算。
-    ///
-    /// 键集合与原逐条 `is_running` 判定同源（两者都是 `self.instances` 的键），
-    /// 值与原逐行重扫 `activities().find(..).map(|a| a.state)` 同源
-    /// （`activities()` 本就由 `instances.values()` 全量派生），因此语义逐字不变。
-    /// 同时把 `list_sessions` 原先 O(行×实例) 的锁内全表重扫降为一趟快照。
     pub fn run_state_snapshot(&self) -> HashMap<String, qaqh_core_vocab::ActivityState> {
         self.activities()
             .into_iter()

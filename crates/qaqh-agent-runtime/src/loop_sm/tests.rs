@@ -1,5 +1,3 @@
-//! 纯状态机表驱动测试（spec §4.1）：零 Tokio runtime，直接喂 `LoopInput`
-//! 断言效果序列与状态转移。
 
 use qaqh_core_vocab::{
     PermissionDecisionKind, ProviderFinish, ToolCallId, TurnTerminal, UsageInfo,
@@ -60,8 +58,6 @@ fn settled(call: &str, ok: bool) -> SettledToolOutcome {
     }
 }
 
-/// spec §4.1-1：AwaitingInteraction 期间的取消立即出 Cancelled 终态，
-/// 绝不触发 provider 重发。
 #[test]
 fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provider_retry() {
     let mut state = LoopState::new();
@@ -71,7 +67,6 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
         panic!("回合尚未 start，阶段保持 Idle");
     };
 
-    // TurnStarted 驱动进入 provider 轮次；批次内升起交互（驱动器注入）。
     let (turn_id, input_id) = {
         let active = state.active_turn.as_ref().expect("active");
         (active.turn_id.clone(), active.input_id.clone())
@@ -90,7 +85,7 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
         "先公告 Cancelling 阶段: {effects:?}"
     );
     let LoopEffect::FinishTurn { terminal, .. } = &effects[2] else {
-        // D1-1:[1] 现为 EmitActivity(Cancelling) 活动同步,终态效果移至 [2]。
+
         panic!("取消必须立即出终态效果: {effects:?}");
     };
     assert!(matches!(terminal, TurnTerminal::Cancelled { .. }));
@@ -102,7 +97,7 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
         effects.iter().any(|effect| matches!(effect, LoopEffect::ScheduleNextQueuedTurn)),
         "终态后允许排水排队输入"
     );
-    // 终态已裁决：后续完成型输入不再产生效果。
+
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round,
         finish: ProviderFinish::Stop,
@@ -112,11 +107,6 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
     assert!(effects.is_empty(), "finishing 后完成型输入无效: {effects:?}");
 }
 
-/// 取消请求与 provider 完成的竞态：provider 在飞时 CancelTurn 只置位
-/// `cancel_requested` 并公告 Cancelling，不立即收口；随后 ProviderCompleted
-/// 到达——终态必须按 Cancelled 收口，绝不以 Completed 抢跑（终态真值错误
-/// + 以完成身份回传父会话双重病害）。旧实现先 match finish → Stop 走
-/// finish_completed，本用例必红。
 #[test]
 fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
     let mut state = LoopState::new();
@@ -126,7 +116,6 @@ fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
     step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
     let round = state.active_turn.as_ref().expect("active").round;
 
-    // 取消请求：仅置位 + 公告 Cancelling（在飞 provider 有产出可等）。
     let effects = step(&mut state, LoopInput::CancelTurn { turn_id: Some(turn_id.clone()) });
     assert!(
         matches!(
@@ -140,7 +129,6 @@ fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
         "取消请求必须已置位"
     );
 
-    // 竞态收口：provider 随后正常返回 Stop——必须按 Cancelled 终态收口。
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round,
         finish: ProviderFinish::Stop,
@@ -156,7 +144,6 @@ fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
     );
 }
 
-/// spec §4.1-2：上下文压力折叠一次，二次仍压线判死（handoff_missing）。
 #[test]
 fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let mut state = LoopState::new();
@@ -168,8 +155,6 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let effects = step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
     assert!(matches!(effects[0], LoopEffect::CallProvider { round: 1, .. }), "{effects:?}");
 
-    // 第一轮结束（工具调用），占用 90% 超阈值 → 折叠一次。
-    // (占用读数由驱动器经 observe_occupancy 注入;测试直填。)
     state
         .active_turn
         .as_mut()
@@ -192,7 +177,6 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     assert!(matches!(state.phase, LoopPhase::FoldingForHandoff { .. }));
     assert_eq!(state.slimmed_turn.as_ref(), Some(&turn_id));
 
-    // 折叠后模型继续调用工具且占用仍压线 → 判死。
     state
         .active_turn
         .as_mut()
@@ -219,7 +203,6 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     assert_eq!(code, crate::handoff::ERR_MISSING_DOC);
 }
 
-/// spec §4.1-3：交接工具结算即封箱完成，绝不再排一轮 provider。
 #[test]
 fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
     let mut state = LoopState::new();
@@ -256,7 +239,6 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
     );
 }
 
-/// spec §4.1-4：排队输入只在回合终结后排空。
 #[test]
 fn sm_queued_input_drains_only_after_turn_finished() {
     let mut state = LoopState::new();
@@ -265,12 +247,10 @@ fn sm_queued_input_drains_only_after_turn_finished() {
     let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
     step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
 
-    // 回合在飞：第二条入队，无效果。
     let effects = step(&mut state, LoopInput::SendInput(input("second")));
     assert!(effects.is_empty(), "回合在飞时入队无效果: {effects:?}");
     assert_eq!(state.queued_inputs.len(), 1);
 
-    // Stop 终态：FinishTurn + 排队排水信号。
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round: 1,
         finish: ProviderFinish::Stop,
@@ -281,7 +261,6 @@ fn sm_queued_input_drains_only_after_turn_finished() {
     assert!(matches!(effects[2], LoopEffect::ScheduleNextQueuedTurn), "{effects:?}");
     assert_eq!(state.queued_inputs.len(), 1, "状态机只发排水信号，弹出由驱动器执行");
 
-    // 驱动器排水：清活动槽 → 弹队首 → 重新 SendInput 步进。
     state.clear_active(&turn_id);
     let next = state.queued_inputs.pop_front().expect("queued input");
     let effects = step(&mut state, LoopInput::SendInput(next));
@@ -290,8 +269,6 @@ fn sm_queued_input_drains_only_after_turn_finished() {
     assert!(matches!(state.phase, LoopPhase::Idle));
 }
 
-/// 预留转移：InteractionAnswered 回到工具批次执行态（P5-3/P5-4 暂停-恢复
-/// 交互面的语义锚点）。
 #[test]
 fn sm_interaction_answered_resumes_tool_batch_phase() {
     let mut state = LoopState::new();

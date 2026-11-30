@@ -1,8 +1,3 @@
-//! exec_sessions 领域直查(v4.10 P5-1 自 `store.rs` 领域拆分):身份与终态持久化,
-//! 高频输出块只在内存捕获(ADR-0017)。
-//!
-//! `state_json` 存 `qaqh_core_vocab::ExecSessionState` serde(process-tools 状态机
-//! 一比一);`state_kind` 冗余列取 snake_case 变体名,非终态恒为 `running`。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -10,7 +5,6 @@ use super::DbError;
 use super::util::now_ms;
 use qaqh_core_vocab::ExecSessionState;
 
-/// 执行会话行:身份、归属、启动信息、state 与输出统计。
 #[derive(Debug, Clone)]
 pub struct ExecSessionRow {
     pub exec_session_id: String,
@@ -20,7 +14,7 @@ pub struct ExecSessionRow {
     pub tty: bool,
     pub command: String,
     pub cwd: Option<String>,
-    /// `qaqh_core_vocab::ExecSessionState` 的 serde 形式。
+
     pub state_json: String,
     pub state_kind: String,
     pub started_at_ms: i64,
@@ -29,16 +23,15 @@ pub struct ExecSessionRow {
     pub output_complete: bool,
     pub capture_omitted_bytes: u64,
     pub stream_dropped_bytes: u64,
-    /// 终态权威输出的 session_contents 引用(裸 hex)。
+
     pub output_content_id: Option<String>,
-    /// 有界尾窗摘要(终态时落库;非终态以 manager 内存视图为准)。
+
     pub output_preview: String,
     pub preview_start_offset: u64,
 }
 
 impl ExecSessionRow {
-    /// vocab 状态 → `(state_json, state_kind, finished)`。序列化失败按
-    /// `running` 兜底并响亮记日志(状态机值本身可安全降级,无业务黑洞)。
+
     pub fn state_columns(state: &ExecSessionState) -> (String, &'static str, bool) {
         let kind = match state {
             ExecSessionState::Running => "running",
@@ -60,7 +53,6 @@ impl ExecSessionRow {
     }
 }
 
-/// 行内 state_json → vocab 状态(坏数据 fail-closed)。
 pub fn state_from_json(exec_session_id: &str, json: &str) -> Result<ExecSessionState, DbError> {
     serde_json::from_str(json).map_err(|error| {
         DbError::Corrupt(format!("exec session {exec_session_id}: state: {error}"))
@@ -81,8 +73,6 @@ impl RestartRecovery {
     }
 }
 
-/// Settle every persisted nonterminal fact from the previous daemon epoch.
-/// OS processes are never reattached after restart.
 pub fn recover_after_restart(conn: &mut Connection) -> rusqlite::Result<RestartRecovery> {
     let tx = conn.transaction()?;
     let now = now_ms();
@@ -128,7 +118,6 @@ pub fn recover_after_restart(conn: &mut Connection) -> rusqlite::Result<RestartR
     Ok(recovery)
 }
 
-/// Persist the authoritative in-memory tail snapshot before publishing its output event.
 pub fn update_exec_session_progress(
     conn: &Connection,
     exec_session_id: &str,
@@ -201,7 +190,6 @@ pub fn upsert_exec_session(conn: &mut Connection, row: &ExecSessionRow) -> rusql
     Ok(())
 }
 
-/// 终态一次性落库:已终态的行不可改写(幂等重放返回 false)。
 pub fn finish_exec_session(
     conn: &mut Connection,
     exec_session_id: &str,
@@ -228,7 +216,7 @@ pub fn finish_exec_session(
         tx.rollback()?;
         return Ok(false);
     };
-    // 库内统一裸 hex:wire ref `sha256:<hex>` 由视图边界组装。
+
     let generated_content_id = output_text.map(|text| {
         use sha2::Digest as _;
         hex::encode(sha2::Sha256::digest(text.as_bytes()))
@@ -265,7 +253,6 @@ pub fn finish_exec_session(
     Ok(changed > 0)
 }
 
-/// bootstrap 读面:全部非终态 + 最近 32 个终态摘要。
 pub fn exec_sessions_for_bootstrap(
     conn: &Connection,
     session_id: &str,
@@ -283,7 +270,6 @@ pub fn exec_sessions_for_bootstrap(
     read_exec_sessions_sql(conn, &sql, session_id)
 }
 
-/// 命令面按 ID 查找(越属校验前先定位)。
 pub fn exec_session_by_id(
     conn: &Connection,
     exec_session_id: &str,
@@ -334,7 +320,6 @@ fn read_exec_sessions_sql(
     rows.collect()
 }
 
-/// 读取会话关联执行会话的输出水位(exec 日志对账用)。
 pub fn exec_session_watermark(
     conn: &Connection,
     exec_session_id: &str,

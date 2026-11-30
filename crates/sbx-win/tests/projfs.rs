@@ -1,7 +1,3 @@
-//! M2 RedirectPlane 回归测试(sbx_win::projfs 模块;场景依据 ADR-0003 spike)。
-//!
-//! 无 ProjFS 环境(Client-ProjFS 未启用)自动跳过,不算失败。
-//! 手动跑:cargo test -p sbx-win --test projfs -- --nocapture
 
 #![cfg(windows)]
 
@@ -42,7 +38,6 @@ fn projfs_view_read_through_and_upper_semantics() {
 
     let v = View::start(&store, &view).expect("View::start(unelevated) 失败");
 
-    // read-through(根 + 递归子目录)
     assert_eq!(
         std::fs::read(view.join("hello.txt")).unwrap(),
         b"hello-from-lower",
@@ -59,7 +54,6 @@ fn projfs_view_read_through_and_upper_semantics() {
         .collect();
     assert!(names.contains(&"hello.txt".to_string()) && names.contains(&"sub".to_string()));
 
-    // 新建(嵌套)= upper:store 零接触,diff 报 New
     std::fs::create_dir_all(view.join("newdir")).unwrap();
     std::fs::write(view.join("newdir").join("deep.txt"), "written-in-view").unwrap();
     std::thread::sleep(Duration::from_millis(100));
@@ -68,7 +62,6 @@ fn projfs_view_read_through_and_upper_semantics() {
         "新建穿透到了 store(upper 语义不成立)"
     );
 
-    // 改写占位 = copy-up:store 零穿透
     std::fs::write(view.join("hello.txt"), "overwritten-in-view").unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
@@ -77,7 +70,6 @@ fn projfs_view_read_through_and_upper_semantics() {
         "改写穿透到了 store"
     );
 
-    // diff:New + Modified,无 Deleted(store 未动)
     let changes = v.diff().unwrap();
     assert!(
         changes.contains(&Change::New("newdir\\deep.txt".into()))
@@ -85,7 +77,6 @@ fn projfs_view_read_through_and_upper_semantics() {
         "diff 缺 New/Modified: {changes:?}"
     );
 
-    // tombstone:视图内删除 → diff 报 Deleted,store 仍在
     std::fs::remove_file(view.join("sub").join("inner.txt")).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert!(changes_contains(
@@ -119,7 +110,6 @@ fn projfs_merge_applies_changes_to_store() {
     let report = v.merge_with(MergePolicy::AllowDeletions).unwrap();
     assert!(report.applied >= 2, "merge 报告异常: {report:?}");
 
-    // store 侧生效
     assert_eq!(
         std::fs::read_to_string(store.join("added.txt")).unwrap(),
         "added-in-view"
@@ -133,7 +123,6 @@ fn projfs_merge_applies_changes_to_store() {
         "视图内删除未在 merge 时落回 store"
     );
 
-    // 合并后 diff 归零(视图侧已还原为按新 store 投影)
     assert!(v.diff().unwrap().is_empty(), "merge 后 diff 未归零");
 
     drop(v);
@@ -151,28 +140,26 @@ fn projfs_discard_restores_view_millisecond_semantics() {
     let v = View::start(&store, &view).unwrap();
     std::fs::write(view.join("doc.txt"), "modified-in-view").unwrap();
     std::fs::write(view.join("extra.txt"), "new-in-view").unwrap();
-    std::fs::remove_file(view.join("doc.txt")).unwrap(); // 先改后删 → tombstone
+    std::fs::remove_file(view.join("doc.txt")).unwrap();
     std::thread::sleep(Duration::from_millis(100));
 
     let report = v.discard().unwrap();
     eprintln!("discard report: {report:?}");
 
-    // store 全程零接触
     assert_eq!(
         std::fs::read_to_string(store.join("doc.txt")).unwrap(),
         "original",
         "discard 前 store 已被穿透"
     );
 
-    // 视图恢复到与 store 一致:改写文件重新投影为原始内容
     assert_eq!(
         std::fs::read_to_string(view.join("doc.txt")).unwrap(),
         "original",
         "discard 后视图未还原改写"
     );
-    // 新建文件消失
+
     assert!(!view.join("extra.txt").exists(), "discard 后新建文件仍在");
-    // diff 归零
+
     assert!(v.diff().unwrap().is_empty(), "discard 后 diff 未归零");
 
     drop(v);
@@ -198,7 +185,7 @@ fn projfs_sandboxed_child_reads_projection_and_writes_view() {
     let v = View::start(&store, &view).unwrap();
 
     let cap = sid::capability_sid().unwrap();
-    // 视图根挂 cap-SID FULL 掩码(ADR-0002 事实 2);占位继承根 DACL
+
     acl::add_ace_with_mask(&view, &cap, AceMode::Allow, true, acl::FULL_MASK).unwrap();
     let tok = token::create_restricted_token(&[cap.clone(), sid::everyone_sid()]).unwrap();
     let desk = desktop::create_private_desktop(&sid::sid_to_string(&cap)).unwrap();
@@ -230,7 +217,6 @@ fn projfs_sandboxed_child_reads_projection_and_writes_view() {
         String::from_utf8_lossy(&exit.stderr)
     );
 
-    // 子进程读投影文件(水合由本测试进程服务)且写落在视图
     assert_eq!(
         std::fs::read(view.join("got.txt")).unwrap(),
         b"hello-from-lower-child",
@@ -240,7 +226,7 @@ fn projfs_sandboxed_child_reads_projection_and_writes_view() {
         view.join("child-new.txt").exists(),
         "子进程新建文件未落在视图"
     );
-    // 变更只存在于视图:diff 可见,store 干净
+
     assert!(!store.join("got.txt").exists(), "子进程变更穿透到了 store");
     let changes = v.diff().unwrap();
     assert!(
@@ -251,7 +237,6 @@ fn projfs_sandboxed_child_reads_projection_and_writes_view() {
         "diff 缺子进程变更: {changes:?}"
     );
 
-    // merge 落回 store(turn 边界语义)
     v.merge().unwrap();
     assert_eq!(
         std::fs::read_to_string(store.join("got.txt")).unwrap(),

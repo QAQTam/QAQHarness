@@ -1,6 +1,3 @@
-//! 单次 gate 流式调用的驱动核心(v4.10 P5-2 自 provider_job.rs 拆出):
-//! 请求构造、取消观测、流式事件归类与部分产物收集。取消后照常 await 到
-//! 终态——门面证据(partial 文本/工具参数)只有 future 跑完才齐。
 
 use std::collections::HashMap;
 use std::{
@@ -23,7 +20,6 @@ use crate::provider_job::{
 };
 use crate::progress::{ProgressBlockKind, ProgressStream};
 
-/// 驱动一次 gate 流式调用并分类结果(run_round 的 async 核心)。
 pub(crate) async fn stream_once(
     spec: ProviderRequestSpec,
     messages: Vec<Message>,
@@ -41,7 +37,7 @@ pub(crate) async fn stream_once(
     let mut partial_text = seed.clone();
     let mut partial_reasoning = String::new();
     let mut last_emit: Option<Instant> = None;
-    // 已发布到 display 的累积文本长度：判重尺，见 publish_text_if_grown。
+
     let mut published_answer_len = 0usize;
     let mut published_reasoning_len = 0usize;
     let mut first_output_at: Option<Instant> = None;
@@ -56,8 +52,7 @@ pub(crate) async fn stream_once(
         Some(user_id),
         Some(flag),
         &mut |event| {
-            // 产出锚点按**到达 gate** 的碎片计,不等节流发布:节流管展示频率,
-            // 管不着模型实际产出到哪儿了。`return` 早退的碎片同样是产出证据。
+
             if matches!(
                 event,
                 qaqh_gate::StreamEvent::ContentDelta(_)
@@ -135,10 +130,9 @@ pub(crate) async fn stream_once(
                     if entry.name != name {
                         entry.rebind(name);
                     }
-                    // 每一片都喂：节流只管发布频率，管不着计数。
+
                     entry.push_fragment(&args_chunk);
-                    // 参数一吐完就抢发一帧（不等下一个窗）：这是"第一个工具到手即可
-                    // 解析"的那一帧，仍然只是展示旁路。
+
                     if let Some(display) = &display
                         && (entry.mark_complete() || due(&mut last_emit))
                     {
@@ -163,8 +157,7 @@ pub(crate) async fn stream_once(
                         return;
                     };
                     let name = name.unwrap_or_default();
-                    // 原生面是**累计快照**语义（替换），不是增量：同一身份换正文时
-                    // 保留估算器状态，只做快照吸收。
+
                     let entry = tool_args
                         .entry(index)
                         .or_insert_with(|| ToolInputStream::new(call_id.clone(), true));
@@ -187,8 +180,7 @@ pub(crate) async fn stream_once(
                     }
                 }
                 qaqh_gate::StreamEvent::WebSearchStatus(_) => {}
-                // 重试可见性(此前整类被吞,UI 永远看不到"正在重试"):原样透传
-                // attempt/max/delay/原因,display 缺席时按无展示旁路处理。
+
                 qaqh_gate::StreamEvent::Retrying {
                     attempt,
                     max_retries,
@@ -209,8 +201,7 @@ pub(crate) async fn stream_once(
         },
     )
     .await;
-    // 流末全文兜底：排在工具尾巴之前，且以已发布长度判重——已经因工具帧
-    // 冲刷过的全文不再补发，answer 的 MessageDelta 序列因此保持连续。
+
     if let Some(display) = &display {
         flush_text_before_tool(
             display,
@@ -220,8 +211,7 @@ pub(crate) async fn stream_once(
             &mut published_reasoning_len,
         );
     }
-    // 无论这条出口走向哪里，先补欠的尾巴：失败/重复 Done 的回合同样有过在飞的
-    // 参数，渲染层要的是「模型最后吐到哪」。
+
     flush_tool_input_tails(&display, &mut tool_args);
     if let Err(error) = result {
         let detail = stream_error.unwrap_or_else(|| error.to_string());
@@ -238,8 +228,7 @@ pub(crate) async fn stream_once(
             })
             .collect();
         outcome.generated_ms = output_window_ms(first_output_at, last_output_at);
-        // 失败 attempt 已见的使用量不丢:重发后的 usage 累计与账本都以此
-        // 为准(此前直接丢弃,上游实际消耗无法入账)。
+
         outcome.usage = stream_usage;
         return outcome;
     }
@@ -268,9 +257,7 @@ pub(crate) async fn stream_once(
         content: neutral_blocks,
     };
     if !seed.is_empty() {
-        // A 路续写:上游响应只含续写段,权威块与 display 口径必须一致——
-        // 把 seed 前缀拼进首个 Text 块(无 Text 块则前插),seal 落盘的才是
-        // 模型实际输出的完整文本。
+
         match message
             .content
             .iter_mut()
@@ -308,7 +295,6 @@ pub(crate) async fn stream_once(
     }
 }
 
-/// Resolve the selected account credential immediately before dispatch.
 fn corrupt_tool_calls(message: &Message) -> Vec<PartialToolCall> {
     message
         .content
@@ -341,17 +327,14 @@ fn corrupt_tool_calls(message: &Message) -> Vec<PartialToolCall> {
 pub(crate) fn classify(stop_reason: Option<&str>, message: &Message) -> (ProviderFinish, Option<String>) {
     let has_corrupt_tool = !corrupt_tool_calls(message).is_empty();
     if has_corrupt_tool {
-        // 逐块留痕：哪个调用坏了、是 Null 参数还是悬挂身份、当时的 stop_reason。
-        // gate 层（finalize）已有 args-head 级日志，这里是 wire 无关的兜底视图，
-        // 两条日志对起来即可定性上游形态（BUG-2026-11-15-01 系列排查埋点）。
+
         for block in &message.content {
             let ContentBlock::ToolUse { id, name, input } = block else {
                 continue;
             };
             let hanging = block.is_hanging_tool_use();
             if hanging || input.is_null() {
-                // 显式 target 路由进 qaqh-gate.log（daemon 按 target 前缀分流），
-                // 与 gate 侧 args-head 日志同文件对读。
+
                 log::warn!(
                     target: "qaqh_gate::provider_classify",
                     "[provider] corrupt tool call at classify (id={id:?}, name={name:?}, \
@@ -360,10 +343,7 @@ pub(crate) fn classify(stop_reason: Option<&str>, message: &Message) -> (Provide
                 );
             }
         }
-        // stop_reason 已经说明真正的死因时如实转述：参数截断最常见的触发是
-        // 输出 token 预算在参数流中途耗尽（thinking + 大补丁参数），与「上游
-        // 参数流损坏」的处置完全不同——前者该调大预算或缩减参数，后者才需要
-        // 查代理/网络。用户看到的文本要指向正确的排查方向。
+
         let length_cut = matches!(
             stop_reason,
             Some("length" | "max_tokens" | "max_output_tokens" | "MAX_TOKENS")
@@ -417,8 +397,6 @@ pub(crate) fn classify(stop_reason: Option<&str>, message: &Message) -> (Provide
     }
 }
 
-/// 首末产出碎片的跨度(毫秒)。从未产出 → `None`;产出全在同一瞬间
-/// (端点单 chunk 冲刷)→ `0`,消费方据此如实判定"窗口测不出",不得伪造分母。
 fn output_window_ms(first: Option<Instant>, last: Option<Instant>) -> Option<u64> {
     match (first, last) {
         (Some(first), Some(last)) => Some(last.saturating_duration_since(first).as_millis() as u64),

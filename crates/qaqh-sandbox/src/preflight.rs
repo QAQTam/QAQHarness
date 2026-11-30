@@ -1,8 +1,3 @@
-//! 沙箱启动分步自检状态机（ADR-0040 决策 1）。
-//!
-//! 前端启动时经 RingingV2 服务面 `sandbox.preflight.start` 触发后台分步实跑，
-//! 并轮询 `sandbox.preflight.status` 驱动逐项检查动画与开启指引（如 Windows
-//! `Client-ProjFS` 启用命令、非管理员运行建议等）。
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -66,8 +61,7 @@ pub struct SandboxPreflightReport {
 
 static PREFLIGHT_STATE: OnceLock<Mutex<SandboxPreflightReport>> = OnceLock::new();
 static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
-/// 0 = 未完成验证 (`None`)；1 = 验证写隔离未生效 (`Some(false)`)；2 = 验证写隔离生效 (`Some(true)`)。
-/// 使用独立原子缓存，避免 `SandboxCapabilities::detect()` 在持有或争用 `PREFLIGHT_STATE` 时发生自死锁。
+
 static CACHED_WRITE_ISOLATION: AtomicU8 = AtomicU8::new(0);
 
 fn now_ms() -> i64 {
@@ -208,7 +202,6 @@ fn state_slot() -> &'static Mutex<SandboxPreflightReport> {
     PREFLIGHT_STATE.get_or_init(|| Mutex::new(new_idle_report()))
 }
 
-/// 读取最近一次已完成的自检写隔离结论（尚未完成时返回 `None`，调用方回退静态探测）。
 pub fn cached_write_isolation_verified() -> Option<bool> {
     match CACHED_WRITE_ISOLATION.load(Ordering::Acquire) {
         1 => Some(false),
@@ -217,11 +210,6 @@ pub fn cached_write_isolation_verified() -> Option<bool> {
     }
 }
 
-/// 启动后台分步自检并返回当前快照。
-///
-/// - 若已在 `Running`，直接返回当前运行中快照（幂等，不重复起线程）；
-/// - 若已 `Completed`/`Failed` 且 `force == false`，直接返回既有快照；
-/// - 否则初始化新一轮 `run_id`，后台线程逐项执行探针并实时刷新进度。
 pub fn start(force: bool) -> SandboxPreflightReport {
     let caps = SandboxCapabilities::detect();
     let run_id = {
@@ -271,7 +259,6 @@ pub fn start(force: bool) -> SandboxPreflightReport {
     status()
 }
 
-/// 查询当前沙箱自检进度快照。若尚未启动（`Idle`），自动触发一次后台自检。
 pub fn status() -> SandboxPreflightReport {
     let is_idle = {
         let guard = state_slot()
@@ -288,7 +275,6 @@ pub fn status() -> SandboxPreflightReport {
         .clone()
 }
 
-/// 同步跑完一轮自检并返回最终报告（供测试或阻塞式调用）。
 pub fn run_blocking() -> SandboxPreflightReport {
     let caps = SandboxCapabilities::detect();
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -445,7 +431,6 @@ fn execute_windows_preflight(run_id: &str) {
     let cmd_line = |inner: &str| format!("\"{comspec}\" /c {inner}");
     let quoted = |p: &std::path::Path| format!("\"{}\"", p.display());
 
-    // ── Step 0: token_elevation ──
     mark_step_running(run_id, 0);
     let t0 = Instant::now();
     let elevated = token::is_elevated();
@@ -470,7 +455,6 @@ fn execute_windows_preflight(run_id: &str) {
         );
     }
 
-    // ── Step 1: restricted_token ──
     mark_step_running(run_id, 1);
     let t1 = Instant::now();
     let cap = match sid::capability_sid() {
@@ -550,7 +534,6 @@ fn execute_windows_preflight(run_id: &str) {
         t1.elapsed().as_millis() as u64,
     );
 
-    // 准备隔离探针临时目录
     let base = std::env::temp_dir().join(format!(
         "qaqh-sbx-preflight-{}-{}",
         std::process::id(),
@@ -592,7 +575,6 @@ fn execute_windows_preflight(run_id: &str) {
         return;
     }
 
-    // ── Step 2: dacl_write_isolation ──
     mark_step_running(run_id, 2);
     let t2 = Instant::now();
     let policy = SbxPolicy {
@@ -721,7 +703,6 @@ fn execute_windows_preflight(run_id: &str) {
         return;
     }
 
-    // ── Step 3: deny_carveout ──
     mark_step_running(run_id, 3);
     let t3 = Instant::now();
     let git_config = git_dir.join("config");
@@ -764,7 +745,6 @@ fn execute_windows_preflight(run_id: &str) {
         return;
     }
 
-    // ── Step 4: projfs_redirect ──
     mark_step_running(run_id, 4);
     let t4 = Instant::now();
     let projfs_ok = projfs::available();
@@ -816,7 +796,6 @@ fn execute_windows_preflight(run_id: &str) {
 fn execute_linux_preflight(run_id: &str) {
     let caps = SandboxCapabilities::detect();
 
-    // Step 0: bubblewrap
     mark_step_running(run_id, 0);
     let t0 = Instant::now();
     if caps.bubblewrap {
@@ -839,7 +818,6 @@ fn execute_linux_preflight(run_id: &str) {
         );
     }
 
-    // Step 1: landlock
     mark_step_running(run_id, 1);
     let t1 = Instant::now();
     if caps.landlock {
@@ -862,7 +840,6 @@ fn execute_linux_preflight(run_id: &str) {
         );
     }
 
-    // Step 2: seccomp
     mark_step_running(run_id, 2);
     let t2 = Instant::now();
     if caps.seccomp {

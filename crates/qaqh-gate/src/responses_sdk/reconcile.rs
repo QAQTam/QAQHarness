@@ -1,4 +1,3 @@
-//! Responses API 终态对账、截断流解释与 freeform custom 调用收口。
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,15 +11,6 @@ use crate::usage;
 use super::super::types::{ResponsesCompat, stored_reasoning_kind};
 use super::{ModelToolPlan, adapt_native, canonical_function_name};
 
-/// 生产路径（无 plan）的 freeform `apply_patch` 收口：DeepSeek Responses 的
-/// custom 工具只认 `{"type":"custom","name":"apply_patch"}`，模型返回
-/// `custom_tool_call`、`input` 为裸补丁文本。转成与 function_json 形态相同的
-/// `{"input": raw}` ToolUse——执行器、审批、事件流零改动；并回存原样 provider
-/// item，下一轮按 `custom_tool_call` / `custom_tool_call_output` 配对回放
-/// （形状对齐 plan 路径的 `adapt_native` 双块输出）。
-///
-/// 返回 `None` = 不是本收口的目标调用（非 custom、非 apply_patch 或未完成），
-/// 交回调用方既有逻辑处置。
 pub(super) fn freeform_custom_blocks(call: &mutil_ai::NativeToolCall) -> Option<Vec<ContentBlock>> {
     if call.kind != mutil_ai::NativeToolKind::Custom || call.name != "apply_patch" {
         return None;
@@ -57,8 +47,6 @@ pub(super) fn freeform_custom_blocks(call: &mutil_ai::NativeToolCall) -> Option<
     ])
 }
 
-/// 两个 id 是否可能互为别名（任一为空，或一方是 item id `fc_…`、另一方是真实 `call_id`）。
-/// 两个不同的真实 `call_id`（均非空且都不以 `fc_` 开头）不得按参数内容误合并。
 fn ids_could_be_alias(a: &str, b: &str) -> bool {
     a.is_empty() || b.is_empty() || (a.starts_with("fc_") != b.starts_with("fc_"))
 }
@@ -74,7 +62,7 @@ fn reconcile_one_streamed_tool_call(
     }
     let parsed: Option<serde_json::Value> = mutil_ai::lenient::parse(&args);
     let input = match parsed {
-        // `null` / 非对象同样视为「参数不可还原」——不伪造。
+
         Some(v) if v.is_object() => v,
         _ => {
             let covered = if !id.is_empty() && !id.starts_with("fc_") {
@@ -87,7 +75,7 @@ fn reconcile_one_streamed_tool_call(
                 })
             };
             if covered {
-                // 终态已带对应调用：流内条目是同一调用的损坏副本，丢弃。
+
                 log::warn!(
                     "Responses 收口流条目参数损坏(name={name:?},args_head={:?})且终态已带对应调用，按重复丢弃",
                     args.chars().take(80).collect::<String>()
@@ -121,17 +109,6 @@ fn reconcile_one_streamed_tool_call(
     blocks.push(ContentBlock::ToolUse { id, name, input });
 }
 
-/// 收口对账：流里明明出现过 `function_call`，terminal 帧却没把它带回来。
-///
-/// 兼容网关上这是真实形态：`response.output_item.done` 给了完整调用，
-/// `response.completed.response.output` 里却只剩 message/reasoning 条目。
-/// SDK 只在终态 parts **完全为空**时才回退到自己的累计器
-/// （`openai_responses.rs::complete`），所以只要同轮还吐了任何一个文本块，
-/// 这条调用就既不进历史也不执行——模型留下一句「我先看看」就静默结束回合，
-/// 前端什么也不会显示。这里按流里见过的事实补齐终态块。
-///
-/// 去重锚点：优先 `call_id`；身份缺席或 `fc_` 别名时才按 `name`+参数去重。
-/// 损坏参数不得伪造为空对象；以终态为准去重，缺终态时保留 Null 供执行面拒绝。
 pub(super) fn reconcile_streamed_tool_calls(
     blocks: &mut Vec<ContentBlock>,
     streamed: &HashMap<usize, (String, String, String)>,
@@ -187,10 +164,6 @@ fn readmit_new_tool_uses(
     Ok(())
 }
 
-/// Assemble terminal `ContentBlock`s from a completed Responses `ChatResponse`
-/// while preserving the exact part order emitted by the model across
-/// `Part::ToolCall` (`function_call`) and `Part::NativeToolCall`
-/// (`custom_tool_call`), then reconcile any calls omitted from `output`.
 pub(super) fn assemble_terminal_blocks(
     response: &ChatResponse,
     streamed_tools: &HashMap<usize, (String, String, String)>,
@@ -368,9 +341,6 @@ pub(super) fn assemble_terminal_blocks(
     Ok(blocks)
 }
 
-/// `response.incomplete` 等价收口：SDK 把它当流错误抛出（事件原文在
-/// `ProviderStream(json)`），旧契约里它是**带截断原因的正常终态**。这里把
-/// 事件里的 response 对象重新取用：output items → Done 块，reason → stop。
 pub(super) struct IncompleteTerminal {
     pub stop_reason: Option<String>,
     pub usage: Option<UsageInfo>,
@@ -414,8 +384,7 @@ pub(super) fn interpret_provider_stream(
         for item in output {
             let it = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
             match it {
-                // message/reasoning item：只作 ResponseOutputItem 回存；正文/思考
-                // 文本来自 delta 缓冲（旧 emit_done 同款分工）。
+
                 "message" | "reasoning" => {}
                 "function_call" => {
                     let id = item
@@ -428,8 +397,7 @@ pub(super) fn interpret_provider_stream(
                     let input = item
                         .get("arguments")
                         .and_then(|v| v.as_str())
-                        // 0.7.1 宽松 JSON 修复：模型经 compat 网关吐出的参数
-                        // 可能是 relaxed JSON（glob 值丢引号等），修复失败再落 Null。
+
                         .and_then(mutil_ai::lenient::parse)
                         .unwrap_or(serde_json::Value::Null);
                     if !id.is_empty() && !name.is_empty() {

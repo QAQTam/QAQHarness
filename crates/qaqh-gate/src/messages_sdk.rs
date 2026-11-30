@@ -1,8 +1,3 @@
-//! Anthropic Messages transport built on the `mutil-ai` SDK (Phase 1
-//! strangler). Replaces the hand-rolled reqwest/SSE/retry stack while keeping
-//! the `chat_stream` / `chat_sync` contract: same `StreamEvent` sequence,
-//! same partial-keep semantics on mid-stream interruption, same dual-auth /
-//! OpenCode / session header compatibility via `RequestOptions`.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -28,9 +23,6 @@ use super::transport::{RetryPolicy as GateRetryPolicy, SseTrace, is_cancelled};
 use super::types::{ProviderConfig, StreamEvent, stored_reasoning_kind};
 use super::usage_semantics::{self as semantics, Scope};
 
-/// Same shape as the retired `message_api::build_anthropic_url`; the SDK
-/// adapter appends `/messages` itself, so the result is stripped back into
-/// `AnthropicMessages::base_url`.
 fn build_anthropic_url(base_url: &str, anthropic_path: Option<&str>) -> String {
     if let Some(path) = anthropic_path {
         if path.starts_with("http") {
@@ -40,12 +32,11 @@ fn build_anthropic_url(base_url: &str, anthropic_path: Option<&str>) -> String {
         return format!("{}{}", base, path);
     }
     let base = base_url.trim_end_matches('/');
-    // 已是完整 messages URL 就原样返回。
+
     if base.ends_with("/messages") {
         return base.to_string();
     }
-    // base 已带 `/v1` 版本根（OpenAI 习惯写法）时只补 `/messages`——0.4.0+ 关了
-    // 重定向，`/v1/v1/messages` 不再被 3xx 兜底而是直接 404。
+
     if base.ends_with("/v1") {
         return format!("{base}/messages");
     }
@@ -68,8 +59,6 @@ fn map_anthropic_stop_reason(s: &str) -> String {
     }
 }
 
-/// 大上下文模型（`thinking_budget_large`，如 zcode GLM-5.3 1M 窗口）放宽到
-/// 16k-96k；默认档保持 1k-16k。档位表与退役前的 `message_api` 一致。
 fn thinking_budget(effort: &str, large: bool) -> u32 {
     if large {
         match effort {
@@ -78,7 +67,7 @@ fn thinking_budget(effort: &str, large: bool) -> u32 {
             "high" => 65536,
             "xhigh" => 81920,
             "max" => 96000,
-            // ultra 是阶梯顶端：必须显式给出，否则掉进 `_` 兜底反而**比 max 还小**。
+
             "ultra" => 96000,
             _ => 32768,
         }
@@ -105,13 +94,6 @@ fn extract_text(content: &[ContentBlock]) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-/// Project harness history onto the SDK's neutral model. Wire-level rules
-/// (same-role alternation, tool_result placement, orphan pairing) are left to
-/// the SDK normalization layer; only harness semantics live here: system
-/// joining, `read_image` placeholders, tool-image dedup (BUG-2026-09-16-03),
-/// empty-user drop (BUG-2026-09-13-27), and bare-thinking replay via
-/// `ProviderState` (the SDK only replays Anthropic `thinking` blocks that
-/// carry provider state).
 pub(crate) fn project_messages(
     messages: Vec<Message>,
     image_index_base: usize,
@@ -121,7 +103,7 @@ pub(crate) fn project_messages(
     let mut system_parts: Vec<String> = Vec::new();
     let mut projected: Vec<WireMessage> = Vec::new();
     let mut img_idx = image_index_base;
-    // system/developer 只在**头部连段**提升进顶层；出了头部连段就原位 user。
+
     let mut in_head_system = true;
 
     for (msg_index, msg) in messages.iter().enumerate() {
@@ -134,15 +116,7 @@ pub(crate) fn project_messages(
                     if in_head_system {
                         system_parts.push(t);
                     } else {
-                        // Anthropic 协议没有 in-message system。中段 system
-                        // 提升进顶层会同时击穿两样东西：顶层 system 的字节稳定
-                        // （每条通知都让前缀缓存归零）与"刚发生"的尾部注意力位
-                        // （2026-11-17 复盘：qwen3.8-flash 实测空回/答非所问；
-                        // BUG-2026-11-15-03：提升后 messages 为空被上游 400）。
-                        // 忠实映射就是原位 user 轮（Claude Code 同款姿势）。
-                        // 重建层（assemble_context）已把 System 通知统一给成
-                        // user 角色；这里是不进重建、直接注入的外部调用面的同一条
-                        // 规则，不是按文本嗅探的特例（marker 三处同步已废）。
+
                         projected.push(WireMessage::new(mutil_ai::Role::User, vec![Part::text(t)]));
                     }
                 }
@@ -157,7 +131,7 @@ pub(crate) fn project_messages(
                             }
                         }
                         ContentBlock::Image { mime_type, data } => {
-                            // Harness image placeholder — let model call `read_image`.
+
                             parts.push(Part::text(format!(
                                 "[Image #{}: {}, ~{} bytes — call read_image(image_index={}) to view it yourself]",
                                 img_idx, mime_type, data.len(), img_idx
@@ -169,7 +143,7 @@ pub(crate) fn project_messages(
                             bytes_len,
                             ..
                         } => {
-                            // A-2 L0：外置图片仅持索引，占位符用 bytes_len 显示。
+
                             parts.push(Part::text(format!(
                                 "[Image #{}: {}, ~{bytes_len} bytes — call read_image(image_index={}) to view it yourself]",
                                 img_idx, mime_type, img_idx
@@ -180,7 +154,7 @@ pub(crate) fn project_messages(
                     }
                 }
                 if parts.is_empty() {
-                    // BUG-2026-09-13-27：零信息 user 消息丢弃，避免不可重试的 400。
+
                     log::warn!("anthropic: dropping user message with no convertible content");
                     continue;
                 }
@@ -202,14 +176,12 @@ pub(crate) fn project_messages(
                             parts.push(Part::Reasoning(r));
                         }
                         ContentBlock::ToolUse { id, name, input } => {
-                            // Null input（上游参数不可还原）在 wire 层折叠成 {}，
-                            // 端点不接受 "input": null（T-7-1）。
+
                             let mut call = WireToolCall::new(
                                 name.clone(),
                                 super::sdk_common::wire_tool_input(input),
                             );
-                            // 0.4.0 rejects an empty explicit id; leave it unset so
-                            // the SDK's normalizer assigns a collision-free one.
+
                             call.id = if id.is_empty() {
                                 None
                             } else {
@@ -225,12 +197,10 @@ pub(crate) fn project_messages(
                 }
             }
             "tool" => {
-                // 跨轮丢弃：位于最后一条 user 消息之前的工具图属于已消化回合，
-                // 像素不再重发，改写一条说明行（见 sdk_common::stale_image_boundary）。
+
                 let stale = stale_boundary.is_some_and(|boundary| msg_index < boundary);
                 let mut dropped = 0usize;
-                // 去重：工具图在存储层是「内联 result.images + 兄弟 ImageRef」
-                // 双份（BUG-2026-09-16-03），同一份字节只投影一次。
+
                 let ref_count = msg
                     .content
                     .iter()
@@ -296,7 +266,7 @@ pub(crate) fn project_messages(
                                 dropped += 1;
                                 continue;
                             }
-                            // A-2 L0：按需读盘后走同一 base64 路径。
+
                             match qaqh_types::image_store::load_image_b64(sha256, mime_type) {
                                 Ok(data) => {
                                     if let Some(idx) = last_result {
@@ -367,12 +337,10 @@ fn build_adapter(
     let full = build_anthropic_url(&provider.base_url, provider.anthropic_path.as_deref());
     let mut transport = TransportConfig::default();
     transport.user_agent = HeaderValue::from_static(qaqh_types::QAQH_USER_AGENT);
-    // 兼容层要求 x-api-key 之外同时携带 `Authorization: Bearer`（zcode/bun 网关），
-    // SDK 默认保护该头——显式放行，除此之外不放宽任何受保护头。
+
     transport.header_policy =
         mutil_ai::HeaderPolicy::new().allow_override(HeaderName::from_static("authorization"));
-    // SDK 的建连前重试（429/5xx/transport）只在 audit sink 上可见——转发为
-    // harness 的 Retrying 事件（旧 run_with_retry 的可观测性不能丢）。
+
     let hub = Arc::new(RetryHub::new(policy.max_retries));
     transport.audit_sink = Some(hub.clone());
     transport.audit_config = mutil_ai::AuditConfig {
@@ -389,9 +357,6 @@ fn build_adapter(
     )
 }
 
-/// Dual-auth (`x-api-key` from the SDK + legacy `Authorization: Bearer`),
-/// session passthrough, and OpenCode gateway management headers — same set
-/// the retired hand-written client attached.
 fn build_options(
     provider: &ProviderConfig,
     user_id: Option<&str>,
@@ -410,14 +375,6 @@ fn build_options(
     options
 }
 
-/// Anthropic 语义：`input_tokens` **不含**缓存读写，全量输入 =
-/// input + cache_read + cache_creation。只取 `input_tokens` 会把上下文用量
-/// 报成零头（BUG-2026-09-16-02）——从 SDK 保留的原生 usage 里重算。
-///
-/// 但这条式子只对**真 Anthropic** 成立：不少反代把 OpenAI 口径套到这条 wire 上
-/// （`input_tokens` 已是整段 prompt，`cache_read` 只是它的子集），再按上面的式子
-/// 求和就是把缓存前缀算两遍。`scope` 负责判定该端点属于哪一类（端点声明 →
-/// 环境变量 → 两次一致的自动判定），命中数两种口径下都取 `cache_read` 本身。
 fn usage_to_info(u: &WireUsage, scope: &Scope) -> UsageInfo {
     let raw = u.raw.as_ref();
     let pick = |key: &str| -> Option<u32> {
@@ -437,11 +394,11 @@ fn usage_to_info(u: &WireUsage, scope: &Scope) -> UsageInfo {
     let completion = pick("output_tokens")
         .or(u.output_tokens.map(|v| v as u32))
         .unwrap_or(0);
-    // 分母按端点口径算：exclusive 加回两个缓存桶，inclusive 直接取 input。
+
     let resolved = scope.resolve(uncached, created, cached);
     let (miss, hit) = semantics::split(resolved, uncached, created, cached);
     let pt = hit.saturating_add(miss);
-    // created 不计入 hit，单算写入（miss 侧；inclusive 下它已经在 input 里）。
+
     let reported = cached != 0
         || created != 0
         || raw.is_some_and(|r| {
@@ -464,7 +421,7 @@ fn usage_to_info(u: &WireUsage, scope: &Scope) -> UsageInfo {
     )
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 async fn run_sdk_stream(
     adapter: &mutil_ai::AnthropicMessages,
     request: &ChatRequest,
@@ -475,8 +432,7 @@ async fn run_sdk_stream(
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> Outcome {
-    // SDK 的退避睡眠/流读取只观察 CancellationToken；CancelWatch 用 50ms
-    // 轮询把 harness 的 AtomicBool 桥接进去（对齐旧实现的取消粒度）。
+
     let watch = CancelWatch::start(cancel);
     let mut options = options.clone();
     options.cancellation = Some(watch.token().clone());
@@ -493,7 +449,7 @@ async fn run_sdk_stream(
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 async fn consume(
     adapter: &mutil_ai::AnthropicMessages,
     request: &ChatRequest,
@@ -523,11 +479,9 @@ async fn consume(
     hub.drain(&mut *on_event);
 
     let mut state = StreamState::new();
-    // tool_use 身份/参数的通报收口（见 `ToolCallAnnouncer`）。
+
     let mut announcer = ToolCallAnnouncer::default();
-    // 帧内错误/流中断标记：有产出则 Fatal 带真实原因上抛（ADR-0018，
-    // runtime 结算为 provider_failed 并保留部分文本），零产出则 EmptyStream
-    // 整请求重试。
+
     let mut interrupted: Option<String> = None;
 
     loop {
@@ -567,8 +521,7 @@ async fn consume(
                     .tools
                     .entry(index)
                     .or_insert_with(|| (String::new(), String::new(), String::new()));
-                // 增量帧在 Anthropic wire 上恒不带身份（见 `ToolCallAnnouncer`
-                // 的文档）；这里顺手采纳，只为兼容自报身份的兼容端点。
+
                 adopt_identity(&mut entry.0, id.as_deref());
                 adopt_identity(&mut entry.1, name.as_deref());
                 if !arguments_delta.is_empty() {
@@ -582,16 +535,14 @@ async fn consume(
                 name,
                 arguments_so_far,
             }) => {
-                // `content_block_start` 的 id/name 只随这一帧出来：此前被当成
-                // 「与增量重复」丢弃，于是每个 tool_use 的函数名都是空串，
-                // runtime 侧整条调用被 `parse_tool_calls` 静默删掉。
+
                 let entry = state
                     .tools
                     .entry(index)
                     .or_insert_with(|| (String::new(), String::new(), String::new()));
                 adopt_identity(&mut entry.0, id.as_deref());
                 adopt_identity(&mut entry.1, name.as_deref());
-                // 只发累计串的端点：缓冲落后于权威累计值时以它为准。
+
                 if arguments_so_far.len() > entry.2.len() {
                     entry.2 = arguments_so_far;
                 }
@@ -629,24 +580,18 @@ async fn consume(
                 response,
                 finish_reason,
             }) => {
-                // ADR-0018：finish_reason 缺席 = SDK 在 EOF 的合成收口
-                // （message_delta 的 stop_reason 从未到达）——上游掐流按
-                // 失败处理。真实终态恒带 stop_reason。
+
                 let Some(fr) = finish_reason else {
                     interrupted = Some("upstream closed stream before terminal event".to_string());
                     break;
                 };
                 state.stop = Some(map_anthropic_stop_reason(&fr));
-                // 旧实现在收口时兜底一次 usage（同一 UsageUpdate 语义）。
+
                 if let Some(usage) = response.usage.as_ref() {
                     let u = usage_to_info(usage, usage_scope);
                     state.usage = Some(u);
                 }
-                // BUG-2026-11-15-02：部分代理把上游的完整 tool_call 折进
-                // `content_block_start`（`input` 非空）且**不发任何
-                // `input_json_delta`**——SDK 的事件通道就不出这一帧，gate 只从
-                // 事件建块，整条调用被静默丢弃（回合变成「说了话什么都没做」）。
-                // Done 载荷携带累加器终值，按 call id 对账补齐缺席条目。
+
                 reconcile_absent_tool_calls(&mut state.tools, &response.message);
                 state.responded = true;
                 break;
@@ -655,7 +600,7 @@ async fn consume(
                 if matches!(e, SdkError::Cancelled) {
                     return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
                 }
-                // 流中传输断裂与建连前同律:类别随 Error 事件上抛。
+
                 on_event(StreamEvent::Error {
                     kind: e.kind(),
                     message: e.to_string(),
@@ -671,7 +616,7 @@ async fn consume(
         return Outcome::Completed;
     }
     if state.had_output() {
-        // ADR-0018：掐流就是失败，不得伪造 Done 把半截输出洗成完成。
+
         let why = interrupted.unwrap_or_else(|| "upstream closed stream mid-content".to_string());
         log::warn!("Anthropic SSE interrupted mid-stream: {why}");
         return Outcome::Fatal(anyhow::anyhow!("{why}"));
@@ -682,11 +627,6 @@ async fn consume(
     Outcome::EmptyStream
 }
 
-/// 把 Done 载荷里、事件流从未出现过的 tool call 补进缓冲（BUG-2026-11-15-02
-/// 的一次性 tool_use 兜底）。对账键是 call id；已流条目一律让位。id 缺席的
-/// 载荷条目以空 id 收口（finalize 的 anthropic parity 会合成 `toolu_…`）。
-/// 参数取累加器终值：object 直接序列化；SDK 已判不可解析的 string 原文照搬
-/// （finalize 的抢救/Null 真值口径统一裁决）；缺席视为零参数 `{}`。
 fn reconcile_absent_tool_calls(
     tools: &mut std::collections::HashMap<usize, (String, String, String)>,
     message: &WireMessage,
@@ -723,7 +663,7 @@ fn reconcile_absent_tool_calls(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // 参数面塑形另立项（PLAN D-5）
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_stream_messages(
     provider: &ProviderConfig,
     model: &str,
@@ -735,13 +675,12 @@ pub async fn chat_stream_messages(
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
-    // 历史一律全量发送：gate 侧不做增量过滤，wire 级修补由 SDK normalize 负责。
+
     let mut request = ChatRequest::new(project_messages(messages, 0));
     request.tools = convert_tools(tools);
     request.prompt_cache = prompt_cache_enabled();
     let effort_norm = crate::types::normalize_reasoning_effort(effort.as_deref());
-    // Thinking budget: only when provider explicitly supports it. If effort
-    // is None we do not force thinking — let the provider default.
+
     if provider.supports_thinking
         && let Some(e) = effort_norm.as_deref()
     {
@@ -766,8 +705,6 @@ pub async fn chat_stream_messages(
     let options = build_options(provider, user_id.as_deref(), &policy);
     let usage_scope = usage_scope(provider, model, user_id.as_deref());
 
-    // SDK 负责 HTTP 层重试（429/5xx/transport、Retry-After、Retrying 事件）；
-    // 驱动只补它没覆盖的一类：2xx 后空流掐断，整请求重试无损。
     let mut attempt = 0u32;
     loop {
         attempt += 1;
@@ -807,19 +744,11 @@ pub async fn chat_stream_messages(
     }
 }
 
-/// Anthropic 面显式缓存断点（`cache_control: {"type":"ephemeral"}`）总开关。
-///
-/// 默认**关**。qwen3.8-flash 实测挂牌价里显式命中与隐式命中同价（0.1/M），
-/// 而显式每次前缀增量都要按 1.25/M 付创建费、5 分钟未命中即归零重建——
-/// 成本维度被隐式严格支配，买到的只是命中确定性。需要延迟 SLO 的部署用
-/// `QAQH_ENABLE_PROMPT_CACHING=1` 显式开启。
 fn prompt_cache_enabled() -> bool {
     std::env::var("QAQH_ENABLE_PROMPT_CACHING")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// usage 口径判定的作用域键：会话 id 优先（同一端点不同会话互不污染），
-/// 未提供会话身份（`user_id` 缺席）时退回端点身份。
 fn usage_scope(provider: &ProviderConfig, model: &str, user_id: Option<&str>) -> Scope {
     let key = user_id
         .map(str::trim)
@@ -858,8 +787,6 @@ mod tests {
         })
     }
 
-    /// BUG-2026-11-15-02：一次性 tool_use（start 带 input、零 delta）不出任何
-    /// 流事件，收口时按 call id 对账补进缓冲；已流条目让位不重复。
     #[test]
     fn reconcile_adds_tool_calls_absent_from_the_event_stream() {
         let mut tools = std::collections::HashMap::new();
@@ -875,21 +802,21 @@ mod tests {
             role: mutil_ai::Role::Assistant,
             parts: vec![
                 Part::text("narration"),
-                // 已流条目：对账让位。
+
                 wire_tool_call(
                     Some("call_streamed"),
                     "grep",
                     serde_json::json!({"pattern":"a"}),
                 ),
-                // 一次性条目：事件流从未出现，补齐。
+
                 wire_tool_call(
                     Some("call_oneshot"),
                     "grep",
                     serde_json::json!({"pattern":"b"}),
                 ),
-                // id 缺席：以空 id 收口（finalize 合成 toolu_…）。
+
                 wire_tool_call(None, "exec", serde_json::json!({"command":"ls"})),
-                // 无名条目不可执行：丢弃。
+
                 wire_tool_call(Some("call_nameless"), "", serde_json::json!({})),
             ],
         };
@@ -909,8 +836,6 @@ mod tests {
         assert_eq!(anonymous.2, r#"{"command":"ls"}"#);
     }
 
-    /// 载荷参数是 SDK 判不可解析的 string（如双份拼接原文）时原文照搬，
-    /// 由 finalize 的抢救/Null 真值口径统一裁决，不做二次加工。
     #[test]
     fn reconcile_passes_unparseable_argument_text_through_verbatim() {
         let mut tools = std::collections::HashMap::new();
@@ -950,19 +875,17 @@ mod tests {
         assert_eq!(abs, "http://localhost:8080/v1/messages");
     }
 
-    /// 回归：base 结尾裸 `/v1`（OpenAI 习惯写法）不得产出 `/v1/v1/messages`。
-    /// 关重定向后这条双路径是硬 404，不再被 3xx 兜底。
     #[test]
     fn anthropic_url_does_not_double_the_v1_segment() {
         let full = build_anthropic_url("https://api.anthropic.com/v1", None);
         assert_eq!(full, "https://api.anthropic.com/v1/messages");
         assert_eq!(sdk_base_url(&full), "https://api.anthropic.com/v1");
-        // 无版本根时仍补满 /v1/messages。
+
         assert_eq!(
             build_anthropic_url("https://api.anthropic.com", None),
             "https://api.anthropic.com/v1/messages"
         );
-        // 已是完整 messages URL 原样返回。
+
         assert_eq!(
             build_anthropic_url("https://gw.example.com/api/anthropic/v1/messages", None),
             "https://gw.example.com/api/anthropic/v1/messages"
@@ -978,7 +901,6 @@ mod tests {
         assert_eq!(thinking_budget("max", true), 96000);
     }
 
-    /// 回归 BUG-2026-09-16-02：全量输入 = input + cache_read + cache_creation。
     #[test]
     fn usage_counts_cached_input_from_raw() {
         let u = WireUsage {
@@ -1004,9 +926,6 @@ mod tests {
         assert_eq!(info.cache_usage_reported, Some(true));
     }
 
-    /// inclusive 端点（OpenAI 口径套 Anthropic wire）：`input_tokens` 已是整段
-    /// prompt，`cache_read` 只是子集。按 exclusive 求和会把命中率压成
-    /// `r / (1 + r)`——真实 99% 显示 49.7%，长会话恒 ≤ 50%。
     #[test]
     fn inclusive_endpoint_does_not_double_count_the_cached_prefix() {
         let u = WireUsage {
@@ -1030,14 +949,12 @@ mod tests {
         let rate = f64::from(info.prompt_cache_hit_tokens) / f64::from(info.prompt_tokens);
         assert!((rate - 0.899).abs() < 0.001, "命中率 {rate}");
 
-        // 同一组数字按 exclusive 读就是双计：分母 12 979 → 47.3%。
         let exclusive = Scope::new(qaqh_types::CacheUsageSemantics::Exclusive, "test-inclusive");
         let doubled = usage_to_info(&u, &exclusive);
         assert_eq!(doubled.prompt_tokens, 6_835 + 6_144);
         assert_eq!(doubled.prompt_cache_miss_tokens, 6_835);
     }
 
-    /// 回归 BUG-2026-09-16-03：内联图 + 兄弟 ImageRef 是同一份字节，只投影一次。
     #[test]
     fn tool_image_inline_and_ref_are_projected_once() {
         let b64 = "Zm9vYmFy";
@@ -1087,8 +1004,6 @@ mod tests {
         assert_eq!(images.len(), 1, "同一张图只应投影一次");
     }
 
-    /// 跨轮丢弃回归：位于最后一条 user 消息之前的工具图不再重发像素，
-    /// 工具结果正文追加说明行；当轮（边界之后）的图原样投影。
     #[test]
     fn stale_tool_images_are_stubbed_across_user_boundary() {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
@@ -1132,7 +1047,6 @@ mod tests {
             .collect();
         assert_eq!(tool_msgs.len(), 2);
 
-        // 第一条在边界之前：像素丢弃，stub 落进工具结果正文。
         let Part::ToolResult(stale) = &tool_msgs[0].parts[0] else {
             panic!("expected tool result part");
         };
@@ -1149,7 +1063,6 @@ mod tests {
             stale.content
         );
 
-        // 第二条在边界之后（本轮消化）：真图原样投影。
         let Part::ToolResult(fresh) = &tool_msgs[1].parts[0] else {
             panic!("expected tool result part");
         };
@@ -1165,7 +1078,6 @@ mod tests {
         );
     }
 
-    /// 历史中没有 user 消息时保守不丢弃（最小重放不受影响）。
     #[test]
     fn tool_images_without_user_boundary_are_kept() {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
@@ -1216,7 +1128,6 @@ mod tests {
         );
     }
 
-    /// 回归 BUG-2026-09-13-27：零信息 user 消息必须丢弃而不是兜底空 text。
     #[test]
     fn empty_user_message_is_dropped() {
         let msgs = vec![
@@ -1250,10 +1161,6 @@ mod tests {
         );
     }
 
-    /// 通用投影规则护栏：system 只有头部连段提升顶层；出了头部连段就原位
-    /// user——顶层 system 保持字节稳定（前缀缓存不被通知击穿），请求尾部带着
-    /// 新鲜触发事件（模型不再"看不见刚发生的事"）。不再按 marker 文本嗅探
-    /// （重建层已把 System 通知给成 user 角色，这条规则是角色层的通用语义）。
     #[test]
     fn mid_history_system_projects_in_place_as_user() {
         let notice = "<qaqh_exec_session_terminal exec_session_id=\"x\">done</qaqh_exec_session_terminal>";
@@ -1285,7 +1192,7 @@ mod tests {
             panic!("notice must project as user text");
         };
         assert_eq!(text, "plain mid notice");
-        // 归一化后仍是合法 Anthropic 请求：尾部 user，顶层 system 单条。
+
         let norm = normalized(&ChatRequest::new(projected));
         assert_eq!(norm.system.as_deref(), Some("stable prompt"));
         assert_eq!(
@@ -1362,8 +1269,7 @@ mod tests {
         ];
         let request = ChatRequest::new(project_messages(msgs, 0));
         let norm = normalized(&request);
-        // 每条 tool_result 配对完整；同角色相邻由 SDK 出口合并，
-        // wire 上不会出现连续 user。
+
         let trs: Vec<_> = norm
             .messages
             .iter()
@@ -1373,9 +1279,6 @@ mod tests {
         assert_eq!(trs.len(), 2);
     }
 
-    /// 回归 0.4.0：tool_result 消息不带 `name`（`Message::tool_result` 恒 None），
-    /// 归一器又要求 id 与 name 同时匹配。投影必须从历史的 assistant ToolUse
-    /// 回填真实函数名，否则 result 被判 orphan 而丢弃。
     #[test]
     fn nameless_tool_result_resolves_function_name() {
         let msgs = vec![
@@ -1412,8 +1315,6 @@ mod tests {
         assert_eq!(trs[0].call_id.as_deref(), Some("toolu_9"));
     }
 
-    /// 回归 0.4.0：空 tool-call id 直接触发 `Error::Normalize`。投影遇到空 id 时
-    /// 必须留 `None`，交给归一器分配无冲突 id。
     #[test]
     fn empty_assistant_call_id_is_assigned_by_sdk() {
         let msgs = vec![
@@ -1435,7 +1336,7 @@ mod tests {
             ),
         ];
         let projected = project_messages(msgs, 0);
-        // 空 id 投影为 None，归一器补号；旧实现会把 Some("") 送进 SDK 直接报错。
+
         let request = ChatRequest::new(projected);
         let norm = normalize(&request, Protocol::AnthropicMessages)
             .expect("空 id 不应触发 normalize 失败")
@@ -1457,9 +1358,6 @@ mod tests {
         );
     }
 
-    /// 锁定 0.5.0 语义：配对只看 call id；result 的 name 为空也不再丢弃工具输出。
-    /// 我们的投影总会填对 name，这里直接构造 SDK 消息，保证万一 name 侧回退也不
-    /// 重现 0.4.0"静默丢输出、模型每轮重答"的坑。
     #[test]
     fn tool_result_pairs_by_id_even_when_name_is_blank() {
         let mut call = WireToolCall::new("lookup".to_string(), serde_json::json!({}));

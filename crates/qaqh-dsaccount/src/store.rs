@@ -1,18 +1,3 @@
-//! 账号凭据的本地存储（单账号）。
-//!
-//! 与 `qaqh-siwc::store` 同构：凭据是 **DPAPI/0600 密文**（复用
-//! `qaqh_config::secrets::{protect, unprotect}`，全仓唯一实现），明文只在
-//! [`StoredAccount::token`] 返回的那一刻出现在内存里。
-//!
-//! 三条纪律：
-//!
-//! 1. **解密失败不是「没登录」**：它是 [`DsCode::Storage`]。把解不开当成「未登录」
-//!    会让 UI 显示一个干净的空态，而真相是本地凭据已损坏——前者用户会去点登录，
-//!    后者用户会去查为什么（这正是我们要的）。
-//! 2. **绑定 inference origin**：凭据与签发它的推理端点写在一起，读回时校验；
-//!    换了端点的旧凭据一律不认。
-//! 3. **投影里没有凭据**（连密文都没有）：[`StoredAccount::to_public_json`] 是服务面
-//!    与 UI 唯一看得到的东西。
 
 use std::path::{Path, PathBuf};
 
@@ -22,33 +7,31 @@ use serde_json::Value;
 use crate::error::{DsCode, DsError};
 use qaqh_oauth_core::util::now_ms;
 
-/// 存储格式版本（未来的迁移入口）。
 pub const STORE_VERSION: u32 = 1;
 
-/// 已登录的账号（本机只保存最近一次成功登录的那一个）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredAccount {
-    /// 平台 user id（稳定标识）。
+
     pub user_id: String,
-    /// 昵称（平台可能不给）。
+
     #[serde(default)]
     pub label: String,
-    /// 登录方式（`WECHAT`…）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// 结算币种（UI 的金额单位）。
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    /// 这条凭据**允许**使用的推理 origin（签发时写死）。
+
     pub inference_origin: String,
-    /// 凭据密文（DPAPI/0600）。**唯一**存放 token 的地方。
+
     pub credential: String,
-    /// 保存时刻（epoch ms）。
+
     pub saved_at_ms: u64,
 }
 
 impl StoredAccount {
-    /// 新建一条记录（token 立即加密；构造失败即不落盘）。
+
     pub fn new(
         user_id: impl Into<String>,
         label: impl Into<String>,
@@ -70,7 +53,6 @@ impl StoredAccount {
         Ok(account)
     }
 
-    /// 解密凭据，并**校验 origin 绑定**。这是给调用方用的主入口。
     pub fn token_for(&self, inference_origin: &str) -> Result<String, DsError> {
         if self.inference_origin.trim_end_matches('/') != inference_origin.trim_end_matches('/') {
             return Err(DsError::new(
@@ -84,7 +66,6 @@ impl StoredAccount {
         self.token()
     }
 
-    /// 解密凭据。失败即 [`DsCode::Storage`]（见模块文档纪律 1）。
     pub fn token(&self) -> Result<String, DsError> {
         let plain = qaqh_config::secrets::unprotect(&self.credential).map_err(|error| {
             DsError::new(
@@ -96,7 +77,6 @@ impl StoredAccount {
             .map_err(|_| DsError::new(DsCode::Storage, "凭据解密后不是合法 UTF-8（视为损坏）"))
     }
 
-    /// 更新凭据（重新登录取到新 token）。
     pub fn set_token(&mut self, token: &str) -> Result<(), DsError> {
         self.credential = qaqh_config::secrets::protect(token.as_bytes())
             .map_err(|error| DsError::new(DsCode::Storage, format!("凭据加密失败: {error}")))?;
@@ -104,7 +84,6 @@ impl StoredAccount {
         Ok(())
     }
 
-    /// 服务面/UI 可见的投影：**没有凭据，也没有密文**。
     pub fn to_public_json(&self) -> Value {
         serde_json::json!({
             "user_id": self.user_id,
@@ -126,29 +105,25 @@ struct StoreFile {
     account: Option<StoredAccount>,
 }
 
-/// 凭据文件（默认 `deepseek-account.json`，与 config 同目录）。
 #[derive(Debug, Clone)]
 pub struct AccountStore {
     path: PathBuf,
 }
 
 impl AccountStore {
-    /// 默认位置：`<config 目录>/deepseek-account.json`。
+
     pub fn default_location() -> Self {
         Self::new(qaqh_types::platform::config_path().with_file_name("deepseek-account.json"))
     }
 
-    /// 指定路径（测试与多环境用）。
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
-    /// 文件路径。
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// 读取。文件不存在 = `Ok(None)`（**没登录**）；文件损坏 = `Err`（**坏了**，两者不同）。
     pub fn load(&self) -> Result<Option<StoredAccount>, DsError> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
@@ -168,7 +143,6 @@ impl AccountStore {
         Ok(file.account)
     }
 
-    /// 原子保存（临时文件 + rename 替换）。
     pub fn save(&self, account: &StoredAccount) -> Result<(), DsError> {
         self.write(&StoreFile {
             version: STORE_VERSION,
@@ -176,7 +150,6 @@ impl AccountStore {
         })
     }
 
-    /// 清空（删文件；幂等）。**先清本地再通知远端**——见 `manager::sign_out`。
     pub fn clear(&self) -> Result<(), DsError> {
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
@@ -191,8 +164,7 @@ impl AccountStore {
     fn write(&self, file: &StoreFile) -> Result<(), DsError> {
         let text = serde_json::to_string_pretty(file)
             .map_err(|error| DsError::new(DsCode::Storage, format!("凭据序列化失败: {error}")))?;
-        // 机械层（`.json.tmp` + rename、尽力 0600、失败清临时文件）在 core；
-        // 此处只挂 DsCode::Storage 与旧文案。
+
         qaqh_oauth_core::store::atomic_write_json(&self.path, &text).map_err(|failure| {
             let message = match failure {
                 qaqh_oauth_core::store::StoreFailure::CreateDir { reason, .. } => {
@@ -240,9 +212,6 @@ mod tests {
         assert!(store.load().expect("读").is_none());
     }
 
-    /// at-rest 加密断言只在 Windows 成立：`qaqh-config::secrets` 非 Windows
-    /// 平台是明文 + 0600（keyring 集成前的既定策略），磁盘上**有意**存在
-    /// 明文。keyring 落地后移除本门控。
     #[cfg(windows)]
     #[test]
     fn round_trip_keeps_the_token_out_of_the_file() {
@@ -262,7 +231,7 @@ mod tests {
             TOKEN,
             "密文必须可逆（DPAPI/0600 同源）"
         );
-        // 再存一次必须幂等（同名临时文件不会互相踩）。
+
         store.save(&loaded).expect("重存");
         assert_eq!(
             store
@@ -275,8 +244,6 @@ mod tests {
         );
     }
 
-    /// 篡改密文必须报 Storage 错是 DPAPI 解密语义；非 Windows 明文直读，
-    /// 「解不开」无从发生。keyring 落地后移除本门控。
     #[cfg(windows)]
     #[test]
     fn a_tampered_cipher_is_a_storage_failure_not_a_silent_signed_out() {
@@ -303,7 +270,7 @@ mod tests {
                 .expect("同 origin"),
             TOKEN
         );
-        // 尾斜杠差异不算换端点。
+
         assert!(record.token_for("https://api.deepseek.com/").is_ok());
 
         for other in [
@@ -336,7 +303,7 @@ mod tests {
         store.clear().expect("清空");
         assert!(store.load().expect("读").is_none());
         store.clear().expect("再清一次也必须成功");
-        // 空文件同样表达「没登录」，不该报错。
+
         std::fs::write(store.path(), "   ").expect("写空");
         assert!(store.load().expect("读空").is_none());
     }
@@ -348,7 +315,6 @@ mod tests {
         let error = store.load().expect_err("坏文件必须报错");
         assert_eq!(error.code(), DsCode::Storage);
 
-        // 非 UTF-8 损坏同样必须报 Storage 错，不能吞成未登录。
         std::fs::write(store.path(), [0xff, 0xfe]).expect("写非 UTF-8");
         let error = store.load().expect_err("非 UTF-8 文件必须报错");
         assert_eq!(error.code(), DsCode::Storage);
