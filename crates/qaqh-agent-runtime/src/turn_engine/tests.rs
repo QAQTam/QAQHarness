@@ -5,7 +5,7 @@ use qaqh_core_vocab::{
 use qaqh_ringing_v3::InputPurpose;
 
 use super::effect::LoopEffect;
-use super::input::{DeclaredToolUse, LoopInput, SettledToolOutcome};
+use super::input::{ContextPressure, DeclaredToolUse, LoopInput, SettledToolOutcome};
 use super::reducer::step;
 use super::state::{LoopPhase, LoopState, QueuedTurnInput, TurnConfig};
 
@@ -13,7 +13,6 @@ fn config(window: u32, threshold: f64) -> TurnConfig {
     TurnConfig {
         context_window: window,
         auto_compact_threshold: threshold,
-        max_turn_retries: 1,
     }
 }
 
@@ -71,7 +70,7 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
         let active = state.active_turn.as_ref().expect("active");
         (active.turn_id.clone(), active.input_id.clone())
     };
-    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
     let round = state.active_turn.as_ref().expect("active").round;
     state.enter_awaiting_interaction(
         qaqh_core_vocab::InteractionId::new("int_1".to_string()).expect("int id"),
@@ -113,7 +112,7 @@ fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
     step(&mut state, LoopInput::SendInput(input("hi")));
     let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
     let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
-    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
     let round = state.active_turn.as_ref().expect("active").round;
 
     let effects = step(&mut state, LoopInput::CancelTurn { turn_id: Some(turn_id.clone()) });
@@ -145,21 +144,20 @@ fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
 }
 
 #[test]
-fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
+fn sm_context_pressure_signal_folds_once_then_fails_on_exhausted() {
     let mut state = LoopState::new();
     let mut queued = input("hi");
     queued.turn_config = config(1000, 0.8);
     step(&mut state, LoopInput::SendInput(queued));
     let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
     let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
-    let effects = step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    let effects = step(&mut state, LoopInput::TurnStarted {
+        turn_id: turn_id.clone(),
+        input_id,
+        pressure: ContextPressure::Normal,
+    });
     assert!(matches!(effects[0], LoopEffect::CallProvider { round: 1, .. }), "{effects:?}");
 
-    state
-        .active_turn
-        .as_mut()
-        .expect("active")
-        .context = qaqh_types::ContextUsage::new(900, 1000);
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round: 1,
         finish: ProviderFinish::ToolUse,
@@ -170,18 +168,15 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
         results: vec![settled("call_1", true)],
-        handed_off: false,
+        directive: qaqh_tool_core::v2::TurnDirective::Continue,
+        pressure: ContextPressure::Fold,
+        interaction: None,
     });
     assert!(matches!(effects[0], LoopEffect::FoldModelToolOutputs), "{effects:?}");
     assert!(matches!(effects[1], LoopEffect::CallProvider { round: 1, .. }), "{effects:?}");
-    assert!(matches!(state.phase, LoopPhase::FoldingForHandoff { .. }));
-    assert_eq!(state.slimmed_turn.as_ref(), Some(&turn_id));
+    assert!(matches!(state.phase, LoopPhase::FoldingContext { .. }));
+    assert!(state.active_turn.as_ref().expect("active").folded_this_turn);
 
-    state
-        .active_turn
-        .as_mut()
-        .expect("active")
-        .context = qaqh_types::ContextUsage::new(950, 1000);
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round: 1,
         finish: ProviderFinish::ToolUse,
@@ -192,15 +187,21 @@ fn sm_context_pressure_folds_once_then_fails_on_second_dead_end() {
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
         results: vec![settled("call_2", true)],
-        handed_off: false,
+        directive: qaqh_tool_core::v2::TurnDirective::Continue,
+        pressure: ContextPressure::Exhausted {
+            code: "context_exhausted".to_string(),
+            message: "pressure dead end".to_string(),
+        },
+        interaction: None,
     });
     let LoopEffect::FinishTurn { terminal, .. } = &effects[0] else {
         panic!("二次压线必须判死: {effects:?}");
     };
-    let TurnTerminal::Failed { code, .. } = terminal else {
+    let TurnTerminal::Failed { code, message } = terminal else {
         panic!("判死是 Failed 终态: {terminal:?}");
     };
-    assert_eq!(code, crate::handoff::ERR_MISSING_DOC);
+    assert_eq!(code, "context_exhausted");
+    assert_eq!(message, "pressure dead end");
 }
 
 #[test]
@@ -209,7 +210,7 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
     step(&mut state, LoopInput::SendInput(input("hand off please")));
     let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
     let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
-    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
 
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round: 1,
@@ -217,7 +218,7 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
         usage: usage(20),
         tool_uses: vec![DeclaredToolUse {
             call_id: ToolCallId::new("call_handoff".to_string()).expect("call id"),
-            tool_name: crate::handoff::TOOL_NAME.to_string(),
+            tool_name: crate::control_plane::CONTROL_PLANE_TOOLS[1].name.to_string(),
             input: serde_json::json!({}),
         }],
     });
@@ -226,7 +227,9 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
         results: vec![settled("call_handoff", true)],
-        handed_off: true,
+        directive: qaqh_tool_core::v2::TurnDirective::TerminateTurn { sealed: true },
+        pressure: ContextPressure::Normal,
+        interaction: None,
     });
     let LoopEffect::FinishTurn { terminal, usage, .. } = &effects[0] else {
         panic!("交接即终局: {effects:?}");
@@ -245,7 +248,7 @@ fn sm_queued_input_drains_only_after_turn_finished() {
     step(&mut state, LoopInput::SendInput(input("first")));
     let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
     let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
-    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
 
     let effects = step(&mut state, LoopInput::SendInput(input("second")));
     assert!(effects.is_empty(), "回合在飞时入队无效果: {effects:?}");
@@ -275,7 +278,7 @@ fn sm_interaction_answered_resumes_tool_batch_phase() {
     step(&mut state, LoopInput::SendInput(input("hi")));
     let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
     let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
-    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id });
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
     let effects = step(&mut state, LoopInput::ProviderCompleted {
         round: 1,
         finish: ProviderFinish::ToolUse,
@@ -292,4 +295,66 @@ fn sm_interaction_answered_resumes_tool_batch_phase() {
     });
     assert!(matches!(&effects[0], LoopEffect::ExecuteToolBatch { uses, .. } if uses.is_empty()), "{effects:?}");
     assert!(matches!(state.phase, LoopPhase::ExecutingToolBatch { .. }));
+}
+
+#[test]
+fn sm_pause_directive_enters_awaiting_interaction_and_emits_request() {
+    let mut state = LoopState::new();
+    step(&mut state, LoopInput::SendInput(input("hi")));
+    let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
+    let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
+    step(&mut state, LoopInput::ProviderCompleted {
+        round: 1,
+        finish: ProviderFinish::ToolUse,
+        usage: None,
+        tool_uses: vec![use_of("call_1")],
+    });
+    let interaction_id = qaqh_core_vocab::InteractionId::new("int_pause".to_string()).expect("int id");
+    let call_id = ToolCallId::new("call_1".to_string()).expect("call id");
+    let effects = step(&mut state, LoopInput::ToolBatchSettled {
+        round: 1,
+        results: vec![],
+        directive: qaqh_tool_core::v2::TurnDirective::PauseForInteraction,
+        pressure: ContextPressure::Normal,
+        interaction: Some((interaction_id.clone(), call_id.clone())),
+    });
+    assert!(
+        matches!(&effects[0], LoopEffect::RequestInteraction { interaction_id: got, .. } if got == &interaction_id),
+        "挂起必须发射 RequestInteraction: {effects:?}"
+    );
+    assert!(matches!(state.phase, LoopPhase::AwaitingInteraction { .. }));
+
+    let effects = step(&mut state, LoopInput::InteractionAnswered {
+        interaction_id,
+        decision: PermissionDecisionKind::Approved,
+    });
+    assert!(matches!(&effects[0], LoopEffect::ExecuteToolBatch { uses, .. } if uses.is_empty()));
+    assert!(matches!(state.phase, LoopPhase::ExecutingToolBatch { .. }));
+}
+
+#[test]
+fn sm_pause_directive_without_identity_fails_closed() {
+    let mut state = LoopState::new();
+    step(&mut state, LoopInput::SendInput(input("hi")));
+    let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
+    let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
+    step(&mut state, LoopInput::TurnStarted { turn_id, input_id, pressure: ContextPressure::Normal });
+    step(&mut state, LoopInput::ProviderCompleted {
+        round: 1,
+        finish: ProviderFinish::ToolUse,
+        usage: None,
+        tool_uses: vec![use_of("call_1")],
+    });
+    let effects = step(&mut state, LoopInput::ToolBatchSettled {
+        round: 1,
+        results: vec![],
+        directive: qaqh_tool_core::v2::TurnDirective::PauseForInteraction,
+        pressure: ContextPressure::Normal,
+        interaction: None,
+    });
+    let LoopEffect::FinishTurn { terminal, .. } = &effects[0] else {
+        panic!("无身份挂起必须 fail-closed 判死: {effects:?}");
+    };
+    assert!(matches!(terminal, TurnTerminal::Failed { code, .. } if code == "interaction_pause_invalid"));
 }

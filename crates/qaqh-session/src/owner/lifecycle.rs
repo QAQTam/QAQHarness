@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use crate::db::{self as db_store, Db, DbError};
 use crate::replay_ring::{AttachResult, ReplayRing, ReplaySlice};
 
-use super::events::{attach_after, replay_after};
+use super::events::{attach_after, emit, replay_after};
 use super::pump::OwnerPump;
 use super::tool_lifecycle::ToolLifecycle;
 use super::types::{MetadataPatchError, OwnerMsg, OwnerRequestFuture};
@@ -155,6 +155,10 @@ impl SessionOwner {
                 Ok(())
             })
         });
+    }
+
+    pub fn publish_now(&self, event: qaqh_ringing_v3::SessionEvent) {
+        emit(&self.events, &self.next_seq, &self.replay, event);
     }
 
     pub async fn mark_handoff_sealed(&self) -> Result<(), DbError> {

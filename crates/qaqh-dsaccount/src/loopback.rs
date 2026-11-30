@@ -36,7 +36,7 @@ impl CallbackListener {
     }
 
     pub fn wait(
-        &self,
+        &mut self,
         state: &str,
         timeout: Duration,
         cancel: &AtomicBool,
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn foreign_host_wrong_path_and_wrong_state_do_not_consume_the_transaction() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let cancel = AtomicBool::new(false);
         let worker =
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_denied_authorization_is_a_cancellation_not_a_failure() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let cancel = AtomicBool::new(false);
         let worker =
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_timeout_is_expired_and_a_cancel_flag_wins_immediately() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let cancel = AtomicBool::new(false);
         let error = listener
             .wait("s1", Duration::from_millis(60), &cancel)
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_callback_without_a_code_is_rejected_after_the_page_is_served() {
-        let listener = CallbackListener::bind(0).expect("bind");
+        let mut listener = CallbackListener::bind(0).expect("bind");
         let port = listener.port();
         let cancel = AtomicBool::new(false);
         let worker =

@@ -45,7 +45,7 @@ pub struct SessionMeta {
     pub frozen_annotation: Option<String>,
 
     #[serde(default)]
-    pub usage_totals: crate::UsageInfo,
+    pub usage_totals: crate::ProviderUsage,
 
     #[serde(default)]
     pub usage_requests: u32,
@@ -86,7 +86,7 @@ impl SessionMeta {
         }
     }
 
-    pub fn record_usage(&mut self, usage: &crate::UsageInfo) {
+    pub fn record_usage(&mut self, usage: &crate::ProviderUsage) {
         self.cache_reported_requests = self.effective_cache_reported_requests();
         if self.cache_reported_requests > 0 {
             self.usage_totals.cache_usage_reported = Some(true);
@@ -189,7 +189,7 @@ mod tests {
             archived: true,
             ephemeral: true,
             frozen_annotation: Some("<today>2026-09-15</today>".into()),
-            usage_totals: crate::UsageInfo::default(),
+            usage_totals: crate::ProviderUsage::default(),
             usage_requests: 6,
             cache_reported_requests: 7,
             handoff_from_session_id: Some("ses_parent".into()),
@@ -397,13 +397,13 @@ mod tests {
     #[test]
     fn usage_tracks_cache_reporting_separately_from_hit_rate() {
         let mut meta = SessionMeta::default();
-        meta.record_usage(&crate::UsageInfo {
+        meta.record_usage(&crate::ProviderUsage {
             prompt_tokens: 100,
             prompt_cache_miss_tokens: 100,
             cache_usage_reported: Some(true),
             ..Default::default()
         });
-        meta.record_usage(&crate::UsageInfo {
+        meta.record_usage(&crate::ProviderUsage {
             prompt_tokens: 50,
             ..Default::default()
         });
@@ -445,7 +445,7 @@ mod tests {
     fn legacy_cache_totals_infer_full_request_coverage() {
         let meta = SessionMeta {
             usage_requests: 3,
-            usage_totals: crate::UsageInfo {
+            usage_totals: crate::ProviderUsage {
                 prompt_cache_hit_tokens: 60,
                 prompt_cache_miss_tokens: 40,
                 ..Default::default()

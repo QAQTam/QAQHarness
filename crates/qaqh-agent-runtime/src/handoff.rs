@@ -1,7 +1,18 @@
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use qaqh_types::{ContextUsage, ToolDef, ToolFunction, UsageInfo};
+use qaqh_types::{ContextUsage, ProviderUsage, ToolDef, ToolFunction};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuccessorMetadata {
+    pub session_id: String,
+    pub turn_id: String,
+    pub doc_path: String,
+    pub files: Vec<String>,
+}
+
+pub type SuccessorHook = Arc<dyn Fn(SuccessorMetadata) + Send + Sync>;
 
 pub const TOOL_NAME: &str = "handoff";
 
@@ -291,7 +302,7 @@ pub fn forced_reminder(folded: usize, usage: ContextUsage, threshold_pct: u16) -
 }
 
 #[must_use]
-pub fn total_input(usage: &UsageInfo) -> u32 {
+pub fn total_input(usage: &ProviderUsage) -> u32 {
     let cached = usage
         .prompt_cache_hit_tokens
         .saturating_add(usage.prompt_cache_miss_tokens);
@@ -303,7 +314,7 @@ pub fn total_input(usage: &UsageInfo) -> u32 {
 }
 
 #[must_use]
-pub fn occupancy(usage: &UsageInfo, window_tokens: u32) -> Option<ContextUsage> {
+pub fn occupancy(usage: &ProviderUsage, window_tokens: u32) -> Option<ContextUsage> {
     ContextUsage::new(total_input(usage), window_tokens)
 }
 

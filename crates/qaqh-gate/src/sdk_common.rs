@@ -10,7 +10,7 @@ use mutil_ai::{
 };
 use reqwest::header::{HeaderName, HeaderValue};
 
-use qaqh_types::{ContentBlock, Message, UsageInfo};
+use qaqh_types::{ContentBlock, Message, ProviderUsage};
 
 use super::transport::{
     RetryPolicy as GateRetryPolicy, http_error_description, sleep_with_cancel,
@@ -80,7 +80,7 @@ pub(crate) struct StreamState {
     pub reasoning_kind: Option<qaqh_types::ReasoningKind>,
     pub opaque_items: Vec<serde_json::Value>,
     pub tools: HashMap<usize, (String, String, String)>,
-    pub usage: Option<UsageInfo>,
+    pub usage: Option<ProviderUsage>,
     pub stop: Option<String>,
     pub responded: bool,
 }

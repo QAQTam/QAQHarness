@@ -1,16 +1,10 @@
-use qaqh_core_vocab::{PermissionGrantScope, TurnId};
-use qaqh_ringing_v3::{ImageRefView, ToolArtifactView};
+use qaqh_core_vocab::{InteractionId, PermissionGrantScope, ToolCallId, TurnId};
+use qaqh_ringing_v3::{ImageRefView, PermissionRequestView, ToolArtifactView};
 use qaqh_session::owner::ToolSettlement;
 use tokio::sync::watch;
 
 use crate::session_loop::{LoopError, SessionLoop};
 use crate::tool_job::{ToolAdmission, ToolApprovalGrant, ToolFailure, ToolRequest};
-
-pub(crate) fn is_control_plane_tool(tool_name: &str) -> bool {
-    tool_name == "ask"
-        || tool_name == crate::handoff::TOOL_NAME
-        || tool_name == crate::session_title::TOOL_NAME
-}
 
 pub(crate) fn failure_message(failure: &ToolFailure) -> String {
     match failure {
@@ -78,7 +72,79 @@ pub(crate) fn settle_cancelled(
     this.lifecycle.settled(call_id, tool_name, args_json, settlement);
 }
 
+pub(crate) enum DispatchOutcome {
+    Settled(bool, String, Vec<ImageRefView>),
+    Suspended(SuspendedTool),
+    Failed(LoopError),
+}
+
+pub(crate) struct SuspendedTool {
+    pub turn: TurnId,
+    pub interaction_id: InteractionId,
+    pub call_id: ToolCallId,
+    pub tool_name: String,
+    pub input: serde_json::Value,
+    pub args_json: Option<String>,
+    pub kind: SuspendKind,
+    pub receiver: Option<crate::interaction_ctrl::SuspendReceiver>,
+}
+
+pub(crate) enum SuspendKind {
+    Ask,
+    Permission {
+        request: ToolRequest,
+        details: PermissionRequestView,
+    },
+}
+
 impl SessionLoop {
+    async fn dispatch_control_plane(
+        &self,
+        tool_name: &str,
+        turn: &TurnId,
+        call_id: &str,
+        input: &serde_json::Value,
+        _cancel_rx: &watch::Receiver<bool>,
+    ) -> DispatchOutcome {
+        let Some(tool) = crate::control_plane::control_plane_tool(tool_name) else {
+            return DispatchOutcome::Failed(LoopError::UnimplementedControlPlane(tool_name.to_string()));
+        };
+        match tool.kind {
+            qaqh_tool_core::v2::ControlPlaneKind::Ask => {
+                match self.raise_ask(turn, call_id, input).await {
+                    Err(error) => DispatchOutcome::Failed(LoopError::Db(error)),
+                    Ok(crate::interaction_ctrl::AskRaise::Rejected(message)) => {
+                        DispatchOutcome::Settled(false, message, Vec::new())
+                    }
+                    Ok(crate::interaction_ctrl::AskRaise::Suspended { interaction_id, receiver }) => {
+                        DispatchOutcome::Suspended(SuspendedTool {
+                            turn: turn.clone(),
+                            interaction_id,
+                            call_id: ToolCallId::new(call_id.to_string())
+                                .expect("ask tool call id is caller-supplied non-empty text"),
+                            tool_name: tool_name.to_string(),
+                            input: input.clone(),
+                            args_json: Some(input.to_string()),
+                            kind: SuspendKind::Ask,
+                            receiver: Some(crate::interaction_ctrl::SuspendReceiver::Ask(receiver)),
+                        })
+                    }
+                }
+            }
+            qaqh_tool_core::v2::ControlPlaneKind::Handoff => {
+                match self.run_handoff(turn, call_id, input).await {
+                    Ok((ok, text)) => DispatchOutcome::Settled(ok, text, Vec::new()),
+                    Err(error) => DispatchOutcome::Failed(error),
+                }
+            }
+            qaqh_tool_core::v2::ControlPlaneKind::SetTitle => {
+                match self.run_session_title(call_id, input).await {
+                    Ok((ok, text)) => DispatchOutcome::Settled(ok, text, Vec::new()),
+                    Err(error) => DispatchOutcome::Failed(error),
+                }
+            }
+        }
+    }
 
     pub(crate) async fn dispatch_tool(
         &self,
@@ -89,39 +155,27 @@ impl SessionLoop {
         cancel_rx: &watch::Receiver<bool>,
         hook_denial: Option<&str>,
         hook_ask: Option<&str>,
-    ) -> Result<(bool, String, Vec<ImageRefView>), LoopError> {
-
-        if tool_name == "ask" {
+    ) -> DispatchOutcome {
+        if self.port.capabilities(tool_name).control_plane {
             return self
-                .run_ask(turn, call_id, input, cancel_rx)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()))
-                .map_err(LoopError::Db);
+                .dispatch_control_plane(tool_name, turn, call_id, input, cancel_rx)
+                .await;
         }
-
-        if tool_name == crate::handoff::TOOL_NAME {
-            return self
-                .run_handoff(turn, call_id, input)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
-        }
-
-        if tool_name == crate::session_title::TOOL_NAME {
-            return self
-                .run_session_title(call_id, input)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
-        }
-        let args = serde_json::to_vec(input).map_err(|error| {
-            LoopError::Db(qaqh_session::db::DbError::Corrupt(error.to_string()))
-        })?;
+        let args = match serde_json::to_vec(input) {
+            Ok(args) => args,
+            Err(error) => {
+                return DispatchOutcome::Failed(LoopError::Db(
+                    qaqh_session::db::DbError::Corrupt(error.to_string()),
+                ));
+            }
+        };
         let args_json = Some(String::from_utf8_lossy(&args).into_owned());
 
         if let Some(reason) = hook_denial {
             settle_failed(self, call_id, tool_name, args_json, "hook_denied", reason);
             self.observe_permission_denied(tool_name, input, turn, call_id, reason)
                 .await;
-            return Ok((false, reason.to_string(), Vec::new()));
+            return DispatchOutcome::Settled(false, reason.to_string(), Vec::new());
         }
         let request = ToolRequest {
             execution_id: ulid::Ulid::generate().to_string(),
@@ -144,10 +198,9 @@ impl SessionLoop {
             ToolAdmission::Denied(reason) => {
                 settle_failed(self, call_id, tool_name, args_json, "permission_denied", &reason);
                 self.observe_permission_denied(tool_name, input, turn, call_id, &reason).await;
-                return Ok((false, reason, Vec::new()));
+                return DispatchOutcome::Settled(false, reason, Vec::new());
             }
             ToolAdmission::ApprovalRequired { details } => {
-
                 let mut pre_approved = false;
                 if let Some(hooks) = self.hooks_ref() {
                     let cwd_str = self.current_cwd().to_string_lossy().to_string();
@@ -161,40 +214,146 @@ impl SessionLoop {
                                     "denied by hook".to_string()
                                 });
                                 settle_failed(self, call_id, tool_name, args_json, "hook_denied", &reason);
-                                return Ok((false, reason, Vec::new()));
+                                return DispatchOutcome::Settled(false, reason, Vec::new());
                             }
                             Some(true) => pre_approved = true,
                             None => {}
                         }
                     }
                 }
-                let grant_interaction_id = if pre_approved {
-                    String::new()
+                if pre_approved {
+                    if let Err(error) =
+                        crate::session_interaction::tool_back_to_declared(&self.owner, call_id).await
+                    {
+                        return DispatchOutcome::Failed(LoopError::Db(error));
+                    }
+                    self.port.grant_approval(ToolApprovalGrant {
+                        interaction_id: format!("hook_{call_id}"),
+                        call_id: call_id.to_string(),
+                        execution_id: request.execution_id.clone(),
+                        args_hash: crate::tool_job::WorkspaceToolPort::args_hash(&args),
+                        workspace_root: self.port.workspace_root(),
+                    });
                 } else {
-                    let Some((interaction_id, answer)) = self
-                        .request_permission(turn, call_id, &details, cancel_rx)
-                        .await?
-                    else {
-                        if *cancel_rx.borrow() {
-                            settle_cancelled(
-                                self,
-                                call_id,
-                                tool_name,
+                    match self.raise_permission(turn, call_id, &details).await {
+                        Err(error) => return DispatchOutcome::Failed(LoopError::Db(error)),
+                        Ok((interaction_id, receiver)) => {
+                            return DispatchOutcome::Suspended(SuspendedTool {
+                                turn: turn.clone(),
+                                interaction_id,
+                                call_id: ToolCallId::new(call_id.to_string())
+                                    .expect("tool call id is provider-supplied non-empty text"),
+                                tool_name: tool_name.to_string(),
+                                input: input.clone(),
                                 args_json,
-                                qaqh_types::ToolCancellationReason::TurnCancel,
-                            );
-                            return Ok((false, "cancelled".into(), Vec::new()));
+                                kind: SuspendKind::Permission { request, details },
+                                receiver: Some(crate::interaction_ctrl::SuspendReceiver::Permission(receiver)),
+                            });
                         }
-                        settle_failed(
-                            self,
-                            call_id,
-                            tool_name,
-                            args_json,
-                            "permission_denied",
-                            "permission interaction failed",
-                        );
-                        return Ok((false, "permission interaction failed".into(), Vec::new()));
-                    };
+                    }
+                }
+            }
+            ToolAdmission::Authorized => {}
+        }
+
+        self.execute_authorized(&request, tool_name, cancel_rx).await
+    }
+
+    async fn execute_authorized(
+        &self,
+        request: &ToolRequest,
+        tool_name: &str,
+        cancel_rx: &watch::Receiver<bool>,
+    ) -> DispatchOutcome {
+        let cancellation = qaqh_workspace::tool_api::CancellationToken::new();
+        if *cancel_rx.borrow() {
+            cancellation.cancel();
+        }
+        {
+            let mut rx = cancel_rx.clone();
+            let cancellation = cancellation.clone();
+            crate::session_loop::spawn_task(async move {
+                loop {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                    if *rx.borrow() {
+                        cancellation.cancel();
+                        break;
+                    }
+                }
+            });
+        }
+        let joined = self.port.execute(request, cancellation).await;
+        let (ok, text, images) = match joined {
+            Ok(output) => {
+                let mut images = Vec::with_capacity(output.images.len());
+                for image in &output.images {
+                    match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
+                        Ok(sha256) => match qaqh_core_vocab::ContentHash::from_hex(&sha256) {
+                            Ok(hash) => images.push(ImageRefView {
+                                hash,
+                                len: image.data.len() as u64,
+                                mime_type: image.mime_type.clone(),
+                            }),
+                            Err(error) => {
+                                log::error!(
+                                    "[loop] {} tool {tool_name} image hash invalid: {error}",
+                                    self.session_id()
+                                );
+                            }
+                        },
+                        Err(error) => {
+                            log::error!(
+                                "[loop] {} tool {tool_name} image externalize failed: {error}",
+                                self.session_id()
+                            );
+                        }
+                    }
+                }
+                (true, output.text, images)
+            }
+            Err(failure) => (false, failure_message(&failure), Vec::new()),
+        };
+        DispatchOutcome::Settled(ok, text, images)
+    }
+
+    pub(crate) async fn resume_suspended_tool(
+        &self,
+        suspended: SuspendedTool,
+        answer: crate::interaction_ctrl::ResumeAnswer,
+        cancel_rx: &watch::Receiver<bool>,
+    ) -> DispatchOutcome {
+        let SuspendedTool {
+            turn,
+            interaction_id,
+            call_id,
+            tool_name,
+            input,
+            args_json,
+            kind,
+            receiver: _,
+        } = suspended;
+        let call_id = call_id.as_str().to_string();
+        match (kind, answer) {
+            (SuspendKind::Ask, crate::interaction_ctrl::ResumeAnswer::Ask(reply)) => {
+                match self.finish_ask(&turn, &call_id, &interaction_id, reply, cancel_rx).await {
+                    Ok((ok, text)) => DispatchOutcome::Settled(ok, text, Vec::new()),
+                    Err(error) => DispatchOutcome::Failed(LoopError::Db(error)),
+                }
+            }
+            (
+                SuspendKind::Permission { request, details },
+                crate::interaction_ctrl::ResumeAnswer::Permission(answer),
+            ) => {
+                let answer = match self
+                    .finish_permission(&turn, &call_id, &interaction_id, answer, cancel_rx)
+                    .await
+                {
+                    Ok(answer) => answer,
+                    Err(error) => return DispatchOutcome::Failed(LoopError::Db(error)),
+                };
+                let grant_interaction_id = if let Some((interaction_id, answer)) = answer {
                     if answer.approved {
                         let effective_scope = if answer.trust_folder
                             && answer.scope == PermissionGrantScope::Once
@@ -207,7 +366,7 @@ impl SessionLoop {
                             effective_scope,
                             PermissionGrantScope::Session | PermissionGrantScope::Persistent
                         ) {
-                            self.port.grant_session_approval(&details, input);
+                            self.port.grant_session_approval(&details, &input);
                             let workspace_root =
                                 qaqh_workspace::resolve_target_path(self.current_cwd());
                             for path_str in &details.paths {
@@ -224,7 +383,6 @@ impl SessionLoop {
                                     };
                                     self.port.trust_dir(dir_to_trust.clone());
                                     if effective_scope == PermissionGrantScope::Persistent {
-
                                         if let Some(store) = self
                                             .port
                                             .trusted_store
@@ -253,7 +411,6 @@ impl SessionLoop {
                         {
                             let cwd = self.current_cwd();
                             self.port.trust_dir(cwd);
-
                             if let Some(hooks) = self.hooks_ref() {
                                 hooks.trust_project();
                             }
@@ -262,93 +419,67 @@ impl SessionLoop {
                     if !answer.approved {
                         settle_failed(
                             self,
-                            call_id,
-                            tool_name,
+                            &call_id,
+                            &tool_name,
                             args_json,
                             "permission_denied",
                             "denied by user",
                         );
                         self.observe_permission_denied(
-                            tool_name,
-                            input,
-                            turn,
-                            call_id,
+                            &tool_name,
+                            &input,
+                            &turn,
+                            &call_id,
                             "denied by user",
                         )
                         .await;
-                        return Ok((false, "denied by user".into(), Vec::new()));
+                        return DispatchOutcome::Settled(false, "denied by user".into(), Vec::new());
                     }
                     interaction_id.as_str().to_string()
+                } else {
+                    if *cancel_rx.borrow() {
+                        settle_cancelled(
+                            self,
+                            &call_id,
+                            &tool_name,
+                            args_json,
+                            qaqh_types::ToolCancellationReason::TurnCancel,
+                        );
+                        return DispatchOutcome::Settled(false, "cancelled".into(), Vec::new());
+                    }
+                    settle_failed(
+                        self,
+                        &call_id,
+                        &tool_name,
+                        args_json,
+                        "permission_denied",
+                        "permission interaction failed",
+                    );
+                    return DispatchOutcome::Settled(
+                        false,
+                        "permission interaction failed".into(),
+                        Vec::new(),
+                    );
                 };
 
-                crate::session_interaction::tool_back_to_declared(&self.owner, call_id).await?;
+                if let Err(error) =
+                    crate::session_interaction::tool_back_to_declared(&self.owner, &call_id).await
+                {
+                    return DispatchOutcome::Failed(LoopError::Db(error));
+                }
                 self.port.grant_approval(ToolApprovalGrant {
-                    interaction_id: if grant_interaction_id.is_empty() {
-                        format!("hook_{call_id}")
-                    } else {
-                        grant_interaction_id
-                    },
-                    call_id: call_id.to_string(),
+                    interaction_id: grant_interaction_id,
+                    call_id: call_id.clone(),
                     execution_id: request.execution_id.clone(),
-                    args_hash: crate::tool_job::WorkspaceToolPort::args_hash(&args),
+                    args_hash: crate::tool_job::WorkspaceToolPort::args_hash(&request.args),
                     workspace_root: self.port.workspace_root(),
                 });
+                self.execute_authorized(&request, &tool_name, cancel_rx).await
             }
-            ToolAdmission::Authorized => {}
+            _ => DispatchOutcome::Failed(LoopError::Db(qaqh_session::db::DbError::Corrupt(
+                "suspended tool resume answer kind mismatch".to_string(),
+            ))),
         }
-
-        let cancellation = qaqh_workspace::tool_api::CancellationToken::new();
-        if *cancel_rx.borrow() {
-            cancellation.cancel();
-        }
-        {
-            let mut rx = cancel_rx.clone();
-            let cancellation = cancellation.clone();
-            crate::session_loop::spawn_task(async move {
-                loop {
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                    if *rx.borrow() {
-                        cancellation.cancel();
-                        break;
-                    }
-                }
-            });
-        }
-        let joined = self.port.execute(&request, cancellation).await;
-        Ok(match joined {
-            Ok(output) => {
-
-                let mut images = Vec::with_capacity(output.images.len());
-                for image in &output.images {
-                    match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
-                        Ok(sha256) => match qaqh_core_vocab::ContentHash::from_hex(&sha256) {
-                            Ok(hash) => images.push(ImageRefView {
-                                hash,
-                                len: image.data.len() as u64,
-                                mime_type: image.mime_type.clone(),
-                            }),
-                            Err(error) => {
-                                log::error!(
-                                    "[loop] {} tool {tool_name} image hash invalid: {error}",
-                                    self.session_id
-                                );
-                            }
-                        },
-                        Err(error) => {
-                            log::error!(
-                                "[loop] {} tool {tool_name} image externalize failed: {error}",
-                                self.session_id
-                            );
-                        }
-                    }
-                }
-                (true, output.text, images)
-            }
-
-            Err(failure) => (false, failure_message(&failure), Vec::new()),
-        })
     }
 
     pub(crate) async fn file_ledger(&self) -> Result<Vec<crate::handoff::FileNote>, String> {
@@ -406,27 +537,20 @@ impl SessionLoop {
                 return Ok((false, error));
             }
         };
-        let claimed = {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.claim_handoff(turn)
-        };
+        let claimed = self.claim_handoff(turn);
         if !claimed {
-            let text = crate::handoff::duplicate_output(&self.session_id);
+            let text = crate::handoff::duplicate_output(&self.session_id());
             settle_finished_text(self, call_id, crate::handoff::TOOL_NAME, &text);
             return Ok((true, text));
         }
         let context = self.last_context();
         let mirror = match self.file_ledger().await.and_then(|files| {
-            crate::handoff::write_mirror(&self.session_id, turn.as_str(), &doc, &files, context)
+            crate::handoff::write_mirror(&self.session_id(), turn.as_str(), &doc, &files, context)
                 .map(|path| (path, files))
         }) {
             Ok(result) => result,
             Err(error) => {
-                {
-                    let mut sm =
-                        self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    sm.release_handoff(turn);
-                }
+                self.release_handoff(turn);
                 settle_failed(
                     self,
                     call_id,
@@ -441,11 +565,7 @@ impl SessionLoop {
         let (path, files) = mirror;
 
         if let Err(error) = self.owner.mark_handoff_sealed().await {
-            {
-                let mut sm =
-                    self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                sm.release_handoff(turn);
-            }
+            self.release_handoff(turn);
             let message = format!("交接封箱落库失败: {error}");
             settle_failed(
                 self,
@@ -459,7 +579,7 @@ impl SessionLoop {
         }
 
         let text = crate::handoff::success_output(
-            &self.session_id,
+            &self.session_id(),
             turn.as_str(),
             &doc,
             &path,
@@ -468,10 +588,13 @@ impl SessionLoop {
             crate::handoff::now_ms(),
         );
 
-        {
-            let mut sm = self.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.seal_closed();
-        }
+        self.emit_successor(crate::handoff::SuccessorMetadata {
+            session_id: self.session_id().to_string(),
+            turn_id: turn.as_str().to_string(),
+            doc_path: path.display().to_string(),
+            files: files.iter().map(|note| note.path.clone()).collect(),
+        });
+        self.engine.seal_closed();
         settle_finished_text(self, call_id, crate::handoff::TOOL_NAME, &text);
         Ok((true, text))
     }

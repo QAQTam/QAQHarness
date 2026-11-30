@@ -6,7 +6,7 @@ use qaqh_ringing_v3::BlockView;
 use qaqh_session::db::DbError;
 use qaqh_types::Message;
 
-use crate::loop_sm::DeclaredToolUse;
+use crate::turn_engine::DeclaredToolUse;
 use crate::ports::{BoxFuture, SessionSink};
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
@@ -258,7 +258,7 @@ fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, er
         .as_ref()
         .and_then(|runtime| runtime.trigger.clone());
     port(TurnTerminalNotice {
-        session_id: this.session_id.clone(),
+        session_id: this.session_id().to_string(),
         turn_id: turn.as_str().to_string(),
         terminal,
         error,
@@ -268,12 +268,7 @@ fn notify_terminal(this: &SessionLoop, turn: &TurnId, terminal: TurnTerminal, er
 
 impl SessionLoop {
     pub(crate) async fn resolve_pending_interactions(&self) -> Result<(), DbError> {
-        let pending = self
-            .pending_interactions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-            .collect();
+        let pending = self.broker.drain_pending(&self.engine.session_id);
         crate::session_interaction::resolve_pending_interactions(&self.owner, pending).await
     }
 }

@@ -77,7 +77,7 @@ impl ProgressSink for OwnerSink {
 impl ProviderPort for SessionLoop {
     fn run_round(&self, request: ProviderRequest) -> BoxFuture<'static, ProviderOutcome> {
         let spec = self.current_spec();
-        let session_id = self.session_id.clone();
+        let session_id = self.session_id().to_string();
         let ProviderRequest {
             messages,
             cancel,

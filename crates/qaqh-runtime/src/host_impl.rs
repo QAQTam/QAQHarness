@@ -1,7 +1,7 @@
 
 use std::time::{Duration, Instant};
 
-use qaqh_agent_runtime::session_input::{InterAgentDelivery, InterAgentEnvelope};
+use qaqh_agent_runtime::session_input::InterAgentEnvelope;
 use qaqh_ringing_v3::InputPurpose;
 use qaqh_subagent::{
     HostFuture, InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest,
@@ -158,23 +158,6 @@ impl SubagentHost for QaqhService {
 
             let cross_root = caller.root_session_id != target.root_session_id;
 
-            let command_delivery = match request.delivery {
-                qaqh_subagent::InterAgentDelivery::Queue => {
-                    InterAgentDelivery::Queue
-                }
-                qaqh_subagent::InterAgentDelivery::Trigger => {
-                    InterAgentDelivery::Trigger
-                }
-                qaqh_subagent::InterAgentDelivery::Steer => {
-                    InterAgentDelivery::Steer
-                }
-                qaqh_subagent::InterAgentDelivery::Interject => {
-                    InterAgentDelivery::Interject
-                }
-                qaqh_subagent::InterAgentDelivery::Interrupt => {
-                    InterAgentDelivery::Interrupt
-                }
-            };
             let envelope = InterAgentEnvelope {
                 message_id: message_id.clone(),
                 root_session_id: target.root_session_id.as_str().to_string(),
@@ -192,7 +175,7 @@ impl SubagentHost for QaqhService {
                 task_id: None,
                 reply_to: None,
                 causation_id: None,
-                delivery: command_delivery,
+                delivery: request.delivery,
                 created_at_ms: (nanos() / 1_000_000) as i64,
             };
             let input_purpose = match request.delivery {

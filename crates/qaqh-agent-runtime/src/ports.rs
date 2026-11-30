@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use qaqh_core_vocab::{InputId, InteractionId, TurnId};
+use qaqh_core_vocab::{InputId, InteractionId, ToolCallId, TurnId};
 use qaqh_ringing_v3::BlockView;
 use qaqh_session::db::DbError;
 use qaqh_types::Message;
 use tokio::sync::watch;
 
-use crate::loop_sm::{DeclaredToolUse, SettledToolOutcome};
+use crate::turn_engine::{DeclaredToolUse, SettledToolOutcome};
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
 use crate::session_persist::InterruptReason;
@@ -64,11 +64,13 @@ pub struct ToolBatch {
 
 pub struct ToolBatchOutcome {
     pub results: Vec<SettledToolOutcome>,
-    pub handed_off: bool,
+    pub directive: qaqh_tool_core::v2::TurnDirective,
 
     pub model_messages: Vec<Message>,
 
     pub persist_failure: Option<(String, String)>,
+
+    pub suspended: Option<(InteractionId, ToolCallId)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +80,7 @@ pub struct PermissionAnswer {
     pub scope: qaqh_core_vocab::PermissionGrantScope,
 }
 
+#[derive(Debug)]
 pub enum AskReply {
     Answers(Vec<(String, Vec<String>)>),
     Dismissed,
@@ -91,30 +94,6 @@ pub trait ProviderPort: Send + Sync {
 pub trait ToolExecutor: Send + Sync {
 
     fn execute_batch(&self, batch: ToolBatch) -> BoxFuture<'_, ToolBatchOutcome>;
-}
-
-pub trait InteractionPort: Send + Sync {
-
-    fn request_permission(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        details: &qaqh_ringing_v3::PermissionRequestView,
-        cancel: &watch::Receiver<bool>,
-    ) -> BoxFuture<'_, Result<Option<(InteractionId, PermissionAnswer)>, DbError>>;
-
-    fn run_ask(
-        &self,
-        turn: &TurnId,
-        call_id: &str,
-        input: &serde_json::Value,
-        cancel: &watch::Receiver<bool>,
-    ) -> BoxFuture<'_, Result<(bool, String), DbError>>;
-
-    fn resolve_pending_interactions(
-        &self,
-        turn: &TurnId,
-    ) -> BoxFuture<'_, Result<(), DbError>>;
 }
 
 pub trait SessionSink: Send + Sync {
@@ -178,13 +157,6 @@ pub trait SessionSink: Send + Sync {
     fn emit_activity(&self, state: qaqh_core_vocab::ActivityState, turn_id: Option<&TurnId>);
 }
 
-pub(crate) enum DriverMsg {
-
-    Effects(Vec<crate::loop_sm::LoopEffect>),
-
-    Shutdown,
-}
-
 pub type WorkspaceResolver = std::sync::Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +165,8 @@ pub enum LoopError {
     Closed,
     #[error(transparent)]
     Db(#[from] qaqh_session::db::DbError),
+    #[error("control-plane tool is not implemented: {0}")]
+    UnimplementedControlPlane(String),
 }
 
 pub struct TurnTerminalNotice {

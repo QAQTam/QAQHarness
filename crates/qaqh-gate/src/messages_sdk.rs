@@ -12,7 +12,7 @@ use mutil_ai::{
 use reqwest::header::{HeaderName, HeaderValue};
 
 use crate::usage;
-use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
+use qaqh_types::{ContentBlock, Message, ToolDef, ProviderUsage};
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, ToolCallAnnouncer,
@@ -469,7 +469,7 @@ fn build_options(
     options
 }
 
-fn usage_to_info(u: &WireUsage, scope: &Scope) -> UsageInfo {
+fn usage_to_info(u: &WireUsage, scope: &Scope) -> ProviderUsage {
     let raw = u.raw.as_ref();
     let pick = |key: &str| -> Option<u32> {
         raw.and_then(|r| r.get(key))

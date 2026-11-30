@@ -13,7 +13,7 @@ use mutil_ai::{
 use reqwest::header::HeaderValue;
 
 use crate::usage;
-use qaqh_types::{CacheTokenField, ContentBlock, Message, ThinkingParamMode, ToolDef, UsageInfo};
+use qaqh_types::{CacheTokenField, ContentBlock, Message, ThinkingParamMode, ToolDef, ProviderUsage};
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, apply_management_headers,
@@ -453,7 +453,7 @@ fn build_chat_request(
     request
 }
 
-fn usage_to_info_chat(cache_field: &CacheTokenField, u: &WireUsage) -> UsageInfo {
+fn usage_to_info_chat(cache_field: &CacheTokenField, u: &WireUsage) -> ProviderUsage {
     let raw = u.raw.as_ref();
     let get = |key: &str| -> Option<u32> {
         raw.and_then(|r| r.get(key))

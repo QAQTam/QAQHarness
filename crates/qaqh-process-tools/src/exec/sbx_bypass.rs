@@ -364,6 +364,7 @@ pub(crate) fn sbx_exec(
                     timed_out = true;
                     break;
                 }
+                // ALLOW-POLL: 沙箱子进程 try_wait 退出巡检（Win32 Job 收尸）
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(e) => {

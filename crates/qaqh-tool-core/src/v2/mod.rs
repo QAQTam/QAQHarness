@@ -7,6 +7,7 @@ pub mod failure;
 pub mod registry;
 pub mod scope;
 pub mod spec;
+pub mod turn;
 #[cfg(test)]
 mod tests;
 
@@ -27,3 +28,4 @@ pub use registry::{
 };
 pub use scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
 pub use spec::{spawn_blocking_tool, AsyncTool, BoxToolFuture, ErasedAsyncTool, ToolDomain, ToolSpec};
+pub use turn::{ControlPlaneCapabilities, ControlPlaneKind, ControlPlaneTool, TurnDirective};

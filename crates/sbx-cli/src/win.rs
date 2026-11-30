@@ -830,6 +830,7 @@ fn cmd_run(args: &[String]) -> i32 {
                     eprintln!("[sbx] timeout reached, killing process tree (job close)");
                     child.kill_tree();
                 }
+                // ALLOW-POLL: Win32 子进程 try_wait 退出巡检，无阻塞可取消 wait
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {

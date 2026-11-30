@@ -153,6 +153,7 @@ fn probe_output(mut command: Command, timeout: Duration) -> Option<Output> {
                     );
                     return None;
                 }
+                // ALLOW-POLL: std::process::Child 无带超时的 wait，try_wait 是跨平台唯一无 unsafe 的退出探测
                 std::thread::sleep(PROBE_POLL);
             }
             Err(_) => return None,

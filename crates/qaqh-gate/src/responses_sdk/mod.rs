@@ -5,8 +5,6 @@ mod reconcile;
 pub(crate) use projection::project_responses_messages;
 #[cfg(test)]
 use projection::provider_state_item;
-#[cfg(all(test, feature = "native-tool-plan"))]
-use projection::native_call_from_item;
 #[cfg(test)]
 use reconcile::freeform_custom_blocks;
 use reconcile::{assemble_terminal_blocks, interpret_provider_stream, reconcile_streamed_tool_calls};
@@ -25,20 +23,11 @@ use mutil_ai::{
 };
 #[cfg(test)]
 use mutil_ai::ToolCall as WireToolCall;
-#[cfg(feature = "native-tool-plan")]
-use qaqh_tool_core::model_tool_plan::{
-    CustomFormat, ModelToolDeclaration, ModelToolKind, ModelToolPlan, NativeToolCall as PlanCall,
-    NativeToolCompletion as PlanCompletion, NativeToolPayload as PlanPayload,
-};
 
 use reqwest::header::HeaderValue;
 
 use crate::usage;
-use qaqh_types::{ContentBlock, Message, ToolDef, UsageInfo};
-
-#[cfg(not(feature = "native-tool-plan"))]
-#[derive(Debug)]
-pub(super) enum ModelToolPlan {}
+use qaqh_types::{ContentBlock, Message, ProviderUsage, ToolDef};
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, adopt_identity,
@@ -479,156 +468,7 @@ fn build_request(
     request
 }
 
-#[cfg(feature = "native-tool-plan")]
-fn plan_declarations(
-    plan: &ModelToolPlan,
-    descriptions: &HashMap<String, String>,
-) -> anyhow::Result<Vec<mutil_ai::ToolDeclaration>> {
-    use mutil_ai::{CustomToolFormat, ScopedToolDeclaration as Scoped, ToolDeclaration};
-    let mut declarations = Vec::new();
-    for entry in plan.entries() {
-        let name = entry.address.name.clone();
-        let tool = match &entry.declaration {
-            ModelToolDeclaration::Function {
-                description,
-                parameters,
-                strict,
-            } => Scoped::Function {
-                tool: ToolSpec::new(name, description.clone(), parameters.clone()).strict(*strict),
-            },
-            ModelToolDeclaration::Custom {
-                description,
-                format,
-            } => Scoped::Custom {
-                name,
-                description: description.clone(),
-                format: match format {
-                    CustomFormat::Text => CustomToolFormat::Text,
-                    CustomFormat::Grammar { syntax, definition } => CustomToolFormat::Grammar {
-                        syntax: syntax.clone(),
-                        definition: definition.clone(),
-                    },
-                },
-            },
-        };
-        if let Some(namespace) = &entry.address.namespace {
-            if let Some(ToolDeclaration::Namespace { tools, .. }) = declarations
-                .iter_mut()
-                .find(|d| matches!(d, ToolDeclaration::Namespace { name, .. } if name == namespace))
-            {
-                tools.push(tool);
-            } else {
-                let description = descriptions
-                    .get(namespace)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("missing namespace description: {namespace}"))?;
-                declarations.push(ToolDeclaration::Namespace {
-                    name: namespace.clone(),
-                    description: description.clone(),
-                    tools: vec![tool],
-                });
-            }
-        } else {
-            declarations.push(ToolDeclaration::Tool { tool });
-        }
-    }
-    mutil_ai::validate_tool_declarations(&declarations)?;
-    Ok(declarations)
-}
-
-#[cfg(feature = "native-tool-plan")]
-pub(super) fn adapt_native(
-    call: &mutil_ai::NativeToolCall,
-    plan: Option<&ModelToolPlan>,
-) -> anyhow::Result<Vec<ContentBlock>> {
-    call.validate_completed()?;
-    let plan =
-        plan.ok_or_else(|| anyhow::anyhow!("native tool call requires an explicit tool plan"))?;
-    let payload = match &call.payload {
-        mutil_ai::NativeToolPayload::RawText(text) => PlanPayload::RawText(text.clone()),
-        mutil_ai::NativeToolPayload::JsonArguments(text) => {
-            PlanPayload::JsonArguments(serde_json::from_str(text)?)
-        }
-    };
-    let mut address = qaqh_tool_core::model_tool_plan::ModelToolAddress {
-        kind: match call.kind {
-            mutil_ai::NativeToolKind::Function => ModelToolKind::Function,
-            mutil_ai::NativeToolKind::Custom => ModelToolKind::Custom,
-        },
-        namespace: call.namespace.clone(),
-        name: call.name.clone(),
-    };
-
-    if address.namespace.is_none() && !plan.entries().iter().any(|e| e.address == address) {
-        let default_address = qaqh_tool_core::model_tool_plan::ModelToolAddress {
-            namespace: Some("functions".into()),
-            ..address.clone()
-        };
-        if plan.entries().iter().any(|e| e.address == default_address) {
-            address = default_address;
-        }
-    }
-    let adapted = plan.adapt(PlanCall {
-        address,
-        call_id: call.call_id.clone(),
-        item_id: call.item_id.clone(),
-        payload,
-        completion: PlanCompletion::Completed,
-        provider_state: call.provider_state.as_ref().map(|s| s.data.clone()),
-    })?;
-    let mut item = call
-        .provider_state
-        .as_ref()
-        .map(|state| state.data.clone())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    item["type"] = match call.kind {
-        mutil_ai::NativeToolKind::Function => "function_call",
-        mutil_ai::NativeToolKind::Custom => "custom_tool_call",
-    }
-    .into();
-    item["name"] = call.name.clone().into();
-    item["call_id"] = call.call_id.clone().into();
-    item["status"] = "completed".into();
-    if let Some(object) = item.as_object_mut() {
-        object.remove("input");
-        object.remove("arguments");
-        object.remove("qaqh_native_call");
-    }
-    if call.kind == mutil_ai::NativeToolKind::Function && call.namespace.is_none() {
-        item["qaqh_native_call"] = true.into();
-    }
-    if let Some(id) = &call.item_id {
-        item["id"] = id.clone().into();
-    }
-    if let Some(ns) = &call.namespace {
-        item["namespace"] = ns.clone().into();
-    }
-    match &call.payload {
-        mutil_ai::NativeToolPayload::RawText(text) => item["input"] = text.clone().into(),
-        mutil_ai::NativeToolPayload::JsonArguments(text) => item["arguments"] = text.clone().into(),
-    }
-    Ok(vec![
-        ContentBlock::ToolUse {
-            id: adapted.canonical.call_id,
-            name: adapted.canonical.internal_tool_key,
-            input: adapted.canonical.args,
-        },
-        ContentBlock::ResponseOutputItem { item },
-    ])
-}
-
-#[cfg(not(feature = "native-tool-plan"))]
-pub(super) fn adapt_native(
-    _call: &mutil_ai::NativeToolCall,
-    _plan: Option<&ModelToolPlan>,
-) -> anyhow::Result<Vec<ContentBlock>> {
-    Err(anyhow::anyhow!(
-        "native tool call requires an explicit tool plan"
-    ))
-}
-
-fn usage_to_info_responses(u: &WireUsage) -> UsageInfo {
+fn usage_to_info_responses(u: &WireUsage) -> ProviderUsage {
     let input = u.input_tokens.unwrap_or(0) as u32;
     let output = u.output_tokens.unwrap_or(0) as u32;
     let cached_hit = u.cache_read_tokens.map(|v| v as u32);
@@ -670,7 +510,7 @@ struct Resps {
 
     tool_progress: HashMap<usize, usize>,
     had_native_output: bool,
-    usage: Option<UsageInfo>,
+    usage: Option<ProviderUsage>,
 }
 
 impl Resps {
@@ -712,7 +552,6 @@ async fn consume(
     hub: &RetryHub,
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
-    plan: Option<&ModelToolPlan>,
 ) -> Outcome {
     let compat = provider.responses_compat.clone();
     let mut stream = match adapter.stream_with(request, options).await {
@@ -773,13 +612,7 @@ async fn consume(
                     adopt_identity(&mut entry.0, id.as_deref());
                     let canonical = name
                         .as_deref()
-                        .map(|n| {
-                            if plan.is_some() {
-                                n.to_string()
-                            } else {
-                                canonical_function_name(n, &compat)
-                            }
-                        })
+                        .map(|n| canonical_function_name(n, &compat))
                         .unwrap_or_default();
                     adopt_identity(&mut entry.1, Some(canonical.as_str()));
                 }
@@ -800,13 +633,7 @@ async fn consume(
                 adopt_identity(&mut entry.0, id.as_deref());
                 let canonical = name
                     .as_deref()
-                    .map(|n| {
-                        if plan.is_some() {
-                            n.to_string()
-                        } else {
-                            canonical_function_name(n, &compat)
-                        }
-                    })
+                    .map(|n| canonical_function_name(n, &compat))
                     .unwrap_or_default();
                 adopt_identity(&mut entry.1, Some(canonical.as_str()));
 
@@ -875,11 +702,6 @@ async fn consume(
             }) => {
 
                 if response.raw.is_array() {
-                    if plan.is_some() {
-                        return Outcome::Fatal(anyhow::anyhow!(
-                            "native tool plan stream lacks a terminal response"
-                        ));
-                    }
                     interrupted = Some("upstream closed stream before terminal event".to_string());
                     break;
                 }
@@ -940,7 +762,6 @@ async fn consume(
                     &resp.tools,
                     native_calls,
                     &compat,
-                    plan,
                 ) {
                     Ok(blocks) => blocks,
                     Err(e) => return Outcome::Fatal(e),
@@ -965,11 +786,6 @@ async fn consume(
                 if let SdkError::ProviderStream(raw) = &e
                     && let Some(term) = interpret_provider_stream(raw, &compat)
                 {
-                    if plan.is_some() {
-                        return Outcome::Fatal(anyhow::anyhow!(
-                            "native tool plan response terminated incompletely"
-                        ));
-                    }
                     if term.is_failed {
                         log::error!("[gate] Responses stream terminal failure: {}", term.failure_message);
                         on_event(StreamEvent::Error {
@@ -1032,9 +848,6 @@ async fn consume(
 
     if resp.had_output() {
 
-        if plan.is_some() {
-            return Outcome::Fatal(anyhow::anyhow!("native tool plan stream interrupted"));
-        }
         let why = interrupted.unwrap_or_else(|| "upstream closed stream mid-content".to_string());
         log::warn!("Responses SSE interrupted mid-stream: {why}");
         return Outcome::Fatal(anyhow::anyhow!("{why}"));
@@ -1053,15 +866,11 @@ async fn run_sdk_stream(
     hub: &RetryHub,
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
-    plan: Option<&ModelToolPlan>,
 ) -> Outcome {
     let watch = CancelWatch::start(cancel);
     let mut options = options.clone();
     options.cancellation = Some(watch.token().clone());
-    consume(
-        adapter, request, &options, provider, hub, cancel, on_event, plan,
-    )
-    .await
+    consume(adapter, request, &options, provider, hub, cancel, on_event).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1102,70 +911,7 @@ pub async fn chat_stream_responses(
             on_event(event)
         };
         match run_sdk_stream(
-            &adapter, &request, &options, provider, &hub, cancel, &mut traced, None,
-        )
-        .await
-        {
-            Outcome::Completed => return Ok(()),
-            Outcome::Fatal(e) => return Err(e),
-            Outcome::EmptyStream => {
-                empty_stream_backoff(
-                    attempt,
-                    &policy,
-                    "upstream closed stream before any content",
-                    cancel,
-                    on_event,
-                )
-                .await?;
-            }
-        }
-    }
-}
-
-#[cfg(feature = "native-tool-plan")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn chat_stream_responses_plan(
-    provider: &ProviderConfig,
-    messages: Vec<Message>,
-    plan: &ModelToolPlan,
-    descriptions: &HashMap<String, String>,
-    max_tokens: u32,
-    effort: Option<String>,
-    user_id: Option<String>,
-    cancel: Option<&Arc<AtomicBool>>,
-    on_event: &mut (dyn FnMut(StreamEvent) + Send),
-) -> anyhow::Result<()> {
-    let declarations = plan_declarations(plan, descriptions)?;
-    let projected = project_responses_messages(&messages, &provider.responses_compat);
-    if projected.iter().all(|m| m.role == Role::System) {
-        on_event(empty_request_noop_done_event());
-        return Ok(());
-    }
-    let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
-    let options = build_options_with_user(provider, user_id.as_deref(), &policy);
-    let mut request = build_request(provider, projected, None, max_tokens, effort, user_id, true);
-    request.tool_declarations = declarations;
-    let (adapter, hub) = build_adapter(provider, &provider.model, &policy);
-    let mut attempt = 0u32;
-    loop {
-        attempt += 1;
-        if is_cancelled(cancel) {
-            return Err(anyhow::anyhow!("cancelled by user"));
-        }
-        let mut trace = SseTrace::from_env();
-        let mut traced = |event: StreamEvent| {
-            trace.record(&event);
-            on_event(event)
-        };
-        match run_sdk_stream(
-            &adapter,
-            &request,
-            &options,
-            provider,
-            &hub,
-            cancel,
-            &mut traced,
-            Some(plan),
+            &adapter, &request, &options, provider, &hub, cancel, &mut traced,
         )
         .await
         {

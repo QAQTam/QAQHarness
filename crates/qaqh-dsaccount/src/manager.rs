@@ -444,6 +444,7 @@ fn revoke_remote(inner: &Arc<Inner>, token: &str) {
                         message: Some(message),
                     },
                 );
+                // ALLOW-POLL: 远端 token 撤销的指数退避跑在专用线程上，无退出信号可唤醒
                 std::thread::sleep(
                     policy
                         .base_delay
@@ -457,7 +458,7 @@ fn revoke_remote(inner: &Arc<Inner>, token: &str) {
 fn run_attempt(
     inner: &Arc<Inner>,
     secrets: &Arc<AttemptSecrets>,
-    listener: CallbackListener,
+    mut listener: CallbackListener,
     attempt_id: &str,
     timeout: Duration,
 ) {
