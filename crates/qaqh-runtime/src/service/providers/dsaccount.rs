@@ -24,37 +24,47 @@ impl QaqhService {
         inference_origin: &str,
         models: &[DsAccountModel],
     ) {
-        let mut store = match load_catalog() {
-            Ok(store) => store,
+        let origin = inference_origin.to_string();
+        let models_owned = models.to_vec();
+        let mutated = tokio::task::spawn_blocking(move || {
+            let mut store =
+                load_catalog().map_err(|error| format!("load catalog for dsaccount reconcile failed: {error:?}"))?;
+            match store.mutate_if_changed(|doc| {
+                reconcile_dsaccount_document(doc, &origin, &models_owned)
+            }) {
+                Ok(true) => Ok(Some(store.document().revision)),
+                Ok(false) => Ok(None),
+                Err(error) => Err(format!("save catalog after dsaccount reconcile failed: {error}")),
+            }
+        })
+        .await;
+        let revision = match mutated {
+            Ok(Ok(Some(revision))) => revision,
+            Ok(Ok(None)) => return,
+            Ok(Err(message)) => {
+                log::warn!("[providers] {message}");
+                return;
+            }
             Err(error) => {
-                log::warn!("[providers] load catalog for dsaccount reconcile failed: {error:?}");
+                log::warn!("[providers] dsaccount catalog task failed: {error}");
                 return;
             }
         };
-        match store.mutate_if_changed(|doc| reconcile_dsaccount_document(doc, inference_origin, models))
-        {
-            Ok(true) => {
-                let revision = store.document().revision;
-                if let Err(error) = refresh_config(self, revision).await {
-                    log::warn!("[providers] refresh config after dsaccount reconcile failed: {error:?}");
-                }
-            }
-            Ok(false) => {}
-            Err(error) => {
-                log::warn!("[providers] save catalog after dsaccount reconcile failed: {error}");
-            }
+        if let Err(error) = refresh_config(self, revision).await {
+            log::warn!("[providers] refresh config after dsaccount reconcile failed: {error:?}");
         }
     }
 
     /// best-effort 拉取 DeepSeek 账号远端 `/models` 并原子收敛目录；
     /// 即使远端拉取失败，仍保证 `DeepseekAccount` Provider 骨架先落盘。
     pub(crate) async fn sync_dsaccount_catalog_best_effort(&self) {
-        let Ok(manager) = self.dsaccount() else {
+        let Ok(manager) = self.dsaccount().cloned() else {
             return;
         };
         let origin = manager.config().inference_origin.clone();
-        let models: Vec<DsAccountModel> = match manager.models() {
-            Ok(catalog) => {
+        let fetched = tokio::task::spawn_blocking(move || manager.models()).await;
+        let models: Vec<DsAccountModel> = match fetched {
+            Ok(Ok(catalog)) => {
                 let data = catalog
                     .get("data")
                     .cloned()
@@ -67,8 +77,12 @@ impl QaqhService {
                     }
                 }
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 log::warn!("[providers] fetch dsaccount models during auto-sync failed: {error}");
+                Vec::new()
+            }
+            Err(error) => {
+                log::warn!("[providers] dsaccount models task during auto-sync failed: {error}");
                 Vec::new()
             }
         };

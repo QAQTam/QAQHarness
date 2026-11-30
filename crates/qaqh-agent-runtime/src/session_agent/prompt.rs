@@ -81,8 +81,8 @@ const CONTROL_PLANE_HINTS: [(&str, &str); 2] = [
         "handoff: Continue in a fresh session via a self-contained handoff document.",
     ),
     (
-        "session_title",
-        "session_title: Name this session (noun phrase, at most 20 characters).",
+        "set_title",
+        "set_title: Name this session (single-line noun phrase, at most 20 characters).",
     ),
 ];
 
@@ -196,9 +196,9 @@ pub fn system_prompt(
     if can_name_session {
         prompt.push_str(
             "\n[Session title]\n\
-             明确任务后，请调用 `session_title` 根据用户需求给会话命名（名词短语、≤20 字、\n\
-             写意图不写结论）；任务需求变化时可重新生成标题。命名成功即落库，客户端会话\n\
-             列表实时可见；不调用不算错误，列表会回退到目录名。\n",
+             明确任务后，请调用 `set_title` 根据用户需求给会话命名（单行名词短语、≤20 字、\n\
+             无换行、写意图不写结论）；任务需求变化时可重新生成标题。命名成功即落库，客户端\n\
+             会话列表实时可见；不调用不算错误，列表会回退到目录名。\n",
         );
     }
     if present("apply_patch") {

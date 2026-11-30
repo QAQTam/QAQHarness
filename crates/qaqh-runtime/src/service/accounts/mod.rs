@@ -282,23 +282,161 @@ impl QaqhService {
     }
 
     /// `dsaccount.models`；成功取回后把目录原子收敛进 `providers.toml`。
+    /// 远端 HTTP 请求 + 本地凭据读写跑在阻塞线程池，避免在 Tokio worker
+    /// 内触发 `block_in_place` / `current_thread` 饥饿。
     pub async fn ds_models(&self) -> QaqhResult<Vec<DsAccountModel>> {
-        let manager = self.dsaccount()?;
-        let catalog = manager
-            .models()
+        let manager = self.dsaccount()?.clone();
+        let origin = manager.config().inference_origin.clone();
+        let catalog = tokio::task::spawn_blocking(move || manager.models())
+            .await
+            .map_err(|error| QaqhError::message(format!("dsaccount.models task: {error}")))?
             .map_err(|error| QaqhError::message(error.message()))?;
         let data = catalog
             .get("data")
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new()));
         let models: Vec<DsAccountModel> = account_dto(data)?;
-        self.reconcile_dsaccount_catalog(&manager.config().inference_origin, &models)
-            .await;
+        self.reconcile_dsaccount_catalog(&origin, &models).await;
         Ok(models)
     }
 
     /// `dsaccount.verify`。
     pub fn ds_verify(&self) -> QaqhResult<DsAccountVerifyResult> {
         account_dto(self.dsaccount()?.verify())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::service::QaqhService;
+
+    async fn isolated_ds_service(
+        data_dir: &std::path::Path,
+        manager: qaqh_dsaccount::DsAccountManager,
+    ) -> QaqhService {
+        let owners = Arc::new(
+            qaqh_session::owner::OwnerDirectory::open(data_dir.join("qaqh.db"))
+                .expect("open owners db"),
+        );
+        let service = QaqhService {
+            roots: Arc::new(OnceLock::new()),
+            shells: Arc::new(crate::shell::ShellRegistry::new()),
+            hub: OnceLock::new(),
+            owners: Arc::clone(&owners),
+            siwc: OnceLock::new(),
+            dsaccount: OnceLock::new(),
+        };
+        let tool_hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
+        let trusted_folders = Arc::new(qaqh_workspace::TrustedFolderStore::load_default());
+        let directory = Arc::new(crate::actors::RootDirectory::new(
+            owners,
+            Arc::new(qaqh_agent_runtime::ExecSessionManager::new()),
+            trusted_folders,
+            tool_hosts,
+        ));
+        let _ = service.roots.set(directory);
+        service
+            .dsaccount
+            .set(manager)
+            .unwrap_or_else(|_| panic!("fresh OnceLock"));
+        service
+    }
+
+    async fn spawn_in_process_models_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind local models server");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"data":[{"id":"deepseek-flash","metadata":{"name":"DeepSeek Flash","context_window":131072,"max_output_tokens":32768}}]}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    /// 反证：若 `ds_models` 或 `sync_dsaccount_catalog_best_effort` 直接在 Tokio
+    /// worker 上同步调用 `manager.models()`（内部 `block_in_place` / `thread::spawn().join()`），
+    /// 在 `current_thread` runtime 下会把唯一的 runtime 线程同步堵死，导致同 runtime
+    /// 上的本地服务器（及其他异步任务）永远无法被轮询而超时死锁。
+    #[tokio::test(flavor = "current_thread")]
+    async fn ds_models_and_sync_do_not_block_current_thread_runtime() {
+        let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prev_data_dir = std::env::var_os("QAQH_DATA_DIR");
+        let prev_home = std::env::var_os("HOME");
+        // SAFETY: 持有进程级 `ENV_LOCK`。
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
+            std::env::set_var("HOME", tmp.path());
+        }
+
+        let (origin, server_task) = spawn_in_process_models_server().await;
+        let store = qaqh_dsaccount::AccountStore::new(tmp.path().join("ds-account.json"));
+        let account = qaqh_dsaccount::StoredAccount::new(
+            "u-test",
+            "Test User",
+            Some("deepseek".into()),
+            Some("CNY".into()),
+            origin.clone(),
+            "test-token",
+        )
+        .expect("stored account");
+        store.save(&account).expect("save stored account");
+
+        let config = qaqh_dsaccount::DsClientConfig {
+            platform_origin: origin.clone(),
+            inference_origin: origin.clone(),
+            ..qaqh_dsaccount::DsClientConfig::default()
+        };
+        let manager = qaqh_dsaccount::DsAccountManager::new(store, config);
+        let service = isolated_ds_service(tmp.path(), manager).await;
+
+        let models = tokio::time::timeout(Duration::from_secs(3), service.ds_models())
+            .await
+            .expect("ds_models must not starve current_thread runtime")
+            .expect("ds_models succeeds");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "deepseek-flash");
+
+        // 同样验证 `ds_login_poll` 触发的 `sync_dsaccount_catalog_best_effort` 不阻塞单线程 runtime。
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            service.sync_dsaccount_catalog_best_effort(),
+        )
+        .await
+        .expect("sync_dsaccount_catalog_best_effort must not starve current_thread runtime");
+
+        server_task.abort();
+        // SAFETY: 仍持有进程级 `ENV_LOCK`，恢复环境变量。
+        #[allow(unsafe_code)]
+        unsafe {
+            match prev_data_dir {
+                Some(v) => std::env::set_var("QAQH_DATA_DIR", v),
+                None => std::env::remove_var("QAQH_DATA_DIR"),
+            }
+            match prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
     }
 }

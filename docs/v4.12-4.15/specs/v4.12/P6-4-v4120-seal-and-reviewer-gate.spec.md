@@ -40,9 +40,9 @@ for p in crates/qaqh-ringing crates/qaqh-import crates/qaqh-ptc-core crates/qaqh
   test ! -e "$p" || { echo "STILL EXISTS: $p"; exit 1; }
 done
 
-# 2. v4.12 零幽灵与零跳床静态扫描（豁免 workspace exclude 的 mobile FFI）
-! rg -n 'qaqh[-_]ringing\b|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK' \
-  crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**'
+# 2. v4.12 零幽灵与零跳床静态扫描（豁免 workspace exclude 的 mobile FFI 与 v3 Cargo.toml 禁用清单注释）
+! rg -nP 'qaqh[-_]ringing(?![-_a-zA-Z0-9/])|RingingCommand|RingingWorkerCommandEnvelope|RingingV2SyncResult|service_methods::|RealBackend::blocking|json_call\(|block_on_host|fallback_runtime|static FALLBACK' \
+  crates/ --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**' --glob '!crates/qaqh-ringing-v3/Cargo.toml'
 
 # 3. 逐字复跑 .github/workflows/v3-ci.yml 两道源码红线 + 依赖树红线
 ! rg -n 'axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export' \

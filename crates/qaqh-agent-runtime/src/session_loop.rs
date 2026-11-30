@@ -463,7 +463,7 @@ impl SessionLoop {
     pub fn respond_interaction(
         &self,
         interaction_id: &str,
-        answers: Vec<(String, String)>,
+        answers: Vec<(String, Vec<String>)>,
     ) -> bool {
         let sender = self
             .asks
@@ -545,6 +545,7 @@ impl SessionLoop {
                 .await;
         }
         self.abandon();
+        let _ = self.effects_tx.send(DriverMsg::Shutdown);
         let driver = self
             .driver
             .lock()

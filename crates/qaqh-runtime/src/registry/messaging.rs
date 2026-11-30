@@ -173,9 +173,9 @@ impl AgentRegistry {
                     interaction_id,
                     answers,
                 } => {
-                    let ans: Vec<(String, String)> = answers
+                    let ans: Vec<(String, Vec<String>)> = answers
                         .iter()
-                        .map(|a| (a.question_id.clone(), a.answer.clone()))
+                        .map(|a| (a.question_id.clone(), a.answers.clone()))
                         .collect();
                     loop_.respond_interaction(interaction_id, ans);
                     Ok(())

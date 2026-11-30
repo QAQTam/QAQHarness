@@ -214,6 +214,7 @@ pub(crate) fn build_ask_view(
                 prompt: question.question.clone(),
                 options: question.options.clone(),
                 allow_free_text: question.allow_custom,
+                multiple: question.multiple,
             })
             .collect(),
         permission: None,

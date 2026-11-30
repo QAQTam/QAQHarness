@@ -40,7 +40,7 @@ impl QaqhService {
     /// 永不记录 payload：其中可能含 provider 凭据。
     pub async fn save_config_patch(&self, patch: qaqh_profile::ConfigPatch) -> QaqhResult<()> {
         log::info!("[config.save] saving configuration");
-        self.update_config_and_reload(|cfg| qaqh_config::dto::apply_patch(cfg, &patch))
+        self.update_config_and_reload(move |cfg| qaqh_config::dto::apply_patch(cfg, &patch))
             .await
             .map(|_| ())
             .map_err(QaqhError::message)
@@ -53,12 +53,42 @@ impl QaqhService {
                 "invalid permission level {level} (must be 1-4: 1=read-only, 2=workspace-write, 3=skip-permissions, 4=os-sandbox)"
             )));
         }
-        self.update_config_and_reload(|cfg| {
+        self.update_config_and_reload(move |cfg| {
             cfg.permission_level = level;
             Ok(())
         })
         .await?;
         log::info!("[config] permission level set to {level}");
         Ok(())
+    }
+
+    /// 配置写后广播（所有 config.* / profile.* 写路径共用）。
+    ///
+    /// 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载走
+    /// `ReloadConfig` 广播(改配置要作用到活跃 worker,含子代理)。
+    async fn notify_config_changed(&self) {
+        let failed = self.broadcast_reload_config().await;
+        if !failed.is_empty() {
+            log::warn!(
+                "[config] reload broadcast failed for: {}",
+                failed.join("; ")
+            );
+        }
+    }
+
+    /// 单写口：`Config::update`（阻塞磁盘写）成功后广播 reload（BUG-001/008）。
+    pub(crate) async fn update_config_and_reload<F>(
+        &self,
+        mutate: F,
+    ) -> QaqhResult<qaqh_config::Config>
+    where
+        F: FnOnce(&mut qaqh_config::Config) -> Result<(), String> + Send + 'static,
+    {
+        let config = tokio::task::spawn_blocking(move || qaqh_config::Config::update(mutate))
+            .await
+            .map_err(|error| QaqhError::message(format!("config update task: {error}")))?
+            .map_err(QaqhError::message)?;
+        self.notify_config_changed().await;
+        Ok(config)
     }
 }

@@ -1553,7 +1553,7 @@ mod handoff_tests {
             vec![
                 (
                     200,
-                    tool_call_body("session_title", &doc, "call-t1", &cache_usage()),
+                    tool_call_body("set_title", &doc, "call-t1", &cache_usage()),
                 ),
                 (200, text_body("命名完成，继续干活")),
             ],
@@ -1606,9 +1606,9 @@ mod handoff_tests {
                 })
                 .unwrap_or_default()
         };
-        assert!(declared(&requests[0]).contains(&"session_title".to_string()));
+        assert!(declared(&requests[0]).contains(&"set_title".to_string()));
         assert!(
-            declared(&requests[1]).contains(&"session_title".to_string()),
+            declared(&requests[1]).contains(&"set_title".to_string()),
             "auto 标题落笔后工具必须留在声明面以供修订: {:?}",
             declared(&requests[1])
         );
@@ -1626,11 +1626,11 @@ mod handoff_tests {
             vec![
                 (
                     200,
-                    tool_call_body("session_title", &old, "call-t1", &cache_usage()),
+                    tool_call_body("set_title", &old, "call-t1", &cache_usage()),
                 ),
                 (
                     200,
-                    tool_call_body("session_title", &new, "call-t2", &cache_usage()),
+                    tool_call_body("set_title", &new, "call-t2", &cache_usage()),
                 ),
                 (200, text_body("改题完成")),
             ],
@@ -1678,7 +1678,7 @@ mod handoff_tests {
                 })
                 .unwrap_or_default();
             assert!(
-                names.contains(&"session_title".to_string()),
+                names.contains(&"set_title".to_string()),
                 "每轮都应声明: {names:?}"
             );
         }
@@ -1695,7 +1695,7 @@ mod handoff_tests {
             vec![
                 (
                     200,
-                    tool_call_body("session_title", &doc, "call-t1", &cache_usage()),
+                    tool_call_body("set_title", &doc, "call-t1", &cache_usage()),
                 ),
                 (200, text_body("明白，不覆盖用户命名")),
             ],

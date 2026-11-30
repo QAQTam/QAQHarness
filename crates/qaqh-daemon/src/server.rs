@@ -84,14 +84,18 @@ pub async fn run() -> Result<(), String> {
                         // ADR-0015:goal 周期扫描——DB 中 Active goal 跨 idle
                         // 卸载/daemon 存活;忙会话跳过(终态钩子负责续跑)。
                         {
-                            let continued = service.sweep_active_goals();
-                            if !continued.is_empty() {
-                                log::info!(
-                                    "[daemon] goal sweep continued {} session(s): {:?}",
-                                    continued.len(),
-                                    continued
-                                );
-                            }
+                            let service = service.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let continued = service.sweep_active_goals();
+                                if !continued.is_empty() {
+                                    log::info!(
+                                        "[daemon] goal sweep continued {} session(s): {:?}",
+                                        continued.len(),
+                                        continued
+                                    );
+                                }
+                            })
+                            .await;
                         }
                         // ADR-0016 切片 3:handoff fork 兜底扫描——封箱超窗
                         // (FORK_DELAY_MS) 且链头未前进的链立即补 fork,覆盖

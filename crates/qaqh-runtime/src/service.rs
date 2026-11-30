@@ -384,22 +384,22 @@ impl QaqhService {
     }
 
     /// 归档会话（标签 × 语义）：关闭 registry 实例 + meta `archived=true`。
-    /// 磁盘与消息文件保留，左侧列表归档组可见可恢复。会话不存在同样
-    /// 幂等成功（close 幂等 + set_archived 补写 meta）。
+    /// 磁盘与消息文件保留，左侧列表归档组可见可恢复；写库失败或会话不存
+    /// 在一律 Fail-Closed 向上报错。
     pub async fn archive_session(
         &self,
         session_id: &str,
         causation_id: Option<&str>,
     ) -> Result<(), String> {
         self.close_session(session_id, causation_id).await?;
-        let _ = self.write_meta(
+        self.write_meta(
             session_id,
             crate::session_meta::SessionMetadataPatch {
                 archived: Some(true),
                 ..Default::default()
             },
-        );
-        Ok(())
+        )
+        .await
     }
 
     /// Load the existing business session. Client selection is client-owned.
@@ -420,13 +420,14 @@ impl QaqhService {
     /// 恢复归档会话：meta `archived=false` + 重新拉起实例（resume 语义，
     /// 对齐 `session.resume` 查询——get_or_spawn + active seed 更新）。
     pub async fn unarchive_session(&self, session_id: &str) -> Result<(), String> {
-        let _ = self.write_meta(
+        self.write_meta(
             session_id,
             crate::session_meta::SessionMetadataPatch {
                 archived: Some(false),
                 ..Default::default()
             },
-        );
+        )
+        .await?;
         self.roots().ensure_loaded(session_id).await
     }
 
@@ -836,34 +837,6 @@ impl QaqhService {
         }
         Ok(entries)
     }
-
-    /// 配置写后广播（所有 config.* / profile.* 写路径共用）。
-    ///
-    /// 客户端侧的「重拉提示」由前端轮询/焦点刷新兜底;worker 侧重载走
-    /// `ReloadConfig` 广播(改配置要作用到活跃 worker,含子代理)。
-    async fn notify_config_changed(&self) {
-        let failed = self.broadcast_reload_config().await;
-        if !failed.is_empty() {
-            log::warn!(
-                "[config] reload broadcast failed for: {}",
-                failed.join("; ")
-            );
-        }
-    }
-
-    /// 单写口：`Config::update` 成功后广播 reload（BUG-001/008）。
-    pub(crate) async fn update_config_and_reload<F>(
-        &self,
-        mutate: F,
-    ) -> QaqhResult<qaqh_config::Config>
-    where
-        F: FnOnce(&mut qaqh_config::Config) -> Result<(), String>,
-    {
-        let config = qaqh_config::Config::update(mutate).map_err(QaqhError::message)?;
-        self.notify_config_changed().await;
-        Ok(config)
-    }
-
 }
 
 /// P2-1：MCP 热重载器——订阅 watch 单写口广播，只对 `[mcp]` 段变化响应。
@@ -1278,6 +1251,160 @@ mod exec_env_overlay_tests {
                 // SAFETY: 同上——仍持有 `ENV_LOCK`，移除以恢复进场前状态。
                 std::env::remove_var("QAQH_DATA_DIR")
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    #[tokio::test]
+    async fn archive_and_unarchive_persist_and_fail_closed() {
+        let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prev_data_dir = std::env::var_os("QAQH_DATA_DIR");
+        let prev_home = std::env::var_os("HOME");
+        // SAFETY: 持有进程级 `ENV_LOCK`。
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
+            std::env::set_var("HOME", tmp.path());
+        }
+        let service = crate::QaqhService::init(qaqh_types::platform::data_dir());
+
+        // 确保存在默认模型选择，使 `unarchive_session` 的 `ensure_loaded` 也能完整跑通。
+        let revision = service
+            .provider_catalog()
+            .expect("catalog")["revision"]
+            .as_u64()
+            .expect("revision");
+        let _ = service
+            .provider_upsert(
+                "archive-test-provider",
+                &crate::service::providers::ProviderUpsertDto {
+                    name: "Archive Test".into(),
+                    base_url: "http://127.0.0.1:9".into(),
+                    wire: qaqh_types::Wire::Responses,
+                    credential: qaqh_types::CredentialSource::ApiKey,
+                    api_key: crate::service::providers::SecretWrite::Set(
+                        "sk-archive-test".into(),
+                    ),
+                    headers: Default::default(),
+                    compat: None,
+                },
+                Some(revision),
+            )
+            .await
+            .expect("upsert provider");
+        let rev = service.provider_catalog().expect("catalog")["revision"]
+            .as_u64()
+            .expect("revision");
+        service
+            .provider_model_upsert(
+                "archive-test-provider",
+                "archive-test-model",
+                Some(rev),
+                qaqh_profile::ModelDef::default(),
+            )
+            .await
+            .expect("upsert model");
+        let rev = service.provider_catalog().expect("catalog")["revision"]
+            .as_u64()
+            .expect("revision");
+        service
+            .set_default_model_selection(
+                Some(rev),
+                qaqh_profile::ModelSelection {
+                    provider_id: "archive-test-provider".into(),
+                    model_id: "archive-test-model".into(),
+                    options: Default::default(),
+                },
+            )
+            .await
+            .expect("set default model selection");
+
+        let workdir = tempfile::tempdir().expect("workdir");
+        let session_id = service
+            .create_session_command(
+                Some(workdir.path().to_string_lossy().into_owned()),
+                Some("archive test".into()),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("create session");
+        let sid = session_id.as_str().to_string();
+
+        // 1. 归档后 SQLite `archived=1` 且 `list_sessions(false)` 隐藏、`list_sessions(true)` 可见。
+        service
+            .archive_session(&sid, None)
+            .await
+            .expect("archive_session must succeed");
+        let meta = service.session_meta(&sid).expect("session meta exists");
+        assert!(meta.archived, "DB archived must be true after archive_session");
+        assert!(
+            !service
+                .list_sessions(false)
+                .expect("list active")
+                .iter()
+                .any(|e| e.meta.session_id == sid)
+        );
+        assert!(
+            service
+                .list_sessions(true)
+                .expect("list all")
+                .iter()
+                .any(|e| e.meta.session_id == sid && e.meta.archived)
+        );
+
+        // 2. 恢复归档后 SQLite `archived=0` 且 `list_sessions(false)` 重新出现，实例也已重载。
+        service
+            .unarchive_session(&sid)
+            .await
+            .expect("unarchive_session must succeed");
+        let meta = service.session_meta(&sid).expect("session meta exists");
+        assert!(
+            !meta.archived,
+            "DB archived must be false after unarchive_session"
+        );
+        assert!(
+            service
+                .list_sessions(false)
+                .expect("list active after unarchive")
+                .iter()
+                .any(|e| e.meta.session_id == sid && !e.meta.archived)
+        );
+
+        // 3. 不存在的会话 Fail-Closed。
+        assert!(
+            service
+                .archive_session("01JNONEXISTENTARCHIVE00000", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .unarchive_session("01JNONEXISTENTARCHIVE00000")
+                .await
+                .is_err()
+        );
+
+        service
+            .delete_session(&sid)
+            .await
+            .expect("delete_session on loaded session must complete");
+        // SAFETY: 仍持有进程级 `ENV_LOCK`，恢复环境变量。
+        #[allow(unsafe_code)]
+        unsafe {
+            match prev_data_dir {
+                Some(v) => std::env::set_var("QAQH_DATA_DIR", v),
+                None => std::env::remove_var("QAQH_DATA_DIR"),
+            }
+            match prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
         }
     }
 }
