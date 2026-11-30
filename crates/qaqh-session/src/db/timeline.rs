@@ -259,3 +259,31 @@ pub fn truncate_from_turn(
     tx.commit()?;
     Ok((removed, epoch))
 }
+
+pub fn set_block_opaque_json(
+    conn: &Connection,
+    session_id: &str,
+    block_id: &str,
+    opaque_json: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE blocks SET text = ?3 WHERE session_id = ?1 AND block_id = ?2",
+        params![session_id, block_id, opaque_json],
+    )
+}
+
+pub fn load_session_opaque_json(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT block_id, text
+         FROM blocks
+         WHERE session_id = ?1 AND text IS NOT NULL
+         ORDER BY ord ASC",
+    )?;
+    let rows = stmt.query_map([session_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.collect()
+}

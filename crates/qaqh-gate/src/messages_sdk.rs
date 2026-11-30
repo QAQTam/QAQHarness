@@ -17,7 +17,8 @@ use qaqh_types::{ContentBlock, Message, ToolDef, ProviderUsage};
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, ToolCallAnnouncer,
     adopt_identity, apply_management_headers, empty_stream_backoff, insert_header,
-    roomy_response_limits, sdk_error_detail, sdk_retry_policy, tool_names_by_id, tool_result_name,
+    log_and_emit_sdk_error, roomy_response_limits, sdk_retry_policy, tool_names_by_id,
+    tool_result_name,
 };
 use super::transport::{RetryPolicy as GateRetryPolicy, SseTrace, is_cancelled};
 use super::types::{ProviderConfig, StreamEvent, stored_reasoning_kind};
@@ -94,9 +95,91 @@ fn extract_text(content: &[ContentBlock]) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+fn is_qwen4_max_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let tail = m.rsplit('/').next().unwrap_or(m.as_str());
+    tail == "qwen4-max" || tail.starts_with("qwen4-max-")
+}
+
+fn is_qwen4_max_thinking_optimization(provider: &ProviderConfig, model: &str) -> bool {
+    provider.qwen4_max_thinking_optimization && is_qwen4_max_model(model)
+}
+
+fn is_valid_anthropic_thinking_item(item: &serde_json::Value) -> bool {
+    match item.get("type").and_then(serde_json::Value::as_str) {
+        Some("thinking") => item
+            .get("signature")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        Some("redacted_thinking") => item
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        _ => false,
+    }
+}
+
+fn extract_anthropic_thinking_items(message: &WireMessage) -> Vec<serde_json::Value> {
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Reasoning(reasoning) => reasoning
+                .state
+                .as_ref()
+                .filter(|state| state.format == ProviderStateFormat::AnthropicMessages)
+                .map(|state| &state.data)
+                .filter(|data| is_valid_anthropic_thinking_item(data))
+                .cloned(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn part_from_anthropic_thinking_item(item: &serde_json::Value) -> Option<Part> {
+    if !is_valid_anthropic_thinking_item(item) {
+        return None;
+    }
+    let kind = item.get("type").and_then(serde_json::Value::as_str)?;
+    let (rk, text) = match kind {
+        "thinking" => {
+            let text = item
+                .get("thinking")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let rk = if text.as_deref().is_some_and(|t| !t.is_empty()) {
+                mutil_ai::ReasoningKind::Text
+            } else {
+                mutil_ai::ReasoningKind::Encrypted
+            };
+            (rk, text)
+        }
+        "redacted_thinking" => (mutil_ai::ReasoningKind::Redacted, None),
+        _ => return None,
+    };
+    Some(Part::Reasoning(WireReasoning {
+        kind: rk,
+        summary: None,
+        text,
+        state: Some(ProviderState::new(
+            ProviderStateFormat::AnthropicMessages,
+            item.clone(),
+        )),
+    }))
+}
+
+#[cfg(test)]
 pub(crate) fn project_messages(
     messages: Vec<Message>,
     image_index_base: usize,
+) -> Vec<WireMessage> {
+    project_messages_with_options(messages, image_index_base, false)
+}
+
+pub(crate) fn project_messages_with_options(
+    messages: Vec<Message>,
+    image_index_base: usize,
+    qwen4_max_opt: bool,
 ) -> Vec<WireMessage> {
     let names = tool_names_by_id(&messages);
     let stale_boundary = super::sdk_common::stale_image_boundary(&messages);
@@ -162,12 +245,23 @@ pub(crate) fn project_messages(
             }
             "assistant" => {
                 let mut parts: Vec<Part> = Vec::new();
+                let mut has_opaque_thinking = false;
+                for block in &msg.content {
+                    if let ContentBlock::ResponseOutputItem { item } = block
+                        && let Some(part) = part_from_anthropic_thinking_item(item)
+                    {
+                        has_opaque_thinking = true;
+                        parts.push(part);
+                    }
+                }
                 for block in &msg.content {
                     match block {
                         ContentBlock::Text { text } if !text.is_empty() => {
                             parts.push(Part::text(text));
                         }
-                        ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty() => {
+                        ContentBlock::Reasoning { reasoning, .. }
+                            if !reasoning.is_empty() && !has_opaque_thinking && !qwen4_max_opt =>
+                        {
                             let mut r = WireReasoning::text(reasoning);
                             r.state = Some(ProviderState::new(
                                 ProviderStateFormat::AnthropicMessages,
@@ -467,12 +561,7 @@ async fn consume(
             if matches!(e, SdkError::Cancelled) {
                 return Outcome::Fatal(anyhow::anyhow!("cancelled by user"));
             }
-            let kind = e.kind();
-            let (msg, full) = sdk_error_detail("Anthropic", &e, api_key);
-            on_event(StreamEvent::Error {
-                kind,
-                message: full,
-            });
+            let msg = log_and_emit_sdk_error("Anthropic", &e, api_key, on_event);
             return Outcome::Fatal(anyhow::anyhow!("{msg}"));
         }
     };
@@ -592,6 +681,7 @@ async fn consume(
                     state.usage = Some(u);
                 }
 
+                state.opaque_items = extract_anthropic_thinking_items(&response.message);
                 reconcile_absent_tool_calls(&mut state.tools, &response.message);
                 state.responded = true;
                 break;
@@ -664,6 +754,59 @@ fn reconcile_absent_tool_calls(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn build_messages_request(
+    provider: &ProviderConfig,
+    model: &str,
+    messages: Vec<Message>,
+    tools: Option<Vec<ToolDef>>,
+    max_tokens: u32,
+    effort: Option<String>,
+) -> anyhow::Result<ChatRequest> {
+    let qwen4_opt = is_qwen4_max_thinking_optimization(provider, model);
+    let mut request = ChatRequest::new(project_messages_with_options(messages, 0, qwen4_opt));
+    request.tools = convert_tools(tools);
+    request.prompt_cache = prompt_cache_enabled();
+    let effort_norm = crate::types::normalize_reasoning_effort(effort.as_deref());
+
+    if provider.supports_thinking {
+        if let Some(e) = effort_norm.as_deref() {
+            let budget = thinking_budget(e, provider.thinking_budget_large);
+            anyhow::ensure!(
+                max_tokens >= budget + 1024,
+                "model {model}: configured max_tokens {max_tokens} is below the thinking budget \
+                 requirement {} (effort {e:?}); raise the model's max_output_tokens in providers.toml \
+                 or lower the reasoning effort",
+                budget + 1024
+            );
+            let mut cfg = ReasoningConfig::new()
+                .mode(ReasoningMode::Enabled)
+                .budget_tokens(budget);
+            if qwen4_opt {
+                cfg = cfg.include_text(true);
+            }
+            request.reasoning = Some(cfg);
+        } else if qwen4_opt {
+            anyhow::ensure!(
+                max_tokens >= 2048,
+                "model {model}: configured max_tokens {max_tokens} is below 2048 required for \
+                 qwen4-max thinking optimization"
+            );
+            let budget = thinking_budget("medium", provider.thinking_budget_large)
+                .min(max_tokens.saturating_sub(1024))
+                .max(1024);
+            request.reasoning = Some(
+                ReasoningConfig::new()
+                    .mode(ReasoningMode::Enabled)
+                    .budget_tokens(budget)
+                    .include_text(true),
+            );
+        }
+    }
+    request.max_output_tokens = Some(max_tokens);
+    Ok(request)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_stream_messages(
     provider: &ProviderConfig,
     model: &str,
@@ -675,30 +818,7 @@ pub async fn chat_stream_messages(
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
-
-    let mut request = ChatRequest::new(project_messages(messages, 0));
-    request.tools = convert_tools(tools);
-    request.prompt_cache = prompt_cache_enabled();
-    let effort_norm = crate::types::normalize_reasoning_effort(effort.as_deref());
-
-    if provider.supports_thinking
-        && let Some(e) = effort_norm.as_deref()
-    {
-        let budget = thinking_budget(e, provider.thinking_budget_large);
-        anyhow::ensure!(
-            max_tokens >= budget + 1024,
-            "model {model}: configured max_tokens {max_tokens} is below the thinking budget \
-             requirement {} (effort {e:?}); raise the model's max_output_tokens in providers.toml \
-             or lower the reasoning effort",
-            budget + 1024
-        );
-        request.reasoning = Some(
-            ReasoningConfig::new()
-                .mode(ReasoningMode::Enabled)
-                .budget_tokens(budget),
-        );
-    }
-    request.max_output_tokens = Some(max_tokens);
+    let request = build_messages_request(provider, model, messages, tools, max_tokens, effort)?;
 
     let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, model, &policy);
@@ -1398,5 +1518,159 @@ mod tests {
             "harness 请求无 idempotency key"
         );
         assert_eq!(sdk.max_retry_after, gate.max_delay.saturating_mul(5));
+    }
+
+    #[test]
+    fn qwen4_max_thinking_optimization_sets_display_summarized_and_guards_other_models() {
+        let mut p = ProviderConfig::messages(
+            "https://token-plan.maas.qianwenaiapi.com/apps/anthropic",
+            "sk",
+            "qwen4-max",
+            None,
+        );
+        p.qwen4_max_thinking_optimization = true;
+
+        let req = build_messages_request(
+            &p,
+            "qwen4-max",
+            vec![Message::user("hi")],
+            None,
+            4096,
+            Some("low".into()),
+        )
+        .expect("qwen4-max request");
+        let r = req.reasoning.expect("thinking config");
+        assert_eq!(r.mode, Some(ReasoningMode::Enabled));
+        assert_eq!(r.include_text, Some(true));
+        assert_eq!(r.budget_tokens, Some(1024));
+
+        let no_effort_req = build_messages_request(
+            &p,
+            "qwen4-max",
+            vec![Message::user("hi")],
+            None,
+            2048,
+            None,
+        )
+        .expect("qwen4-max default effort");
+        assert_eq!(
+            no_effort_req.reasoning.as_ref().and_then(|r| r.include_text),
+            Some(true)
+        );
+        assert_eq!(
+            no_effort_req.reasoning.as_ref().and_then(|r| r.budget_tokens),
+            Some(1024)
+        );
+
+        let other_model_req = build_messages_request(
+            &p,
+            "qwen3.5-plus",
+            vec![Message::user("hi")],
+            None,
+            4096,
+            Some("low".into()),
+        )
+        .expect("non-qwen4-max request");
+        assert_eq!(
+            other_model_req.reasoning.as_ref().and_then(|r| r.include_text),
+            None,
+            "非 qwen4-max 模型不得误发 display=summarized"
+        );
+    }
+
+    #[test]
+    fn anthropic_thinking_signature_extracts_replays_verbatim_and_skips_unsigned_summary() {
+        let valid_wire = WireMessage::new(
+            mutil_ai::Role::Assistant,
+            vec![
+                Part::Reasoning(WireReasoning {
+                    kind: mutil_ai::ReasoningKind::Text,
+                    summary: None,
+                    text: Some("摘要内容".into()),
+                    state: Some(ProviderState::new(
+                        ProviderStateFormat::AnthropicMessages,
+                        serde_json::json!({
+                            "type": "thinking",
+                            "thinking": "摘要内容",
+                            "signature": "enc_sig_xyz"
+                        }),
+                    )),
+                }),
+                Part::Reasoning(WireReasoning {
+                    kind: mutil_ai::ReasoningKind::Text,
+                    summary: None,
+                    text: Some("加密失败无签名".into()),
+                    state: Some(ProviderState::new(
+                        ProviderStateFormat::AnthropicMessages,
+                        serde_json::json!({
+                            "type": "thinking",
+                            "thinking": "加密失败无签名",
+                            "signature": ""
+                        }),
+                    )),
+                }),
+                Part::Reasoning(WireReasoning {
+                    kind: mutil_ai::ReasoningKind::Redacted,
+                    summary: None,
+                    text: None,
+                    state: Some(ProviderState::new(
+                        ProviderStateFormat::AnthropicMessages,
+                        serde_json::json!({
+                            "type": "redacted_thinking",
+                            "data": "redacted_blob"
+                        }),
+                    )),
+                }),
+            ],
+        );
+        let extracted = extract_anthropic_thinking_items(&valid_wire);
+        assert_eq!(extracted.len(), 2, "空 signature 必须过滤，保留签名块与 redacted 块");
+        assert_eq!(extracted[0]["signature"], "enc_sig_xyz");
+        assert_eq!(extracted[1]["type"], "redacted_thinking");
+
+        let history = vec![
+            Message::user("q1"),
+            qa_msg(
+                "assistant",
+                vec![
+                    ContentBlock::ResponseOutputItem {
+                        item: extracted[0].clone(),
+                    },
+                    ContentBlock::Reasoning {
+                        reasoning: "摘要内容".into(),
+                        kind: Some(qaqh_types::ReasoningKind::Summary),
+                    },
+                    ContentBlock::text("a1"),
+                ],
+            ),
+            Message::user("q2"),
+            qa_msg(
+                "assistant",
+                vec![
+                    ContentBlock::Reasoning {
+                        reasoning: "仅摘要无密文".into(),
+                        kind: Some(qaqh_types::ReasoningKind::Summary),
+                    },
+                    ContentBlock::text("a2"),
+                ],
+            ),
+        ];
+        let projected = project_messages_with_options(history, 0, true);
+        let r1_parts = &projected[1].parts;
+        assert_eq!(r1_parts.len(), 2, "有真实密文时不得从 Reasoning 块重复造假块");
+        let Part::Reasoning(r1) = &r1_parts[0] else {
+            panic!("expected reasoning replay");
+        };
+        assert_eq!(
+            r1.state.as_ref().map(|s| &s.data),
+            Some(&extracted[0])
+        );
+        let r2_parts = &projected[3].parts;
+        assert_eq!(
+            r2_parts.len(),
+            1,
+            "qwen4-max 开启优化且缺失 signature 时不得用纯摘要伪造 thinking 回放"
+        );
+        assert!(matches!(r2_parts[0], Part::Text { .. }));
     }
 }

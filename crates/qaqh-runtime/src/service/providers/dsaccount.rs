@@ -195,6 +195,7 @@ pub(crate) fn merge_dsaccount_model(
             reasoning_effort,
             native_web_search: existing
                 .is_some_and(|m| m.defaults.native_web_search && native_web_search),
+            provider_routing: existing.and_then(|m| m.defaults.provider_routing.clone()),
         },
     })
 }
@@ -399,6 +400,7 @@ mod tests {
                             max_output_tokens: Some(32_000),
                             reasoning_effort: Some("low".into()),
                             native_web_search: false,
+                            provider_routing: None,
                         },
                     },
                 )]),

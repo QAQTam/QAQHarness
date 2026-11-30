@@ -37,6 +37,14 @@ impl SessionSink for SessionLoop {
         Box::pin(async move { owner.snapshot().await })
     }
 
+    fn load_opaque_items(
+        &self,
+    ) -> BoxFuture<'_, Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError>>
+    {
+        let owner = Arc::clone(&self.owner);
+        Box::pin(async move { owner.load_opaque_items().await })
+    }
+
     fn seal_response(
         &self,
         turn: &TurnId,
@@ -71,18 +79,21 @@ impl SessionSink for SessionLoop {
         &self,
         turn: &TurnId,
         uses: &[DeclaredToolUse],
+        opaque_items: &[serde_json::Value],
     ) -> BoxFuture<'_, Result<(), DbError>> {
         let owner = Arc::clone(&self.owner);
         let turn = turn.clone();
         let uses: Vec<DeclaredToolUse> = uses.to_vec();
+        let opaque_items: Vec<serde_json::Value> = opaque_items.to_vec();
         Box::pin(async move {
-            for use_ in &uses {
-                session_persist::declare_tool_call(
+            for (idx, use_) in uses.iter().enumerate() {
+                session_persist::declare_tool_call_with_opaque(
                     &owner,
                     &turn,
                     use_.call_id.as_str(),
                     &use_.tool_name,
                     &use_.input,
+                    if idx == 0 { &opaque_items } else { &[] },
                 )
                 .await?;
             }

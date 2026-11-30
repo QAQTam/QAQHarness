@@ -11,8 +11,13 @@ use super::turns::pump_session_id;
 use super::types::OwnerRequest;
 
 impl SessionOwner {
-    fn block_request(&self, block: BlockView) -> Result<OwnerRequest, DbError> {
-        let row = timeline_block(&self.session_id, &block)?;
+    fn block_request_with_text(
+        &self,
+        block: BlockView,
+        opaque_text: Option<String>,
+    ) -> Result<OwnerRequest, DbError> {
+        let mut row = timeline_block(&self.session_id, &block)?;
+        row.text = opaque_text;
         Ok(Box::new(move |pump| {
             Box::pin(async move {
                 let ord = pump
@@ -32,11 +37,53 @@ impl SessionOwner {
     }
 
     pub async fn append_block(&self, block: BlockView) -> Result<(), DbError> {
-        self.submit_request(self.block_request(block)?).await
+        self.submit_request(self.block_request_with_text(block, None)?).await
+    }
+
+    pub async fn append_block_with_opaque(
+        &self,
+        block: BlockView,
+        opaque_items: &[serde_json::Value],
+    ) -> Result<(), DbError> {
+        let opaque_text = if opaque_items.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(opaque_items).map_err(|error| {
+                DbError::Corrupt(format!("opaque_items {}: {error}", block.block_id))
+            })?)
+        };
+        self.submit_request(self.block_request_with_text(block, opaque_text)?)
+            .await
+    }
+
+    pub async fn load_opaque_items(
+        &self,
+    ) -> Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError> {
+        let session_id = self.session_id.clone();
+        let rows = self
+            .db
+            .read(move |conn| db_store::timeline::load_session_opaque_json(conn, &session_id))
+            .await
+            .map_err(DbError::from)?;
+        let mut out = std::collections::HashMap::with_capacity(rows.len());
+        for (block_id, raw) in rows {
+            match serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+                Ok(items) if !items.is_empty() => {
+                    out.insert(block_id, items);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Err(DbError::Corrupt(format!(
+                        "opaque_items {block_id}: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn queue_block(&self, block: BlockView) -> Result<(), DbError> {
-        self.send_request(self.block_request(block)?);
+        self.send_request(self.block_request_with_text(block, None)?);
         Ok(())
     }
 

@@ -70,6 +70,13 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         wire: Wire::Messages,
         credential: CredentialSource::ApiKey,
     },
+    ProviderPreset {
+        id: "openrouter",
+        name: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        wire: Wire::Responses,
+        credential: CredentialSource::ApiKey,
+    },
 ];
 
 pub fn provider_preset(id: &str) -> Option<&'static ProviderPreset> {
