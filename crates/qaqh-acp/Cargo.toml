@@ -10,7 +10,7 @@ agent-client-protocol = { version = "=5.2.0", features = ["stdio"] }
 # v4.8：RingingV3 单栈客户端（`V3Client::connect_local` + 强类型 Control RPC）。
 qaqh-client = { path = "../qaqh-client" }
 qaqh-core-vocab = { path = "../qaqh-core-vocab" }
-qaqh-profile = { path = "../qaqh-profile" }
+qaqh-config = { path = "../qaqh-config", default-features = false }
 qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 # Zed 侧 prompt 图片是 base64 data URL 载荷；上传前解码为原始字节走
 # `V3Client::upload_blob`（内容寻址，禁止内联）。版本与 workspace 单源一致。

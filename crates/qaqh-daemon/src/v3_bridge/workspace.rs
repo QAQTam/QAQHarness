@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use qaqh_core_vocab::{SessionId, WorkspaceId};
 use qaqh_ringing_v3::{RpcError, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse};
-use qaqh_runtime::QaqhService;
+use qaqh_engine::QaqhService;
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;

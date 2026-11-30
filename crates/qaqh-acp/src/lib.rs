@@ -20,7 +20,7 @@ use qaqh_client::v3::{ClientError, SessionEventsStream, V3Client, YamuxTransport
 use qaqh_core_vocab::{
     ContentRef, InputId, PermissionGrantScope, SessionId as CoreSessionId, TurnId, TurnTerminal,
 };
-use qaqh_profile::ProfilesDocument;
+use qaqh_config::profile::ProfilesDocument;
 use qaqh_ringing_v3::{
     CommandInteractionResolution, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
     ControlRequest, ControlResponse, ImageRefView, InteractionDecisionKind, InteractionKind,
@@ -109,7 +109,7 @@ fn daemon_channel() -> String {
 }
 
 fn core_model_selection(
-    selection: qaqh_profile::ModelSelection,
+    selection: qaqh_config::profile::ModelSelection,
 ) -> qaqh_core_vocab::ModelSelection {
     qaqh_core_vocab::ModelSelection {
         provider_id: selection.provider_id,

@@ -3,7 +3,6 @@
 
 pub mod api_types;
 pub mod code_delta;
-pub mod config;
 pub mod context_usage;
 pub mod execution_contract;
 pub mod image_store;
@@ -24,11 +23,6 @@ pub mod policy;
 
 pub use api_types::ProviderUsage;
 pub use code_delta::CodeDeltaRecord;
-pub use config::{
-    ConfigStore, PersistentConfig, PersistentExecConfig, PersistentGoalsConfig,
-    PersistentMcpConfig, PersistentMcpServerConfig, PersistentResourceGuardConfig,
-    PersistentSandboxConfig,
-};
 pub use context_usage::{
     ContextUsage, clear_api_context_usage, current_api_context_usage, note_api_context_usage,
 };

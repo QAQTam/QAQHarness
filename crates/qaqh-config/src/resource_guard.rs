@@ -44,12 +44,12 @@ impl ResourceGuardConfigDto {
         }
     }
 
-    pub fn to_persistent(&self) -> Option<qaqh_types::PersistentResourceGuardConfig> {
+    pub fn to_persistent(&self) -> Option<crate::persistent::PersistentResourceGuardConfig> {
         let sanitized = self.clone().sanitized();
         if sanitized == Self::default() {
             return None;
         }
-        Some(qaqh_types::PersistentResourceGuardConfig {
+        Some(crate::persistent::PersistentResourceGuardConfig {
             enabled: (!sanitized.enabled).then_some(false),
             memory_high_bytes: sanitized.memory_high_bytes,
             memory_max_bytes: sanitized.memory_max_bytes,
@@ -61,7 +61,7 @@ impl ResourceGuardConfigDto {
 }
 
 pub fn from_persistent(
-    persisted: Option<&qaqh_types::PersistentResourceGuardConfig>,
+    persisted: Option<&crate::persistent::PersistentResourceGuardConfig>,
 ) -> ResourceGuardConfigDto {
     let Some(persisted) = persisted else {
         return ResourceGuardConfigDto::default();
@@ -111,7 +111,7 @@ mod resource_guard_config_tests {
         let raw = "[exec.resource_guard]\nnope = 1\n";
         let parsed: Result<ResourceGuardConfigDto, _> = toml::from_str(raw);
         assert!(parsed.is_err(), "deny_unknown_fields 必须拒绝未知键");
-        let full: Result<qaqh_types::PersistentConfig, _> = toml::from_str(raw);
+        let full: Result<crate::persistent::PersistentConfig, _> = toml::from_str(raw);
         assert!(full.is_err(), "PersistentConfig [exec.resource_guard] 必须拒绝未知键");
     }
 }

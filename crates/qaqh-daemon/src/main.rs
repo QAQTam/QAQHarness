@@ -117,9 +117,9 @@ fn main() {
         Some("run") | Some("--acp") | None => {
             init_file_logging();
 
-            qaqh_runtime::cache_system_path();
-            qaqh_runtime::detect_shell();
-            qaqh_runtime::detect_os_info();
+            qaqh_engine::cache_system_path();
+            qaqh_engine::detect_shell();
+            qaqh_engine::detect_os_info();
             let capabilities = qaqh_sandbox::configure_from_current_exe();
             log::info!("sandbox capabilities: {capabilities:?}");
             if args.iter().any(|arg| arg == "--acp") {
@@ -389,7 +389,7 @@ fn cli_instance_id() -> String {
 
 fn mcp_cli(args: &[String]) -> i32 {
     use qaqh_config::mcp_import::{ExternalServer, ExternalSource};
-    use qaqh_types::ConfigStore;
+    use qaqh_config::ConfigStore;
     use std::path::Path;
 
     let args = match args.first().map(String::as_str) {
@@ -762,7 +762,7 @@ fn marketplace_cli(args: &[String]) -> i32 {
 
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
-                use qaqh_types::ConfigStore;
+                use qaqh_config::ConfigStore;
                 let store = ConfigStore::default_location();
                 let mut config = match qaqh_config::Config::load() {
                     Ok(config) => config,
@@ -888,7 +888,7 @@ fn marketplace_cli(args: &[String]) -> i32 {
             }
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
-                use qaqh_types::ConfigStore;
+                use qaqh_config::ConfigStore;
                 let store = ConfigStore::default_location();
                 let mut config = match qaqh_config::Config::load() {
                     Ok(config) => config,

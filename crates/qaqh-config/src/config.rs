@@ -1,6 +1,6 @@
 use crate::error::{ConfigError, ConfigResult};
 use crate::secrets::SecretStore;
-use qaqh_types::{
+use crate::persistent::{
     ConfigStore, PersistentConfig, PersistentExecConfig, PersistentGoalsConfig,
     PersistentMcpConfig, PersistentMcpServerConfig, PersistentSandboxConfig,
 };
@@ -48,8 +48,8 @@ pub struct Config {
     pub provider_name: String,
     pub profile_id: String,
     pub profile_name: String,
-    pub profiles_catalog: qaqh_profile::ProfilesDocument,
-    pub default_model_selection: Option<qaqh_profile::ModelSelection>,
+    pub profiles_catalog: crate::profile::ProfilesDocument,
+    pub default_model_selection: Option<crate::profile::ModelSelection>,
     pub model_capabilities: qaqh_types::ModelCapabilities,
     pub model_reasoning_levels: Vec<String>,
     pub model_native_web_search: bool,
@@ -98,7 +98,7 @@ pub struct Config {
 
     pub sandbox: SandboxConfig,
 
-    pub hooks: qaqh_hooks::HookEventsConfig,
+    pub hooks: crate::hooks::HookEventsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -171,7 +171,7 @@ impl Default for McpConfig {
 }
 
 pub(crate) fn map_mcp_config(
-    mcp: Option<qaqh_types::PersistentMcpConfig>,
+    mcp: Option<crate::persistent::PersistentMcpConfig>,
 ) -> Result<McpConfig, String> {
     let Some(mcp) = mcp else {
         return Ok(McpConfig::default());
@@ -453,7 +453,7 @@ impl Default for Config {
             tool_allowlist: Vec::new(),
             mcp: McpConfig::default(),
             sandbox: SandboxConfig::default(),
-            hooks: qaqh_hooks::HookEventsConfig::default(),
+            hooks: crate::hooks::HookEventsConfig::default(),
         }
     }
 }
@@ -510,7 +510,7 @@ impl Config {
         let mut needs_rewrite = false;
         if let Some(pc) = pc {
             let provider_path = store.path().with_file_name("providers.toml");
-            let provider_store = qaqh_profile::ProfilesStore::load_or_create(&provider_path)
+            let provider_store = crate::profile::ProfilesStore::load_or_create(&provider_path)
                 .map_err(|error| ConfigError::invalid(format!("load providers.toml: {error}")))?;
             cfg.profiles_catalog = provider_store.document().clone();
             cfg.default_model_selection = cfg.profiles_catalog.default_model_selection.clone();

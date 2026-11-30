@@ -5,7 +5,7 @@ use qaqh_ringing_v3::{
     AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse, ConfigSection,
     DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
 };
-use qaqh_runtime::QaqhService;
+use qaqh_engine::QaqhService;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -215,7 +215,7 @@ pub(crate) async fn handle_config(
                     .service
                     .dispatch_session_command(
                         session.id.as_str(),
-                        qaqh_runtime::actors::InternalSessionCommand::ReloadConfig,
+                        qaqh_engine::actors::InternalSessionCommand::ReloadConfig,
                     )
                     .await
                     .map_err(|error| internal(error.to_string()))?;
@@ -338,7 +338,7 @@ fn apply_ui(config: &mut qaqh_config::Config, value: &Value) -> Result<(), Strin
 }
 
 async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcError> {
-    let patch: qaqh_profile::ConfigPatch = serde_json::from_value(patch)
+    let patch: qaqh_config::profile::ConfigPatch = serde_json::from_value(patch)
         .map_err(|error| bad_request(format!("invalid config.save payload: {error}")))?;
     backend
         .service
@@ -459,7 +459,7 @@ async fn account_op<T, F>(
 ) -> Result<T, RpcError>
 where
     T: Send + 'static,
-    F: FnOnce(&QaqhService) -> qaqh_runtime::QaqhResult<T> + Send + 'static,
+    F: FnOnce(&QaqhService) -> qaqh_engine::QaqhResult<T> + Send + 'static,
 {
 
     let service = backend.service.clone();

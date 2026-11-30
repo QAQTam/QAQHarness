@@ -3,7 +3,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use crate::ringing_state::pairing::PairingTable;
-use qaqh_runtime::QaqhService;
+use qaqh_engine::QaqhService;
 use qaqh_v3_transport::bind_local_ipc;
 use tokio::sync::watch;
 use tokio::task::JoinSet;

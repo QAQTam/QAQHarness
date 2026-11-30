@@ -185,7 +185,7 @@ fn install(
     )
     .map_err(map_marketplace_error)?;
     let secrets = qaqh_config::secrets::SecretStore::default_location();
-    let store = qaqh_types::ConfigStore::default_location();
+    let store = qaqh_config::ConfigStore::default_location();
     let mut config = qaqh_config::Config::load().map_err(map_marketplace_error)?;
     let report = installer::execute(&plan, &|_| true, &mut config.mcp, &secrets, home)
         .map_err(map_marketplace_error)?;
@@ -213,7 +213,7 @@ fn uninstall(home: &Path, marketplace: &str, plugin: &str) -> Result<(), RpcErro
         )));
     }
     let secrets = qaqh_config::secrets::SecretStore::default_location();
-    let store = qaqh_types::ConfigStore::default_location();
+    let store = qaqh_config::ConfigStore::default_location();
     let mut config = qaqh_config::Config::load().map_err(map_marketplace_error)?;
     let report = installer::uninstall_execute(&plan, &mut config.mcp, &secrets, home)
         .map_err(map_marketplace_error)?;

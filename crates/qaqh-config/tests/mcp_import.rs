@@ -8,7 +8,7 @@ use qaqh_config::mcp_import::{
     scan_codex, scan_generic_json, scan_opencode,
 };
 use qaqh_config::secrets::SecretStore;
-use qaqh_types::ConfigStore;
+use qaqh_config::persistent::ConfigStore;
 
 const CODEX_TOML: &str = r#"
 model = "gpt-5"

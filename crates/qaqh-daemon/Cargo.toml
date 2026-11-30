@@ -11,11 +11,9 @@ qaqh-acp = { path = "../qaqh-acp" }
 qaqh-config = { path = "../qaqh-config" }
 ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-runtime = { path = "../qaqh-runtime" }
+qaqh-engine = { path = "../qaqh-engine" }
 # v4.12 P6-2：命令面强类型化后，桥层直接构造 agent-runtime 的会话输入载荷
-# （`SessionTurnInput`）与 `qaqh-profile` 的配置 patch，不再经 V2 契约 crate 中转。
-qaqh-agent-runtime = { path = "../qaqh-agent-runtime" }
-qaqh-profile = { path = "../qaqh-profile" }
+# （`SessionTurnInput`）与 `qaqh_config::profile` 的配置 patch，不再经 V2 契约 crate 中转。
 qaqh-sandbox = { path = "../qaqh-sandbox" }
 qaqh-process-tools = { path = "../qaqh-process-tools" }
 qaqh-subagent = { path = "../qaqh-subagent" }
@@ -58,10 +56,10 @@ winresource = "0.1"
 
 [dev-dependencies]
 # §4.1 红测在 daemon 侧直接驱动 v2 事实源(`ToolArtifact`/`ToolFailure`)与
-# 其 V3 投影;运行期依赖由 qaqh-agent-runtime 传递,故只登记在 dev。
+# 其 V3 投影;运行期依赖由 qaqh-engine 传递,故只登记在 dev。
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 # 越权矩阵用例需要 `qaqh_siwc::methods::ALL`（方法清单真源）与临时目录的管理器；
-# 运行期依赖由 qaqh-runtime 传递，故只登记在 dev。
+# 运行期依赖由 qaqh-engine 传递，故只登记在 dev。
 qaqh-auth = { path = "../qaqh-auth" }
 # v4.6 P3-4 / ADR-0042 r5：双后端不变量矩阵（仅 dev-dependency，严禁进入生产依赖图；
 # 沿用 ADR-0039 aws-lc-rs 单 provider，绝不引入 ring）。

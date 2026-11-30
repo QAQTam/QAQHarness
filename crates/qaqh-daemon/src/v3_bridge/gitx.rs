@@ -99,7 +99,7 @@ pub(super) async fn handle(
 }
 
 fn list_worktrees(
-    service: &qaqh_runtime::QaqhService,
+    service: &qaqh_engine::QaqhService,
 ) -> Result<Vec<qaqh_gitx::ManagedWorktreeRecord>, RpcError> {
     let roots = service
         .owners()
