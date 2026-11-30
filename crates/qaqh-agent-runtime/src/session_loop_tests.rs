@@ -3765,7 +3765,6 @@ mod p3_0_fail_closed_tests {
             risk: "medium".into(),
             consequence: "runs shell".into(),
         };
-        let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
         let perm_res = loop_
             .raise_permission(&turn, "call-rb-perm", &details)
