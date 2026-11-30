@@ -423,8 +423,12 @@ fn json_face_vocab_enums_are_snake_case() {
         "ApprovedForSession",
     );
     assert_snake_case(&to_string(&ActorKind::Subagent).unwrap(), "subagent", "Subagent");
-    assert_snake_case(&to_string(&InputPurpose::TriggerTurn).unwrap(), "trigger_turn", "TriggerTurn");
-    assert_snake_case(&to_string(&InputPurpose::QueueOnly).unwrap(), "queue_only", "QueueOnly");
+    assert_snake_case(
+        &to_string(&InterAgentDelivery::Trigger).unwrap(),
+        "trigger",
+        "Trigger",
+    );
+    assert_snake_case(&to_string(&InterAgentDelivery::Queue).unwrap(), "queue", "Queue");
     assert_snake_case(&to_string(&TitleSource::Auto).unwrap(), "auto", "Auto");
     assert_snake_case(&to_string(&TodoStatus::InProgress).unwrap(), "in_progress", "InProgress");
 

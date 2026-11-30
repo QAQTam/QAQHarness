@@ -22,7 +22,7 @@ pub mod platform;
 
 pub mod policy;
 
-pub use api_types::UsageInfo;
+pub use api_types::ProviderUsage;
 pub use code_delta::CodeDeltaRecord;
 pub use config::{
     ConfigStore, PersistentConfig, PersistentExecConfig, PersistentGoalsConfig,
@@ -46,7 +46,7 @@ pub use provider::{
 pub use session::{SessionListEntry, SessionMeta, SessionRunStatus};
 pub use state::DebugLevel;
 pub use tool_def::{ToolDef, ToolFunction};
-pub use tool_payload::{ToolError, ToolImage, ToolOutputPayload, ToolStatus};
+pub use tool_payload::{ToolImage, ToolOutputPayload, ToolPayloadError, ToolStatus};
 
 pub use policy::{
     NetworkPolicy, PermissionDecision, PermissionLevel, PermissionRisk, SandboxBackend,

@@ -89,7 +89,7 @@ pub use qaqh_tool_core::{
 pub use qaqh_tool_core::ToolEffect;
 
 #[derive(Debug, Clone)]
-pub enum ToolError {
+pub enum WorkspaceToolError {
 
     ManagerUnavailable,
 
@@ -128,7 +128,7 @@ pub enum ToolError {
     Internal { message: String },
 }
 
-impl std::fmt::Display for ToolError {
+impl std::fmt::Display for WorkspaceToolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ManagerUnavailable => {
@@ -197,7 +197,7 @@ impl std::fmt::Display for ToolError {
     }
 }
 
-impl ToolError {
+impl WorkspaceToolError {
 
     pub fn code(&self) -> &'static str {
         match self {

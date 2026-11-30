@@ -35,7 +35,7 @@ impl InterruptReason {
     }
 }
 
-pub(crate) fn usage_to_vocab(usage: &qaqh_types::UsageInfo) -> UsageInfo {
+pub(crate) fn usage_to_vocab(usage: &qaqh_types::ProviderUsage) -> UsageInfo {
     UsageInfo {
         input_tokens: u64::from(usage.prompt_tokens),
         output_tokens: u64::from(usage.completion_tokens),
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn usage_mapping_keeps_reported_cache_only() {
-        let mut usage = qaqh_types::UsageInfo::default();
+        let mut usage = qaqh_types::ProviderUsage::default();
         usage.prompt_tokens = 10;
         usage.completion_tokens = 5;
         usage.prompt_cache_hit_tokens = 7;
