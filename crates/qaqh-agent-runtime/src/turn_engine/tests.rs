@@ -170,6 +170,7 @@ fn sm_context_pressure_signal_folds_once_then_fails_on_exhausted() {
         results: vec![settled("call_1", true)],
         directive: qaqh_tool_core::v2::TurnDirective::Continue,
         pressure: ContextPressure::Fold,
+        interaction: None,
     });
     assert!(matches!(effects[0], LoopEffect::FoldModelToolOutputs), "{effects:?}");
     assert!(matches!(effects[1], LoopEffect::CallProvider { round: 1, .. }), "{effects:?}");
@@ -191,6 +192,7 @@ fn sm_context_pressure_signal_folds_once_then_fails_on_exhausted() {
             code: "context_exhausted".to_string(),
             message: "pressure dead end".to_string(),
         },
+        interaction: None,
     });
     let LoopEffect::FinishTurn { terminal, .. } = &effects[0] else {
         panic!("二次压线必须判死: {effects:?}");
@@ -227,6 +229,7 @@ fn sm_handoff_tool_seals_turn_and_never_schedules_extra_provider_round() {
         results: vec![settled("call_handoff", true)],
         directive: qaqh_tool_core::v2::TurnDirective::TerminateTurn { sealed: true },
         pressure: ContextPressure::Normal,
+        interaction: None,
     });
     let LoopEffect::FinishTurn { terminal, usage, .. } = &effects[0] else {
         panic!("交接即终局: {effects:?}");
@@ -292,4 +295,66 @@ fn sm_interaction_answered_resumes_tool_batch_phase() {
     });
     assert!(matches!(&effects[0], LoopEffect::ExecuteToolBatch { uses, .. } if uses.is_empty()), "{effects:?}");
     assert!(matches!(state.phase, LoopPhase::ExecutingToolBatch { .. }));
+}
+
+#[test]
+fn sm_pause_directive_enters_awaiting_interaction_and_emits_request() {
+    let mut state = LoopState::new();
+    step(&mut state, LoopInput::SendInput(input("hi")));
+    let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
+    let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
+    step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
+    step(&mut state, LoopInput::ProviderCompleted {
+        round: 1,
+        finish: ProviderFinish::ToolUse,
+        usage: None,
+        tool_uses: vec![use_of("call_1")],
+    });
+    let interaction_id = qaqh_core_vocab::InteractionId::new("int_pause".to_string()).expect("int id");
+    let call_id = ToolCallId::new("call_1".to_string()).expect("call id");
+    let effects = step(&mut state, LoopInput::ToolBatchSettled {
+        round: 1,
+        results: vec![],
+        directive: qaqh_tool_core::v2::TurnDirective::PauseForInteraction,
+        pressure: ContextPressure::Normal,
+        interaction: Some((interaction_id.clone(), call_id.clone())),
+    });
+    assert!(
+        matches!(&effects[0], LoopEffect::RequestInteraction { interaction_id: got, .. } if got == &interaction_id),
+        "挂起必须发射 RequestInteraction: {effects:?}"
+    );
+    assert!(matches!(state.phase, LoopPhase::AwaitingInteraction { .. }));
+
+    let effects = step(&mut state, LoopInput::InteractionAnswered {
+        interaction_id,
+        decision: PermissionDecisionKind::Approved,
+    });
+    assert!(matches!(&effects[0], LoopEffect::ExecuteToolBatch { uses, .. } if uses.is_empty()));
+    assert!(matches!(state.phase, LoopPhase::ExecutingToolBatch { .. }));
+}
+
+#[test]
+fn sm_pause_directive_without_identity_fails_closed() {
+    let mut state = LoopState::new();
+    step(&mut state, LoopInput::SendInput(input("hi")));
+    let turn_id = state.active_turn.as_ref().expect("active").turn_id.clone();
+    let input_id = state.active_turn.as_ref().expect("active").input_id.clone();
+    step(&mut state, LoopInput::TurnStarted { turn_id, input_id, pressure: ContextPressure::Normal });
+    step(&mut state, LoopInput::ProviderCompleted {
+        round: 1,
+        finish: ProviderFinish::ToolUse,
+        usage: None,
+        tool_uses: vec![use_of("call_1")],
+    });
+    let effects = step(&mut state, LoopInput::ToolBatchSettled {
+        round: 1,
+        results: vec![],
+        directive: qaqh_tool_core::v2::TurnDirective::PauseForInteraction,
+        pressure: ContextPressure::Normal,
+        interaction: None,
+    });
+    let LoopEffect::FinishTurn { terminal, .. } = &effects[0] else {
+        panic!("无身份挂起必须 fail-closed 判死: {effects:?}");
+    };
+    assert!(matches!(terminal, TurnTerminal::Failed { code, .. } if code == "interaction_pause_invalid"));
 }

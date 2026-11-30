@@ -1,4 +1,6 @@
 
+use std::sync::Arc;
+
 use qaqh_core_vocab::{ActivityState, BlockId, ContentRef, InputId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
 use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
 
@@ -126,6 +128,15 @@ impl SessionLoop {
     }
 
     async fn host_execute_tool_batch(&self, turn_id: &TurnId, uses: Vec<DeclaredToolUse>) -> Next {
+        if uses.is_empty()
+            && self
+                .suspended_batch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some()
+        {
+            return self.host_resume_suspended_batch().await;
+        }
         let sink: &dyn SessionSink = self;
         let round = self
             .engine
@@ -231,10 +242,29 @@ impl SessionLoop {
             },
         };
         let outcome = executor.execute_batch(batch).await;
+        self.finish_batch_outcome(round, outcome)
+    }
+
+    fn finish_batch_outcome(&self, round: u32, outcome: crate::ports::ToolBatchOutcome) -> Next {
         if let Some((code, message)) = outcome.persist_failure {
             return Next::FailTurn(code, message);
         }
-
+        if outcome.directive == qaqh_tool_core::v2::TurnDirective::PauseForInteraction {
+            let Some((interaction_id, call_id)) = outcome.suspended.clone() else {
+                return Next::FailTurn(
+                    "interaction_pause_invalid".to_string(),
+                    "pause directive without interaction identity".to_string(),
+                );
+            };
+            self.spawn_suspend_waiter(interaction_id.clone(), call_id.clone());
+            return Next::Input(LoopInput::ToolBatchSettled {
+                round,
+                results: Vec::new(),
+                directive: outcome.directive,
+                pressure: crate::turn_engine::input::ContextPressure::Normal,
+                interaction: Some((interaction_id, call_id)),
+            });
+        }
         {
             let mut runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(runtime) = runtime.as_mut() {
@@ -249,7 +279,105 @@ impl SessionLoop {
             results: outcome.results,
             directive: outcome.directive,
             pressure: self.current_pressure(),
+            interaction: None,
         })
+    }
+
+    async fn host_resume_suspended_batch(&self) -> Next {
+        let round = self
+            .engine
+            .sm
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_turn
+            .as_ref()
+            .map_or(0, |active| active.round);
+        let taken = self
+            .suspend_answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let Some((interaction_id, answer)) = taken else {
+            return Next::FailTurn(
+                "interaction_resume_invalid".to_string(),
+                "suspended batch without answer".to_string(),
+            );
+        };
+        let matches = self
+            .suspended_batch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|cont| cont.suspended.interaction_id == interaction_id);
+        if !matches {
+            return Next::FailTurn(
+                "interaction_resume_invalid".to_string(),
+                "answer does not match suspended interaction".to_string(),
+            );
+        }
+        let outcome = self.resume_suspended_batch(answer).await;
+        self.finish_batch_outcome(round, outcome)
+    }
+
+    fn spawn_suspend_waiter(
+        &self,
+        interaction_id: qaqh_core_vocab::InteractionId,
+        _call_id: qaqh_core_vocab::ToolCallId,
+    ) {
+        let (receiver, cancel) = {
+            let mut slot = self
+                .suspended_batch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(cont) = slot.as_mut() else {
+                return;
+            };
+            (cont.suspended.receiver.take(), cont.cancel.clone())
+        };
+        let Some(receiver) = receiver else {
+            log::error!(
+                "[loop] {} suspended interaction missing receiver",
+                self.session_id()
+            );
+            return;
+        };
+        let engine = Arc::clone(&self.engine);
+        let answer_slot = Arc::clone(&self.suspend_answer);
+        crate::ports::spawn_task(async move {
+            let mut cancel = cancel;
+            let answer = match receiver {
+                crate::interaction_ctrl::SuspendReceiver::Ask(rx) => {
+                    let reply = tokio::select! {
+                        reply = rx => reply.ok(),
+                        _ = crate::interaction_ctrl::wait_for_turn_cancel(&mut cancel) => None,
+                    };
+                    crate::interaction_ctrl::ResumeAnswer::Ask(reply)
+                }
+                crate::interaction_ctrl::SuspendReceiver::Permission(rx) => {
+                    let answer = tokio::select! {
+                        answer = rx => answer.ok(),
+                        _ = crate::interaction_ctrl::wait_for_turn_cancel(&mut cancel) => None,
+                    };
+                    crate::interaction_ctrl::ResumeAnswer::Permission(answer)
+                }
+            };
+            let answered = matches!(
+                &answer,
+                crate::interaction_ctrl::ResumeAnswer::Ask(Some(_))
+                    | crate::interaction_ctrl::ResumeAnswer::Permission(Some(_))
+            );
+            *answer_slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some((interaction_id.clone(), answer));
+            let effects = engine.step(LoopInput::InteractionAnswered {
+                interaction_id,
+                decision: if answered {
+                    qaqh_core_vocab::PermissionDecisionKind::Approved
+                } else {
+                    qaqh_core_vocab::PermissionDecisionKind::Rejected
+                },
+            });
+            let _ = engine.send_effects(effects);
+        });
     }
 
     async fn host_fold_model_tool_outputs(&self, turn_id: &TurnId) {
@@ -299,6 +427,28 @@ impl SessionLoop {
     }
 
     async fn host_finish_turn(&self, turn_id: &TurnId, terminal: TurnTerminal, usage: Option<UsageInfo>) {
+        // 回合在挂起等待交互期间走向终态（取消/失败）：必须先按未应答收口交互
+        // （complete_interaction + settle_cancelled）并清扫剩余批次，再清槽；
+        // 否则 interaction 永远 pending、工具卡停在 AwaitingInteraction。
+        let unanswered = self
+            .suspended_batch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|cont| match cont.suspended.kind {
+                crate::tool_dispatch::SuspendKind::Ask => {
+                    crate::interaction_ctrl::ResumeAnswer::Ask(None)
+                }
+                crate::tool_dispatch::SuspendKind::Permission { .. } => {
+                    crate::interaction_ctrl::ResumeAnswer::Permission(None)
+                }
+            });
+        if let Some(answer) = unanswered {
+            // 终态已定，批次 outcome 不再驱动树干；持久化失败已在批次内部落日志。
+            let _outcome = self.resume_suspended_batch(answer).await;
+        }
+        *self.suspended_batch.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.suspend_answer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         let sink: &dyn SessionSink = self;
         let side = self
             .runtime
@@ -391,6 +541,16 @@ impl TurnEnginePorts for SessionLoop {
     fn emit_activity(&self, state: ActivityState, turn_id: Option<&TurnId>) {
         let sink: &dyn SessionSink = self;
         sink.emit_activity(state, turn_id);
+    }
+
+    fn request_interaction(
+        &self,
+        _interaction_id: qaqh_core_vocab::InteractionId,
+        _call_id: qaqh_core_vocab::ToolCallId,
+    ) {
+        let turn_id = self.engine.active_turn_id();
+        let sink: &dyn SessionSink = self;
+        sink.emit_activity(ActivityState::WaitingUser, turn_id.as_ref());
     }
 
     fn turn_phase(&self, turn_id: &TurnId, phase: TurnPhase) {

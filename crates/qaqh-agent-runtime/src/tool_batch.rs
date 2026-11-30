@@ -15,7 +15,20 @@ use crate::control_plane::{capabilities_of, control_plane_tool};
 use qaqh_tool_core::v2::ControlPlaneKind;
 use crate::tool_job::{ToolAdmission, ToolRequest};
 
-type DispatchResult = Result<(bool, String, Vec<ImageRefView>), LoopError>;
+type DispatchResult = crate::tool_dispatch::DispatchOutcome;
+
+pub(crate) struct SuspendedBatch {
+    pub turn: TurnId,
+    pub suspended: crate::tool_dispatch::SuspendedTool,
+    pub remaining: Vec<(String, String, serde_json::Value)>,
+    pub skip_cause: Option<String>,
+    pub hook_cwd: String,
+    pub hook_rewrites: HashMap<String, serde_json::Value>,
+    pub hook_denials: HashMap<String, String>,
+    pub hook_asks: HashMap<String, String>,
+    pub partial: crate::ports::ToolBatchOutcome,
+    pub cancel: watch::Receiver<bool>,
+}
 
 pub(crate) fn tool_result_block(
     call_id: &str,
@@ -91,10 +104,38 @@ impl SessionLoop {
             directive: qaqh_tool_core::v2::TurnDirective::default(),
             model_messages: Vec::with_capacity(tool_uses.len()),
             persist_failure: None,
+            suspended: None,
         };
-        let mut skip_cause: Option<String> = None;
-        let mut idx = 0usize;
+        self.batch_loop(
+            turn,
+            tool_uses,
+            0,
+            None,
+            hook_cwd,
+            hook_rewrites,
+            hook_denials,
+            hook_asks,
+            cancel_rx,
+            &mut outcome,
+        )
+        .await;
+        outcome
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn batch_loop(
+        &self,
+        turn: &TurnId,
+        tool_uses: &[(String, String, serde_json::Value)],
+        mut idx: usize,
+        mut skip_cause: Option<String>,
+        hook_cwd: &str,
+        hook_rewrites: &HashMap<String, serde_json::Value>,
+        hook_denials: &HashMap<String, String>,
+        hook_asks: &HashMap<String, String>,
+        cancel_rx: &watch::Receiver<bool>,
+        outcome: &mut ToolBatchOutcome,
+    ) {
         while idx < tool_uses.len() {
             let (call_id, name, raw_input) = &tool_uses[idx];
             let effective_input = hook_rewrites
@@ -140,7 +181,7 @@ impl SessionLoop {
                     );
                     outcome.persist_failure =
                         Some(("tool_result_persist_failed".to_string(), message));
-                    return outcome;
+                    return;
                 }
                 outcome
                     .model_messages
@@ -210,12 +251,12 @@ impl SessionLoop {
                             c_input,
                             result,
                             hook_cwd,
-                            &mut outcome,
+                            outcome,
                         )
                         .await
                         .is_none()
                     {
-                        return outcome;
+                        return;
                     }
                 }
                 idx = wave_end;
@@ -233,6 +274,36 @@ impl SessionLoop {
                     hook_asks.get(call_id).map(String::as_str),
                 )
                 .await;
+            if let crate::tool_dispatch::DispatchOutcome::Suspended(suspended) = result {
+                let interaction_id = suspended.interaction_id.clone();
+                let call_id = suspended.call_id.clone();
+                let partial = std::mem::replace(
+                    outcome,
+                    ToolBatchOutcome {
+                        results: Vec::new(),
+                        directive: qaqh_tool_core::v2::TurnDirective::default(),
+                        model_messages: Vec::new(),
+                        persist_failure: None,
+                        suspended: None,
+                    },
+                );
+                *self.suspended_batch.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(SuspendedBatch {
+                        turn: turn.clone(),
+                        suspended,
+                        remaining: tool_uses[idx + 1..].to_vec(),
+                        skip_cause,
+                        hook_cwd: hook_cwd.to_string(),
+                        hook_rewrites: hook_rewrites.clone(),
+                        hook_denials: hook_denials.clone(),
+                        hook_asks: hook_asks.clone(),
+                        partial,
+                        cancel: cancel_rx.clone(),
+                    });
+                outcome.directive = qaqh_tool_core::v2::TurnDirective::PauseForInteraction;
+                outcome.suspended = Some((interaction_id, call_id));
+                return;
+            }
             let ok = self
                 .settle_batch_item(
                     turn,
@@ -241,11 +312,11 @@ impl SessionLoop {
                     &effective_input,
                     result,
                     hook_cwd,
-                    &mut outcome,
+                    outcome,
                 )
                 .await;
             let Some(ok) = ok else {
-                return outcome;
+                return;
             };
             if !ok
                 && !*cancel_rx.borrow()
@@ -256,8 +327,82 @@ impl SessionLoop {
             }
             idx += 1;
         }
+    }
 
-        outcome
+    pub(crate) async fn resume_suspended_batch(
+        &self,
+        answer: crate::interaction_ctrl::ResumeAnswer,
+    ) -> ToolBatchOutcome {
+        let Some(cont) = self
+            .suspended_batch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        else {
+            return ToolBatchOutcome {
+                results: Vec::new(),
+                directive: qaqh_tool_core::v2::TurnDirective::default(),
+                model_messages: Vec::new(),
+                persist_failure: Some((
+                    "interaction_resume_invalid".to_string(),
+                    "no suspended batch to resume".to_string(),
+                )),
+                suspended: None,
+            };
+        };
+        let SuspendedBatch {
+            turn,
+            suspended,
+            remaining,
+            mut skip_cause,
+            hook_cwd,
+            hook_rewrites,
+            hook_denials,
+            hook_asks,
+            mut partial,
+            cancel,
+        } = cont;
+        let call_id = suspended.call_id.as_str().to_string();
+        let name = suspended.tool_name.clone();
+        let effective_input = suspended.input.clone();
+        let result = self
+            .resume_suspended_tool(suspended, answer, &cancel)
+            .await;
+        let ok = self
+            .settle_batch_item(
+                &turn,
+                &call_id,
+                &name,
+                &effective_input,
+                result,
+                &hook_cwd,
+                &mut partial,
+            )
+            .await;
+        let Some(ok) = ok else {
+            return partial;
+        };
+        if !ok
+            && !*cancel.borrow()
+            && !capabilities_of(&name).control_plane
+            && self.port.is_writeish(&name, &effective_input)
+        {
+            skip_cause = Some(call_id);
+        }
+        self.batch_loop(
+            &turn,
+            &remaining,
+            0,
+            skip_cause,
+            &hook_cwd,
+            &hook_rewrites,
+            &hook_denials,
+            &hook_asks,
+            &cancel,
+            &mut partial,
+        )
+        .await;
+        partial
     }
 
     fn can_join_parallel_wave(
@@ -316,8 +461,15 @@ impl SessionLoop {
         outcome: &mut ToolBatchOutcome,
     ) -> Option<bool> {
         let (ok, text, image_refs) = match result {
-            Ok(tuple) => tuple,
-            Err(error) => {
+            crate::tool_dispatch::DispatchOutcome::Settled(ok, text, images) => (ok, text, images),
+            crate::tool_dispatch::DispatchOutcome::Suspended(_) => {
+                log::error!(
+                    "[loop] {} tool {name} suspended inside a parallel wave (fail-closed)",
+                    self.session_id()
+                );
+                (false, "unexpected suspension in parallel wave".to_string(), Vec::new())
+            }
+            crate::tool_dispatch::DispatchOutcome::Failed(error) => {
                 log::error!(
                     "[loop] {} tool {name} dispatch failed: {error}",
                     self.session_id()
