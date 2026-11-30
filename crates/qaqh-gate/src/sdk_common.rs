@@ -78,6 +78,7 @@ pub(crate) struct StreamState {
     pub reasoning: String,
 
     pub reasoning_kind: Option<qaqh_types::ReasoningKind>,
+    pub opaque_items: Vec<serde_json::Value>,
     pub tools: HashMap<usize, (String, String, String)>,
     pub usage: Option<ProviderUsage>,
     pub stop: Option<String>,
@@ -90,6 +91,7 @@ impl StreamState {
             text: String::new(),
             reasoning: String::new(),
             reasoning_kind: None,
+            opaque_items: Vec::new(),
             tools: HashMap::new(),
             usage: None,
             stop: None,
@@ -118,6 +120,9 @@ impl StreamState {
         on_event: &mut (dyn FnMut(StreamEvent) + Send),
     ) {
         let mut blocks: Vec<ContentBlock> = Vec::new();
+        for item in self.opaque_items {
+            blocks.push(ContentBlock::ResponseOutputItem { item });
+        }
         if !self.reasoning.is_empty() {
             blocks.push(ContentBlock::Reasoning {
                 reasoning: self.reasoning,
@@ -401,6 +406,22 @@ pub(crate) fn sdk_error_detail(label: &str, e: &SdkError, api_key: &str) -> (Str
     }
 }
 
+pub(crate) fn log_and_emit_sdk_error(
+    label: &str,
+    e: &SdkError,
+    api_key: &str,
+    on_event: &mut (dyn FnMut(StreamEvent) + Send),
+) -> String {
+    let kind = e.kind();
+    let (msg, full) = sdk_error_detail(label, e, api_key);
+    log::error!("[gate] {label} request failed ({kind:?}): {full}");
+    on_event(StreamEvent::Error {
+        kind,
+        message: full,
+    });
+    msg
+}
+
 fn humanize_usage_limit(body: Option<&str>) -> Option<String> {
     let body = body?;
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -560,15 +581,60 @@ pub(crate) fn insert_header(options: &mut RequestOptions, name: &str, value: &st
     options.headers.insert(name, value);
 }
 
+fn insert_header_if_absent(options: &mut RequestOptions, name: &str, value: &str) {
+    let Some(header_name) = HeaderName::from_bytes(name.as_bytes()).ok() else {
+        return;
+    };
+    if options.headers.contains_key(&header_name) {
+        return;
+    }
+    insert_header(options, name, value);
+}
+
+pub(crate) fn valid_openrouter_session_id(user_id: Option<&str>) -> Option<&str> {
+    let sid = user_id.map(str::trim).filter(|s| !s.is_empty())?;
+    (sid.len() <= 256
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+    .then_some(sid)
+}
+
 pub(crate) fn apply_management_headers(
     provider: &ProviderConfig,
     user_id: Option<&str>,
     options: &mut RequestOptions,
     session_headers: bool,
 ) {
+    for (name, value) in &provider.custom_headers {
+        let name = name.trim();
+        if !name.is_empty() {
+            insert_header(options, name, value);
+        }
+    }
     if session_headers && let Some(sid) = user_id.filter(|s| !s.is_empty()) {
         insert_header(options, "X-Session-Id", sid);
         insert_header(options, "X-Task-Id", sid);
+    }
+    if super::types::is_openrouter_endpoint(&provider.base_url) {
+        insert_header_if_absent(
+            options,
+            "HTTP-Referer",
+            super::types::OPENROUTER_HTTP_REFERER,
+        );
+        insert_header_if_absent(
+            options,
+            "X-OpenRouter-Title",
+            super::types::OPENROUTER_TITLE,
+        );
+        insert_header_if_absent(
+            options,
+            "X-OpenRouter-Categories",
+            super::types::OPENROUTER_CATEGORIES,
+        );
+        if let Some(sid) = valid_openrouter_session_id(user_id) {
+            insert_header_if_absent(options, "x-session-id", sid);
+        }
     }
     if let Some(h) = &provider.opencode_headers {
         insert_header(options, "x-opencode-session", &h.session_id);
@@ -586,6 +652,49 @@ pub(crate) fn apply_management_headers(
     }
 }
 
+pub(crate) fn apply_openrouter_provider_body(
+    extra_body: &mut serde_json::Map<String, serde_json::Value>,
+    provider: &ProviderConfig,
+    user_id: Option<&str>,
+    has_tools: bool,
+) {
+    let mut obj = serde_json::Map::new();
+    if let Some(routing) = provider.openrouter_routing.as_ref() {
+        if !routing.only.is_empty() {
+            obj.insert("only".into(), serde_json::json!(routing.only));
+        }
+        if let Some(allow_fallbacks) = routing.allow_fallbacks {
+            obj.insert("allow_fallbacks".into(), serde_json::json!(allow_fallbacks));
+        }
+        if !routing.order.is_empty() {
+            obj.insert("order".into(), serde_json::json!(routing.order));
+        }
+        if !routing.ignore.is_empty() {
+            obj.insert("ignore".into(), serde_json::json!(routing.ignore));
+        }
+        if let Some(require_parameters) = routing.require_parameters {
+            obj.insert(
+                "require_parameters".into(),
+                serde_json::json!(require_parameters),
+            );
+        }
+    }
+    if !obj.contains_key("require_parameters")
+        && provider.require_provider_parameters
+        && has_tools
+    {
+        obj.insert("require_parameters".into(), serde_json::json!(true));
+    }
+    if !obj.is_empty() {
+        extra_body.insert("provider".into(), serde_json::Value::Object(obj));
+    }
+    if super::types::is_openrouter_endpoint(&provider.base_url)
+        && let Some(sid) = valid_openrouter_session_id(user_id)
+    {
+        extra_body.insert("session_id".into(), serde_json::json!(sid));
+    }
+}
+
 pub(crate) async fn empty_stream_backoff(
     attempt: u32,
     policy: &GateRetryPolicy,
@@ -594,6 +703,11 @@ pub(crate) async fn empty_stream_backoff(
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
     if attempt >= policy.max_retries {
+        log::error!(
+            "[gate] stream closed early after {} attempts: {}",
+            policy.max_retries,
+            final_error
+        );
         on_event(StreamEvent::Error {
 
             kind: ErrorKind::StreamProtocol,

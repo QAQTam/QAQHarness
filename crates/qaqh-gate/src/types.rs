@@ -130,6 +130,23 @@ fn derive_opencode_id(prefix: &str, key: &str) -> String {
     format!("{prefix}_{time_hex}{rand_part}")
 }
 
+pub const OPENROUTER_HTTP_REFERER: &str = "https://github.com/QAQTam/qaqh-backend";
+pub const OPENROUTER_TITLE: &str = "QAQHarness";
+pub const OPENROUTER_CATEGORIES: &str = "programming-app,cli-agent";
+
+pub fn is_openrouter_endpoint(base_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case("openrouter.ai")
+        || host
+            .to_ascii_lowercase()
+            .ends_with(".openrouter.ai")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthHeader {
 
@@ -173,6 +190,7 @@ pub struct ProviderConfig {
     pub tool_call_content_null: bool,
     pub supports_reasoning_content: bool,
     pub require_provider_parameters: bool,
+    pub qwen4_max_thinking_optimization: bool,
 
     pub do_sample: Option<bool>,
 
@@ -181,6 +199,10 @@ pub struct ProviderConfig {
     pub prompt_cache_key: Option<String>,
 
     pub opencode_headers: Option<OpencodeHeaders>,
+
+    pub custom_headers: Vec<(String, String)>,
+
+    pub openrouter_routing: Option<qaqh_types::OpenRouterProviderRouting>,
 
     pub retry: Option<qaqh_types::RetrySpec>,
 }
@@ -319,10 +341,13 @@ impl ProviderConfig {
             tool_call_content_null: false,
             supports_reasoning_content: true,
             require_provider_parameters: false,
+            qwen4_max_thinking_optimization: false,
             do_sample,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
             opencode_headers: None,
+            custom_headers: Vec::new(),
+            openrouter_routing: None,
             retry: None,
         }
     }
@@ -359,10 +384,13 @@ impl ProviderConfig {
             tool_call_content_null: false,
             supports_reasoning_content: false,
             require_provider_parameters: false,
+            qwen4_max_thinking_optimization: false,
             do_sample: None,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
             opencode_headers: None,
+            custom_headers: Vec::new(),
+            openrouter_routing: None,
             retry: None,
         }
     }
@@ -399,10 +427,13 @@ impl ProviderConfig {
             tool_call_content_null: false,
             supports_reasoning_content: true,
             require_provider_parameters: false,
+            qwen4_max_thinking_optimization: false,
             do_sample: None,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
             opencode_headers: None,
+            custom_headers: Vec::new(),
+            openrouter_routing: None,
             retry: None,
         }
     }
@@ -434,10 +465,13 @@ impl ProviderConfig {
             tool_call_content_null: false,
             supports_reasoning_content: true,
             require_provider_parameters: false,
+            qwen4_max_thinking_optimization: false,
             do_sample: None,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
             opencode_headers: None,
+            custom_headers: Vec::new(),
+            openrouter_routing: None,
             retry: None,
         }
     }
@@ -465,6 +499,19 @@ impl ProviderConfig {
         self.tool_call_content_null = true;
         self.supports_reasoning_content = false;
         self.require_provider_parameters = true;
+        self
+    }
+
+    pub fn with_custom_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.custom_headers = headers;
+        self
+    }
+
+    pub fn with_openrouter_routing(
+        mut self,
+        routing: Option<qaqh_types::OpenRouterProviderRouting>,
+    ) -> Self {
+        self.openrouter_routing = routing.filter(|r| !r.is_empty());
         self
     }
 }

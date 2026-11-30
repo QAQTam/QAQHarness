@@ -16,7 +16,9 @@ mod usage_semantics;
 pub use anyhow::Error as GateError;
 pub use request_context::RequestContext;
 pub use transport::RetryPolicy;
-pub use types::{ErrorKind, ProviderConfig, ProviderKind, ResponsesCompat, StreamEvent};
+pub use types::{
+    ErrorKind, ProviderConfig, ProviderKind, ResponsesCompat, StreamEvent, is_openrouter_endpoint,
+};
 
 use qaqh_types::{Message, ToolDef};
 use std::sync::Arc;

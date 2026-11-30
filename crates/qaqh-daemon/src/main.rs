@@ -50,12 +50,29 @@ fn init_file_logging() {
         fn flush(&self) {}
     }
 
+    let data_dir = match qaqh_types::platform::ensure_data_root() {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("qaqh-daemon: failed to prepare data directory for logging: {error}");
+            return;
+        }
+    };
     let open = |name: &str| {
-        std::fs::OpenOptions::new()
+        let path = data_dir.join(name);
+        match std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(qaqh_types::platform::data_dir().join(name))
-            .ok()
+            .open(&path)
+        {
+            Ok(file) => Some(file),
+            Err(error) => {
+                eprintln!(
+                    "qaqh-daemon: failed to open log file {}: {error}",
+                    path.display()
+                );
+                None
+            }
+        }
     };
     let Some(daemon) = open("qaqh-daemon.log") else {
         return;
@@ -76,12 +93,12 @@ fn main() {
     ) {
         std::process::exit(qaqh_sandbox::helper_main());
     }
-    init_file_logging();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("status") => status(),
         Some("stop") => stop(),
         Some("acp") => {
+            init_file_logging();
 
             let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
             let result = runtime.block_on(async {
@@ -96,6 +113,7 @@ fn main() {
             }
         }
         Some("run") | Some("--acp") | None => {
+            init_file_logging();
 
             qaqh_runtime::cache_system_path();
             qaqh_runtime::detect_shell();

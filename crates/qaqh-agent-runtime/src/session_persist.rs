@@ -136,30 +136,46 @@ async fn seal_assistant_blocks(
     answer: String,
     usage: Option<UsageInfo>,
 ) -> Result<(), DbError> {
+    let answer_opaque: &[serde_json::Value] = if !answer.is_empty() {
+        &outcome.opaque_items
+    } else {
+        &[]
+    };
+    let reasoning_opaque: &[serde_json::Value] = if answer.is_empty() && !reasoning.is_empty() {
+        &outcome.opaque_items
+    } else {
+        &[]
+    };
     if !reasoning.is_empty() {
         owner
-            .append_block(assistant_block(
-                blocks.reasoning_block_id.clone(),
-                turn.clone(),
-                AssistantBlockKind::Reasoning,
-                reasoning,
-                blocks.model.clone(),
-                None,
-                None,
-            ))
+            .append_block_with_opaque(
+                assistant_block(
+                    blocks.reasoning_block_id.clone(),
+                    turn.clone(),
+                    AssistantBlockKind::Reasoning,
+                    reasoning,
+                    blocks.model.clone(),
+                    None,
+                    None,
+                ),
+                reasoning_opaque,
+            )
             .await?;
     }
     if !answer.is_empty() {
         owner
-            .append_block(assistant_block(
-                blocks.answer_block_id.clone(),
-                turn.clone(),
-                AssistantBlockKind::Text,
-                answer,
-                blocks.model.clone(),
-                usage,
-                outcome.generated_ms,
-            ))
+            .append_block_with_opaque(
+                assistant_block(
+                    blocks.answer_block_id.clone(),
+                    turn.clone(),
+                    AssistantBlockKind::Text,
+                    answer,
+                    blocks.model.clone(),
+                    usage,
+                    outcome.generated_ms,
+                ),
+                answer_opaque,
+            )
             .await?;
     }
     Ok(())
@@ -313,7 +329,7 @@ pub(crate) async fn persist_failed(
     code: &str,
     message: &str,
 ) -> TurnTerminalResolution {
-    let detail = match persist_turn_or_emit_failure(
+    let (resolved_code, detail) = match persist_turn_or_emit_failure(
         owner,
         turn,
         TurnTerminal::Failed {
@@ -325,12 +341,21 @@ pub(crate) async fn persist_failed(
     )
     .await
     {
-        Ok(()) => format!("{code}: {message}"),
-        Err(merged_msg) => format!("{RESPONSE_PERSIST_FAILED}: {merged_msg}"),
+        Ok(()) => (code.to_string(), format!("{code}: {message}")),
+        Err(merged_msg) => (
+            RESPONSE_PERSIST_FAILED.to_string(),
+            format!("{RESPONSE_PERSIST_FAILED}: {merged_msg}"),
+        ),
     };
+    log::error!(
+        "turn {} failed ({}): {}",
+        turn.as_str(),
+        resolved_code,
+        detail
+    );
     TurnTerminalResolution {
         terminal: TurnTerminal::Failed {
-            code: RESPONSE_PERSIST_FAILED.to_string(),
+            code: resolved_code,
             message: detail.clone(),
         },
         error: Some(detail.clone()),
@@ -388,35 +413,49 @@ pub(crate) async fn declare_tool_call(
     tool_name: &str,
     input: &serde_json::Value,
 ) -> Result<(), DbError> {
+    declare_tool_call_with_opaque(owner, turn, call_id, tool_name, input, &[]).await
+}
+
+pub(crate) async fn declare_tool_call_with_opaque(
+    owner: &SessionOwner,
+    turn: &TurnId,
+    call_id: &str,
+    tool_name: &str,
+    input: &serde_json::Value,
+    opaque_items: &[serde_json::Value],
+) -> Result<(), DbError> {
     owner
         .declare_tool_call(call_id, turn.as_str(), tool_name, Some(input.clone()))
         .await
         .inspect_err(|error| log::error!("[loop] declare {call_id} failed: {error}"))?;
     owner
-        .append_block(BlockView {
-            block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-                .expect("block id is kernel-generated ulid text"),
-            turn_id: Some(turn.clone()),
-            ord: 0,
-            kind: BlockKind::ToolCall,
-            content: ContentRef::Inline {
-                text: String::new(),
+        .append_block_with_opaque(
+            BlockView {
+                block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
+                    .expect("block id is kernel-generated ulid text"),
+                turn_id: Some(turn.clone()),
+                ord: 0,
+                kind: BlockKind::ToolCall,
+                content: ContentRef::Inline {
+                    text: String::new(),
+                },
+                tool_call_id: Some(
+                    ToolCallId::new(call_id.to_string())
+                        .expect("tool call id is caller-supplied non-empty text"),
+                ),
+                created_at_ms: now_ms_u64(),
+                actor: None,
+                purpose: None,
+                model: None,
+                usage: None,
+                generated_ms: None,
+                images: Vec::new(),
+                attachments: Vec::new(),
+                inter_agent: None,
+                subagent_terminal: None,
             },
-            tool_call_id: Some(
-                ToolCallId::new(call_id.to_string())
-                    .expect("tool call id is caller-supplied non-empty text"),
-            ),
-            created_at_ms: now_ms_u64(),
-            actor: None,
-            purpose: None,
-            model: None,
-            usage: None,
-            generated_ms: None,
-            images: Vec::new(),
-            attachments: Vec::new(),
-            inter_agent: None,
-            subagent_terminal: None,
-        })
+            opaque_items,
+        )
         .await
         .inspect_err(|error| {
             log::error!("[loop] append ToolCall block {call_id} failed: {error}");

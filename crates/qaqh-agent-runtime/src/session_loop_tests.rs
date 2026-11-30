@@ -2384,6 +2384,135 @@ mod handoff_tests {
         }
     }
 
+    #[tokio::test]
+    async fn qwen4_max_anthropic_signature_survives_across_turns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sse_turn1 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_q1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen4-max\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":50,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"摘要：先算乘法\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_qwen4_enc_v1\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"391\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":12}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_string();
+        let sse_turn2 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_q2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen4-max\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":80,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"收到\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":4}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_string();
+        let script = vec![(200u16, sse_turn1), (200u16, sse_turn2)];
+        let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("db"));
+        let owner = owners
+            .create_session(db_store::sessions::NewSession {
+                session_id: "SES-HANDOFF".into(),
+                parent_session_id: None,
+                title: "qwen4".into(),
+                title_source: Some("user".into()),
+                cwd: None,
+                model: None,
+                tool_mode: None,
+                model_selection: None,
+                custom_tools: None,
+                frozen_annotation: None,
+                ephemeral: false,
+            })
+            .await
+            .expect("create session");
+        let manager = qaqh_workspace::registration::build_tool_manager(std::sync::Arc::new(
+            qaqh_workspace::todo::MemoryTodoHost::default(),
+        ));
+        let port = Arc::new(WorkspaceToolPort::new(
+            "SES-HANDOFF",
+            manager,
+            ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
+            owner.lifecycle(),
+            Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
+        ));
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+        let base_url = format!("http://{}", server.server_addr());
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let script = Arc::new(Mutex::new(script));
+            let cursor = Arc::new(Mutex::new(0usize));
+            let requests = Arc::clone(&requests);
+            std::thread::spawn(move || {
+                let header =
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
+                        .expect("header");
+                for mut request in server.incoming_requests() {
+                    let mut body = String::new();
+                    let _ = request.as_reader().read_to_string(&mut body);
+                    requests.lock().unwrap().push(body);
+                    let (status, payload) = {
+                        let script = script.lock().unwrap();
+                        let mut cursor = cursor.lock().unwrap();
+                        let index = (*cursor).min(script.len() - 1);
+                        *cursor += 1;
+                        script[index].clone()
+                    };
+                    let _ = request.respond(
+                        tiny_http::Response::from_string(payload)
+                            .with_status_code(status)
+                            .with_header(header.clone()),
+                    );
+                }
+            });
+        }
+        let mut provider = qaqh_gate::ProviderConfig::messages(&base_url, "sk-qwen", "qwen4-max", None);
+        provider.qwen4_max_thinking_optimization = true;
+        let spec = ProviderRequestSpec::new(provider, 4096)
+            .with_effort("low")
+            .with_context(32_000, 0.75);
+        let loop_ = SessionLoop::new("SES-HANDOFF", owner, port, spec, dir.path().to_path_buf());
+
+        loop_.send_input(input("请计算 17*23")).expect("send turn 1");
+        wait_until(&owners, idle_with_turns).await;
+        loop_.send_input(input("继续验证")).expect("send turn 2");
+        wait_until(&owners, |v| {
+            v["activity"] == "idle" && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
+        })
+        .await;
+
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        let req1: serde_json::Value = serde_json::from_str(&requests[0]).expect("req1 json");
+        let req2: serde_json::Value = serde_json::from_str(&requests[1]).expect("req2 json");
+        assert_eq!(req1["thinking"]["display"], "summarized");
+        assert_eq!(req2["thinking"]["display"], "summarized");
+        let replayed = &req2["messages"][1]["content"][0];
+        assert_eq!(replayed["type"], "thinking");
+        assert_eq!(replayed["thinking"], "摘要：先算乘法");
+        assert_eq!(
+            replayed["signature"], "sig_qwen4_enc_v1",
+            "跨回合历史 assistant 思考密文 signature 必须原样回传: {req2}"
+        );
+    }
+
     use qaqh_core_vocab::ContentRef as V3ContentRef;
     use qaqh_ringing_v3::{BlockKind, SessionEvent, SessionEventFrame};
 
