@@ -34,7 +34,7 @@ pub enum LoopInput {
         usage: Option<UsageInfo>,
         tool_uses: Vec<DeclaredToolUse>,
     },
-    ProviderFailed { round: u32, retryable: bool, message: String },
+    ProviderFailed { round: u32, message: String },
     ToolBatchSettled {
         round: u32,
         results: Vec<SettledToolOutcome>,

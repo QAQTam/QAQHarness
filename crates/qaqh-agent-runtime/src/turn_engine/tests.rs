@@ -13,7 +13,6 @@ fn config(window: u32, threshold: f64) -> TurnConfig {
     TurnConfig {
         context_window: window,
         auto_compact_threshold: threshold,
-        max_turn_retries: 1,
     }
 }
 

@@ -6,6 +6,7 @@ pub(crate) mod control_plane;
 pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
 pub(crate) mod turn_host;
+pub(crate) mod turn_runtime;
 pub(crate) mod loop_provider;
 pub(crate) mod model_layers;
 pub mod turn_engine;

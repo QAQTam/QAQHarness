@@ -13,14 +13,14 @@ use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
 use crate::turn_engine::driver::drain_next;
 use crate::turn_engine::input::DeclaredToolUse;
 use crate::turn_engine::ports::{Next, TurnEnginePorts};
-use crate::turn_engine::state::TurnRuntime;
+use crate::turn_runtime::TurnRuntime;
 use crate::turn_engine::{LoopEffect, LoopInput};
 
 impl SessionLoop {
     async fn host_start_turn(&self, turn_id: &TurnId, input_id: &InputId) -> Next {
         let sink: &dyn SessionSink = self;
-        if self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
-            *self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        if self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
+            *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
                 Some(TurnRuntime::new(None));
         }
         let pending = self
@@ -90,7 +90,7 @@ impl SessionLoop {
         );
         messages.extend(hook_context_messages(&hook_context));
         {
-            let mut runtime = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(runtime) = runtime.as_mut() {
                 runtime.messages = messages;
                 runtime.hook_context = Vec::new();
@@ -159,7 +159,7 @@ impl SessionLoop {
             })
             .collect();
         let pending_opaque: Vec<serde_json::Value> = {
-            let runtime = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             runtime
                 .as_ref()
                 .and_then(|rt| rt.pending_assistant.as_ref())
@@ -196,7 +196,7 @@ impl SessionLoop {
             );
         }
         let cancel_rx = {
-            let runtime = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match runtime.as_ref() {
                 Some(runtime) => runtime.cancel.subscribe(),
                 None => return Next::None,
@@ -220,7 +220,7 @@ impl SessionLoop {
         }
 
         {
-            let mut runtime = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(runtime) = runtime.as_mut() {
                 if let Some(assistant) = runtime.pending_assistant.take() {
                     runtime.messages.push(assistant);
@@ -248,7 +248,7 @@ impl SessionLoop {
             return;
         };
         let folded = {
-            let mut runtime = self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match runtime.as_mut() {
                 Some(runtime) => fold_tool_results(&mut runtime.messages),
                 None => return,
@@ -284,7 +284,6 @@ impl SessionLoop {
     async fn host_finish_turn(&self, turn_id: &TurnId, terminal: TurnTerminal, usage: Option<UsageInfo>) {
         let sink: &dyn SessionSink = self;
         let side = self
-            .engine
             .runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -298,7 +297,6 @@ impl SessionLoop {
         let terminal = match terminal {
             TurnTerminal::Failed { code, message } => {
                 let reason = self
-                    .engine
                     .runtime
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -318,7 +316,7 @@ impl SessionLoop {
         if self.engine.clear_active(turn_id) {
             self.engine.draining.store(true, std::sync::atomic::Ordering::Release);
         }
-        *self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.engine.touch_activity();
     }
 
@@ -340,7 +338,7 @@ impl SessionLoop {
             self.engine.draining.store(true, std::sync::atomic::Ordering::Release);
         }
         self.engine.abort_pending_start();
-        *self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     fn host_start_next_queued_turn(&self) -> Vec<LoopEffect> {
@@ -352,14 +350,14 @@ impl SessionLoop {
         if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
             queued.purpose = qaqh_ringing_v3::InputPurpose::TriggerTurn;
         }
-        if self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
+        if self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
             let trigger = if queued.subagent_terminal.is_none() {
                 queued.inter_agent.clone()
             } else {
                 None
             };
             let runtime = TurnRuntime::new(trigger);
-            *self.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
+            *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
         }
         self.engine.touch_activity();
         let effects = self.engine.step(LoopInput::SendInput(queued));

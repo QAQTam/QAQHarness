@@ -26,9 +26,7 @@ pub fn step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
         LoopInput::ProviderCompleted { round, finish, usage, tool_uses } => {
             on_provider_completed(state, round, finish, usage, tool_uses)
         }
-        LoopInput::ProviderFailed { round, retryable, message } => {
-            on_provider_failed(state, round, retryable, message)
-        }
+        LoopInput::ProviderFailed { round, message } => on_provider_failed(state, round, message),
         LoopInput::ToolBatchSettled { round, directive, .. } => {
             on_tool_batch_settled(state, round, directive)
         }
@@ -187,31 +185,19 @@ fn on_provider_completed(
 fn on_provider_failed(
     state: &mut LoopState,
     _round: u32,
-    retryable: bool,
     message: String,
 ) -> Vec<LoopEffect> {
-    let (turn, cancel_requested, retryable_now, retry_round) = {
-        let Some(active) = state.active_turn.as_mut() else {
+    let (turn, cancel_requested) = {
+        let Some(active) = state.active_turn.as_ref() else {
             return Vec::new();
         };
         if active.finishing || matches!(state.phase, LoopPhase::Closed) {
             return Vec::new();
         }
-        let turn = active.turn_id.clone();
-        let cancel_requested = active.cancel_requested;
-        let retryable_now =
-            retryable && active.retry_budget > 0 && !active.folded_this_turn && !cancel_requested;
-        if retryable_now {
-            active.retry_budget -= 1;
-        }
-        (turn, cancel_requested, retryable_now, active.round)
+        (active.turn_id.clone(), active.cancel_requested)
     };
     if cancel_requested {
         return finish_cancelled(state, turn);
-    }
-
-    if retryable_now {
-        return pressure_effects(state, retry_round);
     }
     let code = provider_failure_code(&message);
     finish_failed(state, turn, code, &message)
