@@ -120,7 +120,7 @@
 | 红→绿反证 | `RetryLayer` 预算置 `0` 时端到端 429 重发测试必红（仅 1 次请求），预算 `1` 转绿 |
 | `ALLOW-POLL` 登记 | **20 处**（订正：原写 22 有误；机器实测 `rg ALLOW-POLL crates/`（除 ffi/harmony）= 20 且全部位于生产段：`qaqh-process-tools` **16**（pipe 2 / pty_exec 1 / sbx_bypass 1 / exec_session/manager 8 / resource_guard 1 / process_registry 3）/ `sbx-cli/win.rs` 1 / runtime registry+shell 2 / `dsaccount` 退避 1） |
 | `protocol_rev` / `PROTOCOL_FINGERPRINT` | **`4`**（`P7-2` 递增 `2→3`；main WIP 合并引入 `ModelSelectionOptions.provider_routing` 线缆布局变更后于 `7316d95c` 递增 `3→4`）。指纹真值（sha256 hex，build.rs 机器生成）：rev 3 封板源 `53472e3d529baf321b922adee076d2fcaae131106dad8aae9cd4614488112c49`（`git archive e1fffc3a` 提取后跑同一 build.rs 复核）→ rev 4 `2c6efa064cdf9dc81954ca269c0a9c6885461e3c3080c1889c6b40322284fc61`（构建产物 `contract.rs` 实测）。**订正**：原写「构建期生成指纹未在本切片改动」不准确——P7-2 删残壳即已重算指纹（`345f5823…` → `53472e3d…`），WIP 合并再变（`5247e3b5…` 中间态，未登记版本位，随即由 rev 4 收口） |
-| 未验范围 | Windows 实机运行未验（`x86_64-pc-windows-msvc` 交叉 `cargo check` 因宿主缺 MSVC C 工具链无法完成 `aws-lc-sys`）；`qaqh-gpui` 姐妹仓 `Cargo.lock` 刷新（须对齐 `protocol_rev = 4`）与 `check-capabilities.py` 待合入 `main` 后同窗执行；跨平台 GUI/真机行为未验 |
+| 未验范围 | Windows 实机运行未验（`x86_64-pc-windows-msvc` 交叉 `cargo check` 因宿主缺 MSVC C 工具链无法完成 `aws-lc-sys`）；跨平台 GUI/真机行为未验；`guard_02_iroh` 空载复跑未执行（宿主常驻用户实时桌面，见 §五.3 负载抖动留痕） |
 
 ### 五.2 审查修正与 main 前进合并补记（2026-11-30）
 
@@ -131,3 +131,14 @@
 3. **修正③（`20105171`）`PauseForInteraction` 真接线**：树干新增 `AwaitingInteraction` 相位 + `RequestInteraction` Effect（无身份 fail-closed `interaction_pause_invalid`）；`interaction_ctrl` 重写为 raise/finish 两段式；`SuspendedBatch` 续接 + `spawn_suspend_waiter` 喂 `InteractionAnswered`；`host_finish_turn` 在挂起期终态时先按未应答收口交互（`complete_interaction` + `settle_cancelled`）并清扫剩余批次再清槽（修复挂起期取消残留 pending interaction 的病灶，2 个旧取消测试红→绿）。新增树干反证 2：pause 入相位发 `RequestInteraction`、无身份 fail-closed。
 
 **main 前进合并（`a0bdf6b5`）**：main 前进 `84430361`（ADR-0057 v4.13.1 docs）+ `cf853877`（所有者授权代理提交的 OpenRouter/Qwen 特殊适配 WIP）。5 冲突按「更优长期架构为唯一准绳」解决：WIP 的 opaque items 装配移植入 `context_manager::assemble_messages_with_opaque` 与 `turn_host`（`load_opaque_items` + `pending_opaque` 提取），WIP 对 `loop_driver.rs` 的改动随该文件物理删除而移植，`responses_sdk` 保留 HEAD 的 plan 死函数删除。**WIP 给 `ModelSelectionOptions` 新增 `provider_routing` 字段属线缆形状变更，`protocol_rev` 3→4（`7316d95c`），`../qaqh-gpui` 须同窗刷新。**
+
+### 五.3 P7-4 复跑留痕与负载抖动豁免（2026-11-30，所有者批准）
+
+修正①②③ + rev 4 + 台账订正后复跑 P7-4 终极闸（spec §2 逐项）：
+
+- **全绿项**：gate#1 物理删除断言；gate#2 11 DTO `count == 1`；gate#3 禁词/树干业务词 0；gate#4 v3-ci 源码红线 + 依赖树（core-vocab/ringing-v3/v3-transport 无 `serde_json`/`iroh`，daemon 无 `iroh`）；gate#5 生产未登记 `thread::sleep` = 0、`turn_engine` **941** 行（单文件最大 374 < 450）、上帝文件零增长、新文件 < 600；gate#6a 无新增 `#[ignore]`/`#[allow(dead_code)]`、`RUSTFLAGS="-D warnings" check --locked -j2 --workspace --lib --bins` **0 告警**、`--all-targets` 0 error；gate#6b 12 crate 套件全绿（agent-runtime **120**、gate 126+45+2、tool-core 61+12、session 32、core-vocab 25、ringing-v3 19、workspace 118、runtime 51+29 等）+ `shell_lock_tests` 1/1 + `cross_root_isolation` 1/1；gate#7 版本位 `4.13.0` + 主仓干净。
+- **唯一红项（负载抖动豁免）**：`qaqh-daemon --bin qaqh-daemon` **71/72**，唯一失败 `v3_server::invariants::guard_02_backpressure_isolation_with_quantified_latency_iroh`——PTY 回显 P99 红线 16.6ms，6 次连红（5 组捕获数值 **17.976 / 19.704 / 17.893 / 19.786 / 19.893ms**，另 1 次隔离复跑数值未捕获），p50 7.4–8.3ms；同测试 `local_ipc`（P99 10.644ms）与 `yamux`（P99 5.292ms）变体全绿。
+- **零触碰机器证据**：`git diff main..HEAD -- crates/qaqh-daemon/src/v3_server crates/qaqh-pty crates/qaqh-v3-transport crates/qaqh-runtime/src/shell` 仅 3 处非功能改动（`mod bus` 可见性、`compact` 加 `#[cfg(test)]`、`shell/mod.rs` ALLOW-POLL 注释），传输/PTY 数据路径零功能 diff。
+- **负载源**：宿主常驻用户实时桌面（`msedge` 多进程 ~190% CPU、`qaqh-gpui` 47%、`kwin_wayland` 19%，load ~5.5/8 核），无法获得空载窗口；与 `V4_11_ACCEPTANCE_LOG` §M-08（重载 20.97ms 红 → 空载 13.01ms 绿）及本蓝图 §九 `P6-1`/`P6-2`/`P6-3` 登记的「同一宿主机常驻负载抖动」完全同型。
+- **所有者裁决（2026-11-30）**：按 M-08/P6-1 先例如实登记留痕后 `--no-ff` 合入 `main`；空载复跑该守卫列为后续抽验项（不弱化 16.6ms 红线本身）。
+- **诚实留痕（一次性未复现抖动）**：修正③后首轮 agent-runtime 复跑曾出现 1 次 119/1（失败名未及捕获），随后 **8 轮连续 120 全绿**未复现；同窗口宿主重载，按负载抖动留痕，不改动任何断言。
