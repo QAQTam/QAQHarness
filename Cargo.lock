@@ -5251,7 +5251,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-client"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5267,7 +5267,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-core-vocab"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "hex",
  "serde",
@@ -5370,7 +5370,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-hooks"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "chrono",
  "hex",
@@ -5386,7 +5386,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-profile"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "log",
  "qaqh-types",
@@ -5399,7 +5399,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-ringing-v3"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "bytes",
  "postcard",
@@ -5411,7 +5411,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-types"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -5428,7 +5428,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-v3-transport"
-version = "4.12.0"
+version = "4.13.0"
 dependencies = [
  "log",
  "qaqh-ringing-v3",
