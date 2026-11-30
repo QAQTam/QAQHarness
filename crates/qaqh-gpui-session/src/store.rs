@@ -41,13 +41,17 @@ pub enum StreamState {
     Closed { reason: String },
 }
 
-/// ask 卡草稿:题号列表 + 步进页码 + 折叠态 + 卡片焦点 + 每题已选项/自定义输入框。
+/// ask 卡草稿:题号列表 + 多选标记 + 步进页码 + 折叠态 + 卡片焦点 + 每题已选项/自定义输入框。
 pub struct AskDraft {
-    /// 与请求对齐的题号列表;仅在题号列表变化时重建草稿。
+    /// 与请求对齐的题号列表;仅在题号/模式变化时重建草稿。
     pub question_ids: Vec<String>,
-    /// 每题点选的选项文本(与 customs 互斥生效)。
-    pub answers: Vec<Option<String>>,
-    /// 每题自定义输入框(非空时优先于 answers)。
+    /// 与题号对齐的多选标记。
+    pub multiples: Vec<bool>,
+    /// 每题点选的选项文本列表(单选模式下与 customs 互斥,多选模式下可并存)。
+    pub answers: Vec<Vec<String>>,
+    /// 多选键盘焦点游标(0-based)。
+    pub option_cursors: Vec<Option<usize>>,
+    /// 每题自定义输入框(单选模式下非空时优先于 answers;多选模式下合并提交)。
     pub customs: Vec<Entity<InputState>>,
     /// 当前激活题索引(0-based)。
     pub active_index: usize,
@@ -879,6 +883,7 @@ provider_retry: None,
     fn new_ask_draft(
         interaction_id: &InteractionId,
         question_ids: &[String],
+        multiples: &[bool],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AskDraft {
@@ -898,9 +903,14 @@ provider_retry: None,
                                 .ask_drafts
                                 .iter_mut()
                                 .find(|(id, _)| id == &iid_sub)
-                                && let Some(slot) = draft.answers.get_mut(q_idx)
                             {
-                                *slot = None;
+                                let is_multiple =
+                                    draft.multiples.get(q_idx).copied().unwrap_or(false);
+                                if !is_multiple
+                                    && let Some(slot) = draft.answers.get_mut(q_idx)
+                                {
+                                    slot.clear();
+                                }
                             }
                             store.ask_hint = None;
                         }
@@ -918,7 +928,9 @@ provider_retry: None,
         }
         AskDraft {
             question_ids: question_ids.to_vec(),
-            answers: vec![None; question_ids.len()],
+            multiples: multiples.to_vec(),
+            answers: vec![Vec::new(); question_ids.len()],
+            option_cursors: vec![None; question_ids.len()],
             customs,
             active_index: 0,
             collapsed: false,
@@ -927,11 +939,12 @@ provider_retry: None,
         }
     }
 
-    /// 取(或建)ask 卡草稿;仅当题号列表变化时重建,防跨题点击清空已答内容。
+    /// 取(或建)ask 卡草稿;仅当题号或单/多选结构变化时重建,防跨题点击清空已答内容。
     pub fn ask_draft(
         &mut self,
         interaction_id: &InteractionId,
         question_ids: &[String],
+        multiples: &[bool],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> &mut AskDraft {
@@ -941,14 +954,17 @@ provider_retry: None,
             .position(|(id, _)| id == interaction_id);
         let index = match position {
             Some(index) => {
-                if self.ask_drafts[index].1.question_ids != question_ids {
+                if self.ask_drafts[index].1.question_ids != question_ids
+                    || self.ask_drafts[index].1.multiples != multiples
+                {
                     self.ask_drafts[index].1 =
-                        Self::new_ask_draft(interaction_id, question_ids, window, cx);
+                        Self::new_ask_draft(interaction_id, question_ids, multiples, window, cx);
                 }
                 index
             }
             None => {
-                let draft = Self::new_ask_draft(interaction_id, question_ids, window, cx);
+                let draft =
+                    Self::new_ask_draft(interaction_id, question_ids, multiples, window, cx);
                 self.ask_drafts.push((interaction_id.clone(), draft));
                 self.ask_drafts.len() - 1
             }
@@ -961,6 +977,8 @@ provider_retry: None,
         interaction_id: &InteractionId,
         index: usize,
         option: String,
+        multiple: bool,
+        option_index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -972,9 +990,25 @@ provider_retry: None,
             return;
         };
         if let Some(slot) = draft.answers.get_mut(index) {
-            *slot = Some(option);
+            if multiple {
+                if let Some(pos) = slot.iter().position(|item| item == &option) {
+                    slot.remove(pos);
+                } else {
+                    slot.push(option);
+                }
+            } else {
+                slot.clear();
+                slot.push(option);
+            }
         }
-        let field = draft.customs.get(index).cloned();
+        if let Some(cursor_slot) = draft.option_cursors.get_mut(index)
+            && option_index.is_some()
+        {
+            *cursor_slot = option_index;
+        }
+        let field = (!multiple)
+            .then(|| draft.customs.get(index).cloned())
+            .flatten();
         let focus = draft.focus_handle.clone();
         self.ask_hint = None;
         if let Some(field) = field {
@@ -982,6 +1016,24 @@ provider_retry: None,
         }
         focus.focus(window, cx);
         cx.notify();
+    }
+
+    pub fn ask_set_cursor(
+        &mut self,
+        interaction_id: &InteractionId,
+        index: usize,
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, draft)) = self
+            .ask_drafts
+            .iter_mut()
+            .find(|(id, _)| id == interaction_id)
+            && let Some(slot) = draft.option_cursors.get_mut(index)
+        {
+            *slot = Some(cursor);
+            cx.notify();
+        }
     }
 
     pub fn ask_focus_custom(
@@ -998,8 +1050,9 @@ provider_retry: None,
         else {
             return;
         };
-        if let Some(slot) = draft.answers.get_mut(index) {
-            *slot = None;
+        let is_multiple = draft.multiples.get(index).copied().unwrap_or(false);
+        if !is_multiple && let Some(slot) = draft.answers.get_mut(index) {
+            slot.clear();
         }
         let field = draft.customs.get(index).cloned();
         self.ask_hint = None;
@@ -1056,7 +1109,11 @@ provider_retry: None,
             .customs
             .get(index)
             .is_some_and(|field| !field.read(cx).value().trim().is_empty());
-        has_custom || draft.answers.get(index).is_some_and(Option::is_some)
+        has_custom
+            || draft
+                .answers
+                .get(index)
+                .is_some_and(|selected| !selected.is_empty())
     }
 
     pub fn ask_advance_or_submit(
@@ -1128,14 +1185,25 @@ provider_retry: None,
                 .get(position)
                 .map(|field| field.read(cx).value().trim().to_string())
                 .unwrap_or_default();
-            let answer = if !custom.is_empty() {
-                custom
+            let is_multiple = draft.multiples.get(position).copied().unwrap_or(false);
+            let mut selected = draft.answers.get(position).cloned().unwrap_or_default();
+            let item_answers = if is_multiple {
+                if !custom.is_empty() && !selected.iter().any(|item| item == &custom) {
+                    selected.push(custom);
+                }
+                if selected.is_empty() {
+                    return None;
+                }
+                selected
+            } else if !custom.is_empty() {
+                vec![custom]
             } else {
-                draft.answers.get(position).cloned().flatten()?
+                let first = selected.into_iter().next()?;
+                vec![first]
             };
             answers.push(AskAnswer {
                 question_id: id.clone(),
-                answer,
+                answers: item_answers,
             });
         }
         self.respond_interaction(

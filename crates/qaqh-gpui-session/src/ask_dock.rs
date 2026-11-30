@@ -24,12 +24,16 @@ use qaqh_ringing_v3::{AskQuestionView, InteractionView};
 
 use crate::store::SessionStore;
 
-fn keycap(label: impl Into<SharedString>, selected: bool, t: &Palette) -> Div {
-    div()
+fn keycap(
+    label: impl Into<SharedString>,
+    selected: bool,
+    multiple: bool,
+    t: &Palette,
+) -> Div {
+    let base = div()
         .w(px(20.))
         .h(px(20.))
         .flex_shrink_0()
-        .rounded(px(RADIUS_CHIP))
         .flex()
         .items_center()
         .justify_center()
@@ -37,7 +41,14 @@ fn keycap(label: impl Into<SharedString>, selected: bool, t: &Palette) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .bg(if selected { t.accent } else { t.surface_subtle })
         .text_color(if selected { t.on_accent } else { t.dim })
-        .child(label.into())
+        .child(label.into());
+    if multiple {
+        base.rounded(px(RADIUS_CHIP))
+            .border_1()
+            .border_color(if selected { t.accent } else { t.border })
+    } else {
+        base.rounded_full()
+    }
 }
 
 fn header_icon_btn(
@@ -112,6 +123,7 @@ fn primary_pill(
 fn action_footer(
     iid: &InteractionId,
     allow_custom: bool,
+    multiple: bool,
     custom_field: &Entity<InputState>,
     option_count: usize,
     custom_active: bool,
@@ -161,6 +173,7 @@ fn action_footer(
             custom_row = custom_row.child(keycap(
                 format!("{}", option_count + 1),
                 custom_active,
+                multiple,
                 t,
             ));
         }
@@ -252,9 +265,10 @@ fn render_structured(
     t: &Palette,
 ) -> AnyElement {
     let ids: Vec<String> = questions.iter().map(|q| q.id.clone()).collect();
+    let multiples: Vec<bool> = questions.iter().map(|q| q.multiple).collect();
     let total = questions.len();
-    let (active_index, collapsed, focus_handle, custom_field, chosen) = {
-        let draft = store.ask_draft(iid, &ids, window, cx);
+    let (active_index, collapsed, focus_handle, custom_field, chosen, cursor) = {
+        let draft = store.ask_draft(iid, &ids, &multiples, window, cx);
         let idx = draft.active_index.min(total - 1);
         draft.active_index = idx;
         (
@@ -263,6 +277,7 @@ fn render_structured(
             draft.focus_handle.clone(),
             draft.customs[idx].clone(),
             draft.answers[idx].clone(),
+            draft.option_cursors[idx],
         )
     };
 
@@ -271,7 +286,7 @@ fn render_structured(
     let custom_non_empty = !custom_value.is_empty();
     let custom_focused = custom_field.read(cx).focus_handle(cx).is_focused(window);
     let custom_active = custom_non_empty || custom_focused;
-    let current_answered = custom_non_empty || chosen.is_some();
+    let current_answered = custom_non_empty || !chosen.is_empty();
     let answered_count = (0..total)
         .filter(|&idx| store.ask_question_answered(iid, idx, cx))
         .count();
@@ -441,10 +456,12 @@ fn render_structured(
             .gap_1();
 
         for (opt_idx, option) in question.options.iter().enumerate() {
-            let is_selected =
-                chosen.as_deref() == Some(option.as_str()) && !custom_non_empty;
+            let is_selected = chosen.iter().any(|item| item == option)
+                && (question.multiple || !custom_non_empty);
+            let is_cursor = question.multiple && cursor == Some(opt_idx);
             let opt_click = option.clone();
             let iid_opt = iid.clone();
+            let is_multiple = question.multiple;
             let mut row = div()
                 .id(SharedString::from(format!(
                     "ask-opt-{iid}-{active_index}-{opt_idx}"
@@ -455,11 +472,15 @@ fn render_structured(
                 .border_1()
                 .border_color(if is_selected {
                     soft(t.accent, 0.35)
+                } else if is_cursor {
+                    t.border
                 } else {
                     gpui_kit::transparent_black()
                 })
                 .bg(if is_selected {
                     t.accent_soft
+                } else if is_cursor {
+                    t.hover
                 } else {
                     gpui_kit::transparent_black()
                 })
@@ -473,6 +494,8 @@ fn render_structured(
                         &iid_opt,
                         active_index,
                         opt_click.clone(),
+                        is_multiple,
+                        Some(opt_idx),
                         window,
                         cx,
                     );
@@ -480,6 +503,7 @@ fn render_structured(
                 .child(div().mt(px(1.)).child(keycap(
                     format!("{}", opt_idx + 1),
                     is_selected,
+                    is_multiple,
                     t,
                 )))
                 .child(
@@ -530,6 +554,7 @@ fn render_structured(
     body_col = body_col.child(action_footer(
         iid,
         question.allow_free_text,
+        question.multiple,
         &custom_field,
         question.options.len(),
         custom_active,
@@ -552,6 +577,7 @@ fn render_structured(
     let iid_keys = iid.clone();
     let options_for_keys = question.options.clone();
     let allow_custom_keys = question.allow_free_text;
+    let question_multiple = question.multiple;
     let card_focus = focus_handle.clone();
 
     let shell = card_shell(SharedString::from(format!("ask-dock-{iid}")), t)
@@ -578,6 +604,8 @@ fn render_structured(
                             &iid_keys,
                             active_index,
                             opt.clone(),
+                            question_multiple,
+                            Some(digit),
                             window,
                             cx,
                         );
@@ -587,27 +615,54 @@ fn render_structured(
                         cx.stop_propagation();
                     }
                 }
-                "up" | "down" if !options_for_keys.is_empty() => {
-                    let len = options_for_keys.len();
-                    let current = chosen
-                        .as_deref()
-                        .and_then(|val| options_for_keys.iter().position(|opt| opt == val));
-                    let next = match (current, key) {
-                        (None, "down") => 0,
-                        (None, _) => len - 1,
-                        (Some(pos), "down") => (pos + 1) % len,
-                        (Some(pos), _) => (pos + len - 1) % len,
-                    };
-                    if let Some(opt) = options_for_keys.get(next) {
+                "space" if question_multiple && !options_for_keys.is_empty() => {
+                    let idx = cursor.unwrap_or(0);
+                    if let Some(opt) = options_for_keys.get(idx) {
                         store.ask_select_option(
                             &iid_keys,
                             active_index,
                             opt.clone(),
+                            true,
+                            Some(idx),
                             window,
                             cx,
                         );
                         cx.stop_propagation();
                     }
+                }
+                "up" | "down" if !options_for_keys.is_empty() => {
+                    let len = options_for_keys.len();
+                    if question_multiple {
+                        let next = match (cursor, key) {
+                            (None, "down") => 0,
+                            (None, _) => len - 1,
+                            (Some(pos), "down") => (pos + 1) % len,
+                            (Some(pos), _) => (pos + len - 1) % len,
+                        };
+                        store.ask_set_cursor(&iid_keys, active_index, next, cx);
+                    } else {
+                        let current = chosen
+                            .first()
+                            .and_then(|val| options_for_keys.iter().position(|opt| opt == val));
+                        let next = match (current, key) {
+                            (None, "down") => 0,
+                            (None, _) => len - 1,
+                            (Some(pos), "down") => (pos + 1) % len,
+                            (Some(pos), _) => (pos + len - 1) % len,
+                        };
+                        if let Some(opt) = options_for_keys.get(next) {
+                            store.ask_select_option(
+                                &iid_keys,
+                                active_index,
+                                opt.clone(),
+                                false,
+                                Some(next),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.stop_propagation();
                 }
                 "left" if total > 1 && active_index > 0 => {
                     store.ask_set_step(&iid_keys, active_index - 1, cx);
@@ -645,8 +700,9 @@ fn render_fallback(
     t: &Palette,
 ) -> AnyElement {
     let ids = vec!["q1".to_string()];
+    let multiples = vec![false];
     let (collapsed, custom_field) = {
-        let draft = store.ask_draft(iid, &ids, window, cx);
+        let draft = store.ask_draft(iid, &ids, &multiples, window, cx);
         (draft.collapsed, draft.customs[0].clone())
     };
     let custom_value = custom_field.read(cx).value().trim().to_string();
@@ -754,6 +810,7 @@ fn render_fallback(
     body_col = body_col.child(action_footer(
         iid,
         true,
+        false,
         &custom_field,
         0,
         custom_non_empty || custom_focused,

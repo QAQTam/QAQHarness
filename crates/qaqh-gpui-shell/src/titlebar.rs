@@ -49,6 +49,7 @@ pub(crate) fn render(
         .items_center()
         .gap_2()
         .min_w_0()
+        .overflow_hidden()
         .child(sidebar_btn);
 
     if daemon.settings_open {
@@ -100,6 +101,7 @@ pub(crate) fn render(
                 div()
                     .id("tb-handoff-seal")
                     .h(px(24.))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_1p5()
@@ -299,6 +301,7 @@ pub(crate) fn render(
 
     TitleBar::new()
         .h(px(42.))
+        .overflow_hidden()
         .bg(gpui_kit::transparent_black())
         .border_b_0()
         .child(left)
