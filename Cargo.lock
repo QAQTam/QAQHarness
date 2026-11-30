@@ -5266,9 +5266,12 @@ name = "qaqh-config"
 version = "4.13.0"
 dependencies = [
  "chrono",
- "qaqh-types",
+ "dunce",
+ "hex",
+ "libc",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.0+spec-1.1.0",
@@ -5388,21 +5391,6 @@ dependencies = [
  "tokio-util",
  "windows-sys 0.61.2",
  "yamux",
-]
-
-[[package]]
-name = "qaqh-types"
-version = "4.13.0"
-dependencies = [
- "chrono",
- "dunce",
- "hex",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
