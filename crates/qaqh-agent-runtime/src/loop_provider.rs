@@ -263,10 +263,32 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                         } else {
                             let mut assistant =
                                 outcome.message.clone().unwrap_or_else(crate::session_persist::empty_assistant);
-                            for item in &outcome.opaque_items {
-                                assistant.content.push(qaqh_types::ContentBlock::ResponseOutputItem {
-                                    item: item.clone(),
+                            if !outcome.opaque_items.is_empty() {
+                                let has_answer = assistant.content.iter().any(|block| {
+                                    matches!(block, qaqh_types::ContentBlock::Text { text } if !text.is_empty())
                                 });
+                                let has_reasoning = assistant.content.iter().any(|block| {
+                                    matches!(block, qaqh_types::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty())
+                                });
+                                let insert_at = if has_answer {
+                                    assistant
+                                        .content
+                                        .iter()
+                                        .position(|block| matches!(block, qaqh_types::ContentBlock::Text { text } if !text.is_empty()))
+                                        .unwrap_or(assistant.content.len())
+                                } else if has_reasoning {
+                                    assistant
+                                        .content
+                                        .iter()
+                                        .position(|block| matches!(block, qaqh_types::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()))
+                                        .unwrap_or(0)
+                                } else {
+                                    0
+                                };
+                                let opaque_blocks = outcome.opaque_items.iter().cloned().map(|item| {
+                                    qaqh_types::ContentBlock::ResponseOutputItem { item }
+                                });
+                                assistant.content.splice(insert_at..insert_at, opaque_blocks);
                             }
                             {
                                 let mut runtime = loop_.runtime

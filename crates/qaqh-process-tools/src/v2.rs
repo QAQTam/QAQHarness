@@ -24,6 +24,11 @@ const EXEC: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
+const EXEC_MODEL_BUDGET: OutputBudget = OutputBudget {
+    model_chars: Some(6_000),
+    exec_max_output_chars: None,
+};
+
 #[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
@@ -43,7 +48,7 @@ fn spec_of(
         category,
         risk,
         capabilities,
-        output_budget: OutputBudget::default(),
+        output_budget: EXEC_MODEL_BUDGET,
         default_timeout,
     }
 }
@@ -53,11 +58,24 @@ fn to_failure(error: ToolExecutionError) -> ToolFailure {
 }
 
 fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
+    let text = if output.output_truncated
+        && output.omitted_bytes > 0
+        && !output.output.starts_with("[exec 模型面")
+    {
+        if output.output.is_empty() {
+            format!("[truncated: {} bytes omitted]", output.omitted_bytes)
+        } else {
+            format!(
+                "[truncated: {} bytes omitted earlier]\n{}",
+                output.omitted_bytes, output.output
+            )
+        }
+    } else {
+        output.output.clone()
+    };
     ToolArtifact::ExecOutput {
         exit_code: output.exit_code,
-        output: ContentRef2::Inline {
-            text: output.output.clone(),
-        },
+        output: ContentRef2::Inline { text },
         exec_session_id: output.exec_session_id.clone(),
         yielded: output.outcome == "yielded",
     }
@@ -198,6 +216,7 @@ mod tests {
             assert_eq!(tool.spec().domain, ToolDomain::Process);
 
             assert_eq!(tool.spec().capabilities, EXEC, "{name} capability drift");
+            assert_eq!(tool.spec().output_budget, EXEC_MODEL_BUDGET, "{name} output budget drift");
         }
 
         assert_eq!(

@@ -8,9 +8,9 @@ use qaqh_process_tools::exec_session::ExecSessionResult;
 use qaqh_types::ToolCallOutcome;
 use qaqh_session::owner::ToolLifecycle;
 
-pub const MODEL_FACE_BUDGET_BYTES: u64 = 256 * 1024;
+pub const MODEL_FACE_BUDGET_BYTES: u64 = 64 * 1024;
 
-pub const NOTICE_TAIL_CHARS: usize = 2 * 1024;
+pub const NOTICE_TAIL_CHARS: usize = 1024;
 
 const NOTICE_MARKER: &str = "[exec 模型面泄洪 · ADR-0035]";
 
@@ -196,19 +196,10 @@ fn spill_notice(notice: SpillNotice<'_>) -> String {
     text.push_str(NOTICE_MARKER);
     text.push('\n');
     text.push_str(&format!(
-        "本 exec 会话（{exec_session_id}）的模型面输出累计已达 {produced_bytes} 字节，越过硬编码预算 \
-         {MODEL_FACE_BUDGET_BYTES} 字节。继续把增量直灌模型上下文只会把上下文淹掉，因此从本帧起\
-         **停止直灌，且本会话余下输出永不恢复直灌**（ADR-0035 决策 2）。\n"
+        "{exec_session_id} 累计 {produced_bytes} B > {MODEL_FACE_BUDGET_BYTES} B 预算（已直灌 {delivered_bytes} B，本帧扣下 {withheld_bytes} B）。\
+         从本帧起停止并永不恢复直灌；进程未停，客户端界面不受影响，`write_stdin` 仅回轻量水位。\n"
     ));
-    text.push_str(&format!(
-        "本帧被扣下 {withheld_bytes} 字节；开闸前已直灌 {delivered_bytes} 字节。信息没有丢——全文在权威日志里。\n"
-    ));
-    text.push_str("权威日志（append-only 全文，按 offset 分段读 / 按需 grep，tail 优先）：\n");
     push_log_locator(&mut text, log_path);
-    text.push_str(
-        "后续行为：`write_stdin` 轮询仍然可用，只返回轻量水位与上面的日志引用，不再重放全量输出；\
-         客户端界面不受影响（泄洪只削模型上下文，不削 SSE 事件流）。进程没有被杀，让它继续跑完。\n",
-    );
     let push_preview_block = |buf: &mut String, content: &str| {
         buf.push_str("----- 8< -----\n");
         buf.push_str(content);
@@ -220,38 +211,28 @@ fn spill_notice(notice: SpillNotice<'_>) -> String {
     if let Some(tail) = tail {
         match tail {
             Ok(Some(preview)) if !preview.is_empty() => {
-                text.push_str(&format!(
-                    "尾部预览（最后 ≤{NOTICE_TAIL_CHARS} 字符，来自上面的权威日志）：\n"
-                ));
+                text.push_str(&format!("尾部预览（≤{NOTICE_TAIL_CHARS} chars）：\n"));
                 push_preview_block(&mut text, preview);
             }
             Ok(_) => {
-                text.push_str("尾部预览：权威日志此刻尚未写入任何字节。\n");
+                text.push_str("尾部预览：权威日志尚未写入任何字节。\n");
                 if !frame_tail.is_empty() {
-                    text.push_str(&format!(
-                        "当前帧尾部兜底预览（异步日志泵尚未刷盘，最后 ≤{NOTICE_TAIL_CHARS} 字符）：\n"
-                    ));
+                    text.push_str(&format!("当前帧尾部兜底（≤{NOTICE_TAIL_CHARS} chars）：\n"));
                     push_preview_block(&mut text, frame_tail);
                 }
             }
             Err(error) => {
-                text.push_str(&format!(
-                    "尾部预览：读取权威日志失败（{error}）——按上面路径自行读取时请留意同一故障。\n"
-                ));
+                text.push_str(&format!("尾部预览读取失败（{error}）。\n"));
                 if !frame_tail.is_empty() {
-                    text.push_str(&format!(
-                        "当前帧尾部兜底预览（最后 ≤{NOTICE_TAIL_CHARS} 字符）：\n"
-                    ));
+                    text.push_str(&format!("当前帧尾部兜底（≤{NOTICE_TAIL_CHARS} chars）：\n"));
                     push_preview_block(&mut text, frame_tail);
                 }
             }
         }
     } else {
-        text.push_str("尾部预览：权威日志路径不可用（数据目录无法从业务库路径派生），只能靠 `write_stdin` 水位判断进度。\n");
+        text.push_str("尾部预览：权威日志路径不可用，请用 `write_stdin` 看水位。\n");
         if !frame_tail.is_empty() {
-            text.push_str(&format!(
-                "当前帧尾部兜底预览（最后 ≤{NOTICE_TAIL_CHARS} 字符）：\n"
-            ));
+            text.push_str(&format!("当前帧尾部兜底（≤{NOTICE_TAIL_CHARS} chars）：\n"));
             push_preview_block(&mut text, frame_tail);
         }
     }
@@ -284,13 +265,9 @@ fn suppressed_status(status: SuppressedStatus<'_>) -> String {
     text.push_str(SUPPRESS_MARKER);
     text.push('\n');
     text.push_str(&format!(
-        "本帧 {withheld_bytes} 字节未进模型上下文（累计产生 {produced_bytes} 字节，其中直灌 {delivered_bytes} 字节，\
-         其余全部扣下）。泄洪不恢复。\n"
+        "本帧扣下 {withheld_bytes} B（累计 {produced_bytes} B / 已直灌 {delivered_bytes} B，泄洪不恢复）。按需分段读日志。\n"
     ));
     push_log_locator(&mut text, log_path);
-    text.push_str(
-        "需要细节请按 offset 分段读该日志，或等进程结束后按需 grep。`write_stdin` 继续可用。\n",
-    );
     text
 }
 

@@ -459,3 +459,49 @@ fn json_face_vocab_enums_are_snake_case() {
         "Completed",
     );
 }
+
+#[test]
+fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
+    let fold = FoldPolicy::default();
+    let budget = OutputBudget {
+        model_chars: Some(200),
+        ..OutputBudget::default()
+    };
+    let head = "START_CMD\n";
+    let middle = "compiling crate ...\n".repeat(40);
+    let tail = "\nerror[E0308]: mismatched types\nSummary: FAILED\n";
+    let full = format!("{head}{middle}{tail}");
+
+    let artifact = ToolArtifact::ExecOutput {
+        exit_code: Some(101),
+        output: ContentRef2::Inline { text: full },
+        exec_session_id: Some("execs_01TEST".to_string()),
+        yielded: false,
+    };
+    let projected = project_model(&artifact, &budget, &fold);
+    assert!(projected.continuation.is_some());
+    assert!(projected.text.contains("START_CMD"), "{}", projected.text);
+    assert!(projected.text.contains("error[E0308]"), "{}", projected.text);
+    assert!(projected.text.contains("Summary: FAILED"), "{}", projected.text);
+    assert!(projected.text.contains("chars omitted"), "{}", projected.text);
+    let body = projected.text.split_once('\n').map(|(_, b)| b).unwrap_or("");
+    assert!(body.chars().count() <= 200, "body chars {} > 200", body.chars().count());
+
+    let running_empty = ToolArtifact::ExecOutput {
+        exit_code: None,
+        output: ContentRef2::Inline { text: String::new() },
+        exec_session_id: Some("execs_01TEST".to_string()),
+        yielded: true,
+    };
+    let running_out = project_model(&running_empty, &budget, &fold);
+    assert_eq!(running_out.text, "[exec] running session=execs_01TEST\n(no new output)");
+
+    let done_empty = ToolArtifact::ExecOutput {
+        exit_code: Some(0),
+        output: ContentRef2::Inline { text: String::new() },
+        exec_session_id: None,
+        yielded: false,
+    };
+    let done_out = project_model(&done_empty, &budget, &fold);
+    assert_eq!(done_out.text, "[exec] exit=0\n(no output)");
+}
