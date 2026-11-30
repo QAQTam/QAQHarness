@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_ringing_v3::{ControlRequest, ResyncReason, SessionEvent, SessionRequest};
+use qaqh_protocol::{ControlRequest, ResyncReason, SessionEvent, SessionRequest};
 
 use crate::v3_server::bus::SubscribeOutcome;
 use crate::v3_server::harness::{self, BackendFactory};

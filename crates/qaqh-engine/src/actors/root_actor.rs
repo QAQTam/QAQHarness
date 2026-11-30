@@ -11,7 +11,7 @@ const ROOT_MSG_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub struct RootHandle {
-    pub(crate) root_id: qaqh_core_vocab::SessionId,
+    pub(crate) root_id: qaqh_protocol::SessionId,
     pub(crate) tx: tokio::sync::mpsc::Sender<RootMsg>,
 
     pub(crate) activity: Arc<RwLock<RootActivitySnapshot>>,
@@ -21,7 +21,7 @@ pub struct RootHandle {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionActivityCell {
-    pub(crate) state: qaqh_core_vocab::ActivityState,
+    pub(crate) state: qaqh_protocol::ActivityState,
     pub(crate) turn_id: Option<String>,
     pub(crate) seq: u64,
     pub(crate) updated_at_ms: u64,
@@ -29,15 +29,15 @@ pub(crate) struct SessionActivityCell {
 
 pub(crate) type ActivityCells = Arc<RwLock<HashMap<String, SessionActivityCell>>>;
 
-fn map_activity_state(state: qaqh_core_vocab::ActivityState) -> qaqh_core_vocab::ActivityState {
+fn map_activity_state(state: qaqh_protocol::ActivityState) -> qaqh_protocol::ActivityState {
     match state {
-        qaqh_core_vocab::ActivityState::Idle => qaqh_core_vocab::ActivityState::Idle,
-        qaqh_core_vocab::ActivityState::Running => qaqh_core_vocab::ActivityState::Running,
-        qaqh_core_vocab::ActivityState::WaitingUser => {
-            qaqh_core_vocab::ActivityState::WaitingUser
+        qaqh_protocol::ActivityState::Idle => qaqh_protocol::ActivityState::Idle,
+        qaqh_protocol::ActivityState::Running => qaqh_protocol::ActivityState::Running,
+        qaqh_protocol::ActivityState::WaitingUser => {
+            qaqh_protocol::ActivityState::WaitingUser
         }
-        qaqh_core_vocab::ActivityState::Cancelling => {
-            qaqh_core_vocab::ActivityState::Cancelling
+        qaqh_protocol::ActivityState::Cancelling => {
+            qaqh_protocol::ActivityState::Cancelling
         }
     }
 }
@@ -78,7 +78,7 @@ pub struct RootActivitySnapshot {
 
 impl RootHandle {
     pub(crate) fn new(
-        root_id: qaqh_core_vocab::SessionId,
+        root_id: qaqh_protocol::SessionId,
         registry: Arc<TreeRegistryLock>,
     ) -> (Self, tokio::sync::mpsc::Receiver<RootMsg>) {
         let (tx, rx) = tokio::sync::mpsc::channel(ROOT_MSG_CAPACITY);
@@ -101,12 +101,12 @@ impl RootHandle {
     pub(crate) fn note_activity(
         &self,
         session_id: &str,
-        state: qaqh_core_vocab::ActivityState,
-        turn_id: Option<&qaqh_core_vocab::TurnId>,
+        state: qaqh_protocol::ActivityState,
+        turn_id: Option<&qaqh_protocol::TurnId>,
     ) {
         let mut cells = self.cells.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         let cell = cells.entry(session_id.to_string()).or_insert(SessionActivityCell {
-            state: qaqh_core_vocab::ActivityState::Idle,
+            state: qaqh_protocol::ActivityState::Idle,
             turn_id: None,
             seq: 0,
             updated_at_ms: 0,

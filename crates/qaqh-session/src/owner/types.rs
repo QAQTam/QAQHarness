@@ -3,8 +3,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use qaqh_core_vocab::ExecSessionState;
-use qaqh_ringing_v3::{CodeDeltaView, ToolArtifactView, ToolEffectView, ToolFailureView, ToolMetricsView};
+use qaqh_protocol::ExecSessionState;
+use qaqh_protocol::{CodeDeltaView, ToolArtifactView, ToolEffectView, ToolFailureView, ToolMetricsView};
 
 use super::pump::OwnerPump;
 use crate::db::DbError;

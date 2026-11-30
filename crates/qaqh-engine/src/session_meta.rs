@@ -28,7 +28,7 @@ pub(crate) enum TitleSource {
 }
 
 pub(crate) fn model_selection_to_types(
-    selection: qaqh_core_vocab::ModelSelection,
+    selection: qaqh_protocol::ModelSelection,
 ) -> qaqh_types::ModelSelection {
     qaqh_types::ModelSelection {
         provider_id: selection.provider_id,
@@ -52,27 +52,27 @@ pub(crate) fn model_selection_to_types(
 
 pub(crate) fn setting_value_to_override(
     value: qaqh_types::SettingValue<qaqh_types::ModelSelection>,
-) -> qaqh_core_vocab::SettingOverride<qaqh_core_vocab::ModelSelection> {
+) -> qaqh_protocol::SettingOverride<qaqh_protocol::ModelSelection> {
     match value {
         qaqh_types::SettingValue::Use { value } => {
-            qaqh_core_vocab::SettingOverride::Use(model_selection_to_vocab(value))
+            qaqh_protocol::SettingOverride::Use(model_selection_to_vocab(value))
         }
-        qaqh_types::SettingValue::Inherit => qaqh_core_vocab::SettingOverride::Inherit,
+        qaqh_types::SettingValue::Inherit => qaqh_protocol::SettingOverride::Inherit,
     }
 }
 
 pub(crate) fn model_selection_to_vocab(
     selection: qaqh_types::ModelSelection,
-) -> qaqh_core_vocab::ModelSelection {
-    qaqh_core_vocab::ModelSelection {
+) -> qaqh_protocol::ModelSelection {
+    qaqh_protocol::ModelSelection {
         provider_id: selection.provider_id,
         model_id: selection.model_id,
-        options: qaqh_core_vocab::ModelSelectionOptions {
+        options: qaqh_protocol::ModelSelectionOptions {
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort,
             native_web_search: selection.options.native_web_search,
             provider_routing: selection.options.provider_routing.map(|r| {
-                qaqh_core_vocab::OpenRouterProviderRouting {
+                qaqh_protocol::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,

@@ -2,9 +2,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use qaqh_core_vocab::SessionId;
+use qaqh_protocol::SessionId;
 use qaqh_gitx::{GitxError, WorktreeManager};
-use qaqh_ringing_v3::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
+use qaqh_protocol::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;

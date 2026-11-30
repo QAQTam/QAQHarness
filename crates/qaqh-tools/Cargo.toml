@@ -6,9 +6,9 @@ license.workspace = true
 description = "QAQ-Harness tool domain: permission engine + workspace facade + file/process tool groups + PTY session backend (P8-2 five-crate consolidation)"
 
 [dependencies]
-# 契约面（tool-core / types / core-vocab）与域内既有单源 crate。
+# 契约面（tool-core / types / protocol）与域内既有单源 crate。
 qaqh-auth = { path = "../qaqh-auth" }
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
+qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-sandbox = { path = "../qaqh-sandbox" }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }

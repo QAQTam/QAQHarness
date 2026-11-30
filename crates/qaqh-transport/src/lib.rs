@@ -2,7 +2,7 @@
 //!
 //! ## 这一层为什么独立成 crate
 //!
-//! `qaqh-ringing-v3` 只描述线缆形状，且**刻意不依赖 `tokio`**（P3-3 冻结的依赖面）。
+//! `qaqh-protocol` 只描述线缆形状，且**刻意不依赖 `tokio`**（P3-3 冻结的依赖面）。
 //! 但"把四条逻辑流搬到一条多路复用连接上"这件事天然要说 `AsyncRead`/`AsyncWrite`，
 //! 而**两端**（`qaqh-daemon` 的 `v3_server` 与 `qaqh-client` 的 `v3`）都要说同一套话。
 //!
@@ -10,9 +10,9 @@
 //! 或者放在两端都能看见的一层。这里选后者——本 crate 只做这件事：
 //!
 //! ```text
-//! qaqh-ringing-v3   (线缆形状，零 tokio)
+//! qaqh-protocol   (线缆形状，零 tokio)
 //!        ↑
-//! qaqh-v3-transport (MuxTransport trait + yamux 后端 + duplex 闭环)   ← 本 crate
+//! qaqh-transport  (MuxTransport trait + yamux 后端 + duplex 闭环)   ← 本 crate
 //!        ↑                          ↑
 //!   v3_server                 client/v3
 //! ```

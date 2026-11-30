@@ -9,8 +9,8 @@ use iroh::Endpoint;
 use iroh::endpoint::{
     Connection, ConnectionError, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
 };
-use qaqh_ringing_v3::RINGING_V3_ALPN;
-use qaqh_v3_transport::{MuxError, MuxTransport};
+use qaqh_protocol::RINGING_V3_ALPN;
+use qaqh_transport::{MuxError, MuxTransport};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub(crate) struct IrohBiStream {

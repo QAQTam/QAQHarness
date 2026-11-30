@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::marketplace::{installer, manifest, registry};
-use qaqh_ringing_v3::{MarketplaceItem, MarketplaceRequest, MarketplaceResponse, RpcError};
+use qaqh_protocol::{MarketplaceItem, MarketplaceRequest, MarketplaceResponse, RpcError};
 
 use super::bad_request;
 use super::internal;

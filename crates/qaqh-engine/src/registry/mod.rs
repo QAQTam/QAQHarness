@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) use crate::agent_catalog::AgentMetadata;
-use qaqh_core_vocab::AgentPath;
+use qaqh_protocol::AgentPath;
 use qaqh_subagent::{ListedAgent, ListedAgentResidency, ListedAgentStatus};
 
 use crate::agent_catalog::AgentCatalog;

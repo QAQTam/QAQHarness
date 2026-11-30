@@ -1,24 +1,60 @@
+//! 强类型 ID newtype 与内容寻址哈希（线缆词汇表的身份面）。
+//!
+//! 每个 ID 都是**独立类型**而不是裸 `String`：跨域误用（把 `TurnId` 传成
+//! `SessionId`）在编译期就失败。结构校验一律 **Fail-Closed**——空串、超长、
+//! 路径分隔符、`.`/`..`、控制字符全部拒绝，因为 ID 会直接进 SQL 参数与磁盘文件名。
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// 单个 ID 的字节上限（128 字节足够容纳 `SES-` + ULID 与复合派生 id）。
 pub const MAX_ID_LEN: usize = 128;
 
+/// ID 构造失败原因（结构校验的唯一错误面）。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IdError {
+    /// 空字符串。
     #[error("{kind} 不能为空")]
-    Empty { kind: &'static str },
+    Empty {
+        /// 触发校验的 ID 种类名。
+        kind: &'static str,
+    },
+    /// 超过 [`MAX_ID_LEN`]。
     #[error("{kind} 超过 id 长度上限（实际 {len} 字节）")]
-    TooLong { kind: &'static str, len: usize },
+    TooLong {
+        /// 触发校验的 ID 种类名。
+        kind: &'static str,
+        /// 实际字节数。
+        len: usize,
+    },
+    /// 含控制字符（含 NUL）。
     #[error("{kind} 含控制字符（U+{codepoint:04X}）")]
-    ControlChar { kind: &'static str, codepoint: u32 },
+    ControlChar {
+        /// 触发校验的 ID 种类名。
+        kind: &'static str,
+        /// 违规码位。
+        codepoint: u32,
+    },
+    /// 含路径分隔符。
     #[error("{kind} 不得含路径分隔符")]
-    PathSeparator { kind: &'static str },
+    PathSeparator {
+        /// 触发校验的 ID 种类名。
+        kind: &'static str,
+    },
+    /// 为路径穿越分量。
     #[error("{kind} 不得为 `.` 或 `..`")]
-    PathComponent { kind: &'static str },
+    PathComponent {
+        /// 触发校验的 ID 种类名。
+        kind: &'static str,
+    },
+    /// 内容哈希长度不合法。
     #[error("ContentHash 必须是小写 hex 的 64 个字符（实际 {len}）")]
-    ContentHashLength { len: usize },
+    ContentHashLength {
+        /// 实际字符数。
+        len: usize,
+    },
+    /// 内容哈希含非 hex 字符。
     #[error("ContentHash 含非 hex 字符")]
     ContentHashChar,
 }
@@ -68,13 +104,14 @@ macro_rules! string_id {
         }
 
         impl $name {
-
+            /// 构造并校验 ID（失败一律 [`IdError`]，不做截断或清洗）。
             pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
                 let raw = raw.into();
                 validate_id($kind, &raw)?;
                 Ok(Self(raw))
             }
 
+            /// 以字符串切片视图读取 ID。
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -95,60 +132,63 @@ macro_rules! string_id {
 }
 
 string_id!(
-
+    /// 会话 id（`SES-…`）。
     SessionId,
     "SessionId"
 );
 string_id!(
-
+    /// 回合 id。
     TurnId,
     "TurnId"
 );
 string_id!(
-
+    /// 时间线块 id。
     BlockId,
     "BlockId"
 );
 string_id!(
-
+    /// 工具调用 id。
     ToolCallId,
     "ToolCallId"
 );
 string_id!(
-
+    /// 用户输入 id。
     InputId,
     "InputId"
 );
 string_id!(
-
+    /// 交互（审批 / 提问）id。
     InteractionId,
     "InteractionId"
 );
 string_id!(
-
+    /// 后台执行会话 id。
     ExecSessionId,
     "ExecSessionId"
 );
 string_id!(
-
+    /// 工作区 id。
     WorkspaceId,
     "WorkspaceId"
 );
 
+/// SHA-256 内容寻址哈希（32 字节裸值，线缆上按字节序列传递）。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {
-
+    /// 由裸字节构造。
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    /// 读取裸字节视图。
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
+    /// 由 hex 文本构造（大小写均可，长度或字符非法一律 [`IdError`]）。
     pub fn from_hex(raw: &str) -> Result<Self, IdError> {
         let bytes = hex::decode(raw).map_err(|error| match error {
             hex::FromHexError::InvalidStringLength | hex::FromHexError::OddLength => {
@@ -162,6 +202,7 @@ impl ContentHash {
         Ok(Self(array))
     }
 
+    /// 转为小写 hex 文本（磁盘文件名与 blob 路径的唯一表示）。
     pub fn to_hex(&self) -> String {
         hex::encode(self.0)
     }
@@ -193,7 +234,7 @@ mod tests {
 
     #[test]
     fn ids_are_distinct_types_not_interchangeable_strings() {
-
+        // 同一段字节在两个 newtype 里各自合法，但类型系统禁止互换。
         let raw = "01H8ZZZZZZZZZZZZZZZZZZZZZZ";
         let turn = TurnId::new(raw).expect("valid");
         let session = SessionId::new(raw).expect("valid");

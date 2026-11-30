@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use qaqh_ringing_v3::ControlReply;
+use qaqh_protocol::ControlReply;
 use tokio::sync::watch;
 
 use super::identity::DeviceKey;

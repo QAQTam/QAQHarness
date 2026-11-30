@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use qaqh_core_vocab::ContentHash;
+use qaqh_protocol::ContentHash;
 use sha2::{Digest, Sha256};
 
 use super::lock;

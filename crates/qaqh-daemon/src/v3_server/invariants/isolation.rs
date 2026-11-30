@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use qaqh_client::v3::ShellOutputStream;
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     ControlRequest, ControlResponse, SessionEvent, SessionRequest, ShellRequest, SystemRequest,
 };
 use tokio::io::AsyncRead;

@@ -1,5 +1,5 @@
 
-use qaqh_ringing_v3::{SessionSettingsPatch, ToolsSettingPatch};
+use qaqh_protocol::{SessionSettingsPatch, ToolsSettingPatch};
 use qaqh_engine::{QaqhError, QaqhService};
 use qaqh_session::db::sessions as store;
 use qaqh_session::db::turns;
@@ -135,7 +135,7 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
         .patch_session_settings(
             session_id,
             SessionSettingsPatch {
-                model_selection: Some(qaqh_core_vocab::SettingOverride::Inherit),
+                model_selection: Some(qaqh_protocol::SettingOverride::Inherit),
                 tools: None,
                 team_mode: None,
             },

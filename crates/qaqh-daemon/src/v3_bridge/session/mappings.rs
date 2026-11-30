@@ -1,8 +1,8 @@
-use qaqh_core_vocab::{ActivityState, ModelSelection, ToolMode, WorkspaceId};
-use qaqh_ringing_v3::{RpcError, SessionSummary};
+use qaqh_protocol::{ActivityState, ModelSelection, ToolMode, WorkspaceId};
+use qaqh_protocol::{RpcError, SessionSummary};
 
 use super::super::internal;
-use qaqh_core_vocab::SessionId;
+use qaqh_protocol::SessionId;
 
 use super::commands::SessionRowExtra;
 
@@ -63,12 +63,12 @@ fn model_selection(value: qaqh_types::ModelSelection) -> ModelSelection {
     ModelSelection {
         provider_id: value.provider_id,
         model_id: value.model_id,
-        options: qaqh_core_vocab::ModelSelectionOptions {
+        options: qaqh_protocol::ModelSelectionOptions {
             max_output_tokens: value.options.max_output_tokens,
             reasoning_effort: value.options.reasoning_effort,
             native_web_search: value.options.native_web_search,
             provider_routing: value.options.provider_routing.map(|r| {
-                qaqh_core_vocab::OpenRouterProviderRouting {
+                qaqh_protocol::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,

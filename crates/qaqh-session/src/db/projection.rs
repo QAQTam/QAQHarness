@@ -1,11 +1,11 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ContentHash, ContentRef, ExecSessionId, ExecStopReason, InteractionId, SessionId, ToolCallId,
     TurnId, TurnTerminal,
 };
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     BlockView, CompactionSummary, ExecCancelReasonView, ExecInterruptReasonView, ExecOutcomeView,
     ExecSessionSnapshot, ExecSessionStateView, SubagentSummary, TeamAgentResidency,
     TeamAgentStatus, ToolCallView, ToolEffectView,
@@ -183,31 +183,31 @@ pub fn exec_session_view(
     })
 }
 
-pub fn map_exec_state(state: &qaqh_core_vocab::ExecSessionState) -> ExecSessionStateView {
+pub fn map_exec_state(state: &qaqh_protocol::ExecSessionState) -> ExecSessionStateView {
     use ExecSessionStateView as V;
     match state {
-        qaqh_core_vocab::ExecSessionState::Running => V::Running,
-        qaqh_core_vocab::ExecSessionState::Exited { exit_code } => V::Finished {
+        qaqh_protocol::ExecSessionState::Running => V::Running,
+        qaqh_protocol::ExecSessionState::Exited { exit_code } => V::Finished {
             outcome: ExecOutcomeView::Exited {
                 exit_code: *exit_code,
             },
         },
-        qaqh_core_vocab::ExecSessionState::Killed { reason } => V::Finished {
+        qaqh_protocol::ExecSessionState::Killed { reason } => V::Finished {
             outcome: ExecOutcomeView::Cancelled {
                 reason: map_stop_reason(*reason),
                 exit_code: None,
             },
         },
-        qaqh_core_vocab::ExecSessionState::TimedOut => V::Finished {
+        qaqh_protocol::ExecSessionState::TimedOut => V::Finished {
             outcome: ExecOutcomeView::TimedOut { exit_code: None },
         },
-        qaqh_core_vocab::ExecSessionState::Cancelled => V::Finished {
+        qaqh_protocol::ExecSessionState::Cancelled => V::Finished {
             outcome: ExecOutcomeView::Cancelled {
                 reason: ExecCancelReasonView::TurnCancel,
                 exit_code: None,
             },
         },
-        qaqh_core_vocab::ExecSessionState::Failed { reason } => V::Finished {
+        qaqh_protocol::ExecSessionState::Failed { reason } => V::Finished {
             outcome: ExecOutcomeView::Interrupted {
                 reason: if reason == "daemon_restart" {
                     ExecInterruptReasonView::DaemonRestart
@@ -287,7 +287,7 @@ pub fn tool_mode_column(
     _conn: &Connection,
     session_id: &str,
     row: &super::sessions::SessionRow,
-) -> Result<qaqh_core_vocab::ToolMode, DbError> {
-    qaqh_core_vocab::ToolMode::from_runtime_mode(row.tool_mode.as_deref())
+) -> Result<qaqh_protocol::ToolMode, DbError> {
+    qaqh_protocol::ToolMode::from_runtime_mode(row.tool_mode.as_deref())
         .map_err(|error| DbError::Corrupt(format!("session {session_id} tool mode: {error}")))
 }

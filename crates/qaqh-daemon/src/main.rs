@@ -10,7 +10,7 @@ mod zed_integration;
 
 use qaqh_client::discovery::data_dir;
 use qaqh_client::v3::{ClientError, V3Client};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     ControlRequest, ControlResponse, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
 };
 
@@ -326,7 +326,7 @@ fn todo_list(seed: Option<String>) -> i32 {
                         }
                     }
                 };
-                let session_id = qaqh_core_vocab::SessionId::new(session_id.as_str())
+                let session_id = qaqh_protocol::SessionId::new(session_id.as_str())
                     .map_err(|error| error.to_string())?;
                 let todos = match client
                     .call(ControlRequest::Session(SessionRequest::GetTodos { session_id }))
@@ -349,17 +349,17 @@ fn todo_list(seed: Option<String>) -> i32 {
     }
 }
 
-fn print_todos(snapshot: &qaqh_ringing_v3::TodoListSnapshot) {
+fn print_todos(snapshot: &qaqh_protocol::TodoListSnapshot) {
     if snapshot.items.is_empty() {
         println!("(no todos)");
         return;
     }
     for item in &snapshot.items {
         let marker = match item.status {
-            qaqh_core_vocab::TodoStatus::InProgress => "~",
-            qaqh_core_vocab::TodoStatus::Completed => "x",
-            qaqh_core_vocab::TodoStatus::Cancelled => "-",
-            qaqh_core_vocab::TodoStatus::Pending => " ",
+            qaqh_protocol::TodoStatus::InProgress => "~",
+            qaqh_protocol::TodoStatus::Completed => "x",
+            qaqh_protocol::TodoStatus::Cancelled => "-",
+            qaqh_protocol::TodoStatus::Pending => " ",
         };
         println!("- [{marker}] {} {}", item.id, item.title);
         if let Some(evidence) = &item.evidence {

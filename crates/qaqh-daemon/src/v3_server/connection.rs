@@ -2,13 +2,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::{
+use qaqh_protocol::SessionId;
+use qaqh_protocol::{
     BlobTransferRole, ClientHello, ControlCall, ControlReply, ControlRequest, ControlResponse,
     ErrorCode, HandshakeReject, PROTOCOL_FINGERPRINT, PROTOCOL_REV, ServerHello, StreamKind,
     SystemResponse, verify_handshake,
 };
-use qaqh_v3_transport::{MuxError, MuxTransport, read_frame, write_frame};
+use qaqh_transport::{MuxError, MuxTransport, read_frame, write_frame};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -400,13 +400,13 @@ async fn execute<T: MuxTransport, B: V3Backend>(
     let pairing_secret = matches!(
         &call.request,
         ControlRequest::Pairing(
-            qaqh_ringing_v3::PairingRequest::CreateInvite { .. }
-                | qaqh_ringing_v3::PairingRequest::Redeem { .. }
+            qaqh_protocol::PairingRequest::CreateInvite { .. }
+                | qaqh_protocol::PairingRequest::Redeem { .. }
         )
     );
     let replayable_pairing_secret = matches!(
         &call.request,
-        ControlRequest::Pairing(qaqh_ringing_v3::PairingRequest::CreateInvite { .. })
+        ControlRequest::Pairing(qaqh_protocol::PairingRequest::CreateInvite { .. })
     );
     let mut request = Some(call.request);
     let mut retries = 0u32;
@@ -525,16 +525,16 @@ fn request_fingerprint(request: &ControlRequest) -> String {
 mod tests {
     use std::time::Duration;
 
-    use qaqh_v3_transport::{MuxConfig, duplex::duplex_pair_with_buffer};
+    use qaqh_transport::{MuxConfig, duplex::duplex_pair_with_buffer};
 
     use super::*;
     use crate::v3_server::harness;
 
     #[test]
     fn request_fingerprint_is_a_digest_without_plaintext_secrets() {
-        let request = ControlRequest::Pairing(qaqh_ringing_v3::PairingRequest::Redeem {
+        let request = ControlRequest::Pairing(qaqh_protocol::PairingRequest::Redeem {
             code: "one-time-secret".into(),
-            client_kind: qaqh_ringing_v3::ClientKind::Mobile,
+            client_kind: qaqh_protocol::ClientKind::Mobile,
         });
         let fingerprint = request_fingerprint(&request);
         assert_eq!(fingerprint.len(), 64);

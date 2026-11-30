@@ -2,7 +2,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
+use qaqh_protocol::{SessionEvent, SessionEventFrame};
 
 use crate::owner::EVENT_CHANNEL_CAPACITY;
 
@@ -73,7 +73,7 @@ impl ReplayRing {
             .expect("session event seq overflow");
         ring.last_seq = seq;
         let frame = SessionEventFrame {
-            meta: qaqh_ringing_v3::FrameMeta {
+            meta: qaqh_protocol::FrameMeta {
                 seq,
                 server_ts_ms,
                 delivery: event.delivery(),

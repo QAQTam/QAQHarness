@@ -1,6 +1,6 @@
 //! 异步帧读写单源（`v3_server` 与 `client/v3` 共用，消除重复实现）。
 //!
-//! 线缆形状与超限守卫全部来自 [`qaqh_ringing_v3`]（`u32_le(len) ++ postcard`、
+//! 线缆形状与超限守卫全部来自 [`qaqh_protocol`]（`u32_le(len) ++ postcard`、
 //! 声明超限在分配前拒绝、一帧恰好一载荷）。
 //!
 //! ## 半帧截断 vs 正常 EOF
@@ -10,7 +10,7 @@
 //!   [`FrameIoError::Frame(FrameError::TruncatedPrefix / TruncatedPayload)`]，
 //!   绝不把截断伪装成正常收摊。
 
-use qaqh_ringing_v3::{FrameError, decode_frame, encode_frame, peek_frame_len};
+use qaqh_protocol::{FrameError, decode_frame, encode_frame, peek_frame_len};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -97,7 +97,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_v3::{ControlCall, ControlRequest, SystemRequest};
+    use qaqh_protocol::{ControlCall, ControlRequest, SystemRequest};
     use tokio::io::AsyncWriteExt;
 
     #[tokio::test]

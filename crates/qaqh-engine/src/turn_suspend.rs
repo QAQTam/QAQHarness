@@ -89,8 +89,8 @@ impl SessionLoop {
 
     pub(crate) fn spawn_suspend_waiter(
         &self,
-        interaction_id: qaqh_core_vocab::InteractionId,
-        _call_id: qaqh_core_vocab::ToolCallId,
+        interaction_id: qaqh_protocol::InteractionId,
+        _call_id: qaqh_protocol::ToolCallId,
     ) {
         let (receiver, cancel) = {
             let mut slot = self
@@ -138,9 +138,9 @@ impl SessionLoop {
             let effects = engine.step(LoopInput::InteractionAnswered {
                 interaction_id,
                 decision: if answered {
-                    qaqh_core_vocab::PermissionDecisionKind::Approved
+                    qaqh_protocol::PermissionDecisionKind::Approved
                 } else {
-                    qaqh_core_vocab::PermissionDecisionKind::Rejected
+                    qaqh_protocol::PermissionDecisionKind::Rejected
                 },
             });
             let _ = engine.send_effects(effects);

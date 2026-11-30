@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_core_vocab::{BlockId, ContentRef, ProviderFinish as VocabProviderFinish, TurnId};
-use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
+use qaqh_protocol::{BlockId, ContentRef, ProviderFinish as VocabProviderFinish, TurnId};
+use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
 use qaqh_types::Message;
 use tokio::sync::watch;
 
@@ -429,7 +429,7 @@ fn declared_uses(outcome: &ProviderOutcome) -> Vec<DeclaredToolUse> {
                 .filter_map(|block| match block {
                     qaqh_types::ContentBlock::ToolUse { id, name, input } => {
                         Some(DeclaredToolUse {
-                            call_id: qaqh_core_vocab::ToolCallId::new(id.clone())
+                            call_id: qaqh_protocol::ToolCallId::new(id.clone())
                                 .expect("tool call id is provider-supplied non-empty text"),
                             tool_name: name.clone(),
                             input: input.clone(),

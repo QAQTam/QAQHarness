@@ -1,6 +1,9 @@
 //! `RingingV3` 强类型二进制协议契约（`ADR-0042` 铁律 1–4、7）。
 //!
-//! 本 crate 只描述**线缆形状**：帧、握手、四类逻辑流与全量 RPC 的强类型 DTO。
+//! 本 crate 只描述**线缆形状**：帧、握手、四类逻辑流与全量 RPC 的强类型 DTO；
+//! 同时承载线缆直接内嵌的**域词汇表**（ID newtype、纯净域枚举、只读
+//! [`ToolCatalog`]）——`v4.14 P8-3` 起两者物理同处一个 crate，词汇定义与引用它的
+//! DTO 之间零内部依赖环，也再没有"改词汇 crate 字段顺序而指纹不变"的漏扫面。
 //! 它不依赖任何传输实现（没有 `axum`、没有 `tokio`、没有 `iroh`），
 //! 因此 `v4.7` 的本地 `UDS/Pipe + yamux` 与 `v4.8` 的远端 `QUIC/iroh` 可以
 //! **共用同一份契约**，两端各自只实现传输适配层。
@@ -37,14 +40,20 @@
 #![deny(missing_docs)]
 
 pub mod account;
+pub mod agent;
 pub mod config;
 pub mod control;
+pub mod domain;
 pub mod endpoint;
+pub mod exec;
 pub mod frame;
 pub mod handshake;
+pub mod ids;
 pub mod session;
 pub mod stream;
 pub mod team;
+pub mod tool_catalog;
+pub mod tool_mode;
 pub mod tool_view;
 pub mod workspace;
 
@@ -76,3 +85,28 @@ pub use session::*;
 pub use stream::*;
 pub use team::*;
 pub use workspace::*;
+
+pub use agent::{
+    AgentPath, AgentPathError, AgentPathSegmentError, InterAgentActor, InterAgentDelivery,
+    SubagentSpawnConfig, SubagentTerminalKind, SubagentTerminalNotification, SubagentView,
+};
+pub use domain::{
+    ActorKind, ActivityState, AssistantBlockKind, ContentRef, CredentialSource, ExecOutputSource,
+    GitFileStatus, GitSnapshot, GoalStatus, HookRunStatus, InputKind,
+    InteractionEndStatus, ModelSelection, ModelSelectionOptions, OpenRouterProviderRouting,
+    PermissionDecisionKind,
+    PermissionGrantScope, ProviderFinish, SessionMetadataPatch, SettingOverride, TitleSource,
+    TodoItemView, TodoStatus, TurnPhase, TurnTerminal, UsageInfo,
+    WidgetContext, WidgetRef,
+    Wire, WorktreeBindingView,
+};
+pub use exec::{ExecSessionState, ExecStopReason};
+pub use ids::{
+    BlockId, ContentHash, ExecSessionId, IdError, InputId, InteractionId, SessionId, ToolCallId,
+    TurnId, WorkspaceId,
+};
+pub use tool_catalog::{
+    JsonText, ToolAvailability, ToolCapabilityConstraints, ToolCatalog, ToolCatalogEntry,
+    ToolConcurrency, ToolGroup, ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
+};
+pub use tool_mode::{ToolMode, ToolModeError};

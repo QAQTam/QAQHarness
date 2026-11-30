@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use qaqh_core_vocab::ExecOutputSource;
+use qaqh_protocol::ExecOutputSource;
 use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
 use qaqh_tools::process::exec_session::{
     ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart, ExecSessionView,

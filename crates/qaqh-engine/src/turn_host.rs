@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{ActivityState, BlockId, ContentRef, InputId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
-use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
+use qaqh_protocol::{ActivityState, BlockId, ContentRef, InputId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
+use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
 
 use crate::loop_provider::push_user_message;
 use crate::ports::{BoxFuture, SessionSink};
@@ -357,8 +357,8 @@ impl SessionLoop {
             return Vec::new();
         };
 
-        if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
-            queued.purpose = qaqh_ringing_v3::InputPurpose::TriggerTurn;
+        if matches!(queued.purpose, qaqh_protocol::InputPurpose::QueueOnly) {
+            queued.purpose = qaqh_protocol::InputPurpose::TriggerTurn;
         }
         if self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_none() {
             let trigger = if queued.subagent_terminal.is_none() {
@@ -388,8 +388,8 @@ impl TurnEnginePorts for SessionLoop {
 
     fn request_interaction(
         &self,
-        interaction_id: qaqh_core_vocab::InteractionId,
-        call_id: qaqh_core_vocab::ToolCallId,
+        interaction_id: qaqh_protocol::InteractionId,
+        call_id: qaqh_protocol::ToolCallId,
     ) {
         let turn_id = self.engine.active_turn_id();
         let sink: &dyn SessionSink = self;

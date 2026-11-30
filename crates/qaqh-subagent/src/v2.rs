@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_core_vocab::GoalStatus;
+use qaqh_protocol::GoalStatus;
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::artifact::{SubagentOpKind, TaskBoardOpKind};
@@ -760,7 +760,7 @@ mod tests {
 
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use qaqh_core_vocab::GoalStatus;
+    use qaqh_protocol::GoalStatus;
     use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
 
     use crate::goal::GoalView;

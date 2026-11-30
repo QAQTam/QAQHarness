@@ -2,7 +2,7 @@
 
 use tokio::sync::watch;
 
-use qaqh_core_vocab::UsageInfo;
+use qaqh_protocol::UsageInfo;
 
 use crate::model_layers::RetryLayer;
 use crate::progress::AttemptBlocks;

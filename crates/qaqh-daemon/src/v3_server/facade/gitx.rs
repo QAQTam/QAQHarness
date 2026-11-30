@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{GitxRequest, GitxResponse, RpcError};
+use qaqh_protocol::{GitxRequest, GitxResponse, RpcError};
 
 use super::super::error::not_wired;
 use super::super::state::ServerState;
@@ -47,11 +47,11 @@ mod smoke {
             .handle(
                 &context,
                 GitxRequest::Status {
-                    session_id: qaqh_core_vocab::SessionId::new("session-0001").expect("id"),
+                    session_id: qaqh_protocol::SessionId::new("session-0001").expect("id"),
                 },
             )
             .await
             .expect_err("骨架期必须如实拒绝");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::Unavailable);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::Unavailable);
     }
 }

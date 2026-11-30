@@ -4,16 +4,17 @@
 //!
 //! 1. 读 `protocol_rev.txt` → `PROTOCOL_REV`（唯一人工维护的版本位，一个整数字，
 //!    diff 里看得见、review 得动）；
-//! 2. 把 `qaqh-core-vocab/src/**/*.rs` 与 `qaqh-ringing-v3/src/**/*.rs`（排除测试文件）
-//!    的**归一化字节流**（剥注释 + 折叠空白）按 crate 与文件名排序拼接，
-//!    sha256 得 `PROTOCOL_FINGERPRINT: [u8; 32]`。
+//! 2. 把 `crates/qaqh-protocol/src/**/*.rs`（排除测试文件）的**归一化字节流**
+//!    （剥注释 + 折叠空白）按相对文件名排序拼接，sha256 得
+//!    `PROTOCOL_FINGERPRINT: [u8; 32]`。
 //!
-//! ## 为什么纳入 `qaqh-core-vocab`
+//! ## 为什么是"整 crate 单路径扫描"
 //!
-//! `qaqh-ringing-v3` 线缆 DTO 直接内嵌了 `qaqh-core-vocab` 的类型（`ActivityState`、
-//! `TurnTerminal`、`UsageInfo`、`ContentRef`、`ToolMode`、`ToolCatalog` 等）。
-//! 若只哈希本 crate 源码，改动 `qaqh-core-vocab` 字段顺序时指纹不会变化，跨端握手
-//! 会放行并触发位置编码静默错位。
+//! 线缆 DTO 与本仓的域词汇（`ActivityState`、`TurnTerminal`、`UsageInfo`、
+//! `ContentRef`、`ToolMode`、`ToolCatalog` 等）在 `v4.14 P8-3` 起同处本 crate，
+//! 因此指纹必须覆盖**全部** `src/**/*.rs`：任何一处字段顺序变动都会改变线缆形状，
+//! 若漏扫某个文件，跨端握手会放行并触发位置编码静默错位。
+//! 单一扫描路径同时消除了此前"两个 crate 前缀拼接顺序"的隐式耦合。
 //!
 //! ## 为什么"剥注释 + 折叠空白"
 //!
@@ -38,16 +39,10 @@ fn main() {
         .expect("protocol_rev.txt 必须是单个十进制整数");
     println!("cargo:rerun-if-changed=protocol_rev.txt");
 
-    let vocab_src = manifest_dir
-        .parent()
-        .expect("crates dir")
-        .join("qaqh-core-vocab")
-        .join("src");
-    let v3_src = manifest_dir.join("src");
+    let src_dir = manifest_dir.join("src");
 
     let mut sources = Vec::new();
-    collect_sources("qaqh-core-vocab", &vocab_src, &mut sources);
-    collect_sources("qaqh-ringing-v3", &v3_src, &mut sources);
+    collect_sources(&src_dir, &mut sources);
     sources.sort_by(|left, right| left.0.cmp(&right.0));
 
     let mut hasher = Sha256::new();
@@ -81,8 +76,8 @@ fn main() {
     fs::write(out_dir.join("contract.rs"), generated).expect("write contract.rs");
 }
 
-/// 收集 `root` 下所有 `.rs`（递归），返回 `(prefix/相对文件名, 全文)`。
-fn collect_sources(prefix: &str, root: &Path, collected: &mut Vec<(String, String)>) {
+/// 收集 `root` 下所有 `.rs`（递归，排除测试文件），返回 `(相对文件名, 全文)`。
+fn collect_sources(root: &Path, collected: &mut Vec<(String, String)>) {
     println!("cargo:rerun-if-changed={}", root.display());
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -111,7 +106,7 @@ fn collect_sources(prefix: &str, root: &Path, collected: &mut Vec<(String, Strin
                 .expect("under src")
                 .to_string_lossy()
                 .replace('\\', "/");
-            collected.push((format!("{prefix}/{rel}"), text));
+            collected.push((rel, text));
         }
     }
 }

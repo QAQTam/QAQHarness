@@ -32,12 +32,12 @@ fn seed_session(conn: &mut rusqlite::Connection, session_id: &str) {
 }
 
 fn user_block(session_id: &str, turn_id: &str, ord: u64, text: &str) -> db_store::timeline::NewBlock {
-    let view = qaqh_ringing_v3::BlockView {
-        block_id: qaqh_core_vocab::BlockId::new(format!("blk-{session_id}-{ord}")).unwrap(),
-        turn_id: Some(qaqh_core_vocab::TurnId::new(turn_id).unwrap()),
+    let view = qaqh_protocol::BlockView {
+        block_id: qaqh_protocol::BlockId::new(format!("blk-{session_id}-{ord}")).unwrap(),
+        turn_id: Some(qaqh_protocol::TurnId::new(turn_id).unwrap()),
         ord,
-        kind: qaqh_ringing_v3::BlockKind::User,
-        content: qaqh_core_vocab::ContentRef::Inline {
+        kind: qaqh_protocol::BlockKind::User,
+        content: qaqh_protocol::ContentRef::Inline {
             text: text.to_string(),
         },
         tool_call_id: None,

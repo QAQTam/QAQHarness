@@ -2,8 +2,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use qaqh_core_vocab::{ContentHash, SessionId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ContentHash, SessionId};
+use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest,
     ConfigResponse, FsRequest, FsResponse, GitxRequest, GitxResponse, MarketplaceRequest,
     MarketplaceResponse, PairingRequest, PairingResponse, RpcError, SessionRequest,
@@ -169,7 +169,7 @@ pub(crate) trait StreamFacade {
         &self,
         stream: S,
         identity: Arc<ConnectionIdentity>,
-        role: qaqh_ringing_v3::BlobTransferRole,
+        role: qaqh_protocol::BlobTransferRole,
     ) -> impl Future<Output = ()> + Send
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static;
@@ -202,7 +202,7 @@ pub(crate) trait V3Backend:
         _device: &super::identity::DeviceKey,
         _command_id: &str,
         _fingerprint: &str,
-    ) -> impl std::future::Future<Output = Result<Option<qaqh_ringing_v3::ControlReply>, RpcError>> + Send
+    ) -> impl std::future::Future<Output = Result<Option<qaqh_protocol::ControlReply>, RpcError>> + Send
     {
         async { Ok(None) }
     }
@@ -220,7 +220,7 @@ pub(crate) trait V3Backend:
         &self,
         _device: &super::identity::DeviceKey,
         _command_id: &str,
-        _reply: &qaqh_ringing_v3::ControlReply,
+        _reply: &qaqh_protocol::ControlReply,
     ) -> impl std::future::Future<Output = Result<(), RpcError>> + Send {
         async { Ok(()) }
     }

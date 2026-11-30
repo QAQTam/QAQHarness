@@ -1,6 +1,6 @@
 
-use qaqh_core_vocab::GoalStatus;
-use qaqh_ringing_v3::GoalView;
+use qaqh_protocol::GoalStatus;
+use qaqh_protocol::GoalView;
 use qaqh_session::db::goals::{self, GoalUpdate};
 
 use crate::error::{QaqhError, QaqhResult, RejectionCode};
@@ -16,8 +16,8 @@ pub(crate) fn publish_goal(service: &QaqhService, session_id: &str, goal: Option
     service
         .owners()
         .get_or_create(session_id)
-        .publish(qaqh_ringing_v3::SessionEvent::GoalUpdated {
-            session_id: qaqh_core_vocab::SessionId::new(session_id.to_string())
+        .publish(qaqh_protocol::SessionEvent::GoalUpdated {
+            session_id: qaqh_protocol::SessionId::new(session_id.to_string())
                 .expect("registry session ids are kernel-generated"),
             goal,
         });

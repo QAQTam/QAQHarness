@@ -49,7 +49,7 @@ fn big_payload_blobs_and_model_projection_carries_continuation_hint() {
     };
     assert_eq!(*len, 20 * 1024);
 
-    assert_eq!(*hash, qaqh_core_vocab::ContentHash::from_bytes(
+    assert_eq!(*hash, qaqh_protocol::ContentHash::from_bytes(
         sha2::Sha256::digest(big.as_bytes()).into()
     ));
 
@@ -387,7 +387,7 @@ fn assert_snake_case(json: &str, snake_tag: &str, pascal_variant: &str) {
 
 #[test]
 fn json_face_vocab_enums_are_snake_case() {
-    use qaqh_core_vocab::*;
+    use qaqh_protocol::*;
     use serde_json::to_string;
 
     assert_snake_case(&to_string(&ActivityState::WaitingUser).unwrap(), "waiting_user", "WaitingUser");

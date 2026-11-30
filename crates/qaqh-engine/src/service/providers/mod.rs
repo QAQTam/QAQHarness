@@ -6,8 +6,8 @@ mod dsaccount;
 
 pub use types::{ProviderUpsertDto, SecretWrite};
 
-use qaqh_core_vocab::SettingOverride;
-use qaqh_ringing_v3::{SessionSettingsPatch, ToolsSettingPatch};
+use qaqh_protocol::SettingOverride;
+use qaqh_protocol::{SessionSettingsPatch, ToolsSettingPatch};
 
 use crate::error::{QaqhError, QaqhResult};
 use crate::service::QaqhService;

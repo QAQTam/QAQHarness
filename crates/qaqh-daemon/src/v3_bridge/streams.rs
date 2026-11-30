@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::{
+use qaqh_protocol::SessionId;
+use qaqh_protocol::{
     BlobTransferRole, DeliveryClass, FrameMeta, ResyncReason, SessionEvent, SessionEventFrame,
     ShellOutputFrame, StreamAttach, StreamKind,
 };
-use qaqh_v3_transport::write_frame;
+use qaqh_transport::write_frame;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 

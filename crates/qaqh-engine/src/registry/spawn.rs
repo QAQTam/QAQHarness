@@ -210,7 +210,7 @@ impl AgentRegistry {
             .cloned()
             .map(crate::session_meta::model_selection_to_vocab)
             .or(parent_row_selection)
-            .map(qaqh_core_vocab::SettingOverride::Use);
+            .map(qaqh_protocol::SettingOverride::Use);
 
         self.owners
             .ensure_session(session_id, Some(parent_session_id), options.ephemeral)
@@ -443,8 +443,8 @@ impl AgentRegistry {
         {
             let session_id = session_id.to_string();
             loop_.set_activity_out(Some(std::sync::Arc::new(
-                move |state: qaqh_core_vocab::ActivityState,
-                      turn_id: Option<&qaqh_core_vocab::TurnId>| {
+                move |state: qaqh_protocol::ActivityState,
+                      turn_id: Option<&qaqh_protocol::TurnId>| {
                     handle.note_activity(&session_id, state, turn_id);
                 },
             )));
@@ -576,7 +576,7 @@ mod tests {
         fn update_goal_status(
             &self,
             _s: &str,
-            _st: qaqh_core_vocab::GoalStatus,
+            _st: qaqh_protocol::GoalStatus,
         ) -> Result<qaqh_subagent::goal::GoalView, String> {
             Err("stub".into())
         }

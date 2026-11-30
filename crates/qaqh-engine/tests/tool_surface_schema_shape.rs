@@ -83,7 +83,7 @@ impl qaqh_subagent::goal::GoalHost for NullGoalHost {
     fn update_goal_status(
         &self,
         _session_id: &str,
-        _status: qaqh_core_vocab::GoalStatus,
+        _status: qaqh_protocol::GoalStatus,
     ) -> Result<qaqh_subagent::goal::GoalView, String> {
         Err("stub".to_string())
     }

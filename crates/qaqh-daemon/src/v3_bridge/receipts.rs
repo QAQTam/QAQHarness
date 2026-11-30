@@ -1,5 +1,5 @@
 use crate::ringing_state::SyncCommandResult;
-use qaqh_ringing_v3::{ControlReply, ErrorCode, RpcError};
+use qaqh_protocol::{ControlReply, ErrorCode, RpcError};
 
 use super::RealBackend;
 

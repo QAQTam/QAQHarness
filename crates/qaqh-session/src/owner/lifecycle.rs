@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{SessionEvent, SessionEventFrame, TranscriptPage};
+use qaqh_protocol::{SessionEvent, SessionEventFrame, TranscriptPage};
 use tokio::sync::mpsc;
 
 use crate::db::{self as db_store, Db, DbError};
@@ -104,21 +104,21 @@ impl SessionOwner {
         self.replay.current_seq()
     }
 
-    pub async fn snapshot(&self) -> Result<qaqh_ringing_v3::SessionSnapshot, DbError> {
+    pub async fn snapshot(&self) -> Result<qaqh_protocol::SessionSnapshot, DbError> {
         self.snapshot_inner(u32::MAX).await
     }
 
     pub async fn snapshot_tailed(
         &self,
         tail_blocks: u32,
-    ) -> Result<qaqh_ringing_v3::SessionSnapshot, DbError> {
+    ) -> Result<qaqh_protocol::SessionSnapshot, DbError> {
         self.snapshot_inner(tail_blocks).await
     }
 
     async fn snapshot_inner(
         &self,
         tail_blocks: u32,
-    ) -> Result<qaqh_ringing_v3::SessionSnapshot, DbError> {
+    ) -> Result<qaqh_protocol::SessionSnapshot, DbError> {
         let watermark = self.current_seq();
         let session_id = self.session_id.clone();
         let mut snapshot = self
@@ -143,7 +143,7 @@ impl SessionOwner {
             .await
     }
 
-    pub fn publish(&self, event: qaqh_ringing_v3::SessionEvent) {
+    pub fn publish(&self, event: qaqh_protocol::SessionEvent) {
         self.send_request(move |pump| {
             Box::pin(async move {
                 pump.emit(event);
@@ -152,7 +152,7 @@ impl SessionOwner {
         });
     }
 
-    pub fn publish_now(&self, event: qaqh_ringing_v3::SessionEvent) {
+    pub fn publish_now(&self, event: qaqh_protocol::SessionEvent) {
         emit(&self.events, &self.replay, event);
     }
 

@@ -1,6 +1,6 @@
 //! Config 与 Provider 目录管理域强类型 RPC。
 
-use qaqh_core_vocab::{CredentialSource, JsonText, ModelSelection, Wire};
+use crate::{CredentialSource, JsonText, ModelSelection, Wire};
 use serde::{Deserialize, Serialize};
 
 /// 配置分区。

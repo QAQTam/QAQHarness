@@ -207,14 +207,14 @@ impl AgentRegistry {
             .map_err(|error| format!("terminal projection for {session_id}: {error}"))?;
         Ok(match row {
             None => (ListedAgentStatus::PendingInit, None),
-            Some((qaqh_core_vocab::TurnTerminal::Completed, answer)) => (
+            Some((qaqh_protocol::TurnTerminal::Completed, answer)) => (
                 ListedAgentStatus::Completed,
                 Some(qaqh_subagent::AgentOutcome {
                     answer: non_empty_answer(answer),
                     exit_code: 0,
                 }),
             ),
-            Some((qaqh_core_vocab::TurnTerminal::Failed { message, .. }, answer)) => (
+            Some((qaqh_protocol::TurnTerminal::Failed { message, .. }, answer)) => (
                 ListedAgentStatus::Errored,
                 Some(qaqh_subagent::AgentOutcome {
                     answer: non_empty_answer(answer).or(Some(message)),
@@ -223,8 +223,8 @@ impl AgentRegistry {
             ),
             Some(
                 (
-                    qaqh_core_vocab::TurnTerminal::Cancelled { .. }
-                    | qaqh_core_vocab::TurnTerminal::Interrupted { .. },
+                    qaqh_protocol::TurnTerminal::Cancelled { .. }
+                    | qaqh_protocol::TurnTerminal::Interrupted { .. },
                     _,
                 ),
             ) => (ListedAgentStatus::Interrupted, None),
@@ -371,19 +371,19 @@ impl AgentRegistry {
     ) -> crate::activity::SessionActivity {
         let loop_ = &instance.loop_;
         let state = if loop_.waiting_user() {
-            qaqh_core_vocab::ActivityState::WaitingUser
+            qaqh_protocol::ActivityState::WaitingUser
         } else {
             match loop_.activity_state() {
-                qaqh_core_vocab::ActivityState::Running => {
-                    qaqh_core_vocab::ActivityState::Running
+                qaqh_protocol::ActivityState::Running => {
+                    qaqh_protocol::ActivityState::Running
                 }
-                qaqh_core_vocab::ActivityState::WaitingUser => {
-                    qaqh_core_vocab::ActivityState::WaitingUser
+                qaqh_protocol::ActivityState::WaitingUser => {
+                    qaqh_protocol::ActivityState::WaitingUser
                 }
-                qaqh_core_vocab::ActivityState::Cancelling => {
-                    qaqh_core_vocab::ActivityState::Cancelling
+                qaqh_protocol::ActivityState::Cancelling => {
+                    qaqh_protocol::ActivityState::Cancelling
                 }
-                _ => qaqh_core_vocab::ActivityState::Idle,
+                _ => qaqh_protocol::ActivityState::Idle,
             }
         };
         crate::activity::SessionActivity {
@@ -399,7 +399,7 @@ impl AgentRegistry {
         self.instances.contains_key(session_id)
     }
 
-    pub fn run_state_snapshot(&self) -> HashMap<String, qaqh_core_vocab::ActivityState> {
+    pub fn run_state_snapshot(&self) -> HashMap<String, qaqh_protocol::ActivityState> {
         self.activities()
             .into_iter()
             .map(|activity| (activity.session_id, activity.state))

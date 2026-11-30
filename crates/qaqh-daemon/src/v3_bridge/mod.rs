@@ -19,10 +19,10 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use qaqh_core_vocab::{ContentHash, ContentRef, JsonText, SessionId};
+use qaqh_protocol::{ContentHash, ContentRef, JsonText, SessionId};
 use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::PairingTable};
 use qaqh_session::RingingHub;
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     AccountRequest, AccountResponse, ConfigRequest, ConfigResponse, ErrorCode, FsRequest,
     FsResponse, GitxRequest, GitxResponse, MarketplaceRequest, MarketplaceResponse, PairingRequest,
     PairingResponse, RpcError, SessionRequest, SessionResponse, ShellRequest, ShellResponse,
@@ -260,8 +260,8 @@ impl SessionFacade for RealBackend {
     async fn handle_command(
         &self,
         context: &CallContext,
-        request: qaqh_ringing_v3::CommandRequest,
-    ) -> Result<qaqh_ringing_v3::CommandResponse, RpcError> {
+        request: qaqh_protocol::CommandRequest,
+    ) -> Result<qaqh_protocol::CommandResponse, RpcError> {
         session::handle_command(self, context, request).await
     }
 
@@ -369,7 +369,7 @@ impl V3Backend for RealBackend {
         device: &crate::v3_server::identity::DeviceKey,
         command_id: &str,
         fingerprint: &str,
-    ) -> Result<Option<qaqh_ringing_v3::ControlReply>, RpcError> {
+    ) -> Result<Option<qaqh_protocol::ControlReply>, RpcError> {
         receipts::lookup(self, device, command_id, fingerprint).await
     }
 
@@ -386,7 +386,7 @@ impl V3Backend for RealBackend {
         &self,
         device: &crate::v3_server::identity::DeviceKey,
         command_id: &str,
-        reply: &qaqh_ringing_v3::ControlReply,
+        reply: &qaqh_protocol::ControlReply,
     ) -> Result<(), RpcError> {
         receipts::persist(self, device, command_id, reply).await
     }

@@ -49,7 +49,7 @@ impl ExecSessionPublisher for OwnerExecPublisher {
         exec_session_id: &qaqh_types::ExecSessionId,
         start_offset: u64,
         end_offset: u64,
-        source: qaqh_core_vocab::ExecOutputSource,
+        source: qaqh_protocol::ExecOutputSource,
         text: String,
         watermark: &ExecOutputWatermark,
         stream_dropped_bytes: u64,

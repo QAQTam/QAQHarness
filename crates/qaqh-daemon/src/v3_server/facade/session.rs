@@ -2,12 +2,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ActivityState, ContentRef, InputId, SessionId, ToolAvailability, ToolCallId,
     ToolCapabilityConstraints, ToolCatalog, ToolCatalogEntry, ToolConcurrency, ToolGroup, ToolMode,
     ToolOrigin, ToolRiskLevel, ToolUnavailableReason, TurnTerminal,
 };
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     BlockKind, CommandInteractionResolution, CommandRequest, CommandResponse, ExecOutcomeView,
     ExecSessionSnapshot, ExecSessionStateView, InteractionResolution, RpcError, SessionEvent,
     SessionRequest, SessionResponse, ToolCallStatus, ToolCallView, ToolCatalogRequest,
@@ -585,14 +585,14 @@ fn skeleton_catalog(mode: ToolMode) -> ToolCatalog {
 
 #[cfg(test)]
 pub(crate) fn permission_interaction(
-    interaction_id: qaqh_core_vocab::InteractionId,
+    interaction_id: qaqh_protocol::InteractionId,
     title: impl Into<String>,
     body: impl Into<String>,
-) -> qaqh_ringing_v3::InteractionView {
-    qaqh_ringing_v3::InteractionView {
+) -> qaqh_protocol::InteractionView {
+    qaqh_protocol::InteractionView {
         interaction_id,
         turn_id: None,
-        kind: qaqh_ringing_v3::InteractionKind::Permission,
+        kind: qaqh_protocol::InteractionKind::Permission,
         tool_call_id: None,
         title: title.into(),
         body: body.into(),
@@ -608,7 +608,7 @@ pub(crate) fn permission_interaction(
 mod smoke {
     use super::*;
     use crate::v3_server::facade::test_support;
-    use qaqh_ringing_v3::{ErrorCode, SessionResponse};
+    use qaqh_protocol::{ErrorCode, SessionResponse};
 
     #[tokio::test]
     async fn snapshot_page_and_catalog_are_reachable() {

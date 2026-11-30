@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{InteractionId, PermissionGrantScope, ToolCallId, TurnId};
-use qaqh_ringing_v3::{ImageRefView, PermissionRequestView, ToolArtifactView};
+use qaqh_protocol::{InteractionId, PermissionGrantScope, ToolCallId, TurnId};
+use qaqh_protocol::{ImageRefView, PermissionRequestView, ToolArtifactView};
 use qaqh_session::owner::ToolSettlement;
 use tokio::sync::watch;
 
@@ -292,7 +292,7 @@ impl SessionLoop {
                 let mut images = Vec::with_capacity(output.images.len());
                 for image in &output.images {
                     match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
-                        Ok(sha256) => match qaqh_core_vocab::ContentHash::from_hex(&sha256) {
+                        Ok(sha256) => match qaqh_protocol::ContentHash::from_hex(&sha256) {
                             Ok(hash) => images.push(ImageRefView {
                                 hash,
                                 len: image.data.len() as u64,

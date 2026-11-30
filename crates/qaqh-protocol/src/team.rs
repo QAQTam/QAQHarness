@@ -1,6 +1,12 @@
 //! 会话目标（Goal）、待办（Todo）、团队协作（Team）与技能目录（Skills）视图 DTO。
+//!
+//! ## `ADR-0053` 退场登记（`27.0.0-alpha.1`）
+//!
+//! 本模块的 [`TeamAgentSnapshot::parent_agent_path`] 与 [`crate::AgentPath`] 是
+//! **`27.0.0-alpha.1` 退场目标**（`ADR-0053`）：多端联动原语落地后，层级代理路径
+//! 由会话级身份取代。退场前二者仍是活契约——不得新增消费方，也不得派生别名类型。
 
-use qaqh_core_vocab::{ContentRef, GoalStatus, SessionId};
+use crate::{ContentRef, GoalStatus, SessionId};
 use serde::{Deserialize, Serialize};
 
 /// 会话持久目标读模型。
@@ -71,7 +77,7 @@ pub struct SubagentSummary {
     pub residency: TeamAgentResidency,
 }
 
-pub use qaqh_core_vocab::{TodoItemView, TodoStatus};
+pub use crate::{TodoItemView, TodoStatus};
 
 /// Todo 计数视图。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

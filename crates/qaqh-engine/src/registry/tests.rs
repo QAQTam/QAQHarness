@@ -77,8 +77,8 @@ async fn spawn_failure_preserves_the_session_baseline() {
     owners
         .get_or_create("strict-model")
         .update_metadata(qaqh_session::db::sessions::SessionColumnPatch {
-            model_selection: Some(qaqh_core_vocab::SettingOverride::Use(
-                qaqh_core_vocab::ModelSelection {
+            model_selection: Some(qaqh_protocol::SettingOverride::Use(
+                qaqh_protocol::ModelSelection {
                     provider_id: "missing-provider-for-regression".into(),
                     model_id: "missing-model".into(),
                     options: Default::default(),
@@ -215,21 +215,21 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
         .await
         .expect("turn row");
     owner
-        .append_block(qaqh_ringing_v3::BlockView {
-            block_id: qaqh_core_vocab::BlockId::new("block-goal-cont-1".to_string())
+        .append_block(qaqh_protocol::BlockView {
+            block_id: qaqh_protocol::BlockId::new("block-goal-cont-1".to_string())
                 .expect("block id"),
             turn_id: Some(
-                qaqh_core_vocab::TurnId::new(turn_id.to_string()).expect("turn id"),
+                qaqh_protocol::TurnId::new(turn_id.to_string()).expect("turn id"),
             ),
             ord: 0,
-            kind: qaqh_ringing_v3::BlockKind::User,
-            content: qaqh_core_vocab::ContentRef::Inline {
+            kind: qaqh_protocol::BlockKind::User,
+            content: qaqh_protocol::ContentRef::Inline {
                 text: "<qaqh_goal_continuation goal_id=\"goal-cancel-1\">Continue working toward the active goal</qaqh_goal_continuation>".to_string(),
             },
             tool_call_id: None,
             created_at_ms: 0,
-            actor: Some(qaqh_ringing_v3::BlockActor::System),
-            purpose: Some(qaqh_ringing_v3::InputPurpose::TriggerTurn),
+            actor: Some(qaqh_protocol::BlockActor::System),
+            purpose: Some(qaqh_protocol::InputPurpose::TriggerTurn),
             model: None,
             usage: None,
             generated_ms: None,
@@ -243,7 +243,7 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
     owner
         .finish_turn(
             turn_id,
-            qaqh_core_vocab::TurnTerminal::Cancelled { code: "cancelled".to_string() },
+            qaqh_protocol::TurnTerminal::Cancelled { code: "cancelled".to_string() },
             None,
         )
         .await
@@ -253,7 +253,7 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
     registry.route_goal_terminal(&crate::session_loop::TurnTerminalNotice {
         session_id: session_id.to_string(),
         turn_id: turn_id.to_string(),
-        terminal: qaqh_core_vocab::TurnTerminal::Cancelled {
+        terminal: qaqh_protocol::TurnTerminal::Cancelled {
             code: "cancelled".to_string(),
         },
         error: None,
@@ -267,7 +267,7 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
         .expect("goal row");
     assert_eq!(
         row.status,
-        qaqh_core_vocab::GoalStatus::Active,
+        qaqh_protocol::GoalStatus::Active,
         "单次取消不得封 goal"
     );
     assert_eq!(row.empty_turns, 0, "Cancelled 不计入空回复");
@@ -519,7 +519,7 @@ fn inter_agent_trigger(
     crate::session_input::SessionTurnInput {
         text: "审查任务".to_string(),
         message_id: Some(message_id.to_string()),
-        input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+        input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
         inter_agent: Some(crate::session_input::InterAgentEnvelope {
             message_id: message_id.to_string(),
             root_session_id: root.to_string(),
@@ -662,7 +662,7 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
             "inter-agent 触发的回合终态必须携带触发信封"
         );
         assert!(
-            matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Cancelled { .. }),
+            matches!(notice.terminal, qaqh_protocol::TurnTerminal::Cancelled { .. }),
             "首捕获终态应为 Cancelled: {:?}",
             notice.terminal
         );
@@ -692,7 +692,7 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
         let notices = notices.lock().expect("notices");
         let notice = notices.last().expect("failed notice captured");
         assert!(
-            matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Completed),
+            matches!(notice.terminal, qaqh_protocol::TurnTerminal::Completed),
             "对照终态应为 Completed: {:?}",
             notice.terminal
         );
@@ -770,14 +770,14 @@ async fn listed_agents_project_last_terminal_and_answer() {
                 .expect("answer block");
         }
         let terminal = if path.contains("done_") {
-            qaqh_core_vocab::TurnTerminal::Completed
+            qaqh_protocol::TurnTerminal::Completed
         } else if path.contains("broken_") {
-            qaqh_core_vocab::TurnTerminal::Failed {
+            qaqh_protocol::TurnTerminal::Failed {
                 code: "provider_failed".to_string(),
                 message: "上游断连".to_string(),
             }
         } else {
-            qaqh_core_vocab::TurnTerminal::Cancelled {
+            qaqh_protocol::TurnTerminal::Cancelled {
                 code: "turn_cancelled".to_string(),
             }
         };
@@ -815,19 +815,19 @@ async fn listed_agents_project_last_terminal_and_answer() {
     }
 }
 
-fn answer_block(session: &str, turn: &str, text: &str) -> qaqh_ringing_v3::BlockView {
-    qaqh_ringing_v3::BlockView {
-        block_id: qaqh_core_vocab::BlockId::new(format!("block-{session}-{turn}"))
+fn answer_block(session: &str, turn: &str, text: &str) -> qaqh_protocol::BlockView {
+    qaqh_protocol::BlockView {
+        block_id: qaqh_protocol::BlockId::new(format!("block-{session}-{turn}"))
             .expect("block id"),
-        turn_id: Some(qaqh_core_vocab::TurnId::new(turn.to_string()).expect("turn id")),
+        turn_id: Some(qaqh_protocol::TurnId::new(turn.to_string()).expect("turn id")),
         ord: 1,
-        kind: qaqh_ringing_v3::BlockKind::Answer,
-        content: qaqh_core_vocab::ContentRef::Inline {
+        kind: qaqh_protocol::BlockKind::Answer,
+        content: qaqh_protocol::ContentRef::Inline {
             text: text.to_string(),
         },
         tool_call_id: None,
         created_at_ms: 0,
-        actor: Some(qaqh_ringing_v3::BlockActor::Subagent),
+        actor: Some(qaqh_protocol::BlockActor::Subagent),
         purpose: None,
         model: None,
         usage: None,
@@ -864,7 +864,7 @@ async fn assemble_wait_agent_test_harness(
     child_owner
         .finish_turn(
             "turn-wait-1",
-            qaqh_core_vocab::TurnTerminal::Completed,
+            qaqh_protocol::TurnTerminal::Completed,
             None,
         )
         .await
@@ -980,7 +980,7 @@ async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
 
     let (_dir, service, child_loop) = assemble_wait_agent_test_harness("http://127.0.0.1:1").await;
     let mut queued = input_for("待下轮消费的排队输入");
-    queued.input_purpose = qaqh_ringing_v3::InputPurpose::QueueOnly;
+    queued.input_purpose = qaqh_protocol::InputPurpose::QueueOnly;
     child_loop.send_input(queued).expect("queue-only accepted");
 
     let outcome = service
@@ -1092,7 +1092,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == qaqh_core_vocab::ActivityState::Idle
+            && act.state == qaqh_protocol::ActivityState::Idle
             && act.seq >= 2
         {
             idle_seen = true;
@@ -1110,7 +1110,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == qaqh_core_vocab::ActivityState::Running
+            && act.state == qaqh_protocol::ActivityState::Running
         {
             running2 = true;
             break;
@@ -1123,7 +1123,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == qaqh_core_vocab::ActivityState::Cancelling
+            && act.state == qaqh_protocol::ActivityState::Cancelling
         {
             cancelling_seq = Some(act.seq);
             break;
@@ -1136,7 +1136,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     for _ in 0..500 {
         let acts = service.root_directory().activities();
         if let Some(act) = acts.iter().find(|act| act.session_id == root)
-            && act.state == qaqh_core_vocab::ActivityState::Idle
+            && act.state == qaqh_protocol::ActivityState::Idle
             && act.seq > cancelling_seq
         {
             idle2 = true;
@@ -1419,7 +1419,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         let mut guard = notices.lock().expect("notices");
         let notice = guard.pop().expect("notice 1");
         assert!(
-            matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Completed),
+            matches!(notice.terminal, qaqh_protocol::TurnTerminal::Completed),
             "对照终态应为 Completed: {:?}",
             notice.terminal
         );
@@ -1468,7 +1468,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
     let notice = {
         let mut guard = notices.lock().expect("notices");
         let notice = guard.pop().expect("notice 2");
-        assert!(matches!(notice.terminal, qaqh_core_vocab::TurnTerminal::Completed));
+        assert!(matches!(notice.terminal, qaqh_protocol::TurnTerminal::Completed));
         notice
     };
     tree.lock().expect("tree lock").route_turn_terminal(notice);
@@ -1540,7 +1540,7 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
                 .instances
                 .get(*id)
                 .is_some_and(|instance| {
-                    instance.loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
+                    instance.loop_.activity_state() == qaqh_protocol::ActivityState::Idle
                         && instance.loop_.idle_secs() >= 1
                 })
         });
@@ -1714,7 +1714,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
 
     let mut saw_sealed_event = false;
     while let Ok(event) = events.try_recv() {
-        if let qaqh_ringing_v3::SessionEvent::HandoffSealed {
+        if let qaqh_protocol::SessionEvent::HandoffSealed {
             sealed_session_id,
             successor_session_id,
             ..

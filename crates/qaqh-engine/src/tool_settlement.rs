@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_ringing_v3::{CodeDeltaView, ToolArtifactView, ToolEffectView, ToolFailureView, ToolMetricsView};
-use qaqh_core_vocab::SessionId;
+use qaqh_protocol::{CodeDeltaView, ToolArtifactView, ToolEffectView, ToolFailureView, ToolMetricsView};
+use qaqh_protocol::SessionId;
 use qaqh_session::owner::{ToolRun, ToolSettlement};
 use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, project_v3_failure};
 
@@ -170,7 +170,7 @@ pub(crate) fn diff_of(result: &qaqh_tools::workspace::execution::ToolExecResult)
 }
 
 pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView {
-    use qaqh_ringing_v3::{
+    use qaqh_protocol::{
         ToolFileOp, ToolSearchHitView, ToolSubagentOpKind, ToolTaskBoardOpKind,
         ToolWorktreeOpKind,
     };
@@ -288,12 +288,12 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
         qaqh_tool_core::v2::V3ToolView::McpCatalog { servers } => ToolArtifactView::McpCatalog {
             servers: servers
                 .into_iter()
-                .map(|server| qaqh_ringing_v3::McpServerView {
+                .map(|server| qaqh_protocol::McpServerView {
                     server: server.server,
                     tools: server
                         .tools
                         .into_iter()
-                        .map(|tool| qaqh_ringing_v3::McpToolView {
+                        .map(|tool| qaqh_protocol::McpToolView {
                             name: tool.name,
                             description: tool.description,
                             params: tool.params,
@@ -311,13 +311,13 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
     }
 }
 
-pub(crate) fn content_ref(reference: qaqh_tool_core::v2::ContentRef2) -> qaqh_core_vocab::ContentRef {
+pub(crate) fn content_ref(reference: qaqh_tool_core::v2::ContentRef2) -> qaqh_protocol::ContentRef {
     match reference {
         qaqh_tool_core::v2::ContentRef2::Inline { text } => {
-            qaqh_core_vocab::ContentRef::Inline { text }
+            qaqh_protocol::ContentRef::Inline { text }
         }
         qaqh_tool_core::v2::ContentRef2::Blob { hash, len } => {
-            qaqh_core_vocab::ContentRef::Blob { hash, len }
+            qaqh_protocol::ContentRef::Blob { hash, len }
         }
     }
 }
@@ -339,18 +339,18 @@ mod todo_shape_tests {
 
     #[test]
     fn todo_item_view_single_shape_end_to_end() {
-        let items = vec![qaqh_core_vocab::TodoItemView {
+        let items = vec![qaqh_protocol::TodoItemView {
             id: "t-1".into(),
             title: "冻结契约".into(),
             description: "四合一收敛".into(),
-            status: qaqh_core_vocab::TodoStatus::InProgress,
+            status: qaqh_protocol::TodoStatus::InProgress,
             evidence: Some("todo_item_view_single_shape_end_to_end".into()),
             owner: Some("SES-MAIN".into()),
         }];
         let view = v3_view(qaqh_tool_core::v2::V3ToolView::TodoSnapshot {
             items: items.clone(),
         });
-        let qaqh_ringing_v3::ToolArtifactView::TodoSnapshot { items: out } = view else {
+        let qaqh_protocol::ToolArtifactView::TodoSnapshot { items: out } = view else {
             panic!("v3_view must produce TodoSnapshot");
         };
         assert_eq!(out, items, "四合一后必须逐字段直通(旧实现丢 id/description/evidence)");

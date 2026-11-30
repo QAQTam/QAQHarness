@@ -1,10 +1,10 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     AssistantBlockKind, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal, UsageInfo,
 };
 use qaqh_config::hooks::HookEventName;
-use qaqh_ringing_v3::{BlockKind, BlockView};
+use qaqh_protocol::{BlockKind, BlockView};
 use qaqh_session::db::DbError;
 use qaqh_session::owner::SessionOwner;
 use qaqh_types::{ContentBlock, Message};

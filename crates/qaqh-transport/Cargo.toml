@@ -1,12 +1,12 @@
 [package]
-name = "qaqh-v3-transport"
+name = "qaqh-transport"
 version.workspace = true
 edition.workspace = true
 description = "RingingV3 多路复用传输抽象（本地 yamux 后端 + v4.8 iroh 对齐面）"
 license.workspace = true
 
 [dependencies]
-qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
+qaqh-protocol = { path = "../qaqh-protocol" }
 serde = { version = "1" }
 log = { version = "0.4", features = ["std"] }
 # 只吃 io-util（`tokio::io::duplex` 与 AsyncRead/AsyncWrite 适配）与 sync/rt（driver task）。

@@ -5,7 +5,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_core_vocab::PermissionGrantScope;
+    use qaqh_protocol::PermissionGrantScope;
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 

@@ -6,10 +6,9 @@ license.workspace = true
 description = "QAQ-Harness session manager — singleton, list/load/save/active"
 
 [dependencies]
-# v4.10 P5-1:对旧契约 crate 恒为 0 引用;词汇归口 qaqh-core-vocab,
-# 事件/视图 wire 面 qaqh-ringing-v3,结构化载荷 postcard BLOB。
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
-qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
+# v4.10 P5-1:对旧契约 crate 恒为 0 引用;词汇表与事件/视图 wire 面
+# v4.14 P8-3 起同源归口 qaqh-protocol,结构化载荷 postcard BLOB。
+qaqh-protocol = { path = "../qaqh-protocol" }
 # 仅保留 platform 工具(strip_verbatim / is_managed_session_workspace)。
 qaqh-types = { path = "../qaqh-types" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }

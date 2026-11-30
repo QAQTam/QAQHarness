@@ -1,5 +1,5 @@
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ToolAvailability, ToolCapabilityConstraints, ToolCatalog, ToolCatalogEntry, ToolConcurrency,
     ToolGroup, ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
 };
@@ -10,7 +10,7 @@ use qaqh_types::policy::ToolCategory;
 
 use crate::workspace::ToolRisk;
 use crate::workspace::manager::ToolManager;
-use qaqh_core_vocab::ToolMode;
+use qaqh_protocol::ToolMode;
 
 const SUMMARY_MAX_CHARS: usize = 160;
 

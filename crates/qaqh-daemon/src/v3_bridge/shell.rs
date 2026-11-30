@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::{RpcError, ShellRequest, ShellResponse, ShellView};
+use qaqh_protocol::SessionId;
+use qaqh_protocol::{RpcError, ShellRequest, ShellResponse, ShellView};
 
 use super::RealBackend;
 use super::bad_request as v3_bad_request;

@@ -11,7 +11,7 @@
 //! 但 `seq` 仍在这条流上单调递增；`Reliable` 帧发送前必须先 flush 已合并的增量。
 
 use bytes::Bytes;
-use qaqh_core_vocab::{
+use crate::{
     ActivityState, ContentHash, ContentRef, ExecSessionId, InputId, InteractionId,
     PermissionGrantScope, SessionId, ToolCallId, TurnId, TurnPhase, TurnTerminal, UsageInfo,
 };
@@ -586,7 +586,7 @@ pub enum SessionEvent {
         /// 会话 id。
         session_id: SessionId,
         /// 块 id。
-        block_id: qaqh_core_vocab::BlockId,
+        block_id: crate::BlockId,
         /// 文本增量。
         text: String,
     },
@@ -595,7 +595,7 @@ pub enum SessionEvent {
         /// 会话 id。
         session_id: SessionId,
         /// 块 id。
-        block_id: qaqh_core_vocab::BlockId,
+        block_id: crate::BlockId,
         /// 文本增量。
         text: String,
     },
@@ -604,7 +604,7 @@ pub enum SessionEvent {
         /// 会话 id。
         session_id: SessionId,
         /// 块 id。
-        block_id: qaqh_core_vocab::BlockId,
+        block_id: crate::BlockId,
         /// 全文引用。
         content: ContentRef,
     },

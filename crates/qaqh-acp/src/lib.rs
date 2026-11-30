@@ -17,11 +17,11 @@ use agent_client_protocol::{Agent, Error, Result, Stdio};
 use base64::Engine as _;
 use qaqh_client::discovery::data_dir;
 use qaqh_client::v3::{ClientError, SessionEventsStream, V3Client, YamuxTransport};
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ContentRef, InputId, PermissionGrantScope, SessionId as CoreSessionId, TurnId, TurnTerminal,
 };
 use qaqh_config::profile::ProfilesDocument;
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     CommandInteractionResolution, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
     ControlRequest, ControlResponse, ImageRefView, InteractionDecisionKind, InteractionKind,
     InteractionView, PermissionRequestView, SessionEvent, SessionRequest, SessionResponse,
@@ -110,16 +110,16 @@ fn daemon_channel() -> String {
 
 fn core_model_selection(
     selection: qaqh_config::profile::ModelSelection,
-) -> qaqh_core_vocab::ModelSelection {
-    qaqh_core_vocab::ModelSelection {
+) -> qaqh_protocol::ModelSelection {
+    qaqh_protocol::ModelSelection {
         provider_id: selection.provider_id,
         model_id: selection.model_id,
-        options: qaqh_core_vocab::ModelSelectionOptions {
+        options: qaqh_protocol::ModelSelectionOptions {
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort,
             native_web_search: selection.options.native_web_search,
             provider_routing: selection.options.provider_routing.map(|r| {
-                qaqh_core_vocab::OpenRouterProviderRouting {
+                qaqh_protocol::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,
@@ -1014,14 +1014,14 @@ pub async fn run_stdio() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_core_vocab::{ActivityState, ToolMode};
-    use qaqh_ringing_v3::{
+    use qaqh_protocol::{ActivityState, ToolMode};
+    use qaqh_protocol::{
         ClientCredential, ClientHello, ClientKind, ControlCall, ControlReply, DeliveryClass,
         FrameMeta, PROTOCOL_REV, ServerHello, SessionEventFrame, SessionSnapshot, StreamAttach,
         StreamKind,
     };
-    use qaqh_v3_transport::duplex::duplex_pair;
-    use qaqh_v3_transport::{MuxConfig, MuxTransport, read_frame, write_frame};
+    use qaqh_transport::duplex::duplex_pair;
+    use qaqh_transport::{MuxConfig, MuxTransport, read_frame, write_frame};
 
     async fn connect_mock_client(
         build_id: &str,

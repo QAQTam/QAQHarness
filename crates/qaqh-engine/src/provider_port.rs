@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use qaqh_core_vocab::AssistantBlockKind;
+use qaqh_protocol::AssistantBlockKind;
 use qaqh_session::owner::SessionOwner;
 
 use crate::ports::{BoxFuture, ProviderPort, ProviderRequest};

@@ -176,7 +176,7 @@ impl RootDirectory {
         let input = crate::session_input::SessionTurnInput {
             text: snapshot.doc,
             message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
-            input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
             as_system: false,
             ..Default::default()
         };
@@ -189,17 +189,17 @@ impl RootDirectory {
             );
         }
 
-        let sealed_session_id = qaqh_core_vocab::SessionId::new(snapshot.sealed.clone())
+        let sealed_session_id = qaqh_protocol::SessionId::new(snapshot.sealed.clone())
             .map_err(|error| format!("sealed session id: {error}"))?;
-        let successor_session_id = qaqh_core_vocab::SessionId::new(successor_id.clone())
+        let successor_session_id = qaqh_protocol::SessionId::new(successor_id.clone())
             .map_err(|error| format!("successor id: {error}"))?;
-        let turn_id = qaqh_core_vocab::TurnId::new(snapshot.turn_id.clone())
+        let turn_id = qaqh_protocol::TurnId::new(snapshot.turn_id.clone())
             .map_err(|error| format!("sealing turn id: {error}"))?;
-        let summary = qaqh_core_vocab::ContentRef::Inline {
+        let summary = qaqh_protocol::ContentRef::Inline {
             text: snapshot.work_summary,
         };
         let at_ms = crate::registry::handoff_fork::now_unix_ms().max(0) as u64;
-        let make_event = |session_id: &qaqh_core_vocab::SessionId| qaqh_ringing_v3::SessionEvent::HandoffSealed {
+        let make_event = |session_id: &qaqh_protocol::SessionId| qaqh_protocol::SessionEvent::HandoffSealed {
             session_id: session_id.clone(),
             sealed_session_id: sealed_session_id.clone(),
             successor_session_id: successor_session_id.clone(),

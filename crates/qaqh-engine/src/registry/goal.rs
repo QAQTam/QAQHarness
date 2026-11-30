@@ -2,8 +2,8 @@
 use super::*;
 
 use crate::session_loop::TurnTerminalNotice;
-use qaqh_core_vocab::GoalStatus;
-use qaqh_core_vocab::TurnTerminal;
+use qaqh_protocol::GoalStatus;
+use qaqh_protocol::TurnTerminal;
 use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
 
 use crate::actors::InternalSessionCommand;
@@ -58,8 +58,8 @@ impl AgentRegistry {
         let view = goal.as_ref().map(goals::goal_view);
         self.owners
             .get_or_create(session_id)
-            .publish(qaqh_ringing_v3::SessionEvent::GoalUpdated {
-                session_id: qaqh_core_vocab::SessionId::new(session_id.to_string())
+            .publish(qaqh_protocol::SessionEvent::GoalUpdated {
+                session_id: qaqh_protocol::SessionId::new(session_id.to_string())
                     .expect("registry session ids are kernel-generated"),
                 goal: view,
             });
@@ -94,7 +94,7 @@ impl AgentRegistry {
                 goal.goal_id,
                 crate::generate_ulid()
             )),
-            input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
             as_system: true,
             ..Default::default()
         };
@@ -220,7 +220,7 @@ impl AgentRegistry {
         }
 
         let tokens = match &outcome {
-            Some((qaqh_core_vocab::TurnTerminal::Interrupted { .. }, _, _)) => 0,
+            Some((qaqh_protocol::TurnTerminal::Interrupted { .. }, _, _)) => 0,
             Some((_, usage, _)) => usage
                 .map(|u| u.input_tokens.saturating_add(u.output_tokens))
                 .unwrap_or(0),
@@ -342,7 +342,7 @@ impl AgentRegistry {
                 .unwrap_or_else(|_| goal.session_id.clone());
             let busy = if self.owns_tree_of(&head) {
                 self.instances.get(&head).is_some_and(|instance| {
-                    instance.loop_.activity_state() != qaqh_core_vocab::ActivityState::Idle
+                    instance.loop_.activity_state() != qaqh_protocol::ActivityState::Idle
                         || instance.loop_.pending_inputs() > 0
                 })
             } else {

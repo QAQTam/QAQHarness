@@ -1,6 +1,6 @@
 
-use qaqh_core_vocab::{ActivityState, SessionId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
-use qaqh_ringing_v3::SessionEvent;
+use qaqh_protocol::{ActivityState, SessionId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
+use qaqh_protocol::SessionEvent;
 
 use crate::db::{self as db_store, DbError};
 
@@ -29,7 +29,7 @@ impl SessionOwner {
                     .map_err(|error| DbError::Corrupt(format!("turn id: {error}")))?;
                 let started_at_ms = db_store::util::now_ms() as u64;
                 let input = input_id
-                    .map(qaqh_core_vocab::InputId::new)
+                    .map(qaqh_protocol::InputId::new)
                     .transpose()
                     .map_err(|error| DbError::Corrupt(format!("input id: {error}")))?;
                 pump.emit(SessionEvent::TurnStarted {

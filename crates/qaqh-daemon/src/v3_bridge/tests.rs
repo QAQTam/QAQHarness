@@ -3,16 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_client::v3::V3Client;
-use qaqh_core_vocab::{GoalStatus, SessionId};
+use qaqh_protocol::{GoalStatus, SessionId};
 use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::PairingTable};
 use qaqh_session::RingingHub;
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     ClientKind, ControlRequest, ControlResponse, ErrorCode, FsRequest, PairingRequest,
     PairingResponse, SessionEvent, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
     WorkspaceRequest,
 };
 use qaqh_engine::QaqhService;
-use qaqh_v3_transport::bind_local_ipc;
+use qaqh_transport::bind_local_ipc;
 use tokio::sync::watch;
 
 use super::RealBackend;
@@ -309,8 +309,8 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
 
 #[tokio::test]
 async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_end() {
-    use qaqh_core_vocab::ContentRef;
-    use qaqh_ringing_v3::{ToolArtifactView, ToolCallStatus, ToolFailureView};
+    use qaqh_protocol::ContentRef;
+    use qaqh_protocol::{ToolArtifactView, ToolCallStatus, ToolFailureView};
     use qaqh_session::owner::ToolSettlement;
     use qaqh_tool_core::v2::{
         ContentRef2, ErrorDetail, ErrorStage, ToolArtifact, ToolErrorCode, ToolFailure,

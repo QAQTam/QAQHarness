@@ -3198,9 +3198,8 @@ dependencies = [
  "base64 0.23.1",
  "qaqh-client",
  "qaqh-config",
- "qaqh-core-vocab",
- "qaqh-ringing-v3",
- "qaqh-v3-transport",
+ "qaqh-protocol",
+ "qaqh-transport",
  "serde_json",
  "tokio",
  "uuid",
@@ -3234,9 +3233,8 @@ dependencies = [
  "bytes",
  "futures-util",
  "log",
- "qaqh-core-vocab",
- "qaqh-ringing-v3",
- "qaqh-v3-transport",
+ "qaqh-protocol",
+ "qaqh-transport",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
@@ -3266,15 +3264,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-core-vocab"
-version = "4.13.0"
-dependencies = [
- "hex",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "qaqh-daemon"
 version = "4.13.0"
 dependencies = [
@@ -3288,18 +3277,17 @@ dependencies = [
  "qaqh-auth",
  "qaqh-client",
  "qaqh-config",
- "qaqh-core-vocab",
  "qaqh-engine",
  "qaqh-gitx",
  "qaqh-mcp",
- "qaqh-ringing-v3",
+ "qaqh-protocol",
  "qaqh-sandbox",
  "qaqh-session",
  "qaqh-subagent",
  "qaqh-tool-core",
  "qaqh-tools",
+ "qaqh-transport",
  "qaqh-types",
- "qaqh-v3-transport",
  "rand",
  "rusqlite",
  "serde",
@@ -3325,11 +3313,10 @@ dependencies = [
  "os_pipe",
  "qaqh-auth",
  "qaqh-config",
- "qaqh-core-vocab",
  "qaqh-gate",
  "qaqh-gitx",
  "qaqh-mcp",
- "qaqh-ringing-v3",
+ "qaqh-protocol",
  "qaqh-sandbox",
  "qaqh-session",
  "qaqh-skills",
@@ -3371,7 +3358,7 @@ name = "qaqh-gitx"
 version = "4.13.0"
 dependencies = [
  "log",
- "qaqh-core-vocab",
+ "qaqh-protocol",
  "qaqh-tool-core",
  "qaqh-tools",
  "schemars 1.2.3",
@@ -3404,12 +3391,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-ringing-v3"
+name = "qaqh-protocol"
 version = "4.13.0"
 dependencies = [
  "bytes",
+ "hex",
  "postcard",
- "qaqh-core-vocab",
  "serde",
  "sha2",
  "tempfile",
@@ -3439,8 +3426,7 @@ dependencies = [
  "hex",
  "log",
  "postcard",
- "qaqh-core-vocab",
- "qaqh-ringing-v3",
+ "qaqh-protocol",
  "qaqh-tool-core",
  "qaqh-types",
  "rusqlite",
@@ -3469,7 +3455,7 @@ name = "qaqh-subagent"
 version = "4.13.0"
 dependencies = [
  "log",
- "qaqh-core-vocab",
+ "qaqh-protocol",
  "qaqh-tool-core",
  "qaqh-tools",
  "qaqh-types",
@@ -3487,7 +3473,7 @@ dependencies = [
  "hex",
  "log",
  "postcard",
- "qaqh-core-vocab",
+ "qaqh-protocol",
  "qaqh-types",
  "schemars 1.2.3",
  "serde",
@@ -3518,7 +3504,7 @@ dependencies = [
  "portable-pty",
  "qaqh-auth",
  "qaqh-config",
- "qaqh-core-vocab",
+ "qaqh-protocol",
  "qaqh-sandbox",
  "qaqh-skills",
  "qaqh-tool-core",
@@ -3537,6 +3523,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "qaqh-transport"
+version = "4.13.0"
+dependencies = [
+ "log",
+ "qaqh-protocol",
+ "rustix",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.61.2",
+ "yamux",
+]
+
+[[package]]
 name = "qaqh-types"
 version = "4.13.0"
 dependencies = [
@@ -3551,21 +3552,6 @@ dependencies = [
  "toml",
  "ts-rs",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "qaqh-v3-transport"
-version = "4.13.0"
-dependencies = [
- "log",
- "qaqh-ringing-v3",
- "rustix",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "windows-sys 0.61.2",
- "yamux",
 ]
 
 [[package]]

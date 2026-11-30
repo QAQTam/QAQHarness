@@ -1,6 +1,6 @@
 //! Session 域强类型 RPC、首屏快照与历史时间线分页 DTO。
 
-use qaqh_core_vocab::{
+use crate::{
     BlockId, ContentRef, GoalStatus, InputId, ModelSelection, SessionId, SettingOverride,
     ToolCallId, ToolMode, TurnId, TurnPhase, TurnTerminal, UsageInfo, WorkspaceId,
 };
@@ -12,6 +12,12 @@ use crate::stream::{
 use crate::team::{
     GoalView, SkillsCatalogView, SubagentSummary, TeamOverview, TodoListSnapshot,
 };
+
+/// 子代理终态种类的唯一权威定义（`agent` 域单源，本模块再导出以保持 RPC 面可读）。
+///
+/// `v4.14 P8-3` 起全仓只有一份 `SubagentTerminalKind`：`SubagentTerminalNotification`
+/// 与 [`SubagentTerminalView`] 共同引用它，杜绝同名多胞胎 DTO 漂移。
+pub use crate::agent::SubagentTerminalKind;
 
 /// 会话工具设置覆盖项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,19 +224,6 @@ pub struct InterAgentView {
     pub created_at_ms: u64,
 }
 
-/// 子代理终态种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SubagentTerminalKind {
-    /// 正常完成。
-    Completed,
-    /// 失败。
-    Failed,
-    /// 被取消。
-    Cancelled,
-    /// 超时。
-    TimedOut,
-}
-
 /// 随子代理终态注入携带的结构化通知。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentTerminalView {
@@ -336,7 +329,7 @@ pub struct SessionSnapshot {
     /// 会话显式模型绑定（未覆写为 `None`）。
     pub model_selection: Option<ModelSelection>,
     /// 当前活动状态（V3 仅四态，不存在"未运行/未加载"态）。
-    pub activity: qaqh_core_vocab::ActivityState,
+    pub activity: crate::ActivityState,
     /// 时间线代际（翻页校验用）。
     pub timeline_epoch: u64,
     /// 事件流当前序号（客户端从此续订）。
@@ -404,7 +397,7 @@ pub struct SessionSummary {
     /// 若由交接产生，来源会话 id。
     pub handoff_from: Option<SessionId>,
     /// 活动状态（V3 语义下无 `NotRunning`/"未加载"态，前端直接按四态渲染）。
-    pub activity: qaqh_core_vocab::ActivityState,
+    pub activity: crate::ActivityState,
     /// 创建时刻（毫秒）。
     pub created_at_ms: u64,
     /// 最后活动时刻（毫秒）。

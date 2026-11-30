@@ -1,5 +1,5 @@
 
-use qaqh_core_vocab::GoalStatus;
+use qaqh_protocol::GoalStatus;
 use qaqh_session::db::goals::{self, GoalRow, GoalUpdate};
 use qaqh_subagent::goal::GoalView;
 

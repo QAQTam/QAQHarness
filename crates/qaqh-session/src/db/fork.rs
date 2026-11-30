@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 
 use super::DbError;
 use super::timeline::{BlockRow, NewBlock};
-use qaqh_ringing_v3::BlockView;
+use qaqh_protocol::BlockView;
 
 pub fn fork_session_prefix(
     conn: &mut Connection,
@@ -208,9 +208,9 @@ pub fn fork_session_prefix(
         })?;
         let mut view: BlockView = serde_json::from_str(payload)
             .map_err(|error| DbError::Corrupt(format!("block {}: {error}", block.block_id)))?;
-        view.block_id = qaqh_core_vocab::BlockId::new(new_block.clone())
+        view.block_id = qaqh_protocol::BlockId::new(new_block.clone())
             .map_err(|error| DbError::Corrupt(format!("fork block id: {error}")))?;
-        let mapped_turn = qaqh_core_vocab::TurnId::new(new_turn.clone())
+        let mapped_turn = qaqh_protocol::TurnId::new(new_turn.clone())
             .map_err(|error| DbError::Corrupt(format!("fork turn id: {error}")))?;
         view.turn_id = Some(mapped_turn);
         view.ord = ord.max(0) as u64;
@@ -220,7 +220,7 @@ pub fn fork_session_prefix(
                 .cloned()
                 .ok_or_else(|| DbError::Corrupt(format!("fork: call {call_id} outside prefix")))?;
             view.tool_call_id = Some(
-                qaqh_core_vocab::ToolCallId::new(mapped_call)
+                qaqh_protocol::ToolCallId::new(mapped_call)
                     .map_err(|error| DbError::Corrupt(format!("fork call id: {error}")))?,
             );
         }

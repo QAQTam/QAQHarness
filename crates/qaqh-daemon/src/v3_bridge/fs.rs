@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use bytes::Bytes;
-use qaqh_ringing_v3::{ErrorCode, FsEntry, FsKind, FsRequest, FsResponse, RpcError};
+use qaqh_protocol::{ErrorCode, FsEntry, FsKind, FsRequest, FsResponse, RpcError};
 
 use super::bad_request;
 use super::internal;
@@ -39,7 +39,7 @@ pub(super) async fn handle(
             offset,
             len,
         } => {
-            const MAX_READ_RANGE_BYTES: usize = qaqh_ringing_v3::MAX_FRAME_BYTES - 1024;
+            const MAX_READ_RANGE_BYTES: usize = qaqh_protocol::MAX_FRAME_BYTES - 1024;
             if len as usize > MAX_READ_RANGE_BYTES {
                 return Err(bad_request(format!(
                     "read length exceeds the V3 frame limit ({MAX_READ_RANGE_BYTES})"
@@ -138,7 +138,7 @@ fn list_entries(safe: &SafePath, path: &str) -> Result<Vec<FsEntry>, RpcError> {
 async fn resolve_request_path(
     backend: &RealBackend,
     context: &CallContext,
-    session_id: &qaqh_core_vocab::SessionId,
+    session_id: &qaqh_protocol::SessionId,
     path: &str,
 ) -> Result<SafePath, RpcError> {
     backend.session_for(context, session_id).await?;
@@ -262,7 +262,7 @@ fn is_self_administration_path(candidate: &Path) -> bool {
         data_dir.join("qaqh.db"),
         data_dir.join("qaqh.db-wal"),
         data_dir.join("qaqh.db-shm"),
-        data_dir.join(qaqh_ringing_v3::DAEMON_ENDPOINT_FILE),
+        data_dir.join(qaqh_protocol::DAEMON_ENDPOINT_FILE),
         data_dir.join("daemon.sock"),
         data_dir.join("daemon.lock"),
         data_dir.join(qaqh_types::platform::DATA_ROOT_MARKER),
@@ -432,7 +432,7 @@ mod tests {
             data_dir.join("qaqh.db"),
             data_dir.join("qaqh.db-wal"),
             data_dir.join("sessions/session-1"),
-            data_dir.join(qaqh_ringing_v3::DAEMON_ENDPOINT_FILE),
+            data_dir.join(qaqh_protocol::DAEMON_ENDPOINT_FILE),
         ] {
             assert!(is_self_administration_path(&path), "exposed {path:?}");
         }

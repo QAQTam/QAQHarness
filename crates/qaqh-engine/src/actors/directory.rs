@@ -9,7 +9,7 @@ use crate::error::{QaqhError, QaqhResult};
 use crate::registry::AgentRegistry;
 
 pub struct RootDirectory {
-    roots: RwLock<HashMap<qaqh_core_vocab::SessionId, RootHandle>>,
+    roots: RwLock<HashMap<qaqh_protocol::SessionId, RootHandle>>,
     pub(crate) owners: Arc<qaqh_session::owner::OwnerDirectory>,
     pub(crate) exec_sessions: Arc<crate::ExecSessionManager>,
     pub(crate) trusted_folders: Arc<qaqh_tools::workspace::TrustedFolderStore>,
@@ -57,7 +57,7 @@ impl RootDirectory {
     }
 
     fn has_tree(&self, root: &str) -> bool {
-        let Ok(root_id) = qaqh_core_vocab::SessionId::new(root) else {
+        let Ok(root_id) = qaqh_protocol::SessionId::new(root) else {
             return false;
         };
         self.roots
@@ -88,7 +88,7 @@ impl RootDirectory {
     }
 
     pub(crate) fn ensure_tree(self: &Arc<Self>, root_session_id: &str) -> QaqhResult<RootHandle> {
-        let root_id = qaqh_core_vocab::SessionId::new(root_session_id)
+        let root_id = qaqh_protocol::SessionId::new(root_session_id)
             .map_err(|error| QaqhError::invalid(format!("root session id {root_session_id}: {error}")))?;
         let mut roots = self.roots.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(handle) = roots.get(&root_id) {
@@ -141,7 +141,7 @@ impl RootDirectory {
             Ok(root) => root,
             Err(_) => return None,
         };
-        let root_id = qaqh_core_vocab::SessionId::new(root).ok()?;
+        let root_id = qaqh_protocol::SessionId::new(root).ok()?;
         let roots = self.roots.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         let handle = roots.get(&root_id)?.clone();
         drop(roots);
@@ -177,7 +177,7 @@ impl RootDirectory {
 
     #[doc(hidden)]
     pub fn tree_registry(&self, root_session_id: &str) -> Option<Arc<TreeRegistryLock>> {
-        let root_id = qaqh_core_vocab::SessionId::new(root_session_id).ok()?;
+        let root_id = qaqh_protocol::SessionId::new(root_session_id).ok()?;
         let roots = self.roots.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         roots.get(&root_id).map(|handle| {
             handle
@@ -190,7 +190,7 @@ impl RootDirectory {
     }
 
     pub(crate) fn tree_handle(&self, root_session_id: &str) -> Option<crate::actors::RootHandle> {
-        let root_id = qaqh_core_vocab::SessionId::new(root_session_id).ok()?;
+        let root_id = qaqh_protocol::SessionId::new(root_session_id).ok()?;
         let roots = self.roots.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         roots.get(&root_id).cloned()
     }
@@ -312,19 +312,19 @@ impl RootDirectory {
 
                 let loop_ = &entry.loop_;
                 let state = if loop_.waiting_user() {
-                    qaqh_core_vocab::ActivityState::WaitingUser
+                    qaqh_protocol::ActivityState::WaitingUser
                 } else {
                     match loop_.activity_state() {
-                        qaqh_core_vocab::ActivityState::Running => {
-                            qaqh_core_vocab::ActivityState::Running
+                        qaqh_protocol::ActivityState::Running => {
+                            qaqh_protocol::ActivityState::Running
                         }
-                        qaqh_core_vocab::ActivityState::WaitingUser => {
-                            qaqh_core_vocab::ActivityState::WaitingUser
+                        qaqh_protocol::ActivityState::WaitingUser => {
+                            qaqh_protocol::ActivityState::WaitingUser
                         }
-                        qaqh_core_vocab::ActivityState::Cancelling => {
-                            qaqh_core_vocab::ActivityState::Cancelling
+                        qaqh_protocol::ActivityState::Cancelling => {
+                            qaqh_protocol::ActivityState::Cancelling
                         }
-                        _ => qaqh_core_vocab::ActivityState::Idle,
+                        _ => qaqh_protocol::ActivityState::Idle,
                     }
                 };
                 out.push(crate::activity::SessionActivity {
@@ -341,7 +341,7 @@ impl RootDirectory {
 
     pub(crate) fn run_state_snapshot(
         &self,
-    ) -> HashMap<String, qaqh_core_vocab::ActivityState> {
+    ) -> HashMap<String, qaqh_protocol::ActivityState> {
         self.activities()
             .into_iter()
             .map(|activity| (activity.session_id, activity.state))
@@ -377,9 +377,9 @@ impl RootDirectory {
         self.activities().iter().any(|activity| {
             matches!(
                 activity.state,
-                qaqh_core_vocab::ActivityState::Running
-                    | qaqh_core_vocab::ActivityState::WaitingUser
-                    | qaqh_core_vocab::ActivityState::Cancelling
+                qaqh_protocol::ActivityState::Running
+                    | qaqh_protocol::ActivityState::WaitingUser
+                    | qaqh_protocol::ActivityState::Cancelling
             )
         })
     }
@@ -394,7 +394,7 @@ impl RootDirectory {
                     .sessions
                     .get(session_id)
                     .is_some_and(|entry| {
-                        entry.loop_.activity_state() != qaqh_core_vocab::ActivityState::Idle
+                        entry.loop_.activity_state() != qaqh_protocol::ActivityState::Idle
                             || entry.loop_.pending_inputs() > 0
                     })
             })

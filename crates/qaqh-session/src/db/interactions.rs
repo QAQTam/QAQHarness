@@ -2,7 +2,7 @@
 use rusqlite::{Connection, params};
 
 use super::util::now_ms;
-use qaqh_ringing_v3::InteractionView;
+use qaqh_protocol::InteractionView;
 
 #[derive(Debug, Clone)]
 pub struct NewInteraction {

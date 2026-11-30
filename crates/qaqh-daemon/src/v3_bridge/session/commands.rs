@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use qaqh_core_vocab::{ExecSessionId, InteractionId, ModelSelection, SessionId, ToolMode};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ExecSessionId, InteractionId, ModelSelection, SessionId, ToolMode};
+use qaqh_protocol::{
     CommandInteractionResolution, CommandResponse, RpcError, SessionResponse, SessionSettingsPatch,
     SessionSummary,
 };
@@ -177,7 +177,7 @@ pub(super) async fn patch_settings(
         .patch_session_settings(runtime.id.as_str(), patch, expected_revision)
         .await
         .map_err(|error| internal(error.to_string()))?;
-    runtime.emit(qaqh_ringing_v3::SessionEvent::CatalogChanged {
+    runtime.emit(qaqh_protocol::SessionEvent::CatalogChanged {
         session_id: runtime.id.clone(),
     });
     Ok(())
@@ -221,7 +221,7 @@ pub(super) async fn respond_interaction(
                 call_id: call_id.ok_or_else(|| internal("permission interaction 缺 call_id"))?,
                 approved: false,
 
-                scope: qaqh_core_vocab::PermissionGrantScope::Once,
+                scope: qaqh_protocol::PermissionGrantScope::Once,
             }
         }
         ("ask", CommandInteractionResolution::Answer { answers }) => {
@@ -243,7 +243,7 @@ pub(super) async fn stop_exec(
     backend: &RealBackend,
     context: &CallContext,
     id: &ExecSessionId,
-    reason: qaqh_core_vocab::ExecStopReason,
+    reason: qaqh_protocol::ExecStopReason,
 ) -> Result<CommandResponse, RpcError> {
     let owner = backend
         .service

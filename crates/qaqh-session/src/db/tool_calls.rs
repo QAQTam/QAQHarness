@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::DbError;
 use super::util::{now_ms, postcard_encode};
-use qaqh_ringing_v3::{CodeDeltaView, ToolArtifactView, ToolCallStatus, ToolEffectView, ToolFailureView, ToolMetricsView};
+use qaqh_protocol::{CodeDeltaView, ToolArtifactView, ToolCallStatus, ToolEffectView, ToolFailureView, ToolMetricsView};
 
 pub const TERMINAL_STATUSES: [&str; 4] = ["succeeded", "failed", "cancelled", "indeterminate"];
 

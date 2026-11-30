@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use qaqh_core_vocab::ActivityState;
+use qaqh_protocol::ActivityState;
 use qaqh_types::SessionMeta;
 
 use crate::actors::{InternalSessionCommand, RootDirectory};
@@ -557,7 +557,7 @@ impl QaqhService {
         &self,
         owner_session_id: &str,
         id: &qaqh_types::ExecSessionId,
-        reason: qaqh_core_vocab::ExecStopReason,
+        reason: qaqh_protocol::ExecStopReason,
     ) -> Result<&'static str, String> {
         let manager = Arc::clone(self.roots().exec_sessions());
 

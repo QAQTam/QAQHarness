@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use qaqh_core_vocab::JsonText;
-use qaqh_ringing_v3::{
+use qaqh_protocol::JsonText;
+use qaqh_protocol::{
     AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse, ConfigSection,
     DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
 };
@@ -102,10 +102,10 @@ pub(crate) async fn handle_config(
                     .ok_or_else(|| internal("provider preset missing baseUrl"))?
                     .to_string();
                 let wire = match entry["wire"].as_str() {
-                    Some("chat") => qaqh_core_vocab::Wire::Chat,
-                    Some("responses") => qaqh_core_vocab::Wire::Responses,
-                    Some("messages") => qaqh_core_vocab::Wire::Messages,
-                    Some("gemini") => qaqh_core_vocab::Wire::Gemini,
+                    Some("chat") => qaqh_protocol::Wire::Chat,
+                    Some("responses") => qaqh_protocol::Wire::Responses,
+                    Some("messages") => qaqh_protocol::Wire::Messages,
+                    Some("gemini") => qaqh_protocol::Wire::Gemini,
                     other => {
                         return Err(internal(format!(
                             "unknown provider preset wire: {other:?}"
@@ -113,16 +113,16 @@ pub(crate) async fn handle_config(
                     }
                 };
                 let credential = match entry["credential"].as_str() {
-                    Some("api_key") => qaqh_core_vocab::CredentialSource::ApiKey,
-                    Some("chatgpt_plan") => qaqh_core_vocab::CredentialSource::ChatgptPlan,
-                    Some("deepseek_account") => qaqh_core_vocab::CredentialSource::DeepseekAccount,
+                    Some("api_key") => qaqh_protocol::CredentialSource::ApiKey,
+                    Some("chatgpt_plan") => qaqh_protocol::CredentialSource::ChatgptPlan,
+                    Some("deepseek_account") => qaqh_protocol::CredentialSource::DeepseekAccount,
                     other => {
                         return Err(internal(format!(
                             "unknown provider preset credential: {other:?}"
                         )));
                     }
                 };
-                views.push(qaqh_ringing_v3::ProviderPresetView {
+                views.push(qaqh_protocol::ProviderPresetView {
                     id,
                     name,
                     base_url,

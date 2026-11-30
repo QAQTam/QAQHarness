@@ -19,7 +19,7 @@ pub(crate) struct ForkSnapshot {
     pub(crate) work_summary: String,
 
     pub(crate) cwd: Option<String>,
-    pub(crate) model_selection: Option<qaqh_core_vocab::ModelSelection>,
+    pub(crate) model_selection: Option<qaqh_protocol::ModelSelection>,
     pub(crate) tool_mode: Option<String>,
     pub(crate) custom_tools: Option<Vec<String>>,
 }

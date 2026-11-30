@@ -1,6 +1,6 @@
 //! 账号与凭据管理域强类型 RPC（覆盖通用账号查询与 `siwc` / `dsaccount` 完整流程）。
 
-use qaqh_core_vocab::JsonText;
+use crate::JsonText;
 use serde::{Deserialize, Serialize};
 
 /// 通用账号视图。
