@@ -29,8 +29,8 @@ pub fn step(state: &mut LoopState, input: LoopInput) -> Vec<LoopEffect> {
         LoopInput::ProviderFailed { round, retryable, message } => {
             on_provider_failed(state, round, retryable, message)
         }
-        LoopInput::ToolBatchSettled { round, handed_off, .. } => {
-            on_tool_batch_settled(state, round, handed_off)
+        LoopInput::ToolBatchSettled { round, directive, .. } => {
+            on_tool_batch_settled(state, round, directive)
         }
         LoopInput::InteractionAnswered { decision, .. } => on_interaction_answered(state, decision),
         LoopInput::Abandon => on_abandon(state),
@@ -217,7 +217,11 @@ fn on_provider_failed(
     finish_failed(state, turn, code, &message)
 }
 
-fn on_tool_batch_settled(state: &mut LoopState, _round: u32, handed_off: bool) -> Vec<LoopEffect> {
+fn on_tool_batch_settled(
+    state: &mut LoopState,
+    _round: u32,
+    directive: qaqh_tool_core::v2::TurnDirective,
+) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {
         return Vec::new();
     };
@@ -230,7 +234,10 @@ fn on_tool_batch_settled(state: &mut LoopState, _round: u32, handed_off: bool) -
         return finish_cancelled(state, turn);
     }
 
-    if handed_off {
+    if matches!(
+        directive,
+        qaqh_tool_core::v2::TurnDirective::TerminateTurn { .. }
+    ) {
         return finish_completed(state, turn);
     }
     let round = active.round;

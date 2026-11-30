@@ -6,12 +6,6 @@ use tokio::sync::watch;
 use crate::session_loop::{LoopError, SessionLoop};
 use crate::tool_job::{ToolAdmission, ToolApprovalGrant, ToolFailure, ToolRequest};
 
-pub(crate) fn is_control_plane_tool(tool_name: &str) -> bool {
-    tool_name == "ask"
-        || tool_name == crate::handoff::TOOL_NAME
-        || tool_name == crate::session_title::TOOL_NAME
-}
-
 pub(crate) fn failure_message(failure: &ToolFailure) -> String {
     match failure {
         ToolFailure::Denied(reason)
@@ -79,6 +73,33 @@ pub(crate) fn settle_cancelled(
 }
 
 impl SessionLoop {
+    async fn dispatch_control_plane(
+        &self,
+        tool_name: &str,
+        turn: &TurnId,
+        call_id: &str,
+        input: &serde_json::Value,
+        cancel_rx: &watch::Receiver<bool>,
+    ) -> Result<(bool, String, Vec<ImageRefView>), LoopError> {
+        let Some(tool) = crate::control_plane::control_plane_tool(tool_name) else {
+            return Err(LoopError::UnimplementedControlPlane(tool_name.to_string()));
+        };
+        match tool.kind {
+            qaqh_tool_core::v2::ControlPlaneKind::Ask => self
+                .run_ask(turn, call_id, input, cancel_rx)
+                .await
+                .map(|(ok, text)| (ok, text, Vec::new()))
+                .map_err(LoopError::Db),
+            qaqh_tool_core::v2::ControlPlaneKind::Handoff => self
+                .run_handoff(turn, call_id, input)
+                .await
+                .map(|(ok, text)| (ok, text, Vec::new())),
+            qaqh_tool_core::v2::ControlPlaneKind::SetTitle => self
+                .run_session_title(call_id, input)
+                .await
+                .map(|(ok, text)| (ok, text, Vec::new())),
+        }
+    }
 
     pub(crate) async fn dispatch_tool(
         &self,
@@ -90,27 +111,10 @@ impl SessionLoop {
         hook_denial: Option<&str>,
         hook_ask: Option<&str>,
     ) -> Result<(bool, String, Vec<ImageRefView>), LoopError> {
-
-        if tool_name == "ask" {
+        if self.port.capabilities(tool_name).control_plane {
             return self
-                .run_ask(turn, call_id, input, cancel_rx)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()))
-                .map_err(LoopError::Db);
-        }
-
-        if tool_name == crate::handoff::TOOL_NAME {
-            return self
-                .run_handoff(turn, call_id, input)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
-        }
-
-        if tool_name == crate::session_title::TOOL_NAME {
-            return self
-                .run_session_title(call_id, input)
-                .await
-                .map(|(ok, text)| (ok, text, Vec::new()));
+                .dispatch_control_plane(tool_name, turn, call_id, input, cancel_rx)
+                .await;
         }
         let args = serde_json::to_vec(input).map_err(|error| {
             LoopError::Db(qaqh_session::db::DbError::Corrupt(error.to_string()))

@@ -35,7 +35,11 @@ pub enum LoopInput {
         tool_uses: Vec<DeclaredToolUse>,
     },
     ProviderFailed { round: u32, retryable: bool, message: String },
-    ToolBatchSettled { round: u32, results: Vec<SettledToolOutcome>, handed_off: bool },
+    ToolBatchSettled {
+        round: u32,
+        results: Vec<SettledToolOutcome>,
+        directive: qaqh_tool_core::v2::TurnDirective,
+    },
     InteractionAnswered { interaction_id: InteractionId, decision: PermissionDecisionKind },
     Abandon,
 }

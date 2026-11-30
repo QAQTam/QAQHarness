@@ -64,7 +64,7 @@ pub struct ToolBatch {
 
 pub struct ToolBatchOutcome {
     pub results: Vec<SettledToolOutcome>,
-    pub handed_off: bool,
+    pub directive: qaqh_tool_core::v2::TurnDirective,
 
     pub model_messages: Vec<Message>,
 
@@ -181,6 +181,8 @@ pub enum LoopError {
     Closed,
     #[error(transparent)]
     Db(#[from] qaqh_session::db::DbError),
+    #[error("control-plane tool is not implemented: {0}")]
+    UnimplementedControlPlane(String),
 }
 
 pub struct TurnTerminalNotice {

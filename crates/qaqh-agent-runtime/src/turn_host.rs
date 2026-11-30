@@ -135,10 +135,7 @@ impl SessionLoop {
         let hook_cwd = self.current_cwd().to_string_lossy().to_string();
         if let Some(hooks) = self.hooks_ref() {
             for use_ in &uses {
-                if use_.tool_name == crate::handoff::TOOL_NAME
-                    || use_.tool_name == crate::session_title::TOOL_NAME
-                    || use_.tool_name == "ask"
-                {
+                if self.port.capabilities(&use_.tool_name).bypass_permission_and_hooks {
                     continue;
                 }
                 if let Some(gate) = hooks
@@ -211,7 +208,7 @@ impl SessionLoop {
         Next::Input(LoopInput::ToolBatchSettled {
             round,
             results: outcome.results,
-            handed_off: outcome.handed_off,
+            directive: outcome.directive,
         })
     }
 
