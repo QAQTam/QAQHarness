@@ -61,19 +61,6 @@ mod tests {
         (server, addr)
     }
 
-    fn spawn_sse_response(server: tiny_http::Server, body: String) {
-        std::thread::spawn(move || {
-            let header =
-                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
-                    .expect("header");
-            for request in server.incoming_requests() {
-                let _ = request.respond(
-                    tiny_http::Response::from_string(body.clone()).with_header(header.clone()),
-                );
-            }
-        });
-    }
-
     fn spawn_sse_script(
         server: tiny_http::Server,
         bodies: Vec<String>,
@@ -96,6 +83,39 @@ mod tests {
                 served += 1;
                 let _ = request
                     .respond(tiny_http::Response::from_string(reply).with_header(header.clone()));
+            }
+        });
+    }
+
+
+    fn spawn_sse_status_script(
+        server: tiny_http::Server,
+        script: Vec<(u16, String)>,
+        captured: Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        std::thread::spawn(move || {
+            let header =
+                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
+                    .expect("header");
+            let mut served = 0usize;
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
+                captured
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(body);
+                let index = served.min(script.len().saturating_sub(1));
+                let (status, reply) = script
+                    .get(index)
+                    .cloned()
+                    .unwrap_or((200, String::new()));
+                served += 1;
+                let _ = request.respond(
+                    tiny_http::Response::from_string(reply)
+                        .with_status_code(status)
+                        .with_header(header.clone()),
+                );
             }
         });
     }
@@ -128,6 +148,19 @@ mod tests {
         Arc<OwnerDirectory>,
         tokio::sync::broadcast::Receiver<SessionEventFrame>,
     ) {
+        let (loop_, owners, rx, _) = test_loop_with_script(dir, vec![(200, response)]).await;
+        (loop_, owners, rx)
+    }
+
+    async fn test_loop_with_script(
+        dir: &std::path::Path,
+        script: Vec<(u16, String)>,
+    ) -> (
+        Arc<SessionLoop>,
+        Arc<OwnerDirectory>,
+        tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
         let owner = owners
             .create_session(db_store::sessions::NewSession {
@@ -156,9 +189,11 @@ mod tests {
             owner.lifecycle(),
             Arc::new(qaqh_process_tools::exec_session::ExecSessionManager::new()),
         ));
+        let captured: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let (_, base_url) = {
             let (server, addr) = sse_server();
-            spawn_sse_response(server, response);
+            spawn_sse_status_script(server, script, Arc::clone(&captured));
             ((), addr)
         };
         let mut provider = qaqh_gate::ProviderConfig::chat(
@@ -179,7 +214,7 @@ mod tests {
         });
         let spec = ProviderRequestSpec::new(provider, 1024);
         let loop_ = SessionLoop::new("SES-LOOP", owner, port, spec, dir.to_path_buf());
-        (loop_, owners, rx)
+        (loop_, owners, rx, captured)
     }
 
     async fn recv_event(
@@ -893,6 +928,36 @@ mod tests {
             "工具调用/回执必须把 {TOOL} 逐字节带上: {}",
             bodies[1]
         );
+    }
+    #[tokio::test]
+    async fn retry_layer_retries_a_rate_limited_provider_and_finishes_the_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rate_limited = concat!(
+            "{\"error\":{\"message\":\"rate limit exceeded\",\"type\":\"rate_limit_error\"}}"
+        );
+        let (loop_, _owners, _rx, captured) = test_loop_with_script(
+            dir.path(),
+            vec![(429, rate_limited.to_string()), (200, CHAT_SSE.to_string())],
+        )
+        .await;
+
+        loop_
+            .send_input(input("重试一次就该成功"))
+            .expect("send input");
+
+        for _ in 0..200 {
+            if loop_.active_turn().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(loop_.active_turn().is_none(), "回合必须收口");
+
+        let requests = captured
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(requests.len(), 2, "429 后必须真实重发一次: {requests:?}");
     }
 }
 
