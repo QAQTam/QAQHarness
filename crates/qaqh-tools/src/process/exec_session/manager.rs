@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use qaqh_core_vocab::{ExecOutputSource, ExecSessionState, ExecStopReason};
+use qaqh_protocol::{ExecOutputSource, ExecSessionState, ExecStopReason};
 use qaqh_types::{ExecSessionId, ToolCallOutcome, ToolCancellationReason, ToolInterruptionReason};
 
 use super::capture::{Capture, ModelRead, OutputChunk, OutputSource};

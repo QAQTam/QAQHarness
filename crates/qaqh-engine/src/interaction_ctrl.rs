@@ -1,8 +1,8 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{InteractionId, TurnId};
-use qaqh_ringing_v3::PermissionRequestView;
-use qaqh_ringing_v3::InteractionResolution;
+use qaqh_protocol::{InteractionId, TurnId};
+use qaqh_protocol::PermissionRequestView;
+use qaqh_protocol::InteractionResolution;
 use qaqh_session::db::DbError;
 use tokio::sync::{oneshot, watch};
 
@@ -126,7 +126,7 @@ impl SessionLoop {
             Some(InteractionResolution::Answered {
                 answers: answers
                     .iter()
-                    .map(|(question_id, items)| qaqh_ringing_v3::AskAnswer {
+                    .map(|(question_id, items)| qaqh_protocol::AskAnswer {
                         question_id: question_id.clone(),
                         answers: items.clone(),
                     })
@@ -153,7 +153,7 @@ impl SessionLoop {
         let (tx, rx) = oneshot::channel();
         self.broker
             .register_permission(&self.engine.session_id, &interaction_id, call_id, tx);
-        let call = qaqh_core_vocab::ToolCallId::new(call_id.to_string())
+        let call = qaqh_protocol::ToolCallId::new(call_id.to_string())
             .expect("tool call id is provider-supplied non-empty text");
         let view = crate::session_interaction::build_permission_view(&interaction_id, call, turn, details);
         if let Err(error) = crate::session_interaction::raise_interaction(&self.owner, turn, view).await {

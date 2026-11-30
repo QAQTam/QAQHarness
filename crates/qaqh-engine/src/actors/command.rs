@@ -1,6 +1,6 @@
 
 use crate::session_input::SessionTurnInput;
-use qaqh_ringing_v3::AskAnswer;
+use qaqh_protocol::AskAnswer;
 
 #[derive(Debug, Clone)]
 pub enum InternalSessionCommand {
@@ -14,7 +14,7 @@ pub enum InternalSessionCommand {
     RespondPermission {
         call_id: String,
         approved: bool,
-        scope: qaqh_core_vocab::PermissionGrantScope,
+        scope: qaqh_protocol::PermissionGrantScope,
     },
 
     RespondAsk {

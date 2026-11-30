@@ -35,7 +35,7 @@ pub struct TodoCounts {
 #[schemars(rename_all = "snake_case")]
 /// 模型入参状态词（`TodoStatusView` 更名，D1-1 §3.1）：仅供 `TodoUpdateArgs`
 /// 等模型入参宽容解析（`complete`/`canceled` 别名 + JsonSchema）；输出面
-/// 一律持有 core-vocab 权威 [`qaqh_core_vocab::TodoStatus`]，严禁把
+/// 一律持有 core-vocab 权威 [`qaqh_protocol::TodoStatus`]，严禁把
 /// `schemars`/`serde(alias)` 污染进 `qaqh-core-vocab`。
 pub enum TodoStatusArg {
 
@@ -69,7 +69,7 @@ impl From<TodoStatusArg> for TodoStatus {
     }
 }
 
-impl From<&TodoStatus> for qaqh_core_vocab::TodoStatus {
+impl From<&TodoStatus> for qaqh_protocol::TodoStatus {
     fn from(status: &TodoStatus) -> Self {
         match status {
             TodoStatus::Pending => Self::Pending,
@@ -80,7 +80,7 @@ impl From<&TodoStatus> for qaqh_core_vocab::TodoStatus {
     }
 }
 
-pub use qaqh_core_vocab::TodoItemView;
+pub use qaqh_protocol::TodoItemView;
 
 impl From<&TodoItem> for TodoItemView {
     fn from(item: &TodoItem) -> Self {
@@ -88,7 +88,7 @@ impl From<&TodoItem> for TodoItemView {
             id: item.id.clone(),
             title: item.title.clone(),
             description: item.description.clone(),
-            status: qaqh_core_vocab::TodoStatus::from(&item.status),
+            status: qaqh_protocol::TodoStatus::from(&item.status),
             evidence: item.evidence.clone(),
             owner: None,
         }

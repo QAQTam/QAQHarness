@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::DbError;
 use super::util::now_ms;
-use qaqh_core_vocab::{ModelSelection, SettingOverride};
+use qaqh_protocol::{ModelSelection, SettingOverride};
 
 #[derive(Debug, Clone)]
 pub struct NewSession {

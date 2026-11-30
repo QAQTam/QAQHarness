@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use qaqh_core_vocab::{BlockId, ContentRef, ToolCallId, TurnId};
-use qaqh_ringing_v3::{BlockKind, BlockView, ImageRefView};
+use qaqh_protocol::{BlockId, ContentRef, ToolCallId, TurnId};
+use qaqh_protocol::{BlockKind, BlockView, ImageRefView};
 #[cfg(test)]
 use qaqh_types::{Message, ProviderUsage};
 use tokio::sync::watch;
@@ -604,7 +604,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use qaqh_core_vocab::TurnId;
+    use qaqh_protocol::TurnId;
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
     use qaqh_tool_core::permission::ToolCategory;

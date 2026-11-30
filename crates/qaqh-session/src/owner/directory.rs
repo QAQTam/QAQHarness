@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::SessionEvent;
+use qaqh_protocol::SessionId;
+use qaqh_protocol::SessionEvent;
 
 use crate::db::{self as db_store, Db, DbError};
 

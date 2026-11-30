@@ -1,12 +1,12 @@
 
-use qaqh_ringing_v3::{ErrorCode, HandshakeRejectReason, RpcError};
-pub(crate) use qaqh_v3_transport::FrameIoError;
+use qaqh_protocol::{ErrorCode, HandshakeRejectReason, RpcError};
+pub(crate) use qaqh_transport::FrameIoError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ServerError {
 
     #[error("传输层失败：{0}")]
-    Mux(#[from] qaqh_v3_transport::MuxError),
+    Mux(#[from] qaqh_transport::MuxError),
 
     #[error("帧 I/O 失败：{0}")]
     Frame(#[from] FrameIoError),

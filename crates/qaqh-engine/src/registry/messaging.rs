@@ -172,7 +172,7 @@ impl AgentRegistry {
 
                             trust_folder: matches!(
                                 scope,
-                                qaqh_core_vocab::PermissionGrantScope::Persistent
+                                qaqh_protocol::PermissionGrantScope::Persistent
                             ),
                             scope: *scope,
                         },

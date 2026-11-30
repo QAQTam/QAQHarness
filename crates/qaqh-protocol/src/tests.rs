@@ -14,7 +14,7 @@
 use std::fmt::Debug;
 
 use bytes::Bytes;
-use qaqh_core_vocab::{
+use crate::{
     ActivityState, BlockId, ContentHash, ContentRef, CredentialSource, ExecSessionId, GoalStatus,
     InputId, InteractionId, JsonText, ModelSelection, ModelSelectionOptions, PermissionGrantScope,
     SessionId, SettingOverride, ToolCallId, ToolCatalog, ToolMode, TurnId, TurnPhase,
@@ -68,7 +68,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 4, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 5, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -105,7 +105,7 @@ fn core_vocab_primitives_round_trip() {
             max_output_tokens: Some(4096),
             reasoning_effort: None,
             native_web_search: Some(true),
-            provider_routing: Some(qaqh_core_vocab::OpenRouterProviderRouting {
+            provider_routing: Some(crate::OpenRouterProviderRouting {
                 only: vec!["tencent/fp8".into()],
                 allow_fallbacks: Some(false),
                 ..Default::default()
@@ -489,7 +489,7 @@ fn every_session_dto_round_trips() {
             id: "t1".into(),
             title: "do".into(),
             description: "desc".into(),
-            status: qaqh_core_vocab::TodoStatus::Pending,
+            status: crate::TodoStatus::Pending,
             evidence: None,
             owner: None,
         }],
@@ -1409,11 +1409,11 @@ fn all_artifact_view_variants() -> Vec<ToolArtifactView> {
             summary: "goal updated".into(),
         },
         ToolArtifactView::TodoSnapshot {
-            items: vec![qaqh_core_vocab::TodoItemView {
+            items: vec![crate::TodoItemView {
                 id: "t1".into(),
                 title: "P5-0".into(),
                 description: String::new(),
-                status: qaqh_core_vocab::TodoStatus::InProgress,
+                status: crate::TodoStatus::InProgress,
                 evidence: None,
                 owner: Some("SES-MAIN".into()),
             }],

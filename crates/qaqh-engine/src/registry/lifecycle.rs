@@ -14,9 +14,9 @@ impl AgentRegistry {
     pub fn tool_catalog(
         &self,
         session_id: &str,
-        mode: qaqh_core_vocab::ToolMode,
+        mode: qaqh_protocol::ToolMode,
         capabilities: &qaqh_types::ModelCapabilities,
-    ) -> Result<qaqh_core_vocab::ToolCatalog, String> {
+    ) -> Result<qaqh_protocol::ToolCatalog, String> {
         self.instances
             .get(session_id)
             .map(|instance| {
@@ -96,7 +96,7 @@ impl AgentRegistry {
             .iter()
             .filter_map(|(session_id, instance)| {
                 let loop_ = &instance.loop_;
-                if !(loop_.activity_state() == qaqh_core_vocab::ActivityState::Idle
+                if !(loop_.activity_state() == qaqh_protocol::ActivityState::Idle
                     && loop_.idle_secs() >= idle_secs)
                 {
                     return None;
@@ -109,7 +109,7 @@ impl AgentRegistry {
                     .any(|child| {
                         self.instances.get(&child).is_some_and(|instance| {
                             instance.loop_.activity_state()
-                                != qaqh_core_vocab::ActivityState::Idle
+                                != qaqh_protocol::ActivityState::Idle
                                 || instance.loop_.turn_inflight()
                         })
                     });
@@ -161,8 +161,8 @@ impl AgentRegistry {
         &mut self,
         notice: crate::session_loop::TurnTerminalNotice,
     ) {
-        use qaqh_core_vocab::TurnTerminal;
-        use qaqh_ringing_v3::{SubagentTerminalKind, SubagentTerminalView};
+        use qaqh_protocol::TurnTerminal;
+        use qaqh_protocol::{SubagentTerminalKind, SubagentTerminalView};
 
         use crate::session_input::{
             InterAgentDelivery, InterAgentEnvelope, SessionTurnInput,
@@ -262,12 +262,12 @@ impl AgentRegistry {
         let input = SessionTurnInput {
             text,
             message_id: Some(message_id),
-            input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
             inter_agent: Some(envelope),
             subagent_terminal: Some(SubagentTerminalView {
-                child_session_id: qaqh_core_vocab::SessionId::new(notice.session_id.clone())
+                child_session_id: qaqh_protocol::SessionId::new(notice.session_id.clone())
                     .expect("child session ids are registry-generated"),
-                parent_call_id: qaqh_core_vocab::ToolCallId::new(trigger.message_id)
+                parent_call_id: qaqh_protocol::ToolCallId::new(trigger.message_id)
                     .expect("trigger message ids are kernel-generated"),
                 terminal: kind,
             }),

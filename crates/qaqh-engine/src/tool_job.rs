@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 use qaqh_tools::process::exec_session::ExecSessionManager;
-use qaqh_ringing_v3::PermissionRequestView;
+use qaqh_protocol::PermissionRequestView;
 use qaqh_session::owner::ToolLifecycle;
 use std::{
     collections::{HashMap, HashSet},
@@ -183,9 +183,9 @@ impl WorkspaceToolPort {
 
     pub fn tool_catalog(
         &self,
-        mode: qaqh_core_vocab::ToolMode,
+        mode: qaqh_protocol::ToolMode,
         capabilities: &qaqh_types::ModelCapabilities,
-    ) -> qaqh_core_vocab::ToolCatalog {
+    ) -> qaqh_protocol::ToolCatalog {
         let manager = self
             .manager
             .lock()

@@ -402,7 +402,7 @@ mod tests {
     #[tokio::test]
     async fn streaming_deltas_are_true_increments_across_answer_reasoning_and_tool_args() {
         use std::sync::Arc;
-        use qaqh_ringing_v3::SessionEvent;
+        use qaqh_protocol::SessionEvent;
         use crate::progress::{AttemptBlocks, ProgressBlockKind, ProgressStream};
         use crate::provider_display::{
             flush_tool_input_tails, publish_text_if_grown, publish_tool_input,

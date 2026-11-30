@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{InteractionId, PermissionGrantScope, ToolCallId, TurnId, TurnPhase};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{InteractionId, PermissionGrantScope, ToolCallId, TurnId, TurnPhase};
+use qaqh_protocol::{
     AskQuestionView, ChoiceTone, InteractionChoiceView, InteractionDecisionKind, InteractionKind,
     InteractionResolution, InteractionView,
 };
@@ -122,7 +122,7 @@ pub(crate) fn build_permission_view(
     interaction_id: &InteractionId,
     call: ToolCallId,
     turn: &TurnId,
-    details: &qaqh_ringing_v3::PermissionRequestView,
+    details: &qaqh_protocol::PermissionRequestView,
 ) -> InteractionView {
     InteractionView {
         interaction_id: interaction_id.clone(),

@@ -77,7 +77,7 @@ impl QaqhService {
     pub async fn session_tool_catalog(
         &self,
         session_id: &str,
-    ) -> QaqhResult<qaqh_core_vocab::ToolCatalog> {
+    ) -> QaqhResult<qaqh_protocol::ToolCatalog> {
         let meta = self
             .session_meta(session_id)
             .ok_or_else(|| QaqhError::not_found(format!("session {session_id} not found")))?;
@@ -89,9 +89,9 @@ impl QaqhService {
         let effective = qaqh_config::profile::resolve_model_selection(store.document(), &selection)
             .map_err(QaqhError::message)?;
         let mode = match meta.tool_mode.as_str() {
-            "minimal" | "minimal:b" | "minimal:c" => qaqh_core_vocab::ToolMode::Core,
-            "custom" => qaqh_core_vocab::ToolMode::Custom,
-            _ => qaqh_core_vocab::ToolMode::Standard,
+            "minimal" | "minimal:b" | "minimal:c" => qaqh_protocol::ToolMode::Core,
+            "custom" => qaqh_protocol::ToolMode::Custom,
+            _ => qaqh_protocol::ToolMode::Standard,
         };
         self.resume_session(session_id).await?;
 

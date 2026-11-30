@@ -1,6 +1,6 @@
 //! Workspace 域强类型 RPC（会话工作区分组、创建、重命名、删除与归属迁移）。
 
-use qaqh_core_vocab::{SessionId, WorkspaceId};
+use crate::{SessionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 /// 工作区分组条目。

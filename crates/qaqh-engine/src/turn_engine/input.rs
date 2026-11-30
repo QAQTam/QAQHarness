@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 use super::state::QueuedTurnInput;
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     AssistantBlockKind, BlockId, InputId, InteractionId, PermissionDecisionKind, ProviderFinish,
     ToolCallId, TurnId, UsageInfo,
 };

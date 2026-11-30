@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use qaqh_core_vocab::SessionId;
+use qaqh_protocol::SessionId;
 use tokio::sync::watch;
 
 use super::blob_store::BlobStore;

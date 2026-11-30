@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use qaqh_core_vocab::InteractionId;
+use qaqh_protocol::InteractionId;
 use tokio::sync::oneshot;
 
 use crate::ports::{AskReply, PermissionAnswer};
@@ -161,7 +161,7 @@ mod tests {
         PermissionAnswer {
             approved,
             trust_folder: false,
-            scope: qaqh_core_vocab::PermissionGrantScope::Once,
+            scope: qaqh_protocol::PermissionGrantScope::Once,
         }
     }
 

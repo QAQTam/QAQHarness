@@ -1,8 +1,8 @@
 
 use std::sync::Arc;
 
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::{RpcError, ShellRequest, ShellResponse};
+use qaqh_protocol::SessionId;
+use qaqh_protocol::{RpcError, ShellRequest, ShellResponse};
 
 use super::super::error::{denied, not_found};
 use super::super::shell_table::ShellHandle;
@@ -226,6 +226,6 @@ mod smoke {
             )
             .await
             .expect_err("跨设备写 shell 必须拒绝");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::PermissionDenied);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::PermissionDenied);
     }
 }

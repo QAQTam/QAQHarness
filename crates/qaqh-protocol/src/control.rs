@@ -22,7 +22,7 @@
 //! 它存在且不可省略。
 
 use bytes::Bytes;
-use qaqh_core_vocab::{
+use crate::{
     ContentRef, ExecSessionId, InputId, PermissionGrantScope, SessionId, ToolCatalog,
 };
 use serde::{Deserialize, Serialize};
@@ -224,7 +224,7 @@ pub enum CommandRequest {
         /// 会话 id。
         session_id: SessionId,
         /// 交互 id。
-        interaction_id: qaqh_core_vocab::InteractionId,
+        interaction_id: crate::InteractionId,
         /// 处置结果。
         resolution: CommandInteractionResolution,
     },

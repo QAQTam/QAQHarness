@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use qaqh_core_vocab::{InputId, InteractionId, ToolCallId, TurnId};
-use qaqh_ringing_v3::BlockView;
+use qaqh_protocol::{InputId, InteractionId, ToolCallId, TurnId};
+use qaqh_protocol::BlockView;
 use qaqh_session::db::DbError;
 use qaqh_types::Message;
 use tokio::sync::watch;
@@ -79,7 +79,7 @@ pub struct ToolBatchOutcome {
 pub struct PermissionAnswer {
     pub approved: bool,
     pub trust_folder: bool,
-    pub scope: qaqh_core_vocab::PermissionGrantScope,
+    pub scope: qaqh_protocol::PermissionGrantScope,
 }
 
 #[derive(Debug)]
@@ -106,7 +106,7 @@ pub trait SessionSink: Send + Sync {
 
     fn queue_block(&self, block: BlockView) -> Result<(), DbError>;
 
-    fn snapshot(&self) -> BoxFuture<'_, Result<qaqh_ringing_v3::SessionSnapshot, DbError>>;
+    fn snapshot(&self) -> BoxFuture<'_, Result<qaqh_protocol::SessionSnapshot, DbError>>;
 
     fn load_opaque_items(
         &self,
@@ -144,19 +144,19 @@ pub trait SessionSink: Send + Sync {
     fn finish_turn(
         &self,
         turn_id: &TurnId,
-        terminal: qaqh_core_vocab::TurnTerminal,
-        usage: Option<qaqh_core_vocab::UsageInfo>,
+        terminal: qaqh_protocol::TurnTerminal,
+        usage: Option<qaqh_protocol::UsageInfo>,
     ) -> BoxFuture<'_, ()>;
 
     fn interrupt_turn(&self, turn: &TurnId, reason: InterruptReason) -> BoxFuture<'_, ()>;
 
     fn prompt_blocked(&self, reason: &str);
 
-    fn turn_phase(&self, turn_id: &TurnId, phase: qaqh_core_vocab::TurnPhase);
+    fn turn_phase(&self, turn_id: &TurnId, phase: qaqh_protocol::TurnPhase);
 
     fn retry_notice(&self, attempt: u32, max_attempts: u32, delay_secs: u64, error: &str);
 
-    fn emit_activity(&self, state: qaqh_core_vocab::ActivityState, turn_id: Option<&TurnId>);
+    fn emit_activity(&self, state: qaqh_protocol::ActivityState, turn_id: Option<&TurnId>);
 }
 
 pub type WorkspaceResolver = std::sync::Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
@@ -174,7 +174,7 @@ pub enum LoopError {
 pub struct TurnTerminalNotice {
     pub session_id: String,
     pub turn_id: String,
-    pub terminal: qaqh_core_vocab::TurnTerminal,
+    pub terminal: qaqh_protocol::TurnTerminal,
     pub error: Option<String>,
 
     pub trigger: Option<crate::session_input::InterAgentEnvelope>,

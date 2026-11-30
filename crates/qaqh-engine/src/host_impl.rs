@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant};
 
 use crate::session_input::InterAgentEnvelope;
-use qaqh_ringing_v3::InputPurpose;
+use qaqh_protocol::InputPurpose;
 use qaqh_subagent::{
     HostFuture, InterruptAgentRequest, InterruptedAgent, ListedAgent, SendAgentMessageRequest,
     SentAgentMessage,
@@ -275,10 +275,10 @@ impl SubagentHost for QaqhService {
                     let previous_status = registry
                         .activity(target_id)
                         .map(|activity| match activity.state {
-                            qaqh_core_vocab::ActivityState::Idle => "idle",
-                            qaqh_core_vocab::ActivityState::Running => "running",
-                            qaqh_core_vocab::ActivityState::WaitingUser => "waiting_user",
-                            qaqh_core_vocab::ActivityState::Cancelling => "cancelling",
+                            qaqh_protocol::ActivityState::Idle => "idle",
+                            qaqh_protocol::ActivityState::Running => "running",
+                            qaqh_protocol::ActivityState::WaitingUser => "waiting_user",
+                            qaqh_protocol::ActivityState::Cancelling => "cancelling",
                         })
                         .unwrap_or("running")
                         .to_string();

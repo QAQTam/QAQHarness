@@ -1,6 +1,6 @@
 
-use qaqh_ringing_v3::{ShellOutputFrame, StreamAttach};
-use qaqh_v3_transport::{FrameIoError, read_frame};
+use qaqh_protocol::{ShellOutputFrame, StreamAttach};
+use qaqh_transport::{FrameIoError, read_frame};
 use tokio::io::AsyncRead;
 
 use super::ClientError;
@@ -78,8 +78,8 @@ where
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use qaqh_ringing_v3::{DeliveryClass, FrameMeta, StreamKind};
-    use qaqh_v3_transport::write_frame;
+    use qaqh_protocol::{DeliveryClass, FrameMeta, StreamKind};
+    use qaqh_transport::write_frame;
 
     #[tokio::test]
     async fn reconnect_from_nonzero_offset_counts_zero_false_gaps() {

@@ -1,9 +1,9 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     PermissionDecisionKind, ProviderFinish, ToolCallId, TurnTerminal, UsageInfo,
 };
-use qaqh_ringing_v3::InputPurpose;
+use qaqh_protocol::InputPurpose;
 
 use super::effect::LoopEffect;
 use super::input::{ContextPressure, DeclaredToolUse, LoopInput, SettledToolOutcome};
@@ -74,14 +74,14 @@ fn sm_cancelling_while_awaiting_interaction_emits_cancel_terminal_without_provid
     step(&mut state, LoopInput::TurnStarted { turn_id: turn_id.clone(), input_id, pressure: ContextPressure::Normal });
     let round = state.active_turn.as_ref().expect("active").round;
     state.enter_awaiting_interaction(
-        qaqh_core_vocab::InteractionId::new("int_1".to_string()).expect("int id"),
+        qaqh_protocol::InteractionId::new("int_1".to_string()).expect("int id"),
         ToolCallId::new("call_1".to_string()).expect("call id"),
     );
     assert!(matches!(state.phase, LoopPhase::AwaitingInteraction { .. }));
 
     let effects = step(&mut state, LoopInput::CancelTurn { turn_id: Some(turn_id) });
     assert!(
-        matches!(&effects[0], LoopEffect::EmitTurnPhase { phase: qaqh_core_vocab::TurnPhase::Cancelling, .. }),
+        matches!(&effects[0], LoopEffect::EmitTurnPhase { phase: qaqh_protocol::TurnPhase::Cancelling, .. }),
         "先公告 Cancelling 阶段: {effects:?}"
     );
     let LoopEffect::FinishTurn { terminal, .. } = &effects[2] else {
@@ -120,7 +120,7 @@ fn sm_cancel_requested_then_provider_stop_settles_cancelled() {
     assert!(
         matches!(
             &effects[0],
-            LoopEffect::EmitTurnPhase { phase: qaqh_core_vocab::TurnPhase::Cancelling, .. }
+            LoopEffect::EmitTurnPhase { phase: qaqh_protocol::TurnPhase::Cancelling, .. }
         ),
         "在飞取消只公告 Cancelling，不收口: {effects:?}"
     );
@@ -287,7 +287,7 @@ fn sm_interaction_answered_resumes_tool_batch_phase() {
         tool_uses: vec![use_of("call_1")],
     });
     assert!(matches!(effects[0], LoopEffect::ExecuteToolBatch { .. }));
-    let interaction_id = qaqh_core_vocab::InteractionId::new("int_2".to_string()).expect("int id");
+    let interaction_id = qaqh_protocol::InteractionId::new("int_2".to_string()).expect("int id");
     state.enter_awaiting_interaction(interaction_id.clone(), ToolCallId::new("call_1".to_string()).expect("call id"));
 
     let effects = step(&mut state, LoopInput::InteractionAnswered {
@@ -311,7 +311,7 @@ fn sm_pause_directive_enters_awaiting_interaction_and_emits_request() {
         usage: None,
         tool_uses: vec![use_of("call_1")],
     });
-    let interaction_id = qaqh_core_vocab::InteractionId::new("int_pause".to_string()).expect("int id");
+    let interaction_id = qaqh_protocol::InteractionId::new("int_pause".to_string()).expect("int id");
     let call_id = ToolCallId::new("call_1".to_string()).expect("call id");
     let effects = step(&mut state, LoopInput::ToolBatchSettled {
         round: 1,
@@ -347,8 +347,8 @@ fn sm_interaction_answered_outside_awaiting_or_with_wrong_id_is_ignored() {
         usage: None,
         tool_uses: vec![use_of("call_1")],
     });
-    let right_id = qaqh_core_vocab::InteractionId::new("int_right".to_string()).expect("int id");
-    let wrong_id = qaqh_core_vocab::InteractionId::new("int_wrong".to_string()).expect("int id");
+    let right_id = qaqh_protocol::InteractionId::new("int_right".to_string()).expect("int id");
+    let wrong_id = qaqh_protocol::InteractionId::new("int_wrong".to_string()).expect("int id");
 
     let early = step(&mut state, LoopInput::InteractionAnswered {
         interaction_id: right_id.clone(),

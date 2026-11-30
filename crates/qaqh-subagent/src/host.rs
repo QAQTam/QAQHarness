@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub type HostFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-pub use qaqh_core_vocab::InterAgentDelivery;
+pub use qaqh_protocol::InterAgentDelivery;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagent {

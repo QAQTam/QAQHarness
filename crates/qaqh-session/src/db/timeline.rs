@@ -4,14 +4,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::DbError;
 use super::util::now_ms;
 
-pub fn block_kind_column(kind: &qaqh_ringing_v3::BlockKind) -> &'static str {
+pub fn block_kind_column(kind: &qaqh_protocol::BlockKind) -> &'static str {
     match kind {
-        qaqh_ringing_v3::BlockKind::User => "user",
-        qaqh_ringing_v3::BlockKind::Answer => "answer",
-        qaqh_ringing_v3::BlockKind::Reasoning => "reasoning",
-        qaqh_ringing_v3::BlockKind::ToolCall => "tool_call",
-        qaqh_ringing_v3::BlockKind::ToolResult => "tool_result",
-        qaqh_ringing_v3::BlockKind::System => "system",
+        qaqh_protocol::BlockKind::User => "user",
+        qaqh_protocol::BlockKind::Answer => "answer",
+        qaqh_protocol::BlockKind::Reasoning => "reasoning",
+        qaqh_protocol::BlockKind::ToolCall => "tool_call",
+        qaqh_protocol::BlockKind::ToolResult => "tool_result",
+        qaqh_protocol::BlockKind::System => "system",
     }
 }
 

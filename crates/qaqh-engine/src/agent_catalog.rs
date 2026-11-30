@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use qaqh_core_vocab::AgentPath;
+use qaqh_protocol::AgentPath;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMetadata {

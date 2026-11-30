@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ActivityState, InputId, InteractionId, ToolCallId, TurnId, TurnPhase, TurnTerminal, UsageInfo,
 };
 

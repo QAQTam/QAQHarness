@@ -1,5 +1,5 @@
 
-use qaqh_core_vocab::ActivityState;
+use qaqh_protocol::ActivityState;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

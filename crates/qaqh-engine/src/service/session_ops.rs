@@ -1,5 +1,5 @@
 
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     SkillCatalogDiagnostic, SkillCatalogEntry, SkillsCatalogView, TodoListSnapshot,
 };
 
@@ -79,7 +79,7 @@ struct CreateSessionInput {
 fn create_session_row(
     service: &QaqhService,
     input: CreateSessionInput,
-) -> QaqhResult<qaqh_core_vocab::SessionId> {
+) -> QaqhResult<qaqh_protocol::SessionId> {
     let catalog =
         qaqh_config::profile::ProfilesStore::load_or_create(&qaqh_config::profile::default_providers_path())
             .map_err(QaqhError::message)?;
@@ -116,7 +116,7 @@ fn create_session_row(
         let _ = service.owners().delete_session_resources(&session_id);
     })
     .map_err(QaqhError::message)?;
-    Ok(qaqh_core_vocab::SessionId::new(session_id)
+    Ok(qaqh_protocol::SessionId::new(session_id)
         .expect("owners.allocate_session yields canonical ids"))
 }
 
@@ -202,7 +202,7 @@ impl QaqhService {
         tool_mode: Option<String>,
         custom_tools: Option<Vec<String>>,
         handoff_from: Option<String>,
-    ) -> QaqhResult<qaqh_core_vocab::SessionId> {
+    ) -> QaqhResult<qaqh_protocol::SessionId> {
 
         let service = self.clone();
         let session_id = tokio::task::spawn_blocking(move || {

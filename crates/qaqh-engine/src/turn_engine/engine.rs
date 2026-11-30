@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use qaqh_core_vocab::{ActivityState, TurnId};
+use qaqh_protocol::{ActivityState, TurnId};
 use tokio::sync::mpsc;
 
 use crate::ports::spawn_task;

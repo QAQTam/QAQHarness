@@ -1,11 +1,11 @@
 //! 强类型工具产出视图与脱敏错误卡（`v4.10` P5-0 冻结，spec §1.2）。
 //!
-//! 对齐 `qaqh-tool-core::v2` 投影面（`ContentRef2` → [`qaqh_core_vocab::ContentRef`]
+//! 对齐 `qaqh-tool-core::v2` 投影面（`ContentRef2` → [`crate::ContentRef`]
 //! 同构直换）：前端自 v4.10 起消费结构化视图，不再解析工具文本。本模块是
 //! [`crate::stream`] 的兄弟模块；`stream` 对其做薄 re-export 以保持
-//! `qaqh_ringing_v3::stream::ToolArtifactView` 的下游导入路径不变。
+//! `crate::stream::ToolArtifactView` 的下游导入路径不变。
 
-use qaqh_core_vocab::{ContentRef, TodoItemView};
+use crate::{ContentRef, TodoItemView};
 use serde::{Deserialize, Serialize};
 
 /// 文件变更操作类型。
@@ -102,7 +102,7 @@ pub struct McpServerView {
 }
 
 /// 内置与外部工具产出的强类型视图（对齐 `qaqh-tool-core::v2::V3ToolView`，
-/// `ContentRef2` → [`qaqh_core_vocab::ContentRef`] 同构直换）。
+/// `ContentRef2` → [`crate::ContentRef`] 同构直换）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolArtifactView {
     /// 文件读取。

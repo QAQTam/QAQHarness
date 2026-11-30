@@ -13,8 +13,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_core_vocab::ActivityState;
-    use qaqh_ringing_v3::{BlockKind, SessionEvent, SessionEventFrame};
+    use qaqh_protocol::ActivityState;
+    use qaqh_protocol::{BlockKind, SessionEvent, SessionEventFrame};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
@@ -268,7 +268,7 @@ mod tests {
         assert!(saw_delta, "流式增量必须先于 seal");
         match recv_event(&mut rx).await {
             SessionEvent::TurnFinished { terminal, .. } => {
-                assert_eq!(terminal, qaqh_core_vocab::TurnTerminal::Completed);
+                assert_eq!(terminal, qaqh_protocol::TurnTerminal::Completed);
             }
             other => panic!("expected turn finished, got {other:?}"),
         }
@@ -645,12 +645,12 @@ mod tests {
                     delivery: InterAgentDelivery::Queue,
                     created_at_ms: 1,
                 }),
-                subagent_terminal: Some(qaqh_ringing_v3::SubagentTerminalView {
-                    child_session_id: qaqh_core_vocab::SessionId::new("SES-CHILD")
+                subagent_terminal: Some(qaqh_protocol::SubagentTerminalView {
+                    child_session_id: qaqh_protocol::SessionId::new("SES-CHILD")
                         .expect("child session id"),
-                    parent_call_id: qaqh_core_vocab::ToolCallId::new("call-1")
+                    parent_call_id: qaqh_protocol::ToolCallId::new("call-1")
                         .expect("parent call id"),
-                    terminal: qaqh_ringing_v3::SubagentTerminalKind::Completed,
+                    terminal: qaqh_protocol::SubagentTerminalKind::Completed,
                 }),
                 ..Default::default()
             })
@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(block.kind, BlockKind::User);
         assert_eq!(
             block.content,
-            qaqh_core_vocab::ContentRef::Inline {
+            qaqh_protocol::ContentRef::Inline {
                 text: "result from child".into(),
             }
         );
@@ -690,9 +690,9 @@ mod tests {
         assert_eq!(stored_terminal.parent_call_id.as_str(), "call-1");
         assert!(matches!(
             stored_terminal.terminal,
-            qaqh_ringing_v3::SubagentTerminalKind::Completed
+            qaqh_protocol::SubagentTerminalKind::Completed
         ));
-        assert_eq!(block.actor, Some(qaqh_ringing_v3::BlockActor::System));
+        assert_eq!(block.actor, Some(qaqh_protocol::BlockActor::System));
 
         let messages = loop_.assemble_context().await.expect("assemble context");
         let system_input = messages
@@ -1132,7 +1132,7 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn activity_emissions_cover_running_waitinguser_cancelling_idle() {
-        use qaqh_core_vocab::{ActivityState, PermissionGrantScope};
+        use qaqh_protocol::{ActivityState, PermissionGrantScope};
 
         let dir = tempfile::tempdir().expect("tempdir");
 
@@ -1179,7 +1179,7 @@ mod handoff_tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         h.loop_.set_activity_out(Some({
             let events = Arc::clone(&events);
-            Arc::new(move |state: ActivityState, turn_id: Option<&qaqh_core_vocab::TurnId>| {
+            Arc::new(move |state: ActivityState, turn_id: Option<&qaqh_protocol::TurnId>| {
                 events
                     .lock()
                     .unwrap()
@@ -1453,7 +1453,7 @@ mod handoff_tests {
             .send_input(SessionTurnInput {
                 text: "封箱前排队的输入".to_string(),
                 message_id: Some("in-queued-before-seal".to_string()),
-                input_purpose: qaqh_ringing_v3::InputPurpose::QueueOnly,
+                input_purpose: qaqh_protocol::InputPurpose::QueueOnly,
                 ..Default::default()
             })
             .expect("queue before first turn");
@@ -1504,7 +1504,7 @@ mod handoff_tests {
             .send_input(SessionTurnInput {
                 text: "排队等待回合边界的输入".to_string(),
                 message_id: Some("in-queue-only-drain".to_string()),
-                input_purpose: qaqh_ringing_v3::InputPurpose::QueueOnly,
+                input_purpose: qaqh_protocol::InputPurpose::QueueOnly,
                 ..Default::default()
             })
             .expect("queue-only before first turn");
@@ -2500,8 +2500,8 @@ mod handoff_tests {
         );
     }
 
-    use qaqh_core_vocab::ContentRef as V3ContentRef;
-    use qaqh_ringing_v3::{BlockKind, SessionEvent, SessionEventFrame};
+    use qaqh_protocol::ContentRef as V3ContentRef;
+    use qaqh_protocol::{BlockKind, SessionEvent, SessionEventFrame};
 
     const ANSWER_CHUNKS: [&str; 3] = ["好的，", "我这就开始", "展开调查"];
 
@@ -2889,9 +2889,9 @@ mod disk_full_fail_closed_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_core_vocab::{ActivityState, TurnTerminal};
+    use qaqh_protocol::{ActivityState, TurnTerminal};
     use crate::session_input::SessionTurnInput;
-    use qaqh_ringing_v3::{BlockKind, SessionEvent};
+    use qaqh_protocol::{BlockKind, SessionEvent};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
 
@@ -3398,9 +3398,9 @@ mod p3_0_fail_closed_tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use qaqh_core_vocab::{PermissionGrantScope, TurnId, TurnTerminal};
+    use qaqh_protocol::{PermissionGrantScope, TurnId, TurnTerminal};
     use crate::session_input::SessionTurnInput;
-    use qaqh_ringing_v3::{PermissionRequestView, SessionEvent, SessionEventFrame};
+    use qaqh_protocol::{PermissionRequestView, SessionEvent, SessionEventFrame};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::{OwnerDirectory, SessionOwner};
 
@@ -3537,7 +3537,7 @@ mod p3_0_fail_closed_tests {
                         error_pair = Some((code, message));
                     }
                     SessionEvent::ActivityChanged {
-                        activity: qaqh_core_vocab::ActivityState::Idle,
+                        activity: qaqh_protocol::ActivityState::Idle,
                         ..
                     } => {
                         got_idle = true;

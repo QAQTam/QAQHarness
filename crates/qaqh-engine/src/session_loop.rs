@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 
-use qaqh_core_vocab::{ActivityState, ToolMode, TurnId};
+use qaqh_protocol::{ActivityState, ToolMode, TurnId};
 use qaqh_session::owner::SessionOwner;
 
 use crate::turn_engine::DriverMsg;
@@ -47,7 +47,7 @@ pub struct SessionLoop {
 
     pub(crate) suspended_batch: Mutex<Option<crate::tool_batch::SuspendedBatch>>,
 
-    pub(crate) suspend_answer: Arc<Mutex<Option<(qaqh_core_vocab::InteractionId, crate::interaction_ctrl::ResumeAnswer)>>>,
+    pub(crate) suspend_answer: Arc<Mutex<Option<(qaqh_protocol::InteractionId, crate::interaction_ctrl::ResumeAnswer)>>>,
 
     successor_hook: RwLock<Option<crate::handoff::SuccessorHook>>,
 }
@@ -152,7 +152,7 @@ impl SessionLoop {
         &self,
         mode: ToolMode,
         capabilities: &qaqh_types::ModelCapabilities,
-    ) -> qaqh_core_vocab::ToolCatalog {
+    ) -> qaqh_protocol::ToolCatalog {
         self.port.tool_catalog(mode, capabilities)
     }
 
@@ -225,7 +225,7 @@ impl SessionLoop {
     pub fn send_input(self: &Arc<Self>, input: SessionTurnInput) -> Result<(), LoopError> {
         let merges_into_round = matches!(
             input.input_purpose,
-            qaqh_ringing_v3::InputPurpose::Steer | qaqh_ringing_v3::InputPurpose::Interject
+            qaqh_protocol::InputPurpose::Steer | qaqh_protocol::InputPurpose::Interject
         );
         let config = self.turn_config();
         let queued = queued_turn_input_from(&input, config);

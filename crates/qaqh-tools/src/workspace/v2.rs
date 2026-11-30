@@ -651,8 +651,8 @@ mod tests {
             panic!("todo_write must produce TodoSnapshot");
         };
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].status, qaqh_core_vocab::TodoStatus::Pending);
-        assert_eq!(items[1].status, qaqh_core_vocab::TodoStatus::InProgress);
+        assert_eq!(items[0].status, qaqh_protocol::TodoStatus::Pending);
+        assert_eq!(items[1].status, qaqh_protocol::TodoStatus::InProgress);
         assert_eq!(items[0].title, "alpha");
     }
 

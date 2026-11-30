@@ -1,7 +1,7 @@
 
 use std::path::Path;
 
-use qaqh_ringing_v3::{DaemonEndpoint, EndpointReject, read_daemon_endpoint};
+use qaqh_protocol::{DaemonEndpoint, EndpointReject, read_daemon_endpoint};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EndpointError {
@@ -38,7 +38,7 @@ pub fn resolve_daemon_endpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_v3::{
+    use qaqh_protocol::{
         DAEMON_ENDPOINT_FILE, EndpointChannel, PROTOCOL_FINGERPRINT, PROTOCOL_REV,
         write_daemon_endpoint,
     };

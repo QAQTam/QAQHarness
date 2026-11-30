@@ -1,5 +1,5 @@
-use qaqh_core_vocab::JsonText;
-use qaqh_ringing_v3::{
+use qaqh_protocol::JsonText;
+use qaqh_protocol::{
     AccountResponse, AccountServiceError, DsAccountFlowView, DsAccountModelView,
     DsAccountProfileView, DsAccountStatusView, DsBalanceView, DsBonusView, DsFlowState,
     DsRevokeOutcomeView, DsSignInStartView, DsSignInStatusView, DsTotalCostView, DsVerifyView,

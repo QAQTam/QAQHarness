@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{ClientCredential, ClientHello, ClientKind};
+use qaqh_protocol::{ClientCredential, ClientHello, ClientKind};
 use tokio::sync::{mpsc, watch};
 
 use super::super::identity::{ConnectionIdentity, Scope};

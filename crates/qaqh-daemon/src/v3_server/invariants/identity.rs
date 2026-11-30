@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use qaqh_client::v3::{ClientError, V3Client};
-use qaqh_core_vocab::{InputId, JsonText, SessionId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{InputId, JsonText, SessionId};
+use qaqh_protocol::{
     AccountRequest, ClientCredential, ClientHello, ClientKind, CommandRequest, ConfigRequest,
     ConfigSection, ControlRequest, ControlResponse, ErrorCode, FsRequest, GitxRequest,
     HandshakeRejectReason, MarketplaceRequest, PairingRequest, SessionRequest, ShellRequest,

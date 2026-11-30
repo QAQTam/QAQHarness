@@ -1,7 +1,7 @@
 
 use std::path::Path;
 
-use qaqh_core_vocab::GitSnapshot;
+use qaqh_protocol::GitSnapshot;
 
 use crate::error::Result;
 use crate::git;

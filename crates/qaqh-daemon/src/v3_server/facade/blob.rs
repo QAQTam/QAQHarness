@@ -2,11 +2,11 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use qaqh_core_vocab::ContentHash;
+use qaqh_protocol::ContentHash;
 #[cfg(test)]
-use qaqh_core_vocab::ContentRef;
-use qaqh_ringing_v3::{BlobChunkFrame, DeliveryClass, ErrorCode, FrameMeta, RpcError};
-use qaqh_v3_transport::write_frame;
+use qaqh_protocol::ContentRef;
+use qaqh_protocol::{BlobChunkFrame, DeliveryClass, ErrorCode, FrameMeta, RpcError};
+use qaqh_transport::write_frame;
 use tokio::io::AsyncWrite;
 
 use super::super::error::rpc;
@@ -128,7 +128,7 @@ where
 mod smoke {
     use super::*;
     use crate::v3_server::facade::test_support;
-    use qaqh_v3_transport::read_frame;
+    use qaqh_transport::read_frame;
 
     #[tokio::test]
     async fn spill_then_push_reconstructs_the_exact_bytes() {

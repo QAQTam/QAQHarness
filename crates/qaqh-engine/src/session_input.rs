@@ -1,14 +1,14 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{BlockId, ContentRef, TurnId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{BlockId, ContentRef, TurnId};
+use qaqh_protocol::{
     BlockActor, BlockKind, BlockView, ImageRefView, InputPurpose,
     InterAgentView, SubagentTerminalView,
 };
 
 use crate::turn_engine::{QueuedTurnInput, TurnConfig};
 
-pub use qaqh_core_vocab::InterAgentDelivery;
+pub use qaqh_protocol::InterAgentDelivery;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterAgentEnvelope {
@@ -63,7 +63,7 @@ impl Default for SessionTurnInput {
 fn inter_agent_view(envelope: &InterAgentEnvelope) -> InterAgentView {
     InterAgentView {
         message_id: envelope.message_id.clone(),
-        root_session_id: qaqh_core_vocab::SessionId::new(envelope.root_session_id.clone())
+        root_session_id: qaqh_protocol::SessionId::new(envelope.root_session_id.clone())
             .expect("root session id is command-supplied non-empty text"),
         author: envelope.author.clone(),
         recipient: envelope.recipient.clone(),
@@ -99,7 +99,7 @@ pub(crate) fn owner_input_block(turn_id: &TurnId, input: &QueuedTurnInput) -> Bl
         let image: &InputImage = image;
         match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
             Ok(sha256) => {
-                if let Ok(hash) = qaqh_core_vocab::ContentHash::from_hex(&sha256) {
+                if let Ok(hash) = qaqh_protocol::ContentHash::from_hex(&sha256) {
                     block_images.push(ImageRefView {
                         hash,
                         len: image.data.len() as u64,

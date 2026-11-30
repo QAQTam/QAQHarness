@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::ringing_state::pairing::PairingTable;
 use qaqh_engine::QaqhService;
-use qaqh_v3_transport::bind_local_ipc;
+use qaqh_transport::bind_local_ipc;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 

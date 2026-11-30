@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ActivityState, InputId, PermissionDecisionKind, ProviderFinish, TurnId, TurnPhase,
     TurnTerminal, UsageInfo,
 };
@@ -39,7 +39,7 @@ fn on_send_input(state: &mut LoopState, queued: QueuedTurnInput) -> Vec<LoopEffe
         return Vec::new();
     }
     let merges_into_round =
-        matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::Steer | qaqh_ringing_v3::InputPurpose::Interject);
+        matches!(queued.purpose, qaqh_protocol::InputPurpose::Steer | qaqh_protocol::InputPurpose::Interject);
     if state.active_turn.is_some() {
 
         if !merges_into_round {
@@ -48,7 +48,7 @@ fn on_send_input(state: &mut LoopState, queued: QueuedTurnInput) -> Vec<LoopEffe
         return Vec::new();
     }
 
-    if matches!(queued.purpose, qaqh_ringing_v3::InputPurpose::QueueOnly) {
+    if matches!(queued.purpose, qaqh_protocol::InputPurpose::QueueOnly) {
         state.queued_inputs.push_back(queued);
         return Vec::new();
     }
@@ -119,7 +119,7 @@ fn on_turn_started(
 
 fn on_provider_delta(
     state: &mut LoopState,
-    block_id: qaqh_core_vocab::BlockId,
+    block_id: qaqh_protocol::BlockId,
 ) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {
         return Vec::new();
@@ -211,7 +211,7 @@ fn on_tool_batch_settled(
     _round: u32,
     directive: qaqh_tool_core::v2::TurnDirective,
     pressure: ContextPressure,
-    interaction: Option<(qaqh_core_vocab::InteractionId, qaqh_core_vocab::ToolCallId)>,
+    interaction: Option<(qaqh_protocol::InteractionId, qaqh_protocol::ToolCallId)>,
 ) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {
         return Vec::new();
@@ -249,7 +249,7 @@ fn on_tool_batch_settled(
 
 fn on_interaction_answered(
     state: &mut LoopState,
-    interaction_id: qaqh_core_vocab::InteractionId,
+    interaction_id: qaqh_protocol::InteractionId,
     _decision: PermissionDecisionKind,
 ) -> Vec<LoopEffect> {
     let Some(active) = state.active_turn.as_ref() else {

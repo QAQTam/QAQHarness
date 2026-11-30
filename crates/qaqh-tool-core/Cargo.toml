@@ -7,8 +7,9 @@ description = "QAQ-Harness Tool SDK core: typed tool contract, descriptor, proje
 
 [dependencies]
 qaqh-types = { path = "../qaqh-types" }
-# v4.9 v2 契约的零 JSON 词汇底座（ContentRef/ContentHash 与 V3 同源复用）。
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
+# v4.9 v2 契约的零 JSON 词汇底座（ContentRef/ContentHash 与 V3 同源复用，
+# v4.14 P8-3 起该词汇表与线缆契约同处 qaqh-protocol）。
+qaqh-protocol = { path = "../qaqh-protocol" }
 # ToolCategory/PermissionLevel/PermissionDecision 的单一事实源（workspace 经
 # pub use 同源引用）。
 schemars = "1"

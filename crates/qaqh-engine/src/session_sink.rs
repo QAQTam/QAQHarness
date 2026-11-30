@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use qaqh_core_vocab::{ActivityState, InputId, TurnId, TurnPhase, TurnTerminal};
-use qaqh_ringing_v3::BlockView;
+use qaqh_protocol::{ActivityState, InputId, TurnId, TurnPhase, TurnTerminal};
+use qaqh_protocol::BlockView;
 use qaqh_session::db::DbError;
 use qaqh_types::Message;
 
@@ -33,7 +33,7 @@ impl SessionSink for SessionLoop {
         self.owner.queue_block(block)
     }
 
-    fn snapshot(&self) -> BoxFuture<'_, Result<qaqh_ringing_v3::SessionSnapshot, DbError>> {
+    fn snapshot(&self) -> BoxFuture<'_, Result<qaqh_protocol::SessionSnapshot, DbError>> {
         let owner = Arc::clone(&self.owner);
         Box::pin(async move { owner.snapshot().await })
     }
@@ -122,7 +122,7 @@ impl SessionSink for SessionLoop {
         &self,
         turn_id: &TurnId,
         terminal: TurnTerminal,
-        usage: Option<qaqh_core_vocab::UsageInfo>,
+        usage: Option<qaqh_protocol::UsageInfo>,
     ) -> BoxFuture<'_, ()> {
         let owner = Arc::clone(&self.owner);
         let turn = turn_id.clone();

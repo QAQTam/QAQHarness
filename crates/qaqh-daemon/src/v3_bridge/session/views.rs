@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{ErrorCode, RpcError, SessionSnapshot, TeamAgentResidency, TranscriptPage};
+use qaqh_protocol::{ErrorCode, RpcError, SessionSnapshot, TeamAgentResidency, TranscriptPage};
 
 use super::super::{RealBackend, internal};
 use super::rpc;

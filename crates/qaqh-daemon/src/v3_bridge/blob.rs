@@ -1,7 +1,7 @@
 use bytes::Bytes;
-use qaqh_core_vocab::{ContentHash, SessionId};
-use qaqh_ringing_v3::{BlobChunkFrame, DeliveryClass, ErrorCode, FrameMeta, RpcError};
-use qaqh_v3_transport::{read_frame, write_frame};
+use qaqh_protocol::{ContentHash, SessionId};
+use qaqh_protocol::{BlobChunkFrame, DeliveryClass, ErrorCode, FrameMeta, RpcError};
+use qaqh_transport::{read_frame, write_frame};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 

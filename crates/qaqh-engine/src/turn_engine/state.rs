@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 
-use qaqh_core_vocab::{InputId, InteractionId, ToolCallId, TurnId, UsageInfo};
-use qaqh_ringing_v3::{InputPurpose, SubagentTerminalView};
+use qaqh_protocol::{InputId, InteractionId, ToolCallId, TurnId, UsageInfo};
+use qaqh_protocol::{InputPurpose, SubagentTerminalView};
 
 use crate::session_input::InterAgentEnvelope;
 
@@ -13,11 +13,11 @@ pub enum LoopPhase {
     #[default]
     Idle,
     RequestingProvider { round: u32 },
-    Streaming { round: u32, block_id: qaqh_core_vocab::BlockId },
+    Streaming { round: u32, block_id: qaqh_protocol::BlockId },
     ExecutingToolBatch { round: u32 },
     AwaitingInteraction {
-        interaction_id: qaqh_core_vocab::InteractionId,
-        call_id: qaqh_core_vocab::ToolCallId,
+        interaction_id: qaqh_protocol::InteractionId,
+        call_id: qaqh_protocol::ToolCallId,
     },
     FoldingContext { round: u32 },
     Closed,
@@ -66,7 +66,7 @@ pub struct QueuedTurnInput {
 
     pub images: Vec<crate::session_input::InputImage>,
 
-    pub attachments: Vec<qaqh_core_vocab::ContentRef>,
+    pub attachments: Vec<qaqh_protocol::ContentRef>,
 
     pub inter_agent: Option<InterAgentEnvelope>,
 
@@ -142,7 +142,7 @@ impl LoopState {
         }
     }
 
-    pub fn observe_streaming(&mut self, round: u32, block_id: qaqh_core_vocab::BlockId) {
+    pub fn observe_streaming(&mut self, round: u32, block_id: qaqh_protocol::BlockId) {
         if self.active_turn.is_some() && !self.is_closed() {
             self.phase = LoopPhase::Streaming { round, block_id };
         }

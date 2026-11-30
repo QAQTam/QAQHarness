@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use qaqh_core_vocab::ContentRef;
-use qaqh_ringing_v3::{BlockKind, ImageRefView, SessionSnapshot};
+use qaqh_protocol::ContentRef;
+use qaqh_protocol::{BlockKind, ImageRefView, SessionSnapshot};
 use qaqh_types::{ContentBlock, Message};
 
 use crate::handoff;
@@ -100,7 +100,7 @@ pub(crate) fn assemble_messages_with_opaque(
 ) -> Vec<Message> {
 
     qaqh_tools::workspace::read_image::reset_images(session_id);
-    let tools_by_id: HashMap<String, &qaqh_ringing_v3::ToolCallView> = snapshot
+    let tools_by_id: HashMap<String, &qaqh_protocol::ToolCallView> = snapshot
         .tool_calls
         .iter()
         .map(|tool| (tool.tool_call_id.as_str().to_string(), tool))
@@ -221,7 +221,7 @@ pub(crate) fn assemble_messages_with_opaque(
 
                 let ok = tools_by_id
                     .get(call_id.as_str())
-                    .map(|tool| matches!(tool.status, qaqh_ringing_v3::ToolCallStatus::Succeeded))
+                    .map(|tool| matches!(tool.status, qaqh_protocol::ToolCallStatus::Succeeded))
                     .unwrap_or(false);
                 let text = match &block.content {
                     ContentRef::Inline { text } => text.clone(),

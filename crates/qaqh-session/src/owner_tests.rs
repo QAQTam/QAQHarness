@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::SessionEvent;
+use qaqh_protocol::SessionId;
+use qaqh_protocol::SessionEvent;
 
 use crate::db::{self as db_store, Db, DbError};
 use crate::owner::OwnerDirectory;
@@ -57,8 +57,8 @@ fn seed_tool_call(
     session_id: &str,
     turn_id: &str,
     call_id: &str,
-    view: Option<qaqh_ringing_v3::ToolArtifactView>,
-    failure: Option<qaqh_ringing_v3::ToolFailureView>,
+    view: Option<qaqh_protocol::ToolArtifactView>,
+    failure: Option<qaqh_protocol::ToolFailureView>,
 ) {
 
     db_store::sessions::ensure_session(conn, session_id, None, false).expect("ensure session");
@@ -66,7 +66,7 @@ fn seed_tool_call(
     db_store::turns::finish_turn(
         conn,
         turn_id,
-        &qaqh_core_vocab::TurnTerminal::Completed,
+        &qaqh_protocol::TurnTerminal::Completed,
         None,
     )
     .expect("finish turn");
@@ -85,7 +85,7 @@ fn seed_tool_call(
             output_content_id: None,
             output_truncated: false,
             diff_text: Some("@@ -1 +1 @@\n".to_string()),
-            code_delta: Some(qaqh_ringing_v3::CodeDeltaView {
+            code_delta: Some(qaqh_protocol::CodeDeltaView {
                 lines_added: 3,
                 lines_removed: 1,
                 files_created: 0,
@@ -113,12 +113,12 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
             "ses-vw",
             "turn-vw-1",
             "call-vw-ok",
-            Some(qaqh_ringing_v3::ToolArtifactView::FileMutation {
+            Some(qaqh_protocol::ToolArtifactView::FileMutation {
                 path: "src/lib.rs".to_string(),
-                op: qaqh_ringing_v3::ToolFileOp::Updated,
+                op: qaqh_protocol::ToolFileOp::Updated,
                 lines_added: 42,
                 lines_removed: 7,
-                diff: qaqh_core_vocab::ContentRef::Inline {
+                diff: qaqh_protocol::ContentRef::Inline {
                     text: "@@ -1,7 +1,42 @@".to_string(),
                 },
                 pending_id: None,
@@ -131,7 +131,7 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
             "turn-vw-2",
             "call-vw-denied",
             None,
-            Some(qaqh_ringing_v3::ToolFailureView {
+            Some(qaqh_protocol::ToolFailureView {
                 stage: "policy".to_string(),
                 code: "permission_denied".to_string(),
                 retryable: false,
@@ -151,7 +151,7 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
         .iter()
         .find(|call| call.tool_call_id.as_str() == "call-vw-ok")
         .expect("succeeded call present");
-    let qaqh_ringing_v3::ToolArtifactView::FileMutation {
+    let qaqh_protocol::ToolArtifactView::FileMutation {
         path,
         op,
         lines_added,
@@ -166,19 +166,19 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
         panic!("expected FileMutation view");
     };
     assert_eq!(path, "src/lib.rs");
-    assert!(matches!(op, qaqh_ringing_v3::ToolFileOp::Updated));
+    assert!(matches!(op, qaqh_protocol::ToolFileOp::Updated));
     assert_eq!(*lines_added, 42);
     assert_eq!(*lines_removed, 7);
     assert_eq!(
         diff,
-        &qaqh_core_vocab::ContentRef::Inline {
+        &qaqh_protocol::ContentRef::Inline {
             text: "@@ -1,7 +1,42 @@".to_string()
         }
     );
     assert!(pending_id.is_none());
     assert!(matches!(
         call_ok.code_delta,
-        Some(qaqh_ringing_v3::CodeDeltaView { .. })
+        Some(qaqh_protocol::CodeDeltaView { .. })
     ));
 
     let call_denied = snapshot
@@ -191,7 +191,7 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
     assert_eq!(failure.code, "permission_denied");
     assert!(!failure.retryable);
     assert_eq!(failure.summary, "denied by permission policy");
-    assert!(matches!(call_denied.status, qaqh_ringing_v3::ToolCallStatus::Failed));
+    assert!(matches!(call_denied.status, qaqh_protocol::ToolCallStatus::Failed));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -258,7 +258,7 @@ async fn owner_attach_after_is_atomic_with_v3_events() {
 fn delta_event(index: u64) -> SessionEvent {
     SessionEvent::AnswerDelta {
         session_id: SessionId::new("ses-attach").expect("session id"),
-        block_id: qaqh_core_vocab::BlockId::new(format!("blk-attach-{index}")).expect("block id"),
+        block_id: qaqh_protocol::BlockId::new(format!("blk-attach-{index}")).expect("block id"),
         text: format!("delta {index}"),
     }
 }
@@ -266,12 +266,12 @@ fn delta_event(index: u64) -> SessionEvent {
 fn tool_event(index: u64) -> SessionEvent {
     SessionEvent::ToolCallUpdated {
         session_id: SessionId::new("ses-attach").expect("session id"),
-        call: qaqh_ringing_v3::ToolCallView {
-            tool_call_id: qaqh_core_vocab::ToolCallId::new(format!("call-attach-{index}"))
+        call: qaqh_protocol::ToolCallView {
+            tool_call_id: qaqh_protocol::ToolCallId::new(format!("call-attach-{index}"))
                 .expect("call id"),
             turn_id: None,
             tool_name: "read".to_string(),
-            status: qaqh_ringing_v3::ToolCallStatus::Running,
+            status: qaqh_protocol::ToolCallStatus::Running,
             started_at_ms: index,
             finished_at_ms: None,
             args: None,
@@ -305,7 +305,7 @@ async fn backward_pagination_rejects_stale_timeline_epoch() {
     owner
         .finish_turn(
             "turn-epoch-1",
-            qaqh_core_vocab::TurnTerminal::Completed,
+            qaqh_protocol::TurnTerminal::Completed,
             None,
         )
         .await
@@ -345,13 +345,13 @@ async fn backward_pagination_rejects_stale_timeline_epoch() {
         .expect("fresh cursor accepted");
 }
 
-fn user_block(turn_id: &str, ord: u64) -> qaqh_ringing_v3::BlockView {
-    qaqh_ringing_v3::BlockView {
-        block_id: qaqh_core_vocab::BlockId::new(format!("blk-{turn_id}")).expect("block id"),
-        turn_id: Some(qaqh_core_vocab::TurnId::new(turn_id).expect("turn id")),
+fn user_block(turn_id: &str, ord: u64) -> qaqh_protocol::BlockView {
+    qaqh_protocol::BlockView {
+        block_id: qaqh_protocol::BlockId::new(format!("blk-{turn_id}")).expect("block id"),
+        turn_id: Some(qaqh_protocol::TurnId::new(turn_id).expect("turn id")),
         ord,
-        kind: qaqh_ringing_v3::BlockKind::User,
-        content: qaqh_core_vocab::ContentRef::Inline {
+        kind: qaqh_protocol::BlockKind::User,
+        content: qaqh_protocol::ContentRef::Inline {
             text: "hello".to_string(),
         },
         tool_call_id: None,

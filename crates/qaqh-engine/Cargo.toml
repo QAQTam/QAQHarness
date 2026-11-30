@@ -9,11 +9,10 @@ build = "build.rs"
 [dependencies]
 qaqh-auth = { path = "../qaqh-auth" }
 qaqh-config = { path = "../qaqh-config" }
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
+qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-gate = { path = "../qaqh-gate" }
 qaqh-gitx = { path = "../qaqh-gitx" }
 qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
 qaqh-sandbox = { path = "../qaqh-sandbox" }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-skills = { path = "../qaqh-skills" }

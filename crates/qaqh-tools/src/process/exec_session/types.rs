@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use qaqh_core_vocab::{ExecOutputSource, ExecSessionState, ExecStopReason};
+use qaqh_protocol::{ExecOutputSource, ExecSessionState, ExecStopReason};
 use qaqh_types::{ExecSessionId, ToolCallOutcome};
 
 use super::capture::ExecOutputWatermark;

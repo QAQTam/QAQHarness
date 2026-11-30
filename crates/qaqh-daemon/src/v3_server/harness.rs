@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_client::v3::V3Client;
-use qaqh_core_vocab::{BlockId, SessionId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{BlockId, SessionId};
+use qaqh_protocol::{
     ClientCredential, ClientHello, ClientKind, ControlRequest, ControlResponse, SessionEvent,
     ShellRequest, ShellResponse,
 };
-use qaqh_v3_transport::duplex::duplex_pair_with_buffer;
-use qaqh_v3_transport::{
+use qaqh_transport::duplex::duplex_pair_with_buffer;
+use qaqh_transport::{
     MuxConfig, MuxTransport, YamuxTransport, bind_local_ipc, connect_local_ipc,
 };
 use tokio::task::JoinHandle;
