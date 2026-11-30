@@ -16,7 +16,8 @@ use crate::progress::AttemptBlocks;
 use crate::provider_job::{self, Evidence, ProviderFinish, ProviderOutcome};
 use crate::context_manager::{WIDGET_STATE_NAME, assistant_text, widget_state_text};
 use crate::session_input::unix_now_ms;
-use crate::session_loop::{MAX_TURN_RETRIES, SessionLoop};
+use crate::model_layers::{ContinuationLayer, RetryLayer};
+use crate::session_loop::SessionLoop;
 use crate::session_persist::{
     RESPONSE_PERSIST_FAILED, persist_failure_message, usage_to_vocab,
 };
@@ -31,6 +32,7 @@ pub(crate) struct RetryPlan {
 }
 
 pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round: u32) -> Next {
+    let retry_layer = RetryLayer::default();
     let sink: &dyn SessionSink = loop_;
     let port: &dyn ProviderPort = loop_;
     let cancel_rx = {
@@ -105,7 +107,7 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
         if plan.backoff_secs > 0 {
             sink.retry_notice(
                 attempt,
-                1 + MAX_TURN_RETRIES,
+                retry_layer.attempts(),
                 plan.backoff_secs,
                 &plan.error_text,
             );
@@ -122,7 +124,7 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                 }
             }
         } else {
-            sink.retry_notice(attempt, 1 + MAX_TURN_RETRIES, 0, &plan.error_text);
+            sink.retry_notice(attempt, retry_layer.attempts(), 0, &plan.error_text);
         }
         if let Some(seed) = plan.seed {
             let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -200,27 +202,13 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
         }
 
         Evidence::StartedUnknown => {
-            if budget > 0 && !folded && retryable_raw {
+            if retryable_raw && retry_layer.classify(&outcome, attempt_no, budget, folded).retry {
                 merge_side_usage(loop_, &outcome);
-                let delay_secs = turn_retry_backoff_secs(attempt_no);
-                let error_text = outcome
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "provider request failed".to_string());
-                let plan = if outcome.partial_text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-
-                    RetryPlan {
-                        backoff_secs: delay_secs,
-                        error_text: error_text.clone(),
-                        seed: outcome.partial_text.clone(),
-                    }
-                } else {
-
-                    RetryPlan {
-                        backoff_secs: delay_secs,
-                        error_text: error_text.clone(),
-                        seed: None,
-                    }
+                let decision = retry_layer.classify(&outcome, attempt_no, budget, folded);
+                let plan = RetryPlan {
+                    backoff_secs: decision.backoff_secs,
+                    error_text: decision.error_text.clone(),
+                    seed: ContinuationLayer::seed(&outcome),
                 };
                 {
                     let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -241,7 +229,7 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                 Next::Input(LoopInput::ProviderFailed {
                     round,
                     retryable: true,
-                    message: error_text,
+                    message: decision.error_text,
                 })
             } else {
 
@@ -269,15 +257,13 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
         }
         Evidence::Terminal => {
 
-            if budget > 0
+            if retry_layer.classify(&outcome, attempt_no, budget, folded).retry
                 && outcome.finish == Some(ProviderFinish::Incomplete)
-                && !outcome.partial_tools.is_empty()
             {
                 merge_side_usage(loop_, &outcome);
-                let error_text = outcome
-                    .incomplete_reason
-                    .clone()
-                    .unwrap_or_else(|| "incomplete tool call".to_string());
+                let error_text = retry_layer
+                    .classify(&outcome, attempt_no, budget, folded)
+                    .error_text;
                 {
                     let mut runtime = loop_.engine.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if let Some(runtime) = runtime.as_mut() {
@@ -396,9 +382,10 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                             runtime.incomplete_reason = outcome.incomplete_reason.clone();
                         }
                     }
-                    let vocab_finish = match outcome.finish {
-                        Some(ProviderFinish::Length) => VocabProviderFinish::MaxTokens,
-                        _ => VocabProviderFinish::Error,
+                    let vocab_finish = if ContinuationLayer::is_truncated(&outcome) {
+                        VocabProviderFinish::MaxTokens
+                    } else {
+                        VocabProviderFinish::Error
                     };
                     Next::Input(LoopInput::ProviderCompleted {
                         round,
@@ -533,10 +520,6 @@ fn note_context(loop_: &SessionLoop, outcome: &ProviderOutcome) {
     {
         crate::handoff::note_overflow(base_url, model, declared);
     }
-}
-
-fn turn_retry_backoff_secs(attempt: u32) -> u64 {
-    2u64.saturating_pow(attempt.saturating_sub(1)).min(8)
 }
 
 async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {

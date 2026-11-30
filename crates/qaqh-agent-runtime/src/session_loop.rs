@@ -20,8 +20,6 @@ use crate::tool_job::WorkspaceToolPort;
 pub use crate::ports::{LoopError, TurnTerminalNotice, TurnTerminalPort, WorkspaceResolver};
 pub(crate) use crate::ports::{read_clone, spawn_task};
 
-pub(crate) const MAX_TURN_RETRIES: u32 = 1;
-
 pub struct SessionLoop {
     pub(crate) engine: Arc<TurnEngine>,
     pub(crate) owner: Arc<SessionOwner>,
@@ -402,7 +400,7 @@ impl SessionLoop {
         TurnConfig {
             context_window: spec.context_window,
             auto_compact_threshold: spec.auto_compact_threshold,
-            max_turn_retries: MAX_TURN_RETRIES,
+            max_turn_retries: crate::model_layers::RetryLayer::default().budget(),
         }
     }
 

@@ -7,6 +7,7 @@ pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
 pub(crate) mod turn_host;
 pub(crate) mod loop_provider;
+pub(crate) mod model_layers;
 pub mod turn_engine;
 pub mod ports;
 pub mod provider_job;
