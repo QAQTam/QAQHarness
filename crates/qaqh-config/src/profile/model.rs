@@ -1,8 +1,6 @@
 
-use qaqh_types::{CredentialSource, EndpointCompat, Wire};
-pub use qaqh_types::{
-    ModelCapabilities, ModelSelection, ModelSelectionOptions, OpenRouterProviderRouting,
-};
+use crate::provider::{CredentialSource, EndpointCompat, Wire};
+pub use crate::provider::{ModelCapabilities, ModelSelection, ModelSelectionOptions, OpenRouterProviderRouting};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

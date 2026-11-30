@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_types::{ToolDef, ToolFunction};
+use qaqh_tool_core::{ToolDef, ToolFunction};
 
 pub const TOOL_NAME: &str = "set_title";
 

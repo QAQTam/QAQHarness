@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use qaqh_session::owner::SessionOwner;
-use qaqh_types::ThinkingParamMode;
+use qaqh_config::provider::ThinkingParamMode;
 
 use crate::provider_job::ProviderRequestSpec;
 use crate::session_loop::SessionLoop;
@@ -13,9 +13,9 @@ use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
 
 pub fn provider_spec(
     config: &qaqh_config::Config,
-    tools: Vec<qaqh_types::ToolDef>,
+    tools: Vec<qaqh_tool_core::ToolDef>,
 ) -> Result<ProviderRequestSpec, String> {
-    let deepseek_account = config.credential == qaqh_types::CredentialSource::DeepseekAccount;
+    let deepseek_account = config.credential == qaqh_config::provider::CredentialSource::DeepseekAccount;
     let base_url = if deepseek_account {
         qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN.to_string()
     } else {
@@ -39,25 +39,25 @@ pub fn provider_spec(
         config.api_key.as_str()
     };
     let provider = match config.wire {
-        qaqh_types::Wire::Chat => qaqh_gate::ProviderConfig::chat(
+        qaqh_config::provider::Wire::Chat => qaqh_llm::ProviderConfig::chat(
             &base_url,
             api_key,
             &config.model,
             None,
             None,
             ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         ),
-        qaqh_types::Wire::Responses => {
-            qaqh_gate::ProviderConfig::responses(&base_url, api_key, &config.model, None)
+        qaqh_config::provider::Wire::Responses => {
+            qaqh_llm::ProviderConfig::responses(&base_url, api_key, &config.model, None)
         }
-        qaqh_types::Wire::Messages => {
-            qaqh_gate::ProviderConfig::messages(&base_url, api_key, &config.model, None)
+        qaqh_config::provider::Wire::Messages => {
+            qaqh_llm::ProviderConfig::messages(&base_url, api_key, &config.model, None)
         }
-        qaqh_types::Wire::Gemini => {
-            qaqh_gate::ProviderConfig::gemini(&base_url, api_key, &config.model, None)
+        qaqh_config::provider::Wire::Gemini => {
+            qaqh_llm::ProviderConfig::gemini(&base_url, api_key, &config.model, None)
         }
     };
     let mut provider = apply_endpoint_compat(provider, &config.compat);
@@ -72,13 +72,13 @@ pub fn provider_spec(
         .openrouter_routing
         .clone()
         .filter(|routing| !routing.is_empty());
-    if config.wire == qaqh_types::Wire::Responses {
+    if config.wire == qaqh_config::provider::Wire::Responses {
         provider.responses_compat.web_search &= config.model_native_web_search;
     }
-    if deepseek_account && config.wire == qaqh_types::Wire::Responses {
+    if deepseek_account && config.wire == qaqh_config::provider::Wire::Responses {
         apply_deepseek_responses_facts(&mut provider, &config.model);
     }
-    if qaqh_gate::is_openrouter_endpoint(&base_url) && config.wire == qaqh_types::Wire::Responses {
+    if qaqh_llm::is_openrouter_endpoint(&base_url) && config.wire == qaqh_config::provider::Wire::Responses {
         apply_openrouter_responses_facts(&mut provider, &config.model_reasoning_levels);
     }
     let mut spec = ProviderRequestSpec::new(provider, config.max_tokens)
@@ -97,10 +97,10 @@ pub fn provider_spec(
 }
 
 fn apply_endpoint_compat(
-    mut provider: qaqh_gate::ProviderConfig,
-    compat: &qaqh_types::EndpointCompat,
-) -> qaqh_gate::ProviderConfig {
-    provider.responses_compat = qaqh_gate::ResponsesCompat {
+    mut provider: qaqh_llm::ProviderConfig,
+    compat: &qaqh_config::provider::EndpointCompat,
+) -> qaqh_llm::ProviderConfig {
+    provider.responses_compat = qaqh_llm::ResponsesCompat {
         web_search: compat.responses_web_search,
         echo_web_search_call: compat.responses_echo_web_search_call,
         send_include: compat.responses_send_include,
@@ -110,7 +110,7 @@ fn apply_endpoint_compat(
         echo_reasoning_content: compat.responses_echo_reasoning_content,
         siwc_plan: compat.responses_siwc_plan,
         apply_patch_freeform: compat.apply_patch_input_format
-            == qaqh_types::ApplyPatchInputFormat::CodexCustom,
+            == qaqh_config::provider::ApplyPatchInputFormat::CodexCustom,
         ..provider.responses_compat
     };
     provider.require_provider_parameters = compat.require_provider_parameters;
@@ -122,7 +122,7 @@ fn apply_endpoint_compat(
     provider
 }
 
-fn apply_deepseek_responses_facts(provider: &mut qaqh_gate::ProviderConfig, model: &str) {
+fn apply_deepseek_responses_facts(provider: &mut qaqh_llm::ProviderConfig, model: &str) {
     let compat = &mut provider.responses_compat;
     compat.effort_max = "max".into();
     compat.send_include = false;
@@ -130,7 +130,7 @@ fn apply_deepseek_responses_facts(provider: &mut qaqh_gate::ProviderConfig, mode
 }
 
 fn apply_openrouter_responses_facts(
-    provider: &mut qaqh_gate::ProviderConfig,
+    provider: &mut qaqh_llm::ProviderConfig,
     reasoning_levels: &[String],
 ) {
     let compat = &mut provider.responses_compat;
@@ -174,7 +174,7 @@ pub fn tool_policy(
     }
 }
 
-pub fn tool_defs(manager: &qaqh_tools::workspace::ToolManager) -> Vec<qaqh_types::ToolDef> {
+pub fn tool_defs(manager: &qaqh_tools::workspace::ToolManager) -> Vec<qaqh_tool_core::ToolDef> {
     manager.filtered_defs()
 }
 
@@ -247,13 +247,13 @@ pub fn session_tool_allowlist(
     tool_mode: &str,
     custom_tools: &[String],
 ) -> Result<Vec<String>, String> {
-    if tool_mode.is_empty() || tool_mode == qaqh_types::tool_mode::STANDARD {
+    if tool_mode.is_empty() || tool_mode == qaqh_tool_core::tool_mode::STANDARD {
         return Ok(Vec::new());
     }
-    if let Some(tools) = qaqh_types::tool_mode::preset_tools(tool_mode) {
+    if let Some(tools) = qaqh_tool_core::tool_mode::preset_tools(tool_mode) {
         return Ok(tools.iter().map(|tool| (*tool).to_string()).collect());
     }
-    if tool_mode == qaqh_types::tool_mode::CUSTOM {
+    if tool_mode == qaqh_tool_core::tool_mode::CUSTOM {
         if custom_tools.is_empty() {
             return Err("custom tool mode requires at least one tool in custom_tools".into());
         }
@@ -370,13 +370,13 @@ mod tests {
     #[test]
     fn deepseek_responses_facts_are_pinned_to_the_official_endpoint_contract() {
 
-        let flash = qaqh_gate::ProviderConfig::responses(
+        let flash = qaqh_llm::ProviderConfig::responses(
             "https://api.deepseek.com",
             "",
             "deepseek-flash",
             None,
         );
-        let mut flash = apply_endpoint_compat(flash, &qaqh_types::EndpointCompat::default());
+        let mut flash = apply_endpoint_compat(flash, &qaqh_config::provider::EndpointCompat::default());
         apply_deepseek_responses_facts(&mut flash, "deepseek-flash");
         assert_eq!(flash.responses_compat.effort_max, "max");
         assert!(!flash.responses_compat.send_include);
@@ -385,13 +385,13 @@ mod tests {
 
         assert!(!flash.responses_compat.apply_patch_freeform);
 
-        let pro = qaqh_gate::ProviderConfig::responses(
+        let pro = qaqh_llm::ProviderConfig::responses(
             "https://api.deepseek.com",
             "",
             "deepseek-v4-pro",
             None,
         );
-        let mut pro = apply_endpoint_compat(pro, &qaqh_types::EndpointCompat::default());
+        let mut pro = apply_endpoint_compat(pro, &qaqh_config::provider::EndpointCompat::default());
         apply_deepseek_responses_facts(&mut pro, "deepseek-v4-pro");
         assert!(pro.responses_compat.web_search);
     }
@@ -400,8 +400,8 @@ mod tests {
     fn provider_spec_respects_model_native_web_search_switch() {
         let mut config = qaqh_config::Config::default();
         config.provider_id = "deepseek-oauth".into();
-        config.wire = qaqh_types::Wire::Responses;
-        config.credential = qaqh_types::CredentialSource::DeepseekAccount;
+        config.wire = qaqh_config::provider::Wire::Responses;
+        config.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
         config.max_tokens = 4096;
         config.model = "deepseek-v4-pro".into();
 
@@ -426,12 +426,12 @@ mod tests {
 
     #[test]
     fn compat_projection_carries_the_endpoint_knobs() {
-        let mut compat = qaqh_types::EndpointCompat::default();
+        let mut compat = qaqh_config::provider::EndpointCompat::default();
         compat.responses_effort_max = "xhigh".into();
         compat.responses_send_include = false;
-        compat.apply_patch_input_format = qaqh_types::ApplyPatchInputFormat::CodexCustom;
+        compat.apply_patch_input_format = qaqh_config::provider::ApplyPatchInputFormat::CodexCustom;
         let provider = apply_endpoint_compat(
-            qaqh_gate::ProviderConfig::responses("https://example.com", "k", "m", None),
+            qaqh_llm::ProviderConfig::responses("https://example.com", "k", "m", None),
             &compat,
         );
         assert_eq!(provider.responses_compat.effort_max, "xhigh");
@@ -490,7 +490,7 @@ mod tests {
     fn session_tool_modes_resolve_to_their_runtime_tool_sets() {
         assert_eq!(
             session_tool_allowlist("minimal:b", &[]).unwrap(),
-            qaqh_types::tool_mode::MINIMAL_TOOLS_B
+            qaqh_tool_core::tool_mode::MINIMAL_TOOLS_B
                 .iter()
                 .map(|tool| (*tool).to_string())
                 .collect::<Vec<_>>()
@@ -507,13 +507,13 @@ mod tests {
         let mut config = qaqh_config::Config::default();
         config.provider_id = "openrouter".into();
         config.base_url = "https://openrouter.ai/api/v1".into();
-        config.wire = qaqh_types::Wire::Responses;
+        config.wire = qaqh_config::provider::Wire::Responses;
         config.model = "tencent/hy4-flash".into();
         config.max_tokens = 4096;
         config
             .provider_headers
             .insert("X-Custom".into(), "val".into());
-        config.openrouter_routing = Some(qaqh_types::OpenRouterProviderRouting {
+        config.openrouter_routing = Some(qaqh_config::provider::OpenRouterProviderRouting {
             only: vec!["tencent/fp8".into()],
             allow_fallbacks: Some(false),
             ..Default::default()

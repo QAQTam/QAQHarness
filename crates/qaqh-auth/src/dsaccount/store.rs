@@ -113,7 +113,7 @@ pub struct AccountStore {
 impl AccountStore {
 
     pub fn default_location() -> Self {
-        Self::new(qaqh_types::platform::config_path().with_file_name("deepseek-account.json"))
+        Self::new(qaqh_config::platform::config_path().with_file_name("deepseek-account.json"))
     }
 
     pub fn new(path: PathBuf) -> Self {

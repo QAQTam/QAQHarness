@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::permission::conflict::paths_from_args;
 
-pub use qaqh_types::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};
+pub use qaqh_config::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};
 
 pub use crate::permission::command_class::{
     ExecCommandClass, ExecShellKind, classify_exec_args, classify_exec_command, default_shell_kind,
@@ -292,18 +292,18 @@ pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
 }
 
 pub fn is_self_administration_path(path: &Path) -> bool {
-    let data_dir = qaqh_types::platform::data_dir();
+    let data_dir = qaqh_config::platform::data_dir();
     if !data_dir.is_absolute() {
         return false;
     }
     let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
     [
-        qaqh_types::platform::config_path(),
-        qaqh_types::platform::providers_path(),
+        qaqh_config::platform::config_path(),
+        qaqh_config::platform::providers_path(),
         data_dir.join("secrets.toml"),
         data_dir.join("daemon.endpoint"),
         data_dir.join("daemon.sock"),
-        qaqh_types::platform::daemon_lock_path(),
+        qaqh_config::platform::daemon_lock_path(),
     ]
     .into_iter()
     .map(|protected| normalize_lexically(&resolve_target_path(protected)))
@@ -758,18 +758,18 @@ mod tests {
 
     #[test]
     fn self_administration_files_require_approval_but_session_data_does_not() {
-        let data = qaqh_types::platform::data_dir();
+        let data = qaqh_config::platform::data_dir();
         if !data.is_absolute() {
             return;
         }
         let ws = std::env::temp_dir().join("qaqh-ws-admin");
         for path in [
-            qaqh_types::platform::config_path(),
-            qaqh_types::platform::providers_path(),
+            qaqh_config::platform::config_path(),
+            qaqh_config::platform::providers_path(),
             data.join("secrets.toml"),
             data.join("daemon.endpoint"),
             data.join("daemon.sock"),
-            qaqh_types::platform::daemon_lock_path(),
+            qaqh_config::platform::daemon_lock_path(),
         ] {
             assert!(
                 is_self_administration_path(&path),
@@ -790,7 +790,7 @@ mod tests {
         }
 
         for path in [
-            qaqh_types::platform::sessions_dir()
+            qaqh_config::platform::sessions_dir()
                 .join("abc")
                 .join("meta.json"),
             data.join("token_stats.jsonl"),

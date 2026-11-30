@@ -1,6 +1,6 @@
 
 use crate::profile::model::{ModelSelection, OpenRouterProviderRouting, ProfilesDocument};
-use qaqh_types::{CredentialSource, EndpointCompat, Wire};
+use crate::provider::{CredentialSource, EndpointCompat, Wire};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -14,7 +14,7 @@ pub struct EffectiveModelConfig {
     pub reasoning_effort: Option<String>,
     pub native_web_search: bool,
     pub provider_routing: Option<OpenRouterProviderRouting>,
-    pub capabilities: qaqh_types::ModelCapabilities,
+    pub capabilities: crate::provider::ModelCapabilities,
     pub reasoning_levels: Vec<String>,
     pub base_url: String,
     pub wire: Wire,
@@ -185,7 +185,7 @@ mod tests {
                         "reasoning-model".into(),
                         ModelDef {
                             reasoning_levels: vec!["low".into(), "high".into()],
-                            capabilities: qaqh_types::ModelCapabilities {
+                            capabilities: crate::provider::ModelCapabilities {
                                 reasoning: true,
                                 ..Default::default()
                             },

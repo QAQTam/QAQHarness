@@ -71,7 +71,7 @@ struct CreateSessionInput {
     title: Option<String>,
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
-    model_selection: Option<qaqh_types::ModelSelection>,
+    model_selection: Option<qaqh_config::provider::ModelSelection>,
 
     handoff_from: Option<String>,
 }
@@ -198,7 +198,7 @@ impl QaqhService {
         &self,
         cwd: Option<String>,
         title: Option<String>,
-        model_selection: Option<qaqh_types::ModelSelection>,
+        model_selection: Option<qaqh_config::provider::ModelSelection>,
         tool_mode: Option<String>,
         custom_tools: Option<Vec<String>>,
         handoff_from: Option<String>,
@@ -234,7 +234,7 @@ struct CreateRowInput<'a> {
     title: Option<&'a str>,
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
-    model_selection: qaqh_types::ModelSelection,
+    model_selection: qaqh_config::provider::ModelSelection,
     handoff_from: Option<&'a str>,
 }
 
@@ -287,19 +287,19 @@ pub(crate) fn optional_tool_mode(
         return Ok(None);
     }
     validate_tool_mode(tool_mode)?;
-    if tool_mode == qaqh_types::tool_mode::CUSTOM && custom_tools.is_empty() {
+    if tool_mode == qaqh_tool_core::tool_mode::CUSTOM && custom_tools.is_empty() {
         return Err("custom tool mode requires at least one tool in custom_tools".to_string());
     }
     Ok(Some((tool_mode.to_string(), custom_tools.to_vec())))
 }
 
 pub(crate) fn validate_tool_mode(tool_mode: &str) -> Result<(), String> {
-    if qaqh_types::is_known(tool_mode) {
+    if qaqh_tool_core::is_known(tool_mode) {
         Ok(())
     } else {
         Err(format!(
             "invalid tool_mode '{tool_mode}' (expected {})",
-            qaqh_types::KNOWN_MODES.join(" | ")
+            qaqh_tool_core::KNOWN_MODES.join(" | ")
         ))
     }
 }

@@ -6,7 +6,7 @@ license.workspace = true
 description = "QAQ-Harness subagent tool — spawn isolated Ringing sub-sessions for focused tasks"
 
 [dependencies]
-qaqh-types = { path = "../qaqh-types" }
+qaqh-config = { path = "../qaqh-config", default-features = false }
 qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 serde = { version = "1", features = ["derive"] }

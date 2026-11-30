@@ -5,8 +5,8 @@ use qaqh_protocol::{
 };
 use qaqh_tool_core::ToolExposure;
 use qaqh_tool_core::tool_api::ToolDescriptor;
-use qaqh_types::ModelCapabilities;
-use qaqh_types::policy::ToolCategory;
+use qaqh_config::provider::ModelCapabilities;
+use qaqh_config::policy::ToolCategory;
 
 use crate::workspace::ToolRisk;
 use crate::workspace::manager::ToolManager;
@@ -143,7 +143,7 @@ fn summarize(description: &str) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use qaqh_types::tool_mode::{MINIMAL, preset_tools};
+    use qaqh_tool_core::tool_mode::{MINIMAL, preset_tools};
 
     use super::*;
     use crate::workspace::registration::build_tool_manager;

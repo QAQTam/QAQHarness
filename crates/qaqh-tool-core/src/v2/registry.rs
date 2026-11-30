@@ -93,15 +93,15 @@ impl NativeToolRegistry {
         &self.snapshot
     }
 
-    pub fn tool_defs(&self) -> Vec<qaqh_types::ToolDef> {
+    pub fn tool_defs(&self) -> Vec<crate::ToolDef> {
         self.snapshot
             .tools
             .values()
             .map(|tool| {
                 let spec = tool.spec();
-                qaqh_types::ToolDef {
+                crate::ToolDef {
                     call_type: "function".into(),
-                    function: qaqh_types::ToolFunction {
+                    function: crate::ToolFunction {
                         name: spec.name.as_str().to_owned(),
                         description: spec.description.clone(),
                         parameters: tool.input_schema().clone(),

@@ -247,7 +247,7 @@ pub(super) async fn stop_exec(
 ) -> Result<CommandResponse, RpcError> {
     let owner = backend
         .service
-        .exec_session_owner(&qaqh_types::ExecSessionId::new(id.as_str().to_string()))
+        .exec_session_owner(&qaqh_tool_core::ExecSessionId::new(id.as_str().to_string()))
         .map_err(|error| internal(error.to_string()))?
         .ok_or_else(|| crate::v3_server::error::not_found(format!("执行会话 `{id}` 不存在")))?;
     let session_id = SessionId::new(owner).map_err(|error| internal(error.to_string()))?;
@@ -256,7 +256,7 @@ pub(super) async fn stop_exec(
         .service
         .stop_exec_session(
             session_id.as_str(),
-            &qaqh_types::ExecSessionId::new(id.as_str()),
+            &qaqh_tool_core::ExecSessionId::new(id.as_str()),
             reason,
         )
         .map_err(|error| internal(error.to_string()))?;

@@ -17,7 +17,7 @@ async fn daemon_config_actions_share_one_write_port() {
     let root = temp_root();
 
     unsafe { std::env::set_var("QAQH_DATA_DIR", &root) };
-    let service = QaqhService::init(qaqh_types::platform::data_dir());
+    let service = QaqhService::init(qaqh_config::platform::data_dir());
 
     let patch: qaqh_config::profile::ConfigPatch = serde_json::from_value(json!({
         "sessionIdleUnloadSecs": 240,

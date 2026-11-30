@@ -66,7 +66,7 @@ pub(crate) fn auto_lifecycle() -> ClientLifecycleMode {
 
 pub(crate) fn build_stdio_command(cfg: &McpServerConfig) -> CommandWrap {
 
-    let resolved = qaqh_types::platform::resolve_command_path(&cfg.command);
+    let resolved = qaqh_config::platform::resolve_command_path(&cfg.command);
     let mut command = tokio::process::Command::new(resolved);
     command.args(&cfg.args);
     command.envs(cfg.env.iter());

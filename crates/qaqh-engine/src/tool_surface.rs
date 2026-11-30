@@ -6,7 +6,7 @@ use crate::tool_job::{ToolRequest, WorkspaceToolPort};
 
 pub(crate) struct FrozenSurfaceState {
     pub(crate) surface: Arc<qaqh_tool_core::v2::FrozenToolSurface>,
-    pub(crate) defs: Vec<qaqh_types::ToolDef>,
+    pub(crate) defs: Vec<qaqh_tool_core::ToolDef>,
 }
 
 pub(crate) fn effective_allowlist(
@@ -100,11 +100,11 @@ impl WorkspaceToolPort {
         &self,
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
-    ) -> Vec<qaqh_types::ToolDef> {
+    ) -> Vec<qaqh_tool_core::ToolDef> {
         if let Some(state) = self.frozen.get() {
             let reason = format!(
                 "tool surface frozen at first turn (hash {}); allowlist change rejected",
-                qaqh_types::sha256_hex(&state.surface.frozen_surface_hash()),
+                qaqh_config::image_store::sha256_hex(&state.surface.frozen_surface_hash()),
             );
             log::warn!("[TOOLS] {reason}");
             *self
@@ -155,8 +155,8 @@ impl WorkspaceToolPort {
             .get()
             .map(|state| {
                 (
-                    Some(qaqh_types::sha256_hex(&state.surface.frozen_surface_hash())),
-                    Some(qaqh_types::sha256_hex(&state.surface.policy_hash())),
+                    Some(qaqh_config::image_store::sha256_hex(&state.surface.frozen_surface_hash())),
+                    Some(qaqh_config::image_store::sha256_hex(&state.surface.policy_hash())),
                 )
             })
             .unwrap_or((None, None));

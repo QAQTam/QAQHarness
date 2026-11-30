@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 qaqh-config = { path = "../qaqh-config" }
-qaqh-types = { path = "../qaqh-types" }
 aws-lc-rs = "1"
 sha2 = { workspace = true }
 subtle = "2"

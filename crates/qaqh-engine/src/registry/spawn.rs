@@ -32,7 +32,7 @@ pub(crate) fn ensure_session_workspace(
         Some(cwd) => {
             let path = std::path::PathBuf::from(cwd);
             if !path.is_dir() {
-                if !qaqh_types::platform::is_managed_session_workspace(&path) {
+                if !qaqh_config::platform::is_managed_session_workspace(&path) {
                     return Err(format!(
                         "session workspace does not exist: {}",
                         path.display()
@@ -65,7 +65,7 @@ pub(crate) fn ensure_session_workspace(
             Ok(path)
         }
         None => {
-            let path = qaqh_types::platform::default_session_workspace_dir(session_id);
+            let path = qaqh_config::platform::default_session_workspace_dir(session_id);
             std::fs::create_dir_all(&path).map_err(|error| {
                 format!(
                     "create default session workspace {}: {error}",
@@ -191,7 +191,7 @@ impl AgentRegistry {
                 .or_else(|| session_cwd(&self.owners, parent_session_id))
                 .unwrap_or_else(|| {
 
-                    qaqh_types::platform::default_session_workspace_dir(session_id)
+                    qaqh_config::platform::default_session_workspace_dir(session_id)
                         .to_string_lossy()
                         .into_owned()
                 }),
@@ -219,10 +219,10 @@ impl AgentRegistry {
             })?;
 
         let (tool_mode, custom_tools) = if options.tools.is_empty() {
-            (qaqh_types::tool_mode::STANDARD.to_string(), Vec::new())
+            (qaqh_tool_core::tool_mode::STANDARD.to_string(), Vec::new())
         } else {
             (
-                qaqh_types::tool_mode::CUSTOM.to_string(),
+                qaqh_tool_core::tool_mode::CUSTOM.to_string(),
                 options.tools.to_vec(),
             )
         };

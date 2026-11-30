@@ -1,5 +1,5 @@
 
-use qaqh_types::{CredentialSource, Wire};
+use crate::provider::{CredentialSource, Wire};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use qaqh_types::{ContentBlock, Message};
+use qaqh_llm::message::{ContentBlock, Message};
 
 use crate::provider_display::{
     ToolInputStream, due, flush_text_before_tool, flush_tool_input_tails, publish_text_if_grown,
@@ -44,7 +44,7 @@ pub(crate) async fn stream_once(
     let mut first_output_at: Option<Instant> = None;
     let mut last_output_at: Option<Instant> = None;
     let mut tool_args: HashMap<usize, ToolInputStream> = HashMap::new();
-    let result = qaqh_gate::chat_stream(
+    let result = qaqh_llm::chat_stream(
         &spec.provider,
         messages,
         spec.tools,
@@ -56,17 +56,17 @@ pub(crate) async fn stream_once(
 
             if matches!(
                 event,
-                qaqh_gate::StreamEvent::ContentDelta(_)
-                    | qaqh_gate::StreamEvent::ReasoningDelta { .. }
-                    | qaqh_gate::StreamEvent::ToolCallProgress { .. }
-                    | qaqh_gate::StreamEvent::NativeToolProgress { .. }
+                qaqh_llm::StreamEvent::ContentDelta(_)
+                    | qaqh_llm::StreamEvent::ReasoningDelta { .. }
+                    | qaqh_llm::StreamEvent::ToolCallProgress { .. }
+                    | qaqh_llm::StreamEvent::NativeToolProgress { .. }
             ) {
                 let at = Instant::now();
                 first_output_at.get_or_insert(at);
                 last_output_at = Some(at);
             }
             match event {
-                qaqh_gate::StreamEvent::Done {
+                qaqh_llm::StreamEvent::Done {
                     raw_message,
                     usage,
                     stop_reason,
@@ -76,14 +76,14 @@ pub(crate) async fn stream_once(
                     }
                     final_event = Some((raw_message, usage, stop_reason));
                 }
-                qaqh_gate::StreamEvent::UsageUpdate(usage) => {
+                qaqh_llm::StreamEvent::UsageUpdate(usage) => {
                     stream_usage = Some(usage);
                 }
-            qaqh_gate::StreamEvent::Error { kind, message } => {
+            qaqh_llm::StreamEvent::Error { kind, message } => {
                 stream_error_kind = Some(kind);
                 stream_error = Some(message);
                 }
-                qaqh_gate::StreamEvent::ContentDelta(text) => {
+                qaqh_llm::StreamEvent::ContentDelta(text) => {
                     if partial_text.len() < MAX_PARTIAL_TEXT_BYTES {
                         partial_text.push_str(&text);
                     }
@@ -98,7 +98,7 @@ pub(crate) async fn stream_once(
                         );
                     }
                 }
-                qaqh_gate::StreamEvent::ReasoningDelta { kind, text } => {
+                qaqh_llm::StreamEvent::ReasoningDelta { kind, text } => {
                     if !kind.is_displayable() {
                         return;
                     }
@@ -116,7 +116,7 @@ pub(crate) async fn stream_once(
                         );
                     }
                 }
-                qaqh_gate::StreamEvent::ToolCallProgress {
+                qaqh_llm::StreamEvent::ToolCallProgress {
                     index,
                     id,
                     name,
@@ -147,7 +147,7 @@ pub(crate) async fn stream_once(
                         publish_tool_input(display, entry);
                     }
                 }
-                qaqh_gate::StreamEvent::NativeToolProgress {
+                qaqh_llm::StreamEvent::NativeToolProgress {
                     index,
                     call_id,
                     name,
@@ -180,9 +180,9 @@ pub(crate) async fn stream_once(
                         publish_tool_input(display, entry);
                     }
                 }
-                qaqh_gate::StreamEvent::WebSearchStatus(_) => {}
+                qaqh_llm::StreamEvent::WebSearchStatus(_) => {}
 
-                qaqh_gate::StreamEvent::Retrying {
+                qaqh_llm::StreamEvent::Retrying {
                     attempt,
                     max_retries,
                     delay_secs,
@@ -337,7 +337,7 @@ pub(crate) fn classify(stop_reason: Option<&str>, message: &Message) -> (Provide
             if hanging || input.is_null() {
 
                 log::warn!(
-                    target: "qaqh_gate::provider_classify",
+                    target: "qaqh_llm::provider_classify",
                     "[provider] corrupt tool call at classify (id={id:?}, name={name:?}, \
                      hanging={hanging}, input_null={}, stop_reason={stop_reason:?})",
                     input.is_null(),

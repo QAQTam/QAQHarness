@@ -1492,7 +1492,7 @@ fn exec_rejects_removed_argv_and_requires_command() {
 #[test]
 fn sbx_bypass_authorized_write_lands_and_unauthorized_denied() {
     use crate::process::exec::direct::direct_exec_sandboxed;
-    use qaqh_types::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
+    use qaqh_config::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
 
     if is_elevated() {
         eprintln!("skipped: elevated process");
@@ -1588,7 +1588,7 @@ fn sbx_bypass_authorized_write_lands_and_unauthorized_denied() {
 #[test]
 fn sbx_auto_session_spec_unauthorized_write_is_enforced() {
     use crate::process::exec::direct::direct_exec_sandboxed;
-    use qaqh_types::policy::SandboxSpec;
+    use qaqh_config::policy::SandboxSpec;
 
     if is_elevated() {
         eprintln!("skipped: elevated process");

@@ -118,7 +118,7 @@ impl TurnEngine {
             .reset_history_marks();
     }
 
-    pub(crate) fn observe_occupancy(&self, context: Option<qaqh_types::ContextUsage>) {
+    pub(crate) fn observe_occupancy(&self, context: Option<crate::context_usage::ContextUsage>) {
         self.sm
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

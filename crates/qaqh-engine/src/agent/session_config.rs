@@ -14,15 +14,15 @@ pub fn session_effective_config(
         .ok_or_else(|| format!("session {session_id} not found"))?;
     let selection = row
         .model_selection
-        .map(|selection| qaqh_types::ModelSelection {
+        .map(|selection| qaqh_config::provider::ModelSelection {
             provider_id: selection.provider_id,
             model_id: selection.model_id,
-            options: qaqh_types::ModelSelectionOptions {
+            options: qaqh_config::provider::ModelSelectionOptions {
                 max_output_tokens: selection.options.max_output_tokens,
                 reasoning_effort: selection.options.reasoning_effort,
                 native_web_search: selection.options.native_web_search,
                 provider_routing: selection.options.provider_routing.map(|r| {
-                    qaqh_types::OpenRouterProviderRouting {
+                    qaqh_config::provider::OpenRouterProviderRouting {
                         only: r.only,
                         allow_fallbacks: r.allow_fallbacks,
                         order: r.order,
@@ -51,7 +51,7 @@ pub fn session_effective_config(
     config.model_reasoning_levels = effective.reasoning_levels;
     config.model_native_web_search = effective.native_web_search;
     config.openrouter_routing = effective.provider_routing;
-    config.api_key = if effective.credential == qaqh_types::CredentialSource::ApiKey {
+    config.api_key = if effective.credential == qaqh_config::provider::CredentialSource::ApiKey {
         qaqh_config::secrets::SecretStore::default_location()
             .load_provider_key(&effective.provider_id)
             .ok_or_else(|| format!("provider {} credential unavailable", effective.provider_id))?

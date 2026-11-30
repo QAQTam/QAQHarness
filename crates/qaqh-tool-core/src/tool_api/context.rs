@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::official_web::OfficialWebBackend;
 use crate::permission::PermissionLevel;
-pub use qaqh_types::policy::SandboxSpec;
-use qaqh_types::{ExecSessionId, ToolCallOutcome};
+pub use qaqh_config::policy::SandboxSpec;
+use crate::{ExecSessionId, ToolCallOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SandboxMode {

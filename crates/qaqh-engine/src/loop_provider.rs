@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use qaqh_protocol::{BlockId, ContentRef, ProviderFinish as VocabProviderFinish, TurnId};
 use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
-use qaqh_types::Message;
+use qaqh_llm::message::Message;
 use tokio::sync::watch;
 
 use crate::turn_engine::Next;
@@ -101,7 +101,7 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                     role: "assistant".into(),
 
                     name: Some("qaqh_prefill".into()),
-                    content: vec![qaqh_types::ContentBlock::Text { text: prefix }],
+                    content: vec![qaqh_llm::message::ContentBlock::Text { text: prefix }],
                 });
             }
             (request, seed, blocks, attempt_no)
@@ -266,28 +266,28 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                                 outcome.message.clone().unwrap_or_else(crate::session_persist::empty_assistant);
                             if !outcome.opaque_items.is_empty() {
                                 let has_answer = assistant.content.iter().any(|block| {
-                                    matches!(block, qaqh_types::ContentBlock::Text { text } if !text.is_empty())
+                                    matches!(block, qaqh_llm::message::ContentBlock::Text { text } if !text.is_empty())
                                 });
                                 let has_reasoning = assistant.content.iter().any(|block| {
-                                    matches!(block, qaqh_types::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty())
+                                    matches!(block, qaqh_llm::message::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty())
                                 });
                                 let insert_at = if has_answer {
                                     assistant
                                         .content
                                         .iter()
-                                        .position(|block| matches!(block, qaqh_types::ContentBlock::Text { text } if !text.is_empty()))
+                                        .position(|block| matches!(block, qaqh_llm::message::ContentBlock::Text { text } if !text.is_empty()))
                                         .unwrap_or(assistant.content.len())
                                 } else if has_reasoning {
                                     assistant
                                         .content
                                         .iter()
-                                        .position(|block| matches!(block, qaqh_types::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()))
+                                        .position(|block| matches!(block, qaqh_llm::message::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()))
                                         .unwrap_or(0)
                                 } else {
                                     0
                                 };
                                 let opaque_blocks = outcome.opaque_items.iter().cloned().map(|item| {
-                                    qaqh_types::ContentBlock::ResponseOutputItem { item }
+                                    qaqh_llm::message::ContentBlock::ResponseOutputItem { item }
                                 });
                                 assistant.content.splice(insert_at..insert_at, opaque_blocks);
                             }
@@ -406,7 +406,7 @@ pub(crate) async fn push_user_message(
         msg_id: None,
         role: "user".into(),
         name,
-        content: vec![qaqh_types::ContentBlock::Text { text: text.into() }],
+        content: vec![qaqh_llm::message::ContentBlock::Text { text: text.into() }],
     };
     let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(runtime) = runtime.as_mut() {
@@ -427,7 +427,7 @@ fn declared_uses(outcome: &ProviderOutcome) -> Vec<DeclaredToolUse> {
                 .content
                 .iter()
                 .filter_map(|block| match block {
-                    qaqh_types::ContentBlock::ToolUse { id, name, input } => {
+                    qaqh_llm::message::ContentBlock::ToolUse { id, name, input } => {
                         Some(DeclaredToolUse {
                             call_id: qaqh_protocol::ToolCallId::new(id.clone())
                                 .expect("tool call id is provider-supplied non-empty text"),

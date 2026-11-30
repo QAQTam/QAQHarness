@@ -40,7 +40,7 @@ pub struct ActiveTurnState {
 
     pub accrued_usage: Option<UsageInfo>,
 
-    pub context: Option<qaqh_types::ContextUsage>,
+    pub context: Option<crate::context_usage::ContextUsage>,
 
     pub turn_config: TurnConfig,
 }
@@ -136,7 +136,7 @@ impl LoopState {
         }
     }
 
-    pub fn observe_occupancy(&mut self, context: Option<qaqh_types::ContextUsage>) {
+    pub fn observe_occupancy(&mut self, context: Option<crate::context_usage::ContextUsage>) {
         if let Some(active) = self.active_turn.as_mut() {
             active.context = context;
         }

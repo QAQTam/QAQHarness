@@ -198,19 +198,19 @@ mod tests {
             spawn_sse_status_script(server, script, Arc::clone(&captured));
             ((), addr)
         };
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
 
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -345,18 +345,18 @@ mod tests {
             owner.lifecycle(),
             Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -414,7 +414,7 @@ mod tests {
             .expect("tool message");
         assert!(matches!(
             &tool_msg.content[1],
-            qaqh_types::ContentBlock::ImageRef { bytes_len, .. } if *bytes_len == 92
+            qaqh_llm::message::ContentBlock::ImageRef { bytes_len, .. } if *bytes_len == 92
         ));
 
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
@@ -456,7 +456,7 @@ mod tests {
         assert!(
             user.content.iter().any(|block| matches!(
                 block,
-                qaqh_types::ContentBlock::Image { mime_type, data }
+                qaqh_llm::message::ContentBlock::Image { mime_type, data }
                     if mime_type == "image/png" && data == "aW1hZ2U="
             )),
             "上传图必须以 Image 块进入模型上下文（gate 投影为占位符）"
@@ -702,8 +702,8 @@ mod tests {
         assert!(matches!(
             system_input.content.as_slice(),
             [
-                qaqh_types::ContentBlock::Text { text },
-                qaqh_types::ContentBlock::Image { mime_type, data }
+                qaqh_llm::message::ContentBlock::Text { text },
+                qaqh_llm::message::ContentBlock::Image { mime_type, data }
             ] if text == "result from child" && mime_type == "image/png" && data == "aW1hZ2U="
         ));
     }
@@ -718,12 +718,12 @@ mod tests {
         const REMINDER: &str = "CTXWINDOW-INTRUSIVE-SEQ05";
         const GOAL: &str = "GOALINJECT-INTRUSIVE-SEQ06";
 
-        fn text_msg(role: &str, text: &str) -> qaqh_types::Message {
-            qaqh_types::Message {
+        fn text_msg(role: &str, text: &str) -> qaqh_llm::message::Message {
+            qaqh_llm::message::Message {
                 msg_id: None,
                 role: role.into(),
                 name: None,
-                content: vec![qaqh_types::ContentBlock::Text { text: text.into() }],
+                content: vec![qaqh_llm::message::ContentBlock::Text { text: text.into() }],
             }
         }
 
@@ -764,25 +764,25 @@ mod tests {
             Arc::clone(&captured),
         );
 
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
         let spec = ProviderRequestSpec::new(provider, 1024);
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
-        let first: Vec<qaqh_types::Message> = vec![
+        let first: Vec<qaqh_llm::message::Message> = vec![
             text_msg("user", A),
             text_msg("user", B),
             text_msg("user", C),
@@ -803,22 +803,22 @@ mod tests {
         );
 
         let mut second = first.clone();
-        second.push(qaqh_types::Message {
+        second.push(qaqh_llm::message::Message {
             msg_id: None,
             role: "assistant".into(),
             name: None,
-            content: vec![qaqh_types::ContentBlock::ToolUse {
+            content: vec![qaqh_llm::message::ContentBlock::ToolUse {
                 id: "call-append".into(),
                 name: "read_image".into(),
                 input: serde_json::json!({ "path": TOOL }),
             }],
         });
 
-        second.push(qaqh_types::Message {
+        second.push(qaqh_llm::message::Message {
             msg_id: None,
             role: "tool".into(),
             name: None,
-            content: vec![qaqh_types::ContentBlock::ToolResult {
+            content: vec![qaqh_llm::message::ContentBlock::ToolResult {
                 tool_use_id: "call-append".into(),
                 result: qaqh_tools::workspace::execution::wire_tool_result(TOOL, true),
             }],
@@ -1015,7 +1015,7 @@ mod handoff_tests {
     async fn harness(
         dir: &std::path::Path,
         script: Vec<(u16, String)>,
-        tools: Vec<qaqh_types::ToolDef>,
+        tools: Vec<qaqh_tool_core::ToolDef>,
         window: u32,
         threshold: f64,
     ) -> Harness {
@@ -1034,7 +1034,7 @@ mod handoff_tests {
     async fn harness_titled(
         dir: &std::path::Path,
         script: Vec<(u16, String)>,
-        tools: Vec<qaqh_types::ToolDef>,
+        tools: Vec<qaqh_tool_core::ToolDef>,
         window: u32,
         threshold: f64,
         title: &str,
@@ -1099,14 +1099,14 @@ mod handoff_tests {
                 }
             });
         }
-        let provider = qaqh_gate::ProviderConfig::chat(
+        let provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -2323,7 +2323,7 @@ mod handoff_tests {
                 }
             });
         }
-        let provider = qaqh_gate::ProviderConfig::responses(&base_url, "sk-test", "test-model", None);
+        let provider = qaqh_llm::ProviderConfig::responses(&base_url, "sk-test", "test-model", None);
         let spec = ProviderRequestSpec::new(provider, 1024)
             .with_context(10_000, 0.75)
             .with_tools(vec![handoff::tool_def()]);
@@ -2470,7 +2470,7 @@ mod handoff_tests {
                 }
             });
         }
-        let mut provider = qaqh_gate::ProviderConfig::messages(&base_url, "sk-qwen", "qwen4-max", None);
+        let mut provider = qaqh_llm::ProviderConfig::messages(&base_url, "sk-qwen", "qwen4-max", None);
         provider.qwen4_max_thinking_optimization = true;
         let spec = ProviderRequestSpec::new(provider, 4096)
             .with_effort("low")
@@ -2614,18 +2614,18 @@ mod handoff_tests {
                 }
             });
         }
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -2859,7 +2859,7 @@ async fn effective_workspace_follows_resolver_at_turn_boundary() {
         Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
     ));
     let spec = ProviderRequestSpec::new(
-        qaqh_gate::ProviderConfig::responses("https://example.com", "", "m", None),
+        qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
         1024,
     );
     let loop_ = SessionLoop::new("SES-WSWAP", owner, port.clone(), spec, ws.clone());
@@ -2968,18 +2968,18 @@ mod disk_full_fail_closed_tests {
         let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
         spawn_gated_sse_response(server, sse_body, Arc::clone(&release));
 
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -3135,18 +3135,18 @@ mod disk_full_fail_closed_tests {
         let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
         spawn_gated_sse_response(server, sse_body, Arc::clone(&release));
 
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -3298,14 +3298,14 @@ mod disk_full_fail_closed_tests {
         let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
         spawn_gated_sse_response(server, sse_body, Arc::clone(&release));
 
-        let provider = qaqh_gate::ProviderConfig::chat(
+        let provider = qaqh_llm::ProviderConfig::chat(
             &base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -3502,18 +3502,18 @@ mod p3_0_fail_closed_tests {
             owner.lifecycle(),
             Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
-        let mut provider = qaqh_gate::ProviderConfig::chat(
+        let mut provider = qaqh_llm::ProviderConfig::chat(
             base_url,
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_types::RetrySpec {
+        provider.retry = Some(qaqh_config::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });

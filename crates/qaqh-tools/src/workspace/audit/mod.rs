@@ -168,7 +168,7 @@ fn audit_path() -> std::path::PathBuf {
     }
     #[cfg(not(test))]
     {
-        qaqh_types::platform::data_dir().join("audit.csv")
+        qaqh_config::platform::data_dir().join("audit.csv")
     }
 }
 
@@ -179,7 +179,7 @@ pub fn audit_dir() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        qaqh_types::platform::data_dir().join("audit")
+        qaqh_config::platform::data_dir().join("audit")
     }
 }
 
@@ -381,13 +381,13 @@ pub fn args_size(args: &serde_json::Value) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn status_str(status: qaqh_types::ToolStatus) -> &'static str {
+pub fn status_str(status: qaqh_tool_core::tool_payload::ToolStatus) -> &'static str {
     match status {
-        qaqh_types::ToolStatus::Ok => "ok",
-        qaqh_types::ToolStatus::Error => "error",
-        qaqh_types::ToolStatus::Partial => "partial",
-        qaqh_types::ToolStatus::Cancelled => "cancelled",
-        qaqh_types::ToolStatus::Backgrounded => "backgrounded",
+        qaqh_tool_core::tool_payload::ToolStatus::Ok => "ok",
+        qaqh_tool_core::tool_payload::ToolStatus::Error => "error",
+        qaqh_tool_core::tool_payload::ToolStatus::Partial => "partial",
+        qaqh_tool_core::tool_payload::ToolStatus::Cancelled => "cancelled",
+        qaqh_tool_core::tool_payload::ToolStatus::Backgrounded => "backgrounded",
     }
 }
 

@@ -127,8 +127,8 @@ impl QaqhService {
             return Err(QaqhError::invalid("provider base_url must be non-empty"));
         }
         validate_base_url(&dto.base_url)?;
-        if dto.credential == qaqh_types::CredentialSource::DeepseekAccount {
-            if dto.wire != qaqh_types::Wire::Responses {
+        if dto.credential == qaqh_config::provider::CredentialSource::DeepseekAccount {
+            if dto.wire != qaqh_config::provider::Wire::Responses {
                 return Err(QaqhError::invalid(
                     "DeepSeek account credential requires wire = responses",
                 ));

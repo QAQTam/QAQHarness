@@ -54,7 +54,7 @@ pub fn journal_root() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
-    qaqh_types::platform::data_dir().join("journal")
+    qaqh_config::platform::data_dir().join("journal")
 }
 
 pub fn steps_path() -> PathBuf {

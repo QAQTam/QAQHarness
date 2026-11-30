@@ -66,7 +66,7 @@ pub fn memory_stats() -> ImageRegistryMemoryStats {
 }
 
 pub fn store_image(session_id: &str, mime_type: &str, data: &str) -> Result<(), String> {
-    let sha256 = qaqh_types::image_store::store_image_b64(data, mime_type)
+    let sha256 = qaqh_config::image_store::store_image_b64(data, mime_type)
         .map_err(|error| format!("image persist failed: {error}"))?;
     let mut reg = IMAGE_REGISTRY
         .lock()
@@ -103,7 +103,7 @@ pub fn peek_image(session_id: &str, index: usize) -> Option<(String, String)> {
         let entries = reg.get(session_id)?;
         entries.get(index)?.clone()
     };
-    let data = qaqh_types::image_store::load_image_b64(&entry.sha256, &entry.mime_type).ok()?;
+    let data = qaqh_config::image_store::load_image_b64(&entry.sha256, &entry.mime_type).ok()?;
     Some((entry.mime_type.clone(), data))
 }
 
@@ -128,7 +128,7 @@ pub struct ReadImageOutput {
     pub base64_bytes: usize,
     #[serde(skip)]
     #[schemars(skip)]
-    pub(crate) image: Option<qaqh_types::ToolImage>,
+    pub(crate) image: Option<qaqh_tool_core::ToolImage>,
 }
 
 pub struct ReadImageTool;
@@ -216,7 +216,7 @@ impl ReadImageTool {
             width: normalized.width,
             height: normalized.height,
             base64_bytes: data.len(),
-            image: Some(qaqh_types::ToolImage { mime_type, data }),
+            image: Some(qaqh_tool_core::ToolImage { mime_type, data }),
         })
     }
 
@@ -364,7 +364,7 @@ mod tests {
         unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
 
         let b64 = "aW1hZ2UtcmVmLXJlYnVpbGQ=";
-        let sha = qaqh_types::image_store::store_image_b64(b64, "image/jpeg").expect("store");
+        let sha = qaqh_config::image_store::store_image_b64(b64, "image/jpeg").expect("store");
         let session_id = "read_image_ref_test";
         reset_images(session_id);
         register_image_ref(session_id, "image/jpeg", &sha);
@@ -393,7 +393,7 @@ mod tests {
             width: 1,
             height: 1,
             base64_bytes: 4,
-            image: Some(qaqh_types::ToolImage {
+            image: Some(qaqh_tool_core::ToolImage {
                 mime_type: "image/png".to_string(),
                 data: "AAAA".to_string(),
             }),

@@ -13,21 +13,21 @@ pub struct ToolExecResult {
     pub content: String,
     pub success: bool,
     pub result: crate::workspace::ToolOutputPayload,
-    pub code_delta: Option<qaqh_types::CodeDeltaRecord>,
+    pub code_delta: Option<crate::code_delta::CodeDeltaRecord>,
     pub effects: Vec<crate::workspace::ToolEffect>,
 
-    pub outcome: Option<qaqh_types::ToolCallOutcome>,
+    pub outcome: Option<qaqh_tool_core::ToolCallOutcome>,
 
     pub view: Option<qaqh_tool_core::v2::V3ToolView>,
 
     pub failure: Option<qaqh_tool_core::v2::V3ToolFailure>,
 }
 
-pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_types::ToolOutputPayload {
+pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_tool_core::ToolOutputPayload {
     if ok {
-        qaqh_types::ToolOutputPayload::ok(text)
+        qaqh_tool_core::ToolOutputPayload::ok(text)
     } else {
-        qaqh_types::ToolOutputPayload::error(text)
+        qaqh_tool_core::ToolOutputPayload::error(text)
     }
 }
 
@@ -548,7 +548,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    Some(qaqh_types::CodeDeltaRecord {
+                    Some(crate::code_delta::CodeDeltaRecord {
                         timestamp,
                         lines_added: *lines_added as usize,
                         lines_removed: *lines_removed as usize,
@@ -568,10 +568,10 @@ pub async fn dispatch_authorized_v2_with_causal(
                     yielded: true,
                     exec_session_id: Some(id),
                     ..
-                } => Some(qaqh_types::ToolCallOutcome::Yielded {
-                    exec_session_id: qaqh_types::ExecSessionId::new(id.clone()),
+                } => Some(qaqh_tool_core::ToolCallOutcome::Yielded {
+                    exec_session_id: qaqh_tool_core::ExecSessionId::new(id.clone()),
                 }),
-                _ => Some(qaqh_types::ToolCallOutcome::Completed),
+                _ => Some(qaqh_tool_core::ToolCallOutcome::Completed),
             };
             let effects = match &artifact {
                 qaqh_tool_core::v2::ToolArtifact::SubagentOp {
@@ -946,7 +946,7 @@ mod tests {
         assert!(result.content.contains("fake-ok"), "content: {}", result.content);
         assert_eq!(
             result.outcome,
-            Some(qaqh_types::ToolCallOutcome::Completed)
+            Some(qaqh_tool_core::ToolCallOutcome::Completed)
         );
     }
 
@@ -1193,8 +1193,8 @@ mod tests {
         .expect("exec yield");
         assert_eq!(
             exec_res.outcome,
-            Some(qaqh_types::ToolCallOutcome::Yielded {
-                exec_session_id: qaqh_types::ExecSessionId::new("ex-42"),
+            Some(qaqh_tool_core::ToolCallOutcome::Yielded {
+                exec_session_id: qaqh_tool_core::ExecSessionId::new("ex-42"),
             })
         );
 

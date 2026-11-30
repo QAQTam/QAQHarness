@@ -68,7 +68,7 @@ pub(crate) fn settle_cancelled(
     call_id: &str,
     tool_name: &str,
     args_json: Option<String>,
-    _reason: qaqh_types::ToolCancellationReason,
+    _reason: qaqh_tool_core::ToolCancellationReason,
 ) {
     let settlement = base_settlement(call_id, tool_name, "cancelled");
     this.lifecycle.settled(call_id, tool_name, args_json, settlement);
@@ -291,7 +291,7 @@ impl SessionLoop {
             Ok(output) => {
                 let mut images = Vec::with_capacity(output.images.len());
                 for image in &output.images {
-                    match qaqh_types::image_store::store_image_b64(&image.data, &image.mime_type) {
+                    match qaqh_config::image_store::store_image_b64(&image.data, &image.mime_type) {
                         Ok(sha256) => match qaqh_protocol::ContentHash::from_hex(&sha256) {
                             Ok(hash) => images.push(ImageRefView {
                                 hash,
@@ -445,7 +445,7 @@ impl SessionLoop {
                             &call_id,
                             &tool_name,
                             args_json,
-                            qaqh_types::ToolCancellationReason::TurnCancel,
+                            qaqh_tool_core::ToolCancellationReason::TurnCancel,
                         );
                         return DispatchOutcome::Settled(false, "cancelled".into(), Vec::new());
                     }

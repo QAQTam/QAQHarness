@@ -89,7 +89,7 @@ fn new_device_token() -> String {
 }
 
 pub fn token_digest(token: &str) -> String {
-    qaqh_types::sha256_hex(token.as_bytes())
+    qaqh_config::image_store::sha256_hex(token.as_bytes())
 }
 
 impl DeviceRegistry {

@@ -19,11 +19,11 @@ pub(crate) fn daemon_channel() -> String {
 }
 
 pub async fn run() -> Result<(), String> {
-    let data_root = qaqh_types::platform::ensure_data_root().map_err(stringify)?;
+    let data_root = qaqh_config::platform::ensure_data_root().map_err(stringify)?;
     let _lock = acquire_single_instance()?;
     let epoch = random_hex();
 
-    let service = QaqhService::init(qaqh_types::platform::data_dir());
+    let service = QaqhService::init(qaqh_config::platform::data_dir());
 
     let pending_commands = Arc::new(Mutex::new(crate::ringing_state::PendingCommandStore::new(
         service.owners().db().clone(),
@@ -219,7 +219,7 @@ pub async fn run() -> Result<(), String> {
     service.shutdown().await;
     let _ = crate::v3_server::endpoint::retire(&data_root);
     let _ = std::fs::remove_file(&v3_socket);
-    let _ = std::fs::remove_file(qaqh_types::platform::daemon_lock_path());
+    let _ = std::fs::remove_file(qaqh_config::platform::daemon_lock_path());
     Ok(())
 }
 
@@ -268,7 +268,7 @@ fn stringify(error: impl std::fmt::Display) -> String {
 }
 
 fn acquire_single_instance() -> Result<File, String> {
-    let path = qaqh_types::platform::daemon_lock_path();
+    let path = qaqh_config::platform::daemon_lock_path();
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

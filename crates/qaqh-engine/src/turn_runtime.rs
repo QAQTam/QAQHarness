@@ -10,7 +10,7 @@ use crate::provider_job::ProviderOutcome;
 use crate::session_input::InterAgentEnvelope;
 
 pub(crate) struct TurnRuntime {
-    pub messages: Vec<qaqh_types::Message>,
+    pub messages: Vec<qaqh_llm::message::Message>,
     pub text_seed: Option<String>,
 
     pub stop_hook_active: bool,
@@ -39,7 +39,7 @@ pub(crate) struct TurnRuntime {
 
     pub hook_context: Vec<String>,
 
-    pub pending_assistant: Option<qaqh_types::Message>,
+    pub pending_assistant: Option<qaqh_llm::message::Message>,
 }
 
 impl TurnRuntime {

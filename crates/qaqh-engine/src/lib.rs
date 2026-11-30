@@ -9,6 +9,7 @@ pub(crate) mod control_plane;
 pub mod error;
 mod gitx_host;
 mod goal_host;
+pub mod context_usage;
 pub mod handoff;
 mod handoff_fork_schedule;
 mod host_impl;
@@ -99,7 +100,7 @@ pub(crate) mod test_env {
                 tmp
             });
             let _ = tmp;
-            crate::QaqhService::init(qaqh_types::platform::data_dir())
+            crate::QaqhService::init(qaqh_config::platform::data_dir())
         })
     }
 }

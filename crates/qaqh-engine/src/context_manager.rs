@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use qaqh_protocol::ContentRef;
 use qaqh_protocol::{BlockKind, ImageRefView, SessionSnapshot};
-use qaqh_types::{ContentBlock, Message};
+use qaqh_llm::message::{ContentBlock, Message};
 
 use crate::handoff;
 use crate::provider_job::ProviderRequestSpec;
@@ -17,7 +17,7 @@ pub(crate) fn pressure_threshold_pct(auto_compact_threshold: f64) -> Option<u16>
     handoff::threshold_pct(auto_compact_threshold)
 }
 
-pub(crate) fn pressure_reminder(folded: usize, usage: qaqh_types::ContextUsage, threshold_pct: u16) -> String {
+pub(crate) fn pressure_reminder(folded: usize, usage: crate::context_usage::ContextUsage, threshold_pct: u16) -> String {
     handoff::forced_reminder(folded, usage, threshold_pct)
 }
 
@@ -26,7 +26,7 @@ pub(crate) fn is_context_overflow(text: &str) -> bool {
 }
 
 pub(crate) fn context_pressure(
-    context: Option<&qaqh_types::ContextUsage>,
+    context: Option<&crate::context_usage::ContextUsage>,
     auto_compact_threshold: f64,
     folded_this_turn: bool,
 ) -> crate::turn_engine::input::ContextPressure {
@@ -124,7 +124,7 @@ pub(crate) fn assemble_messages_with_opaque(
                     content_blocks.push(ContentBlock::Text { text: text.clone() });
                 }
                 for image in &block.images {
-                    match qaqh_types::image_store::load_image_b64(
+                    match qaqh_config::image_store::load_image_b64(
                         &image.hash.to_hex(),
                         &image.mime_type,
                     ) {
@@ -321,10 +321,10 @@ mod tests {
 
     #[test]
     fn context_pressure_policy_folds_then_dead_ends_with_missing_handoff_code() {
-        let usage = qaqh_types::ContextUsage::new(900, 1000).expect("usage");
+        let usage = crate::context_usage::ContextUsage::new(900, 1000).expect("usage");
         assert_eq!(context_pressure(None, 0.8, false), ContextPressure::Normal);
         assert_eq!(context_pressure(Some(&usage), 0.0, false), ContextPressure::Normal);
-        let under = qaqh_types::ContextUsage::new(700, 1000).expect("usage");
+        let under = crate::context_usage::ContextUsage::new(700, 1000).expect("usage");
         assert_eq!(context_pressure(Some(&under), 0.8, false), ContextPressure::Normal);
         assert_eq!(context_pressure(Some(&usage), 0.8, false), ContextPressure::Fold);
         let ContextPressure::Exhausted { code, message } = context_pressure(Some(&usage), 0.8, true) else {

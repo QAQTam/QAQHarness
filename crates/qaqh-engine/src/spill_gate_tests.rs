@@ -8,7 +8,7 @@ use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
 use qaqh_tools::process::exec_session::{
     ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart, ExecSessionView,
 };
-use qaqh_types::{ExecSessionId, ToolCallOutcome};
+use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
 
 use crate::spill_gate::{ExecSpillGate, MODEL_FACE_BUDGET_BYTES, SpillVerdict};
 

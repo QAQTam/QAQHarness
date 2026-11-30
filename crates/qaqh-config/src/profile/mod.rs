@@ -20,5 +20,5 @@ pub use store::{ProfileStoreError, ProfilesStore};
 use std::path::PathBuf;
 
 pub fn default_providers_path() -> PathBuf {
-    qaqh_types::platform::providers_path()
+    crate::platform::providers_path()
 }

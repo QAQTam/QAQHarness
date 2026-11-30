@@ -37,7 +37,7 @@ impl RingingHub {
         bytes: Vec<u8>,
         truncated: bool,
     ) -> Result<String, DbError> {
-        let content_id = qaqh_types::sha256_hex(&bytes);
+        let content_id = qaqh_config::image_store::sha256_hex(&bytes);
         let owned_session_id = session_id.to_string();
         let owned_content_id = content_id.clone();
         let owned_media_type = media_type.to_string();
@@ -61,7 +61,7 @@ impl RingingHub {
         bytes: Vec<u8>,
         truncated: bool,
     ) -> Result<String, DbError> {
-        let content_id = qaqh_types::sha256_hex(&bytes);
+        let content_id = qaqh_config::image_store::sha256_hex(&bytes);
         let owned_session_id = session_id.to_string();
         let owned_content_id = content_id.clone();
         let owned_media_type = media_type.to_string();
@@ -208,7 +208,7 @@ mod tests {
         db.write(|connection| db::sessions::ensure_session(connection, "s1", None, false))
             .await
             .expect("session row");
-        let content_id = qaqh_types::sha256_hex(b"large");
+        let content_id = qaqh_config::image_store::sha256_hex(b"large");
         db.write({
             let content_id = content_id.clone();
             move |connection| {

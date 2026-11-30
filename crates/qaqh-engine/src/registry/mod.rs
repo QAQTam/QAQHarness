@@ -213,7 +213,7 @@ pub struct SpawnedSubagentInfo {
 pub(crate) struct SubagentSpawnOptions<'a> {
     pub(crate) tools: &'a [String],
 
-    pub(crate) selection: Option<&'a qaqh_types::ModelSelection>,
+    pub(crate) selection: Option<&'a qaqh_config::provider::ModelSelection>,
 
     pub(crate) workspace: Option<&'a str>,
     pub(crate) ephemeral: bool,

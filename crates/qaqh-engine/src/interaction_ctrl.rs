@@ -92,9 +92,9 @@ impl SessionLoop {
             let resolution = matches!(reply, Some(AskReply::Dismissed))
                 .then(|| InteractionResolution::Dismissed);
             let reason = if resolution.is_some() {
-                qaqh_types::ToolCancellationReason::InteractionDismissed
+                qaqh_tool_core::ToolCancellationReason::InteractionDismissed
             } else {
-                qaqh_types::ToolCancellationReason::TurnCancel
+                qaqh_tool_core::ToolCancellationReason::TurnCancel
             };
             crate::session_interaction::complete_interaction(
                 &self.owner,

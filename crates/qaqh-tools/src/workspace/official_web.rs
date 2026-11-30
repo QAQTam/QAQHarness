@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::workspace::tool_api::{OfficialHit, OfficialPage, OfficialWebBackend, OfficialWebTools};
-use qaqh_types::{CredentialSource, EndpointCompat};
+use qaqh_config::provider::{CredentialSource, EndpointCompat};
 
 pub fn official_web_enabled(credential: CredentialSource, compat: &EndpointCompat) -> bool {
     credential == CredentialSource::DeepseekAccount && compat.official_web_tools
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn only_the_deepseek_account_credit_with_the_flag_is_enabled() {
-        use qaqh_types::CredentialSource;
+        use qaqh_config::provider::CredentialSource;
         let on = compat(true);
         let off = compat(false);
 

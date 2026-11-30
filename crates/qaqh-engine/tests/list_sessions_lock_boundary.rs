@@ -31,7 +31,7 @@ fn service() -> &'static QaqhService {
             tmp
         });
         let _ = tmp;
-        QaqhService::init(qaqh_types::platform::data_dir())
+        QaqhService::init(qaqh_config::platform::data_dir())
     })
 }
 

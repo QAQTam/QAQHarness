@@ -160,7 +160,7 @@ impl ConfigStore {
     }
 
     pub fn default_location() -> Self {
-        Self::new(qaqh_types::platform::config_path())
+        Self::new(crate::platform::config_path())
     }
 
     pub fn path(&self) -> &std::path::Path {

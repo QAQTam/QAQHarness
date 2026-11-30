@@ -2,7 +2,7 @@ use qaqh_tool_core::tool_api::{
     ExecCommandRequest, ExecCommandResult, ToolCallContext, ToolError, ToolErrorKind,
     ToolExecutionError, WriteStdinRequest,
 };
-use qaqh_types::{ExecSessionId, ToolCallOutcome};
+use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -222,7 +222,7 @@ impl ExecCommandTool {
             });
         let _ = &args.justification;
         let effective_sandbox = if args.with_escalated_permissions.unwrap_or(false) {
-            qaqh_types::policy::SandboxSpec::disabled()
+            qaqh_config::policy::SandboxSpec::disabled()
         } else {
             context.sandbox_spec().clone()
         };

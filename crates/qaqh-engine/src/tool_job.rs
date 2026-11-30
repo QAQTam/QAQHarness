@@ -31,7 +31,7 @@ pub struct ToolExecOutput {
 
     pub text: String,
 
-    pub images: Vec<qaqh_types::ToolImage>,
+    pub images: Vec<qaqh_tool_core::ToolImage>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,7 +184,7 @@ impl WorkspaceToolPort {
     pub fn tool_catalog(
         &self,
         mode: qaqh_protocol::ToolMode,
-        capabilities: &qaqh_types::ModelCapabilities,
+        capabilities: &qaqh_config::provider::ModelCapabilities,
     ) -> qaqh_protocol::ToolCatalog {
         let manager = self
             .manager
@@ -347,7 +347,7 @@ impl WorkspaceToolPort {
         }
         let args_value: serde_json::Value = serde_json::from_slice(&request.args)
             .map_err(|e| ToolFailure::NotStarted(format!("invalid tool JSON arguments: {e}")))?;
-        let args_hash = qaqh_types::sha256_hex(&request.args);
+        let args_hash = qaqh_config::image_store::sha256_hex(&request.args);
 
         let policy = self
             .policy
@@ -449,7 +449,7 @@ impl WorkspaceToolPort {
     }
 
     pub fn args_hash(args: &[u8]) -> String {
-        qaqh_types::sha256_hex(args)
+        qaqh_config::image_store::sha256_hex(args)
     }
 }
 

@@ -27,7 +27,7 @@ pub use capability::{Platform, SandboxBackend, SandboxCapabilities};
 #[cfg(feature = "host")]
 pub use protocol::SandboxRequest;
 #[cfg(feature = "host")]
-pub use qaqh_types::policy::{NetworkPolicy, SandboxSpec};
+pub use qaqh_config::policy::{NetworkPolicy, SandboxSpec};
 
 #[cfg(feature = "host")]
 pub const HELPER_SUBCOMMAND: &str = "__qaqh-sandbox-exec";

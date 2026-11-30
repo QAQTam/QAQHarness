@@ -6,18 +6,18 @@ use qaqh_session::owner::{ToolRun, ToolSettlement};
 use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, project_v3_failure};
 
 pub(crate) fn outcome_status_and_failure(
-    outcome: &qaqh_types::ToolCallOutcome,
+    outcome: &qaqh_tool_core::ToolCallOutcome,
 ) -> (&'static str, Option<ToolFailureView>) {
     match outcome {
-        qaqh_types::ToolCallOutcome::Completed | qaqh_types::ToolCallOutcome::Yielded { .. } => {
+        qaqh_tool_core::ToolCallOutcome::Completed | qaqh_tool_core::ToolCallOutcome::Yielded { .. } => {
             ("succeeded", None)
         }
-        qaqh_types::ToolCallOutcome::Failed { error } => (
+        qaqh_tool_core::ToolCallOutcome::Failed { error } => (
             "failed",
             Some(v3_failure(ErrorStage::Execution, &error.code, &error.message)),
         ),
-        qaqh_types::ToolCallOutcome::Cancelled { .. } => ("cancelled", None),
-        qaqh_types::ToolCallOutcome::Interrupted { .. } => ("indeterminate", None),
+        qaqh_tool_core::ToolCallOutcome::Cancelled { .. } => ("cancelled", None),
+        qaqh_tool_core::ToolCallOutcome::Interrupted { .. } => ("indeterminate", None),
     }
 }
 

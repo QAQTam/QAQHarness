@@ -47,10 +47,10 @@ impl QaqhService {
             }
 
             meta.model_selection = Some(match selection {
-                SettingOverride::Use(value) => qaqh_types::SettingValue::Use {
+                SettingOverride::Use(value) => qaqh_config::provider::SettingValue::Use {
                     value: crate::session_meta::model_selection_to_types(value.clone()),
                 },
-                SettingOverride::Inherit => qaqh_types::SettingValue::Inherit,
+                SettingOverride::Inherit => qaqh_config::provider::SettingValue::Inherit,
             });
             meta.requested_model_selection = meta.model_selection.clone();
         }
@@ -120,11 +120,11 @@ impl QaqhService {
 fn apply_tools_patch(meta: &mut SessionMetadataPatch, tools: &ToolsSettingPatch) -> QaqhResult<()> {
     match tools {
         ToolsSettingPatch::Core => {
-            meta.tool_mode = Some(qaqh_types::tool_mode::MINIMAL.to_string());
+            meta.tool_mode = Some(qaqh_tool_core::tool_mode::MINIMAL.to_string());
             meta.custom_tools = Some(Vec::new());
         }
         ToolsSettingPatch::Standard => {
-            meta.tool_mode = Some(qaqh_types::tool_mode::STANDARD.to_string());
+            meta.tool_mode = Some(qaqh_tool_core::tool_mode::STANDARD.to_string());
             meta.custom_tools = Some(Vec::new());
         }
         ToolsSettingPatch::Custom { tools } => {
@@ -133,7 +133,7 @@ fn apply_tools_patch(meta: &mut SessionMetadataPatch, tools: &ToolsSettingPatch)
                     "tools.custom requires a non-empty allowlist",
                 ));
             }
-            meta.tool_mode = Some(qaqh_types::tool_mode::CUSTOM.to_string());
+            meta.tool_mode = Some(qaqh_tool_core::tool_mode::CUSTOM.to_string());
             meta.custom_tools = Some(tools.clone());
         }
     }

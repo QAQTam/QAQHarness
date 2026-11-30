@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_types::{Message, ProviderUsage, ToolDef};
+use qaqh_llm::message::Message;
+use qaqh_config::provider::ProviderUsage;
+use qaqh_tool_core::ToolDef;
 use std::{
     sync::{
         Arc,
@@ -38,9 +40,9 @@ pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Debug)]
 pub struct ProviderRequestSpec {
-    pub provider: qaqh_gate::ProviderConfig,
+    pub provider: qaqh_llm::ProviderConfig,
 
-    pub credential: qaqh_types::CredentialSource,
+    pub credential: qaqh_config::provider::CredentialSource,
     pub tools: Option<Vec<ToolDef>>,
     pub max_tokens: u32,
     pub effort: Option<String>,
@@ -94,14 +96,14 @@ pub struct ProviderOutcome {
     pub cancelled: bool,
     pub failure_kind: Option<ProviderFailureKind>,
 
-    pub error_kind: Option<qaqh_gate::ErrorKind>,
+    pub error_kind: Option<qaqh_llm::ErrorKind>,
 }
 
 impl ProviderRequestSpec {
-    pub fn new(provider: qaqh_gate::ProviderConfig, max_tokens: u32) -> Self {
+    pub fn new(provider: qaqh_llm::ProviderConfig, max_tokens: u32) -> Self {
         Self {
             provider,
-            credential: qaqh_types::CredentialSource::ApiKey,
+            credential: qaqh_config::provider::CredentialSource::ApiKey,
             tools: None,
             max_tokens,
             effort: None,
@@ -116,7 +118,7 @@ impl ProviderRequestSpec {
         self
     }
 
-    pub fn with_credential(mut self, credential: qaqh_types::CredentialSource) -> Self {
+    pub fn with_credential(mut self, credential: qaqh_config::provider::CredentialSource) -> Self {
         self.credential = credential;
         self
     }
@@ -154,7 +156,7 @@ pub async fn run_round(
         }
     };
 
-    if spec.provider.kind == qaqh_gate::ProviderKind::Responses
+    if spec.provider.kind == qaqh_llm::ProviderKind::Responses
         && spec.provider.prompt_cache_key.is_none()
         && !user_id.is_empty()
     {
@@ -206,10 +208,10 @@ pub async fn run_round(
 fn resolve_provider_credential(
     mut spec: ProviderRequestSpec,
 ) -> Result<ProviderRequestSpec, String> {
-    if spec.credential != qaqh_types::CredentialSource::DeepseekAccount {
+    if spec.credential != qaqh_config::provider::CredentialSource::DeepseekAccount {
         return Ok(spec);
     }
-    if spec.provider.kind != qaqh_gate::ProviderKind::Responses {
+    if spec.provider.kind != qaqh_llm::ProviderKind::Responses {
         return Err("DeepSeek account credential requires the Responses wire".into());
     }
     if spec.provider.base_url.trim_end_matches('/') != qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN {
@@ -258,7 +260,7 @@ pub(crate) fn not_started(message: &str) -> ProviderOutcome {
     }
 }
 
-pub(crate) fn failed_after_start(message: &str, kind: Option<qaqh_gate::ErrorKind>) -> ProviderOutcome {
+pub(crate) fn failed_after_start(message: &str, kind: Option<qaqh_llm::ErrorKind>) -> ProviderOutcome {
     ProviderOutcome {
         evidence: Evidence::StartedUnknown,
         message: None,
@@ -284,7 +286,7 @@ pub fn retryable_failure(outcome: &ProviderOutcome) -> bool {
         && !outcome.cancelled
         && outcome
             .error_kind
-            .is_some_and(qaqh_gate::ErrorKind::is_retryable)
+            .is_some_and(qaqh_llm::ErrorKind::is_retryable)
         && !outcome
             .error
             .as_deref()
@@ -293,7 +295,7 @@ pub fn retryable_failure(outcome: &ProviderOutcome) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use qaqh_types::ContentBlock;
+    use qaqh_llm::message::ContentBlock;
     use super::{Message, ProviderFinish};
     use crate::provider_display::ToolInputStream;
     use crate::provider_stream::classify;

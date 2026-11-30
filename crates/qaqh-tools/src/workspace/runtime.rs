@@ -1,5 +1,5 @@
 
-use qaqh_types::ToolDef;
+use qaqh_tool_core::ToolDef;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 

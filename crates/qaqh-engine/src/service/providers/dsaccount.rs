@@ -1,6 +1,6 @@
 use qaqh_auth::dsaccount::service::DsAccountModel;
 use qaqh_config::profile::{ModelDef, ModelDefaults, ModelSelection, ProfilesDocument, ProviderDef};
-use qaqh_types::{CredentialSource, ModelCapabilities, Wire};
+use qaqh_config::provider::{CredentialSource, ModelCapabilities, Wire};
 use serde_json::Value;
 use std::collections::BTreeMap;
 

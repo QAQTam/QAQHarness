@@ -10,7 +10,7 @@ build = "build.rs"
 qaqh-auth = { path = "../qaqh-auth" }
 qaqh-config = { path = "../qaqh-config" }
 qaqh-protocol = { path = "../qaqh-protocol" }
-qaqh-gate = { path = "../qaqh-gate" }
+qaqh-llm = { path = "../qaqh-llm" }
 qaqh-gitx = { path = "../qaqh-gitx" }
 qaqh-mcp = { path = "../qaqh-mcp" }
 qaqh-sandbox = { path = "../qaqh-sandbox" }
@@ -19,7 +19,6 @@ qaqh-skills = { path = "../qaqh-skills" }
 qaqh-subagent = { path = "../qaqh-subagent" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-tools = { path = "../qaqh-tools" }
-qaqh-types = { path = "../qaqh-types" }
 chrono = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 log = "0.4"

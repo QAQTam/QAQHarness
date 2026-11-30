@@ -295,14 +295,14 @@ async fn idle_unload_reaps_descendant_session_owners() {
             owner.lifecycle(),
             std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
         ));
-        let provider = qaqh_gate::ProviderConfig::chat(
+        let provider = qaqh_llm::ProviderConfig::chat(
             "http://127.0.0.1:1",
             "sk-test",
             "test-model",
             None,
             None,
-            qaqh_types::ThinkingParamMode::OpenAi,
-            qaqh_types::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config::provider::ThinkingParamMode::OpenAi,
+            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -440,14 +440,14 @@ fn assemble_loop_for_test(
         owner.lifecycle(),
         std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
     ));
-    let provider = qaqh_gate::ProviderConfig::chat(
+    let provider = qaqh_llm::ProviderConfig::chat(
         base_url,
         "sk-test",
         "test-model",
         None,
         None,
-        qaqh_types::ThinkingParamMode::OpenAi,
-        qaqh_types::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config::provider::ThinkingParamMode::OpenAi,
+        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
@@ -463,8 +463,8 @@ fn qaqh_runtime_provider_dto_at(base_url: &str) -> crate::service::providers::ty
     crate::service::providers::types::ProviderUpsertDto {
         name: "Route Test Provider".to_string(),
         base_url: base_url.to_string(),
-        wire: qaqh_types::Wire::Chat,
-        credential: qaqh_types::CredentialSource::ApiKey,
+        wire: qaqh_config::provider::Wire::Chat,
+        credential: qaqh_config::provider::CredentialSource::ApiKey,
         headers: Default::default(),
         compat: None,
         api_key: crate::service::providers::types::SecretWrite::Set("sk-route-test".to_string()),
@@ -1358,18 +1358,18 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         owner_p.lifecycle(),
         std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
     ));
-    let mut provider_p = qaqh_gate::ProviderConfig::chat(
+    let mut provider_p = qaqh_llm::ProviderConfig::chat(
         "http://127.0.0.1:1",
         "sk-test",
         "test-model",
         None,
         None,
-        qaqh_types::ThinkingParamMode::OpenAi,
-        qaqh_types::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config::provider::ThinkingParamMode::OpenAi,
+        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
-    provider_p.retry = Some(qaqh_types::RetrySpec { max_retries: 1, ..Default::default() });
+    provider_p.retry = Some(qaqh_config::provider::RetrySpec { max_retries: 1, ..Default::default() });
     let parent_loop = crate::session_loop::SessionLoop::new(
         &parent,
         owner_p,

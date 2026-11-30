@@ -119,7 +119,7 @@ mod tests {
             error: Some("429 Too Many Requests".to_string()),
             cancelled: false,
             failure_kind: Some(ProviderFailureKind::Request),
-            error_kind: Some(qaqh_gate::ErrorKind::RateLimited),
+            error_kind: Some(qaqh_llm::ErrorKind::RateLimited),
         }
     }
 
@@ -167,7 +167,7 @@ mod tests {
     fn retry_layer_never_retries_a_non_retryable_terminal_failure() {
         let layer = RetryLayer::default();
         let mut fatal = outcome(Evidence::StartedUnknown, None);
-        fatal.error_kind = Some(qaqh_gate::ErrorKind::Authentication);
+        fatal.error_kind = Some(qaqh_llm::ErrorKind::Authentication);
         assert!(!layer.classify(&fatal, 1, layer.budget(), false).retry);
     }
 

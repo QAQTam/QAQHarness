@@ -142,7 +142,7 @@ impl Shell {
             .executable_candidates()
             .iter()
             .copied()
-            .find_map(qaqh_types::platform::find_on_path)
+            .find_map(qaqh_config::platform::find_on_path)
             .map(|path| path.to_string_lossy().into_owned());
         let _ = cache.set(resolved);
         cache.get().and_then(Option::as_deref)

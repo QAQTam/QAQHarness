@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use qaqh_protocol::{ExecOutputSource, ExecSessionState, ExecStopReason};
-use qaqh_types::{ExecSessionId, ToolCallOutcome, ToolCancellationReason, ToolInterruptionReason};
+use qaqh_tool_core::{ExecSessionId, ToolCallOutcome, ToolCancellationReason, ToolInterruptionReason};
 
 use super::capture::{Capture, ModelRead, OutputChunk, OutputSource};
 pub use super::types::{
@@ -1557,7 +1557,7 @@ fn reap_expired(inner: &ManagerInner) {
 
 fn failed_outcome(code: &str, message: String) -> ToolCallOutcome {
     ToolCallOutcome::Failed {
-        error: qaqh_types::SessionToolError {
+        error: qaqh_tool_core::SessionToolError {
             code: code.to_string(),
             message,
             retryable: false,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use qaqh_protocol::{ExecOutputSource, ExecSessionState, ExecStopReason};
-use qaqh_types::{ExecSessionId, ToolCallOutcome};
+use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
 
 use super::capture::ExecOutputWatermark;
 
@@ -28,7 +28,7 @@ pub struct ExecSessionStart {
     pub yield_time_ms: u32,
     pub max_output_bytes: usize,
     pub cancellation: Arc<AtomicBool>,
-    pub sandbox_spec: Option<qaqh_types::policy::SandboxSpec>,
+    pub sandbox_spec: Option<qaqh_config::policy::SandboxSpec>,
 }
 
 #[derive(Debug, Clone)]
