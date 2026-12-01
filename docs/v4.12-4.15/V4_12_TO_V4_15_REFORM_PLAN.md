@@ -288,7 +288,9 @@ python3 ../qaqh-gpui/scripts/check-capabilities.py
 
 ## 七、`v4.15`（硬标准测试铁闸）：27.0.0 准入前不可绕过的六维机器标准
 
-> **版本目标**：在 `27.0.0` 开启 PTC（Code Mode v2）接线与 Mobile 全新开发态之前，立起一套**机器可执行、CI 强阻断、零人工放水的六维硬标准测试套件（Hard Standard Suite）**，彻底锁死 `v4.12`–`v4.14` 的反腐战果与 `turn_engine` 树干永不反弹。
+> **版本目标**：在 `27.0.0` 开启 PTC（Code Mode v2）接线与 Mobile 全新开发态之前，先吸收原遗漏未实施的 **`v4.13.1` 100h 内存硬化与 GPUI 视图解耦（`M0`–`M3`，交叉引用 [V4_13_1_MEMORY_AND_RENDER_PLAN.md](V4_13_1_MEMORY_AND_RENDER_PLAN.md) 与 [ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)）** 及 `v4.14` 延后项 **`L0`（`qaqh-llm` 单消息模型）**，再立起一套**机器可执行、CI 强阻断、零人工放水的六维硬标准测试套件（Hard Standard Suite）**，彻底锁死 `v4.12`–`v4.14` 的反腐战果与 `turn_engine` 树干永不反弹。
+>
+> **权威执行蓝图与终检脚本**：本节为总蓝图概览；`v4.15` 施工、Phase A/B 切片规格与强模型 Reviewer 终检一律以 [V4_15_EXECUTION_PLAN.md](V4_15_EXECUTION_PLAN.md)、[specs/v4.13.1/](specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md) 及 [P9-3 权威脚本](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 为唯一权威（注：`qaqh-daemon` 无 `lib.rs`，`HS-02`/`HS-03`/`HS-04` 进程内全链路套件按实码落于 `crates/qaqh-daemon/src/hard_standard/`）。
 
 ### 硬标准六大维度设计
 
@@ -372,7 +374,10 @@ bash scripts/hard-standard-gpui-bridge.sh
 | | `P8-3` 协议去黑话改名（`qaqh-protocol` / `qaqh-transport` + 同步 GPUI） | ✅ 完成（已合入 `main`） | `3e0bf268` | 21 → **20**；`#![deny(missing_docs)]` 补写 **336** 处；`SubagentTerminalKind` 单源 4 变体；`protocol_rev 4 → 5`；ALPN `b"qaqh-ringing/3"` 逐字未动并由单测守护；协议/传输零 `serde_json`/`iroh` |
 | | `P8-4` 合并 `mutil-ai` + `qaqh-gate` → `qaqh-llm` + 拆空并物理删除 `qaqh-types` | ✅ 完成（`Message`/`ContentBlock` 另立 `v4.15`） | `c4bf546c` + `cec14cc9` + `3b0a69e5` | 20 → **18**；三目录物理消失、`qaqh-llm` 由二者整目录 `git mv` 合成；`qaqh-llm` **414** 测（411 绿 + 3 既有 ignored，相对 `422 - 10 = 412` 零丢失净增 2）；死 `ts-rs` 全仓 0；`ProviderUsage` 落 `qaqh-config/src/provider.rs` 经所有者批准；`Message`/`ContentBlock` 双词汇合并另立 `v4.15` 切片（ADR-0058 §六.4） |
 | | `P8-5` `v4.14` 收官与 `4.14.0` 后端合入 | ✅ 完成（后端已 `--no-ff` 合入 `main`，GPUI 另行同步） | `69cffb6f` + `b6c3c83a` + `868a1cd9` + `e7323bdb` + 三审整改封板 | 根 `Cargo.toml` `4.13.0 → 4.14.0` + `cargo update --workspace`；**协议指纹** `PROTOCOL_REV = 5` / `PROTOCOL_FINGERPRINT = e635ee738aa2f29af17ae826d5c3a3c1aef4ee7b9a8e7ab0f9c7c3b9f059cb4d`；§2 权威脚本静态门禁全绿 + `-D warnings` 0 告警；**三审整改转 `GO`（ADR-0058 §九）**：删除 7 文件 31 行非豁免注释、`AGENTS.md` 第 6/7 条经所有者终审签批、批准 `cfg(any(windows, test))` 与 `ProviderUsage` 落点、spec `-ge 426` 保持原样并记为已知红（实际零丢失基准 412）、`idle_with_turns` 谓词已修复（`868a1cd9`）；整改后复验 `-p qaqh-tools` **552/0/1**、`-p qaqh-engine` **201/0/0**、`shell_lock_tests` **1/0/0**；**未验**：Windows 实机运行与真窗口联调、GPUI 正式目录合并后 `--locked` 闭环复跑（由所有者另行安排处理） |
-| **v4.15** | `P9-0` `HS-01` 反腐结构与树干防膨胀静态闸入 CI | ⬜ 待启动 | — | — |
-| | `P9-1` `HS-02`（E2E 保真与流式真增量）+ `HS-04`（故障注入） | ⬜ 待启动 | — | — |
-| | `P9-2` `HS-03`（并发/8GiB 洪峰）+ `HS-06`（PTC 扩展零侵入树干） | ⬜ 待启动 | — | — |
-| | `P9-3` `HS-05`（GPUI 联动）+ 签发 27.0.0 准入与 `4.15.0` 封板 | ⬜ 待启动 | — | — |
+| **v4.15** | `M0`–`M1`（原 `v4.13.1` 并入 Phase A：后端内存 P0 止血 + `mimalloc`/线程/SQLite） | ⬜ 待启动 | — | 交叉引用 [V4_13_1_MEMORY_AND_RENDER_PLAN.md](V4_13_1_MEMORY_AND_RENDER_PLAN.md) 与 [V4_15_EXECUTION_PLAN.md](V4_15_EXECUTION_PLAN.md) Phase A（规格路径已按 `v4.14` 合并后更新） |
+| | `L0`（`v4.14` 延后收口：`qaqh-llm` 单消息模型，先冻 ADR-0060） | ⬜ 待启动 | — | 见 [L0 spec](specs/v4.15/L0-qaqh-llm-single-message-model.spec.md)（零 `serde(alias)`、测试 `>= 412`） |
+| | `M2`–`M3`（原 `v4.13.1` 并入 Phase A 前端并行线：`../qaqh-gpui` 内存硬化 + 视图解耦） | ⬜ 待启动 | — | 见 [M2](specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md) / [M3](specs/v4.13.1/M3-gpui-view-decoupling-and-render-budget.spec.md)（开工前先归档 `../qaqh-gpui` `main` 6 个在途 WIP；`M4 Part B/C` 仍延至 `27.0`） |
+| | `P9-0` `HS-01` 反腐结构、树干防膨胀、`ADR-0055` 注释与内存静态闸入 CI | ⬜ 待启动 | — | 见 [P9-0 spec](specs/v4.15/P9-0-hs01-static-gate-and-ci.spec.md) |
+| | `P9-1` `HS-02`（E2E 保真与流式真增量）+ `HS-04`（故障注入） | ⬜ 待启动 | — | 见 [P9-1 spec](specs/v4.15/P9-1-hs02-e2e-and-hs04-faults.spec.md)（落 `crates/qaqh-daemon/src/hard_standard/`） |
+| | `P9-2` `HS-03`（并发/32 MiB 泄洪 + `M4 Part A` 100h 老化）+ `HS-06`（PTC/Teammate 准入） | ⬜ 待启动 | — | 见 [P9-2 spec](specs/v4.15/P9-2-hs03-concurrency-aging-and-hs06-extensibility.spec.md) |
+| | `P9-3` `HS-05`（GPUI 联动）+ 签发 `PRE_27_0_0_SIGN_OFF.md` 与 `4.15.0` 封板 | ⬜ 待启动 | — | 见 [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) |

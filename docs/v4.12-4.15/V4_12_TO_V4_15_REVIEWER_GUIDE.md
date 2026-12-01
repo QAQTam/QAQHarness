@@ -127,16 +127,20 @@ cargo check --locked -j2 --workspace --all-targets
   5. **面向 `27.0.0-alpha.1` 边界抽查**：确认 `qaqh-subagent` 未把即将退役的 `AgentPath` / `subagent_supervisor` 反向暴露为 `qaqh-engine` 公共契约，且 `SandboxMode` 收敛在单处边界；
   6. **收官核验**：活跃 crate `<= 18`、`Cargo.toml` == `4.14.0`、蓝图 §九 `P8-0..P8-5` 全部回写。
 
-### 4. 审阅 `v4.15`（硬标准测试铁闸与 `27.0.0` 准入签发）
+### 4. 审阅 `v4.15`（Phase A 内存硬化/`L0` 收债 + Phase B 六维硬标准测试铁闸与 `27.0.0` 准入签发）
 - **必查项**：
-  1. 原样跑通蓝图 §七「`v4.15` 机器验收脚本」；
-  2. **反证测试“会咬人”验证**：对 `HS-01`（静态闸）做至少 2 次负向抽检（如在 `turn_engine/` 临时写一行 `"handoff"` 或在 `qaqh-protocol` 注释里临时加 `serde_json`），确认脚本当场 **exit 1**（证明闸门不是摆设，随后 `git restore` 复原）；
-  3. **核查 CI 无放水**：通读 `.github/workflows/*.yml`，确认**零 `continue-on-error: true`**、**零路径过滤跳过核心目录**、`HS-01`–`HS-04` 全部为强阻断步；
-  4. **核查 `HS-02` / `HS-03` / `HS-06` 真实性**：
-     - `HS-02` 必须经真实 `QaqhService` → `V3Server` → UDS/Pipe → `V3Client` 校验中文多帧流式真增量与 `ToolArtifactView` / 脱敏 `ToolFailureView`；
-     - `HS-03` 32 MiB 洪峰压测必须有真实 RSS 读数与日志完整性断言；
-     - `HS-06` 外部工具扩展与 Teammate 对称契约测试必须证明：① 外部 `AsyncTool` + `ToolLayer` 可零修改 `turn_engine/` 接入并发波次；② `InteractionBroker` / `SessionOwner` / `SessionCommand` 按任意 `SessionId` 对称工作（无 root-only 隐式假设）；
-  5. **收官核验**：`docs/v4.12-4.15/PRE_27_0_0_SIGN_OFF.md` 已按实签发、`Cargo.toml` == `4.15.0`、蓝图 §九全部勾选。
+  1. 原样跑通 [P9-3 权威脚本](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2「权威终极机器验收脚本」（并对照 [V4_15_EXECUTION_PLAN.md](V4_15_EXECUTION_PLAN.md) 与 [V4_13_1_MEMORY_AND_RENDER_PLAN.md](V4_13_1_MEMORY_AND_RENDER_PLAN.md) 核验 `M0`–`M3` + `L0` + `P9-0`–`P9-3` 全量收口）；
+  2. **深查 Phase A 收债真伪（`M0`–`M3` + `L0`）**：
+     - 核验 `M0`/`M1` 红→绿反证与静态禁令（终态 `/dev/ptmx == 0`、`replay_ring.rs` 零 `serde_json`、`tool_hosts.rs` 零 `InMemoryBlobStore`、`MAX_BLOB_STORE_BYTES <= 16 MiB`、`mimalloc` 仅注册于 `qaqh-daemon` 与 `qaqh-gpui` 入口、`READ_POOL_CAPACITY == 2`）；
+     - 核验 `L0` 已先冻 `ADR-0060` 且 `qaqh-llm` 内 `pub struct Message` 唯一、零 `serde(alias)`、测试数 `>= 412`；
+     - 核验前端 `M2`/`M3` 未偷开 `gpui-fast`，`timeline.rs`/`store.rs` 净行数负增长，流式 delta 零触发 `DaemonStore` 重绘；
+  3. **反证测试“会咬人”验证**：对 `HS-01`（`scripts/hard-standard-static.sh`）做至少 3 次负向抽检（在 `turn_engine/` 临时写 `"handoff"`、在 `qaqh-protocol` 注释写 `serde_json`、在 `qaqh-tools` 临时加 `// narrative` 注释），确认脚本当场 **exit 1**（证明闸门与 ADR-0055 注释闸均不是摆设，随后 `git restore` 复原）；
+  4. **核查 CI 无放水**：通读 `.github/workflows/ci.yml`（且旧 `v3-ci.yml` 已删除），确认**零 `continue-on-error: true`**、**零 `paths-ignore` 跳过核心目录**、`HS-01`–`HS-04` 与 `HS-06` 全部为强阻断步；
+  5. **核查 `HS-02` / `HS-03`（含 100h 老化） / `HS-04` / `HS-06` 真实性**：
+     - `HS-02`（`crates/qaqh-daemon/src/hard_standard/e2e.rs`）必须经真实 `QaqhService` → `V3Server` → UDS/Pipe → `V3Client` 校验中文多帧流式真增量与 `ToolArtifactView` / 脱敏 `ToolFailureView`；
+     - `HS-03`（`concurrency.rs`）必须有真实 32 MiB 洪峰 RSS 读数、日志逐字节完整性、以及 [M4 Part A](specs/v4.13.1/M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md) 100h 加速老化（`/dev/ptmx == 0`、后 800 轮匿名内存增长 `< 12 MiB`）实测输出；
+     - `HS-06`（`crates/qaqh-engine/tests/hard_standard_extensibility.rs`）必须证明：① 外部 `AsyncTool` + `ToolLayer` 可零修改 `turn_engine/` 接入并发波次；② `InteractionBroker` / `SessionOwner` / `SessionCommand` 按任意 `SessionId` 对称工作（无 root-only 隐式假设）；
+  6. **收官核验**：`docs/v4.12-4.15/PRE_27_0_0_SIGN_OFF.md` 已按实签发、`Cargo.toml` == `4.15.0`、`ADR-0057`/`ADR-0060` 与三份台账全部回写、`HS-05` 双仓实测全绿。
 
 ---
 

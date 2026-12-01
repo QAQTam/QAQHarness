@@ -1,8 +1,11 @@
 # `v4.13.1` 前后端 100h < 300 MiB 内存硬化与 GPUI 视图解耦执行蓝图
 
-> **状态**：`已拍板 / 待实施（规划插槽：v4.13 合入 main 后、v4.14 开工前）` · 2026-11-30 · 架构决策见 [ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)（`已采纳（未实施）`） · 上游主蓝图见 [V4_12_TO_V4_15_REFORM_PLAN.md](V4_12_TO_V4_15_REFORM_PLAN.md)
+> **状态**：`已拍板并入 v4.15 Phase A（未实施 · 原规划插槽 v4.13→v4.14 遗漏未做，经所有者于 2026-12-01 确认整体并入 v4.15 与六维硬标准铁闸一并收口）` · 2026-11-30 初稿 / 2026-12-01 并入 `v4.15` 路径同步 · 架构决策见 [ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)（`已采纳（未实施）`） · **`v4.15` 总执行蓝图**：[V4_15_EXECUTION_PLAN.md](V4_15_EXECUTION_PLAN.md) · 上游主蓝图见 [V4_12_TO_V4_15_REFORM_PLAN.md](V4_12_TO_V4_15_REFORM_PLAN.md)
 >
-> **跨仓托管说明**：经仓库所有者指令，本轮针对前端仓 `../qaqh-gpui` 的规格（`M2` / `M3` / `M4`）先统一落盘在 `qaqh-backend/docs/v4.12-4.15/`，便于单仓查阅与委派模型接力施工；执行前端切片时工作树指向 `../qaqh-gpui`（或其平级 worktree）。
+> **跨仓托管与 `v4.14` 路径映射说明**：
+> 1. 本专题蓝图与 `specs/v4.13.1/M0..M4` 继续作为 `M0`–`M4` 的唯一规格真源，由 [V4_15_EXECUTION_PLAN.md](V4_15_EXECUTION_PLAN.md) 直接交叉引用（不重复复制规格文件）；
+> 2. 因 `v4.14`（[ADR-0058](../adr/0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md)）已先于本专题合入 `main @ a0ec8f0e`，`M0`/`M1` 规格中的后端 crate 路径已同步更新为合并后真路径（`qaqh-process-tools → qaqh-tools/src/process`、`qaqh-runtime → qaqh-engine`、`qaqh-profile → qaqh-config/src/profile`、`qaqh-ringing-v3 → qaqh-protocol`），且不再单独发 `4.13.1` 版本位，统一随 `v4.15 P9-3` 封板递增至 `4.15.0`；
+> 3. 针对前端仓 `../qaqh-gpui` 的规格（`M2` / `M3` / `M4`）仍统一托管于本仓，执行前端切片时工作树指向 `../qaqh-gpui-wt-v4.15`（分支 `perf/v4.15-gpui-memory-and-render`）。
 
 ---
 
@@ -40,25 +43,24 @@
 ## 三、切片总览地图（4 个必做切片 + 1 个延后评估切片）
 
 ```text
-[v4.13 封板合入 main（4.13.0，含 P7-0 拆 projector）]
+[v4.14 封板合入 main（4.14.0，后端 a0ec8f0e / GPUI b63f6dc，18 active crates）]
    │
-   ▼  ── v4.13.1 内存硬化与渲染解耦插槽（不改 V3 线缆协议，零 protocol_rev 变更）──
+   ▼  ── v4.15 Phase A：吸收原 v4.13.1 内存硬化与渲染解耦（零 protocol_rev 变更）──
 [M0] 后端 P0 止血：finalize_session 秒关 ptmx/Capture + 单总线字节帽 + 默认 idle_unload + 清 InMemoryBlobStore
-   │   worktree: ../qaqh-wt-v4.13.1-mem  (分支: perf/v4.13.1-100h-memory-budget)
+   │   worktree: ../qaqh-wt-v4.15  (分支: feat/v4.15-hard-standard-and-memory)
    ▼
 [M1] 跨平台 mimalloc + daemon/client Tokio 线程收敛 + SQLite 连接池/页缓存收敛
-   │   worktree: ../qaqh-wt-v4.13.1-mem  (同分支接力，封板 4.13.1 并入 main)
-   ▼
-[M2] 前端 ../qaqh-gpui 内存 P0+P1：修 output_tail 泄漏 + SessionStore 滑窗 + 全局 16MiB BlobCache + 惰性终端 + mimalloc
-   │   worktree: ../qaqh-gpui-wt-mem     (分支: perf/v4.13.1-gpui-memory-and-render)
-   ▼
-[M3] 前端 ../qaqh-gpui 视图解耦：RootShell / DaemonStore / SessionStore 断依赖链 + 拆覆盖层/TurnRail/历史行实体
-   │   worktree: ../qaqh-gpui-wt-mem     (同分支接力并入 qaqh-gpui main)
-   ▼
-[v4.14 机构合并] → [v4.15 硬标准铁闸（HS-03 吸纳 100h 老化压测门禁）] → [27.0.0-alpha.1]
+   │   worktree: ../qaqh-wt-v4.15  (同分支接力 → 后续衔接 L0 与 P9-0..P9-3 统一封板 4.15.0)
+   │
+   ├── (前端并行线，先归档 ../qaqh-gpui main 现有 6 个 WIP) ──┐
+   │   [M2] 前端 ../qaqh-gpui 内存 P0+P1 + mimalloc            │
+   │   [M3] 前端 ../qaqh-gpui 巨型实体视图解耦                  │
+   │   worktree: ../qaqh-gpui-wt-v4.15 (分支: perf/v4.15-gpui-memory-and-render)
+   ▼                                                           ▼
+[v4.15 Phase B：P9-0..P9-3 六维硬标准铁闸（HS-03 吸纳 M4 Part A 100h 老化压测，HS-05 汇合 GPUI）→ 4.15.0 封板] → [27.0.0-alpha.1]
    │
    ▼  ── 27.0 稳定期独立可选评估切片 ──
-[M4] gpui-fast 0.1.19 A/B 实测拍板 + 上游 SvgRenderer 85.5 MiB 字体懒加载 PR/patch
+[M4 Part B/C] gpui-fast 0.1.19 A/B 实测拍板 + 上游 SvgRenderer 85.5 MiB 字体懒加载 PR/patch
 ```
 
 | 切片 | 所属仓 | 核心职责 | 刚性规格文件 |

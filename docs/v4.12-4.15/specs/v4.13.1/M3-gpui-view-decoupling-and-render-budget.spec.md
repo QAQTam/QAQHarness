@@ -1,7 +1,7 @@
 # SPEC: M3 — 前端 `qaqh-gpui` 巨型实体视图解耦与渲染预算收敛（`gpui-pre` 立即减负 + 为 `gpui-fast` 铺路）
 
-> **所属阶段**：`v4.13.1` 第 4 棒（前端仓 `../qaqh-gpui`，本规格先托管于 `qaqh-backend`） · **目标仓库与工作树**：延续 `../qaqh-gpui-wt-mem`（分支 `perf/v4.13.1-gpui-memory-and-render`） · **前置要求**：`M2` 已通过并提交 · **下游交付**：并入 `qaqh-gpui` `main`；为 `M4`（`gpui-fast` A/B 评估）提供必要结构前提
-> **总蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.3
+> **所属阶段**：原 `v4.13.1` 第 4 棒，**经所有者于 2026-12-01 拍板并入 `v4.15` Phase A 前端线第 2 棒（前端仓 `../qaqh-gpui`，本规格统一托管于 `qaqh-backend`）** · **目标仓库与工作树**：延续 `../qaqh-gpui-wt-v4.15`（分支 `perf/v4.15-gpui-memory-and-render`） · **前置要求**：[M2](M2-gpui-memory-bounds-and-global-blob-lru.spec.md) 已通过并提交 · **下游交付**：与 `v4.15` [P9-3 / HS-05](../v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) 联动验收并合入 `qaqh-gpui` `main`；为 [M4](M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md)（`gpui-fast` A/B 评估）提供必要结构前提
+> **`v4.15` 总控蓝图**：[V4_15_EXECUTION_PLAN.md](../../V4_15_EXECUTION_PLAN.md) · **专题蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.3
 
 ---
 
