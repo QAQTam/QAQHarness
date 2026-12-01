@@ -5248,7 +5248,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-client"
-version = "4.13.0"
+version = "4.14.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5263,7 +5263,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config"
-version = "4.13.0"
+version = "4.14.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -5368,7 +5368,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "4.13.0"
+version = "4.14.0"
 dependencies = [
  "bytes",
  "hex",
@@ -5380,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "4.13.0"
+version = "4.14.0"
 dependencies = [
  "log",
  "qaqh-protocol",
