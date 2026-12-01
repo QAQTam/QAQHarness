@@ -54,6 +54,7 @@ ulid = "3"
 # `serde_json` = CST 节点直读 serde_json::Value（Already 语义判定复用既有比较）。
 libc = "0.2"
 windows-sys = "0.61"
+mimalloc = { version = "0.1.52", default-features = false }
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 
 [workspace.package]

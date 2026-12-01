@@ -325,6 +325,9 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_keep_alive(std::time::Duration::from_secs(15))
             .enable_all()
             .thread_name("qaqh-client")
             .build()
@@ -335,6 +338,15 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_runtime_builder_enforces_bounded_workers() {
+        assert!(
+            runtime().metrics().num_workers() <= 2,
+            "qaqh-client runtime must not exceed 2 worker threads"
+        );
+        assert_eq!(runtime().metrics().num_workers(), 2);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
