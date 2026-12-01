@@ -37,7 +37,12 @@ impl Render for DaemonStore {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.colors();
         let settings = settings::get(cx).clone();
-        window.set_rem_size(px(settings.typography.ui_font_size));
+        // 字号只在设置真正变化时才写入窗口(否则每帧无条件 set_rem_size 会写脏整树)。
+        let rem_size = settings.typography.ui_font_size;
+        if self.applied_rem_size != Some(rem_size) {
+            self.applied_rem_size = Some(rem_size);
+            window.set_rem_size(px(rem_size));
+        }
 
         let query = self.session_search.read(cx).value().to_lowercase();
         let visible: Vec<_> = self
@@ -53,14 +58,8 @@ impl Render for DaemonStore {
             .collect();
         let groups: Vec<WorkspaceGroup> = qaqh_gpui_session::store::groups(&visible, &self.workspaces);
         let daemon_entity = cx.entity();
-        let active_id = self
-            .current
-            .as_ref()
-            .map(|current| current.read(cx).session_id.clone());
-        let active_tone = self
-            .current
-            .as_ref()
-            .and_then(|current| current.read(cx).last_turn_tone());
+        let active_id = self.projection.session_id.clone();
+        let active_tone = self.projection.turn_tone;
         let animate_motion = effective_motion(cx) != MotionLevel::Off;
         let mut rows: Vec<AnyElement> = Vec::new();
         for group in &groups {
@@ -645,9 +644,7 @@ impl Render for DaemonStore {
         let active_session = (self.section == PrimarySection::Home && !self.new_session_open)
             .then(|| self.current.clone())
             .flatten();
-        let exec_expanded = active_session
-            .as_ref()
-            .is_some_and(|session| session.read(cx).terminal_panel.is_expanded());
+        let exec_expanded = self.projection.terminal_expanded;
         let exec_sample = presence_overlay("exec-observer-modal", exec_expanded, 200, window, cx);
         if let Some(current) = &self.current {
             let active_matches = active_session

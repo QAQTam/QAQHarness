@@ -26,7 +26,10 @@ const MIN_COLS: usize = 20;
 const MAX_COLS: usize = 500;
 const MIN_ROWS: usize = 4;
 const MAX_ROWS: usize = 200;
-const SCROLLBACK_HISTORY: usize = 4000;
+/// 只读 exec 观察窗回滚行数:只读屏不承载交互历史,压低常驻网格。
+pub const SCROLLBACK_HISTORY_READONLY: usize = 1000;
+/// 交互 shell 回滚行数。
+pub const SCROLLBACK_HISTORY_INTERACTIVE: usize = 2000;
 
 /// 将终端主动应答(`PtyWrite`,如 ConPTY / PSReadLine 发起的 `CSI 6 n` DSR)
 /// 与标题变更收集到内存队列,由上层在 `feed` 返回后立刻写回远端 PTY。
@@ -139,20 +142,22 @@ pub struct TerminalEmulator {
     listener: QueueListener,
     cols: usize,
     rows: usize,
+    scrolling_history: usize,
     has_output: bool,
 }
 
 impl TerminalEmulator {
-    pub fn new(cols: usize, rows: usize) -> Self {
+    pub fn new(cols: usize, rows: usize, scrolling_history: usize) -> Self {
         let (cols, rows) = clamp_size(cols, rows);
         let listener = QueueListener::default();
-        let term = build_term(cols, rows, listener.clone());
+        let term = build_term(cols, rows, scrolling_history, listener.clone());
         Self {
             term,
             processor: Processor::new(),
             listener,
             cols,
             rows,
+            scrolling_history,
             has_output: false,
         }
     }
@@ -185,7 +190,7 @@ impl TerminalEmulator {
     /// 保持当前几何重置屏幕状态(用于清屏重建/切换执行会话)。
     pub fn reset(&mut self) {
         self.listener.clear();
-        self.term = build_term(self.cols, self.rows, self.listener.clone());
+        self.term = build_term(self.cols, self.rows, self.scrolling_history, self.listener.clone());
         self.processor = Processor::new();
         self.has_output = false;
     }
@@ -311,9 +316,14 @@ fn clamp_size(cols: usize, rows: usize) -> (usize, usize) {
     (cols.clamp(MIN_COLS, MAX_COLS), rows.clamp(MIN_ROWS, MAX_ROWS))
 }
 
-fn build_term(cols: usize, rows: usize, listener: QueueListener) -> Term<QueueListener> {
+fn build_term(
+    cols: usize,
+    rows: usize,
+    scrolling_history: usize,
+    listener: QueueListener,
+) -> Term<QueueListener> {
     let config = Config {
-        scrolling_history: SCROLLBACK_HISTORY,
+        scrolling_history,
         ..Config::default()
     };
     let dimensions = TermDimensions {
@@ -604,7 +614,7 @@ mod tests {
 
     #[test]
     fn renders_sgr_cursor_positioning_and_cjk_wide_chars() {
-        let mut emu = TerminalEmulator::new(40, 10);
+        let mut emu = TerminalEmulator::new(40, 10, SCROLLBACK_HISTORY_INTERACTIVE);
         emu.feed(b"\x1b[2;3H\x1b[31m\xE4\xB8\xAD\x1b[38;2;10;20;30mA");
         let snapshot = emu.render_snapshot(&test_palette());
         assert_eq!(snapshot.cursor.point.line.0, 1);
@@ -635,7 +645,7 @@ mod tests {
 
     #[test]
     fn drains_dsr_pty_write_response() {
-        let mut emu = TerminalEmulator::new(80, 24);
+        let mut emu = TerminalEmulator::new(80, 24, SCROLLBACK_HISTORY_INTERACTIVE);
         let writes = emu.feed(b"\x1b[6n");
         assert_eq!(writes, vec![b"\x1b[1;1R".to_vec()]);
         assert!(emu.feed(b"ok").is_empty());
@@ -643,7 +653,7 @@ mod tests {
 
     #[test]
     fn resize_reports_only_on_change() {
-        let mut emu = TerminalEmulator::new(80, 24);
+        let mut emu = TerminalEmulator::new(80, 24, SCROLLBACK_HISTORY_INTERACTIVE);
         assert!(!emu.resize(80, 24));
         assert!(emu.resize(120, 32));
         assert_eq!(emu.size(), (120, 32));

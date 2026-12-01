@@ -5,6 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// 缓存会话上限(活跃 1 + 最近切换 2):超出按 LRU 淘汰实体。
+const MAX_CACHED_SESSIONS: usize = 3;
+/// 离开前台超过该时长即压缩:释放终端网格并把时间线裁到最近 100 块。
+const INACTIVE_COMPACT_AFTER: Duration = Duration::from_secs(60);
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::AppContext as _;
@@ -22,6 +28,7 @@ use qaqh_protocol::{
 };
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use qaqh_gpui_session::nav_projection::SessionProjection;
 use qaqh_gpui_session::store::{
     AccountService, AccountSignIn, SessionRow, SessionStore, SettingsEditor, StreamState, TodoRow,
     model_options_from, rows_from, selection_from_profile, todos_from,
@@ -165,6 +172,14 @@ pub struct DaemonStore {
     /// 所有访问过的会话 store(事件按 seed 路由,后台不丢)。
     pub stores: Vec<Entity<SessionStore>>,
     pub current: Option<Entity<SessionStore>>,
+    /// 全局单份 blob 缓存(所有会话共享同一份 `Arc<[u8]>`,到货只写一次)。
+    pub blobs: qaqh_gpui_session::blob_cache::SharedBlobCache,
+    /// 各缓存会话上次在前台的时刻(2s 周期记账,驱动非活跃压缩)。
+    pub store_focus_at: HashMap<SessionId, Instant>,
+    /// 当前会话推来的极小投影:侧栏/标题栏只读这里,渲染期不再碰 `SessionStore`。
+    pub projection: SessionProjection,
+    /// 上次应用的 rem 字号(仅字号设置变化时才写 `window.set_rem_size`)。
+    pub applied_rem_size: Option<f32>,
     /// 当前会话的 todo 快照(seed, items)。
     pub todos: Option<(SessionId, Vec<TodoRow>)>,
     /// 当前会话的 team 快照(ADR-0014):无推送,选中/轮询刷新。
@@ -294,6 +309,10 @@ impl DaemonStore {
             account_line: None,
             stores: Vec::new(),
             current: None,
+            blobs: qaqh_gpui_session::blob_cache::SharedBlobCache::default(),
+            store_focus_at: HashMap::new(),
+            projection: SessionProjection::default(),
+            applied_rem_size: None,
             todos: None,
             team: None,
             shell_dock_open: false,
@@ -765,10 +784,10 @@ impl DaemonStore {
                 }
             }
             BridgeMsg::Blob { hash, bytes } => {
+                self.blobs.put(hash, bytes);
                 for store in &self.stores {
                     store.update(cx, |store, cx| {
-                        if store.blobs.get(&hash).is_none() {
-                            store.blobs.put(hash, bytes.clone());
+                        if store.wanted_blobs.remove(&hash) {
                             cx.notify();
                         }
                     });
@@ -1719,6 +1738,31 @@ impl DaemonStore {
         self.select(target_session_id, window, cx);
     }
 
+    /// 2s 周期记账:离开前台超过 `INACTIVE_COMPACT_AFTER` 的缓存会话执行压缩
+    /// (释放终端网格 + 时间线裁到 100 块);仍在前台的会话不动。
+    pub fn sweep_inactive_stores(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.current.as_ref().map(|store| store.read(cx).session_id.clone())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let idle: Vec<Entity<SessionStore>> = self
+            .stores
+            .iter()
+            .filter(|store| store.read(cx).session_id != current)
+            .filter(|store| {
+                let id = store.read(cx).session_id.clone();
+                self.store_focus_at
+                    .get(&id)
+                    .is_none_or(|at| now.duration_since(*at) >= INACTIVE_COMPACT_AFTER)
+            })
+            .cloned()
+            .collect();
+        for store in idle {
+            store.update(cx, |store, _| store.compact_inactive());
+        }
+    }
+
     pub fn select(&mut self, seed: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         self.fly_box = None;
         self.fly_box_epoch = self.fly_box_epoch.wrapping_add(1);
@@ -1746,9 +1790,11 @@ impl DaemonStore {
                     store.snapshot_pending = true;
                     store.buffered_frames.clear();
                 });
+                self.store_focus_at.insert(seed.clone(), Instant::now());
                 let _ = self
                     .requests
                     .unbounded_send(BridgeRequest::Select { session_id: seed, since_seq });
+                self.projection = SessionProjection::of(store.read(cx));
                 self.current = Some(store);
                 self.sync_sidebar_for_side_panel(cx);
                 cx.notify();
@@ -1764,7 +1810,9 @@ impl DaemonStore {
                     .unwrap_or_default();
                 let siwc_ready = self.siwc_ready();
                 let ds_ready = self.dsaccount_signed_in();
-                let store = cx.new(|cx| SessionStore::new(seed.clone(), requests, draft, window, cx));
+                let store = cx.new(|cx| {
+                    SessionStore::new(seed.clone(), requests, draft, self.blobs.clone(), window, cx)
+                });
                 store.update(cx, |store, _| {
                     store.handoff_anchors = anchors;
                     store.catalog = self.providers.clone();
@@ -1788,8 +1836,17 @@ impl DaemonStore {
                 let sub = cx.subscribe_in(
                     &store,
                     window,
-                    |daemon, _, event: &qaqh_gpui_session::store::SessionNavEvent, window, cx| {
+                    |daemon, source, event: &qaqh_gpui_session::store::SessionNavEvent, window, cx| {
                         match event {
+                            qaqh_gpui_session::store::SessionNavEvent::Projection { projection } => {
+                                let is_current = daemon
+                                    .current
+                                    .as_ref()
+                                    .is_some_and(|current| current == source);
+                                if is_current && daemon.projection.absorb(projection) {
+                                    cx.notify();
+                                }
+                            }
                             qaqh_gpui_session::store::SessionNavEvent::OpenSession {
                                 session_id,
                                 fly_from_session,
@@ -1830,8 +1887,10 @@ impl DaemonStore {
                 );
                 self.session_subs.push((seed.clone(), sub));
                 self.stores.push(store.clone());
+                self.store_focus_at.insert(seed.clone(), Instant::now());
+                self.projection = SessionProjection::of(store.read(cx));
                 self.current = Some(store);
-                if self.stores.len() > 4 {
+                if self.stores.len() > MAX_CACHED_SESSIONS {
                     let evicted = self.stores.remove(0);
                     let evicted_id = evicted.read(cx).session_id.clone();
                     self.session_subs.retain(|(sid, _)| sid != &evicted_id);

@@ -82,17 +82,12 @@ pub struct TerminalPanel {
     modal_visible: Cell<bool>,
     last_modal_sig: Vec<(ExecSessionId, u8)>,
     /// 只读虚拟终端实体(支持滚轮回滚、横向平移与鼠标拖拽/Ctrl+C 复制)。
-    pub view: Entity<TerminalView>,
+    /// `None` = 抽屉从未打开或已被压缩释放:网格(`alacritty_terminal::Term`)按需重建。
+    view: Option<Entity<TerminalView>>,
 }
 
 impl TerminalPanel {
-    pub fn new(cx: &mut Context<SessionStore>) -> Self {
-        let view = cx.new(|cx| {
-            let mut view = TerminalView::new_readonly("exec-terminal-view", cx.focus_handle());
-            view.set_cols_mode(ColsMode::FixedCols(BACKEND_EXEC_PTY_COLS));
-            view.set_font_size(Some(10.0));
-            view
-        });
+    pub fn new(_cx: &mut Context<SessionStore>) -> Self {
         Self {
             open: false,
             expanded: false,
@@ -104,8 +99,34 @@ impl TerminalPanel {
             synced_style: None,
             modal_visible: Cell::new(false),
             last_modal_sig: Vec::new(),
-            view,
+            view: None,
         }
+    }
+
+    /// 惰性构造只读终端实体:只有抽屉/浮窗真正要挂载时才建网格。
+    pub fn view(&mut self, cx: &mut App) -> Entity<TerminalView> {
+        if self.view.is_none() {
+            self.view = Some(cx.new(|cx| {
+                let mut view = TerminalView::new_readonly("exec-terminal-view", cx.focus_handle());
+                view.set_cols_mode(ColsMode::FixedCols(BACKEND_EXEC_PTY_COLS));
+                view.set_font_size(Some(10.0));
+                view
+            }));
+        }
+        self.view.clone().expect("刚构造")
+    }
+
+    /// 已构造的终端实体(只读路径;`None` = 从未打开过抽屉)。
+    pub fn existing_view(&self) -> Option<Entity<TerminalView>> {
+        self.view.clone()
+    }
+
+    /// 释放终端网格实体与解析态(非活跃压缩/关闭抽屉)。
+    pub fn release_view(&mut self) {
+        self.view = None;
+        self.active = None;
+        self.synced = None;
+        self.synced_style = None;
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -159,6 +180,7 @@ pub fn open(
     store.terminal_panel.synced_style = None;
     if !was_open {
         cx.emit(crate::store::SessionNavEvent::SidePanelOpenChanged { open: true });
+        emit_projection(store, cx);
     }
     cx.notify();
 }
@@ -175,14 +197,23 @@ pub fn close(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
         store.terminal_panel.synced_style = None;
     } else {
         cx.emit(crate::store::SessionNavEvent::SidePanelOpenChanged { open: false });
+        emit_projection(store, cx);
     }
     cx.notify();
+}
+
+/// 外壳投影跳变推送(浮窗展开态是侧栏/标题栏唯一关心的标量)。
+fn emit_projection(store: &SessionStore, cx: &mut Context<SessionStore>) {
+    cx.emit(crate::store::SessionNavEvent::Projection {
+        projection: crate::nav_projection::SessionProjection::of(store),
+    });
 }
 
 pub fn set_expanded(store: &mut SessionStore, expanded: bool, cx: &mut Context<SessionStore>) {
     let next = expanded && store.terminal_panel.open;
     if store.terminal_panel.expanded != next {
         store.terminal_panel.expanded = next;
+        emit_projection(store, cx);
         cx.notify();
     }
 }
@@ -190,6 +221,7 @@ pub fn set_expanded(store: &mut SessionStore, expanded: bool, cx: &mut Context<S
 pub fn toggle_expanded(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     if store.terminal_panel.open {
         store.terminal_panel.expanded = !store.terminal_panel.expanded;
+        emit_projection(store, cx);
         cx.notify();
     }
 }
@@ -216,7 +248,9 @@ fn adjust_font_size(delta: f32, cx: &mut App) {
 
 /// 复制正文(优先复制当前框选内容,否则终态 output / 窗口文本)。
 fn copy_text(store: &SessionStore, id: &ExecSessionId, cx: &App) -> String {
-    if let Some(selected) = store.terminal_panel.view.read(cx).selection_text() {
+    if let Some(view) = store.terminal_panel.existing_view()
+        && let Some(selected) = view.read(cx).selection_text()
+    {
         return selected;
     }
     let Some(session) = store.exec_sessions.iter().find(|session| &session.exec_session_id == id) else {
@@ -253,8 +287,10 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
             let had_active = store.terminal_panel.active.take().is_some();
             let had_synced = store.terminal_panel.synced.take().is_some();
             store.terminal_panel.synced_style = None;
-            if had_active || had_synced {
-                let view = store.terminal_panel.view.clone();
+            if let Some(view) = (had_active || had_synced)
+                .then(|| store.terminal_panel.existing_view())
+                .flatten()
+            {
                 view.update(cx, |view, _| view.reset_quiet());
             }
         }
@@ -269,7 +305,7 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     let Some(id) = selected else {
         store.terminal_panel.active = None;
         store.terminal_panel.synced = None;
-        let view = store.terminal_panel.view.clone();
+        let view = store.terminal_panel.view(cx);
         view.update(cx, |view, _| view.reset_quiet());
         return;
     };
@@ -277,7 +313,7 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
         // 会话消失(裁剪/清除):屏面一并释放,等下一次选中重建。
         store.terminal_panel.active = None;
         store.terminal_panel.synced = None;
-        let view = store.terminal_panel.view.clone();
+        let view = store.terminal_panel.view(cx);
         view.update(cx, |view, _| view.reset_quiet());
         return;
     };
@@ -294,7 +330,7 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     let style_key = (cols_mode, exec_font_size.to_bits());
     if store.terminal_panel.synced_style != Some(style_key) {
         store.terminal_panel.synced_style = Some(style_key);
-        let view = store.terminal_panel.view.clone();
+        let view = store.terminal_panel.view(cx);
         view.update(cx, |view, vcx| {
             view.set_font_size(Some(exec_font_size));
             view.set_cols_mode(cols_mode);
@@ -339,7 +375,7 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
             || active.applied < window_start
             || active.applied > target_end
     });
-    let view = store.terminal_panel.view.clone();
+    let view = store.terminal_panel.view(cx);
     if behind {
         view.update(cx, |view, vcx| {
             view.reset_quiet();
@@ -792,7 +828,10 @@ fn render_info_bar(
 
 fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) -> AnyElement {
     let panel = &store.terminal_panel;
-    let has_output = panel.active.is_some() && panel.view.read(cx).has_output();
+    let Some(view) = panel.existing_view() else {
+        return div().into_any_element();
+    };
+    let has_output = panel.active.is_some() && view.read(cx).has_output();
     if !has_output {
         return div()
             .flex_1()
@@ -807,8 +846,7 @@ fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) 
     }
 
     let term = terminal_palette(settings::get(cx).appearance.terminal_scheme, t);
-    let scrolled_up = panel.view.read(cx).display_offset() > 0;
-    let view = panel.view.clone();
+    let scrolled_up = view.read(cx).display_offset() > 0;
     let card_shadow = shadow_card(t);
     let hover_bg = t.hover;
     let tip = SharedString::from("回到底部跟随实时输出");
@@ -829,7 +867,7 @@ fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) 
         .border_color(t.border_subtle)
         .p_2()
         .overflow_hidden()
-        .child(panel.view.clone())
+        .child(view.clone())
         .children(scrolled_up.then(|| {
             div()
                 .id(SharedString::from(format!("{prefix}-scroll-bottom")))
@@ -985,8 +1023,10 @@ pub fn render(
             store.terminal_panel.active = None;
             store.terminal_panel.synced = None;
             store.terminal_panel.synced_style = None;
-            let view = store.terminal_panel.view.clone();
+            let view = store.terminal_panel.view(cx);
             view.update(cx, |view, _| view.reset_quiet());
+            // 退场动画结束后彻底释放网格实体(下次打开按需重建)。
+            store.terminal_panel.release_view();
         }
         return None;
     };

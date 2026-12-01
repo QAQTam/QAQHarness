@@ -12,6 +12,11 @@ mod app;
 #[cfg(feature = "acceptance")]
 mod acceptance;
 
+// 全局分配器:glibc ptmalloc2 的 arena 碎片在长时运行中滞留数十 MiB,
+// 与后端 `qaqh-daemon` 同款 mimalloc(仅入口注册,库层不绑定分配器)。
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     // --probe/--version/--diagnostics/--help 仍需在终端输出:父进程有控制台则
     // 挂回,双击启动(父进程非控制台)时挂接失败,无副作用。必须在首次 println 前。

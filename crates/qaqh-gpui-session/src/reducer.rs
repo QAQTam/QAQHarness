@@ -75,7 +75,7 @@ pub fn sync_handoff_after_snapshot(store: &mut SessionStore, cx: &mut Context<Se
         .rev()
         .filter(|view| view.tool_name == "handoff")
         .find_map(|view| {
-            crate::store::handoff_facts(view, |content| store.content_text(content))
+            crate::handoff_facts::handoff_facts(view, |content| store.content_text(content))
         });
 
     if let Some(facts) = latest_facts {
@@ -159,12 +159,20 @@ pub fn apply_frame(
     if !matches!(&frame.event, SessionEvent::ProviderRetrying { .. }) {
         store.provider_retry = None;
     }
+    let touches_projection = crate::nav_projection::touches_projection(&frame.event);
     apply_event(store, frame.event, cx);
     for (_, text) in &mut store.output_tail {
         trim_tail(text, store.output_budget);
     }
     for (_, _, text) in &mut store.exec_output_tail {
         trim_tail(text, store.output_budget);
+    }
+    let allow_head_trim = store.timeline_list.is_following_tail();
+    store.enforce_window_budget(allow_head_trim);
+    if touches_projection {
+        cx.emit(crate::store::SessionNavEvent::Projection {
+            projection: crate::nav_projection::SessionProjection::of(store),
+        });
     }
     store.prefetch_blobs();
 }
@@ -308,6 +316,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             arm_trace_tick(store, cx);
             // V3 保证每次都带完整视图:整条替换,不做逐字段合并。
             store.arg_stream.retain(|slot| slot.call_id != call.tool_call_id);
+            crate::window_budget::retain_live_output_tail(&mut store.output_tail, &call);
             upsert_tool_view(store, call);
         }
         SessionEvent::ToolOutputDelta {
@@ -490,7 +499,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
                         tool.tool_name == "handoff" && tool.turn_id.as_ref() == Some(&turn_id)
                     })
                     .and_then(|tool| {
-                        crate::store::handoff_facts(tool, |content| store.content_text(content))
+                        crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content))
                     })
                     .map(|facts| facts.auto_continue)
                     .unwrap_or(true);
