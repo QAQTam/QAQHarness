@@ -82,11 +82,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: HS-02 protocol fidelity E2E and HS-04 fault injection
-        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::e2e hard_standard::faults -- --test-threads=1
+      - name: HS-02 protocol fidelity E2E
+        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::e2e -- --test-threads=1
 
-      - name: HS-03 concurrency, 32 MiB flood and accelerated aging
-        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::concurrency -- --test-threads=1
+      - name: HS-04 fault injection and fail-closed red lines
+        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::faults -- --test-threads=1
+
+      - name: HS-03 per-root zero stall and concurrent tool waves
+        run: |
+          set -euo pipefail
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::concurrency -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::batch -- --test-threads=1 --nocapture
+
+      - name: HS-03 32 MiB exec flood and 100h accelerated aging
+        run: |
+          set -euo pipefail
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::aging -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::flood -- --test-threads=1 --nocapture
 
       - name: HS-06 extensibility contract
         run: cargo test --locked -j2 -p qaqh-engine --test hard_standard_extensibility -- --test-threads=1
