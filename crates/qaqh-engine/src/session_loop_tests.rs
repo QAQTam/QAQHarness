@@ -137,7 +137,7 @@ mod tests {
     ) -> (
         Arc<SessionLoop>,
         Arc<OwnerDirectory>,
-        tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>>,
     ) {
         test_loop_with_response(dir, CHAT_SSE.to_string()).await
     }
@@ -148,7 +148,7 @@ mod tests {
     ) -> (
         Arc<SessionLoop>,
         Arc<OwnerDirectory>,
-        tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>>,
     ) {
         let (loop_, owners, rx, _) = test_loop_with_script(dir, vec![(200, response)]).await;
         (loop_, owners, rx)
@@ -160,7 +160,7 @@ mod tests {
     ) -> (
         Arc<SessionLoop>,
         Arc<OwnerDirectory>,
-        tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>>,
         Arc<std::sync::Mutex<Vec<String>>>,
     ) {
         let owners = Arc::new(OwnerDirectory::open(dir.join("qaqh.db")).expect("open owners db"));
@@ -220,10 +220,10 @@ mod tests {
     }
 
     async fn recv_event(
-        rx: &mut tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        rx: &mut tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>>,
     ) -> SessionEvent {
         match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
-            Ok(Ok(frame)) => frame.event,
+            Ok(Ok(frame)) => (*frame).event.clone(),
             Ok(Err(error)) => panic!("event channel: {error}"),
             Err(_) => panic!("event not delivered in time"),
         }
@@ -2553,7 +2553,7 @@ mod handoff_tests {
 
     struct OutboundProbe {
         loop_: Arc<SessionLoop>,
-        rx: tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        rx: tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>>,
         upstream_written_at: Arc<Mutex<Option<std::time::Instant>>>,
         _owners: Arc<OwnerDirectory>,
     }
@@ -2654,7 +2654,7 @@ mod handoff_tests {
             .send_input(input("开始调查"))
             .expect("send input");
 
-        let mut frames: Vec<(SessionEventFrame, std::time::Instant)> = Vec::new();
+        let mut frames: Vec<(Arc<SessionEventFrame>, std::time::Instant)> = Vec::new();
         loop {
             match tokio::time::timeout(Duration::from_secs(8), probe.rx.recv()).await {
                 Ok(Ok(frame)) => {
@@ -3017,7 +3017,7 @@ mod disk_full_fail_closed_tests {
 
         let terminal = loop {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-                Ok(Ok(frame)) => match frame.event {
+                Ok(Ok(frame)) => match (*frame).event.clone() {
                     SessionEvent::TimelineAppended { block, .. } => {
                         assert!(
                             !matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning),
@@ -3200,7 +3200,7 @@ mod disk_full_fail_closed_tests {
         let mut got_idle = false;
         while terminal_outcome.is_none() || !got_idle {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-                Ok(Ok(frame)) => match frame.event {
+                Ok(Ok(frame)) => match (*frame).event.clone() {
                     SessionEvent::TurnFinished { terminal, .. } => {
                         terminal_outcome = Some(terminal);
                     }
@@ -3353,7 +3353,7 @@ mod disk_full_fail_closed_tests {
         let mut got_idle = false;
         while terminal_outcome.is_none() || !got_idle {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-                Ok(Ok(frame)) => match frame.event {
+                Ok(Ok(frame)) => match (*frame).event.clone() {
                     SessionEvent::TurnFinished { terminal, .. } => {
                         terminal_outcome = Some(terminal);
                     }
@@ -3524,13 +3524,13 @@ mod p3_0_fail_closed_tests {
     }
 
     async fn wait_failed_and_idle(
-        rx: &mut tokio::sync::broadcast::Receiver<SessionEventFrame>,
+        rx: &mut tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>>,
     ) -> (String, String) {
         let mut error_pair = None;
         let mut got_idle = false;
         while error_pair.is_none() || !got_idle {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-                Ok(Ok(frame)) => match frame.event {
+                Ok(Ok(frame)) => match (*frame).event.clone() {
                     SessionEvent::TurnFinished {
                         terminal: TurnTerminal::Failed { code, message },
                         ..

@@ -76,7 +76,6 @@ impl RealBackend {
             shell_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         backend.sync_devices().await?;
-        backend.sync_sessions().await?;
         Ok(backend)
     }
 
@@ -95,29 +94,6 @@ impl RealBackend {
                 scope,
                 record.created_at_ms,
             );
-        }
-        Ok(())
-    }
-
-    async fn sync_sessions(&self) -> Result<(), String> {
-        let service = self.service.clone();
-
-        let joined = tokio::task::spawn_blocking(move || {
-            service
-                .list_sessions(true)
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| format!("session snapshot task: {error}"))?;
-        let sessions = joined?;
-        let owner = format!("os:{}", self.state.identity.os_user());
-        for entry in sessions {
-            let session_id = SessionId::new(entry.meta.session_id)
-                .map_err(|error| format!("invalid persisted session id: {error}"))?;
-            let runtime = self.state.register_session(session_id, &owner);
-            if let Some(title) = entry.meta.title {
-                runtime.rename(title);
-            }
         }
         Ok(())
     }

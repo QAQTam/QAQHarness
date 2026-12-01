@@ -84,8 +84,9 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
 
     let persisted_id = SessionId::new(session_id).expect("valid session id");
     let runtime = backend
-        .state
-        .session(&persisted_id)
+        .ensure_session_runtime(&persisted_id)
+        .await
+        .expect("session runtime lookup")
         .expect("session runtime");
     let device_key = "device:test".to_string();
     runtime.allow_device(&device_key);

@@ -18,7 +18,7 @@ pub use connection::{
 pub use error::{McpError, McpErrorKind};
 pub use gateway::{
     GwCallOutcome, GwToolInfo, GatewayTransport, McpCallArgs, McpCallTool, McpListArgs,
-    McpListTool, ManagerTransport, MCP_CALL_TOOL, MCP_LIST_TOOL, default_blob_store,
+    McpListTool, ManagerTransport, MCP_CALL_TOOL, MCP_LIST_TOOL,
 };
 pub use manager::McpManager;
 pub use sanitize::redact_secrets;
