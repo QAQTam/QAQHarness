@@ -282,7 +282,7 @@ fn popover_trigger(
     id: &'static str,
     icon: IconName,
     label: impl Into<SharedString>,
-    tooltip: &'static str,
+    tooltip: impl Into<SharedString>,
     t: &Palette,
 ) -> Button {
     Button::new(id)
@@ -400,12 +400,44 @@ fn model_popover(
         (_, None) => "选择模型".to_owned(),
     };
     let short_label: String = label.chars().take(24).collect();
+    let routing_tip = match (&store.catalog, &current) {
+        (Some(catalog), Some(sel)) => catalog
+            .providers
+            .get(&sel.provider_id)
+            .filter(|p| qaqh_gpui_wire::profile_vocab::is_openrouter_provider(&sel.provider_id, p))
+            .and_then(|p| {
+                let effective = sel
+                    .options
+                    .provider_routing
+                    .as_ref()
+                    .map(|r| qaqh_config::profile::OpenRouterProviderRouting {
+                        only: r.only.clone(),
+                        allow_fallbacks: r.allow_fallbacks,
+                        order: r.order.clone(),
+                        ignore: r.ignore.clone(),
+                        require_parameters: r.require_parameters,
+                    })
+                    .or_else(|| {
+                        p.models
+                            .get(&sel.model_id)
+                            .and_then(|m| m.defaults.provider_routing.clone())
+                    });
+                effective
+                    .as_ref()
+                    .and_then(qaqh_gpui_wire::profile_vocab::openrouter_routing_summary)
+            }),
+        _ => None,
+    };
+    let trigger_tooltip = match routing_tip {
+        Some(summary) => format!("切换当前会话模型 · {summary}"),
+        None => "切换当前会话模型".to_owned(),
+    };
     let trigger = popover_trigger(
         cx,
         "composer-model-btn",
         IconName::Cpu,
         short_label,
-        "切换当前会话模型",
+        trigger_tooltip,
         t,
     );
 
@@ -437,7 +469,16 @@ fn model_popover(
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(mid)
                                 .to_owned();
-                            let ctx = format!("{} ctx", token_badge(model.context_window));
+                            let mut ctx = format!("{} ctx", token_badge(model.context_window));
+                            if qaqh_gpui_wire::profile_vocab::is_openrouter_provider(pid, provider)
+                                && let Some(summary) = model
+                                    .defaults
+                                    .provider_routing
+                                    .as_ref()
+                                    .and_then(qaqh_gpui_wire::profile_vocab::openrouter_routing_summary)
+                            {
+                                ctx = format!("{ctx} · {summary}");
+                            }
                             items.push((selection, display, ctx));
                         }
                     }
@@ -755,17 +796,14 @@ pub fn model_params_modal(
     let effective_model = store.effective_model_selection();
     let current_model = effective_model.as_ref();
     let is_inherited = settings_meta.and_then(|m| m.model_selection.as_ref()).is_none();
-    let model_def = store
+    let provider_def = store
         .catalog
         .as_deref()
         .zip(current_model)
-        .and_then(|(catalog, sel)| {
-            catalog
-                .providers
-                .get(&sel.provider_id)?
-                .models
-                .get(&sel.model_id)
-        });
+        .and_then(|(catalog, sel)| catalog.providers.get(&sel.provider_id));
+    let model_def = provider_def.zip(current_model).and_then(|(provider, sel)| {
+        provider.models.get(&sel.model_id)
+    });
 
     let model_text = match current_model {
         Some(m) if is_inherited => format!("{} / {} (继承全局默认)", m.provider_id, m.model_id),
@@ -913,6 +951,95 @@ pub fn model_params_modal(
                         .flex()
                         .gap_1()
                         .children(search_btns)
+                        .into_any_element(),
+                    t,
+                )
+                .into_any_element(),
+            );
+        }
+
+        // 4b. OpenRouter 路由覆盖（仅对 OpenRouter 服务商展示）
+        if provider_def
+            .is_some_and(|p| qaqh_gpui_wire::profile_vocab::is_openrouter_provider(&sel.provider_id, p))
+        {
+            let default_summary = model_def
+                .and_then(|m| m.defaults.provider_routing.as_ref())
+                .and_then(qaqh_gpui_wire::profile_vocab::openrouter_routing_summary)
+                .map(|s| format!("模型默认: {s}"))
+                .unwrap_or_else(|| "逗号分隔；留空继承模型默认".to_owned());
+
+            if let Some(routing_only_input) = &store.model_params_routing_only {
+                let parse_only = |raw: &str| -> Vec<String> {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                };
+                let input_apply = routing_only_input.clone();
+                let input_enter = routing_only_input.clone();
+                let routing_ctrl = div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .on_key_down(cx.listener(move |store, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" {
+                            let raw = input_enter.read(cx).value().to_string();
+                            store.patch_provider_routing_only(parse_only(&raw));
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().w(px(160.)).child(Input::new(routing_only_input).small()))
+                    .child(button(
+                        cx,
+                        BtnKind::Soft,
+                        "mp-apply-routing-only",
+                        "应用",
+                        t,
+                        cx.listener(move |store, _, _, cx| {
+                            let raw = input_apply.read(cx).value().to_string();
+                            store.patch_provider_routing_only(parse_only(&raw));
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element();
+                rows.push(
+                    setting_row("指定节点 (only)", &default_summary, routing_ctrl, t)
+                        .into_any_element(),
+                );
+            }
+
+            let cur_fallback = sel
+                .options
+                .provider_routing
+                .as_ref()
+                .and_then(|r| r.allow_fallbacks);
+            let fallback_btns = [
+                (None, "默认", "mp-or-fb-default"),
+                (Some(true), "允许", "mp-or-fb-allow"),
+                (Some(false), "禁止", "mp-or-fb-deny"),
+            ]
+            .into_iter()
+            .map(|(val, label, id)| {
+                segmented_button(
+                    id.to_owned(),
+                    label,
+                    cur_fallback == val,
+                    t,
+                    cx.listener(move |store, _, _, cx| {
+                        store.patch_provider_routing_fallback(val);
+                        cx.notify();
+                    }),
+                )
+            });
+            rows.push(
+                setting_row(
+                    "回退策略",
+                    "禁止时节点不可用直返上游错",
+                    div()
+                        .flex()
+                        .gap_1()
+                        .children(fallback_btns)
                         .into_any_element(),
                     t,
                 )

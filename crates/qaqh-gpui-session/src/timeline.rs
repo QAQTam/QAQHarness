@@ -20,7 +20,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::assets::IconName;
 use qaqh_protocol::{
-    ActivityState, BlockId, ContentRef, PermissionGrantScope, ToolCallId, TurnId,
+    ActivityState, BlockId, ContentRef, PermissionGrantScope, ToolCallId, TurnId, TurnTerminal,
 };
 use qaqh_protocol::{
     BlockActor, BlockKind, BlockView, ChoiceTone, CommandInteractionResolution,
@@ -567,6 +567,7 @@ pub(crate) enum TimelineItem {
         indices: Vec<usize>,
         attach_live_tail: bool,
     },
+    TurnOutcome(TurnId),
 }
 
 pub(crate) struct TimelineProjection {
@@ -618,9 +619,23 @@ fn has_live_answer_stream(store: &SessionStore) -> bool {
     })
 }
 
+fn qwen4_reasoning_unfolded(store: &SessionStore, block_model: Option<&str>) -> bool {
+    let active = store.uncollapsed_reasoning_active();
+    match block_model {
+        Some(model) if qaqh_gpui_wire::profile_vocab::is_qwen4_max_model_id(model) => {
+            store.provider_has_qwen4_max_optimization(model) || active
+        }
+        Some(_) => false,
+        None => active,
+    }
+}
+
 fn has_live_foldable_tail(store: &SessionStore) -> bool {
+    let unfold_live = store.uncollapsed_reasoning_active();
     let has_live_reasoning = store.streaming.iter().any(|(_, kind, text)| {
-        *kind != BlockKind::Answer && has_assistant_text(*kind, text)
+        *kind != BlockKind::Answer
+            && !(*kind == BlockKind::Reasoning && unfold_live)
+            && has_assistant_text(*kind, text)
     });
     if has_live_reasoning || !store.arg_stream.is_empty() {
         return true;
@@ -648,14 +663,41 @@ fn is_user_turn_trigger(block: &BlockView) -> bool {
         && block.purpose == Some(InputPurpose::TriggerTurn)
 }
 
+fn visible_terminal_for_turn<'a>(
+    turns: &'a [qaqh_protocol::TurnSummary],
+    turn_id: &TurnId,
+) -> Option<&'a TurnTerminal> {
+    turns
+        .iter()
+        .find(|turn| &turn.turn_id == turn_id)
+        .and_then(|turn| turn.terminal.as_ref())
+        .filter(|terminal| !matches!(terminal, TurnTerminal::Completed))
+}
+
+fn append_orphan_turn_outcomes(
+    items: &mut Vec<TimelineItem>,
+    turns: &[qaqh_protocol::TurnSummary],
+    emitted: &HashSet<TurnId>,
+) {
+    for turn in turns {
+        if !emitted.contains(&turn.turn_id)
+            && visible_terminal_for_turn(turns, &turn.turn_id).is_some()
+        {
+            items.push(TimelineItem::TurnOutcome(turn.turn_id.clone()));
+        }
+    }
+}
+
 pub(crate) fn build_timeline_items(
     store: &SessionStore,
     collapse_work_trace: bool,
 ) -> TimelineProjection {
+    let mut emitted_turns: HashSet<TurnId> = HashSet::new();
     let has_live_answer = has_live_answer_stream(store);
     if !collapse_work_trace {
         let mut items = Vec::new();
         let mut burst: Vec<usize> = Vec::new();
+        let mut current_turn: Option<TurnId> = None;
         let flush = |burst: &mut Vec<usize>, items: &mut Vec<TimelineItem>| {
             if burst.len() >= 2 {
                 let group_id = burst[0];
@@ -667,10 +709,27 @@ pub(crate) fn build_timeline_items(
                 items.push(TimelineItem::Single(single));
             }
         };
+        let flush_turn = |current_turn: &mut Option<TurnId>,
+                          items: &mut Vec<TimelineItem>,
+                          emitted_turns: &mut HashSet<TurnId>| {
+            if let Some(tid) = current_turn.take()
+                && visible_terminal_for_turn(&store.turns, &tid).is_some()
+                && emitted_turns.insert(tid.clone())
+            {
+                items.push(TimelineItem::TurnOutcome(tid));
+            }
+        };
 
         for (index, entry) in store.entries.iter().enumerate() {
             if hidden_timeline_entry(store, entry) {
                 continue;
+            }
+            if let Some(tid) = entry.turn_id.as_ref()
+                && current_turn.as_ref() != Some(tid)
+            {
+                flush(&mut burst, &mut items);
+                flush_turn(&mut current_turn, &mut items, &mut emitted_turns);
+                current_turn = Some(tid.clone());
             }
             if is_groupable_tool(store, entry) {
                 burst.push(index);
@@ -680,6 +739,8 @@ pub(crate) fn build_timeline_items(
             }
         }
         flush(&mut burst, &mut items);
+        flush_turn(&mut current_turn, &mut items, &mut emitted_turns);
+        append_orphan_turn_outcomes(&mut items, &store.turns, &emitted_turns);
         return TimelineProjection {
             items,
             live_tail_attached: false,
@@ -759,7 +820,7 @@ pub(crate) fn build_timeline_items(
                     .as_ref()
                     .and_then(|call_id| find_tool(store, call_id))
                     .is_some_and(|tool| is_trace_foldable_tool_view(store, tool)),
-                BlockKind::Reasoning => true,
+                BlockKind::Reasoning => !qwen4_reasoning_unfolded(store, entry.model.as_deref()),
                 BlockKind::Answer => Some(index) != promoted_answer_idx,
                 BlockKind::User | BlockKind::ToolResult | BlockKind::System => false,
             };
@@ -776,7 +837,14 @@ pub(crate) fn build_timeline_items(
             }
         }
         flush_trace(&mut trace_indices, &mut items, trace_anchor, &turn_id);
+        if let Some(tid) = turn_id.as_ref()
+            && visible_terminal_for_turn(&store.turns, tid).is_some()
+            && emitted_turns.insert(tid.clone())
+        {
+            items.push(TimelineItem::TurnOutcome(tid.clone()));
+        }
     }
+    append_orphan_turn_outcomes(&mut items, &store.turns, &emitted_turns);
 
     let live_foldable = has_live_foldable_tail(store);
     let can_attach = (live_foldable || (store.is_running() && !has_live_answer))
@@ -3428,7 +3496,7 @@ fn assistant_section(
     let animate_motion = effective_motion(cx) != MotionLevel::Off;
     let reasoning = matches!(kind, BlockKind::Reasoning);
     let weak_entity = entity.downgrade();
-    let (expanded, header, body, full_text, md_extensions, md_key) = {
+    let (always_unfolded, expanded, header, body, full_text, md_extensions, md_key) = {
         let store = entity.read(cx);
         let text = assistant_source_text(store, source);
         let md_key = SharedString::from(format!(
@@ -3436,9 +3504,41 @@ fn assistant_section(
             store.session_id, block_id.as_str()
         ));
         let md_extensions = store.md_extensions.clone();
-        let expanded = reasoning && store.expanded_thinking.contains(block_id);
+        let block_model = match source {
+            AssistantSource::Entry(idx) => store.entries.get(idx).and_then(|b| b.model.as_deref()),
+            AssistantSource::Streaming(_) => None,
+        };
+        let always_unfolded = reasoning && qwen4_reasoning_unfolded(store, block_model);
+        let expanded = reasoning && (always_unfolded || store.expanded_thinking.contains(block_id));
         let collapsed = reasoning && !expanded;
-        let header: Option<AnyElement> = if reasoning {
+        let header: Option<AnyElement> = if always_unfolded {
+            Some(
+                if live {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(live_dot(
+                            format!("think-live-{}", block_id.as_str()),
+                            t.accent,
+                            true,
+                        ))
+                        .child(shimmer_label(
+                            format!("think-shimmer-{}", block_id.as_str()),
+                            "思考摘要",
+                            t,
+                        ))
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.faint)
+                        .child("思考摘要")
+                        .into_any_element()
+                },
+            )
+        } else if reasoning {
             let mut title = "思考过程".to_owned();
             if collapsed {
                 let first = text
@@ -3473,8 +3573,33 @@ fn assistant_section(
         } else {
             None
         };
-        let body = if reasoning {
+        let body = if reasoning && !always_unfolded {
             None
+        } else if reasoning {
+            Some(
+                div()
+                    .ml_2p5()
+                    .pl_3()
+                    .border_l_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(crate::markdown::render_document_with_style(
+                        md_key.clone(),
+                        &text,
+                        &md_extensions,
+                        weak_entity.clone(),
+                        t,
+                        ty,
+                        crate::markdown::DocumentStyle {
+                            font_size_px: Some(10.0),
+                            italic: true,
+                            muted: true,
+                        },
+                    ))
+                    .into_any_element(),
+            )
         } else {
             Some(crate::markdown::render_document_breakout(
                 md_key.clone(),
@@ -3485,7 +3610,15 @@ fn assistant_section(
                 ty,
             ))
         };
-        (expanded, header, body, text.to_owned(), md_extensions, md_key)
+        (
+            always_unfolded,
+            expanded,
+            header,
+            body,
+            text.to_owned(),
+            md_extensions,
+            md_key,
+        )
     };
 
     let mut container = div()
@@ -3497,7 +3630,7 @@ fn assistant_section(
         .max_w_full()
         .children(header);
 
-    if reasoning {
+    if reasoning && !always_unfolded {
         let entity_for_body = entity.clone();
         let t_copy = *t;
         let ty_copy = *ty;
@@ -3965,6 +4098,145 @@ fn interaction_card(
         })
 }
 
+fn turn_outcome_card(
+    cx: &gpui_kit::App,
+    entity: &Entity<SessionStore>,
+    turn_id: &TurnId,
+    t: &Palette,
+) -> AnyElement {
+    let terminal = visible_terminal_for_turn(&entity.read(cx).turns, turn_id).cloned();
+    let Some(terminal) = terminal else {
+        return div().into_any_element();
+    };
+    match terminal {
+        TurnTerminal::Failed { code, message } => {
+            let copy_payload = if message.trim().is_empty() {
+                code.clone()
+            } else {
+                format!("{code}: {message}")
+            };
+            div()
+                .rounded(px(RADIUS_CARD))
+                .border_1()
+                .border_color(soft(t.bad, 0.30))
+                .bg(soft(t.bad, 0.08))
+                .shadow(shadow_card(t))
+                .px_3p5()
+                .py_2p5()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::CircleAlert)
+                                        .with_size(Size::XSmall)
+                                        .text_color(t.bad),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.bad)
+                                        .child("本轮执行失败"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.dim)
+                                        .child(SharedString::from(code)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "copy-turn-error-{}",
+                                    turn_id.as_str()
+                                )))
+                                .p_1()
+                                .rounded(px(RADIUS_CHIP))
+                                .cursor_pointer()
+                                .text_color(t.dim)
+                                .hover(|style| style.bg(t.hover).text_color(t.text))
+                                .child(Icon::new(IconName::Copy).with_size(Size::XSmall))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                        copy_payload.clone(),
+                                    ));
+                                }),
+                        ),
+                )
+                .when(!message.trim().is_empty(), |card| {
+                    card.child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text)
+                            .child(SharedString::from(message)),
+                    )
+                })
+                .into_any_element()
+        }
+        TurnTerminal::Interrupted { code } => div()
+            .rounded(px(RADIUS_CARD))
+            .border_1()
+            .border_color(soft(t.warn, 0.30))
+            .bg(t.warn_bg)
+            .px_3p5()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .with_size(Size::XSmall)
+                    .text_color(t.warn),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.warn)
+                    .child("本轮执行已中断"),
+            )
+            .child(div().text_xs().text_color(t.dim).child(SharedString::from(code)))
+            .into_any_element(),
+        TurnTerminal::Cancelled { code } => div()
+            .rounded(px(RADIUS_CARD))
+            .border_1()
+            .border_color(t.border_subtle)
+            .bg(t.surface_subtle)
+            .px_3p5()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Icon::new(IconName::CircleX)
+                    .with_size(Size::XSmall)
+                    .text_color(t.dim),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.dim)
+                    .child("本轮已取消"),
+            )
+            .child(div().text_xs().text_color(t.faint).child(SharedString::from(code)))
+            .into_any_element(),
+        TurnTerminal::Completed => div().into_any_element(),
+    }
+}
+
 impl Render for SessionStore {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.colors();
@@ -4140,6 +4412,10 @@ impl Render for SessionStore {
                             tail_max,
                         )))
                         .into_any_element(),
+                    TimelineItem::TurnOutcome(turn_id) => row
+                        .pb(gap)
+                        .child(prose_rail(&ty).child(turn_outcome_card(cx, &entity, turn_id, &t)))
+                        .into_any_element(),
                 };
                 return match top_banner {
                     Some(banner) => div()
@@ -4157,13 +4433,16 @@ impl Render for SessionStore {
 
             let (streaming_meta, show_unattached_live_trace) = {
                 let store = entity.read(cx);
+                let unfold_live = store.uncollapsed_reasoning_active();
                 let streaming_meta: Vec<(usize, BlockId, BlockKind)> = store
                     .streaming
                     .iter()
                     .enumerate()
                     .filter(|(_, (_, kind, text))| {
                         has_assistant_text(*kind, text)
-                            && (!collapse_work_trace || *kind == BlockKind::Answer)
+                            && (!collapse_work_trace
+                                || *kind == BlockKind::Answer
+                                || (*kind == BlockKind::Reasoning && unfold_live))
                     })
                     .map(|(i, (block_id, kind, _))| (i, block_id.clone(), *kind))
                     .collect();
@@ -4509,5 +4788,65 @@ impl Render for SessionStore {
             .children(crate::code_panel::render(self, &t, &ty, window, cx))
             .children(crate::terminal_panel::render(self, &t, &ty, window, cx))
             .children(crate::composer::model_params_modal(self, cx, &t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qaqh_protocol::TurnSummary;
+
+    #[test]
+    fn visible_terminal_filters_completed_and_appends_orphans() {
+        let t_ok = TurnId::new("t1").expect("t1");
+        let t_fail = TurnId::new("t2").expect("t2");
+        let t_orphan = TurnId::new("t3").expect("t3");
+        let turns = vec![
+            TurnSummary {
+                turn_id: t_ok.clone(),
+                input_id: None,
+                ordinal: 1,
+                phase: None,
+                terminal: Some(TurnTerminal::Completed),
+                usage: None,
+                started_at_ms: 1,
+            },
+            TurnSummary {
+                turn_id: t_fail.clone(),
+                input_id: None,
+                ordinal: 2,
+                phase: None,
+                terminal: Some(TurnTerminal::Failed {
+                    code: "provider_failed".into(),
+                    message: "HTTP 404".into(),
+                }),
+                usage: None,
+                started_at_ms: 2,
+            },
+            TurnSummary {
+                turn_id: t_orphan.clone(),
+                input_id: None,
+                ordinal: 3,
+                phase: None,
+                terminal: Some(TurnTerminal::Interrupted {
+                    code: "crash".into(),
+                }),
+                usage: None,
+                started_at_ms: 3,
+            },
+        ];
+
+        assert!(visible_terminal_for_turn(&turns, &t_ok).is_none());
+        assert!(matches!(
+            visible_terminal_for_turn(&turns, &t_fail),
+            Some(TurnTerminal::Failed { code, .. }) if code == "provider_failed"
+        ));
+
+        let mut items = Vec::new();
+        let mut emitted = HashSet::new();
+        emitted.insert(t_fail);
+        append_orphan_turn_outcomes(&mut items, &turns, &emitted);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(&items[0], TimelineItem::TurnOutcome(id) if id == &t_orphan));
     }
 }

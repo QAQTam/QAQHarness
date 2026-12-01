@@ -1838,6 +1838,10 @@ fn provider_form(
     preset: Option<ProviderPresetView>,
 ) {
     let provider = existing.as_ref().map(|(_, provider)| provider);
+    let is_openrouter = existing
+        .as_ref()
+        .is_some_and(|(id, p)| qaqh_gpui_wire::profile_vocab::is_openrouter_provider(id, p))
+        || preset.as_ref().is_some_and(|p| p.id == "openrouter");
     let wire = provider
         .map(qaqh_gpui_wire::profile_vocab::wire_label_of)
         .or_else(|| {
@@ -1846,6 +1850,16 @@ fn provider_form(
                 .map(|p| qaqh_gpui_wire::profile_vocab::wire_label(p.wire))
         })
         .unwrap_or("chat");
+    let show_qwen4_max_opt = existing
+        .as_ref()
+        .is_some_and(|(id, p)| qaqh_gpui_wire::profile_vocab::is_qwen_token_plan_provider(id, p))
+        || preset
+            .as_ref()
+            .is_some_and(|p| p.id == "qwen-token-plan-cn")
+        || wire == "messages"
+        || provider
+            .and_then(|p| p.compat.as_ref())
+            .is_some_and(|compat| compat.qwen4_max_thinking_optimization);
     let credential = credential_label(
         provider
             .map(qaqh_gpui_wire::profile_vocab::credential_kind)
@@ -1902,6 +1916,26 @@ fn provider_form(
                 .and_then(|p| p.compat.as_ref())
                 .is_some_and(|compat| compat.official_web_tools),
         ),
+    ]);
+    if is_openrouter {
+        fields.push(Field::switch(
+            "require_provider_parameters",
+            "要求节点支持完整参数 (require_parameters)",
+            provider
+                .and_then(|p| p.compat.as_ref())
+                .is_some_and(|compat| compat.require_provider_parameters),
+        ));
+    }
+    if show_qwen4_max_opt {
+        fields.push(Field::switch(
+            "qwen4_max_thinking_optimization",
+            "qwen4-max 思考优化（思考摘要 + 加密链路且前端展开）",
+            provider
+                .and_then(|p| p.compat.as_ref())
+                .is_some_and(|compat| compat.qwen4_max_thinking_optimization),
+        ));
+    }
+    fields.extend([
         Field::secret("api_key", "新 API 密钥（留空保留）", window, cx),
         Field::switch("clear_key", "清除已存密钥", false),
     ]);
@@ -1956,6 +1990,25 @@ fn provider_form(
                 compat = (next != Default::default()).then_some(next);
             }
         }
+        if is_openrouter {
+            let req_params =
+                Field::find(fields, "require_provider_parameters")?.value(cx) == "是";
+            if req_params || compat.is_some() {
+                let mut next = compat.unwrap_or_default();
+                next.require_provider_parameters = req_params;
+                compat = (next != Default::default()).then_some(next);
+            }
+        }
+        if show_qwen4_max_opt {
+            let qwen4_opt = Field::find(fields, "qwen4_max_thinking_optimization")
+                .is_ok_and(|field| field.value(cx) == "是");
+            let effective = wire == Wire::Messages && qwen4_opt;
+            if effective || compat.is_some() {
+                let mut next = compat.unwrap_or_default();
+                next.qwen4_max_thinking_optimization = effective;
+                compat = (next != Default::default()).then_some(next);
+            }
+        }
         let compat = compat
             .as_ref()
             .map(|compat| serde_json::to_value(compat).expect("EndpointCompat 序列化不可能失败"))
@@ -1986,6 +2039,7 @@ fn model_form(
     cx: &mut Context<DaemonStore>,
     revision: u64,
     provider_id: String,
+    is_openrouter: bool,
     existing: Option<(String, ModelDef)>,
 ) {
     let model = existing
@@ -2062,6 +2116,44 @@ fn model_form(
             model.defaults.native_web_search,
         ),
     ]);
+    if is_openrouter {
+        let routing = model
+            .defaults
+            .provider_routing
+            .clone()
+            .unwrap_or_default();
+        let allow_fallbacks_label = match routing.allow_fallbacks {
+            None => "默认",
+            Some(true) => "允许",
+            Some(false) => "禁止（直返上游错）",
+        };
+        let req_params_label = match routing.require_parameters {
+            None => "默认",
+            Some(true) => "开启",
+            Some(false) => "关闭",
+        };
+        fields.extend([
+            Field::text(
+                "routing_only",
+                "指定节点 (provider.only，逗号分隔)",
+                routing.only.join(", "),
+                window,
+                cx,
+            ),
+            Field::choice(
+                "routing_allow_fallbacks",
+                "回退其他节点",
+                allow_fallbacks_label,
+                ["默认", "允许", "禁止（直返上游错）"],
+            ),
+            Field::choice(
+                "routing_require_parameters",
+                "要求节点支持完整参数",
+                req_params_label,
+                ["默认", "开启", "关闭"],
+            ),
+        ]);
+    }
     let title = existing
         .as_ref()
         .map(|(id, _)| format!("编辑模型 · {id}"))
@@ -2090,6 +2182,27 @@ fn model_form(
             .transpose()?;
         model.defaults.native_web_search =
             Field::find(fields, "default_native_web_search")?.value(cx) == "是";
+        if is_openrouter {
+            let mut routing = model.defaults.provider_routing.unwrap_or_default();
+            routing.only = list(&Field::find(fields, "routing_only")?.value(cx));
+            routing.allow_fallbacks = match Field::find(fields, "routing_allow_fallbacks")?
+                .value(cx)
+                .as_str()
+            {
+                "允许" => Some(true),
+                "禁止（直返上游错）" => Some(false),
+                _ => None,
+            };
+            routing.require_parameters = match Field::find(fields, "routing_require_parameters")?
+                .value(cx)
+                .as_str()
+            {
+                "开启" => Some(true),
+                "关闭" => Some(false),
+                _ => None,
+            };
+            model.defaults.provider_routing = (!routing.is_empty()).then_some(routing);
+        }
         let mut payload = serde_json::to_value(&model).expect("ModelDef 序列化不可能失败");
         if let Some(object) = payload.as_object_mut() {
             object.insert("id".into(), serde_json::Value::String(model_id));
@@ -2233,6 +2346,7 @@ fn provider_card(
     let revision = catalog.revision;
     let is_ds_oauth =
         qaqh_gpui_wire::profile_vocab::credential_kind(provider) == CredentialSource::DeepseekAccount;
+    let is_openrouter = qaqh_gpui_wire::profile_vocab::is_openrouter_provider(id, provider);
     let sync_models = is_ds_oauth.then(|| {
         button(
             cx,
@@ -2262,7 +2376,15 @@ fn provider_card(
         "添加模型",
         t,
         cx.listener(move |daemon, _, window, cx| {
-            model_form(daemon, window, cx, revision, provider_id.clone(), None);
+            model_form(
+                daemon,
+                window,
+                cx,
+                revision,
+                provider_id.clone(),
+                is_openrouter,
+                None,
+            );
             cx.notify();
         }),
     );
@@ -2317,6 +2439,16 @@ fn provider_card(
                     provider.models.len()
                 ))),
         );
+    if is_openrouter {
+        header_badges = header_badges.child(pill("OpenRouter 归因", t.dim, t));
+    }
+    if provider
+        .compat
+        .as_ref()
+        .is_some_and(|compat| compat.qwen4_max_thinking_optimization)
+    {
+        header_badges = header_badges.child(pill("qwen4-max 思考优化", t.accent, t));
+    }
     if is_ds_oauth {
         if ds_signed_in {
             header_badges = header_badges.child(pill("账号已登录", t.ok, t));
@@ -2374,7 +2506,15 @@ fn provider_card(
                 ),
         );
     for (model_id, model) in &provider.models {
-        c = c.child(model_row(catalog, id, model_id, model, cx, t));
+        c = c.child(model_row(
+            catalog,
+            id,
+            model_id,
+            model,
+            is_openrouter,
+            cx,
+            t,
+        ));
     }
     if provider.models.is_empty() {
         c = c.child(
@@ -2394,6 +2534,7 @@ fn model_row(
     provider_id: &str,
     model_id: &str,
     model: &ModelDef,
+    is_openrouter: bool,
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> Div {
@@ -2427,6 +2568,7 @@ fn model_row(
                 cx,
                 revision,
                 provider.clone(),
+                is_openrouter,
                 Some(existing.clone()),
             );
         },
@@ -2478,12 +2620,21 @@ fn model_row(
     if !model.enabled {
         head = head.child(pill("已停用", t.warn, t));
     }
-    let subtitle = match model.display_name.as_deref() {
+    let mut subtitle = match model.display_name.as_deref() {
         Some(name) if name != model_id => {
             format!("{model_id} · {} ctx", token_label(model.context_window))
         }
         _ => format!("{} ctx", token_label(model.context_window)),
     };
+    if is_openrouter
+        && let Some(summary) = model
+            .defaults
+            .provider_routing
+            .as_ref()
+            .and_then(qaqh_gpui_wire::profile_vocab::openrouter_routing_summary)
+    {
+        subtitle = format!("{subtitle} · {summary}");
+    }
     div()
         .flex()
         .items_center()
