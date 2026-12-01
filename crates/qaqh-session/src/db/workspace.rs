@@ -88,7 +88,7 @@ pub fn list_entries(conn: &Connection) -> rusqlite::Result<Vec<WorkspaceEntry>> 
     Ok(list(conn)?
         .into_iter()
         .filter(|workspace| {
-            !qaqh_types::platform::is_managed_session_workspace(Path::new(&workspace.path))
+            !qaqh_config::platform::is_managed_session_workspace(Path::new(&workspace.path))
         })
         .map(|workspace| {
             let missing_dir = !Path::new(&workspace.path).is_dir();

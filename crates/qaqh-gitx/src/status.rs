@@ -1,7 +1,7 @@
 
 use std::path::Path;
 
-use qaqh_core_vocab::GitFileStatus;
+use qaqh_protocol::GitFileStatus;
 
 use crate::wire::{GITX_SCHEMA, GitStatusSnapshot, GitUnpushedCommit};
 

@@ -45,9 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           if rg -n 'axum_server|RINGING_V2|v2_stream|serde_json|skip_serializing_if|serde\([^)]*(tag|flatten|untagged|alias)|legacy_|compat_' \
-            crates/qaqh-core-vocab \
-            crates/qaqh-ringing-v3 \
-            crates/qaqh-v3-transport/src \
+            crates/qaqh-protocol \
+            crates/qaqh-transport/src \
             crates/qaqh-daemon/src/v3_server \
             crates/qaqh-client/src/v3; then
             echo '::error::RingingV3 isolation scan found a forbidden V2/JSON escape hatch'
@@ -57,7 +56,7 @@ jobs:
       - name: Keep V3 production dependency graphs clean
         run: |
           set -euo pipefail
-          for crate in qaqh-core-vocab qaqh-ringing-v3 qaqh-v3-transport; do
+          for crate in qaqh-protocol qaqh-transport; do
             if cargo tree --locked -p "$crate" -e normal,build | rg 'serde_json|iroh'; then
               echo "::error::$crate production/build graph contains serde_json or iroh"
               exit 1
@@ -69,7 +68,7 @@ jobs:
           fi
 
       - name: Test V3 contracts and platform transport
-        run: cargo test --locked -j2 -p qaqh-core-vocab -p qaqh-ringing-v3 -p qaqh-v3-transport
+        run: cargo test --locked -j2 -p qaqh-protocol -p qaqh-transport
 
       - name: Test V3 client local discovery and handshake
         run: cargo test --locked -j2 -p qaqh-client --lib v3
@@ -83,7 +82,7 @@ jobs:
       - name: Test P3-5d lock, async content, pairing, and Gitx boundaries
         run: |
           set -euo pipefail
-          cargo test --locked -j2 -p qaqh-runtime --lib shell_lock_tests -- --test-threads=1
-          cargo test --locked -j2 -p qaqh-ringing-runtime async_content -- --test-threads=1
-          cargo test --locked -j2 -p qaqh-ringing-runtime pairing:: -- --test-threads=1
+          cargo test --locked -j2 -p qaqh-engine --lib shell_lock_tests -- --test-threads=1
+          cargo test --locked -j2 -p qaqh-session --lib async_content -- --test-threads=1
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon ringing_state::pairing:: -- --test-threads=1
           cargo test --locked -j2 -p qaqh-gitx -- --test-threads=1

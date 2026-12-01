@@ -2,10 +2,10 @@ use serde_json::Value;
 
 use crate::v3_server::identity::Scope;
 
-pub(super) fn identity_scope(scope: qaqh_ringing_runtime::Scope) -> Scope {
+pub(super) fn identity_scope(scope: crate::ringing_state::Scope) -> Scope {
     match scope {
-        qaqh_ringing_runtime::Scope::View | qaqh_ringing_runtime::Scope::Interact => Scope::Device,
-        qaqh_ringing_runtime::Scope::Admin => Scope::Owner,
+        crate::ringing_state::Scope::View | crate::ringing_state::Scope::Interact => Scope::Device,
+        crate::ringing_state::Scope::Admin => Scope::Owner,
     }
 }
 
@@ -74,15 +74,15 @@ mod tests {
     #[test]
     fn persistent_scopes_map_to_v3_authorization() {
         assert_eq!(
-            identity_scope(qaqh_ringing_runtime::Scope::View),
+            identity_scope(crate::ringing_state::Scope::View),
             Scope::Device
         );
         assert_eq!(
-            identity_scope(qaqh_ringing_runtime::Scope::Interact),
+            identity_scope(crate::ringing_state::Scope::Interact),
             Scope::Device
         );
         assert_eq!(
-            identity_scope(qaqh_ringing_runtime::Scope::Admin),
+            identity_scope(crate::ringing_state::Scope::Admin),
             Scope::Owner
         );
     }

@@ -6,18 +6,19 @@ description = "QAQ-Harness RingingV3 daemon client (local IPC) — shared by TUI
 license.workspace = true
 
 [dependencies]
-# v4.8 P3-6:RingingV3 单栈极薄客户端——只依赖 core-vocab / ringing-v3 /
-# v3-transport 三件套,V2 的 reqwest/rustls/tokio-tungstenite 传递依赖图
-# (aws-lc-sys、hyper、cmake 等 30+)随栈卸载。
+# v4.8 P3-6:RingingV3 单栈极薄客户端——只依赖协议契约 + 传输两件套
+# (v4.14 P8-3 起两 crate 归口 qaqh-protocol / qaqh-transport),V2 的
+# reqwest/rustls/tokio-tungstenite 传递依赖图(aws-lc-sys、hyper、cmake 等 30+)随栈卸载。
 bytes = "1"
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
-qaqh-ringing-v3 = { path = "../qaqh-ringing-v3" }
-qaqh-v3-transport = { path = "../qaqh-v3-transport" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-transport = { path = "../qaqh-transport" }
 futures-util = "0.3"
 log = "0.4"
 sha2 = "0.11"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+# `macros` 是硬需求（`v3/blob.rs` 的 `tokio::select!`）：此前靠同 workspace 里
+# daemon 侧的 tokio 特性并集偶然兜住，前端单仓编译即报 E0433（v4.14 P8-3 实测）。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

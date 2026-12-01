@@ -56,7 +56,7 @@ pub struct SecretStore {
 impl SecretStore {
 
     pub fn default_location() -> Self {
-        Self::new(qaqh_types::platform::config_path().with_file_name("secrets.toml"))
+        Self::new(crate::platform::config_path().with_file_name("secrets.toml"))
     }
 
     pub fn new(path: PathBuf) -> Self {

@@ -25,7 +25,7 @@ pub(crate) fn stub_context() -> ToolCallContext {
         call_id: "call-v2-test".to_string(),
         session_id: "session-v2-test".to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/qaqh-tool-core-v2"),
-        permission_level: qaqh_types::policy::PermissionLevel::WorkspaceWrite,
+        permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
         sandbox: crate::tool_api::SandboxMode::Main,
         sandbox_spec: crate::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,
@@ -49,7 +49,7 @@ fn big_payload_blobs_and_model_projection_carries_continuation_hint() {
     };
     assert_eq!(*len, 20 * 1024);
 
-    assert_eq!(*hash, qaqh_core_vocab::ContentHash::from_bytes(
+    assert_eq!(*hash, qaqh_protocol::ContentHash::from_bytes(
         sha2::Sha256::digest(big.as_bytes()).into()
     ));
 
@@ -387,7 +387,7 @@ fn assert_snake_case(json: &str, snake_tag: &str, pascal_variant: &str) {
 
 #[test]
 fn json_face_vocab_enums_are_snake_case() {
-    use qaqh_core_vocab::*;
+    use qaqh_protocol::*;
     use serde_json::to_string;
 
     assert_snake_case(&to_string(&ActivityState::WaitingUser).unwrap(), "waiting_user", "WaitingUser");

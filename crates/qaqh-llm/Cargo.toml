@@ -1,0 +1,51 @@
+[package]
+name = "qaqh-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness 统一模型网关：四端点（Responses / Messages / Chat / Gemini）流式适配与单一类型底座"
+
+[dependencies]
+# 轻量常驻层：provider 域 DTO（ModelSelection/CredentialSource/ProviderUsage…）。
+qaqh-config = { path = "../qaqh-config", default-features = false }
+# 工具契约面：ToolDef / ToolOutputPayload（工具结果块与工具声明的单一事实源）。
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+anyhow = "1"
+async-trait = "0.1"
+bytes = "1"
+futures = "0.3"
+futures-core = "0.3"
+httpdate = "1"
+log = "0.4"
+reqwest = { version = "0.13", default-features = false, features = [
+    "json",
+    "rustls",
+    "http2",
+    "gzip",
+    "query",
+    "stream",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["parsing"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+futures-executor = "0.3"
+futures-util = "0.3"
+libc = "0.2"
+sse-stream = { version = "0.3", default-features = false, features = ["memchr"] }
+tiny_http = "0.12"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+
+[[example]]
+name = "gate_wire_probe"
+path = "examples/gate_wire_probe.rs"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+# All string slices in this crate use indices from find() on ASCII patterns
+# (<, >, \n, "data: ", etc.), always on UTF-8 character boundaries.
+string_slice = "allow"

@@ -303,7 +303,7 @@ impl AsyncTool for McpListTool {
             routing_hint: Some(
                 "mcp_list: Discover MCP server tools before calling them via mcp_call.".to_string(),
             ),
-            category: qaqh_types::policy::ToolCategory::Read,
+            category: qaqh_config::policy::ToolCategory::Read,
             risk: qaqh_tool_core::ToolRisk::ReadOnly,
             capabilities: {
                 let mut caps = qaqh_tool_core::tool_api::ToolCapabilities::default();
@@ -406,7 +406,7 @@ impl AsyncTool for McpCallTool {
             routing_hint: Some(
                 "mcp_call: Invoke an MCP tool after discovering it with mcp_list.".to_string(),
             ),
-            category: qaqh_types::policy::ToolCategory::Exec,
+            category: qaqh_config::policy::ToolCategory::Exec,
             risk: qaqh_tool_core::ToolRisk::Administrative,
             capabilities: {
                 let mut caps = qaqh_tool_core::tool_api::ToolCapabilities::default();
@@ -605,7 +605,7 @@ mod tests {
             call_id: "call-gw".to_string(),
             session_id: "session-gw".to_string(),
             workspace_root: std::path::PathBuf::from("/tmp/qaqh-mcp-gw"),
-            permission_level: qaqh_types::policy::PermissionLevel::WorkspaceWrite,
+            permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
             sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
             sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::disabled(),
             exec_default_shell: None,

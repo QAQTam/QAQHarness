@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{FsRequest, FsResponse, RpcError};
+use qaqh_protocol::{FsRequest, FsResponse, RpcError};
 
 use super::super::error::{denied, not_found, not_wired};
 use super::super::state::ServerState;
@@ -67,7 +67,7 @@ mod smoke {
             )
             .await
             .expect_err("骨架期必须如实拒绝");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::Unavailable);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::Unavailable);
         assert!(
             !error.retryable,
             "能力缺失不可重试（重试只会得到同一个答案）"
@@ -93,6 +93,6 @@ mod smoke {
             )
             .await
             .expect_err("设备作用域不得写文件");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::PermissionDenied);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::PermissionDenied);
     }
 }

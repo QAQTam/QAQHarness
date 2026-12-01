@@ -1,7 +1,7 @@
 
 use std::path::{Path, PathBuf};
 
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     DAEMON_ENDPOINT_FILE, DaemonEndpoint, EndpointChannel, PROTOCOL_FINGERPRINT, PROTOCOL_REV,
     write_daemon_endpoint,
 };
@@ -41,7 +41,7 @@ pub(crate) fn retire(data_dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_v3::{EndpointReject, read_daemon_endpoint};
+    use qaqh_protocol::{EndpointReject, read_daemon_endpoint};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

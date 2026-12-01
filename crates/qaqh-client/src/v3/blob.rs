@@ -1,9 +1,9 @@
 
 use std::collections::HashMap;
 
-use qaqh_core_vocab::ContentHash;
-use qaqh_ringing_v3::{BlobChunkFrame, BlobTransferRole, StreamKind};
-use qaqh_v3_transport::{FrameIoError, MuxError, MuxTransport, read_frame};
+use qaqh_protocol::ContentHash;
+use qaqh_protocol::{BlobChunkFrame, BlobTransferRole, StreamKind};
+use qaqh_transport::{FrameIoError, MuxError, MuxTransport, read_frame};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncRead;
 use tokio::sync::{mpsc, watch};
@@ -176,8 +176,8 @@ async fn receive_pushed_blob<R: AsyncRead + Unpin>(stream: &mut R) -> Option<Ass
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use qaqh_ringing_v3::{DeliveryClass, FrameMeta};
-    use qaqh_v3_transport::write_frame;
+    use qaqh_protocol::{DeliveryClass, FrameMeta};
+    use qaqh_transport::write_frame;
 
     #[tokio::test]
     async fn tampered_blob_payload_is_rejected_fail_closed() {

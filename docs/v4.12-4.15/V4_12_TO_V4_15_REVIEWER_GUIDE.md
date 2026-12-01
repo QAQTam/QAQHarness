@@ -117,13 +117,13 @@ cargo check --locked -j2 --workspace --all-targets
 
 ### 3. 审阅 `v4.14`（第三刀：Crate 机构大合并与去黑话改名）
 - **必查项**：
-  1. 原样跑通蓝图 §六「`v4.14` 机器验收脚本」；
+  1. 原样跑通 [P8-5 终极脚本](specs/v4.14/P8-5-v4140-seal-and-reviewer-gate.spec.md) §2「权威终极机器验收脚本」——该文件 §2 为 `v4.14` 验收的**唯一权威脚本**，取代旧总蓝图 §六草案脚本；
   2. **深查 `mutil-ai` + `qaqh-gate` → `qaqh-llm` 合并纯度**：
      - 确认 `crates/mutil-ai`、`crates/qaqh-gate`、`crates/qaqh-types` 均已物理删除，根 `Cargo.toml` 不再有 `mutil-ai = { version = "0.8.0" ... }`；
      - **严查无二级翻译胶水**：`qaqh-llm` 内部必须收敛为单一 `Message` / `ToolOutputPayload` / `StreamEvent` 类型体系，不得把原 `mutil_ai::types` 藏在子模块里做 `From`/`Into` 来回倒腾；
      - 核对原 `mutil-ai` 的安全/归一化/超时/重试测试与 `qaqh-gate` 四端点（Responses/Messages/Chat/Gemini）测试全部随迁并跑绿，**测试用例总数不得大幅缩水**；
   3. **深查协议层纯净度**：`qaqh-protocol` 与 `qaqh-transport` 的 `cargo tree --locked -e normal,build` 恒零 `serde_json` / `iroh`，源码（含注释）零逃生属性与禁词；`.github/workflows/v3-ci.yml`（或 `ci.yml`）已同步更新 crate 名；
-  4. **深查跨仓 `../qaqh-gpui` 同步**：`../qaqh-gpui` 依赖路径已切到 `qaqh-protocol` / `qaqh-transport`，`Cargo.lock` 已刷新，`check-capabilities.py` 与 `cargo check --locked -p qaqh-gpui-wire` 全绿；
+  4. **深查跨仓 `../qaqh-gpui` 同步（口径：全 `--workspace`，不是只查 `wire`/`session`）**：`../qaqh-gpui-wt-v4.14` 分支内依赖路径回指 `../qaqh-backend/crates/{qaqh-client,qaqh-protocol,qaqh-transport,qaqh-config}`（不残留 `qaqh-wt-v4.14` 临时路径）；签 `GO` 前对 `../qaqh-wt-v4.14` 快照跑 `CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-gpui/target cargo check --locked -j2 --manifest-path ../qaqh-gpui-wt-v4.14/Cargo.toml --workspace` 与 `QAQH_BACKEND_DIR=... python3 scripts/check-capabilities.py` 双绿；合入 `main` 后对 `../qaqh-gpui` 正式目录刷新 `Cargo.lock` 再复跑同款两条命令闭环；
   5. **面向 `27.0.0-alpha.1` 边界抽查**：确认 `qaqh-subagent` 未把即将退役的 `AgentPath` / `subagent_supervisor` 反向暴露为 `qaqh-engine` 公共契约，且 `SandboxMode` 收敛在单处边界；
   6. **收官核验**：活跃 crate `<= 18`、`Cargo.toml` == `4.14.0`、蓝图 §九 `P8-0..P8-5` 全部回写。
 

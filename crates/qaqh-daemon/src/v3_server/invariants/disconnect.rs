@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use qaqh_core_vocab::InputId;
-use qaqh_ringing_v3::{
+use qaqh_protocol::InputId;
+use qaqh_protocol::{
     CommandRequest, ControlRequest, ControlResponse, SessionRequest, encode_frame,
 };
 

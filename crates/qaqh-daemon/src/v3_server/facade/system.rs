@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{RpcError, SystemRequest, SystemResponse};
+use qaqh_protocol::{RpcError, SystemRequest, SystemResponse};
 
 use super::super::state::ServerState;
 use super::CallContext;
@@ -40,7 +40,7 @@ impl SkeletonSystem {
             }
             SystemRequest::Version => Ok(SystemResponse::Version {
                 build_id: self.state.config.build_id.clone(),
-                protocol_rev: qaqh_ringing_v3::PROTOCOL_REV,
+                protocol_rev: qaqh_protocol::PROTOCOL_REV,
             }),
             SystemRequest::Stop { graceful } => {
 
@@ -57,7 +57,7 @@ impl SkeletonSystem {
                     .state
                     .sessions()
                     .iter()
-                    .any(|session| session.activity() != qaqh_core_vocab::ActivityState::Idle);
+                    .any(|session| session.activity() != qaqh_protocol::ActivityState::Idle);
                 if busy {
                     return Ok(SystemResponse::StopAck {
                         accepted: false,
@@ -79,7 +79,7 @@ mod smoke {
     use super::super::{SkeletonBackend, SystemFacade};
     use super::*;
     use crate::v3_server::facade::test_support;
-    use qaqh_ringing_v3::SystemResponse;
+    use qaqh_protocol::SystemResponse;
 
     #[tokio::test]
     async fn health_reports_real_uptime_and_version_reports_build_id() {
@@ -115,7 +115,7 @@ mod smoke {
             .handle_system(&device, SystemRequest::Stop { graceful: true })
             .await
             .expect_err("已配对设备无权停机");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::PermissionDenied);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::PermissionDenied);
         assert!(!rig.state.shutdown_requested());
     }
 }

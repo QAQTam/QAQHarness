@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use qaqh_core_vocab::{BlockId, ExecSessionId, SessionId, ToolCallId};
-use qaqh_ringing_v3::{DeliveryClass, FrameMeta, SessionEvent, SessionEventFrame};
+use qaqh_protocol::{BlockId, ExecSessionId, SessionId, ToolCallId};
+use qaqh_protocol::{DeliveryClass, FrameMeta, SessionEvent, SessionEventFrame};
 use tokio::sync::{mpsc, watch};
 
 use super::lock;

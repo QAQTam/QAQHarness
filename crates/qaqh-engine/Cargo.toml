@@ -1,0 +1,51 @@
+[package]
+name = "qaqh-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GUI-independent QAQ-Harness kernel: agent registry, services, session loop, provider/tool jobs"
+build = "build.rs"
+
+[dependencies]
+qaqh-auth = { path = "../qaqh-auth" }
+qaqh-config = { path = "../qaqh-config" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-llm = { path = "../qaqh-llm" }
+qaqh-gitx = { path = "../qaqh-gitx" }
+qaqh-mcp = { path = "../qaqh-mcp" }
+qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-session = { path = "../qaqh-session" }
+qaqh-skills = { path = "../qaqh-skills" }
+qaqh-subagent = { path = "../qaqh-subagent" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-tools = { path = "../qaqh-tools" }
+chrono = { workspace = true }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+log = "0.4"
+schemars = { version = "1.2", features = ["derive"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+ulid = { workspace = true }
+
+[features]
+schema = ["dep:schemars"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_WinRT", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "UI_Notifications", "Data_Xml_Dom", "Foundation_Collections"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+os_pipe = "1"
+qaqh-subagent = { path = "../qaqh-subagent" }
+rmcp = { workspace = true, features = ["transport-io", "server"] }
+tempfile = "3"
+tiny_http = "0.12"
+qaqh-tools = { path = "../qaqh-tools", features = ["test-harness"] }
+
+[lints]
+workspace = true

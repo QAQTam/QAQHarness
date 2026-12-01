@@ -1,6 +1,6 @@
 
-use qaqh_core_vocab::{AssistantBlockKind, BlockId, ContentRef, InteractionId, ToolCallId, TurnId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{AssistantBlockKind, BlockId, ContentRef, InteractionId, ToolCallId, TurnId};
+use qaqh_protocol::{
     BlockView, InteractionResolution, SessionEvent, ToolCallStatus, ToolCallView,
 };
 
@@ -89,14 +89,14 @@ impl SessionOwner {
 
     pub async fn interaction_requested(
         &self,
-        interaction: qaqh_ringing_v3::InteractionView,
+        interaction: qaqh_protocol::InteractionView,
     ) -> Result<(), DbError> {
         let interaction_id = interaction.interaction_id.as_str().to_string();
         let payload_json = serde_json::to_string(&interaction)
             .map_err(|error| DbError::Corrupt(format!("interaction {interaction_id}: {error}")))?;
         let kind = match interaction.kind {
-            qaqh_ringing_v3::InteractionKind::Permission => "permission",
-            qaqh_ringing_v3::InteractionKind::Ask => "ask",
+            qaqh_protocol::InteractionKind::Permission => "permission",
+            qaqh_protocol::InteractionKind::Ask => "ask",
         };
         let row = db_store::interactions::NewInteraction {
             interaction_id: interaction_id.clone(),
@@ -380,13 +380,13 @@ fn timeline_block(
     block: &BlockView,
 ) -> Result<db_store::timeline::NewBlock, DbError> {
     let kind = match (block.kind, block.turn_id.as_ref()) {
-        (_, None) if matches!(block.kind, qaqh_ringing_v3::BlockKind::System) => "compaction",
-        (qaqh_ringing_v3::BlockKind::User, _) => "user",
-        (qaqh_ringing_v3::BlockKind::Answer, _) => "answer",
-        (qaqh_ringing_v3::BlockKind::Reasoning, _) => "reasoning",
-        (qaqh_ringing_v3::BlockKind::ToolCall, _) => "tool_call",
-        (qaqh_ringing_v3::BlockKind::ToolResult, _) => "tool_result",
-        (qaqh_ringing_v3::BlockKind::System, _) => "system",
+        (_, None) if matches!(block.kind, qaqh_protocol::BlockKind::System) => "compaction",
+        (qaqh_protocol::BlockKind::User, _) => "user",
+        (qaqh_protocol::BlockKind::Answer, _) => "answer",
+        (qaqh_protocol::BlockKind::Reasoning, _) => "reasoning",
+        (qaqh_protocol::BlockKind::ToolCall, _) => "tool_call",
+        (qaqh_protocol::BlockKind::ToolResult, _) => "tool_result",
+        (qaqh_protocol::BlockKind::System, _) => "system",
     };
     let payload_json = serde_json::to_string(block)
         .map_err(|error| DbError::Corrupt(format!("block {}: {error}", block.block_id)))?;

@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::{RpcError, ShellRequest, ShellResponse, ShellView};
+use qaqh_protocol::SessionId;
+use qaqh_protocol::{RpcError, ShellRequest, ShellResponse, ShellView};
 
 use super::RealBackend;
 use super::bad_request as v3_bad_request;
@@ -31,7 +31,7 @@ pub(crate) async fn handle(
             }
             let cwd = resolve_shell_cwd(backend, session_id.as_ref(), cwd).await?;
             let owner = context.identity.device_id.clone();
-            let params = qaqh_runtime::ShellOpenParams {
+            let params = qaqh_engine::ShellOpenParams {
                 cols: Some(cols),
                 rows: Some(rows),
                 cwd,
@@ -180,14 +180,14 @@ async fn resolve_shell_cwd(
     {
         return Err(denied("shell cwd must be a workspace-relative path"));
     }
-    let candidate = qaqh_workspace::permission::resolve_target_path_in(path.to_path_buf(), &root);
-    if !qaqh_workspace::permission::path_within_dir(&candidate, &root) {
+    let candidate = qaqh_tools::workspace::permission::resolve_target_path_in(path.to_path_buf(), &root);
+    if !qaqh_tools::workspace::permission::path_within_dir(&candidate, &root) {
         return Err(denied("shell cwd escapes the session workspace"));
     }
     Ok(Some(candidate.to_string_lossy().into_owned()))
 }
 
-fn view(shell: qaqh_runtime::ShellView) -> ShellView {
+fn view(shell: qaqh_engine::ShellView) -> ShellView {
     ShellView {
         shell_id: shell.id,
         pid: shell.pid,

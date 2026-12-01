@@ -1,0 +1,28 @@
+[package]
+name = "qaqh-auth"
+description = "账号认证域：OAuth 原生应用机械层（回环回调/PKCE/原子落盘）+ Sign in with ChatGPT + DeepSeek 官网授权"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qaqh-config = { path = "../qaqh-config" }
+aws-lc-rs = "1"
+sha2 = { workspace = true }
+subtle = "2"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+mio = "1"
+base64 = { workspace = true }
+tempfile = { workspace = true }
+log = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use qaqh_client::v3::SessionEventsStream;
-use qaqh_core_vocab::InputId;
-use qaqh_ringing_v3::{
+use qaqh_protocol::InputId;
+use qaqh_protocol::{
     CommandRequest, ControlRequest, ControlResponse, PairingRequest, PairingResponse,
     SessionEvent, SessionRequest, ShellRequest, SystemRequest,
 };
@@ -148,7 +148,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     );
 }
 
-fn send_prompt(session_id: &qaqh_core_vocab::SessionId, input: &str) -> ControlRequest {
+fn send_prompt(session_id: &qaqh_protocol::SessionId, input: &str) -> ControlRequest {
     ControlRequest::Command(CommandRequest::SendPrompt {
         session_id: session_id.clone(),
         input_id: InputId::new(input).expect("input id"),

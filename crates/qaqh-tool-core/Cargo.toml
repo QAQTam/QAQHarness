@@ -3,12 +3,13 @@ name = "qaqh-tool-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "QAQ-Harness Tool SDK core: typed tool contract, descriptor, projection, schema (P2 crate split from qaqh-workspace)"
+description = "QAQ-Harness Tool SDK core: typed tool contract, descriptor, projection, schema (P2 crate split from the workspace facade crate)"
 
 [dependencies]
-qaqh-types = { path = "../qaqh-types" }
-# v4.9 v2 契约的零 JSON 词汇底座（ContentRef/ContentHash 与 V3 同源复用）。
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
+qaqh-config = { path = "../qaqh-config", default-features = false }
+# v4.9 v2 契约的零 JSON 词汇底座（ContentRef/ContentHash 与 V3 同源复用，
+# v4.14 P8-3 起该词汇表与线缆契约同处 qaqh-protocol）。
+qaqh-protocol = { path = "../qaqh-protocol" }
 # ToolCategory/PermissionLevel/PermissionDecision 的单一事实源（workspace 经
 # pub use 同源引用）。
 schemars = "1"
@@ -16,7 +17,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # ToolError 的诊断 source（base spec §7.1/§7.2，不序列化）。
 anyhow = "1"
-log = "0.4"
 # 冻结面指纹（frozen_surface_hash / policy_hash）。
 sha2 = { workspace = true }
 hex = { workspace = true }
@@ -27,7 +27,6 @@ hex = { workspace = true }
 tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
-qaqh-permission = { path = "../qaqh-permission" }
 tempfile = "3"
 # v2 投影面唯一编码器（0 serde_json::Value 直通 V3 边界）。
 postcard = { version = "1", default-features = false, features = ["use-std"] }

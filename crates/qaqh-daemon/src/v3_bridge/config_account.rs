@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use qaqh_core_vocab::JsonText;
-use qaqh_ringing_v3::{
+use qaqh_protocol::JsonText;
+use qaqh_protocol::{
     AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse, ConfigSection,
     DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
 };
-use qaqh_runtime::QaqhService;
+use qaqh_engine::QaqhService;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -102,10 +102,10 @@ pub(crate) async fn handle_config(
                     .ok_or_else(|| internal("provider preset missing baseUrl"))?
                     .to_string();
                 let wire = match entry["wire"].as_str() {
-                    Some("chat") => qaqh_core_vocab::Wire::Chat,
-                    Some("responses") => qaqh_core_vocab::Wire::Responses,
-                    Some("messages") => qaqh_core_vocab::Wire::Messages,
-                    Some("gemini") => qaqh_core_vocab::Wire::Gemini,
+                    Some("chat") => qaqh_protocol::Wire::Chat,
+                    Some("responses") => qaqh_protocol::Wire::Responses,
+                    Some("messages") => qaqh_protocol::Wire::Messages,
+                    Some("gemini") => qaqh_protocol::Wire::Gemini,
                     other => {
                         return Err(internal(format!(
                             "unknown provider preset wire: {other:?}"
@@ -113,16 +113,16 @@ pub(crate) async fn handle_config(
                     }
                 };
                 let credential = match entry["credential"].as_str() {
-                    Some("api_key") => qaqh_core_vocab::CredentialSource::ApiKey,
-                    Some("chatgpt_plan") => qaqh_core_vocab::CredentialSource::ChatgptPlan,
-                    Some("deepseek_account") => qaqh_core_vocab::CredentialSource::DeepseekAccount,
+                    Some("api_key") => qaqh_protocol::CredentialSource::ApiKey,
+                    Some("chatgpt_plan") => qaqh_protocol::CredentialSource::ChatgptPlan,
+                    Some("deepseek_account") => qaqh_protocol::CredentialSource::DeepseekAccount,
                     other => {
                         return Err(internal(format!(
                             "unknown provider preset credential: {other:?}"
                         )));
                     }
                 };
-                views.push(qaqh_ringing_v3::ProviderPresetView {
+                views.push(qaqh_protocol::ProviderPresetView {
                     id,
                     name,
                     base_url,
@@ -215,7 +215,7 @@ pub(crate) async fn handle_config(
                     .service
                     .dispatch_session_command(
                         session.id.as_str(),
-                        qaqh_runtime::actors::InternalSessionCommand::ReloadConfig,
+                        qaqh_engine::actors::InternalSessionCommand::ReloadConfig,
                     )
                     .await
                     .map_err(|error| internal(error.to_string()))?;
@@ -338,7 +338,7 @@ fn apply_ui(config: &mut qaqh_config::Config, value: &Value) -> Result<(), Strin
 }
 
 async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcError> {
-    let patch: qaqh_profile::ConfigPatch = serde_json::from_value(patch)
+    let patch: qaqh_config::profile::ConfigPatch = serde_json::from_value(patch)
         .map_err(|error| bad_request(format!("invalid config.save payload: {error}")))?;
     backend
         .service
@@ -459,7 +459,7 @@ async fn account_op<T, F>(
 ) -> Result<T, RpcError>
 where
     T: Send + 'static,
-    F: FnOnce(&QaqhService) -> qaqh_runtime::QaqhResult<T> + Send + 'static,
+    F: FnOnce(&QaqhService) -> qaqh_engine::QaqhResult<T> + Send + 'static,
 {
 
     let service = backend.service.clone();
@@ -490,11 +490,7 @@ pub(crate) async fn handle_pairing(
                     )));
                 }
                 (
-                    pairings.issue(
-                        qaqh_ringing_runtime::Scope::Interact,
-                        "paired device".into(),
-                        String::new(),
-                    ),
+                    pairings.issue(crate::ringing_state::Scope::Interact, "paired device".into()),
                     ttl_ms,
                 )
             };

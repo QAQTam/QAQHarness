@@ -1,5 +1,5 @@
 
-use sbx_win::{
+use qaqh_sandbox::win::{
     acceptance, acl, appcontainer, capability, console, desktop, env, events, feedback,
     policy::{self, IsolationKind},
     projfs, redirect, sid, sidstore,
@@ -31,7 +31,7 @@ enum ChangesMode {
 }
 
 pub fn main() {
-    sbx_win::console::enable_utf8_console();
+    qaqh_sandbox::win::console::enable_utf8_console();
     std::process::exit(real_main());
 }
 
@@ -116,7 +116,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "projfs": {
-                "available": sbx_win::projfs::available(),
+                "available": qaqh_sandbox::win::projfs::available(),
                 "note": "M2 pending-overlay 承载层;不可用时一次性启用 Client-ProjFS(需 admin)",
             }
         }))
@@ -193,7 +193,7 @@ fn cmd_normalize(arg: Option<&str>) -> i32 {
         eprintln!("normalize: path required");
         return 2;
     };
-    match sbx_win::nt::normalize(p) {
+    match qaqh_sandbox::win::nt::normalize(p) {
         Ok(n) => {
             println!("{n}");
             0
@@ -524,7 +524,7 @@ fn cmd_run(args: &[String]) -> i32 {
             eprintln!("run: redirect 目前仅支持 token 后端(appcontainer × 视图组合未实证)");
             return 2;
         }
-        if !sbx_win::projfs::available() {
+        if !qaqh_sandbox::win::projfs::available() {
             eprintln!(
                 "run: redirect 需要 ProjFS。一次性启用(需 admin):\
                  DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart"

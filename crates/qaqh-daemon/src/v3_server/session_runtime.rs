@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ActivityState, BlockId, ContentRef, ExecSessionId, InteractionId, SessionId, ToolCallId,
     ToolMode, TurnId, TurnTerminal, UsageInfo,
 };
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     BlockKind, BlockView, CompactionSummary, ErrorCode, ExecSessionSnapshot, InteractionView,
     RpcError, SessionEvent, SessionSnapshot, SessionSummary, ToolCallView, TranscriptPage,
     TurnSummary,
@@ -245,7 +245,7 @@ impl SessionRuntime {
             turn_id: skeleton_turn_id(ordinal),
             input_id: None,
             ordinal,
-            phase: terminal.is_none().then_some(qaqh_core_vocab::TurnPhase::Running),
+            phase: terminal.is_none().then_some(qaqh_protocol::TurnPhase::Running),
             terminal,
             usage: None,
             started_at_ms: now_ms(),

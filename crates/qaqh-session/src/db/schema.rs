@@ -43,7 +43,7 @@ CREATE TABLE turns (
     terminal       TEXT,
     error_code     TEXT,
     error_message  TEXT,
-    usage_blob     BLOB, -- postcard(Option<qaqh_core_vocab::UsageInfo>)
+    usage_blob     BLOB, -- postcard(Option<qaqh_protocol::UsageInfo>)
     started_at_ms  INTEGER NOT NULL,
     finished_at_ms INTEGER
 );

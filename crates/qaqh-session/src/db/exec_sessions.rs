@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::DbError;
 use super::util::now_ms;
-use qaqh_core_vocab::ExecSessionState;
+use qaqh_protocol::ExecSessionState;
 
 #[derive(Debug, Clone)]
 pub struct ExecSessionRow {
@@ -91,7 +91,7 @@ pub fn recover_after_restart(conn: &mut Connection) -> rusqlite::Result<RestartR
         )?,
         tool_calls: super::tool_calls::recover_unfinished_tool_calls_tx(
             &tx,
-            &qaqh_ringing_v3::ToolFailureView {
+            &qaqh_protocol::ToolFailureView {
                 stage: "process".to_string(),
                 code: "daemon_restart".to_string(),
                 retryable: false,

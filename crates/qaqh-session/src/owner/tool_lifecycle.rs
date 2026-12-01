@@ -89,7 +89,7 @@ impl ToolLifecycle {
                             Ok(view) => {
                                 match super::turns::pump_session_id(&pump) {
                                     Ok(session_id) => {
-                                        pump.emit(qaqh_ringing_v3::SessionEvent::ToolCallUpdated {
+                                        pump.emit(qaqh_protocol::SessionEvent::ToolCallUpdated {
                                             session_id,
                                             call: view,
                                         });
@@ -234,7 +234,7 @@ impl ToolLifecycle {
 async fn build_running_view(
     pump: &super::pump::OwnerPump,
     call_id: &str,
-) -> Result<qaqh_ringing_v3::ToolCallView, db_store::DbError> {
+) -> Result<qaqh_protocol::ToolCallView, db_store::DbError> {
     let db = Arc::clone(&pump.db);
     let call_id = call_id.to_string();
     let call_id_for_err = call_id.clone();

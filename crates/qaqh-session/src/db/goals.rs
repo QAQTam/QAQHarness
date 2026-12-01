@@ -1,8 +1,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use qaqh_core_vocab::{GoalStatus, SessionId};
-use qaqh_ringing_v3::GoalView;
+use qaqh_protocol::{GoalStatus, SessionId};
+use qaqh_protocol::GoalView;
 
 use super::DbError;
 use super::util::now_ms;

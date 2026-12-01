@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_core_vocab::GoalStatus;
+use qaqh_protocol::GoalStatus;
 use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

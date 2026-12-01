@@ -1,7 +1,7 @@
 
 use futures_util::Stream;
-use qaqh_ringing_v3::{DeliveryClass, SessionEvent, SessionEventFrame, StreamAttach};
-use qaqh_v3_transport::{FrameIoError, read_frame};
+use qaqh_protocol::{DeliveryClass, SessionEvent, SessionEventFrame, StreamAttach};
+use qaqh_transport::{FrameIoError, read_frame};
 use tokio::io::AsyncRead;
 
 use super::ClientError;
@@ -121,9 +121,9 @@ where
 mod tests {
     use super::*;
     use futures_util::StreamExt;
-    use qaqh_core_vocab::SessionId;
-    use qaqh_ringing_v3::{FrameMeta, StreamKind};
-    use qaqh_v3_transport::write_frame;
+    use qaqh_protocol::SessionId;
+    use qaqh_protocol::{FrameMeta, StreamKind};
+    use qaqh_transport::write_frame;
 
     #[tokio::test]
     async fn frame_stream_terminates_cleanly_after_server_eof() {

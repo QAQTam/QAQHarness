@@ -4,13 +4,13 @@ mod mappings;
 mod team;
 mod views;
 
-use qaqh_agent_runtime::session_input::{InputImage, SessionTurnInput};
-use qaqh_core_vocab::ContentRef;
-use qaqh_ringing_v3::{
+use qaqh_engine::session_input::{InputImage, SessionTurnInput};
+use qaqh_protocol::ContentRef;
+use qaqh_protocol::{
     self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
     SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
-use qaqh_runtime::actors::InternalSessionCommand;
+use qaqh_engine::actors::InternalSessionCommand;
 
 use super::{RealBackend, bad_request, internal};
 use crate::v3_server::facade::CallContext;
@@ -281,7 +281,7 @@ pub(crate) async fn handle_command(
                     images: image_blocks,
                     attachments: stored,
                     message_id: Some(input_id.as_str().to_string()),
-                    input_purpose: qaqh_ringing_v3::InputPurpose::TriggerTurn,
+                    input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
                     ..SessionTurnInput::default()
                 }),
             )
@@ -311,7 +311,7 @@ pub(crate) async fn handle_command(
                 backend,
                 context,
                 &exec_session_id,
-                qaqh_core_vocab::ExecStopReason::UserStop,
+                qaqh_protocol::ExecStopReason::UserStop,
             )
             .await
         }
@@ -320,7 +320,7 @@ pub(crate) async fn handle_command(
                 backend,
                 context,
                 &exec_session_id,
-                qaqh_core_vocab::ExecStopReason::UserStop,
+                qaqh_protocol::ExecStopReason::UserStop,
             )
             .await
         }

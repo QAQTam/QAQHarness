@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{ClientCredential, ClientHello, ClientKind};
+use qaqh_protocol::{ClientCredential, ClientHello, ClientKind};
 use tokio::sync::{mpsc, watch};
 
 use super::super::identity::{ConnectionIdentity, Scope};
@@ -19,7 +19,7 @@ pub(crate) fn rig() -> Rig {
     let state = ServerState::new(ServerConfig::default(), "qaqh-test");
     let backend = SkeletonBackend::new(Arc::clone(&state));
 
-    let digest = qaqh_ringing_runtime::device_registry::token_digest("phone");
+    let digest = crate::ringing_state::device_registry::token_digest("phone");
     state
         .identity
         .register_device_digest(&digest, "test-phone", "手机", Scope::Device, 0);

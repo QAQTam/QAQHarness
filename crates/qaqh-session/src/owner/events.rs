@@ -1,7 +1,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
+use qaqh_protocol::{SessionEvent, SessionEventFrame};
 
 use crate::replay_ring::{AttachResult, ReplayRing, ReplaySlice};
 

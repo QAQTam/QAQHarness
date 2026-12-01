@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_core_vocab::GoalStatus;
+use qaqh_protocol::GoalStatus;
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::artifact::{SubagentOpKind, TaskBoardOpKind};
@@ -760,7 +760,7 @@ mod tests {
 
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use qaqh_core_vocab::GoalStatus;
+    use qaqh_protocol::GoalStatus;
     use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
 
     use crate::goal::GoalView;
@@ -1100,7 +1100,7 @@ mod tests {
             call_id: "c-v2".to_string(),
             session_id: "parent-seed".to_string(),
             workspace_root: std::path::PathBuf::from("/tmp/qaqh-v2-test"),
-            permission_level: qaqh_workspace::permission::PermissionLevel::SkipPermissions,
+            permission_level: qaqh_tools::workspace::permission::PermissionLevel::SkipPermissions,
             sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
             sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::workspace_write(
                 std::path::PathBuf::from("/tmp/qaqh-v2-test"),

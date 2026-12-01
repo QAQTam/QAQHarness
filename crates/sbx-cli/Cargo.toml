@@ -9,7 +9,7 @@ name = "sbx"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-sbx-win = { path = "../sbx-win" }
+qaqh-sandbox = { path = "../qaqh-sandbox", default-features = false, features = ["win-helper"] }
 serde_json = "1"
 windows = { version = "0.62" }
 

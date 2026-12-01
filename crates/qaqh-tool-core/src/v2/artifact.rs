@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
-use qaqh_core_vocab::ContentHash;
+use qaqh_protocol::ContentHash;
 
 use crate::tool_api::OutputBudget;
 use super::failure::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
@@ -144,7 +144,7 @@ pub enum WorktreeOpKind {
     Removed,
 }
 
-pub use qaqh_core_vocab::{TodoItemView, TodoStatus};
+pub use qaqh_protocol::{TodoItemView, TodoStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerCatalog {
