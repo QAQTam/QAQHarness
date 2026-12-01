@@ -350,7 +350,7 @@ fn direct_exec_inner(
                     timed_out = true;
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(std::time::Duration::from_millis(50)); // ALLOW-POLL: std::process::Child 无带超时 wait，try_wait 是跨平台唯一无 unsafe 的退出巡检面
             }
         }
     }
