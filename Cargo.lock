@@ -3197,7 +3197,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-acp"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -3212,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-auth"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3232,7 +3232,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-client"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -3248,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-daemon"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3311,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-engine"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "chrono",
  "futures",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gitx"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "log",
  "qaqh-protocol",
@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-llm"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3387,7 +3387,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-mcp"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "axum",
  "libc",
@@ -3406,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "bytes",
  "hex",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-sandbox"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "hex",
  "landlock",
@@ -3435,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-session"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "hex",
  "log",
@@ -3455,7 +3455,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-skills"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "include_dir",
  "serde",
@@ -3465,7 +3465,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-subagent"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "log",
  "qaqh-config",
@@ -3480,7 +3480,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-core"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -3497,7 +3497,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tools"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3535,7 +3535,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "4.14.0"
+version = "4.15.0"
 dependencies = [
  "log",
  "qaqh-protocol",
