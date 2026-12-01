@@ -1,7 +1,7 @@
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{MarketplaceRequest, MarketplaceResponse, RpcError};
+use qaqh_protocol::{MarketplaceRequest, MarketplaceResponse, RpcError};
 
 use super::super::error::not_wired;
 use super::super::state::ServerState;
@@ -58,7 +58,7 @@ mod smoke {
             )
             .await
             .expect_err("骨架期必须如实拒绝");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::Unavailable);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::Unavailable);
     }
 
     #[tokio::test]
@@ -77,6 +77,6 @@ mod smoke {
             )
             .await
             .expect_err("已配对设备不得装插件");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::PermissionDenied);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::PermissionDenied);
     }
 }

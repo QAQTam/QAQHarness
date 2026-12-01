@@ -2,9 +2,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use qaqh_core_vocab::SessionId;
-use qaqh_core_vocab::{ExecSessionId, ToolCallId};
-use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
+use qaqh_protocol::SessionId;
+use qaqh_protocol::{ExecSessionId, ToolCallId};
+use qaqh_protocol::{SessionEvent, SessionEventFrame};
 use tokio::sync::mpsc;
 
 use crate::db as db_store;

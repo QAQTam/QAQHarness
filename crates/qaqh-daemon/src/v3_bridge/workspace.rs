@@ -1,9 +1,9 @@
 
 use std::path::{Path, PathBuf};
 
-use qaqh_core_vocab::{SessionId, WorkspaceId};
-use qaqh_ringing_v3::{RpcError, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse};
-use qaqh_runtime::QaqhService;
+use qaqh_protocol::{SessionId, WorkspaceId};
+use qaqh_protocol::{RpcError, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse};
+use qaqh_engine::QaqhService;
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
@@ -136,7 +136,7 @@ pub(super) fn effective_session_workspace(
         .filter(|cwd| !cwd.is_empty() && cwd != ".");
 
     let Some(cwd) = cwd else {
-        let path = qaqh_types::platform::default_session_workspace_dir(session_id);
+        let path = qaqh_config::platform::default_session_workspace_dir(session_id);
         std::fs::create_dir_all(&path)
             .map_err(|error| format!("create session workspace {}: {error}", path.display()))?;
         return Ok(path);
@@ -144,7 +144,7 @@ pub(super) fn effective_session_workspace(
 
     let path = PathBuf::from(cwd);
     if !path.is_dir() {
-        if !qaqh_types::platform::is_managed_session_workspace(&path) {
+        if !qaqh_config::platform::is_managed_session_workspace(&path) {
             return Err(format!(
                 "session workspace does not exist: {}",
                 path.display()
@@ -168,8 +168,8 @@ pub(super) fn effective_session_workspace(
 }
 
 pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
-    let path = qaqh_types::platform::strip_verbatim(path);
-    let root = qaqh_types::platform::strip_verbatim(root);
+    let path = qaqh_config::platform::strip_verbatim(path);
+    let root = qaqh_config::platform::strip_verbatim(root);
     path.starts_with(root)
 }
 

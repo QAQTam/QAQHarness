@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use qaqh_core_vocab::{ExecSessionId, InteractionId, ModelSelection, SessionId, ToolMode};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ExecSessionId, InteractionId, ModelSelection, SessionId, ToolMode};
+use qaqh_protocol::{
     CommandInteractionResolution, CommandResponse, RpcError, SessionResponse, SessionSettingsPatch,
     SessionSummary,
 };
-use qaqh_runtime::actors::InternalSessionCommand;
-use qaqh_runtime::QaqhService;
+use qaqh_engine::actors::InternalSessionCommand;
+use qaqh_engine::QaqhService;
 
 use super::super::{RealBackend, bad_request, internal};
 use super::mappings::{model_selection_stored, runtime_mode, summary_entry};
@@ -177,7 +177,7 @@ pub(super) async fn patch_settings(
         .patch_session_settings(runtime.id.as_str(), patch, expected_revision)
         .await
         .map_err(|error| internal(error.to_string()))?;
-    runtime.emit(qaqh_ringing_v3::SessionEvent::CatalogChanged {
+    runtime.emit(qaqh_protocol::SessionEvent::CatalogChanged {
         session_id: runtime.id.clone(),
     });
     Ok(())
@@ -221,7 +221,7 @@ pub(super) async fn respond_interaction(
                 call_id: call_id.ok_or_else(|| internal("permission interaction 缺 call_id"))?,
                 approved: false,
 
-                scope: qaqh_core_vocab::PermissionGrantScope::Once,
+                scope: qaqh_protocol::PermissionGrantScope::Once,
             }
         }
         ("ask", CommandInteractionResolution::Answer { answers }) => {
@@ -243,11 +243,11 @@ pub(super) async fn stop_exec(
     backend: &RealBackend,
     context: &CallContext,
     id: &ExecSessionId,
-    reason: qaqh_core_vocab::ExecStopReason,
+    reason: qaqh_protocol::ExecStopReason,
 ) -> Result<CommandResponse, RpcError> {
     let owner = backend
         .service
-        .exec_session_owner(&qaqh_types::ExecSessionId::new(id.as_str().to_string()))
+        .exec_session_owner(&qaqh_tool_core::ExecSessionId::new(id.as_str().to_string()))
         .map_err(|error| internal(error.to_string()))?
         .ok_or_else(|| crate::v3_server::error::not_found(format!("执行会话 `{id}` 不存在")))?;
     let session_id = SessionId::new(owner).map_err(|error| internal(error.to_string()))?;
@@ -256,7 +256,7 @@ pub(super) async fn stop_exec(
         .service
         .stop_exec_session(
             session_id.as_str(),
-            &qaqh_types::ExecSessionId::new(id.as_str()),
+            &qaqh_tool_core::ExecSessionId::new(id.as_str()),
             reason,
         )
         .map_err(|error| internal(error.to_string()))?;

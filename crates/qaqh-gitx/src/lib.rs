@@ -17,7 +17,7 @@ pub use error::{GitxError, Result};
 pub use registry::WorktreeRecord;
 pub use tools::GitxHost;
 
-pub use qaqh_core_vocab::{GitFileStatus, GitSnapshot};
+pub use qaqh_protocol::{GitFileStatus, GitSnapshot};
 pub use wire::{
     GITX_SCHEMA, GitStatusSnapshot, GitUnpushedCommit, GitxWorktreeCreateResult,
     GitxWorktreeListResult, GitxWorktreeRemoveResult, GitxWorktreeUnbindResult,

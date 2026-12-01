@@ -190,7 +190,7 @@ fn new_idle_report() -> SandboxPreflightReport {
 fn is_process_elevated() -> bool {
     #[cfg(windows)]
     {
-        return sbx_win::token::is_elevated();
+        return crate::win::token::is_elevated();
     }
     #[cfg(not(windows))]
     {
@@ -419,7 +419,7 @@ fn execute_preflight_run(run_id: &str) {
 
 #[cfg(windows)]
 fn execute_windows_preflight(run_id: &str) {
-    use sbx_win::{
+    use crate::win::{
         acl, desktop,
         events::NullSink,
         policy::{AceMode, AceOp, AceTarget, NetworkPolicy, Precreate, SbxPolicy, build_ace_plan},
@@ -582,7 +582,7 @@ fn execute_windows_preflight(run_id: &str) {
         writable_files: vec![],
         deny_write_paths: vec![git_dir.clone()],
         network: NetworkPolicy::Deny,
-        isolation: sbx_win::policy::IsolationKind::Token,
+        isolation: crate::win::policy::IsolationKind::Token,
         readable_roots: vec![],
         capabilities: vec![],
         writable_registry_keys: vec![],

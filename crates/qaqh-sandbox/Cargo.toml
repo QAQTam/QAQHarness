@@ -5,24 +5,61 @@ edition.workspace = true
 license.workspace = true
 description = "Platform capability discovery and Linux process sandboxing"
 
+[features]
+default = ["host"]
+host = [
+    "dep:qaqh-config",
+    "dep:log",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:landlock",
+    "dep:libc",
+    "dep:seccompiler",
+]
+win-helper = []
+
 [dependencies]
-log = "0.4"
-qaqh-types = { path = "../qaqh-types" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+qaqh-config = { path = "../qaqh-config", default-features = false, optional = true }
+log = { version = "0.4", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.7"
-libc = "0.2"
-seccompiler = "0.5.0"
+landlock = { version = "0.4.7", optional = true }
+libc = { version = "0.2", optional = true }
+seccompiler = { version = "0.5.0", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-sbx-win = { path = "../sbx-win" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = { workspace = true }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Console",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Registry",
+    "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_ProjectedFileSystem",
+    "Win32_Security_Isolation",
+] }
+
+[[bin]]
+name = "qaqh-sandbox-exec"
+path = "src/bin/qaqh-sandbox-exec.rs"
+required-features = ["host"]
 
 [dev-dependencies]
 tempfile = "3"
 libc = "0.2"
-qaqh-pty = { path = "../qaqh-pty" }
 
 [lints]
 workspace = true

@@ -1,0 +1,73 @@
+[package]
+name = "qaqh-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness tool domain: permission engine + workspace facade + file/process tool groups + PTY session backend (P8-2 five-crate consolidation)"
+
+[dependencies]
+# 契约面（tool-core / types / protocol）与域内既有单源 crate。
+qaqh-auth = { path = "../qaqh-auth" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-skills = { path = "../qaqh-skills" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-config = { path = "../qaqh-config" }
+anyhow = "1"
+base64 = { workspace = true }
+chrono = { workspace = true }
+globset = "0.4.20"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+hex = { workspace = true }
+html2text = "0.17"
+ignore = "0.4.33"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+log = "0.4"
+path-clean = { workspace = true }
+portable-pty = "0.9"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+similar = { version = "3.1", features = ["text"] }
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["rt"] }
+ulid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# D1-2 层 2b（ADR-0051）：Job Object 硬护栏（复用 workspace 已冻结版本，
+# 零新外部 crate，不触碰 qaqh-sandbox/src/win）。
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[[bin]]
+# PTY × sandbox 集成测试要真实 helper 进程；helper 实现单一来源在
+# qaqh-sandbox 的 `qaqh-sandbox-exec`，此处仅为其在同一 target 目录导出一个
+# 独立 bin target，使 `CARGO_BIN_EXE_qaqh-tools-sandbox-exec` 在本包积分测试
+# 中可解析（`CARGO_BIN_EXE_*` 只对本包的 bin target 生效）。
+name = "qaqh-tools-sandbox-exec"
+path = "../qaqh-sandbox/src/bin/qaqh-sandbox-exec.rs"
+
+[lints]
+workspace = true
+
+[features]
+# 测试装置：暴露 v1 `ToolManager::register`（legacy ToolHandler）供跨 crate 测试使用；
+# 生产构建不启用。
+test-harness = []
+
+[dev-dependencies]
+git2 = { version = "0.21", features = ["vendored-libgit2"] }
+qaqh-config = { path = "../qaqh-config" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

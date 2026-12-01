@@ -6,9 +6,9 @@ mod shell_output;
 
 pub use blob::{AssembledBlob, BlobInbox};
 pub use endpoint::{EndpointError, resolve_daemon_endpoint};
-pub use qaqh_v3_transport::FrameIoError;
+pub use qaqh_transport::FrameIoError;
 
-pub use qaqh_v3_transport::YamuxTransport;
+pub use qaqh_transport::YamuxTransport;
 pub use session_events::{SessionEventsStream, SessionStreamStats};
 pub use shell_output::{ShellOutputStream, ShellStreamStats};
 
@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use qaqh_core_vocab::{ContentHash, SessionId};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ContentHash, SessionId};
+use qaqh_protocol::{
     BlobChunkFrame, BlobTransferRole, ClientCredential, ClientHello, ClientKind, ControlCall,
     ControlReply, ControlRequest, ControlResponse, DeliveryClass, EndpointReject, ErrorCode,
     FrameMeta, RpcError, ServerHello, StreamAttach, StreamKind, verify_handshake,
 };
-use qaqh_v3_transport::{
+use qaqh_transport::{
     MuxError, MuxTransport, connect_local_ipc, read_frame, write_frame,
 };
 use sha2::{Digest, Sha256};
@@ -50,7 +50,7 @@ pub enum ClientError {
     },
 
     #[error("握手被拒：{0:?}")]
-    HandshakeRejected(qaqh_ringing_v3::HandshakeRejectReason),
+    HandshakeRejected(qaqh_protocol::HandshakeRejectReason),
 
     #[error("服务端在 attach 前关闭了流（未认证/越权/会话不存在）")]
     StreamRejected,
@@ -397,7 +397,7 @@ impl V3Client<YamuxTransport> {
                             if !launched {
 
                                 let _ = std::fs::remove_file(data_root.join(
-                                    qaqh_ringing_v3::DAEMON_ENDPOINT_FILE,
+                                    qaqh_protocol::DAEMON_ENDPOINT_FILE,
                                 ));
                                 #[cfg(not(windows))]
                                 let _ = std::fs::remove_file(data_root.join("daemon.sock"));
@@ -471,8 +471,8 @@ fn endpoint_recovery(
     }
 }
 
-impl From<qaqh_ringing_v3::FrameError> for ClientError {
-    fn from(error: qaqh_ringing_v3::FrameError) -> Self {
+impl From<qaqh_protocol::FrameError> for ClientError {
+    fn from(error: qaqh_protocol::FrameError) -> Self {
         ClientError::Frame(FrameIoError::Frame(error))
     }
 }
@@ -493,11 +493,11 @@ impl<B: MuxTransport> Drop for V3Client<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_v3::{
+    use qaqh_protocol::{
         DAEMON_ENDPOINT_FILE, DaemonEndpoint, EndpointChannel, PROTOCOL_FINGERPRINT, PROTOCOL_REV,
         write_daemon_endpoint,
     };
-    use qaqh_v3_transport::bind_local_ipc;
+    use qaqh_transport::bind_local_ipc;
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {

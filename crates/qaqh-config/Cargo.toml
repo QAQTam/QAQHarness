@@ -3,31 +3,45 @@ name = "qaqh-config"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "QAQ-Harness configuration: provider registry, config load/save"
+description = "QAQ-Harness configuration: profile/provider registry, lifecycle hooks, persistent config load/save"
 
 [features]
-default = []
+default = ["runtime"]
+runtime = [
+    "dep:tokio",
+    "dep:reqwest",
+    "dep:regex",
+    "dep:base64",
+    "dep:windows",
+    "dep:log",
+]
 
 [dependencies]
 thiserror = "2"
-base64 = { workspace = true }
 tempfile = { workspace = true }
-qaqh-profile = { path = "../qaqh-profile" }
-qaqh-types = { path = "../qaqh-types" }
-qaqh-hooks = { path = "../qaqh-hooks" }
+dunce = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
-log = "0.4"
-tokio = { version = "1", features = ["sync"] }
+log = { version = "0.4", optional = true }
+chrono = { workspace = true }
+base64 = { workspace = true, optional = true }
+tokio = { version = "1", features = ["sync", "time", "process", "rt", "io-util", "macros"], optional = true }
+regex = { version = "1.13", optional = true }
+sha2 = "0.11"
+hex = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# platform::process_is_running 的 kill(pid, 0) 存活/权限探测（v4.14 P8-4 迁入）。
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
-[lints]
-workspace = true
+windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"], optional = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 serde_json = "1"
-# BUG-2026-09-13-15 回归测试：端到端断言非法 permission_level 经加载后
-# 解析为 MaxLockdown（而非 Unrestricted），需复用 workspace 侧 permission 词汇表。
-qaqh-workspace = { path = "../qaqh-workspace" }
+
+[lints]
+workspace = true

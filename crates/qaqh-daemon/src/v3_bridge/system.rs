@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use qaqh_ringing_v3::{RpcError, SystemRequest, SystemResponse};
+use qaqh_protocol::{RpcError, SystemRequest, SystemResponse};
 
 use super::RealBackend;
 use crate::v3_server::facade::CallContext;
@@ -23,7 +23,7 @@ pub(crate) async fn handle(
                 .filter(|session| {
                     !matches!(
                         session.state,
-                        qaqh_core_vocab::ActivityState::Idle
+                        qaqh_protocol::ActivityState::Idle
                     )
                 })
                 .count();
@@ -40,7 +40,7 @@ pub(crate) async fn handle(
         }
         SystemRequest::Version => Ok(SystemResponse::Version {
             build_id: backend.state.config.build_id.clone(),
-            protocol_rev: qaqh_ringing_v3::PROTOCOL_REV,
+            protocol_rev: qaqh_protocol::PROTOCOL_REV,
         }),
         SystemRequest::Stop { graceful } => {
             context.identity.require_owner("System::Stop")?;

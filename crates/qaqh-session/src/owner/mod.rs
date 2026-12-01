@@ -1,5 +1,5 @@
 
-use qaqh_ringing_v3::{SessionEvent, SessionEventFrame};
+use qaqh_protocol::{SessionEvent, SessionEventFrame};
 
 pub use crate::replay_ring::{AttachResult, ReplaySlice};
 

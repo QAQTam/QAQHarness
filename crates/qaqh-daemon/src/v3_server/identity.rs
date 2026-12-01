@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use qaqh_ringing_v3::{ClientCredential, ClientHello, HandshakeRejectReason, RpcError};
+use qaqh_protocol::{ClientCredential, ClientHello, HandshakeRejectReason, RpcError};
 use tokio::sync::watch;
 
 use super::error::denied;
@@ -192,7 +192,7 @@ impl IdentityTable {
                 )
             }
             ClientCredential::PairedDevice { token } => {
-                let digest = qaqh_ringing_runtime::device_registry::token_digest(token);
+                let digest = crate::ringing_state::device_registry::token_digest(token);
                 let key = format!("device-digest:{digest}");
                 let Some(record) = inner.devices.get(&key) else {
 
@@ -231,14 +231,14 @@ impl IdentityTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_ringing_v3::ClientKind;
+    use qaqh_protocol::ClientKind;
 
     fn hello(credential: ClientCredential) -> ClientHello {
         ClientHello::new("instance-1", ClientKind::Desktop, credential)
     }
 
     fn register_device(table: &IdentityTable, token: &str, label: &str, scope: Scope) -> String {
-        let digest = qaqh_ringing_runtime::device_registry::token_digest(token);
+        let digest = crate::ringing_state::device_registry::token_digest(token);
         table.register_device_digest(&digest, &format!("test-{digest}"), label, scope, 0)
     }
 
@@ -341,6 +341,6 @@ mod tests {
             .expect("认证");
         assert_eq!(device.scope, Scope::Device);
         let error = device.require_owner("System::Stop").expect_err("必须拒绝");
-        assert_eq!(error.code, qaqh_ringing_v3::ErrorCode::PermissionDenied);
+        assert_eq!(error.code, qaqh_protocol::ErrorCode::PermissionDenied);
     }
 }

@@ -1,13 +1,13 @@
-use qaqh_core_vocab::{ActivityState, ModelSelection, ToolMode, WorkspaceId};
-use qaqh_ringing_v3::{RpcError, SessionSummary};
+use qaqh_protocol::{ActivityState, ModelSelection, ToolMode, WorkspaceId};
+use qaqh_protocol::{RpcError, SessionSummary};
 
 use super::super::internal;
-use qaqh_core_vocab::SessionId;
+use qaqh_protocol::SessionId;
 
 use super::commands::SessionRowExtra;
 
 pub(super) fn summary_entry(
-    entry: qaqh_types::SessionListEntry,
+    entry: qaqh_session::SessionListEntry,
     extra: Option<&SessionRowExtra>,
 ) -> Result<SessionSummary, RpcError> {
     let meta = entry.meta;
@@ -41,9 +41,9 @@ pub(super) fn summary_entry(
             .transpose()
             .map_err(|error| internal(error.to_string()))?,
         activity: match entry.status {
-            qaqh_types::SessionRunStatus::Running => ActivityState::Running,
-            qaqh_types::SessionRunStatus::WaitingUser => ActivityState::WaitingUser,
-            qaqh_types::SessionRunStatus::Cancelling => ActivityState::Cancelling,
+            qaqh_session::SessionRunStatus::Running => ActivityState::Running,
+            qaqh_session::SessionRunStatus::WaitingUser => ActivityState::WaitingUser,
+            qaqh_session::SessionRunStatus::Cancelling => ActivityState::Cancelling,
             _ => ActivityState::Idle,
         },
         created_at_ms,
@@ -59,16 +59,16 @@ pub(super) fn runtime_mode(mode: ToolMode) -> String {
     }
 }
 
-fn model_selection(value: qaqh_types::ModelSelection) -> ModelSelection {
+fn model_selection(value: qaqh_config::provider::ModelSelection) -> ModelSelection {
     ModelSelection {
         provider_id: value.provider_id,
         model_id: value.model_id,
-        options: qaqh_core_vocab::ModelSelectionOptions {
+        options: qaqh_protocol::ModelSelectionOptions {
             max_output_tokens: value.options.max_output_tokens,
             reasoning_effort: value.options.reasoning_effort,
             native_web_search: value.options.native_web_search,
             provider_routing: value.options.provider_routing.map(|r| {
-                qaqh_core_vocab::OpenRouterProviderRouting {
+                qaqh_protocol::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,
@@ -80,16 +80,16 @@ fn model_selection(value: qaqh_types::ModelSelection) -> ModelSelection {
     }
 }
 
-pub(crate) fn model_selection_stored(value: ModelSelection) -> qaqh_types::ModelSelection {
-    qaqh_types::ModelSelection {
+pub(crate) fn model_selection_stored(value: ModelSelection) -> qaqh_config::provider::ModelSelection {
+    qaqh_config::provider::ModelSelection {
         provider_id: value.provider_id,
         model_id: value.model_id,
-        options: qaqh_types::ModelSelectionOptions {
+        options: qaqh_config::provider::ModelSelectionOptions {
             max_output_tokens: value.options.max_output_tokens,
             reasoning_effort: value.options.reasoning_effort,
             native_web_search: value.options.native_web_search,
             provider_routing: value.options.provider_routing.map(|r| {
-                qaqh_types::OpenRouterProviderRouting {
+                qaqh_config::provider::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,

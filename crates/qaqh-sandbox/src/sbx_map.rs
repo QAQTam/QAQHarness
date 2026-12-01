@@ -1,6 +1,6 @@
 
-use qaqh_types::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
-use sbx_win::policy::{IsolationKind, NetworkPolicy as SbxNetworkPolicy, SbxPolicy};
+use qaqh_config::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
+use crate::win::policy::{IsolationKind, NetworkPolicy as SbxNetworkPolicy, SbxPolicy};
 
 pub fn redirect_promoted() -> bool {
     !matches!(
@@ -51,7 +51,7 @@ pub fn resolve_windows_backend(spec: &SandboxSpec) -> Result<Option<SandboxBacke
             if redirect_promoted()
                 && let Some(ws) = &spec.workspace_root
                 && ws.is_dir()
-                && sbx_win::projfs::available()
+                && crate::win::projfs::available()
             {
                 return Ok(Some(SandboxBackend::WindowsRedirect));
             }
@@ -70,7 +70,7 @@ pub fn resolve_windows_backend(spec: &SandboxSpec) -> Result<Option<SandboxBacke
                     ws.display()
                 ));
             }
-            if !sbx_win::projfs::available() {
+            if !crate::win::projfs::available() {
                 return Err("WindowsRedirect requires ProjFS. Enable once (admin): \
                      DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart"
                     .into());
@@ -140,7 +140,7 @@ mod tests {
         let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         let spec = SandboxSpec::workspace_write(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let resolved = resolve_windows_backend(&spec).expect("promotion must not fail closed");
-        if sbx_win::projfs::available() {
+        if crate::win::projfs::available() {
             assert_eq!(resolved, Some(SandboxBackend::WindowsRedirect));
         } else {
             assert_eq!(resolved, Some(SandboxBackend::WindowsToken));

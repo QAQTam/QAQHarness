@@ -1,7 +1,11 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
+pub mod execution_contract;
 pub mod permission;
 pub mod tool_api;
+pub mod tool_def;
+pub mod tool_mode;
+pub mod tool_payload;
 
 pub mod v2;
 
@@ -170,3 +174,13 @@ pub fn bounded_exec_progress_channel() -> (
         rx,
     )
 }
+pub use execution_contract::{
+    ExecSessionId, SessionContentRef, SessionToolError, ToolCallOutcome, ToolCancellationReason,
+    ToolInterruptionReason,
+};
+pub use tool_def::{ToolDef, ToolFunction};
+pub use tool_mode::{
+    CUSTOM, KNOWN_MODES, MINIMAL, MINIMAL_B, MINIMAL_C, MINIMAL_PREFIX, MINIMAL_TOOLS,
+    MINIMAL_TOOLS_B, MINIMAL_TOOLS_C, STANDARD, is_known, is_minimal_family, preset_tools,
+};
+pub use tool_payload::{ToolImage, ToolOutputPayload, ToolPayloadError};

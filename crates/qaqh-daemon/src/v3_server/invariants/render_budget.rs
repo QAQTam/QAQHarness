@@ -2,8 +2,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_core_vocab::{ContentRef, InputId, InteractionId, TurnId, TurnTerminal, UsageInfo};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ContentRef, InputId, InteractionId, TurnId, TurnTerminal, UsageInfo};
+use qaqh_protocol::{
     CommandRequest, CompactionSummary, ControlRequest, ControlResponse, ErrorCode, SessionEvent,
     SessionRequest, SessionResponse,
 };
@@ -113,7 +113,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
         .expect("大输出回合必须受理");
 
     let mut spilled_preview = 0usize;
-    let mut blob_ref: Option<(qaqh_core_vocab::ContentHash, u64)> = None;
+    let mut blob_ref: Option<(qaqh_protocol::ContentHash, u64)> = None;
     while blob_ref.is_none() || spilled_preview == 0 {
         let frame = tokio::time::timeout_at(deadline, stream.next_frame())
             .await

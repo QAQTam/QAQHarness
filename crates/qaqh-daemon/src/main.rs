@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 mod server;
+mod marketplace;
+mod ringing_state;
 mod v3_bridge;
 
 mod v3_server;
@@ -8,7 +10,7 @@ mod zed_integration;
 
 use qaqh_client::discovery::data_dir;
 use qaqh_client::v3::{ClientError, V3Client};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     ControlRequest, ControlResponse, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
 };
 
@@ -17,7 +19,7 @@ use std::io::Write as _;
 fn init_file_logging() {
     struct SplitFileLogger {
         daemon: std::sync::Mutex<std::fs::File>,
-        gate: Option<std::sync::Mutex<std::fs::File>>,
+        llm: Option<std::sync::Mutex<std::fs::File>>,
     }
     impl log::Log for SplitFileLogger {
         fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -28,9 +30,9 @@ fn init_file_logging() {
                 return;
             }
             let routed = self
-                .gate
+                .llm
                 .as_ref()
-                .filter(|_| record.target().starts_with("qaqh_gate"))
+                .filter(|_| record.target().starts_with("qaqh_llm"))
                 .unwrap_or(&self.daemon);
             let Ok(mut file) = routed.lock() else {
                 return;
@@ -50,7 +52,7 @@ fn init_file_logging() {
         fn flush(&self) {}
     }
 
-    let data_dir = match qaqh_types::platform::ensure_data_root() {
+    let data_dir = match qaqh_config::platform::ensure_data_root() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("qaqh-daemon: failed to prepare data directory for logging: {error}");
@@ -77,10 +79,10 @@ fn init_file_logging() {
     let Some(daemon) = open("qaqh-daemon.log") else {
         return;
     };
-    let gate = open("qaqh-gate.log");
+    let llm = open("qaqh-llm.log");
     let _ = log::set_boxed_logger(Box::new(SplitFileLogger {
         daemon: std::sync::Mutex::new(daemon),
-        gate: gate.map(std::sync::Mutex::new),
+        llm: llm.map(std::sync::Mutex::new),
     }));
     log::set_max_level(log::LevelFilter::Info);
 }
@@ -115,9 +117,9 @@ fn main() {
         Some("run") | Some("--acp") | None => {
             init_file_logging();
 
-            qaqh_runtime::cache_system_path();
-            qaqh_runtime::detect_shell();
-            qaqh_runtime::detect_os_info();
+            qaqh_engine::cache_system_path();
+            qaqh_engine::detect_shell();
+            qaqh_engine::detect_os_info();
             let capabilities = qaqh_sandbox::configure_from_current_exe();
             log::info!("sandbox capabilities: {capabilities:?}");
             if args.iter().any(|arg| arg == "--acp") {
@@ -324,7 +326,7 @@ fn todo_list(seed: Option<String>) -> i32 {
                         }
                     }
                 };
-                let session_id = qaqh_core_vocab::SessionId::new(session_id.as_str())
+                let session_id = qaqh_protocol::SessionId::new(session_id.as_str())
                     .map_err(|error| error.to_string())?;
                 let todos = match client
                     .call(ControlRequest::Session(SessionRequest::GetTodos { session_id }))
@@ -347,17 +349,17 @@ fn todo_list(seed: Option<String>) -> i32 {
     }
 }
 
-fn print_todos(snapshot: &qaqh_ringing_v3::TodoListSnapshot) {
+fn print_todos(snapshot: &qaqh_protocol::TodoListSnapshot) {
     if snapshot.items.is_empty() {
         println!("(no todos)");
         return;
     }
     for item in &snapshot.items {
         let marker = match item.status {
-            qaqh_core_vocab::TodoStatus::InProgress => "~",
-            qaqh_core_vocab::TodoStatus::Completed => "x",
-            qaqh_core_vocab::TodoStatus::Cancelled => "-",
-            qaqh_core_vocab::TodoStatus::Pending => " ",
+            qaqh_protocol::TodoStatus::InProgress => "~",
+            qaqh_protocol::TodoStatus::Completed => "x",
+            qaqh_protocol::TodoStatus::Cancelled => "-",
+            qaqh_protocol::TodoStatus::Pending => " ",
         };
         println!("- [{marker}] {} {}", item.id, item.title);
         if let Some(evidence) = &item.evidence {
@@ -387,7 +389,7 @@ fn cli_instance_id() -> String {
 
 fn mcp_cli(args: &[String]) -> i32 {
     use qaqh_config::mcp_import::{ExternalServer, ExternalSource};
-    use qaqh_types::ConfigStore;
+    use qaqh_config::ConfigStore;
     use std::path::Path;
 
     let args = match args.first().map(String::as_str) {
@@ -577,9 +579,9 @@ fn mcp_cli(args: &[String]) -> i32 {
 }
 
 fn marketplace_cli(args: &[String]) -> i32 {
-    use qaqh_marketplace::installer::{self, HostTarget};
-    use qaqh_marketplace::manifest;
-    use qaqh_marketplace::registry;
+    use crate::marketplace::installer::{self, HostTarget};
+    use crate::marketplace::manifest;
+    use crate::marketplace::registry;
 
     fn home_dir() -> Option<std::path::PathBuf> {
         std::env::var_os("USERPROFILE")
@@ -760,7 +762,7 @@ fn marketplace_cli(args: &[String]) -> i32 {
 
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
-                use qaqh_types::ConfigStore;
+                use qaqh_config::ConfigStore;
                 let store = ConfigStore::default_location();
                 let mut config = match qaqh_config::Config::load() {
                     Ok(config) => config,
@@ -886,7 +888,7 @@ fn marketplace_cli(args: &[String]) -> i32 {
             }
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
-                use qaqh_types::ConfigStore;
+                use qaqh_config::ConfigStore;
                 let store = ConfigStore::default_location();
                 let mut config = match qaqh_config::Config::load() {
                     Ok(config) => config,

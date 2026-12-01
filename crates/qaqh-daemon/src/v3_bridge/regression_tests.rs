@@ -2,19 +2,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_client::v3::V3Client;
-use qaqh_core_vocab::{BlockId, GoalStatus, JsonText, SessionId, TurnId};
-use qaqh_ringing_runtime::{
-    DeviceRegistry, PendingCommandStore, RingingHub, pairing::PairingTable,
-};
-use qaqh_ringing_v3::{
+use qaqh_protocol::{BlockId, GoalStatus, JsonText, SessionId, TurnId};
+use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::PairingTable};
+use qaqh_session::RingingHub;
+use qaqh_protocol::{
     AccountRequest, AccountResponse, BlockKind, ConfigRequest, ConfigResponse, ConfigSection,
     ControlRequest, ControlResponse, ErrorCode, SessionEvent, SessionRequest, SessionResponse,
 };
-use qaqh_runtime::QaqhService;
+use qaqh_engine::QaqhService;
 use qaqh_session::db::sessions::{NewSession, create_session};
 use qaqh_session::db::timeline::{NewBlock, append_block};
 use qaqh_session::db::turns::{finish_turn, start_turn};
-use qaqh_v3_transport::bind_local_ipc;
+use qaqh_transport::bind_local_ipc;
 use tokio::sync::watch;
 
 use super::RealBackend;
@@ -57,18 +56,18 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
     let initial_id = "01JINITIALV3SESSION0000000";
     insert_session(&service, initial_id, "initial", &cwd);
 
-    let input_entry = qaqh_ringing_v3::BlockView {
-        block_id: qaqh_core_vocab::BlockId::new("blk-input-1").expect("block id"),
-        turn_id: Some(qaqh_core_vocab::TurnId::new("turn-1").expect("turn id")),
+    let input_entry = qaqh_protocol::BlockView {
+        block_id: qaqh_protocol::BlockId::new("blk-input-1").expect("block id"),
+        turn_id: Some(qaqh_protocol::TurnId::new("turn-1").expect("turn id")),
         ord: 1,
-        kind: qaqh_ringing_v3::BlockKind::User,
-        content: qaqh_core_vocab::ContentRef::Inline {
+        kind: qaqh_protocol::BlockKind::User,
+        content: qaqh_protocol::ContentRef::Inline {
             text: "hello".to_string(),
         },
         tool_call_id: None,
         created_at_ms: 0,
-        actor: Some(qaqh_ringing_v3::BlockActor::User),
-        purpose: Some(qaqh_ringing_v3::InputPurpose::TriggerTurn),
+        actor: Some(qaqh_protocol::BlockActor::User),
+        purpose: Some(qaqh_protocol::InputPurpose::TriggerTurn),
         model: None,
         usage: None,
         generated_ms: None,
@@ -335,11 +334,11 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
 
 #[tokio::test]
 async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timestamps() {
-    use qaqh_core_vocab::{
+    use qaqh_protocol::{
         AssistantBlockKind, ContentHash, ContentRef, CredentialSource, ExecSessionState, InputId,
         ToolCallId, UsageInfo, Wire,
     };
-    use qaqh_ringing_v3::{
+    use qaqh_protocol::{
         BlockActor, BlockKind, BlockView, ChoiceTone, CommandRequest, CodeDeltaView, ConfigRequest,
         ConfigResponse, ExecSessionStateView, ImageRefView, InputPurpose, InteractionDecisionKind,
         InteractionKind, InteractionView, InterAgentView, PermissionRequestView, ToolCallStatus,
@@ -491,14 +490,14 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         subagent_terminal: None,
     };
     let perm_interaction = InteractionView {
-        interaction_id: qaqh_core_vocab::InteractionId::new("int-gap-1").expect("interaction id"),
+        interaction_id: qaqh_protocol::InteractionId::new("int-gap-1").expect("interaction id"),
         turn_id: Some(TurnId::new("turn-gap-1").expect("turn id")),
         kind: InteractionKind::Permission,
         tool_call_id: Some(ToolCallId::new("call-gap-1").expect("call id")),
         title: "确认执行 write".into(),
         body: "Requires write approval".into(),
         options: vec![],
-        choices: vec![qaqh_ringing_v3::InteractionChoiceView {
+        choices: vec![qaqh_protocol::InteractionChoiceView {
             decision: InteractionDecisionKind::Approved,
             label: "Allow".into(),
             description: Some("Once".into()),
@@ -531,7 +530,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             finish_turn(
                 conn,
                 "turn-gap-1",
-                &qaqh_core_vocab::TurnTerminal::Completed,
+                &qaqh_protocol::TurnTerminal::Completed,
                 None,
             )?;
             append_block(
@@ -753,7 +752,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         .find(|b| b.block_id.as_str() == "blk-u1")
         .expect("blk-u1");
     assert_eq!(u1.actor, Some(BlockActor::Agent));
-    assert_eq!(u1.purpose, Some(qaqh_ringing_v3::InputPurpose::Steer));
+    assert_eq!(u1.purpose, Some(qaqh_protocol::InputPurpose::Steer));
     assert!(u1.inter_agent.is_some());
     assert_eq!(u1.attachments.len(), 1);
     assert_eq!(u1.images.len(), 1);
@@ -872,12 +871,12 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     owner
         .finish_turn(
             "turn-live-2",
-            qaqh_core_vocab::TurnTerminal::Completed,
+            qaqh_protocol::TurnTerminal::Completed,
             None,
         )
         .await
         .expect("finish live turn");
-    owner.publish(qaqh_ringing_v3::SessionEvent::HandoffSealed {
+    owner.publish(qaqh_protocol::SessionEvent::HandoffSealed {
         session_id: sid.clone(),
         sealed_session_id: sid.clone(),
         successor_session_id: SessionId::new("01JSUCCESSOR00000000000000").expect("successor id"),
@@ -966,8 +965,8 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                 assert_eq!(
                     removed_turn_ids,
                     vec![
-                        qaqh_core_vocab::TurnId::new("turn-gap-1").unwrap(),
-                        qaqh_core_vocab::TurnId::new("turn-live-2").unwrap(),
+                        qaqh_protocol::TurnId::new("turn-gap-1").unwrap(),
+                        qaqh_protocol::TurnId::new("turn-live-2").unwrap(),
                     ]
                 );
                 saw_truncated = true;
@@ -1048,10 +1047,10 @@ fn typed_owner_context(state: &ServerState) -> CallContext {
         std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
     let identity = state
         .identity
-        .authenticate(&qaqh_ringing_v3::ClientHello::new(
+        .authenticate(&qaqh_protocol::ClientHello::new(
             "typed-service-window",
-            qaqh_ringing_v3::ClientKind::Desktop,
-            qaqh_ringing_v3::ClientCredential::LocalOsUser { user: os_user },
+            qaqh_protocol::ClientKind::Desktop,
+            qaqh_protocol::ClientCredential::LocalOsUser { user: os_user },
         ))
         .expect("owner identity");
     let (blob_pushes, _blob_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1083,7 +1082,7 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     .expect("write skill");
 
     {
-        use qaqh_workspace::todo::{TodoHost, TodoItem, TodoStatus as StoredTodoStatus, TodoStore};
+        use qaqh_tools::workspace::todo::{TodoHost, TodoItem, TodoStatus as StoredTodoStatus, TodoStore};
         TodoHost::mutate_todo(
             &service,
             session_id,
@@ -1160,7 +1159,7 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
     assert_eq!(snapshot.items[0].title, "写测试");
     assert_eq!(
         snapshot.items[0].status,
-        qaqh_core_vocab::TodoStatus::InProgress
+        qaqh_protocol::TodoStatus::InProgress
     );
     assert_eq!(snapshot.current_id.as_deref(), Some("写测试"));
     assert_eq!(snapshot.counts.total, 2);
@@ -1459,7 +1458,7 @@ async fn setup_real_v3_harness(
 ) -> (
     tempfile::TempDir,
     QaqhService,
-    V3Client<qaqh_v3_transport::YamuxTransport>,
+    V3Client<qaqh_transport::YamuxTransport>,
     tokio::task::JoinHandle<Result<(), crate::v3_server::error::ServerError>>,
 ) {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1643,7 +1642,7 @@ async fn real_backend_post_attach_lag_emits_resync_without_second_stream_attach(
                 if matches!(
                     frame.event,
                     SessionEvent::ResyncRequired {
-                        reason: qaqh_ringing_v3::ResyncReason::CursorGap,
+                        reason: qaqh_protocol::ResyncReason::CursorGap,
                         ..
                     }
                 ) {

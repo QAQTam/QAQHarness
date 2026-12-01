@@ -2,9 +2,9 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use qaqh_ringing_runtime::pairing::PairingTable;
-use qaqh_runtime::QaqhService;
-use qaqh_v3_transport::bind_local_ipc;
+use crate::ringing_state::pairing::PairingTable;
+use qaqh_engine::QaqhService;
+use qaqh_transport::bind_local_ipc;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -19,22 +19,22 @@ pub(crate) fn daemon_channel() -> String {
 }
 
 pub async fn run() -> Result<(), String> {
-    let data_root = qaqh_types::platform::ensure_data_root().map_err(stringify)?;
+    let data_root = qaqh_config::platform::ensure_data_root().map_err(stringify)?;
     let _lock = acquire_single_instance()?;
     let epoch = random_hex();
 
-    let service = QaqhService::init(qaqh_types::platform::data_dir());
+    let service = QaqhService::init(qaqh_config::platform::data_dir());
 
-    let pending_commands = Arc::new(Mutex::new(qaqh_ringing_runtime::PendingCommandStore::new(
+    let pending_commands = Arc::new(Mutex::new(crate::ringing_state::PendingCommandStore::new(
         service.owners().db().clone(),
     )));
-    let hub = Arc::new(qaqh_ringing_runtime::RingingHub::with_database(
+    let hub = Arc::new(qaqh_session::RingingHub::with_database(
         epoch.clone(),
         Arc::clone(service.owners().db()),
     ));
     service.attach_ringing(hub.clone());
 
-    let devices = Arc::new(qaqh_ringing_runtime::DeviceRegistry::new(
+    let devices = Arc::new(crate::ringing_state::DeviceRegistry::new(
         service.owners().db().clone(),
     ));
     let pairings = Arc::new(Mutex::new(PairingTable::new()));
@@ -219,7 +219,7 @@ pub async fn run() -> Result<(), String> {
     service.shutdown().await;
     let _ = crate::v3_server::endpoint::retire(&data_root);
     let _ = std::fs::remove_file(&v3_socket);
-    let _ = std::fs::remove_file(qaqh_types::platform::daemon_lock_path());
+    let _ = std::fs::remove_file(qaqh_config::platform::daemon_lock_path());
     Ok(())
 }
 
@@ -268,7 +268,7 @@ fn stringify(error: impl std::fmt::Display) -> String {
 }
 
 fn acquire_single_instance() -> Result<File, String> {
-    let path = qaqh_types::platform::daemon_lock_path();
+    let path = qaqh_config::platform::daemon_lock_path();
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

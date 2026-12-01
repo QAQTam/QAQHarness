@@ -1,6 +1,6 @@
-use qaqh_core_vocab::{ContentRef, SessionId};
-use qaqh_ringing_runtime::RingingHub;
-use qaqh_ringing_v3::{
+use qaqh_protocol::{ContentRef, SessionId};
+use qaqh_session::RingingHub;
+use qaqh_protocol::{
     RpcError, TaskState, TaskView, TeamAgentResidency, TeamAgentSnapshot, TeamAgentStatus,
     TeamInboxSummary, TeamOverview, TeamSnapshot,
 };
@@ -111,7 +111,7 @@ pub(super) async fn team(
             revision: tasks.revision,
             last_fact_seq: tasks.last_fact_seq,
         },
-        tasks: qaqh_ringing_v3::TaskBoardSnapshot {
+        tasks: qaqh_protocol::TaskBoardSnapshot {
             team_id: tasks.team_id,
             revision: tasks.revision,
             last_fact_seq: tasks.last_fact_seq,
@@ -143,7 +143,7 @@ async fn stored_ref(
         .await
         .map_err(|error| internal(format!("content ref missing: {hash_str}: {error}")))?
         .ok_or_else(|| internal(format!("content ref missing: {hash_str}")))?;
-    let hash = qaqh_core_vocab::ContentHash::from_hex(bare)
+    let hash = qaqh_protocol::ContentHash::from_hex(bare)
         .map_err(|error| internal(format!("content ref hash {hash_str}: {error}")))?;
     let len = entry.bytes.len() as u64;
     if !entry.truncated
@@ -174,7 +174,7 @@ fn is_text_media_type(media_type: &str) -> bool {
 fn actor_signature(signature: &str) -> Result<String, RpcError> {
     if let Some(path) = signature.strip_prefix('/') {
         let absolute = format!("/{path}");
-        qaqh_core_vocab::AgentPath::parse(&absolute)
+        qaqh_protocol::AgentPath::parse(&absolute)
             .map(|path| path.as_str().to_string())
             .map_err(|error| internal(format!("corrupt inter-agent path: {error}")))
     } else if signature.contains('-') {

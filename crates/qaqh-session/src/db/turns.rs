@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::DbError;
 use super::util::{now_ms, postcard_decode, postcard_encode};
-use qaqh_core_vocab::{TurnTerminal, UsageInfo};
+use qaqh_protocol::{TurnTerminal, UsageInfo};
 use rusqlite::types::Value as SqlValue;
 
 fn terminal_columns(terminal: &TurnTerminal) -> (&'static str, Option<&str>, Option<&str>) {

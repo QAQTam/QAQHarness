@@ -40,7 +40,7 @@ pub struct GitStatusSnapshot {
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
 
-    pub files: Vec<qaqh_core_vocab::GitFileStatus>,
+    pub files: Vec<qaqh_protocol::GitFileStatus>,
 
     pub unpushed: Vec<GitUnpushedCommit>,
 }

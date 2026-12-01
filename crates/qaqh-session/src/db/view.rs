@@ -1,8 +1,8 @@
 
 use rusqlite::{Connection, OptionalExtension};
 
-use qaqh_core_vocab::{ContentRef, InputId, SessionId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
-use qaqh_ringing_v3::{BlockView, BlockKind, TranscriptPage, TurnSummary};
+use qaqh_protocol::{ContentRef, InputId, SessionId, TurnId, TurnPhase, TurnTerminal, UsageInfo};
+use qaqh_protocol::{BlockView, BlockKind, TranscriptPage, TurnSummary};
 
 use super::projection::{
     block_view, exec_session_view, latest_compaction, load_subagents, ms, parse_typed,
@@ -16,7 +16,7 @@ pub fn load_session_snapshot(
     conn: &Connection,
     session_id: &str,
     tail_blocks: u32,
-) -> Result<qaqh_ringing_v3::SessionSnapshot, DbError> {
+) -> Result<qaqh_protocol::SessionSnapshot, DbError> {
     if !sessions::session_exists(conn, session_id)? {
         return Err(DbError::SessionNotFound {
             session_id: session_id.to_string(),
@@ -39,13 +39,13 @@ pub fn load_session_snapshot(
 
     let active_phase = super::turns::active_turn_phase(conn, session_id)?;
     let activity = if !interactions.is_empty() {
-        qaqh_core_vocab::ActivityState::WaitingUser
+        qaqh_protocol::ActivityState::WaitingUser
     } else {
         match active_phase.as_deref() {
-            Some("waiting_user") => qaqh_core_vocab::ActivityState::WaitingUser,
-            Some("cancelling") => qaqh_core_vocab::ActivityState::Cancelling,
-            Some(_) => qaqh_core_vocab::ActivityState::Running,
-            None => qaqh_core_vocab::ActivityState::Idle,
+            Some("waiting_user") => qaqh_protocol::ActivityState::WaitingUser,
+            Some("cancelling") => qaqh_protocol::ActivityState::Cancelling,
+            Some(_) => qaqh_protocol::ActivityState::Running,
+            None => qaqh_protocol::ActivityState::Idle,
         }
     };
     let goal = super::goals::resolve_goal(conn, session_id)?
@@ -56,11 +56,11 @@ pub fn load_session_snapshot(
     let workspace_id = super::workspace::workspace_of(conn, session_id)
         .ok()
         .flatten()
-        .map(qaqh_core_vocab::WorkspaceId::new)
+        .map(qaqh_protocol::WorkspaceId::new)
         .transpose()
         .map_err(|error| DbError::Corrupt(format!("workspace id: {error}")))?;
 
-    Ok(qaqh_ringing_v3::SessionSnapshot {
+    Ok(qaqh_protocol::SessionSnapshot {
         session_id: SessionId::new(session_id)
             .map_err(|error| DbError::Corrupt(format!("session id: {error}")))?,
         title: session_title(conn, session_id)?,
@@ -197,7 +197,7 @@ pub fn transcript_page(
 fn tool_call_views(
     conn: &Connection,
     session_id: &str,
-) -> Result<Vec<qaqh_ringing_v3::ToolCallView>, DbError> {
+) -> Result<Vec<qaqh_protocol::ToolCallView>, DbError> {
     super::tool_calls::recent_tool_calls(conn, session_id, 500)?
         .iter()
         .map(|call| tool_call_view(conn, call))
@@ -369,7 +369,7 @@ pub fn spawn_names(
     let mut names = std::collections::HashMap::new();
     for call in super::tool_calls::all_calls_with_spawn_effects(conn)? {
         for effect in &call.effects {
-            let qaqh_ringing_v3::ToolEffectView::SubagentSpawned {
+            let qaqh_protocol::ToolEffectView::SubagentSpawned {
                 child_session_id,
                 name,
                 ..
@@ -384,7 +384,7 @@ pub fn inter_agent_deliveries(
     conn: &Connection,
     session_ids: &[String],
     limit: i64,
-) -> Result<Vec<qaqh_ringing_v3::InterAgentView>, DbError> {
+) -> Result<Vec<qaqh_protocol::InterAgentView>, DbError> {
     if session_ids.is_empty() {
         return Ok(Vec::new());
     }

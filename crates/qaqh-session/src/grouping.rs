@@ -7,7 +7,7 @@ pub fn canonical_cwd(path: &Path) -> String {
         match std::fs::canonicalize(path) {
             Ok(path) => {
 
-                let value = qaqh_types::platform::strip_verbatim(&path);
+                let value = qaqh_config::platform::strip_verbatim(&path);
                 value.to_string_lossy().replace('/', "\\")
             }
             Err(_) => path.to_string_lossy().replace('/', "\\"),

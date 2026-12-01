@@ -2,9 +2,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use qaqh_core_vocab::SessionId;
+use qaqh_protocol::SessionId;
 use qaqh_gitx::{GitxError, WorktreeManager};
-use qaqh_ringing_v3::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
+use qaqh_protocol::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
@@ -99,7 +99,7 @@ pub(super) async fn handle(
 }
 
 fn list_worktrees(
-    service: &qaqh_runtime::QaqhService,
+    service: &qaqh_engine::QaqhService,
 ) -> Result<Vec<qaqh_gitx::ManagedWorktreeRecord>, RpcError> {
     let roots = service
         .owners()

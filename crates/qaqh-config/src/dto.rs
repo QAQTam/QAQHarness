@@ -1,6 +1,6 @@
 
 use crate::config::Config;
-use qaqh_profile::{
+use crate::profile::{
     ConfigDto, ConfigPatch, ExecDto, GoalsDto, McpDto, McpServerDto, SandboxDto,
 };
 
@@ -137,7 +137,7 @@ mod tests {
         let mut cfg = Config::default();
         assert_eq!(cfg.exec.default_shell, None);
         let patch = ConfigPatch {
-            exec: Some(qaqh_profile::ExecPatch {
+            exec: Some(crate::profile::ExecPatch {
                 default_shell: Some("Bash".into()),
             }),
             session_idle_unload_secs: Some(900),
@@ -149,7 +149,7 @@ mod tests {
         assert_eq!(cfg.session_idle_unload_secs, 900);
 
         let auto = ConfigPatch {
-            exec: Some(qaqh_profile::ExecPatch {
+            exec: Some(crate::profile::ExecPatch {
                 default_shell: Some("auto".into()),
             }),
             session_idle_unload_secs: Some(0),
@@ -165,7 +165,7 @@ mod tests {
         let mut cfg = Config::default();
         assert!(cfg.sandbox.enabled);
         let patch = ConfigPatch {
-            sandbox: Some(qaqh_profile::SandboxPatch {
+            sandbox: Some(crate::profile::SandboxPatch {
                 enabled: Some(false),
             }),
             ..Default::default()
@@ -175,7 +175,7 @@ mod tests {
         assert!(!to_dto(&cfg).sandbox.enabled);
 
         let patch_on = ConfigPatch {
-            sandbox: Some(qaqh_profile::SandboxPatch {
+            sandbox: Some(crate::profile::SandboxPatch {
                 enabled: Some(true),
             }),
             ..Default::default()
@@ -190,7 +190,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.goals.max_token_budget = Some(120);
         let patch = ConfigPatch {
-            goals: Some(qaqh_profile::GoalsPatch {
+            goals: Some(crate::profile::GoalsPatch {
                 enabled: Some(false),
                 max_token_budget: Some(None),
             }),

@@ -24,8 +24,8 @@ pub(crate) use util::{lock, now_ms};
 
 use std::sync::Arc;
 
-use qaqh_ringing_v3::{ControlRequest, ControlResponse};
-use qaqh_v3_transport::MuxTransport;
+use qaqh_protocol::{ControlRequest, ControlResponse};
+use qaqh_transport::MuxTransport;
 
 use facade::{CallContext, SkeletonBackend, V3Backend};
 use state::{ServerConfig, ServerState};

@@ -7,9 +7,9 @@ description = "QAQ-Harness git 域：worktree 会话隔离与 git 快照消费�
 
 [dependencies]
 # wire 类型来源（v4.10 P5-1 依赖清零）：最小消费面（GitSnapshot / GitFileStatus）
-# 取自核心词表；其余 `/gitx` wire 类型在本地 `wire` 模块同名字段兼容定义，
+# 取自 qaqh-protocol 词汇表；其余 `/gitx` wire 类型在本地 `wire` 模块同名字段兼容定义，
 # worktree_* 模型工具的 Output schema 由本地类型派生（ADR-0008）。
-qaqh-core-vocab = { path = "../qaqh-core-vocab" }
+qaqh-protocol = { path = "../qaqh-protocol" }
 # 模型工具面（ADR-0033 切片 2）：TypedTool 契约与注册入口。
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 serde = { version = "1", features = ["derive"] }
@@ -22,9 +22,9 @@ tempfile = "3"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
-# 测试语境构造（`ToolCallContext` 的权限/取消令牌）来自 workspace 契约面；
+# 测试语境构造（`ToolCallContext` 的权限/取消令牌）来自工具域契约面；
 # 生产代码零依赖，故只挂在 dev-dependencies（cargo unused_dependencies 口径）。
-qaqh-workspace = { path = "../qaqh-workspace" }
+qaqh-tools = { path = "../qaqh-tools" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros"] }
 

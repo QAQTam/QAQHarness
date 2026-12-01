@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use qaqh_core_vocab::SessionId;
-use qaqh_ringing_v3::ShellView;
+use qaqh_protocol::SessionId;
+use qaqh_protocol::ShellView;
 use tokio::sync::{mpsc, watch};
 
 use super::identity::DeviceKey;

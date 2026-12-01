@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::official_web::OfficialWebBackend;
 use crate::permission::PermissionLevel;
-pub use qaqh_types::policy::SandboxSpec;
-use qaqh_types::{ExecSessionId, ToolCallOutcome};
+pub use qaqh_config::policy::SandboxSpec;
+use crate::{ExecSessionId, ToolCallOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SandboxMode {
@@ -70,7 +70,7 @@ pub struct ExecCommandResult {
 }
 
 /// 资源护栏 OOM 纯值事实（跨 crate 透传的单源形状；源自
-/// `qaqh-process-tools` 层 3 归因，物理无内部原因链）。
+/// `qaqh-tools::process` 层 3 归因，物理无内部原因链）。
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct ResourceOomFact {
     /// scope unit 名 / job 标识 / `"process"`。
