@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::message::{ContentBlock, Message};
+use crate::model::{ContentPart, Message};
 use qaqh_tool_core::ToolDef;
 use qaqh_config::provider::ProviderUsage;
 
@@ -291,9 +291,9 @@ pub(crate) fn fingerprint_request(
     let mut msg_fps = Vec::new();
     let mut in_head_system = true;
     for msg in messages {
-        if in_head_system && matches!(msg.role.as_str(), "system" | "developer") {
-            for block in &msg.content {
-                if let ContentBlock::Text { text } = block {
+        if in_head_system && msg.role.is_system() {
+            for block in &msg.parts {
+                if let ContentPart::Text { text, .. } = block {
                     if !system_text.is_empty() {
                         system_text.push('\n');
                     }
@@ -352,44 +352,44 @@ fn split_system_sections(text: &str) -> Vec<SectionFingerprint> {
 
 fn fingerprint_message(msg: &Message) -> MessageFingerprint {
     let mut d = Digest::new();
-    d.update_tag(&msg.role);
+    d.update_tag(msg.role.as_str());
     if let Some(name) = &msg.name {
         d.update_tag(name);
     }
-    for block in &msg.content {
+    for block in &msg.parts {
         match block {
-            ContentBlock::Text { text } => {
+            ContentPart::Text { text, .. } => {
                 d.update_tag("text");
                 d.update(text.as_bytes());
             }
-            ContentBlock::Reasoning { reasoning, .. } => {
-
+            ContentPart::Reasoning(reasoning) => {
                 d.update_tag("reasoning");
-                d.update(reasoning.as_bytes());
+                d.update(reasoning.display_text().unwrap_or("").as_bytes());
             }
-            ContentBlock::ToolUse { id, name, input } => {
+            ContentPart::ToolCall(call) => {
                 d.update_tag("tool_use");
-                d.update_tag(id);
-                d.update_tag(name);
-                if let Ok(json) = serde_json::to_string(input) {
+                d.update_tag(call.id.as_deref().unwrap_or(""));
+                d.update_tag(&call.name);
+                if let Ok(json) = serde_json::to_string(&call.arguments) {
                     d.update(json.as_bytes());
                 }
             }
-            ContentBlock::ToolResult {
+            ContentPart::ToolResult {
                 tool_use_id,
                 result,
+                ..
             } => {
                 d.update_tag("tool_result");
                 d.update_tag(tool_use_id);
                 d.update_tag(if result.is_success() { "ok" } else { "err" });
                 d.update(result.model_text().as_bytes());
             }
-            ContentBlock::Image { mime_type, data } => {
+            ContentPart::Image { mime_type, data } => {
                 d.update_tag("image");
                 d.update_tag(mime_type);
                 d.update(data.as_bytes());
             }
-            ContentBlock::ImageRef {
+            ContentPart::ImageRef {
                 sha256,
                 mime_type,
                 bytes_len,
@@ -399,13 +399,22 @@ fn fingerprint_message(msg: &Message) -> MessageFingerprint {
                 d.update_tag(mime_type);
                 d.update(&bytes_len.to_le_bytes());
             }
-            ContentBlock::ResponseOutputItem { item } => {
+            ContentPart::ServerItem(item) => {
                 d.update_tag("response_output_item");
-                if let Ok(json) = serde_json::to_string(item) {
+                if let Ok(json) = serde_json::to_string(item.payload()) {
                     d.update(json.as_bytes());
                 }
             }
-            ContentBlock::WebSearchCall { id, action } => {
+            ContentPart::NativeToolCall(call) => {
+                d.update_tag("native_tool_call");
+                d.update_tag(&call.call_id);
+                d.update_tag(&call.name);
+            }
+            ContentPart::ImageUrl { image_url } => {
+                d.update_tag("image_url");
+                d.update_tag(&image_url.url);
+            }
+            ContentPart::WebSearchCall { id, action } => {
                 d.update_tag("web_search_call");
                 d.update_tag(id);
                 if let Ok(json) = serde_json::to_string(action) {
@@ -415,7 +424,7 @@ fn fingerprint_message(msg: &Message) -> MessageFingerprint {
         }
     }
     MessageFingerprint {
-        role: msg.role.clone(),
+        role: msg.role.as_str().to_string(),
         digest: d,
     }
 }
@@ -578,9 +587,9 @@ mod tests {
     fn sys_msg(text: &str) -> Message {
         Message {
             msg_id: None,
-            role: "system".into(),
+            role: crate::model::Role::System,
             name: None,
-            content: vec![ContentBlock::Text { text: text.into() }],
+            parts: vec![ContentPart::Text { text: text.into(), provider_state: None }],
         }
     }
 
@@ -592,37 +601,27 @@ mod tests {
             sys_msg("intro\n[Environment]\nworkspace: /a\n[Skills]\ns1"),
             Message::user("hi"),
             Message {
-                msg_id: None,
-                role: "assistant".into(),
-                name: None,
-                content: vec![
-                    ContentBlock::Reasoning {
-                        reasoning: "think".into(),
-                        kind: Some(crate::message::ReasoningKind::Text),
-                    },
-                    ContentBlock::Text {
-                        text: "hello".into(),
-                    },
+    msg_id: None,
+    role: crate::model::Role::Assistant,
+    name: None,
+    parts: vec![
+                    ContentPart::reasoning_with_kind("think".to_string(), Some(crate::model::ReasoningKind::Text)),
+                    ContentPart::Text { text: "hello".into(), provider_state: None },
                 ],
-            },
+},
         ];
         let m2 = vec![
             sys_msg("intro\n[Environment]\nworkspace: /a\n[Skills]\ns1"),
             Message::user("hi"),
             Message {
-                msg_id: None,
-                role: "assistant".into(),
-                name: None,
-                content: vec![
-                    ContentBlock::Reasoning {
-                        reasoning: "think".into(),
-                        kind: None,
-                    },
-                    ContentBlock::Text {
-                        text: "hello".into(),
-                    },
+    msg_id: None,
+    role: crate::model::Role::Assistant,
+    name: None,
+    parts: vec![
+                    ContentPart::reasoning_with_kind("think".to_string(), None),
+                    ContentPart::Text { text: "hello".into(), provider_state: None },
                 ],
-            },
+},
             Message::user("next"),
         ];
         let fp1 = fingerprint_request(&p, &m1, Some(&tools), 1024, Some("high"));
@@ -685,4 +684,4 @@ mod tests {
             other => panic!("expected message divergence, got {other:?}"),
         }
     }
-}
+        }

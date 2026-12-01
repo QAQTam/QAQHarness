@@ -61,14 +61,18 @@ fn diag_replay_real_session_pairing() {
     for (idx, msg) in projected.iter().enumerate() {
         for part in &msg.parts {
             match part {
-                Part::NativeToolCall(c) => call_ids.push(format!("#{idx} native:{}", c.call_id)),
-                Part::ToolCall(c) => call_ids.push(format!(
+                ContentPart::NativeToolCall(c) => call_ids.push(format!("#{idx} native:{}", c.call_id)),
+                ContentPart::ToolCall(c) => call_ids.push(format!(
                     "#{idx} derived:{}",
                     c.id.clone().unwrap_or_default()
                 )),
-                Part::ToolResult(r) => output_ids.push(format!(
+                ContentPart::ToolResult { tool_use_id, .. } => output_ids.push(format!(
                     "#{idx} {}",
-                    r.call_id.clone().unwrap_or_else(|| "<none>".into())
+                    if tool_use_id.is_empty() {
+                        "<none>".to_string()
+                    } else {
+                        tool_use_id.clone()
+                    }
                 )),
                 _ => {}
             }
@@ -95,55 +99,42 @@ fn diag_replay_real_session_pairing() {
     }
 }
 
-fn qa_msg(role: &str, content: Vec<ContentBlock>) -> Message {
-    Message {
-        msg_id: None,
-        role: role.into(),
-        name: None,
-        content,
-    }
+fn qa_msg(role: &str, content: Vec<ContentPart>) -> Message {
+    Message::new(crate::model::Role::from_name(role), content)
 }
 
 #[test]
 fn assistant_text_never_sits_between_a_call_and_its_output() {
     let p = provider();
-    let call = |id: &str| ContentBlock::ResponseOutputItem {
-        item: serde_json::json!({
+    let call = |id: &str| ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
             "type": "function_call", "call_id": id, "name": "read",
             "arguments": "{\"path\":\"a.md\"}", "status": "completed",
-        }),
-    };
+        })));
     let history = vec![
         Message::user("read both"),
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::text("我先读这两份文档。"),
-                ContentBlock::ToolUse {
-                    id: "call_a".into(),
-                    name: "read".into(),
-                    input: serde_json::json!({"path": "a.md"}),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_b".into(),
-                    name: "read".into(),
-                    input: serde_json::json!({"path": "b.md"}),
-                },
+                ContentPart::text("我先读这两份文档。"),
+                ContentPart::tool_use("call_a", "read", serde_json::json!({"path": "a.md"})),
+                ContentPart::tool_use("call_b", "read", serde_json::json!({"path": "b.md"})),
                 call("call_a"),
                 call("call_b"),
             ],
         ),
         qa_msg(
             "tool",
-            vec![ContentBlock::ToolResult {
+            vec![ContentPart::ToolResult {
                 tool_use_id: "call_a".into(),
+                name: None,
                 result: qaqh_tool_core::ToolOutputPayload::ok("a"),
             }],
         ),
         qa_msg(
             "tool",
-            vec![ContentBlock::ToolResult {
+            vec![ContentPart::ToolResult {
                 tool_use_id: "call_b".into(),
+                name: None,
                 result: qaqh_tool_core::ToolOutputPayload::ok("b"),
             }],
         ),
@@ -152,12 +143,12 @@ fn assistant_text_never_sits_between_a_call_and_its_output() {
     let assistant = &projected[1].parts;
     let text_at = assistant
         .iter()
-        .position(|part| matches!(part, Part::Text { text, .. } if text == "我先读这两份文档。"))
+        .position(|part| matches!(part, ContentPart::Text { text, .. } if text == "我先读这两份文档。"))
         .expect("正文必须保留");
     let first_call = assistant
         .iter()
-        .position(|part| matches!(part, Part::ToolCall(_)))
-        .expect("回放的 function_call 必须转为类型化 Part::ToolCall");
+        .position(|part| matches!(part, ContentPart::ToolCall(_)))
+        .expect("回放的 function_call 必须转为类型化 ContentPart::ToolCall");
     assert!(
         text_at < first_call,
         "正文必须排在调用之前，否则会插在 call 与 output 之间：{:?}",
@@ -214,17 +205,9 @@ fn assistant_replays_raw_items_and_skips_duplicate_derivations() {
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::ResponseOutputItem { item: raw_call },
-                ContentBlock::ToolUse {
-                    id: "c1".into(),
-                    name: "exec".into(),
-                    input: serde_json::json!({"a": 1}),
-                },
-                ContentBlock::ToolUse {
-                    id: "c2".into(),
-                    name: "read".into(),
-                    input: serde_json::json!({"p": "x"}),
-                },
+                ContentPart::ServerItem(crate::ServerItem::responses(raw_call)),
+                ContentPart::tool_use("c1", "exec", serde_json::json!({"a": 1})),
+                ContentPart::tool_use("c2", "read", serde_json::json!({"p": "x"})),
             ],
         ),
     ];
@@ -233,13 +216,13 @@ fn assistant_replays_raw_items_and_skips_duplicate_derivations() {
     let provider_items = assistant
         .parts
         .iter()
-        .filter(|p| matches!(p, Part::ProviderItem(_)))
+        .filter(|p| matches!(p, ContentPart::ServerItem(_)))
         .count();
     let calls: Vec<&WireToolCall> = assistant
         .parts
         .iter()
         .filter_map(|p| match p {
-            Part::ToolCall(c) => Some(c),
+            ContentPart::ToolCall(c) => Some(c),
             _ => None,
         })
         .collect();
@@ -264,31 +247,26 @@ fn native_read_image_tool_result_precedes_its_image_attachment() {
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                         "type": "custom_tool_call",
                         "id": "ctc_read_image",
                         "call_id": "call_read_image",
                         "name": "read_image",
                         "input": "{\"image_index\":0}",
                         "status": "completed"
-                    }),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_read_image".into(),
-                    name: "read_image".into(),
-                    input: serde_json::json!({"image_index": 0}),
-                },
+                    }))),
+                ContentPart::tool_use("call_read_image", "read_image", serde_json::json!({"image_index": 0})),
             ],
         ),
         qa_msg(
             "tool",
             vec![
-                ContentBlock::ToolResult {
+                ContentPart::ToolResult {
                     tool_use_id: "call_read_image".into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("Image read successfully."),
                 },
-                ContentBlock::Image {
+                ContentPart::Image {
                     mime_type: "image/png".into(),
                     data: "aGVsbG8=".into(),
                 },
@@ -306,17 +284,17 @@ fn native_read_image_tool_result_precedes_its_image_attachment() {
     );
     assert!(matches!(
         &projected[1].parts[0],
-        Part::NativeToolCall(call) if call.call_id == "call_read_image"
+        ContentPart::NativeToolCall(call) if call.call_id == "call_read_image"
     ));
     assert!(matches!(
         &projected[2].parts[0],
-        Part::ToolResult(result) if result.call_id.as_deref() == Some("call_read_image")
+        ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call_read_image"
     ));
     assert!(
         projected[3]
             .parts
             .iter()
-            .any(|part| matches!(part, Part::Image { .. }))
+            .any(|part| matches!(part, ContentPart::Image { .. }))
     );
 }
 
@@ -330,11 +308,12 @@ fn stale_tool_images_are_stubbed_across_user_boundary() {
         qa_msg(
             "tool",
             vec![
-                ContentBlock::ToolResult {
+                ContentPart::ToolResult {
                     tool_use_id: id.into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("image attached"),
                 },
-                ContentBlock::ImageRef {
+                ContentPart::ImageRef {
                     sha256: sha.clone(),
                     mime_type: "image/png".into(),
                     bytes_len: b64.len(),
@@ -346,44 +325,36 @@ fn stale_tool_images_are_stubbed_across_user_boundary() {
         Message::user("round 1"),
         qa_msg(
             "assistant",
-            vec![ContentBlock::ToolUse {
-                id: "call-1".into(),
-                name: "read_image".into(),
-                input: serde_json::json!({"path": "a.png"}),
-            }],
+            vec![ContentPart::tool_use("call-1", "read_image", serde_json::json!({"path": "a.png"}))],
         ),
         tool("call-1"),
         Message::user("round 2"),
         qa_msg(
             "assistant",
-            vec![ContentBlock::ToolUse {
-                id: "call-2".into(),
-                name: "read_image".into(),
-                input: serde_json::json!({"path": "a.png"}),
-            }],
+            vec![ContentPart::tool_use("call-2", "read_image", serde_json::json!({"path": "a.png"}))],
         ),
         tool("call-2"),
     ];
     let projected = project_responses_messages(&messages, &compat);
     let tools: Vec<_> = projected.iter().filter(|m| m.role == Role::Tool).collect();
     assert_eq!(tools.len(), 2);
-    let Part::ToolResult(stale) = &tools[0].parts[0] else {
+    let ContentPart::ToolResult { result: stale, .. } = &tools[0].parts[0] else {
         panic!("expected tool result part");
     };
     assert!(
-        stale.content.contains("image removed from replay"),
+        stale.text.contains("image removed from replay"),
         "stale 工具结果必须带说明行"
     );
-    let Part::ToolResult(fresh) = &tools[1].parts[0] else {
+    let ContentPart::ToolResult { result: fresh, .. } = &tools[1].parts[0] else {
         panic!("expected tool result part");
     };
     assert!(
-        !fresh.content.contains("image removed from replay"),
+        !fresh.text.contains("image removed from replay"),
         "当轮工具结果不得带说明行"
     );
     let media = projected
         .iter()
-        .filter(|m| m.role == Role::User && m.parts.iter().any(|p| matches!(p, Part::Image { .. })))
+        .filter(|m| m.role == Role::User && m.parts.iter().any(|p| matches!(p, ContentPart::Image { .. })))
         .count();
     assert_eq!(media, 1, "只有当轮的图产生合成 user 媒体消息");
 }
@@ -397,13 +368,8 @@ fn echo_gating_drops_reasoning_items_and_bodies() {
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({"type": "reasoning", "summary": []}),
-                },
-                ContentBlock::Reasoning {
-                    reasoning: "text".into(),
-                    kind: Some(crate::message::ReasoningKind::Text),
-                },
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({"type": "reasoning", "summary": []}))),
+                ContentPart::reasoning_with_kind("text".to_string(), Some(crate::model::ReasoningKind::Text)),
             ],
         ),
     ];
@@ -423,10 +389,8 @@ fn replayed_provider_items_always_carry_summary() {
             "assistant",
             vec![
 
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({"type": "reasoning"}),
-                },
-                ContentBlock::WebSearchCall {
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({"type": "reasoning"}))),
+                ContentPart::WebSearchCall {
                     id: "ws_1".into(),
                     action: serde_json::json!({"type": "search"}),
                 },
@@ -439,7 +403,7 @@ fn replayed_provider_items_always_carry_summary() {
         .parts
         .iter()
         .filter_map(|p| match p {
-            Part::ProviderItem(it) => Some(it.provider_state.data.clone()),
+            ContentPart::ServerItem(it) => Some(it.provider_state.data.clone()),
             _ => None,
         })
         .collect();
@@ -546,16 +510,17 @@ fn freeform_custom_call_wraps_raw_patch_into_the_canonical_field() {
     };
     let blocks = freeform_custom_blocks(&call).expect("custom apply_patch must adapt");
     assert_eq!(blocks.len(), 2);
-    let ContentBlock::ToolUse { id, name, input } = &blocks[0] else {
+    let ContentPart::ToolCall(crate::ToolCall { id, name, arguments: input, .. }) = &blocks[0]
+    else {
         panic!("expected a ToolUse block: {:?}", blocks[0]);
     };
-    assert_eq!(id, "call_1");
+    assert_eq!(id.as_deref(), Some("call_1"));
     assert_eq!(name, "apply_patch");
     assert_eq!(
         input,
         &serde_json::json!({ "input": "*** Begin Patch\n*** End Patch" })
     );
-    let ContentBlock::ResponseOutputItem { item } = &blocks[1] else {
+    let ContentPart::ServerItem(crate::ServerItem { provider_state: crate::ProviderState { data: item, .. }, .. }) = &blocks[1] else {
         panic!("expected a ResponseOutputItem block: {:?}", blocks[1]);
     };
     assert_eq!(item["type"], "custom_tool_call");
@@ -672,20 +637,15 @@ fn siwc_plan_replayed_reasoning_items_carry_no_content() {
         Message::user("go"),
         qa_msg(
             "assistant",
-            vec![ContentBlock::ResponseOutputItem {
-                item: serde_json::json!({
+            vec![ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                     "type": "reasoning",
                     "summary": [{"type": "summary_text", "text": "s"}],
                     "content": [{"type": "reasoning_text", "text": "cot"}],
-                }),
-            }],
+                })))],
         ),
         qa_msg(
             "assistant",
-            vec![ContentBlock::Reasoning {
-                reasoning: "derived".into(),
-                kind: Some(crate::message::ReasoningKind::Text),
-            }],
+            vec![ContentPart::reasoning_with_kind("derived".to_string(), Some(crate::model::ReasoningKind::Text))],
         ),
     ];
     let projected = project_responses_messages(&history, &p.responses_compat);
@@ -693,7 +653,7 @@ fn siwc_plan_replayed_reasoning_items_carry_no_content() {
     let mut reasoning = 0;
     for msg in &request.messages {
         for part in &msg.parts {
-            if let Part::ProviderItem(item) = part
+            if let ContentPart::ServerItem(item) = part
                 && item
                     .provider_state
                     .data
@@ -741,7 +701,7 @@ fn siwc_plan_reasoning_content_strip_cannot_be_bypassed() {
 
     apply_siwc_plan(&p, &mut request);
     let msg = &request.messages[0];
-    let Part::ProviderItem(item) = &msg.parts[0] else {
+    let ContentPart::ServerItem(item) = &msg.parts[0] else {
         panic!("期望 ProviderItem");
     };
     assert!(item.provider_state.data.get("content").is_none());
@@ -756,10 +716,7 @@ fn non_plan_endpoints_keep_replayed_reasoning_content() {
         Message::user("go"),
         qa_msg(
             "assistant",
-            vec![ContentBlock::Reasoning {
-                reasoning: "cot".into(),
-                kind: Some(crate::message::ReasoningKind::Text),
-            }],
+            vec![ContentPart::reasoning_with_kind("cot".to_string(), Some(crate::model::ReasoningKind::Text))],
         ),
     ];
     let request = build_request(
@@ -774,7 +731,7 @@ fn non_plan_endpoints_keep_replayed_reasoning_content() {
     let mut found = false;
     for msg in &request.messages {
         for part in &msg.parts {
-            if let Part::ProviderItem(item) = part {
+            if let ContentPart::ServerItem(item) = part {
                 assert_eq!(
                     item.provider_state.data["content"][0]["text"],
                     serde_json::json!("cot"),
@@ -879,16 +836,12 @@ fn replayed_items_drop_unprefixed_ids() {
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                         "type": "reasoning", "id": "badid", "summary": [],
-                    }),
-                },
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({
+                    }))),
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                         "type": "reasoning", "id": "rs_abc", "summary": [],
-                    }),
-                },
+                    }))),
             ],
         ),
     ];
@@ -897,7 +850,7 @@ fn replayed_items_drop_unprefixed_ids() {
         .parts
         .iter()
         .filter_map(|p| match p {
-            Part::ProviderItem(it) => Some(it.provider_state.data.clone()),
+            ContentPart::ServerItem(it) => Some(it.provider_state.data.clone()),
             _ => None,
         })
         .collect();
@@ -1015,18 +968,18 @@ fn incomplete_event_reads_as_terminal_with_reason_and_items() {
     assert_eq!(term.stop_reason.as_deref(), Some("max_output_tokens"));
 
     assert_eq!(
-        term.raw_message.content.len(),
+        term.raw_message.parts.len(),
         2,
         "{:?}",
-        term.raw_message.content
+        term.raw_message.parts
     );
     assert!(matches!(
-        &term.raw_message.content[0],
-        ContentBlock::ResponseOutputItem { .. }
+        &term.raw_message.parts[0],
+        ContentPart::ServerItem(..)
     ));
     assert!(matches!(
-        &term.raw_message.content[1],
-        ContentBlock::ToolUse { id, .. } if id == "c1"
+        &term.raw_message.parts[1],
+        ContentPart::ToolCall(crate::ToolCall { id, .. }) if id.as_deref() == Some("c1")
     ));
     assert!(term.usage.is_some());
 }
@@ -1066,11 +1019,7 @@ fn sanitizer_strips_nonstructural_keys() {
 
 #[test]
 fn reconcile_drops_corrupt_duplicate_when_terminal_carries_same_name() {
-    let mut blocks = vec![ContentBlock::ToolUse {
-        id: "call_1".into(),
-        name: "apply_patch".into(),
-        input: serde_json::json!({"patch": "*** Begin Patch\n*** End Patch"}),
-    }];
+    let mut blocks = vec![ContentPart::tool_use("call_1", "apply_patch", serde_json::json!({"patch": "*** Begin Patch\n*** End Patch"}))];
 
     let mut streamed = HashMap::new();
     streamed.insert(
@@ -1087,7 +1036,7 @@ fn reconcile_drops_corrupt_duplicate_when_terminal_carries_same_name() {
 
 #[test]
 fn reconcile_keeps_null_truth_when_terminal_lacks_the_call() {
-    let mut blocks: Vec<ContentBlock> = Vec::new();
+    let mut blocks: Vec<ContentPart> = Vec::new();
     let mut streamed = HashMap::new();
     streamed.insert(
         0usize,
@@ -1100,8 +1049,8 @@ fn reconcile_keeps_null_truth_when_terminal_lacks_the_call() {
     reconcile_streamed_tool_calls(&mut blocks, &streamed);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        ContentBlock::ToolUse { id, name, input } => {
-            assert_eq!(id, "call_1");
+        ContentPart::ToolCall(crate::ToolCall { id, name, arguments: input, .. }) => {
+            assert_eq!(id.as_deref(), Some("call_1"));
             assert_eq!(name, "apply_patch");
             assert!(input.is_null(), "损坏参数保持 Null 真值: {input:?}");
         }
@@ -1111,11 +1060,7 @@ fn reconcile_keeps_null_truth_when_terminal_lacks_the_call() {
 
 #[test]
 fn reconcile_treats_aliased_ids_with_identical_args_as_duplicate() {
-    let mut blocks = vec![ContentBlock::ToolUse {
-        id: "call_1".into(),
-        name: "read".into(),
-        input: serde_json::json!({"path": "a.rs"}),
-    }];
+    let mut blocks = vec![ContentPart::tool_use("call_1", "read", serde_json::json!({"path": "a.rs"}))];
     let mut streamed = HashMap::new();
     streamed.insert(
         0usize,
@@ -1138,36 +1083,27 @@ fn parallel_tool_calls_with_read_image_place_attachments_after_all_tool_results(
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::ToolUse {
-                    id: "call_img".into(),
-                    name: "read_image".into(),
-                    input: serde_json::json!({"path": "a.png"}),
-                },
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({
+                ContentPart::tool_use("call_img", "read_image", serde_json::json!({"path": "a.png"})),
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                         "type": "custom_tool_call",
                         "id": "ctc_patch",
                         "call_id": "call_patch",
                         "name": "apply_patch",
                         "input": "*** Begin Patch\n*** End Patch",
                         "status": "completed"
-                    }),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_patch".into(),
-                    name: "apply_patch".into(),
-                    input: serde_json::json!({"input": "*** Begin Patch\n*** End Patch"}),
-                },
+                    }))),
+                ContentPart::tool_use("call_patch", "apply_patch", serde_json::json!({"input": "*** Begin Patch\n*** End Patch"})),
             ],
         ),
         qa_msg(
             "tool",
             vec![
-                ContentBlock::ToolResult {
+                ContentPart::ToolResult {
                     tool_use_id: "call_img".into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("ok"),
                 },
-                ContentBlock::Image {
+                ContentPart::Image {
                     mime_type: "image/png".into(),
                     data: "aGVsbG8=".into(),
                 },
@@ -1175,8 +1111,9 @@ fn parallel_tool_calls_with_read_image_place_attachments_after_all_tool_results(
         ),
         qa_msg(
             "tool",
-            vec![ContentBlock::ToolResult {
+            vec![ContentPart::ToolResult {
                 tool_use_id: "call_patch".into(),
+                name: None,
                 result: qaqh_tool_core::ToolOutputPayload::ok("patched"),
             }],
         ),
@@ -1198,7 +1135,7 @@ fn parallel_tool_calls_with_read_image_place_attachments_after_all_tool_results(
         normalized
             .messages
             .last()
-            .is_some_and(|m| m.parts.iter().any(|p| matches!(p, Part::Image { .. })))
+            .is_some_and(|m| m.parts.iter().any(|p| matches!(p, ContentPart::Image { .. })))
     );
 }
 
@@ -1219,20 +1156,24 @@ fn incomplete_custom_tool_and_freeform_retry_roundtrip_passes_normalize() {
     });
     let term = interpret_provider_stream(&incomplete_event.to_string(), &compat)
         .expect("incomplete terminal");
-    assert!(term.raw_message.content.iter().any(|b| matches!(
+    assert!(term.raw_message.parts.iter().any(|b| matches!(
         b,
-        ContentBlock::ToolUse { id, name, .. } if id == "c_search" && name == "search"
+        ContentPart::ToolCall(crate::ToolCall { id, name, .. })
+            if id.as_deref() == Some("c_search") && name == "search"
     )));
-    assert!(term.raw_message.content.iter().any(|b| matches!(
+    assert!(term.raw_message.parts.iter().any(|b| matches!(
         b,
-        ContentBlock::ToolUse { id, name, input } if id == "c_patch" && name == "apply_patch" && input.is_null()
+        ContentPart::ToolCall(crate::ToolCall { id, name, arguments: input, .. })
+            if id.as_deref() == Some("c_patch")
+                && name == "apply_patch"
+                && input.is_null()
     )));
     assert!(
         !term
             .raw_message
-            .content
+            .parts
             .iter()
-            .any(|b| matches!(b, ContentBlock::ResponseOutputItem { .. })),
+            .any(|b| matches!(b, ContentPart::ServerItem(..))),
         "未完成的 custom_tool_call 不得作为 ResponseOutputItem 回存"
     );
 
@@ -1240,18 +1181,14 @@ fn incomplete_custom_tool_and_freeform_retry_roundtrip_passes_normalize() {
         Message::user("fix"),
         qa_msg(
             "assistant",
-            vec![ContentBlock::ToolUse {
-                id: "c_patch".into(),
-                name: "apply_patch".into(),
-                input: serde_json::json!({}),
-            }],
+            vec![ContentPart::tool_use("c_patch", "apply_patch", serde_json::json!({}))],
         ),
         Message::tool_result("c_patch", qaqh_tool_core::ToolOutputPayload::error("cut off")),
     ];
     let projected = project_responses_messages(&history, &compat);
     assert!(matches!(
         &projected[1].parts[0],
-        Part::NativeToolCall(call) if call.kind == crate::NativeToolKind::Custom && call.call_id == "c_patch"
+        ContentPart::NativeToolCall(call) if call.kind == crate::NativeToolKind::Custom && call.call_id == "c_patch"
     ));
     let chat_req = crate::ChatRequest::new(projected);
     crate::normalize(&chat_req, crate::Protocol::OpenAiResponses)
@@ -1265,33 +1202,27 @@ fn native_call_replay_strips_unprefixed_item_id() {
         Message::user("go"),
         qa_msg(
             "assistant",
-            vec![ContentBlock::ResponseOutputItem {
-                item: serde_json::json!({
+            vec![ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                     "type": "custom_tool_call",
                     "id": "badid",
                     "call_id": "call_1",
                     "name": "apply_patch",
                     "input": "*** Begin Patch\n*** End Patch",
                     "status": "completed"
-                }),
-            }],
+                })))],
         ),
         Message::tool_result("call_1", qaqh_tool_core::ToolOutputPayload::ok("ok")),
     ];
     let projected = project_responses_messages(&history, &compat);
     assert!(matches!(
         &projected[1].parts[0],
-        Part::NativeToolCall(call) if call.item_id.is_none()
+        ContentPart::NativeToolCall(call) if call.item_id.is_none()
     ));
 }
 
 #[test]
 fn reconcile_preserves_parallel_identical_calls_with_distinct_real_ids() {
-    let mut blocks = vec![ContentBlock::ToolUse {
-        id: "call_1".into(),
-        name: "read".into(),
-        input: serde_json::json!({"path": "a.rs"}),
-    }];
+    let mut blocks = vec![ContentPart::tool_use("call_1", "read", serde_json::json!({"path": "a.rs"}))];
     let mut streamed = HashMap::new();
     streamed.insert(
         1usize,
@@ -1313,7 +1244,7 @@ fn reconcile_preserves_parallel_identical_calls_with_distinct_real_ids() {
     assert_eq!(blocks.len(), 3, "不同真实 call_id 的同参调用与损坏调用都必须保留: {blocks:?}");
     assert!(matches!(
         &blocks[2],
-        ContentBlock::ToolUse { id, input, .. } if id == "call_3" && input.is_null()
+        ContentPart::ToolCall(crate::ToolCall { id, arguments: input, .. }) if id.as_deref() == Some("call_3") && input.is_null()
     ));
 }
 
@@ -1335,26 +1266,16 @@ fn assistant_replay_preserves_tool_use_order_across_function_and_custom_calls() 
         qa_msg(
             "assistant",
             vec![
-                ContentBlock::ToolUse {
-                    id: "call_1".into(),
-                    name: "read".into(),
-                    input: serde_json::json!({"path": "a.txt"}),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_2".into(),
-                    name: "apply_patch".into(),
-                    input: serde_json::json!({"input": patch}),
-                },
-                ContentBlock::ResponseOutputItem {
-                    item: serde_json::json!({
+                ContentPart::tool_use("call_1", "read", serde_json::json!({"path": "a.txt"})),
+                ContentPart::tool_use("call_2", "apply_patch", serde_json::json!({"input": patch})),
+                ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({
                         "type": "custom_tool_call",
                         "id": "ctc_2",
                         "call_id": "call_2",
                         "name": "apply_patch",
                         "input": patch,
                         "status": "completed"
-                    }),
-                },
+                    }))),
             ],
         ),
         Message::tool_result("call_1", qaqh_tool_core::ToolOutputPayload::ok("1")),
@@ -1366,8 +1287,8 @@ fn assistant_replay_preserves_tool_use_order_across_function_and_custom_calls() 
         .parts
         .iter()
         .filter_map(|p| match p {
-            Part::ToolCall(c) => c.id.clone(),
-            Part::NativeToolCall(c) => Some(c.call_id.clone()),
+            ContentPart::ToolCall(c) => c.id.clone(),
+            ContentPart::NativeToolCall(c) => Some(c.call_id.clone()),
             _ => None,
         })
         .collect();

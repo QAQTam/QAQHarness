@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::{
     AuditEvent, AuditSink, CancellationToken, Error as SdkError, ErrorKind, RequestOptions,
     ResponseLimits, gateway::{ProviderConfig, StreamEvent, safe_provider_error_body},
-    message::{ContentBlock, Message}, retry::RetryPolicy as SdkRetryPolicy,
+    model::{ContentPart, Message}, retry::RetryPolicy as SdkRetryPolicy,
 };
 use qaqh_config::provider::ProviderUsage;
 use reqwest::header::{HeaderName, HeaderValue};
@@ -26,10 +26,10 @@ pub(crate) enum Outcome {
 pub(crate) fn stale_image_boundary(messages: &[Message]) -> Option<usize> {
     let last_assistant = messages
         .iter()
-        .rposition(|message| message.role == "assistant" && message.name.is_none())?;
+        .rposition(|message| message.role.is_assistant() && message.name.is_none())?;
     messages[..last_assistant]
         .iter()
-        .rposition(|message| message.role == "user" && message.name.is_none())
+        .rposition(|message| message.role == crate::Role::User && message.name.is_none())
 }
 
 pub(crate) const STALE_IMAGE_STUB: &str = "[image removed from replay to save context — it was visible when produced; call read_image again if you need the pixels]";
@@ -76,7 +76,7 @@ pub(crate) struct StreamState {
     pub text: String,
     pub reasoning: String,
 
-    pub reasoning_kind: Option<crate::message::ReasoningKind>,
+    pub reasoning_kind: Option<crate::model::ReasoningKind>,
     pub opaque_items: Vec<serde_json::Value>,
     pub tools: HashMap<usize, (String, String, String)>,
     pub usage: Option<ProviderUsage>,
@@ -98,7 +98,7 @@ impl StreamState {
         }
     }
 
-    pub(crate) fn push_reasoning(&mut self, kind: crate::message::ReasoningKind, text: &str) -> bool {
+    pub(crate) fn push_reasoning(&mut self, kind: crate::model::ReasoningKind, text: &str) -> bool {
         if !kind.is_displayable() {
             return false;
         }
@@ -118,18 +118,18 @@ impl StreamState {
         synth_missing_tool_ids: bool,
         on_event: &mut (dyn FnMut(StreamEvent) + Send),
     ) {
-        let mut blocks: Vec<ContentBlock> = Vec::new();
+        let mut blocks: Vec<ContentPart> = Vec::new();
         for item in self.opaque_items {
-            blocks.push(ContentBlock::ResponseOutputItem { item });
+            blocks.push(ContentPart::ServerItem(crate::ServerItem::responses(item)));
         }
         if !self.reasoning.is_empty() {
-            blocks.push(ContentBlock::Reasoning {
-                reasoning: self.reasoning,
-                kind: self.reasoning_kind,
-            });
+            blocks.push(ContentPart::reasoning_with_kind(
+                self.reasoning,
+                self.reasoning_kind,
+            ));
         }
         if !self.text.is_empty() {
-            blocks.push(ContentBlock::text(&self.text));
+            blocks.push(ContentPart::text(&self.text));
         }
         let mut sorted: Vec<(usize, String, String, String)> = self
             .tools
@@ -182,15 +182,15 @@ impl StreamState {
             } else {
                 id
             };
-            blocks.push(ContentBlock::ToolUse { id, name, input });
+            blocks.push(ContentPart::ToolCall(crate::ToolCall {
+                id: (!id.is_empty()).then_some(id),
+                name,
+                arguments: input,
+                provider_state: None,
+            }));
         }
         on_event(StreamEvent::Done {
-            raw_message: Message {
-                msg_id: None,
-                role: "assistant".into(),
-                name: None,
-                content: blocks,
-            },
+            raw_message: Message::new(crate::Role::Assistant, blocks),
             usage: self.usage,
             stop_reason: self.stop,
         });
@@ -318,12 +318,14 @@ pub(crate) fn uuid_simple() -> String {
 pub(crate) fn tool_names_by_id(messages: &[Message]) -> HashMap<String, String> {
     let mut names = HashMap::new();
     for msg in messages {
-        if msg.role != "assistant" {
+        if !msg.role.is_assistant() {
             continue;
         }
-        for block in &msg.content {
-            if let ContentBlock::ToolUse { id, name, .. } = block {
-                names.insert(id.clone(), name.clone());
+        for block in &msg.parts {
+            if let ContentPart::ToolCall(call) = block
+                && let Some(id) = call.id.as_ref().filter(|id| !id.is_empty())
+            {
+                names.insert(id.clone(), call.name.clone());
             }
         }
     }
@@ -806,16 +808,18 @@ mod tests {
             panic!("expected Done");
         };
 
-        match &raw_message.content[1] {
-            ContentBlock::ToolUse { id, input, .. } => {
-                assert_eq!(id, "a");
-                assert_eq!(input, &serde_json::json!({"p": 1}));
+        match &raw_message.parts[1] {
+            ContentPart::ToolCall(crate::ToolCall { id, arguments: input, .. }) => {
+                assert_eq!(id.as_deref(), Some("a"));
+                assert_eq!(
+                    *input,
+                    serde_json::json!({"p": 1}));
             }
             other => panic!("unexpected {other:?}"),
         }
-        match &raw_message.content[2] {
-            ContentBlock::ToolUse { id, input, .. } => {
-                assert_eq!(id, "b");
+        match &raw_message.parts[2] {
+            ContentPart::ToolCall(crate::ToolCall { id, arguments: input, .. }) => {
+                assert_eq!(id.as_deref(), Some("b"));
                 assert!(input.is_null(), "损坏参数必须保持 Null 真值: {input:?}");
             }
             other => panic!("unexpected {other:?}"),
@@ -834,11 +838,13 @@ mod tests {
         let StreamEvent::Done { raw_message, .. } = &events[0] else {
             panic!("expected Done");
         };
-        match &raw_message.content[0] {
-            ContentBlock::ToolUse { id, name, input } => {
-                assert_eq!(id, "t1");
+        match &raw_message.parts[0] {
+            ContentPart::ToolCall(crate::ToolCall { id, name, arguments: input, .. }) => {
+                assert_eq!(id.as_deref(), Some("t1"));
                 assert_eq!(name, "list_all");
-                assert_eq!(input, &serde_json::json!({}));
+                assert_eq!(
+                    *input,
+                    serde_json::json!({}));
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -887,11 +893,11 @@ mod tests {
         let StreamEvent::Done { raw_message, .. } = &events[0] else {
             panic!("expected Done");
         };
-        match &raw_message.content[0] {
-            ContentBlock::ToolUse { input, .. } => {
+        match &raw_message.parts[0] {
+            ContentPart::ToolCall(crate::ToolCall { arguments: input, .. }) => {
                 assert_eq!(
-                    input,
-                    &serde_json::json!({
+                    *input,
+                    serde_json::json!({
                         "max_results": 30,
                         "pattern": "truncated or invalid tool call arguments"
                     })
@@ -979,10 +985,13 @@ mod tests {
         let StreamEvent::Done { raw_message, .. } = &events[0] else {
             panic!("expected Done");
         };
-        let ContentBlock::ToolUse { id, .. } = &raw_message.content[0] else {
+        let ContentPart::ToolCall(crate::ToolCall { id, .. }) = &raw_message.parts[0] else {
             panic!();
         };
-        assert!(id.starts_with("toolu_"), "anthropic parity: {id}");
+        assert!(
+            id.as_deref().unwrap_or("").starts_with("toolu_"),
+            "anthropic parity: {id:?}"
+        );
 
         let mut state = StreamState::new();
         state
@@ -993,10 +1002,10 @@ mod tests {
         let StreamEvent::Done { raw_message, .. } = &events[0] else {
             panic!("expected Done");
         };
-        let ContentBlock::ToolUse { id, .. } = &raw_message.content[0] else {
+        let ContentPart::ToolCall(crate::ToolCall { id, .. }) = &raw_message.parts[0] else {
             panic!();
         };
-        assert_eq!(id, "", "chat parity: id stays as streamed");
+        assert_eq!(id, &None, "chat parity: id stays as streamed");
     }
 
     #[test]

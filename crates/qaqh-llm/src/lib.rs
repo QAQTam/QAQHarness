@@ -10,8 +10,8 @@ mod gateway;
 mod gemini_sdk;
 pub mod headers;
 pub mod lenient;
-pub mod message;
 mod messages_sdk;
+pub mod model;
 mod native_tool_stream;
 mod normalize;
 mod profile;
@@ -48,7 +48,6 @@ pub use headers::{
     ClientInfo, HeaderInjector, HeaderPolicy, RequestOptions, SDK_USER_AGENT, TransportConfig,
     apply_headers,
 };
-pub use message::ReasoningKind;
 pub use native_tool_stream::{CustomToolAccumulator, NativeToolIdentity};
 pub use normalize::{
     ExternalRole, MissingToolResultPolicy, NormalizeAction, NormalizeOptions, NormalizeReport,
@@ -74,13 +73,13 @@ pub use sse::{SseError, SseEvent, SseMessage, SseParser, SseUtf8Policy, TailPoli
 pub use stream::{ModelStream, StreamError, StreamReconnectPolicy, collect_stream, next_event};
 pub use transform::RequestTransform;
 pub use transport::RetryPolicy;
+pub use model::{ContentPart, Message, ReasoningKind, Role, ServerItem, ServerToolState};
 pub use types::{
-    ChatRequest, ChatResponse, CustomToolFormat, ImageDetail, ImagePart, ImageSource, ImageUrl,
-    Message, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, Part,
-    ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningEffort, ReasoningMode,
-    ReasoningSummary, ResponseFormat, ResponseMetadata, Role, ScopedToolDeclaration, ServerTool,
-    ServerToolItem, ServerToolState, ToolCall, ToolChoice, ToolDeclaration, ToolResult,
-    ToolResultPart, ToolSpec, Usage, validate_tool_declarations,
+    ChatRequest, ChatResponse, CustomToolFormat, ImageDetail, ImageUrl, NativeToolCall,
+    NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat,
+    Reasoning, ReasoningConfig, ReasoningEffort, ReasoningMode, ReasoningSummary, ResponseFormat,
+    ResponseMetadata, ScopedToolDeclaration, ServerTool, ToolCall, ToolChoice, ToolDeclaration,
+    ToolSpec, Usage, validate_tool_declarations,
 };
 
 use std::sync::Arc;
@@ -90,7 +89,7 @@ use std::sync::atomic::AtomicBool;
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_stream(
     provider: &ProviderConfig,
-    messages: Vec<message::Message>,
+    messages: Vec<model::Message>,
     tools: Option<Vec<qaqh_tool_core::ToolDef>>,
     max_tokens: u32,
     effort: Option<String>,

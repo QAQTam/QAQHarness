@@ -7,7 +7,7 @@ use qaqh_protocol::{BlockKind, BlockView, ImageRefView};
 #[cfg(test)]
 use qaqh_config::provider::ProviderUsage;
 #[cfg(test)]
-use qaqh_llm::message::Message;
+use qaqh_llm::model::Message;
 use tokio::sync::watch;
 
 use crate::ports::{BoxFuture, HookDirectives, ToolBatch, ToolBatchOutcome, ToolExecutor};
@@ -615,7 +615,7 @@ mod tests {
         AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage, ErasedAsyncTool, ResourceScope,
         ToolArtifact, ToolDomain, ToolErrorCode, ToolFailure, ToolSpec,
     };
-    use qaqh_llm::message::ContentBlock;
+    use qaqh_llm::model::ContentPart;
     use tokio::sync::{Barrier, watch};
 
     use crate::provider_job::ProviderRequestSpec;
@@ -833,8 +833,8 @@ mod tests {
         assert_eq!(messages.len(), 2);
         let ids: Vec<&str> = messages
             .iter()
-            .filter_map(|m| match m.content.first() {
-                Some(ContentBlock::ToolResult { tool_use_id, .. }) => Some(tool_use_id.as_str()),
+            .filter_map(|m| match m.parts.first() {
+                Some(ContentPart::ToolResult { tool_use_id, .. }) => Some(tool_use_id.as_str()),
                 _ => None,
             })
             .collect();
@@ -898,8 +898,8 @@ mod tests {
             .expect("batch settles");
         assert_eq!(ran_tail.load(Ordering::SeqCst), 0, "skipped tool must not run");
         assert_eq!(messages.len(), 2);
-        match messages[1].content.first() {
-            Some(ContentBlock::ToolResult { result, .. }) => {
+        match messages[1].parts.first() {
+            Some(ContentPart::ToolResult { result, .. }) => {
                 assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Error);
                 assert!(result.model_text().contains("[SKIPPED]"));
                 assert!(result.model_text().contains(&c1));

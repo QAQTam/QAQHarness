@@ -1,7 +1,4 @@
-use qaqh_llm::{
-    CustomToolFormat, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload,
-    ScopedToolDeclaration, ToolDeclaration, ToolSpec, validate_tool_declarations,
-};
+use qaqh_llm::{CustomToolFormat, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ScopedToolDeclaration, ToolDeclaration, ToolSpec, validate_tool_declarations};
 use serde_json::json;
 
 fn function(name: &str) -> ScopedToolDeclaration {

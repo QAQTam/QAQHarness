@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use qaqh_llm::message::{ContentBlock, Message};
+use qaqh_llm::{ContentPart, Message};
 
 use crate::provider_display::{
     ToolInputStream, due, flush_text_before_tool, flush_tool_input_tails, publish_text_if_grown,
@@ -239,31 +239,31 @@ pub(crate) async fn stream_once(
     let Some((raw_message, done_usage, stop_reason)) = final_event else {
         return failed_after_start("missing terminal provider response", None);
     };
-    if raw_message.role != "assistant" {
+    if !raw_message.role.is_assistant() {
         return failed_after_start("provider response role is not assistant", None);
     }
 
-    let mut neutral_blocks = Vec::with_capacity(raw_message.content.len());
+    let mut neutral_blocks = Vec::with_capacity(raw_message.parts.len());
     let mut opaque_items = Vec::new();
-    for block in raw_message.content {
+    for block in raw_message.parts {
         match block {
-            ContentBlock::ResponseOutputItem { item } => opaque_items.push(item),
+            ContentPart::ServerItem(qaqh_llm::ServerItem { provider_state: qaqh_llm::ProviderState { format: qaqh_llm::ProviderStateFormat::OpenAiResponses, data: item }, .. }) => opaque_items.push(item),
             other => neutral_blocks.push(other),
         }
     }
     let mut message = Message {
-        msg_id: raw_message.msg_id,
-        role: raw_message.role,
-        name: raw_message.name,
-        content: neutral_blocks,
-    };
+    msg_id: raw_message.msg_id,
+    role: raw_message.role,
+    name: raw_message.name,
+    parts: neutral_blocks,
+};
     if !seed.is_empty() {
 
         match message
-            .content
+            .parts
             .iter_mut()
             .find_map(|block| match block {
-                ContentBlock::Text { text } => Some(text),
+                ContentPart::Text { text, .. } => Some(text),
                 _ => None,
             }) {
             Some(first_text) => {
@@ -271,8 +271,8 @@ pub(crate) async fn stream_once(
                 *first_text = combined;
             }
             None => message
-                .content
-                .insert(0, ContentBlock::Text { text: seed }),
+                .parts
+                .insert(0, ContentPart::Text { text: seed, provider_state: None }),
         }
     }
     let partial_tools = corrupt_tool_calls(&message);
@@ -298,18 +298,22 @@ pub(crate) async fn stream_once(
 
 fn corrupt_tool_calls(message: &Message) -> Vec<PartialToolCall> {
     message
-        .content
+        .parts
         .iter()
         .enumerate()
         .filter_map(|(idx, block)| match block {
-            ContentBlock::ToolUse { id, name, input }
+            ContentPart::ToolCall(qaqh_llm::ToolCall {
+                id,
+                name,
+                arguments: input,
+                ..
+            })
                 if block.is_hanging_tool_use() || input.is_null() =>
             {
                 Some(PartialToolCall {
-                    call_id: if id.is_empty() {
-                        format!("truncated_{idx}")
-                    } else {
-                        id.clone()
+                    call_id: match id.as_deref() {
+                        Some(id) if !id.is_empty() => id.to_string(),
+                        _ => format!("truncated_{idx}"),
                     },
                     name: if name.is_empty() {
                         "unknown".to_owned()
@@ -329,8 +333,13 @@ pub(crate) fn classify(stop_reason: Option<&str>, message: &Message) -> (Provide
     let has_corrupt_tool = !corrupt_tool_calls(message).is_empty();
     if has_corrupt_tool {
 
-        for block in &message.content {
-            let ContentBlock::ToolUse { id, name, input } = block else {
+        for block in &message.parts {
+            let ContentPart::ToolCall(qaqh_llm::ToolCall {
+                id,
+                name,
+                arguments: input,
+                ..
+            }) = block else {
                 continue;
             };
             let hanging = block.is_hanging_tool_use();
@@ -359,9 +368,9 @@ pub(crate) fn classify(stop_reason: Option<&str>, message: &Message) -> (Provide
         );
     }
     let declares_tools = message
-        .content
+        .parts
         .iter()
-        .any(|block| matches!(block, ContentBlock::ToolUse { .. }));
+        .any(|block| matches!(block, ContentPart::ToolCall(qaqh_llm::ToolCall { .. })));
     match stop_reason {
         Some("tool_use" | "tool_calls" | "FUNCTION_CALL") if declares_tools => {
             (ProviderFinish::ToolUse, None)

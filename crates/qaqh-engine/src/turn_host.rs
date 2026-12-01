@@ -190,22 +190,22 @@ impl SessionLoop {
                 .as_ref()
                 .and_then(|rt| rt.pending_assistant.as_ref())
                 .filter(|assistant| {
-                    !assistant.content.iter().any(|block| {
+                    !assistant.parts.iter().any(|block| {
                         matches!(
                             block,
-                            qaqh_llm::message::ContentBlock::Text { text } if !text.is_empty()
+                            qaqh_llm::model::ContentPart::Text { text, .. } if !text.is_empty()
                         ) || matches!(
                             block,
-                            qaqh_llm::message::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()
+                            qaqh_llm::model::ContentPart::Reasoning(reasoning) if reasoning.display_text().is_some_and(|t| !t.is_empty())
                         )
                     })
                 })
                 .map(|assistant| {
                     assistant
-                        .content
+                        .parts
                         .iter()
                         .filter_map(|block| match block {
-                            qaqh_llm::message::ContentBlock::ResponseOutputItem { item } => Some(item.clone()),
+                            qaqh_llm::model::ContentPart::ServerItem(qaqh_llm::ServerItem { provider_state: qaqh_llm::ProviderState { format: qaqh_llm::ProviderStateFormat::OpenAiResponses, data: item }, .. }) => Some(item.clone()),
                             _ => None,
                         })
                         .collect()

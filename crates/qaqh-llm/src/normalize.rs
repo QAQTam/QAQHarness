@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
-use crate::types::{ChatRequest, Message, Part, ProviderStateFormat, Role, ToolResult, ToolSpec};
+use crate::types::{ChatRequest, ProviderStateFormat, ToolSpec};
+use crate::model::{Message, ContentPart, Role};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -110,7 +111,7 @@ pub struct NormalizedMessage {
 
     pub role: ExternalRole,
 
-    pub parts: Vec<Part>,
+    pub parts: Vec<ContentPart>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -359,7 +360,7 @@ pub fn normalize_with_options(
             && message
                 .parts
                 .iter()
-                .any(|part| matches!(part, Part::NativeToolCall(_)))
+                .any(|part| matches!(part, ContentPart::NativeToolCall(_)))
     }) {
         return Err(Error::Normalize(
             "tool_identity_conflict: native calls require assistant role".into(),
@@ -387,8 +388,8 @@ pub fn normalize_with_options(
         .iter()
         .flat_map(|message| &message.parts)
         .filter_map(|part| match part {
-            Part::ToolCall(call) => call.id.clone(),
-            Part::NativeToolCall(call) => Some(call.call_id.clone()),
+            ContentPart::ToolCall(call) => call.id.clone(),
+            ContentPart::NativeToolCall(call) => Some(call.call_id.clone()),
             _ => None,
         })
         .collect();
@@ -525,7 +526,7 @@ impl Normalizer {
 
         for part in &message.parts {
             match part {
-                Part::Text {
+                ContentPart::Text {
                     text,
                     provider_state,
                 } => {
@@ -543,13 +544,16 @@ impl Normalizer {
                             });
                         provider_state = None;
                     }
-                    parts.push(Part::Text {
+                    parts.push(ContentPart::Text {
                         text,
                         provider_state,
                     });
                 }
-                Part::ImageUrl { .. } | Part::Image { .. } => parts.push(part.clone()),
-                Part::Reasoning(reasoning) => {
+                ContentPart::ImageUrl { .. }
+                | ContentPart::Image { .. }
+                | ContentPart::ImageRef { .. }
+                | ContentPart::WebSearchCall { .. } => parts.push(part.clone()),
+                ContentPart::Reasoning(reasoning) => {
                     if !self.options.preserve_foreign_reasoning
                         && let Some(state) = &reasoning.state
                         && state.format != self.expected_reasoning_format
@@ -562,9 +566,9 @@ impl Normalizer {
                             });
                         continue;
                     }
-                    parts.push(Part::Reasoning(reasoning.clone()));
+                    parts.push(ContentPart::Reasoning(reasoning.clone()));
                 }
-                Part::ToolCall(call) => {
+                ContentPart::ToolCall(call) => {
                     let mut call = call.clone();
                     if !self.options.preserve_foreign_reasoning
                         && let Some(state) = &call.provider_state
@@ -612,9 +616,9 @@ impl Normalizer {
                         synthetic: synthetic_id,
                         native: false,
                     });
-                    parts.push(Part::ToolCall(call));
+                    parts.push(ContentPart::ToolCall(call));
                 }
-                Part::NativeToolCall(call) => {
+                ContentPart::NativeToolCall(call) => {
                     if self.options.protocol != Protocol::OpenAiResponses {
                         return Err(Error::Unsupported("unsupported_tool_representation: native tool history requires Responses".into()));
                     }
@@ -635,11 +639,13 @@ impl Normalizer {
                     });
                     parts.push(part.clone());
                 }
-                Part::ToolResult(result) => {
-
-                    self.handle_orphan_tool_result(result)?;
+                ContentPart::ToolResult { name, result, .. } => {
+                    self.handle_orphan_tool_result(
+                        name.as_deref().unwrap_or(""),
+                        &result.text,
+                    )?;
                 }
-                Part::ProviderItem(item) => {
+                ContentPart::ServerItem(item) => {
                     if item.provider_state.format == ProviderStateFormat::OpenAiResponses
                         && matches!(
                             item.provider_state
@@ -691,49 +697,57 @@ impl Normalizer {
         let mut accepted = Vec::new();
 
         for part in &message.parts {
-            let Part::ToolResult(result) = part else {
+            let ContentPart::ToolResult {
+                tool_use_id,
+                name,
+                result,
+            } = part
+            else {
                 continue;
             };
+            let result_name = name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .or_else(|| message.name.clone())
+                .unwrap_or_default();
 
-            let Some(index) = self.find_pending_call(result) else {
+            let Some(index) = self.find_pending_call(tool_use_id, &result_name) else {
                 if self.pending_calls.iter().any(|call| call.native)
-                    || result
-                        .call_id
-                        .as_ref()
-                        .is_some_and(|id| self.seen_native_ids.contains(id))
+                    || (!tool_use_id.is_empty() && self.seen_native_ids.contains(tool_use_id))
                 {
                     return Err(Error::Normalize(
                         "orphan_tool_result: native history requires explicit call_id pairing"
                             .into(),
                     ));
                 }
-                self.handle_orphan_tool_result(result)?;
+                self.handle_orphan_tool_result(&result_name, &result.text)?;
                 continue;
             };
 
             let pending = &mut self.pending_calls[index];
             pending.fulfilled = true;
             let call_id = pending.id.clone();
-            let name = pending.name.clone();
+            let pending_name = pending.name.clone();
 
-            let mut result = result.clone();
-            let previous_id = result.call_id.clone();
+            let previous_id = (!tool_use_id.is_empty()).then(|| tool_use_id.clone());
             if previous_id.as_deref() != Some(call_id.as_str()) {
-                result.call_id = Some(call_id.clone());
                 self.report.actions.push(match previous_id {
                     None => NormalizeAction::FilledToolResultId {
-                        name: result.name.clone(),
+                        name: result_name.clone(),
                         id: call_id.clone(),
                     },
                     Some(previous) => NormalizeAction::ReconciledToolResultId {
-                        name: result.name.clone(),
+                        name: result_name.clone(),
                         from: previous,
                         to: call_id.clone(),
                     },
                 });
             }
-            result.name = name;
-            accepted.push(Part::ToolResult(result));
+            accepted.push(ContentPart::ToolResult {
+                tool_use_id: call_id,
+                name: Some(pending_name),
+                result: result.clone(),
+            });
         }
 
         if !accepted.is_empty() {
@@ -746,25 +760,25 @@ impl Normalizer {
         Ok(())
     }
 
-    fn report_non_assistant_reasoning(&mut self, role: ExternalRole, parts: &[Part]) {
-        if parts.iter().any(|part| matches!(part, Part::Reasoning(_))) {
+    fn report_non_assistant_reasoning(&mut self, role: ExternalRole, parts: &[ContentPart]) {
+        if parts.iter().any(|part| matches!(part, ContentPart::Reasoning(_))) {
             self.report
                 .actions
                 .push(NormalizeAction::DroppedReasoningFromNonAssistant { role });
         }
     }
 
-    fn find_pending_call(&self, result: &ToolResult) -> Option<usize> {
-        if let Some(call_id) = &result.call_id {
+    fn find_pending_call(&self, tool_use_id: &str, name: &str) -> Option<usize> {
+        if !tool_use_id.is_empty() {
             if let Some(index) = self
                 .pending_calls
                 .iter()
-                .position(|call| call.id == *call_id && !call.fulfilled)
+                .position(|call| call.id == tool_use_id && !call.fulfilled)
             {
                 return Some(index);
             }
 
-            if self.seen_native_ids.contains(call_id)
+            if self.seen_native_ids.contains(tool_use_id)
                 || self
                     .pending_calls
                     .iter()
@@ -776,37 +790,35 @@ impl Normalizer {
             return self
                 .pending_calls
                 .iter()
-                .position(|call| call.synthetic && call.name == result.name && !call.fulfilled);
+                .position(|call| call.synthetic && call.name == name && !call.fulfilled);
         }
 
         self.pending_calls
             .iter()
-            .position(|call| !call.native && call.name == result.name && !call.fulfilled)
+            .position(|call| !call.native && call.name == name && !call.fulfilled)
     }
 
-    fn handle_orphan_tool_result(&mut self, result: &ToolResult) -> Result<()> {
+    fn handle_orphan_tool_result(&mut self, name: &str, content: &str) -> Result<()> {
         match self.options.orphan_tool_result {
             OrphanToolResultPolicy::Drop => {
                 self.report
                     .actions
                     .push(NormalizeAction::DroppedOrphanToolResult {
-                        name: result.name.clone(),
+                        name: name.to_string(),
                     });
                 Ok(())
             }
             OrphanToolResultPolicy::DowngradeToUser => {
                 self.messages.push(NormalizedMessage {
                     role: ExternalRole::User,
-                    parts: vec![Part::text(format!(
-                        "Orphan tool result from `{}`: {}",
-                        result.name, result.content
+                    parts: vec![ContentPart::text(format!(
+                        "Orphan tool result from `{name}`: {content}"
                     ))],
                 });
                 Ok(())
             }
             OrphanToolResultPolicy::Error => Err(Error::Normalize(format!(
-                "tool result `{}` has no matching assistant tool call",
-                result.name
+                "tool result `{name}` has no matching assistant tool call"
             ))),
         }
     }
@@ -844,11 +856,11 @@ impl Normalizer {
                             call_id: call_id.clone(),
                             name: name.clone(),
                         });
-                    results.push(Part::ToolResult(ToolResult::error(
-                        Some(call_id),
-                        name,
-                        "missing tool result",
-                    )));
+                    results.push(ContentPart::ToolResult {
+                        tool_use_id: call_id,
+                        name: Some(name),
+                        result: qaqh_tool_core::ToolOutputPayload::error("missing tool result"),
+                    });
                 }
                 self.messages.push(NormalizedMessage {
                     role: ExternalRole::Tool,
@@ -863,7 +875,7 @@ impl Normalizer {
                         message.parts.retain(|part| {
                             !matches!(
                                 part,
-                                Part::ToolCall(call)
+                                ContentPart::ToolCall(call)
                                     if call.id.as_deref() == Some(call_id.as_str())
                             )
                         });
@@ -912,50 +924,54 @@ impl Normalizer {
             Some(self.system.join("\n\n"))
         }
     }
-}
+            }
 
-fn text_parts_joined(parts: &[Part]) -> String {
+fn text_parts_joined(parts: &[ContentPart]) -> String {
     parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
+            }
 
-fn normalize_non_tool_parts(parts: &[Part], report: &mut NormalizeReport) -> Vec<Part> {
+fn normalize_non_tool_parts(parts: &[ContentPart], report: &mut NormalizeReport) -> Vec<ContentPart> {
     parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(Part::text(text)),
-            Part::ImageUrl { .. } | Part::Image { .. } => Some(part.clone()),
-            Part::Reasoning(_) => None,
-            Part::ToolCall(call) => {
+            ContentPart::Text { text, .. } => Some(ContentPart::text(text)),
+            ContentPart::ImageUrl { .. }
+            | ContentPart::Image { .. }
+            | ContentPart::ImageRef { .. }
+            | ContentPart::WebSearchCall { .. } => Some(part.clone()),
+            ContentPart::Reasoning(_) => None,
+            ContentPart::ToolCall(call) => {
                 report
                     .actions
                     .push(NormalizeAction::FlattenedToolCallIntoText {
                         name: call.name.clone(),
                     });
-                Some(Part::text(format!(
+                Some(ContentPart::text(format!(
                     "Unpaired tool call `{}` with arguments {}",
                     call.name, call.arguments
                 )))
             }
-            Part::NativeToolCall(_) => None,
-            Part::ToolResult(result) => {
+            ContentPart::NativeToolCall(_) => None,
+            ContentPart::ToolResult { name, result, .. } => {
+                let name = name.as_deref().unwrap_or("");
                 report
                     .actions
                     .push(NormalizeAction::FlattenedToolResultIntoText {
-                        name: result.name.clone(),
+                        name: name.to_string(),
                     });
-                Some(Part::text(format!(
-                    "Orphan tool result from `{}`: {}",
-                    result.name, result.content
+                Some(ContentPart::text(format!(
+                    "Orphan tool result from `{name}`: {}",
+                    result.text
                 )))
             }
-            Part::ProviderItem(_) => None,
+            ContentPart::ServerItem(_) => None,
         })
         .collect()
-}
+            }

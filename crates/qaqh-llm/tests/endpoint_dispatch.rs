@@ -1,5 +1,5 @@
 use qaqh_llm::{
-    ChatRequest, EndpointAdapter, EndpointSpec, ModelAdapter, ProviderProfile, collect_stream,
+    ChatRequest, EndpointAdapter, EndpointSpec, ModelAdapter, ProviderProfile, Role, collect_stream,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -103,7 +103,7 @@ async fn endpoint_adapter_dispatches_openai_responses() {
 
 #[tokio::test]
 async fn native_custom_call_replays_result_in_next_http_body() {
-    use qaqh_llm::{Message, Part, ToolResult};
+    use qaqh_llm::{Message, ContentPart};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let patch = "*** Begin Patch\n+你好 \\ path\n*** End Patch\n";
@@ -131,16 +131,19 @@ async fn native_custom_call_replays_result_in_next_http_body() {
     let first = model.complete(&ChatRequest::user("test")).await.unwrap();
     assert!(matches!(
         first.message.parts.first(),
-        Some(Part::NativeToolCall(_))
+        Some(ContentPart::NativeToolCall(_))
     ));
     let next = ChatRequest::new([
         Message::user("test"),
         first.message,
-        Message::tool_results([ToolResult::error(
-            Some("call_1".into()),
-            "apply_patch",
-            "denied",
-        )]),
+        Message::new(
+            Role::Tool,
+            vec![ContentPart::ToolResult {
+                tool_use_id: "call_1".into(),
+                name: Some("apply_patch".into()),
+                result: qaqh_tool_core::ToolOutputPayload::error("denied"),
+            }],
+        ),
     ]);
     model.complete(&next).await.unwrap();
     server.await.unwrap();

@@ -7,11 +7,12 @@ use qaqh_config::hooks::HookEventName;
 use qaqh_protocol::{BlockKind, BlockView};
 use qaqh_session::db::DbError;
 use qaqh_session::owner::SessionOwner;
-use qaqh_llm::message::{ContentBlock, Message};
+use qaqh_llm::{ContentPart, Message};
 
 use crate::progress::AttemptBlocks;
 use crate::provider_job::ProviderOutcome;
 use crate::context_manager::tool_result_message;
+use qaqh_llm::Role;
 
 pub(crate) const RESPONSE_PERSIST_FAILED: &str = "response_persist_failed";
 
@@ -64,11 +65,11 @@ pub(crate) fn persist_failure_message(error: &DbError) -> String {
 pub(crate) fn empty_assistant() -> Message {
     Message {
         msg_id: None,
-        role: "assistant".into(),
+        role: Role::Assistant,
         name: None,
-        content: Vec::new(),
+        parts: Vec::new(),
     }
-}
+    }
 
 pub(crate) async fn seal_response(
     owner: &SessionOwner,
@@ -79,12 +80,12 @@ pub(crate) async fn seal_response(
     let message = outcome.message.clone().unwrap_or_else(empty_assistant);
     let mut reasoning = String::new();
     let mut answer = String::new();
-    for block in &message.content {
+    for block in &message.parts {
         match block {
-            ContentBlock::Reasoning {
-                reasoning: text, ..
-            } => reasoning.push_str(text),
-            ContentBlock::Text { text } => answer.push_str(text),
+            ContentPart::Reasoning(part) => {
+                reasoning.push_str(part.display_text().unwrap_or(""))
+            }
+            ContentPart::Text { text, .. } => answer.push_str(text),
             _ => {}
         }
     }
@@ -493,17 +494,13 @@ pub(crate) async fn inject_failed_tool_results(
     }
     let mut reply = Vec::new();
     if let Some(prefix) = prefix {
-        reply.push(ContentBlock::Text { text: prefix });
+        reply.push(ContentPart::Text { text: prefix, provider_state: None });
     }
     let mut tool_messages = Vec::new();
     for tool in &outcome.partial_tools {
         let input = serde_json::from_str::<serde_json::Value>(&tool.args_text)
             .unwrap_or(serde_json::Value::Object(Default::default()));
-        reply.push(ContentBlock::ToolUse {
-            id: tool.call_id.clone(),
-            name: tool.name.clone(),
-            input: input.clone(),
-        });
+        reply.push(ContentPart::tool_use(tool.call_id.clone(), tool.name.clone(), input.clone()));
         declare_tool_call(owner, turn, &tool.call_id, &tool.name, &input).await?;
         let failure = format!(
             "tool call was cut off mid-generation ({} bytes of arguments received); call the tool again with complete arguments",
@@ -546,13 +543,13 @@ pub(crate) async fn inject_failed_tool_results(
 
     messages.push(Message {
         msg_id: None,
-        role: "assistant".into(),
+        role: Role::Assistant,
         name: None,
-        content: reply,
-    });
+    parts: reply,
+});
     messages.extend(tool_messages);
     Ok(())
-}
+    }
 
 #[cfg(test)]
 mod tests {
