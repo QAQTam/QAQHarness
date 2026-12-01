@@ -4,17 +4,17 @@ use std::sync::atomic::AtomicBool;
 
 use futures::StreamExt;
 use crate::{
-    AuthStyle, ChatRequest, EndpointAdapter, EndpointSpec, Error as SdkError, ImagePart,
-    Message as WireMessage, ModelAdapter, Part, ProtocolSurface, Reasoning as WireReasoning,
-    ReasoningConfig, ReasoningEffort, RequestOptions, Role, ToolSpec,
-    ToolCall as WireToolCall, ToolResult as WireToolResult, Usage as WireUsage,
+    AuthStyle, ChatRequest, EndpointAdapter, EndpointSpec, Error as SdkError,
+    Message as WireMessage, ModelAdapter, ContentPart, ProtocolSurface, Reasoning as WireReasoning,
+    ReasoningConfig, ReasoningEffort, RequestOptions, Role, ToolSpec, ToolCall as WireToolCall,
+    Usage as WireUsage,
 };
 use reqwest::header::HeaderValue;
 
+use crate::model::Message;
 use crate::stream::StreamEvent as SdkEvent;
 
 use crate::usage;
-use crate::message::{ContentBlock, Message};
 use qaqh_tool_core::ToolDef;
 use qaqh_config::provider::ProviderUsage;
 
@@ -45,33 +45,33 @@ pub(crate) fn project_messages(
 
     let stale_boundary = super::sdk_common::stale_image_boundary(&messages);
     for (msg_index, msg) in messages.iter().enumerate() {
-        if msg.role != "tool" && !pending_media.is_empty() {
+        if !msg.role.is_tool() && !pending_media.is_empty() {
             out.append(&mut pending_media);
         }
-        match msg.role.as_str() {
-            "system" | "developer" => {
+        match msg.role.clone() {
+            Role::System | Role::Developer => {
 
-                if let Some(tb) = msg.content.iter().find_map(|b| match b {
-                    ContentBlock::Text { text } => Some(text.clone()),
+                if let Some(tb) = msg.parts.iter().find_map(|b| match b {
+                    ContentPart::Text { text, .. } => Some(text.clone()),
                     _ => None,
                 }) {
                     out.push(WireMessage::system(tb));
                 }
             }
-            "user" => {
+            Role::User => {
                 let mut text_parts: Vec<String> = Vec::new();
                 let mut image_refs: Vec<String> = Vec::new();
-                for block in &msg.content {
+                for block in &msg.parts {
                     match block {
-                        ContentBlock::Text { text: t } => text_parts.push(t.clone()),
-                        ContentBlock::Image { mime_type, data } => {
+                        ContentPart::Text { text: t, .. } => text_parts.push(t.clone()),
+                        ContentPart::Image { mime_type, data } => {
                             image_refs.push(format!(
                                 "[Image #{img_idx}: {mime_type}, ~{} bytes — call read_image(image_index={img_idx}) to view it yourself]",
                                 data.len()
                             ));
                             img_idx += 1;
                         }
-                        ContentBlock::ImageRef {
+                        ContentPart::ImageRef {
                             mime_type,
                             bytes_len,
                             ..
@@ -93,79 +93,73 @@ pub(crate) fn project_messages(
                 }
                 out.push(WireMessage::user(combined_text));
             }
-            "assistant" => {
+            Role::Assistant => {
                 let mut content = String::new();
                 let mut reasoning = String::new();
                 let mut calls: Vec<WireToolCall> = Vec::new();
-                for block in &msg.content {
+                for block in &msg.parts {
                     match block {
-                        ContentBlock::Text { text } => content.push_str(text),
-                        ContentBlock::Reasoning { reasoning: r, .. } => reasoning.push_str(r),
-                        ContentBlock::ToolUse { id, name, input } => {
-
-                            let mut call = WireToolCall::new(
-                                name.clone(),
-                                super::sdk_common::wire_tool_input(input),
-                            );
-
-                            call.id = if id.is_empty() {
-                                None
-                            } else {
-                                Some(id.clone())
-                            };
-                            calls.push(call);
+                        ContentPart::Text { text, .. } => content.push_str(text),
+                        ContentPart::Reasoning(reasoning_part) => {
+                            reasoning.push_str(reasoning_part.display_text().unwrap_or(""));
                         }
+                        ContentPart::ToolCall(call) => calls.push(call.clone()),
                         _ => {}
                     }
                 }
-                let mut parts: Vec<Part> = Vec::new();
+                let mut parts: Vec<ContentPart> = Vec::new();
                 if !content.is_empty() {
-                    parts.push(Part::text(content));
+                    parts.push(ContentPart::text(content));
                 } else if calls.is_empty() && !reasoning.is_empty() {
-                    parts.push(Part::text("[Thinking complete]"));
+                    parts.push(ContentPart::text("[Thinking complete]"));
                 }
                 if !reasoning.is_empty() {
 
-                    parts.push(Part::Reasoning(WireReasoning::text(reasoning)));
+                    parts.push(ContentPart::Reasoning(WireReasoning::text(reasoning)));
                 }
-                parts.extend(calls.into_iter().map(Part::ToolCall));
+                parts.extend(calls.into_iter().map(ContentPart::ToolCall));
                 if !parts.is_empty() {
                     out.push(WireMessage::new(Role::Assistant, parts));
                 }
             }
-            "tool" => {
+            Role::Tool => {
 
                 let stale = stale_boundary.is_some_and(|boundary| msg_index < boundary);
                 let mut dropped = 0usize;
-                let mut parts: Vec<Part> = Vec::new();
-                for block in &msg.content {
-                    if let ContentBlock::ToolResult {
+                let mut parts: Vec<ContentPart> = Vec::new();
+                for block in &msg.parts {
+                    if let ContentPart::ToolResult {
                         tool_use_id,
+                        name,
                         result,
                     } = block
                     {
-                        let name = tool_result_name(&names, msg.name.as_deref(), tool_use_id);
-                        let mut tr = WireToolResult::new(
-                            if tool_use_id.is_empty() {
-                                None
-                            } else {
-                                Some(tool_use_id.clone())
-                            },
-                            name,
-                            result.render_xml_envelope(),
-                        );
-                        tr.is_error = !result.is_success();
-                        parts.push(Part::ToolResult(tr));
+                        let resolved = name
+                            .clone()
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| {
+                                tool_result_name(&names, msg.name.as_deref(), tool_use_id)
+                            });
+                        let mut result = result.clone();
+                        if stale && !result.images.is_empty() {
+                            dropped += 1;
+                            result.images.clear();
+                        }
+                        parts.push(ContentPart::ToolResult {
+                            tool_use_id: tool_use_id.clone(),
+                            name: Some(resolved),
+                            result,
+                        });
                     }
                     match block {
-                        ContentBlock::Image { mime_type, data } => {
+                        ContentPart::Image { mime_type, data } => {
                             if stale {
                                 dropped += 1;
                                 continue;
                             }
                             pending_media.push(media_message(mime_type, data));
                         }
-                        ContentBlock::ImageRef {
+                        ContentPart::ImageRef {
                             sha256, mime_type, ..
                         } => match qaqh_config::image_store::load_image_b64(sha256, mime_type) {
                             _ if stale => {
@@ -181,10 +175,10 @@ pub(crate) fn project_messages(
                 }
                 if !parts.is_empty() {
                     if dropped > 0
-                        && let Some(Part::ToolResult(tr)) = parts.last_mut()
+                        && let Some(ContentPart::ToolResult { result, .. }) = parts.last_mut()
                     {
-                        tr.content.push('\n');
-                        tr.content.push_str(super::sdk_common::STALE_IMAGE_STUB);
+                        result.text.push('\n');
+                        result.text.push_str(super::sdk_common::STALE_IMAGE_STUB);
                     }
                     out.push(WireMessage::new(Role::Tool, parts));
                 }
@@ -200,10 +194,8 @@ fn media_message(mime_type: &str, data: &str) -> WireMessage {
     WireMessage::new(
         Role::User,
         vec![
-            Part::text(MEDIA_ATTACHMENT_TEXT),
-            Part::Image {
-                image: ImagePart::base64(mime_type, data),
-            },
+            ContentPart::text(MEDIA_ATTACHMENT_TEXT),
+            ContentPart::image(mime_type, data),
         ],
     )
 }
@@ -632,14 +624,10 @@ mod tests {
         let history = vec![
             Message {
                 msg_id: None,
-                role: "assistant".into(),
+                role: Role::Assistant,
                 name: None,
-                content: vec![ContentBlock::ToolUse {
-                    id: "toolu_abc".into(),
-                    name: "exec".into(),
-                    input: serde_json::json!({"cmd": "ls"}),
-                }],
-            },
+    parts: vec![ContentPart::tool_use("toolu_abc", "exec", serde_json::json!({"cmd": "ls"}))],
+},
             Message::tool_result("toolu_abc", ToolOutputPayload::ok("done")),
         ];
         let projected = project_messages(history, 0);
@@ -647,11 +635,20 @@ mod tests {
             .iter()
             .find(|m| m.role == Role::Tool)
             .expect("tool message projected");
-        let Part::ToolResult(tr) = &tool.parts[0] else {
+        let ContentPart::ToolResult {
+            tool_use_id,
+            name,
+            ..
+        } = &tool.parts[0]
+        else {
             panic!("expected tool result part");
         };
-        assert_eq!(tr.name, "exec", "functionResponse.name must match the call");
-        assert_eq!(tr.call_id.as_deref(), Some("toolu_abc"));
+        assert_eq!(
+            name.as_deref(),
+            Some("exec"),
+            "functionResponse.name must match the call"
+        );
+        assert_eq!(tool_use_id, "toolu_abc");
     }
 
     #[test]
@@ -661,31 +658,28 @@ mod tests {
         let sha =
             qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let tool_use = |id: &str| Message {
-            msg_id: None,
-            role: "assistant".into(),
-            name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: id.into(),
-                name: "read_image".into(),
-                input: serde_json::json!({"path": "a.png"}),
-            }],
-        };
+    msg_id: None,
+    role: Role::Assistant,
+    name: None,
+    parts: vec![ContentPart::tool_use(id.to_string(), "read_image", serde_json::json!({"path": "a.png"}))],
+};
         let tool = |id: &str| Message {
-            msg_id: None,
-            role: "tool".into(),
-            name: None,
-            content: vec![
-                ContentBlock::ToolResult {
+    msg_id: None,
+    role: Role::Tool,
+    name: None,
+    parts: vec![
+                ContentPart::ToolResult {
                     tool_use_id: id.into(),
+                    name: None,
                     result: ToolOutputPayload::ok("image attached"),
                 },
-                ContentBlock::ImageRef {
+                ContentPart::ImageRef {
                     sha256: sha.clone(),
                     mime_type: "image/png".into(),
                     bytes_len: b64.len(),
                 },
             ],
-        };
+};
         let history = vec![
             Message::user("round 1"),
             tool_use("toolu_1"),
@@ -697,24 +691,24 @@ mod tests {
         let projected = project_messages(history, 0);
         let tools: Vec<_> = projected.iter().filter(|m| m.role == Role::Tool).collect();
         assert_eq!(tools.len(), 2);
-        let Part::ToolResult(stale) = &tools[0].parts[0] else {
+        let ContentPart::ToolResult { result: stale, .. } = &tools[0].parts[0] else {
             panic!("expected tool result part");
         };
         assert!(
-            stale.content.contains("image removed from replay"),
+            stale.text.contains("image removed from replay"),
             "stale 工具结果必须带说明行"
         );
-        let Part::ToolResult(fresh) = &tools[1].parts[0] else {
+        let ContentPart::ToolResult { result: fresh, .. } = &tools[1].parts[0] else {
             panic!("expected tool result part");
         };
         assert!(
-            !fresh.content.contains("image removed from replay"),
+            !fresh.text.contains("image removed from replay"),
             "当轮工具结果不得带说明行"
         );
         let media = projected
             .iter()
             .filter(|m| {
-                m.role == Role::User && m.parts.iter().any(|p| matches!(p, Part::Image { .. }))
+                m.role == Role::User && m.parts.iter().any(|p| matches!(p, ContentPart::Image { .. }))
             })
             .count();
         assert_eq!(media, 1, "只有当轮的图产生 pending media 消息");
@@ -723,19 +717,16 @@ mod tests {
     #[test]
     fn assistant_reasoning_replays_as_a_thought_part_without_state() {
         let history = vec![Message {
-            msg_id: None,
-            role: "assistant".into(),
-            name: None,
-            content: vec![ContentBlock::Reasoning {
-                reasoning: "先规划。".into(),
-                kind: Some(crate::message::ReasoningKind::Text),
-            }],
-        }];
+    msg_id: None,
+    role: Role::Assistant,
+    name: None,
+    parts: vec![ContentPart::reasoning_with_kind("先规划。".to_string(), Some(crate::model::ReasoningKind::Text))],
+}];
         let projected = project_messages(history, 0);
-        let Part::Reasoning(reasoning) = projected[0]
+        let ContentPart::Reasoning(reasoning) = projected[0]
             .parts
             .iter()
-            .find(|p| matches!(p, Part::Reasoning(_)))
+            .find(|p| matches!(p, ContentPart::Reasoning(_)))
             .expect("reasoning part projected")
         else {
             unreachable!("find() matched a reasoning part");
@@ -746,4 +737,4 @@ mod tests {
             "signature is not persisted in history"
         );
     }
-}
+            }

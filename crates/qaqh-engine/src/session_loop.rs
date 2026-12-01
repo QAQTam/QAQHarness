@@ -436,7 +436,7 @@ impl SessionLoop {
     }
 
     #[cfg(test)]
-    pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_llm::message::Message>, LoopError> {
+    pub(crate) async fn assemble_context(&self) -> Result<Vec<qaqh_llm::model::Message>, LoopError> {
         let snapshot = self.owner.snapshot().await?;
         Ok(crate::context_manager::assemble_messages(&self.engine.session_id, &snapshot))
     }

@@ -410,11 +410,11 @@ mod tests {
         let messages = loop_.assemble_context().await.expect("assemble context");
         let tool_msg = messages
             .iter()
-            .find(|message| message.role == "tool")
+            .find(|message| message.role.is_tool())
             .expect("tool message");
         assert!(matches!(
-            &tool_msg.content[1],
-            qaqh_llm::message::ContentBlock::ImageRef { bytes_len, .. } if *bytes_len == 92
+            &tool_msg.parts[1],
+            qaqh_llm::model::ContentPart::ImageRef { bytes_len, .. } if *bytes_len == 92
         ));
 
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
@@ -451,12 +451,12 @@ mod tests {
         let messages = loop_.assemble_context().await.expect("assemble context");
         let user = messages
             .iter()
-            .find(|message| message.role == "user")
+            .find(|message| message.role == qaqh_llm::Role::User)
             .expect("user message");
         assert!(
-            user.content.iter().any(|block| matches!(
+            user.parts.iter().any(|block| matches!(
                 block,
-                qaqh_llm::message::ContentBlock::Image { mime_type, data }
+                qaqh_llm::model::ContentPart::Image { mime_type, data }
                     if mime_type == "image/png" && data == "aW1hZ2U="
             )),
             "上传图必须以 Image 块进入模型上下文（gate 投影为占位符）"
@@ -697,13 +697,13 @@ mod tests {
         let messages = loop_.assemble_context().await.expect("assemble context");
         let system_input = messages
             .iter()
-            .find(|message| message.role == "user")
+            .find(|message| message.role == qaqh_llm::Role::User)
             .expect("system actor 输入必须以 user 角色到达 provider 上下文");
         assert!(matches!(
-            system_input.content.as_slice(),
+            system_input.parts.as_slice(),
             [
-                qaqh_llm::message::ContentBlock::Text { text },
-                qaqh_llm::message::ContentBlock::Image { mime_type, data }
+                qaqh_llm::model::ContentPart::Text { text, .. },
+                qaqh_llm::model::ContentPart::Image { mime_type, data }
             ] if text == "result from child" && mime_type == "image/png" && data == "aW1hZ2U="
         ));
     }
@@ -718,12 +718,12 @@ mod tests {
         const REMINDER: &str = "CTXWINDOW-INTRUSIVE-SEQ05";
         const GOAL: &str = "GOALINJECT-INTRUSIVE-SEQ06";
 
-        fn text_msg(role: &str, text: &str) -> qaqh_llm::message::Message {
-            qaqh_llm::message::Message {
+        fn text_msg(role: &str, text: &str) -> qaqh_llm::model::Message {
+            qaqh_llm::model::Message {
                 msg_id: None,
-                role: role.into(),
+                role: qaqh_llm::Role::from_name(role),
                 name: None,
-                content: vec![qaqh_llm::message::ContentBlock::Text { text: text.into() }],
+                parts: vec![qaqh_llm::model::ContentPart::Text { text: text.into(), provider_state: None }],
             }
         }
 
@@ -782,7 +782,7 @@ mod tests {
         let spec = ProviderRequestSpec::new(provider, 1024);
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
-        let first: Vec<qaqh_llm::message::Message> = vec![
+        let first: Vec<qaqh_llm::model::Message> = vec![
             text_msg("user", A),
             text_msg("user", B),
             text_msg("user", C),
@@ -803,26 +803,23 @@ mod tests {
         );
 
         let mut second = first.clone();
-        second.push(qaqh_llm::message::Message {
-            msg_id: None,
-            role: "assistant".into(),
-            name: None,
-            content: vec![qaqh_llm::message::ContentBlock::ToolUse {
-                id: "call-append".into(),
-                name: "read_image".into(),
-                input: serde_json::json!({ "path": TOOL }),
-            }],
-        });
+        second.push(qaqh_llm::model::Message {
+    msg_id: None,
+    role: qaqh_llm::Role::Assistant,
+    name: None,
+    parts: vec![qaqh_llm::model::ContentPart::tool_use("call-append", "read_image", serde_json::json!({ "path": TOOL }))],
+});
 
-        second.push(qaqh_llm::message::Message {
-            msg_id: None,
-            role: "tool".into(),
-            name: None,
-            content: vec![qaqh_llm::message::ContentBlock::ToolResult {
-                tool_use_id: "call-append".into(),
-                result: qaqh_tools::workspace::execution::wire_tool_result(TOOL, true),
-            }],
-        });
+        second.push(qaqh_llm::model::Message {
+    msg_id: None,
+    role: qaqh_llm::Role::Tool,
+    name: None,
+    parts: vec![qaqh_llm::model::ContentPart::ToolResult {
+        tool_use_id: "call-append".into(),
+        name: None,
+        result: qaqh_tools::workspace::execution::wire_tool_result(TOOL, true),
+    }],
+});
         second.push(text_msg("user", REMINDER));
         second.push(text_msg("user", GOAL));
 
@@ -961,7 +958,7 @@ mod tests {
             .clone();
         assert_eq!(requests.len(), 2, "429 后必须真实重发一次: {requests:?}");
     }
-}
+            }
 
 #[cfg(test)]
 mod handoff_tests {
@@ -2841,7 +2838,7 @@ mod handoff_tests {
             None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
         }
     }
-}
+            }
 
 #[tokio::test]
 async fn effective_workspace_follows_resolver_at_turn_boundary() {
@@ -2883,7 +2880,7 @@ async fn effective_workspace_follows_resolver_at_turn_boundary() {
     loop_.set_workspace_resolver(Arc::new(|_| None));
     assert_eq!(loop_.effective_workspace(), wt);
     assert_eq!(port.workspace_root(), wt);
-}
+            }
 
 #[cfg(test)]
 mod disk_full_fail_closed_tests {
@@ -3390,7 +3387,7 @@ mod disk_full_fail_closed_tests {
         let notices = notices.lock().expect("lock");
         assert!(matches!(notices[0].terminal, TurnTerminal::Failed { .. }));
     }
-}
+            }
 
 #[cfg(test)]
 mod p3_0_fail_closed_tests {

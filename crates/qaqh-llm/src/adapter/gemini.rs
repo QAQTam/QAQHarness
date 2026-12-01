@@ -17,11 +17,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{
-    ChatRequest, ChatResponse, Message, Part, ProviderState, ProviderStateFormat, Reasoning,
-    ReasoningConfig, ReasoningEffort, ReasoningKind, ReasoningMode, ResponseFormat,
-    ResponseMetadata, Role, ToolCall, ToolChoice, Usage,
-};
+use crate::types::{ChatRequest, ChatResponse, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningEffort, ReasoningMode, ResponseFormat, ResponseMetadata, ToolCall, ToolChoice, Usage};
+use crate::model::{Message, ContentPart, ReasoningKind, Role};
 
 pub struct Gemini;
 
@@ -370,7 +367,7 @@ pub(crate) fn to_gemini_body(normalized: &NormalizedChat, request: &ChatRequest)
                 let mut parts = Vec::new();
                 for part in &message.parts {
                     match part {
-                        Part::Reasoning(reasoning) => {
+                        ContentPart::Reasoning(reasoning) => {
                             if let Some(state) = &reasoning.state {
                                 if state.format == ProviderStateFormat::GeminiGenerateContent {
                                     parts.push(state.data.clone());
@@ -379,7 +376,7 @@ pub(crate) fn to_gemini_body(normalized: &NormalizedChat, request: &ChatRequest)
                                 parts.push(json!({"text": text, "thought": true}));
                             }
                         }
-                        Part::Text {
+                        ContentPart::Text {
                             text,
                             provider_state,
                         } => {
@@ -393,7 +390,7 @@ pub(crate) fn to_gemini_body(normalized: &NormalizedChat, request: &ChatRequest)
                             text_part["text"] = json!(text);
                             parts.push(text_part);
                         }
-                        Part::ToolCall(call) => {
+                        ContentPart::ToolCall(call) => {
                             let mut call_part = call
                                 .provider_state
                                 .as_ref()
@@ -418,9 +415,9 @@ pub(crate) fn to_gemini_body(normalized: &NormalizedChat, request: &ChatRequest)
                     .parts
                     .iter()
                     .filter_map(|part| match part {
-                        Part::ToolResult(result) => Some(json!({
+                        ContentPart::ToolResult { name, result, .. } => Some(json!({
                             "functionResponse": {
-                                "name": result.name,
+                                "name": name.clone().unwrap_or_default(),
                                 "response": gemini_tool_response(result),
                             }
                         })),
@@ -540,69 +537,47 @@ fn push_gemini_content(contents: &mut Vec<Value>, role: &str, parts: Vec<Value>)
     contents.push(json!({"role": role, "parts": parts}));
 }
 
-fn gemini_content(parts: &[Part]) -> Vec<Value> {
+fn gemini_content(parts: &[ContentPart]) -> Vec<Value> {
     parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(json!({"text": text})),
-            Part::ImageUrl { image_url } => Some(json!({
+            ContentPart::Text { text, .. } => Some(json!({"text": text})),
+            ContentPart::ImageUrl { image_url } => Some(json!({
                 "fileData": {
                     "fileUri": image_url.url,
                 }
             })),
-            Part::Image { image } => Some(gemini_image_part(&image.source)),
+            ContentPart::Image { mime_type, data } => Some(gemini_image_part(mime_type, data)),
             _ => None,
         })
         .collect()
 }
 
-fn gemini_tool_response(result: &crate::types::ToolResult) -> Value {
-    match result.parts.as_slice() {
-        [crate::types::ToolResultPart::Json { value }] => value.clone(),
-        [] => tool_response_value(&result.content),
-        parts => {
-            let mut response = serde_json::Map::new();
-            let mut text = Vec::new();
-            for part in parts {
-                match part {
-                    crate::types::ToolResultPart::Text { text: value } => text.push(value.clone()),
-                    crate::types::ToolResultPart::Json { value } => {
-                        response.insert("json".to_string(), value.clone());
-                    }
-                    crate::types::ToolResultPart::Image { image } => {
-                        response.insert("image".to_string(), gemini_image_part(&image.source));
-                    }
-                }
-            }
-            if !text.is_empty() {
-                response.insert("text".to_string(), Value::String(text.join("\n")));
-            }
-            Value::Object(response)
-        }
+fn gemini_tool_response(result: &qaqh_tool_core::ToolOutputPayload) -> Value {
+    if result.images.is_empty() {
+        return tool_response_value(&result.text);
     }
+
+    let mut response = serde_json::Map::new();
+    if !result.text.is_empty() {
+        response.insert("text".to_string(), Value::String(result.text.clone()));
+    }
+    for image in &result.images {
+        response.insert(
+            "image".to_string(),
+            gemini_image_part(&image.mime_type, &image.data),
+        );
+    }
+    Value::Object(response)
 }
 
-fn gemini_image_part(source: &crate::types::ImageSource) -> Value {
-    match source {
-        crate::types::ImageSource::Url { url } => json!({
-            "fileData": {"fileUri": url},
-        }),
-        crate::types::ImageSource::Base64 { media_type, data } => json!({
-            "inlineData": {
-                "mimeType": media_type,
-                "data": data,
-            },
-        }),
-        crate::types::ImageSource::FileRef { uri, media_type } => {
-            let mut value = json!({
-                "fileData": {"fileUri": uri},
-            });
-            if let Some(media_type) = media_type {
-                value["fileData"]["mimeType"] = json!(media_type);
-            }
-            value
-        }
-    }
+fn gemini_image_part(mime_type: &str, data: &str) -> Value {
+    json!({
+        "inlineData": {
+            "mimeType": mime_type,
+            "data": data,
+        },
+    })
 }
 
 fn gemini_thinking(config: Option<&ReasoningConfig>) -> Option<Value> {
@@ -757,18 +732,18 @@ impl GeminiStreamMapper {
                 GeminiStreamPart::Text { text, state } => {
                     if !text.is_empty() {
                         if let Some(state) = state {
-                            parts.push(Part::text_with_provider_state(
+                            parts.push(ContentPart::text_with_provider_state(
                                 text,
                                 state.format,
                                 state.data,
                             ));
                         } else {
-                            parts.push(Part::text(text));
+                            parts.push(ContentPart::text(text));
                         }
                     }
                 }
                 GeminiStreamPart::Reasoning { text, state } => {
-                    parts.push(Part::reasoning(Reasoning {
+                    parts.push(ContentPart::reasoning(Reasoning {
                         kind: if text.is_empty() {
                             ReasoningKind::Encrypted
                         } else {
@@ -784,7 +759,7 @@ impl GeminiStreamMapper {
                     arguments,
                     state,
                 } => {
-                    parts.push(Part::ToolCall(ToolCall {
+                    parts.push(ContentPart::ToolCall(ToolCall {
                         id: None,
                         name,
                         arguments,
@@ -943,7 +918,7 @@ pub(crate) fn from_gemini_response(value: Value) -> Result<ChatResponse> {
                 } else {
                     ReasoningKind::Redacted
                 };
-                parts.push(Part::reasoning(Reasoning {
+                parts.push(ContentPart::reasoning(Reasoning {
                     kind,
                     summary: None,
                     text: text.map(str::to_string),
@@ -959,16 +934,16 @@ pub(crate) fn from_gemini_response(value: Value) -> Result<ChatResponse> {
                 && !text.is_empty()
             {
                 if part.get("thoughtSignature").is_some() {
-                    parts.push(Part::text_with_provider_state(
+                    parts.push(ContentPart::text_with_provider_state(
                         text,
                         ProviderStateFormat::GeminiGenerateContent,
                         part.clone(),
                     ));
                 } else {
-                    parts.push(Part::text(text));
+                    parts.push(ContentPart::text(text));
                 }
             } else if part.get("thoughtSignature").is_some() && part.get("functionCall").is_none() {
-                parts.push(Part::reasoning(Reasoning {
+                parts.push(ContentPart::reasoning(Reasoning {
                     kind: ReasoningKind::Encrypted,
                     summary: None,
                     text: None,
@@ -980,7 +955,7 @@ pub(crate) fn from_gemini_response(value: Value) -> Result<ChatResponse> {
             }
 
             if let Some(call) = part.get("functionCall") {
-                parts.push(Part::ToolCall(ToolCall {
+                parts.push(ContentPart::ToolCall(ToolCall {
                     id: None,
                     name: call
                         .get("name")
@@ -1013,7 +988,7 @@ fn text_content(message: &crate::normalize::NormalizedMessage) -> String {
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -1135,7 +1110,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(response.text(), "Hello");
-        let Part::Text {
+        let ContentPart::Text {
             provider_state: Some(state),
             ..
         } = &response.message.parts[0]

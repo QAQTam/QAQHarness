@@ -1,7 +1,7 @@
 mod common;
 use common::mock_server::{MockServer, SseChunk};
 use qaqh_llm::{ProviderConfig, StreamEvent};
-use qaqh_llm::message::Message;
+use qaqh_llm::model::Message;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 

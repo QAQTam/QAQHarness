@@ -33,7 +33,8 @@ use crate::profile::{
 use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::stream::ModelStream;
-use crate::types::{ChatRequest, ChatResponse, Part, ResponseMetadata};
+use crate::types::{ChatRequest, ChatResponse, ResponseMetadata};
+use crate::model::{ContentPart};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -194,14 +195,14 @@ impl EndpointAdapter {
         let expected_state = self.endpoint.protocol.provider_state_format();
         let has_replay_state = request.messages.iter().any(|message| {
             message.parts.iter().any(|part| match part {
-                Part::Reasoning(reasoning) => reasoning
+                ContentPart::Reasoning(reasoning) => reasoning
                     .state
                     .as_ref()
                     .is_some_and(|state| state.format == expected_state),
-                Part::Text { provider_state, .. } => provider_state
+                ContentPart::Text { provider_state, .. } => provider_state
                     .as_ref()
                     .is_some_and(|state| state.format == expected_state),
-                Part::ToolCall(call) => call
+                ContentPart::ToolCall(call) => call
                     .provider_state
                     .as_ref()
                     .is_some_and(|state| state.format == expected_state),
@@ -286,7 +287,7 @@ impl EndpointAdapter {
                 message
                     .parts
                     .iter()
-                    .any(|part| matches!(part, Part::ImageUrl { .. }))
+                    .any(|part| matches!(part, ContentPart::ImageUrl { .. }))
             })
         {
             return Err(Error::Unsupported(
@@ -777,14 +778,15 @@ mod tests {
     #[test]
     fn system_placement_policy_is_ignored_outside_openai_protocols() {
         use crate::normalize::{ExternalRole, Protocol, SystemPlacement};
-        use crate::types::{ChatRequest, Message, Part, Role};
+        use crate::types::{ChatRequest};
+use crate::model::{Message, ContentPart, Role};
         let mut profile = ProviderProfile::new("gating");
         profile.normalize.system_placement = SystemPlacement::FirstToTopRestInPlace;
         let request = ChatRequest::new(vec![
             Message::system("base"),
             Message::user("hi"),
             Message::system("late catalog"),
-            Message::new(Role::Developer, vec![Part::text("skill body")]),
+            Message::new(Role::Developer, vec![ContentPart::text("skill body")]),
         ]);
         for protocol in [Protocol::AnthropicMessages, Protocol::GeminiGenerateContent] {
             let (normalized, _report) =
@@ -809,7 +811,8 @@ mod tests {
 
     use super::*;
     use crate::profile::{Capabilities, ModelMatcher, ProfileSelector, ProviderProfile};
-    use crate::types::{Message, Role, ToolSpec};
+    use crate::types::{ToolSpec};
+use crate::model::{Message, Role};
 
     fn endpoint(profile: ProviderProfile) -> EndpointSpec {
         EndpointSpec::new(
@@ -848,8 +851,8 @@ mod tests {
         let multimodal = ChatRequest::new([Message::new(
             Role::User,
             vec![
-                Part::text("describe"),
-                Part::image_url("https://example.test/image.png"),
+                ContentPart::text("describe"),
+                ContentPart::image_url("https://example.test/image.png"),
             ],
         )]);
         assert!(matches!(
@@ -926,7 +929,7 @@ mod tests {
         let model = EndpointAdapter::new("claude", endpoint);
         let request = ChatRequest::new([Message::new(
             Role::Assistant,
-            vec![Part::reasoning(
+            vec![ContentPart::reasoning(
                 crate::types::Reasoning::text("private").with_state(
                     crate::types::ProviderStateFormat::AnthropicMessages,
                     json!({"type": "thinking"}),

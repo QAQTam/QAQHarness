@@ -1,8 +1,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{ChatResponse, NativeToolCall, Part};
-use crate::message::{ContentBlock, Message};
+use crate::model::{ContentPart, Message, ServerItem};
+use crate::types::{Reasoning, ToolCall};
+use crate::{ChatResponse, NativeToolCall};
 use qaqh_config::provider::ProviderUsage;
 
 use crate::usage;
@@ -10,7 +11,7 @@ use crate::usage;
 use crate::gateway::{ResponsesCompat};
 use super::canonical_function_name;
 
-pub(super) fn freeform_custom_blocks(call: &crate::NativeToolCall) -> Option<Vec<ContentBlock>> {
+pub(super) fn freeform_custom_blocks(call: &crate::NativeToolCall) -> Option<Vec<ContentPart>> {
     if call.kind != crate::NativeToolKind::Custom || call.name != "apply_patch" {
         return None;
     }
@@ -37,12 +38,13 @@ pub(super) fn freeform_custom_blocks(call: &crate::NativeToolCall) -> Option<Vec
     }
     item["input"] = raw.clone().into();
     Some(vec![
-        ContentBlock::ToolUse {
-            id: call.call_id.clone(),
+        ContentPart::ToolCall(ToolCall {
+            id: Some(call.call_id.clone()),
             name: call.name.clone(),
-            input: serde_json::json!({ "input": raw }),
-        },
-        ContentBlock::ResponseOutputItem { item },
+            arguments: serde_json::json!({ "input": raw }),
+            provider_state: None,
+        }),
+        ContentPart::ServerItem(ServerItem::responses(item)),
     ])
 }
 
@@ -51,7 +53,7 @@ fn ids_could_be_alias(a: &str, b: &str) -> bool {
 }
 
 fn reconcile_one_streamed_tool_call(
-    blocks: &mut Vec<ContentBlock>,
+    blocks: &mut Vec<ContentPart>,
     id: String,
     name: String,
     args: String,
@@ -66,11 +68,11 @@ fn reconcile_one_streamed_tool_call(
         _ => {
             let covered = if !id.is_empty() && !id.starts_with("fc_") {
                 blocks.iter().any(|b| {
-                    matches!(b, ContentBlock::ToolUse { id: known_id, .. } if known_id == &id)
+                    matches!(b, ContentPart::ToolCall(ToolCall { id: Some(known_id), .. }) if known_id == &id)
                 })
             } else {
                 blocks.iter().any(|b| {
-                    matches!(b, ContentBlock::ToolUse { name: known_name, .. } if known_name == &name)
+                    matches!(b, ContentPart::ToolCall(ToolCall { name: known_name, .. }) if known_name == &name)
                 })
             };
             if covered {
@@ -89,15 +91,17 @@ fn reconcile_one_streamed_tool_call(
         }
     };
     let duplicate = blocks.iter().any(|block| match block {
-        ContentBlock::ToolUse {
+        ContentPart::ToolCall(ToolCall {
             id: known_id,
             name: known_name,
-            input: known_input,
-        } => {
+            arguments: known_input,
+            ..
+        }) => {
             if known_name != &name {
                 return false;
             }
-            known_id == &id || (ids_could_be_alias(known_id, &id) && known_input == &input)
+            let known_id = known_id.as_deref().unwrap_or("");
+            known_id == id || (ids_could_be_alias(known_id, &id) && known_input == &input)
         }
         _ => false,
     });
@@ -105,11 +109,16 @@ fn reconcile_one_streamed_tool_call(
         return;
     }
     log::warn!("Responses 收口缺 function_call(id={id:?},name={name:?})，按流补齐");
-    blocks.push(ContentBlock::ToolUse { id, name, input });
+    blocks.push(ContentPart::ToolCall(ToolCall {
+        id: Some(id),
+        name,
+        arguments: input,
+        provider_state: None,
+    }));
 }
 
 pub(super) fn reconcile_streamed_tool_calls(
-    blocks: &mut Vec<ContentBlock>,
+    blocks: &mut Vec<ContentPart>,
     streamed: &HashMap<usize, (String, String, String)>,
 ) {
     let mut sorted: Vec<(usize, String, String, String)> = streamed
@@ -122,14 +131,14 @@ pub(super) fn reconcile_streamed_tool_calls(
     }
 }
 
-fn adapt_or_freeform_native(call: &NativeToolCall) -> anyhow::Result<Vec<ContentBlock>> {
+fn adapt_or_freeform_native(call: &NativeToolCall) -> anyhow::Result<Vec<ContentPart>> {
     if let Some(freeform) = freeform_custom_blocks(call) {
         return Ok(freeform);
     }
     adapt_native(call)
 }
 
-fn adapt_native(_call: &NativeToolCall) -> anyhow::Result<Vec<ContentBlock>> {
+fn adapt_native(_call: &NativeToolCall) -> anyhow::Result<Vec<ContentPart>> {
     Err(anyhow::anyhow!(
         "native tool call requires an explicit tool plan"
     ))
@@ -140,20 +149,20 @@ pub(super) fn assemble_terminal_blocks(
     streamed_tools: &HashMap<usize, (String, String, String)>,
     native_calls: HashMap<usize, NativeToolCall>,
     compat: &ResponsesCompat,
-) -> anyhow::Result<Vec<ContentBlock>> {
+) -> anyhow::Result<Vec<ContentPart>> {
     let mapping_compat = compat.clone();
 
-    let mut blocks: Vec<ContentBlock> = Vec::new();
+    let mut blocks: Vec<ContentPart> = Vec::new();
     let mut seen_native_ids: HashSet<String> = HashSet::new();
 
     for part in &response.message.parts {
         match part {
-            Part::Text { text, .. } => {
+            ContentPart::Text { text, .. } => {
                 if !text.is_empty() {
-                    blocks.push(ContentBlock::text(text));
+                    blocks.push(ContentPart::text(text));
                 }
             }
-            Part::Reasoning(r) => {
+            ContentPart::Reasoning(r) => {
                 let kind = r.kind;
                 let t = r
                     .text
@@ -161,28 +170,31 @@ pub(super) fn assemble_terminal_blocks(
                     .or_else(|| r.summary.clone())
                     .filter(|s| !s.is_empty());
                 if let (true, Some(reasoning)) = (kind.is_displayable(), t) {
-                    blocks.push(ContentBlock::Reasoning {
-                        reasoning,
-                        kind: Some(kind),
-                    });
+                    blocks.push(ContentPart::Reasoning(Reasoning {
+                        kind,
+                        summary: None,
+                        text: Some(reasoning),
+                        state: None,
+                    }));
                 }
             }
-            Part::ToolCall(call) => {
+            ContentPart::ToolCall(call) => {
                 let id = call.id.clone().unwrap_or_default();
                 let name = canonical_function_name(&call.name, &mapping_compat);
-                blocks.push(ContentBlock::ToolUse {
-                    id,
+                blocks.push(ContentPart::ToolCall(ToolCall {
+                    id: (!id.is_empty()).then_some(id),
                     name,
-                    input: call.arguments.clone(),
-                });
+                    arguments: call.arguments.clone(),
+                    provider_state: None,
+                }));
             }
-            Part::NativeToolCall(call) => {
+            ContentPart::NativeToolCall(call) => {
                 if !seen_native_ids.insert(call.call_id.clone()) {
                     continue;
                 }
-                blocks.extend(adapt_or_freeform_native(call)?);
+                blocks.extend(adapt_or_freeform_native(&call)?);
             }
-            Part::ProviderItem(item) => {
+            ContentPart::ServerItem(item) => {
                 let data = item.provider_state.data.clone();
                 if data.get("type").and_then(|v| v.as_str()) == Some("web_search_call") {
                     let id = data
@@ -194,17 +206,19 @@ pub(super) fn assemble_terminal_blocks(
                         .get("action")
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({"type": "search"}));
-                    blocks.push(ContentBlock::WebSearchCall { id, action });
+                    blocks.push(ContentPart::WebSearchCall { id, action });
                 }
-                blocks.push(ContentBlock::ResponseOutputItem { item: data });
+                blocks.push(ContentPart::ServerItem(ServerItem::responses(data)));
             }
-            Part::ToolResult(result) => {
-                blocks.push(ContentBlock::ToolResult {
-                    tool_use_id: result
-                        .call_id
-                        .clone()
-                        .unwrap_or_else(|| result.name.clone()),
-                    result: qaqh_tool_core::ToolOutputPayload::ok(result.content.clone()),
+            ContentPart::ToolResult {
+                tool_use_id,
+                name,
+                result,
+            } => {
+                blocks.push(ContentPart::ToolResult {
+                    tool_use_id: tool_use_id.clone(),
+                    name: name.clone(),
+                    result: result.clone(),
                 });
             }
             _ => {}
@@ -226,10 +240,10 @@ pub(super) fn assemble_terminal_blocks(
                 continue;
             }
             let already = blocks.iter().any(|b| {
-                matches!(b, ContentBlock::ResponseOutputItem { item: existing } if existing == item)
+                matches!(b, ContentPart::ServerItem(existing) if existing.payload() == item)
             });
             if !already {
-                blocks.push(ContentBlock::ResponseOutputItem { item: item.clone() });
+                blocks.push(ContentPart::ServerItem(ServerItem::responses(item.clone())));
             }
         }
     }
@@ -239,7 +253,7 @@ pub(super) fn assemble_terminal_blocks(
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::NativeToolCall(call) => Some(call.call_id.as_str()),
+            ContentPart::NativeToolCall(call) => Some(call.call_id.as_str()),
             _ => None,
         })
         .chain(native_calls.values().map(|call| call.call_id.as_str()))
@@ -328,7 +342,7 @@ pub(super) fn interpret_provider_stream(
         .and_then(|d| d.get("reason"))
         .and_then(|v| v.as_str())
         .map(String::from);
-    let mut blocks: Vec<ContentBlock> = Vec::new();
+    let mut blocks: Vec<ContentPart> = Vec::new();
     if let Some(output) = response.get("output").and_then(|o| o.as_array()) {
         for item in output {
             let it = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -350,10 +364,15 @@ pub(super) fn interpret_provider_stream(
                         .and_then(crate::lenient::parse)
                         .unwrap_or(serde_json::Value::Null);
                     if !id.is_empty() && !name.is_empty() {
-                        blocks.push(ContentBlock::ToolUse { id, name, input });
+                        blocks.push(ContentPart::ToolCall(ToolCall {
+                            id: Some(id),
+                            name,
+                            arguments: input,
+                            provider_state: None,
+                        }));
                     }
                     if item.get("namespace").is_some() || item.get("encrypted_content").is_some() {
-                        blocks.push(ContentBlock::ResponseOutputItem { item: item.clone() });
+                        blocks.push(ContentPart::ServerItem(ServerItem::responses(item.clone())));
                     }
                     continue;
                 }
@@ -376,18 +395,20 @@ pub(super) fn interpret_provider_stream(
                             && !raw_input.is_empty()
                             && name == "apply_patch"
                         {
-                            blocks.push(ContentBlock::ToolUse {
-                                id,
+                            blocks.push(ContentPart::ToolCall(ToolCall {
+                                id: Some(id),
                                 name,
-                                input: serde_json::json!({ "input": raw_input }),
-                            });
-                            blocks.push(ContentBlock::ResponseOutputItem { item: item.clone() });
+                                arguments: serde_json::json!({ "input": raw_input }),
+                                provider_state: None,
+                            }));
+                            blocks.push(ContentPart::ServerItem(ServerItem::responses(item.clone())));
                         } else {
-                            blocks.push(ContentBlock::ToolUse {
-                                id,
+                            blocks.push(ContentPart::ToolCall(ToolCall {
+                                id: Some(id),
                                 name,
-                                input: serde_json::Value::Null,
-                            });
+                                arguments: serde_json::Value::Null,
+                                provider_state: None,
+                            }));
                         }
                     }
                     continue;
@@ -402,11 +423,11 @@ pub(super) fn interpret_provider_stream(
                         .get("action")
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({"type": "search"}));
-                    blocks.push(ContentBlock::WebSearchCall { id, action });
+                    blocks.push(ContentPart::WebSearchCall { id, action });
                 }
                 _ => {}
             }
-            blocks.push(ContentBlock::ResponseOutputItem { item: item.clone() });
+            blocks.push(ContentPart::ServerItem(ServerItem::responses(item.clone())));
         }
     }
     let usage = response.get("usage").map(|u| {
@@ -444,22 +465,12 @@ pub(super) fn interpret_provider_stream(
     Some(IncompleteTerminal {
         stop_reason,
         usage,
-        raw_message: Message {
-            msg_id: None,
-            role: "assistant".into(),
-            name: None,
-            content: blocks,
-        },
+        raw_message: Message::new(crate::Role::Assistant, blocks),
         is_failed: false,
         failure_message: String::new(),
     })
 }
 
 fn empty_assistant() -> Message {
-    Message {
-        msg_id: None,
-        role: "assistant".into(),
-        name: None,
-        content: Vec::new(),
-    }
+    Message::new(crate::Role::Assistant, Vec::new())
 }

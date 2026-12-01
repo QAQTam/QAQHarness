@@ -1,7 +1,4 @@
-use qaqh_llm::{
-    AuthStyle, ChatRequest, EndpointSpec, Gemini, ModelAdapter, OpenAICompatible, ProfileId,
-    ProtocolSurface, ProviderProfile, RequestOptions, TransportConfig,
-};
+use qaqh_llm::{AuthStyle, ChatRequest, EndpointSpec, Gemini, ModelAdapter, OpenAICompatible, ProfileId, ProtocolSurface, ProviderProfile, RequestOptions, TransportConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 

@@ -1,6 +1,6 @@
 # ADR-0060 `qaqh-llm` 单消息模型：`Message`/`ContentPart` 双词汇收敛与纯血新存储格式
 
-状态: `已采纳（未实施）` · 决策日期 2026-12-01 · 决策人：仓库所有者（`v4.15` 接力会话按 `L0` 规格 §2 Step 1 先冻结设计，代码落刀须待本 ADR 状态改为 `已采纳并实施`）
+状态: `已采纳并实施` · 决策日期 2026-12-01 · 实施日期 2026-12-01 · 决策人：仓库所有者（`v4.15` 接力会话按 `L0` 规格 §2 先冻结设计，随后同会话落刀；实施记录见 §八）
 
 > 上游依据：[ADR-0058](0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md) §六.4 / §八.7（`v4.14` 停机上报的延后项）；切片规格 [`L0-qaqh-llm-single-message-model.spec.md`](../v4.12-4.15/specs/v4.15/L0-qaqh-llm-single-message-model.spec.md)；执行蓝图 [`V4_15_EXECUTION_PLAN.md`](../v4.12-4.15/V4_15_EXECUTION_PLAN.md) §三 `L0`。
 
@@ -96,3 +96,22 @@ Step 2 落刀顺序（双 commit，先模型后消费方）：
 - **上帝文件纪律**：`types.rs`（1181 行）与 `chat_sdk.rs` / `messages_sdk.rs` / `sdk_common.rs` / `adapter/*.rs` 净行数只减不增；新模型落 `model.rs`（新增 `< 600` 行）。
 - **注释纪律**：`qaqh-llm` 非豁免，`model.rs` 零叙事注释（ADR-0055）。
 - **未决**：`ToolInput`（`ToolCall.input`）是否继续用 `serde_json::Value` 由 `L0` 实施时按四端点实测收敛；本 ADR 不预先放宽 `qaqh-protocol` 的零 `serde_json` 红线（该红线只约束线缆 crate）。
+
+## 八、实施记录（2026-12-01，`v4.15` `L0` 落刀，与 §二/§三/§四 的偏差逐条披露）
+
+代码归属：新增 `crates/qaqh-llm/src/model.rs`（375 行：`Role` / `ReasoningKind` / `ServerToolState` / `ServerItem` / `ContentPart` / `Message` + 构造与访问器），物理删除 `crates/qaqh-llm/src/message.rs`（整文件）与 `crates/qaqh-llm/src/types.rs` 内 `Role` / `Part` / `Message` / `ToolResult` / `ToolResultPart` / `ImagePart` / `ImageSource` / `ServerToolItem` / `ServerToolState`（`types.rs` 1181 → 747 行）。`SCHEMA_VERSION 20 → 21`（`crates/qaqh-session/src/db/schema.rs`），旧库仍 `DbError::UnsupportedSchema` Fail-Closed 拒绝，无 `#[serde(alias)]`、无双写、无 `migrate-on-read`。
+
+实施中对 §二 形态的**四处收紧**（均为保留真实协议语义，非兼容层）：
+
+1. `ContentPart::ToolResult { tool_use_id, name: Option<String>, result: ToolOutputPayload }` —— 比冻结形态多一个 `name`。理由：Chat `role=tool` 消息与 Gemini `functionResponse.name` 由协议强制要求，`normalize` 的「空 id 按函数名配对」与 `NormalizeAction::{FilledToolResultId, ReconciledToolResultId, FlattenedToolResultIntoText, DroppedOrphanToolResult}` 诊断同样依赖它；删除 `types::ToolResult` 后该信息无处安放。`tool_use_id` 为空串即「未知」，四端点发送前由适配器按 `name` 兜底（与原 `call_id.unwrap_or(name)` 行为一致）。
+2. `ContentPart::Reasoning(Reasoning)` —— 保留单源 `Reasoning { kind, summary, text, state }` 结构体，而非摊平成 `{ text, kind, provider_state }`。理由：`summary`（OpenAI reasoning summary）与 `text`（Anthropic thinking / Responses reasoning_text）是**不同字段**，摊平会丢掉端点区分；`ReasoningKind` 仍单源、`state` 仍承载 thinking 签名与 encrypted reasoning 回放。
+3. `ContentPart::ToolCall(ToolCall { id: Option<String>, name, arguments, provider_state })` —— 复用 `types::ToolCall` 结构体而非新造 `ToolInput`（§七「未决」项的收敛结论：四端点实测只需要 `serde_json::Value`，`qaqh-protocol` 的零 `serde_json` 红线不受影响）；`id` 为 `None` 对应「provider 未给 id」，`normalize` 负责补 `call_{n}` 合成 id。
+4. `ContentPart::Image { mime_type, data }` 落地后 `ImagePart` / `ImageSource`（含 `FileRef` 分支，全仓零构造）**整类物理删除**；远端 URL 只走 `ImageUrl`，内容寻址只走 `ImageRef`。
+
+删除的机械倒腾（§四.2）：`chat_sdk` / `gemini_sdk` / `messages_sdk` / `responses_sdk/{projection,reconcile}` 内 `ContentBlock → Part` 的逐块翻译与 `WireToolResult::new(...)` 中间壳全部消失，四端点改为**就地投影** `ContentPart::ToolResult{..}`（Chat 走 `render_xml_envelope()`，Anthropic/Gemini/Responses 走 `result.text` + `result.images`，`is_error = !result.is_success()`）。`ServerItem` 单点承载 Responses `ResponseOutputItem` 与 Gemini `ServerToolItem`（`ServerItem::responses(value)` / `ServerItem::payload()`），不再有第三种「再包一层 JSON」的变体。
+
+偏差的**唯一功能收缩**（诚实披露）：`adapter/mod.rs` 的 `unsupported_tool_metadata` 计数器原以 `ToolResult.status/metadata` 判定，该两字段在全仓零写入方（死字段），现改判 `error.is_some() || truncated || diff.is_some()`，计数语义从「未知字符串状态」变为「端点无法表达的结构化元数据」。
+
+机器验收（本机实测，见 `V4_15_EXECUTION_PLAN.md` §五 `L0` 行）：`rg '^pub struct Message\b' crates/qaqh-llm/src/ | wc -l == 1`；`cargo test -p qaqh-llm -- --list` **413**（≥ 412，`#[test]` 函数 317 → 316，唯一减少项是随 `ContentBlock` 删除的 `image_ref_block_serializes_with_tagged_shape`）；`cargo test -p qaqh-llm` 25 个 target 全绿；`-p qaqh-session`（183 + 16 集成）与 `-p qaqh-engine`（183 lib + 14 集成）全绿；`-p qaqh-daemon --bin qaqh-daemon -- --test-threads=1` **107 passed**；`RUSTFLAGS="-D warnings" cargo check --workspace --lib --bins` 零告警；`bash scripts/hard-standard-static.sh --base main` → `HS-01 ALL GREEN`（gate-3 `qaqh-llm 唯一 Message 定义` 由红转绿）。
+
+未验范围：四端点真实网络往返未跑（仅有本机 `MockServer` wire 断言与 `examples/gate_wire_probe.rs` 探针）；旧 `schema = 20` 库的拒绝行为由单测覆盖，未做真机升级演练。
