@@ -8,6 +8,7 @@ pub(crate) mod flood;
 pub(crate) mod e2e;
 pub(crate) use e2e::tool_args_delta;
 pub(crate) mod faults;
+pub(crate) mod probe;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
