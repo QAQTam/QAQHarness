@@ -1,7 +1,7 @@
 # SPEC: M2 — 前端 `qaqh-gpui` 内存 P0+P1：修 `output_tail` 泄漏、`SessionStore` 滑窗、全局 `16 MiB BlobCache`、惰性终端与 `mimalloc`
 
-> **所属阶段**：`v4.13.1` 第 3 棒（前端仓 `../qaqh-gpui`，本规格先托管于 `qaqh-backend`） · **目标仓库与工作树**：在 `/home/qaqtam/项目/qaqh-gpui` 新建平级 worktree `../qaqh-gpui-wt-mem`（分支 `perf/v4.13.1-gpui-memory-and-render`） · **前置要求**：`M1` 已收敛 `qaqh-client` 线程数（同步 `../qaqh-gpui/Cargo.lock`） · **下游交付**：`M3`（前端视图解耦）
-> **总蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.3
+> **所属阶段**：原 `v4.13.1` 第 3 棒，**经所有者于 2026-12-01 拍板并入 `v4.15` Phase A 前端线第 1 棒（前端仓 `../qaqh-gpui`，本规格统一托管于 `qaqh-backend`）** · **目标仓库与工作树**：先由所有者妥善提交/归档 `../qaqh-gpui` `main`（`b63f6dc`）在途 WIP，再新建平级 worktree `../qaqh-gpui-wt-v4.15`（分支 `perf/v4.15-gpui-memory-and-render`） · **前置要求**：`v4.14` 双仓契约已同步（`b63f6dc`），并与 [M1](M1-allocator-runtime-threads-and-sqlite.spec.md) 同步 `qaqh-client` 2 线程收敛 · **下游交付**：[M3](M3-gpui-view-decoupling-and-render-budget.spec.md) → [P9-3 / HS-05](../v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md)
+> **`v4.15` 总控蓝图**：[V4_15_EXECUTION_PLAN.md](../../V4_15_EXECUTION_PLAN.md) · **专题蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.3
 
 ---
 

@@ -1,0 +1,120 @@
+# `v4.15`（收官之战）内存硬化并轨、`qaqh-llm` 单消息模型与六维硬标准铁闸执行蓝图
+
+> **状态**：`已定稿 / 待启动` · 2026-12-01（基于后端 `main @ a0ec8f0e` [`4.14.0`] + 姐妹仓 `../qaqh-gpui` `main @ b63f6dc` 实码核查；经所有者于 2026-12-01 拍板将原遗漏未实施的 **`v4.13.1`（`M0`–`M3`）整体并入 `v4.15` Phase A**，连同 `v4.14` 延后项 **`L0`（`qaqh-llm` 单消息模型）** 与 **六维硬标准铁闸（`P9-0`–`P9-3`）** 一次封板签发 `27.0.0` 准入）
+> **架构 ADR**：[ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)（`已采纳（未实施）`，并入本版本 Phase A 与 `HS-03`）、[ADR-0058](../adr/0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md)（`已采纳并实施`，§六.4 / §八.7 延后项转本版本 `L0`）、[ADR-0055](../adr/0055-rust-comment-purge-zero-exception.md)（注释清剿零例外，固化入 `HS-01`）、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)（`27.0.0-alpha.1` 前置对称接缝，由 `HS-06` 验真）
+> **上游总蓝图**：[V4_12_TO_V4_15_REFORM_PLAN.md](V4_12_TO_V4_15_REFORM_PLAN.md) §七（*权威口径声明：`v4.15` 施工与强模型 Reviewer 终检一律以本蓝图及 [P9-3 权威脚本](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 为唯一权威*） · **内存专题蓝图（交叉引用真源）**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **Reviewer 手册**：[V4_12_TO_V4_15_REVIEWER_GUIDE.md](V4_12_TO_V4_15_REVIEWER_GUIDE.md) §四.4
+
+---
+
+## 一、合并排期说明与总体路线图（Phase A → Phase B）
+
+原规划插在 `v4.13 → v4.14` 之间的 `v4.13.1`（`M0`–`M3` 100h `< 300 MiB` 内存硬化与 GPUI 视图解耦）未及实施，`v4.14` 已率先完成 34 → 18 crate 机构合并并封板合入双仓 `main`。经实码核查与所有者拍板，`v4.13.1` 整体并入 `v4.15` **Phase A**（零协议破坏、不单发 `4.13.1` / `4.14.1` 碎片版本），先完成全部生产行为与内存止血，再在 **Phase B** 用六维硬标准测试铁闸（`HS-01`–`HS-06`）一次性锁死终态并签发 `27.0.0` 准入：
+
+```text
+[基线：v4.14.0 已合入双仓 main（后端 a0ec8f0e / GPUI b63f6dc，18 active crates，protocol_rev=5）]
+   │
+   ├── 后端主线（worktree: ../qaqh-wt-v4.15，分支: feat/v4.15-hard-standard-and-memory）──
+   │   ▼ Phase A（生产收债先落地，再立铁闸）
+   │   [M0] 后端内存 P0 止血（交叉引用 specs/v4.13.1/M0，已同步 v4.14 路径）
+   │   [M1] mimalloc + Tokio 线程上限 + SQLite 页缓存收敛（交叉引用 specs/v4.13.1/M1）
+   │   [L0] qaqh-llm Message/ContentBlock 单类型收敛（先冻小 ADR 再落刀，收口 ADR-0058 §六.4）
+   │   ▼ Phase B（六维硬标准测试铁闸与 27.0.0 准入封板）
+   │   [P9-0] HS-01 反腐结构 + 树干防膨胀 + ADR-0055 注释 + M0/M1 静态闸入 CI（ci.yml）
+   │   [P9-1] HS-02（E2E 协议保真/流式真增量）+ HS-04（故障注入 Fail-Closed）
+   │   [P9-2] HS-03（并发/32 MiB 泄洪 + 吸纳 M4 Part A 100h 加速老化压测）+ HS-06（PTC/Teammate 准入）
+   │   [P9-3] HS-05（双仓 GPUI 联动）+ 签发 PRE_27_0_0_SIGN_OFF.md + 4.15.0 终检封板
+   │
+   └── 前端并行线（worktree: ../qaqh-gpui-wt-v4.15，分支: perf/v4.15-gpui-memory-and-render）──
+       ※ 开工前先由所有者提交/归档 ../qaqh-gpui main 现有 6 个在途 WIP
+       [M2] GPUI 内存 P0+P1 + 全局 16 MiB BlobCache + 惰性终端 + mimalloc（交叉引用 specs/v4.13.1/M2）
+       [M3] GPUI 巨型实体视图解耦与渲染预算收敛（交叉引用 specs/v4.13.1/M3）
+       └─► 在 P9-3 / HS-05 汇合验收，双仓同窗 --no-ff 合入 main
+
+[延后不动（不进 v4.15）]
+   [M4 Part B/C] gpui-fast 0.1.19 A/B 实测 + 上游 SvgRenderer 85.5 MiB 字体懒加载（specs/v4.13.1/M4）
+```
+
+> **为什么 Phase A 必须在 Phase B 之前**：`M0`/`M1`/`L0` 均涉及生产架构与内部数据结构改动（`SessionOwner` 单总线 `Arc`、默认 `session_idle_unload_secs = 300`、`mimalloc`、`qaqh-llm` 单消息模型），且 `HS-03` 的 100h 加速老化压测强依赖 `M0`–`M2` 落地后才能跑绿；先收债再立闸，可避免刚写完硬标准测试又被生产改动返工。
+
+---
+
+## 二、实码勘察与前置拆雷全表（`main @ a0ec8f0e` 核验）
+
+| # | 实码勘察发现的真坑 | 本蓝图前置拆雷方案 |
+|---|---|---|
+| **1** | **`qaqh-daemon` 只有 `src/main.rs`、没有 `src/lib.rs`**；总蓝图 §七草拟的 `crates/qaqh-daemon/tests/hard_standard_{e2e,faults,concurrency}.rs` 外部集成测试无法直接 `use qaqh_daemon::{v3_bridge,v3_server}` | 沿用 `v3_bridge/regression_tests.rs` 与 `v3_server/invariants/` 既有范式，将进程内全链路测试落入 `crates/qaqh-daemon/src/hard_standard/{mod.rs,e2e.rs,faults.rs,concurrency.rs}`（`main.rs` 仅加 `#[cfg(test)] mod hard_standard;` 2 行），以 `cargo test -p qaqh-daemon --bin qaqh-daemon hard_standard::` 驱动；不为了测试凭空给二进制 crate 造 `lib.rs` |
+| **2** | **`v4.13.1` 原规格写于 `v4.14` 之前**，含旧 crate 名 `qaqh-process-tools`、`qaqh-runtime`、`qaqh-profile`、`qaqh-ringing-v3` | 已同步更新 [M0](specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md) 与 [M1](specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md) 至合并后真路径（`qaqh-tools/src/process`、`qaqh-engine`、`qaqh-config/src/profile`、`qaqh-protocol`），并在本蓝图直接交叉引用，**不重复复制规格文件** |
+| **3** | **`v4.14` 三审暴露 `ADR-0055` 非豁免注释漏检**（7 文件 31 行新增叙事注释在无自动化门禁时滑过两轮审阅） | 在 `P9-0`（`HS-01`）正式把 **ADR-0055 注释静态闸**（排除 `qaqh-protocol`/`qaqh-transport`、`schemars::JsonSchema` 派生块、`// ALLOW-POLL:`）固化进 `scripts/hard-standard-static.sh` 与 CI |
+| **4** | **`qaqh-session` SQLite 当前实测 `SCHEMA_VERSION = 20`**（总蓝图旧稿写 `<= 13`） | `P9-1`（`HS-04`）同时覆盖旧库（`schema = 13`）、`N-1`（`schema = 19`）与未知未来版本（`schema = 999`）全部 Fail-Closed 拒绝打开 |
+| **5** | **`L0`（`qaqh-llm` 单消息模型）跨 4 个 crate 与入库 JSON 形状**（`qaqh-llm` + `qaqh-engine` 12 文件 + `qaqh-acp` 1 文件 + `qaqh-mcp` 2 文件） | `L0` 强制「先立小 ADR 冻结统一模型与入库格式（零 `#[serde(alias)]` 兼容墙，宪法 #2）→ 再落代码」，且四端点（Responses/Messages/Chat/Gemini）与 `qaqh-llm` 414 条基线测试零缩水、零弱化 |
+| **6** | **`M1` 引入 `mimalloc` 含 C 编译**，且收紧 `READ_POOL_CAPACITY = 2` 与 `worker_threads(2..=4)` 可能影响并发延迟 | `M1` 必跑 Linux 符号链接验证（`mi_malloc`）+ Windows 交叉编译检查 + 空载 `cross_root_isolation`（`< 20ms`）与 `v3_server` `guard_02` 复验 |
+| **7** | **姐妹仓 `../qaqh-gpui` `main @ b63f6dc` 当前保留 6 个用户未提交 WIP 文件**，且原 `qaqh-wt-v4.14` / `qaqh-gpui-wt-v4.14` 临时 worktree 待清理 | 开工 `v4.15` 前先清理旧 `v4.14` worktree，前端 `M2`/`M3` 开工前由所有者先提交/归档 `../qaqh-gpui` 主仓 6 个 WIP，再建平级 `../qaqh-gpui-wt-v4.15` |
+| **8** | **存量测试负载敏感项**（`qaqh-mcp/tests/orphan_reap.rs:183` `pgrp_of(pid)` 竞态、`qaqh-session/tests/owner_thread_budget.rs` 250ms 窗口、`cross_root_isolation` 矩阵并发干扰） | `P9-2` / `P9-3` 明确区分「空载单独复跑延迟红线」与「并发矩阵」，必要时在 `P9-1`/`P9-2` 顺手加固 `orphan_reap.rs:183` 已收割子进程判定（不弱化组杀断言） |
+
+---
+
+## 三、完整切片索引（Phase A 5 切片 + Phase B 4 切片，严格一会话一切片）
+
+### Phase A：生产收债与内存硬化（交叉引用 `v4.13.1` 专题规格 + `L0`）
+
+| 切片 | 所属仓 | 刚性规格文件 | 核心交付与硬红线 |
+|---|---|---|---|
+| **`M0`** | `qaqh-backend` | [specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md](specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md) | 终态秒释 `/dev/ptmx` 与 `Capture`（`TERMINAL_RETENTION 600s→60s`）；`SessionOwner` `Arc` 单总线 + `2 MiB` 零 `serde_json` 字节帽；默认 `session_idle_unload_secs = 300` 全链卸载；消灭生产 `InMemoryBlobStore` + `BlobStore` 降 `16 MiB` |
+| **`M1`** | `qaqh-backend` | [specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md](specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md) | `qaqh-daemon` 接入跨平台 `mimalloc`；收紧 `qaqh-daemon`（2–4 worker / 16 blocking）与 `qaqh-client`（2 worker / 4 blocking）线程上限；SQLite `READ_POOL_CAPACITY = 2`、`cache_size = -1024` 与空闲 `shrink_memory` |
+| **`L0`** | `qaqh-backend` | [specs/v4.15/L0-qaqh-llm-single-message-model.spec.md](specs/v4.15/L0-qaqh-llm-single-message-model.spec.md) | 收口 [ADR-0058](../adr/0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md) §六.4：先立小 ADR 冻结统一消息/内容块模型与 SQLite 存储口径（零 `serde(alias)`），消除 `qaqh_llm::message` 与 `qaqh_llm::types::{Message,Part}` 双词汇，保留四端点 wire 语义与 `>= 412` 核心测试 |
+| **`M2`** *(可并行)* | `../qaqh-gpui` | [specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md](specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md) | 修 `output_tail` 终态泄漏；`SessionStore` 跟底滑窗（700→500）与关联集合联动裁剪；全局单份 `16 MiB` `SharedBlobCache` 消灭 4× 克隆；非活跃压缩 + 惰性 `TerminalPanel` + `4 MiB` 高亮 LRU + `mimalloc` |
+| **`M3`** *(可并行)* | `../qaqh-gpui` | [specs/v4.13.1/M3-gpui-view-decoupling-and-render-budget.spec.md](specs/v4.13.1/M3-gpui-view-decoupling-and-render-budget.spec.md) | 切断 `RootShell → DaemonStore → SessionStore` 高频脏链；拆出 `TimelineOverlay` / `TurnRail` / `ComposerDock` / 已封口历史行缓存与子实体，流式吐字期 `DaemonStore` 0 次连坐重绘；`timeline.rs`/`store.rs` 净减 |
+
+*(延后项：[specs/v4.13.1/M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md](specs/v4.13.1/M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md) Part B `gpui-fast 0.1.19` A/B 实测与 Part C 上游 `SvgRenderer` 字体懒加载继续延至 `27.0` 稳定期；其 **Part A 100h 加速老化压测** 已直接并入下方 **`P9-2` / `HS-03`**。)*
+
+### Phase B：六维硬标准测试铁闸与 `27.0.0` 准入封板（`P9-0`–`P9-3`）
+
+| 切片 | 覆盖维度 | 刚性规格文件 | 核心交付与硬红线 |
+|---|---|---|---|
+| **`P9-0`** | `HS-01` | [specs/v4.15/P9-0-hs01-static-gate-and-ci.spec.md](specs/v4.15/P9-0-hs01-static-gate-and-ci.spec.md) | 落地 `scripts/hard-standard-static.sh`（覆盖架构反腐、协议纯净、`turn_engine/` 防膨胀、`ADR-0055` 非豁免注释、`M0`/`M1` 内存静态禁令、18 crate 与上帝文件零增长），合并升级 `.github/workflows/v3-ci.yml` → `ci.yml`（零 `continue-on-error`），完成 ≥2 次负向注入红→绿自证 |
+| **`P9-1`** | `HS-02` + `HS-04` | [specs/v4.15/P9-1-hs02-e2e-and-hs04-faults.spec.md](specs/v4.15/P9-1-hs02-e2e-and-hs04-faults.spec.md) | 在 `crates/qaqh-daemon/src/hard_standard/{mod.rs,e2e.rs,faults.rs}` 落地真实 UDS/Pipe 全链路 E2E 保真（中文流式真增量、`ToolArtifactView`/脱敏 `ToolFailureView`、`ord` 单调、`<50ms` `SessionRemoved`）与全套 Fail-Closed 故障注入（旧/未来 schema、指纹失配、断联续传、越权/Hook/掐流） |
+| **`P9-2`** | `HS-03` + `HS-06` | [specs/v4.15/P9-2-hs03-concurrency-aging-and-hs06-extensibility.spec.md](specs/v4.15/P9-2-hs03-concurrency-aging-and-hs06-extensibility.spec.md) | 落地 `crates/qaqh-daemon/src/hard_standard/concurrency.rs`（`L-01` 并发隔离、32 MiB exec 洪峰 RSS 增量 `< 128 MiB`、**吸纳 [M4 Part A](specs/v4.13.1/M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md) 100h 加速老化压测**、并发波次短路）与 `crates/qaqh-engine/tests/hard_standard_extensibility.rs`（`HS-06`：外部 `AsyncTool` 零改 `turn_engine/` 接入 + `ADR-0053` 非 root `SessionId` 对称性） |
+| **`P9-3`** | `HS-05` + `4.15.0` 封板 | [specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) | 落地 `scripts/hard-standard-gpui-bridge.sh`（双仓联动验真 + 真实 `qaqh-daemon` 握手测试）、签发 `docs/v4.12-4.15/PRE_27_0_0_SIGN_OFF.md`、递增 `4.15.0`、全套 `HS-01`–`HS-06` 权威终检并交强模型 Reviewer 签 `GO` 双仓同窗 `--no-ff` 合入 `main` |
+
+---
+
+## 四、接力施工铁律与防退化守则
+
+1. **一会话一切片，双仓独立平级 worktree**：
+   - 后端：`../qaqh-wt-v4.15`（分支 `feat/v4.15-hard-standard-and-memory`，从干净的 `main @ a0ec8f0e` 切出）；
+   - 前端：`../qaqh-gpui-wt-v4.15`（分支 `perf/v4.15-gpui-memory-and-render`，须先处理主仓 6 个在途 WIP）；
+   - 全仓禁用 `git checkout`（宪法 #15），使用 `git worktree` / `git switch` / `git restore`。
+2. **宿主机资源守卫（7.7 GiB RAM / 8 核，宪法 #14）**：
+   - 后端统一 `CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-backend/target` + `-j2`；
+   - 前端统一 `CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-gpui/target` + `-j2`；
+   - 禁止前后端并发跑 `cargo check`/`cargo test`。
+3. **宪法硬底线不退让**：
+   - **宪法 #2（零兼容层）**：`L0` 合并消息模型严禁保留 `From<Old> for New` 翻译壳或 `#[serde(alias)]` 别名墙；
+   - **宪法 #8（上帝文件止血）**：`manager.rs`、`store.rs`、`timeline.rs`、`daemon.rs`、`session_loop.rs` 等所有 `> 1,000` 行生产文件净行数只减不增，新增生产文件 `< 600` 行；
+   - **ADR-0055（零例外注释纪律）**：后端非豁免 `.rs` 严禁新增任何叙事/`TODO`/安全说明注释（`HS-01` 将自动化强阻断）；
+   - **宪法 #12（红→绿反证）**：每项 `M0`–`M3` 止血修复与 `HS-01` 静态闸必须提供可复现的红→绿反证记录。
+
+### 给接力 Agent 的起跑指令模板
+
+```text
+请先阅读 `AGENTS.md`（项目宪法 v2）、`docs/v4.12-4.15/V4_15_EXECUTION_PLAN.md` 以及本次分配的切片规格（Phase A 见 `docs/v4.12-4.15/specs/v4.13.1/<M_SPEC>` 或 `specs/v4.15/L0-...`，Phase B 见 `docs/v4.12-4.15/specs/v4.15/<P9_SPEC>`）。
+确认工作目录位于平级 worktree（后端 `../qaqh-wt-v4.15` / 前端 `../qaqh-gpui-wt-v4.15`，严禁误改主仓 `main`，严禁使用 `git checkout`），显式设置共享 `CARGO_TARGET_DIR` 与 `-j2`。
+严格按「先立红灯反证 → 仅改白名单文件 → 遵守上帝文件只减不增与 ADR-0055 零非豁免注释 → 跑通本切片机器验收脚本并逐条粘贴精确通过数与 warnings=0 → 确认主仓与 worktree 干净 → commit + 回填台账 + 输出标准 handoff 摘要」执行；触发任意越界停机条件立即停机汇报。
+```
+
+---
+
+## 五、实施进度台账（每切片按实回写）
+
+| 阶段 | 切片 | 所属仓 | 状态 | 提交 SHA | 实测摘要（指标 / 通过数 / 偏离留痕） |
+|---|---|---|---|---|---|
+| **Phase A** | `M0` 后端内存 P0 止血（[规格](specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase A** | `M1` `mimalloc` + 线程 + SQLite（[规格](specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase A** | `L0` `qaqh-llm` 单消息模型收敛（[规格](specs/v4.15/L0-qaqh-llm-single-message-model.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase A** | `M2` 前端内存硬化 + `mimalloc`（[规格](specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md)） | `../qaqh-gpui` | ⬜ 待启动 | — | — |
+| **Phase A** | `M3` 前端巨型实体视图解耦（[规格](specs/v4.13.1/M3-gpui-view-decoupling-and-render-budget.spec.md)） | `../qaqh-gpui` | ⬜ 待启动 | — | — |
+| **Phase B** | `P9-0` `HS-01` 静态闸与 `ci.yml`（[规格](specs/v4.15/P9-0-hs01-static-gate-and-ci.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase B** | `P9-1` `HS-02`（E2E）+ `HS-04`（故障注入）（[规格](specs/v4.15/P9-1-hs02-e2e-and-hs04-faults.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase B** | `P9-2` `HS-03`（并发/100h 老化）+ `HS-06`（准入契约）（[规格](specs/v4.15/P9-2-hs03-concurrency-aging-and-hs06-extensibility.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase B** | `P9-3` `HS-05`（GPUI 联动）+ `PRE_27_0_0_SIGN_OFF` + `4.15.0` 封板（[规格](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md)） | 双仓 | ⬜ 待启动 | — | — |
+| **延后** | `M4 Part B/C` `gpui-fast` A/B + 上游字体懒加载（[规格](specs/v4.13.1/M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md)） | `../qaqh-gpui` | ⏸ 延至 `27.0` 稳定期 | — | Part A（100h 老化门禁）已并入 `P9-2` / `HS-03` |

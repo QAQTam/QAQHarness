@@ -1,7 +1,8 @@
 # SPEC: M1 — 跨平台 `mimalloc` 全局分配器、Tokio 线程上限与 SQLite 页缓存收敛
 
-> **所属阶段**：`v4.13.1` 第 2 棒（后端 + `qaqh-client`，收官后端 `4.13.1`） · **前置要求**：`M0` 已在 `../qaqh-wt-v4.13.1-mem` 提交并通过全量门禁 · **下游交付**：后端 `4.13.1` 合入 `main`；前端开启 `M2`
-> **总蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.2
+> **所属阶段**：原 `v4.13.1` 第 2 棒，**经所有者于 2026-12-01 拍板并入 `v4.15` Phase A 第 2 棒（后端 + `qaqh-client`，不再单独发 `4.13.1` 版本位，统一随 `v4.15 P9-3` 递增 `4.15.0`）** · **前置要求**：[M0](M0-backend-exec-fd-and-o1-bounds.spec.md) 已在 `../qaqh-wt-v4.15` 提交并通过全量门禁 · **下游交付**：[L0](../v4.15/L0-qaqh-llm-single-message-model.spec.md)（后端）/ [M2](M2-gpui-memory-bounds-and-global-blob-lru.spec.md)（前端同步 `qaqh-client` 线程收敛）
+> **`v4.15` 总控蓝图**：[V4_15_EXECUTION_PLAN.md](../../V4_15_EXECUTION_PLAN.md) · **专题蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.2
+> *(2026-12-01 路径同步：`qaqh-runtime/src/service/common.rs → qaqh-engine/src/service/common.rs`，验收 `-p qaqh-runtime → -p qaqh-engine`。)*
 
 ---
 
@@ -10,8 +11,8 @@
 1. **默认 glibc `ptmalloc2` 多 arena 碎片放大**：
    - 全仓无 `#[global_allocator]`；Linux 8 核宿主机下 `qaqh-daemon` 实际分裂出 8 个 25–39 MiB glibc arena（合计 283 MiB，其中 81 MiB 掉进 Swap），仅靠 `unload_idle_sessions` 偶发调用 `libc::malloc_trim(0)` 无法阻止长时单会话堆碎片攀升。
 2. **Tokio 运行时线程无上限**：
-   - `crates/qaqh-daemon/src/main.rs:86,121` 使用 `tokio::runtime::Runtime::new()`（8 worker + 默认 `max_blocking_threads = 512`），现场实测拉起 **44 个 `tokio-rt-worker`**；
-   - `crates/qaqh-client/src/discovery.rs:324-333` 使用 `Builder::new_multi_thread().enable_all()`，在 `qaqh-gpui` 进程内仅为 1 条本地 UDS 连接拉起 **8 个 `qaqh-client`** 线程。
+   - `crates/qaqh-daemon/src/main.rs:105,141,166,201,284` 使用 `tokio::runtime::Runtime::new()`（8 worker + 默认 `max_blocking_threads = 512`），现场实测拉起 **44 个 `tokio-rt-worker`**；
+   - `crates/qaqh-client/src/discovery.rs:327` 使用 `Builder::new_multi_thread().enable_all()`，在 `qaqh-gpui` 进程内仅为 1 条本地 UDS 连接拉起 **8 个 `qaqh-client`** 线程。
 3. **SQLite 连接池与页缓存未收敛**：
    - `crates/qaqh-session/src/db/read_pool.rs:10`：`READ_POOL_CAPACITY = 4`（拆除 `projector.rs` 250ms 轮询后读并发大幅下降）；
    - `crates/qaqh-session/src/db/mod.rs:217-247` 与 `read_pool.rs:40-53` 未显式设置 `PRAGMA cache_size`，每连接默认 2 MiB（5 连接 = 10 MiB）且从未周期执行 `PRAGMA shrink_memory;`。
@@ -23,7 +24,7 @@
 ### 2.1 `qaqh-daemon` 接入跨平台 `mimalloc` 全局分配器
 - **依赖核验（宪法 #16）**：引入 `mimalloc` 前核对最新稳定版本与特性配置（默认构建带 `secure` 关闭以保性能，支持 Linux / Windows MSVC / macOS 三端无 autotools 编译）。
 - 在 `crates/qaqh-daemon/Cargo.toml`（与根 `Cargo.toml` `[workspace.dependencies]`）引入 `mimalloc`（**仅限二进制入口 `qaqh-daemon` 注册 `#[global_allocator]`，绝不注册在库 crate 中以免污染下游消费者**）。
-- 保留 `crates/qaqh-runtime/src/service/common.rs` 的 `release_freed_heap_memory()` 钩子（在 `mimalloc` 生效后，若 `mimalloc` crate 暴露 `mi_collect(false)` 则按需触发轻量回收，否则保持跨平台安全 no-op；严禁留死 `libc::malloc_trim` 与 `mimalloc` 混调误以为释放了 `mimalloc` 堆！）。
+- 保留 `crates/qaqh-engine/src/service/common.rs` 的 `release_freed_heap_memory()` 钩子（在 `mimalloc` 生效后，若 `mimalloc` crate 暴露 `mi_collect(false)` 则按需触发轻量回收，否则保持跨平台安全 no-op；严禁留死 `libc::malloc_trim` 与 `mimalloc` 混调误以为释放了 `mimalloc` 堆！）。
 - **注意**：`qaqh-daemon` 60s 巡检尾部在系统空闲时可执行一次轻量化内存整理（SQLite `PRAGMA shrink_memory;` + 可选分配器轻回收），不再把内存回收绑死在 `idle_unload` 触发上。
 
 ### 2.2 显式收敛 `qaqh-daemon` 与 `qaqh-client` Tokio 运行时线程数
@@ -62,12 +63,12 @@
 
 ## 4. 允许修改白名单
 
-- 根 `Cargo.toml`、`Cargo.lock`（添加 `mimalloc`；如同步封板 `v4.13.1`，按需更新版本位）
+- 根 `Cargo.toml`、`Cargo.lock`（添加 `mimalloc`；不单独递增 `4.13.1`，版本位统一在 `v4.15 P9-3` 递增至 `4.15.0`）
 - `crates/qaqh-daemon/{Cargo.toml, src/main.rs, src/server.rs}`
 - `crates/qaqh-client/src/discovery.rs`
 - `crates/qaqh-session/src/db/{mod.rs, read_pool.rs, maintenance.rs}`
-- `crates/qaqh-runtime/src/service/common.rs`
-- `docs/v4.12-4.15/V4_13_1_MEMORY_AND_RENDER_PLAN.md`（仅回填 §五 `M1` 台账行）
+- `crates/qaqh-engine/src/service/common.rs`
+- 台账回填：`docs/v4.12-4.15/V4_13_1_MEMORY_AND_RENDER_PLAN.md`（§五 `M1` 行）与 `docs/v4.12-4.15/V4_15_EXECUTION_PLAN.md`（§五 `M1` 行）
 
 ---
 
@@ -96,7 +97,7 @@ cargo check --locked -j2 --workspace --all-targets
 
 # 3. 定向与关键集成测试
 cargo test --locked -j2 -p qaqh-session -p qaqh-client
-cargo test --locked -j2 -p qaqh-runtime --test cross_root_isolation -- --nocapture
+cargo test --locked -j2 -p qaqh-engine --test cross_root_isolation -- --nocapture
 cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon -- --test-threads=1
 
 # 4. 核验二进制已链接 mimalloc 符号（Linux）

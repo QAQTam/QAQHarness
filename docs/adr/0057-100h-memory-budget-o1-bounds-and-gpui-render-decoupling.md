@@ -1,6 +1,6 @@
 # ADR-0057: 100h < 300 MiB 前后端内存硬契约、O(1) 字节封顶与 GPUI 渲染解耦
 
-状态: `已采纳（未实施 · 排期 v4.13.1 [v4.13→v4.14 之间] 落地 M0–M3；100h 老化门禁并入 v4.15 HS-03；M4 [gpui-fast 切引擎 + SvgRenderer 字体懒加载] 延至 27.0 稳定期实测拍板）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、8、10、12、13、14、16 条）、[ADR-0034](0034-exec-flood-memory-surface.md)（已采纳并实施）、[ADR-0035](0035-exec-flood-model-spill-gate.md)（已采纳并实施）、[ADR-0053](0053-agent-teammate-peer-model.md)（已采纳·未实施）、[ADR-0056](0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md)（已采纳·未实施） · **决策人：仓库所有者（2026-11-30 拍板）**
+状态: `已采纳（未实施 · 原规划 v4.13.1，经所有者于 2026-12-01 拍板整体并入 v4.15 Phase A 落地 M0–M3；100h 老化门禁并入 v4.15 P9-2 / HS-03；M4 [gpui-fast 切引擎 + SvgRenderer 字体懒加载] 仍延至 27.0 稳定期实测拍板）` · 2026-11-30 定稿 / 2026-12-01 排期并入 `v4.15` 同步 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、8、10、12、13、14、16 条）、[ADR-0034](0034-exec-flood-memory-surface.md)（已采纳并实施）、[ADR-0035](0035-exec-flood-model-spill-gate.md)（已采纳并实施）、[ADR-0053](0053-agent-teammate-peer-model.md)（已采纳·未实施）、[ADR-0056](0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md)（已采纳并实施）、[ADR-0058](0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md)（已采纳并实施） · **决策人：仓库所有者（2026-11-30 拍板 / 2026-12-01 确认并入 `v4.15`）**
 
 > 一句话：确立 QAQHarness **连续 100 小时工作前后端总内存 `< 300 MiB`**（Rust Native 实态目标 `<= 135–215 MiB`，上游字体修好后可下探至 `~80–110 MiB`）的不可退让红线；通过**后端终态秒关 `/dev/ptmx` 与清 `Capture`、事件单总线按字节封顶、默认开启空闲会话卸载与跨平台 `mimalloc` 分配器、消灭无界 `InMemoryBlobStore`、前端 `SessionStore` 滑窗裁剪 + 修 `output_tail` 泄漏 + 全局单份 `BlobCache`、以及 `RootShell → DaemonStore → SessionStore` 视图解耦**，把长时运行内存曲线拉成水平线，并为 `27.0.0-alpha.1` 多队友并发（ADR-0053）与后续可选 `gpui-fast` 评估扫清障碍。
 
@@ -130,7 +130,7 @@
 
 ## 五、落地清单与配套文档
 
-- **总执行蓝图**：[docs/v4.12-4.15/V4_13_1_MEMORY_AND_RENDER_PLAN.md](../v4.12-4.15/V4_13_1_MEMORY_AND_RENDER_PLAN.md)
+- **总执行蓝图**：[docs/v4.12-4.15/V4_15_EXECUTION_PLAN.md](../v4.12-4.15/V4_15_EXECUTION_PLAN.md)（`v4.15` 总控蓝图，Phase A 承接本 ADR 的 `M0`–`M3`，Phase B `P9-2` / `HS-03` 吸纳 100h 老化门禁） · **专题蓝图**：[docs/v4.12-4.15/V4_13_1_MEMORY_AND_RENDER_PLAN.md](../v4.12-4.15/V4_13_1_MEMORY_AND_RENDER_PLAN.md)（已同步 `v4.14` 合并后新 crate 路径：`qaqh-process-tools → qaqh-tools`、`qaqh-runtime → qaqh-engine`、`qaqh-ringing-v3 → qaqh-protocol`）
 - **刚性切片规格**（前端规格先统一托管于本仓，委派执行时按目录指向 `../qaqh-gpui`）：
   - [ ] `M0`：[M0-backend-exec-fd-and-o1-bounds.spec.md](../v4.12-4.15/specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md)（后端 P0 止血）
   - [ ] `M1`：[M1-allocator-runtime-threads-and-sqlite.spec.md](../v4.12-4.15/specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md)（分配器 + 线程 + SQLite）

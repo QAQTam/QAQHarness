@@ -1,16 +1,16 @@
 # SPEC: M4 — 延后评估项（`gpui-fast` A/B 实测 + 上游 `SvgRenderer` 85.5 MiB 字体懒加载）与 `v4.15 HS-03` 100h 老化门禁规格
 
 > **所属阶段**：
-> - **Part A（100h 加速老化门禁）**：并入 **`v4.15` `P9-2` / `HS-03`（并发、背压与 8 GiB 资源红线）**，作为 `27.0.0` 准入硬闸门；
-> - **Part B（`gpui-fast 0.1.19` A/B 实测）与 Part C（上游 `SvgRenderer` 85.5 MiB 字体懒加载）**：**延后至 `v4.15` 收官后 / `27.0` 稳定期**独立评估拍板，不阻塞 `v4.14` 与 `27.0.0-alpha.1`。
-> **总蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.4
+> - **Part A（100h 加速老化门禁）**：直接并入 **`v4.15` `P9-2` / `HS-03`（见 [P9-2-hs03-concurrency-aging-and-hs06-extensibility.spec.md](../v4.15/P9-2-hs03-concurrency-aging-and-hs06-extensibility.spec.md)）**，作为 `27.0.0` 准入硬闸门；
+> - **Part B（`gpui-fast 0.1.19` A/B 实测）与 Part C（上游 `SvgRenderer` 85.5 MiB 字体懒加载）**：**延后至 `v4.15` 收官后 / `27.0` 稳定期**独立评估拍板，不阻塞 `v4.15` 与 `27.0.0-alpha.1`。
+> **`v4.15` 总控蓝图**：[V4_15_EXECUTION_PLAN.md](../../V4_15_EXECUTION_PLAN.md) · **专题蓝图**：[V4_13_1_MEMORY_AND_RENDER_PLAN.md](../../V4_13_1_MEMORY_AND_RENDER_PLAN.md) · **架构 ADR**：[ADR-0057](../../../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.4
 
 ---
 
 ## Part A：并入 `v4.15 HS-03` 的 100h 等效加速老化门禁（必做 · 排期 `v4.15 P9-2`）
 
 ### A.1 验收目标
-将 `ADR-0057` 确立的 **100h 连续工作前后端总内存 `< 300 MiB` 且增长斜率 `≈ 0`** 固化进 `v4.15` 机器硬标准测试套件（`crates/qaqh-daemon/tests/hard_standard_concurrency.rs` 及 `../qaqh-gpui` 对应 reducer 老化单测），防止 `27.0` 新特性引入隐蔽 O(n) 泄漏。
+将 `ADR-0057` 确立的 **100h 连续工作前后端总内存 `< 300 MiB` 且增长斜率 `≈ 0`** 固化进 `v4.15` 机器硬标准测试套件（`crates/qaqh-daemon/src/hard_standard/concurrency.rs`——因 `qaqh-daemon` 无 `lib.rs`，挂在 bin 的 `#[cfg(test)] mod hard_standard;` 下——及 `../qaqh-gpui` 对应 reducer 老化单测），防止 `27.0` 新特性引入隐蔽 O(n) 泄漏。
 
 ### A.2 后端加速老化测试规格（`hs03_100h_aging_memory_and_fd_plateau`）
 在单次 ~10–20s 测试内模拟高强度 100h 工作负载：
