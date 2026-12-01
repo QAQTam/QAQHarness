@@ -495,7 +495,7 @@ mod tests {
         let mut reassembled_reasoning = String::new();
         let mut reassembled_args = String::new();
         while let Ok(frame) = attach.receiver.try_recv() {
-            match frame.event {
+            match (*frame).event.clone() {
                 SessionEvent::AnswerDelta { text, .. } => reassembled_answer.push_str(&text),
                 SessionEvent::ReasoningDelta { text, .. } => reassembled_reasoning.push_str(&text),
                 SessionEvent::ToolArgumentsDelta { delta, .. } => reassembled_args.push_str(&delta),

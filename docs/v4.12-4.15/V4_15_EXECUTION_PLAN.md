@@ -108,7 +108,7 @@
 
 | 阶段 | 切片 | 所属仓 | 状态 | 提交 SHA | 实测摘要（指标 / 通过数 / 偏离留痕） |
 |---|---|---|---|---|---|
-| **Phase A** | `M0` 后端内存 P0 止血（[规格](specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
+| **Phase A** | `M0` 后端内存 P0 止血（[规格](specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md)） | `qaqh-backend` | ✅ 已实施 | `__M0_SHA__` | 红→绿 4 项全绿：① 20 条 PTY 终态 `/dev/ptmx` 增量 `40 → 0`、`Capture` 内部缓冲 `→ 0`（`exec_finalize_immediately_releases_pty_fds_and_capture_memory`）；② `replay_ring` 200×32 KiB 帧驻留 `<= 2 MiB`（`REPLAY_BYTE_CAP` 回退 4 MiB 即红）；③ 空树根 actor 摘除 + 在线订阅者 owner 保留、退订后下一轮回收（`idle_unload_evicts_empty_root_actor_and_preserves_subscribed_owner`，摘除 `detach_root` 即红）；④ 盘上内容寻址 `DiskArtifactBlobStore` `resident_bytes == 0`、4 MiB 预算内淘汰。`manager.rs` 生产净行数 1595→1568。偏离：`git worktree` 落在受管 `.qaqh/worktree/v415`（工具约束）而非 `../qaqh-wt-v4.15`；`qaqh-tools` 存量用例 `linux_exec_child_raises_oom_score_adj_without_root` 在 `main` 基线同红（宿主继承 `oom_score_adj=600`，与本切片无关）。 |
 | **Phase A** | `M1` `mimalloc` + 线程 + SQLite（[规格](specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
 | **Phase A** | `L0` `qaqh-llm` 单消息模型收敛（[规格](specs/v4.15/L0-qaqh-llm-single-message-model.spec.md)） | `qaqh-backend` | ⬜ 待启动 | — | — |
 | **Phase A** | `M2` 前端内存硬化 + `mimalloc`（[规格](specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md)） | `../qaqh-gpui` | ⬜ 待启动 | — | — |

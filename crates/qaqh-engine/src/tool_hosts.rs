@@ -3,6 +3,12 @@ use std::sync::Arc;
 
 use crate::service::QaqhService;
 
+fn artifact_blob_store() -> Arc<qaqh_tool_core::v2::DiskArtifactBlobStore> {
+    Arc::new(qaqh_tool_core::v2::DiskArtifactBlobStore::new(
+        qaqh_config::platform::data_dir().join("artifacts"),
+    ))
+}
+
 pub(crate) struct SessionToolHosts {
     pub subagent: Arc<dyn qaqh_subagent::SubagentHost>,
     pub task: Arc<dyn qaqh_subagent::TaskBoardHost>,
@@ -38,7 +44,7 @@ impl SessionToolHosts {
             qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
         ));
         tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-            qaqh_mcp::McpCallTool::new(transport, qaqh_mcp::default_blob_store()),
+            qaqh_mcp::McpCallTool::new(transport, artifact_blob_store()),
         ));
         let mut subagent = qaqh_subagent::v2::v2_tools(
             Arc::clone(&self.subagent),
@@ -67,5 +73,29 @@ impl SessionToolHosts {
         subagent.retain(|tool| keep(tool.spec().name.as_str()));
         tools.extend(subagent);
         tools
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_mcp_artifact_store_is_disk_backed_and_holds_no_heap_bytes() {
+        let store = artifact_blob_store();
+        assert_eq!(store.resident_bytes(), 0);
+        assert!(
+            store.root().ends_with("artifacts"),
+            "production artifact store must be content-addressed on disk: {}",
+            store.root().display()
+        );
+        let blobs: Arc<dyn qaqh_tool_core::v2::ArtifactBlobStore> = store;
+        let _tool = qaqh_mcp::McpCallTool::new(
+            Arc::new(qaqh_mcp::ManagerTransport {
+                manager: qaqh_mcp::manager_slot(),
+            }),
+            blobs,
+        );
     }
 }

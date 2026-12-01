@@ -56,6 +56,13 @@ impl RootDirectory {
             .collect()
     }
 
+    pub(crate) fn detach_root(&self, root_id: &qaqh_protocol::SessionId) {
+        self.roots
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(root_id);
+    }
+
     fn has_tree(&self, root: &str) -> bool {
         let Ok(root_id) = qaqh_protocol::SessionId::new(root) else {
             return false;

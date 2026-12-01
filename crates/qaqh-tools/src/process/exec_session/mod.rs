@@ -1,5 +1,7 @@
 
 pub mod capture;
+#[cfg(not(windows))]
+mod input;
 pub mod manager;
 
 pub mod resource_guard;
@@ -7,6 +9,7 @@ pub mod resource_guard;
 pub mod resource_guard_windows;
 mod tool;
 mod types;
+mod support;
 
 pub use manager::{
     ExecManagerError, ExecManagerErrorKind, ExecSessionManager, ExecSessionPoll,

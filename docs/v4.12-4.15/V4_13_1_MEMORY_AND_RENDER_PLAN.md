@@ -97,7 +97,7 @@
 
 | 切片 | 所属仓 | 状态 | 提交 SHA | 关键实测指标（FD / RSS+Swap / 单测） |
 |---|---|---|---|---|
-| `M0` 后端 P0 止血 | `qaqh-backend` | ⬜ 待实施 | — | 待填（验收：终态 `/dev/ptmx == 0`、空闲卸载后 owner/root 归零、无界 `InMemoryBlobStore` 归零） |
+| `M0` 后端 P0 止血 | `qaqh-backend` | ✅ 已实施（`v4.15 Phase A`，待 P9-3 封板） | 见 `V4_15_EXECUTION_PLAN.md` §五 `M0` 行 | 红→绿：旧实现 20 条 PTY 终态残留 `40` 个 `/dev/ptmx` FD 且 `Capture` 非零，新实现 `== 0`；`manager.rs` 生产净行数 1595→1568（-27，抽出 `input.rs`/`support.rs`）；`SessionOwner` 总线改 `Arc<SessionEventFrame>`、`EVENT_CHANNEL_CAPACITY 1024→256`、`REPLAY_BYTE_CAP 4→2 MiB` 且删 `serde_json` 估算；默认 `session_idle_unload_secs = 300`；空树/无订阅者 owner 两轮 sweep 回收；生产 `McpCallTool` 改内容寻址落盘 `DiskArtifactBlobStore`（`resident_bytes == 0`）、`MAX_BLOB_STORE_BYTES = 16 MiB` |
 | `M1` 分配器/线程/SQLite | `qaqh-backend` | ⬜ 待实施 | — | 待填（验收：`mimalloc` 生效、daemon/client 线程数收敛、SQLite `cache_size == -1024`） |
 | `M2` 前端内存硬化 | `../qaqh-gpui` | ⬜ 待实施 | — | 待填（验收：`output_tail` 归零、滑窗 `<= 600`、全局 `BlobCache <= 16 MiB`、`mimalloc` 生效） |
 | `M3` 前端视图解耦 | `../qaqh-gpui` | ⬜ 待实施 | — | 待填（验收：流式 delta 零触发 `DaemonStore` 重绘、历史行独立 `Entity`） |

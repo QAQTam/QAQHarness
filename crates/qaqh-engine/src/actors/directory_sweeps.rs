@@ -224,9 +224,25 @@ impl RootDirectory {
 
     pub(crate) fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {
         let mut unloaded = Vec::new();
-        for (_, tree) in self.all_trees() {
+        let mut emptied = Vec::new();
+        for (handle, tree) in self.all_trees() {
             let mut guard = tree.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             unloaded.extend(guard.unload_idle_sessions(idle_secs));
+            if guard.is_empty() {
+                emptied.push(handle);
+            }
+        }
+        for handle in emptied {
+            if self
+                .owners
+                .peek(handle.root_id.as_str())
+                .is_some_and(|owner| owner.subscriber_count() > 0)
+            {
+                continue;
+            }
+            self.owners.take_session(handle.root_id.as_str());
+            let _ = handle.tx.try_send(RootMsg::Shutdown);
+            self.detach_root(&handle.root_id);
         }
         unloaded
     }

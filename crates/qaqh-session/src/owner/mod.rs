@@ -1,4 +1,6 @@
 
+use std::sync::Arc;
+
 use qaqh_protocol::{SessionEvent, SessionEventFrame};
 
 pub use crate::replay_ring::{AttachResult, ReplaySlice};
@@ -19,8 +21,8 @@ pub use types::{ExecSessionSettlement, ExecSessionUpsert, MetadataPatchError, To
 
 pub(crate) use pump::run_pump_loop;
 
-pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 1024;
+pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-pub type V3SessionEventFrame = SessionEventFrame;
+pub type V3SessionEventFrame = Arc<SessionEventFrame>;
 
 pub type V3SessionEvent = SessionEvent;

@@ -1,4 +1,6 @@
 
+use std::sync::Arc;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use qaqh_protocol::{SessionEvent, SessionEventFrame};
@@ -13,7 +15,7 @@ fn server_ts_ms() -> u64 {
 }
 
 pub(crate) fn emit(
-    events: &tokio::sync::broadcast::Sender<SessionEventFrame>,
+    events: &tokio::sync::broadcast::Sender<Arc<SessionEventFrame>>,
     replay: &ReplayRing,
     event: SessionEvent,
 ) {
@@ -21,7 +23,7 @@ pub(crate) fn emit(
 }
 
 pub(crate) fn attach_after(
-    events: &tokio::sync::broadcast::Sender<SessionEventFrame>,
+    events: &tokio::sync::broadcast::Sender<Arc<SessionEventFrame>>,
     replay: &ReplayRing,
     after_seq: Option<u64>,
 ) -> AttachResult {
