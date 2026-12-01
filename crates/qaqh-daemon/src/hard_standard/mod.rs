@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 pub(crate) mod e2e;
+pub(crate) use e2e::tool_args_delta;
+pub(crate) mod faults;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -248,13 +250,22 @@ pub(crate) struct Harness {
     pub(crate) dir: tempfile::TempDir,
     pub(crate) service: QaqhService,
     pub(crate) client: V3Client<YamuxTransport>,
+    socket: std::path::PathBuf,
+    stop: watch::Sender<bool>,
     server: Option<tokio::task::JoinHandle<Result<(), crate::v3_server::error::ServerError>>>,
 }
 
 impl Harness {
     pub(crate) async fn start() -> Self {
+        Self::start_with_config("").await
+    }
+
+    pub(crate) async fn start_with_config(config_toml: &str) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let env = EnvGuard::acquire(dir.path());
+        if !config_toml.is_empty() {
+            std::fs::write(dir.path().join("config.toml"), config_toml).expect("seed config.toml");
+        }
         let data_dir = dir.path().to_path_buf();
         let service = QaqhService::init(data_dir.clone());
 
@@ -295,12 +306,29 @@ impl Harness {
             crate::v3_server::endpoint::local_ipc_endpoint(&state.config, socket.to_string_lossy());
         crate::v3_server::endpoint::publish(&data_dir, &endpoint).expect("publish endpoint");
         let mut listener = bind_local_ipc(&socket).await.expect("bind UDS");
+        let (stop, _) = watch::channel(false);
+        let mut stop_rx = stop.subscribe();
         let server_state = Arc::clone(&state);
+        let server_backend = backend.clone();
         let server = tokio::spawn(async move {
-            let transport = listener.accept().await.expect("accept client");
-            crate::v3_server::V3Server::with_backend(transport, server_state, backend)
-                .serve()
-                .await
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    accepted = listener.accept() => {
+                        let Ok(transport) = accepted else { break };
+                        let state = Arc::clone(&server_state);
+                        let backend = server_backend.clone();
+                        connections.spawn(async move {
+                            let _ = crate::v3_server::V3Server::with_backend(transport, state, backend)
+                                .serve()
+                                .await;
+                        });
+                    }
+                }
+            }
+            connections.shutdown().await;
+            Ok(())
         });
 
         let client = V3Client::connect_local(
@@ -316,10 +344,30 @@ impl Harness {
         Self {
             _env: env,
             dir,
+            socket,
+            stop,
             service,
             client,
             server: Some(server),
         }
+    }
+
+    pub(crate) async fn connect_raw(&self) -> (qaqh_transport::YamuxTransport, qaqh_transport::MuxStream) {
+        let transport = qaqh_transport::connect_local_ipc(&self.socket)
+            .await
+            .expect("connect raw local IPC");
+        let stream = transport.open_bi().await.expect("open raw control stream");
+        (transport, stream)
+    }
+
+    pub(crate) async fn connect_client(
+        &self,
+        instance: &str,
+        client_id: &str,
+    ) -> V3Client<YamuxTransport> {
+        V3Client::connect_local(self.dir.path(), Some("hs-build"), "dev", client_id, false)
+            .await
+            .unwrap_or_else(|error| panic!("connect_client({instance}): {error:?}"))
     }
 
     pub(crate) fn workspace(&self) -> std::path::PathBuf {
@@ -442,10 +490,12 @@ impl Harness {
             _env,
             dir,
             client,
+            stop,
             server,
             ..
         } = self;
         drop(client);
+        stop.send_replace(true);
         if let Some(server) = server {
             let _ = server.await;
         }

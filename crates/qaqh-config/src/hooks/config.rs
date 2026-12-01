@@ -20,7 +20,6 @@ pub enum FailurePolicy {
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
 pub struct HookHandler {
     #[serde(rename = "type")]
     pub kind: String,
