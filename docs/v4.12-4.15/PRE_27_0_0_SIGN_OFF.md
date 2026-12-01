@@ -16,16 +16,16 @@
 | `HS-02` E2E 保真与流式真增量 | ✅ 4 / 4 绿 | §二.2 |
 | `HS-03` 并发 / 32 MiB 泄洪 / 100h 老化 / 工具波次 | ✅ 4 例全绿；② 的 RSS 不稳定已于 2026-12-02 定因收口（`155964e1`，整包连跑 3×`120/120` 绿，红线未动） | §二.3 / §十.1 |
 | `HS-04` 故障注入 Fail-Closed | ✅ 5 / 5 绿 | §二.4 |
-| `HS-05` 双仓 GPUI 联动 | ❌ 第 1–3 道**不可执行**（前端 `M2`/`M3` 未实施）；第 4 道此前实测绿 | §二.5 |
+| `HS-05` 双仓 GPUI 联动 | ✅ **4 / 4 全绿**（2026-12-02 本报告复跑，前端 `M2`/`M3` 已落分支 `1f42e72`） | §二.5 |
 | `HS-06` PTC / Teammate 准入 | ✅ 2 / 2 绿 | §二.6 |
 | `M0` / `M1` / `L0`（Phase A 后端） | ✅ 已实施（`2265347a` / `0a915be2` / `062a3882`） | §三 |
-| `M2` / `M3`（Phase A 前端） | ❌ **未启动**（`../qaqh-gpui` 仍 `main @ b63f6dc`，6 个在途 WIP 未清） | §三.4 |
+| `M2` / `M3`（Phase A 前端） | ✅ 已在 `perf/v4.15-gpui-memory-and-render @ 1f42e72` 落地（基线 `b11c4d8`），待双仓合入 | §三.4 |
 | 版本位 / 协议不变式 | ✅ `4.15.0`、`PROTOCOL_REV = 5`、指纹零漂移 | §四 |
 | 双仓 `--no-ff` 合入 `main` | ❌ 未执行（需 Reviewer 签 `GO`，且前端线未就绪） | §九 |
 
-**裁定口径（如实）**：本报告**不足以支撑 `GO`**。共登记 2 项硬阻断，其中 `B2` 已收口、`B1` 仍开放：
+**裁定口径（如实）**：截至 2026-12-02，两项硬阻断 **均已收口**，机器验收面已具备 `GO` 条件，但 **`GO` 仍只能由 Reviewer 亲手复跑后签署**（本报告为起草方自证）：
 
-- **`B1` 前端线缺口（仍开放）**：`M2`/`M3` 未实施、`../qaqh-gpui` 主仓 6 个在途 WIP 未提交 → `HS-05` 第 1–3 道脚本无法执行。直接触发 [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §4 越界停机条件 #1 与 #2。
+- **`B1` 前端线缺口（已收口，2026-12-02）**：`../qaqh-gpui` 6 个在途 WIP 已按所有者指示归档为 `main @ b11c4d8`；`M2`/`M3` 在 `perf/v4.15-gpui-memory-and-render @ 1f42e72` 落地，`HS-05` 四道脚本本报告亲自复跑 **4/4 全绿**（见 §二.5）。**仍未做**：双仓 `--no-ff` 合入与合入后对正式目录的闭环复跑（须在 `GO` 之后）。
 - **`B2` `HS-03` ② 的 RSS 门不稳定（已收口，2026-12-02）**：原状为单进程隔离 6/6 绿（`103.7–124.2 MiB`）、整包同进程 **4 次红 2 次**（最差 `149,970,944 B = 143.0 MiB`）。经所有者裁定「先插桩定因」后定位为**测试装置自身保留 32 MiB 帧副本**，gate 改为边收边弃 + 聚合计数（红线 `128 MiB` 未动），收口提交 `155964e1`，整包连跑 **3 次 `120/120` 全绿**。全过程见 §十.1。
 
 两项阻断的处置建议见 §九，均**未**由本棒自行降级或放水。**所有者已于 2026-12-02 当场裁定处置口径（`B2` 开插桩小切片先定因、`B1` 先归档用户 WIP 再让 `M2`/`M3` 变基），权威记录见 §十。**
@@ -186,18 +186,22 @@ Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮�
 - `hs04_security_and_runtime_faults_fail_closed_without_zombie_running` ✅
 - `hs04_lifecycle_hook_blocked_fails_closed_without_zombie_running` ✅
 
-### 二.5 `HS-05` 双仓 GPUI 联动 —— ❌ 第 1–3 道不可执行
+### 二.5 `HS-05` 双仓 GPUI 联动 —— ✅ 4 / 4 全绿
 
-`scripts/hard-standard-gpui-bridge.sh` 已落地（`2c32efcd`），支持 `QAQH_BACKEND_DIR` / `QAQH_GPUI_DIR` / `QAQH_GPUI_TARGET_DIR` / `QAQH_BRIDGE_JOBS` 覆盖，内含 4 道硬检查。**本棒实测状态**：
+`scripts/hard-standard-gpui-bridge.sh` 已落地（`2c32efcd`），支持 `QAQH_BACKEND_DIR` / `QAQH_GPUI_DIR` / `QAQH_GPUI_TARGET_DIR` / `QAQH_BRIDGE_JOBS` 覆盖，内含 4 道硬检查。**本报告于 2026-12-02 亲自复跑（`QAQH_BRIDGE_JOBS=1` / `RUST_TEST_THREADS=1`）**：
 
-| 道 | 内容 | 状态 |
+| 道 | 内容 | 实测 |
 |---|---|---|
-| 1 | `check-capabilities.py`（`protocol_rev >= 5`、12 域、零旧 crate 幽灵引用） | ❌ 未执行（`B1`） |
-| 2 | 前端 workspace `cargo check --locked`（含 `M2`/`M3` 代码） | ❌ 未执行（`M2`/`M3` 未落刀，编译结果无准入意义） |
-| 3 | `-p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session` 测试（`M2`/`M3` 内存滑窗 / `SharedBlobCache` / `output_tail` / 零连坐重绘） | ❌ 未执行（对应测试尚不存在） |
-| 4 | 真实跨进程握手烟测（独立临时 `QAQH_DATA_DIR` + `daemon status` + 优雅停机零残留） | ✅ 上一棒实测绿（本棒未重跑） |
+| 1 | `check-capabilities.py`（`protocol_rev >= 5`、12 域、零旧 crate 幽灵引用） | ✅ PASS |
+| 2 | 前端 workspace `cargo check --locked` | ✅ `Finished dev profile`（`-D warnings` 零告警） |
+| 3 | `-p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session` | ✅ **39 passed / 0 failed**（session `33` / wire `3` / render `3`） |
+| 4 | 真实跨进程握手烟测（独立临时 `QAQH_DATA_DIR`） | ✅ `running uptime_ms=86 peers=1` → 优雅停机零残留 |
 
-`../qaqh-gpui` 现场核对（本棒只读检查）：`main @ b63f6dc`，`git status --porcelain` 有 **6 个未提交文件**（`qaqh-gpui-session/src/{composer,markdown,store,timeline}.rs`、`qaqh-gpui-shell/src/settings_ui.rs`、`qaqh-gpui-wire/src/profile_vocab.rs`），**无** `perf/v4.15-gpui-memory-and-render` 分支，`M2`/`M3` 零落刀。前端 `Cargo.toml` 的 4 条后端 path 回指 `../qaqh-backend/crates/{qaqh-client,qaqh-protocol,qaqh-transport,qaqh-config}`（**指向主仓，不是本 worktree**）；跑第 2/3 道须显式 `QAQH_BACKEND_DIR` 覆盖。
+被测前端分支：`perf/v4.15-gpui-memory-and-render @ 1f42e72`（worktree `../qaqh-gpui-wt-v4.15`），基线 `main @ b11c4d8`（`git merge-base --is-ancestor` 已验证），`git diff --stat main` = **25 文件 `+2015 / −623`**。`M2`/`M3` 的红→绿证据（前端切片自报，本报告仅核验用例名存在）：`tool_call_terminal_clears_output_tail`（残留 100 → 0）、`long_running_session_enforces_o1_sliding_window`（5000 → ≤700）、`shared_blob_cache_enforces_16mib_byte_cap_without_cloning_per_store`（40 MiB → ≤16 MiB 且 `Arc::ptr_eq`）、`highlight_cache_caps_bytes_and_lazy_loads_grammars`（预载 7 → 1 套、≤4 MiB）、`streaming_deltas_never_touch_projection`（500/500 连坐 → **0/500**，并校验 `ActivityChanged`/`TurnFinished`/`SessionRemoved` 仍判真以防「恒 false」作弊）、`scroll_frames_at_bottom_never_change_overlay_state`（100 帧 → 0 次状态变更）、`sealed_markdown_split_cache_runs_once_per_document`（10 次查询 → 1 次切分）。
+
+> **未验（前端切片自报，本报告未独立复现）**：无图形会话，**未做真实窗口帧级重绘计数**；`ComposerDock` 只隔离打字/模式切换，粘贴附件仍会写脏 `SessionStore`（M3 §2.3.2 未达成）；M3 §2.4 侧栏 `uniform_list`（规格标注可选）未做；单条 > 16 MiB blob 不驻留。
+
+前端 `Cargo.toml` 的 4 条后端 path 仍回指 `../qaqh-backend/crates/{qaqh-client,qaqh-protocol,qaqh-transport,qaqh-config}`（**指向主仓，不是 `v415` worktree**）；本次复跑用 `QAQH_BACKEND_DIR` 显式覆盖。
 
 ### 二.6 `HS-06` PTC / Teammate 准入 —— 2 / 2
 
@@ -249,9 +253,11 @@ Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮�
 - **本棒实测**：`HS-01` gate-3「`qaqh-llm` 唯一 `Message` 定义」+「零 `serde(alias)` 兼容墙」双绿；`qaqh-llm -- --list` = **413**（`>= 412`）；`HS-04` ① 的 `schema = 20` 旧库拒绝行为由 `hard_standard::faults::` 复核绿。
 - 收口 [ADR-0058](../adr/0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md) §六.4 / §八.7 ①，状态见 [ADR-0060](../adr/0060-qaqh-llm-unified-message-model.md)。
 
-### 三.4 `M2` / `M3` 前端 —— ❌ 未启动
+### 三.4 `M2` / `M3` 前端 —— ✅ 已落分支，待合入
 
-`../qaqh-gpui` 现场：`main @ b63f6dc`、6 个在途 WIP 未提交、无 `perf/v4.15-gpui-memory-and-render` 分支、`M2`/`M3` 零落刀。因此本报告**不含任何前端内存/渲染实测数字**，`100h < 300 MiB` 契约的前端一半（[ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.3）**未验**。
+`../qaqh-gpui` 的 6 个在途 WIP 已按所有者指示归档为 `main @ b11c4d8`（逐字节原样，未经编译验证）；`M2`/`M3` 在其上落于 `perf/v4.15-gpui-memory-and-render @ 1f42e72`（`git merge-base` 验证 `b11c4d8` 为祖先，变基零冲突）。净行数相对变基后基线：`timeline.rs` **−84**、`store.rs` **−130**（两者负增长达成），`sidebar.rs` −3，其余新增模块均 `< 450` 行。`HS-05` 四道门禁见 §二.5。
+
+> **仍属未验**：`100h < 300 MiB` 契约的**整机联调**（前后端同进程/同机长跑）本报告未做；前端侧只有单测级指标（滑窗、`BlobCache`、分类器零连坐），**没有窗口级实测 RSS 曲线**。合入后须由所有者或 Reviewer 在真窗口复跑一次长时观测。
 
 ---
 
@@ -322,7 +328,7 @@ Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮�
 
 ## 八、宪法 #13 未验范围诚实清单
 
-1. **前端全线未验**：`M2`/`M3` 未实施；`HS-05` 第 1–3 道未执行；`100h < 300 MiB` 契约的前端一半（滑窗、`SharedBlobCache`、`output_tail`、视图解耦零连坐重绘）**没有任何实测数字**；GPUI 真窗口人工目视未做。
+1. **前端只有单测级证据**：`HS-05` 四道已全绿（§二.5），但 `100h < 300 MiB` 契约的前端一半**没有窗口级实测 RSS 曲线**，也**没有真窗口人工目视**；M3「零连坐重绘」的证据是生产分类器单测 + 结构门禁，不是帧级计数（无图形会话）。
 2. **Windows 分支未验**：`ProcessControl::Closed`、Pipe 路径仅经 `cfg` 裁剪与交叉 `check` 推断，**未在 Windows 实机运行**。
 3. **`.github/workflows/ci.yml` 未在真实 GitHub Actions 跑过**：本地仅核验「零 `continue-on-error: true`、零 `paths-ignore`」（`! rg -n 'continue-on-error:\s*true|paths-ignore' .github/workflows/ci.yml` 通过）。
 4. **四端点真实网络往返未跑**：Responses / Messages / Chat / Gemini 的 wire 语义仅由窄测与本地 mock 覆盖。
@@ -332,15 +338,16 @@ Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮�
 8. **`PROTOCOL_FINGERPRINT` 仅在 `debug` target 抽样核对**，未在 `release` 构建复核。
 9. **`HS-03` ② 已定因收口（§二.3 ②-b）**，但**分配器内视仍未采集**（`mallinfo2` / `mi_stats` 因 §五 ⒃ 的规则互斥不可用）：残余约 `60 MiB` churn 的「在用堆 vs 未归还 arena」切分**未验**，仅有 `/proc` 级佐证（`anon_va` 仅 +`9.7 MiB` 而 `RssAnon` +`60.1 MiB`，指向真实触碰而非 arena 预留）。
 10. **`M4 Part B/C`（`gpui-fast` A/B + 上游 `SvgRenderer` 字体懒加载）**维持延至 `27.0` 稳定期，本次未碰。
-11. **前端 `../qaqh-gpui/Cargo.lock` 未同步**：后端 path 依赖版本位已升到 `4.15.0`，前端锁文件仍对应 `4.14.0`，须随后端合入重新生成（未执行原因见 §九.1）。
+11. **前端 `../qaqh-gpui/Cargo.lock` 未同步**：后端 path 依赖版本位已升到 `4.15.0`，前端锁文件仍对应 `4.14.0`（本次仅因 `M2` 引入 `mimalloc`/`libmimalloc-sys` 而 `+19` 行），须随后端合入重新生成（见 §九.1）。
+12. **双仓合入与合入后闭环未做**：`--no-ff` 合入、合入后对正式 `../qaqh-gpui` 目录复跑 `HS-05`、以及清理 `qaqh-gpui-wt-v4.15` 均**未执行**（须在 Reviewer 签 `GO` 之后）。
 
 ---
 
 ## 九、签发裁定与下一步（交 Reviewer）
 
-**本报告结论：不构成 `GO`。** 后端机器证据已按 §二/§三/§四 全部汇录，但下列条件未满足：
+**本报告结论：机器验收面已具备 `GO` 条件，但 `GO` 不在本报告内。** 后端证据见 §二/§三/§四，前端证据见 §二.5；剩余动作全部属于 Reviewer 与合入序列：
 
-1. **`B1`（前端线）**：`M2`/`M3` 必须落刀并绿灯提交到 `perf/v4.15-gpui-memory-and-render`，`../qaqh-gpui` 主仓 6 个 WIP 必须先由所有者提交/归档，然后 `HS-05` 第 1–4 道四道全绿。**另需同步 `../qaqh-gpui/Cargo.lock`**：后端 path 依赖版本位已由 `4.14.0` 升到 `4.15.0`（`11e27a69`），前端锁文件必须随后端合入重新生成（P9-3 spec §1.2 要求），本棒**未执行**——`../qaqh-gpui` 带 6 个在途 WIP，在该仓跑 `cargo update` 会污染用户工作区，属越界。
+1. **`B1`（前端线）—— 已收口**：`M2`/`M3` 落于 `perf/v4.15-gpui-memory-and-render @ 1f42e72`，`HS-05` 四道本报告复跑 **4/4 全绿**。**遗留动作**：合入后须同步 `../qaqh-gpui/Cargo.lock`——后端 path 依赖版本位已由 `4.14.0` 升到 `4.15.0`（`11e27a69`），前端锁文件必须随后端合入重新生成（P9-3 spec §1.2）；当前前端 `Cargo.lock` 仅随 `M2` 的 `mimalloc`/`libmimalloc-sys` `+19` 行，**不与 `4.15.0` 对齐**。
 2. **`B2`（`HS-03` ② RSS 门）—— 已收口（`155964e1`，2026-12-02）**：按所有者裁定先插桩定因、再降真实峰值，红线 `128 MiB` 未动，整包同进程连跑 3 次 `120/120` 绿；「单进程隔离过关」与「放宽阈值」两项被明确否决且未采用。完整过程与残余风险见 §十.1，数据见 §二.3 ②-b。以下两选项为裁定前的备选记录，**已由 §十.1 取代**——
    - (a) 由所有者批准「测量口径修正」：把「进程级 `RssAnon+VmSwap` 净增值」改为「洪峰窗口内的峰值采样 − 稳定基线」，或把测试进程的分配器与生产对齐（解除遗留 #1 的 `cfg(test)` 例外），**红线 `128 MiB` 不动**；或
    - (b) 认定 143.0 MiB 是真实驻留，则须开一个后续切片降低 exec 洪峰管线的峰值占用（`Capture` / spill gate / 模型面水化三处），**不得靠调高阈值过关**。
@@ -367,13 +374,15 @@ Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮�
 - **收口记录（2026-12-02，提交 `155964e1`）**：判据全部满足——插桩落盘（§二.3 ②-b 三行表）、定因为测试装置自身 `32.0 MiB` 帧副本、gate 改为边收边弃 + 聚合计数、红线 `128 MiB` 一字未动、整包同进程**连跑 3 次 `120 passed / 0 failed`**（`67.74 s` / `68.01 s` / `67.55 s`）。附带发现：`mallinfo2` 因 workspace lint `undocumented_unsafe_blocks = "deny"`（要求 SAFETY 注释）与 `HS-01 gate-7`（禁 `crates/**/src/**` 任何注释）**互斥而不可用**，故插桩只走 `/proc`；该约束已登记，若后续需要分配器内视，须先裁决这两条规则的优先序。
 - **残余风险（如实）**：并发前端编译负载下复跑出现 **1 次 2 例红**，其中一例确认是 `L-01` 的 health 探针实测 `37.98 ms > 20 ms` 红线；**另 1 例用例名未留存**（该次输出被过滤，仅知同处并发编译窗口内），故不臆测归类。结论：**`HS-03` ①/② 的延迟与内存红线都必须在空载窗口复跑**，Reviewer 复跑前请确认 `uptime` 负载 < 2.0 且无并发 `cargo`。
 
-### 十.2 `B1`（前端线）裁定：**先把用户 6 个在途 WIP 提交到前端 `main`，再让 `M2`/`M3` 变基**
+### 十.2 `B1`（前端线）裁定：**先把用户 6 个在途 WIP 提交到前端 `main`，再让 `M2`/`M3` 变基** → **已收口（`1f42e72`）**
 
 - 已执行：`../qaqh-gpui` `main @ b63f6dc → b11c4d8`（`chore(gpui): 归档 v4.15 M2/M3 开工前的用户在途改动（6 文件 +910/-34）`），6 个文件**逐字节原样归档**，未做任何内容修改；该提交**未经编译/测试验证**（提交时同期有前端 `M2`/`M3` 在并发编译，按宪法 #14 不并发编译）。
 - 前端 `M2`/`M3` 分支 `perf/v4.15-gpui-memory-and-render`（worktree `../qaqh-gpui-wt-v4.15`）须**变基到 `b11c4d8`** 后继续；`timeline.rs` / `store.rs` 的「净行数负增长」口径以变基后基线为准（用户 WIP 已给 `timeline.rs` +359 行、`store.rs` +105 行，不得计入 `M3` 成绩）。
+- **收口记录（2026-12-02）**：前端子代理已完成变基（`b11c4d8` 为祖先、零冲突）并交付 `1f42e72`：`timeline.rs` **−84**、`store.rs` **−130**（均相对变基后基线负增长，尺子按要求执行），新增模块 `window_budget/{mod,tests}.rs`、`blob_cache.rs`、`nav_projection.rs`、`sealed_row.rs`、`timeline_overlay.rs`、`composer_dock.rs`、`handoff_facts.rs` 全部 `< 450` 行；`HS-05` 四道由本报告复跑 **4/4 全绿**（§二.5）。过程事故已如实登记：脚本化整文件重写曾把 5 个 **CRLF** 文件改成 LF（4111 行幽灵 diff），已按原 blob 逐字节恢复并压缩为单个提交。
 
-### 十.3 下一棒接手顺序建议
+### 十.3 下一棒接手顺序（1–2 已完成，剩 3–4 交 Reviewer）
 
-1. 前端 `M2`/`M3`（子代理 `implement_gpui_m2_m3_frontend`）跑完 → `HS-05` 四道全绿 → 回填 §二.5；
-2. 后端 `B2` 插桩小切片（§十.1）→ 该例整包连跑 `>= 3` 次绿 → 回填 §二.3 ② 与 §五 ⑾；
-3. 两项闭环后，Reviewer 按 [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 亲手复跑（**补齐 `hard_standard::{flood,aging,batch}::` 三道过滤器**），再签 `GO` 与双仓 `--no-ff` 合入。
+1. ~~前端 `M2`/`M3` 跑完 → `HS-05` 四道全绿 → 回填 §二.5~~ **已完成（`1f42e72`，4/4 绿）**；
+2. ~~后端 `B2` 插桩小切片 → 整包连跑 `>= 3` 次绿 → 回填 §二.3 ② 与 §五 ⑾~~ **已完成（`155964e1`，3×`120/120` 绿）**；
+3. **Reviewer 亲手复跑** [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 全文：须**补齐 `hard_standard::{flood,aging,batch}::` 三道过滤器**（脚本第 4 步只写 `concurrency::`），且在**空载窗口**（`uptime` < 2.0、无并发 `cargo`）跑 `HS-03` ①②（§十.1 残余风险）；
+4. 签 `GO` → 双仓 `--no-ff` 合入 `main` → 后端合入后重生成 `../qaqh-gpui/Cargo.lock` → 对正式 `../qaqh-gpui` 复跑 `HS-05` 闭环 → 清理两个临时 worktree。
