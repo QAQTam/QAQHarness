@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(
             max_active.load(Ordering::SeqCst),
             super::READ_POOL_CAPACITY,
-            "8 线程并发持连接 40ms 必须精确打满池容量且不超容(真实走过 Condvar::wait)"
+            "8 线程并发持连接 40ms 必须精确打满池容量（2 条）且不超容(真实走过 Condvar::wait)"
         );
 
         let db2 = Arc::clone(&db);

@@ -35,7 +35,6 @@ pub fn configure_page_cache(conn: &Connection) -> Result<(), DbError> {
             expected: -PAGE_CACHE_KIB,
         });
     }
-    conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
 }
 
