@@ -1,6 +1,6 @@
 # ADR-0057: 100h < 300 MiB 前后端内存硬契约、O(1) 字节封顶与 GPUI 渲染解耦
 
-状态: `已采纳并部分实施（后端 M0/M1 与 HS-03 100h 老化门禁已于 v4.15 落地；前端 M2/M3 未实施、待前端并行线补做；M4 [gpui-fast 切引擎 + SvgRenderer 字体懒加载] 仍延至 27.0 稳定期实测拍板）` · 2026-11-30 定稿 / 2026-12-01 排期并入 `v4.15` 同步 / 2026-12-02 实施状态回写（见 §六） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、8、10、12、13、14、16 条）、[ADR-0034](0034-exec-flood-memory-surface.md)（已采纳并实施）、[ADR-0035](0035-exec-flood-model-spill-gate.md)（已采纳并实施）、[ADR-0053](0053-agent-teammate-peer-model.md)（已采纳·未实施）、[ADR-0056](0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md)（已采纳并实施）、[ADR-0058](0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md)（已采纳并实施） · **决策人：仓库所有者（2026-11-30 拍板 / 2026-12-01 确认并入 `v4.15`）**
+状态: `已采纳并部分实施（后端 M0/M1 与 HS-03 100h 老化门禁已于 v4.15 落地；前端 M2/M3 已于 perf/v4.15-gpui-memory-and-render 落地并通过 HS-05 四道门禁、待双仓 --no-ff 合入后转全量实施；M4 [gpui-fast 切引擎 + SvgRenderer 字体懒加载] 仍延至 27.0 稳定期实测拍板）` · 2026-11-30 定稿 / 2026-12-01 排期并入 `v4.15` 同步 / 2026-12-02 实施状态回写（见 §六） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、8、10、12、13、14、16 条）、[ADR-0034](0034-exec-flood-memory-surface.md)（已采纳并实施）、[ADR-0035](0035-exec-flood-model-spill-gate.md)（已采纳并实施）、[ADR-0053](0053-agent-teammate-peer-model.md)（已采纳·未实施）、[ADR-0056](0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md)（已采纳并实施）、[ADR-0058](0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md)（已采纳并实施） · **决策人：仓库所有者（2026-11-30 拍板 / 2026-12-01 确认并入 `v4.15`）**
 
 > 一句话：确立 QAQHarness **连续 100 小时工作前后端总内存 `< 300 MiB`**（Rust Native 实态目标 `<= 135–215 MiB`，上游字体修好后可下探至 `~80–110 MiB`）的不可退让红线；通过**后端终态秒关 `/dev/ptmx` 与清 `Capture`、事件单总线按字节封顶、默认开启空闲会话卸载与跨平台 `mimalloc` 分配器、消灭无界 `InMemoryBlobStore`、前端 `SessionStore` 滑窗裁剪 + 修 `output_tail` 泄漏 + 全局单份 `BlobCache`、以及 `RootShell → DaemonStore → SessionStore` 视图解耦**，把长时运行内存曲线拉成水平线，并为 `27.0.0-alpha.1` 多队友并发（ADR-0053）与后续可选 `gpui-fast` 评估扫清障碍。
 
@@ -134,8 +134,8 @@
 - **刚性切片规格**（前端规格先统一托管于本仓，委派执行时按目录指向 `../qaqh-gpui`）：
   - [x] `M0`：[M0-backend-exec-fd-and-o1-bounds.spec.md](../v4.12-4.15/specs/v4.13.1/M0-backend-exec-fd-and-o1-bounds.spec.md)（后端 P0 止血 · `v4.15` `2265347a`）
   - [x] `M1`：[M1-allocator-runtime-threads-and-sqlite.spec.md](../v4.12-4.15/specs/v4.13.1/M1-allocator-runtime-threads-and-sqlite.spec.md)（分配器 + 线程 + SQLite · `v4.15` `0a915be2`）
-  - [ ] `M2`：[M2-gpui-memory-bounds-and-global-blob-lru.spec.md](../v4.12-4.15/specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md)（`qaqh-gpui` 内存 P0+P1 · **未实施**）
-  - [ ] `M3`：[M3-gpui-view-decoupling-and-render-budget.spec.md](../v4.12-4.15/specs/v4.13.1/M3-gpui-view-decoupling-and-render-budget.spec.md)（`qaqh-gpui` 视图解耦 · **未实施**）
+  - [x] `M2`：[M2-gpui-memory-bounds-and-global-blob-lru.spec.md](../v4.12-4.15/specs/v4.13.1/M2-gpui-memory-bounds-and-global-blob-lru.spec.md)（`qaqh-gpui` 内存 P0+P1 · `perf/v4.15-gpui-memory-and-render` `1f42e72`，待合入）
+  - [x] `M3`：[M3-gpui-view-decoupling-and-render-budget.spec.md](../v4.12-4.15/specs/v4.13.1/M3-gpui-view-decoupling-and-render-budget.spec.md)（`qaqh-gpui` 视图解耦 · 同上，待合入）
   - [ ] `M4`：[M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md](../v4.12-4.15/specs/v4.13.1/M4-gpui-fast-ab-and-svg-fontdb-optional.spec.md)（延后评估：`gpui-fast` A/B + 上游字体懒加载 + `v4.15 HS-03` 100h 老化门禁规格）
 
 ---
@@ -147,5 +147,5 @@
 1. **`M0` 已实施并留痕（`2265347a`）**：20 条 PTY 终态 `/dev/ptmx` 增量 `40 → 0`、`Capture` 缓冲归零；`replay_ring` 200 × 32 KiB 帧驻留 `<= 2 MiB`；空树根 actor 摘除 + 在线订阅者 owner 保留；生产 `McpCallTool` 改内容寻址 `DiskArtifactBlobStore`（`resident_bytes() == 0`、`MAX_BLOB_STORE_BYTES = 16 MiB`）。端到端硬证据：`HS-03` ③ 100h 加速老化 1,000 次 exec 后 `/dev/ptmx` 净增 **0**。
 2. **`M1` 已实施并留痕（`0a915be2`）**：`mimalloc 0.1.52` 生产全局注册；daemon `worker_threads clamp(2..=4)` / 16 blocking、client `2/4`；SQLite `READ_POOL_CAPACITY = 2` + `cache_size = -1024` + 60s `shrink_memory`。**偏离**：`#[global_allocator]` 对 `cfg(test)` 构建关闭（默认 purge 会把 `guard_02` PTY 回显 P99 抬到 `17.7–25.1 ms`，超 `16.6 ms` 红线），生产二进制仍全局启用。
 3. **`HS-03` 100h 老化门禁已落地（`v4.15 P9-2`）**：20 会话 × 1,000 次短命 exec + 50,000 帧真实事件 + 64 × 512 KiB 外置 blob → 峰值 `60.2 MiB`（`< 90 MiB`）、后 800 轮斜率 `0.71–0.77 MiB`（`< 12 MiB`）、`/dev/ptmx` 净增 `0`、卸载后活跃根/无订阅者 owner/exec 终态记录均为 `0`。**口径偏离**：原规格「5,000 次 exec + 稳态 `< 60 MiB`」改为「`>= 1,000` 次 + 峰值 `< 90 MiB` + 斜率 `< 12 MiB`」，以 `P9-2` 规格为最新真源。
-4. **`M2`/`M3` 未实施（前端）**：`../qaqh-gpui` 仍 `main @ b63f6dc`、6 个在途 WIP 未提交、无 `perf/v4.15-gpui-memory-and-render` 分支。因此本 ADR §2.3「前端内存 O(1) 化与视图解耦」所列全部目标（`output_tail` 归零、滑窗 `<= 500`、全局单份 `16 MiB` `SharedBlobCache`、流式 delta 零连坐重绘）**均未验**，`100h < 300 MiB` 契约的**前端一半未达成**。
+4. **`M2`/`M3` 已落分支待合入（前端）**：6 个在途 WIP 先归档为 `main @ b11c4d8`，`M2`/`M3` 在其上落于 `perf/v4.15-gpui-memory-and-render @ 1f42e72`（变基零冲突、`timeline.rs` −84 / `store.rs` −130 相对变基后基线负增长）。`HS-05` 四道门禁已由后端签发会话复跑 **4/4 全绿**（39 单测 / 前端 workspace `-D warnings` 零告警 / 跨进程握手 + 优雅停机）。**但仍属未验**：本 ADR §2.3 的 `100h` 长跑前端驻留曲线**没有窗口级实测**；`M3` 的「零连坐重绘」是分类器单测 + 结构门禁证据，非帧级计数；`ComposerDock` 仅隔离打字/模式切换，粘贴附件仍写脏 `SessionStore`。逐项见 [`PRE_27_0_0_SIGN_OFF.md`](../v4.12-4.15/PRE_27_0_0_SIGN_OFF.md) §二.5 / §三.4。
 5. **`M4` Part B/C 维持延后**至 `27.0` 稳定期；其 Part A（100h 加速老化）已由 `HS-03` 承接并落地。
