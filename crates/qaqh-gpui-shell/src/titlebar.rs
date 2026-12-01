@@ -12,7 +12,7 @@ use qaqh_gpui_kit::motion::live_dot;
 use qaqh_gpui_kit::primitives::titlebar_pill;
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::{Palette, ThemeMode};
-use qaqh_core_vocab::ActivityState;
+use qaqh_protocol::ActivityState;
 
 use crate::daemon::{DaemonStore, PrimarySection};
 
@@ -170,7 +170,7 @@ pub(crate) fn render(
                 .filter(|task| {
                     matches!(
                         task.state,
-                        qaqh_ringing_v3::TaskState::Completed
+                        qaqh_protocol::TaskState::Completed
                     )
                 })
                 .count();

@@ -39,14 +39,15 @@ gpui-kit = "=0.11.0"
 
 # ---- 后端 path 依赖(相对 workspace 根,与 qaqh-tui 同路;后端仓必须与该相对路径共存) ----
 # 传输实现(本地发现 + V3 客户端 + 全局 tokio 运行时)。协议类型一律来自
-# `qaqh-ringing-v3`;前端零自建、零转换层。
+# `qaqh-protocol`;前端零自建、零转换层。
+# v4.14 P8-3/P8-1 后端收口:线缆契约与传输各剩一个 crate,profile 归口 qaqh-config。
+# 路径固定指向后端正式仓 `../qaqh-backend/crates/...`(P8-5 已回指,后端 `v4.14` 合入 main 后同目录生效)。
 qaqh-client = { path = "../qaqh-backend/crates/qaqh-client" }
-# RingingV3 契约域:前端直接持有其强类型,零前端 DTO、零转换层。
-qaqh-ringing-v3 = { path = "../qaqh-backend/crates/qaqh-ringing-v3" }
-qaqh-core-vocab = { path = "../qaqh-backend/crates/qaqh-core-vocab" }
-qaqh-v3-transport = { path = "../qaqh-backend/crates/qaqh-v3-transport" }
-# 配置文档(providers.toml / config.toml 的落地模型);协议面一律走 V3。
-qaqh-profile = { path = "../qaqh-backend/crates/qaqh-profile" }
+# 协议契约域(线缆 DTO + 域词汇):前端直接持有其强类型,零前端 DTO、零转换层。
+qaqh-protocol = { path = "../qaqh-backend/crates/qaqh-protocol" }
+qaqh-transport = { path = "../qaqh-backend/crates/qaqh-transport" }
+# 配置文档(providers.toml / config.toml 的落地模型);前端只要模型层,关掉 runtime 重依赖。
+qaqh-config = { path = "../qaqh-backend/crates/qaqh-config", default-features = false }
 
 # ---- 第三方 ----
 futures = "0.3"

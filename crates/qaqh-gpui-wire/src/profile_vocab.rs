@@ -1,15 +1,15 @@
 //! 配置文档（`providers.toml` JSON）与 V3 词表的接缝。
 //!
-//! `qaqh_profile::ProviderDef` 的 `wire` / `credential` 字段用的是后端 V2 时代
-//! 的类型 crate 里的同名枚举——本仓不依赖那个 crate（`qaqh-profile` 也没有
+//! `qaqh_config::profile::ProviderDef` 的 `wire` / `credential` 字段用的是后端配置域
+//! 的类型 crate 里的同名枚举——本仓不依赖那个 crate（`qaqh-config` 也没有
 //! re-export 这两个枚举）。配置文档是磁盘 JSON，两个字段在盘上就是下面这几个稳定字符串
 //! （daemon 的 `ListProviderPresets` 也按同一组字符串构造 V3 词表），因此这里按
-//! **磁盘字符串**投影到 [`qaqh_core_vocab`] 的词表，前端全局只用 V3 枚举。
+//! **磁盘字符串**投影到 [`qaqh_protocol`] 的词表，前端全局只用 V3 枚举。
 //!
 //! 这不是协议转换层：只处理配置文件里的两个纯值字段。
 
-use qaqh_core_vocab::{CredentialSource, Wire};
-use qaqh_profile::ProviderDef;
+use qaqh_protocol::{CredentialSource, Wire};
+use qaqh_config::profile::ProviderDef;
 
 /// 磁盘字符串 → 凭据类别（未知值按 `ApiKey`：BYOK 是配置文档的缺省语义）。
 fn credential_of(raw: &str) -> CredentialSource {

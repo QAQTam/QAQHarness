@@ -17,9 +17,8 @@ qaqh-gpui-wire = { workspace = true }
 qaqh-gpui-kit = { workspace = true }
 qaqh-gpui-render = { workspace = true }
 gpui-kit = { workspace = true }
-qaqh-ringing-v3 = { workspace = true }
-qaqh-core-vocab = { workspace = true }
-qaqh-profile = { workspace = true }
+qaqh-protocol = { workspace = true }
+qaqh-config = { workspace = true }
 percent-encoding = { workspace = true }
 alacritty_terminal = { workspace = true }
 futures = { workspace = true }

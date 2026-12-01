@@ -9,8 +9,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::component::WindowExt;
 use gpui_kit::assets::IconName;
-use qaqh_core_vocab::GoalStatus;
-use qaqh_ringing_v3::GoalView;
+use qaqh_protocol::GoalStatus;
+use qaqh_protocol::GoalView;
 
 use crate::store::SessionStore;
 use qaqh_gpui_kit::theme::ActiveTheme as _;

@@ -3,8 +3,8 @@
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState};
 use qaqh_gpui_shell::daemon::DaemonStore;
 use qaqh_gpui_session::store::StreamState;
-use qaqh_core_vocab::{BlockId, SessionId};
-use qaqh_ringing_v3::{BlockKind, ConfigRequest};
+use qaqh_protocol::{BlockId, SessionId};
+use qaqh_protocol::{BlockKind, ConfigRequest};
 use gpui_kit::Context;
 use serde::Deserialize;
 use serde_json::json;
