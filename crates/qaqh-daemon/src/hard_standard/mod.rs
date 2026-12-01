@@ -1,7 +1,10 @@
 
 #![allow(clippy::unwrap_used)]
 
+pub(crate) mod aging;
+pub(crate) mod batch;
 pub(crate) mod concurrency;
+pub(crate) mod flood;
 pub(crate) mod e2e;
 pub(crate) use e2e::tool_args_delta;
 pub(crate) mod faults;
