@@ -3,7 +3,7 @@ use std::time::Duration;
 use qaqh_protocol::SessionId;
 
 use super::concurrency::proc_memory;
-use super::{Harness, MockProvider, ScriptedReply, drain_turn};
+use super::{Harness, MockProvider, ScriptedReply};
 
 const FLOOD_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -67,6 +67,40 @@ fn notice_log_path(content: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(line.trim_start().trim_start_matches("路径: ").trim())
 }
 
+#[derive(Default)]
+struct Census {
+    frames: usize,
+    delta_frames: usize,
+    max_end_offset: u64,
+    text_bytes: u64,
+}
+
+async fn drain_turn_census(events: &mut super::Events, budget: Duration) -> Census {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut census = Census::default();
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, events.next_frame()).await {
+            Ok(Ok(frame)) => frame,
+            Ok(Err(error)) => panic!("会话事件流中断：{error:?}"),
+            Err(_) => panic!("回合未在 {budget:?} 内收口，已收 {} 帧", census.frames),
+        };
+        let terminal = matches!(frame.event, qaqh_protocol::SessionEvent::TurnFinished { .. });
+        census.frames += 1;
+        if let qaqh_protocol::SessionEvent::ExecOutputDelta {
+            end_offset, text, ..
+        } = &frame.event
+        {
+            census.delta_frames += 1;
+            census.max_end_offset = census.max_end_offset.max(*end_offset);
+            census.text_bytes = census.text_bytes.saturating_add(text.len() as u64);
+        }
+        drop(frame);
+        if terminal {
+            return census;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hs03_32mib_exec_flood_spill_gate_bounds_rss_and_preserves_full_log() {
     let exec_args = serde_json::json!({
@@ -98,20 +132,37 @@ async fn hs03_32mib_exec_flood_spill_gate_bounds_rss_and_preserves_full_log() {
 
     let session_id = SessionId::new(FLOOD_SESSION).expect("session id");
     let mut events = harness.attach(&session_id).await;
+    let baseline = super::probe::snap();
+    let peak_probe = super::probe::PeakProbe::start(Duration::from_millis(20));
     let before = proc_memory();
     harness
         .send_prompt(&session_id, "hs03-in-flood", "跑一次 32 MiB 洪峰")
         .await;
-    let frames = drain_turn(&mut events, Duration::from_secs(180)).await;
+    let census = drain_turn_census(&mut events, Duration::from_secs(180)).await;
     let after = proc_memory();
+    let peak = peak_probe.stop().await;
+    let finished = super::probe::snap();
     drop(events);
 
     let delta = after.delta(before);
+    println!("[hs03][probe] {}", baseline.line("基线"));
+    println!(
+        "[hs03][probe] 峰值 retained={} MiB（RssAnon={} MiB），采样 {} 次 / 20ms",
+        super::probe::Snap::mib(peak.retained),
+        super::probe::Snap::mib(peak.rss_anon),
+        peak.samples
+    );
+    println!("[hs03][probe] {}", finished.line("收口"));
     println!(
         "[hs03][32MiB] RssAnon+VmSwap 净增 = {:.1} MiB（样本 {} 帧，上限 {} MiB）",
         delta as f64 / (1024.0 * 1024.0),
-        frames.len(),
+        census.frames,
         RSS_NET_MAX_BYTES / (1024 * 1024)
+    );
+    println!(
+        "[hs03][probe] 边收边弃的 ExecOutputDelta 文本 = {} MiB（{} 帧）",
+        super::probe::Snap::mib(census.text_bytes),
+        census.delta_frames
     );
 
     let bodies = provider
@@ -132,21 +183,12 @@ async fn hs03_32mib_exec_flood_spill_gate_bounds_rss_and_preserves_full_log() {
         model_face.len(),
         model_face.lines().take(2).collect::<Vec<_>>().join(" / ")
     );
-    let delta_frames = frames
-        .iter()
-        .filter(|frame| matches!(&frame.event, qaqh_protocol::SessionEvent::ExecOutputDelta { .. }))
-        .count();
+    let delta_frames = census.delta_frames;
     assert!(
         delta_frames >= 2,
         "32 MiB 洪峰必须真的下发多帧 ExecOutputDelta，实际 {delta_frames} 帧"
     );
-    let mut flood_bytes = 0u64;
-    for frame in &frames {
-        if let qaqh_protocol::SessionEvent::ExecOutputDelta { end_offset, .. } = &frame.event
-        {
-            flood_bytes = flood_bytes.max(*end_offset);
-        }
-    }
+    let flood_bytes = census.max_end_offset;
     println!(
         "[hs03][32MiB] 线缆 ExecOutputDelta {delta_frames} 帧，水位 {flood_bytes} B（进程未停、界面不受影响）"
     );
