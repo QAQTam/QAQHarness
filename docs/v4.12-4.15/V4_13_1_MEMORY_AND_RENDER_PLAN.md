@@ -102,4 +102,4 @@
 | `M2` 前端内存硬化 | `../qaqh-gpui` | ⬜ 待实施 | — | 待填（验收：`output_tail` 归零、滑窗 `<= 600`、全局 `BlobCache <= 16 MiB`、`mimalloc` 生效） |
 | `M3` 前端视图解耦 | `../qaqh-gpui` | ⬜ 待实施 | — | 待填（验收：流式 delta 零触发 `DaemonStore` 重绘、历史行独立 `Entity`） |
 | `M4` `gpui-fast` & 上游字体 | `../qaqh-gpui` | ⏸ 延后至 `27.0` 稳定期评估 | — | 待填（A/B 帧耗、GTT/RSS 对比与 UI 交互零残影） |
-| `HS-03` 100h 老化门禁 | `qaqh-backend` (`v4.15`) | ⬜ 挂入 `v4.15 P9-2` | — | 待填（5,000 次 exec + 20 会话轮转稳态匿名内存 `< 60 MiB`） |
+| `HS-03` 100h 老化门禁 | `qaqh-backend` (`v4.15`) | ✅ 已实施（`v4.15 P9-2`，`f214d583`） | `crates/qaqh-daemon/src/hard_standard/aging.rs` | 20 会话 × **1,000 次**短命 exec（正常/超时/取消）+ 50,000 帧真实事件 + 64 × 512 KiB blob 外置；round200 `59.7 MiB` / round1000 `60.5 MiB`（**峰值 < 90 MiB**、后 800 轮斜率 `0.66–0.83 MiB` < 12 MiB）、`/dev/ptmx` 净增 0、卸载后活跃根/无订阅者 owner/exec 终态记录均为 0。**口径偏离**：本规格原写「5,000 次 exec + 稳态 `< 60 MiB`」，`P9-2` 规格改为「≥1,000 次 exec + 峰值 < 90 MiB + 斜率 < 12 MiB」（同一 100h 加速老化语义，阈值以 `P9-2` 为最新真源）；墙钟 `34.5s`（设计目标 `10–25s`，根因 `PROCESS_WATCH_INTERVAL = 100ms` 退出巡检） |
