@@ -824,16 +824,32 @@ thread_local! {
     static THEME_CACHE: RefCell<Option<CachedViewTheme>> = const { RefCell::new(None) };
 }
 
-fn build_text_view_style(t: &Palette, compact: bool, scroll_tables: bool) -> TextViewStyle {
-    let border_subtle = t.border_subtle;
-    let inline_code_style = StyleRefinement::default()
+fn inline_code_refinement(t: &Palette, fg: Hsla) -> StyleRefinement {
+    StyleRefinement::default()
         .bg(t.code_bg)
-        .text_color(t.code_fg)
+        .text_color(fg)
         .border_1()
-        .border_color(border_subtle)
+        .border_color(t.border_subtle)
         .rounded(px(4.))
         .px(px(4.))
-        .py(px(1.));
+        .py(px(1.))
+}
+
+fn muted_document_style(base: TextViewStyle, t: &Palette) -> TextViewStyle {
+    base.with_foreground(t.faint)
+        .with_muted_foreground(t.faint)
+        .with_link(t.dim)
+        .with_inline_code(HighlightStyle {
+            color: Some(t.faint),
+            background_color: Some(t.code_bg),
+            ..Default::default()
+        })
+        .with_inline_code_style(inline_code_refinement(t, t.faint))
+}
+
+fn build_text_view_style(t: &Palette, compact: bool, scroll_tables: bool) -> TextViewStyle {
+    let border_subtle = t.border_subtle;
+    let inline_code_style = inline_code_refinement(t, t.code_fg);
     let blockquote_style = StyleRefinement::default()
         .bg(t.surface_subtle)
         .rounded(px(RADIUS_CONTROL))
@@ -1072,6 +1088,14 @@ fn split_markdown_tables(source: &str) -> Vec<MarkdownSegment> {
     segments
 }
 
+/// 可选的 Markdown 正文排版覆盖(用于外露思考摘要等次级辅助视图)。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DocumentStyle {
+    pub font_size_px: Option<f32>,
+    pub italic: bool,
+    pub muted: bool,
+}
+
 fn build_document_view(
     id: SharedString,
     source: String,
@@ -1080,6 +1104,7 @@ fn build_document_view(
     extensions: &Arc<MarkdownExtensions>,
     session: WeakEntity<SessionStore>,
     ty: &Typography,
+    doc_style: DocumentStyle,
 ) -> TextView {
     let view = TextView::markdown(id, source)
         .style(style)
@@ -1131,7 +1156,11 @@ fn build_document_view(
                 )
         })
         .selectable(true)
-        .text_sm()
+        .when_some(doc_style.font_size_px, |view, size| {
+            view.text_size(px(size))
+        })
+        .when(doc_style.font_size_px.is_none(), |view| view.text_sm())
+        .when(doc_style.italic, |view| view.italic())
         .line_height(relative(ty.prose_line_height));
 
     attach_link_handler(view, session)
@@ -1146,7 +1175,31 @@ pub fn render_document(
     t: &Palette,
     ty: &Typography,
 ) -> AnyElement {
-    let (doc_style, _, _, highlighter) = cached_theme_assets(t);
+    render_document_with_style(
+        id,
+        source,
+        extensions,
+        session,
+        t,
+        ty,
+        DocumentStyle::default(),
+    )
+}
+
+/// 使用可选排版覆盖渲染正文 Markdown 文档。
+pub fn render_document_with_style(
+    id: impl Into<SharedString>,
+    source: &str,
+    extensions: &Arc<MarkdownExtensions>,
+    session: WeakEntity<SessionStore>,
+    t: &Palette,
+    ty: &Typography,
+    doc_text_style: DocumentStyle,
+) -> AnyElement {
+    let (mut doc_style, _, _, highlighter) = cached_theme_assets(t);
+    if doc_text_style.muted {
+        doc_style = muted_document_style(doc_style, t);
+    }
     build_document_view(
         id.into(),
         source.to_owned(),
@@ -1155,6 +1208,7 @@ pub fn render_document(
         extensions,
         session,
         ty,
+        doc_text_style,
     )
     .into_any_element()
 }
@@ -1236,6 +1290,7 @@ pub fn render_document_breakout(
                     extensions,
                     session.clone(),
                     ty,
+                    DocumentStyle::default(),
                 );
                 stack = stack.child(div().w_full().max_w(prose_max).mx_auto().px_4().child(view));
             }
@@ -1261,6 +1316,7 @@ pub fn render_document_breakout(
                     extensions,
                     session.clone(),
                     ty,
+                    DocumentStyle::default(),
                 )
                 .table_actions(move |_, _, cx| {
                     let t = *cx.colors();

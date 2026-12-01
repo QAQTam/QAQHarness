@@ -81,3 +81,105 @@ pub fn credential_label(credential: CredentialSource) -> &'static str {
         CredentialSource::DeepseekAccount => "deepseek_account",
     }
 }
+
+/// 判定该 Provider 是否指向 OpenRouter 网关（用于前端仅对 OpenRouter 显式路由控件）。
+pub fn is_openrouter_provider(provider_id: &str, provider: &ProviderDef) -> bool {
+    if provider_id.eq_ignore_ascii_case("openrouter") {
+        return true;
+    }
+    let Some((_, rest)) = provider.base_url.trim().split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    host.eq_ignore_ascii_case("openrouter.ai")
+        || host.to_ascii_lowercase().ends_with(".openrouter.ai")
+}
+
+/// 判定该模型 id 是否属于 `qwen4-max` 系列（含带日期/厂商前缀变体）。
+pub fn is_qwen4_max_model_id(model_id: &str) -> bool {
+    let m = model_id.trim().to_ascii_lowercase();
+    let tail = m.rsplit('/').next().unwrap_or(m.as_str());
+    tail == "qwen4-max" || tail.starts_with("qwen4-max-")
+}
+
+/// 判定该 Provider 是否指向 Qwen Token-Plan（千问 Anthropic 兼容网关）。
+pub fn is_qwen_token_plan_provider(provider_id: &str, provider: &ProviderDef) -> bool {
+    if provider_id.eq_ignore_ascii_case("qwen-token-plan-cn") {
+        return true;
+    }
+    let Some((_, rest)) = provider.base_url.trim().split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    host.eq_ignore_ascii_case("qianwenaiapi.com")
+        || host.to_ascii_lowercase().ends_with(".qianwenaiapi.com")
+}
+
+/// 生成 OpenRouter 路由策略的紧凑摘要（用于模型行副标题与 tooltip）。
+pub fn openrouter_routing_summary(
+    routing: &qaqh_config::profile::OpenRouterProviderRouting,
+) -> Option<String> {
+    if routing.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !routing.only.is_empty() {
+        parts.push(format!("钉选 {}", routing.only.join(",")));
+    }
+    match routing.allow_fallbacks {
+        Some(false) => parts.push("禁回退".into()),
+        Some(true) if parts.is_empty() => parts.push("允许回退".into()),
+        _ => {}
+    }
+    if routing.require_parameters == Some(true) {
+        parts.push("强校验参数".into());
+    }
+    if !routing.order.is_empty() {
+        parts.push(format!("优先 {}", routing.order.join(",")));
+    }
+    if !routing.ignore.is_empty() {
+        parts.push(format!("排除 {}", routing.ignore.join(",")));
+    }
+    if !parts.is_empty() {
+        Some(parts.join(" · "))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen4_max_and_token_plan_predicates_match_expected_variants() {
+        assert!(is_qwen4_max_model_id("qwen4-max"));
+        assert!(is_qwen4_max_model_id("qwen4-max-2026-11"));
+        assert!(is_qwen4_max_model_id("qwen/qwen4-max"));
+        assert!(!is_qwen4_max_model_id("qwen3.5-plus"));
+
+        let p: ProviderDef = serde_json::from_value(serde_json::json!({
+            "name": "Qwen",
+            "base_url": "https://token-plan.maas.qianwenaiapi.com/apps/anthropic"
+        }))
+        .expect("provider");
+        assert!(is_qwen_token_plan_provider("custom-id", &p));
+        let p2: ProviderDef = serde_json::from_value(serde_json::json!({
+            "name": "Other",
+            "base_url": "https://api.openai.com/v1"
+        }))
+        .expect("provider");
+        assert!(is_qwen_token_plan_provider("qwen-token-plan-cn", &p2));
+        assert!(!is_qwen_token_plan_provider("openrouter", &p2));
+    }
+}

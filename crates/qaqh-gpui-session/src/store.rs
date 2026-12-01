@@ -487,6 +487,7 @@ pub struct SessionStore {
     /// Composer 模型选择器「管理」弹出卡片开关与行内输入框。
     pub model_params_open: bool,
     pub model_params_max_output: Option<Entity<InputState>>,
+    pub model_params_routing_only: Option<Entity<InputState>>,
     pub model_params_custom_tools: Option<Entity<InputState>>,
     pub requests: UnboundedSender<BridgeRequest>,
 }
@@ -632,6 +633,7 @@ provider_retry: None,
             todo_card_open: true,
             model_params_open: false,
             model_params_max_output: None,
+            model_params_routing_only: None,
             model_params_custom_tools: None,
             requests,
         }
@@ -646,6 +648,70 @@ provider_retry: None,
                 qaqh_protocol::CredentialSource::ChatgptPlan => !self.siwc_ready,
                 qaqh_protocol::CredentialSource::DeepseekAccount => !self.dsaccount_signed_in,
             })
+    }
+
+    /// 当前会话选中的服务商开启了 `qwen4-max` 思考优化且模型匹配 `qwen4-max`。
+    pub fn uncollapsed_reasoning_active(&self) -> bool {
+        let Some(catalog) = self.catalog.as_deref() else {
+            return false;
+        };
+        let (provider_id, model_id) = match self
+            .settings
+            .as_ref()
+            .and_then(|s| s.model_selection.as_ref())
+        {
+            Some(sel) => (sel.provider_id.as_str(), sel.model_id.as_str()),
+            None => match catalog.default_model_selection.as_ref() {
+                Some(sel) => (sel.provider_id.as_str(), sel.model_id.as_str()),
+                None => return false,
+            },
+        };
+        let Some(provider) = catalog.providers.get(provider_id) else {
+            return false;
+        };
+        provider
+            .compat
+            .as_ref()
+            .is_some_and(|compat| compat.qwen4_max_thinking_optimization)
+            && qaqh_gpui_wire::profile_vocab::is_qwen4_max_model_id(model_id)
+    }
+
+    /// 按块记录的 `model` 判定对应服务商是否开启 `qwen4-max` 思考优化。
+    pub fn provider_has_qwen4_max_optimization(&self, model_id: &str) -> bool {
+        if !qaqh_gpui_wire::profile_vocab::is_qwen4_max_model_id(model_id) {
+            return false;
+        }
+        let Some(catalog) = self.catalog.as_deref() else {
+            return false;
+        };
+        let active_provider_id = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.model_selection.as_ref())
+            .filter(|sel| sel.model_id == model_id)
+            .map(|sel| sel.provider_id.as_str())
+            .or_else(|| {
+                catalog
+                    .default_model_selection
+                    .as_ref()
+                    .filter(|sel| sel.model_id == model_id)
+                    .map(|sel| sel.provider_id.as_str())
+            });
+        if let Some(provider_id) = active_provider_id
+            && let Some(provider) = catalog.providers.get(provider_id)
+        {
+            return provider
+                .compat
+                .as_ref()
+                .is_some_and(|compat| compat.qwen4_max_thinking_optimization);
+        }
+        catalog.providers.values().any(|provider| {
+            provider.models.contains_key(model_id)
+                && provider
+                    .compat
+                    .as_ref()
+                    .is_some_and(|compat| compat.qwen4_max_thinking_optimization)
+        })
     }
 
     /// 发送受阻原因(与 composer 提示同一来源)。
@@ -1402,10 +1468,16 @@ provider_retry: None,
     }
 
     pub fn open_model_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let max_out_val = self
-            .effective_model_selection()
+        let effective = self.effective_model_selection();
+        let max_out_val = effective
+            .as_ref()
             .and_then(|m| m.options.max_output_tokens)
             .map(|n| n.to_string())
+            .unwrap_or_default();
+        let routing_only_val = effective
+            .as_ref()
+            .and_then(|m| m.options.provider_routing.as_ref())
+            .map(|r| r.only.join(", "))
             .unwrap_or_default();
         let custom_tools_val = self
             .settings
@@ -1422,6 +1494,17 @@ provider_retry: None,
             }
         };
         max_out_input.update(cx, |state, cx| state.set_value(&max_out_val, window, cx));
+
+        let routing_only_input = match &self.model_params_routing_only {
+            Some(input) => input.clone(),
+            None => {
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("如 tencent/fp8；留空继承默认"));
+                self.model_params_routing_only = Some(input.clone());
+                input
+            }
+        };
+        routing_only_input.update(cx, |state, cx| state.set_value(&routing_only_val, window, cx));
 
         let custom_tools_input = match &self.model_params_custom_tools {
             Some(input) => input.clone(),
@@ -1447,6 +1530,24 @@ provider_retry: None,
     pub fn patch_native_web_search(&mut self, native_web_search: Option<bool>) {
         if let Some(mut model) = self.effective_model_selection() {
             model.options.native_web_search = native_web_search;
+            self.patch_model(model);
+        }
+    }
+
+    pub fn patch_provider_routing_only(&mut self, only: Vec<String>) {
+        if let Some(mut model) = self.effective_model_selection() {
+            let mut routing = model.options.provider_routing.unwrap_or_default();
+            routing.only = only;
+            model.options.provider_routing = (!routing.is_empty()).then_some(routing);
+            self.patch_model(model);
+        }
+    }
+
+    pub fn patch_provider_routing_fallback(&mut self, allow_fallbacks: Option<bool>) {
+        if let Some(mut model) = self.effective_model_selection() {
+            let mut routing = model.options.provider_routing.unwrap_or_default();
+            routing.allow_fallbacks = allow_fallbacks;
+            model.options.provider_routing = (!routing.is_empty()).then_some(routing);
             self.patch_model(model);
         }
     }
