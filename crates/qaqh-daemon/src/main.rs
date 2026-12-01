@@ -16,6 +16,30 @@ use qaqh_protocol::{
 
 use std::io::Write as _;
 
+#[cfg(not(test))]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn build_daemon_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(
+            std::thread::available_parallelism()
+                .map(|count| count.get().clamp(2, 4))
+                .unwrap_or(2),
+        )
+        .max_blocking_threads(16)
+        .thread_keep_alive(std::time::Duration::from_secs(15))
+        .thread_name("qaqh-rt")
+        .enable_all()
+        .build()
+}
+
+fn build_cli_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
 fn init_file_logging() {
     struct SplitFileLogger {
         daemon: std::sync::Mutex<std::fs::File>,
@@ -102,7 +126,7 @@ fn main() {
         Some("acp") => {
             init_file_logging();
 
-            let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let runtime = build_daemon_runtime().expect("tokio runtime");
             let result = runtime.block_on(async {
                 let result = qaqh_acp::run_stdio().await;
 
@@ -138,7 +162,7 @@ fn main() {
                     Err(error) => println!("Zed 接入未完成:无法定位本二进制: {error}"),
                 }
             }
-            let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let runtime = build_daemon_runtime().expect("tokio runtime");
             let result = runtime.block_on(async {
                 let result = server::run().await;
 
@@ -163,7 +187,7 @@ fn main() {
 }
 
 fn status() {
-    let outcome = tokio::runtime::Runtime::new()
+    let outcome = build_cli_runtime()
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime.block_on(async {
@@ -198,7 +222,7 @@ fn status() {
 }
 
 fn stop() {
-    let outcome = tokio::runtime::Runtime::new()
+    let outcome = build_cli_runtime()
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime.block_on(async {
@@ -281,7 +305,7 @@ fn todo_cli(args: &[String]) -> i32 {
 }
 
 fn todo_list(seed: Option<String>) -> i32 {
-    let outcome = tokio::runtime::Runtime::new()
+    let outcome = build_cli_runtime()
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime.block_on(async {
@@ -936,5 +960,29 @@ fn marketplace_cli(args: &[String]) -> i32 {
             eprintln!("marketplace: unknown subcommand {other:?}");
             2
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod runtime_limits {
+    #[test]
+    fn daemon_runtime_builder_enforces_bounded_workers() {
+        let runtime = super::build_daemon_runtime().expect("daemon runtime");
+        let workers = runtime.metrics().num_workers();
+        assert!(
+            (2..=4).contains(&workers),
+            "qaqh-daemon worker_threads must clamp to 2..=4, got {workers}"
+        );
+    }
+
+    #[test]
+    fn cli_runtime_builder_stays_on_the_current_thread() {
+        let runtime = super::build_cli_runtime().expect("cli runtime");
+        assert_eq!(
+            runtime.metrics().num_workers(),
+            1,
+            "status/stop style CLI commands must not spin up a multi-thread runtime"
+        );
     }
 }

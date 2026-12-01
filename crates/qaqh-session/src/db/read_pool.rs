@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::DbError;
 
-const READ_POOL_CAPACITY: usize = 4;
+const READ_POOL_CAPACITY: usize = 2;
 const READ_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct ReadPool {
@@ -49,6 +49,7 @@ impl ReadPool {
         conn.busy_timeout(READ_BUSY_TIMEOUT)?;
 
         super::maintenance::configure_journal_size_limit(&conn)?;
+        super::maintenance::configure_page_cache(&conn)?;
         Ok(conn)
     }
 
@@ -162,12 +163,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn four_concurrent_reads_run_in_parallel_not_serialized() {
+    fn two_concurrent_reads_run_in_parallel_not_serialized() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Arc::new(Db::open(dir.path().join("qaqh.db")).expect("open"));
         let start = Instant::now();
         let mut joins = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..2 {
             let db = Arc::clone(&db);
             joins.push(std::thread::spawn(move || {
                 db.read_blocking(|conn| {
@@ -184,8 +185,29 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(
             elapsed < Duration::from_millis(250),
-            "4 条只读连接必须并行执行:实际总耗时 {elapsed:?}(旧单锁实现 >= 400ms)"
+            "2 条只读连接（池容量上限）必须并行执行:实际总耗时 {elapsed:?}(旧单锁实现 >= 200ms)"
         );
+    }
+
+    #[test]
+    fn sqlite_connections_enforce_1mib_cache_size_and_pool_cap_2() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(dir.path().join("qaqh.db")).expect("open");
+        let write_cache = db
+            .write_blocking(|conn| {
+                conn.query_row("PRAGMA cache_size", [], |row| row.get::<_, i64>(0))
+                    .map_err(super::DbError::from)
+            })
+            .expect("write cache_size");
+        assert_eq!(write_cache, -1024, "写连接页缓存必须收敛到 1 MiB");
+        let read_cache = db
+            .read_blocking(|conn| {
+                conn.query_row("PRAGMA cache_size", [], |row| row.get::<_, i64>(0))
+                    .map_err(super::DbError::from)
+            })
+            .expect("read cache_size");
+        assert_eq!(read_cache, -1024, "只读连接页缓存必须收敛到 1 MiB");
+        assert_eq!(super::READ_POOL_CAPACITY, 2, "只读连接池容量必须为 2");
     }
 
     #[test]
@@ -227,7 +249,7 @@ mod tests {
         assert_eq!(
             max_active.load(Ordering::SeqCst),
             super::READ_POOL_CAPACITY,
-            "8 线程并发持连接 40ms 必须精确打满 4 条连接且不超容(真实走过 Condvar::wait)"
+            "8 线程并发持连接 40ms 必须精确打满池容量且不超容(真实走过 Condvar::wait)"
         );
 
         let db2 = Arc::clone(&db);

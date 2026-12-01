@@ -7,6 +7,8 @@ use super::DbError;
 
 pub const WAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 
+pub const PAGE_CACHE_KIB: i64 = 1024;
+
 const RECLAIM_MIN_FREELIST_PAGES: i64 = 1024;
 const RECLAIM_MIN_FREELIST_PERCENT: i64 = 30;
 
@@ -21,6 +23,24 @@ pub fn configure_journal_size_limit(conn: &Connection) -> Result<(), DbError> {
             expected: WAL_SIZE_LIMIT_BYTES,
         });
     }
+    Ok(())
+}
+
+pub fn configure_page_cache(conn: &Connection) -> Result<(), DbError> {
+    conn.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
+    let actual: i64 = conn.query_row("PRAGMA cache_size", [], |row| row.get(0))?;
+    if actual != -PAGE_CACHE_KIB {
+        return Err(DbError::PageCacheSize {
+            actual,
+            expected: -PAGE_CACHE_KIB,
+        });
+    }
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    Ok(())
+}
+
+pub fn shrink_memory(conn: &Connection) -> Result<(), DbError> {
+    conn.execute_batch("PRAGMA shrink_memory;")?;
     Ok(())
 }
 
