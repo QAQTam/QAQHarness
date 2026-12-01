@@ -413,9 +413,6 @@ fn build_request(
     if max_tokens > 0 && !compat.siwc_plan {
         request.max_output_tokens = Some(max_tokens);
     }
-    // OpenRouter `/api/v1/responses` 是无状态端点且很多上游模型（及 require_parameters=true 路由）
-    // 不在 supported_parameters 中声明 OpenAI 专属的 store/parallel_tool_calls/include/user，
-    // 非推理模型也不支持强制注入 reasoning。
     let openrouter_reasoning_off = effort.as_deref().is_none_or(|e| {
         matches!(
             e.trim().to_ascii_lowercase().as_str(),

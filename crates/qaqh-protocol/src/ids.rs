@@ -234,7 +234,6 @@ mod tests {
 
     #[test]
     fn ids_are_distinct_types_not_interchangeable_strings() {
-        // 同一段字节在两个 newtype 里各自合法，但类型系统禁止互换。
         let raw = "01H8ZZZZZZZZZZZZZZZZZZZZZZ";
         let turn = TurnId::new(raw).expect("valid");
         let session = SessionId::new(raw).expect("valid");
