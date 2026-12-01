@@ -1291,11 +1291,6 @@ mod handoff_tests {
         panic!("条件未在时限内成立");
     }
 
-    /// 等到「空转且最后一回合已落终态」。
-    ///
-    /// 只判 `turns` 非空会命中「turn 行已建、`terminal` 未写」的中间态——该中间态
-    /// 同样报 `activity == idle`，累积负载下 10ms 轮询极易命中，使下游
-    /// `turns[0].terminal == "completed"` 断言偶发取到 `null`（`P8-5` 实测复现）。
     fn idle_with_turns(value: &serde_json::Value) -> bool {
         value["activity"] == "idle"
             && value["turns"]
