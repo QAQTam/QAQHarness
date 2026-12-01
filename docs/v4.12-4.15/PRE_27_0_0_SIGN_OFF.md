@@ -1,0 +1,338 @@
+# `PRE_27_0_0_SIGN_OFF` — `27.0.0` 准入签发报告（`v4.15` 收官）
+
+> **签发对象**：`v4.15`（Phase A `M0`/`M1`/`L0` + Phase B `P9-0`–`P9-3`）对后端 `main` 的 `--no-ff` 合入，以及对 `27.0.0-alpha.1`（[ADR-0053](../adr/0053-agent-teammate-peer-model.md) + PTC / Code Mode v2 + Mobile）正式开工的准入。
+> **报告性质**：机器实测汇录 + 未验/偏离/遗留的诚实登记（宪法 #10 / #12 / #13）。本报告**不代替 Reviewer 裁决**，也**不含 `GO` 结论**——`GO` 只能由 Reviewer 亲手复跑 [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 后签署。
+> **实测机**：8 核 / 7.7 GiB RAM Linux（`7.4.0-rc5-1-mainline` / `x86_64`），共享 `CARGO_TARGET_DIR=/home/qaqtam/项目/qaqh-backend/target`，一律 `-j2`（宪法 #14）。
+> **工作树**：`/home/qaqtam/项目/qaqh-backend/.qaqh/worktree/v415`（分支 `feat/v4.15-hard-standard-and-memory`，自 `main @ d3ab4810` 切出；截至本报告**领先 `main @ 5f001105` 15 笔、落后 1 笔**）。
+> **签发起草日期**：2026-12-02 · **起草**：`v4.15` 第 4 棒接力会话（后端侧），**待 Reviewer 终签**。
+
+---
+
+## 〇、结论摘要（先给裁定口径）
+
+| 维度 | 机器实测状态 | 证据位置 |
+|---|---|---|
+| `HS-01` 反腐结构静态铁闸 | ✅ 10 门全绿（失败门数 = 0） | 本报告 §二.1 |
+| `HS-02` E2E 保真与流式真增量 | ✅ 4 / 4 绿 | §二.2 |
+| `HS-03` 并发 / 32 MiB 泄洪 / 100h 老化 / 工具波次 | ⚠️ 4 例全绿，但 ② 在「daemon 整包同进程」上下文**不稳定** | §二.3 |
+| `HS-04` 故障注入 Fail-Closed | ✅ 5 / 5 绿 | §二.4 |
+| `HS-05` 双仓 GPUI 联动 | ❌ 第 1–3 道**不可执行**（前端 `M2`/`M3` 未实施）；第 4 道此前实测绿 | §二.5 |
+| `HS-06` PTC / Teammate 准入 | ✅ 2 / 2 绿 | §二.6 |
+| `M0` / `M1` / `L0`（Phase A 后端） | ✅ 已实施（`2265347a` / `0a915be2` / `062a3882`） | §三 |
+| `M2` / `M3`（Phase A 前端） | ❌ **未启动**（`../qaqh-gpui` 仍 `main @ b63f6dc`，6 个在途 WIP 未清） | §三.4 |
+| 版本位 / 协议不变式 | ✅ `4.15.0`、`PROTOCOL_REV = 5`、指纹零漂移 | §四 |
+| 双仓 `--no-ff` 合入 `main` | ❌ 未执行（需 Reviewer 签 `GO`，且前端线未就绪） | §九 |
+
+**裁定口径（如实）**：本报告**不足以支撑 `GO`**。存在 2 项硬阻断：
+
+- **`B1` 前端线缺口**：`M2`/`M3` 未实施、`../qaqh-gpui` 主仓 6 个在途 WIP 未提交 → `HS-05` 第 1–3 道脚本无法执行。直接触发 [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §4 越界停机条件 #1 与 #2。
+- **`B2` `HS-03` ② 的 RSS 门不稳定**：单进程隔离复跑 6/6 绿（`103.7–124.2 MiB`），但 `qaqh-daemon` 整包同进程 `--test-threads=1` 复跑 **4 次红 2 次**，最差 `149,970,944 B = 143.0 MiB` 越过 `128 MiB` 红线。直接触发 P9-3 spec §4 越界停机条件 #1。
+
+两项阻断的处置建议见 §九，均**未**由本棒自行降级或放水。
+
+---
+
+## 一、验收环境与基线
+
+| 项 | 真值 |
+|---|---|
+| 分支 / 工作树 | `feat/v4.15-hard-standard-and-memory` @ `.qaqh/worktree/v415` |
+| 分支基线 | 自 `main @ d3ab4810`（`docs(v4.15): 落盘 v4.15 执行蓝图与切片规格`）切出 |
+| 当前 `main` | `5f001105`（`docs(adr-0059): 追记 12-01/12-02 实测降本数据…`，**不在本分支上**，落后 1 笔） |
+| 分支提交数 | 15 笔（见 §一.1） |
+| 宿主机 | 8 核 / 7.7 GiB RAM / 磁盘可用 136 GiB（开工预检，宪法 #14） |
+| 编译并发 | 恒 `-j2`、共享 `CARGO_TARGET_DIR`，前后端不并发编译 |
+
+### 一.1 本分支提交清单（`git log --oneline main..HEAD`）
+
+| SHA | 内容 |
+|---|---|
+| `2265347a` | `M0` 后端内存 P0 止血 |
+| `0a915be2` | `M1` `mimalloc` + Tokio 线程上限 + SQLite 页缓存收敛 |
+| `3c3de8b6` | `L0` 冻结 [ADR-0060](../adr/0060-qaqh-llm-unified-message-model.md) |
+| `d66a72a7` | `P9-0` `HS-01` 静态铁闸入 CI + `v3-ci.yml` → `ci.yml` |
+| `41feb75e` | 台账 SHA 回填 + reviewer `r1` 遗留清单落盘 |
+| `062a3882` | `L0` 单消息模型落刀（`Message`/`ContentPart` 单点权威 + `SCHEMA_VERSION 21`） |
+| `bf33a6b3` | `P9-1` `HS-02`（4 例） |
+| `f3591ba4` | `P9-1` `HS-04`（5 例） |
+| `04b47521` | `P9-1` 台账回填 |
+| `2c32efcd` | `P9-3` `HS-05` 跨仓联动脚本 |
+| `f214d583` | `P9-2` `HS-03` ①②③ + 修复 `M0` 引入的大输出终态丢失真缺陷 |
+| `75e6b41e` | `P9-2` `HS-03` ④ + 按 600 行预算拆分子模块 |
+| `ee1cfdf5` | `P9-2` `HS-06` + `ci.yml` 按模块接入 + 台账回填 |
+| `11e27a69` | `P9-3` 版本位 `4.14.0 → 4.15.0` |
+| `b74d94e6` | `P9-2` 台账行精确 SHA 回填 |
+
+---
+
+## 二、六维硬标准（`HS-01`–`HS-06`）机器实测
+
+> 口径：下列数字全部由**本报告起草会话在 `v415` 工作树实跑**得出，不抄上游自报；每节标注复跑命令与日志落点（`/tmp/v415_accept/*.log`，宿主机临时目录，不随仓提交）。
+
+### 二.1 `HS-01` 反腐结构静态铁闸 —— 10 门全绿
+
+`bash scripts/hard-standard-static.sh --base main` → **`HS-01 ALL GREEN` / 失败门数 = 0**，逐门机器输出：
+
+| 门 | 实测 |
+|---|---|
+| gate-1 | 22 个已合并/删除 crate 目录全部不存在；活跃 crate 数 = **18**（`<= 18`）；幽灵 crate 引用 0；`ts-rs` 化石 0 |
+| gate-2 | 非排除 crate 零 V2 栈字面量；协议/传输/`v3_server`/`v3` 客户端零 JSON 与 V2 逃生词；ALPN `b"qaqh-ringing/3"` 在位；`cargo tree` 依赖纯净 |
+| gate-3 | 同步跳床/幽灵中转 0；`Mutex<AgentRegistry>` 0；`qaqh-llm` 唯一 `Message` 定义；`qaqh-llm` 零 `serde(alias)` 兼容墙 |
+| gate-4 | 核心 DTO 全仓唯一定义（13 符号 `count == 1`） |
+| gate-5 | `turn_engine/` 树干防膨胀：非测试 **960 行**、单文件最大 **385 行**、`LoopEffect` **9 变体**（`<= 9`）、零业务禁词、零反向引用、`qaqh-engine` lib 零公开 `agent` 目录导出 |
+| gate-6 | 生产零未登记 `thread::sleep` 轮询 |
+| gate-7 | `ADR-0055` 注释清剿零例外 |
+| gate-8 | `replay_ring` 零 `serde_json`；`tool_hosts` 零无界内存 blob store；blob store 容量 `<= 16 MiB`；`global_allocator` 仅限 daemon 入口与独立分配器测试；daemon 零裸 `Runtime::new()`；`READ_POOL_CAPACITY == 2` |
+| gate-9 | 7 处 `forbid(unsafe_code)` 守卫在位 |
+| gate-10 | 上帝文件零净增 / 新文件 `< 600` 行 / `#[ignore]` 与 `#[allow(dead_code)]` 只减不增 |
+
+### 二.2 `HS-02` E2E 协议保真与流式真增量 —— 4 / 4
+
+`cargo test -p qaqh-daemon --bin qaqh-daemon hard_standard::e2e:: -- --test-threads=1` → **4 passed / 0 failed / 2.00s**
+
+- `hs02_streaming_chinese_deltas_concat_equals_final_verbatim` ✅
+- `hs02_structured_tool_artifact_and_sanitized_failure_verbatim` ✅
+- `hs02_delete_session_delivers_session_removed_under_50ms` ✅
+- `hs02_idle_unload_and_cold_reload_preserves_timeline_and_order` ✅
+
+全链路为真实 `QaqhService → RealBackend → V3Server → 本地 UDS → V3Client`，供应商为本地 tokio TCP mock（HTTP/1.1 + SSE）。逐例判定细则见 [P9-1 台账行](V4_15_EXECUTION_PLAN.md) §五。
+
+### 二.3 `HS-03` 并发 / 32 MiB 泄洪 / 100h 加速老化 / 工具波次 —— 4 例全绿但 ② 不稳
+
+> **注意（权威脚本口径缺陷，已登记）**：[P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 第 4 步只写 `hard_standard::concurrency::` 一个过滤器，而 `P9-2` 已按 600 行预算把用例拆到 `hard_standard::{concurrency,flood,aging,batch}` 四个模块——该过滤器**只命中 `concurrency.rs` 的 `L-01` 一例**。本报告按实际四模块逐条复跑，并另跑 `hard_standard::` 全集做交叉验证。Reviewer 复跑时请显式补齐 `hard_standard::flood::` / `hard_standard::aging::` / `hard_standard::batch::` 三道。
+
+**① `L-01` 每根零停摆（`hard_standard::concurrency::`，1 passed / 0.49s）**
+
+Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮采样：
+
+| 轮次 | `session.list` | `session.create` | `Sys/Health` |
+|---|---|---|---|
+| 预热（无停摆） | 3.486 ms | 15.353 ms | 1.891 ms |
+| round 0 | 3.235 ms | 17.417 ms | 2.280 ms |
+| round 1 | 4.031 ms | 16.566 ms | 1.988 ms |
+| round 2 | 3.382 ms | 14.952 ms | 1.802 ms |
+| round 3 | 3.723 ms | 16.514 ms | 2.080 ms |
+| round 4 | 4.330 ms | 16.567 ms | 1.760 ms |
+
+判据：`session.list` / `Sys/Health` **绝对红线 `< 20ms`**（最差 4.330 ms / 2.280 ms，余量充足）；`session.create` 因「建树 + 工具面构建」固有开销不适用绝对预算，改用**停摆增量**口径（停摆最差 17.417 ms − 基线 15.353 ms = **2.06 ms** `< 20ms`）。反证：被树锁拖住的 `resume_session` 在窗口内 `is_finished() == false`（证明停摆真实存在，探针不是空转）。
+
+**② 32 MiB exec 泄洪（`hard_standard::flood::`）**
+
+单进程隔离复跑 6 次全部绿，模型面与磁盘真值逐次一致：
+
+| 观测项 | 真值 |
+|---|---|
+| 模型面字节数 | **1568 B**（预算 `MODEL_FACE_BUDGET_BYTES = 65536 B`） |
+| 泄洪通告 | 含 `[exec 模型面泄洪 · ADR-0035]` 与 `路径: ` 外置引用 |
+| 外置日志 | **33554432 B 逐字节等于** `HS03-32MIB-FLOOD-PATTERN\n` 重复原文（64 KiB 分块全量比对） |
+| 线缆帧 | `ExecOutputDelta` 8–11 帧，水位 `33554432 B` |
+| `RssAnon+VmSwap` 净增 | **103.7 / 104.8 / 104.9 / 112.3 / 116.1 / 124.2 MiB**（上限 128 MiB） |
+
+**⚠️ 不稳定证据（本棒新发现，宪法 #13 必须登记）**：把 `qaqh-daemon` 全体用例放进**同一进程** `--test-threads=1` 复跑时，该例 4 次中红 2 次：
+
+- 第 1 次（`hard_standard::` 全集同进程）：**绿**，`114.1 MiB`
+- 第 2 次（daemon 整包 120 例）：**红**（`119 passed; 1 failed`）
+- 第 3 次（daemon 整包）：绿
+- 第 4 次（daemon 整包）：绿
+- 第 5 次（daemon 整包）：**红** —— `panicked at crates/qaqh-daemon/src/hard_standard/flood.rs:175:5: 32 MiB 洪峰净增匿名内存 149970944 B 越过 134217728 B 上限`
+
+失败点唯一：`flood.rs:175` 的 `delta < RSS_NET_MAX_BYTES` 断言；模型面 / 日志逐字节 / 帧数 / 通告路径四项**从未失败**。机理判断（**未做插桩证实，属推断**）：`cfg(test)` 构建不注册 `mimalloc`（见 §六 遗留 #1），整包同进程先跑 100+ 例后 glibc 堆已碎片化，32 MiB 洪峰开辟新 arena/mmap 而非复用空闲块，导致进程级 `RssAnon+VmSwap` 的「净增」混入与本次洪峰无关的分配器噪声（约 +20~30 MiB）。**该判断未经 `mallinfo`/`mi_stats` 插桩证明**，故不据此降低红线，也不据此判定产品回归。
+
+**③ 100h 加速老化（`hard_standard::aging::`，1 passed）**
+
+20 会话 × **1,000 次**短命 exec（正常 / 40 ms 超时 / 取消三类混跑，`round%8==0` 走 PTY）+ **50,000 帧**真实事件（`AnswerDelta` 16k / `ToolCallUpdated` 24k / `ExecSessionUpdated` 6k / `TimelineAppended` 4k，后者经真实 `append_block` 批量落库再发帧）+ 64 × 512 KiB `DiskArtifactBlobStore` 外置：
+
+| 指标 | 实测（两次独立复跑） | 红线 |
+|---|---|---|
+| round200 驻留 | `59.5 MiB` | — |
+| round1000 驻留 | `60.2 MiB` | — |
+| 峰值 | **`60.2 MiB`** | `< 90 MiB` ✅ |
+| 后 800 轮斜率 | **`0.71` / `0.77 MiB`** | `< 12 MiB` ✅ |
+| `/dev/ptmx` 净增 | **0** | `== 0` ✅ |
+| 墙钟 | `33.93 s` / `34.18 s` | 设计目标 `10–25 s`（见 §五 偏离 ⑶） |
+| 卸载后 | 活跃根 = 0、无订阅者 `SessionOwner` = 0、exec 终态记录 = 0 | 全 0 ✅ |
+
+**④ 并发工具波次（`hard_standard::batch::`，1 passed / 4.13s）**
+
+| 观测项 | 实测 | 判据 |
+|---|---|---|
+| 只读单 `grep` 回合 | `978.9 ms` | — |
+| 双 `grep` 同波次 | `858.2 ms` | `< 1.5×` 单读 ✅（串行实现必 `> 2×`） |
+| 写工具单写 | `420.4 ms` | — |
+| 双写 | `734.5 ms` | 须多 `>= 100 ms` ✅ |
+| 写失败短路 | 后续工具落 `[SKIPPED] skipped after write/exclusive failure in call call-short-circuit-0`，`batch-after-failure.txt` 零落盘 | ✅ |
+| `CancelTurn` 打断 tty exec | 尾随 `write` 零落盘、`/dev/ptmx` `0 → 0` | ✅ |
+
+**全集交叉验证**：`hard_standard::`（13 例同进程 `--test-threads=1`）→ **13 passed / 0 failed / 44.91 s**。
+
+### 二.4 `HS-04` 故障注入 Fail-Closed —— 5 / 5
+
+`cargo test -p qaqh-daemon --bin qaqh-daemon hard_standard::faults:: -- --test-threads=1` → **5 passed / 0 failed / 3.19s**
+
+- `hs04_sqlite_rejects_legacy_n_minus_1_and_future_schema_fail_closed` ✅（`schema = 13` / `20` / `999` 三档全 `UnsupportedSchema`，拒后库内版本原样不变）
+- `hs04_handshake_rejects_protocol_rev_and_fingerprint_mismatch` ✅（`rev±1` → `RevMismatch`；指纹篡改 1 字节 → `FingerprintMismatch`；**正版握手被接受**，防「一律拒绝」假绿）
+- `hs04_disconnect_keeps_inflight_exec_alive_and_reconnect_replays_idempotently` ✅
+- `hs04_security_and_runtime_faults_fail_closed_without_zombie_running` ✅
+- `hs04_lifecycle_hook_blocked_fails_closed_without_zombie_running` ✅
+
+### 二.5 `HS-05` 双仓 GPUI 联动 —— ❌ 第 1–3 道不可执行
+
+`scripts/hard-standard-gpui-bridge.sh` 已落地（`2c32efcd`），支持 `QAQH_BACKEND_DIR` / `QAQH_GPUI_DIR` / `QAQH_GPUI_TARGET_DIR` / `QAQH_BRIDGE_JOBS` 覆盖，内含 4 道硬检查。**本棒实测状态**：
+
+| 道 | 内容 | 状态 |
+|---|---|---|
+| 1 | `check-capabilities.py`（`protocol_rev >= 5`、12 域、零旧 crate 幽灵引用） | ❌ 未执行（`B1`） |
+| 2 | 前端 workspace `cargo check --locked`（含 `M2`/`M3` 代码） | ❌ 未执行（`M2`/`M3` 未落刀，编译结果无准入意义） |
+| 3 | `-p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session` 测试（`M2`/`M3` 内存滑窗 / `SharedBlobCache` / `output_tail` / 零连坐重绘） | ❌ 未执行（对应测试尚不存在） |
+| 4 | 真实跨进程握手烟测（独立临时 `QAQH_DATA_DIR` + `daemon status` + 优雅停机零残留） | ✅ 上一棒实测绿（本棒未重跑） |
+
+`../qaqh-gpui` 现场核对（本棒只读检查）：`main @ b63f6dc`，`git status --porcelain` 有 **6 个未提交文件**（`qaqh-gpui-session/src/{composer,markdown,store,timeline}.rs`、`qaqh-gpui-shell/src/settings_ui.rs`、`qaqh-gpui-wire/src/profile_vocab.rs`），**无** `perf/v4.15-gpui-memory-and-render` 分支，`M2`/`M3` 零落刀。前端 `Cargo.toml` 的 4 条后端 path 回指 `../qaqh-backend/crates/{qaqh-client,qaqh-protocol,qaqh-transport,qaqh-config}`（**指向主仓，不是本 worktree**）；跑第 2/3 道须显式 `QAQH_BACKEND_DIR` 覆盖。
+
+### 二.6 `HS-06` PTC / Teammate 准入 —— 2 / 2
+
+`cargo test -p qaqh-engine --test hard_standard_extensibility` → **2 passed / 0 failed / 0.12s**
+
+- `hs06_external_async_tool_plugs_in_zero_touch_to_turn_engine` ✅ —— 外部（仅依赖 `qaqh_tool_core` 公开面）定义的读/写 `AsyncTool`，经 `SpawnInput::for_session` + `input.extra_v2_tools` + `assemble` **零改 `turn_engine/`** 进入 `loop.tool_catalog(...)`（与内置 `read` 共存），`ToolDispatcher::dispatch` 产出自定义产物并 `project_v3_view` 投影，`project_v3_failure` 保外部错误码，含 `Send + Sync` 静态断言。
+- `hs06_teammate_peer_symmetry_for_arbitrary_non_root_session_id` ✅ —— 两个任意非 root `SessionId`（`01JHS06TEAMMATEALPHA00000` / `01JHS06TEAMMATEBETA000000`）各自独立 `SessionOwner`，`InternalSessionCommand::SendInput` 双向 `Ok` 且用户输入真实落进 `blocks`，`set_successor_hook` 可注入且未交接时零调用。
+
+### 二.7 编译与存量回归
+
+| 命令 | 结果 |
+|---|---|
+| `RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins` | **rc = 0，零告警** |
+| `cargo check --locked -j2 --workspace --all-targets` | **rc = 0**，仅 5 条**存量** test-only `dead_code`（`qaqh-tools` lib test 3 + `qaqh-subagent` lib test 2），无一条来自本版本改动 |
+| `cargo test -p qaqh-engine --test cross_root_isolation` | **1 passed / 0.32 s** |
+| `cargo test -p qaqh-engine --lib shell_lock_tests -- --test-threads=1` | **1 passed / 0.16 s** |
+| `cargo test -p qaqh-daemon --bin qaqh-daemon v3_server::invariants:: -- --test-threads=1` | **18 passed / 0 failed / 20.11 s**（含 `guard_02_..._iroh`，本次绿——该项历史上负载敏感，见 §七） |
+| `cargo test -p qaqh-daemon --bin qaqh-daemon -- --test-threads=1` | 4 次复跑：`120/0`、`120/0`、`119/1`、`119/1`（**唯一红均为 §二.3 ② 的 RSS 断言**） |
+| `cargo test --locked -j2 --no-fail-fast -p <17 crate>`（P9-3 §2 第 5 步 17-crate 矩阵） | **1776 passed / 1 failed / 4 ignored**；唯一红为 §七.2 的环境前提红 `linux_exec_child_raises_oom_score_adj_without_root`（宿主继承 `oom_score_adj = 600`，测试自身断言「前提必须低于护栏窗口下限」不成立） |
+| `qaqh-llm -- --list` / `qaqh-engine --lib -- --list` | **413** / **183**（spec 下限 `>= 412` / `>= 169`） |
+
+---
+
+## 三、Phase A 收债实测（`M0`–`M3` + `L0`）
+
+### 三.1 `M0` 后端内存 P0 止血（`2265347a`）
+
+- 20 条 PTY 终态 `/dev/ptmx` 增量 `40 → 0`，`Capture` 内部缓冲 `→ 0`（`qaqh-tools` 守卫用例 `exec_finalize_immediately_releases_pty_fds_and_capture_memory`）。
+- `replay_ring` 200 × 32 KiB 帧驻留 `<= 2 MiB`（`REPLAY_BYTE_CAP` 回退 4 MiB 即红）。
+- 空树根 actor 摘除 + 在线订阅者 owner 保留、退订后下一轮回收（`idle_unload_evicts_empty_root_actor_and_preserves_subscribed_owner`）。
+- 生产 `McpCallTool` 改内容寻址 `DiskArtifactBlobStore`，`resident_bytes() == 0`，`MAX_BLOB_STORE_BYTES = 16 MiB`。
+- **本棒实测**：`HS-03` ③ 的 `/dev/ptmx` 净增 **0**（1,000 次 exec 后）即该项的端到端硬证据。
+- `manager.rs` 生产净行数 `1595 → 1568`。
+- **未验**：`M0` 第 ④ 条「经 `McpCallTool` 的 32 MiB 端到端驻留测量」仍未做（§八）。
+
+### 三.2 `M1` 分配器 / 线程 / SQLite（`0a915be2`）
+
+- `mimalloc 0.1.52`（`libmimalloc-sys 0.1.49`）入 `[workspace.dependencies]`，全局分配器**仅注册于生产 `qaqh-daemon`**（`nm` 命中 `mi_malloc`）。
+- `build_daemon_runtime()` = `worker_threads clamp(2..=4)` / `max_blocking_threads(16)` / `keep_alive 15s`；`qaqh-client` `2 worker / 4 blocking`；`status`/`stop`/`todo` 改 `current_thread`。
+- SQLite `READ_POOL_CAPACITY 4 → 2`、`PRAGMA cache_size = -1024`、60s 巡检 `PRAGMA shrink_memory`。
+- **本棒实测**：`HS-01` gate-8 三条静态断言（`READ_POOL_CAPACITY == 2`、blob `<= 16 MiB`、`global_allocator` 仅限 daemon 入口）全绿。
+- **偏离（已登记）**：`#[global_allocator]` 对 `cfg(test)` 构建关闭——`mimalloc` 默认 `purge_delay` 的后台 purge 与 `guard_02` 的 40k 帧洪峰竞争，实测把 PTY 回显 P99 从 ~7 ms 抬到 `17.7–25.1 ms`（超 `16.6 ms` 红线）；debug 测试进程保留 glibc，生产二进制仍全局启用。**该偏离与 §二.3 ② 的不稳定直接相关**（测试与生产分配器不同源）。
+
+### 三.3 `L0` `qaqh-llm` 单消息模型（`062a3882`，设计冻结 `3c3de8b6`）
+
+- 新增 `crates/qaqh-llm/src/model.rs`（375 行，`Role` / `ReasoningKind` / `ServerItem` / `ContentPart` / `Message` 单点导出），物理删除 `message.rs` 与 `types.rs` 双套 `Message`/`ContentBlock`/`Part`/`ToolResult`/... （`types.rs` 1181 → 747 行）。
+- `SCHEMA_VERSION 20 → 21` 纯血新格式，旧库 `UnsupportedSchema` Fail-Closed 拒绝打开，**零 `#[serde(alias)]` / 双写 / `migrate-on-read`**。
+- 四端点（Responses / Messages / Chat / Gemini）改为就地投影 `ContentPart::ToolResult`。
+- **本棒实测**：`HS-01` gate-3「`qaqh-llm` 唯一 `Message` 定义」+「零 `serde(alias)` 兼容墙」双绿；`qaqh-llm -- --list` = **413**（`>= 412`）；`HS-04` ① 的 `schema = 20` 旧库拒绝行为由 `hard_standard::faults::` 复核绿。
+- 收口 [ADR-0058](../adr/0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md) §六.4 / §八.7 ①，状态见 [ADR-0060](../adr/0060-qaqh-llm-unified-message-model.md)。
+
+### 三.4 `M2` / `M3` 前端 —— ❌ 未启动
+
+`../qaqh-gpui` 现场：`main @ b63f6dc`、6 个在途 WIP 未提交、无 `perf/v4.15-gpui-memory-and-render` 分支、`M2`/`M3` 零落刀。因此本报告**不含任何前端内存/渲染实测数字**，`100h < 300 MiB` 契约的前端一半（[ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md) §2.3）**未验**。
+
+---
+
+## 四、协议与结构不变量真值
+
+| 不变量 | 真值 | 取证方式 |
+|---|---|---|
+| `PROTOCOL_REV` | **`5`** | `crates/qaqh-protocol/protocol_rev.txt`；`build.rs` 产物 `contract.rs` 交叉核对 |
+| `PROTOCOL_FINGERPRINT`（hex） | **`e635ee738aa2f29af17ae826d5c3a3c1aef4ee7b9a8e7ab0f9c7c3b9f059cb4d`** | 抽样 **10 个** `target/debug/build/qaqh-protocol-*/out/contract.rs`，逐字节一致、零漂移 |
+| 活跃 crate 数 | **18** | `HS-01` gate-1 输出（`cargo metadata`） |
+| `SCHEMA_VERSION` | **`21`** | `crates/qaqh-session/src/db/schema.rs:6` |
+| `turn_engine/` 非测试行数 | **960** 行（单文件最大 **385** 行） | `HS-01` gate-5 |
+| `LoopEffect` 变体数 | **9**（`<= 9`） | `HS-01` gate-5 |
+| `TurnEngine` 字段数 | **6**（`session_id` / `sm` / `effects_tx` / `driver` / `draining` / `last_activity_ms`） | `crates/qaqh-engine/src/turn_engine/engine.rs:19-26` |
+| 版本位 | **`4.15.0`** | 根 `Cargo.toml` `[workspace.package] version`；`Cargo.lock` 仅 17 个本仓 crate 版本号变更（17 增 17 删），**第三方零漂移** |
+
+---
+
+## 五、偏离清单（逐条转述，均已实测留痕）
+
+| # | 偏离 / 发现 | 处置 |
+|---|---|---|
+| ⑴ | `M0`（`2265347a`）引入的 `Capture::release_after_finalize` 在 `wait_for_call` 取终态结果**之前**清空 `model_pending` → 大输出 exec 的终态结果随机丢失（压测 6 次红 2 次：模型面只剩 `[truncated: 33292288 bytes omitted]` 且无泄洪通告、无路径） | **已修**（`f214d583`，红→绿；终态释放只清 transcript/preview/decoder，未投递的模型面读数在首次消费时释放）。修复后 6/6 绿，`qaqh-tools` 的 `M0` 守卫仍绿 |
+| ⑵ | `L-01` 规格的 `session.create` **绝对 20 ms 预算不成立**（建树 + 工具面构建固有 13.7–26.1 ms） | 改「**停摆增量 < 20 ms**」口径，并保留反证（被拖住的 `resume_session` 窗口内未收口）。见 §二.3 ① |
+| ⑶ | 老化例墙钟实测 **33.9–34.5 s**，超设计目标 `10–25 s` | 根因 `PROCESS_WATCH_INTERVAL = 100 ms` 退出巡检（4 组并发下 1,000 次 ≈ 29 s）。**全部阈值达成**，不属 §6 停机项；已在 `V4_13_1_MEMORY_AND_RENDER_PLAN.md` §五 登记 |
+| ⑷ | `capture.resident_bytes()` 是 `#[cfg(test)]`，跨 crate 不可达 | Capture 残余改以「终态 list 全 terminal + `shutdown_session` 后 list 为空」为口径；字面字节归零由 `qaqh-tools` `M0` 单测覆盖 |
+| ⑸ | `InteractionBroker` 为 `pub(crate)`、`TurnDirective::TerminateTurn { sealed }` 仅内置 `handoff` 产生（`ControlPlaneKind` 封闭枚举） | **交互槽跨会话零串扰仍未验**（§八） |
+| ⑹ | 32 MiB 用例的模型面泄洪触发依赖显式 `max_output_chars: 200000`（默认 32000 只交付 64000 B，累计预算下第二帧才触发泄洪） | 用例显式传参，**产品默认路径是否应触发泄洪未裁决** |
+| ⑺ | **`ExecOutputDelta.spilled` 线缆上恒为 `false`**（pump 未接线，与模型面泄洪闸是两套状态） | **产品待收口项**，未修 |
+| ⑻ | 老化阈值口径由「5,000 次 exec + 稳态 `< 60 MiB`」改为「`>= 1,000` 次 + 峰值 `< 90 MiB` + 斜率 `< 12 MiB`」 | `V4_13_1_MEMORY_AND_RENDER_PLAN.md` §五 已登记「以 `P9-2` 规格为最新真源」 |
+| ⑼ | `L0` 唯一未达标门项：`L0` 规格 §5 第 2 条 `test -z "$(git diff main -- crates/qaqh-protocol/)"` 在本分支**不为空** | `crates/qaqh-protocol/src/{ids,tool_mode}.rs` 各删 1 行**行内注释**，来源 `d66a72a7`（`P9-0` 按 ADR-0055 清剿注释），**不是 L0 的改动**；`PROTOCOL_REV`/指纹零漂移、`HS-01` gate-2 / gate-4 全绿。**处置二选一**：本报告显式登记这 2 行注释删除，或由所有者裁定把 `P9-0` 注释清理拆成独立提交 |
+| ⑽ | 权威脚本 `P9-3` §2 第 4 步过滤器与 `P9-2` 四模块拆分**不匹配** | 本报告按四模块逐条复跑并登记；Reviewer 复跑须补 `flood`/`aging`/`batch` 三道（§二.3 抬头） |
+| ⑾ | `HS-03` ② 的 RSS 门在整包同进程下不稳定（`149,970,944 B`） | **未修、未放水**，登记为硬阻断 `B2`（§二.3 ②、§九） |
+| ⑿ | `git worktree` 落在受管 `.qaqh/worktree/v415`（工具约束）而非蓝图写的 `../qaqh-wt-v4.15` | 已登记；脚本全部支持 `QAQH_BACKEND_DIR` 覆盖 |
+| ⒀ | `M1` 的 `#[global_allocator]` 对 `cfg(test)` 关闭 | 已登记；与 `B2` 相关（测试与生产分配器不同源） |
+| ⒁ | **`ADR-0057` 状态文字未按 spec 原样照抄**：P9-3 spec §1.4 要求写 `已采纳并实施（M0–M3 与 HS-03 老化门禁落地于 v4.15…）` | 实际写为 **`已采纳并部分实施（后端 M0/M1 与 HS-03 100h 老化门禁已于 v4.15 落地；前端 M2/M3 未实施…）`**。理由：`M2`/`M3` 确实未实施，照抄 spec 措辞会构成宪法 #13 禁止的虚假完工声明；此项**等待所有者/Reviewer 追认或纠正** |
+| ⒂ | 本报告为**起草方自证**，非 Reviewer 裁决 | 报告内所有数字均附复跑命令与日志落点，便于 Reviewer 逐条独立复现；`GO` 与合入动作**本棒一律未执行**（自审自合禁止） |
+
+---
+
+## 六、接力 reviewer `r1` 遗留 10 条（**均未闭环**，如实列出，不得视为已修）
+
+> 原文见 [V4_15_EXECUTION_PLAN.md](V4_15_EXECUTION_PLAN.md) §五.1。本节仅转述，**不声称任何一条已修**。
+
+| # | 遗留项 | 位置 | 影响 |
+|---|---|---|---|
+| 1 | `#[global_allocator]` 对 `cfg(test)` 关闭，CI 的 `guard_02` 量的是 glibc 而非生产 `mimalloc`；未在产线设置 `mi_option_purge_delay`（`forbid(unsafe_code)` 拦住 FFI） | `crates/qaqh-daemon/src/main.rs` | 生产分配器行为在 CI 无延迟回归覆盖 |
+| 2 | `ProcessControl::Closed` 对 `try_wait` 返回 `Ok(None)`、对 `interrupt`/`kill_group` 返回 `Ok(())`（哨兵值） | `crates/qaqh-tools/src/process/exec_session/manager.rs` | 语义偏软，非规格要求的明确终态错误 |
+| 3 | 空闲卸载后 `ServerState.sessions` 壳未移除（仅日志） | `crates/qaqh-daemon/src/server.rs:60` | 惰性注册的 `SessionRuntime` 在自身空闲卸载后仍常驻 |
+| 4 | 磁盘 artifact 存储按 mtime LRU 淘汰且无引用计数，可能在会话内删掉已下发的 blob；`make_room` 每次 `put()` 全树 `read_dir` + `stat` | `crates/qaqh-tool-core/src/v2/artifact_disk.rs` | `resource_missing` 风险 + 工具热路径开销 |
+| 5 | 删启动期 `sync_sessions()` 后，`skills_catalog`/`evict_device` 依赖 `state.sessions()` 全量扫描的路径在重启后为空 | `crates/qaqh-daemon/src/v3_bridge/session.rs:362`、`config_account.rs:585` | 重启后非 owner 设备可能被误判 `denied` |
+| 6 | 空树摘除只查 `instances.is_empty()`，未校验「无在飞子任务」；`try_send(RootMsg::Shutdown)` 可能因通道满被丢弃而根已 `detach` | `crates/qaqh-engine/src/actors/directory_sweeps.rs:232-245` | `shutdown_tree()` 可能不执行，`tool_hosts` 强引用环未断 |
+| 7 | 有订阅者被保留的 `SessionOwner` 仅在整棵树清空时才再回收 | `crates/qaqh-engine/src/registry/lifecycle.rs:139` | 树内有活跃兄弟会话时该 owner 长期滞留 |
+| 8 | 60s 巡检无条件执行 `PRAGMA shrink_memory`（规格要求「系统空闲时」） | `crates/qaqh-daemon/src/server.rs:87-96` | 忙时每 60s 清掉刚封顶的页缓存 |
+| 9 | `v3_server/blob_store.rs` 淘汰循环在 `order` 为空时 `break`，单个 `> 16 MiB` blob 仍可插入 | `crates/qaqh-daemon/src/v3_server/blob_store.rs:42-43` | 预算失效开放口 |
+| 10 | `release_freed_heap_memory()` 永久 no-op（`mi_collect` 在 `libmimalloc-sys` 可用，但引擎禁 unsafe） | `crates/qaqh-engine/src/service/common.rs` | `service.rs` 两处钩子空转 |
+
+---
+
+## 七、环境既有红 / 负载敏感项（不得计为本次改动引入）
+
+1. **`v3_server::invariants::guard_02_backpressure_isolation_with_quantified_latency_iroh`**：历史上多次因本机 `PTY 回显 P99 18.7–20.9 ms > 16.6 ms` 红线而红（已用父提交 `2c32efcd` 版 `capture.rs` 复现证明与 `P9-2` 改动无关）。**本报告复跑该 target 18/18 全绿**（宿主机负载较低时），故判定为**负载敏感项**而非产品回归，但**不保证每次复跑必绿**。
+2. **`qaqh-tools --lib linux_exec_child_raises_oom_score_adj_without_root`**：宿主继承 `oom_score_adj = 600`，测试前提（低于护栏窗口下限）不成立 → 必红，与本版本改动无关（父提交同红）。本轮 `qaqh-tools` 矩阵用例中该项按既有口径计红。
+3. **`HS-03` ② RSS 门**：见 §二.3 ② / 硬阻断 `B2`（这是**本版本引入的门禁本身**不稳定，不计入环境红，必须由 Reviewer 或所有者裁定）。
+
+---
+
+## 八、宪法 #13 未验范围诚实清单
+
+1. **前端全线未验**：`M2`/`M3` 未实施；`HS-05` 第 1–3 道未执行；`100h < 300 MiB` 契约的前端一半（滑窗、`SharedBlobCache`、`output_tail`、视图解耦零连坐重绘）**没有任何实测数字**；GPUI 真窗口人工目视未做。
+2. **Windows 分支未验**：`ProcessControl::Closed`、Pipe 路径仅经 `cfg` 裁剪与交叉 `check` 推断，**未在 Windows 实机运行**。
+3. **`.github/workflows/ci.yml` 未在真实 GitHub Actions 跑过**：本地仅核验「零 `continue-on-error: true`、零 `paths-ignore`」（`! rg -n 'continue-on-error:\s*true|paths-ignore' .github/workflows/ci.yml` 通过）。
+4. **四端点真实网络往返未跑**：Responses / Messages / Chat / Gemini 的 wire 语义仅由窄测与本地 mock 覆盖。
+5. **真实升级演练未做**：`schema = 21` 对旧库的拒绝行为由 `HS-04` ① 的单测覆盖，**未做真机旧库升级/回滚演练**。
+6. **`M0` 第 ④ 条未做**：「经 `McpCallTool` 的 32 MiB 端到端驻留测量」仍未实施；`HS-02` ② 的 MCP `with_cause` 端到端链路仍未验（生产侧唯一注入点在 MCP 网关，本版本未拉起真实 MCP 子进程）。
+7. **`HS-06` ② 的交互槽跨会话零串扰未验**（`InteractionBroker` 为 `pub(crate)` 不可达；`TurnDirective::TerminateTurn` 无法由外部工具铸造）。
+8. **`PROTOCOL_FINGERPRINT` 仅在 `debug` target 抽样核对**，未在 `release` 构建复核。
+9. **`HS-03` ② 的 RSS 不稳定根因未插桩证实**（`mallinfo` / `mi_stats` 均未采集），§二.3 ② 的机理解释属推断。
+10. **`M4 Part B/C`（`gpui-fast` A/B + 上游 `SvgRenderer` 字体懒加载）**维持延至 `27.0` 稳定期，本次未碰。
+11. **前端 `../qaqh-gpui/Cargo.lock` 未同步**：后端 path 依赖版本位已升到 `4.15.0`，前端锁文件仍对应 `4.14.0`，须随后端合入重新生成（未执行原因见 §九.1）。
+
+---
+
+## 九、签发裁定与下一步（交 Reviewer）
+
+**本报告结论：不构成 `GO`。** 后端机器证据已按 §二/§三/§四 全部汇录，但下列条件未满足：
+
+1. **`B1`（前端线）**：`M2`/`M3` 必须落刀并绿灯提交到 `perf/v4.15-gpui-memory-and-render`，`../qaqh-gpui` 主仓 6 个 WIP 必须先由所有者提交/归档，然后 `HS-05` 第 1–4 道四道全绿。**另需同步 `../qaqh-gpui/Cargo.lock`**：后端 path 依赖版本位已由 `4.14.0` 升到 `4.15.0`（`11e27a69`），前端锁文件必须随后端合入重新生成（P9-3 spec §1.2 要求），本棒**未执行**——`../qaqh-gpui` 带 6 个在途 WIP，在该仓跑 `cargo update` 会污染用户工作区，属越界。
+2. **`B2`（`HS-03` ② RSS 门）**：二选一裁定——
+   - (a) 由所有者批准「测量口径修正」：把「进程级 `RssAnon+VmSwap` 净增值」改为「洪峰窗口内的峰值采样 − 稳定基线」，或把测试进程的分配器与生产对齐（解除遗留 #1 的 `cfg(test)` 例外），**红线 `128 MiB` 不动**；或
+   - (b) 认定 143.0 MiB 是真实驻留，则须开一个后续切片降低 exec 洪峰管线的峰值占用（`Capture` / spill gate / 模型面水化三处），**不得靠调高阈值过关**。
+   > 按宪法 #12/#13，本棒**不自行**选择 (a) 或 (b)：`flood.rs` 不在 `P9-3` 允许修改白名单内，改它属越界。
+3. `B1`/`B2` 闭环后，Reviewer 需亲手复跑 **[P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 全文**（并按 §二.3 抬头补齐 `flood`/`aging`/`batch` 三道过滤器），确认 §七 负载敏感项之外的失败门数为 0，方可签 `GO`。
+4. 合入顺序建议：先 `git fetch` 核对 `main @ 5f001105` 之上的并发写入（本分支落后 1 笔），确认 `git merge-tree --write-tree main HEAD` 零冲突后，后端 `--no-ff` 合入 → 前端 `--no-ff` 合入 → 对 `../qaqh-gpui` 正式目录复跑 `scripts/hard-standard-gpui-bridge.sh` 闭环 → 清理两个临时 worktree。
+5. 本报告 §五 ⑼（`qaqh-protocol` 2 行注释删除）与 §六 十条遗留，需在 `27.0.0-alpha.1` 开工前给出处置口径；§五 ⑺（`ExecOutputDelta.spilled` 恒 `false`）与 §六 #9（blob 淘汰开放口）属**产品待收口项**，建议列为 `27.0.0` 的 P0 候选。
