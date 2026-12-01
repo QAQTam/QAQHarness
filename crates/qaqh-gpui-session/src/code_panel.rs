@@ -14,8 +14,8 @@ use qaqh_gpui_kit::kit::{
     RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, shadow_stage, soft,
 };
 use qaqh_gpui_kit::motion::{sample_split_drawer, scroll_enter, wrap_split_drawer};
-use qaqh_core_vocab::{ContentRef, ToolCallId, TurnId};
-use qaqh_ringing_v3::ToolCallView;
+use qaqh_protocol::{ContentRef, ToolCallId, TurnId};
+use qaqh_protocol::ToolCallView;
 
 use qaqh_gpui_kit::{settings, settings::Typography, theme::Palette};
 use crate::store::SessionStore;

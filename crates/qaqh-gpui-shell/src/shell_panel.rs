@@ -22,7 +22,7 @@ use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette, terminal_palette};
 use qaqh_gpui_session::terminal_view::TerminalView;
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState, ShellUiStatus};
-use qaqh_ringing_v3::{ShellRequest, ShellView};
+use qaqh_protocol::{ShellRequest, ShellView};
 
 use crate::daemon::DaemonStore;
 

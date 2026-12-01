@@ -45,7 +45,6 @@ qaqh-gpui-session = { workspace = true }
 qaqh-gpui-shell = { workspace = true }
 futures = { workspace = true }
 gpui-kit = { workspace = true }
-qaqh-ringing-v3 = { workspace = true }
-qaqh-core-vocab = { workspace = true }
+qaqh-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

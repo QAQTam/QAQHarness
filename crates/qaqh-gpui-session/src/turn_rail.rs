@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, FontWeight, ListOffset, MouseButton, SharedString, Window, div, px,
 };
-use qaqh_ringing_v3::{BlockActor, BlockKind, BlockView, InputPurpose};
+use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose};
 
 use qaqh_gpui_kit::kit::{RADIUS_POPOVER, shadow_card, shadow_popover, soft};
 use qaqh_gpui_kit::motion::{effective_motion, presence_overlay};

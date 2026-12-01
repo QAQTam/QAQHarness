@@ -13,7 +13,7 @@ pub fn conversation_text(store: &SessionStore) -> String {
     store
         .entries
         .iter()
-        .filter(|block| !matches!(block.kind, qaqh_ringing_v3::BlockKind::ToolResult))
+        .filter(|block| !matches!(block.kind, qaqh_protocol::BlockKind::ToolResult))
         .map(|block| crate::timeline::content_text(store, &block.content))
         .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
@@ -34,7 +34,7 @@ pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gp
         .filter_map(|(index, block)| {
             if matches!(
                 block.kind,
-                qaqh_ringing_v3::BlockKind::ToolResult | qaqh_ringing_v3::BlockKind::ToolCall
+                qaqh_protocol::BlockKind::ToolResult | qaqh_protocol::BlockKind::ToolCall
             ) {
                 return None;
             }

@@ -19,10 +19,10 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::assets::IconName;
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ActivityState, BlockId, ContentRef, PermissionGrantScope, ToolCallId, TurnId,
 };
-use qaqh_ringing_v3::{
+use qaqh_protocol::{
     BlockActor, BlockKind, BlockView, ChoiceTone, CommandInteractionResolution,
     ExecSessionStateView, ImageRefView, InputPurpose, InteractionDecisionKind, InteractionKind,
     ToolCallStatus, ToolCallView, ToolArtifactView,
@@ -1424,10 +1424,10 @@ fn todo_card_data(store: &SessionStore, tool: &ToolCallView) -> Option<TodoCardD
             .map(|item| TodoCardItem {
                 title: item.title.clone(),
                 status: match item.status {
-                    qaqh_ringing_v3::TodoStatus::Pending => "pending",
-                    qaqh_ringing_v3::TodoStatus::InProgress => "in_progress",
-                    qaqh_ringing_v3::TodoStatus::Completed => "completed",
-                    qaqh_ringing_v3::TodoStatus::Cancelled => "cancelled",
+                    qaqh_protocol::TodoStatus::Pending => "pending",
+                    qaqh_protocol::TodoStatus::InProgress => "in_progress",
+                    qaqh_protocol::TodoStatus::Completed => "completed",
+                    qaqh_protocol::TodoStatus::Cancelled => "cancelled",
                 },
                 description: (!item.description.is_empty()).then(|| item.description.clone()),
                 evidence: item.evidence.clone(),
@@ -3595,11 +3595,11 @@ fn notice_line(label: &str, text: &str, color: Hsla, t: &Palette) -> Div {
 }
 
 fn terminal_notice(
-    terminal: &qaqh_ringing_v3::SubagentTerminalView,
+    terminal: &qaqh_protocol::SubagentTerminalView,
     text: &str,
     t: &Palette,
 ) -> Div {
-    use qaqh_ringing_v3::SubagentTerminalKind;
+    use qaqh_protocol::SubagentTerminalKind;
     let (label, color) = match terminal.terminal {
         SubagentTerminalKind::Completed => ("子代理已完成", t.ok),
         SubagentTerminalKind::Failed => ("子代理失败", t.bad),

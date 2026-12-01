@@ -18,15 +18,15 @@ use gpui_kit::ScrollHandle;
 use gpui_kit::Subscription;
 use gpui_kit::Window;
 use gpui_kit::{ListAlignment, ListState, px};
-use qaqh_core_vocab::{
+use qaqh_protocol::{
     ActivityState, BlockId, ContentRef, ExecSessionId, GoalStatus, InputId, InteractionId,
     ModelSelection, SessionId, SettingOverride, ToolCallId, ToolMode, TurnId, UsageInfo,
     WorkspaceId,
 };
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use qaqh_profile::ProfilesDocument;
-use qaqh_ringing_v3::{
+use qaqh_config::profile::ProfilesDocument;
+use qaqh_protocol::{
     AccountRequest, AskAnswer, BlockKind, BlockView, CompactionSummary, ExecSessionSnapshot,
     GoalView, ImageRefView, InteractionView, SessionEventFrame, SessionRequest, SessionSummary,
     SessionSettingsPatch, SubagentSummary, ToolArtifactView, ToolCallView, TurnSummary,
@@ -144,7 +144,7 @@ pub fn handoff_facts(tool: &ToolCallView, text_of: impl Fn(&ContentRef) -> Strin
     if tool.tool_name.as_str() != "handoff" {
         return None;
     }
-    if tool.status != qaqh_ringing_v3::ToolCallStatus::Succeeded {
+    if tool.status != qaqh_protocol::ToolCallStatus::Succeeded {
         return None;
     }
     let args: serde_json::Value = serde_json::from_str(&text_of(tool.args.as_ref()?)).ok()?;
@@ -292,17 +292,17 @@ pub struct PendingSend {
 /// `pending`,由 `SessionStore::prefetch_blobs` 发一次 `FetchBlob`。
 #[derive(Default)]
 pub struct BlobCache {
-    entries: HashMap<qaqh_core_vocab::ContentHash, Arc<[u8]>>,
-    order: std::collections::VecDeque<qaqh_core_vocab::ContentHash>,
-    pending: HashSet<qaqh_core_vocab::ContentHash>,
+    entries: HashMap<qaqh_protocol::ContentHash, Arc<[u8]>>,
+    order: std::collections::VecDeque<qaqh_protocol::ContentHash>,
+    pending: HashSet<qaqh_protocol::ContentHash>,
 }
 
 impl BlobCache {
-    pub fn get(&self, hash: &qaqh_core_vocab::ContentHash) -> Option<Arc<[u8]>> {
+    pub fn get(&self, hash: &qaqh_protocol::ContentHash) -> Option<Arc<[u8]>> {
         self.entries.get(hash).cloned()
     }
 
-    pub fn put(&mut self, hash: qaqh_core_vocab::ContentHash, bytes: Vec<u8>) {
+    pub fn put(&mut self, hash: qaqh_protocol::ContentHash, bytes: Vec<u8>) {
         self.pending.remove(&hash);
         if self.entries.insert(hash, Arc::from(bytes.into_boxed_slice())).is_some() {
             return;
@@ -316,7 +316,7 @@ impl BlobCache {
     }
 
     /// 首次见到该哈希时登记并返回 `true`(调用方据此发一次 `FetchBlob`)。
-    pub fn want(&mut self, hash: &qaqh_core_vocab::ContentHash) -> bool {
+    pub fn want(&mut self, hash: &qaqh_protocol::ContentHash) -> bool {
         !self.entries.contains_key(hash) && self.pending.insert(*hash)
     }
 }
@@ -463,7 +463,7 @@ pub struct SessionStore {
     /// 会话当前工具模式(composer 模式切换的权威值)。
     pub tool_mode: ToolMode,
     /// 当前会话工具目录单一真相源(`ToolCatalogRequest::Get`)。
-    pub tool_catalog: Option<Arc<qaqh_core_vocab::ToolCatalog>>,
+    pub tool_catalog: Option<Arc<qaqh_protocol::ToolCatalog>>,
     /// 置顶压缩摘要卡片是否展开全文。
     pub compaction_expanded: bool,
     pub catalog: Option<Arc<ProfilesDocument>>,
@@ -642,9 +642,9 @@ provider_retry: None,
             .as_ref()
             .and_then(|catalog| catalog.providers.get(provider_id))
             .is_some_and(|provider| match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
-                qaqh_core_vocab::CredentialSource::ApiKey => false,
-                qaqh_core_vocab::CredentialSource::ChatgptPlan => !self.siwc_ready,
-                qaqh_core_vocab::CredentialSource::DeepseekAccount => !self.dsaccount_signed_in,
+                qaqh_protocol::CredentialSource::ApiKey => false,
+                qaqh_protocol::CredentialSource::ChatgptPlan => !self.siwc_ready,
+                qaqh_protocol::CredentialSource::DeepseekAccount => !self.dsaccount_signed_in,
             })
     }
 
@@ -777,7 +777,7 @@ provider_retry: None,
             return;
         };
         outbox.state = qaqh_gpui_wire::delivery::DeliveryState::Sending;
-        let request = qaqh_ringing_v3::CommandRequest::SendPrompt {
+        let request = qaqh_protocol::CommandRequest::SendPrompt {
             session_id: self.session_id.clone(),
             input_id: pending.input_id.clone(),
             text: pending.text.clone(),
@@ -813,11 +813,11 @@ provider_retry: None,
     pub fn respond_interaction(
         &mut self,
         interaction_id: &InteractionId,
-        resolution: qaqh_ringing_v3::CommandInteractionResolution,
+        resolution: qaqh_protocol::CommandInteractionResolution,
     ) {
         let _ = self.requests.unbounded_send(BridgeRequest::Command {
             command_id: qaqh_gpui_wire::ids::new_id("cmd"),
-            request: qaqh_ringing_v3::CommandRequest::RespondInteraction {
+            request: qaqh_protocol::CommandRequest::RespondInteraction {
                 session_id: self.session_id.clone(),
                 interaction_id: interaction_id.clone(),
                 resolution,
@@ -1208,7 +1208,7 @@ provider_retry: None,
         }
         self.respond_interaction(
             interaction_id,
-            qaqh_ringing_v3::CommandInteractionResolution::Answer {
+            qaqh_protocol::CommandInteractionResolution::Answer {
                 answers: answers.clone(),
             },
         );
@@ -1220,17 +1220,17 @@ provider_retry: None,
         self.ask_hint = None;
         self.respond_interaction(
             interaction_id,
-            qaqh_ringing_v3::CommandInteractionResolution::Dismiss,
+            qaqh_protocol::CommandInteractionResolution::Dismiss,
         );
     }
 
     pub fn exec_control(&mut self, exec_id: ExecSessionId, terminate: bool) {
         let request = if terminate {
-            qaqh_ringing_v3::CommandRequest::ExecTerminate {
+            qaqh_protocol::CommandRequest::ExecTerminate {
                 exec_session_id: exec_id,
             }
         } else {
-            qaqh_ringing_v3::CommandRequest::ExecInterrupt {
+            qaqh_protocol::CommandRequest::ExecInterrupt {
                 exec_session_id: exec_id,
             }
         };
@@ -1295,7 +1295,7 @@ provider_retry: None,
     pub fn cancel_turn(&mut self) {
         let _ = self.requests.unbounded_send(BridgeRequest::Command {
             command_id: qaqh_gpui_wire::ids::new_id("cmd"),
-            request: qaqh_ringing_v3::CommandRequest::CancelTurn {
+            request: qaqh_protocol::CommandRequest::CancelTurn {
                 session_id: self.session_id.clone(),
             },
         });
@@ -1453,7 +1453,7 @@ provider_retry: None,
 
     pub fn patch_custom_tools(&mut self, names: Vec<String>) {
         self.patch_settings(SessionSettingsPatch {
-            tools: Some(qaqh_ringing_v3::ToolsSettingPatch::Custom { tools: names }),
+            tools: Some(qaqh_protocol::ToolsSettingPatch::Custom { tools: names }),
             ..Default::default()
         });
     }
@@ -1461,7 +1461,7 @@ provider_retry: None,
     /// 移入目标工作区分组。
     pub fn move_to_workspace(&mut self, workspace_id: WorkspaceId) {
         let _ = self.requests.unbounded_send(BridgeRequest::Workspace(
-            qaqh_ringing_v3::WorkspaceRequest::MoveSession {
+            qaqh_protocol::WorkspaceRequest::MoveSession {
                 session_id: self.session_id.clone(),
                 workspace_id,
             },
@@ -1738,34 +1738,70 @@ pub fn model_options_from(catalog: &ProfilesDocument) -> Vec<ModelSelection> {
                 })
         })
         .filter(|model| {
-            qaqh_profile::resolve_model_selection(catalog, &profile_selection(model)).is_ok()
+            qaqh_config::profile::resolve_model_selection(catalog, &profile_selection(model)).is_ok()
         })
         .collect()
 }
 
 /// 配置文档的模型选择 → V3 会话绑定(同名字段跨 crate 的唯二接缝之一)。
-pub fn selection_from_profile(selection: &qaqh_profile::ModelSelection) -> ModelSelection {
+pub fn selection_from_profile(selection: &qaqh_config::profile::ModelSelection) -> ModelSelection {
     ModelSelection {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
-        options: qaqh_core_vocab::ModelSelectionOptions {
+        options: qaqh_protocol::ModelSelectionOptions {
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort.clone(),
             native_web_search: selection.options.native_web_search,
+            provider_routing: selection
+                .options
+                .provider_routing
+                .as_ref()
+                .map(routing_to_protocol),
         },
     }
 }
 
 /// V3 会话绑定 → 配置文档的模型选择(目录解析/预设匹配用)。
-pub fn profile_selection(selection: &ModelSelection) -> qaqh_profile::ModelSelection {
-    qaqh_profile::ModelSelection {
+pub fn profile_selection(selection: &ModelSelection) -> qaqh_config::profile::ModelSelection {
+    qaqh_config::profile::ModelSelection {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
-        options: qaqh_profile::model::ModelSelectionOptions {
+        options: qaqh_config::profile::model::ModelSelectionOptions {
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort.clone(),
             native_web_search: selection.options.native_web_search,
+            provider_routing: selection
+                .options
+                .provider_routing
+                .as_ref()
+                .map(routing_to_profile),
         },
+    }
+}
+
+/// 配置域路由偏好 → 线缆域路由偏好(两域 DTO 同形,逐字段搬运,禁止静默丢弃)。
+fn routing_to_protocol(
+    routing: &qaqh_config::profile::OpenRouterProviderRouting,
+) -> qaqh_protocol::OpenRouterProviderRouting {
+    qaqh_protocol::OpenRouterProviderRouting {
+        only: routing.only.clone(),
+        allow_fallbacks: routing.allow_fallbacks,
+        order: routing.order.clone(),
+        ignore: routing.ignore.clone(),
+        require_parameters: routing.require_parameters,
+    }
+}
+
+/// 线缆域路由偏好 → 配置域路由偏好(同上,反向)。
+fn routing_to_profile(
+    routing: &qaqh_protocol::OpenRouterProviderRouting,
+) -> qaqh_config::profile::OpenRouterProviderRouting {
+    qaqh_config::profile::OpenRouterProviderRouting {
+        only: routing.only.clone(),
+        allow_fallbacks: routing.allow_fallbacks,
+        order: routing.order.clone(),
+        ignore: routing.ignore.clone(),
+        require_parameters: routing.require_parameters,
     }
 }
 
@@ -1810,7 +1846,7 @@ pub struct TodoRow {
     pub evidence: Option<String>,
 }
 
-pub fn todos_from(value: &qaqh_ringing_v3::TodoListSnapshot) -> Vec<TodoRow> {
+pub fn todos_from(value: &qaqh_protocol::TodoListSnapshot) -> Vec<TodoRow> {
     // D1-1 §6.4：TodoItemView 收敛后 status 为 TodoStatus 强类型（snake_case
     // wire 值与旧字符串词表逐字节一致）。
     value.items.iter()
@@ -1818,10 +1854,10 @@ pub fn todos_from(value: &qaqh_ringing_v3::TodoListSnapshot) -> Vec<TodoRow> {
             title: item.title.clone(),
             description: item.description.clone(),
             status: match item.status {
-                qaqh_ringing_v3::TodoStatus::Pending => "pending".to_string(),
-                qaqh_ringing_v3::TodoStatus::InProgress => "in_progress".to_string(),
-                qaqh_ringing_v3::TodoStatus::Completed => "completed".to_string(),
-                qaqh_ringing_v3::TodoStatus::Cancelled => "cancelled".to_string(),
+                qaqh_protocol::TodoStatus::Pending => "pending".to_string(),
+                qaqh_protocol::TodoStatus::InProgress => "in_progress".to_string(),
+                qaqh_protocol::TodoStatus::Completed => "completed".to_string(),
+                qaqh_protocol::TodoStatus::Cancelled => "cancelled".to_string(),
             },
             evidence: item.evidence.clone(),
         })
@@ -1876,7 +1912,7 @@ fn collect_blob_hashes(
     images: &[ImageRefView],
     attachments: &[ContentRef],
     exec_sessions: &[ExecSessionSnapshot],
-) -> Vec<qaqh_core_vocab::ContentHash> {
+) -> Vec<qaqh_protocol::ContentHash> {
     let mut wanted = Vec::new();
     for block in entries {
         if let ContentRef::Blob { hash, .. } = &block.content {
@@ -1932,9 +1968,9 @@ mod tests {
 
     #[test]
     fn collect_blob_hashes_includes_pending_images_attachments_and_exec_outputs() {
-        let img_hash = qaqh_core_vocab::ContentHash::from_bytes([1u8; 32]);
-        let att_hash = qaqh_core_vocab::ContentHash::from_bytes([2u8; 32]);
-        let exec_hash = qaqh_core_vocab::ContentHash::from_bytes([3u8; 32]);
+        let img_hash = qaqh_protocol::ContentHash::from_bytes([1u8; 32]);
+        let att_hash = qaqh_protocol::ContentHash::from_bytes([2u8; 32]);
+        let exec_hash = qaqh_protocol::ContentHash::from_bytes([3u8; 32]);
         let images = vec![ImageRefView {
             hash: img_hash,
             len: 4,
@@ -1945,7 +1981,7 @@ mod tests {
             len: 8,
         }];
         let exec_sessions = vec![ExecSessionSnapshot {
-            exec_session_id: qaqh_core_vocab::ExecSessionId::new("exec_1").expect("exec id"),
+            exec_session_id: qaqh_protocol::ExecSessionId::new("exec_1").expect("exec id"),
             command: "echo hi".into(),
             tty: false,
             finished: true,
@@ -1955,8 +1991,8 @@ mod tests {
                 hash: exec_hash,
                 len: 3,
             }),
-            state: qaqh_ringing_v3::ExecSessionStateView::Finished {
-                outcome: qaqh_ringing_v3::ExecOutcomeView::Exited { exit_code: 0 },
+            state: qaqh_protocol::ExecSessionStateView::Finished {
+                outcome: qaqh_protocol::ExecOutcomeView::Exited { exit_code: 0 },
             },
             owner_session_id: SessionId::new("ses_1").expect("sid"),
             origin_turn_id: None,
@@ -2102,7 +2138,7 @@ pub fn next_model<'a>(
     next_option(options, current)
 }
 
-pub fn model_effort_levels(catalog: &qaqh_profile::ProfilesDocument, model: &ModelSelection) -> Vec<String> {
+pub fn model_effort_levels(catalog: &qaqh_config::profile::ProfilesDocument, model: &ModelSelection) -> Vec<String> {
     catalog.providers.get(&model.provider_id)
         .and_then(|provider| provider.models.get(&model.model_id))
         .filter(|model| model.capabilities.reasoning)
@@ -2110,7 +2146,7 @@ pub fn model_effort_levels(catalog: &qaqh_profile::ProfilesDocument, model: &Mod
 }
 
 pub fn model_default_effort(
-    catalog: &qaqh_profile::ProfilesDocument,
+    catalog: &qaqh_config::profile::ProfilesDocument,
     model: &ModelSelection,
 ) -> Option<String> {
     catalog
