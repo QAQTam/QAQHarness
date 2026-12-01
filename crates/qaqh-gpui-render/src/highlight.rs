@@ -6,7 +6,7 @@
 //! query 文件取自 nvim-treesitter(Apache-2.0,见 assets/queries/README)。
 //! 无语言 / 未注册语言的代码块走纯样式 fallback(markdown.rs 侧)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -90,99 +90,179 @@ fn canonical(lang: &str) -> Option<&'static str> {
 
 /// 引擎 + 内容寻址缓存:(语言, 源哈希) → runs。
 /// 流式时只有内容变化的块重算,已完成块跨帧复用同一 Arc。
+/// 高亮缓存字节帽(4 MiB):任何时刻驻留 runs 表体恒不超此值。
+pub const HIGHLIGHT_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// 条目帽(字节帽之外的兜底)。
+const HIGHLIGHT_CACHE_MAX_ENTRIES: usize = 256;
+
+type Runs = Arc<Vec<(Range<usize>, usize)>>;
+type CacheKey = (&'static str, u64);
+
+/// 单个 grammar 的惰性构造器:首次命中该语言时才编译 query 与 grammar。
+type GrammarLoader = fn() -> Option<HighlightConfiguration>;
+
+macro_rules! loader {
+    ($name:ident, $key:literal, $query:literal, $language:expr) => {
+        fn $name() -> Option<HighlightConfiguration> {
+            let mut config = HighlightConfiguration::new(
+                $language.into(),
+                $key,
+                include_str!($query),
+                "",
+                "",
+            )
+            .ok()?;
+            config.configure(HIGHLIGHT_NAMES);
+            Some(config)
+        }
+    };
+}
+
+// query 路径相对本源文件:crates/<crate>/src → 仓库根 assets(三层上溯)。
+loader!(load_rust, "rust", "../../../assets/queries/rust.scm", tree_sitter_rust::LANGUAGE);
+loader!(load_python, "python", "../../../assets/queries/python.scm", tree_sitter_python::LANGUAGE);
+loader!(load_javascript, "javascript", "../../../assets/queries/javascript.scm", tree_sitter_javascript::LANGUAGE);
+loader!(load_typescript, "typescript", "../../../assets/queries/typescript.scm", tree_sitter_typescript::LANGUAGE_TYPESCRIPT);
+loader!(load_go, "go", "../../../assets/queries/go.scm", tree_sitter_go::LANGUAGE);
+loader!(load_json, "json", "../../../assets/queries/json.scm", tree_sitter_json::LANGUAGE);
+loader!(load_bash, "bash", "../../../assets/queries/bash.scm", tree_sitter_bash::LANGUAGE);
+
+/// 7 种语言的惰性 grammar 表:未使用的语言零初始化内存。
+const GRAMMARS: &[(&str, GrammarLoader)] = &[
+    ("rust", load_rust),
+    ("python", load_python),
+    ("javascript", load_javascript),
+    ("typescript", load_typescript),
+    ("go", load_go),
+    ("json", load_json),
+    ("bash", load_bash),
+];
+
+/// 引擎 + 内容寻址缓存:(语言, 源哈希) → runs。
+/// 流式时只有内容变化的块重算,已完成块跨帧复用同一 Arc;缓存按字节 LRU 淘汰。
 struct Engine {
     configs: HashMap<&'static str, HighlightConfiguration>,
-    cache: HashMap<(String, u64), Arc<Vec<(Range<usize>, usize)>>>,
+    cache: HashMap<CacheKey, Runs>,
+    /// 访问序 LRU:命中/写入压入 `(key, stamp)`,淘汰时跳过过期 stamp。
+    order: VecDeque<(CacheKey, u64)>,
+    stamp: HashMap<CacheKey, u64>,
+    seq: u64,
+    bytes: usize,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self {
+            configs: HashMap::new(),
+            cache: HashMap::new(),
+            order: VecDeque::new(),
+            stamp: HashMap::new(),
+            seq: 0,
+            bytes: 0,
+        }
+    }
 }
 
 impl Engine {
     fn new() -> Self {
-        let mut configs = HashMap::new();
-        macro_rules! load {
-            ($key:literal, $query:literal, $language:expr) => {
-                if let Ok(mut config) = HighlightConfiguration::new(
-                    $language.into(),
-                    $key,
-                    include_str!($query),
-                    "",
-                    "",
-                ) {
-                    config.configure(HIGHLIGHT_NAMES);
-                    configs.insert($key, config);
-                }
-            };
-        }
-        // query 路径相对本源文件:crates/<crate>/src → 仓库根 assets(三层上溯)。
-        load!(
-            "rust",
-            "../../../assets/queries/rust.scm",
-            tree_sitter_rust::LANGUAGE
-        );
-        load!(
-            "python",
-            "../../../assets/queries/python.scm",
-            tree_sitter_python::LANGUAGE
-        );
-        load!(
-            "javascript",
-            "../../../assets/queries/javascript.scm",
-            tree_sitter_javascript::LANGUAGE
-        );
-        load!(
-            "typescript",
-            "../../../assets/queries/typescript.scm",
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT
-        );
-        load!("go", "../../../assets/queries/go.scm", tree_sitter_go::LANGUAGE);
-        load!(
-            "json",
-            "../../../assets/queries/json.scm",
-            tree_sitter_json::LANGUAGE
-        );
-        load!(
-            "bash",
-            "../../../assets/queries/bash.scm",
-            tree_sitter_bash::LANGUAGE
-        );
-        Self {
-            configs,
-            cache: HashMap::new(),
-        }
+        Self::default()
     }
 
-    fn highlight(
-        &mut self,
-        lang: &'static str,
-        code: &str,
-    ) -> Option<Arc<Vec<(Range<usize>, usize)>>> {
-        let hash = fnv1a(code);
-        let key = (lang.to_string(), hash);
-        if let Some(runs) = self.cache.get(&key) {
-            return Some(runs.clone());
+    /// 首次命中该语言时编译配置(未命中返回 `None`,不登记)。
+    fn config(&mut self, lang: &'static str) -> Option<&HighlightConfiguration> {
+        if !self.configs.contains_key(lang) {
+            let loader = GRAMMARS
+                .iter()
+                .find(|(key, _)| *key == lang)
+                .map(|(_, loader)| *loader)?;
+            self.configs.insert(lang, loader()?);
         }
-        let config = self.configs.get_mut(lang)?;
-        let mut highlighter = Highlighter::new();
-        let events = highlighter
-            .highlight(config, code.as_bytes(), None, |_| None)
-            .ok()?;
-        let mut runs = Vec::new();
-        let mut current: Option<usize> = None;
-        for event in events.flatten() {
-            match event {
-                HighlightEvent::HighlightStart(index) => current = Some(index.0),
-                HighlightEvent::HighlightEnd => current = None,
-                HighlightEvent::Source { start, end } => {
-                    if let Some(index) = current {
-                        runs.push((start..end, index));
+        self.configs.get(lang)
+    }
+
+    fn highlight(&mut self, lang: &'static str, code: &str) -> Option<Runs> {
+        let key: CacheKey = (lang, fnv1a(code));
+        if let Some(runs) = self.cache.get(&key).cloned() {
+            self.touch(key);
+            return Some(runs);
+        }
+        let runs = {
+            let config = self.config(lang)?;
+            let mut highlighter = Highlighter::new();
+            let events = highlighter
+                .highlight(config, code.as_bytes(), None, |_| None)
+                .ok()?;
+            let mut runs = Vec::new();
+            let mut current: Option<usize> = None;
+            for event in events.flatten() {
+                match event {
+                    HighlightEvent::HighlightStart(index) => current = Some(index.0),
+                    HighlightEvent::HighlightEnd => current = None,
+                    HighlightEvent::Source { start, end } => {
+                        if let Some(index) = current {
+                            runs.push((start..end, index));
+                        }
                     }
                 }
             }
-        }
-        let runs = Arc::new(runs);
-        if self.cache.len() >= 256 { self.cache.clear(); }
-        self.cache.insert(key, runs.clone());
+            Arc::new(runs)
+        };
+        self.insert(key, runs.clone());
         Some(runs)
     }
+
+    fn insert(&mut self, key: CacheKey, runs: Runs) {
+        self.bytes += runs_bytes(&runs);
+        self.cache.insert(key, runs);
+        self.touch(key);
+        self.enforce_cache_budget();
+    }
+
+    fn touch(&mut self, key: CacheKey) {
+        self.seq += 1;
+        self.stamp.insert(key, self.seq);
+        self.order.push_back((key, self.seq));
+    }
+
+    /// 超字节/超条数即逐出最旧项(单条超帽的巨条目最终会被自己逐出,帽恒成立)。
+    fn enforce_cache_budget(&mut self) {
+        while self.bytes > HIGHLIGHT_CACHE_MAX_BYTES
+            || self.cache.len() > HIGHLIGHT_CACHE_MAX_ENTRIES
+        {
+            let Some((key, stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self.stamp.get(&key).copied() != Some(stamp) {
+                continue;
+            }
+            self.stamp.remove(&key);
+            if let Some(runs) = self.cache.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(runs_bytes(&runs));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    /// 已初始化 grammar 数(惰性初始化口径)。
+    fn loaded_grammars(&self) -> usize {
+        self.configs.len()
+    }
+
+    #[cfg(test)]
+    /// 缓存驻留字节数。
+    fn cache_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[cfg(test)]
+    /// 直接写入缓存条目(字节帽/淘汰策略单测用,与 `highlight` 走同一淘汰路径)。
+    fn insert_runs(&mut self, lang: &'static str, salt: u64, runs: Runs) {
+        self.insert((lang, salt), runs);
+    }
+}
+
+fn runs_bytes(runs: &[(Range<usize>, usize)]) -> usize {
+    runs.len() * std::mem::size_of::<(Range<usize>, usize)>()
 }
 
 /// FNV-1a 64 位内容哈希(markdown 缓存与本模块共用)。
@@ -325,8 +405,44 @@ pub fn code_text(code: &str, lang: Option<&str>, t: &Palette) -> StyledText {
 
 #[cfg(test)]
 mod tests {
-    use super::{Engine, highlight_lines};
+    use super::{Engine, HIGHLIGHT_CACHE_MAX_BYTES, highlight_lines};
     use qaqh_gpui_kit::theme::{Appearance, Palette, ThemePreset};
+
+    /// 宪法 #12 反证:grammar 必须按首次命中惰性初始化,缓存按 4 MiB 字节帽淘汰。
+    #[test]
+    fn highlight_cache_caps_bytes_and_lazy_loads_grammars() {
+        let mut engine = Engine::new();
+        assert_eq!(
+            engine.loaded_grammars(),
+            0,
+            "启动即预载 grammar(应为首次命中才初始化)"
+        );
+        let runs = engine
+            .highlight("rust", "fn main() { let x = 1; }")
+            .expect("rust 高亮失败");
+        assert!(!runs.is_empty(), "rust 无高亮 runs");
+        assert_eq!(
+            engine.loaded_grammars(),
+            1,
+            "未使用语言也被初始化"
+        );
+
+        let run = 32;
+        let per_entry = run * 40_000;
+        for salt in 0..6u64 {
+            engine.insert_runs(
+                "rust",
+                salt,
+                std::sync::Arc::new(vec![(0..0, 0usize); 40_000]),
+            );
+            engine.enforce_cache_budget();
+        }
+        assert!(
+            engine.cache_bytes() <= HIGHLIGHT_CACHE_MAX_BYTES,
+            "高亮缓存字节超帽:{} (单条目 {per_entry})",
+            engine.cache_bytes()
+        );
+    }
 
     /// 资产集成冒烟:7 个 query 全部能随 grammar 编译加载(Apache query +
     /// MIT grammar 与 highlight 运行时 ABI 兼容),并产出非空 runs。
@@ -337,7 +453,7 @@ mod tests {
         let langs = ["rust", "python", "javascript", "typescript", "go", "json", "bash"];
         for lang in langs {
             assert!(
-                engine.configs.contains_key(lang),
+                engine.config(lang).is_some(),
                 "{lang} query 加载失败(assets/queries/{lang}.scm 与 grammar 不兼容)"
             );
             let code = match lang {

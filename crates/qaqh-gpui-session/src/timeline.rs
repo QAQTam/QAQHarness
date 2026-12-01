@@ -10,7 +10,7 @@ use std::time::Instant;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, Entity, FollowMode, Font,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
     Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TextRun, Window,
     div, list, px, relative, rems,
 };
@@ -34,7 +34,7 @@ use qaqh_gpui_kit::kit::{
     shadow_popover, soft,
 };
 use qaqh_gpui_kit::motion::{
-    accordion_reveal, bottom_fade_mask, effective_motion, live_dot, presence_overlay,
+    accordion_reveal, bottom_fade_mask, effective_motion, live_dot,
     shimmer_label, spring_chevron, spring_f32, spring_panel_policy, top_fade_mask,
 };
 use qaqh_gpui_kit::primitives::action_button;
@@ -587,7 +587,7 @@ fn tool_args(store: &SessionStore, tool: &ToolCallView) -> Option<serde_json::Va
 }
 
 fn is_trace_foldable_tool_view(store: &SessionStore, tool: &ToolCallView) -> bool {
-    if crate::store::handoff_facts(tool, |content| store.content_text(content)).is_some()
+    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some()
         || todo_card_data(store, tool).is_some()
     {
         return false;
@@ -605,7 +605,7 @@ fn is_groupable_tool(store: &SessionStore, block: &BlockView) -> bool {
     let Some(tool) = find_tool(store, call_id) else {
         return false;
     };
-    if crate::store::handoff_facts(tool, |content| store.content_text(content)).is_some()
+    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some()
         || todo_card_data(store, tool).is_some()
     {
         return false;
@@ -3409,78 +3409,6 @@ fn prose_rail(_ty: &settings::Typography) -> Div {
         .px_4()
 }
 
-/// 回到最新消息悬浮图标按钮:仅在偏离底部时经 `presence_overlay` 居中显现,纯 ↓ 图标无文字。
-fn scroll_to_latest_button(
-    store: &SessionStore,
-    t: &Palette,
-    window: &mut Window,
-    cx: &mut Context<SessionStore>,
-) -> Option<AnyElement> {
-    let list = &store.timeline_list;
-    let remaining = (f32::from(list.max_offset_for_scrollbar().y)
-        + f32::from(list.scroll_px_offset_for_scrollbar().y))
-    .max(0.0);
-    let away_from_bottom = !list.is_following_tail()
-        && (list.is_scrolled_to_end() == Some(false) || remaining > 40.0)
-        && remaining > 24.0;
-    let sample = presence_overlay("timeline-scroll-latest", away_from_bottom, 160, window, cx);
-    if !sample.should_render() {
-        return None;
-    }
-    let p = sample.progress.clamp(0.0, 1.0);
-    let shift = if effective_motion(cx) == MotionLevel::Full {
-        (1.0 - p) * 8.0
-    } else {
-        0.0
-    };
-    Some(
-        div()
-            .absolute()
-            .bottom_3()
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("scroll-to-latest-msg")
-                    .size(px(32.))
-                    .mt(px(shift))
-                    .opacity(p)
-                    .rounded_full()
-                    .bg(t.card)
-                    .border_1()
-                    .border_color(t.border)
-                    .shadow(shadow_card(t))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(t.card_hover))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("回到最新消息")
-                            .build(window, cx)
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|store, _, _, cx| {
-                        store.timeline_list.scroll_to_end();
-                        if settings::get(cx).behavior.stream_follow {
-                            store.timeline_list.set_follow_mode(FollowMode::Tail);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::new(IconName::ArrowDown)
-                            .with_size(Size::XSmall)
-                            .text_color(t.text),
-                    ),
-            )
-            .into_any_element(),
-    )
-}
-
-/// 助手块 markdown 区(Reasoning 使用无框思考行 + 左侧 1px 脊柱 MotionReveal 展开)。
-#[allow(clippy::too_many_arguments)]
 fn assistant_section(
     window: &mut Window,
     cx: &mut gpui_kit::App,
@@ -3832,7 +3760,7 @@ fn timeline_entry(
                 .iter()
                 .find(|tool| &tool.tool_call_id == call_id)
                 .and_then(|tool| {
-                    crate::store::handoff_facts(tool, |content| store.content_text(content))
+                    crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content))
                 })
         } else {
             None
@@ -4313,6 +4241,7 @@ impl Render for SessionStore {
         let live_tail_attached = projection.live_tail_attached;
         let live_tail_key = projection.live_tail_key;
         let display_items = Arc::new(projection.items);
+        self.timeline_items = display_items.clone();
         let list_state = self.timeline_list.clone();
         let target_count = display_items.len() + 1;
         let current_count = list_state.item_count();
@@ -4596,14 +4525,8 @@ impl Render for SessionStore {
                     .left_0()
                     .right_0(),
             )
-            .children(crate::turn_rail::render(
-                self,
-                &display_items,
-                &t,
-                window,
-                cx,
-            ))
-            .children(scroll_to_latest_button(self, &t, window, cx))
+            .child(self.rail.clone())
+            .child(self.overlay.clone())
             .children(todo_drawer.floating);
 
         let timeline = div()
@@ -4616,26 +4539,21 @@ impl Render for SessionStore {
             .min_h_0()
             .overflow_hidden()
             .on_mouse_move(cx.listener(|store, event: &MouseMoveEvent, _, cx| {
+                let rail = store.rail.clone();
                 let bounds = store.timeline_list.viewport_bounds();
                 if f32::from(bounds.size.width) <= 0.0 {
                     return;
                 }
                 let rel_x = f32::from(event.position.x - bounds.origin.x);
-                let threshold = if store.turn_rail_near_left {
-                    104.0
-                } else {
-                    72.0
-                };
+                let near_now = rail.read(cx).is_near_left();
+                let threshold = if near_now { 104.0 } else { 72.0 };
                 let near = rel_x >= 0.0 && rel_x <= threshold;
-                if store.turn_rail_near_left != near {
-                    store.turn_rail_near_left = near;
-                    cx.notify();
-                }
+                rail.update(cx, |rail, cx| rail.set_near_left(near, cx));
             }))
             .on_hover(cx.listener(|store, hovered: &bool, _, cx| {
-                if !*hovered && store.turn_rail_near_left {
-                    store.turn_rail_near_left = false;
-                    cx.notify();
+                if !*hovered {
+                    let rail = store.rail.clone();
+                    rail.update(cx, |rail, cx| rail.set_near_left(false, cx));
                 }
             }))
             .child(timeline_body)
@@ -4755,8 +4673,6 @@ impl Render for SessionStore {
                 .children(pending_interactions)
         });
 
-        let composer = crate::composer::render(self, cx, &t);
-
         let bottom_dock = div()
             .w_full()
             .flex_shrink_0()
@@ -4766,7 +4682,7 @@ impl Render for SessionStore {
             .children(provider_retry_banner(self, &t))
             .children(crate::code_panel::review_button(self, &t, cx))
             .children(interactions_box)
-            .child(composer);
+            .child(self.dock.clone());
 
         let conversation = qaqh_gpui_kit::kit::stage_surface(&t)
             .flex_1()
