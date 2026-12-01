@@ -8,6 +8,9 @@ mod v3_bridge;
 mod v3_server;
 mod zed_integration;
 
+#[cfg(test)]
+mod hard_standard;
+
 use qaqh_client::discovery::data_dir;
 use qaqh_client::v3::{ClientError, V3Client};
 use qaqh_protocol::{
