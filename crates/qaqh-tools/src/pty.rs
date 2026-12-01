@@ -1,5 +1,3 @@
-// os 级直调（libc / Job Object / 控制台事件）在本文件是必要手段：crate 根级
-// lint 为 deny(unsafe_code)，此处精确放开到本文件。
 #![allow(unsafe_code)]
 
 #[cfg(unix)]

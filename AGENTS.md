@@ -42,7 +42,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
    - **物理隔离建新厂**：V3 代码落独立目录（`qaqh-protocol/`、`v3_server/`、`client/v3/`），CI 红线强制保证其对 `axum_server` / `RINGING_V2` / `v2_stream` / `serde_json` / `serde(alias` / `legacy_` / `compat_` **恒为 0 引用**；
    - **先冻协议再切端**：协议冻结并经 `tokio::io::duplex` 内存自闭环后才切消费端，禁止边切端边推翻核心归属模型；
    - **双栈期 V2 绝对冰封 + 硬性处决版本位**：自 `v4.6` 起新能力只上 V3、绝不倒灌 V2；`v4.7` 已完成 `qaqh-gpui` 原子切换，原 `v4.8` 移动端提前切端与 `rust-nightly` 切轨已撤销（移动端与远端 QUIC 移至 `27.0.0`）；**`v4.8` 首张 PR 整目录物理处决 V2**，以 `rg == 0` 与不变量守卫全绿为唯一合入门禁。
-   - **路径同步（`v4.14 P8-5`）**：第 6、7 条内 `qaqh-ringing-v3` / `qaqh-ringing-v3/` 已随 `P8-3` 物理改名同步为 `qaqh-protocol` / `qaqh-protocol/`，**条文实质未改**；本项已纳入 `P8-5` 收官清单，**待所有者终审签批**。
+   - **路径同步（`v4.14 P8-5`）**：第 6、7 条内 `qaqh-ringing-v3` / `qaqh-ringing-v3/` 已随 `P8-3` 物理改名同步为 `qaqh-protocol` / `qaqh-protocol/`，**条文实质未改**，**经所有者于 `v4.14 P8-5` 终审签批**。
 
 ---
 
