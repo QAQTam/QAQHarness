@@ -38,7 +38,7 @@ fn wire_text(frames: &[qaqh_protocol::SessionEventFrame]) -> String {
         .join("\n")
 }
 
-fn tool_args_delta(index: u32, args_chunk: &str) -> String {
+pub(crate) fn tool_args_delta(index: u32, args_chunk: &str) -> String {
     format!(
         "data: {}\n\n",
         serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{
