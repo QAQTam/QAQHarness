@@ -165,3 +165,13 @@
 2. **硬阻断 #2 终审签批落地**：[AGENTS.md](../../AGENTS.md) 第 6/7 条路径同步（`qaqh-ringing-v3` → `qaqh-protocol`）已定稿为「经所有者于 `v4.14 P8-5` 终审签批」；同步确认批准 `qaqh-sandbox` `#[cfg(any(windows, test))] pub mod win;` 与 `ProviderUsage` 落点 `qaqh-config/src/provider.rs` 两项规格偏离，并与 §六/§七/台账口径对齐。
 3. **整改后复验（实测全绿）**：`RUSTFLAGS="-D warnings" cargo check --offline --locked -j2 --workspace --lib --bins` **0 告警**；`cargo check --offline --locked -j2 --workspace --all-targets` 仅余 5 条存量 test-only `dead_code`（`qaqh-tools` 3 / `qaqh-subagent` 2）；`-p qaqh-tools` **552 passed / 0 failed / 1 ignored**（478 lib + 74 integration）；`-p qaqh-engine` **201 passed / 0 failed**（181 lib + 20 integration）；`-p qaqh-engine --lib shell_lock_tests -- --test-threads=1` **1 passed / 0 failed**；7 处 `forbid(unsafe_code)`、零 `ts-rs` 与 `Cargo.toml` 版本 `4.14.0` 复检全过。
 4. **分仓收口说明（宪法 #13）**：本次仅执行后端 `refactor/v4.14-crate-consolidation-and-rename` `--no-ff` 合入 `../qaqh-backend` `main`；姐妹仓 `../qaqh-gpui`（`main` 含 6 个在途未提交文件，`sync/v4.14-protocol-and-config @ 2172c74`）按所有者安排另行派人处理。
+---
+
+## 十、`L0` 收口补记（2026-12-02 · 本 ADR §六.4 / §八.7 ① 的延后项已结）
+
+> 补记性质：本节只登记「§六.4 `Message`/`ContentBlock` 合并」这一项延后项的收口事实，**不改写 §九 的历史结论**，也不代表 §八 其余待决项已闭环。
+
+1. **收口落点**：由 `v4.15` 切片 `L0` 承接，先冻结小 ADR [ADR-0060](0060-qaqh-llm-unified-message-model.md)（`3c3de8b6`），再落刀 `062a3882`。`qaqh_llm::message` 与 `qaqh_llm::types::{Message, Part}` 双词汇已物理消除，收敛为唯一 `Message` / `ContentPart`（`crates/qaqh-llm/src/model.rs`）；`message.rs` 与 `types.rs` 的双套 `Message`/`ContentBlock`/`Part`/`ToolResult`/`ToolResultPart`/`ImagePart`/`ImageSource` 全部删除（`types.rs` 1181 → 747 行，`qaqh-llm` 净减约 660 行），**零 `#[serde(alias)]` 兼容墙、零双写、零 `migrate-on-read`**。
+2. **存储口径**：`SCHEMA_VERSION 20 → 21`，纯血新格式；旧库 `UnsupportedSchema` Fail-Closed 拒绝打开（`v4.15` `HS-04` ① 覆盖 `schema = 13` / `20` / `999` 三档拒绝）。
+3. **实测口径**：`rg '^pub struct Message\b' crates/qaqh-llm/src/ | wc -l` = **1**（`v4.15` `HS-01` gate-3 常态化守卫）；`cargo test -p qaqh-llm -- --list` = **413**（≥ 412 零丢失基准）。
+4. **本节不覆盖的未闭环项**：§八.5（`qaqh-session` 泵任务计数负载敏感红）、§八.6（姐妹仓锁文件漂移，已由 `2172c74` 修但需在 `v4.15` 合入后对正式目录闭环复跑）、§八.8（Windows 实机、GPUI 真窗口均未验）仍按原文状态保留。
