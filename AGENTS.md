@@ -32,16 +32,17 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
    - **保护前端帧率与内存预算**：显式区分 `Reliable`（必达终态/审批/错误）与 `Replaceable`（允许后端合帧/节流的高频流式增量），大输出一律外置引用，绝不把原始洪峰砸向 UI 主线程；
    - **消费端极简化硬标尺**：连接发现、重连、QUIC 迁移、回放尾追帧与命令幂等全部收口进 `qaqh-client`，前端接入代码净行数必须显著下降；凡是换完协议反而让前端更难写的设计，一律判定失败。
 6. **RingingV3 零遗留设计铁律**（汲取 2026-09-21 → 10-30 V2 迁移 40 天拖延与 11-10 P0 活锁血泪教训）：
-   - **依赖级封杀 `serde_json::Value`**：V3 契约 crate（`qaqh-ringing-v3`）禁止依赖 `serde_json`，仅用 `postcard` + 纯 Rust 强类型 `enum`/`struct` + `Bytes`，从编译期彻底断绝裸 `Value` 与字符串方法表逃生口；
+   - **依赖级封杀 `serde_json::Value`**：V3 契约 crate（`qaqh-protocol`）禁止依赖 `serde_json`，仅用 `postcard` + 纯 Rust 强类型 `enum`/`struct` + `Bytes`，从编译期彻底断绝裸 `Value` 与字符串方法表逃生口；
    - **协议一网打尽，零协议外孤岛**：V3 必须覆盖系统观测、停机、会话、命令、Shell、Blob、Marketplace、配置、账号、配对、Gitx、FS 全部能力，严禁再遗留 `/control/v1`、`/marketplace/v1` 等孤岛端点；
    - **去版本化与零别名墙**：严禁 `ClientV3*` 重命名墙与 `#[serde(alias)]`；业务域 DTO 永久不带版本前缀，仅线缆封装带 `v3`；握手经 ALPN + 协议指纹/版本强校验，失配即拒；
    - **跨代不变量守卫先于业务代码**：必须先立 `ringing_v3_invariants`（原子订阅回放尾防活锁、四流物理隔离零队头阻塞、断联不杀进程与幂等回执、身份单权威不可伪造、多端联动原语），防止拆旧时误伤核心语义；
    - **协议迁移与存储换代物理隔离**：切 V3 全程严禁顺手改存储引擎或引入磁盘 `migrate-on-read`；
    - **异步门面解耦**：V3 传输层走纯 `async` 接口，不得直接触碰中央同步 `Mutex<AgentRegistry>`。
 7. **协议迁移反腐与死刑倒计时纪律**：
-   - **物理隔离建新厂**：V3 代码落独立目录（`qaqh-ringing-v3/`、`v3_server/`、`client/v3/`），CI 红线强制保证其对 `axum_server` / `RINGING_V2` / `v2_stream` / `serde_json` / `serde(alias` / `legacy_` / `compat_` **恒为 0 引用**；
+   - **物理隔离建新厂**：V3 代码落独立目录（`qaqh-protocol/`、`v3_server/`、`client/v3/`），CI 红线强制保证其对 `axum_server` / `RINGING_V2` / `v2_stream` / `serde_json` / `serde(alias` / `legacy_` / `compat_` **恒为 0 引用**；
    - **先冻协议再切端**：协议冻结并经 `tokio::io::duplex` 内存自闭环后才切消费端，禁止边切端边推翻核心归属模型；
    - **双栈期 V2 绝对冰封 + 硬性处决版本位**：自 `v4.6` 起新能力只上 V3、绝不倒灌 V2；`v4.7` 已完成 `qaqh-gpui` 原子切换，原 `v4.8` 移动端提前切端与 `rust-nightly` 切轨已撤销（移动端与远端 QUIC 移至 `27.0.0`）；**`v4.8` 首张 PR 整目录物理处决 V2**，以 `rg == 0` 与不变量守卫全绿为唯一合入门禁。
+   - **路径同步（`v4.14 P8-5`）**：第 6、7 条内 `qaqh-ringing-v3` / `qaqh-ringing-v3/` 已随 `P8-3` 物理改名同步为 `qaqh-protocol` / `qaqh-protocol/`，**条文实质未改**；本项已纳入 `P8-5` 收官清单，**待所有者终审签批**。
 
 ---
 
