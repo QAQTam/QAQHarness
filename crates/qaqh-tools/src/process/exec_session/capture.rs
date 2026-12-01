@@ -118,6 +118,7 @@ impl Capture {
             let discarded = chunk.text.len() - kept_bytes;
             omitted += discarded as u64;
         }
+        self.model_pending.shrink_to_fit();
         self.model_pending_bytes = 0;
         ModelRead {
             chunks,
@@ -162,11 +163,8 @@ impl Capture {
         self.head.shrink_to_fit();
         self.tail.clear();
         self.tail.shrink_to_fit();
-        self.model_pending.clear();
-        self.model_pending.shrink_to_fit();
         self.head_bytes = 0;
         self.tail_bytes = 0;
-        self.model_pending_bytes = 0;
         self.preview.clear();
         self.preview.shrink_to_fit();
     }

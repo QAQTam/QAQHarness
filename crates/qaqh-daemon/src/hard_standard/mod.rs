@@ -1,6 +1,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+pub(crate) mod concurrency;
 pub(crate) mod e2e;
 pub(crate) use e2e::tool_args_delta;
 pub(crate) mod faults;
@@ -38,7 +39,7 @@ pub(crate) struct EnvGuard {
 }
 
 impl EnvGuard {
-    fn acquire(data_dir: &Path) -> Self {
+    pub(crate) fn acquire(data_dir: &Path) -> Self {
         let lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let previous = std::env::var_os("QAQH_DATA_DIR");
         unsafe {
