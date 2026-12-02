@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::AppContext as _;
@@ -22,6 +23,7 @@ use qaqh_protocol::{
 };
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use qaqh_gpui_session::nav_projection::SessionProjection;
 use qaqh_gpui_session::store::{
     AccountService, AccountSignIn, SessionRow, SessionStore, SettingsEditor, StreamState, TodoRow,
     model_options_from, rows_from, selection_from_profile, todos_from,
@@ -165,6 +167,14 @@ pub struct DaemonStore {
     /// 所有访问过的会话 store(事件按 seed 路由,后台不丢)。
     pub stores: Vec<Entity<SessionStore>>,
     pub current: Option<Entity<SessionStore>>,
+    /// 全局单份 blob 缓存(所有会话共享同一份 `Arc<[u8]>`,到货只写一次)。
+    pub blobs: qaqh_gpui_session::blob_cache::SharedBlobCache,
+    /// 各缓存会话上次在前台的时刻(2s 周期记账,驱动非活跃压缩)。
+    pub store_focus_at: HashMap<SessionId, Instant>,
+    /// 当前会话推来的极小投影:侧栏/标题栏只读这里,渲染期不再碰 `SessionStore`。
+    pub projection: SessionProjection,
+    /// 上次应用的 rem 字号(仅字号设置变化时才写 `window.set_rem_size`)。
+    pub applied_rem_size: Option<f32>,
     /// 当前会话的 todo 快照(seed, items)。
     pub todos: Option<(SessionId, Vec<TodoRow>)>,
     /// 当前会话的 team 快照(ADR-0014):无推送,选中/轮询刷新。
@@ -294,6 +304,10 @@ impl DaemonStore {
             account_line: None,
             stores: Vec::new(),
             current: None,
+            blobs: qaqh_gpui_session::blob_cache::SharedBlobCache::default(),
+            store_focus_at: HashMap::new(),
+            projection: SessionProjection::default(),
+            applied_rem_size: None,
             todos: None,
             team: None,
             shell_dock_open: false,
@@ -765,10 +779,10 @@ impl DaemonStore {
                 }
             }
             BridgeMsg::Blob { hash, bytes } => {
+                self.blobs.put(hash, bytes);
                 for store in &self.stores {
                     store.update(cx, |store, cx| {
-                        if store.blobs.get(&hash).is_none() {
-                            store.blobs.put(hash, bytes.clone());
+                        if store.wanted_blobs.remove(&hash) {
                             cx.notify();
                         }
                     });
@@ -1007,6 +1021,7 @@ impl DaemonStore {
                     }
                     cx.notify();
                 });
+                self.sync_projection_for_store(&store, cx);
                 let _ = self
                     .requests
                     .unbounded_send(BridgeRequest::Session(SessionRequest::GetTodos {
@@ -1638,7 +1653,7 @@ impl DaemonStore {
         }
     }
 
-    fn sync_store_lineage(&self, store: &Entity<SessionStore>, cx: &mut Context<Self>) {
+    pub(crate) fn sync_store_lineage(&self, store: &Entity<SessionStore>, cx: &mut Context<Self>) {
         let store_id = store.read(cx).session_id.clone();
         let meta_info = self
             .sessions
@@ -1717,155 +1732,6 @@ impl DaemonStore {
             return;
         }
         self.select(target_session_id, window, cx);
-    }
-
-    pub fn select(&mut self, seed: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        self.fly_box = None;
-        self.fly_box_epoch = self.fly_box_epoch.wrapping_add(1);
-        if self.section != PrimarySection::Home || self.new_session_open {
-            self.page_epoch = self.page_epoch.wrapping_add(1);
-        }
-        self.section = PrimarySection::Home;
-        self.new_session_open = false;
-        self.persist(cx);
-        self.workbench.recent_session = Some(seed.as_str().to_owned());
-        // 已访问过的会话直接复用 store(状态/流保持);新会话才 attach。
-        let existing = self
-            .stores
-            .iter()
-            .find(|store| store.read(cx).session_id == seed)
-            .cloned();
-        match existing {
-            Some(store) => {
-                // LRU:复用的会话移到末尾,避免被新会话挤出缓存。
-                self.stores.retain(|cached| cached != &store);
-                self.stores.push(store.clone());
-                self.sync_store_lineage(&store, cx);
-                let since_seq = store.read(cx).seq;
-                store.update(cx, |store, _| {
-                    store.snapshot_pending = true;
-                    store.buffered_frames.clear();
-                });
-                let _ = self
-                    .requests
-                    .unbounded_send(BridgeRequest::Select { session_id: seed, since_seq });
-                self.current = Some(store);
-                self.sync_sidebar_for_side_panel(cx);
-                cx.notify();
-            }
-            None => {
-                let requests = self.requests.clone();
-                let anchors = self.handoff_anchors.clone();
-                let draft = self
-                    .workbench
-                    .drafts
-                    .get(seed.as_str())
-                    .cloned()
-                    .unwrap_or_default();
-                let siwc_ready = self.siwc_ready();
-                let ds_ready = self.dsaccount_signed_in();
-                let store = cx.new(|cx| SessionStore::new(seed.clone(), requests, draft, window, cx));
-                store.update(cx, |store, _| {
-                    store.handoff_anchors = anchors;
-                    store.catalog = self.providers.clone();
-                    store.siwc_ready = siwc_ready;
-                    store.dsaccount_signed_in = ds_ready;
-                    store.settings = self
-                        .summaries
-                        .iter()
-                        .find(|summary| summary.session_id == seed)
-                        .cloned();
-                });
-                if let Some(cwd) = self
-                    .sessions
-                    .iter()
-                    .find(|row| row.id == seed)
-                    .and_then(|row| row.cwd.as_deref())
-                {
-                    store.update(cx, |store, _| store.code_panel.cwd = Some(cwd.into()));
-                }
-                self.sync_store_lineage(&store, cx);
-                let sub = cx.subscribe_in(
-                    &store,
-                    window,
-                    |daemon, _, event: &qaqh_gpui_session::store::SessionNavEvent, window, cx| {
-                        match event {
-                            qaqh_gpui_session::store::SessionNavEvent::OpenSession {
-                                session_id,
-                                fly_from_session,
-                            } => {
-                                daemon.jump_with_fly(
-                                    session_id.clone(),
-                                    fly_from_session.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            qaqh_gpui_session::store::SessionNavEvent::SidePanelOpenChanged {
-                                ..
-                            } => {
-                                daemon.sync_sidebar_for_side_panel(cx);
-                            }
-                            qaqh_gpui_session::store::SessionNavEvent::OpenAccess => {
-                                daemon.navigate(PrimarySection::Access, window, cx);
-                            }
-                            qaqh_gpui_session::store::SessionNavEvent::HandoffFork {
-                                from_session_id,
-                                title,
-                                doc,
-                            } => {
-                                daemon.fork_handoff(
-                                    from_session_id.clone(),
-                                    title.clone(),
-                                    doc.clone(),
-                                );
-                            }
-                            qaqh_gpui_session::store::SessionNavEvent::SessionRemoved {
-                                session_id,
-                            } => {
-                                daemon.close_session(session_id.clone(), window, cx);
-                            }
-                        }
-                    },
-                );
-                self.session_subs.push((seed.clone(), sub));
-                self.stores.push(store.clone());
-                self.current = Some(store);
-                if self.stores.len() > 4 {
-                    let evicted = self.stores.remove(0);
-                    let evicted_id = evicted.read(cx).session_id.clone();
-                    self.session_subs.retain(|(sid, _)| sid != &evicted_id);
-                }
-                let _ = self
-                    .requests
-                    .unbounded_send(BridgeRequest::Select { session_id: seed, since_seq: 0 });
-                self.sync_sidebar_for_side_panel(cx);
-                cx.notify();
-            }
-        }
-    }
-
-    /// 会话被服务端删除:淘汰缓存并切到下一个可用会话。
-    fn close_session(&mut self, session_id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let was_current = self
-            .current
-            .as_ref()
-            .is_some_and(|store| store.read(cx).session_id == session_id);
-        self.stores
-            .retain(|store| store.read(cx).session_id != session_id);
-        self.session_subs.retain(|(id, _)| id != &session_id);
-        if was_current {
-            self.current = None;
-            let next = self
-                .sessions
-                .iter()
-                .find(|row| row.id != session_id && !row.archived)
-                .map(|row| row.id.clone());
-            if let Some(next) = next {
-                self.select(next, window, cx);
-            }
-        }
-        cx.notify();
     }
 
     pub fn persist(&mut self, cx: &gpui_kit::App) {

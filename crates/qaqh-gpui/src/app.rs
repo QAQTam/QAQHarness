@@ -23,15 +23,29 @@ use qaqh_gpui_shell::daemon::DaemonStore;
 
 struct RootShell {
     daemon: Entity<DaemonStore>,
+    /// 上次写入的窗口几何 + 最大化态:只在真正变化时才写脏 `DaemonStore`。
+    window_state: Option<([f32; 4], bool)>,
 }
 
 impl Render for RootShell {
     fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
-        self.daemon.update(cx, |daemon, _| {
-            daemon.workbench.window = Some([f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)]);
-            daemon.workbench.maximized = matches!(window.window_bounds(), WindowBounds::Maximized(_));
-        });
+        let state = (
+            [
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            ],
+            matches!(window.window_bounds(), WindowBounds::Maximized(_)),
+        );
+        if self.window_state != Some(state) {
+            self.window_state = Some(state);
+            self.daemon.update(cx, |daemon, _| {
+                daemon.workbench.window = Some(state.0);
+                daemon.workbench.maximized = state.1;
+            });
+        }
         div().size_full().child(self.daemon.clone())
     }
 }
@@ -98,7 +112,10 @@ pub fn launch() {
                     .detach();
                     // Root(gpui-base)承载组件库的 popover/menu/notification 窗口级层;
                     // RootShell 作为内容视图,保留原有的窗口几何记账。
-                    let shell: Entity<RootShell> = cx.new(|_cx| RootShell { daemon: daemon.clone() });
+                    let shell: Entity<RootShell> = cx.new(|_cx| RootShell {
+                        daemon: daemon.clone(),
+                        window_state: None,
+                    });
                     gpui_kit::base::Root::new(shell, window, cx)
                 })
             },
@@ -141,6 +158,8 @@ pub fn launch() {
                         #[cfg(feature = "acceptance")]
                         crate::acceptance::poll(daemon, _window, cx);
                         daemon.persist(cx);
+                        // 非活跃缓存会话压缩(离开前台 60s:释放终端网格 + 裁时间线尾窗)。
+                        daemon.sweep_inactive_stores(cx);
                         // 浏览器登录流程:2s 轮询 sign_in.status 至终态;团队页可见时低频轮询。
                         daemon.poll_sign_in();
                         daemon.poll_team_page();

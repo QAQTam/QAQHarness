@@ -96,6 +96,10 @@ pub enum SessionNavEvent {
     },
     /// 会话已被 daemon 删除(壳层据此关闭/淘汰对应 store)。
     SessionRemoved { session_id: SessionId },
+    /// 低频投影跳变:仅当会话 id / 活动态 / 回合色调 / 终端浮窗真正变化时才发。
+    Projection {
+        projection: crate::nav_projection::SessionProjection,
+    },
 }
 
 impl gpui_kit::EventEmitter<SessionNavEvent> for SessionStore {}
@@ -138,125 +142,6 @@ pub fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// handoff 工具调用 → 交接事实。主判据 = 机器面 `handed_off === true`;
-/// 文档正文优先取 args(output 里的同名字段只作冗余兜底),没有正文不配叫交接。
-pub fn handoff_facts(tool: &ToolCallView, text_of: impl Fn(&ContentRef) -> String) -> Option<HandoffFacts> {
-    if tool.tool_name.as_str() != "handoff" {
-        return None;
-    }
-    if tool.status != qaqh_protocol::ToolCallStatus::Succeeded {
-        return None;
-    }
-    let args: serde_json::Value = serde_json::from_str(&text_of(tool.args.as_ref()?)).ok()?;
-    let doc = args.get("handoff_doc")?.as_str()?.to_string();
-    if doc.trim().is_empty() {
-        return None;
-    }
-    let summary = args
-        .get("work_summary")
-        .and_then(|value| value.as_str())
-        .map(str::to_owned)
-        .filter(|text| !text.trim().is_empty());
-    let payload = tool
-        .output
-        .as_ref()
-        .and_then(|output| extract_machine_json(&text_of(output)));
-    let sealed = payload
-        .as_ref()
-        .is_some_and(|payload| payload.get("handed_off") == Some(&serde_json::Value::Bool(true)));
-    let arg_auto = args.get("auto_continue").and_then(|value| value.as_bool());
-    let output_auto = payload
-        .as_ref()
-        .and_then(|payload| payload.get("auto_continue"))
-        .and_then(|value| value.as_bool());
-    let string_list = |value: Option<&serde_json::Value>| -> Vec<String> {
-        value
-            .and_then(|v| v.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mut modified_files = string_list(payload.as_ref().and_then(|p| p.get("modified_files")));
-    if modified_files.is_empty() {
-        modified_files = string_list(args.get("modified_files"));
-    }
-    Some(HandoffFacts {
-        call_id: tool.tool_call_id.clone(),
-        summary,
-        doc,
-        sealed,
-        sealed_at_ms: payload
-            .as_ref()
-            .and_then(|payload| payload.get("sealed_at_ms"))
-            .and_then(|value| value.as_u64()),
-        planned_open_at_ms: payload
-            .as_ref()
-            .and_then(|payload| payload.get("planned_open_at_ms"))
-            .and_then(|value| value.as_u64()),
-        auto_continue: arg_auto.or(output_auto).unwrap_or(true),
-        context_used_tokens: payload
-            .as_ref()
-            .and_then(|payload| payload.get("context_used_tokens"))
-            .and_then(|value| value.as_u64()),
-        context_window_tokens: payload
-            .as_ref()
-            .and_then(|payload| payload.get("context_window_tokens"))
-            .and_then(|value| value.as_u64()),
-        modified_files,
-    })
-}
-
-/// 取机器面 JSON(electron handoffPayloadFromOutput 同口径):输出是「前半句
-/// 人话 + ```json 机器面」;整段本身是 JSON 也吃;扫平衡对象段,带
-/// `handed_off` 的段优先,否则留第一段(文档正文里出现的 JSON 不会带这个键)。
-fn extract_machine_json(output: &str) -> Option<serde_json::Value> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(output) {
-        return Some(value);
-    }
-    let bytes = output.as_bytes();
-    let mut first = None;
-    for start in 0..bytes.len() {
-        if bytes[start] != b'{' {
-            continue;
-        }
-        let (mut depth, mut in_string, mut escaped) = (0i32, false, false);
-        for (offset, &byte) in bytes[start..].iter().enumerate() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            match byte {
-                b'\\' if in_string => escaped = true,
-                b'"' => in_string = !in_string,
-                b'{' if !in_string => depth += 1,
-                b'}' if !in_string => {
-                    depth -= 1;
-                    if depth == 0 {
-                        if let Some(slice) = output.get(start..=start + offset)
-                            && let Ok(value) = serde_json::from_str::<serde_json::Value>(slice)
-                        {
-                            let with_seal = value.get("handed_off").is_some();
-                            if first.is_none() {
-                                first = Some(value.clone());
-                            }
-                            if with_seal {
-                                return Some(value);
-                            }
-                        }
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    first
-}
-
 /// Provider 请求重试态(ADR-0018 展示面):仅展示、不落库、不进事实;
 /// 任何权威帧到达即由 reducer 清除(帧词表:重试中永远不与已展示文本并存)。
 #[derive(Clone, Debug)]
@@ -266,9 +151,6 @@ pub struct ProviderRetry {
     pub delay_secs: u64,
     pub error: String,
 }
-
-/// blob 缓存条目上限(图片与全文共用);超限按插入序淘汰。
-const BLOB_CACHE_LIMIT: usize = 64;
 
 /// 向上翻页单页块数。
 pub const TAIL_PAGE: u32 = 200;
@@ -283,42 +165,6 @@ pub struct PendingSend {
     pub text: String,
     pub attachments: Vec<ContentRef>,
     pub images: Vec<ImageRefView>,
-}
-
-/// 内容寻址 blob 缓存:图片字节与文本全文同一来源,按 sha256 去重。
-///
-/// V3 的大内容一律走 `BlobTransfer`(禁止 base64 内联),渲染层只能拿到
-/// `ContentRef::Blob { hash, len }`;这里保存已到货的字节,未到货的哈希登记为
-/// `pending`,由 `SessionStore::prefetch_blobs` 发一次 `FetchBlob`。
-#[derive(Default)]
-pub struct BlobCache {
-    entries: HashMap<qaqh_protocol::ContentHash, Arc<[u8]>>,
-    order: std::collections::VecDeque<qaqh_protocol::ContentHash>,
-    pending: HashSet<qaqh_protocol::ContentHash>,
-}
-
-impl BlobCache {
-    pub fn get(&self, hash: &qaqh_protocol::ContentHash) -> Option<Arc<[u8]>> {
-        self.entries.get(hash).cloned()
-    }
-
-    pub fn put(&mut self, hash: qaqh_protocol::ContentHash, bytes: Vec<u8>) {
-        self.pending.remove(&hash);
-        if self.entries.insert(hash, Arc::from(bytes.into_boxed_slice())).is_some() {
-            return;
-        }
-        self.order.push_back(hash);
-        while self.order.len() > BLOB_CACHE_LIMIT {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-    }
-
-    /// 首次见到该哈希时登记并返回 `true`(调用方据此发一次 `FetchBlob`)。
-    pub fn want(&mut self, hash: &qaqh_protocol::ContentHash) -> bool {
-        !self.entries.contains_key(hash) && self.pending.insert(*hash)
-    }
 }
 
 /// 新建会话后等待快照落定再投递的首条消息。
@@ -348,11 +194,8 @@ pub struct SessionStore {
     pub output_budget: usize,
     pub search: Entity<InputState>,
     pub search_open: bool,
-    /// 左侧轮次导轨感应状态(对话 >= 2 轮且鼠标靠近时间线左缘时显现)。
-    pub turn_rail_near_left: bool,
-    pub turn_rail_hovered: bool,
-    pub turn_rail_hovered_idx: Option<usize>,
-    pub turn_rail_last_idx: Option<usize>,
+    /// 左侧轮次导轨实体(感应/悬停状态内聚于此,不再写脏本 store)。
+    pub rail: Entity<crate::turn_rail::TurnRail>,
     pub code_panel: crate::code_panel::CodePanel,
     pub session_id: SessionId,
     pub title: Option<String>,
@@ -404,7 +247,9 @@ pub struct SessionStore {
     /// 固定压缩摘要(独立于回合窗口)。
     pub pinned_compaction: Option<CompactionSummary>,
     /// 内容寻址 blob 缓存(图片字节与全文同源)。
-    pub blobs: BlobCache,
+    pub blobs: crate::blob_cache::SharedBlobCache,
+    /// 已登记待取(已发 `FetchBlob`、尚未到货)的哈希:到货时据此只唤醒关注的会话。
+    pub wanted_blobs: HashSet<qaqh_protocol::ContentHash>,
     /// 向上翻页游标(`None` = 还没翻过,首屏窗口就是最新)。
     pub transcript_before_ord: Option<u64>,
     pub transcript_loading: bool,
@@ -457,6 +302,12 @@ pub struct SessionStore {
     /// 速率为估算(字符/4≈token);封口块由 usage/generated_ms 给权威值。
     pub tok_samples: std::collections::VecDeque<(std::time::Instant, i64)>,
     pub timeline_list: ListState,
+    /// 时间线覆盖层(滚动处理器宿主 + 回到底部浮标):滚动帧只更新它。
+    pub overlay: Entity<crate::timeline_overlay::TimelineOverlay>,
+    /// 底部输入坞实体:Composer 岛的独立宿主(打字只重绘它)。
+    pub dock: Entity<crate::composer_dock::ComposerDock>,
+    /// 最近一次渲染的时间线投影(轮次导轨等子实体直接复用,零重算)。
+    pub(crate) timeline_items: Arc<Vec<crate::timeline::TimelineItem>>,
     pub timeline_follow_setting: Option<bool>,
     pub settings: Option<SessionSummary>,
     pub settings_pending: bool,
@@ -507,23 +358,18 @@ impl SessionStore {
         session_id: SessionId,
         requests: UnboundedSender<BridgeRequest>,
         draft: crate::persist::Draft,
+        blobs: crate::blob_cache::SharedBlobCache,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let weak_store = cx.weak_entity();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
                 .placeholder("输入消息…")
         });
-        // Enter(无 Shift)提交;Shift+Enter 由引擎插入换行(submit_on_enter 语义)。
-        cx.subscribe(&composer, |this, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                this.composer_send(cx);
-            }
-            cx.notify();
-        })
-        .detach();
+        // Enter/变更订阅归 `ComposerDock`:打字不再写脏本 store 与时间线。
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索消息…"));
         // 搜索结果随输入实时过滤,Change 驱动父视图重渲染。
         // 事件类型需显式标注:InputState 同时发 InputEvent/InputEditsEvent/NumberInputEvent。
@@ -533,12 +379,24 @@ impl SessionStore {
         }
         // 滚动条跟随滚动位置重绘:滚动帧经 defer 通知实体(gpui list 的内部
         // 借用释放后再 update,MessageScroller 同款防借用模式)。
+        let overlay = cx.new(|overlay_cx| {
+            crate::timeline_overlay::TimelineOverlay::new(weak_store.clone(), overlay_cx)
+        });
+        let rail = cx.new(|rail_cx| {
+            crate::turn_rail::TurnRail::new(weak_store.clone(), rail_cx)
+        });
+        let dock = cx.new(|dock_cx| {
+            crate::composer_dock::ComposerDock::new(weak_store.clone(), dock_cx)
+        });
         let timeline_list = ListState::new(1, ListAlignment::Top, px(200.));
-        let weak_store = cx.weak_entity();
+        // 滚动帧只把「是否远离底部」这一布尔推给覆盖层;布尔不翻转则零重绘。
+        let scroll_list = timeline_list.clone();
+        let overlay_weak = overlay.downgrade();
         timeline_list.set_scroll_handler(move |_, _, cx| {
-            let weak_store = weak_store.clone();
+            let away = crate::timeline_overlay::away_from_list(&scroll_list);
+            let overlay_weak = overlay_weak.clone();
             cx.defer(move |cx| {
-                let _ = weak_store.update(cx, |_, cx| cx.notify());
+                let _ = overlay_weak.update(cx, |overlay, cx| overlay.observe_scroll(away, cx));
             });
         });
         Self {
@@ -555,10 +413,7 @@ impl SessionStore {
             output_budget: qaqh_gpui_kit::settings::get(cx).behavior.output_tail_max,
             search,
             search_open: false,
-            turn_rail_near_left: false,
-            turn_rail_hovered: false,
-            turn_rail_hovered_idx: None,
-            turn_rail_last_idx: None,
+            rail,
             session_id,
             title: None,
             activity: ActivityState::Idle,
@@ -587,7 +442,8 @@ impl SessionStore {
             subagents: Vec::new(),
             goal: None,
             pinned_compaction: None,
-            blobs: BlobCache::default(),
+            blobs,
+            wanted_blobs: HashSet::new(),
             transcript_before_ord: None,
             transcript_loading: false,
             handoff_seal: None,
@@ -614,6 +470,9 @@ provider_retry: None,
             md_extensions: crate::markdown::extensions(cx.weak_entity()),
             tok_samples: std::collections::VecDeque::new(),
             timeline_list,
+            overlay,
+            dock,
+            timeline_items: Arc::new(Vec::new()),
             terminal_panel: crate::terminal_panel::TerminalPanel::new(cx),
             timeline_follow_setting: None,
             settings: None,
@@ -1654,9 +1513,20 @@ provider_retry: None,
         );
         for hash in wanted {
             if self.blobs.want(&hash) {
+                self.wanted_blobs.insert(hash);
                 let _ = self.requests.unbounded_send(BridgeRequest::FetchBlob(hash));
             }
         }
+    }
+
+    /// 跟底滑窗薄调用:裁剪策略全部在 `window_budget` 子模块内。
+    pub fn enforce_window_budget(&mut self, allow_head_trim: bool) {
+        crate::window_budget::enforce(self, allow_head_trim);
+    }
+
+    /// 非活跃压缩薄调用:释放终端网格并把时间线裁到最近 100 块。
+    pub fn compact_inactive(&mut self) {
+        crate::window_budget::compact_inactive(self);
     }
 
     /// 当前会话的上下文占用与请求缓存命中统计(直读 V3 块/回合 usage 与模型目录窗口,零转换层)。

@@ -70,6 +70,9 @@ tokio = { version = "1", default-features = false, features = ["time"] }
 alacritty_terminal = "0.26"
 # V3 `ShellRequest::Write` 的载荷类型(裸 PTY 字节);与后端同版本线。
 bytes = "1"
+# 内存硬化:与后端同款跨平台分配器(替换 glibc ptmalloc2 的 arena 碎片滞留),
+# 仅在二进制入口 `crates/qaqh-gpui/src/main.rs` 注册 `#[global_allocator]`。
+mimalloc = { version = "0.1.52", default-features = false }
 
 # 内存受限环境:dev profile 压低编译峰值——
 # 16 个 codegen 单元压低单 crate 编译峰值,limited 调试信息压低产物与链接期峰值。
