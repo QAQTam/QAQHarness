@@ -288,8 +288,11 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         let mut manager = tool_manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        manager.set_global_allowed(global_allowed_tools);
-        manager.apply_init(allowed_tools);
+        crate::tool_surface::apply_mode_allowlists(
+            &mut manager,
+            allowed_tools,
+            global_allowed_tools,
+        );
     }
     let defs = {
         let manager = tool_manager

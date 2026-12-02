@@ -958,7 +958,83 @@ mod tests {
             .clone();
         assert_eq!(requests.len(), 2, "429 后必须真实重发一次: {requests:?}");
     }
+
+    #[tokio::test]
+    async fn tool_rounds_emit_context_usage_observed_and_reasoning_usage_before_http_429() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let round1_sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"先定标题"},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_t1","type":"function","function":{"name":"set_title","arguments":"{\"title\":\"t1\"}"}}]},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_cache_hit_tokens":60,"prompt_cache_miss_tokens":40}}),
+        );
+        let round2_sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_t2","type":"function","function":{"name":"set_title","arguments":"{\"title\":\"t2\"}"}}]},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":180,"completion_tokens":12,"total_tokens":192,"prompt_cache_hit_tokens":120,"prompt_cache_miss_tokens":60}}),
+        );
+        let rate_limited = r#"{"error":{"message":"rate limit","code":429}}"#.to_string();
+        let (loop_, _owners, mut rx, _captured) = test_loop_with_script(
+            dir.path(),
+            vec![
+                (200, round1_sse),
+                (200, round2_sse),
+                (429, rate_limited.clone()),
+                (429, rate_limited),
+            ],
+        )
+        .await;
+
+        loop_
+            .send_input(input("连续工具调用后遇到 429"))
+            .expect("send input");
+
+        let mut observed_inputs = Vec::new();
+        let mut observed_cached = Vec::new();
+        let mut reasoning_block_input = None;
+        let turn_usage_input;
+        loop {
+            match recv_event(&mut rx).await {
+                SessionEvent::ContextUsageObserved { usage, .. } => {
+                    observed_inputs.push(usage.input_tokens);
+                    observed_cached.push(usage.cached_input_tokens);
+                }
+                SessionEvent::TimelineAppended { block, .. }
+                    if block.kind == BlockKind::Reasoning =>
+                {
+                    reasoning_block_input = block.usage.map(|u| u.input_tokens);
+                }
+                SessionEvent::TurnFinished {
+                    terminal: qaqh_protocol::TurnTerminal::Failed { code, .. },
+                    usage,
+                    ..
+                } => {
+                    assert_eq!(code, "provider_failed");
+                    turn_usage_input = Some(usage.input_tokens);
+                    break;
+                }
+                _ => {}
             }
+        }
+
+        assert_eq!(
+            observed_inputs,
+            vec![100, 180],
+            "每次工具调用返回后必须立即推送单次上下文用量"
+        );
+        assert_eq!(observed_cached, vec![Some(60), Some(120)]);
+        assert_eq!(
+            reasoning_block_input,
+            Some(100),
+            "无正文 Answer 时 Reasoning 块必须保留单轮 usage 供快照复原"
+        );
+        assert_eq!(
+            turn_usage_input,
+            Some(280),
+            "TurnFinished.usage 保持回合累加口径（不得与单轮上下文混淆）"
+        );
+    }
+}
 
 #[cfg(test)]
 mod handoff_tests {

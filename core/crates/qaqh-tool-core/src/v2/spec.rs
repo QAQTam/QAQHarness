@@ -74,8 +74,6 @@ pub struct ToolSpec {
 
     pub description: String,
 
-    pub routing_hint: Option<String>,
-
     pub category: ToolCategory,
 
     pub risk: ToolRisk,
@@ -93,6 +91,10 @@ pub trait AsyncTool: Send + Sync + 'static {
 
     fn spec(&self) -> ToolSpec;
 
+    fn search_tags(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn resources(&self, args: &Self::Args) -> ResourceScope;
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture;
@@ -102,6 +104,7 @@ pub struct ErasedAsyncTool {
     spec: ToolSpec,
 
     input_schema: serde_json::Value,
+    search_tags: &'static [&'static str],
     run: ErasedRun,
     resources: ErasedResources,
 }
@@ -117,6 +120,7 @@ impl ErasedAsyncTool {
 
     pub fn erase<T: AsyncTool<Args: schemars::JsonSchema>>(tool: T) -> Self {
         let spec = tool.spec();
+        let search_tags = tool.search_tags();
         let input_schema = crate::tool_api::schema::schema_of::<T::Args>();
         let tool = Arc::new(tool);
         let run: ErasedRun = {
@@ -137,6 +141,7 @@ impl ErasedAsyncTool {
         Self {
             spec,
             input_schema,
+            search_tags,
             run,
             resources,
         }
@@ -144,6 +149,10 @@ impl ErasedAsyncTool {
 
     pub fn spec(&self) -> &ToolSpec {
         &self.spec
+    }
+
+    pub fn search_tags(&self) -> &'static [&'static str] {
+        self.search_tags
     }
 
     pub fn input_schema(&self) -> &serde_json::Value {
@@ -194,7 +203,6 @@ pub(crate) mod tests {
                 name: ToolName::new(&self.name).expect("stub name must be valid"),
                 domain: ToolDomain::ControlPlane,
                 description: format!("stub tool {}", self.name),
-                routing_hint: Some(format!("{}: stub hint", self.name)),
                 category: crate::permission::ToolCategory::Read,
                 risk: ToolRisk::ReadOnly,
                 capabilities: ToolCapabilities::default(),
@@ -234,7 +242,6 @@ pub(crate) mod tests {
                     name: ToolName::new("strict").expect("valid"),
                     domain: ToolDomain::ControlPlane,
                     description: "strict decoder stub".to_string(),
-                    routing_hint: None,
                     category: crate::permission::ToolCategory::Read,
                     risk: ToolRisk::ReadOnly,
                     capabilities: ToolCapabilities::default(),

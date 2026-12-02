@@ -18,11 +18,10 @@ const MAX_RESULTS_CAP: usize = 2_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GrepArgs {
-    /// ripgrep regex.
+    /// Regex pattern.
     #[serde(default)]
     pub pattern: String,
-    /// Dirs to search (`path` / `file` / `dir` are accepted as aliases; a bare
-    /// string means a single dir).
+    /// Target path(s).
     #[serde(
         default,
         alias = "path",
@@ -31,22 +30,22 @@ pub struct GrepArgs {
         deserialize_with = "crate::file::tool_api::lenient::opt_one_or_many_strings"
     )]
     pub paths: Option<Vec<String>>,
-    /// ripgrep --glob filters (a bare string means a single filter).
+    /// Glob filter(s).
     #[serde(
         default,
         deserialize_with = "crate::file::tool_api::lenient::opt_one_or_many_strings"
     )]
     pub glob: Option<Vec<String>>,
-    /// Default false.
+    /// Case-sensitive (default false).
     #[serde(default)]
     pub case_sensitive: Option<bool>,
-    /// Context lines before each match.
+    /// Context lines before.
     #[serde(default)]
     pub context_before: Option<u64>,
-    /// Context lines after each match.
+    /// Context lines after.
     #[serde(default)]
     pub context_after: Option<u64>,
-    /// Default 200.
+    /// Max hits (default 200).
     #[serde(default)]
     pub max_results: Option<u64>,
 }

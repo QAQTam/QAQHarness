@@ -20,8 +20,7 @@ use gpui_kit::Window;
 use gpui_kit::{ListAlignment, ListState, px};
 use qaqh_protocol::{
     ActivityState, BlockId, ContentRef, ExecSessionId, GoalStatus, InputId, InteractionId,
-    ModelSelection, SessionId, SettingOverride, ToolCallId, ToolMode, TurnId, UsageInfo,
-    WorkspaceId,
+    ModelSelection, SessionId, SettingOverride, ToolCallId, ToolMode, TurnId, WorkspaceId,
 };
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -311,6 +310,7 @@ pub struct SessionStore {
     pub timeline_follow_setting: Option<bool>,
     pub settings: Option<SessionSummary>,
     pub settings_pending: bool,
+    pub telemetry_state: crate::telemetry::TelemetryState,
     /// 会话当前工具模式(composer 模式切换的权威值)。
     pub tool_mode: ToolMode,
     /// 当前会话工具目录单一真相源(`ToolCatalogRequest::Get`)。
@@ -389,16 +389,8 @@ impl SessionStore {
             crate::composer_dock::ComposerDock::new(weak_store.clone(), &composer, dock_cx)
         });
         let timeline_list = ListState::new(1, ListAlignment::Top, px(200.));
-        // 滚动帧只把「是否远离底部」这一布尔推给覆盖层;布尔不翻转则零重绘。
-        let scroll_list = timeline_list.clone();
-        let overlay_weak = overlay.downgrade();
-        timeline_list.set_scroll_handler(move |_, _, cx| {
-            let away = crate::timeline_overlay::away_from_list(&scroll_list);
-            let overlay_weak = overlay_weak.clone();
-            cx.defer(move |cx| {
-                let _ = overlay_weak.update(cx, |overlay, cx| overlay.observe_scroll(away, cx));
-            });
-        });
+        // 滚动帧只把「是否远离底部」这一布尔延迟推给覆盖层;布尔不翻转则零重绘。
+        crate::timeline_overlay::bind_scroll_handler(&timeline_list, &overlay);
         Self {
             snapshot_pending: true,
             buffered_frames: Vec::new(),
@@ -477,6 +469,7 @@ provider_retry: None,
             timeline_follow_setting: None,
             settings: None,
             settings_pending: false,
+            telemetry_state: crate::telemetry::TelemetryState::default(),
             tool_mode: ToolMode::Standard,
             tool_catalog: None,
             compaction_expanded: false,
@@ -1529,169 +1522,14 @@ provider_retry: None,
         crate::window_budget::compact_inactive(self);
     }
 
-    /// 当前会话的上下文占用与请求缓存命中统计(直读 V3 块/回合 usage 与模型目录窗口,零转换层)。
+    /// 当前会话的上下文占用与请求缓存命中统计(权威单轮口径，委托给 `telemetry` 子模块)。
     pub fn telemetry(&self) -> Option<SessionTelemetry> {
-        let last_block = self.entries.iter().rev().find_map(|entry| match entry {
-            BlockView {
-                turn_id: Some(turn_id),
-                kind: BlockKind::Answer | BlockKind::Reasoning,
-                model: Some(model),
-                usage: Some(usage),
-                ..
-            } => Some((turn_id, model.as_str(), usage)),
-            _ => None,
-        });
-        let last_turn = self
-            .turns
-            .iter()
-            .rev()
-            .find_map(|turn| turn.usage.as_ref().map(|usage| (&turn.turn_id, usage)));
-
-        let turn_pos = |id: &TurnId| self.turns.iter().position(|turn| &turn.turn_id == id);
-        let (latest_usage, latest_model): (&UsageInfo, Option<&str>) =
-            match (last_block, last_turn) {
-                (Some((b_turn, b_model, b_usage)), Some((t_turn, t_usage))) => {
-                    match (turn_pos(b_turn), turn_pos(t_turn)) {
-                        (Some(bi), Some(ti)) if ti > bi => (t_usage, None),
-                        _ => (b_usage, Some(b_model)),
-                    }
-                }
-                (Some((_, b_model, b_usage)), None) => (b_usage, Some(b_model)),
-                (None, Some((_, t_usage))) => (t_usage, None),
-                (None, None) => return None,
-            };
-
-        let context_window = self.catalog.as_deref().and_then(|catalog| {
-            let from_settings = self
-                .settings
-                .as_ref()
-                .and_then(|s| s.model_selection.as_ref())
-                .and_then(|sel| {
-                    catalog
-                        .providers
-                        .get(&sel.provider_id)
-                        .and_then(|provider| provider.models.get(&sel.model_id))
-                        .map(|model| model.context_window)
-                })
-                .filter(|&window| window > 0);
-            from_settings.or_else(|| {
-                let model_id = latest_model.filter(|id| !id.is_empty())?;
-                catalog
-                    .providers
-                    .values()
-                    .find_map(|provider| provider.models.get(model_id))
-                    .map(|model| model.context_window)
-                    .filter(|&window| window > 0)
-            })
-        });
-
-        let used_tokens = usage_total_input(latest_usage);
-        let used_pct = context_window
-            .filter(|&window| window > 0)
-            .map(|window| {
-                ((used_tokens as f64 / window as f64) * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8
-            });
-        let latest_cache = usage_cache_stats(latest_usage);
-
-        // 同一回合末轮的 usage 会同时落到末个助手块与回合摘要上,按 turn_id 去重。
-        let mut turns_with_block_usage: HashSet<&TurnId> = HashSet::new();
-        let mut usage_requests: usize = 0;
-        let mut cum_hit: u64 = 0;
-        let mut cum_total: u64 = 0;
-        for entry in &self.entries {
-            if let BlockView {
-                turn_id: Some(turn_id),
-                kind: BlockKind::Answer | BlockKind::Reasoning,
-                usage: Some(usage),
-                ..
-            } = entry
-            {
-                turns_with_block_usage.insert(turn_id);
-                usage_requests += 1;
-                if let Some(stats) = usage_cache_stats(usage) {
-                    cum_hit = cum_hit.saturating_add(stats.hit_tokens);
-                    cum_total = cum_total.saturating_add(stats.total_tokens);
-                }
-            }
-        }
-        for turn in &self.turns {
-            if !turns_with_block_usage.contains(&turn.turn_id)
-                && let Some(usage) = &turn.usage
-            {
-                usage_requests += 1;
-                if let Some(stats) = usage_cache_stats(usage) {
-                    cum_hit = cum_hit.saturating_add(stats.hit_tokens);
-                    cum_total = cum_total.saturating_add(stats.total_tokens);
-                }
-            }
-        }
-        let cumulative_cache = (cum_total > 0).then(|| CacheHitStats {
-            hit_tokens: cum_hit,
-            total_tokens: cum_total,
-            hit_pct: ((cum_hit as f64 / cum_total as f64) * 100.0)
-                .round()
-                .clamp(0.0, 100.0) as u8,
-        });
-
-        Some(SessionTelemetry {
-            used_tokens,
-            context_window,
-            used_pct,
-            input_tokens: latest_usage.input_tokens,
-            output_tokens: latest_usage.output_tokens,
-            reasoning_tokens: latest_usage.reasoning_tokens.unwrap_or_default(),
-            latest_cache,
-            cumulative_cache,
-            usage_requests,
-        })
+        self.telemetry_state
+            .snapshot(self.catalog.as_deref(), self.settings.as_ref())
     }
-
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CacheHitStats {
-    pub hit_tokens: u64,
-    pub total_tokens: u64,
-    pub hit_pct: u8,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionTelemetry {
-    pub used_tokens: u64,
-    pub context_window: Option<u32>,
-    pub used_pct: Option<u8>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub latest_cache: Option<CacheHitStats>,
-    pub cumulative_cache: Option<CacheHitStats>,
-    pub usage_requests: usize,
-}
-
-/// 单次请求输入上下文总量(V3 `UsageInfo.input_tokens` 即权威口径)。
-pub fn usage_total_input(usage: &UsageInfo) -> u64 {
-    usage.input_tokens
-}
-
-/// 缓存命中率统计(仅在服务商明确上报 `cached_input_tokens` 时返回 `Some`,
-/// 从而区分「0% 命中」与「未上报」)。
-pub fn usage_cache_stats(usage: &UsageInfo) -> Option<CacheHitStats> {
-    let hit = usage.cached_input_tokens?;
-    let denom = usage.input_tokens;
-    if denom == 0 {
-        return None;
-    }
-    let hit_pct = ((hit as f64 / denom as f64) * 100.0)
-        .round()
-        .clamp(0.0, 100.0) as u8;
-    Some(CacheHitStats {
-        hit_tokens: hit,
-        total_tokens: denom,
-        hit_pct,
-    })
-}
+pub use crate::telemetry::{CacheHitStats, SessionTelemetry, usage_cache_stats, usage_total_input};
 
 /// 会话模型选项(目录里能被解析的模型;会话绑定本身用 V3 `ModelSelection`)。
 pub fn model_options_from(catalog: &ProfilesDocument) -> Vec<ModelSelection> {
@@ -2003,50 +1841,6 @@ mod tests {
             .map(|row| row.id.as_str().to_owned())
             .collect();
         assert_eq!(ids, ["ses_a", "ses_b"]);
-    }
-
-    #[test]
-    fn telemetry_usage_input_and_cache_stats_contract() {
-        let unreported = UsageInfo {
-            input_tokens: 1_200,
-            output_tokens: 300,
-            cached_input_tokens: None,
-            reasoning_tokens: None,
-        };
-        assert_eq!(usage_total_input(&unreported), 1_200);
-        assert_eq!(usage_cache_stats(&unreported), None);
-
-        let zero_hit = UsageInfo {
-            input_tokens: 1_000,
-            output_tokens: 0,
-            cached_input_tokens: Some(0),
-            reasoning_tokens: None,
-        };
-        assert_eq!(usage_total_input(&zero_hit), 1_000);
-        assert_eq!(
-            usage_cache_stats(&zero_hit),
-            Some(CacheHitStats {
-                hit_tokens: 0,
-                total_tokens: 1_000,
-                hit_pct: 0,
-            })
-        );
-
-        let high_hit = UsageInfo {
-            input_tokens: 100_000,
-            output_tokens: 0,
-            cached_input_tokens: Some(85_000),
-            reasoning_tokens: None,
-        };
-        assert_eq!(usage_total_input(&high_hit), 100_000);
-        assert_eq!(
-            usage_cache_stats(&high_hit),
-            Some(CacheHitStats {
-                hit_tokens: 85_000,
-                total_tokens: 100_000,
-                hit_pct: 85,
-            })
-        );
     }
 }
 

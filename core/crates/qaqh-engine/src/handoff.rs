@@ -51,18 +51,7 @@ pub struct Doc {
 }
 
 fn tool_description() -> String {
-    "把工作交接给一个全新的会话并在那里继续（上下文接近上限时**必须**用，工具结果尾部的 \
-     `[#ctx 61% · 98k/160k]` 就是实时占用）。\n\
-     调用后依次发生：1) 你的交接文档被写入 `sessions/<id>/handoff/handoff-*.md` 并入库存档；\
-     2) **本会话的 loop 立即终止**，不会再有下一次模型请求；3) 客户端拿这份文档开新会话，\
-     把它作为新会话的第一条输入并继续推进。\n\
-     新会话看不到本会话的工具调用、思考过程和 system 环境块——它只能读到你写的这份文档，\
-     所以文档必须自足。必写三段：\n\
-     ①当前任务与完成判据（怎样算做完）。\n\
-     ②已完成：逐条给可验证事实（文件路径、命令、测试名、结论）。\n\
-     ③待决与坑：**必须逐条继承上游所有未闭环项**，包括用户明确定过的口径、被否决过的方案、\
-     踩过的坑——链只靠这份文档延续，你没写就等于没发生。\n\
-     禁止声称验证过没做的事；不确定就写「未验证」。已修改文件清单由系统自动附带，不必复述。"
+    "Hand off to a fresh session when context is full; terminates current session."
         .to_string()
 }
 
@@ -78,15 +67,15 @@ pub fn tool_def() -> ToolDef {
                 "properties": {
                     FIELD_DOC: {
                         "type": "string",
-                        "description": "交接文档正文（Markdown）：当前任务与判据 / 已完成 / 待决与坑，必须自足并继承上游未闭环项"
+                        "description": "Self-contained handoff Markdown"
                     },
                     FIELD_SUMMARY: {
                         "type": "string",
-                        "description": "一句话工作简述：新会话的标题与首行摘要用"
+                        "description": "One-line summary"
                     },
                     FIELD_AUTO_CONTINUE: {
                         "type": "boolean",
-                        "description": "默认 true：交接完成后自动切到新会话。仅当本次交接需要人先确认某个决策、不该带着当前前提自动续跑时才写 false——链仍会接上，只是不自动把人拽过去，由你手动打开新会话继续"
+                        "description": "Auto-open next session (default true)"
                     }
                 },
                 "required": [FIELD_DOC, FIELD_SUMMARY]

@@ -26,6 +26,22 @@ pub(crate) fn effective_allowlist(
     }
 }
 
+pub(crate) fn apply_mode_allowlists(
+    manager: &mut qaqh_tools::workspace::ToolManager,
+    allowed_tools: Vec<String>,
+    global_allowed_tools: Option<Vec<String>>,
+) {
+    manager.set_global_allowed(global_allowed_tools);
+    let is_standard = allowed_tools.is_empty();
+    let explicit = allowed_tools.clone();
+    manager.apply_init(allowed_tools);
+    if is_standard {
+        manager.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+    } else {
+        manager.promote_tools(explicit);
+    }
+}
+
 impl WorkspaceToolPort {
 
     pub fn install_native_registry(&self, registry: qaqh_tool_core::v2::NativeToolRegistry) {
@@ -77,16 +93,16 @@ impl WorkspaceToolPort {
         Some(Arc::clone(&state.surface))
     }
 
-    pub fn prompt_routing_entries(&self) -> Vec<(String, String)> {
-        self.tool_surface()
-            .map(|surface| {
-                surface
-                    .prompt_routing_entries()
-                    .into_iter()
-                    .map(|(name, hint)| (name.to_owned(), hint.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default()
+    pub fn is_tool_callable(&self, name: &str) -> bool {
+        if let Some(surface) = self.frozen.get()
+            && !surface.surface.is_allowed(name)
+        {
+            return false;
+        }
+        self.manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_callable(name)
     }
 
     pub fn surface_refusal(&self) -> Option<String> {
@@ -117,8 +133,7 @@ impl WorkspaceToolPort {
             .manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        manager.set_global_allowed(global_allowed_tools);
-        manager.apply_init(allowed_tools);
+        apply_mode_allowlists(&mut manager, allowed_tools, global_allowed_tools);
         manager.filtered_defs()
     }
 

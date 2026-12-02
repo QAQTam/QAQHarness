@@ -145,18 +145,57 @@ impl SessionLoop {
                 .get(call_id)
                 .cloned()
                 .unwrap_or_else(|| raw_input.clone());
+            let resolved = match self
+                .resolve_effective_call(call_id, name, &effective_input, hook_cwd, hook_denials, hook_asks)
+                .await
+            {
+                Ok(resolved) => resolved,
+                Err(error_message) => {
+                    crate::tool_dispatch::settle_failed(
+                        self,
+                        call_id,
+                        name,
+                        serde_json::to_string(&effective_input).ok(),
+                        "tool_call_invalid",
+                        &error_message,
+                    );
+                    let settled = crate::tool_dispatch::DispatchOutcome::Settled(
+                        false,
+                        error_message,
+                        Vec::new(),
+                    );
+                    if self
+                        .settle_batch_item(
+                            turn,
+                            call_id,
+                            name,
+                            &effective_input,
+                            settled,
+                            hook_cwd,
+                            outcome,
+                        )
+                        .await
+                        .is_none()
+                    {
+                        return;
+                    }
+                    idx += 1;
+                    continue;
+                }
+            };
+            let (exec_name, exec_input, inner_denial, inner_ask) = resolved;
 
             if let Some(ref cause_call_id) = skip_cause
                 && !*cancel_rx.borrow()
             {
-                let args = serde_json::to_vec(&effective_input).unwrap_or_default();
+                let args = serde_json::to_vec(&exec_input).unwrap_or_default();
                 let args_json = Some(String::from_utf8_lossy(&args).into_owned());
                 let skip_req = ToolRequest {
                     execution_id: String::new(),
                     call_id: call_id.clone(),
                     turn_id: turn.as_str().to_string(),
-                    tool_name: name.clone(),
-                    read_only: !self.port.is_writeish(name, &effective_input),
+                    tool_name: exec_name.clone(),
+                    read_only: !self.port.is_writeish(&exec_name, &exec_input),
                     args,
                 };
                 self.port.record_skipped_call(&skip_req, cause_call_id);
@@ -166,7 +205,7 @@ impl SessionLoop {
                 crate::tool_dispatch::settle_failed(
                     self,
                     call_id,
-                    name,
+                    &exec_name,
                     args_json,
                     "batch_short_circuit",
                     &skip_text,
@@ -179,7 +218,7 @@ impl SessionLoop {
                 {
                     let message = error.to_string();
                     log::error!(
-                        "[loop] {} tool {name} result persistence failed: {message}",
+                        "[loop] {} tool {exec_name} result persistence failed: {message}",
                         self.session_id()
                     );
                     outcome.persist_failure =
@@ -194,64 +233,54 @@ impl SessionLoop {
                 continue;
             }
 
-            let mut wave_len = 0usize;
+            let mut wave_calls: Vec<(String, String, String, serde_json::Value)> = Vec::new();
             for (c_id, c_name, c_raw) in &tool_uses[idx..] {
-                let c_input = hook_rewrites
+                let c_outer = hook_rewrites
                     .get(c_id)
                     .cloned()
                     .unwrap_or_else(|| c_raw.clone());
+                let Some((c_exec_name, c_exec_input)) =
+                    self.try_unwrap_parallel_candidate(c_id, c_name, &c_outer, hook_denials, hook_asks)
+                else {
+                    break;
+                };
                 if !self.can_join_parallel_wave(
                     turn,
                     c_id,
-                    c_name,
-                    &c_input,
+                    &c_exec_name,
+                    &c_exec_input,
                     hook_denials,
                     hook_asks,
                 ) {
                     break;
                 }
-                wave_len += 1;
+                wave_calls.push((c_id.clone(), c_name.clone(), c_exec_name, c_exec_input));
             }
 
-            if wave_len >= 2 {
-                let wave_end = idx + wave_len;
-
-                let wave_calls: Vec<(String, String, serde_json::Value)> = tool_uses
-                    [idx..wave_end]
-                    .iter()
-                    .map(|(c_id, c_name, c_raw)| {
-                        (
-                            c_id.clone(),
-                            c_name.clone(),
-                            hook_rewrites
-                                .get(c_id)
-                                .cloned()
-                                .unwrap_or_else(|| c_raw.clone()),
-                        )
-                    })
-                    .collect();
-                let mut wave_futures = Vec::with_capacity(wave_len);
-                for (c_id, c_name, c_input) in &wave_calls {
+            if wave_calls.len() >= 2 {
+                let wave_end = idx + wave_calls.len();
+                let mut wave_futures = Vec::with_capacity(wave_calls.len());
+                for (c_id, _, c_exec_name, c_exec_input) in &wave_calls {
                     wave_futures.push(self.dispatch_tool(
                         turn,
                         c_id,
-                        c_name,
-                        c_input,
+                        c_exec_name,
+                        c_exec_input,
                         cancel_rx,
                         None,
                         None,
                     ));
                 }
                 let wave_results = futures::future::join_all(wave_futures).await;
-                for ((c_id, c_name, c_input), result) in
+                for ((c_id, _, c_exec_name, c_exec_input), result) in
                     wave_calls.iter().zip(wave_results.into_iter())
                 {
                     if self
                         .settle_batch_item(
                             turn,
                             c_id,
-                            c_name,
-                            c_input,
+                            c_exec_name,
+                            c_exec_input,
                             result,
                             hook_cwd,
                             outcome,
@@ -270,11 +299,11 @@ impl SessionLoop {
                 .dispatch_tool(
                     turn,
                     call_id,
-                    name,
-                    &effective_input,
+                    &exec_name,
+                    &exec_input,
                     cancel_rx,
-                    hook_denials.get(call_id).map(String::as_str),
-                    hook_asks.get(call_id).map(String::as_str),
+                    inner_denial.as_deref(),
+                    inner_ask.as_deref(),
                 )
                 .await;
             if let crate::tool_dispatch::DispatchOutcome::Suspended(suspended) = result {
@@ -311,8 +340,8 @@ impl SessionLoop {
                 .settle_batch_item(
                     turn,
                     call_id,
-                    name,
-                    &effective_input,
+                    &exec_name,
+                    &exec_input,
                     result,
                     hook_cwd,
                     outcome,
@@ -323,8 +352,8 @@ impl SessionLoop {
             };
             if !ok
                 && !*cancel_rx.borrow()
-                && !capabilities_of(name).control_plane
-                && self.port.is_writeish(name, &effective_input)
+                && !capabilities_of(&exec_name).control_plane
+                && self.port.is_writeish(&exec_name, &exec_input)
             {
                 skip_cause = Some(call_id.clone());
             }
@@ -406,6 +435,92 @@ impl SessionLoop {
         )
         .await;
         partial
+    }
+
+    fn unwrap_proxy_target(
+        &self,
+        name: &str,
+        outer_input: &serde_json::Value,
+    ) -> Result<(String, serde_json::Value, bool), String> {
+        if name != qaqh_tools::workspace::manager::TOOL_CALL_NAME {
+            return Ok((name.to_owned(), outer_input.clone(), false));
+        }
+        let parsed: qaqh_tools::workspace::manager::ToolCallArgs =
+            serde_json::from_value(outer_input.clone())
+                .map_err(|error| format!("invalid tool_call arguments: {error}"))?;
+        let target = parsed.name.trim().to_owned();
+        if target.is_empty() {
+            return Err("tool_call requires non-empty `name`".to_string());
+        }
+        if matches!(
+            target.as_str(),
+            qaqh_tools::workspace::manager::TOOL_CALL_NAME
+                | qaqh_tools::workspace::manager::TOOL_SEARCH_NAME
+        ) {
+            return Err(format!("tool_call cannot invoke meta-tool `{target}`"));
+        }
+        if !self.port.is_tool_callable(&target) {
+            return Err(format!("tool `{target}` is unknown or not allowed in this session"));
+        }
+        let args = match parsed.arguments {
+            serde_json::Value::Null => serde_json::json!({}),
+            serde_json::Value::Object(_) => parsed.arguments,
+            other => {
+                return Err(format!(
+                    "tool_call `arguments` must be a JSON object, got {other}"
+                ));
+            }
+        };
+        Ok((target, args, true))
+    }
+
+    fn try_unwrap_parallel_candidate(
+        &self,
+        call_id: &str,
+        name: &str,
+        outer_input: &serde_json::Value,
+        hook_denials: &HashMap<String, String>,
+        hook_asks: &HashMap<String, String>,
+    ) -> Option<(String, serde_json::Value)> {
+        if hook_denials.contains_key(call_id) || hook_asks.contains_key(call_id) {
+            return None;
+        }
+        let (target, args, proxied) = self.unwrap_proxy_target(name, outer_input).ok()?;
+        if proxied && self.hooks_ref().is_some() && !capabilities_of(&target).bypass_permission_and_hooks {
+            return None;
+        }
+        Some((target, args))
+    }
+
+    async fn resolve_effective_call(
+        &self,
+        call_id: &str,
+        name: &str,
+        outer_input: &serde_json::Value,
+        hook_cwd: &str,
+        hook_denials: &HashMap<String, String>,
+        hook_asks: &HashMap<String, String>,
+    ) -> Result<(String, serde_json::Value, Option<String>, Option<String>), String> {
+        let mut denial = hook_denials.get(call_id).cloned();
+        let mut ask = hook_asks.get(call_id).cloned();
+        let (target, mut args, proxied) = self.unwrap_proxy_target(name, outer_input)?;
+        if proxied
+            && denial.is_none()
+            && let Some(hooks) = self.hooks_ref()
+            && !capabilities_of(&target).bypass_permission_and_hooks
+            && let Some(gate) = hooks.pre_tool_use_gate(&target, args.clone(), hook_cwd).await
+        {
+            if let Some(d) = gate.denial {
+                denial = Some(format!("{}: {}", d.source, d.reason));
+            }
+            if ask.is_none() {
+                ask = gate.ask_reason;
+            }
+            if let Some(updated) = gate.updated_input {
+                args = updated;
+            }
+        }
+        Ok((target, args, denial, ask))
     }
 
     fn can_join_parallel_wave(
@@ -650,7 +765,6 @@ mod tests {
                     name: ToolName::new(self.name).unwrap(),
                     domain: ToolDomain::ControlPlane,
                     description: format!("probe {}", self.name),
-                    routing_hint: None,
                     category: self.category,
                     risk: qaqh_tool_core::ToolRisk::ReadOnly,
                     capabilities: ToolCapabilities {
@@ -920,5 +1034,141 @@ mod tests {
                 cause_call_id: c1,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn tool_call_proxies_deferred_tool_and_rejects_meta_recursion() {
+        struct ObjProbe(Arc<AtomicUsize>);
+        impl AsyncTool for ObjProbe {
+            type Args = serde_json::Value;
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new("deferred_probe").unwrap(),
+                    domain: ToolDomain::ControlPlane,
+                    description: "deferred probe".into(),
+                    category: ToolCategory::Read,
+                    risk: qaqh_tool_core::ToolRisk::ReadOnly,
+                    capabilities: ToolCapabilities {
+                        concurrency: Concurrency::Parallel,
+                        streaming: false,
+                        cancel_grace: Duration::from_secs(1),
+                        idempotent: true,
+                        workspace_bound: false,
+                        interactive: false,
+                        image_output: false,
+                    },
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(10),
+                }
+            }
+            fn resources(&self, _args: &Self::Args) -> ResourceScope {
+                ResourceScope::None
+            }
+            fn run(
+                &self,
+                _ctx: Arc<qaqh_tools::workspace::tool_api::ToolCallContext>,
+                args: Self::Args,
+            ) -> BoxToolFuture {
+                let hits = Arc::clone(&self.0);
+                Box::pin(async move {
+                    assert!(args.is_object(), "expected object arguments, got {args}");
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Ok(ToolArtifact::ControlAck {
+                        tool: "deferred_probe".to_owned(),
+                        message: "ok".to_owned(),
+                    })
+                })
+            }
+        }
+
+        let ran = Arc::new(AtomicUsize::new(0));
+        let deferred = ErasedAsyncTool::erase(ObjProbe(Arc::clone(&ran)));
+        let tools = vec![
+            deferred,
+            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolCallToolV2),
+        ];
+        let (loop_, _dir, _owners, turn) = setup_batch_loop("SES-PROXY-CALL", tools).await;
+        loop_
+            .port
+            .manager
+            .lock()
+            .unwrap()
+            .defer_tools(["deferred_probe"]);
+        assert!(
+            !loop_
+                .port
+                .manager
+                .lock()
+                .unwrap()
+                .filtered_defs()
+                .iter()
+                .any(|d| d.function.name == "deferred_probe"),
+            "deferred_probe must stay out of direct defs"
+        );
+
+        let c1 = format!("c-proxy-ok-{}", ulid::Ulid::generate());
+        let c2 = format!("c-proxy-rec-{}", ulid::Ulid::generate());
+        let c3 = format!("c-proxy-bad-{}", ulid::Ulid::generate());
+        let uses = vec![
+            (
+                c1.clone(),
+                "tool_call".to_string(),
+                serde_json::json!({ "name": "deferred_probe", "arguments": {} }),
+            ),
+            (
+                c2.clone(),
+                "tool_call".to_string(),
+                serde_json::json!({ "name": "tool_call", "arguments": {} }),
+            ),
+            (
+                c3.clone(),
+                "tool_call".to_string(),
+                serde_json::json!({ "name": "nonexistent_tool", "arguments": {} }),
+            ),
+        ];
+        for (call_id, name, input) in &uses {
+            session_persist::declare_tool_call(&loop_.owner, &turn, call_id, name, input)
+                .await
+                .unwrap();
+        }
+        let (_tx, cancel_rx) = watch::channel(false);
+        let (messages, _) = loop_
+            .execute_tool_batch(
+                &turn,
+                None,
+                &uses,
+                &cancel_rx,
+                ".",
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .await
+            .expect("batch settles");
+        assert_eq!(messages.len(), 3);
+        match messages[0].parts.first() {
+            Some(ContentPart::ToolResult {
+                tool_use_id,
+                result,
+                ..
+            }) => {
+                assert_eq!(tool_use_id, &c1);
+                assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Ok);
+            }
+            other => panic!("expected Ok ToolResult, got {other:?}"),
+        }
+        for (idx, cid) in [(1usize, &c2), (2usize, &c3)] {
+            match messages[idx].parts.first() {
+                Some(ContentPart::ToolResult {
+                    tool_use_id,
+                    result,
+                    ..
+                }) => {
+                    assert_eq!(tool_use_id, cid);
+                    assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Error);
+                }
+                other => panic!("expected Error ToolResult, got {other:?}"),
+            }
+        }
     }
 }

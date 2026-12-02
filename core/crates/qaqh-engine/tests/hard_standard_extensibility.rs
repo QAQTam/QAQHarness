@@ -56,7 +56,6 @@ impl AsyncTool for ProbeTool {
             name: ToolName::new(self.name).expect("static tool name"),
             domain: ToolDomain::File,
             description: format!("{} 由集成测试在引擎外部定义的自定义工具", self.name),
-            routing_hint: Some(format!("{}: 外部扩展点验证", self.name)),
             category: self.category,
             risk: self.risk.clone(),
             capabilities: ToolCapabilities::default(),

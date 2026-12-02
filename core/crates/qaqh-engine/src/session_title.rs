@@ -9,14 +9,7 @@ pub const FIELD_TITLE: &str = "title";
 pub const MAX_TITLE_CHARS: usize = 60;
 
 fn tool_description() -> String {
-    "Name this session for the client's session list. At the start of the session, \
-     generate a fitting title from the user's request; you may regenerate it when the \
-     task requirements change. A single-line noun phrase of at most 20 characters, no \
-     newlines, quotes, or trailing punctuation, describing intent rather than outcome \
-     (e.g. \"Daemon startup crash investigation\", not \"Fixed\"). The title is persisted \
-     immediately and the turn continues; sessions already named by the user never expose \
-     this tool."
-        .to_string()
+    "Set this session's short title from the user's intent.".to_string()
 }
 
 #[must_use]
@@ -31,7 +24,7 @@ pub fn tool_def() -> ToolDef {
                 "properties": {
                     FIELD_TITLE: {
                         "type": "string",
-                        "description": "Session title: single-line noun phrase, at most 20 characters, no newlines, quotes, or trailing punctuation"
+                        "description": "Single-line intent title (<=20 chars)"
                     }
                 },
                 "required": [FIELD_TITLE]

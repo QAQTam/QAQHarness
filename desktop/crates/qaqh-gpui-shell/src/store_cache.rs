@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 use qaqh_gpui_session::nav_projection::SessionProjection;
-use qaqh_gpui_session::store::SessionStore;
+use qaqh_gpui_session::store::{PendingFirstMessage, SessionStore, StreamState};
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::SessionId;
 
@@ -14,6 +14,39 @@ use crate::daemon::{DaemonStore, PrimarySection};
 const MAX_CACHED_SESSIONS: usize = 3;
 /// 离开前台超过该时长即压缩:释放终端网格并把时间线裁到最近 100 块。
 const INACTIVE_COMPACT_AFTER: Duration = Duration::from_secs(60);
+
+/// 新建会话/手动分叉的首条消息只在「权威快照已落定且事件流已开启」时才消费并投递；
+/// 若任一条件尚未就绪则原地保留，待另一条消息到达时再触发，避免时序反转静默丢单。
+pub(crate) fn flush_pending_first_message(
+    store: &mut SessionStore,
+    window: &mut Window,
+    cx: &mut Context<SessionStore>,
+) {
+    if store.snapshot_pending || !matches!(store.stream, StreamState::Open) {
+        return;
+    }
+    let Some(first) = store.pending_first_message.take() else {
+        return;
+    };
+    match first {
+        PendingFirstMessage::UserPrompt(text) => {
+            store.composer.update(cx, |composer, cx| {
+                composer.set_value(text.as_str(), window, cx)
+            });
+            if let Some(reason) = store.composer_send(cx) {
+                store.operation_error = Some(reason.into());
+            }
+        }
+        PendingFirstMessage::HandoffDoc {
+            from_session_id,
+            doc,
+        } => {
+            if let Some(reason) = store.send_handoff_doc(&from_session_id, doc, cx) {
+                store.operation_error = Some(reason.into());
+            }
+        }
+    }
+}
 
 impl DaemonStore {
     /// 快照到达后同步当前会话的低频投影(避免切入新会话后侧栏状态停留在空初态)。
@@ -82,6 +115,7 @@ impl DaemonStore {
                 let since_seq = store.read(cx).seq;
                 store.update(cx, |store, _| {
                     store.snapshot_pending = true;
+                    store.stream = StreamState::Connecting;
                     store.buffered_frames.clear();
                 });
                 self.store_focus_at.insert(seed.clone(), Instant::now());
@@ -228,5 +262,234 @@ impl DaemonStore {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, WindowOptions};
+    use qaqh_gpui_session::persist::Workbench;
+    use qaqh_gpui_session::store::{PendingFirstMessage, StreamState};
+    use qaqh_gpui_wire::bridge::{BridgeMsg, BridgeRequest, StreamProgress};
+    use qaqh_protocol::{
+        ActivityState, CommandRequest, SessionId, SessionResponse, SessionSnapshot,
+        SessionSummary, ToolMode,
+    };
+
+    use crate::daemon::DaemonStore;
+
+    fn empty_summary(session_id: &SessionId, handoff_from: Option<SessionId>) -> SessionSummary {
+        SessionSummary {
+            session_id: session_id.clone(),
+            title: None,
+            workspace_id: None,
+            cwd: None,
+            archived: false,
+            model_selection: None,
+            tool_mode: ToolMode::Standard,
+            custom_tools: Vec::new(),
+            settings_revision: 0,
+            handoff_from,
+            activity: ActivityState::Idle,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }
+    }
+
+    fn empty_snapshot(session_id: &SessionId, handoff_from: Option<SessionId>) -> SessionSnapshot {
+        SessionSnapshot {
+            session_id: session_id.clone(),
+            title: None,
+            workspace_id: None,
+            cwd: None,
+            archived: false,
+            settings_revision: 0,
+            model_selection: None,
+            activity: ActivityState::Idle,
+            timeline_epoch: 0,
+            seq: 0,
+            turns: Vec::new(),
+            tail_blocks: Vec::new(),
+            tool_calls: Vec::new(),
+            pending_interactions: Vec::new(),
+            exec_sessions: Vec::new(),
+            subagents: Vec::new(),
+            goal: None,
+            pinned_compaction: None,
+            tool_mode: ToolMode::Standard,
+            custom_tools: Vec::new(),
+            handoff_from,
+            created_at_ms: 1,
+        }
+    }
+
+    /// 宪法 #12 反证:复现 `8628d642` 时序反转——`BridgeMsg::Snapshot` 先于 `BridgeMsg::Stream(Open)` 到达时，
+    /// 新建会话首条消息（`UserPrompt`）与手动交接分叉（`HandoffDoc`）均不得在 `Connecting` 期被提前消费丢弃，
+    /// 必须在快照与事件流双就绪后立即一次性投递（无需连按两次发送）。
+    #[test]
+    fn pending_first_message_flushes_in_both_snapshot_and_stream_orders() {
+        let passed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let passed_flag = passed.clone();
+
+        gpui_kit::platform::headless().run(move |cx| {
+            qaqh_gpui_kit::settings::init(cx);
+            gpui_kit::init(cx);
+            qaqh_gpui_kit::theme::init(cx);
+
+            let (tx, mut rx) = futures::channel::mpsc::unbounded();
+            let window = cx
+                .open_window(WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| DaemonStore::new(tx, Workbench::default(), None, window, cx))
+                })
+                .expect("headless open_window");
+
+            cx.update_window(window.into(), |root_view, window, cx| {
+                let daemon = root_view
+                    .downcast::<DaemonStore>()
+                    .expect("root is DaemonStore");
+
+                // 场景 A: 欢迎页首条消息，且 Snapshot 先于 Stream(Open) 到达（8628d642 故障序）
+                daemon.update(cx, |daemon, cx| {
+                    daemon
+                        .startup_input
+                        .update(cx, |field, cx| field.set_value("nihao", window, cx));
+                    daemon.submit_startup(cx);
+
+                    let sid1 = SessionId::new("ses_first_msg_1").expect("sid1");
+                    daemon.handle(
+                        BridgeMsg::Session(Ok(SessionResponse::Created(empty_summary(&sid1, None)))),
+                        window,
+                        cx,
+                    );
+                    let store = daemon.current.clone().expect("store created");
+                    assert!(matches!(
+                        store.read(cx).pending_first_message,
+                        Some(PendingFirstMessage::UserPrompt(ref text)) if text == "nihao"
+                    ));
+
+                    // 1) Snapshot 先到，此时 stream 仍是 Connecting：严禁提前消费或拒发丢弃！
+                    daemon.handle(
+                        BridgeMsg::Snapshot(Box::new(empty_snapshot(&sid1, None))),
+                        window,
+                        cx,
+                    );
+                    assert!(
+                        matches!(
+                            store.read(cx).pending_first_message,
+                            Some(PendingFirstMessage::UserPrompt(_))
+                        ),
+                        "Snapshot 先到达且流未 Open 时必须保留 pending_first_message"
+                    );
+                    assert!(store.read(cx).outbox.is_none());
+
+                    // 2) Stream(Open) 后到：必须立即自动投递 "nihao"，无需再按第二次发送！
+                    daemon.handle(
+                        BridgeMsg::Stream(
+                            sid1,
+                            StreamProgress {
+                                ended: false,
+                                ..StreamProgress::default()
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                    let store_read = store.read(cx);
+                    assert!(store_read.pending_first_message.is_none());
+                    assert!(matches!(store_read.stream, StreamState::Open));
+                    assert!(store_read.outbox.is_some(), "Stream Open 后必须立即入队发送");
+                    assert_eq!(
+                        store_read.pending_send.as_ref().map(|p| p.text.as_str()),
+                        Some("nihao")
+                    );
+                });
+
+                let mut sent_user_prompt = false;
+                while let Ok(req) = rx.try_recv() {
+                    if let BridgeRequest::Command {
+                        request: CommandRequest::SendPrompt { text, .. },
+                        ..
+                    } = req
+                        && text == "nihao"
+                    {
+                        sent_user_prompt = true;
+                    }
+                }
+                assert!(sent_user_prompt, "必须实际向桥发出 SendInput(\"nihao\")");
+
+                // 场景 B: 手动交接分叉 (HandoffDoc)，且 Stream(Open) 先于 Snapshot 到达
+                daemon.update(cx, |daemon, cx| {
+                    let parent = SessionId::new("ses_parent_1").expect("parent");
+                    let child = SessionId::new("ses_child_1").expect("child");
+                    daemon.fork_handoff(parent.clone(), Some("child".into()), "# handoff body".into());
+                    daemon.handle(
+                        BridgeMsg::Session(Ok(SessionResponse::Created(empty_summary(
+                            &child,
+                            Some(parent),
+                        )))),
+                        window,
+                        cx,
+                    );
+                    let store = daemon.current.clone().expect("child store");
+
+                    // 1) Stream(Open) 先到，此时 snapshot_pending=true：必须保留 HandoffDoc
+                    daemon.handle(
+                        BridgeMsg::Stream(
+                            child.clone(),
+                            StreamProgress {
+                                ended: false,
+                                ..StreamProgress::default()
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                    assert!(matches!(
+                        store.read(cx).pending_first_message,
+                        Some(PendingFirstMessage::HandoffDoc { .. })
+                    ));
+
+                    // 2) Snapshot 后到：必须立即发送 HandoffDoc 且不污染输入框
+                    daemon.handle(
+                        BridgeMsg::Snapshot(Box::new(empty_snapshot(&child, None))),
+                        window,
+                        cx,
+                    );
+                    let store_read = store.read(cx);
+                    assert!(store_read.pending_first_message.is_none());
+                    assert!(store_read.outbox.is_some());
+                    assert!(store_read.composer.read(cx).value().is_empty());
+                });
+
+                let mut sent_handoff = false;
+                while let Ok(req) = rx.try_recv() {
+                    if let BridgeRequest::Command {
+                        request:
+                            CommandRequest::SendPrompt {
+                                text, input_id, ..
+                            },
+                        ..
+                    } = req
+                        && text == "# handoff body"
+                        && input_id.as_str() == "handoff-doc:ses_parent_1:manual"
+                    {
+                        sent_handoff = true;
+                    }
+                }
+                assert!(sent_handoff, "必须发出权威 handoff-doc 指纹首条消息");
+                passed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .expect("update headless window");
+
+            cx.spawn(async |cx| {
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(
+            passed.load(std::sync::atomic::Ordering::SeqCst),
+            "headless 测试未完成执行"
+        );
     }
 }

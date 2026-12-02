@@ -384,13 +384,13 @@ pub(super) async fn poll_roster(
     ok
 }
 
-/// 重灌：快照（尾部窗口）+ todo + team；返回权威快照水位 `snapshot.seq` 供事件流尾追附着。
-pub(super) async fn refill(
+/// 只拉权威快照并发送 `BridgeMsg::Snapshot`，返回权威 `snapshot.seq` 供事件流立即附着。
+pub(super) async fn fetch_snapshot(
     client: &V3Client<YamuxTransport>,
     to_ui: &UnboundedSender<BridgeMsg>,
     session_id: &SessionId,
 ) -> Option<u64> {
-    let snapshot_seq = match call(
+    match call(
         client,
         ControlRequest::Session(SessionRequest::GetSessionSnapshot {
             session_id: session_id.clone(),
@@ -424,7 +424,15 @@ pub(super) async fn refill(
             );
             None
         }
-    };
+    }
+}
+
+/// 补拉与事件流水位无关的附属视图（todo / team / 工具目录）。
+pub(super) async fn fetch_session_aux(
+    client: &V3Client<YamuxTransport>,
+    to_ui: &UnboundedSender<BridgeMsg>,
+    session_id: &SessionId,
+) {
     for request in [
         SessionRequest::GetTodos {
             session_id: session_id.clone(),
@@ -458,5 +466,15 @@ pub(super) async fn refill(
         Ok(other) => trace(&format!("工具目录请求回执异常：{other:?}")),
         Err(error) => trace(&format!("工具目录请求失败：{error}")),
     }
+}
+
+/// 重灌：快照（尾部窗口）+ todo + team + 工具目录；返回权威快照水位 `snapshot.seq`。
+pub(super) async fn refill(
+    client: &V3Client<YamuxTransport>,
+    to_ui: &UnboundedSender<BridgeMsg>,
+    session_id: &SessionId,
+) -> Option<u64> {
+    let snapshot_seq = fetch_snapshot(client, to_ui, session_id).await;
+    fetch_session_aux(client, to_ui, session_id).await;
     snapshot_seq
 }

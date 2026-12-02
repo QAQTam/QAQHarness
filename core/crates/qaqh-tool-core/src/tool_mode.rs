@@ -42,6 +42,22 @@ pub const MINIMAL_TOOLS_C: &[&str] = &[
     "confirm_apply",
 ];
 
+pub const STANDARD_DIRECT_TOOLS: &[&str] = &[
+    "read",
+    "write",
+    "edit",
+    "apply_patch",
+    "grep",
+    "glob",
+    "exec_command",
+    "write_stdin",
+    "todo_write",
+    "todo_update",
+    "skill_list",
+    "tool_search",
+    "tool_call",
+];
+
 pub fn is_known(mode: &str) -> bool {
     matches!(mode, STANDARD | MINIMAL | MINIMAL_B | MINIMAL_C | CUSTOM)
 }

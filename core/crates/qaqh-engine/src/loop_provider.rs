@@ -136,6 +136,9 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
             .as_ref()
             .map_or(0, |runtime| runtime.retries_left);
         let usage_vocab = outcome.usage.as_ref().map(usage_to_vocab);
+        if let Some(usage) = usage_vocab.clone() {
+            sink.context_usage_observed(turn_id, &blocks.model, usage);
+        }
 
         match outcome.evidence {
             Evidence::NotStarted => {

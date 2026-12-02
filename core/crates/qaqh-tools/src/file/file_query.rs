@@ -11,24 +11,24 @@ use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolError
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadRequest {
-    /// Workspace-relative or absolute.
+    /// File path.
     #[serde(default, alias = "file_path")]
     pub path: String,
-    /// 1-based; omit for whole file.
+    /// 1-based start line.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::file::tool_api::lenient::opt_u64"
     )]
     pub start_line: Option<u64>,
-    /// Inclusive; omit for whole file.
+    /// Inclusive end line.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::file::tool_api::lenient::opt_u64"
     )]
     pub end_line: Option<u64>,
-    /// Prior read hash; NOT_MODIFIED if unchanged.
+    /// Prior hash (returns NOT_MODIFIED if unchanged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_hash: Option<String>,
 }
@@ -37,27 +37,27 @@ pub struct ReadRequest {
 #[serde(deny_unknown_fields)]
 
 pub struct ReadArgs {
-    /// Batch of 1-8 file requests; top-level path/start_line/end_line/if_hash are accepted as sugar for one request.
+    /// Batch of 1-8 read requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<Vec<ReadRequest>>,
-    /// Path (single-request sugar).
+    /// Single-file path.
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "file_path")]
     pub path: Option<String>,
-    /// Start line, 1-based (single-request sugar).
+    /// 1-based start line.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::file::tool_api::lenient::opt_u64"
     )]
     pub start_line: Option<u64>,
-    /// End line inclusive (single-request sugar).
+    /// Inclusive end line.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::file::tool_api::lenient::opt_u64"
     )]
     pub end_line: Option<u64>,
-    /// Hash from prior read; NOT_MODIFIED if unchanged (single-request sugar).
+    /// Prior hash for single request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_hash: Option<String>,
 }

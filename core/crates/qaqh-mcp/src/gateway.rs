@@ -299,10 +299,7 @@ impl AsyncTool for McpListTool {
             name: qaqh_tool_core::tool_api::ToolName::new(MCP_LIST_TOOL)
                 .expect("mcp_list is a valid tool name"),
             domain: qaqh_tool_core::v2::ToolDomain::Mcp,
-            description: "List tools of authorized MCP servers with compact parameter rules; refreshes each call. Use before mcp_call.".to_string(),
-            routing_hint: Some(
-                "mcp_list: Discover MCP server tools before calling them via mcp_call.".to_string(),
-            ),
+            description: "List authorized MCP server tools and parameters.".to_string(),
             category: qaqh_config::policy::ToolCategory::Read,
             risk: qaqh_tool_core::ToolRisk::ReadOnly,
             capabilities: {
@@ -313,6 +310,10 @@ impl AsyncTool for McpListTool {
             output_budget: qaqh_tool_core::tool_api::OutputBudget::default(),
             default_timeout: Duration::from_secs(30),
         }
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["mcp", "server", "external", "codegraph", "discover"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -402,10 +403,7 @@ impl AsyncTool for McpCallTool {
             name: qaqh_tool_core::tool_api::ToolName::new(MCP_CALL_TOOL)
                 .expect("mcp_call is a valid tool name"),
             domain: qaqh_tool_core::v2::ToolDomain::Mcp,
-            description: "Call one tool on an authorized MCP server; (server, tool) is validated fail-closed against the latest mcp_list catalog.".to_string(),
-            routing_hint: Some(
-                "mcp_call: Invoke an MCP tool after discovering it with mcp_list.".to_string(),
-            ),
+            description: "Call a tool on an authorized MCP server.".to_string(),
             category: qaqh_config::policy::ToolCategory::Exec,
             risk: qaqh_tool_core::ToolRisk::Administrative,
             capabilities: {
@@ -416,6 +414,10 @@ impl AsyncTool for McpCallTool {
             output_budget: qaqh_tool_core::tool_api::OutputBudget::default(),
             default_timeout: Duration::from_secs(60),
         }
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["mcp", "server", "external", "codegraph", "invoke"]
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {

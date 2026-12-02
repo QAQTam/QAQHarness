@@ -19,16 +19,16 @@ use crate::file::tool_api::{ToolCallContext, ToolExecutionError};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditArgs {
-    /// Target file
+    /// File path.
     #[serde(rename = "file_path", alias = "path", alias = "file")]
     pub path: String,
-    /// Exact text to replace (must appear exactly once)
+    /// Exact text to replace.
     #[serde(rename = "old_string", alias = "old_str")]
     pub old_str: String,
-    /// Replacement text (must be different from old_string)
+    /// Replacement text.
     #[serde(rename = "new_string", alias = "new_str")]
     pub new_str: String,
-    /// Replace every occurrence (default false)
+    /// Replace all matches (default false).
     #[serde(default)]
     pub replace_all: bool,
 }

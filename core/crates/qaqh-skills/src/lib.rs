@@ -405,21 +405,27 @@ fn parse_disk_metadata(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BundledPolicy {
-
-    MicroBlock { gate: &'static str },
-
-    Lazy { gate: Option<&'static str> },
+    Lazy { gates: &'static [&'static str] },
 }
 
 fn bundled_policy(name: &str) -> BundledPolicy {
     match name {
-        "qaqh-ask" => BundledPolicy::MicroBlock { gate: "ask" },
-        "qaqh-exec" => BundledPolicy::MicroBlock { gate: "exec_command" },
-        "qaqh-visualize" => BundledPolicy::Lazy {
-            gate: Some("visualize"),
+        "qaqh-ask" => BundledPolicy::Lazy {
+            gates: &["ask", "tool_search"],
         },
-
-        _ => BundledPolicy::Lazy { gate: None },
+        "qaqh-exec" => BundledPolicy::Lazy {
+            gates: &["exec_command"],
+        },
+        "qaqh-apply-patch" => BundledPolicy::Lazy {
+            gates: &["apply_patch"],
+        },
+        "qaqh-tool-search" => BundledPolicy::Lazy {
+            gates: &["tool_search"],
+        },
+        "qaqh-visualize" => BundledPolicy::Lazy {
+            gates: &["visualize", "tool_search"],
+        },
+        _ => BundledPolicy::Lazy { gates: &[] },
     }
 }
 
@@ -453,25 +459,6 @@ fn tool_present(available_tools: &[String], gate: &str) -> bool {
     available_tools.iter().any(|name| name == gate)
 }
 
-pub fn static_bundled_section(available_tools: &[String]) -> String {
-    let mut bodies = String::new();
-    for (name, body) in bundled_skill_files() {
-        if let BundledPolicy::MicroBlock { gate } = bundled_policy(&name)
-            && tool_present(available_tools, gate)
-        {
-            bodies.push_str(&format!("### skill: {name}\n\n{body}\n\n"));
-        }
-    }
-    if bodies.is_empty() {
-        return String::new();
-    }
-    format!(
-        "The following bundled skills are embedded and authoritative; their full text is here, \
-         do not re-read them from disk.\n\n{}\n",
-        bodies.trim_end()
-    )
-}
-
 pub fn dynamic_skills_section(workspace: &Path, available_tools: &[String]) -> String {
     dynamic_skills_section_with_home(workspace, available_tools, home_dir().as_deref())
 }
@@ -494,22 +481,19 @@ pub fn dynamic_skills_section_with_home(
 
     let mut bundled_lines: Vec<(String, String)> = Vec::new();
     for (name, _) in bundled_skill_files() {
-        if let BundledPolicy::Lazy { gate } = bundled_policy(&name) {
-            if let Some(gate) = gate
-                && !tool_present(available_tools, gate)
-            {
-                continue;
-            }
-            if disk_names.contains(name.as_str()) {
-                continue;
-            }
-            if let Some(meta) = catalog
-                .skills
-                .iter()
-                .find(|skill| skill.name == name && skill.origin == SkillOrigin::Bundled)
-            {
-                bundled_lines.push((name, sanitize_single_line(&meta.description)));
-            }
+        let BundledPolicy::Lazy { gates } = bundled_policy(&name);
+        if !gates.is_empty() && !gates.iter().any(|gate| tool_present(available_tools, gate)) {
+            continue;
+        }
+        if disk_names.contains(name.as_str()) {
+            continue;
+        }
+        if let Some(meta) = catalog
+            .skills
+            .iter()
+            .find(|skill| skill.name == name && skill.origin == SkillOrigin::Bundled)
+        {
+            bundled_lines.push((name, sanitize_single_line(&meta.description)));
         }
     }
     if disk.is_empty() && bundled_lines.is_empty() {
@@ -517,10 +501,7 @@ pub fn dynamic_skills_section_with_home(
     }
     let mut output = format!(
         "\n[Skills]\n\
-         Skills use progressive disclosure: the catalog lists names and descriptions only.\n\
-         For a disk skill, call `{SKILL_LIST_TOOL}` with its name to list internal files, then read \
-         them with the standard read tool. A `(bundled)` skill's full text is not preloaded — call \
-         `{SKILL_LIST_TOOL}` with its name to load it inline.\n\n\
+         Call `{SKILL_LIST_TOOL}` with `name` to load full skill text on demand.\n\
          <available_skills>\n"
     );
     let mut chars = output.chars().count();
@@ -722,7 +703,7 @@ mod tests {
             "BETA",
         );
         let catalog = discover_with_home(temp.path(), Some(temp.path()));
-        assert_eq!(catalog.skills.len(), 7, "2 disk skills + 5 bundled");
+        assert_eq!(catalog.skills.len(), 9, "2 disk skills + 7 bundled");
         let alpha = catalog.skills.iter().find(|s| s.name == "alpha").unwrap();
         assert!(alpha.path.to_string_lossy().contains(".qaqh"));
         assert!(
@@ -750,60 +731,35 @@ mod tests {
     }
 
     #[test]
-    fn bundled_micro_block_injection_is_tool_gated() {
-        let with_ask = static_bundled_section(&["ask".to_string()]);
-        assert!(with_ask.contains("### skill: qaqh-ask"));
-        assert!(with_ask.contains("# Ask the User"));
-
-        let without_gate = static_bundled_section(&[]);
-        assert!(
-            !without_gate.contains("qaqh-ask"),
-            "gated micro-block must be absent without its gate tool"
-        );
-
-        let with_exec = static_bundled_section(&["exec_command".to_string()]);
-        assert!(with_exec.contains("### skill: qaqh-exec"));
-        assert!(!with_exec.contains("qaqh-ask"));
-    }
-
-    #[test]
-    fn lazy_bundled_skills_only_list_metadata_in_dynamic_section() {
+    fn lazy_bundled_skills_are_tool_gated_and_metadata_only() {
         let temp = tempfile::tempdir().unwrap();
-        let tools = ["ask".to_string(), "exec_command".to_string()];
+        let tools = ["exec_command".to_string()];
         let section = dynamic_skills_section_with_home(temp.path(), &tools, Some(temp.path()));
         assert!(section.contains("[Skills]"));
         assert!(section.contains("- qaqh-host-env (bundled):"));
         assert!(section.contains("- qaqh-mcp (bundled):"));
+        assert!(section.contains("- qaqh-exec (bundled):"));
+        assert!(!section.contains("- qaqh-ask (bundled):"));
+        assert!(!section.contains("- qaqh-apply-patch (bundled):"));
+        assert!(!section.contains("- qaqh-tool-search (bundled):"));
+        assert!(!section.contains("- qaqh-visualize (bundled):"));
 
         assert!(!section.contains("### skill:"));
         assert!(!section.contains("# QAQHarness 环境变量缺失的排查与注入"));
 
-        let tools_with_viz = [
-            "visualize".to_string(),
-            "ask".to_string(),
+        let tools_with_search = [
+            "apply_patch".to_string(),
+            "tool_search".to_string(),
             "exec_command".to_string(),
         ];
-        let with_viz =
-            dynamic_skills_section_with_home(temp.path(), &tools_with_viz, Some(temp.path()));
-        assert!(with_viz.contains("- qaqh-visualize (bundled):"));
-    }
-
-    #[test]
-    fn static_bundled_section_excludes_lazy_bodies() {
-        let tools = [
-            "ask".to_string(),
-            "exec_command".to_string(),
-            "visualize".to_string(),
-        ];
-        let section = static_bundled_section(&tools);
-        assert!(section.contains("### skill: qaqh-ask"));
-        assert!(section.contains("### skill: qaqh-exec"));
-        assert!(
-            !section.contains("[exec.env]"),
-            "lazy skill bodies must not be preloaded into the static region"
-        );
-        assert!(!section.contains("### skill: qaqh-host-env"));
-        assert!(!section.contains("### skill: qaqh-mcp"));
+        let with_search =
+            dynamic_skills_section_with_home(temp.path(), &tools_with_search, Some(temp.path()));
+        assert!(with_search.contains("- qaqh-ask (bundled):"));
+        assert!(with_search.contains("- qaqh-apply-patch (bundled):"));
+        assert!(with_search.contains("- qaqh-tool-search (bundled):"));
+        assert!(with_search.contains("- qaqh-visualize (bundled):"));
+        assert!(!with_search.contains("## ASK v1 grammar"));
+        assert!(!with_search.contains("# Execution Sessions"));
     }
 
     #[test]

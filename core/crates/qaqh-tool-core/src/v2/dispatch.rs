@@ -230,7 +230,6 @@ mod tests {
                 name: crate::tool_api::ToolName::new(self.name).expect("valid stub name"),
                 domain: ToolDomain::ControlPlane,
                 description: format!("wave stub {}", self.name),
-                routing_hint: None,
                 category: crate::permission::ToolCategory::Read,
                 risk: self.risk.clone(),
                 capabilities: {

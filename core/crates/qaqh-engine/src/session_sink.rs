@@ -211,6 +211,10 @@ impl SessionSink for SessionLoop {
         self.owner.provider_retrying(attempt, max_attempts, delay_secs, error);
     }
 
+    fn context_usage_observed(&self, turn_id: &TurnId, model: &str, usage: qaqh_protocol::UsageInfo) {
+        self.owner.emit_context_usage(turn_id.as_str(), model, usage);
+    }
+
     fn emit_activity(&self, state: ActivityState, turn_id: Option<&TurnId>) {
 
         let out = self

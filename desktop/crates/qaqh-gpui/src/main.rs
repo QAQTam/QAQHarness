@@ -10,6 +10,7 @@
 
 mod app;
 mod crash_guard;
+mod tray;
 #[cfg(feature = "acceptance")]
 mod acceptance;
 
@@ -30,7 +31,7 @@ fn main() {
     match args.as_slice() {
         [] => {
             crash_guard::install(true);
-            app::launch();
+            app::launch(true);
         }
         [flag] if flag == "--version" => println!("qaqh-gpui {}{}", env!("QAQH_VERSION"), if cfg!(feature = "acceptance") { " [acceptance]" } else { "" }),
         [flag] if flag == "--diagnostics" => println!("{}", qaqh_gpui_wire::diagnostics::report()),
@@ -39,7 +40,7 @@ fn main() {
         #[cfg(feature = "acceptance")]
         [flag, _root] if flag == "--acceptance-root" => {
             crash_guard::install(false);
-            app::launch();
+            app::launch(false);
         }
         _ => { eprintln!("Unknown arguments; use qaqh-gpui --help"); std::process::exit(2); },
     }

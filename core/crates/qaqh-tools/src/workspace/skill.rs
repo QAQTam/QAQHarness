@@ -14,7 +14,7 @@ use crate::workspace::tool_api::{
 #[serde(deny_unknown_fields)]
 
 pub struct SkillListArgs {
-    /// Skill name (exact match from the current catalog). Omit to list the whole catalog.
+    /// Skill name; omit to list catalog.
     pub name: Option<String>,
 }
 

@@ -75,6 +75,7 @@ mod tests {
                 "skill_list",
                 "todo_update",
                 "todo_write",
+                "tool_call",
                 "tool_search",
                 "visualize",
                 "web_fetch",
