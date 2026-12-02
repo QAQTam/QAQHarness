@@ -1,0 +1,20 @@
+[package]
+name = "qaqh-gpui-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness GPUI 前端 RingingV3 接线层:桥/投递/诊断(无 gpui,可头less验证)"
+
+[lints]
+workspace = true
+
+[dependencies]
+futures = { workspace = true }
+qaqh-client = { workspace = true }
+qaqh-protocol = { workspace = true }
+qaqh-transport = { workspace = true }
+qaqh-config = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# 桥线程 time/select/spawn;runtime 复用 qaqh-client 的全局运行时。
+tokio = { workspace = true }
