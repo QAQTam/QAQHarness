@@ -24,12 +24,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{
-    ChatRequest, ChatResponse, CustomToolFormat, Message, NativeToolCall, NativeToolCompletion,
-    NativeToolKind, NativeToolPayload, Part, ProviderState, ProviderStateFormat, Reasoning,
-    ReasoningConfig, ReasoningKind, ReasoningMode, ResponseFormat, ResponseMetadata, Role,
-    ScopedToolDeclaration, ToolCall, ToolChoice, ToolDeclaration, Usage,
-};
+use crate::types::{ChatRequest, ChatResponse, CustomToolFormat, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningMode, ResponseFormat, ResponseMetadata, ScopedToolDeclaration, ToolCall, ToolChoice, ToolDeclaration, Usage};
+use crate::model::{Message, ContentPart, ReasoningKind, Role};
 
 pub struct OpenAIResponses {
     model: String,
@@ -404,20 +400,20 @@ pub(crate) fn to_responses_body(
             ExternalRole::Assistant => {
                 for part in &message.parts {
                     match part {
-                        Part::Reasoning(reasoning) => {
+                        ContentPart::Reasoning(reasoning) => {
                             if let Some(state) = &reasoning.state
                                 && state.format == ProviderStateFormat::OpenAiResponses
                             {
                                 input.push(state.data.clone());
                             }
                         }
-                        Part::Text { text, .. } => {
+                        ContentPart::Text { text, .. } => {
                             input.push(json!({
                                 "role": "assistant",
                                 "content": text,
                             }));
                         }
-                        Part::ToolCall(call) => {
+                        ContentPart::ToolCall(call) => {
                             input.push(json!({
                                 "type": "function_call",
                                 "call_id": call.id.clone().unwrap_or_else(|| call.name.clone()),
@@ -426,7 +422,7 @@ pub(crate) fn to_responses_body(
                                     .unwrap_or_else(|_| "{}".to_string()),
                             }));
                         }
-                        Part::NativeToolCall(call) => {
+                        ContentPart::NativeToolCall(call) => {
                             native_kinds.insert(call.call_id.clone(), call.kind);
                             let mut item = call
                                 .provider_state
@@ -465,7 +461,7 @@ pub(crate) fn to_responses_body(
                             }
                             input.push(item);
                         }
-                        Part::ProviderItem(item)
+                        ContentPart::ServerItem(item)
                             if item.provider_state.format
                                 == ProviderStateFormat::OpenAiResponses =>
                         {
@@ -476,15 +472,25 @@ pub(crate) fn to_responses_body(
                 }
             }
             ExternalRole::Tool => {
-                for result in message.parts.iter().filter_map(|part| match part {
-                    Part::ToolResult(result) => Some(result),
+                for (tool_use_id, name, result) in message.parts.iter().filter_map(|part| match part {
+                    ContentPart::ToolResult {
+                        tool_use_id,
+                        name,
+                        result,
+                    } => Some((tool_use_id, name, result)),
                     _ => None,
                 }) {
-                    let kind = result.call_id.as_ref().and_then(|id| native_kinds.get(id));
+                    let kind = (!tool_use_id.is_empty())
+                        .then(|| native_kinds.get(tool_use_id))
+                        .flatten();
                     input.push(json!({
                         "type": if kind == Some(&NativeToolKind::Custom) { "custom_tool_call_output" } else { "function_call_output" },
-                        "call_id": result.call_id.clone().unwrap_or_else(|| result.name.clone()),
-                        "output": result.content,
+                        "call_id": if tool_use_id.is_empty() {
+                            name.clone().unwrap_or_default()
+                        } else {
+                            tool_use_id.clone()
+                        },
+                        "output": result.text.clone(),
                     }));
                 }
             }
@@ -748,8 +754,8 @@ impl ResponsesStreamMapper {
         let mut terminal_ids = std::collections::HashSet::new();
         for part in &normalized.message.parts {
             let id = match part {
-                Part::NativeToolCall(call) => Some(call.call_id.as_str()),
-                Part::ToolCall(call) => call.id.as_deref(),
+                ContentPart::NativeToolCall(call) => Some(call.call_id.as_str()),
+                ContentPart::ToolCall(call) => call.id.as_deref(),
                 _ => None,
             };
             if let Some(id) = id
@@ -790,7 +796,7 @@ impl ResponsesStreamMapper {
         Ok(events)
     }
 
-    fn accumulated_parts(&mut self) -> Vec<Part> {
+    fn accumulated_parts(&mut self) -> Vec<ContentPart> {
         std::mem::take(&mut self.parts)
             .into_values()
             .filter_map(accumulator_to_part)
@@ -1194,13 +1200,13 @@ pub(crate) fn from_responses_response(value: Value) -> Result<ChatResponse> {
                             if let Some(text) = block.get("text").and_then(Value::as_str)
                                 && !text.is_empty()
                             {
-                                parts.push(Part::text(text));
+                                parts.push(ContentPart::text(text));
                             }
                         }
                     }
                 }
                 Some("reasoning") => {
-                    parts.push(Part::reasoning(responses_reasoning_part(item)));
+                    parts.push(ContentPart::reasoning(responses_reasoning_part(item)));
                 }
                 Some("function_call") => {
                     if let Some(id) = item.get("call_id").and_then(Value::as_str)
@@ -1243,7 +1249,7 @@ pub(crate) fn from_responses_response(value: Value) -> Result<ChatResponse> {
                         {
                             return Err(Error::StreamProtocol("tool_call_incomplete".into()));
                         }
-                        parts.push(Part::NativeToolCall(NativeToolCall {
+                        parts.push(ContentPart::NativeToolCall(NativeToolCall {
                             kind: NativeToolKind::Function,
                             namespace: Some(namespace.into()),
                             name: name.into(),
@@ -1273,7 +1279,7 @@ pub(crate) fn from_responses_response(value: Value) -> Result<ChatResponse> {
                         .and_then(Value::as_str)
                         .map(parse_json_or_string)
                         .unwrap_or(Value::Null);
-                    parts.push(Part::ToolCall(ToolCall {
+                    parts.push(ContentPart::ToolCall(ToolCall {
                         id,
                         name,
                         arguments,
@@ -1287,10 +1293,10 @@ pub(crate) fn from_responses_response(value: Value) -> Result<ChatResponse> {
                             "tool_identity_conflict: duplicate call_id".into(),
                         ));
                     }
-                    parts.push(Part::NativeToolCall(call));
+                    parts.push(ContentPart::NativeToolCall(call));
                 }
                 Some(kind) if is_responses_server_item(kind) => {
-                    parts.push(Part::ProviderItem(responses_server_tool_item(item)));
+                    parts.push(ContentPart::ServerItem(responses_server_tool_item(item)));
                 }
                 _ => {}
             }
@@ -1321,7 +1327,7 @@ fn is_responses_server_item(kind: &str) -> bool {
     )
 }
 
-pub(super) fn responses_server_tool_item(item: &Value) -> crate::types::ServerToolItem {
+pub(super) fn responses_server_tool_item(item: &Value) -> crate::model::ServerItem {
     let kind = item.get("type").and_then(Value::as_str);
     let call_id = item
         .get("call_id")
@@ -1332,7 +1338,7 @@ pub(super) fn responses_server_tool_item(item: &Value) -> crate::types::ServerTo
         .get("status")
         .and_then(Value::as_str)
         .map(responses_server_tool_state);
-    crate::types::ServerToolItem {
+    crate::model::ServerItem {
         tool: kind.map(|kind| kind.trim_end_matches("_call").to_string()),
         call_id,
         state,
@@ -1345,16 +1351,16 @@ fn server_tool_status_event(item: &Value) -> StreamEvent {
     StreamEvent::ServerToolStatus {
         tool: item.tool.unwrap_or_else(|| "unknown".to_string()),
         call_id: item.call_id,
-        state: item.state.unwrap_or(crate::types::ServerToolState::Unknown),
+        state: item.state.unwrap_or(crate::model::ServerToolState::Unknown),
     }
 }
 
-fn responses_server_tool_state(status: &str) -> crate::types::ServerToolState {
+fn responses_server_tool_state(status: &str) -> crate::model::ServerToolState {
     match status {
-        "in_progress" | "searching" | "running" => crate::types::ServerToolState::InProgress,
-        "completed" | "succeeded" => crate::types::ServerToolState::Completed,
-        "failed" | "incomplete" => crate::types::ServerToolState::Failed,
-        _ => crate::types::ServerToolState::Unknown,
+        "in_progress" | "searching" | "running" => crate::model::ServerToolState::InProgress,
+        "completed" | "succeeded" => crate::model::ServerToolState::Completed,
+        "failed" | "incomplete" => crate::model::ServerToolState::Failed,
+        _ => crate::model::ServerToolState::Unknown,
     }
 }
 
@@ -1481,33 +1487,27 @@ fn text_content(message: &crate::normalize::NormalizedMessage) -> String {
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn image_source_url(source: &crate::types::ImageSource) -> String {
-    match source {
-        crate::types::ImageSource::Url { url } => url.clone(),
-        crate::types::ImageSource::Base64 { media_type, data } => {
-            format!("data:{media_type};base64,{data}")
-        }
-        crate::types::ImageSource::FileRef { uri, .. } => uri.clone(),
-    }
+fn image_data_url(mime_type: &str, data: &str) -> String {
+    format!("data:{mime_type};base64,{data}")
 }
 
-fn responses_content_value(parts: &[Part]) -> Value {
+fn responses_content_value(parts: &[ContentPart]) -> Value {
     let has_image = parts
         .iter()
-        .any(|part| matches!(part, Part::ImageUrl { .. } | Part::Image { .. }));
+        .any(|part| matches!(part, ContentPart::ImageUrl { .. } | ContentPart::Image { .. }));
     if !has_image {
         return Value::String(
             parts
                 .iter()
                 .filter_map(|part| match part {
-                    Part::Text { text, .. } => Some(text.as_str()),
+                    ContentPart::Text { text, .. } => Some(text.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1519,14 +1519,14 @@ fn responses_content_value(parts: &[Part]) -> Value {
         parts
             .iter()
             .filter_map(|part| match part {
-                Part::Text { text, .. } => Some(json!({"type": "input_text", "text": text})),
-                Part::ImageUrl { image_url } => Some(json!({
+                ContentPart::Text { text, .. } => Some(json!({"type": "input_text", "text": text})),
+                ContentPart::ImageUrl { image_url } => Some(json!({
                     "type": "input_image",
                     "image_url": image_url.url,
                 })),
-                Part::Image { image } => Some(json!({
+                ContentPart::Image { mime_type, data } => Some(json!({
                     "type": "input_image",
-                    "image_url": image_source_url(&image.source),
+                    "image_url": image_data_url(mime_type, data),
                 })),
                 _ => None,
             })
@@ -1542,11 +1542,11 @@ mod tests {
         let mut profile = crate::profile::ProviderProfile::new("test-resp");
         profile.normalize.system_placement = SystemPlacement::FirstToTopRestInPlace;
         let request = crate::types::ChatRequest::new(vec![
-            crate::types::Message::system("base"),
-            crate::types::Message::user("hi"),
-            crate::types::Message::new(
-                crate::types::Role::Developer,
-                vec![crate::types::Part::text("skill body")],
+            crate::model::Message::system("base"),
+            crate::model::Message::user("hi"),
+            crate::model::Message::new(
+                crate::model::Role::Developer,
+                vec![crate::model::ContentPart::text("skill body")],
             ),
         ]);
         let (normalized, _report) = super::super::normalize_for_protocol(
@@ -1657,11 +1657,14 @@ mod tests {
         let decoded = from_responses_response(json!({"output":[output]})).unwrap();
         let request = ChatRequest::new([
             decoded.message,
-            Message::tool_results([crate::types::ToolResult::error(
-                Some("call_1".into()),
-                "apply_patch",
-                "denied",
-            )]),
+            Message::new(
+                crate::Role::Tool,
+                vec![ContentPart::ToolResult {
+                    tool_use_id: "call_1".into(),
+                    name: Some("apply_patch".into()),
+                    result: qaqh_tool_core::ToolOutputPayload::error("denied"),
+                }],
+            ),
         ]);
         let (normalized, _) = normalize(&request, Protocol::OpenAiResponses).unwrap();
         let body = to_responses_body("m", &normalized, &request);
@@ -1737,14 +1740,14 @@ mod tests {
                 .message
                 .parts
                 .iter()
-                .any(|p| matches!(p, Part::NativeToolCall(call) if call.call_id == "call_1"))
+                .any(|p| matches!(p, ContentPart::NativeToolCall(call) if call.call_id == "call_1"))
         );
         assert!(
             response
                 .message
                 .parts
                 .iter()
-                .any(|p| matches!(p, Part::Text {text, ..} if text == "hello"))
+                .any(|p| matches!(p, ContentPart::Text {text, ..} if text == "hello"))
         );
 
         let mut conflict = ResponsesStreamMapper::new(
@@ -1851,7 +1854,7 @@ mod tests {
             .parts
             .iter()
             .find_map(|part| match part {
-                Part::NativeToolCall(call) => Some(call),
+                ContentPart::NativeToolCall(call) => Some(call),
                 _ => None,
             })
             .expect("custom call must survive a terminal item without input");
@@ -1894,11 +1897,14 @@ mod tests {
         }]})).unwrap();
         let request = ChatRequest::new([
             response.message,
-            Message::tool_results([crate::types::ToolResult::new(
-                Some("call_2".into()),
-                "read",
-                "ok",
-            )]),
+            Message::new(
+                crate::Role::Tool,
+                vec![ContentPart::ToolResult {
+                    tool_use_id: "call_2".into(),
+                    name: Some("read".into()),
+                    result: qaqh_tool_core::ToolOutputPayload::ok("ok"),
+                }],
+            ),
         ]);
         let (normalized, _) = normalize(&request, Protocol::OpenAiResponses).unwrap();
         let body = to_responses_body("m", &normalized, &request);
@@ -1964,7 +1970,7 @@ mod tests {
             .expect("done");
         assert!(response.message.parts.iter().any(|part| matches!(
             part,
-            Part::NativeToolCall(call)
+            ContentPart::NativeToolCall(call)
                 if call.call_id == "call_2"
                     && call.namespace.as_deref() == Some("functions")
                     && call.name == "read"

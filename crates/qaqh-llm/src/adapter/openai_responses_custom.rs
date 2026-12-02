@@ -8,11 +8,8 @@ use super::openai_responses::{
 };
 use crate::error::{Error, Result};
 use crate::native_tool_stream::{CustomToolAccumulator, NativeToolIdentity};
-use crate::types::{
-    ChatResponse, Message, NativeToolCall, NativeToolCompletion, NativeToolKind,
-    NativeToolPayload, Part, ProviderState, ProviderStateFormat, Reasoning, ReasoningKind, Role,
-    ToolCall,
-};
+use crate::types::{ChatResponse, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning, ToolCall};
+use crate::model::{Message, ContentPart, ReasoningKind, Role};
 
 pub(super) fn find_custom_call_key(
     custom_calls: &BTreeMap<usize, CustomToolAccumulator>,
@@ -182,17 +179,17 @@ pub(super) fn custom_event_index(event: &Value) -> Result<usize> {
         .ok_or_else(|| Error::StreamProtocol("tool_identity_conflict: missing output_index".into()))
 }
 
-pub(super) fn accumulator_to_part(part: ResponsesPartAccumulator) -> Option<Part> {
+pub(super) fn accumulator_to_part(part: ResponsesPartAccumulator) -> Option<ContentPart> {
     match part {
-        ResponsesPartAccumulator::Text(text) => (!text.is_empty()).then(|| Part::text(text)),
+        ResponsesPartAccumulator::Text(text) => (!text.is_empty()).then(|| ContentPart::text(text)),
         ResponsesPartAccumulator::Reasoning {
             summary,
             text,
             item,
         } => Some(if let Some(item) = item {
-            Part::reasoning(responses_reasoning_part(&item))
+            ContentPart::reasoning(responses_reasoning_part(&item))
         } else {
-            Part::reasoning(Reasoning {
+            ContentPart::reasoning(Reasoning {
                 kind: if text.is_empty() {
                     ReasoningKind::Summary
                 } else {
@@ -214,7 +211,7 @@ pub(super) fn accumulator_to_part(part: ResponsesPartAccumulator) -> Option<Part
             } else {
                 parse_json_or_string(&arguments)
             };
-            Some(Part::ToolCall(ToolCall {
+            Some(ContentPart::ToolCall(ToolCall {
                 id: call_id.or_else(|| {
                     item.as_ref()
                         .and_then(|item| item.get("id"))
@@ -227,20 +224,20 @@ pub(super) fn accumulator_to_part(part: ResponsesPartAccumulator) -> Option<Part
             }))
         }
         ResponsesPartAccumulator::ProviderItem(item) => {
-            Some(Part::ProviderItem(responses_server_tool_item(&item)))
+            Some(ContentPart::ServerItem(responses_server_tool_item(&item)))
         }
     }
 }
 
-fn part_call_id(part: &Part) -> Option<&str> {
+fn part_call_id(part: &ContentPart) -> Option<&str> {
     match part {
-        Part::NativeToolCall(call) => Some(call.call_id.as_str()),
-        Part::ToolCall(call) => call.id.as_deref(),
+        ContentPart::NativeToolCall(call) => Some(call.call_id.as_str()),
+        ContentPart::ToolCall(call) => call.id.as_deref(),
         _ => None,
     }
 }
 
-fn accumulator_part_for_complete(acc: ResponsesPartAccumulator) -> Result<Option<Part>> {
+fn accumulator_part_for_complete(acc: ResponsesPartAccumulator) -> Result<Option<ContentPart>> {
     if let ResponsesPartAccumulator::ToolCall {
         item: Some(ref item),
         ..
@@ -277,7 +274,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
             && !normalized.message.parts.iter().any(|part| {
                 matches!(
                     part,
-                    Part::NativeToolCall(other)
+                    ContentPart::NativeToolCall(other)
                         if other.call_id == call.call_id && other.kind == NativeToolKind::Custom
                 )
             })
@@ -287,7 +284,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
             ));
         }
         if let Some(other) = normalized.message.parts.iter().find_map(|part| match part {
-            Part::NativeToolCall(other) if other.call_id == call.call_id => Some(other),
+            ContentPart::NativeToolCall(other) if other.call_id == call.call_id => Some(other),
             _ => None,
         }) && (other.namespace != call.namespace
             || other.name != call.name
@@ -303,7 +300,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
 
     if normalized.message.parts.is_empty() && (!parts.is_empty() || !validated_custom.is_empty()) {
 
-        let mut merged: BTreeMap<usize, Part> = BTreeMap::new();
+        let mut merged: BTreeMap<usize, ContentPart> = BTreeMap::new();
         for (idx, acc) in std::mem::take(parts) {
             if let Some(part) = accumulator_part_for_complete(acc)? {
                 if let Some(id) = part_call_id(&part)
@@ -322,7 +319,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
                     "tool_identity_conflict: duplicate call_id".into(),
                 ));
             }
-            if merged.insert(idx, Part::NativeToolCall(call)).is_some() {
+            if merged.insert(idx, ContentPart::NativeToolCall(call)).is_some() {
                 return Err(Error::StreamProtocol(
                     "tool_identity_conflict: output index reused".into(),
                 ));
@@ -349,7 +346,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
         streamed_index_by_call_id.insert(call.call_id.clone(), *idx);
     }
 
-    let mut missing_by_index: BTreeMap<usize, Part> = BTreeMap::new();
+    let mut missing_by_index: BTreeMap<usize, ContentPart> = BTreeMap::new();
     for (&idx, acc) in parts.iter() {
         let ResponsesPartAccumulator::ToolCall {
             item: Some(item), ..
@@ -383,7 +380,7 @@ pub(super) fn reconcile_and_backfill_streamed_calls(
     for (idx, call) in validated_custom {
         if !terminal_ids.contains(&call.call_id) {
             terminal_ids.insert(call.call_id.clone());
-            missing_by_index.insert(idx, Part::NativeToolCall(call));
+            missing_by_index.insert(idx, ContentPart::NativeToolCall(call));
         }
     }
 
@@ -410,7 +407,8 @@ mod tests {
     use crate::error::Result;
     use crate::sse::SseMessage;
     use crate::stream::{SseMapper, StreamEvent};
-    use crate::types::{NativeToolPayload, Part, ResponseMetadata};
+    use crate::types::{NativeToolPayload, ResponseMetadata};
+use crate::model::{ContentPart};
 
     #[test]
     fn custom_tool_matches_by_identity_when_output_index_differs_from_array_position() {
@@ -507,7 +505,7 @@ mod tests {
             .parts
             .iter()
             .find_map(|p| match p {
-                Part::NativeToolCall(c) => Some(c),
+                ContentPart::NativeToolCall(c) => Some(c),
                 _ => None,
             })
             .expect("custom call present");
@@ -529,7 +527,7 @@ mod tests {
         .expect("omitted status must be accepted");
         assert!(matches!(
             ok.message.parts.first(),
-            Some(Part::NativeToolCall(c)) if c.call_id == "call_1"
+            Some(ContentPart::NativeToolCall(c)) if c.call_id == "call_1"
         ));
 
         let err = from_responses_response(json!({
@@ -728,11 +726,11 @@ mod tests {
         .unwrap();
     }
 
-    fn part_summary(part: &Part) -> String {
+    fn part_summary(part: &ContentPart) -> String {
         match part {
-            Part::Text { .. } => "text".to_string(),
-            Part::NativeToolCall(c) => format!("native:{}", c.call_id),
-            Part::ToolCall(c) => format!("tool:{}", c.id.as_deref().unwrap_or("")),
+            ContentPart::Text { .. } => "text".to_string(),
+            ContentPart::NativeToolCall(c) => format!("native:{}", c.call_id),
+            ContentPart::ToolCall(c) => format!("tool:{}", c.id.as_deref().unwrap_or("")),
             other => format!("other:{other:?}"),
         }
     }

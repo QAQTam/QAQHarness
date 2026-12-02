@@ -75,9 +75,8 @@ async fn write_frames<S: AsyncWrite + Unpin>(
 
 fn accept_frame(
     last_seq: &mut u64,
-    frame: SessionEventFrame,
+    frame: Arc<SessionEventFrame>,
 ) -> Result<Option<Arc<SessionEventFrame>>, ()> {
-    let frame = Arc::new(frame);
     if frame.meta.seq <= *last_seq {
         return Ok(None);
     }

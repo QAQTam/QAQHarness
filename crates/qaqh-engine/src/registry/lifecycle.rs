@@ -129,11 +129,24 @@ impl AgentRegistry {
             self.close(&session_id);
 
             for child in descendants.iter().chain(std::iter::once(&session_id)) {
-                self.owners.take_session(child);
+                self.release_unwatched_owner(child);
             }
             unloaded.push(session_id);
         }
         unloaded
+    }
+
+    pub(super) fn release_unwatched_owner(&self, session_id: &str) {
+        let Some(owner) = self.owners.peek(session_id) else {
+            return;
+        };
+        if owner.subscriber_count() == 0 {
+            self.owners.take_session(session_id);
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.instances.is_empty()
     }
 
     pub fn shutdown_tree(&mut self) {

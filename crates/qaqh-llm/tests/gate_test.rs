@@ -3,7 +3,7 @@ mod common;
 use common::mock_server::{self, MockServer, SseChunk};
 
 use qaqh_llm::{ProviderConfig, RetryPolicy, StreamEvent};
-use qaqh_llm::message::{ContentBlock, Message};
+use qaqh_llm::{ContentPart, Message, Role};
 use qaqh_tool_core::{ToolDef, ToolFunction, ToolOutputPayload};
 use serde_json::json;
 use std::sync::Arc;
@@ -67,14 +67,14 @@ fn event_reasoning(ev: &StreamEvent) -> Option<&str> {
     }
 }
 
-fn event_reasoning_kind(ev: &StreamEvent) -> Option<qaqh_llm::message::ReasoningKind> {
+fn event_reasoning_kind(ev: &StreamEvent) -> Option<qaqh_llm::model::ReasoningKind> {
     match ev {
         StreamEvent::ReasoningDelta { kind, .. } => Some(*kind),
         _ => None,
     }
 }
 
-fn event_done(ev: &StreamEvent) -> Option<&qaqh_llm::message::Message> {
+fn event_done(ev: &StreamEvent) -> Option<&qaqh_llm::model::Message> {
     match ev {
         StreamEvent::Done { raw_message, .. } => Some(raw_message),
         _ => None,
@@ -128,12 +128,12 @@ async fn basic_text_stream() {
     let done_msg = events.iter().find_map(event_done);
     assert!(done_msg.is_some(), "should have a Done event");
     let msg = done_msg.unwrap();
-    assert_eq!(msg.role, "assistant");
+    assert!(msg.role.is_assistant());
     let combined: String = msg
-        .content
+        .parts
         .iter()
         .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -165,9 +165,9 @@ async fn literal_think_tag_in_content_stays_in_answer() {
     );
     let msg = events.iter().find_map(event_done).unwrap();
     assert!(
-        !msg.content
+        !msg.parts
             .iter()
-            .any(|b| matches!(b, ContentBlock::Reasoning { .. })),
+            .any(|b| matches!(b, ContentPart::Reasoning { .. })),
         "Done must not carry a Reasoning block for literal <think> text"
     );
 }
@@ -209,9 +209,9 @@ async fn reasoning_then_text() {
 
     let done_msg = events.iter().find_map(event_done).unwrap();
     let has_reasoning = done_msg
-        .content
+        .parts
         .iter()
-        .any(|b| matches!(b, ContentBlock::Reasoning { .. }));
+        .any(|b| matches!(b, ContentPart::Reasoning { .. }));
     assert!(has_reasoning, "Done should include reasoning block");
 }
 
@@ -237,14 +237,20 @@ async fn native_tool_call() {
     assert_eq!(tool_events[0].2, "read");
 
     let done_msg = events.iter().find_map(event_done).unwrap();
-    let tool_blocks: Vec<&ContentBlock> = done_msg
-        .content
+    let tool_blocks: Vec<&ContentPart> = done_msg
+        .parts
         .iter()
-        .filter(|b| matches!(b, ContentBlock::ToolUse { .. }))
+        .filter(|b| matches!(b, ContentPart::ToolCall(qaqh_llm::ToolCall { .. })))
         .collect();
     assert_eq!(tool_blocks.len(), 1, "should have 1 ToolUse block");
-    if let ContentBlock::ToolUse { id, name, input } = &tool_blocks[0] {
-        assert_eq!(id, "call_abc");
+    if let ContentPart::ToolCall(qaqh_llm::ToolCall {
+        id,
+        name,
+        arguments: input,
+        ..
+    }) = &tool_blocks[0]
+    {
+        assert_eq!(id.as_deref(), Some("call_abc"));
         assert_eq!(name, "read");
         assert_eq!(input["path"], "test.txt");
     }
@@ -570,20 +576,13 @@ async fn openrouter_tool_history_uses_strict_compatible_shape() {
         Message::user("Read the configuration"),
         Message {
             msg_id: None,
-            role: "assistant".into(),
+            role: Role::Assistant,
             name: None,
-            content: vec![
-                ContentBlock::Reasoning {
-                    reasoning: "private chain".into(),
-                    kind: Some(qaqh_llm::message::ReasoningKind::Text),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_1".into(),
-                    name: "read".into(),
-                    input: json!({"path": "config.toml"}),
-                },
+    parts: vec![
+                ContentPart::reasoning_with_kind("private chain".to_string(), Some(qaqh_llm::model::ReasoningKind::Text)),
+                ContentPart::tool_use("call_1", "read", json!({"path": "config.toml"})),
             ],
-        },
+},
         Message::tool("call_1", "contents", true),
     ];
     let tools = vec![ToolDef {
@@ -605,7 +604,7 @@ async fn openrouter_tool_history_uses_strict_compatible_shape() {
     assert_eq!(assistant["content"], serde_json::Value::Null);
     assert!(assistant["tool_calls"].is_array());
     assert!(assistant.get("reasoning_content").is_none());
-}
+        }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_provider_tool_history_is_unchanged() {
@@ -620,20 +619,16 @@ async fn default_provider_tool_history_is_unchanged() {
         Message::user("Read the configuration"),
         Message {
             msg_id: None,
-            role: "assistant".into(),
+            role: Role::Assistant,
             name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_1".into(),
-                name: "read".into(),
-                input: json!({"path": "config.toml"}),
-            }],
-        },
+    parts: vec![ContentPart::tool_use("call_1", "read", json!({"path": "config.toml"}))],
+},
     ];
     let _events = collect_events(&provider, messages, None).await;
     let request = mock.last_request_json().expect("request body");
     assert!(request.get("provider").is_none());
     assert!(request["messages"][1].get("content").is_none());
-}
+        }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn system_message_between_tool_and_assistant_accepted() {
@@ -654,14 +649,10 @@ async fn system_message_between_tool_and_assistant_accepted() {
         Message::user("Use S1 to check my unsafe code"),
         Message {
             msg_id: None,
-            role: "assistant".into(),
+            role: Role::Assistant,
             name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_skill_1".into(),
-                name: "skills".into(),
-                input: json!({"action": "activate", "name": "unsafe-checker"}),
-            }],
-        },
+    parts: vec![ContentPart::tool_use("call_skill_1", "skills", json!({"action": "activate", "name": "unsafe-checker"}))],
+},
 
         Message::tool(
             "call_skill_1",
@@ -723,7 +714,7 @@ async fn system_message_between_tool_and_assistant_accepted() {
             .any(|ev| matches!(ev, StreamEvent::ContentDelta(_))),
         "should have text response from assistant"
     );
-}
+        }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn system_between_tool_and_user_accepted() {
@@ -741,14 +732,10 @@ async fn system_between_tool_and_user_accepted() {
         Message::user("activate skill"),
         Message {
             msg_id: None,
-            role: "assistant".into(),
+            role: Role::Assistant,
             name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_s1".into(),
-                name: "skills".into(),
-                input: json!({"action": "activate", "name": "test-skill"}),
-            }],
-        },
+    parts: vec![ContentPart::tool_use("call_s1", "skills", json!({"action": "activate", "name": "test-skill"}))],
+},
         Message::tool("call_s1", "OK", true),
 
         Message::system("[QAQH_SKILL_V1]\nname: test-skill\n--- instructions ---\nBody here."),
@@ -775,7 +762,7 @@ async fn system_between_tool_and_user_accepted() {
             .iter()
             .any(|ev| matches!(ev, StreamEvent::ContentDelta(_)))
     );
-}
+        }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn system_message_between_tool_and_assistant_model_acknowledges() {
@@ -798,14 +785,10 @@ async fn system_message_between_tool_and_assistant_model_acknowledges() {
         Message::user("Check my code: unsafe { *ptr }"),
         Message {
             msg_id: None,
-            role: "assistant".into(),
+            role: Role::Assistant,
             name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_sk1".into(),
-                name: "skills".into(),
-                input: json!({"action": "activate", "name": "unsafe-checker"}),
-            }],
-        },
+    parts: vec![ContentPart::tool_use("call_sk1", "skills", json!({"action": "activate", "name": "unsafe-checker"}))],
+},
         Message::tool("call_sk1", "[OK] skill 'unsafe-checker' activated", true),
 
         Message::system(concat!(
@@ -842,7 +825,7 @@ async fn system_message_between_tool_and_assistant_model_acknowledges() {
             .contains("[QAQH_SKILL_V1]"),
         "system msg should carry skill body"
     );
-}
+        }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dsml_looking_content_stays_plain_text() {
@@ -878,24 +861,24 @@ async fn dsml_looking_content_stays_plain_text() {
 
     let done_msg = events.iter().find_map(event_done);
     let msg = done_msg.expect("should have Done event");
-    let tool_blocks: Vec<&ContentBlock> = msg
-        .content
+    let tool_blocks: Vec<&ContentPart> = msg
+        .parts
         .iter()
-        .filter(|b| matches!(b, ContentBlock::ToolUse { .. }))
+        .filter(|b| matches!(b, ContentPart::ToolCall(qaqh_llm::ToolCall { .. })))
         .collect();
     assert!(
         tool_blocks.is_empty(),
         "DSML-looking text must NOT be extracted into ToolUse"
     );
-    let text_blocks: Vec<&ContentBlock> = msg
-        .content
+    let text_blocks: Vec<&ContentPart> = msg
+        .parts
         .iter()
-        .filter(|b| matches!(b, ContentBlock::Text { .. }))
+        .filter(|b| matches!(b, ContentPart::Text { .. }))
         .collect();
     assert!(
         !text_blocks.is_empty()
             && text_blocks.iter().any(|b| match b {
-                ContentBlock::Text { text } => text.contains("DSML|invoke"),
+                ContentPart::Text { text, .. } => text.contains("DSML|invoke"),
                 _ => false,
             }),
         "DSML text must survive verbatim in the content"
@@ -1066,7 +1049,7 @@ async fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
     let provider = make_responses_provider(&mock);
     let events = collect_events(&provider, vec![Message::user("hi")], None).await;
 
-    let deltas: Vec<(qaqh_llm::message::ReasoningKind, &str)> = events
+    let deltas: Vec<(qaqh_llm::model::ReasoningKind, &str)> = events
         .iter()
         .filter_map(|ev| {
             if let StreamEvent::ReasoningDelta { kind, text } = ev {
@@ -1078,16 +1061,18 @@ async fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
         .collect();
     assert_eq!(
         deltas,
-        vec![(qaqh_llm::message::ReasoningKind::Summary, "先查资料。")],
+        vec![(qaqh_llm::model::ReasoningKind::Summary, "先查资料。")],
         "摘要帧必须以 Summary 类别出现"
     );
 
     let done = events.iter().find_map(event_done).expect("Done 事件");
-    let reasoning: Vec<(Option<qaqh_llm::message::ReasoningKind>, &str)> = done
-        .content
+    let reasoning: Vec<(qaqh_llm::model::ReasoningKind, &str)> = done
+        .parts
         .iter()
         .filter_map(|b| match b {
-            ContentBlock::Reasoning { reasoning, kind } => Some((*kind, reasoning.as_str())),
+            ContentPart::Reasoning(reasoning) => {
+                Some((reasoning.kind, reasoning.display_text().unwrap_or("")))
+            }
             _ => None,
         })
         .collect();
@@ -1095,7 +1080,7 @@ async fn responses_summary_delta_keeps_kind_all_the_way_to_the_done_block() {
     assert!(
         reasoning
             .iter()
-            .all(|(kind, _)| *kind == Some(qaqh_llm::message::ReasoningKind::Summary)),
+            .all(|(kind, _)| *kind == qaqh_llm::model::ReasoningKind::Summary),
         "落盘块的类别必须是 Summary，否则 UI 会把摘要当完整思考：{reasoning:?}"
     );
     assert!(
@@ -1173,7 +1158,7 @@ async fn responses_chat_stream_basic_text() {
 
     assert_eq!(
         events.iter().find_map(event_reasoning_kind),
-        Some(qaqh_llm::message::ReasoningKind::Text)
+        Some(qaqh_llm::model::ReasoningKind::Text)
     );
 
     let done = events
@@ -1424,12 +1409,19 @@ async fn responses_completed_output_missing_function_call_is_backfilled_from_str
 
     let done = events.iter().find_map(event_done).expect("Done emitted");
     let tool_uses: Vec<(String, String, serde_json::Value)> = done
-        .content
+        .parts
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::ToolUse { id, name, input } => {
-                Some((id.clone(), name.clone(), input.clone()))
-            }
+            ContentPart::ToolCall(qaqh_llm::ToolCall {
+                id,
+                name,
+                arguments: input,
+                ..
+            }) => Some((
+                id.clone().unwrap_or_default(),
+                name.clone(),
+                input.clone(),
+            )),
             _ => None,
         })
         .collect();
@@ -1441,14 +1433,14 @@ async fn responses_completed_output_missing_function_call_is_backfilled_from_str
             json!({"path": "/x.txt"})
         )],
         "终态漏掉的 function_call 必须按流补齐，且只补一次: {:?}",
-        done.content
+        done.parts
     );
     assert!(
-        done.content
+        done.parts
             .iter()
-            .any(|b| matches!(b, ContentBlock::Text { text } if text == "我先看看")),
+            .any(|b| matches!(b, ContentPart::Text { text, .. } if text == "我先看看")),
         "正文不受影响: {:?}",
-        done.content
+        done.parts
     );
 }
 
@@ -1507,8 +1499,8 @@ async fn responses_search_alias_is_wire_only_with_web_search_enabled() {
     assert!(events.iter().any(|event| matches!(
         event,
         StreamEvent::Done { raw_message, .. }
-            if raw_message.content.iter().any(|block|
-                matches!(block, ContentBlock::ToolUse { name, .. } if name == "search"))
+            if raw_message.parts.iter().any(|block|
+                matches!(block, ContentPart::ToolCall(qaqh_llm::ToolCall { name, .. }) if name == "search"))
     )));
 }
 
@@ -1572,20 +1564,21 @@ async fn tool_result_image_ref_is_lowered_to_data_uri() {
 
     let messages = vec![Message {
         msg_id: None,
-        role: "tool".to_string(),
+        role: Role::Tool,
         name: None,
-        content: vec![
-            ContentBlock::ToolResult {
+    parts: vec![
+            ContentPart::ToolResult {
                 tool_use_id: "call-1".to_string(),
+                name: None,
                 result: ToolOutputPayload::ok("image attached"),
             },
-            ContentBlock::ImageRef {
+            ContentPart::ImageRef {
                 sha256: sha,
                 mime_type: "image/png".to_string(),
                 bytes_len: b64.len(),
             },
         ],
-    }];
+}];
 
     let _events = collect_events(&provider, messages, None).await;
 
@@ -1602,7 +1595,7 @@ async fn tool_result_image_ref_is_lowered_to_data_uri() {
 
     unsafe { std::env::remove_var("QAQH_DATA_DIR") };
     let _ = std::fs::remove_dir_all(&tmp);
-}
+    }
 
 fn make_anthropic_provider(mock: &MockServer) -> ProviderConfig {
     ProviderConfig::messages(
@@ -1797,10 +1790,15 @@ async fn anthropic_tool_call_keeps_block_start_identity() {
 
     let done = events.iter().find_map(event_done).expect("Done emitted");
     let tool_use = done
-        .content
+        .parts
         .iter()
         .find_map(|block| match block {
-            ContentBlock::ToolUse { id, name, input } => Some((id, name, input)),
+            ContentPart::ToolCall(qaqh_llm::ToolCall {
+                id,
+                name,
+                arguments: input,
+                ..
+            }) => Some((id.as_deref().unwrap_or(""), name.as_str(), input)),
             _ => None,
         })
         .expect("Done 里必须带回 tool_use 块");
@@ -1808,11 +1806,11 @@ async fn anthropic_tool_call_keeps_block_start_identity() {
     assert_eq!(tool_use.1, "list_dir");
     assert_eq!(tool_use.2, &json!({"path": "/tmp"}));
     assert!(
-        done.content
+        done.parts
             .iter()
-            .any(|b| matches!(b, ContentBlock::Text { text } if text == "我先了解一下项目结构。")),
+            .any(|b| matches!(b, ContentPart::Text { text, .. } if text == "我先了解一下项目结构。")),
         "正文与工具调用共存时两者都得留下: {:?}",
-        done.content
+        done.parts
     );
 }
 
@@ -1824,15 +1822,13 @@ async fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_te
     let messages = vec![
         Message {
             msg_id: None,
-            role: "user".to_string(),
+            role: Role::User,
             name: None,
-            content: vec![
-                ContentBlock::text(""),
-                ContentBlock::ResponseOutputItem {
-                    item: json!({"type": "message"}),
-                },
+    parts: vec![
+                ContentPart::text(""),
+                ContentPart::ServerItem(qaqh_llm::ServerItem::responses(json!({"type": "message"}))),
             ],
-        },
+},
         Message::user("hello"),
     ];
 
@@ -1869,7 +1865,7 @@ async fn anthropic_user_message_with_only_ignored_blocks_is_not_sent_as_empty_te
         vec!["hello"],
         "ignored-only user message must be dropped: {body}"
     );
-}
+        }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_user_message_with_image_placeholder_is_kept() {
@@ -1878,13 +1874,13 @@ async fn anthropic_user_message_with_image_placeholder_is_kept() {
 
     let messages = vec![Message {
         msg_id: None,
-        role: "user".to_string(),
+        role: Role::User,
         name: None,
-        content: vec![
-            ContentBlock::text(""),
-            ContentBlock::image("image/png", "aGVsbG8="),
+    parts: vec![
+            ContentPart::text(""),
+            ContentPart::image("image/png", "aGVsbG8="),
         ],
-    }];
+}];
 
     let _events = collect_events_with_effort(&provider, messages, None, None).await;
 
@@ -1912,7 +1908,7 @@ async fn anthropic_user_message_with_image_placeholder_is_kept() {
         texts[0].contains("read_image"),
         "placeholder must keep read_image hint: {body}"
     );
-}
+    }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_empty_input_is_noop_success() {
@@ -1945,7 +1941,7 @@ async fn responses_empty_input_is_noop_success() {
         .iter()
         .find_map(event_done)
         .expect("空输入短路也必须发 Done 收口");
-    assert!(done.content.is_empty(), "短路 Done 不应携带内容");
+    assert!(done.parts.is_empty(), "短路 Done 不应携带内容");
 }
 
 fn make_gemini_provider(mock: &MockServer) -> ProviderConfig {
@@ -2023,20 +2019,25 @@ async fn gemini_stream_projects_thought_text_tool_call_and_usage() {
 
     let done = events.iter().find_map(event_done).expect("Done emitted");
     let tool_use = done
-        .content
+        .parts
         .iter()
         .find_map(|block| match block {
-            ContentBlock::ToolUse { id, name, input } => Some((id, name, input)),
+            ContentPart::ToolCall(qaqh_llm::ToolCall {
+                id,
+                name,
+                arguments: input,
+                ..
+            }) => Some((id.as_deref().unwrap_or(""), name.as_str(), input)),
             _ => None,
         })
         .expect("tool use block in Done");
-    assert_eq!(tool_use.0, &progress_id, "progress and Done must agree");
+    assert_eq!(tool_use.0, progress_id, "progress and Done must agree");
     assert_eq!(tool_use.1, "exec");
     assert_eq!(tool_use.2, &json!({"cmd": "ls"}));
     assert!(
-        matches!(done.content.first(), Some(ContentBlock::Reasoning { .. })),
+        matches!(done.parts.first(), Some(ContentPart::Reasoning(_))),
         "reasoning block must lead the assistant message: {:?}",
-        done.content
+        done.parts
     );
 
     let usage = events
@@ -2416,10 +2417,12 @@ async fn responses_preserves_interleaved_custom_apply_patch_and_function_call_or
 
     let done = events.iter().find_map(event_done).expect("Done emitted");
     let tool_uses: Vec<(String, String)> = done
-        .content
+        .parts
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::ToolUse { id, name, .. } => Some((id.clone(), name.clone())),
+            ContentPart::ToolCall(qaqh_llm::ToolCall { id, name, .. }) => {
+                Some((id.clone().unwrap_or_default(), name.clone()))
+            }
             _ => None,
         })
         .collect();
@@ -2431,6 +2434,6 @@ async fn responses_preserves_interleaved_custom_apply_patch_and_function_call_or
             ("call_patch_2".to_string(), "apply_patch".to_string()),
         ],
         "interleaved custom_tool_call and function_call must keep original model order: {:?}",
-        done.content
+        done.parts
     );
 }

@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use qaqh_protocol::{InputId, InteractionId, ToolCallId, TurnId};
 use qaqh_protocol::BlockView;
 use qaqh_session::db::DbError;
-use qaqh_llm::message::Message;
+use qaqh_llm::model::Message;
 use tokio::sync::watch;
 
 use crate::turn_engine::{DeclaredToolUse, SettledToolOutcome};

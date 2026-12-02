@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/*', 'refactor/*', 'fix/*', 'perf/*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hard-standard:
+    name: HS-01 静态铁闸 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve base ref for quality budgets
+        if: ${{ github.event_name == 'pull_request' }}
+        run: echo "HS01_BASE=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
+
+      - name: HS-01 static gate (anti-corruption, purity, godfile, comments, memory)
+        run: bash scripts/hard-standard-static.sh --base "${HS01_BASE:-origin/main}"
+
+      - name: Zero-warning workspace compile
+        run: |
+          set -euo pipefail
+          RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins
+          cargo check --locked -j2 --workspace --all-targets
+
+      - name: Contract and transport regressions
+        run: cargo test --locked -j2 -p qaqh-protocol -p qaqh-transport
+
+      - name: Client local discovery and handshake
+        run: cargo test --locked -j2 -p qaqh-client --lib v3
+
+      - name: V3 server three-backend invariant matrix
+        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon v3_server -- --test-threads=1
+
+      - name: Real V3 backend over local IPC
+        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon v3_bridge -- --test-threads=1
+
+      - name: Lock, async content, pairing and Gitx boundaries
+        run: |
+          set -euo pipefail
+          cargo test --locked -j2 -p qaqh-engine --lib shell_lock_tests -- --test-threads=1
+          cargo test --locked -j2 -p qaqh-session --lib async_content -- --test-threads=1
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon ringing_state::pairing:: -- --test-threads=1
+          cargo test --locked -j2 -p qaqh-gitx -- --test-threads=1
+
+  hard-standard-tests:
+    name: HS-02/HS-03/HS-04/HS-06 硬标准测试 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: HS-02 protocol fidelity E2E
+        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::e2e -- --test-threads=1
+
+      - name: HS-04 fault injection and fail-closed red lines
+        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::faults -- --test-threads=1
+
+      - name: HS-03 per-root zero stall and concurrent tool waves
+        run: |
+          set -euo pipefail
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::concurrency -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::batch -- --test-threads=1 --nocapture
+
+      - name: HS-03 32 MiB exec flood and 100h accelerated aging
+        run: |
+          set -euo pipefail
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::aging -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::flood -- --test-threads=1 --nocapture
+
+      - name: HS-06 extensibility contract
+        run: cargo test --locked -j2 -p qaqh-engine --test hard_standard_extensibility -- --test-threads=1

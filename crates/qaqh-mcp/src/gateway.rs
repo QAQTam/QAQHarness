@@ -10,9 +10,9 @@ use crate::manager::McpManager;
 use crate::{McpError, McpErrorKind};
 use qaqh_tool_core::tool_api::{CancellationToken, ToolCallContext};
 use qaqh_tool_core::v2::{
-    ArtifactBlobStore, AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage,
-    InMemoryBlobStore, McpServerCatalog, McpToolInfo, OpaqueBoundary, ResourceScope, ToolArtifact,
-    ToolErrorCode, ToolFailure, extern_text_if_large,
+    ArtifactBlobStore, AsyncTool, BoxToolFuture, ErrorDetail, ErrorStage, McpServerCatalog,
+    McpToolInfo, OpaqueBoundary, ResourceScope, ToolArtifact, ToolErrorCode, ToolFailure,
+    extern_text_if_large,
 };
 
 pub const MCP_LIST_TOOL: &str = "mcp_list";
@@ -503,15 +503,15 @@ impl AsyncTool for McpCallTool {
     }
 }
 
-pub fn default_blob_store() -> Arc<dyn ArtifactBlobStore> {
-    Arc::new(InMemoryBlobStore::default())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
     use qaqh_tool_core::v2::ContentRef2;
+
+    fn default_blob_store() -> Arc<dyn ArtifactBlobStore> {
+        Arc::new(qaqh_tool_core::v2::InMemoryBlobStore::default())
+    }
 
     struct FakeTransport {
         servers: Vec<String>,
@@ -779,7 +779,7 @@ mod tests {
             catalogs: HashMap::from([("files".to_string(), fake_tools())]),
             outcome: FakeOutcome::Ok(big.clone()),
         });
-        let store = Arc::new(InMemoryBlobStore::default());
+        let store = Arc::new(qaqh_tool_core::v2::InMemoryBlobStore::default());
         let tool = McpCallTool::new(transport, store.clone());
         let artifact = tool
             .run(

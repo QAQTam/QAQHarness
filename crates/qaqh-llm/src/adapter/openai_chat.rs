@@ -23,11 +23,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{
-    ChatRequest, ChatResponse, Message, Part, ProviderState, ProviderStateFormat, Reasoning,
-    ReasoningConfig, ReasoningKind, ReasoningMode, ResponseFormat, ResponseMetadata, Role,
-    ToolCall, ToolChoice, Usage,
-};
+use crate::types::{ChatRequest, ChatResponse, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningMode, ResponseFormat, ResponseMetadata, ToolCall, ToolChoice, Usage};
+use crate::model::{Message, ContentPart, ReasoningKind, Role};
 
 pub struct OpenAI;
 
@@ -434,7 +431,7 @@ pub(crate) fn to_openai_chat_body_with_profile(
                     .parts
                     .iter()
                     .filter_map(|part| match part {
-                        Part::ToolCall(call) => Some(json!({
+                        ContentPart::ToolCall(call) => Some(json!({
                             "id": call.id.clone().unwrap_or_else(|| call.name.clone()),
                             "type": "function",
                             "function": {
@@ -452,7 +449,7 @@ pub(crate) fn to_openai_chat_body_with_profile(
                 let mut replay_details = Vec::new();
 
                 for part in &message.parts {
-                    let Part::Reasoning(reasoning_part) = part else {
+                    let ContentPart::Reasoning(reasoning_part) = part else {
                         continue;
                     };
                     if !should_replay_reasoning(
@@ -529,14 +526,22 @@ pub(crate) fn to_openai_chat_body_with_profile(
                 messages.push(value);
             }
             crate::normalize::ExternalRole::Tool => {
-                for result in message.parts.iter().filter_map(|part| match part {
-                    Part::ToolResult(result) => Some(result),
+                for (tool_use_id, name, result) in message.parts.iter().filter_map(|part| match part {
+                    ContentPart::ToolResult {
+                        tool_use_id,
+                        name,
+                        result,
+                    } => Some((tool_use_id, name, result)),
                     _ => None,
                 }) {
                     messages.push(json!({
                         "role": "tool",
-                        "tool_call_id": result.call_id.clone().unwrap_or_else(|| result.name.clone()),
-                        "content": result.content,
+                        "tool_call_id": if tool_use_id.is_empty() {
+                            name.clone().unwrap_or_default()
+                        } else {
+                            tool_use_id.clone()
+                        },
+                        "content": result.render_xml_envelope(),
                     }));
                 }
             }
@@ -901,7 +906,7 @@ impl OpenAiChatStreamMapper {
 
         for (field, text) in &self.reasoning_text {
             if !text.is_empty() {
-                parts.push(Part::reasoning(openai_chat_reasoning(
+                parts.push(ContentPart::reasoning(openai_chat_reasoning(
                     ReasoningKind::Text,
                     Some(text),
                     field,
@@ -911,7 +916,7 @@ impl OpenAiChatStreamMapper {
         }
         for (field, text) in &self.reasoning_summary {
             if !text.is_empty() {
-                parts.push(Part::reasoning(openai_chat_reasoning(
+                parts.push(ContentPart::reasoning(openai_chat_reasoning(
                     ReasoningKind::Summary,
                     Some(text),
                     field,
@@ -920,7 +925,7 @@ impl OpenAiChatStreamMapper {
             }
         }
         for (field, value) in &self.reasoning_opaque {
-            parts.push(Part::reasoning(openai_chat_reasoning(
+            parts.push(ContentPart::reasoning(openai_chat_reasoning(
                 ReasoningKind::Encrypted,
                 None,
                 field,
@@ -928,10 +933,10 @@ impl OpenAiChatStreamMapper {
             )));
         }
         for detail in &self.reasoning_details {
-            parts.push(Part::reasoning(openai_chat_reasoning_from_detail(detail)));
+            parts.push(ContentPart::reasoning(openai_chat_reasoning_from_detail(detail)));
         }
         if !self.text.is_empty() {
-            parts.push(Part::text(&self.text));
+            parts.push(ContentPart::text(&self.text));
         }
         for (index, call) in &self.tool_calls {
             if call.last_progress_bytes != Some(call.arguments.len()) {
@@ -947,7 +952,7 @@ impl OpenAiChatStreamMapper {
             } else {
                 parse_json_or_string(&call.arguments)
             };
-            parts.push(Part::ToolCall(ToolCall {
+            parts.push(ContentPart::ToolCall(ToolCall {
 
                 id: call.id.clone(),
                 name: call.name.clone(),
@@ -1192,7 +1197,7 @@ pub(crate) fn from_openai_chat_response_with_aliases(
         } else if let Some(text) = message.get(field).and_then(Value::as_str)
             && !text.is_empty()
         {
-            parts.push(Part::reasoning(openai_chat_reasoning(
+            parts.push(ContentPart::reasoning(openai_chat_reasoning(
                 ReasoningKind::Text,
                 Some(text),
                 field,
@@ -1211,7 +1216,7 @@ pub(crate) fn from_openai_chat_response_with_aliases(
         } else if let Some(text) = message.get(field).and_then(Value::as_str)
             && !text.is_empty()
         {
-            parts.push(Part::reasoning(openai_chat_reasoning(
+            parts.push(ContentPart::reasoning(openai_chat_reasoning(
                 ReasoningKind::Summary,
                 Some(text),
                 field,
@@ -1232,7 +1237,7 @@ pub(crate) fn from_openai_chat_response_with_aliases(
             push_reasoning_details(&mut parts, Some(value));
         } else if let Some(text) = value.as_str() {
             if !text.is_empty() {
-                parts.push(Part::reasoning(openai_chat_reasoning(
+                parts.push(ContentPart::reasoning(openai_chat_reasoning(
                     ReasoningKind::Encrypted,
                     None,
                     field,
@@ -1240,7 +1245,7 @@ pub(crate) fn from_openai_chat_response_with_aliases(
                 )));
             }
         } else if !value.is_null() {
-            parts.push(Part::reasoning(openai_chat_reasoning(
+            parts.push(ContentPart::reasoning(openai_chat_reasoning(
                 ReasoningKind::Encrypted,
                 None,
                 field,
@@ -1258,7 +1263,7 @@ pub(crate) fn from_openai_chat_response_with_aliases(
     if let Some(text) = message.get("content").and_then(Value::as_str)
         && !text.is_empty()
     {
-        parts.push(Part::text(text));
+        parts.push(ContentPart::text(text));
     }
 
     if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
@@ -1274,7 +1279,7 @@ pub(crate) fn from_openai_chat_response_with_aliases(
                 .and_then(Value::as_str)
                 .map(parse_json_or_string)
                 .unwrap_or(Value::Null);
-            parts.push(Part::ToolCall(ToolCall {
+            parts.push(ContentPart::ToolCall(ToolCall {
                 id,
                 name,
                 arguments,
@@ -1294,12 +1299,12 @@ pub(crate) fn from_openai_chat_response_with_aliases(
     })
 }
 
-fn push_reasoning_details(parts: &mut Vec<Part>, value: Option<&Value>) {
+fn push_reasoning_details(parts: &mut Vec<ContentPart>, value: Option<&Value>) {
     let Some(Value::Array(details)) = value else {
         return;
     };
     for detail in details {
-        parts.push(Part::reasoning(openai_chat_reasoning_from_detail(detail)));
+        parts.push(ContentPart::reasoning(openai_chat_reasoning_from_detail(detail)));
     }
 }
 
@@ -1395,33 +1400,27 @@ fn text_content(message: &NormalizedMessage) -> String {
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn image_source_url(source: &crate::types::ImageSource) -> String {
-    match source {
-        crate::types::ImageSource::Url { url } => url.clone(),
-        crate::types::ImageSource::Base64 { media_type, data } => {
-            format!("data:{media_type};base64,{data}")
-        }
-        crate::types::ImageSource::FileRef { uri, .. } => uri.clone(),
-    }
+fn image_data_url(mime_type: &str, data: &str) -> String {
+    format!("data:{mime_type};base64,{data}")
 }
 
-fn content_value(parts: &[Part]) -> Value {
+fn content_value(parts: &[ContentPart]) -> Value {
     let has_image = parts
         .iter()
-        .any(|part| matches!(part, Part::ImageUrl { .. } | Part::Image { .. }));
+        .any(|part| matches!(part, ContentPart::ImageUrl { .. } | ContentPart::Image { .. }));
     if !has_image {
         return Value::String(
             parts
                 .iter()
                 .filter_map(|part| match part {
-                    Part::Text { text, .. } => Some(text.as_str()),
+                    ContentPart::Text { text, .. } => Some(text.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1433,19 +1432,18 @@ fn content_value(parts: &[Part]) -> Value {
         parts
             .iter()
             .filter_map(|part| match part {
-                Part::Text { text, .. } => Some(json!({"type": "text", "text": text})),
-                Part::ImageUrl { image_url } => Some(json!({
+                ContentPart::Text { text, .. } => Some(json!({"type": "text", "text": text})),
+                ContentPart::ImageUrl { image_url } => Some(json!({
                     "type": "image_url",
                     "image_url": {
                         "url": image_url.url,
                         "detail": image_url.detail,
                     }
                 })),
-                Part::Image { image } => Some(json!({
+                ContentPart::Image { mime_type, data } => Some(json!({
                     "type": "image_url",
                     "image_url": {
-                        "url": image_source_url(&image.source),
-                        "detail": image.detail,
+                        "url": image_data_url(mime_type, data),
                     }
                 })),
                 _ => None,
@@ -1462,11 +1460,11 @@ mod tests {
         let mut profile = crate::profile::ProviderProfile::new("test-chat");
         profile.normalize.system_placement = SystemPlacement::FirstToTopRestInPlace;
         let request = crate::types::ChatRequest::new(vec![
-            crate::types::Message::system("base"),
-            crate::types::Message::user("hi"),
-            crate::types::Message::new(
-                crate::types::Role::Developer,
-                vec![crate::types::Part::text("skill body")],
+            crate::model::Message::system("base"),
+            crate::model::Message::user("hi"),
+            crate::model::Message::new(
+                crate::model::Role::Developer,
+                vec![crate::model::ContentPart::text("skill body")],
             ),
         ]);
         let (normalized, _report) =

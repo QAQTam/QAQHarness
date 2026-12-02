@@ -116,7 +116,10 @@ fn full_session_surface() -> Vec<qaqh_tool_core::ToolDef> {
         qaqh_mcp::McpListTool::new(std::sync::Arc::clone(&transport)),
     ));
     extras.push(qaqh_tool_core::v2::ErasedAsyncTool::erase(
-        qaqh_mcp::McpCallTool::new(transport, qaqh_mcp::default_blob_store()),
+        qaqh_mcp::McpCallTool::new(
+            transport,
+            std::sync::Arc::new(qaqh_tool_core::v2::InMemoryBlobStore::default()),
+        ),
     ));
     let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
         std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),

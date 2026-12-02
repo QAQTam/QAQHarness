@@ -36,7 +36,7 @@ fn legacy_schema_13_is_rejected_fail_closed() {
     match error {
         DbError::UnsupportedSchema { found, expected } => {
             assert_eq!(found, 13);
-            assert_eq!(expected, 20);
+            assert_eq!(expected, 21);
         }
         other => panic!("expected UnsupportedSchema, got: {other:?}"),
     }

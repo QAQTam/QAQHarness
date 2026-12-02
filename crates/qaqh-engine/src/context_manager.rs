@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use qaqh_protocol::ContentRef;
 use qaqh_protocol::{BlockKind, ImageRefView, SessionSnapshot};
-use qaqh_llm::message::{ContentBlock, Message};
+use qaqh_llm::{ContentPart, Message};
 
 use crate::handoff;
 use crate::provider_job::ProviderRequestSpec;
+use qaqh_llm::Role;
 
 pub(crate) const WIDGET_STATE_NAME: &str = "qaqh_widget_state";
 
@@ -71,27 +72,23 @@ pub(crate) fn system_prompt_message(
 ) -> Message {
     Message {
         msg_id: None,
-        role: "system".into(),
+        role: Role::System,
         name: None,
-        content: vec![ContentBlock::Text {
-            text: crate::session_agent::prompt::system_prompt(spec, cwd, session_id, routing),
-        }],
+        parts: vec![ContentPart::Text { text: crate::session_agent::prompt::system_prompt(spec, cwd, session_id, routing), provider_state: None }],
     }
-}
+    }
 
 pub(crate) fn hook_context_messages(contexts: &[String]) -> Vec<Message> {
     contexts
         .iter()
         .map(|context| Message {
             msg_id: None,
-            role: "user".into(),
+            role: Role::User,
             name: None,
-            content: vec![ContentBlock::Text {
-                text: format!("[hooks] {context}"),
-            }],
-        })
+    parts: vec![ContentPart::Text { text: format!("[hooks] {context}"), provider_state: None }],
+})
         .collect()
-}
+        }
 
 pub(crate) fn assemble_messages_with_opaque(
     session_id: &str,
@@ -121,7 +118,7 @@ pub(crate) fn assemble_messages_with_opaque(
                 };
                 let mut content_blocks = Vec::new();
                 if !text.is_empty() {
-                    content_blocks.push(ContentBlock::Text { text: text.clone() });
+                    content_blocks.push(ContentPart::Text { text: text.clone(), provider_state: None });
                 }
                 for image in &block.images {
                     match qaqh_config::image_store::load_image_b64(
@@ -134,7 +131,7 @@ pub(crate) fn assemble_messages_with_opaque(
                                 &image.mime_type,
                                 &image.hash.to_hex(),
                             );
-                            content_blocks.push(ContentBlock::Image {
+                            content_blocks.push(ContentPart::Image {
                                 mime_type: image.mime_type.clone(),
                                 data,
                             });
@@ -150,22 +147,20 @@ pub(crate) fn assemble_messages_with_opaque(
                 }
                 if !content_blocks.is_empty() {
 
-                    let name = is_widget_state(text).then(|| WIDGET_STATE_NAME.to_string());
+                    let _name = is_widget_state(text).then(|| WIDGET_STATE_NAME.to_string());
                     messages.push(Message {
                         msg_id: None,
-                        role: "user".into(),
-                        name,
-                        content: content_blocks,
-                    });
+                        role: Role::User,
+                        name: None,
+    parts: content_blocks,
+});
                 }
             }
             BlockKind::Answer | BlockKind::Reasoning | BlockKind::ToolCall => {
                 let message = group.get_or_insert_with(crate::session_persist::empty_assistant);
                 if let Some(items) = opaque_by_block.get(block.block_id.as_str()) {
                     for item in items {
-                        message.content.push(ContentBlock::ResponseOutputItem {
-                            item: item.clone(),
-                        });
+                        message.parts.push(ContentPart::ServerItem(qaqh_llm::ServerItem::responses(item.clone())));
                     }
                 }
                 if let ContentRef::Inline { text } = &block.content
@@ -173,13 +168,10 @@ pub(crate) fn assemble_messages_with_opaque(
                 {
                     match block.kind {
                         BlockKind::Reasoning => {
-                            message.content.push(ContentBlock::Reasoning {
-                                reasoning: text.clone(),
-                                kind: None,
-                            });
+                            message.parts.push(ContentPart::reasoning_with_kind(text.clone(), None));
                         }
 
-                        _ => message.content.push(ContentBlock::Text { text: text.clone() }),
+                        _ => message.parts.push(ContentPart::Text { text: text.clone(), provider_state: None }),
                     }
                 }
                 if let Some(call_id) = &block.tool_call_id {
@@ -201,11 +193,7 @@ pub(crate) fn assemble_messages_with_opaque(
                         }
                         None => serde_json::Value::Null,
                     };
-                    message.content.push(ContentBlock::ToolUse {
-                        id: call_id.as_str().to_string(),
-                        name,
-                        input,
-                    });
+                    message.parts.push(ContentPart::tool_use(call_id.as_str(), name, input));
                 }
             }
             BlockKind::ToolResult => {
@@ -244,14 +232,14 @@ pub(crate) fn assemble_messages_with_opaque(
     }
     flush_assistant(&mut messages, group.take());
     messages
-}
+                    }
 
 pub(crate) fn assistant_text(message: &Message) -> String {
     message
-        .content
+        .parts
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -260,7 +248,7 @@ pub(crate) fn assistant_text(message: &Message) -> String {
 
 pub(crate) fn flush_assistant(messages: &mut Vec<Message>, group: Option<Message>) {
     if let Some(message) = group
-        && !message.content.is_empty()
+        && !message.parts.is_empty()
     {
         messages.push(message);
     }
@@ -269,8 +257,8 @@ pub(crate) fn flush_assistant(messages: &mut Vec<Message>, group: Option<Message
 pub(crate) fn fold_tool_results(messages: &mut [Message]) -> usize {
     let mut folded = 0usize;
     for message in messages.iter_mut() {
-        for block in &mut message.content {
-            if let ContentBlock::ToolResult { result, .. } = block
+        for block in &mut message.parts {
+            if let ContentPart::ToolResult { result, .. } = block
                 && result.model_text() != handoff::FOLD_NOTE
             {
                 let truncated =
@@ -289,13 +277,14 @@ pub(crate) fn tool_result_message(
     ok: bool,
     images: &[ImageRefView],
 ) -> Message {
-    let mut content = vec![ContentBlock::ToolResult {
+    let mut content = vec![ContentPart::ToolResult {
         tool_use_id: call_id.to_string(),
+        name: None,
         result: qaqh_tools::workspace::execution::wire_tool_result(text, ok),
     }];
 
     for image in images {
-        content.push(ContentBlock::ImageRef {
+        content.push(ContentPart::ImageRef {
             sha256: image.hash.to_hex(),
             mime_type: image.mime_type.clone(),
             bytes_len: image.len as usize,
@@ -303,11 +292,11 @@ pub(crate) fn tool_result_message(
     }
     Message {
         msg_id: None,
-        role: "tool".into(),
+        role: Role::Tool,
         name: None,
-        content,
+        parts: content,
     }
-}
+    }
 
 #[cfg(test)]
 pub(crate) fn assemble_messages(session_id: &str, snapshot: &SessionSnapshot) -> Vec<Message> {

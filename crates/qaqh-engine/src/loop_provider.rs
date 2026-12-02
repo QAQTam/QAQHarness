@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use qaqh_protocol::{BlockId, ContentRef, ProviderFinish as VocabProviderFinish, TurnId};
 use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPurpose};
-use qaqh_llm::message::Message;
+use qaqh_llm::model::Message;
+use qaqh_llm::{ContentPart, Role};
 use tokio::sync::watch;
 
 use crate::turn_engine::Next;
@@ -96,13 +97,15 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
             let mut request = runtime.messages.clone();
             let seed = runtime.text_seed.take();
             if let Some(prefix) = seed.clone() {
-                request.push(Message {
-                    msg_id: None,
-                    role: "assistant".into(),
-
-                    name: Some("qaqh_prefill".into()),
-                    content: vec![qaqh_llm::message::ContentBlock::Text { text: prefix }],
-                });
+                let mut prefill = Message::new(
+                    qaqh_llm::Role::Assistant,
+                    vec![ContentPart::Text {
+                        text: prefix,
+                        provider_state: None,
+                    }],
+                );
+                prefill.name = Some("qaqh_prefill".into());
+                request.push(prefill);
             }
             (request, seed, blocks, attempt_no)
         };
@@ -265,31 +268,31 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                             let mut assistant =
                                 outcome.message.clone().unwrap_or_else(crate::session_persist::empty_assistant);
                             if !outcome.opaque_items.is_empty() {
-                                let has_answer = assistant.content.iter().any(|block| {
-                                    matches!(block, qaqh_llm::message::ContentBlock::Text { text } if !text.is_empty())
+                                let has_answer = assistant.parts.iter().any(|block| {
+                                    matches!(block, qaqh_llm::model::ContentPart::Text { text, .. } if !text.is_empty())
                                 });
-                                let has_reasoning = assistant.content.iter().any(|block| {
-                                    matches!(block, qaqh_llm::message::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty())
+                                let has_reasoning = assistant.parts.iter().any(|block| {
+                                    matches!(block, qaqh_llm::model::ContentPart::Reasoning(reasoning) if reasoning.display_text().is_some_and(|t| !t.is_empty()))
                                 });
                                 let insert_at = if has_answer {
                                     assistant
-                                        .content
+                                        .parts
                                         .iter()
-                                        .position(|block| matches!(block, qaqh_llm::message::ContentBlock::Text { text } if !text.is_empty()))
-                                        .unwrap_or(assistant.content.len())
+                                        .position(|block| matches!(block, qaqh_llm::model::ContentPart::Text { text, .. } if !text.is_empty()))
+                                        .unwrap_or(assistant.parts.len())
                                 } else if has_reasoning {
                                     assistant
-                                        .content
+                                        .parts
                                         .iter()
-                                        .position(|block| matches!(block, qaqh_llm::message::ContentBlock::Reasoning { reasoning, .. } if !reasoning.is_empty()))
+                                        .position(|block| matches!(block, qaqh_llm::model::ContentPart::Reasoning(reasoning) if reasoning.display_text().is_some_and(|t| !t.is_empty())))
                                         .unwrap_or(0)
                                 } else {
                                     0
                                 };
                                 let opaque_blocks = outcome.opaque_items.iter().cloned().map(|item| {
-                                    qaqh_llm::message::ContentBlock::ResponseOutputItem { item }
+                                    qaqh_llm::model::ContentPart::ServerItem(qaqh_llm::ServerItem { tool: None, call_id: None, state: None, provider_state: qaqh_llm::ProviderState { format: qaqh_llm::ProviderStateFormat::OpenAiResponses, data: item } })
                                 });
-                                assistant.content.splice(insert_at..insert_at, opaque_blocks);
+                                assistant.parts.splice(insert_at..insert_at, opaque_blocks);
                             }
                             {
                                 let mut runtime = loop_.runtime
@@ -342,7 +345,7 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
             }
         }
     }
-}
+                }
 
 async fn arm_retry(
     loop_: &SessionLoop,
@@ -400,19 +403,19 @@ pub(crate) async fn push_user_message(
     loop_: &SessionLoop,
     _turn_id: &TurnId,
     text: impl Into<String>,
-    name: Option<String>,
+    _name: Option<String>,
 ) {
     let message = Message {
         msg_id: None,
-        role: "user".into(),
-        name,
-        content: vec![qaqh_llm::message::ContentBlock::Text { text: text.into() }],
-    };
+        role: Role::User,
+        name: None,
+    parts: vec![qaqh_llm::model::ContentPart::Text { text: text.into(), provider_state: None }],
+};
     let mut runtime = loop_.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(runtime) = runtime.as_mut() {
         runtime.messages.push(message);
     }
-}
+    }
 
 async fn push_widget_message(loop_: &SessionLoop, _turn_id: &TurnId, text: String) {
     push_user_message(loop_, _turn_id, text, Some(WIDGET_STATE_NAME.to_string())).await;
@@ -424,12 +427,17 @@ fn declared_uses(outcome: &ProviderOutcome) -> Vec<DeclaredToolUse> {
         .as_ref()
         .map(|message| {
             message
-                .content
+                .parts
                 .iter()
                 .filter_map(|block| match block {
-                    qaqh_llm::message::ContentBlock::ToolUse { id, name, input } => {
+                    qaqh_llm::model::ContentPart::ToolCall(qaqh_llm::ToolCall {
+                id,
+                name,
+                arguments: input,
+                ..
+            }) => {
                         Some(DeclaredToolUse {
-                            call_id: qaqh_protocol::ToolCallId::new(id.clone())
+                            call_id: qaqh_protocol::ToolCallId::new(id.clone().unwrap_or_default())
                                 .expect("tool call id is provider-supplied non-empty text"),
                             tool_name: name.clone(),
                             input: input.clone(),

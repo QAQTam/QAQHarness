@@ -19,11 +19,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{
-    ChatRequest, ChatResponse, Message, Part, ProviderState, ProviderStateFormat, Reasoning,
-    ReasoningConfig, ReasoningKind, ReasoningMode, ResponseMetadata, Role, ToolCall, ToolChoice,
-    Usage,
-};
+use crate::types::{ChatRequest, ChatResponse, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningMode, ResponseMetadata, ToolCall, ToolChoice, Usage};
+use crate::model::{Message, ContentPart, ReasoningKind, Role};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
@@ -378,17 +375,17 @@ pub(crate) fn to_anthropic_body(
                 let mut blocks = Vec::new();
                 for part in &message.parts {
                     match part {
-                        Part::Reasoning(reasoning) => {
+                        ContentPart::Reasoning(reasoning) => {
                             if let Some(state) = &reasoning.state
                                 && state.format == ProviderStateFormat::AnthropicMessages
                             {
                                 blocks.push(state.data.clone());
                             }
                         }
-                        Part::Text { text, .. } => {
+                        ContentPart::Text { text, .. } => {
                             blocks.push(json!({"type": "text", "text": text}))
                         }
-                        Part::ToolCall(call) => blocks.push(json!({
+                        ContentPart::ToolCall(call) => blocks.push(json!({
                             "type": "tool_use",
                             "id": call.id.clone().unwrap_or_else(|| call.name.clone()),
                             "name": call.name,
@@ -406,11 +403,19 @@ pub(crate) fn to_anthropic_body(
                     .parts
                     .iter()
                     .filter_map(|part| match part {
-                        Part::ToolResult(result) => Some(json!({
+                        ContentPart::ToolResult {
+                            tool_use_id,
+                            name,
+                            result,
+                        } => Some(json!({
                             "type": "tool_result",
-                            "tool_use_id": result.call_id.clone().unwrap_or_else(|| result.name.clone()),
+                            "tool_use_id": if tool_use_id.is_empty() {
+                                name.clone().unwrap_or_default()
+                            } else {
+                                tool_use_id.clone()
+                            },
                             "content": anthropic_tool_result_content(result),
-                            "is_error": result.is_error,
+                            "is_error": !result.is_success(),
                         })),
                         _ => None,
                     })
@@ -546,71 +551,50 @@ fn mark_last_cacheable_block(messages: &mut [Value]) {
     }
 }
 
-fn anthropic_content(parts: &[Part]) -> Vec<Value> {
+fn anthropic_content(parts: &[ContentPart]) -> Vec<Value> {
     parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(json!({"type": "text", "text": text})),
-            Part::ImageUrl { image_url } => Some(json!({
+            ContentPart::Text { text, .. } => Some(json!({"type": "text", "text": text})),
+            ContentPart::ImageUrl { image_url } => Some(json!({
                 "type": "image",
                 "source": {
                     "type": "url",
                     "url": image_url.url,
                 }
             })),
-            Part::Image { image } => Some(anthropic_image_block(&image.source)),
+            ContentPart::Image { mime_type, data } => {
+                Some(anthropic_image_block(mime_type, data))
+            }
             _ => None,
         })
         .collect()
 }
 
-fn anthropic_tool_result_content(result: &crate::types::ToolResult) -> Value {
-    if result
-        .parts
-        .iter()
-        .all(|part| matches!(part, crate::types::ToolResultPart::Text { .. }))
-    {
-        return Value::String(result.content.clone());
+fn anthropic_tool_result_content(result: &qaqh_tool_core::ToolOutputPayload) -> Value {
+    if result.images.is_empty() {
+        return Value::String(result.text.clone());
     }
 
-    Value::Array(
-        result
-            .parts
-            .iter()
-            .map(|part| match part {
-                crate::types::ToolResultPart::Text { text } => {
-                    json!({"type": "text", "text": text})
-                }
-                crate::types::ToolResultPart::Json { value } => {
-                    json!({"type": "text", "text": value.to_string()})
-                }
-                crate::types::ToolResultPart::Image { image } => {
-                    anthropic_image_block(&image.source)
-                }
-            })
-            .collect(),
-    )
+    let mut blocks = Vec::with_capacity(result.images.len() + 1);
+    if !result.text.is_empty() {
+        blocks.push(json!({"type": "text", "text": result.text}));
+    }
+    for image in &result.images {
+        blocks.push(anthropic_image_block(&image.mime_type, &image.data));
+    }
+    Value::Array(blocks)
 }
 
-fn anthropic_image_block(source: &crate::types::ImageSource) -> Value {
-    match source {
-        crate::types::ImageSource::Url { url } => json!({
-            "type": "image",
-            "source": {"type": "url", "url": url},
-        }),
-        crate::types::ImageSource::Base64 { media_type, data } => json!({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": media_type,
-                "data": data,
-            },
-        }),
-        crate::types::ImageSource::FileRef { uri, .. } => json!({
-            "type": "image",
-            "source": {"type": "url", "url": uri},
-        }),
-    }
+fn anthropic_image_block(mime_type: &str, data: &str) -> Value {
+    json!({
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": mime_type,
+            "data": data,
+        },
+    })
 }
 
 fn anthropic_thinking(config: Option<&ReasoningConfig>) -> Option<Value> {
@@ -724,12 +708,12 @@ impl AnthropicStreamMapper {
             match block {
                 AnthropicBlockAccumulator::Text(text) => {
                     if !text.is_empty() {
-                        parts.push(Part::text(text));
+                        parts.push(ContentPart::text(text));
                     }
                 }
                 AnthropicBlockAccumulator::Thinking { text, signature } => {
                     let visible = !text.is_empty();
-                    parts.push(Part::reasoning(Reasoning {
+                    parts.push(ContentPart::reasoning(Reasoning {
                         kind: if visible {
                             ReasoningKind::Text
                         } else {
@@ -748,7 +732,7 @@ impl AnthropicStreamMapper {
                     }));
                 }
                 AnthropicBlockAccumulator::Redacted { data } => {
-                    parts.push(Part::reasoning(Reasoning {
+                    parts.push(ContentPart::reasoning(Reasoning {
                         kind: ReasoningKind::Redacted,
                         summary: None,
                         text: None,
@@ -768,7 +752,7 @@ impl AnthropicStreamMapper {
                     } else {
                         parse_json_or_string(&input_json)
                     };
-                    parts.push(Part::ToolCall(ToolCall {
+                    parts.push(ContentPart::ToolCall(ToolCall {
                         id: (!id.is_empty()).then_some(id),
                         name,
                         arguments,
@@ -1040,7 +1024,7 @@ pub(crate) fn from_anthropic_response(value: Value) -> Result<ChatResponse> {
                     if let Some(text) = block.get("text").and_then(Value::as_str)
                         && !text.is_empty()
                     {
-                        parts.push(Part::text(text));
+                        parts.push(ContentPart::text(text));
                     }
                 }
                 Some("thinking") => {
@@ -1049,7 +1033,7 @@ pub(crate) fn from_anthropic_response(value: Value) -> Result<ChatResponse> {
                         .and_then(Value::as_str)
                         .filter(|text| !text.is_empty())
                         .map(str::to_string);
-                    parts.push(Part::reasoning(Reasoning {
+                    parts.push(ContentPart::reasoning(Reasoning {
                         kind: if text.is_some() {
                             ReasoningKind::Text
                         } else {
@@ -1064,7 +1048,7 @@ pub(crate) fn from_anthropic_response(value: Value) -> Result<ChatResponse> {
                     }));
                 }
                 Some("redacted_thinking") => {
-                    parts.push(Part::reasoning(Reasoning {
+                    parts.push(ContentPart::reasoning(Reasoning {
                         kind: ReasoningKind::Redacted,
                         summary: None,
                         text: None,
@@ -1075,7 +1059,7 @@ pub(crate) fn from_anthropic_response(value: Value) -> Result<ChatResponse> {
                     }));
                 }
                 Some("tool_use") => {
-                    parts.push(Part::ToolCall(ToolCall {
+                    parts.push(ContentPart::ToolCall(ToolCall {
                         id: block.get("id").and_then(Value::as_str).map(str::to_string),
                         name: block
                             .get("name")
@@ -1107,7 +1091,7 @@ fn text_content(message: &crate::normalize::NormalizedMessage) -> String {
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text, .. } => Some(text.as_str()),
+            ContentPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()

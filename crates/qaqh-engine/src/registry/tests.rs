@@ -1718,7 +1718,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
             sealed_session_id,
             successor_session_id,
             ..
-        } = event.event
+        } = &event.event
         {
             if sealed_session_id.as_str() == sealed && successor_session_id.as_str() == successor {
                 saw_sealed_event = true;
@@ -1732,4 +1732,80 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
     );
 
     let _ = directory.unload_tree_of(&successor).await;
+}
+
+#[tokio::test]
+async fn idle_unload_evicts_empty_root_actor_and_preserves_subscribed_owner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owners = std::sync::Arc::new(
+        qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+            .expect("open owners db"),
+    );
+    owners.ensure_session("ses-idle-root", None, false).expect("root row");
+    let service = crate::service::QaqhService {
+        roots: std::sync::Arc::new(std::sync::OnceLock::new()),
+        shells: std::sync::Arc::new(crate::shell::ShellRegistry::new()),
+        hub: std::sync::OnceLock::new(),
+        owners: owners.clone(),
+        siwc: std::sync::OnceLock::new(),
+        dsaccount: std::sync::OnceLock::new(),
+    };
+    let hosts = crate::tool_hosts::SessionToolHosts::from_service(&service);
+    let trusted_folders = {
+        let _guard = crate::test_env::ENV_LOCK.lock().await;
+        std::sync::Arc::new(qaqh_tools::workspace::TrustedFolderStore::load_default())
+    };
+    let directory = std::sync::Arc::new(crate::actors::directory::RootDirectory::new(
+        owners.clone(),
+        std::sync::Arc::new(crate::ExecSessionManager::new()),
+        trusted_folders,
+        hosts,
+    ));
+    directory.ensure_tree("ses-idle-root").expect("ensure tree");
+    let root_id = qaqh_protocol::SessionId::new("ses-idle-root").expect("root id");
+    let watched_owner = owners.get_or_create("ses-idle-root");
+    let subscriber = watched_owner.subscribe_v3();
+
+    let tree = directory.tree_registry("ses-idle-root").expect("tree registry");
+    {
+        let mut registry = tree.lock().expect("tree lock");
+        registry.instances.insert(
+            "ses-idle-root".to_string(),
+            AgentInstance {
+                session_id: "ses-idle-root".to_string(),
+                loop_: assemble_loop_for_test(
+                    &owners,
+                    dir.path(),
+                    "ses-idle-root",
+                    "http://127.0.0.1:9/",
+                ),
+            },
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+
+    let unloaded = directory.unload_idle_sessions(1);
+    assert_eq!(unloaded, vec!["ses-idle-root".to_string()]);
+    assert!(
+        directory.tree_registry("ses-idle-root").is_some(),
+        "仍有在线订阅者时不得摘除根 actor"
+    );
+    assert!(
+        owners.peek("ses-idle-root").is_some(),
+        "仍有在线订阅者时不得回收 SessionOwner"
+    );
+
+    drop(subscriber);
+    let second = directory.unload_idle_sessions(1);
+    assert!(second.is_empty(), "第二轮不应重复上报已卸载会话: {second:?}");
+    assert!(
+        owners.peek("ses-idle-root").is_none(),
+        "退订后下一轮 sweep 必须回收无订阅者的 SessionOwner"
+    );
+    assert!(
+        directory.tree_registry("ses-idle-root").is_none(),
+        "空树必须在退订后的 sweep 中摘除根 actor"
+    );
+    assert!(directory.all_trees().is_empty());
+    drop(root_id);
 }

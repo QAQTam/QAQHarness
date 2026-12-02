@@ -412,21 +412,18 @@ pub(crate) fn completion_report(
     for message in &request.messages {
         for part in &message.parts {
             match part {
-                crate::types::Part::ToolResult(result) => {
-                    let has_structured = result
-                        .parts
-                        .iter()
-                        .any(|part| !matches!(part, crate::types::ToolResultPart::Text { .. }));
+                crate::model::ContentPart::ToolResult { result, .. } => {
+                    let has_structured = !result.images.is_empty();
                     if has_structured
                         && matches!(protocol, Protocol::OpenAiChat | Protocol::OpenAiResponses)
                     {
                         downgraded_tool_results += 1;
                     }
-                    if result.status.is_some() || result.metadata.is_some() {
+                    if result.error.is_some() || result.truncated || result.diff.is_some() {
                         unsupported_tool_metadata += 1;
                     }
                 }
-                crate::types::Part::ProviderItem(item)
+                crate::model::ContentPart::ServerItem(item)
                     if item.provider_state.format != protocol.provider_state_format() =>
                 {
                     unsupported_provider_items += 1;

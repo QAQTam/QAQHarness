@@ -21,7 +21,7 @@ use super::types::{
 pub(crate) struct OwnerPump {
     pub(crate) session_id: String,
     pub(crate) db: Arc<Db>,
-    pub(crate) events: tokio::sync::broadcast::Sender<SessionEventFrame>,
+    pub(crate) events: tokio::sync::broadcast::Sender<Arc<SessionEventFrame>>,
     pub(crate) replay: Arc<ReplayRing>,
 
     pub(crate) exec_progress: ExecProgressGate,

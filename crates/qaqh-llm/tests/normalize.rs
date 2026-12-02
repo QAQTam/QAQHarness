@@ -1,8 +1,4 @@
-use qaqh_llm::{
-    ChatRequest, ExternalRole, Message, MissingToolResultPolicy, NormalizeAction, NormalizeOptions,
-    OrphanToolResultPolicy, Part, Protocol, ProviderStateFormat, Reasoning, Role, ToolCall,
-    ToolResult, normalize, normalize_with_options,
-};
+use qaqh_llm::{ChatRequest, ExternalRole, Message, MissingToolResultPolicy, NormalizeAction, NormalizeOptions, OrphanToolResultPolicy, ContentPart, Protocol, ProviderStateFormat, Reasoning, Role, ToolCall, normalize, normalize_with_options};
 use serde_json::json;
 
 #[test]
@@ -59,18 +55,31 @@ fn missing_tool_result_is_synthesized_before_the_next_user_turn() {
             .any(|action| matches!(action, NormalizeAction::SynthesizedMissingToolResult { .. }))
     );
 
-    let Part::ToolResult(result) = &clean.messages[1].parts[0] else {
+    let ContentPart::ToolResult {
+        name,
+        result,
+        ..
+    } = &clean.messages[1].parts[0]
+    else {
         panic!("expected a tool result");
     };
-    assert!(result.is_error);
-    assert_eq!(result.content, "missing tool result");
+    assert_eq!(name.as_deref(), Some("lookup"));
+    assert!(!result.is_success());
+    assert_eq!(result.text, "missing tool result");
 }
 
 #[test]
 fn orphan_tool_result_is_dropped_by_default() {
     let request = ChatRequest::new([
         Message::user("hello"),
-        Message::tool_result(ToolResult::new(None, "lookup", "unexpected")),
+        Message::new(
+            Role::Tool,
+            vec![ContentPart::ToolResult {
+                tool_use_id: String::new(),
+                name: Some("lookup".to_string()),
+                result: qaqh_tool_core::ToolOutputPayload::ok("unexpected"),
+            }],
+        ),
     ]);
 
     let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
@@ -87,19 +96,26 @@ fn orphan_tool_result_is_dropped_by_default() {
 fn missing_tool_result_id_is_filled_from_the_tool_name() {
     let request = ChatRequest::new([
         Message::assistant_with_tools("", [ToolCall::new("lookup", json!({"q": "rust"}))]),
-        Message::tool_result(ToolResult::new(None, "lookup", "result")),
+        Message::new(
+            Role::Tool,
+            vec![ContentPart::ToolResult {
+                tool_use_id: String::new(),
+                name: Some("lookup".to_string()),
+                result: qaqh_tool_core::ToolOutputPayload::ok("result"),
+            }],
+        ),
     ]);
 
     let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
-    let Part::ToolCall(call) = &clean.messages[0].parts[0] else {
+    let ContentPart::ToolCall(call) = &clean.messages[0].parts[0] else {
         panic!("expected tool call");
     };
-    let Part::ToolResult(result) = &clean.messages[1].parts[0] else {
+    let ContentPart::ToolResult { tool_use_id, .. } = &clean.messages[1].parts[0] else {
         panic!("expected tool result");
     };
 
     assert!(call.id.is_some());
-    assert_eq!(result.call_id, call.id);
+    assert_eq!(call.id.as_deref(), Some(tool_use_id.as_str()));
     assert!(
         report
             .actions
@@ -154,7 +170,7 @@ fn explicit_policy_can_drop_unpaired_tool_calls() {
         !clean.messages[0]
             .parts
             .iter()
-            .any(|part| matches!(part, Part::ToolCall(_)))
+            .any(|part| matches!(part, ContentPart::ToolCall(_)))
     );
     assert!(report.actions.iter().any(|action| matches!(
         action,
@@ -166,7 +182,7 @@ fn explicit_policy_can_drop_unpaired_tool_calls() {
 fn foreign_reasoning_state_is_dropped_at_the_protocol_boundary() {
     let request = ChatRequest::new([Message::new(
         Role::Assistant,
-        vec![Part::reasoning(
+        vec![ContentPart::reasoning(
             Reasoning::text("private thinking").with_state(
                 ProviderStateFormat::AnthropicMessages,
                 json!({
@@ -195,8 +211,8 @@ fn reasoning_on_non_assistant_roles_is_not_promoted_to_user_text() {
     let request = ChatRequest::new([Message::new(
         Role::User,
         vec![
-            Part::reasoning(Reasoning::summary("not user content")),
-            Part::text("visible user content"),
+            ContentPart::reasoning(Reasoning::summary("not user content")),
+            ContentPart::text("visible user content"),
         ],
     )]);
 
@@ -204,7 +220,7 @@ fn reasoning_on_non_assistant_roles_is_not_promoted_to_user_text() {
 
     assert_eq!(
         clean.messages[0].parts,
-        vec![Part::text("visible user content")]
+        vec![ContentPart::text("visible user content")]
     );
     assert!(report.actions.iter().any(|action| matches!(
         action,
@@ -218,7 +234,7 @@ fn reasoning_on_non_assistant_roles_is_not_promoted_to_user_text() {
 fn provider_state_is_removed_from_foreign_tool_calls() {
     let request = ChatRequest::new([Message::new(
         Role::Assistant,
-        vec![Part::ToolCall(
+        vec![ContentPart::ToolCall(
             ToolCall::new("lookup", json!({"q": "rust"})).with_provider_state(
                 ProviderStateFormat::GeminiGenerateContent,
                 json!({"thoughtSignature": "gemini-only"}),
@@ -228,7 +244,7 @@ fn provider_state_is_removed_from_foreign_tool_calls() {
 
     let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
 
-    let Part::ToolCall(call) = &clean.messages[0].parts[0] else {
+    let ContentPart::ToolCall(call) = &clean.messages[0].parts[0] else {
         panic!("expected tool call");
     };
     assert!(call.provider_state.is_none());
@@ -245,7 +261,7 @@ fn provider_state_is_removed_from_foreign_tool_calls() {
 fn provider_state_is_removed_from_foreign_text_without_losing_text() {
     let request = ChatRequest::new([Message::new(
         Role::Assistant,
-        vec![Part::text_with_provider_state(
+        vec![ContentPart::text_with_provider_state(
             "visible answer",
             ProviderStateFormat::GeminiGenerateContent,
             json!({"text": "visible answer", "thoughtSignature": "gemini-only"}),
@@ -254,7 +270,7 @@ fn provider_state_is_removed_from_foreign_text_without_losing_text() {
 
     let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
 
-    assert_eq!(clean.messages[0].parts, vec![Part::text("visible answer")]);
+    assert_eq!(clean.messages[0].parts, vec![ContentPart::text("visible answer")]);
     assert!(report.actions.iter().any(|action| matches!(
         action,
         NormalizeAction::DroppedForeignTextState {
@@ -268,7 +284,7 @@ fn provider_state_is_removed_from_foreign_text_without_losing_text() {
 fn custom_role_is_kept_out_of_the_wire_role_set() {
     let request = ChatRequest::new([Message::new(
         Role::Custom("planner".to_string()),
-        vec![Part::text("plan")],
+        vec![ContentPart::text("plan")],
     )]);
 
     let (clean, _) = normalize(&request, Protocol::GeminiGenerateContent).unwrap();
@@ -278,14 +294,11 @@ fn custom_role_is_kept_out_of_the_wire_role_set() {
 
 #[test]
 fn system_placement_first_to_top_rest_in_place_keeps_later_injections() {
-    use qaqh_llm::{
-        ChatRequest, ExternalRole, Message, NormalizeOptions, Part, Protocol, Role,
-        SystemPlacement, normalize_with_options,
-    };
+    use qaqh_llm::{ChatRequest, ExternalRole, Message, NormalizeOptions, ContentPart, Protocol, Role, SystemPlacement, normalize_with_options};
     let request = ChatRequest::new(vec![
         Message::system("base prompt"),
         Message::user("hi"),
-        Message::new(Role::Developer, vec![Part::text("skill body")]),
+        Message::new(Role::Developer, vec![ContentPart::text("skill body")]),
         Message::system("late catalog"),
     ]);
     let options = NormalizeOptions {
@@ -327,8 +340,12 @@ fn tool_parts_flattened_into_a_user_message_are_reported() {
         Message::new(
             Role::User,
             vec![
-                Part::ToolResult(ToolResult::new(None, "lookup", "output")),
-                Part::ToolCall(ToolCall::new("other", json!({})).with_id("call_9")),
+                ContentPart::ToolResult {
+                    tool_use_id: String::new(),
+                    name: Some("lookup".to_string()),
+                    result: qaqh_tool_core::ToolOutputPayload::ok("output"),
+                },
+                ContentPart::ToolCall(ToolCall::new("other", json!({})).with_id("call_9")),
             ],
         ),
     ]);
@@ -347,7 +364,7 @@ fn tool_parts_flattened_into_a_user_message_are_reported() {
     assert!(reported);
     let last = clean.messages.last().expect("message");
     assert_eq!(last.role, ExternalRole::User);
-    assert!(matches!(last.parts[0], Part::Text { .. }));
+    assert!(matches!(last.parts[0], ContentPart::Text { .. }));
 }
 
 #[test]

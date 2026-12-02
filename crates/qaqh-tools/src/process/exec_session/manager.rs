@@ -11,6 +11,7 @@ use qaqh_protocol::{ExecOutputSource, ExecSessionState, ExecStopReason};
 use qaqh_tool_core::{ExecSessionId, ToolCallOutcome, ToolCancellationReason, ToolInterruptionReason};
 
 use super::capture::{Capture, ModelRead, OutputChunk, OutputSource};
+use super::support::{failed_outcome, manager_error, now_ms, status_suffix};
 pub use super::types::{
     ExecManagerError, ExecManagerErrorKind, ExecSessionPoll, ExecSessionPublisher,
     ExecSessionResult, ExecSessionStart, ExecSessionView, StopResult,
@@ -19,7 +20,7 @@ use super::types::{InterruptedReason, SessionTerminal, StopPending, report_state
 
 const SESSION_LIMIT: usize = 8;
 const GLOBAL_LIMIT: usize = 32;
-const TERMINAL_RETENTION: Duration = Duration::from_secs(10 * 60);
+const TERMINAL_RETENTION: Duration = Duration::from_secs(60);
 const OUTPUT_EOF_SETTLE: Duration = Duration::from_millis(500);
 const PROCESS_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_STDIN_BYTES: usize = 64 * 1024;
@@ -75,7 +76,7 @@ struct ManagedSession {
     core: Mutex<SessionCore>,
     changed: Condvar,
     interaction: Mutex<()>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     #[cfg(windows)]
     input_write_in_flight: Arc<AtomicBool>,
     #[cfg(any(unix, windows))]
@@ -110,10 +111,14 @@ enum ProcessControl {
     Pipe(crate::pty::SpawnedPipeSession),
     #[cfg(windows)]
     Sbx(crate::process::exec::sbx_bypass::SbxInteractiveSession),
+    Closed,
 }
 
 #[cfg(any(unix, windows))]
 impl ProcessControl {
+    fn is_closed(&self) -> bool {
+        matches!(self, Self::Closed)
+    }
 
     fn guard_pid(&self) -> Option<u32> {
         match self {
@@ -122,6 +127,7 @@ impl ProcessControl {
             Self::Pipe(process) => Some(process.pid),
             #[cfg(windows)]
             Self::Sbx(_) => None,
+            Self::Closed => None,
         }
     }
 
@@ -132,6 +138,7 @@ impl ProcessControl {
             Self::Pipe(process) => process.try_wait(),
             #[cfg(windows)]
             Self::Sbx(process) => process.try_wait(),
+            Self::Closed => Ok(None),
         }
     }
 
@@ -142,6 +149,7 @@ impl ProcessControl {
             Self::Pipe(process) => process.interrupt(),
             #[cfg(windows)]
             Self::Sbx(process) => process.kill_tree(),
+            Self::Closed => Ok(()),
         }
     }
 
@@ -152,6 +160,7 @@ impl ProcessControl {
             Self::Pipe(process) => process.kill_group(),
             #[cfg(windows)]
             Self::Sbx(process) => process.kill_tree(),
+            Self::Closed => Ok(()),
         }
     }
 
@@ -162,6 +171,7 @@ impl ProcessControl {
             Self::Pipe(_) => {}
             #[cfg(windows)]
             Self::Sbx(_) => {}
+            Self::Closed => {}
         }
     }
 
@@ -352,7 +362,7 @@ impl ExecSessionManager {
             }),
             changed: Condvar::new(),
             interaction: Mutex::new(()),
-            writer: Arc::new(Mutex::new(writer)),
+            writer: Arc::new(Mutex::new(Some(writer))),
             #[cfg(windows)]
             input_write_in_flight: Arc::new(AtomicBool::new(false)),
             process: Mutex::new(process),
@@ -988,6 +998,9 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
         let finalized = session.is_finished();
         let result = {
             let mut process = session.process.lock().unwrap_or_else(|e| e.into_inner());
+            if process.is_closed() {
+                return;
+            }
             let result = process.try_wait();
             if let Ok(Some(status)) = &result {
                 let mut core = session.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1144,6 +1157,9 @@ fn force_shutdown_finalize(inner: Arc<ManagerInner>, session: &Arc<ManagedSessio
         let _ = process.kill_group();
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
+            if process.is_closed() {
+                break None;
+            }
             match process.try_wait() {
                 Ok(Some(exit)) => break Some(exit),
                 Ok(None) if Instant::now() < deadline => {
@@ -1352,6 +1368,26 @@ fn finalize_session(
     session
         .publisher
         .finish(view, std::mem::take(&mut transcript), truncated);
+    {
+        *session
+            .writer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+    #[cfg(any(unix, windows))]
+    {
+        *session
+            .process
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = ProcessControl::Closed;
+    }
+    {
+        let mut core = session
+            .core
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        core.capture.release_after_finalize();
+    }
     session.changed.notify_all();
 
     inner.guard.registry().release(session.id.as_str());
@@ -1372,41 +1408,9 @@ fn write_input(session: &ManagedSession, input: &[u8]) -> Result<usize, (String,
         return write_input_windows(session, input);
     }
     #[cfg(not(windows))]
-    write_input_nonblocking(session, input)
+    super::input::write_nonblocking(&session.writer, input)
 }
 
-#[cfg(not(windows))]
-fn write_input_nonblocking(
-    session: &ManagedSession,
-    input: &[u8],
-) -> Result<usize, (String, usize)> {
-    let mut writer = session.writer.lock().unwrap_or_else(|e| e.into_inner());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut written = 0;
-    while written < input.len() {
-        match writer.write(&input[written..]) {
-            Ok(0) => return Err(("stdin closed before all input was written".into(), written)),
-            Ok(count) => written += count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return Err((
-                        format!("stdin write timed out after {written} bytes: {error}"),
-                        written,
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(10)); // ALLOW-POLL: 非阻塞 stdin write 超时等待，无 OS 写就绪等待原语
-            }
-            Err(error) => {
-                return Err((
-                    format!("stdin write failed after {written} bytes: {error}"),
-                    written,
-                ));
-            }
-        }
-    }
-    Ok(written)
-}
 
 #[cfg(windows)]
 struct InputWriteFlight(Arc<AtomicBool>);
@@ -1480,11 +1484,17 @@ fn write_input_windows(session: &ManagedSession, input: &[u8]) -> Result<usize, 
 
 #[cfg(windows)]
 fn write_input_blocking(
-    writer: &Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: &Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     input: &[u8],
     progress: &AtomicUsize,
 ) -> Result<usize, (String, usize)> {
-    let mut writer = writer.lock().unwrap_or_else(|error| error.into_inner());
+    let mut writer_guard = writer.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(writer) = writer_guard.as_mut() else {
+        return Err((
+            "stdin is closed; the execution has finished".to_string(),
+            0,
+        ));
+    };
     let mut written = 0;
     while written < input.len() {
         match writer.write(&input[written..]) {
@@ -1555,43 +1565,6 @@ fn reap_expired(inner: &ManagerInner) {
     });
 }
 
-fn failed_outcome(code: &str, message: String) -> ToolCallOutcome {
-    ToolCallOutcome::Failed {
-        error: qaqh_tool_core::SessionToolError {
-            code: code.to_string(),
-            message,
-            retryable: false,
-            details_ref: None,
-        },
-    }
-}
-
-fn status_suffix(exit_code: i32) -> String {
-    if exit_code < 0 {
-        format!(" (0x{:08X})", exit_code as u32)
-    } else {
-        String::new()
-    }
-}
-
-fn manager_error(
-    kind: ExecManagerErrorKind,
-    message: String,
-    bytes_written: usize,
-) -> ExecManagerError {
-    ExecManagerError {
-        kind,
-        message,
-        bytes_written,
-    }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or_default()
-}
 
 #[cfg(all(test, unix))]
 
@@ -2099,6 +2072,58 @@ mod tests {
             "poll 引入了非 exec-watch-*/exec-read-* 线程（后台轮询实现必红）: {:?}",
             after_poll.difference(&before).collect::<Vec<_>>()
         );
+        manager.shutdown();
+    }
+
+    fn ptmx_fd_count() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("读取 /proc/self/fd")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|target| target == std::path::Path::new("/dev/ptmx"))
+            .count()
+    }
+
+    #[test]
+    fn exec_finalize_immediately_releases_pty_fds_and_capture_memory() {
+        let manager = ExecSessionManager::new();
+        let baseline = ptmx_fd_count();
+        for index in 0..20 {
+            let mut tty_request = request("printf tty-done", 5000, None);
+            tty_request.tty = true;
+            let started = manager
+                .start(tty_request, Arc::new(RecordingPublisher::default()))
+                .unwrap_or_else(|error| panic!("tty run {index} failed to start: {error:?}"));
+            assert_eq!(
+                started.outcome,
+                ToolCallOutcome::Completed,
+                "tty run {index} did not reach its terminal state"
+            );
+            assert_eq!(started.exit_code, Some(0), "tty run {index} exit code");
+        }
+        assert_eq!(
+            ptmx_fd_count(),
+            baseline,
+            "terminal exec sessions leaked /dev/ptmx FDs"
+        );
+        {
+            let state = manager.inner.state.lock().unwrap();
+            assert_eq!(state.sessions.len(), 20, "finalized sessions must linger");
+            for session in state.sessions.values() {
+                let core = session.core.lock().unwrap();
+                assert!(core.finalized, "session {} not finalized", session.id.as_str());
+                assert_eq!(
+                    core.capture.resident_bytes(),
+                    0,
+                    "session {} kept Capture buffers after finalize",
+                    session.id.as_str()
+                );
+                assert!(
+                    session.writer.lock().unwrap().is_none(),
+                    "session {} kept its stdin writer after finalize",
+                    session.id.as_str()
+                );
+            }
+        }
         manager.shutdown();
     }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::message::Message;
+use crate::model::Message;
 
 use crate::gateway::StreamEvent;
 
@@ -119,12 +119,7 @@ pub(crate) fn http_error_description(status: u16) -> &'static str {
 
 pub(crate) fn empty_request_noop_done_event() -> StreamEvent {
     StreamEvent::Done {
-        raw_message: Message {
-            msg_id: None,
-            role: "assistant".into(),
-            name: None,
-            content: Vec::new(),
-        },
+        raw_message: Message::new(crate::model::Role::Assistant, Vec::new()),
         usage: None,
 
         stop_reason: Some("stop".into()),
