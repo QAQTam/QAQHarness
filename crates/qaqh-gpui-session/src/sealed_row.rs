@@ -38,6 +38,16 @@ fn touch(cache: &mut SplitCache, key: u64) {
     cache.seq += 1;
     cache.stamp.insert(key, cache.seq);
     cache.order.push_back((key, cache.seq));
+    let cap = cache.entries.len().saturating_mul(4) + 64;
+    if cache.order.len() > cap {
+        let stamp = &cache.stamp;
+        cache
+            .order
+            .retain(|(k, seq)| stamp.get(k).copied() == Some(*seq));
+        if cache.order.capacity() > cap * 2 {
+            cache.order.shrink_to(cap);
+        }
+    }
 }
 
 fn evict(cache: &mut SplitCache) {
@@ -80,8 +90,11 @@ pub(crate) fn split_cached(source: &str) -> Arc<Vec<MarkdownSegment>> {
     #[cfg(test)]
     SPLIT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut cache = guard();
-    cache.bytes += segments_bytes(&segments);
-    cache.entries.insert(key, segments.clone());
+    let added = segments_bytes(&segments);
+    if let Some(old) = cache.entries.insert(key, segments.clone()) {
+        cache.bytes = cache.bytes.saturating_sub(segments_bytes(&old));
+    }
+    cache.bytes += added;
     touch(&mut cache, key);
     evict(&mut cache);
     segments
@@ -89,9 +102,26 @@ pub(crate) fn split_cached(source: &str) -> Arc<Vec<MarkdownSegment>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SPLIT_RUNS, split_cached};
+    use super::{SPLIT_RUNS, guard, split_cached};
     use crate::markdown::MarkdownSegment;
     use std::sync::atomic::Ordering;
+
+    /// 宪法 #12 反证:热点文档连续命中 10,000 次时,LRU `order` 队列不得无界增长。
+    #[test]
+    fn sealed_markdown_split_cache_compacts_lru_order_on_repeated_hits() {
+        let source = "热行文本\n\n| A | B |\n| - | - |\n| 1 | 2 |\n";
+        for _ in 0..10_000 {
+            let _ = split_cached(source);
+        }
+        let cache = guard();
+        let cap = cache.entries.len().saturating_mul(4) + 64;
+        assert!(
+            cache.order.len() <= cap,
+            "sealed_row LRU order 随命中无界增长:len={} > cap={}",
+            cache.order.len(),
+            cap
+        );
+    }
 
     /// 宪法 #12 反证:同一已封口长文档连续查询 10 次,段拆分只执行 1 次。
     #[test]

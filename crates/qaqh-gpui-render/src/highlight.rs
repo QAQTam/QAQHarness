@@ -212,8 +212,11 @@ impl Engine {
     }
 
     fn insert(&mut self, key: CacheKey, runs: Runs) {
-        self.bytes += runs_bytes(&runs);
-        self.cache.insert(key, runs);
+        let added = runs_bytes(&runs);
+        if let Some(old) = self.cache.insert(key, runs) {
+            self.bytes = self.bytes.saturating_sub(runs_bytes(&old));
+        }
+        self.bytes += added;
         self.touch(key);
         self.enforce_cache_budget();
     }
@@ -222,6 +225,15 @@ impl Engine {
         self.seq += 1;
         self.stamp.insert(key, self.seq);
         self.order.push_back((key, self.seq));
+        let cap = self.cache.len().saturating_mul(4) + 64;
+        if self.order.len() > cap {
+            let stamp = &self.stamp;
+            self.order
+                .retain(|(k, seq)| stamp.get(k).copied() == Some(*seq));
+            if self.order.capacity() > cap * 2 {
+                self.order.shrink_to(cap);
+            }
+        }
     }
 
     /// 超字节/超条数即逐出最旧项(单条超帽的巨条目最终会被自己逐出,帽恒成立)。
@@ -441,6 +453,23 @@ mod tests {
             engine.cache_bytes() <= HIGHLIGHT_CACHE_MAX_BYTES,
             "高亮缓存字节超帽:{} (单条目 {per_entry})",
             engine.cache_bytes()
+        );
+    }
+
+    /// 宪法 #12 反证:热点代码块连续命中 10,000 次时,LRU `order` 队列不得无界增长。
+    #[test]
+    fn highlight_cache_compacts_lru_order_on_repeated_hits() {
+        let mut engine = Engine::new();
+        let code = "fn hot() -> usize { 42 }";
+        for _ in 0..10_000 {
+            assert!(engine.highlight("rust", code).is_some());
+        }
+        let cap = engine.cache.len().saturating_mul(4) + 64;
+        assert!(
+            engine.order.len() <= cap,
+            "highlight LRU order 随命中无界增长:len={} > cap={}",
+            engine.order.len(),
+            cap
         );
     }
 

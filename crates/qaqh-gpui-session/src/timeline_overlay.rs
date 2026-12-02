@@ -19,6 +19,25 @@ use crate::store::SessionStore;
 /// 距底容差(px):小于该距离即视为仍在底部。
 const AWAY_FROM_BOTTOM_PX: f32 = 24.0;
 
+/// 纯数据判据:离底距离与尾随态决定浮标是否显现(滚动回调与渲染共用唯一真源)。
+pub(crate) fn is_away_from_bottom(
+    following_tail: bool,
+    scrolled_to_end: Option<bool>,
+    remaining_px: f32,
+) -> bool {
+    !following_tail
+        && (scrolled_to_end == Some(false) || remaining_px > 40.0)
+        && remaining_px > AWAY_FROM_BOTTOM_PX
+}
+
+/// 列表距底判据(供 `set_scroll_handler` 与 `TimelineOverlay::render` 共用,防止判据分裂)。
+pub(crate) fn away_from_list(list: &gpui_kit::ListState) -> bool {
+    let remaining = (f32::from(list.max_offset_for_scrollbar().y)
+        + f32::from(list.scroll_px_offset_for_scrollbar().y))
+    .max(0.0);
+    is_away_from_bottom(list.is_following_tail(), list.is_scrolled_to_end(), remaining)
+}
+
 /// 滚动去抖纯状态:与 gpui 上下文无关,单测可直接覆盖(零界面)。
 #[derive(Default)]
 pub(crate) struct ScrollDebounce {
@@ -87,20 +106,9 @@ impl TimelineOverlay {
         self.scroll.state_changes()
     }
 
-    /// 距底距离(px):滚动条剩余可滚距离 + 当前偏移。
-    fn remaining_px(store: &SessionStore) -> f32 {
-        let list = &store.timeline_list;
-        (f32::from(list.max_offset_for_scrollbar().y)
-            + f32::from(list.scroll_px_offset_for_scrollbar().y))
-        .max(0.0)
-    }
-
-    /// 当前是否已经偏离底部(浮标显现判据)。
+    /// 当前是否已经偏离底部(浮标显现判据,与滚动回调共用 `away_from_list`)。
     fn away_now(&self, store: &SessionStore) -> bool {
-        let remaining = Self::remaining_px(store);
-        !store.timeline_list.is_following_tail()
-            && (store.timeline_list.is_scrolled_to_end() == Some(false) || remaining > 40.0)
-            && remaining > AWAY_FROM_BOTTOM_PX
+        away_from_list(&store.timeline_list)
     }
 }
 
@@ -176,7 +184,7 @@ impl Render for TimelineOverlay {
 }
 #[cfg(test)]
 mod tests {
-    use super::ScrollDebounce;
+    use super::{ScrollDebounce, is_away_from_bottom};
 
     /// 宪法 #12 反证:连续 100 次停留在底部区间的滚动帧,状态变更必须为 0。
     #[test]
@@ -190,5 +198,28 @@ mod tests {
         assert!(debounce.absorb_away(true), "真正离底未上报");
         assert_eq!(debounce.state_changes(), 1);
         assert!(!debounce.absorb_away(true), "同态重复上报");
+    }
+
+    /// 宪法 #12 反证:缓速上滚先离底 <24px 再滚过阈值,浮标必须正常显现且回底后消失。
+    #[test]
+    fn smooth_scroll_up_past_threshold_flips_overlay_visibility() {
+        let mut debounce = ScrollDebounce::default();
+        // 缓速上滚第一格:已离开尾随态但距底仅 12px(< 24px),此时不应提前锁死 away=true。
+        let step1 = is_away_from_bottom(false, Some(false), 12.0);
+        assert!(!step1);
+        assert!(!debounce.absorb_away(step1));
+        assert_eq!(debounce.state_changes(), 0);
+
+        // 继续上滚至距底 120px:必须翻转并触发浮标显现。
+        let step2 = is_away_from_bottom(false, Some(false), 120.0);
+        assert!(step2);
+        assert!(debounce.absorb_away(step2));
+        assert_eq!(debounce.state_changes(), 1);
+
+        // 手动滚回距底 10px(未重挂 FollowMode::Tail):必须翻转并隐藏浮标。
+        let step3 = is_away_from_bottom(false, Some(false), 10.0);
+        assert!(!step3);
+        assert!(debounce.absorb_away(step3));
+        assert_eq!(debounce.state_changes(), 2);
     }
 }

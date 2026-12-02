@@ -22,6 +22,7 @@ pub(crate) mod sealed_row;
 pub mod store;
 pub mod terminal;
 pub mod terminal_panel;
+pub(crate) mod terminal_panel_state;
 pub mod terminal_view;
 pub mod timeline;
 pub mod timeline_overlay;

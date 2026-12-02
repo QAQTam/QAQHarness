@@ -221,16 +221,17 @@ pub(crate) fn retain_live_output_tail(
     }
 }
 
-/// 非活跃会话压缩:释放终端网格实体,块裁到最近 `COMPACT_INACTIVE_ENTRIES` 块。
+/// 非活跃会话压缩:释放终端网格实体,块裁到最近 `COMPACT_INACTIVE_ENTRIES` 块并清旧投影。
 pub(crate) fn compact_inactive(store: &mut SessionStore) {
     store.terminal_panel.release_view();
-    if store.entries.len() <= COMPACT_INACTIVE_ENTRIES {
-        return;
+    store.timeline_items = std::sync::Arc::new(Vec::new());
+    if store.entries.len() > COMPACT_INACTIVE_ENTRIES {
+        let excess = store.entries.len() - COMPACT_INACTIVE_ENTRIES;
+        store.entries.drain(..excess);
+        store.transcript_before_ord = store.entries.first().map(|block| block.ord);
+        store.timeline_list.reset(store.entries.len() + 1);
     }
-    let excess = store.entries.len() - COMPACT_INACTIVE_ENTRIES;
-    store.entries.drain(..excess);
-    store.transcript_before_ord = store.entries.first().map(|block| block.ord);
-    store.timeline_list.reset(store.entries.len() + 1);
+    BudgetView::of(store).trim_related();
 }
 
 /// 就地把字符串截到末尾 `budget` 字节(UTF-8 边界对齐)。
