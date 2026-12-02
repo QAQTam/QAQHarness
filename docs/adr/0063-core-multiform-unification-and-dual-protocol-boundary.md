@@ -96,8 +96,30 @@ CoreLink::shutdown()
 
 改动前基线（`1d47fa55`）存在**测试编译红灯**：`crates/qaqh-daemon/src/hard_standard/mod.rs` 的 `EnvGuard` 使用 `unsafe { std::env::set_var }`，而 crate 根是 `#![deny(unsafe_code)]`（edition 2024 下 `set_var` 为 unsafe）。即 `cargo test --bin qaqh-daemon` 在基线上无法编译通过。本 ADR 的 §2.4 即为该红灯的根治，不是本里程碑引入的新约束。
 
+### 4.1 本机实测结果（Windows 10.0.26300 / 8 GiB RAM / nightly-2026-12-02）
+
+| 验证项 | 结果 |
+|---|---|
+| `cargo check --locked --workspace --lib --bins`（core） | **0 error / 0 warning** |
+| `cargo test -p qaqharness-core --lib --skip hard_standard::` | **111 passed / 0 failed**（含 `v3_server` 65 例、`integration_tests` 4 例、`acp` 3 例、`cli` 2 例） |
+| `cargo test -p qaqh-tui` | **9 passed / 0 failed** |
+| `cargo test -p qaqharness-core --test core_cli` | **5 passed / 0 failed**（含 `--desktop` 缺失兄弟二进制 Fail-Closed、存在时脱离终端拉起、`--version` 统一版本、未知子命令 exit 2） |
+| `cargo test -p qaqharness-core --lib v3` | **65 passed / 0 failed** |
+| `bash scripts/hard-standard-static.sh --base main` | **HS-01 ALL GREEN（28/28）** |
+| `python3 scripts/package.py --profile debug ...` | 装配成功：`package/latest/` 仅 `qaqh.exe` + `qaqh-gpui.exe` + 安装脚本 + manifest，**无** `qaqh.cmd` / `qaqh-daemon.exe`；`qaqh --version` == `qaqh 27.0.0-alpha.1` |
+
+**未在本机验证（不得声称通过）**：
+
+1. `hard_standard::*`（HS-02/HS-03/HS-04/HS-06 共 13 例）在 Windows 宿主 panic，例：`hard_standard/faults.rs:517 PreToolUse 钩子拦截必须收口成失败工具卡`。CI 该 job 矩阵为 `[ubuntu-latest]`，Windows 从未跑过这组用例；基线又因 §4 的红灯连编译都过不去，故**无法判定是既有语义差异还是本里程碑引入的回归**，必须在 Linux CI 复验。
+2. `just hs05` / `just check-desktop`（`qaqh-gpui` 需 wgpu/gpui 全量编译）与本机 8 GiB 内存不匹配，未运行。
+3. `qaqh` 裸命令 TUI 的**真机交互**（键盘/粘贴/审批卡渲染观感）未点按验证，仅以 `TestBackend` 单测 + `cargo check` 覆盖。
+
+### 4.2 一处需要 Linux CI 特别留意的语义变化
+
+`EnvGuard` 现在通过 `platform::push_data_root` 在**进程内**钉住数据根，不再写 `QAQH_DATA_DIR` 环境变量。因此测试内派生的**子进程**不再自动继承该数据根。若 HS-02..HS-06 在 Linux CI 因找不到数据根而红，正解是在相应测试（或引擎派生子进程的 env 组装处）显式透传 `platform::data_dir()`，而不是把环境变量写回测试守卫（那会重新引入 `unsafe`）。
+
 ## 5. 未覆盖 / 待办
 
-- 蓝图 §四 的 6 组红→绿用例中，`qaqh run --json` 与 `qaqh --desktop` 两条**进程级**用例当前以 `tests/core_cli.rs`（`CARGO_BIN_EXE_qaqh`）覆盖失败路径（Fail-Closed、非零退出、清晰路径报错）；成功路径（mock provider + 子进程）见 §6 台账，尚未接线；
-- `qaqh-gpui` 侧 `--features acceptance` 与 `just hs05` 未在本机（Windows / 8 GiB 宿主）复跑，需在 Linux CI 复验；
-- `core/tui` 的视觉资产仅移植了色板语义与 Markdown 结构，未逐像素对齐旧主题。
+- 蓝图 §四 的 6 组红→绿用例落点：#1 `in_process_core_link_runs_turn_without_ipc_endpoint`（进程内零 IPC 端点/零 unix socket；`/dev/ptmx` 计数为 Linux 专属，未在本机断言）、#2 `core_link_parity_in_process_vs_ipc` + `local_client_subscribes_after_watermark_without_replay`、#3 `sliding_window_caps_at_500_entries_and_clears_terminal_output_tails`、#4 `oneshot_run_fails_closed_without_a_configured_provider`（**仅失败路径**；mock provider 子进程成功路径未接线）、#5 `sdk_embed_run_turn_and_stream_turn_contract`、#6 `desktop_launch_fails_closed_without_sibling_binary` + `desktop_launch_detaches_when_sibling_binary_exists`；
+- `core/tui` 的视觉资产仅移植了色板语义与 Markdown 结构，未逐像素对齐旧主题；
+- `27.0.0-alpha.2`（Agent Teammate 平等队友）未开工。
