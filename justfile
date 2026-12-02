@@ -114,10 +114,19 @@ build-desktop profile="release":
 package profile="release":
     python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}"
 
+# 4. 打 Arch Linux 原生 pacman 包（.pkg.tar.zst + .sha256，复用 package 装配产物）
+[unix]
+arch-package profile="release" pkgrel="1": (package profile)
+    python3 scripts/arch_package.py --profile {{profile}} --pkgrel {{pkgrel}}
+
 # ── 一键三步发布流水线（核心 → 桌面 → package/）────────
 
 # 正式 release 三步流水线：1 编核心 → 2 编桌面 → 3 打安装包到 package/
 release: (build-core "release") (build-desktop "release") (package "release")
+
+# 一键产出 Arch Linux release 原生包（1 编核心 → 2 编桌面 → 3 装包 → 4 makepkg .pkg.tar.zst）
+[unix]
+arch-release pkgrel="1": (build-core "release") (build-desktop "release") (arch-package "release" pkgrel)
 
 # 快速 debug 三步验证流水线：低内存快速验证打包产物与 qaqh CLI 入口
 package-debug: (build-core "debug") (build-desktop "debug") (package "debug")
