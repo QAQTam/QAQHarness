@@ -248,7 +248,10 @@ impl OwnerPump {
             .await
         {
             Ok(Some(view)) => {
-                self.emit_with(|session_id| SessionEvent::ToolCallUpdated { session_id, call: view });
+                self.emit_with(|session_id| SessionEvent::ToolCallUpdated {
+                    session_id,
+                    call: Box::new(view),
+                });
             }
             Ok(None) => {
                 log::error!("[owner] tool {} missing after settle", settlement.call_id);
@@ -362,7 +365,10 @@ impl OwnerPump {
             .await
         {
             Ok(Some(exec)) => {
-                self.emit_with(|session_id| SessionEvent::ExecSessionUpdated { session_id, exec });
+                self.emit_with(|session_id| SessionEvent::ExecSessionUpdated {
+                    session_id,
+                    exec: Box::new(exec),
+                });
             }
             Ok(None) => {
                 log::error!("[owner] exec session {exec_session_id} missing after upsert");

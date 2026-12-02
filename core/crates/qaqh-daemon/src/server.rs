@@ -94,6 +94,7 @@ pub async fn run() -> Result<(), String> {
                                 {
                                     log::warn!("[memory] sqlite shrink_memory: {error}");
                                 }
+                                crate::reclaim_idle_heap();
                             })
                             .await;
                         }
@@ -234,6 +235,7 @@ pub async fn run() -> Result<(), String> {
     let _ = crate::v3_server::endpoint::retire(&data_root);
     let _ = std::fs::remove_file(&v3_socket);
     let _ = std::fs::remove_file(qaqh_config::platform::daemon_lock_path());
+    log::logger().flush();
     Ok(())
 }
 

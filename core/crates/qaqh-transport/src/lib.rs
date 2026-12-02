@@ -50,7 +50,9 @@ mod windows_ipc;
 
 pub use local_ipc::{LocalIpcListener, bind_local_ipc, connect_local_ipc};
 
-pub use framing::{FrameIoError, read_frame, write_frame};
+pub use framing::{
+    FrameBuffer, FrameIoError, read_frame, read_frame_buffered, write_frame, write_frame_buffered,
+};
 pub use mux::{MuxConfig, MuxError, MuxRole, MuxStats, MuxTransport};
 pub use yamux_backend::{MuxStream, YamuxTransport};
 

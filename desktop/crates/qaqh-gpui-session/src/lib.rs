@@ -1,3 +1,5 @@
+#![feature(portable_simd)]
+
 //! qaqh-gpui-session — 会话特性 crate(zed 模式:状态 + Render 同 crate):
 //! SessionStore 及其时间线渲染(timeline)、reducer、markdown/code_panel/goal、
 //! 会话侧控制条(controls)、内容替换(content)与草稿持久化(persist)。
@@ -15,6 +17,7 @@ pub mod goal;
 pub mod handoff;
 pub mod handoff_facts;
 pub mod markdown;
+pub(crate) mod markdown_stream;
 pub mod nav_projection;
 pub mod persist;
 pub mod reducer;
@@ -23,8 +26,10 @@ pub mod store;
 pub mod terminal;
 pub mod terminal_panel;
 pub(crate) mod terminal_panel_state;
+pub(crate) mod terminal_row_cache;
 pub mod terminal_view;
 pub mod timeline;
+pub(crate) mod timeline_cache;
 pub mod timeline_overlay;
 pub mod turn_rail;
 pub(crate) mod window_budget;

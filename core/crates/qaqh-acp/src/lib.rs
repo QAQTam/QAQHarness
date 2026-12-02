@@ -494,7 +494,7 @@ impl AcpAgent {
                                 client: client.clone(),
                                 connection: connection.clone(),
                             };
-                            tokio::spawn(task.request(interaction));
+                            tokio::spawn(task.request(*interaction));
                         }
                         unsupported => unsupported_interaction = Some(unsupported),
                     }

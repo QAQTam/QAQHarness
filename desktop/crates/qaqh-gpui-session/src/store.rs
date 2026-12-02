@@ -306,8 +306,8 @@ pub struct SessionStore {
     pub overlay: Entity<crate::timeline_overlay::TimelineOverlay>,
     /// 底部输入坞实体:Composer 岛的独立宿主(打字只重绘它)。
     pub dock: Entity<crate::composer_dock::ComposerDock>,
-    /// 最近一次渲染的时间线投影(轮次导轨等子实体直接复用,零重算)。
     pub(crate) timeline_items: Arc<Vec<crate::timeline::TimelineItem>>,
+    pub(crate) timeline_cache: Option<crate::timeline_cache::TimelineProjectionCache>,
     pub timeline_follow_setting: Option<bool>,
     pub settings: Option<SessionSummary>,
     pub settings_pending: bool,
@@ -472,7 +472,7 @@ provider_retry: None,
             timeline_list,
             overlay,
             dock,
-            timeline_items: Arc::new(Vec::new()),
+            timeline_items: Arc::new(Vec::new()), timeline_cache: None,
             terminal_panel: crate::terminal_panel::TerminalPanel::new(cx),
             timeline_follow_setting: None,
             settings: None,

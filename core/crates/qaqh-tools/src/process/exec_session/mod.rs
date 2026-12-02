@@ -3,6 +3,7 @@ pub mod capture;
 #[cfg(not(windows))]
 mod input;
 pub mod manager;
+mod pid_wait;
 
 pub mod resource_guard;
 #[cfg(windows)]

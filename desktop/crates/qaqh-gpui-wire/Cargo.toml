@@ -9,6 +9,7 @@ description = "QAQ-Harness GPUI 前端 RingingV3 接线层:桥/投递/诊断(无
 workspace = true
 
 [dependencies]
+bytes = { workspace = true }
 futures = { workspace = true }
 qaqh-client = { workspace = true }
 qaqh-protocol = { workspace = true }

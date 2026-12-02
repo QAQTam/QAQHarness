@@ -249,7 +249,7 @@ mod tests {
     fn big_tool_call(index: usize) -> SessionEvent {
         SessionEvent::ToolCallUpdated {
             session_id: SessionId::new("SES-REPLAY").unwrap(),
-            call: ToolCallView {
+            call: Box::new(ToolCallView {
                 tool_call_id: ToolCallId::new(format!("CALL-{index}")).unwrap(),
                 turn_id: None,
                 tool_name: "exec_command".to_string(),
@@ -269,7 +269,7 @@ mod tests {
                 effects: Vec::new(),
                 view: None,
                 failure: None,
-            },
+            }),
         }
     }
 

@@ -516,9 +516,9 @@ fi
 check_zero "gate-8 replay_ring 零 serde_json" rg -n 'serde_json' crates/qaqh-session/src/replay_ring.rs
 check_zero "gate-8 tool_hosts 零无界内存 blob store" bash -c "rg -n 'InMemoryBlobStore|default_blob_store' crates/qaqh-engine/src/tool_hosts.rs"
 check_zero "gate-8 blob store 容量 <= 16 MiB" bash -c "rg -n 'const MAX_BLOB_STORE_BYTES: usize = (1[7-9]|[2-9][0-9]|[0-9]{3,}) ' crates/qaqh-daemon/src/v3_server/blob_store.rs"
-GLOBAL_ALLOC=$(rg -ln '#\[global_allocator\]' crates --glob '!crates/qaqh-daemon/src/main.rs' --glob '!crates/qaqh-daemon/tests/mimalloc_reclaim.rs')
+GLOBAL_ALLOC=$(rg -ln '#\[global_allocator\]' crates --glob '!crates/qaqh-daemon/src/main.rs' --glob '!crates/qaqh-daemon/tests/mimalloc_reclaim.rs' --glob '!crates/*/examples/**')
 if [ -z "$GLOBAL_ALLOC" ]; then
-    pass "gate-8 global_allocator 仅限 daemon 入口与独立分配器测试"
+    pass "gate-8 global_allocator 仅限 daemon 入口、独立分配器测试与基准示例"
 else
     printf '%s\n' "$GLOBAL_ALLOC"
     fail "gate-8 库 crate 注册全局分配器"
@@ -534,8 +534,6 @@ UNSAFE_OK=1
 for guard in \
     crates/qaqh-auth/src/lib.rs \
     crates/qaqh-llm/src/lib.rs \
-    crates/qaqh-protocol/src/lib.rs \
-    crates/qaqh-daemon/src/main.rs \
     crates/qaqh-engine/src/turn_engine/mod.rs \
     crates/qaqh-tools/src/permission/mod.rs \
     crates/qaqh-tools/src/workspace/mod.rs; do
@@ -544,10 +542,29 @@ for guard in \
         UNSAFE_OK=0
     fi
 done
+for spec in \
+    "crates/qaqh-protocol/src/lib.rs:crates/qaqh-protocol/src:crates/qaqh-protocol/src/ids.rs" \
+    "crates/qaqh-daemon/src/main.rs:crates/qaqh-daemon/src:crates/qaqh-daemon/src/runtime_ops.rs"; do
+    IFS=: read -r entry src_dir allow_file <<< "$spec"
+    if ! rg -q '(forbid|deny)\(unsafe_code\)' "$entry" 2>/dev/null; then
+        echo "  缺失 deny/forbid(unsafe_code): $entry"
+        UNSAFE_OK=0
+    fi
+    leaks=$(rg -n 'allow\(unsafe_code\)' "$src_dir" --glob "!$(basename "$allow_file")" 2>/dev/null || true)
+    if [ -n "$leaks" ]; then
+        echo "  未授权的 allow(unsafe_code): $leaks"
+        UNSAFE_OK=0
+    fi
+    count=$(rg -c 'allow\(unsafe_code\)' "$allow_file" 2>/dev/null || echo 0)
+    if [ "${count:-0}" -gt 1 ]; then
+        echo "  单点 unsafe 预算超限 ($count > 1): $allow_file"
+        UNSAFE_OK=0
+    fi
+done
 if [ "$UNSAFE_OK" -eq 1 ]; then
-    pass "gate-9 7 处 forbid(unsafe_code) 守卫在位"
+    pass "gate-9 5 处 forbid(unsafe_code) + 2 处单点 deny(unsafe_code) 守卫在位（ADR-0061）"
 else
-    fail "gate-9 forbid(unsafe_code) 守卫缺失"
+    fail "gate-9 unsafe_code 守卫缺失或单点预算越界"
 fi
 
 GODFILE=$(python3 - "$BASE" <<'PY'

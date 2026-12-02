@@ -993,6 +993,9 @@ fn vocab_source(source: OutputSource) -> ExecOutputSource {
 #[cfg(any(unix, windows))]
 fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout_ms: Option<u64>) {
     let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+    let watcher = super::pid_wait::PidWatcher::open(
+        session.process.lock().unwrap_or_else(|e| e.into_inner()).guard_pid(),
+    );
     let mut watch_failed = false;
     let exit = loop {
         let finalized = session.is_finished();
@@ -1016,7 +1019,7 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
                 break status;
             }
             Ok(None) if finalized => {
-                std::thread::sleep(PROCESS_WATCH_INTERVAL); // ALLOW-POLL: std::process::Child 无阻塞 wait，try_wait 进程退出巡检
+                watcher.wait(None, true);
                 continue;
             }
             Ok(None) => {}
@@ -1035,18 +1038,12 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
             let core = session.core.lock().unwrap_or_else(|e| e.into_inner());
             (core.stop_reason, core.stop_started)
         };
-        if matches!(
-            stop_reason,
-            Some(StopPending::Interrupt | StopPending::TurnCancel)
-        ) && stop_started.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
+        if matches!(stop_reason, Some(StopPending::Interrupt | StopPending::TurnCancel))
+            && stop_started.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
         {
-            let _ = session
-                .process
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .kill_group();
+            let _ = session.process.lock().unwrap_or_else(|e| e.into_inner()).kill_group();
         }
-        std::thread::sleep(PROCESS_WATCH_INTERVAL); // ALLOW-POLL: 进程组 kill 后的退出巡检，std Child 无阻塞 wait
+        watcher.wait(deadline, stop_reason.is_some());
     };
 
     {

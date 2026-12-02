@@ -225,6 +225,7 @@ pub(crate) fn retain_live_output_tail(
 pub(crate) fn compact_inactive(store: &mut SessionStore) {
     store.terminal_panel.release_view();
     store.timeline_items = std::sync::Arc::new(Vec::new());
+    store.timeline_cache = None;
     if store.entries.len() > COMPACT_INACTIVE_ENTRIES {
         let excess = store.entries.len() - COMPACT_INACTIVE_ENTRIES;
         store.entries.drain(..excess);

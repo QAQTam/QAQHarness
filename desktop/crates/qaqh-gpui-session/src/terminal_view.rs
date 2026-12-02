@@ -23,8 +23,8 @@ use gpui_kit::{
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    ShapedLine, SharedString, StrikethroughStyle, Style as LayoutStyle, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
+    ShapedLine, SharedString, Style as LayoutStyle, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
 };
 use qaqh_gpui_kit::kit::soft;
 use qaqh_gpui_kit::settings;
@@ -112,6 +112,9 @@ pub struct TerminalView {
     font_size_override: Option<f32>,
     focus_handle: FocusHandle,
     metrics: Rc<Cell<TerminalMetrics>>,
+    measured_cw: Option<(u32, f32)>,
+    snapshot_cells: Vec<crate::terminal::RenderCell>,
+    row_cache: crate::terminal_row_cache::TerminalRowCache,
     marked_text: Option<String>,
     selecting: bool,
     scroll_remainder_px: f32,
@@ -129,16 +132,15 @@ impl TerminalView {
     ) -> Self {
         Self {
             id: id.into(),
-            emulator: TerminalEmulator::new(
-                DEFAULT_COLS,
-                DEFAULT_ROWS,
-                crate::terminal::SCROLLBACK_HISTORY_INTERACTIVE,
-            ),
+            emulator: TerminalEmulator::new(DEFAULT_COLS, DEFAULT_ROWS, crate::terminal::SCROLLBACK_HISTORY_INTERACTIVE),
             interactive: true,
             cols_mode: ColsMode::AutoFit,
             font_size_override: None,
             focus_handle,
             metrics: Rc::new(Cell::new(TerminalMetrics::default())),
+            measured_cw: None,
+            snapshot_cells: Vec::new(),
+            row_cache: crate::terminal_row_cache::TerminalRowCache::new(),
             marked_text: None,
             selecting: false,
             scroll_remainder_px: 0.0,
@@ -151,16 +153,15 @@ impl TerminalView {
     pub fn new_readonly(id: impl Into<SharedString>, focus_handle: FocusHandle) -> Self {
         Self {
             id: id.into(),
-            emulator: TerminalEmulator::new(
-                DEFAULT_COLS,
-                DEFAULT_ROWS,
-                crate::terminal::SCROLLBACK_HISTORY_READONLY,
-            ),
+            emulator: TerminalEmulator::new(DEFAULT_COLS, DEFAULT_ROWS, crate::terminal::SCROLLBACK_HISTORY_READONLY),
             interactive: false,
             cols_mode: ColsMode::AutoFit,
             font_size_override: None,
             focus_handle,
             metrics: Rc::new(Cell::new(TerminalMetrics::default())),
+            measured_cw: None,
+            snapshot_cells: Vec::new(),
+            row_cache: crate::terminal_row_cache::TerminalRowCache::new(),
             marked_text: None,
             selecting: false,
             scroll_remainder_px: 0.0,
@@ -222,6 +223,7 @@ impl TerminalView {
 
     pub fn reset_quiet(&mut self) {
         self.emulator.reset();
+        self.row_cache.clear();
         self.marked_text = None;
         self.selecting = false;
         self.scroll_remainder_px = 0.0;
@@ -611,8 +613,12 @@ struct ShapedTextAt {
 
 struct TerminalCanvasPrepaint {
     line_height: Pixels,
+    draw_ox: f32,
+    oy: f32,
+    cw: f32,
+    lh: f32,
     bg_quads: Vec<PaintQuad>,
-    text_runs: Vec<ShapedTextAt>,
+    row_runs: Vec<crate::terminal_row_cache::RowRunsAt>,
     cursor_quads: Vec<PaintQuad>,
     cursor_text: Option<ShapedTextAt>,
     ime_quads: Vec<PaintQuad>,
@@ -627,72 +633,8 @@ struct TerminalCanvasElement {
     interactive: bool,
 }
 
-impl TerminalCanvasElement {
-    fn mono_font(weight: FontWeight, style: FontStyle) -> Font {
-        mono_font(weight, style)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RunStyleKey {
-    fg_key: (u32, u32, u32, u32),
-    bold: bool,
-    italic: bool,
-    underline: bool,
-    undercurl: bool,
-    strikeout: bool,
-}
-
-impl RunStyleKey {
-    fn from_cell(fg: Hsla, flags: Flags) -> Self {
-        Self {
-            fg_key: (
-                fg.h.to_bits(),
-                fg.s.to_bits(),
-                fg.l.to_bits(),
-                fg.a.to_bits(),
-            ),
-            bold: flags.contains(Flags::BOLD),
-            italic: flags.contains(Flags::ITALIC),
-            underline: flags.intersects(Flags::ALL_UNDERLINES),
-            undercurl: flags.contains(Flags::UNDERCURL),
-            strikeout: flags.contains(Flags::STRIKEOUT),
-        }
-    }
-}
-
 fn build_text_run(len: usize, fg: Hsla, flags: Flags) -> TextRun {
-    let weight = if flags.contains(Flags::BOLD) {
-        FontWeight::BOLD
-    } else {
-        FontWeight::NORMAL
-    };
-    let style = if flags.contains(Flags::ITALIC) {
-        FontStyle::Italic
-    } else {
-        FontStyle::Normal
-    };
-    let underline = flags
-        .intersects(Flags::ALL_UNDERLINES)
-        .then_some(UnderlineStyle {
-            thickness: px(1.0),
-            color: Some(fg),
-            wavy: flags.contains(Flags::UNDERCURL),
-        });
-    let strikethrough = flags
-        .contains(Flags::STRIKEOUT)
-        .then_some(StrikethroughStyle {
-            thickness: px(1.0),
-            color: Some(fg),
-        });
-    TextRun {
-        len,
-        font: TerminalCanvasElement::mono_font(weight, style),
-        color: fg,
-        background_color: None,
-        underline,
-        strikethrough,
-    }
+    crate::terminal_row_cache::build_text_run(len, fg, flags)
 }
 
 impl Element for TerminalCanvasElement {
@@ -737,11 +679,18 @@ impl Element for TerminalCanvasElement {
         let t = *cx.colors();
         let term = terminal_palette(app_settings.appearance.terminal_scheme, &t);
 
-        let font_override = self.view.read(cx).font_size_override;
+        let (font_override, cached_cw) = {
+            let view = self.view.read(cx);
+            (view.font_size_override, view.measured_cw)
+        };
         let font_size_f32 = font_override.unwrap_or(ty.code_font_size).clamp(8.5, 24.0);
+        let font_size_bits = font_size_f32.to_bits();
         let font_size = px(font_size_f32);
         let line_height = px((font_size_f32 * 1.35).round()).max(px(11.0));
-        let cw = measure_mono_cell_width(font_size_f32, window);
+        let cw = match cached_cw {
+            Some((bits, w)) if bits == font_size_bits => w,
+            _ => measure_mono_cell_width(font_size_f32, window),
+        };
         let lh = f32::from(line_height);
         let ox = f32::from(bounds.origin.x);
         let oy = f32::from(bounds.origin.y);
@@ -749,6 +698,7 @@ impl Element for TerminalCanvasElement {
 
         let (snapshot, marked_text, scroll_x_px, max_scroll_x, content_w) =
             self.view.update(cx, |view, cx| {
+                view.measured_cw = Some((font_size_bits, cw));
                 let rows = ((f32::from(bounds.size.height) / lh).floor() as usize).clamp(4, 200);
                 let can_resize = bounds.size.height >= px(48.0)
                     && (matches!(view.cols_mode, ColsMode::FixedCols(_))
@@ -763,12 +713,12 @@ impl Element for TerminalCanvasElement {
                     if view.emulator.resize(cols, rows)
                         && let Some(on_resize) = view.on_resize.clone()
                     {
-                        cx.defer(move |cx| {
-                            on_resize(cols as u16, rows as u16, cx);
-                        });
+                        cx.defer(move |cx| on_resize(cols as u16, rows as u16, cx));
                     }
                 }
-                let snapshot = view.emulator.render_snapshot(&term);
+                let mut snapshot =
+                    crate::terminal::TerminalRenderSnapshot::with_cells(std::mem::take(&mut view.snapshot_cells));
+                view.emulator.render_snapshot_into(&term, &mut snapshot);
                 let content_w = snapshot.cols as f32 * cw;
                 let max_scroll_x = (content_w - viewport_w).max(0.0);
                 view.scroll_x_px = view.scroll_x_px.clamp(0.0, max_scroll_x);
@@ -814,20 +764,18 @@ impl Element for TerminalCanvasElement {
             }
         };
         for cell in &snapshot.cells {
-            let effective_bg = if cell.selected {
-                Some(term.selection_bg)
-            } else {
-                cell.bg
-            };
+            let row = usize::from(cell.row);
+            let col = usize::from(cell.col);
+            let effective_bg = if cell.selected { Some(term.selection_bg) } else { cell.bg };
             match (effective_bg, active_bg) {
                 (Some(color), Some((r, start, span, prev_color)))
-                    if r == cell.row && start + span == cell.col && prev_color == color =>
+                    if r == row && start + span == col && prev_color == color =>
                 {
                     active_bg = Some((r, start, span + 1, prev_color));
                 }
                 (Some(color), prev) => {
                     flush_bg(&mut bg_quads, prev);
-                    active_bg = Some((cell.row, cell.col, 1, color));
+                    active_bg = Some((row, col, 1, color));
                 }
                 (None, prev) => {
                     flush_bg(&mut bg_quads, prev);
@@ -837,96 +785,19 @@ impl Element for TerminalCanvasElement {
         }
         flush_bg(&mut bg_quads, active_bg);
 
-        // 2. 文本合批:单宽 ASCII 同样式连续合批;宽字符/非 ASCII 单格列锚定,绝不漂移。
-        let mut text_runs = Vec::new();
-        struct PendingAscii {
-            row: usize,
-            start_col: usize,
-            next_col: usize,
-            text: String,
-            fg: Hsla,
-            flags: Flags,
-            key: RunStyleKey,
-        }
-        let mut pending: Option<PendingAscii> = None;
-        let flush_ascii = |out: &mut Vec<ShapedTextAt>, item: Option<PendingAscii>| {
-            if let Some(p) = item
-                && !p.text.is_empty()
-            {
-                let run = build_text_run(p.text.len(), p.fg, p.flags);
-                let shaped = window.text_system().shape_line(
-                    SharedString::from(p.text),
-                    font_size,
-                    &[run],
-                    None,
-                );
-                out.push(ShapedTextAt {
-                    origin: point(px(draw_ox + p.start_col as f32 * cw), px(oy + p.row as f32 * lh)),
-                    line: shaped,
-                });
-            }
-        };
-
-        let mut cursor_cell: Option<(char, Flags)> = None;
+        // 2. 文本合批与行级 ShapedLine 缓存：未变行直接 Arc 复用，跳过 HarfBuzz 塑形。
         let cursor_row_i32 = snapshot.cursor.point.line.0;
         let cursor_col_usize = snapshot.cursor.point.column.0;
-
-        for cell in &snapshot.cells {
-            if cell.row as i32 == cursor_row_i32 && cell.col == cursor_col_usize {
-                cursor_cell = Some((cell.c, cell.flags));
-            }
-            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                flush_ascii(&mut text_runs, pending.take());
-                continue;
-            }
-            let has_decoration = cell
-                .flags
-                .intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
-            if cell.c == ' ' && !has_decoration {
-                flush_ascii(&mut text_runs, pending.take());
-                continue;
-            }
-            let is_single_ascii = cell.c.is_ascii() && !cell.flags.contains(Flags::WIDE_CHAR);
-            if is_single_ascii {
-                let key = RunStyleKey::from_cell(cell.fg, cell.flags);
-                match pending.as_mut() {
-                    Some(p) if p.row == cell.row && p.next_col == cell.col && p.key == key => {
-                        p.text.push(cell.c);
-                        p.next_col += 1;
-                    }
-                    _ => {
-                        flush_ascii(&mut text_runs, pending.take());
-                        let mut text = String::with_capacity(16);
-                        text.push(cell.c);
-                        pending = Some(PendingAscii {
-                            row: cell.row,
-                            start_col: cell.col,
-                            next_col: cell.col + 1,
-                            text,
-                            fg: cell.fg,
-                            flags: cell.flags,
-                            key,
-                        });
-                    }
-                }
-            } else {
-                flush_ascii(&mut text_runs, pending.take());
-                let mut text = String::with_capacity(4);
-                text.push(cell.c);
-                let run = build_text_run(text.len(), cell.fg, cell.flags);
-                let shaped = window.text_system().shape_line(
-                    SharedString::from(text),
-                    font_size,
-                    &[run],
-                    None,
-                );
-                text_runs.push(ShapedTextAt {
-                    origin: point(px(draw_ox + cell.col as f32 * cw), px(oy + cell.row as f32 * lh)),
-                    line: shaped,
-                });
-            }
-        }
-        flush_ascii(&mut text_runs, pending.take());
+        let (row_runs, cursor_cell) = self.view.update(cx, |view, _| {
+            view.row_cache.shape_viewport(
+                &snapshot.cells,
+                font_size,
+                font_size_bits,
+                cursor_row_i32,
+                cursor_col_usize,
+                window,
+            )
+        });
 
         // 3. 光标与光标反色覆写字符。
         let mut cursor_quads = Vec::new();
@@ -1006,7 +877,7 @@ impl Element for TerminalCanvasElement {
         {
             let run = TextRun {
                 len: marked.len(),
-                font: Self::mono_font(FontWeight::NORMAL, FontStyle::Normal),
+                font: mono_font(FontWeight::NORMAL, FontStyle::Normal),
                 color: t.text,
                 background_color: None,
                 underline: Some(UnderlineStyle {
@@ -1078,17 +949,8 @@ impl Element for TerminalCanvasElement {
             None
         };
 
-        TerminalCanvasPrepaint {
-            line_height,
-            bg_quads,
-            text_runs,
-            cursor_quads,
-            cursor_text,
-            ime_quads,
-            ime_text,
-            scrollbar_quad,
-            h_scrollbar_quad,
-        }
+        self.view.update(cx, |view, _| view.snapshot_cells = snapshot.cells);
+        TerminalCanvasPrepaint { line_height, draw_ox, oy, cw, lh, bg_quads, row_runs, cursor_quads, cursor_text, ime_quads, ime_text, scrollbar_quad, h_scrollbar_quad }
     }
 
     fn paint(
@@ -1113,15 +975,12 @@ impl Element for TerminalCanvasElement {
             for quad in prepaint.bg_quads.drain(..) {
                 window.paint_quad(quad);
             }
-            for item in &prepaint.text_runs {
-                let _ = item.line.paint(
-                    item.origin,
-                    prepaint.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+            for placed in &prepaint.row_runs {
+                let y = px(prepaint.oy + f32::from(placed.row) * prepaint.lh);
+                for run in placed.runs.iter() {
+                    let origin = point(px(prepaint.draw_ox + f32::from(run.start_col) * prepaint.cw), y);
+                    let _ = run.line.paint(origin, prepaint.line_height, TextAlign::Left, None, window, cx);
+                }
             }
             for quad in prepaint.cursor_quads.drain(..) {
                 window.paint_quad(quad);

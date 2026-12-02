@@ -144,8 +144,8 @@ pub enum BridgeMsg {
     ShellOpened(ShellView),
     /// `shell.close` 成功（UI 移除标签）。
     ShellRemoved(String),
-    /// Shell PTY 下行原始字节。
-    ShellBytes { shell_id: String, bytes: Vec<u8> },
+    /// Shell PTY 下行原始字节（零拷贝直传终端模拟器）。
+    ShellBytes { shell_id: String, bytes: bytes::Bytes },
     /// Shell 流生命周期。
     ShellStatus { shell_id: String, status: ShellUiStatus },
     /// Shell 操作/订阅失败。
@@ -212,9 +212,20 @@ pub enum BridgeRequest {
     Watchdog { label: String, after_ms: u64 },
 }
 
+fn trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("QAQH_GPUI_TRACE").is_some())
+}
+
 fn trace(msg: &str) {
-    if std::env::var_os("QAQH_GPUI_TRACE").is_some() {
+    if trace_enabled() {
         eprintln!("[qaqh-gpui] {msg}");
+    }
+}
+
+fn trace_lazy(make: impl FnOnce() -> String) {
+    if trace_enabled() {
+        eprintln!("[qaqh-gpui] {}", make());
     }
 }
 

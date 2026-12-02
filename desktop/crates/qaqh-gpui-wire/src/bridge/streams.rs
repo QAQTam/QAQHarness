@@ -34,7 +34,7 @@ pub(super) async fn attach_events(
         loop {
             match stream.next_frame().await {
                 Ok(frame) => {
-                    trace(&format!("event {} seq={}", seed.as_str(), frame.meta.seq));
+                    trace_lazy(|| format!("event {} seq={}", seed.as_str(), frame.meta.seq));
                     from_connection(&to_ui, generation, BridgeMsg::Event(seed.clone(), frame));
                 }
                 Err(error) => {
@@ -94,7 +94,7 @@ pub(super) async fn attach_shell(
                     generation,
                     BridgeMsg::ShellBytes {
                         shell_id: id.clone(),
-                        bytes: frame.bytes.to_vec(),
+                        bytes: frame.bytes,
                     },
                 ),
                 Err(error) => {

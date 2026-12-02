@@ -930,7 +930,7 @@ fn stream_frames_and_events_round_trip() {
         },
         SessionEvent::TimelineAppended {
             session_id: session_id(),
-            block: BlockView {
+            block: Box::new(BlockView {
                 block_id: BlockId::new("B1").expect("valid"),
                 turn_id: Some(TurnId::new("T1").expect("valid")),
                 ord: 1,
@@ -947,7 +947,7 @@ fn stream_frames_and_events_round_trip() {
                 attachments: vec![],
                 inter_agent: None,
                 subagent_terminal: None,
-            },
+            }),
         },
         SessionEvent::TimelineTruncated {
             session_id: session_id(),
@@ -957,7 +957,7 @@ fn stream_frames_and_events_round_trip() {
         },
         SessionEvent::ToolCallUpdated {
             session_id: session_id(),
-            call: ToolCallView {
+            call: Box::new(ToolCallView {
                 tool_call_id: ToolCallId::new("C1").expect("valid"),
                 turn_id: Some(TurnId::new("T1").expect("valid")),
                 tool_name: "read".into(),
@@ -976,7 +976,7 @@ fn stream_frames_and_events_round_trip() {
 
                 view: None,
                 failure: None,
-            },
+            }),
         },
         SessionEvent::ToolArgumentsDelta {
             session_id: session_id(),
@@ -995,7 +995,7 @@ fn stream_frames_and_events_round_trip() {
         },
         SessionEvent::InteractionRequested {
             session_id: session_id(),
-            interaction: InteractionView {
+            interaction: Box::new(InteractionView {
                 interaction_id: InteractionId::new("I1").expect("valid"),
                 turn_id: Some(TurnId::new("T1").expect("valid")),
                 kind: InteractionKind::Permission,
@@ -1022,7 +1022,7 @@ fn stream_frames_and_events_round_trip() {
                     consequence: "modifies file".into(),
                 }),
                 expires_at_ms: None,
-            },
+            }),
         },
         SessionEvent::InteractionResolved {
             session_id: session_id(),
@@ -1033,7 +1033,7 @@ fn stream_frames_and_events_round_trip() {
         },
         SessionEvent::ExecSessionUpdated {
             session_id: session_id(),
-            exec: ExecSessionSnapshot {
+            exec: Box::new(ExecSessionSnapshot {
                 exec_session_id: ExecSessionId::new("execs_01A").expect("valid"),
                 command: "yes".into(),
                 tty: false,
@@ -1053,7 +1053,7 @@ fn stream_frames_and_events_round_trip() {
                 output_complete: false,
                 capture_omitted_bytes: 0,
                 stream_dropped_bytes: 0,
-            },
+            }),
         },
         SessionEvent::ExecOutputDelta {
             session_id: session_id(),
@@ -1478,7 +1478,7 @@ fn sanitized_failure_view() -> ToolFailureView {
 fn call_with(view: Option<ToolArtifactView>, failure: Option<ToolFailureView>) -> SessionEvent {
     SessionEvent::ToolCallUpdated {
         session_id: session_id(),
-        call: ToolCallView {
+        call: Box::new(ToolCallView {
             tool_call_id: ToolCallId::new("C-P5-0").expect("valid"),
             turn_id: Some(TurnId::new("T-P5-0").expect("valid")),
             tool_name: "edit".into(),
@@ -1498,7 +1498,7 @@ fn call_with(view: Option<ToolArtifactView>, failure: Option<ToolFailureView>) -
             effects: vec![],
             view,
             failure,
-        },
+        }),
     }
 }
 

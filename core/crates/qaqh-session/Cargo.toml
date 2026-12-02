@@ -20,6 +20,7 @@ tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "time", "m
 rusqlite = { version = "0.41", features = ["bundled"] }
 log = "0.4"
 sha2 = "0.11"
+flate2 = "1"
 hex = { workspace = true }
 ulid = { workspace = true }
 

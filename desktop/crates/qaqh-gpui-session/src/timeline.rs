@@ -4,7 +4,6 @@
 //! - 中性扫光思考态 + 底部 20px 渐隐过渡 + 无空白常驻 footer。
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::prelude::*;
@@ -3438,7 +3437,7 @@ fn assistant_section(
     let animate_motion = effective_motion(cx) != MotionLevel::Off;
     let reasoning = matches!(kind, BlockKind::Reasoning);
     let weak_entity = entity.downgrade();
-    let (always_unfolded, expanded, header, body, full_text, md_extensions, md_key) = {
+    let (always_unfolded, expanded, header, body, full_text, md_key) = {
         let store = entity.read(cx);
         let text = assistant_source_text(store, source);
         let md_key = SharedString::from(format!(
@@ -3518,34 +3517,28 @@ fn assistant_section(
         let body = if reasoning && !always_unfolded {
             None
         } else if reasoning {
+            // 思考链路默认纯文本直出（不走 Markdown AST、表格拆分与代码高亮），显著压低长程思考期 CPU/内存开销。
             Some(
                 div()
                     .ml_2p5()
                     .pl_3()
                     .border_l_1()
                     .border_color(t.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(crate::markdown::render_document_with_style(
-                        md_key.clone(),
-                        &text,
-                        &md_extensions,
-                        weak_entity.clone(),
-                        t,
-                        ty,
-                        crate::markdown::DocumentStyle {
-                            font_size_px: Some(10.0),
-                            italic: true,
-                            muted: true,
-                        },
-                    ))
+                    .text_size(px(10.0))
+                    .line_height(relative(ty.prose_line_height))
+                    .italic()
+                    .text_color(t.dim)
+                    .child(
+                        SelectableText::new(md_key.clone(), text.to_owned())
+                            .selection_color(t.selection_wash),
+                    )
                     .into_any_element(),
             )
         } else {
             Some(crate::markdown::render_document_breakout(
                 md_key.clone(),
                 &text,
+                live,
                 &md_extensions,
                 weak_entity.clone(),
                 t,
@@ -3558,7 +3551,6 @@ fn assistant_section(
             header,
             body,
             text.to_owned(),
-            md_extensions,
             md_key,
         )
     };
@@ -3576,7 +3568,6 @@ fn assistant_section(
         let entity_for_body = entity.clone();
         let t_copy = *t;
         let ty_copy = *ty;
-        let md_ext_for_body = md_extensions.clone();
         let md_key_for_body = md_key.clone();
         let revealed = accordion_reveal(
             SharedString::from(format!("think-reveal-{}", block_id.as_str())),
@@ -3586,23 +3577,18 @@ fn assistant_section(
             move |cx| {
                 let store = entity_for_body.read(cx);
                 let text = assistant_source_text(store, source);
-                let body = crate::markdown::render_document(
-                    md_key_for_body.clone(),
-                    &text,
-                    &md_ext_for_body,
-                    entity_for_body.downgrade(),
-                    &t_copy,
-                    &ty_copy,
-                );
                 div()
                     .ml_2p5()
                     .pl_3()
                     .border_l_1()
                     .border_color(t_copy.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(body)
+                    .text_xs()
+                    .line_height(relative(ty_copy.prose_line_height))
+                    .text_color(t_copy.dim)
+                    .child(
+                        SelectableText::new(md_key_for_body.clone(), text.to_owned())
+                            .selection_color(t_copy.selection_wash),
+                    )
                     .into_any_element()
             },
         );
@@ -4190,26 +4176,20 @@ impl Render for SessionStore {
         let collapse_work_trace = settings.behavior.collapse_work_trace;
         self.output_budget = tail_max;
 
-        let projection = build_timeline_items(self, collapse_work_trace);
-        if collapse_work_trace {
-            let mut active_live: Vec<(String, Option<TurnId>)> = projection
-                .items
+        let (display_items, live_tail_attached, live_tail_key, live_tail_turn_id, rebuilt) =
+            crate::timeline_cache::resolve(self, collapse_work_trace);
+        if collapse_work_trace && rebuilt {
+            let mut active_live: Vec<(String, Option<TurnId>)> = display_items
                 .iter()
                 .filter_map(|item| match item {
-                    TimelineItem::WorkTrace {
-                        trace_key,
-                        turn_id,
-                        attach_live_tail: true,
-                        ..
-                    } => Some((trace_key.clone(), turn_id.clone())),
+                    TimelineItem::WorkTrace { trace_key, turn_id, attach_live_tail: true, .. } => {
+                        Some((trace_key.clone(), turn_id.clone()))
+                    }
                     _ => None,
                 })
                 .collect();
-            if !projection.live_tail_attached && has_live_foldable_tail(self) {
-                active_live.push((
-                    projection.live_tail_key.clone(),
-                    projection.live_tail_turn_id.clone(),
-                ));
+            if !live_tail_attached && has_live_foldable_tail(self) {
+                active_live.push((live_tail_key.clone(), live_tail_turn_id));
             }
             let finished_keys: Vec<String> = self
                 .trace_started_at
@@ -4243,7 +4223,7 @@ impl Render for SessionStore {
                     }
                 }
             }
-            for item in &projection.items {
+            for item in display_items.iter() {
                 if let TimelineItem::WorkTrace { trace_key, .. } = item {
                     self.trace_scroll_handles
                         .entry(trace_key.clone())
@@ -4252,10 +4232,6 @@ impl Render for SessionStore {
             }
         }
 
-        let live_tail_attached = projection.live_tail_attached;
-        let live_tail_key = projection.live_tail_key;
-        let display_items = Arc::new(projection.items);
-        self.timeline_items = display_items.clone();
         let list_state = self.timeline_list.clone();
         let target_count = display_items.len() + 1;
         let current_count = list_state.item_count();

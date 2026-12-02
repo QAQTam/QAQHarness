@@ -1252,28 +1252,26 @@ fn estimate_table_natural_width(markdown: &str, cols: usize) -> f32 {
 pub fn render_document_breakout(
     id: impl Into<SharedString>,
     source: &str,
+    live: bool,
     extensions: &Arc<MarkdownExtensions>,
     session: WeakEntity<SessionStore>,
     t: &Palette,
     ty: &Typography,
 ) -> AnyElement {
     let base_id = id.into();
+    if live {
+        return crate::markdown_stream::render_streaming_document(base_id, source, extensions, session, t, ty);
+    }
     let prose_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX);
     let table_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX + TABLE_BREAKOUT_EXTRA_PX);
-    let segments = crate::sealed_row::split_cached(source);
-
-    if !segments
-        .iter()
-        .any(|seg| matches!(seg, MarkdownSegment::Table { .. }))
-    {
-        return div()
-            .w_full()
-            .max_w(prose_max)
-            .mx_auto()
-            .px_4()
+    let Some(segments) = crate::markdown_stream::contains_pipe_simd(source)
+        .then(|| crate::sealed_row::split_cached(source))
+        .filter(|segs| segs.iter().any(|seg| matches!(seg, MarkdownSegment::Table { .. })))
+    else {
+        return div().w_full().max_w(prose_max).mx_auto().px_4()
             .child(render_document(base_id, source, extensions, session, t, ty))
             .into_any_element();
-    }
+    };
 
     let (doc_style, wide_table_style, _, highlighter) = cached_theme_assets(t);
     let mut stack = div().w_full().flex().flex_col().gap_1p5();

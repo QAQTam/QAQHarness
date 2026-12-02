@@ -36,7 +36,8 @@
 //! SessionEvents / ShellPty / BlobTransfer）共享同一条多路复用连接，彼此的因果
 //! 独立域物理隔离（`ADR-0042` 铁律 4：绝不按 `DeliveryClass` 拆流）。
 
-#![cfg_attr(not(test), forbid(unsafe_code))]
+#![feature(portable_simd)]
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod account;
