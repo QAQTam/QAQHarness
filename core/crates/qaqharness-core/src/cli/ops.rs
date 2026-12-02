@@ -76,7 +76,9 @@ pub(super) fn stop() {
                             ))
                         }
                     }
-                    Err(ClientError::Transport(_)) => Ok("daemon stopping".to_string()),
+                    Err(ClientError::Transport(_) | ClientError::Frame(_)) => {
+                        Ok("core stopping".to_string())
+                    }
                     Err(error) => Err(error.to_string()),
                     other => Err(format!("unexpected stop reply: {other:?}")),
                 }
