@@ -1,6 +1,8 @@
-# `27.0.0-alpha.1` 排期与执行蓝图：Agent Teammate 平等队友体系（`27.0.0` 全系路线总览）
+# `27.0.0-alpha.2` 排期与执行蓝图：Agent Teammate 平等队友体系（`27.0.0` 全系路线总览）
 
-> **状态**：`已定稿（待实施 · 硬前置为 v4.15 签发 PRE_27_0_0_SIGN_OFF.md）` · 2026-11-29 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0052](../adr/0052-subagent-collab-deadlock-fixes.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)
+> **排期顺延说明（2026-12-02）**：因三仓合并为 `QAQHarness` Monorepo（`v27.0.0-alpha.0`）并优先推进核心多形态与 TUI 合体，**`27.0.0-alpha.1`** 已调整为 [`V27_0_ALPHA_1_TUI_AND_CORE_PLAN.md`](V27_0_ALPHA_1_TUI_AND_CORE_PLAN.md)（`qaqharness-core` + 原生 TUI + 单次 CLI/SDK + ACP 收编）；本文件承载的 Agent Teammate 平等队友体系顺延至 **`27.0.0-alpha.2`**（并预留 `MemberBackend::ExternalAcp` 外部异构队友接缝），后续 PTC / `iroh` QUIC / Mobile 依次顺延。
+
+> **状态**：`已定稿（待实施 · 硬前置为 v27.0.0-alpha.1 封板）` · 2026-11-29（2026-12-02 顺延标注） · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0049](../adr/0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0052](../adr/0052-subagent-collab-deadlock-fixes.md)、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)
 >
 > **上游门禁**：[V4_11_EXECUTION_PLAN.md](../v4.9-4.11/V4_11_EXECUTION_PLAN.md)（`4.11.0` 桌面封板 + OOM 免疫） → [V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md)（`4.12.0`–`4.15.0` 反腐清场 + 18 crate 合并 + 六维硬标准 `HS-01..HS-06` 全绿）
 
