@@ -109,7 +109,12 @@ impl DbError {
     }
 }
 
-struct WriteJob(Box<dyn FnOnce(&mut Connection) + Send>);
+const GROUP_COMMIT_MAX_BATCH: usize = 32;
+
+struct WriteJob {
+    run: Box<dyn FnOnce(&mut Connection) + Send>,
+    batchable: bool,
+}
 
 pub struct Db {
     path: PathBuf,
@@ -169,13 +174,33 @@ impl Db {
         E: Into<DbError> + Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
     {
+        self.write_inner(f, false).await
+    }
+
+    pub async fn write_batchable<T, E, F>(&self, f: F) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        E: Into<DbError> + Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+    {
+        self.write_inner(f, true).await
+    }
+
+    async fn write_inner<T, E, F>(&self, f: F, batchable: bool) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        E: Into<DbError> + Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+    {
         let (reply_tx, reply_rx) = oneshot::channel();
         let job: Box<dyn FnOnce(&mut Connection) + Send> = Box::new(move |conn| {
-
             let _ = reply_tx.send(f(conn).map_err(Into::into));
         });
         self.write_tx
-            .send(WriteJob(job))
+            .send(WriteJob {
+                run: job,
+                batchable,
+            })
             .map_err(|_| DbError::ExecutorStopped)?;
         Ok(reply_rx.await.map_err(|_| DbError::ExecutorStopped)??)
     }
@@ -203,7 +228,10 @@ impl Db {
             let _ = reply_tx.send(f(conn).map_err(Into::into));
         });
         self.write_tx
-            .send(WriteJob(job))
+            .send(WriteJob {
+                run: job,
+                batchable: false,
+            })
             .map_err(|_| DbError::ExecutorStopped)?;
         reply_rx.recv().map_err(|_| DbError::ExecutorStopped)?
     }
@@ -263,9 +291,51 @@ fn spawn_executor(mut conn: Connection) -> Result<mpsc::Sender<WriteJob>, DbErro
     std::thread::Builder::new()
         .name("qaqh-db-writer".into())
         .spawn(move || {
-
-            while let Ok(job) = rx.recv() {
-                (job.0)(&mut conn);
+            let mut batch: Vec<WriteJob> = Vec::with_capacity(GROUP_COMMIT_MAX_BATCH);
+            let mut pending: Option<WriteJob> = None;
+            loop {
+                let first = match pending.take() {
+                    Some(job) => job,
+                    None => match rx.recv() {
+                        Ok(job) => job,
+                        Err(_) => break,
+                    },
+                };
+                if !first.batchable {
+                    (first.run)(&mut conn);
+                    continue;
+                }
+                batch.clear();
+                batch.push(first);
+                while batch.len() < GROUP_COMMIT_MAX_BATCH {
+                    match rx.try_recv() {
+                        Ok(next) if next.batchable => batch.push(next),
+                        Ok(next) => {
+                            pending = Some(next);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if batch.len() == 1 {
+                    if let Some(only) = batch.pop() {
+                        (only.run)(&mut conn);
+                    }
+                    continue;
+                }
+                if conn.execute_batch("BEGIN IMMEDIATE").is_ok() {
+                    for job in batch.drain(..) {
+                        (job.run)(&mut conn);
+                    }
+                    if let Err(error) = conn.execute_batch("COMMIT") {
+                        log::error!("[db:writer] group commit failed: {error}");
+                        let _ = conn.execute_batch("ROLLBACK");
+                    }
+                } else {
+                    for job in batch.drain(..) {
+                        (job.run)(&mut conn);
+                    }
+                }
             }
         })
         .map_err(DbError::Io)?;

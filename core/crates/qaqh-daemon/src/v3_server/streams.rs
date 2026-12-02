@@ -7,7 +7,7 @@ use qaqh_protocol::{
     BlobChunkFrame, BlobTransferRole, DeliveryClass, FrameMeta, ResyncReason, SessionEvent,
     SessionEventFrame, ShellOutputFrame, StreamAttach, StreamKind,
 };
-use qaqh_transport::{read_frame, write_frame};
+use qaqh_transport::{FrameBuffer, read_frame, write_frame, write_frame_buffered};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
@@ -159,19 +159,28 @@ pub(crate) async fn session_events<S: AsyncWrite + Unpin>(
     if write_frame(stream, &attach).await.is_err() {
         return;
     }
+    let mut tx_buf = FrameBuffer::new();
     let mut coalescer = DeltaCoalescer::new();
     for frame in replay {
         for out in coalescer.push(frame) {
-            if write_frame(stream, out.as_ref()).await.is_err() {
+            if write_frame_buffered(stream, out.as_ref(), &mut tx_buf)
+                .await
+                .is_err()
+            {
                 return;
             }
         }
     }
     for out in coalescer.flush() {
-        if write_frame(stream, out.as_ref()).await.is_err() {
+        if write_frame_buffered(stream, out.as_ref(), &mut tx_buf)
+            .await
+            .is_err()
+        {
             return;
         }
     }
+    let mut batch = Vec::with_capacity(64);
+    let mut out = Vec::with_capacity(64);
     loop {
         let next = tokio::select! {
             biased;
@@ -189,7 +198,7 @@ pub(crate) async fn session_events<S: AsyncWrite + Unpin>(
                         timeline_epoch: session.epoch(),
                     },
                 };
-                let _ = write_frame(stream, &frame).await;
+                let _ = write_frame_buffered(stream, &frame, &mut tx_buf).await;
                 return;
             }
             maybe = live.recv() => match maybe {
@@ -197,20 +206,24 @@ pub(crate) async fn session_events<S: AsyncWrite + Unpin>(
                 None => return,
             },
         };
-        let mut batch = vec![next];
+        batch.clear();
+        batch.push(next);
         while let Ok(frame) = live.try_recv() {
             batch.push(frame);
             if batch.len() >= 64 {
                 break;
             }
         }
-        let mut out = Vec::new();
-        for frame in batch {
+        out.clear();
+        for frame in batch.drain(..) {
             out.extend(coalescer.push(frame));
         }
         out.extend(coalescer.flush());
-        for frame in out {
-            if write_frame(stream, frame.as_ref()).await.is_err() {
+        for frame in out.drain(..) {
+            if write_frame_buffered(stream, frame.as_ref(), &mut tx_buf)
+                .await
+                .is_err()
+            {
                 return;
             }
         }

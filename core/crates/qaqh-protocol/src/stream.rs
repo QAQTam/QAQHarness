@@ -612,8 +612,8 @@ pub enum SessionEvent {
     TimelineAppended {
         /// 会话 id。
         session_id: SessionId,
-        /// 新落库的块视图。
-        block: BlockView,
+        /// 新落库的块视图（装箱避免撑大所有轻量增量事件）。
+        block: Box<BlockView>,
     },
     /// 时间线按回合回滚/截断（触发 `timeline_epoch` 递增）。
     TimelineTruncated {
@@ -630,8 +630,8 @@ pub enum SessionEvent {
     ToolCallUpdated {
         /// 会话 id。
         session_id: SessionId,
-        /// 调用视图。
-        call: ToolCallView,
+        /// 调用视图（装箱避免撑大 `SessionEvent`）。
+        call: Box<ToolCallView>,
     },
     /// 工具参数流式增量（`Replaceable`；`delta` 为增量，`lines_*`/`target_files`/`args_complete` 为最新估算快照）。
     ToolArgumentsDelta {
@@ -665,8 +665,8 @@ pub enum SessionEvent {
     InteractionRequested {
         /// 会话 id。
         session_id: SessionId,
-        /// 交互视图。
-        interaction: InteractionView,
+        /// 交互视图（装箱避免撑大 `SessionEvent`）。
+        interaction: Box<InteractionView>,
     },
     /// 交互处置。
     InteractionResolved {
@@ -681,8 +681,8 @@ pub enum SessionEvent {
     ExecSessionUpdated {
         /// 会话 id。
         session_id: SessionId,
-        /// 执行会话视图。
-        exec: ExecSessionSnapshot,
+        /// 执行会话视图（装箱避免撑大 `SessionEvent`）。
+        exec: Box<ExecSessionSnapshot>,
     },
     /// 执行输出增量（`Replaceable`；泄洪后 `spilled=true` 且不再有后续增量）。
     ExecOutputDelta {
@@ -769,6 +769,9 @@ pub enum SessionEvent {
         timeline_epoch: u64,
     },
 }
+
+const _: () = assert!(std::mem::size_of::<SessionEvent>() <= 192);
+const _: () = assert!(std::mem::size_of::<SessionEventFrame>() <= 216);
 
 /// 固定压缩摘要（**独立于 `turns` 窗口**：首屏与向上翻页都带着它）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

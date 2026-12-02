@@ -326,7 +326,7 @@ impl SkeletonSession {
         session.upsert_tool_call(running_view.clone());
         session.emit(SessionEvent::ToolCallUpdated {
             session_id: session_id.clone(),
-            call: running_view,
+            call: Box::new(running_view),
         });
         session.begin_tool_call();
 
@@ -376,7 +376,7 @@ impl SkeletonSession {
         session.upsert_exec_session(exec_snapshot.clone());
         session.emit(SessionEvent::ExecSessionUpdated {
             session_id: session_id.clone(),
-            exec: exec_snapshot,
+            exec: Box::new(exec_snapshot),
         });
         if spilled {
             let preview = preview_of(&text, 1024).to_string();
@@ -429,7 +429,7 @@ impl SkeletonSession {
         session.upsert_tool_call(finished_view.clone());
         session.emit(SessionEvent::ToolCallUpdated {
             session_id: session_id.clone(),
-            call: finished_view,
+            call: Box::new(finished_view),
         });
         session.append_block(
             BlockKind::ToolResult,

@@ -179,7 +179,7 @@ fn answer_delta(session_id: &SessionId, ordinal: usize) -> SessionEvent {
 fn tool_call_updated(session_id: &SessionId, ordinal: usize) -> SessionEvent {
     SessionEvent::ToolCallUpdated {
         session_id: session_id.clone(),
-        call: ToolCallView {
+        call: Box::new(ToolCallView {
             tool_call_id: ToolCallId::new(format!("call_hs03_{ordinal:08}")).expect("call id"),
             turn_id: None,
             tool_name: "exec_command".to_string(),
@@ -197,14 +197,14 @@ fn tool_call_updated(session_id: &SessionId, ordinal: usize) -> SessionEvent {
             effects: Vec::new(),
             view: None,
             failure: None,
-        },
+        }),
     }
 }
 
 fn exec_session_updated(session_id: &SessionId, ordinal: usize) -> SessionEvent {
     SessionEvent::ExecSessionUpdated {
         session_id: session_id.clone(),
-        exec: ExecSessionSnapshot {
+        exec: Box::new(ExecSessionSnapshot {
             exec_session_id: ExecSessionId::new(format!("execs_hs03_{ordinal:08}"))
                 .expect("exec id"),
             command: "printf hs03-aging".to_string(),
@@ -227,7 +227,7 @@ fn exec_session_updated(session_id: &SessionId, ordinal: usize) -> SessionEvent 
             output_complete: true,
             capture_omitted_bytes: 0,
             stream_dropped_bytes: 0,
-        },
+        }),
     }
 }
 
@@ -439,7 +439,7 @@ async fn hs03_100h_aging_memory_and_fd_plateau() {
             let (_, view) = timeline_block(&session_id, index, ordinal);
             owner.publish_now(SessionEvent::TimelineAppended {
                 session_id: session_id.clone(),
-                block: view,
+                block: Box::new(view),
             });
         }
         published += timeline_count;

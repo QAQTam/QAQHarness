@@ -4,12 +4,21 @@
 //! `SessionId`）在编译期就失败。结构校验一律 **Fail-Closed**——空串、超长、
 //! 路径分隔符、`.`/`..`、控制字符全部拒绝，因为 ID 会直接进 SQL 参数与磁盘文件名。
 
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::num::NonZeroU8;
+use std::simd::prelude::*;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 /// 单个 ID 的字节上限（128 字节足够容纳 `SES-` + ULID 与复合派生 id）。
 pub const MAX_ID_LEN: usize = 128;
+
+/// 栈内联上限（31 字节）：100% 覆盖 `SES-`/`BLK-`/`TRN-`/`CALL-`/`INP-`/`INT-` + 26B ULID，
+/// 零堆分配且配合 `NonZeroU8` niche 压缩至 32 字节（半条 Cache Line）。
+const INLINE_ID_CAP: usize = 31;
 
 /// ID 构造失败原因（结构校验的唯一错误面）。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -59,19 +68,9 @@ pub enum IdError {
     ContentHashChar,
 }
 
-fn validate_id(kind: &'static str, raw: &str) -> Result<(), IdError> {
-    if raw.is_empty() {
-        return Err(IdError::Empty { kind });
-    }
-    if raw.len() > MAX_ID_LEN {
-        return Err(IdError::TooLong {
-            kind,
-            len: raw.len(),
-        });
-    }
-    if raw == "." || raw == ".." {
-        return Err(IdError::PathComponent { kind });
-    }
+#[cold]
+#[inline(never)]
+fn validate_id_slow(kind: &'static str, raw: &str) -> Result<(), IdError> {
     if raw.contains('/') || raw.contains('\\') {
         return Err(IdError::PathSeparator { kind });
     }
@@ -86,46 +85,197 @@ fn validate_id(kind: &'static str, raw: &str) -> Result<(), IdError> {
     Ok(())
 }
 
+/// 128-bit SIMD (`u8x16`，原生 SSE2 满速、零 AVX2 依赖) 一次校验 16 字节：
+/// 命中非 ASCII / 控制字符 / 路径分隔符时转冷路径做精确错误分类，保持 100% Fail-Closed。
+#[inline]
+fn validate_id(kind: &'static str, raw: &str) -> Result<(), IdError> {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return Err(IdError::Empty { kind });
+    }
+    if len > MAX_ID_LEN {
+        return Err(IdError::TooLong { kind, len });
+    }
+    if bytes == b"." || bytes == b".." {
+        return Err(IdError::PathComponent { kind });
+    }
+
+    let mut chunks = bytes.chunks_exact(16);
+    for chunk in &mut chunks {
+        let v = u8x16::from_slice(chunk);
+        let bad = v.simd_ge(u8x16::splat(0x80))
+            | v.simd_lt(u8x16::splat(0x20))
+            | v.simd_eq(u8x16::splat(0x7F))
+            | v.simd_eq(u8x16::splat(b'/'))
+            | v.simd_eq(u8x16::splat(b'\\'));
+        if bad.any() {
+            return validate_id_slow(kind, raw);
+        }
+    }
+    for &b in chunks.remainder() {
+        if b >= 0x80 || b < 0x20 || b == 0x7F || b == b'/' || b == b'\\' {
+            return validate_id_slow(kind, raw);
+        }
+    }
+    Ok(())
+}
+
+/// 紧凑 SSO ID 存储：长度 `<= 31` 字节全栈内联（零堆分配），超长走 `Arc<str>`（克隆仅原子 +1）。
+#[derive(Clone)]
+enum CompactId {
+    Inline {
+        buf: [u8; INLINE_ID_CAP],
+        len: NonZeroU8,
+    },
+    Heap(Arc<str>),
+}
+
+const _: () = assert!(std::mem::size_of::<CompactId>() == 32);
+
+impl CompactId {
+    #[inline]
+    fn from_validated(raw: &str) -> Self {
+        let bytes = raw.as_bytes();
+        if let Some(len) = u8::try_from(bytes.len())
+            .ok()
+            .filter(|&n| (n as usize) <= INLINE_ID_CAP)
+            .and_then(NonZeroU8::new)
+        {
+            let mut buf = [0u8; INLINE_ID_CAP];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline { buf, len }
+        } else {
+            Self::Heap(Arc::from(raw))
+        }
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..usize::from(len.get())],
+            Self::Heap(arc) => arc.as_bytes(),
+        }
+    }
+
+    #[inline]
+    #[allow(unsafe_code)]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { buf, len } => {
+                let slice = &buf[..usize::from(len.get())];
+                unsafe { std::str::from_utf8_unchecked(slice) }
+            }
+            Self::Heap(arc) => arc,
+        }
+    }
+}
+
+impl PartialEq for CompactId {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for CompactId {}
+
+impl PartialOrd for CompactId {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CompactId {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+}
+
+impl Hash for CompactId {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident, $kind:literal) => {
         $(#[$meta])*
-        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-        #[serde(transparent)]
-        pub struct $name(String);
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(CompactId);
+
+        impl Serialize for $name {
+            #[inline]
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                serializer.serialize_str(self.as_str())
+            }
+        }
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
             where
                 D: serde::Deserializer<'de>,
             {
-                let raw = String::deserialize(deserializer)?;
-                Self::new(raw).map_err(serde::de::Error::custom)
+                struct IdVisitor;
+
+                impl serde::de::Visitor<'_> for IdVisitor {
+                    type Value = $name;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str(concat!("a valid ", $kind, " string"))
+                    }
+
+                    #[inline]
+                    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        $name::new(value).map_err(E::custom)
+                    }
+                }
+
+                deserializer.deserialize_str(IdVisitor)
             }
         }
 
         impl $name {
-            /// 构造并校验 ID（失败一律 [`IdError`]，不做截断或清洗）。
-            pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
-                let raw = raw.into();
-                validate_id($kind, &raw)?;
-                Ok(Self(raw))
+            /// 构造并校验 ID（失败一律 [`IdError`]，不做截断或清洗；长度 `<= 31B` 零堆分配）。
+            #[inline]
+            pub fn new(raw: impl AsRef<str>) -> Result<Self, IdError> {
+                let raw = raw.as_ref();
+                validate_id($kind, raw)?;
+                Ok(Self(CompactId::from_validated(raw)))
             }
 
             /// 以字符串切片视图读取 ID。
+            #[inline]
             pub fn as_str(&self) -> &str {
-                &self.0
+                self.0.as_str()
+            }
+        }
+
+        impl AsRef<str> for $name {
+            #[inline]
+            fn as_ref(&self) -> &str {
+                self.as_str()
             }
         }
 
         impl fmt::Display for $name {
             fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(&self.0)
+                formatter.write_str(self.as_str())
             }
         }
 
         impl fmt::Debug for $name {
             fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(formatter, concat!($kind, "({})"), self.0)
+                write!(formatter, concat!($kind, "({})"), self.as_str())
             }
         }
     };

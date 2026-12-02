@@ -48,21 +48,71 @@ pub enum FrameError {
     Decode(String),
 }
 
-/// 把一条载荷编码成带长度前缀的完整帧。
+/// 默认单帧编码预分配容量（覆盖 95% 轻量流式增量帧，避免 `Vec` 从 0 多次倍增扩容）。
+const DEFAULT_FRAME_ENCODE_CAP: usize = 256;
+
+/// 把一条载荷编码进调用方可复用的缓冲区（零二次 `Vec` 分配、零 `memcpy`）。
+///
+/// 始终清空 `out`，预留 4 字节长度头并直接 `postcard::to_extend` 追加正文，最后回填小端长度。
+/// 若超限或编码失败，清空 `out` 保持 Fail-Closed。
+pub fn encode_frame_into<T: Serialize>(
+    payload: &T,
+    out: &mut Vec<u8>,
+) -> Result<(), FrameError> {
+    out.clear();
+    out.extend_from_slice(&[0u8; 4]);
+    let mut scratch = std::mem::take(out);
+    match postcard::to_extend(payload, scratch) {
+        Ok(mut framed) => {
+            let body_len = framed.len() - 4;
+            if body_len > MAX_FRAME_BYTES {
+                framed.clear();
+                *out = framed;
+                return Err(FrameError::TooLarge { declared: body_len });
+            }
+            let declared = match u32::try_from(body_len) {
+                Ok(n) => n,
+                Err(_) => {
+                    framed.clear();
+                    *out = framed;
+                    return Err(FrameError::TooLarge { declared: body_len });
+                }
+            };
+            framed[..4].copy_from_slice(&declared.to_le_bytes());
+            *out = framed;
+            Ok(())
+        }
+        Err(error) => {
+            scratch = Vec::new();
+            *out = scratch;
+            Err(FrameError::Encode(error.to_string()))
+        }
+    }
+}
+
+/// 把一条载荷编码成带长度前缀的完整帧（单次预分配，零二次拷贝）。
 pub fn encode_frame<T: Serialize>(payload: &T) -> Result<Vec<u8>, FrameError> {
-    let body = postcard::to_stdvec(payload).map_err(|error| FrameError::Encode(error.to_string()))?;
-    if body.len() > MAX_FRAME_BYTES {
+    let mut framed = Vec::with_capacity(DEFAULT_FRAME_ENCODE_CAP);
+    encode_frame_into(payload, &mut framed)?;
+    Ok(framed)
+}
+
+/// 解析一条已经剥离 4 字节前缀的纯载荷切片（供传输层复用读缓冲直解，避免重复前缀检查与拼接）。
+pub fn decode_frame_payload<T: DeserializeOwned>(payload: &[u8]) -> Result<T, FrameError> {
+    if payload.len() > MAX_FRAME_BYTES {
         return Err(FrameError::TooLarge {
-            declared: body.len(),
+            declared: payload.len(),
         });
     }
-    let declared = u32::try_from(body.len()).map_err(|_| FrameError::TooLarge {
-        declared: body.len(),
-    })?;
-    let mut framed = Vec::with_capacity(4 + body.len());
-    framed.extend_from_slice(&declared.to_le_bytes());
-    framed.extend_from_slice(&body);
-    Ok(framed)
+    let (value, rest) = postcard::take_from_bytes::<T>(payload)
+        .map_err(|error| FrameError::Decode(error.to_string()))?;
+    if !rest.is_empty() {
+        return Err(FrameError::Decode(format!(
+            "载荷尾部残留 {} 字节（postcard 必须吃干净）",
+            rest.len()
+        )));
+    }
+    Ok(value)
 }
 
 /// 从字节流头部解析出**声明长度**（不改动游标；调用方据此决定读多少、是否拒绝）。

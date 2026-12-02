@@ -299,7 +299,7 @@ fn delta_event(index: u64) -> SessionEvent {
 fn tool_event(index: u64) -> SessionEvent {
     SessionEvent::ToolCallUpdated {
         session_id: SessionId::new("ses-attach").expect("session id"),
-        call: qaqh_protocol::ToolCallView {
+        call: Box::new(qaqh_protocol::ToolCallView {
             tool_call_id: qaqh_protocol::ToolCallId::new(format!("call-attach-{index}"))
                 .expect("call id"),
             turn_id: None,
@@ -318,7 +318,7 @@ fn tool_event(index: u64) -> SessionEvent {
             effects: Vec::new(),
             view: None,
             failure: None,
-        },
+        }),
     }
 }
 

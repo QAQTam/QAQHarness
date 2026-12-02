@@ -72,26 +72,66 @@ nextest-core *args:
 
 # ── 构建（前后端独立二进制，默认满核不限速）──────────
 
-# 1. 编译核心（默认 release；可传 debug）
+# 1. 编译核心（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]
 [working-directory: 'core']
 build-core profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
     export CARGO_TARGET_DIR="{{core_target}}"
+    if [ -n "${QAQH_TARGET_CPU:-}" ]; then
+        export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=${QAQH_TARGET_CPU}"
+    fi
     if [ "{{profile}}" = "release" ]; then
-        CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
             cargo build --release --locked -p qaqh-daemon
     else
         cargo build --locked -p qaqh-daemon
     fi
+
+# 1b. 本机专属指令集编译（自动对齐当前 CPU：如 Ivy Bridge 启 SSE4.2/AES-NI/ERMS 且零 AVX2 SIGILL 风险）
+[unix]
+build-core-native:
+    QAQH_TARGET_CPU=native just build-core release
+
+[unix]
+build-desktop-native:
+    QAQH_TARGET_CPU=native just build-desktop release
+
+# 1c. Core 两阶段 LLVM 23 PGO 极速构建（复用本机校准基准集采 profile → llvm-profdata 合并 → 正式重编）
+[unix]
+[working-directory: 'core']
+pgo-core jobs="2":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v llvm-profdata >/dev/null || { echo "缺少 llvm-profdata"; exit 1; }
+    PGO_DIR="$(mktemp -d /tmp/qaqh-pgo.XXXXXX)"
+    trap 'rm -rf "$PGO_DIR"' EXIT
+    export CARGO_TARGET_DIR="{{core_target}}"
+    CPU_FLAG=""
+    if [ -n "${QAQH_TARGET_CPU:-}" ]; then CPU_FLAG="-C target-cpu=${QAQH_TARGET_CPU}"; fi
+    echo "[PGO 1/3] 带插桩编译并运行核心校准测试集采集热点分支画像..."
+    RUSTFLAGS="-C profile-generate=$PGO_DIR $CPU_FLAG" \
+        cargo run --release --locked -j{{jobs}} -p qaqh-protocol --example perf_protocol >/dev/null
+    RUSTFLAGS="-C profile-generate=$PGO_DIR $CPU_FLAG" \
+        cargo run --release --locked -j{{jobs}} -p qaqh-transport --example perf_framing >/dev/null
+    RUSTFLAGS="-C profile-generate=$PGO_DIR $CPU_FLAG" \
+        cargo run --release --locked -j{{jobs}} -p qaqh-llm --example perf_sse >/dev/null
+    RUSTFLAGS="-C profile-generate=$PGO_DIR $CPU_FLAG" \
+        cargo run --release --locked -j{{jobs}} -p qaqh-session --example perf_session >/dev/null
+    echo "[PGO 2/3] 合并 LLVM Profile..."
+    llvm-profdata merge -o "$PGO_DIR/merged.profdata" "$PGO_DIR"
+    echo "[PGO 3/3] 消费画像重编 qaqh-daemon Release（冷热页拆分 + 分支优化）..."
+    RUSTFLAGS="-C profile-use=$PGO_DIR/merged.profdata -C llvm-args=-pgo-warn-missing-function $CPU_FLAG" \
+        cargo build --release --locked -j{{jobs}} -p qaqh-daemon
+    echo "[PGO] 完成：$CARGO_TARGET_DIR/release/qaqh-daemon"
 
 [windows]
 [working-directory: 'core']
 build-core profile="release":
     $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-daemon } else { cargo build --locked -p qaqh-daemon }
 
-# 2. 编译桌面端（默认 release；可传 debug）
+# 2. 编译桌面端（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]
 [working-directory: 'desktop']
 build-desktop profile="release":
@@ -99,6 +139,9 @@ build-desktop profile="release":
     set -euo pipefail
     python3 scripts/check-capabilities.py
     export CARGO_TARGET_DIR="{{desktop_target}}"
+    if [ -n "${QAQH_TARGET_CPU:-}" ]; then
+        export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=${QAQH_TARGET_CPU}"
+    fi
     if [ "{{profile}}" = "release" ]; then
         cargo build --release --locked -p qaqh-gpui
     else

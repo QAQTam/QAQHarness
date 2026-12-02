@@ -22,14 +22,14 @@ impl SessionOwner {
             Box::pin(async move {
                 let ord = pump
                     .db
-                    .write(move |conn| db_store::timeline::append_block(conn, &row))
+                    .write_batchable(move |conn| db_store::timeline::append_block(conn, &row))
                     .await?;
 
                 let mut block = block;
                 block.ord = ord.max(0) as u64;
                 pump.emit(SessionEvent::TimelineAppended {
                     session_id: pump_session_id(&pump)?,
-                    block,
+                    block: Box::new(block),
                 });
                 Ok(())
             })
@@ -119,7 +119,7 @@ impl SessionOwner {
                     .await?;
                 pump.emit(SessionEvent::InteractionRequested {
                     session_id: pump_session_id(&pump)?,
-                    interaction,
+                    interaction: Box::new(interaction),
                 });
                 Ok(())
             })
@@ -331,11 +331,11 @@ impl SessionOwner {
         self.submit_request(move |pump| {
             Box::pin(async move {
                 pump.db
-                    .write(move |conn| db_store::tool_calls::upsert_tool_call(conn, &upsert))
+                    .write_batchable(move |conn| db_store::tool_calls::upsert_tool_call(conn, &upsert))
                     .await?;
                 pump.emit(SessionEvent::ToolCallUpdated {
                     session_id: pump_session_id(&pump)?,
-                    call: view,
+                    call: Box::new(view),
                 });
                 Ok(())
             })

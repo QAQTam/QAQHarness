@@ -1,7 +1,7 @@
 
 use futures_util::Stream;
 use qaqh_protocol::{DeliveryClass, SessionEvent, SessionEventFrame, StreamAttach};
-use qaqh_transport::{FrameIoError, read_frame};
+use qaqh_transport::{FrameBuffer, FrameIoError, read_frame_buffered};
 use tokio::io::AsyncRead;
 
 use super::ClientError;
@@ -26,6 +26,7 @@ pub struct SessionEventsStream<S> {
     stream: S,
     attach: StreamAttach,
     stats: SessionStreamStats,
+    rx_buf: FrameBuffer,
 
     pub finished_turns: u64,
 }
@@ -41,6 +42,7 @@ impl<S> SessionEventsStream<S> {
             stream,
             attach,
             stats: SessionStreamStats::default(),
+            rx_buf: FrameBuffer::new(),
             finished_turns: 0,
         }
     }
@@ -82,7 +84,8 @@ where
 {
 
     pub async fn next_frame(&mut self) -> Result<SessionEventFrame, ClientError> {
-        let frame: SessionEventFrame = match read_frame(&mut self.stream).await {
+        let frame: SessionEventFrame =
+            match read_frame_buffered(&mut self.stream, &mut self.rx_buf).await {
             Ok(frame) => frame,
             Err(FrameIoError::Eof) => {
                 return Err(ClientError::Protocol("会话事件流被服务端关闭".to_string()));

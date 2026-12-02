@@ -23,6 +23,15 @@
 4. **双端 `dev` Profile 瘦身与原生零告警**：`core/Cargo.toml` 与 `desktop/Cargo.toml` 统一 `debug = "line-tables-only"`、`split-debuginfo = "unpacked"`、`[profile.dev.package."*"] debug = 0`；`justfile` 与 `.github/workflows/ci.yml` 统一使用 `CARGO_BUILD_WARNINGS=deny`；`.github/workflows/ci.yml` 与 `release.yml` 同步锁定 `nightly-2026-12-02`。
 5. **宪法口径同步**：本 ADR 经所有者 2026-12-02 拍板，替代此前 `v4.8` 阶段「取消 `rust-nightly` 切轨」的暂缓决定（`AGENTS.md` 第 7、11 条历史叙述后续按需修订，不影响本决策生效）。
 
+## 修订记录（2026-12-02 · 所有者拍板放宽底层热点 `#![feature]` 边界）
+
+1. **受控放宽**：允许在底层隔离的性能热点 crate（如 `qaqh-protocol`、`qaqh-transport`、`qaqh-llm`、`qaqh-gpui-render`、`qaqh-gpui-session`）按需引入高信噪比 Nightly 特性（如 `portable_simd`、`read_buf`、`allocator_api`、`likely_unlikely`），但**严禁向业务编排层与公共契约签名泄漏不稳定 API**，每个启用点必须伴随本机基准红→绿反证数据。
+2. **宿主机硅片校准（Xeon E3-1230 v2 / Ivy Bridge）**：本机无 AVX2 / BMI2 / FMA，具备 `SSE4.2` / `SSSE3` / `POPCNT` / `AES-NI` / `PCLMULQDQ` / `ERMS`，且 KPTI + Retpoline 全开。所有 SIMD 与编译期优化以 **128-bit 整数向量 + 硬件 AES-NI 运行时分发（`is_x86_feature_detected!`）+ 零多余系统调用/堆分配** 为首要准绳；通用 release 产物严禁硬编码 `x86-64-v3`，本地包按需开启 `target-cpu=ivybridge` 或运行时分发。
+3. **解除 Core 全局 `opt-level = "z"`**：实测 `opt-level = "z"` 会抑制内联与向量化，导致协议编解码与 ID 校验慢 `1.6×–2.0×`。`core/Cargo.toml` Release Profile 改为 `opt-level = 3`（配合 `lto = "thin"` / 正式打包可覆写 `lto = true`），以 CPU 与内存效率优先。
+4. **单点 `deny(unsafe_code)` 与 LLVM 23 PGO（2026-12-02 · 所有者拍板放开单点 `unsafe`）**：
+   - `qaqh-protocol` 与 `qaqh-daemon` 由 `#![forbid(unsafe_code)]` 切换为 `#![deny(unsafe_code)]`，并在 `HS-01 gate-9` 强制锁定单点预算：`qaqh-protocol` 仅允许 `src/ids.rs` 1 处 `CompactId::as_str`（私有不可变 UTF-8 切片零二次校验）、`qaqh-daemon` 仅允许 `src/runtime_ops.rs` 1 处 `libmimalloc_sys::mi_collect(true)`（60s 空闲维护窗口归还 OS 页）；其余 5 处 `forbid(unsafe_code)` 守卫保持不变；
+   - 基于 LLVM 23 `just pgo-core` 在本机（Xeon E3-1230 v2）实测：纯 PGO 使 `encode_frame(AnswerDelta)` `153.3 → 77.2 ns`（**1.99×**）、`BlockView` 编解码 `1.47×–1.63×`、`SseParser` `1.15×–1.21×`、`session_contents` 透明解压 `200 → 135 µs`（**1.48×**）；叠加 `-C target-cpu=native` 使 `duplex` 双向缓冲收发 `529.2 → 370.4 ns`（**1.43×**）。
+
 ## 被否选项
 
 - **跟随浮动 `nightly`**：上游 nightly 偶发组件缺失或编译回归，违背可复现性，必须精确锁定日期。

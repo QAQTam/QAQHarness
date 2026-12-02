@@ -10,10 +10,41 @@
 //!   [`FrameIoError::Frame(FrameError::TruncatedPrefix / TruncatedPayload)`]，
 //!   绝不把截断伪装成正常收摊。
 
-use qaqh_protocol::{FrameError, decode_frame, encode_frame, peek_frame_len};
+use qaqh_protocol::{
+    FrameError, decode_frame_payload, encode_frame_into, peek_frame_len,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// 单流可复用帧缓冲高水位（256 KiB）：偶发大帧后自动缩回稳态容量，防止长程连接常驻峰值内存。
+const FRAME_BUFFER_HIGH_WATER: usize = 256 * 1024;
+/// 大帧收缩后的稳态保留容量（16 KiB）。
+const FRAME_BUFFER_STEADY_CAP: usize = 16 * 1024;
+
+/// 单流可复用帧缓冲区：稳态下实现零堆分配编码/解码，同时具备高水位自动缩容。
+#[derive(Debug, Default)]
+pub struct FrameBuffer {
+    buf: Vec<u8>,
+}
+
+impl FrameBuffer {
+    /// 构造默认预分配缓冲区（256 字节，覆盖绝大多数轻量流式增量帧）。
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(256),
+        }
+    }
+
+    /// 按需在突增大帧后回落到稳态容量，保障长程工作低 RSS。
+    #[inline]
+    fn shrink_if_oversized(&mut self) {
+        if self.buf.capacity() > FRAME_BUFFER_HIGH_WATER {
+            self.buf.clear();
+            self.buf.shrink_to(FRAME_BUFFER_STEADY_CAP);
+        }
+    }
+}
 
 /// 帧 I/O 错误。
 #[derive(Debug, thiserror::Error)]
@@ -41,20 +72,44 @@ impl FrameIoError {
     }
 }
 
+/// 复用来回缓冲写一帧并 flush（稳态零堆分配、零二次拷贝）。
+pub async fn write_frame_buffered<W, T>(
+    writer: &mut W,
+    payload: &T,
+    scratch: &mut FrameBuffer,
+) -> Result<(), FrameIoError>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    encode_frame_into(payload, &mut scratch.buf)?;
+    let write_res = writer.write_all(&scratch.buf).await;
+    if write_res.is_ok() {
+        let flush_res = writer.flush().await;
+        scratch.shrink_if_oversized();
+        flush_res?;
+        return Ok(());
+    }
+    scratch.shrink_if_oversized();
+    write_res?;
+    Ok(())
+}
+
 /// 写一帧并 flush（不 flush 就等于没发：多路复用的对端看不到半帧）。
 pub async fn write_frame<W, T>(writer: &mut W, payload: &T) -> Result<(), FrameIoError>
 where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let framed = encode_frame(payload)?;
-    writer.write_all(&framed).await?;
-    writer.flush().await?;
-    Ok(())
+    let mut scratch = FrameBuffer::new();
+    write_frame_buffered(writer, payload, &mut scratch).await
 }
 
-/// 读一帧（精确区分整帧边界 EOF 与半帧截断，超限在分配前拒绝）。
-pub async fn read_frame<R, T>(reader: &mut R) -> Result<T, FrameIoError>
+/// 复用缓冲区读一帧（零清零 `read_buf` 直写空闲容量，超限在分配前拒绝）。
+pub async fn read_frame_buffered<R, T>(
+    reader: &mut R,
+    scratch: &mut FrameBuffer,
+) -> Result<T, FrameIoError>
 where
     R: AsyncRead + Unpin,
     T: DeserializeOwned,
@@ -75,23 +130,36 @@ where
     }
 
     let declared = peek_frame_len(&prefix)?;
-    let mut framed = Vec::with_capacity(4 + declared);
-    framed.extend_from_slice(&prefix);
-    framed.resize(4 + declared, 0);
+    scratch.buf.clear();
+    scratch.buf.reserve(declared);
 
-    let mut payload_read = 0usize;
-    while payload_read < declared {
-        let n = reader.read(&mut framed[4 + payload_read..]).await?;
+    let mut remaining = declared;
+    while remaining > 0 {
+        let n = reader.take(remaining as u64).read_buf(&mut scratch.buf).await?;
         if n == 0 {
+            let available = scratch.buf.len();
+            scratch.shrink_if_oversized();
             return Err(FrameIoError::Frame(FrameError::TruncatedPayload {
                 declared,
-                available: payload_read,
+                available,
             }));
         }
-        payload_read += n;
+        remaining -= n;
     }
 
-    decode_frame::<T>(&framed).map_err(Into::into)
+    let decoded = decode_frame_payload::<T>(&scratch.buf).map_err(Into::into);
+    scratch.shrink_if_oversized();
+    decoded
+}
+
+/// 读一帧（精确区分整帧边界 EOF 与半帧截断，超限在分配前拒绝）。
+pub async fn read_frame<R, T>(reader: &mut R) -> Result<T, FrameIoError>
+where
+    R: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    let mut scratch = FrameBuffer::new();
+    read_frame_buffered(reader, &mut scratch).await
 }
 
 #[cfg(test)]

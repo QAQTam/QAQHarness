@@ -4,3 +4,4 @@
 
 pub mod highlight;
 pub mod media;
+pub mod s3fifo;

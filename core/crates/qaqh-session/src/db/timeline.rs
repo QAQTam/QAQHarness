@@ -63,7 +63,7 @@ pub fn read_transcript_page(
     before_ord: Option<i64>,
     limit: u32,
 ) -> rusqlite::Result<Vec<BlockRow>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT block_id, turn_id, ord, kind, text, call_id, payload_json, created_at_ms
          FROM blocks
          WHERE session_id = ?1 AND (?2 IS NULL OR ord < ?2)

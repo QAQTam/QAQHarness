@@ -49,11 +49,11 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
                 InteractionId::new(format!("guard-ia-{index:04}")).expect("interaction id");
             session.emit(SessionEvent::InteractionRequested {
                 session_id: session_id.clone(),
-                interaction: permission_interaction(
+                interaction: Box::new(permission_interaction(
                     interaction_id,
                     "允许执行？",
                     format!("guard-ia-{index:04}"),
-                ),
+                )),
             });
         }
     }

@@ -1,3 +1,4 @@
+#![feature(portable_simd)]
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 mod adapter;

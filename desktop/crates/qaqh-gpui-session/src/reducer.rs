@@ -317,7 +317,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             // V3 保证每次都带完整视图:整条替换,不做逐字段合并。
             store.arg_stream.retain(|slot| slot.call_id != call.tool_call_id);
             crate::window_budget::retain_live_output_tail(&mut store.output_tail, &call);
-            upsert_tool_view(store, call);
+            upsert_tool_view(store, *call);
         }
         SessionEvent::ToolOutputDelta {
             tool_call_id, text, ..
@@ -333,7 +333,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             if matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning) {
                 store.streaming.retain(|slot| slot.0 != block.block_id);
             }
-            upsert_block(store, block);
+            upsert_block(store, *block);
         }
         SessionEvent::TimelineTruncated {
             removed_turn_ids,
@@ -384,6 +384,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             store.timeline_list.reset(store.entries.len() + 1);
         }
         SessionEvent::InteractionRequested { interaction, .. } => {
+            let interaction = *interaction;
             match store
                 .interactions
                 .iter_mut()
@@ -401,6 +402,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
                 .retain(|slot| slot.interaction_id != interaction_id);
         }
         SessionEvent::ExecSessionUpdated { exec, .. } => {
+            let exec = *exec;
             if exec.finished {
                 store
                     .exec_output_tail

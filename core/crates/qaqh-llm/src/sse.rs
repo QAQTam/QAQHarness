@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::simd::prelude::*;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -63,7 +64,7 @@ pub struct SseParser {
     bom_prefix_len: u8,
 
     event_type: Option<String>,
-    data: Vec<u8>,
+    data: String,
     last_event_id: Option<String>,
     retry: Option<Duration>,
 
@@ -97,7 +98,7 @@ impl SseParser {
             bom_prefix: [0; UTF8_BOM.len()],
             bom_prefix_len: 0,
             event_type: None,
-            data: Vec::with_capacity(1024),
+            data: String::with_capacity(256),
             last_event_id: None,
             retry: None,
             max_line_bytes,
@@ -246,8 +247,7 @@ impl SseParser {
                 }
             }
 
-            let Some(delimiter) = input.iter().position(|byte| matches!(*byte, b'\r' | b'\n'))
-            else {
+            let Some(delimiter) = find_crlf_simd(input) else {
                 self.push_line_bytes(input)?;
                 return Ok(());
             };
@@ -366,8 +366,13 @@ impl SseParser {
             });
         }
 
-        self.data.extend_from_slice(value.as_bytes());
-        self.data.push(b'\n');
+        if self.data.is_empty() {
+            self.data.reserve_exact(value.len() + 1);
+        } else {
+            self.data.reserve(value.len() + 1);
+        }
+        self.data.push_str(&value);
+        self.data.push('\n');
         Ok(())
     }
 
@@ -387,11 +392,7 @@ impl SseParser {
         }
 
         self.data.pop();
-        let Ok(data) = String::from_utf8(std::mem::take(&mut self.data)) else {
-
-            self.event_type = None;
-            return;
-        };
+        let data = std::mem::take(&mut self.data);
 
         events.push(SseEvent::Message(SseMessage {
             event: self.event_type.take(),
@@ -401,8 +402,48 @@ impl SseParser {
     }
 }
 
+#[inline]
+fn find_crlf_simd(bytes: &[u8]) -> Option<usize> {
+    let cr = u8x16::splat(b'\r');
+    let lf = u8x16::splat(b'\n');
+    let mut offset = 0usize;
+    let mut chunks = bytes.chunks_exact(16);
+    for chunk in &mut chunks {
+        let v = u8x16::from_slice(chunk);
+        let mask = v.simd_eq(cr) | v.simd_eq(lf);
+        if let Some(pos) = mask.first_set() {
+            return Some(offset + pos);
+        }
+        offset += 16;
+    }
+    chunks
+        .remainder()
+        .iter()
+        .position(|b| *b == b'\r' || *b == b'\n')
+        .map(|pos| offset + pos)
+}
+
+#[inline]
+fn find_colon_simd(bytes: &[u8]) -> Option<usize> {
+    let colon = u8x16::splat(b':');
+    let mut offset = 0usize;
+    let mut chunks = bytes.chunks_exact(16);
+    for chunk in &mut chunks {
+        let v = u8x16::from_slice(chunk);
+        if let Some(pos) = v.simd_eq(colon).first_set() {
+            return Some(offset + pos);
+        }
+        offset += 16;
+    }
+    chunks
+        .remainder()
+        .iter()
+        .position(|b| *b == b':')
+        .map(|pos| offset + pos)
+}
+
 fn split_field(line: &[u8]) -> (&[u8], &[u8]) {
-    let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+    let Some(colon) = find_colon_simd(line) else {
         return (line, &[]);
     };
 

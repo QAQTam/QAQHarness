@@ -91,7 +91,7 @@ impl ToolLifecycle {
                                     Ok(session_id) => {
                                         pump.emit(qaqh_protocol::SessionEvent::ToolCallUpdated {
                                             session_id,
-                                            call: view,
+                                            call: Box::new(view),
                                         });
                                     }
                                     Err(error) => log::error!("[owner] session id: {error}"),
