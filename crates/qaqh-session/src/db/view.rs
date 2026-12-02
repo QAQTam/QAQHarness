@@ -27,7 +27,7 @@ pub fn load_session_snapshot(
     })?;
     let turns_summary = load_turns(conn, session_id)?;
     let tail = load_tail_blocks(conn, session_id, tail_blocks)?;
-    let tool_calls = tool_call_views(conn, session_id)?;
+    let tool_calls = tool_calls_for_blocks(conn, session_id, &tail, true)?;
     let interactions = super::interactions::pending_interactions(conn, session_id)?
         .into_iter()
         .map(|row| row.view())
@@ -165,19 +165,7 @@ pub fn transcript_page(
         .map(block_view)
         .collect::<Result<Vec<_>, DbError>>()?;
 
-    let turn_ids: Vec<String> = blocks
-        .iter()
-        .filter_map(|block| block.turn_id.as_ref().map(|turn| turn.as_str().to_string()))
-        .collect();
-    let mut tool_calls = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for turn_id in &turn_ids {
-        for call in super::tool_calls::tool_calls_for_turn(conn, session_id, turn_id)? {
-            if seen.insert(call.call_id.clone()) {
-                tool_calls.push(tool_call_view(conn, &call)?);
-            }
-        }
-    }
+    let tool_calls = tool_calls_for_blocks(conn, session_id, &blocks, false)?;
     let has_older = page.first().is_some_and(|first| {
         super::timeline::has_blocks_before(conn, session_id, first.ord).unwrap_or(false)
     });
@@ -194,12 +182,34 @@ pub fn transcript_page(
     })
 }
 
-fn tool_call_views(
+fn tool_calls_for_blocks(
     conn: &Connection,
     session_id: &str,
+    blocks: &[BlockView],
+    include_unfinished: bool,
 ) -> Result<Vec<qaqh_protocol::ToolCallView>, DbError> {
-    super::tool_calls::recent_tool_calls(conn, session_id, 500)?
-        .iter()
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut call_ids = Vec::new();
+    for block in blocks {
+        if let Some(call_id) = block.tool_call_id.as_ref() {
+            let raw = call_id.as_str();
+            if seen.insert(raw.to_string()) {
+                call_ids.push(raw.to_string());
+            }
+        }
+    }
+    let mut rows = super::tool_calls::tool_calls_by_ids(conn, session_id, &call_ids)?;
+    if include_unfinished {
+        let mut loaded: std::collections::HashSet<String> =
+            rows.iter().map(|row| row.call_id.clone()).collect();
+        for call in super::tool_calls::unfinished_tool_calls(conn, session_id)? {
+            if loaded.insert(call.call_id.clone()) {
+                rows.push(call);
+            }
+        }
+        rows.sort_by_key(|row| row.started_at_ms);
+    }
+    rows.iter()
         .map(|call| tool_call_view(conn, call))
         .collect()
 }
