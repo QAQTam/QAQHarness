@@ -1,8 +1,9 @@
 # QAQHarness Monorepo 统一构建、验证与打包入口（Linux/macOS bash + Windows pwsh7）
-# 遵循《项目宪法 v2》#14：8 GiB RAM 宿主机默认控并发（核心/开发 -j2，release Linux -j1 / Windows -j3）。
+# - release / build-* 默认不限并发（吃满核数，不拖慢打包）；
+# - 仅测试与门禁（check / test / hs05）默认 -j2（可设 QAQH_JOBS 覆盖），防止 AI Agent 测试期过载。
 set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 
-jobs := env_var_or_default("QAQH_JOBS", "2")
+test_jobs := env_var_or_default("QAQH_JOBS", "2")
 core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/core/target")
 desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
 
@@ -15,20 +16,20 @@ default:
 # 核心 workspace 零告警检查
 [unix]
 check-core:
-    CARGO_TARGET_DIR="{{core_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
+    CARGO_TARGET_DIR="{{core_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{test_jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
 
 [windows]
 check-core:
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{test_jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
 
 # 桌面端 workspace 零告警检查
 [unix]
 check-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
+    CARGO_TARGET_DIR="{{desktop_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
 
 [windows]
 check-desktop:
-    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
+    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
 
 # 双端全量零告警检查
 check: check-core check-desktop
@@ -41,18 +42,18 @@ hs01 base="main":
 # HS-05 双端联动门禁（能力闸 + 桌面编译 + 单测 + 跨进程握手）
 [unix]
 hs05:
-    CARGO_TARGET_DIR="{{core_target}}" QAQH_GPUI_TARGET_DIR="{{desktop_target}}" QAQH_BRIDGE_JOBS={{jobs}} bash scripts/hard-standard-gpui-bridge.sh
+    CARGO_TARGET_DIR="{{core_target}}" QAQH_GPUI_TARGET_DIR="{{desktop_target}}" QAQH_BRIDGE_JOBS={{test_jobs}} bash scripts/hard-standard-gpui-bridge.sh
 
 # 桌面端单测（wire / render / session）
 [unix]
 test-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
 [windows]
 test-desktop:
-    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
-# ── 构建（前后端独立二进制）──────────────────────────
+# ── 构建（前后端独立二进制，默认满核不限速）──────────
 
 # 1. 编译核心（默认 release；可传 debug）
 [unix]
@@ -62,14 +63,14 @@ build-core profile="release":
     export CARGO_TARGET_DIR="{{core_target}}"
     if [ "{{profile}}" = "release" ]; then
         CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked -j1 --manifest-path core/Cargo.toml -p qaqh-daemon
+            cargo build --release --locked --manifest-path core/Cargo.toml -p qaqh-daemon
     else
-        cargo build --locked -j{{jobs}} --manifest-path core/Cargo.toml -p qaqh-daemon
+        cargo build --locked --manifest-path core/Cargo.toml -p qaqh-daemon
     fi
 
 [windows]
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -j3 --manifest-path core/Cargo.toml -p qaqh-daemon } else { cargo build --locked -j{{jobs}} --manifest-path core/Cargo.toml -p qaqh-daemon }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path core/Cargo.toml -p qaqh-daemon } else { cargo build --locked --manifest-path core/Cargo.toml -p qaqh-daemon }
 
 # 2. 编译桌面端（默认 release；可传 debug）
 [unix]
@@ -79,14 +80,14 @@ build-desktop profile="release":
     python3 desktop/scripts/check-capabilities.py
     export CARGO_TARGET_DIR="{{desktop_target}}"
     if [ "{{profile}}" = "release" ]; then
-        cargo build --release --locked -j1 --manifest-path desktop/Cargo.toml -p qaqh-gpui
+        cargo build --release --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui
     else
-        cargo build --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui
+        cargo build --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui
     fi
 
 [windows]
 build-desktop profile="release":
-    python3 desktop/scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -j3 --manifest-path desktop/Cargo.toml -p qaqh-gpui } else { cargo build --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui }
+    python3 desktop/scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui } else { cargo build --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui }
 
 # 3. 装配安装包到根目录 package/（含 qaqh / qaqh --desktop 入口与平台安装脚本）
 package profile="release":
