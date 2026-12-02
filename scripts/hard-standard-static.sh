@@ -601,6 +601,17 @@ changed = subprocess.run(
     text=True,
 ).stdout.split()
 
+renames = {}
+status = subprocess.run(
+    ["git", "diff", "--name-status", "-M", base, "--", "crates"],
+    capture_output=True,
+    text=True,
+).stdout.splitlines()
+for line in status:
+    fields = line.split("\t")
+    if len(fields) == 3 and fields[0].startswith("R"):
+        renames[fields[2]] = fields[1]
+
 problems = []
 for repo_path in changed:
     if not repo_path.endswith(".rs") or "/tests/" in repo_path:
@@ -614,6 +625,10 @@ for repo_path in changed:
         continue
     now = production_lines(current)
     previous_text = git_show(base, repo_path)
+    if previous_text is None:
+        previous_path = renames.get(repo_path)
+        if previous_path is not None:
+            previous_text = git_show(base, previous_path)
     if previous_text is None:
         if now >= 600:
             problems.append(f"{repo_path}: 新增生产文件 {now} 行 (>= 600)")
