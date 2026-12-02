@@ -386,7 +386,7 @@ impl SessionStore {
             crate::turn_rail::TurnRail::new(weak_store.clone(), rail_cx)
         });
         let dock = cx.new(|dock_cx| {
-            crate::composer_dock::ComposerDock::new(weak_store.clone(), dock_cx)
+            crate::composer_dock::ComposerDock::new(weak_store.clone(), &composer, dock_cx)
         });
         let timeline_list = ListState::new(1, ListAlignment::Top, px(200.));
         // 滚动帧只把「是否远离底部」这一布尔推给覆盖层;布尔不翻转则零重绘。
