@@ -1,0 +1,80 @@
+[package]
+name = "qaqharness-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQHarness core: headless service, native TUI host, one-shot CLI and ACP adapter"
+build = "build.rs"
+
+[lib]
+name = "qaqharness_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qaqh"
+path = "src/main.rs"
+
+[dependencies]
+agent-client-protocol = { version = "=5.2.0", features = ["stdio"] }
+uuid = { version = "1", features = ["v4"] }
+qaqh-config = { path = "../qaqh-config" }
+qaqh-tui = { path = "../qaqh-tui" }
+ulid = { workspace = true }
+qaqh-mcp = { path = "../qaqh-mcp" }
+qaqh-engine = { path = "../qaqh-engine" }
+# v4.12 P6-2：命令面强类型化后，桥层直接构造 agent-runtime 的会话输入载荷
+# （`SessionTurnInput`）与 `qaqh_config::profile` 的配置 patch，不再经 V2 契约 crate 中转。
+qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-subagent = { path = "../qaqh-subagent" }
+# ADR-0033 切片 2：worktree 工具宿主安装（server.rs）。
+qaqh-gitx = { path = "../qaqh-gitx" }
+qaqh-session = { path = "../qaqh-session" }
+qaqh-tools = { path = "../qaqh-tools" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+# v4.8 P3-6:CLI(status/stop/todo)改走 `V3Client::connect_local` 本地 IPC,
+# daemon.json 与 control 面路由的 HTTP 控制面随 V2 栈物理退役。
+qaqh-client = { path = "../qaqh-client" }
+# v4.6 P3-4:RingingV3 服务端骨架（物理隔离目录 `src/v3_server/`）。
+# 两件套严格分层：线缆形状（qaqh-protocol）→ 多路复用（qaqh-transport）→ 门面（本 crate）。
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-transport = { path = "../qaqh-transport" }
+thiserror = "2"
+# V3 帧里的裸字节（`ShellRequest::Write.bytes` / `BlobChunkFrame.bytes`）就是本类型。
+bytes = "1"
+log = { version = "0.4", features = ["std"] }
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "1.1"
+sha2 = "0.11"
+subtle = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# shell ws 数据面的 `stdin{bytes}` 是 base64（ADR-0028 §D3 约束 3：上行只有 text 一种
+# 形状）。版本与 `qaqh-tools` 已声明的 0.23 同一条，不新增版本。
+base64 = { workspace = true }
+hex = { workspace = true }
+tempfile = { workspace = true }
+# v4.5 P2-2b（plan §三.5）：zed_integration 的 JSONC 解析/编辑单源（CST 一等
+# 编辑 API，替换基线 480 行手写状态机；features 在根 workspace 声明处统一）。
+jsonc-parser = { workspace = true }
+mimalloc = { workspace = true }
+# 生产期主动页归还：启动配置 mi_option_purge_delay，空闲 60s 周期调用 mi_collect(false) 还页给 OS。
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+# §4.1 红测在 daemon 侧直接驱动 v2 事实源(`ToolArtifact`/`ToolFailure`)与
+# 其 V3 投影;运行期依赖由 qaqh-engine 传递,故只登记在 dev。
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+# 越权矩阵用例需要 `qaqh_siwc::methods::ALL`（方法清单真源）与临时目录的管理器；
+# 运行期依赖由 qaqh-engine 传递，故只登记在 dev。
+qaqh-auth = { path = "../qaqh-auth" }
+# v4.6 P3-4 / ADR-0042 r5：双后端不变量矩阵（仅 dev-dependency，严禁进入生产依赖图；
+# 沿用 ADR-0039 aws-lc-rs 单 provider，绝不引入 ring）。
+iroh = { version = "1.5", default-features = false, features = ["tls-aws-lc-rs"] }
+
+[lints]
+workspace = true

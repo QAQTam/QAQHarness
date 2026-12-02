@@ -31,7 +31,7 @@ jobs:
         with:
           workspaces: qaqh-backend
       - name: Build daemon (release)
-        run: cargo build --locked --release -p qaqh-daemon
+        run: cargo build --locked --release -p qaqharness-core
       - name: Package daemon
         env:
           TAG: ${{ github.ref_name }}
@@ -41,24 +41,24 @@ jobs:
           mkdir -p "$out"
           if [ "$RUNNER_OS" = "Windows" ]; then
             plat="windows-x64"
-            cp target/release/qaqh-daemon.exe "$out/"
+            cp target/release/qaqh.exe "$out/"
           else
             plat="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
-            cp target/release/qaqh-daemon "$out/"
+            cp target/release/qaqh "$out/"
           fi
           cp qaqh-backend.lock.json "$out/"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a "$RUNNER_TEMP/qaqh-daemon-$TAG-$plat.zip" "$out/*" >/dev/null
+            7z a "$RUNNER_TEMP/qaqh-$TAG-$plat.zip" "$out/*" >/dev/null
           else
-            tar -czf "$RUNNER_TEMP/qaqh-daemon-$TAG-$plat.tar.gz" -C "$out" .
+            tar -czf "$RUNNER_TEMP/qaqh-$TAG-$plat.tar.gz" -C "$out" .
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets-${{ matrix.os }}
           path: |
-            ${{ runner.temp }}/qaqh-daemon-*-windows-x64.zip
-            ${{ runner.temp }}/qaqh-daemon-*-linux-x64.tar.gz
-            ${{ runner.temp }}/qaqh-daemon-*-macos-*.tar.gz
+            ${{ runner.temp }}/qaqh-*-windows-x64.zip
+            ${{ runner.temp }}/qaqh-*-linux-x64.tar.gz
+            ${{ runner.temp }}/qaqh-*-macos-*.tar.gz
           if-no-files-found: error
 
   release:
@@ -80,7 +80,7 @@ jobs:
             QAQ-Harness LTS 发布 — 从 v3.0 起正式启用 GitHub 更新体系。
 
             资产说明:
-            - `qaqh-daemon-*-windows-x64.zip` / `qaqh-daemon-*-linux-x64.tar.gz` / `qaqh-daemon-*-macos-arm64.tar.gz` — 后端守护进程(release 构建)+ 版本戳 + 后端版本锁
+            - `qaqh-*-windows-x64.zip` / `qaqh-*-linux-x64.tar.gz` / `qaqh-*-macos-arm64.tar.gz` — 后端守护进程(release 构建)+ 版本戳 + 后端版本锁
           files: dist/*
           fail_on_unmatched_files: true
           make_latest: true

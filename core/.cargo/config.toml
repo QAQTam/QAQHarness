@@ -19,7 +19,7 @@ codegen-backend = "cranelift"
 [profile.dev.package.qaqh-session]
 codegen-backend = "cranelift"
 
-[profile.dev.package.qaqh-daemon]
+[profile.dev.package.qaqharness-core]
 codegen-backend = "cranelift"
 
 [profile.dev.package.qaqh-tools]

@@ -36,15 +36,15 @@ processes = []
 report = {"root": str(root), "scenarios": {}}
 stage = root / "package"
 stage.mkdir()
-for name, source in [("qaqh-gpui", client_binary), ("qaqh-daemon", daemon_binary)]:
+for name, source in [("qaqh-gpui", client_binary), ("qaqh", daemon_binary)]:
     shutil.copy2(source, stage / name)
 packaging = pathlib.Path(__file__).resolve().parents[1] / "packaging"
 for name in ["install.sh", "io.github.QAQTam.QAQHarness.desktop", "io.github.QAQTam.QAQHarness.svg"]:
     shutil.copy2(packaging / name, stage / name)
-(stage / "manifest.json").write_text(json.dumps({"sha256": {name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in ["qaqh-gpui", "qaqh-daemon"]}}))
+(stage / "manifest.json").write_text(json.dumps({"sha256": {name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in ["qaqh-gpui", "qaqh"]}}))
 prefix = root / "installed"
 subprocess.run(["bash", str(stage / "install.sh"), str(prefix)], env=env, check=True)
-client_binary, daemon_binary = prefix / "lib/qaqh-gpui/qaqh-gpui", prefix / "lib/qaqh-gpui/qaqh-daemon"
+client_binary, daemon_binary = prefix / "lib/qaqh-gpui/qaqh-gpui", prefix / "lib/qaqh-gpui/qaqh"
 
 class Model(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):

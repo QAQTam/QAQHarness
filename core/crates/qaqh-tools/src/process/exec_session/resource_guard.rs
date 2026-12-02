@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 pub struct ResourceGuardConfig {

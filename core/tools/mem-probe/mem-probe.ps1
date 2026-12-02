@@ -1,7 +1,7 @@
 # mem-probe.ps1 — 一键跑完整内存探测（只读）
 #
 # 用法：
-#   pwsh -File tools\mem-probe\mem-probe.ps1                       # 自动发现 qaqh-daemon
+#   pwsh -File tools\mem-probe\mem-probe.ps1                       # 自动发现 qaqh
 #   pwsh -File tools\mem-probe\mem-probe.ps1 -TargetPid 14464      # 指定 PID
 #   pwsh -File tools\mem-probe\mem-probe.ps1 -Name qaqh-tui        # 指定进程名
 #   pwsh -File tools\mem-probe\mem-probe.ps1 -Watch -Minutes 10    # 每 30s 采样内存趋势
@@ -15,7 +15,7 @@
 [CmdletBinding()]
 param(
   [int]$TargetPid = 0,
-  [string]$Name = "qaqh-daemon",
+  [string]$Name = "qaqh",
   [switch]$Watch,
   [int]$Minutes = 10,
   [int]$TopDumpKB = 64

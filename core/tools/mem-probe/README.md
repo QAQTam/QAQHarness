@@ -6,7 +6,7 @@
 ## 0. 30 秒上手
 
 ```powershell
-# 自动发现内存占用最大的 qaqh-daemon
+# 自动发现内存占用最大的 qaqh
 pwsh -File tools\mem-probe\mem-probe.ps1
 
 # 指定 PID / 进程名 / 带趋势采样

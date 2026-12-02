@@ -6,7 +6,7 @@ Rust Native AI Agent Harness Monorepo（双 Workspace 架构：`core/` 核心 + 
 
 ## 目录结构
 
-- `core/` — **核心 Workspace**（18 个纯血 crate：RingingV3 `qaqh-protocol`/`qaqh-transport`/`qaqh-client`、`qaqh-llm`、`qaqh-engine`、`qaqh-session`、`qaqh-tools`、`qaqh-daemon`、`qaqh-acp` 等）
+- `core/` — **核心 Workspace**（18 个纯血 crate：RingingV3 `qaqh-protocol`/`qaqh-transport`/`qaqh-client`、`qaqh-llm`、`qaqh-engine`、`qaqh-session`、`qaqh-tools`、`qaqharness-core`（`qaqh` 多形态二进制 + SDK） 等）
   - `core/tui/` — 原 `qaqh-tui-app` 历史迁入位（暂不入 `core/Cargo.toml` members，待 `qaqharness-core` 切片收编重构后物理清理）
 - `desktop/` — **桌面端 Workspace**（纯原生 GPUI 桌面应用 `qaqh-gpui`，零 WebView，通过 RingingV3 连接核心）
 - `docs/` — 全仓架构决策记录（[docs/adr/README.md](docs/adr/README.md)）与版本执行蓝图

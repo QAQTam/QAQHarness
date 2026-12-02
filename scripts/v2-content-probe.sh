@@ -36,7 +36,7 @@ esac
 mkdir -p "$DATA/sessions"
 
 echo "== building daemon =="
-cargo build -q -p qaqh-daemon
+cargo build -q -p qaqharness-core
 
 export QAQH_CONTENT_PROBE_ROOT="$ROOT"
 export QAQH_CONTENT_PROBE_DATA="$DATA"
@@ -59,7 +59,7 @@ MODE = os.environ.get("QAQH_CONTENT_PROBE_MODE", "ask")
 WORK = DATA.parent / "work"
 WORK.mkdir(parents=True, exist_ok=True)
 QUESTION = "Proceed with the #345 content probe?"
-DAEMON = ROOT / "target" / "debug" / "qaqh-daemon"
+DAEMON = ROOT / "target" / "debug" / "qaqh"
 
 
 class FakeProvider(BaseHTTPRequestHandler):

@@ -37,8 +37,8 @@ fs.mkdirSync(path.join(DATA, "sessions"), { recursive: true });
 console.log(`[${label}] checkout ${commit} …`);
 sh(`git -C "${WORKTREE}" checkout -f ${commit}`, { stdio: "ignore" });
 console.log(`[${label}] cargo build …`);
-sh(`cargo build -q -p qaqh-daemon`, { cwd: WORKTREE, env: { ...process.env, CARGO_TARGET_DIR: TARGET_DIR } });
-const daemonBin = path.join(TARGET_DIR, "debug", "qaqh-daemon.exe");
+sh(`cargo build -q -p qaqharness-core`, { cwd: WORKTREE, env: { ...process.env, CARGO_TARGET_DIR: TARGET_DIR } });
+const daemonBin = path.join(TARGET_DIR, "debug", "qaqh.exe");
 if (!fs.existsSync(daemonBin)) throw new Error("daemon binary missing");
 
 // 2. 配置：986e9db 之后是 BYOK 新格式（带明文 api_key 迁移），之前是 legacy

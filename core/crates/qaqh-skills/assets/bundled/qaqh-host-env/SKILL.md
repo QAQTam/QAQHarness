@@ -24,7 +24,7 @@ metadata:
    正式修复走这里。
 
 自查命令：`env | cut -d= -f1 | sort`（我在拿什么）；
-`pgrep -f qaqh-daemon` 后读其 environ（daemon 有什么）。缺的键若不在白名单，
+`pgrep -f qaqh serve` 后读其 environ（daemon 有什么）。缺的键若不在白名单，
 改 daemon 环境也没用，必须走第 2 节的 overlay。
 
 ## 2. 正式解：`[exec.env]` 覆盖层契约

@@ -34,9 +34,9 @@ pub enum TrayCommand {
 /// 右键托盘「退出」系统弹窗的用户选择。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitDecision {
-    /// 保留后端（仅退出桌面前端，保持 `qaqh-daemon` 运行）。
+    /// 保留后端（仅退出桌面前端，保持 `qaqh serve` 核心运行）。
     KeepBackend,
-    /// 完全关闭 Harness（先停掉 `qaqh-daemon`，再退出桌面前端）。
+    /// 完全关闭 Harness（先停掉 `qaqh serve` 核心，再退出桌面前端）。
     StopAll,
     /// 取消退出。
     Cancel,
