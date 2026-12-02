@@ -202,8 +202,8 @@ rg -n '^version = "27\.0\.0-alpha\.1"' core/Cargo.toml desktop/Cargo.toml
 
 | 切片 | 内容 | 状态 | Commit SHA | 备注 |
 |---|---|---|---|---|
-| `C1-0` | `qaqh-daemon` + `qaqh-acp` → `qaqharness-core` (`bin=qaqh`) + 全链切换 `qaqh serve` | ⬜ 待启动 | — | `18 → 17` crate |
-| `C1-1` | `qaqharness_core::sdk` + `qaqh run` + `qaqh --desktop` + 双模式 `CoreLink` + 拆 `main.rs` | ⬜ 待启动 | — | 含 `sdk`/`oneshot`/`parity` 集成测 |
-| `C1-2` | 新建纯薄 `core/crates/qaqh-tui`（主题/Markdown/滑窗/交互卡/TestBackend 单测） | ⬜ 待启动 | — | `17 → 18` crate |
-| `C1-3` | `qaqh` 裸命令接线原生 TUI + 智能探活双模式 + 6 组红→绿反证 | ⬜ 待启动 | — | 空载实测 |
-| `C1-4` | 删 `core/tui/` 与旧 wrapper + `ADR-0061` + `27.0.0-alpha.1` + 打包实测与 Reviewer 签 `GO` | ⬜ 待启动 | — | 封板 |
+| `C1-0` | `qaqh-daemon` + `qaqh-acp` → `qaqharness-core` (`bin=qaqh`) + 全链切换 `qaqh serve` | ✅ 已完成（Windows 实机验证子集） | 见本行备注 | `18 → 17` crate；`--lib v3` 65 例全绿；模块迁入 lib 后测试入口由 `--bin` 改 `--lib`（CI 同步） |
+| `C1-1` | `qaqharness_core::sdk` + `qaqh run` + `qaqh --desktop` + 双模式 `CoreLink` + 拆 `main.rs` | ✅ 已完成 | 同上 | `main.rs` 921→9 行；`sdk_embed_run_turn_and_stream_turn_contract` / `core_link_parity_in_process_vs_ipc` 绿 |
+| `C1-2` | 新建纯薄 `core/crates/qaqh-tui`（主题/Markdown/滑窗/交互卡/TestBackend 单测） | ✅ 已完成 | 同上 | `17 → 18` crate；9 例单测绿（含 5000 块滑窗 / 中文宽字符 / 粘贴保护） |
+| `C1-3` | `qaqh` 裸命令接线原生 TUI + 智能探活双模式 + 6 组红→绿反证 | ✅ 代码完成 · 交互未真机点按 | 同上 | 探活 300ms；`--in-process`/`--attach` 显式覆盖；6 组用例中 4 组已自动化（见 ADR-0063 §5） |
+| `C1-4` | 删 `core/tui/` 与旧 wrapper + ADR + `27.0.0-alpha.1` + 打包实测与 Reviewer 签 `GO` | 🟡 部分完成 | 同上 | ADR 实际编号为 **0063**（0061 已被工具链 ADR 占用）；`core/tui/` 与 `package/` 实测待下一轮 |

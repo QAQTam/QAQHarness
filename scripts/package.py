@@ -3,10 +3,9 @@
 
 产物特性：
 - 校验 core/Cargo.toml 与 desktop/Cargo.toml 版本严格一致（Fail-Closed）；
-- 装配统一 CLI 入口 `qaqh`（Linux/macOS）与 `qaqh.cmd`（Windows）：
-  - `qaqh`            → 启动 TUI（27.0.0-alpha.0 过渡期提示 TUI 正在合体，后续直连原生二进制）
-  - `qaqh --desktop`  → 脱离终端启动同目录 `qaqh-gpui` 桌面端
-  - `qaqh serve|run|status|stop|acp|todo|mcp|marketplace` → 透传至核心 `qaqh-daemon`
+- 只交付两个原生二进制，不装配任何 shell/cmd 过渡包装脚本：
+  - `qaqh`            → 裸命令进原生 TUI，`--desktop` 拉桌面端，`serve|run|status|stop|acp|todo|mcp|marketplace` 走核心子命令
+  - `qaqh-gpui`       → 独立桌面端（GUI 子系统）
 - 生成各平台用户级安装脚本（Linux `install.sh` / Windows `install.ps1`），安装后全局可用 `qaqh`；
 - 输出至根目录 `package/`（含 `package/latest` 指向最新目录、归档包 `.tar.gz`/`.zip` 及 `.sha256`）。
 """
@@ -59,120 +58,6 @@ def write_text_exec(path: Path, content: str, executable: bool = False) -> None:
         path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def render_unix_launcher(version: str) -> str:
-    return f"""#!/usr/bin/env bash
-set -euo pipefail
-
-SELF="$0"
-while [ -L "$SELF" ]; do
-    LINK="$(readlink "$SELF")"
-    case "$LINK" in
-        /*) SELF="$LINK" ;;
-        *) SELF="$(dirname "$SELF")/$LINK" ;;
-    esac
-done
-BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
-DAEMON="$BIN_DIR/qaqh-daemon"
-DESKTOP="$BIN_DIR/qaqh-gpui"
-TUI="$BIN_DIR/qaqh-tui"
-
-case "${{1:-}}" in
-    --desktop)
-        shift
-        [ -x "$DESKTOP" ] || {{ echo "qaqh: desktop binary missing at $DESKTOP" >&2; exit 1; }}
-        nohup "$DESKTOP" "$@" >/dev/null 2>&1 </dev/null &
-        ;;
-    serve)
-        shift
-        exec "$DAEMON" run "$@"
-        ;;
-    run|status|stop|acp|todo|mcp|marketplace)
-        exec "$DAEMON" "$@"
-        ;;
-    --version|-V)
-        echo "qaqh {version}"
-        ;;
-    --help|-h)
-        cat <<'EOF'
-QAQHarness {version}
-
-Usage:
-  qaqh                  Start terminal UI (TUI)
-  qaqh --desktop        Launch the native GPUI desktop app
-  qaqh serve            Start headless core daemon
-  qaqh status | stop    Inspect or gracefully stop the core daemon
-  qaqh acp              Run Agent Client Protocol (stdio) adapter
-  qaqh --version        Show unified version
-EOF
-        ;;
-    "")
-        if [ -x "$TUI" ]; then
-            exec "$TUI"
-        fi
-        cat <<'EOF'
-QAQHarness {version}: native TUI is being consolidated into qaqharness-core (v27.0.0-alpha.1).
-Use `qaqh --desktop` to launch the desktop app, or `qaqh serve` to run the headless core.
-EOF
-        ;;
-    *)
-        echo "qaqh: unknown argument '$1' (try 'qaqh --help')" >&2
-        exit 2
-        ;;
-esac
-"""
-
-
-def render_windows_launcher(version: str) -> str:
-    return (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        'set "BIN_DIR=%~dp0"\r\n'
-        'if /I "%~1"=="--desktop" (\r\n'
-        "    shift\r\n"
-        '    start "" /B "%BIN_DIR%qaqh-gpui.exe" %2 %3 %4 %5 %6 %7 %8 %9\r\n'
-        "    exit /b 0\r\n"
-        ")\r\n"
-        'if /I "%~1"=="serve" (\r\n'
-        "    shift\r\n"
-        '    "%BIN_DIR%qaqh-daemon.exe" run %2 %3 %4 %5 %6 %7 %8 %9\r\n'
-        "    exit /b %ERRORLEVEL%\r\n"
-        ")\r\n"
-        'if /I "%~1"=="run" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        'if /I "%~1"=="status" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        'if /I "%~1"=="stop" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        'if /I "%~1"=="acp" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        'if /I "%~1"=="todo" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        'if /I "%~1"=="mcp" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        'if /I "%~1"=="marketplace" ("%BIN_DIR%qaqh-daemon.exe" %* & exit /b %ERRORLEVEL%)\r\n'
-        f'if /I "%~1"=="--version" (echo qaqh {version} & exit /b 0)\r\n'
-        f'if /I "%~1"=="-V" (echo qaqh {version} & exit /b 0)\r\n'
-        'if /I "%~1"=="--help" goto :help\r\n'
-        'if /I "%~1"=="-h" goto :help\r\n'
-        'if "%~1"=="" (\r\n'
-        '    if exist "%BIN_DIR%qaqh-tui.exe" (\r\n'
-        '        "%BIN_DIR%qaqh-tui.exe"\r\n'
-        "        exit /b %ERRORLEVEL%\r\n"
-        "    )\r\n"
-        f"    echo QAQHarness {version}: native TUI is being consolidated into qaqharness-core.\r\n"
-        "    echo Use `qaqh --desktop` to launch the desktop app, or `qaqh serve` for headless core.\r\n"
-        "    exit /b 0\r\n"
-        ")\r\n"
-        "echo qaqh: unknown argument '%~1' (try 'qaqh --help') 1>&2\r\n"
-        "exit /b 2\r\n"
-        ":help\r\n"
-        f"echo QAQHarness {version}\r\n"
-        "echo.\r\n"
-        "echo Usage:\r\n"
-        "echo   qaqh                  Start terminal UI (TUI)\r\n"
-        "echo   qaqh --desktop        Launch the native GPUI desktop app\r\n"
-        "echo   qaqh serve            Start headless core daemon\r\n"
-        "echo   qaqh status ^| stop    Inspect or gracefully stop the core daemon\r\n"
-        "echo   qaqh acp              Run Agent Client Protocol (stdio) adapter\r\n"
-        "echo   qaqh --version        Show unified version\r\n"
-        "exit /b 0\r\n"
-    )
-
-
 def render_unix_installer() -> str:
     return """#!/usr/bin/env bash
 set -euo pipefail
@@ -183,12 +68,12 @@ BIN_DIR="${QAQH_BIN_DIR:-$HOME/.local/bin}"
 APPS_DIR="$HOME/.local/share/applications"
 
 mkdir -p "$PREFIX" "$BIN_DIR" "$APPS_DIR"
-for file in qaqh qaqh-daemon qaqh-gpui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
+for file in qaqh qaqh-gpui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
     if [ -f "$SRC_DIR/$file" ]; then
         cp -f "$SRC_DIR/$file" "$PREFIX/$file"
     fi
 done
-chmod +x "$PREFIX/qaqh" "$PREFIX/qaqh-daemon" "$PREFIX/qaqh-gpui"
+chmod +x "$PREFIX/qaqh" "$PREFIX/qaqh-gpui"
 ln -sf "$PREFIX/qaqh" "$BIN_DIR/qaqh"
 ln -sf "$PREFIX/qaqh-gpui" "$BIN_DIR/qaqh-gpui"
 
@@ -197,14 +82,14 @@ cat >"$APPS_DIR/io.github.QAQTam.QAQHarness.desktop" <<EOF
 Type=Application
 Name=QAQHarness
 Comment=Rust Native AI Agent Harness
-Exec=$BIN_DIR/qaqh --desktop
+Exec=$BIN_DIR/qaqh-gpui
 Terminal=false
 Categories=Development;IDE;
 EOF
 
 echo "Installed QAQHarness to $PREFIX"
 echo "CLI linked at $BIN_DIR/qaqh (ensure $BIN_DIR is in your PATH)"
-echo "Try: qaqh --version  |  qaqh --desktop"
+echo "Try: qaqh --version  |  qaqh          |  qaqh --desktop"
 """
 
 
@@ -228,7 +113,7 @@ $SrcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $InstallDir = if ($env:QAQH_INSTALL_DIR) { $env:QAQH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'QAQHarness' }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-foreach ($file in @('qaqh.cmd', 'qaqh-daemon.exe', 'qaqh-gpui.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY.md', 'manifest.json')) {
+foreach ($file in @('qaqh.exe', 'qaqh-gpui.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY.md', 'manifest.json')) {
     $src = Join-Path $SrcDir $file
     if (Test-Path $src) {
         Copy-Item -Force $src (Join-Path $InstallDir $file)
@@ -244,7 +129,7 @@ if ($parts -notcontains $InstallDir) {
     Write-Host "Added $InstallDir to User PATH (open a new terminal to use 'qaqh')."
 }
 Write-Host "Installed QAQHarness to $InstallDir"
-Write-Host "Try: qaqh --version  |  qaqh --desktop"
+Write-Host "Try: qaqh --version  |  qaqh  |  qaqh --desktop"
 """
 
 
@@ -297,10 +182,10 @@ def main() -> None:
     desktop_target = (
         Path(args.desktop_target_dir) if args.desktop_target_dir else repo_root / "desktop/target"
     )
-    daemon_bin = core_target / args.profile / f"qaqh-daemon{exe}"
+    core_bin = core_target / args.profile / f"qaqh{exe}"
     desktop_bin = desktop_target / args.profile / f"qaqh-gpui{exe}"
 
-    for label, path in [("core daemon", daemon_bin), ("desktop gpui", desktop_bin)]:
+    for label, path in [("core qaqh", core_bin), ("desktop gpui", desktop_bin)]:
         if not path.is_file():
             raise SystemExit(
                 f"FAIL: missing {label} binary at {path}\n"
@@ -310,6 +195,11 @@ def main() -> None:
     client_version = subprocess.check_output([str(desktop_bin), "--version"], text=True).strip()
     if "acceptance" in client_version:
         raise SystemExit("FAIL: desktop binary was built with --features acceptance")
+    core_reported = subprocess.check_output([str(core_bin), "--version"], text=True).strip()
+    if core_reported != f"qaqh {core_version}":
+        raise SystemExit(
+            f"FAIL: qaqh --version mismatch: {core_reported!r} != 'qaqh {core_version}'"
+        )
 
     out_root = Path(args.out_dir) if args.out_dir else repo_root / "package"
     out_root.mkdir(parents=True, exist_ok=True)
@@ -320,15 +210,13 @@ def main() -> None:
         shutil.rmtree(bundle_dir)
     bundle_dir.mkdir(parents=True)
 
-    shutil.copy2(daemon_bin, bundle_dir / daemon_bin.name)
+    shutil.copy2(core_bin, bundle_dir / core_bin.name)
     shutil.copy2(desktop_bin, bundle_dir / desktop_bin.name)
 
     if is_windows:
-        (bundle_dir / "qaqh.cmd").write_bytes(render_windows_launcher(core_version).encode("utf-8"))
         (bundle_dir / "install.ps1").write_text(render_windows_installer(), encoding="utf-8")
         (bundle_dir / "uninstall.ps1").write_text(render_windows_uninstaller(), encoding="utf-8")
     else:
-        write_text_exec(bundle_dir / "qaqh", render_unix_launcher(core_version), executable=True)
         write_text_exec(bundle_dir / "install.sh", render_unix_installer(), executable=True)
         write_text_exec(bundle_dir / "uninstall.sh", render_unix_uninstaller(), executable=True)
 

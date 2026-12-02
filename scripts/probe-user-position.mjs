@@ -133,7 +133,7 @@ endpoint = "openai"
 `,
 );
 
-const daemonBin = path.join(REPO, "target", "debug", process.platform === "win32" ? "qaqh-daemon.exe" : "qaqh-daemon");
+const daemonBin = path.join(REPO, "target", "debug", process.platform === "win32" ? "qaqh.exe" : "qaqh");
 const daemonEnv = {
   ...process.env,
   QAQH_DATA_DIR: DATA,

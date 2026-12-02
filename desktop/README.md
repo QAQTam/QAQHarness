@@ -63,7 +63,7 @@ CI 对全部命令的能力分类、契约代际、构建、关键状态语义�
 
 ```sh
 cargo build --release --locked --features acceptance -j1
-python3 scripts/acceptance.py --client target/release/qaqh-gpui --daemon target/release/qaqh-daemon
+python3 scripts/acceptance.py --client target/release/qaqh-gpui --daemon target/release/qaqh
 ```
 
 验收功能不进入默认发布构建，打包脚本拒绝带有该功能的二进制。

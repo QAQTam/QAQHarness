@@ -37,7 +37,9 @@ pub fn home_dir() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
-
+    if let Some(root) = data_root_override() {
+        return root;
+    }
     if let Ok(dir) = std::env::var("QAQH_DATA_DIR")
         && !dir.is_empty()
     {
@@ -53,6 +55,43 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+static DATA_ROOT_OVERRIDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+pub struct DataRootOverride {
+    previous: Option<PathBuf>,
+}
+
+impl Drop for DataRootOverride {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = DATA_ROOT_OVERRIDE.lock() {
+            *slot = self.previous.take();
+        }
+    }
+}
+
+pub fn push_data_root(root: impl AsRef<Path>) -> Result<DataRootOverride, String> {
+    let root = root.as_ref();
+    if root.as_os_str().is_empty() {
+        return Err("data root override must not be empty".to_string());
+    }
+    let mut slot = DATA_ROOT_OVERRIDE
+        .lock()
+        .map_err(|_| "data root override lock poisoned".to_string())?;
+    let previous = slot.replace(root.to_path_buf());
+    Ok(DataRootOverride { previous })
+}
+
+pub fn data_root_is_pinned() -> bool {
+    data_root_override().is_some()
+}
+
+fn data_root_override() -> Option<PathBuf> {
+    DATA_ROOT_OVERRIDE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+}
+
 pub fn ensure_data_root() -> io::Result<PathBuf> {
     let root = data_dir();
     if root.as_os_str().is_empty() {
@@ -62,7 +101,9 @@ pub fn ensure_data_root() -> io::Result<PathBuf> {
         ));
     }
     let owner_home = canonical_home()?;
-    validate_data_root_location(&root, &owner_home)?;
+    if !data_root_is_pinned() {
+        validate_data_root_location(&root, &owner_home)?;
+    }
     fs::create_dir_all(&root)?;
     reject_link(&root)?;
     let canonical_root = fs::canonicalize(&root)?;

@@ -244,7 +244,7 @@ fn data_root() -> PathBuf {
     qaqh_client::discovery::data_dir()
 }
 
-/// 发布渠道：与 `qaqh-daemon` 的 `daemon_channel()` 同规则。
+/// 发布渠道：与 `qaqharness-core` 的 `daemon_channel()` 同规则。
 fn channel() -> String {
     std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
         if cfg!(debug_assertions) {

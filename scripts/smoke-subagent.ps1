@@ -15,7 +15,7 @@
 #
 # 隔离数据根（QAQH_DATA_DIR + QAQH_ALLOW_TEST_DATA_ROOT=1），复制真实
 # providers.toml/secrets.toml（DPAPI 用户级加密，同机同用户可解）——不污染
-# 真实 ~/.qaqh。需要 debug 构建：cargo build -j 2 -p qaqh-daemon。
+# 真实 ~/.qaqh。需要 debug 构建：cargo build -j 2 -p qaqharness-core。
 param(
     [int]$DaemonPort = 64599,
     [int]$TurnTimeoutSec = 120,
@@ -29,8 +29,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 $repo = Split-Path -Parent $PSScriptRoot
-$daemon = Join-Path $repo "target\debug\qaqh-daemon.exe"
-if (-not (Test-Path $daemon)) { throw "build first: cargo build -j 2 -p qaqh-daemon" }
+$daemon = Join-Path $repo "target\debug\qaqh.exe"
+if (-not (Test-Path $daemon)) { throw "build first: cargo build -j 2 -p qaqharness-core" }
 
 $data = Join-Path $env:TEMP ("qaqh-subagent-smoke-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 $work = Join-Path $data "workspace"
@@ -211,7 +211,7 @@ try {
         }
         if ((Get-Date) -gt $deadline) { break }
     }
-    if (-not $settled) { throw "child turn did not settle in ${TurnTimeoutSec}s; daemon log: $(Get-Content (Join-Path $env:QAQH_DATA_DIR 'qaqh-daemon.log') -Tail 30 -ErrorAction SilentlyContinue)" }
+    if (-not $settled) { throw "child turn did not settle in ${TurnTimeoutSec}s; daemon log: $(Get-Content (Join-Path $env:QAQH_DATA_DIR 'qaqh-core.log') -Tail 30 -ErrorAction SilentlyContinue)" }
     Write-Host "[ok] B: child turn settled (turn_count>=1, idle)"
 
     if ($Fork) {
@@ -245,7 +245,7 @@ try {
 }
 catch {
     Write-Host "=== SUBAGENT SMOKE FAIL: $_ ==="
-    $dlog = Join-Path $env:QAQH_DATA_DIR "qaqh-daemon.log"
+    $dlog = Join-Path $env:QAQH_DATA_DIR "qaqh-core.log"
     if (Test-Path $dlog) { Write-Host "--- daemon log tail ---"; Get-Content $dlog -Tail 40 }
     throw
 }

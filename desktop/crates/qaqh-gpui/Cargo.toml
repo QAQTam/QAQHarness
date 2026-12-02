@@ -30,7 +30,7 @@ product-name = "QAQHarness"
 identifier = "io.github.QAQTam.QAQHarness"
 binaries = [
     { path = "qaqh-gpui", main = true },
-    { path = "qaqh-daemon" },
+    { path = "qaqh" },
 ]
 icons = ["../../packaging/app.ico"]
 resources = ["../../LICENSE-MIT", "../../LICENSE-APACHE"]

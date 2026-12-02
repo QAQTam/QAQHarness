@@ -55,17 +55,17 @@ jobs:
         run: cargo test --locked -j2 -p qaqh-client --lib v3
 
       - name: V3 server three-backend invariant matrix
-        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon v3_server -- --test-threads=1
+        run: cargo test --locked -j2 -p qaqharness-core --lib v3_server -- --test-threads=1
 
       - name: Real V3 backend over local IPC
-        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon v3_bridge -- --test-threads=1
+        run: cargo test --locked -j2 -p qaqharness-core --lib v3_bridge -- --test-threads=1
 
       - name: Lock, async content, pairing and Gitx boundaries
         run: |
           set -euo pipefail
           cargo test --locked -j2 -p qaqh-engine --lib shell_lock_tests -- --test-threads=1
           cargo test --locked -j2 -p qaqh-session --lib async_content -- --test-threads=1
-          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon ringing_state::pairing:: -- --test-threads=1
+          cargo test --locked -j2 -p qaqharness-core --lib ringing_state::pairing:: -- --test-threads=1
           cargo test --locked -j2 -p qaqh-gitx -- --test-threads=1
 
   hard-standard-tests:
@@ -93,22 +93,22 @@ jobs:
           workspaces: core
 
       - name: HS-02 protocol fidelity E2E
-        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::e2e -- --test-threads=1
+        run: cargo test --locked -j2 -p qaqharness-core --lib hard_standard::e2e -- --test-threads=1
 
       - name: HS-04 fault injection and fail-closed red lines
-        run: cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::faults -- --test-threads=1
+        run: cargo test --locked -j2 -p qaqharness-core --lib hard_standard::faults -- --test-threads=1
 
       - name: HS-03 per-root zero stall and concurrent tool waves
         run: |
           set -euo pipefail
-          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::concurrency -- --test-threads=1 --nocapture
-          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::batch -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqharness-core --lib hard_standard::concurrency -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqharness-core --lib hard_standard::batch -- --test-threads=1 --nocapture
 
       - name: HS-03 32 MiB exec flood and 100h accelerated aging
         run: |
           set -euo pipefail
-          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::aging -- --test-threads=1 --nocapture
-          cargo test --locked -j2 -p qaqh-daemon --bin qaqh-daemon hard_standard::flood -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqharness-core --lib hard_standard::aging -- --test-threads=1 --nocapture
+          cargo test --locked -j2 -p qaqharness-core --lib hard_standard::flood -- --test-threads=1 --nocapture
 
       - name: HS-06 extensibility contract
         run: cargo test --locked -j2 -p qaqh-engine --test hard_standard_extensibility -- --test-threads=1

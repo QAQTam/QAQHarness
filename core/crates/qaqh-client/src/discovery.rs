@@ -61,11 +61,7 @@ fn find_on_path(command: &str) -> Option<PathBuf> {
 }
 
 pub fn daemon_executable() -> Result<PathBuf, String> {
-    let exe = if cfg!(windows) {
-        "qaqh-daemon.exe"
-    } else {
-        "qaqh-daemon"
-    };
+    let exe = if cfg!(windows) { "qaqh.exe" } else { "qaqh" };
 
     if let Some(root) = std::env::var("QAQH_BACKEND_ROOT")
         .ok()
@@ -102,7 +98,7 @@ pub fn daemon_executable() -> Result<PathBuf, String> {
     }
 
     Err(
-        "qaqh-daemon executable not found: install it next to the client (or in its \
+        "qaqh core executable not found: install it next to the client (or in its \
          resources/ directory), set QAQH_BACKEND_ROOT for the dev layout, or set \
          QAQH_DAEMON_ALLOW_PATH=1 to allow a PATH lookup"
             .to_string(),
@@ -219,7 +215,7 @@ fn daemon_systemd_run_argv(
         "systemd-run".to_string(),
         "--user".to_string(),
         "--quiet".to_string(),
-        format!("--unit=qaqh-daemon-{root8}-{nonce8}"),
+        format!("--unit=qaqh-core-{root8}-{nonce8}"),
         "--property=OOMPolicy=continue".to_string(),
         "--property=KillMode=process".to_string(),
         "--collect".to_string(),
@@ -229,7 +225,7 @@ fn daemon_systemd_run_argv(
     }
     argv.push("--".to_string());
     argv.push(executable.display().to_string());
-    argv.push("run".to_string());
+    argv.push("serve".to_string());
     argv
 }
 
@@ -283,7 +279,7 @@ pub(crate) fn spawn_daemon_process(
     }
     let mut command = std::process::Command::new(executable);
     command
-        .arg("run")
+        .arg("serve")
         .env("QAQH_DATA_DIR", data_root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -292,7 +288,7 @@ pub(crate) fn spawn_daemon_process(
     let mut child = command.spawn().map_err(|error| error.to_string())?;
 
     std::thread::Builder::new()
-        .name("qaqh-daemon-reaper".into())
+        .name("qaqh-core-reaper".into())
         .spawn(move || {
             if let Err(error) = child.wait() {
                 log::warn!("daemon wait failed: {error}");
@@ -437,7 +433,7 @@ mod discovery_oom_guard_tests {
     #[test]
     fn linux_daemon_launch_escapes_parent_cgroup_when_systemd_available() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let exe = dir.path().join("qaqh-daemon");
+        let exe = dir.path().join("qaqh");
         let passthrough = vec![
             ("QAQH_DATA_DIR".to_string(), dir.path().display().to_string()),
             ("QAQH_CHANNEL".to_string(), "test".to_string()),
@@ -450,7 +446,7 @@ mod discovery_oom_guard_tests {
             "systemd-run",
             "--user",
             "--quiet",
-            "--unit=qaqh-daemon-",
+            "--unit=qaqh-core-",
             "--property=OOMPolicy=continue",
             "--property=KillMode=process",
             "--setenv=QAQH_DATA_DIR=",
@@ -460,8 +456,8 @@ mod discovery_oom_guard_tests {
             assert!(text.contains(required), "缺 {required}: {argv:?}");
         }
         assert!(!text.contains("--scope"), "严禁 --scope（生命周期耦合）: {argv:?}");
-        assert_eq!(argv.last().unwrap(), "run");
-        let unit = argv.iter().find(|arg| arg.starts_with("--unit=qaqh-daemon-")).unwrap();
+        assert_eq!(argv.last().unwrap(), "serve");
+        let unit = argv.iter().find(|arg| arg.starts_with("--unit=qaqh-core-")).unwrap();
         assert!(unit.ends_with("-abc123XY"), "确定性 unit 名含 nonce: {unit}");
 
         let built = build_daemon_systemd_run_command(

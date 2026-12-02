@@ -61,7 +61,7 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
             capabilities.detail
         );
         eprintln!(
-            "[qaqh-daemon] WARNING: exec sandbox is NOT enforced on this platform ({}); \
+            "[qaqh] WARNING: exec sandbox is NOT enforced on this platform ({}); \
              approved commands run with full user privileges",
             capabilities.platform_str()
         );

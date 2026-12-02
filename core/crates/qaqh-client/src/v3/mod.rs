@@ -66,13 +66,13 @@ pub enum ClientError {
     #[error("daemon 端点校验失败：{0}")]
     Endpoint(#[from] EndpointError),
 
-    #[error("启动 qaqh-daemon 失败：{0}")]
+    #[error("启动 qaqh core 失败：{0}")]
     DaemonLaunch(String),
 
-    #[error("qaqh-daemon 未在期限内发布可连接端点")]
+    #[error("qaqh core 未在期限内发布可连接端点")]
     DaemonStartTimeout,
 
-    #[error("qaqh-daemon 未在期限内完成 V3 握手")]
+    #[error("qaqh core 未在期限内完成 V3 握手")]
     HandshakeTimeout,
 
     #[error("协议错误：{0}")]

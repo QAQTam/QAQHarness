@@ -11,9 +11,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $repo = Split-Path -Parent $PSScriptRoot
-$daemon = Join-Path $repo "target\debug\qaqh-daemon.exe"
+$daemon = Join-Path $repo "target\debug\qaqh.exe"
 $gateway = Join-Path $repo "target\debug\qaqh-webui-gateway.exe"
-if (-not (Test-Path $daemon)) { throw "build first: cargo build -p qaqh-daemon" }
+if (-not (Test-Path $daemon)) { throw "build first: cargo build -p qaqharness-core" }
 if (-not (Test-Path $gateway)) { throw "build first: cargo build -p qaqh-webui-gateway" }
 
 $data = Join-Path $env:TEMP ("qaqh-smoke-" + [guid]::NewGuid().ToString("N").Substring(0, 8))

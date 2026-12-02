@@ -118,7 +118,7 @@ package() {{
 
     install -dm755 "$pkgdir/usr/lib/qaqharness" "$pkgdir/usr/bin"
     install -Dm755 "$src/qaqh" "$pkgdir/usr/lib/qaqharness/qaqh"
-    install -Dm755 "$src/qaqh-daemon" "$pkgdir/usr/lib/qaqharness/qaqh-daemon"
+    install -Dm755 "$src/qaqh" "$pkgdir/usr/lib/qaqharness/qaqh"
     install -Dm755 "$src/qaqh-gpui" "$pkgdir/usr/lib/qaqharness/qaqh-gpui"
     if [ -f "$src/manifest.json" ]; then
         install -Dm644 "$src/manifest.json" "$pkgdir/usr/lib/qaqharness/manifest.json"
@@ -126,7 +126,7 @@ package() {{
 
     ln -s /usr/lib/qaqharness/qaqh "$pkgdir/usr/bin/qaqh"
     ln -s /usr/lib/qaqharness/qaqh-gpui "$pkgdir/usr/bin/qaqh-gpui"
-    ln -s /usr/lib/qaqharness/qaqh-daemon "$pkgdir/usr/bin/qaqh-daemon"
+    ln -s /usr/lib/qaqharness/qaqh "$pkgdir/usr/bin/qaqh"
 
     install -dm755 "$pkgdir/usr/share/applications"
     cat >"$pkgdir/usr/share/applications/io.github.QAQTam.QAQHarness.desktop" <<'DESKTOP_EOF'
@@ -178,7 +178,7 @@ def main() -> None:
     suffix = "" if args.profile == "release" else f"-{args.profile}"
     bundle_name = f"qaqharness-{core_version}-linux-{bundle_arch}{suffix}"
     bundle_dir = out_root / bundle_name
-    for required in ("qaqh", "qaqh-daemon", "qaqh-gpui", "LICENSE-MIT", "LICENSE-APACHE"):
+    for required in ("qaqh", "qaqh-gpui", "LICENSE-MIT", "LICENSE-APACHE"):
         if not (bundle_dir / required).is_file():
             raise SystemExit(
                 f"FAIL: missing '{required}' in {bundle_dir}\n"
