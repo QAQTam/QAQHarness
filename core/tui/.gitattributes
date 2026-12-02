@@ -1,7 +1,0 @@
-# 仓库统一 LF。
-#
-# 为什么要显式钉死：本仓历史 blob 一直是 LF，2026-11 的一批 Windows 侧编辑把
-# 76/83 个跟踪文件刷成 CRLF——一次约 3k 行的真实改动在 diff 里膨胀成约 24k 行，
-# blame 也被整文件翻转污染。`text=auto` 让 git 自行识别文本/二进制，`eol=lf`
-# 保证 checkout 与 check-in 都是 LF，不再依赖各人机器的 core.autocrlf。
-* text=auto eol=lf
