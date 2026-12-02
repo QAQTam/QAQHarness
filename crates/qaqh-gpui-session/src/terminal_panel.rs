@@ -11,7 +11,6 @@
 //! - 默认 `10px` 高密度等宽字号(支持 `9–14px` 局部步进微调并持久化);
 //! - 支持一键展开为居中 L3 悬浮大窗(`Option A`,复用 `Presence` 物理进退场 + `Esc` 还原)。
 
-use std::cell::Cell;
 use std::cmp::Reverse;
 
 use gpui_kit::assets::IconName;
@@ -35,91 +34,12 @@ use qaqh_protocol::ExecSessionId;
 use qaqh_protocol::{ExecOutcomeView, ExecSessionSnapshot, ExecSessionStateView};
 
 use crate::store::SessionStore;
-use crate::terminal_view::{ColsMode, TerminalView};
-
-/// 后端 exec 会话当前固定列数(160 列);未来协议透传 `pty_cols` 时由此唯一入口接管。
-pub const BACKEND_EXEC_PTY_COLS: usize = 160;
-const EXEC_FONT_MIN: f32 = 9.0;
-const EXEC_FONT_MAX: f32 = 14.0;
+use crate::terminal_panel_state::{EXEC_FONT_MAX, EXEC_FONT_MIN, PanelMode};
+pub use crate::terminal_panel_state::{ActiveTerminal, BACKEND_EXEC_PTY_COLS, TerminalPanel};
+use crate::terminal_view::ColsMode;
 
 /// 终态同步标记:终态权威 output 只 rehydrate 一次,此后屏面静态。
 const FINAL_END: u64 = u64::MAX;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PanelMode {
-    Docked,
-    Expanded,
-}
-
-impl PanelMode {
-    fn id_prefix(self) -> &'static str {
-        match self {
-            Self::Docked => "exec-dock",
-            Self::Expanded => "exec-modal",
-        }
-    }
-}
-
-pub struct ActiveTerminal {
-    pub id: ExecSessionId,
-    /// 已喂入解析器的捕获流字节 offset(next_offset 口径)。
-    pub applied: u64,
-    pub is_final: bool,
-}
-
-pub struct TerminalPanel {
-    pub open: bool,
-    pub expanded: bool,
-    closing: bool,
-    pub list_collapsed: bool,
-    pub selected: Option<ExecSessionId>,
-    /// 单实例屏:同一时刻只解析当前选中会话(抽屉纪律 3)。
-    pub active: Option<ActiveTerminal>,
-    /// 同步标记:(id, 目标 offset, final) 全等 → 屏面静态,sync 免克隆窗口文本。
-    synced: Option<(ExecSessionId, u64, bool)>,
-    synced_style: Option<(ColsMode, u32)>,
-    /// 由 `DaemonStore` 在渲染期写入:指示 L3 展开浮窗是否正在挂载 `view`(含退场期),严禁双挂载。
-    modal_visible: Cell<bool>,
-    last_modal_sig: Vec<(ExecSessionId, u8)>,
-    /// 只读虚拟终端实体(支持滚轮回滚、横向平移与鼠标拖拽/Ctrl+C 复制)。
-    pub view: Entity<TerminalView>,
-}
-
-impl TerminalPanel {
-    pub fn new(cx: &mut Context<SessionStore>) -> Self {
-        let view = cx.new(|cx| {
-            let mut view = TerminalView::new_readonly("exec-terminal-view", cx.focus_handle());
-            view.set_cols_mode(ColsMode::FixedCols(BACKEND_EXEC_PTY_COLS));
-            view.set_font_size(Some(10.0));
-            view
-        });
-        Self {
-            open: false,
-            expanded: false,
-            closing: false,
-            list_collapsed: false,
-            selected: None,
-            active: None,
-            synced: None,
-            synced_style: None,
-            modal_visible: Cell::new(false),
-            last_modal_sig: Vec::new(),
-            view,
-        }
-    }
-
-    pub fn is_expanded(&self) -> bool {
-        self.open && self.expanded
-    }
-
-    pub fn modal_visible(&self) -> bool {
-        self.modal_visible.get()
-    }
-
-    pub fn set_modal_visible(&self, visible: bool) {
-        self.modal_visible.set(visible);
-    }
-}
 
 fn backend_cols_for(_session: Option<&ExecSessionSnapshot>) -> usize {
     BACKEND_EXEC_PTY_COLS
@@ -159,6 +79,7 @@ pub fn open(
     store.terminal_panel.synced_style = None;
     if !was_open {
         cx.emit(crate::store::SessionNavEvent::SidePanelOpenChanged { open: true });
+        emit_projection(store, cx);
     }
     cx.notify();
 }
@@ -175,14 +96,23 @@ pub fn close(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
         store.terminal_panel.synced_style = None;
     } else {
         cx.emit(crate::store::SessionNavEvent::SidePanelOpenChanged { open: false });
+        emit_projection(store, cx);
     }
     cx.notify();
+}
+
+/// 外壳投影跳变推送(浮窗展开态是侧栏/标题栏唯一关心的标量)。
+fn emit_projection(store: &SessionStore, cx: &mut Context<SessionStore>) {
+    cx.emit(crate::store::SessionNavEvent::Projection {
+        projection: crate::nav_projection::SessionProjection::of(store),
+    });
 }
 
 pub fn set_expanded(store: &mut SessionStore, expanded: bool, cx: &mut Context<SessionStore>) {
     let next = expanded && store.terminal_panel.open;
     if store.terminal_panel.expanded != next {
         store.terminal_panel.expanded = next;
+        emit_projection(store, cx);
         cx.notify();
     }
 }
@@ -190,6 +120,7 @@ pub fn set_expanded(store: &mut SessionStore, expanded: bool, cx: &mut Context<S
 pub fn toggle_expanded(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     if store.terminal_panel.open {
         store.terminal_panel.expanded = !store.terminal_panel.expanded;
+        emit_projection(store, cx);
         cx.notify();
     }
 }
@@ -216,7 +147,9 @@ fn adjust_font_size(delta: f32, cx: &mut App) {
 
 /// 复制正文(优先复制当前框选内容,否则终态 output / 窗口文本)。
 fn copy_text(store: &SessionStore, id: &ExecSessionId, cx: &App) -> String {
-    if let Some(selected) = store.terminal_panel.view.read(cx).selection_text() {
+    if let Some(view) = store.terminal_panel.existing_view()
+        && let Some(selected) = view.read(cx).selection_text()
+    {
         return selected;
     }
     let Some(session) = store.exec_sessions.iter().find(|session| &session.exec_session_id == id) else {
@@ -253,8 +186,10 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
             let had_active = store.terminal_panel.active.take().is_some();
             let had_synced = store.terminal_panel.synced.take().is_some();
             store.terminal_panel.synced_style = None;
-            if had_active || had_synced {
-                let view = store.terminal_panel.view.clone();
+            if let Some(view) = (had_active || had_synced)
+                .then(|| store.terminal_panel.existing_view())
+                .flatten()
+            {
                 view.update(cx, |view, _| view.reset_quiet());
             }
         }
@@ -269,16 +204,18 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     let Some(id) = selected else {
         store.terminal_panel.active = None;
         store.terminal_panel.synced = None;
-        let view = store.terminal_panel.view.clone();
-        view.update(cx, |view, _| view.reset_quiet());
+        if let Some(view) = store.terminal_panel.existing_view() {
+            view.update(cx, |view, _| view.reset_quiet());
+        }
         return;
     };
     let Some(session) = store.exec_sessions.iter().find(|session| session.exec_session_id == id) else {
         // 会话消失(裁剪/清除):屏面一并释放,等下一次选中重建。
         store.terminal_panel.active = None;
         store.terminal_panel.synced = None;
-        let view = store.terminal_panel.view.clone();
-        view.update(cx, |view, _| view.reset_quiet());
+        if let Some(view) = store.terminal_panel.existing_view() {
+            view.update(cx, |view, _| view.reset_quiet());
+        }
         return;
     };
 
@@ -294,7 +231,7 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     let style_key = (cols_mode, exec_font_size.to_bits());
     if store.terminal_panel.synced_style != Some(style_key) {
         store.terminal_panel.synced_style = Some(style_key);
-        let view = store.terminal_panel.view.clone();
+        let view = store.terminal_panel.view(cx);
         view.update(cx, |view, vcx| {
             view.set_font_size(Some(exec_font_size));
             view.set_cols_mode(cols_mode);
@@ -339,7 +276,7 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
             || active.applied < window_start
             || active.applied > target_end
     });
-    let view = store.terminal_panel.view.clone();
+    let view = store.terminal_panel.view(cx);
     if behind {
         view.update(cx, |view, vcx| {
             view.reset_quiet();
@@ -792,7 +729,10 @@ fn render_info_bar(
 
 fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) -> AnyElement {
     let panel = &store.terminal_panel;
-    let has_output = panel.active.is_some() && panel.view.read(cx).has_output();
+    let Some(view) = panel.existing_view() else {
+        return div().into_any_element();
+    };
+    let has_output = panel.active.is_some() && view.read(cx).has_output();
     if !has_output {
         return div()
             .flex_1()
@@ -807,8 +747,7 @@ fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) 
     }
 
     let term = terminal_palette(settings::get(cx).appearance.terminal_scheme, t);
-    let scrolled_up = panel.view.read(cx).display_offset() > 0;
-    let view = panel.view.clone();
+    let scrolled_up = view.read(cx).display_offset() > 0;
     let card_shadow = shadow_card(t);
     let hover_bg = t.hover;
     let tip = SharedString::from("回到底部跟随实时输出");
@@ -829,7 +768,7 @@ fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) 
         .border_color(t.border_subtle)
         .p_2()
         .overflow_hidden()
-        .child(panel.view.clone())
+        .child(view.clone())
         .children(scrolled_up.then(|| {
             div()
                 .id(SharedString::from(format!("{prefix}-scroll-bottom")))
@@ -982,11 +921,8 @@ pub fn render(
         if store.terminal_panel.closing {
             store.terminal_panel.closing = false;
             store.terminal_panel.selected = None;
-            store.terminal_panel.active = None;
-            store.terminal_panel.synced = None;
-            store.terminal_panel.synced_style = None;
-            let view = store.terminal_panel.view.clone();
-            view.update(cx, |view, _| view.reset_quiet());
+            // 退场动画结束后直接释放网格实体与解析态(绝不反手急切建网再销毁)。
+            store.terminal_panel.release_view();
         }
         return None;
     };

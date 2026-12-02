@@ -129,7 +129,11 @@ impl TerminalView {
     ) -> Self {
         Self {
             id: id.into(),
-            emulator: TerminalEmulator::new(DEFAULT_COLS, DEFAULT_ROWS),
+            emulator: TerminalEmulator::new(
+                DEFAULT_COLS,
+                DEFAULT_ROWS,
+                crate::terminal::SCROLLBACK_HISTORY_INTERACTIVE,
+            ),
             interactive: true,
             cols_mode: ColsMode::AutoFit,
             font_size_override: None,
@@ -147,7 +151,11 @@ impl TerminalView {
     pub fn new_readonly(id: impl Into<SharedString>, focus_handle: FocusHandle) -> Self {
         Self {
             id: id.into(),
-            emulator: TerminalEmulator::new(DEFAULT_COLS, DEFAULT_ROWS),
+            emulator: TerminalEmulator::new(
+                DEFAULT_COLS,
+                DEFAULT_ROWS,
+                crate::terminal::SCROLLBACK_HISTORY_READONLY,
+            ),
             interactive: false,
             cols_mode: ColsMode::AutoFit,
             font_size_override: None,

@@ -48,3 +48,4 @@ gpui-kit = { workspace = true }
 qaqh-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+mimalloc = { workspace = true }

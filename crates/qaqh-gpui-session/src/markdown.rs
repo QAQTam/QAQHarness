@@ -964,7 +964,7 @@ fn attach_link_handler(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum MarkdownSegment {
+pub(crate) enum MarkdownSegment {
     Prose(String),
     Table { markdown: String, cols: usize },
 }
@@ -1033,7 +1033,7 @@ fn is_table_body_line(line: &str) -> bool {
 
 /// 将顶层 GFM 表格从 Markdown 文档中拆出,便于主对话舞台对表格做对称破栏宽出。
 /// 代码块(``` / ~~~)内的管道符会被完整跳过,不会被误识别为表格。
-fn split_markdown_tables(source: &str) -> Vec<MarkdownSegment> {
+pub(crate) fn split_markdown_tables(source: &str) -> Vec<MarkdownSegment> {
     let lines: Vec<&str> = source.lines().collect();
     let mut segments = Vec::new();
     let mut prose: Vec<&str> = Vec::new();
@@ -1260,7 +1260,7 @@ pub fn render_document_breakout(
     let base_id = id.into();
     let prose_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX);
     let table_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX + TABLE_BREAKOUT_EXTRA_PX);
-    let segments = split_markdown_tables(source);
+    let segments = crate::sealed_row::split_cached(source);
 
     if !segments
         .iter()
@@ -1278,13 +1278,13 @@ pub fn render_document_breakout(
     let (doc_style, wide_table_style, _, highlighter) = cached_theme_assets(t);
     let mut stack = div().w_full().flex().flex_col().gap_1p5();
 
-    for (seg_ix, segment) in segments.into_iter().enumerate() {
+    for (seg_ix, segment) in segments.iter().enumerate() {
         let seg_id = SharedString::from(format!("{base_id}-seg-{seg_ix}"));
         match segment {
             MarkdownSegment::Prose(chunk) => {
                 let view = build_document_view(
                     seg_id,
-                    chunk,
+                    chunk.clone(),
                     doc_style.clone(),
                     highlighter.clone(),
                     extensions,
@@ -1295,6 +1295,7 @@ pub fn render_document_breakout(
                 stack = stack.child(div().w_full().max_w(prose_max).mx_auto().px_4().child(view));
             }
             MarkdownSegment::Table { markdown, cols } => {
+                let cols = *cols;
                 let wide_scroll = cols >= WIDE_TABLE_SCROLL_COLS;
                 let style = if wide_scroll {
                     wide_table_style.clone()
@@ -1303,14 +1304,14 @@ pub fn render_document_breakout(
                 };
                 let fit_inner = if cols <= 3 {
                     let inner_limit = qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX - 32.0;
-                    Some(estimate_table_natural_width(&markdown, cols).clamp(320.0, inner_limit))
+                    Some(estimate_table_natural_width(markdown, cols).clamp(320.0, inner_limit))
                 } else {
                     None
                 };
                 let copy_md: SharedString = markdown.clone().into();
                 let view = build_document_view(
                     seg_id,
-                    markdown,
+                    markdown.clone(),
                     style,
                     highlighter.clone(),
                     extensions,

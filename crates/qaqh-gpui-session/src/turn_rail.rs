@@ -5,14 +5,15 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, ListOffset, MouseButton, SharedString, Window, div, px,
+    AnyElement, Context, FontWeight, ListOffset, MouseButton, Render, SharedString, WeakEntity,
+    Window, div, px,
 };
 use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose};
 
 use qaqh_gpui_kit::kit::{RADIUS_POPOVER, shadow_card, shadow_popover, soft};
 use qaqh_gpui_kit::motion::{effective_motion, presence_overlay};
 use qaqh_gpui_kit::settings::MotionLevel;
-use qaqh_gpui_kit::theme::Palette;
+use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 
 use crate::store::SessionStore;
 use crate::timeline::{TimelineItem, content_text};
@@ -194,219 +195,258 @@ fn active_turn_index(store: &SessionStore, turns: &[TurnNavItem]) -> usize {
         .unwrap_or(0)
 }
 
-fn preview_card(
-    store: &SessionStore,
-    turns: &[TurnNavItem],
-    t: &Palette,
-    window: &mut Window,
-    cx: &mut Context<SessionStore>,
-) -> Option<AnyElement> {
-    let hovered_idx = store.turn_rail_hovered_idx.filter(|&i| i < turns.len());
-    let sample = presence_overlay(
-        "timeline-turn-preview",
-        hovered_idx.is_some(),
-        120,
-        window,
-        cx,
-    );
-    if !sample.should_render() {
-        return None;
-    }
-    let display_idx = hovered_idx
-        .or(store.turn_rail_last_idx)
-        .filter(|&i| i < turns.len())?;
-    let turn = &turns[display_idx];
-    let target_display_index = turn.display_index;
-    let total = turns.len();
-    let p = sample.progress.clamp(0.0, 1.0);
-    let shift_x = if effective_motion(cx) == MotionLevel::Full {
-        (1.0 - p) * -6.0
-    } else {
-        0.0
-    };
-
-    let footer = div()
-        .pt_1()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_xs()
-        .text_color(t.faint)
-        .child(SharedString::from(format!("{} / {}", display_idx + 1, total)))
-        .children(turn.duration_label.as_ref().map(|dur| {
-            div()
-                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                .text_xs()
-                .text_color(t.faint)
-                .child(SharedString::from(dur.clone()))
-        }));
-
-    Some(
-        div()
-            .id("turn-rail-preview-card")
-            .occlude()
-            .ml(px(shift_x))
-            .opacity(p)
-            .w(px(PREVIEW_CARD_W))
-            .p_3()
-            .rounded(px(RADIUS_POPOVER))
-            .bg(t.card)
-            .border_1()
-            .border_color(t.border)
-            .shadow(shadow_popover(t))
-            .cursor_pointer()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |store, _, _, cx| {
-                store.timeline_list.pause_following_tail();
-                store.timeline_list.scroll_to(ListOffset {
-                    item_ix: target_display_index,
-                    offset_in_item: px(0.),
-                });
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .line_clamp(2)
-                    .child(SharedString::from(turn.prompt.clone())),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.dim)
-                    .line_clamp(2)
-                    .child(SharedString::from(turn.reply_preview.clone())),
-            )
-            .child(footer)
-            .into_any_element(),
-    )
+/// 轮次导轨实体:鼠标靠近左缘/悬停圆点的状态全部内聚于此,
+/// 变更只重绘本实体,不再写脏整个 `SessionStore` 与时间线。
+pub struct TurnRail {
+    store: WeakEntity<SessionStore>,
+    near_left: bool,
+    hovered: bool,
+    hovered_idx: Option<usize>,
+    last_idx: Option<usize>,
 }
 
-/// 渲染时间线左侧轮次导轨与悬停预览浮卡。
-pub(crate) fn render(
-    store: &SessionStore,
-    display_items: &[TimelineItem],
-    t: &Palette,
-    window: &mut Window,
-    cx: &mut Context<SessionStore>,
-) -> Option<AnyElement> {
-    let turns = collect_turns(store, display_items);
-    let visible = turns.len() >= 2
-        && (store.turn_rail_near_left
-            || store.turn_rail_hovered
-            || store.turn_rail_hovered_idx.is_some());
-
-    let sample = presence_overlay("timeline-turn-rail", visible, 160, window, cx);
-    if !sample.should_render() || turns.len() < 2 {
-        return None;
+impl TurnRail {
+    pub fn new(store: WeakEntity<SessionStore>, _cx: &mut Context<Self>) -> Self {
+        Self {
+            store,
+            near_left: false,
+            hovered: false,
+            hovered_idx: None,
+            last_idx: None,
+        }
     }
 
-    let p = sample.progress.clamp(0.0, 1.0);
-    let shift_x = if effective_motion(cx) == MotionLevel::Full {
-        (1.0 - p) * -8.0
-    } else {
-        0.0
-    };
-    let active_idx = active_turn_index(store, &turns);
-    let hovered_idx = store.turn_rail_hovered_idx;
+    pub fn is_near_left(&self) -> bool {
+        self.near_left
+    }
 
-    let dots = turns.iter().enumerate().map(|(idx, turn)| {
-        let is_active = idx == active_idx;
-        let is_hovered = hovered_idx == Some(idx);
-        let dot_size = if is_hovered {
-            8.0
-        } else if is_active {
-            7.0
-        } else {
-            5.0
+    /// 鼠标靠近左缘:仅布尔翻转才 `cx.notify()`(滑动帧零重绘)。
+    pub fn set_near_left(&mut self, near: bool, cx: &mut Context<Self>) {
+        if self.near_left == near {
+            return;
+        }
+        self.near_left = near;
+        cx.notify();
+    }
+
+    fn scroll_to_display_index(&self, display_index: usize, cx: &mut Context<Self>) {
+        let Some(store) = self.store.upgrade() else {
+            return;
         };
-        let dot_color = if is_hovered || is_active {
-            t.text
-        } else {
-            soft(t.dim, 0.45)
-        };
+        store.update(cx, |store, cx| {
+            store.timeline_list.pause_following_tail();
+            store.timeline_list.scroll_to(ListOffset {
+                item_ix: display_index,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+    }
+
+    fn preview_card(
+        &self,
+        turns: &[TurnNavItem],
+        t: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hovered_idx = self.hovered_idx.filter(|&index| index < turns.len());
+        let sample = presence_overlay(
+            "timeline-turn-preview",
+            hovered_idx.is_some(),
+            120,
+            window,
+            cx,
+        );
+        if !sample.should_render() {
+            return None;
+        }
+        let display_idx = hovered_idx
+            .or(self.last_idx)
+            .filter(|&index| index < turns.len())?;
+        let turn = &turns[display_idx];
         let target_display_index = turn.display_index;
+        let total = turns.len();
+        let p = sample.progress.clamp(0.0, 1.0);
+        let shift_x = if effective_motion(cx) == MotionLevel::Full {
+            (1.0 - p) * -6.0
+        } else {
+            0.0
+        };
 
-        div()
-            .id(("turn-rail-dot", idx))
-            .size(px(16.))
-            .flex_shrink_0()
+        let footer = div()
+            .pt_1()
             .flex()
             .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_hover(cx.listener(move |store, hovered: &bool, _, cx| {
-                if *hovered {
-                    if store.turn_rail_hovered_idx != Some(idx) {
-                        store.turn_rail_hovered_idx = Some(idx);
-                        store.turn_rail_last_idx = Some(idx);
+            .justify_between()
+            .gap_2()
+            .text_xs()
+            .text_color(t.faint)
+            .child(SharedString::from(format!("{} / {}", display_idx + 1, total)))
+            .children(turn.duration_label.as_ref().map(|dur| {
+                div()
+                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                    .text_xs()
+                    .text_color(t.faint)
+                    .child(SharedString::from(dur.clone()))
+            }));
+
+        Some(
+            div()
+                .id("turn-rail-preview-card")
+                .occlude()
+                .ml(px(shift_x))
+                .opacity(p)
+                .w(px(PREVIEW_CARD_W))
+                .p_3()
+                .rounded(px(RADIUS_POPOVER))
+                .bg(t.card)
+                .border_1()
+                .border_color(t.border)
+                .shadow(shadow_popover(t))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |rail, _, _, cx| {
+                    rail.scroll_to_display_index(target_display_index, cx);
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .line_clamp(2)
+                        .child(SharedString::from(turn.prompt.clone())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.dim)
+                        .line_clamp(2)
+                        .child(SharedString::from(turn.reply_preview.clone())),
+                )
+                .child(footer)
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for TurnRail {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(store) = self.store.upgrade() else {
+            return div().into_any_element();
+        };
+        let t: Palette = *cx.colors();
+        let (turns, active_idx) = {
+            let store_read = store.read(cx);
+            let items = store_read.timeline_items.clone();
+            let turns = collect_turns(store_read, &items);
+            let active = active_turn_index(store_read, &turns);
+            (turns, active)
+        };
+        let visible = turns.len() >= 2
+            && (self.near_left || self.hovered || self.hovered_idx.is_some());
+
+        let sample = presence_overlay("timeline-turn-rail", visible, 160, window, cx);
+        if !sample.should_render() || turns.len() < 2 {
+            return div().into_any_element();
+        }
+
+        let p = sample.progress.clamp(0.0, 1.0);
+        let shift_x = if effective_motion(cx) == MotionLevel::Full {
+            (1.0 - p) * -8.0
+        } else {
+            0.0
+        };
+        let hovered_idx = self.hovered_idx;
+
+        let dots = turns.iter().enumerate().map(|(idx, turn)| {
+            let is_active = idx == active_idx;
+            let is_hovered = hovered_idx == Some(idx);
+            let dot_size = if is_hovered {
+                8.0
+            } else if is_active {
+                7.0
+            } else {
+                5.0
+            };
+            let dot_color = if is_hovered || is_active {
+                t.text
+            } else {
+                soft(t.dim, 0.45)
+            };
+            let target_display_index = turn.display_index;
+
+            div()
+                .id(("turn-rail-dot", idx))
+                .size(px(16.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_hover(cx.listener(move |rail, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if rail.hovered_idx != Some(idx) {
+                            rail.hovered_idx = Some(idx);
+                            rail.last_idx = Some(idx);
+                            cx.notify();
+                        }
+                    } else if rail.hovered_idx == Some(idx) && !rail.hovered {
+                        rail.hovered_idx = None;
                         cx.notify();
                     }
-                } else if store.turn_rail_hovered_idx == Some(idx) && !store.turn_rail_hovered {
-                    store.turn_rail_hovered_idx = None;
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |rail, _, _, cx| {
+                    rail.scroll_to_display_index(target_display_index, cx);
+                }))
+                .child(div().size(px(dot_size)).rounded_full().bg(dot_color))
+        });
+
+        let rail_pill = div()
+            .id("turn-rail-dots")
+            .occlude()
+            .w(px(RAIL_PILL_W))
+            .max_h(px(RAIL_MAX_H))
+            .overflow_y_scroll()
+            .py_2()
+            .px_0p5()
+            .rounded_full()
+            .bg(soft(t.card, 0.92))
+            .border_1()
+            .border_color(t.border_subtle)
+            .shadow(shadow_card(&t))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(dots);
+
+        let cluster = div()
+            .id("turn-rail-cluster")
+            .ml(px(shift_x))
+            .opacity(p)
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_hover(cx.listener(|rail, hovered: &bool, _, cx| {
+                let mut changed = rail.hovered != *hovered;
+                rail.hovered = *hovered;
+                if !*hovered && rail.hovered_idx.is_some() {
+                    rail.hovered_idx = None;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |store, _, _, cx| {
-                store.timeline_list.pause_following_tail();
-                store.timeline_list.scroll_to(ListOffset {
-                    item_ix: target_display_index,
-                    offset_in_item: px(0.),
-                });
-                cx.notify();
-            }))
-            .child(div().size(px(dot_size)).rounded_full().bg(dot_color))
-    });
+            .child(rail_pill)
+            .children(self.preview_card(&turns, &t, window, cx));
 
-    let rail_pill = div()
-        .id("turn-rail-dots")
-        .occlude()
-        .w(px(RAIL_PILL_W))
-        .max_h(px(RAIL_MAX_H))
-        .overflow_y_scroll()
-        .py_2()
-        .px_0p5()
-        .rounded_full()
-        .bg(soft(t.card, 0.92))
-        .border_1()
-        .border_color(t.border_subtle)
-        .shadow(shadow_card(t))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(dots);
-
-    let cluster = div()
-        .id("turn-rail-cluster")
-        .ml(px(shift_x))
-        .opacity(p)
-        .flex()
-        .items_center()
-        .gap_2()
-        .on_hover(cx.listener(|store, hovered: &bool, _, cx| {
-            let mut changed = store.turn_rail_hovered != *hovered;
-            store.turn_rail_hovered = *hovered;
-            if !*hovered && store.turn_rail_hovered_idx.is_some() {
-                store.turn_rail_hovered_idx = None;
-                changed = true;
-            }
-            if changed {
-                cx.notify();
-            }
-        }))
-        .child(rail_pill)
-        .children(preview_card(store, &turns, t, window, cx));
-
-    Some(
         div()
             .absolute()
             .left_2()
@@ -415,6 +455,6 @@ pub(crate) fn render(
             .flex()
             .items_center()
             .child(cluster)
-            .into_any_element(),
-    )
+            .into_any_element()
+    }
 }
