@@ -386,3 +386,22 @@ Root A 树锁被持 `300ms` 期间对 Root B 走真实 UDS 线上探针，5 轮�
 2. ~~后端 `B2` 插桩小切片 → 整包连跑 `>= 3` 次绿 → 回填 §二.3 ② 与 §五 ⑾~~ **已完成（`155964e1`，3×`120/120` 绿）**；
 3. **Reviewer 亲手复跑** [P9-3 spec](specs/v4.15/P9-3-hs05-gpui-bridge-and-2700-signoff.spec.md) §2 全文：须**补齐 `hard_standard::{flood,aging,batch}::` 三道过滤器**（脚本第 4 步只写 `concurrency::`），且在**空载窗口**（`uptime` < 2.0、无并发 `cargo`）跑 `HS-03` ①②（§十.1 残余风险）；
 4. 签 `GO` → 双仓 `--no-ff` 合入 `main` → 后端合入后重生成 `../qaqh-gpui/Cargo.lock` → 对正式 `../qaqh-gpui` 复跑 `HS-05` 闭环 → 清理两个临时 worktree。
+
+---
+
+## 十一、Reviewer 独立复验、前端 4 项阻断整改与终审 `GO` 签发（2026-12-02）
+
+- **Reviewer**：Gemini Antigravity（按 [V4_12_TO_V4_15_REVIEWER_GUIDE.md](V4_12_TO_V4_15_REVIEWER_GUIDE.md) 零信任五条铁律独立复跑全套门禁并逐文件深审双仓 diff）。
+- **初审复跑实测（后端 `104f530e`）**：
+  - `HS-01` 10/10 门全绿 + **3 项负向“会咬人”抽检**（`turn_engine` 注入 `"handoff"`、`qaqh-protocol` 注释注入 `serde_json`、`qaqh-tools` 注入 `// narrative`）全部 `exit != 0` 咬住；
+  - `RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins` 零告警；`qaqh-llm` `413`（`>= 412`）、`qaqh-engine --lib` `183`（`>= 169`）；
+  - `HS-02` `4/4`（`2.00 s`）、`HS-04` `5/5`（`3.17 s`）、`HS-06` `2/2`（`0.12 s`）、`shell_lock_tests` `1/1`、`cross_root_isolation` `1/1`、`mimalloc_reclaim` `1/1`；
+  - `HS-03` 四模块全补跑：`concurrency`（`list <= 4.83 ms` / `health <= 2.86 ms` / `create` 增量 `+4.49 ms`）、`flood`（峰值 `75.6 MiB` / 收口 `63.4 MiB` / 净增 `57.9 MiB < 128 MiB` / 外置日志 `33,554,432 B` 逐字节相等）、`aging`（`round200=59.5 MiB` / `round1000=60.3 MiB` / 峰值 `60.3 MiB` / 斜率 `0.79 MiB` / `/dev/ptmx` 净增 `0`）、`batch`（双读并发 `755 ms < 1.5×781 ms` / 双写串行 `+264 ms` / 取消 `ptmx 0→0`）；
+  - `qaqh-daemon` 整包同进程 `--test-threads=1`：**`120 passed / 0 failed`（`67.25 s`）**；后端 17-crate 回归矩阵：**`1777 passed / 0 failed / 4 ignored`**。
+- **初审发现的前端 4 项硬阻断（`1f42e72`）与同窗整改（`c32c86c`）**：
+  1. 三处新增 LRU 缓存（`blob_cache.rs` / `sealed_row.rs` / `highlight.rs`）命中热路径存在 `order: VecDeque` 无界增长泄漏 + 覆写同键未扣旧字节 → 增补 `order.len() > entries.len() * 4 + 64` 压实守卫、修正覆写字节计账，并新增 3 项 10,000 次热点命中反证单测；
+  2. `store.rs` 滚动回调与 `timeline_overlay.rs` 渲染的 `away` 判据分裂（缓速上滚 `<24px` 提前锁死导致浮标永久不显示）→ 抽取唯一真源 `away_from_list(&ListState)` 供两侧共用，并新增缓速跨阈值翻转反证单测；
+  3. `BridgeMsg::Snapshot` 与 `close_session` 未同步/归零 `DaemonStore.projection`、`store_focus_at` 永不清理已淘汰键、以及 `terminal_panel.rs` 空选与退场路径反向急切建网 → 全部收口修复（`compact_inactive` 同步清空 `timeline_items` 并调用 `trim_related()`）；
+  4. `daemon.rs`（`+59`）与 `terminal_panel.rs`（`+40`）违反宪法 #8 与 `M2 §5.3` → 抽离 `store_cache.rs`（232 行）与 `terminal_panel_state.rs`（111 行），相对基线 `b11c4d8` 终值：`daemon.rs` **−134**、`store.rs` **−130**、`timeline.rs` **−84**、`terminal_panel.rs` **−64**、`sidebar.rs` **−3**，且 `highlight.rs` / `store.rs` 严格保持原 CRLF 行尾零污染。
+- **复审终验（`c32c86c`）**：前端 `RUSTFLAGS="-D warnings" cargo check --locked -j2 --workspace --lib --bins` 零告警；`HS-05` 跨仓门禁 **4/4 全绿**（`render` 4 + `session` 36 + `wire` 3 = **43 passed / 0 failed**，跨进程握手 `running uptime_ms=96 peers=1` → 优雅停机零残留）。
+- **终审裁决**：**`GO`** —— 准予双仓 `--no-ff` 合入 `main`，同步前端 `Cargo.lock` 对齐 `4.15.0`，对正式双仓目录复跑 `HS-05` 闭环，清理两个 `v4.15` 临时 worktree，并打标签 `v4.15.0`。未验范围维持 §八 如实登记（无图形会话真窗口目视/帧级计数、Windows 实机、真实 GitHub Actions 运行）。
