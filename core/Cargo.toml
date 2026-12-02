@@ -58,7 +58,7 @@ mimalloc = { version = "0.1.52", default-features = false }
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 
 [workspace.package]
-version = "4.15.0"
+version = "27.0.0-alpha.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

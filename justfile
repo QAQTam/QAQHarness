@@ -1,0 +1,119 @@
+# QAQHarness Monorepo 统一构建、验证与打包入口（Linux/macOS bash + Windows pwsh7）
+# 遵循《项目宪法 v2》#14：8 GiB RAM 宿主机默认控并发（核心/开发 -j2，release Linux -j1 / Windows -j3）。
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+jobs := env_var_or_default("QAQH_JOBS", "2")
+core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/core/target")
+desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
+
+# 列出全部可用命令
+default:
+    @just --list
+
+# ── 快速检查与硬标准门禁 ──────────────────────────────
+
+# 核心 workspace 零告警检查
+[unix]
+check-core:
+    CARGO_TARGET_DIR="{{core_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
+
+[windows]
+check-core:
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
+
+# 桌面端 workspace 零告警检查
+[unix]
+check-desktop:
+    CARGO_TARGET_DIR="{{desktop_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
+
+[windows]
+check-desktop:
+    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
+
+# 双端全量零告警检查
+check: check-core check-desktop
+
+# HS-01 核心反腐静态铁闸
+[unix]
+hs01 base="main":
+    CARGO_TARGET_DIR="{{core_target}}" bash scripts/hard-standard-static.sh --base {{base}}
+
+# HS-05 双端联动门禁（能力闸 + 桌面编译 + 单测 + 跨进程握手）
+[unix]
+hs05:
+    CARGO_TARGET_DIR="{{core_target}}" QAQH_GPUI_TARGET_DIR="{{desktop_target}}" QAQH_BRIDGE_JOBS={{jobs}} bash scripts/hard-standard-gpui-bridge.sh
+
+# 桌面端单测（wire / render / session）
+[unix]
+test-desktop:
+    CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+
+[windows]
+test-desktop:
+    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+
+# ── 构建（前后端独立二进制）──────────────────────────
+
+# 1. 编译核心（默认 release；可传 debug）
+[unix]
+build-core profile="release":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR="{{core_target}}"
+    if [ "{{profile}}" = "release" ]; then
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+            cargo build --release --locked -j1 --manifest-path core/Cargo.toml -p qaqh-daemon
+    else
+        cargo build --locked -j{{jobs}} --manifest-path core/Cargo.toml -p qaqh-daemon
+    fi
+
+[windows]
+build-core profile="release":
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -j3 --manifest-path core/Cargo.toml -p qaqh-daemon } else { cargo build --locked -j{{jobs}} --manifest-path core/Cargo.toml -p qaqh-daemon }
+
+# 2. 编译桌面端（默认 release；可传 debug）
+[unix]
+build-desktop profile="release":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 desktop/scripts/check-capabilities.py
+    export CARGO_TARGET_DIR="{{desktop_target}}"
+    if [ "{{profile}}" = "release" ]; then
+        cargo build --release --locked -j1 --manifest-path desktop/Cargo.toml -p qaqh-gpui
+    else
+        cargo build --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui
+    fi
+
+[windows]
+build-desktop profile="release":
+    python3 desktop/scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -j3 --manifest-path desktop/Cargo.toml -p qaqh-gpui } else { cargo build --locked -j{{jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui }
+
+# 3. 装配安装包到根目录 package/（含 qaqh / qaqh --desktop 入口与平台安装脚本）
+package profile="release":
+    python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}"
+
+# ── 一键三步发布流水线（核心 → 桌面 → package/）────────
+
+# 正式 release 三步流水线：1 编核心 → 2 编桌面 → 3 打安装包到 package/
+release: (build-core "release") (build-desktop "release") (package "release")
+
+# 快速 debug 三步验证流水线：低内存快速验证打包产物与 qaqh CLI 入口
+package-debug: (build-core "debug") (build-desktop "debug") (package "debug")
+
+# 安装最新打包产物到本机用户目录（装完可直接执行 `qaqh` 与 `qaqh --desktop`）
+[unix]
+install-local profile="release": (package profile)
+    bash package/latest/install.sh
+
+[windows]
+install-local profile="release": (package profile)
+    pwsh -NoLogo -ExecutionPolicy Bypass -File package/latest/install.ps1
+
+# 清理打包目录
+[unix]
+clean-package:
+    rm -rf package
+
+[windows]
+clean-package:
+    if (Test-Path package) { Remove-Item -Recurse -Force package }
