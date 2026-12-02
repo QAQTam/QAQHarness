@@ -329,12 +329,20 @@ async fn pump_db_wait_yields_the_host_worker() {
         .expect("blocker held the read connection cleanly");
 
     owner.flush().await.expect("flush barrier");
-    let state = owner.snapshot().await.expect("snapshot");
+    let rows = owners
+        .db()
+        .read_blocking(|conn| {
+            qaqh_session::db::tool_calls::tool_calls_by_ids(
+                conn,
+                "SES-YIELD",
+                &["call-yield".to_string()],
+            )
+            .map_err(qaqh_session::db::DbError::from)
+        })
+        .expect("read tool_calls");
     assert!(
-        state
-            .tool_calls
-            .iter()
-            .any(|call| call.tool_call_id.as_str() == "call-yield"),
+        rows.iter()
+            .any(|call| call.call_id == "call-yield" && call.status == "succeeded"),
         "让出 worker 后泵仍须完成 Settle 落库"
     );
 }
