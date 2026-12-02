@@ -156,6 +156,8 @@ pub trait SessionSink: Send + Sync {
 
     fn retry_notice(&self, attempt: u32, max_attempts: u32, delay_secs: u64, error: &str);
 
+    fn context_usage_observed(&self, turn_id: &TurnId, model: &str, usage: qaqh_protocol::UsageInfo);
+
     fn emit_activity(&self, state: qaqh_protocol::ActivityState, turn_id: Option<&TurnId>);
 }
 

@@ -332,7 +332,7 @@ async fn establish(
     Ok((generation, client))
 }
 
-/// 先拉权威快照取得 `snapshot.seq`，再以此水位附着事件流，避免用过期 `since_seq` / `0` 撞出 `CursorGap`。
+/// 先拉权威快照取得 `snapshot.seq` 后立即附着事件流（避免被 todo/team/catalog RPC 阻塞流开启），再补拉附属视图。
 async fn sync_and_attach_events(
     active: &V3Client<YamuxTransport>,
     to_ui: &UnboundedSender<BridgeMsg>,
@@ -343,13 +343,14 @@ async fn sync_and_attach_events(
     attach_err_label: &str,
 ) -> u64 {
     abort_task(event_task);
-    let attach_since = requests::refill(active, to_ui, session_id)
+    let attach_since = requests::fetch_snapshot(active, to_ui, session_id)
         .await
         .unwrap_or(fallback_since);
     match attach_events(active, to_ui, conn_gen, session_id, attach_since).await {
         Ok(task) => *event_task = Some(task),
         Err(error) => send_line(to_ui, format!("{attach_err_label}：{error}")),
     }
+    requests::fetch_session_aux(active, to_ui, session_id).await;
     attach_since
 }
 
@@ -528,4 +529,49 @@ pub fn probe() {
             Err(error) => println!("session.list 失败：{error}"),
         }
     });
+}
+
+/// 向已运行中的本地守护进程发送优雅停机指令（不主动拉起新 daemon）。
+pub fn stop_daemon() -> Result<(), String> {
+    qaqh_client::runtime_handle().block_on(async {
+        let instance = format!("qaqh-gpui-stop-{}", std::process::id());
+        let client = match tokio::time::timeout(
+            Duration::from_secs(3),
+            V3Client::connect_local(&data_root(), None, &channel(), &instance, false),
+        )
+        .await
+        {
+            Ok(Ok(client)) => client,
+            Ok(Err(qaqh_client::v3::ClientError::Endpoint(
+                qaqh_client::v3::EndpointError::Rejected(
+                    qaqh_protocol::EndpointReject::Unreadable(_),
+                ),
+            ))) => return Ok(()),
+            Ok(Err(qaqh_client::v3::ClientError::Transport(_))) => return Ok(()),
+            Ok(Err(error)) => return Err(format!("连接本地 daemon 失败：{error}")),
+            Err(_) => return Err("连接本地 daemon 超时".into()),
+        };
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            call(
+                &client,
+                ControlRequest::System(qaqh_protocol::SystemRequest::Stop { graceful: true }),
+            ),
+        )
+        .await;
+        match reply {
+            Ok(Ok(ControlResponse::System(qaqh_protocol::SystemResponse::StopAck {
+                accepted: true,
+                ..
+            }))) => Ok(()),
+            Ok(Err(error)) if error.contains("传输层") => Ok(()),
+            Ok(Ok(ControlResponse::System(qaqh_protocol::SystemResponse::StopAck {
+                accepted: false,
+                reason,
+            }))) => Err(reason.unwrap_or_else(|| "daemon 拒绝停机".into())),
+            Ok(Ok(other)) => Err(format!("daemon 停机回执异常：{other:?}")),
+            Ok(Err(error)) => Err(format!("daemon 停机请求失败：{error}")),
+            Err(_) => Err("等待 daemon 停机回执超时".into()),
+        }
+    })
 }

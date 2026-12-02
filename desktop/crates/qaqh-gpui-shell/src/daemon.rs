@@ -972,6 +972,7 @@ impl DaemonStore {
                         } else {
                             StreamState::Open
                         };
+                        crate::store_cache::flush_pending_first_message(store, window, cx);
                         cx.notify();
                     });
                 }
@@ -1003,22 +1004,7 @@ impl DaemonStore {
                         let _ = store.persist_draft(cx);
                     }
                     qaqh_gpui_session::reducer::sync_handoff_after_snapshot(store, cx);
-                    if let Some(first) = store.pending_first_message.take() {
-                        match first {
-                            qaqh_gpui_session::store::PendingFirstMessage::UserPrompt(text) => {
-                                store.composer.update(cx, |composer, cx| {
-                                    composer.set_value(text.as_str(), window, cx)
-                                });
-                                store.composer_send(cx);
-                            }
-                            qaqh_gpui_session::store::PendingFirstMessage::HandoffDoc {
-                                from_session_id,
-                                doc,
-                            } => {
-                                store.send_handoff_doc(&from_session_id, doc, cx);
-                            }
-                        }
-                    }
+                    crate::store_cache::flush_pending_first_message(store, window, cx);
                     cx.notify();
                 });
                 self.sync_projection_for_store(&store, cx);

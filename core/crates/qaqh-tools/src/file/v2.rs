@@ -52,12 +52,10 @@ const MUTATING_IMAGE: ToolCapabilities = ToolCapabilities {
     ..MUTATING
 };
 
-#[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
     domain: ToolDomain,
     description: &'static str,
-    routing_hint: &'static str,
     category: ToolCategory,
     risk: ToolRisk,
     capabilities: ToolCapabilities,
@@ -67,7 +65,6 @@ fn spec_of(
         name: ToolName::new(name).expect("static tool name must be valid"),
         domain,
         description: description.to_owned(),
-        routing_hint: Some(routing_hint.to_owned()),
         category,
         risk,
         capabilities,
@@ -98,8 +95,7 @@ impl AsyncTool for ReadTool {
         spec_of(
             "read",
             ToolDomain::File,
-            "Read files (L-prefixed lines, hash+line_count). Batch via `requests` (up to 8); single-file fields are sugar for one request. Dirs -> IS_DIRECTORY.",
-            "read: Read files or line ranges; batch up to 8 files in one `requests` call.",
+            "Read file(s) with line numbers; supports batching up to 8 via `requests`.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -167,8 +163,7 @@ impl AsyncTool for GlobTool {
         spec_of(
             "glob",
             ToolDomain::Search,
-            "List files by glob (gitignore-aware, native). Pattern vs rg -g.",
-            "glob: Find files by name pattern (gitignore-aware).",
+            "Find workspace files matching a glob pattern.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -207,8 +202,7 @@ impl AsyncTool for GrepTool {
         spec_of(
             "grep",
             ToolDomain::Search,
-            "Search file contents with ripgrep regex. Returns path:line:content; filter files with glob.",
-            "grep: Search file contents by regex; filter files by glob.",
+            "Search file contents using ripgrep regex.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -250,8 +244,7 @@ impl AsyncTool for EditTool {
         spec_of(
             "edit",
             ToolDomain::File,
-            "Replace an exact string in a file; 'old_string' must be unique ('replace_all' for every occurrence). Failures return a diff vs the closest match; success returns a receipt + edited-region snippet.",
-            "edit: Replace one exact string; failure returns a diff against the closest match.",
+            "Replace exact `old_string` in a file (must be unique unless `replace_all`).",
             ToolCategory::Write,
             ToolRisk::Write,
             MUTATING,
@@ -294,8 +287,7 @@ impl AsyncTool for WriteTool {
         spec_of(
             "write",
             ToolDomain::File,
-            "Write/overwrite/append a file. dry_run previews a diff; use edit for targeted changes.",
-            "write: Create or replace a whole file; `dry_run` previews a diff.",
+            "Write/append a file; use edit for targeted changes.",
             ToolCategory::Write,
             ToolRisk::Write,
             MUTATING,
@@ -353,13 +345,16 @@ impl AsyncTool for DeleteTool {
         spec_of(
             "delete",
             ToolDomain::File,
-            "Move file to trash (.qaqh/trash/).",
-            "delete: Move a file to trash (recoverable).",
+            "Move a file to trash (.qaqh/trash/).",
             ToolCategory::Write,
             ToolRisk::Destructive,
             MUTATING,
             Duration::from_secs(15),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["file", "remove", "rm", "trash", "unlink"]
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -427,8 +422,7 @@ impl AsyncTool for ApplyPatchTool {
         spec_of(
             "apply_patch",
             ToolDomain::File,
-            "Apply a Codex-format patch ('*** Begin Patch' ... '*** End Patch'). Atomic pre-check.",
-            "apply_patch: Multi-file or multi-hunk structured edits with atomic pre-check.",
+            "Apply Codex patch (*** Begin Patch ... *** End Patch). Atomic pre-check; see qaqh-apply-patch skill.",
             ToolCategory::Write,
             ToolRisk::Write,
             MUTATING,
@@ -486,13 +480,16 @@ impl AsyncTool for CopyRangeTool {
         spec_of(
             "copy_range",
             ToolDomain::File,
-            "Copy a line range by exact line anchors: source_start/source_end; mode=insert_after|insert_before|append|prepend.",
-            "copy_range: Copy a line range between files by exact line anchors.",
+            "Copy a line range between files.",
             ToolCategory::Write,
             ToolRisk::Write,
             MUTATING,
             Duration::from_secs(60),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["file", "copy", "lines", "move", "snippet"]
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -536,13 +533,16 @@ impl AsyncTool for ConfirmApplyTool {
         spec_of(
             "confirm_apply",
             ToolDomain::File,
-            "Apply or discard a dry_run pending_id (apply_patch/write). One-shot, 30min TTL.",
-            "confirm_apply: Apply or discard a dry_run pending_id (one-shot).",
+            "Apply or discard a dry_run pending_id.",
             ToolCategory::Write,
             ToolRisk::Write,
             MUTATING_IMAGE,
             Duration::from_secs(60),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["patch", "dry_run", "preview", "confirm", "pending_id"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -608,13 +608,16 @@ impl AsyncTool for ReadImageTool {
         spec_of(
             "read_image",
             ToolDomain::File,
-            "Load image into visual context. Provide exactly one source: path for a file, or image_index for an uploaded image. Do not supply both. Auto downscale if oversized.",
-            "read_image: Load an image file into visual context.",
+            "Load an image file or uploaded image_index into visual context.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY_IMAGE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["image", "vision", "picture", "png", "jpg", "screenshot"]
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -713,7 +716,6 @@ mod tests {
             tool.spec().description.chars().count() <= 280,
             "{name} description must stay within the 280-char guard"
         );
-        assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
     }
 
     #[test]

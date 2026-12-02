@@ -1,21 +1,17 @@
 ---
 name: qaqh-mcp
-description: Use MCP tools, resources, and prompts exposed through the aggregate mcp tool.
+description: Discover and invoke external MCP server tools via mcp_list and mcp_call.
 metadata:
-  short-description: MCP tool and resource usage
+  short-description: MCP tool discovery and execution
 ---
 
 # MCP
 
-Connected MCP servers expose model-facing tools as `mcp__<server>__<tool>`.
-Use those names directly when the tool is present.
+MCP tools are exposed through `mcp_list` and `mcp_call` (deferred tools; invoke via `tool_call` after checking `tool_search` if needed):
 
-The aggregate `mcp` tool covers server resources and prompts; it does not proxy
-ordinary MCP tool calls.
+1. Call `tool_call(name="mcp_list", arguments={})` (optional `server` or `query`) to list authorized servers, tool names, and compact parameter rules.
+2. Call `tool_call(name="mcp_call", arguments={"server": "...", "tool": "...", "args": {...}})`.
 
 - Inspect the server/tool schema before calling.
-- A missing server or tool is not a reason to invent a name; report it and use
-  a local fallback.
-- MCP resources may be large; read narrowly and summarize only what the task
-  needs.
+- A missing server or tool is not a reason to invent a name; report it and use a local fallback.
 - Do not expose secrets, tokens, or session-internal paths in tool arguments.

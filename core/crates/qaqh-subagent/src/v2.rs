@@ -36,12 +36,10 @@ const CONSERVATIVE: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-#[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
     domain: ToolDomain,
     description: &'static str,
-    routing_hint: &'static str,
     category: ToolCategory,
     risk: ToolRisk,
     capabilities: ToolCapabilities,
@@ -51,7 +49,6 @@ fn spec_of(
         name: ToolName::new(name).expect("static tool name must be valid"),
         domain,
         description: description.to_owned(),
-        routing_hint: Some(routing_hint.to_owned()),
         category,
         risk,
         capabilities,
@@ -133,13 +130,16 @@ impl AsyncTool for SpawnSubagentTool {
         spec_of(
             "spawn_subagent",
             ToolDomain::Subagent,
-            "Spawn a colleague conversation for a focused task, delivered immediately. Returns the child session id — the only address (send_message/wait_agent/interrupt_agent). The final answer arrives as a message at turn end; do not poll. mode: fresh (default) | fork (inherits turns).",
-            "spawn_subagent: Start a colleague conversation for an isolated task.",
+            "Spawn a subagent conversation and return its session id.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(180),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["subagent", "agent", "delegate", "parallel", "fork", "worker"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -176,13 +176,16 @@ impl AsyncTool for SendMessageTool {
         spec_of(
             "send_message",
             ToolDomain::Subagent,
-            "Send a canonical message to another conversation. `to`: session id (preferred; required cross-root) or AgentPath. mode: trigger (default, starts an idle turn) | queue (next turn boundary, no wake) | steer (merge into the running turn).",
-            "send_message: Message a teammate by session id (queue/trigger/steer).",
+            "Send a message to another agent session (trigger, queue, or steer).",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["subagent", "agent", "message", "steer", "delegate"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -219,14 +222,16 @@ impl AsyncTool for WaitAgentTool {
         spec_of(
             "wait_agent",
             ToolDomain::Subagent,
-            "Wait for the given colleagues to finish. Returns each target's status and terminal outcome (final answer) once every target finished — use this instead of polling. Targets are session ids (from spawn_subagent/list_agents).",
-            "wait_agent: Wait for teammates to finish; returns their terminal outcomes.",
+            "Wait for subagent sessions to finish and return their outcomes.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
-
             Duration::from_millis(WAIT_AGENT_MAX_TIMEOUT_MS),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["subagent", "agent", "wait", "join", "result"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -286,13 +291,16 @@ impl AsyncTool for ListAgentsTool {
         spec_of(
             "list_agents",
             ToolDomain::Subagent,
-            "List logical agents under a path prefix (default /root): status, residency, terminal outcome — check a teammate before steering it. agent_id IS the session id (send_message/wait_agent/interrupt_agent). Sessions in other root trees are not enumerated; reach them by session id.",
-            "list_agents: List logical agents and their status before steering them.",
+            "List active and recent agent sessions with status and outcomes.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["subagent", "agent", "list", "status"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -346,13 +354,16 @@ impl AsyncTool for InterruptAgentTool {
         spec_of(
             "interrupt_agent",
             ToolDomain::Subagent,
-            "Interrupt an agent's current turn without deleting its identity. The agent remains available for later messages and follow-up tasks.",
-            "interrupt_agent: Interrupt a teammate's current turn without deleting it.",
+            "Cancel a subagent's running turn without deleting the session.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["subagent", "agent", "cancel", "stop", "interrupt"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -384,13 +395,16 @@ impl AsyncTool for TaskCreateTool {
         spec_of(
             "task_create",
             ToolDomain::TaskBoard,
-            "Create one unowned pending task on the shared task board. Declare expected write scopes (advisory workspace-relative prefixes) so overlapping in-progress work is flagged.",
-            "task_create: Add a task to the shared board with its file scope stated.",
+            "Create a task on the shared task board.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["task", "board", "team", "subagent"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -418,13 +432,16 @@ impl AsyncTool for TaskClaimTool {
         spec_of(
             "task_claim",
             ToolDomain::TaskBoard,
-            "Claim or release a task with compare-and-set claim epochs.",
-            "task_claim: Claim a board task with the current claim_epoch (compare-and-set).",
+            "Claim or release a shared board task via claim_epoch.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["task", "board", "claim", "team"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -452,13 +469,16 @@ impl AsyncTool for TaskUpdateTool {
         spec_of(
             "task_update",
             ToolDomain::TaskBoard,
-            "Add a dependency, attach an artifact, replace acceptance criteria, or reassign the owner (action=reassign with owner; root-only).",
-            "task_update: Edit a board task's status, scope, or dependencies.",
+            "Update a board task's dependencies, artifacts, criteria, or owner.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["task", "board", "update", "team"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -486,13 +506,16 @@ impl AsyncTool for TaskCloseTool {
         spec_of(
             "task_close",
             ToolDomain::TaskBoard,
-            "Complete, close, or cancel a task.",
-            "task_close: Complete a claimed board task.",
+            "Complete, close, or cancel a board task.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["task", "board", "close", "complete", "team"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -520,13 +543,16 @@ impl AsyncTool for TaskListTool {
         spec_of(
             "task_list",
             ToolDomain::TaskBoard,
-            "List shared tasks, including readiness, owner, revision, blockers, and write-scope warnings. Filter by state, owner, unowned, or ready; page with cursor/limit.",
-            "task_list: Page through the shared task board.",
+            "List tasks on the shared task board.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["task", "board", "list", "team"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -597,13 +623,16 @@ impl AsyncTool for CreateGoalTool {
         spec_of(
             "create_goal",
             ToolDomain::Goal,
-            "Create a goal only when explicitly requested by the user or system/developer instructions; do not infer goals from ordinary tasks. Set token_budget only when an explicit token budget is requested. Fails if an unfinished goal exists; use update_goal only for status.",
-            "create_goal: Start a tracked goal when explicitly requested.",
+            "Create a tracked goal when explicitly requested by the user.",
             ToolCategory::Write,
             ToolRisk::Write,
             CONSERVATIVE,
             Duration::from_secs(10),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["goal", "objective", "budget"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -627,14 +656,16 @@ impl AsyncTool for UpdateGoalTool {
         spec_of(
             "update_goal",
             ToolDomain::Goal,
-
-            "Update the goal's status. `complete` only when truly achieved, not on budget pressure alone; `blocked` only after 3+ consecutive blocked goal turns with no meaningful progress; `paused` only at the user's explicit request. Resume/budget/usage states are user-controlled.",
-            "update_goal: Set an existing goal's status.",
+            "Update the current goal's status.",
             ToolCategory::Write,
             ToolRisk::Write,
             CONSERVATIVE,
             Duration::from_secs(10),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["goal", "status", "complete", "pause"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -658,13 +689,16 @@ impl AsyncTool for GetGoalTool {
         spec_of(
             "get_goal",
             ToolDomain::Goal,
-            "Get the current goal for this session, including status, budgets, token and elapsed-time usage, and remaining token budget.",
-            "get_goal: Read the current goal status and budgets.",
+            "Read the current session goal and budget usage.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
             Duration::from_secs(10),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["goal", "status", "budget", "tokens"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -776,46 +810,20 @@ mod tests {
         WaitAgentRequest,
     };
 
-    const THIRTEEN: [(&str, ToolDomain, &str, ToolCategory, ToolRisk, u64); 13] = [
-        ("spawn_subagent", ToolDomain::Subagent,
-         "spawn_subagent: Start a colleague conversation for an isolated task.",
-         ToolCategory::Exec, ToolRisk::Administrative, 180_000),
-        ("send_message", ToolDomain::Subagent,
-         "send_message: Message a teammate by session id (queue/trigger/steer).",
-         ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("wait_agent", ToolDomain::Subagent,
-         "wait_agent: Wait for teammates to finish; returns their terminal outcomes.",
-         ToolCategory::Read, ToolRisk::ReadOnly, 3_600_000),
-        ("list_agents", ToolDomain::Subagent,
-         "list_agents: List logical agents and their status before steering them.",
-         ToolCategory::Read, ToolRisk::ReadOnly, 30_000),
-        ("interrupt_agent", ToolDomain::Subagent,
-         "interrupt_agent: Interrupt a teammate's current turn without deleting it.",
-         ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("task_create", ToolDomain::TaskBoard,
-         "task_create: Add a task to the shared board with its file scope stated.",
-         ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("task_claim", ToolDomain::TaskBoard,
-         "task_claim: Claim a board task with the current claim_epoch (compare-and-set).",
-         ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("task_update", ToolDomain::TaskBoard,
-         "task_update: Edit a board task's status, scope, or dependencies.",
-         ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("task_close", ToolDomain::TaskBoard,
-         "task_close: Complete a claimed board task.",
-         ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("task_list", ToolDomain::TaskBoard,
-         "task_list: Page through the shared task board.",
-         ToolCategory::Read, ToolRisk::ReadOnly, 30_000),
-        ("create_goal", ToolDomain::Goal,
-         "create_goal: Start a tracked goal when explicitly requested.",
-         ToolCategory::Write, ToolRisk::Write, 10_000),
-        ("update_goal", ToolDomain::Goal,
-         "update_goal: Set an existing goal's status.",
-         ToolCategory::Write, ToolRisk::Write, 10_000),
-        ("get_goal", ToolDomain::Goal,
-         "get_goal: Read the current goal status and budgets.",
-         ToolCategory::Read, ToolRisk::ReadOnly, 10_000),
+    const THIRTEEN: [(&str, ToolDomain, ToolCategory, ToolRisk, u64); 13] = [
+        ("spawn_subagent", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 180_000),
+        ("send_message", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("wait_agent", ToolDomain::Subagent, ToolCategory::Read, ToolRisk::ReadOnly, 3_600_000),
+        ("list_agents", ToolDomain::Subagent, ToolCategory::Read, ToolRisk::ReadOnly, 30_000),
+        ("interrupt_agent", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("task_create", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("task_claim", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("task_update", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("task_close", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("task_list", ToolDomain::TaskBoard, ToolCategory::Read, ToolRisk::ReadOnly, 30_000),
+        ("create_goal", ToolDomain::Goal, ToolCategory::Write, ToolRisk::Write, 10_000),
+        ("update_goal", ToolDomain::Goal, ToolCategory::Write, ToolRisk::Write, 10_000),
+        ("get_goal", ToolDomain::Goal, ToolCategory::Read, ToolRisk::ReadOnly, 10_000),
     ];
 
     fn noop_subagent_host() -> Arc<dyn SubagentHost> {
@@ -1148,17 +1156,12 @@ mod tests {
     fn all_thirteen_specs_are_declared_with_pinned_metadata() {
         let tools = tools_under_test();
         assert_eq!(tools.len(), THIRTEEN.len());
-        for (tool, (name, domain, hint, category, risk, timeout_ms)) in
+        for (tool, (name, domain, category, risk, timeout_ms)) in
             tools.iter().zip(THIRTEEN)
         {
             let spec = tool.spec();
             assert_eq!(spec.name.as_str(), name);
             assert_eq!(spec.domain, domain, "{name} domain drift");
-            assert_eq!(
-                spec.routing_hint.as_deref(),
-                Some(hint),
-                "{name} routing_hint must match prompt.rs Layer 2 verbatim"
-            );
             assert!(
                 !spec.description.is_empty()
                     && spec.description.chars().count() <= 280,

@@ -62,6 +62,9 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     }
     settle_outbox_snapshot(&mut store.outbox, &mut store.pending_send, &store.turns);
     clear_transient(store);
+    store
+        .telemetry_state
+        .reset_from_snapshot(&store.entries, &store.turns);
     store.timeline_list.reset(store.entries.len() + 1);
     store.prefetch_blobs();
 }
@@ -254,11 +257,19 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
                 .find(|turn| turn.turn_id == turn_id)
                 .map(|turn| turn.started_at_ms)
                 .unwrap_or_default();
+            store
+                .telemetry_state
+                .note_turn_finished(&turn_id, &usage);
             upsert_turn(store, turn_id, started_at_ms, |turn| {
                 turn.terminal = Some(terminal);
                 turn.phase = None;
                 turn.usage = Some(usage);
             });
+        }
+        SessionEvent::ContextUsageObserved { model, usage, .. } => {
+            store.telemetry_state.observe_request(model, usage);
+            let dock = store.dock.clone();
+            let _ = dock.update(cx, |_, cx| cx.notify());
         }
         SessionEvent::AnswerDelta { block_id, text, .. } => {
             store.note_stream_chars(text.len() as i64);
@@ -333,6 +344,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             if matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning) {
                 store.streaming.retain(|slot| slot.0 != block.block_id);
             }
+            store.telemetry_state.observe_block(&block);
             upsert_block(store, *block);
         }
         SessionEvent::TimelineTruncated {
@@ -378,6 +390,9 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             store.expanded_groups.clear();
             store.expanded_traces.clear();
             store.collapsed_traces.clear();
+            store
+                .telemetry_state
+                .reset_from_snapshot(&store.entries, &store.turns);
             store.trace_scroll_handles.clear();
             store.trace_started_at.clear();
             store.trace_elapsed_ms.clear();

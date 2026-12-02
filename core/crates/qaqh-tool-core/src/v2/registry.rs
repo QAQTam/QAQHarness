@@ -74,10 +74,9 @@ impl NativeToolRegistry {
         for (name, tool) in &map {
             let spec = tool.spec();
             canonical.push_str(&format!(
-                "{name}\u{1f}{}\u{1f}{}\u{1f}{}\u{1e}",
+                "{name}\u{1f}{}\u{1f}{}\u{1e}",
                 spec.domain_name(),
                 spec.description,
-                spec.routing_hint.as_deref().unwrap_or(""),
             ));
         }
         let fingerprint = sha2::Sha256::digest(canonical.as_bytes()).into();
@@ -221,16 +220,6 @@ impl FrozenToolSurface {
         &self.diagnostics
     }
 
-    pub fn prompt_routing_entries(&self) -> Vec<(&str, &str)> {
-        self.specs()
-            .filter_map(|spec| {
-                spec.routing_hint
-                    .as_deref()
-                    .map(|hint| (spec.name.as_str(), hint))
-            })
-            .collect()
-    }
-
     pub fn len(&self) -> usize {
         self.resolved.len()
     }
@@ -346,14 +335,5 @@ mod tests {
         let c = other.freeze(&registry);
         assert_ne!(a.frozen_surface_hash(), c.frozen_surface_hash());
         assert_ne!(a.policy_hash(), c.policy_hash());
-    }
-
-    #[test]
-    fn routing_entries_only_cover_resolved_tools() {
-        let registry = sample_registry(&["alpha", "beta"]);
-        let surface = EffectiveToolPolicy::allow_list(vec!["alpha".to_string()]).freeze(&registry);
-        let entries = surface.prompt_routing_entries();
-        assert_eq!(entries.len(), 1, "only resolved tools with hints appear");
-        assert_eq!(entries[0].0, "alpha");
     }
 }

@@ -148,6 +148,11 @@ async fn seal_assistant_blocks(
     } else {
         &[]
     };
+    let reasoning_usage = if answer.is_empty() {
+        usage.clone()
+    } else {
+        None
+    };
     if !reasoning.is_empty() {
         owner
             .append_block_with_opaque(
@@ -157,7 +162,7 @@ async fn seal_assistant_blocks(
                     AssistantBlockKind::Reasoning,
                     reasoning,
                     blocks.model.clone(),
-                    None,
+                    reasoning_usage,
                     None,
                 ),
                 reasoning_opaque,

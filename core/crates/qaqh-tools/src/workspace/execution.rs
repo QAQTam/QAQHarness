@@ -780,7 +780,6 @@ mod tests {
                     name: ToolName::new(self.name).expect("static tool name"),
                     domain: ToolDomain::ControlPlane,
                     description: format!("fake tool {}", self.name),
-                    routing_hint: None,
                     category: self.category,
                     risk: qaqh_tool_core::ToolRisk::ReadOnly,
                     capabilities: ToolCapabilities {
@@ -1026,7 +1025,6 @@ mod tests {
                     name: ToolName::new(self.name).expect("static tool name"),
                     domain: ToolDomain::ControlPlane,
                     description: format!("dyn tool {}", self.name),
-                    routing_hint: None,
                     category: self.category,
                     risk: qaqh_tool_core::ToolRisk::ReadOnly,
                     capabilities: ToolCapabilities {

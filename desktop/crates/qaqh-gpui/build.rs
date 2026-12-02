@@ -10,6 +10,17 @@ fn main() {
     .manifest_optional()
     .expect("app.rc icon compilation failed");
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // 启用 ComCtl32 v6 以支持原生 TaskDialogIndirect 三按钮系统退出弹窗。
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32' \
+             name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
+             processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    }
+
     // 版本固定来自 Cargo.toml(4.0.0),不再拼接 git 哈希/日期。
     println!("cargo:rustc-env=QAQH_VERSION={}", env!("CARGO_PKG_VERSION"));
 }

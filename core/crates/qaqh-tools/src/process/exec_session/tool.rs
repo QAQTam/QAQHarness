@@ -9,40 +9,33 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecCommandArgs {
-    /// Shell command to execute.
+    /// Command string.
     pub cmd: String,
-    /// Working directory. Defaults to the conversation workspace.
+    /// Working directory.
     #[serde(default)]
     pub workdir: Option<String>,
-    /// Shell dialect used to wrap `cmd` — write `cmd` in that dialect. One of
-    /// pwsh | bash | bash4windows | zsh | sh. Omit for auto-detect. NEVER put
-    /// a payload interpreter (node/bun/python/deno) here — run it inside
-    /// `cmd`, e.g. cmd="node build.js".
+    /// Wrapper shell (pwsh | bash | bash4windows | zsh | sh).
     #[serde(default)]
     pub shell: Option<ShellName>,
-    /// Start a login shell. Supported for bash, zsh, and sh.
+    /// Login shell.
     #[serde(default)]
     pub login: bool,
-    /// Allocate a PTY for terminal semantics. Defaults to true; set false to use pipes.
+    /// Allocate PTY (default true).
     #[serde(default = "default_tty")]
     pub tty: bool,
-    /// Initial wait window, 250..=30000 ms. Defaults to 10000.
+    /// Wait ms (250..=30000).
     #[serde(default)]
     pub yield_time_ms: Option<u32>,
-    /// Hard process-tree deadline. Null leaves the execution unbounded.
+    /// Hard deadline ms.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
-    /// Maximum model output budget in Unicode characters.
+    /// Max output chars.
     #[serde(default)]
     pub max_output_chars: Option<u32>,
-    /// Request escalated (unsandboxed) execution with explicit user approval.
-    /// Do NOT set this on your first attempt unless you already know sandbox
-    /// isolation blocks the required operation; run normally in the sandbox first.
+    /// Bypass sandbox with approval.
     #[serde(default)]
     pub with_escalated_permissions: Option<bool>,
-    /// Concise human-readable summary explaining why escalated permissions outside
-    /// the sandbox are required (displayed on the user's approval card). Required
-    /// when `with_escalated_permissions` is true.
+    /// Approval reason if escalated.
     #[serde(default)]
     pub justification: Option<String>,
 }
@@ -91,16 +84,15 @@ fn default_tty() -> bool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WriteStdinArgs {
+    /// Exec session id.
     pub exec_session_id: String,
+    /// Input keystrokes, or empty to poll.
     #[serde(default)]
     pub chars: String,
-    /// Read wait window. Empty input (pure read): 5000..=300000 ms, default
-    /// 5000 — a single long poll waits for the process and returns as soon as
-    /// it exits; prefer one large yield_time_ms over repeated short polls.
-    /// Non-empty input (send keystrokes): 250..=30000 ms, default 250.
-    /// The two floors are not interchangeable — e.g. 3000 ms is rejected when chars is empty.
+    /// Wait ms (5000..=300000 poll; 250..=30000 send).
     #[serde(default)]
     pub yield_time_ms: Option<u32>,
+    /// Max output chars.
     #[serde(default)]
     pub max_output_chars: Option<u32>,
 }

@@ -39,12 +39,10 @@ const WORKTREE_MUTATING: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-#[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
     domain: ToolDomain,
     description: &'static str,
-    routing_hint: &'static str,
     category: ToolCategory,
     risk: ToolRisk,
     capabilities: ToolCapabilities,
@@ -54,7 +52,6 @@ fn spec_of(
         name: ToolName::new(name).expect("static tool name must be valid"),
         domain,
         description: description.to_owned(),
-        routing_hint: Some(routing_hint.to_owned()),
         category,
         risk,
         capabilities,
@@ -74,15 +71,16 @@ impl AsyncTool for WorktreeListTool {
         spec_of(
             "worktree_list",
             ToolDomain::Worktree,
-            "List git worktrees of this session's source workspace: managed entries (id, branch, \
-             path, owning session, missing-dir state) plus unmanaged linked worktrees. Call this \
-             before create/bind/remove to discover worktree ids and see which session owns what.",
-            "worktree_list: List git worktrees before create/bind/remove.",
+            "List git worktrees and ownership.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             WORKTREE_READ,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["git", "worktree", "branch", "list"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -129,13 +127,16 @@ impl AsyncTool for WorktreeCreateTool {
         spec_of(
             "worktree_create",
             ToolDomain::Worktree,
-            "Create a git worktree: new branch branch_name checked out from base_ref (default HEAD) into .qaqh/worktree. Prefer worktrees for parallel or risky work. attach=true binds this session on next turn; attach=false creates only.",
-            "worktree_create: Create a linked worktree with a new branch for risky or parallel work.",
+            "Create a git worktree with a new branch.",
             ToolCategory::Write,
             ToolRisk::Write,
             WORKTREE_MUTATING,
             Duration::from_secs(120),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["git", "worktree", "branch", "create", "checkout"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -167,13 +168,16 @@ impl AsyncTool for WorktreeBindTool {
         spec_of(
             "worktree_bind",
             ToolDomain::Worktree,
-            "Bind this session to a managed worktree (id from worktree_list). From the next turn, file ops and exec run in the worktree while .qaqh artifacts stay in the source workspace. One binding per session; call worktree_unbind first to switch.",
-            "worktree_bind: Bind this session to a worktree; file ops run there from the next turn.",
+            "Bind this session to a managed worktree.",
             ToolCategory::Write,
             ToolRisk::Write,
             WORKTREE_MUTATING,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["git", "worktree", "bind", "switch"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -206,15 +210,16 @@ impl AsyncTool for WorktreeUnbindTool {
         spec_of(
             "worktree_unbind",
             ToolDomain::Worktree,
-            "Release this session's worktree binding (idempotent: unbound=false when nothing \
-             was bound). From the next turn, file operations run in the source workspace again. \
-             The worktree keeps its content; use worktree_remove to delete it.",
-            "worktree_unbind: Release this session's worktree binding.",
+            "Unbind this session from its worktree.",
             ToolCategory::Write,
             ToolRisk::Write,
             WORKTREE_MUTATING,
             Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["git", "worktree", "unbind", "detach"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -247,16 +252,16 @@ impl AsyncTool for WorktreeRemoveTool {
         spec_of(
             "worktree_remove",
             ToolDomain::Worktree,
-            "Delete a managed worktree (id from worktree_list). Refused when the worktree has \
-             uncommitted changes unless force=true; a session-requested removal requires owning \
-             the worktree. A session bound to the removed worktree falls back to the source \
-             workspace on its next turn.",
-            "worktree_remove: Delete a managed worktree.",
+            "Delete a managed git worktree.",
             ToolCategory::Write,
             ToolRisk::Destructive,
             WORKTREE_MUTATING,
             Duration::from_secs(120),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["git", "worktree", "remove", "delete", "cleanup"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -379,7 +384,6 @@ mod tests {
         assert_eq!(tools.len(), 5);
         for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
-            assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
             assert_eq!(tool.spec().domain, ToolDomain::Worktree);
             let length = tool.spec().description.chars().count();
             assert!(length <= 280, "{name} description {length} chars > 280");
@@ -408,21 +412,6 @@ mod tests {
                 interactive: false,
                 image_output: false,
             }
-        );
-
-        let hints: Vec<&str> = tools
-            .iter()
-            .map(|tool| tool.spec().routing_hint.as_deref().expect("hint present"))
-            .collect();
-        assert_eq!(
-            hints,
-            vec![
-                "worktree_list: List git worktrees before create/bind/remove.",
-                "worktree_create: Create a linked worktree with a new branch for risky or parallel work.",
-                "worktree_bind: Bind this session to a worktree; file ops run there from the next turn.",
-                "worktree_unbind: Release this session's worktree binding.",
-                "worktree_remove: Delete a managed worktree.",
-            ]
         );
     }
 

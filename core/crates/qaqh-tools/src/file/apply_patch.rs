@@ -15,10 +15,10 @@ use crate::file::tool_api::{ToolCallContext, ToolExecutionError};
 #[serde(deny_unknown_fields)]
 pub struct ApplyPatchArgs {
 
-    /// Codex patch text. If a hunk's context is not unique in the file, extend it with surrounding lines or anchor the chunk with '@@ <context line>'; the engine edits the FIRST match.
+    /// Codex patch text.
     #[serde(alias = "patch")]
     pub input: String,
-    /// Preview only (also reports WOULD_OVERWRITE when '*** Add File:' targets an existing path)
+    /// Preview only.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -72,7 +72,7 @@ impl ApplyPatchTool {
                 "parse_error",
                 "apply_patch: missing 'patch'",
                 Some(
-                    "Provide a Codex-format patch: '*** Begin Patch' ... '*** End Patch' (see the tool description for the format).",
+                    "Provide a Codex-format patch: '*** Begin Patch' ... '*** End Patch' (call skill_list name='qaqh-apply-patch' for syntax).",
                 ),
                 json!({}),
             ));

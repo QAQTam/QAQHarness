@@ -68,13 +68,12 @@ pub(crate) fn system_prompt_message(
     spec: &ProviderRequestSpec,
     cwd: &std::path::Path,
     session_id: &str,
-    routing: &[(String, String)],
 ) -> Message {
     Message {
         msg_id: None,
         role: Role::System,
         name: None,
-        parts: vec![ContentPart::Text { text: crate::session_agent::prompt::system_prompt(spec, cwd, session_id, routing), provider_state: None }],
+        parts: vec![ContentPart::Text { text: crate::session_agent::prompt::system_prompt(spec, cwd, session_id), provider_state: None }],
     }
     }
 

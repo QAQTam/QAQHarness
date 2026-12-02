@@ -87,7 +87,7 @@ impl SessionLoop {
         let spec = self.current_spec();
         messages.insert(
             0,
-            system_prompt_message(&spec, &cwd, &self.session_id(), &self.port.prompt_routing_entries()),
+            system_prompt_message(&spec, &cwd, &self.session_id()),
         );
         messages.extend(hook_context_messages(&hook_context));
         {

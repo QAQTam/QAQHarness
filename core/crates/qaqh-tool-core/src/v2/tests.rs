@@ -135,8 +135,6 @@ fn frozen_surface_rejects_retired_tool_names_fail_closed() {
     assert!(!surface.is_allowed("journal"));
     assert_eq!(surface.diagnostics().len(), 1);
     assert_eq!(surface.diagnostics()[0].severity, DiagnosticSeverity::Error);
-
-    assert!(surface.prompt_routing_entries().is_empty());
 }
 
 #[test]
@@ -183,7 +181,6 @@ async fn erased_tool_runs_end_to_end_in_memory() {
                 name: ToolName::new("echo").expect("valid"),
                 domain: ToolDomain::ControlPlane,
                 description: "echo stub".to_string(),
-                routing_hint: Some("echo: repeat input".to_string()),
                 category: ToolCategory::Read,
                 risk: ToolRisk::ReadOnly,
                 capabilities: ToolCapabilities::default(),

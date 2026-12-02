@@ -906,6 +906,17 @@ fn stream_frames_and_events_round_trip() {
             terminal: TurnTerminal::Completed,
             usage: UsageInfo::default(),
         },
+        SessionEvent::ContextUsageObserved {
+            session_id: session_id(),
+            turn_id: TurnId::new("T1").expect("valid"),
+            model: "deepseek-chat".into(),
+            usage: UsageInfo {
+                input_tokens: 1200,
+                output_tokens: 80,
+                cached_input_tokens: Some(900),
+                reasoning_tokens: Some(40),
+            },
+        },
         SessionEvent::ProviderRetrying {
             session_id: session_id(),
             attempt: 2,

@@ -565,7 +565,18 @@ pub enum SessionEvent {
         turn_id: TurnId,
         /// 终态。
         terminal: TurnTerminal,
-        /// 用量。
+        /// 回合汇总用量（含多轮与失败重试累计）。
+        usage: UsageInfo,
+    },
+    /// 单次模型请求用量观测（每轮模型返回 `usage` 即推送，与是否产出文本/推理块无关）。
+    ContextUsageObserved {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 所属回合 id。
+        turn_id: TurnId,
+        /// 模型 id。
+        model: String,
+        /// 本次请求的权威单次用量（非回合累加）。
         usage: UsageInfo,
     },
     /// 上游 Provider 重试通知（不推进序列阻塞主状态，仅透传重试提示）。
@@ -792,6 +803,7 @@ impl SessionEvent {
             | Self::TurnStarted { session_id, .. }
             | Self::TurnPhaseChanged { session_id, .. }
             | Self::TurnFinished { session_id, .. }
+            | Self::ContextUsageObserved { session_id, .. }
             | Self::ProviderRetrying { session_id, .. }
             | Self::AnswerDelta { session_id, .. }
             | Self::ReasoningDelta { session_id, .. }

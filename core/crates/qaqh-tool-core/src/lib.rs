@@ -181,6 +181,7 @@ pub use execution_contract::{
 pub use tool_def::{ToolDef, ToolFunction};
 pub use tool_mode::{
     CUSTOM, KNOWN_MODES, MINIMAL, MINIMAL_B, MINIMAL_C, MINIMAL_PREFIX, MINIMAL_TOOLS,
-    MINIMAL_TOOLS_B, MINIMAL_TOOLS_C, STANDARD, is_known, is_minimal_family, preset_tools,
+    MINIMAL_TOOLS_B, MINIMAL_TOOLS_C, STANDARD, STANDARD_DIRECT_TOOLS, is_known, is_minimal_family,
+    preset_tools,
 };
 pub use tool_payload::{ToolImage, ToolOutputPayload, ToolPayloadError};

@@ -6,13 +6,15 @@ use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, Tool
 use qaqh_tool_core::tool_api::ToolErrorCode;
 use qaqh_tool_core::v2::artifact::{ContentRef2, TodoItemView, ToolArtifact};
 use qaqh_tool_core::v2::{
-    AsyncTool, BoxToolFuture, ErasedAsyncTool, ResourceAccess, ResourceScope, ToolDomain,
-    ToolSpec,
+    AsyncTool, BoxToolFuture, ErasedAsyncTool, OpaqueBoundary, ResourceAccess, ResourceScope,
+    ToolDomain, ToolSpec,
 };
 use qaqh_tool_core::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError, ToolRisk};
 
 use crate::workspace::ask_user::AskTool;
-use crate::workspace::manager::{ToolManager, ToolSearchArgs, TOOL_SEARCH_NAME};
+use crate::workspace::manager::{
+    TOOL_CALL_NAME, TOOL_SEARCH_NAME, ToolCallArgs, ToolManager, ToolSearchArgs,
+};
 use crate::workspace::skill::SkillListTool;
 use crate::workspace::todo::typed::{TodoUpdateTool, TodoWriteTool};
 use crate::workspace::visualize::VisualizeTool;
@@ -48,12 +50,10 @@ const INTERACTIVE: ToolCapabilities = ToolCapabilities {
     ..SESSION_MUTATING
 };
 
-#[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
     domain: ToolDomain,
     description: &'static str,
-    routing_hint: &'static str,
     category: ToolCategory,
     risk: ToolRisk,
     capabilities: ToolCapabilities,
@@ -63,7 +63,6 @@ fn spec_of(
         name: ToolName::new(name).expect("static tool name must be valid"),
         domain,
         description: description.to_owned(),
-        routing_hint: Some(routing_hint.to_owned()),
         category,
         risk,
         capabilities,
@@ -91,13 +90,16 @@ impl AsyncTool for WebFetchTool {
         spec_of(
             "web_fetch",
             ToolDomain::Web,
-            "Fetch URL (http). Plain HTTP; web_search is server-side built-in.",
-            "web_fetch: Fetch a URL over plain HTTP.",
+            "Fetch a URL over HTTP.",
             ToolCategory::Net,
             ToolRisk::ReadOnly,
             READ_ONLY_UNBOUND,
             std::time::Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["web", "http", "url", "fetch", "browser", "download", "page"]
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -198,13 +200,16 @@ impl AsyncTool for SearchTool {
         spec_of(
             "search",
             ToolDomain::Web,
-            "Web search (official Search API). Only exposed on profiles that declare official web tools.",
-            "search: Official web search.",
+            "Search the web via official Search API.",
             ToolCategory::Net,
             ToolRisk::ReadOnly,
             READ_ONLY_UNBOUND,
             std::time::Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["web", "internet", "online", "query", "lookup"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -235,13 +240,16 @@ impl AsyncTool for AskTool {
         spec_of(
             "ask",
             ToolDomain::Interaction,
-            "Ask the user using a complete `ASK v1` text document in `input`. Malformed documents are never shown to the user; the model receives a retryable format error. Load `qaqh-ask` for the grammar.",
-            "ask: Ask the user one blocking decision question set (ASK v1).",
+            "Ask the user clarification questions in ASK v1 format (see qaqh-ask skill).",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             INTERACTIVE,
             std::time::Duration::ZERO,
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["question", "clarify", "prompt", "user", "choice", "input"]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -272,8 +280,7 @@ impl AsyncTool for TodoWriteTool {
         spec_of(
             "todo_write",
             ToolDomain::Todo,
-            "Replace the whole todo list (full-replace) with one plain-text block — your per-session plan. One line per todo: `- [ ]|~|x|- title [| description [| evidence]]`; markers [ ] pending, [~] in_progress, [x] done, [-] cancelled. Titles are identities; empty list clears.",
-            "todo_write: Replace the whole todo plan in one plain-text block.",
+            "Replace full todo plan (full-replace): `- [ ]|~|x|- title`. Titles are identities.",
             ToolCategory::Write,
             ToolRisk::Write,
             SESSION_MUTATING,
@@ -306,8 +313,7 @@ impl AsyncTool for TodoUpdateTool {
         spec_of(
             "todo_update",
             ToolDomain::Todo,
-            "Set one todo item's status: {title, status, evidence?}. One item per call — loop for batches.",
-            "todo_update: Set one todo item's status by its exact title.",
+            "Update one todo item status by title.",
             ToolCategory::Write,
             ToolRisk::Write,
             SESSION_MUTATING,
@@ -340,8 +346,7 @@ impl AsyncTool for SkillListTool {
         spec_of(
             "skill_list",
             ToolDomain::Skill,
-            "List skills, or list one skill's internal files. Without `name`: the skill catalog (names + descriptions). With `name`: that skill's internal resources — disk skills return absolute paths to read with the read tool, bundled skills return content inline.",
-            "skill_list: List skills, or one skill's internal files.",
+            "List skills or load one skill's instructions/files by `name`.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -433,13 +438,16 @@ impl AsyncTool for VisualizeTool {
         spec_of(
             "visualize",
             ToolDomain::Visualization,
-            "Render an interactive in-chat widget from an HTML fragment written into widgets_dir. Write the fragment first, then call with path/title/mode. Load qaqh-visualize for the fragment contract.",
-            "visualize: Render an interactive in-chat widget from an HTML fragment.",
+            "Render an interactive HTML widget written in widgets_dir (see qaqh-visualize skill).",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             SESSION_MUTATING,
             std::time::Duration::from_secs(30),
         )
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["widget", "chart", "ui", "html", "diagram", "dashboard", "graph"]
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -472,8 +480,7 @@ impl AsyncTool for ToolSearchToolV2 {
         spec_of(
             TOOL_SEARCH_NAME,
             ToolDomain::ControlPlane,
-            "Search the tool registry by keyword when you need a capability not in your current tool list. Returns matching tool names and descriptions; matching deferred tools become available in the next turn.",
-            "tool_search: Find a capability in the tool registry when a tool is missing.",
+            "Search deferred tools and parameter schemas by keyword or `*`; run hits via `tool_call`.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -500,21 +507,15 @@ impl AsyncTool for ToolSearchToolV2 {
                     },
                 )),
                 Some(manager_arc) => {
-                    let mut manager = manager_arc
+                    let manager = manager_arc
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let hits = manager.search_tools(&query, max_results);
-                    let deferred: Vec<String> = hits
-                        .iter()
-                        .filter(|hit| hit.exposure == "deferred")
-                        .map(|hit| hit.name.clone())
-                        .collect();
-                    let promoted = manager.promote_tools(deferred.iter().map(String::as_str));
                     let response = serde_json::json!({
                         "status": "ok",
                         "query": query,
                         "hits": hits,
-                        "promoted_next_round": promoted,
+                        "usage": "Invoke any listed tool via tool_call(name, arguments).",
                     });
                     Ok(ToolArtifact::ControlAck {
                         tool: TOOL_SEARCH_NAME.to_string(),
@@ -523,6 +524,40 @@ impl AsyncTool for ToolSearchToolV2 {
                 }
             }
         })
+    }
+}
+
+pub struct ToolCallToolV2;
+
+impl AsyncTool for ToolCallToolV2 {
+    type Args = ToolCallArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            TOOL_CALL_NAME,
+            ToolDomain::ControlPlane,
+            "Invoke a deferred tool discovered via `tool_search`.",
+            ToolCategory::Exec,
+            ToolRisk::Write,
+            SESSION_MUTATING,
+            std::time::Duration::from_secs(120),
+        )
+    }
+
+    fn resources(&self, _args: &Self::Args) -> ResourceScope {
+        ResourceScope::Opaque(OpaqueBoundary::ProgrammaticSubcalls)
+    }
+
+    fn run(&self, _ctx: Arc<ToolCallContext>, _args: Self::Args) -> BoxToolFuture {
+        Box::pin(std::future::ready(Err(
+            qaqh_tool_core::v2::ToolFailure::new(
+                qaqh_tool_core::v2::ErrorStage::Execution,
+                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
+                    reason: "tool_call must be dispatched via session runtime".to_string(),
+                },
+            ),
+        )))
     }
 }
 
@@ -541,6 +576,7 @@ pub fn v2_tools(
         ErasedAsyncTool::erase(SkillListTool),
         ErasedAsyncTool::erase(VisualizeTool),
         ErasedAsyncTool::erase(ToolSearchToolV2 { manager }),
+        ErasedAsyncTool::erase(ToolCallToolV2),
     ]
 }
 
@@ -580,14 +616,13 @@ mod tests {
             Arc::new(crate::workspace::todo::MemoryTodoHost::default()),
             Arc::downgrade(&manager),
         );
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
             assert!(
                 tool.spec().description.chars().count() <= 280,
                 "{name} description over 280-char guard"
             );
-            assert!(tool.spec().routing_hint.is_some(), "{name} needs hint");
         }
         let names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
         assert_eq!(
@@ -601,6 +636,7 @@ mod tests {
                 "skill_list",
                 "visualize",
                 "tool_search",
+                "tool_call",
             ]
         );
     }
@@ -657,15 +693,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_search_promotes_deferred_hits() {
+    async fn tool_search_returns_schema_without_promoting_surface() {
         let manager = crate::workspace::registration::build_tool_manager(Arc::new(
             crate::workspace::todo::MemoryTodoHost::default(),
         ));
+        manager
+            .lock()
+            .unwrap()
+            .defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
         let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
             manager: Arc::downgrade(&manager),
         });
         let artifact = tool
-            .run(ctx(), &serde_json::json!({ "query": "nonexistent_capability" }))
+            .run(ctx(), &serde_json::json!({ "query": "image" }))
             .expect("decode ok")
             .await
             .expect("run ok");
@@ -673,7 +713,18 @@ mod tests {
             panic!("tool_search must produce ControlAck");
         };
         assert_eq!(name, "tool_search");
-        assert!(message.contains("hits"));
+        assert!(message.contains("read_image"));
+        assert!(message.contains("parameters"));
+        assert!(message.contains("tool_call"));
+        assert!(
+            !manager
+                .lock()
+                .unwrap()
+                .filtered_defs()
+                .iter()
+                .any(|d| d.function.name == "read_image"),
+            "Route B keeps deferred tools out of direct defs"
+        );
     }
 
     #[test]

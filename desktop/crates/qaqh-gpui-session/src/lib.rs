@@ -23,6 +23,7 @@ pub mod persist;
 pub mod reducer;
 pub(crate) mod sealed_row;
 pub mod store;
+pub mod telemetry;
 pub mod terminal;
 pub mod terminal_panel;
 pub(crate) mod terminal_panel_state;

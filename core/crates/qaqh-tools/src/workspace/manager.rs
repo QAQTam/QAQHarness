@@ -12,6 +12,8 @@ pub mod catalog;
 pub struct RegisteredTool {
 
     pub descriptor: ToolDescriptor,
+
+    pub search_tags: &'static [&'static str],
 }
 
 impl RegisteredTool {
@@ -140,7 +142,13 @@ impl ToolManager {
             descriptor
                 .validate()
                 .unwrap_or_else(|error| panic!("invalid projected descriptor for {name}: {error}"));
-            builtins.insert(name.to_owned(), RegisteredTool { descriptor });
+            builtins.insert(
+                name.to_owned(),
+                RegisteredTool {
+                    descriptor,
+                    search_tags: tool.search_tags(),
+                },
+            );
         }
         self.builtins = builtins;
         self.native_registry = Some(registry);
@@ -187,29 +195,63 @@ impl ToolManager {
 
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
+pub const TOOL_CALL_NAME: &str = "tool_call";
+
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSearchArgs {
-    /// keyword(s) for the capability you need.
+    /// Capability keyword(s), or "*" for all deferred tools
     pub query: String,
-    /// maximum hits to return (default 8).
+    /// Max results (default 12)
     #[serde(default = "default_tool_search_max_results")]
     pub max_results: u32,
 }
 
 fn default_tool_search_max_results() -> u32 {
-    8
+    12
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCallArgs {
+    /// Target tool name from tool_search
+    pub name: String,
+    /// JSON arguments object
+    #[serde(default)]
+    pub arguments: serde_json::Value,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchHit {
     pub name: String,
     pub description: String,
-
     pub exposure: &'static str,
+    pub parameters: serde_json::Value,
 }
 
 impl ToolManager {
+    pub fn defer_non_direct(&mut self, direct: &[&str]) -> usize {
+        let mut deferred = 0;
+        for (name, tool) in &mut self.builtins {
+            if !direct.iter().any(|candidate| candidate == name)
+                && tool.descriptor.exposure == ToolExposure::Direct
+            {
+                tool.descriptor.exposure = ToolExposure::Deferred;
+                deferred += 1;
+            }
+        }
+        deferred
+    }
+
+    pub fn is_callable(&self, name: &str) -> bool {
+        self.builtins.get(name).is_some_and(|tool| {
+            self.is_allowed(name)
+                && !matches!(
+                    tool.descriptor.exposure,
+                    ToolExposure::Hidden | ToolExposure::Internal
+                )
+        })
+    }
 
     pub fn defer_tools<I, S>(&mut self, names: I) -> usize
     where
@@ -251,53 +293,74 @@ impl ToolManager {
             return Vec::new();
         }
         let max_results = max_results.max(1);
+        let list_all = matches!(query.as_str(), "*" | "all");
+        let tokens: Vec<&str> = query
+            .split(['-', '_', ' ', '.', ','])
+            .filter(|token| !token.is_empty())
+            .collect();
         let mut scored: Vec<(i64, SearchHit)> = Vec::new();
-        let push = |scored: &mut Vec<(i64, SearchHit)>,
-                    name: &str,
-                    description: &str,
-                    exposure: ToolExposure| {
+        for (name, tool) in &self.builtins {
+            let exposure = tool.descriptor.exposure;
             if !self.is_allowed(name)
                 || matches!(exposure, ToolExposure::Hidden | ToolExposure::Internal)
                 || name == TOOL_SEARCH_NAME
+                || name == TOOL_CALL_NAME
             {
-                return;
+                continue;
             }
-            let lower_name = name.to_ascii_lowercase();
-            let lower_desc = description.to_ascii_lowercase();
-            let mut score = 0;
-            if lower_name == query {
-                score += 100;
-            } else if lower_name.starts_with(&query) {
-                score += 60;
-            } else if lower_name.contains(&query) {
-                score += 40;
-            } else if query
-                .split(['-', '_', ' ', '.'])
-                .filter(|token| !token.is_empty())
-                .any(|token| lower_name.contains(token))
-            {
-                score += 20;
-            }
-            if lower_desc.contains(&query) {
-                score += 10;
-            }
+            let score = if list_all {
+                if exposure == ToolExposure::Deferred {
+                    10
+                } else {
+                    0
+                }
+            } else {
+                let lower_name = name.to_ascii_lowercase();
+                let lower_desc = tool.descriptor.description.to_ascii_lowercase();
+                let mut score = 0i64;
+                if lower_name == query {
+                    score += 100;
+                } else if lower_name.starts_with(&query) {
+                    score += 60;
+                } else if lower_name.contains(&query) {
+                    score += 40;
+                } else if tokens.iter().any(|token| lower_name.contains(token)) {
+                    score += 20;
+                }
+                for tag in tool.search_tags {
+                    let lower_tag = tag.to_ascii_lowercase();
+                    if lower_tag == query || tokens.iter().any(|token| lower_tag == *token) {
+                        score += 35;
+                    } else if lower_tag.contains(&query)
+                        || tokens.iter().any(|token| lower_tag.contains(token))
+                    {
+                        score += 15;
+                    }
+                }
+                if lower_desc.contains(&query) {
+                    score += 10;
+                } else if tokens.iter().any(|token| lower_desc.contains(token)) {
+                    score += 5;
+                }
+                if score > 0 && exposure == ToolExposure::Deferred {
+                    score += 1;
+                }
+                score
+            };
             if score > 0 {
                 scored.push((
                     score,
                     SearchHit {
                         name: name.to_owned(),
-                        description: description.to_owned(),
+                        description: tool.descriptor.description.clone(),
                         exposure: match exposure {
                             ToolExposure::Direct => "direct",
                             _ => "deferred",
                         },
+                        parameters: tool.descriptor.input_schema.clone(),
                     },
                 ));
             }
-        };
-        for (name, tool) in &self.builtins {
-            let exposure = tool.descriptor.exposure;
-            push(&mut scored, name, &tool.descriptor.description, exposure);
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
         scored.truncate(max_results);
@@ -332,7 +395,6 @@ mod tests {
                     name: ToolName::new(self.name).expect("static tool name"),
                     domain: ToolDomain::ControlPlane,
                     description: format!("fake tool {}", self.name),
-                    routing_hint: None,
                     category: crate::workspace::permission::ToolCategory::Read,
                     risk: ToolRisk::ReadOnly,
                     capabilities: ToolCapabilities {
@@ -478,6 +540,9 @@ mod tests {
         let hits = mgr.search_tools("glob", 8);
         assert_eq!(hits.first().expect("hit").name, "glob");
         assert_eq!(hits.first().expect("hit").exposure, "deferred");
+        assert!(hits.first().expect("hit").parameters.is_object());
+        assert_eq!(mgr.search_tools("*", 8).len(), 1);
+        assert!(mgr.is_callable("glob"));
         mgr.promote_tools(["glob"]);
         assert!(
             mgr.all_defs().iter().any(|d| d.function.name == "glob"),
@@ -486,11 +551,22 @@ mod tests {
     }
 
     #[test]
+    fn defer_non_direct_keeps_standard_surface_and_tags_find_deferred() {
+        let mut mgr = mgr_with(&["read", "worktree_list", TOOL_SEARCH_NAME, TOOL_CALL_NAME]);
+        mgr.defer_non_direct(&["read", TOOL_SEARCH_NAME, TOOL_CALL_NAME]);
+        assert_eq!(names(&mgr), vec!["read", TOOL_CALL_NAME, TOOL_SEARCH_NAME]);
+        assert!(mgr.is_callable("worktree_list"));
+        let hits = mgr.search_tools("*", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "worktree_list");
+    }
+
+    #[test]
     fn tool_search_hides_internal_and_skips_itself() {
-        let mgr = mgr_with(&[TOOL_SEARCH_NAME]);
+        let mgr = mgr_with(&[TOOL_SEARCH_NAME, TOOL_CALL_NAME]);
         let hits = mgr.search_tools("search", 8);
         assert!(
-            !hits.iter().any(|hit| hit.name == TOOL_SEARCH_NAME),
+            !hits.iter().any(|hit| hit.name == TOOL_SEARCH_NAME || hit.name == TOOL_CALL_NAME),
             "元工具自身不出现在命中里"
         );
         assert!(mgr.search_tools("", 8).is_empty(), "空查询不命中");

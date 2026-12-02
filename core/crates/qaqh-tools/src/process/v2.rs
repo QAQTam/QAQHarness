@@ -29,12 +29,10 @@ const EXEC_MODEL_BUDGET: OutputBudget = OutputBudget {
     exec_max_output_chars: None,
 };
 
-#[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: &'static str,
     domain: ToolDomain,
     description: &'static str,
-    routing_hint: &'static str,
     category: ToolCategory,
     risk: ToolRisk,
     capabilities: ToolCapabilities,
@@ -44,7 +42,6 @@ fn spec_of(
         name: ToolName::new(name).expect("static tool name must be valid"),
         domain,
         description: description.to_owned(),
-        routing_hint: Some(routing_hint.to_owned()),
         category,
         risk,
         capabilities,
@@ -88,8 +85,7 @@ impl AsyncTool for ExecCommandTool {
         spec_of(
             "exec_command",
             ToolDomain::Process,
-            "Run a shell command (sandboxed by default); `cmd` is wrapped by the selected shell dialect (`shell`). Long-running commands return an exec session id — read output or send input via `write_stdin`. Payload interpreters (node/bun/python/deno) run inside `cmd`, never as `shell`.",
-            "exec_command: Run a shell command; long-running ones return an exec session id.",
+            "Run a shell command; returns exec_session_id if still running (see qaqh-exec skill).",
             ToolCategory::Exec,
             ToolRisk::Destructive,
             EXEC,
@@ -128,8 +124,7 @@ impl AsyncTool for WriteStdinTool {
         spec_of(
             "write_stdin",
             ToolDomain::Process,
-            "Read new output from an execution session, send terminal input, or interrupt with exactly Ctrl-C. Empty `chars` polls (yield_time_ms 5000..=300000 — one large poll waits for exit); non-empty `chars` sends keystrokes (yield_time_ms 250..=30000).",
-            "write_stdin: Read new output from or send input to an execution session.",
+            "Send input to or poll output from a running exec_session_id.",
             ToolCategory::Exec,
             ToolRisk::Destructive,
             EXEC,
@@ -212,21 +207,11 @@ mod tests {
             assert_eq!(tool.spec().category, ToolCategory::Exec);
             assert_eq!(tool.spec().risk, ToolRisk::Destructive);
             assert_eq!(tool.spec().default_timeout, timeout);
-            assert!(tool.spec().routing_hint.is_some(), "{name} needs a hint");
             assert_eq!(tool.spec().domain, ToolDomain::Process);
 
             assert_eq!(tool.spec().capabilities, EXEC, "{name} capability drift");
             assert_eq!(tool.spec().output_budget, EXEC_MODEL_BUDGET, "{name} output budget drift");
         }
-
-        assert_eq!(
-            tools[0].spec().routing_hint.as_deref(),
-            Some("exec_command: Run a shell command; long-running ones return an exec session id.")
-        );
-        assert_eq!(
-            tools[1].spec().routing_hint.as_deref(),
-            Some("write_stdin: Read new output from or send input to an execution session.")
-        );
 
         for tool in &tools {
             let name = tool.spec().name.as_str();

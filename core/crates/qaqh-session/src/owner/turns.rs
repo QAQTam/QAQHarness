@@ -69,6 +69,28 @@ impl SessionOwner {
         });
     }
 
+    pub fn emit_context_usage(&self, turn_id: &str, model: &str, usage: UsageInfo) {
+        let turn_id = match TurnId::new(turn_id.to_string()) {
+            Ok(id) => id,
+            Err(error) => {
+                log::error!("[owner] context usage turn id: {error}");
+                return;
+            }
+        };
+        let model = model.to_string();
+        self.send_request(move |pump| {
+            Box::pin(async move {
+                pump.emit(SessionEvent::ContextUsageObserved {
+                    session_id: pump_session_id(&pump)?,
+                    turn_id,
+                    model,
+                    usage,
+                });
+                Ok(())
+            })
+        });
+    }
+
     pub async fn finish_turn(
         &self,
         turn_id: &str,
