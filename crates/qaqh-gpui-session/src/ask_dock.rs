@@ -466,6 +466,7 @@ fn render_structured(
                 .id(SharedString::from(format!(
                     "ask-opt-{iid}-{active_index}-{opt_idx}"
                 )))
+                .flex_shrink_0()
                 .px_2()
                 .py_1p5()
                 .rounded(px(RADIUS_CONTROL))

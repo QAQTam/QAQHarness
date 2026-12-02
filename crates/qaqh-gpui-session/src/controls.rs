@@ -112,6 +112,7 @@ pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gp
                     crate::timeline::display_index_for_entry(store, collapse_work_trace, entry_index);
                 div()
                     .id(("search-hit", entry_index))
+                    .flex_shrink_0()
                     .px_2()
                     .py_1()
                     .rounded(px(RADIUS_CHIP))

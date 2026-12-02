@@ -321,6 +321,27 @@ async fn establish(
     Ok((generation, client))
 }
 
+/// 先拉权威快照取得 `snapshot.seq`，再以此水位附着事件流，避免用过期 `since_seq` / `0` 撞出 `CursorGap`。
+async fn sync_and_attach_events(
+    active: &V3Client<YamuxTransport>,
+    to_ui: &UnboundedSender<BridgeMsg>,
+    conn_gen: u64,
+    event_task: &mut Option<tokio::task::JoinHandle<()>>,
+    session_id: &SessionId,
+    fallback_since: u64,
+    attach_err_label: &str,
+) -> u64 {
+    abort_task(event_task);
+    let attach_since = requests::refill(active, to_ui, session_id)
+        .await
+        .unwrap_or(fallback_since);
+    match attach_events(active, to_ui, conn_gen, session_id, attach_since).await {
+        Ok(task) => *event_task = Some(task),
+        Err(error) => send_line(to_ui, format!("{attach_err_label}：{error}")),
+    }
+    attach_since
+}
+
 /// 桥主循环：连接 → 名册 → 请求/事件流。
 async fn serve(
     to_ui: UnboundedSender<BridgeMsg>,
@@ -352,13 +373,44 @@ async fn serve(
                     }
                     BridgeRequest::Select { session_id, since_seq } => {
                         selected = Some((session_id.clone(), since_seq));
-                        abort_task(&mut event_task);
-                        let Some(active) = &client else { continue };
-                        match attach_events(active, &to_ui, conn_gen, &session_id, since_seq).await {
-                            Ok(task) => event_task = Some(task),
-                            Err(error) => send_line(&to_ui, format!("附着会话事件流失败：{error}")),
+                        let Some(active) = &client else {
+                            abort_task(&mut event_task);
+                            continue;
+                        };
+                        let synced_seq = sync_and_attach_events(
+                            active,
+                            &to_ui,
+                            conn_gen,
+                            &mut event_task,
+                            &session_id,
+                            since_seq,
+                            "附着会话事件流失败",
+                        )
+                        .await;
+                        selected = Some((session_id, synced_seq));
+                    }
+                    BridgeRequest::Refill(session_id) => {
+                        let Some(active) = &client else {
+                            send_line(&to_ui, "连接尚未恢复，请稍后重试");
+                            continue;
+                        };
+                        if let Some((current, fallback_since)) = selected.as_ref()
+                            && current == &session_id
+                        {
+                            let synced_seq = sync_and_attach_events(
+                                active,
+                                &to_ui,
+                                conn_gen,
+                                &mut event_task,
+                                &session_id,
+                                *fallback_since,
+                                "重新附着会话事件流失败",
+                            )
+                            .await;
+                            selected = Some((session_id, synced_seq));
+                        } else {
+                            let _ = requests::refill(active, &to_ui, &session_id).await;
                         }
-                        requests::refill(active, &to_ui, &session_id).await;
                     }
                     other => {
                         let Some(active) = client.as_mut() else {
@@ -392,11 +444,17 @@ async fn serve(
                                 failures = 0;
                                 requests::poll_roster(&active, &to_ui).await;
                                 if let Some((seed, since_seq)) = selected.clone() {
-                                    match attach_events(&active, &to_ui, conn_gen, &seed, since_seq).await {
-                                        Ok(task) => event_task = Some(task),
-                                        Err(error) => send_line(&to_ui, format!("重新附着失败：{error}")),
-                                    }
-                                    requests::refill(&active, &to_ui, &seed).await;
+                                    let synced_seq = sync_and_attach_events(
+                                        &active,
+                                        &to_ui,
+                                        conn_gen,
+                                        &mut event_task,
+                                        &seed,
+                                        since_seq,
+                                        "重新附着失败",
+                                    )
+                                    .await;
+                                    selected = Some((seed, synced_seq));
                                 }
                                 client = Some(active);
                             }
