@@ -2039,6 +2039,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.11.0"
+source = "git+https://github.com/QAQTam/gpui-kit.git?rev=e907b897cf41380650202d576cc2287863434bff#e907b897cf41380650202d576cc2287863434bff"
 dependencies = [
  "aho-corasick",
  "anyhow",

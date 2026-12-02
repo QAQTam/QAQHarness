@@ -26,7 +26,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-cd "$(git rev-parse --show-toplevel)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT/core"
 
 FAILURES=0
 pass() { printf '[ HS-01 ok   ] %s\n' "$1"; }
@@ -67,7 +68,7 @@ else
     fail "gate-1 活跃 crate 数 = $CRATE_COUNT > 18"
 fi
 
-GHOST=$(rg -n --no-heading -w $(echo "$RETIRED_CRATES" | sed 's/\([^ ]*\)/qaqh_\1/g') crates Cargo.toml .github/workflows 2>/dev/null | rg -v 'Cargo.lock')
+GHOST=$(rg -n --no-heading -w $(echo "$RETIRED_CRATES" | sed 's/\([^ ]*\)/qaqh_\1/g') crates Cargo.toml ../.github/workflows 2>/dev/null | rg -v 'Cargo.lock')
 check_zero "gate-1 幽灵 crate 引用 0 命中" bash -c "printf '%s' \"\$1\"" _ "$GHOST"
 check_zero "gate-1 ts-rs 化石 0 命中" rg -n --no-heading 'ts-rs|ts_rs' crates Cargo.toml
 
@@ -567,12 +568,13 @@ def production_lines(text):
 
 
 def git_show(ref, path):
-    result = subprocess.run(
-        ["git", "show", f"{ref}:{path}"], capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        return None
-    return result.stdout
+    for candidate in (path, path[len("core/"):] if path.startswith("core/") else path):
+        result = subprocess.run(
+            ["git", "show", f"{ref}:{candidate}"], capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            return result.stdout
+    return None
 
 
 changed = subprocess.run(
@@ -582,24 +584,25 @@ changed = subprocess.run(
 ).stdout.split()
 
 problems = []
-for path in changed:
-    if not path.endswith(".rs") or "/tests/" in path:
+for repo_path in changed:
+    if not repo_path.endswith(".rs") or "/tests/" in repo_path:
         continue
-    if path.rsplit("/", 1)[-1].endswith(("tests.rs", "_tests.rs")):
+    if repo_path.rsplit("/", 1)[-1].endswith(("tests.rs", "_tests.rs")):
         continue
+    local_path = repo_path[len("core/"):] if repo_path.startswith("core/") else repo_path
     try:
-        current = open(path, encoding="utf-8", errors="replace").read()
+        current = open(local_path, encoding="utf-8", errors="replace").read()
     except OSError:
         continue
     now = production_lines(current)
-    previous_text = git_show(base, path)
+    previous_text = git_show(base, repo_path)
     if previous_text is None:
         if now >= 600:
-            problems.append(f"{path}: 新增生产文件 {now} 行 (>= 600)")
+            problems.append(f"{repo_path}: 新增生产文件 {now} 行 (>= 600)")
         continue
     previous = production_lines(previous_text)
     if previous > 1000 and now > previous:
-        problems.append(f"{path}: 上帝文件净增 {previous} -> {now}")
+        problems.append(f"{repo_path}: 上帝文件净增 {previous} -> {now}")
 
 for marker in ("#[ignore]", "#[allow(dead_code)]"):
     current = subprocess.run(
@@ -607,11 +610,18 @@ for marker in ("#[ignore]", "#[allow(dead_code)]"):
         capture_output=True,
         text=True,
     ).stdout.count("\n")
-    previous = subprocess.run(
-        ["git", "grep", "-c", "-F", marker, base, "--", "crates"],
+    prev_out = subprocess.run(
+        ["git", "grep", "-c", "-F", marker, base, "--", ":(top)core/crates"],
         capture_output=True,
         text=True,
-    ).stdout.count("\n")
+    ).stdout
+    if not prev_out:
+        prev_out = subprocess.run(
+            ["git", "grep", "-c", "-F", marker, base, "--", ":(top)crates"],
+            capture_output=True,
+            text=True,
+        ).stdout
+    previous = prev_out.count("\n")
     if current > previous:
         problems.append(f"{marker}: {previous} -> {current} 只减不增")
 

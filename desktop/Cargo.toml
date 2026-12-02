@@ -37,17 +37,15 @@ qaqh-gpui-shell = { path = "crates/qaqh-gpui-shell" }
 # 默认挂上游 gpui-pre 后端;不启用 tree-sitter-languages/decimal/inspector/syntect/speech。
 gpui-kit = "=0.11.0"
 
-# ---- 后端 path 依赖(相对 workspace 根,与 qaqh-tui 同路;后端仓必须与该相对路径共存) ----
+# ---- 核心 path 依赖(同仓双 Workspace:指向 ../core/crates/...) ----
 # 传输实现(本地发现 + V3 客户端 + 全局 tokio 运行时)。协议类型一律来自
 # `qaqh-protocol`;前端零自建、零转换层。
-# v4.14 P8-3/P8-1 后端收口:线缆契约与传输各剩一个 crate,profile 归口 qaqh-config。
-# 路径固定指向后端正式仓 `../qaqh-backend/crates/...`(P8-5 已回指,后端 `v4.14` 合入 main 后同目录生效)。
-qaqh-client = { path = "../qaqh-backend/crates/qaqh-client" }
+qaqh-client = { path = "../core/crates/qaqh-client" }
 # 协议契约域(线缆 DTO + 域词汇):前端直接持有其强类型,零前端 DTO、零转换层。
-qaqh-protocol = { path = "../qaqh-backend/crates/qaqh-protocol" }
-qaqh-transport = { path = "../qaqh-backend/crates/qaqh-transport" }
+qaqh-protocol = { path = "../core/crates/qaqh-protocol" }
+qaqh-transport = { path = "../core/crates/qaqh-transport" }
 # 配置文档(providers.toml / config.toml 的落地模型);前端只要模型层,关掉 runtime 重依赖。
-qaqh-config = { path = "../qaqh-backend/crates/qaqh-config", default-features = false }
+qaqh-config = { path = "../core/crates/qaqh-config", default-features = false }
 
 # ---- 第三方 ----
 futures = "0.3"
@@ -89,7 +87,7 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
-# 临时本地补丁（修复上游 gpui-base 0.11.0 inline_flow::hanging_len CJK 折行 Panic，见 longbridge/gpui-kit#4306 / PR #4309）。
-# 上游合入并发布新版后删除此段与平级目录 ../gpui-base-0.11.0-patch。
+# 临时上游补丁（修复 gpui-base 0.11.0 inline_flow::hanging_len CJK 折行 Panic，见 longbridge/gpui-kit#4306 / PR #4309）。
+# 锚定 QAQTam/gpui-kit patch/gpui-base-0.11.0 精确 rev，上游合入发版后删除此段即可。
 [patch.crates-io]
-gpui-base = { path = "../gpui-base-0.11.0-patch" }
+gpui-base = { git = "https://github.com/QAQTam/gpui-kit.git", rev = "e907b897cf41380650202d576cc2287863434bff" }

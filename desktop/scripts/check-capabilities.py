@@ -5,9 +5,8 @@ import pathlib
 import re
 
 root = pathlib.Path(__file__).resolve().parents[1]
-# 后端契约源码位置:默认 `../qaqh-backend`(正式路径);联调 worktree 可用
-# QAQH_BACKEND_DIR 覆盖(如 `QAQH_BACKEND_DIR=../qaqh-wt-v4.14`)。
-backend_dir = pathlib.Path(os.environ.get("QAQH_BACKEND_DIR", root.parent / "qaqh-backend")).resolve()
+# 后端契约源码位置:默认同仓 `../core`;联调外部 worktree 可用 QAQH_BACKEND_DIR 覆盖。
+backend_dir = pathlib.Path(os.environ.get("QAQH_BACKEND_DIR", root.parent / "core")).resolve()
 protocol_dir = backend_dir / "crates/qaqh-protocol"
 
 rev = int((protocol_dir / "protocol_rev.txt").read_text(encoding="utf-8").strip())
