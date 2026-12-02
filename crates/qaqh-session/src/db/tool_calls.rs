@@ -247,7 +247,43 @@ pub fn unfinished_tool_calls(
     conn: &Connection,
     session_id: &str,
 ) -> rusqlite::Result<Vec<ToolCallRow>> {
-    read_tool_calls_where(conn, session_id, "AND status NOT IN ('succeeded', 'failed', 'cancelled', 'indeterminate')")
+    read_tool_calls_where(
+        conn,
+        session_id,
+        "AND status NOT IN ('succeeded', 'failed', 'cancelled', 'indeterminate') ORDER BY started_at_ms ASC, rowid ASC",
+    )
+}
+
+pub fn tool_calls_by_ids(
+    conn: &Connection,
+    session_id: &str,
+    call_ids: &[String],
+) -> rusqlite::Result<Vec<ToolCallRow>> {
+    if call_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = Vec::with_capacity(call_ids.len());
+    for chunk in call_ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT {TOOL_CALL_COLUMNS}
+             FROM tool_calls
+             WHERE session_id = ?1 AND call_id IN ({marks})
+             ORDER BY started_at_ms ASC, rowid ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut binds: Vec<&dyn rusqlite::types::ToSql> = Vec::with_capacity(chunk.len() + 1);
+        binds.push(&session_id);
+        for id in chunk {
+            binds.push(id);
+        }
+        let chunk_rows = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), map_tool_call_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.extend(chunk_rows);
+    }
+    rows.sort_by_key(|row| row.started_at_ms);
+    Ok(rows)
 }
 
 pub fn recent_tool_calls(
