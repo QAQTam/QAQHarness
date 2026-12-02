@@ -99,6 +99,39 @@ fn seed_tool_call(
         },
     )
     .expect("finish tool call");
+    let block = qaqh_protocol::BlockView {
+        block_id: qaqh_protocol::BlockId::new(format!("blk-{call_id}")).expect("block id"),
+        turn_id: Some(qaqh_protocol::TurnId::new(turn_id).expect("turn id")),
+        ord: 0,
+        kind: qaqh_protocol::BlockKind::ToolCall,
+        content: qaqh_protocol::ContentRef::Inline {
+            text: String::new(),
+        },
+        tool_call_id: Some(qaqh_protocol::ToolCallId::new(call_id).expect("call id")),
+        created_at_ms: 0,
+        actor: None,
+        purpose: None,
+        model: None,
+        usage: None,
+        generated_ms: None,
+        images: Vec::new(),
+        attachments: Vec::new(),
+        inter_agent: None,
+        subagent_terminal: None,
+    };
+    db_store::timeline::append_block(
+        conn,
+        &db_store::timeline::NewBlock {
+            block_id: block.block_id.as_str().to_string(),
+            session_id: session_id.to_string(),
+            turn_id: Some(turn_id.to_string()),
+            kind: "tool_call".to_string(),
+            text: None,
+            call_id: Some(call_id.to_string()),
+            payload_json: serde_json::to_string(&block).expect("serialize block"),
+        },
+    )
+    .expect("append tool call block");
 }
 
 #[test]
