@@ -7,3 +7,20 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # 强制单线程，一次性消除该类竞态。代价仅是总时长（全套 ~2min）。
 [env]
 RUST_TEST_THREADS = "1"
+
+[unstable]
+codegen-backend = true
+
+# 仅在 dev/test 对高频修改的核心业务 crate 启用 Cranelift（见 ADR-0061）；
+# 底层重型依赖与全部 release 构建继续走 LLVM。
+[profile.dev.package.qaqh-engine]
+codegen-backend = "cranelift"
+
+[profile.dev.package.qaqh-session]
+codegen-backend = "cranelift"
+
+[profile.dev.package.qaqh-daemon]
+codegen-backend = "cranelift"
+
+[profile.dev.package.qaqh-tools]
+codegen-backend = "cranelift"

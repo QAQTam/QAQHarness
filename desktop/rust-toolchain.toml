@@ -1,5 +1,0 @@
-[toolchain]
-# 不 pin 具体版本,跟随 rustup stable 通道的最新稳定版。
-channel = "stable"
-profile = "minimal"
-components = ["rustfmt", "clippy"]

@@ -79,7 +79,18 @@ mimalloc = { version = "0.1.52", default-features = false }
 incremental = true
 codegen-units = 16
 split-debuginfo = "unpacked"
-debug = "limited"
+# 仅保留文件与行号：panic/backtrace 完整可用，显著降低 DWARF 磁盘占用与链接期内存峰值。
+debug = "line-tables-only"
+
+# 第三方依赖日常不进源码级单步调试，关闭其 DWARF；热点纯计算依赖开 opt-level=1 提升 debug 运行帧率。
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.package.tree-sitter]
+opt-level = 1
+
+[profile.dev.package.taffy]
+opt-level = 1
 
 [profile.release]
 opt-level = 2

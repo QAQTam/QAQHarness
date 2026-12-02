@@ -1,2 +1,16 @@
 [net]
 git-fetch-with-cli = true
+
+[unstable]
+codegen-backend = true
+
+# 仅在 dev/test 对高频修改的前端业务层启用 Cranelift（跳过 LLVM，实测增量提速 1.56×，见 ADR-0061）；
+# 300+ 底层依赖（wgpu / gpui / aws-lc-rs / tree-sitter 等）与全部 release 构建继续走 LLVM。
+[profile.dev.package.qaqh-gpui-session]
+codegen-backend = "cranelift"
+
+[profile.dev.package.qaqh-gpui-shell]
+codegen-backend = "cranelift"
+
+[profile.dev.package.qaqh-gpui]
+codegen-backend = "cranelift"
