@@ -1,8 +1,4 @@
-use qaqh_llm::{
-    AuthStyle, EndpointSpec, MaxTokensSemantics, ModelMatcher, ModelProfile, ProfileId,
-    ProfileRegistry, ProfileSelector, ProtocolSurface, ProviderProfile, ReasoningReplayPolicy,
-    ThinkingRequestProfile,
-};
+use qaqh_llm::{AuthStyle, EndpointSpec, MaxTokensSemantics, ModelMatcher, ModelProfile, ProfileId, ProfileRegistry, ProfileSelector, ProtocolSurface, ProviderProfile, ReasoningReplayPolicy, ThinkingRequestProfile};
 
 #[test]
 fn endpoint_requires_explicit_protocol_and_substitutes_model() {

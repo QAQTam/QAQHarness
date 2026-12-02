@@ -85,6 +85,20 @@ pub async fn run() -> Result<(), String> {
                         }
 
                         {
+                            let db = service.owners().db().clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if let Err(error) =
+                                    db.write_blocking(|conn| {
+                                        qaqh_session::db::maintenance::shrink_memory(conn)
+                                    })
+                                {
+                                    log::warn!("[memory] sqlite shrink_memory: {error}");
+                                }
+                            })
+                            .await;
+                        }
+
+                        {
                             let forked = service.sweep_handoff_forks().await;
                             if !forked.is_empty() {
                                 log::info!(

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::lock;
 
-const MAX_BLOB_STORE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_BLOB_STORE_BYTES: usize = 16 * 1024 * 1024;
 
 struct StoreInner {
     entries: BTreeMap<ContentHash, Arc<Vec<u8>>>,

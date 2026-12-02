@@ -62,7 +62,7 @@ impl EventBus {
             ring_capacity: ring_capacity.max(1),
             subscriber_queue: subscriber_queue.max(1),
             inner: std::sync::Mutex::new(BusInner {
-                ring: VecDeque::with_capacity(ring_capacity.max(1)),
+                ring: VecDeque::new(),
                 next_seq: 0,
                 subscribers: BTreeMap::new(),
                 next_subscriber_id: 0,

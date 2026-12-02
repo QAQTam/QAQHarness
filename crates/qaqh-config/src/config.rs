@@ -448,7 +448,7 @@ impl Default for Config {
             exec: ExecConfig::default(),
             permission_level: 2,
             auto_compact_threshold: 0.75,
-            session_idle_unload_secs: 0,
+            session_idle_unload_secs: 300,
             tool_allowlist_enabled: false,
             tool_allowlist: Vec::new(),
             mcp: McpConfig::default(),

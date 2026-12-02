@@ -121,6 +121,14 @@ impl OwnerDirectory {
         owners.remove(session_id)
     }
 
+    pub fn peek(&self, session_id: &str) -> Option<Arc<SessionOwner>> {
+        let owners = self
+            .owners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        owners.get(session_id).cloned()
+    }
+
     pub async fn create_session(
         &self,
         session: db_store::sessions::NewSession,

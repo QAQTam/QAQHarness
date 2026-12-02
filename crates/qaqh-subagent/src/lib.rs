@@ -60,9 +60,6 @@ pub enum SpawnMode {
     Fork,
 }
 
-/// Model-visible JSON is always exactly `{session_id, name, content}`: the
-/// session id is the only teammate address. `task_text` stays an internal
-/// effect.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SpawnSubagentOutput {
     session_id: String,

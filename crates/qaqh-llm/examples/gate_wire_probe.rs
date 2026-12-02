@@ -1,6 +1,6 @@
 
 use qaqh_llm::{ProviderConfig, StreamEvent, chat_stream};
-use qaqh_llm::message::{ContentBlock, Message};
+use qaqh_llm::{ContentPart, Message};
 use qaqh_tool_core::{ToolDef, ToolFunction};
 use serde_json::json;
 
@@ -108,20 +108,27 @@ fn describe(ev: &StreamEvent) -> String {
             stop_reason,
         } => {
             let blocks: Vec<String> = raw_message
-                .content
+                .parts
                 .iter()
                 .map(|b| match b {
-                    ContentBlock::Text { text } => format!("text(len={})", text.len()),
-                    ContentBlock::Reasoning { reasoning, kind } => {
-                        format!("reasoning(len={},kind={kind:?})", reasoning.len())
-                    }
-                    ContentBlock::ToolUse { id, name, input } => {
+                    ContentPart::Text { text, .. } => format!("text(len={})", text.len()),
+                    ContentPart::Reasoning(reasoning) => format!(
+                        "reasoning(len={},kind={:?})",
+                        reasoning.display_text().unwrap_or("").len(),
+                        reasoning.kind
+                    ),
+                    ContentPart::ToolCall(qaqh_llm::ToolCall {
+                        id,
+                        name,
+                        arguments: input,
+                        ..
+                    }) => {
                         format!("tool_use(id={id:?},name={name:?},input={input})")
                     }
-                    ContentBlock::ToolResult { tool_use_id, .. } => {
+                    ContentPart::ToolResult { tool_use_id, .. } => {
                         format!("tool_result({tool_use_id:?})")
                     }
-                    ContentBlock::ResponseOutputItem { item } => {
+                    ContentPart::ServerItem(qaqh_llm::ServerItem { provider_state: qaqh_llm::ProviderState { data: item, .. }, .. }) => {
                         format!("roi(type={:?})", item.get("type").and_then(|v| v.as_str()))
                     }
                     other => format!("{other:?}").chars().take(60).collect(),

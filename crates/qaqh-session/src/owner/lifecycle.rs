@@ -15,7 +15,7 @@ use super::types::{MetadataPatchError, OwnerMsg, OwnerRequestFuture};
 pub struct SessionOwner {
     pub(crate) session_id: String,
     pub(crate) db: Arc<Db>,
-    pub(crate) events: tokio::sync::broadcast::Sender<SessionEventFrame>,
+    pub(crate) events: tokio::sync::broadcast::Sender<Arc<SessionEventFrame>>,
     pub(crate) lifecycle_tx: mpsc::UnboundedSender<OwnerMsg>,
     pub(crate) replay: Arc<ReplayRing>,
 
@@ -88,8 +88,12 @@ impl SessionOwner {
         }
     }
 
-    pub fn subscribe_v3(&self) -> tokio::sync::broadcast::Receiver<SessionEventFrame> {
+    pub fn subscribe_v3(&self) -> tokio::sync::broadcast::Receiver<Arc<SessionEventFrame>> {
         self.events.subscribe()
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.events.receiver_count()
     }
 
     pub fn attach_after(&self, after_seq: Option<u64>) -> AttachResult {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use qaqh_llm::{AnthropicMessages, AuthStyle, ChatRequest, EndpointAdapter, EndpointSpec, Error, GeminiGenerateContent, HeaderInjector, Message, ModelAdapter, OpenAIChat, Part, Protocol, RequestOptions, ResponseLimits, StreamReconnectPolicy, ToolCall, ToolResult, TransportConfig, collect_stream, next_event, normalize};
+use qaqh_llm::{AnthropicMessages, AuthStyle, ChatRequest, EndpointAdapter, EndpointSpec, Error, GeminiGenerateContent, HeaderInjector, Message, ModelAdapter, OpenAIChat, ContentPart, Protocol, RequestOptions, ResponseLimits, StreamReconnectPolicy, ToolCall, TransportConfig, collect_stream, next_event, normalize};
 
 use qaqh_llm::retry::RetryPolicy;
 use qaqh_llm::headers::RequestContext;
@@ -163,19 +163,30 @@ async fn request_options_cannot_replace_anthropic_auth_header_without_opt_in() {
     server.abort();
 }
 
+fn tool_result_new(call_id: Option<String>, name: &str, text: &str) -> Message {
+    Message::new(
+        qaqh_llm::Role::Tool,
+        vec![ContentPart::ToolResult {
+            tool_use_id: call_id.unwrap_or_default(),
+            name: Some(name.to_string()),
+            result: qaqh_tool_core::ToolOutputPayload::ok(text),
+        }],
+    )
+}
+
 #[test]
 fn duplicate_tool_result_is_dropped() {
     let request = ChatRequest::new([
         Message::assistant_with_tools("", [ToolCall::new("lookup", json!({})).with_id("a")]),
-        Message::tool_result(ToolResult::new(Some("a".into()), "lookup", "first")),
-        Message::tool_result(ToolResult::new(Some("a".into()), "lookup", "replayed")),
+        tool_result_new(Some("a".into()), "lookup", "first"),
+        tool_result_new(Some("a".into()), "lookup", "replayed"),
     ]);
     let (clean, _) = normalize(&request, Protocol::OpenAiChat).unwrap();
     let results = clean
         .messages
         .iter()
         .flat_map(|m| &m.parts)
-        .filter(|p| matches!(p, Part::ToolResult(_)))
+        .filter(|p| matches!(p, ContentPart::ToolResult { result: _, .. }))
         .count();
     assert_eq!(results, 1);
 }
@@ -184,11 +195,10 @@ fn duplicate_tool_result_is_dropped() {
 fn explicit_wrong_call_id_is_not_matched_by_name() {
     let request = ChatRequest::new([
         Message::assistant_with_tools("", [ToolCall::new("lookup", json!({})).with_id("expected")]),
-        Message::tool_result(ToolResult::new(
+        tool_result_new(
             Some("foreign".into()),
             "lookup",
-            "foreign result",
-        )),
+            "foreign result"),
     ]);
     let (clean, _) = normalize(&request, Protocol::OpenAiChat).unwrap();
     let results: Vec<_> = clean
@@ -196,13 +206,17 @@ fn explicit_wrong_call_id_is_not_matched_by_name() {
         .iter()
         .flat_map(|m| &m.parts)
         .filter_map(|p| match p {
-            Part::ToolResult(r) => Some(r),
+            ContentPart::ToolResult {
+                tool_use_id,
+                name,
+                result,
+            } => Some((tool_use_id.as_str(), name.as_deref(), result)),
             _ => None,
         })
         .collect();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].call_id.as_deref(), Some("expected"));
-    assert!(results[0].is_error);
+    assert_eq!(results[0].0, "expected");
+    assert!(!results[0].2.is_success());
 }
 
 #[test]
@@ -215,30 +229,33 @@ fn matching_call_id_pairs_the_result_even_when_names_differ() {
                 "",
                 [ToolCall::new("lookup", json!({})).with_id("call_1")],
             ),
-            Message::tool_result(ToolResult::new(
+            tool_result_new(
                 Some("call_1".into()),
                 result_name,
-                "real tool output",
-            )),
+                "real tool output"),
         ]);
         let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
         let results: Vec<_> = clean
             .messages
             .iter()
             .flat_map(|m| &m.parts)
-            .filter_map(|p| match p {
-                Part::ToolResult(r) => Some(r),
+                .filter_map(|p| match p {
+                ContentPart::ToolResult {
+                    tool_use_id,
+                    name,
+                    result,
+                } => Some((tool_use_id.as_str(), name.as_deref(), result)),
                 _ => None,
-            })
+        })
             .collect();
 
         assert_eq!(results.len(), 1, "result_name={result_name:?}");
         assert_eq!(
-            results[0].content, "real tool output",
+            results[0].2.text, "real tool output",
             "result_name={result_name:?}"
         );
-        assert_eq!(results[0].name, "lookup", "result_name={result_name:?}");
-        assert_eq!(results[0].call_id.as_deref(), Some("call_1"));
+        assert_eq!(results[0].1, Some("lookup"), "result_name={result_name:?}");
+        assert_eq!(results[0].0, "call_1");
         assert!(
             !report.actions.iter().any(|action| matches!(
                 action,
@@ -255,11 +272,10 @@ fn synthetic_call_id_still_pairs_a_result_that_keeps_the_provider_id() {
 
     let request = ChatRequest::new([
         Message::assistant_with_tools("", [ToolCall::new("lookup", json!({}))]),
-        Message::tool_result(ToolResult::new(
+        tool_result_new(
             Some("call_0".into()),
             "lookup",
-            "real tool output",
-        )),
+            "real tool output"),
     ]);
     let (clean, report) = normalize(&request, Protocol::OpenAiChat).unwrap();
     let results: Vec<_> = clean
@@ -267,15 +283,19 @@ fn synthetic_call_id_still_pairs_a_result_that_keeps_the_provider_id() {
         .iter()
         .flat_map(|m| &m.parts)
         .filter_map(|p| match p {
-            Part::ToolResult(r) => Some(r),
+            ContentPart::ToolResult {
+                tool_use_id,
+                name,
+                result,
+            } => Some((tool_use_id.as_str(), name.as_deref(), result)),
             _ => None,
         })
         .collect();
 
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].content, "real tool output");
-    assert!(!results[0].is_error);
-    assert_eq!(results[0].call_id.as_deref(), Some("call_1"));
+    assert_eq!(results[0].2.text, "real tool output");
+    assert!(results[0].2.is_success());
+    assert_eq!(results[0].0, "call_1");
     assert!(report.actions.iter().any(
         |a| matches!(a, qaqh_llm::NormalizeAction::ReconciledToolResultId { from, to, .. }
                 if from == "call_0" && to == "call_1")
@@ -297,7 +317,7 @@ fn generated_tool_call_id_avoids_existing_id() {
         .iter()
         .flat_map(|m| &m.parts)
         .filter_map(|p| match p {
-            Part::ToolCall(c) => c.id.as_deref(),
+            ContentPart::ToolCall(c) => c.id.as_deref(),
             _ => None,
         })
         .collect();

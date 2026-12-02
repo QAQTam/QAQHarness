@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_llm::message::Message;
+use qaqh_llm::model::Message;
 use qaqh_config::provider::ProviderUsage;
 use qaqh_tool_core::ToolDef;
 use std::{
@@ -295,7 +295,8 @@ pub fn retryable_failure(outcome: &ProviderOutcome) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use qaqh_llm::message::ContentBlock;
+    use qaqh_llm::Role;
+    use qaqh_llm::model::ContentPart;
     use super::{Message, ProviderFinish};
     use crate::provider_display::ToolInputStream;
     use crate::provider_stream::classify;
@@ -304,14 +305,10 @@ mod tests {
     fn length_cut_with_partial_arguments_names_the_real_cause() {
         let message = Message {
             msg_id: None,
-            role: "assistant".into(),
+            role: Role::Assistant,
             name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_1".into(),
-                name: "apply_patch".into(),
-                input: serde_json::Value::Null,
-            }],
-        };
+    parts: vec![ContentPart::tool_use("call_1", "apply_patch", serde_json::Value::Null)],
+};
         let (finish, reason) = classify(Some("max_tokens"), &message);
         assert_eq!(finish, ProviderFinish::Incomplete);
         assert_eq!(
@@ -323,15 +320,11 @@ mod tests {
     #[test]
     fn corrupt_arguments_without_length_stop_stay_generic() {
         let message = Message {
-            msg_id: None,
-            role: "assistant".into(),
-            name: None,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_1".into(),
-                name: "apply_patch".into(),
-                input: serde_json::Value::Null,
-            }],
-        };
+    msg_id: None,
+    role: Role::Assistant,
+    name: None,
+    parts: vec![ContentPart::tool_use("call_1", "apply_patch", serde_json::Value::Null)],
+};
         let (_finish, reason) = classify(Some("tool_use"), &message);
         assert_eq!(
             reason.as_deref(),
@@ -495,7 +488,7 @@ mod tests {
         let mut reassembled_reasoning = String::new();
         let mut reassembled_args = String::new();
         while let Ok(frame) = attach.receiver.try_recv() {
-            match frame.event {
+            match (*frame).event.clone() {
                 SessionEvent::AnswerDelta { text, .. } => reassembled_answer.push_str(&text),
                 SessionEvent::ReasoningDelta { text, .. } => reassembled_reasoning.push_str(&text),
                 SessionEvent::ToolArgumentsDelta { delta, .. } => reassembled_args.push_str(&delta),
@@ -510,4 +503,4 @@ mod tests {
             r#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#
         );
     }
-}
+        }

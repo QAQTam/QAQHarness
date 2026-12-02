@@ -16,7 +16,8 @@ use std::sync::atomic::AtomicBool;
 use futures::StreamExt;
 use crate::{
     ChatRequest, CustomToolFormat, EndpointAdapter, EndpointSpec, Error as SdkError,
-    Message as WireMessage, ModelAdapter, Part, ProfileSelector, ProtocolSurface, ProviderProfile,
+    Message as WireMessage, ModelAdapter, ContentPart, ProfileSelector, ProtocolSurface,
+    ProviderProfile,
     ProviderRequestOptions, ReasoningConfig, ReasoningEffort, ReasoningSummary, RequestOptions,
     Role, ScopedToolDeclaration, ServerTool, ServerToolState, ToolSpec,
     ToolDeclaration, TransportConfig, Usage as WireUsage,
@@ -26,10 +27,10 @@ use crate::ToolCall as WireToolCall;
 
 use reqwest::header::HeaderValue;
 
+use crate::model::Message;
 use crate::stream::StreamEvent as SdkEvent;
 
 use crate::usage;
-use crate::message::{ContentBlock, Message};
 use qaqh_config::provider::ProviderUsage;
 use qaqh_tool_core::ToolDef;
 
@@ -351,7 +352,7 @@ fn apply_siwc_plan(provider: &ProviderConfig, request: &mut ChatRequest) {
 fn strip_reasoning_content_for_plan(request: &mut ChatRequest) {
     for msg in &mut request.messages {
         for part in &mut msg.parts {
-            if let Part::ProviderItem(item) = part
+            if let ContentPart::ServerItem(item) = part
                 && item
                     .provider_state
                     .data
@@ -413,9 +414,6 @@ fn build_request(
     if max_tokens > 0 && !compat.siwc_plan {
         request.max_output_tokens = Some(max_tokens);
     }
-    // OpenRouter `/api/v1/responses` 是无状态端点且很多上游模型（及 require_parameters=true 路由）
-    // 不在 supported_parameters 中声明 OpenAI 专属的 store/parallel_tool_calls/include/user，
-    // 非推理模型也不支持强制注入 reasoning。
     let openrouter_reasoning_off = effort.as_deref().is_none_or(|e| {
         matches!(
             e.trim().to_ascii_lowercase().as_str(),
@@ -508,7 +506,7 @@ struct Resps {
     text: String,
     reasoning: String,
 
-    reasoning_kind: Option<crate::message::ReasoningKind>,
+    reasoning_kind: Option<crate::model::ReasoningKind>,
     tools: HashMap<usize, (String, String, String)>,
 
     tool_progress: HashMap<usize, usize>,
@@ -715,7 +713,7 @@ async fn consume(
                     .iter()
                     .enumerate()
                     .filter_map(|(i, part)| match part {
-                        Part::ToolCall(call) if !call.name.is_empty() => Some((
+                        ContentPart::ToolCall(call) if !call.name.is_empty() => Some((
                             i,
                             call.id.clone().unwrap_or_default(),
                             canonical_function_name(&call.name, &compat),
@@ -770,12 +768,7 @@ async fn consume(
                     Err(e) => return Outcome::Fatal(e),
                 };
                 on_event(StreamEvent::Done {
-                    raw_message: Message {
-                        msg_id: None,
-                        role: "assistant".into(),
-                        name: None,
-                        content: blocks,
-                    },
+                    raw_message: Message::new(Role::Assistant, blocks),
                     usage: resp.usage.clone(),
                     stop_reason: stop,
                 });
@@ -804,27 +797,22 @@ async fn consume(
                         on_event(StreamEvent::UsageUpdate(u));
                     }
 
-                    let mut blocks: Vec<ContentBlock> = Vec::new();
+                    let mut blocks: Vec<ContentPart> = Vec::new();
                     if !resp.reasoning.is_empty() {
-                        blocks.push(ContentBlock::Reasoning {
-                            reasoning: std::mem::take(&mut resp.reasoning),
-                            kind: resp.reasoning_kind,
-                        });
+                        blocks.push(ContentPart::reasoning_with_kind(
+                            std::mem::take(&mut resp.reasoning),
+                            resp.reasoning_kind,
+                        ));
                     }
                     if !resp.text.is_empty() {
                         let text = std::mem::take(&mut resp.text);
-                        blocks.push(ContentBlock::text(&text));
+                        blocks.push(ContentPart::text(&text));
                     }
-                    blocks.extend(term.raw_message.content);
+                    blocks.extend(term.raw_message.parts);
 
                     reconcile_streamed_tool_calls(&mut blocks, &resp.tools);
                     on_event(StreamEvent::Done {
-                        raw_message: Message {
-                            msg_id: None,
-                            role: "assistant".into(),
-                            name: None,
-                            content: blocks,
-                        },
+                        raw_message: Message::new(Role::Assistant, blocks),
                         usage: resp.usage.clone(),
                         stop_reason: term.stop_reason,
                     });

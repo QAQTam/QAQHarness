@@ -2,6 +2,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod artifact;
+pub mod artifact_disk;
 pub mod dispatch;
 pub mod failure;
 pub mod registry;
@@ -16,6 +17,9 @@ pub use artifact::{
     AuditArtifactFacts, AuditResource, AuditResourceOp, Continuation, FoldPolicy,
     InMemoryBlobStore, McpServerCatalog, McpToolInfo, ModelToolOutput, ToolArtifact, V3ToolView,
     ContentRef2, DEFAULT_INLINE_TEXT_LIMIT,
+};
+pub use artifact_disk::{
+    DiskArtifactBlobStore, DEFAULT_ARTIFACT_BUDGET_BYTES,
 };
 pub use dispatch::{DispatchCall, DispatchOutcome, ToolDispatcher};
 pub use failure::{

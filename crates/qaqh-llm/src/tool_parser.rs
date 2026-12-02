@@ -1,5 +1,16 @@
 
-use crate::message::{FunctionCall, ToolCall};
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub call_type: String,
+    pub function: FunctionCall,
+}
+
+#[derive(Debug, Clone)]
+pub struct FunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
 
 fn normalize_arguments(v: Option<&serde_json::Value>) -> String {
     match v {

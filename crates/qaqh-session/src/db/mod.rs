@@ -55,6 +55,8 @@ pub enum DbError {
     SyncNotFull { actual: i64 },
     #[error("journal_size_limit is {actual}, expected {expected}")]
     JournalSizeLimit { actual: i64, expected: i64 },
+    #[error("cache_size is {actual}, expected {expected}")]
+    PageCacheSize { actual: i64, expected: i64 },
     #[error("sqlite {found} is older than required {required:?}")]
     SqliteTooOld {
         found: String,
@@ -143,6 +145,7 @@ impl Db {
         read_conn.busy_timeout(std::time::Duration::from_secs(5))?;
 
         maintenance::configure_journal_size_limit(&read_conn)?;
+        maintenance::configure_page_cache(&read_conn)?;
         let read_pool = Arc::new(read_pool::ReadPool::new(path.clone(), Some(read_conn)));
 
         schema::initialize(&mut write_conn)?;
@@ -233,6 +236,7 @@ fn configure(conn: &mut Connection) -> Result<(), DbError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
 
     maintenance::configure_journal_size_limit(conn)?;
+    maintenance::configure_page_cache(conn)?;
 
     let version: String = conn.query_row("SELECT sqlite_version()", [], |row| row.get(0))?;
     let parsed = parse_version(&version);

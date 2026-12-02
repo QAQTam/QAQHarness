@@ -1,7 +1,4 @@
-use qaqh_llm::{
-    ChatRequest, Message, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload,
-    Part, Protocol, Role, ToolResult, normalize,
-};
+use qaqh_llm::{ChatRequest, Message, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ContentPart, Protocol, Role, normalize};
 
 fn call() -> NativeToolCall {
     NativeToolCall {
@@ -16,18 +13,28 @@ fn call() -> NativeToolCall {
     }
 }
 
+fn tool_result_message(call_id: Option<&str>, name: &str, text: &str) -> Message {
+    Message::new(
+        Role::Tool,
+        vec![ContentPart::ToolResult {
+            tool_use_id: call_id.unwrap_or_default().to_string(),
+            name: Some(name.to_string()),
+            result: qaqh_tool_core::ToolOutputPayload::ok(text),
+        }],
+    )
+}
+
 #[test]
 fn native_calls_pair_only_by_real_call_id_and_cannot_cross_wires() {
-    let assistant = Message::new(Role::Assistant, vec![Part::NativeToolCall(call())]);
-    let result =
-        Message::tool_results([ToolResult::new(Some("call_1".into()), "apply_patch", "ok")]);
+    let assistant = Message::new(Role::Assistant, vec![ContentPart::NativeToolCall(call())]);
+    let result = tool_result_message(Some("call_1"), "apply_patch", "ok");
     let request = ChatRequest::new([assistant.clone(), result]);
     let (normalized, _) = normalize(&request, Protocol::OpenAiResponses).unwrap();
     assert!(
         normalized
             .messages
             .iter()
-            .any(|m| matches!(m.parts.first(), Some(Part::NativeToolCall(_))))
+            .any(|m| matches!(m.parts.first(), Some(ContentPart::NativeToolCall(_))))
     );
     for protocol in [
         Protocol::OpenAiChat,
@@ -36,7 +43,7 @@ fn native_calls_pair_only_by_real_call_id_and_cannot_cross_wires() {
     ] {
         assert!(normalize(&request, protocol).is_err());
     }
-    let missing_id = Message::tool_results([ToolResult::new(None, "apply_patch", "ok")]);
+    let missing_id = tool_result_message(None, "apply_patch", "ok");
     assert!(
         normalize(
             &ChatRequest::new([assistant.clone(), missing_id]),
@@ -50,7 +57,7 @@ fn native_calls_pair_only_by_real_call_id_and_cannot_cross_wires() {
 #[test]
 fn native_calls_on_user_role_are_rejected_with_explicit_options() {
     use qaqh_llm::{NormalizeOptions, normalize_with_options};
-    let request = ChatRequest::new([Message::new(Role::User, vec![Part::NativeToolCall(call())])]);
+    let request = ChatRequest::new([Message::new(Role::User, vec![ContentPart::NativeToolCall(call())])]);
     assert!(
         normalize_with_options(
             &request,
@@ -62,7 +69,7 @@ fn native_calls_on_user_role_are_rejected_with_explicit_options() {
 
 #[test]
 fn opaque_client_calls_are_rejected_even_when_a_typed_call_exists() {
-    use qaqh_llm::{ProviderState, ProviderStateFormat, ServerToolItem};
+    use qaqh_llm::{ProviderState, ProviderStateFormat, ServerItem};
     use serde_json::json;
 
     for kind in [
@@ -71,11 +78,11 @@ fn opaque_client_calls_are_rejected_even_when_a_typed_call_exists() {
         "function_call_output",
         "custom_tool_call_output",
     ] {
-        let raw = Part::ProviderItem(ServerToolItem::new(ProviderState::new(
+        let raw = ContentPart::ServerItem(ServerItem::new(ProviderState::new(
             ProviderStateFormat::OpenAiResponses,
             json!({"type": kind, "call_id": "call_1", "name": "apply_patch"}),
         )));
-        for parts in [vec![raw.clone()], vec![Part::NativeToolCall(call()), raw]] {
+        for parts in [vec![raw.clone()], vec![ContentPart::NativeToolCall(call()), raw]] {
             let request = ChatRequest::new([Message::new(Role::Assistant, parts)]);
             assert!(normalize(&request, Protocol::OpenAiResponses).is_err());
         }
@@ -90,23 +97,34 @@ fn mixed_legacy_and_native_calls_pair_by_id_without_relabeling() {
     let request = ChatRequest::new([
         Message::new(
             Role::Assistant,
-            vec![Part::ToolCall(legacy), Part::NativeToolCall(call())],
+            vec![ContentPart::ToolCall(legacy), ContentPart::NativeToolCall(call())],
         ),
-        Message::tool_results([
-            ToolResult::new(Some("call_1".into()), "apply_patch", "denied"),
-            ToolResult::new(Some("legacy_1".into()), "apply_patch", "ok"),
-        ]),
+        Message::new(
+            Role::Tool,
+            vec![
+                ContentPart::ToolResult {
+                    tool_use_id: "call_1".to_string(),
+                    name: Some("apply_patch".to_string()),
+                    result: qaqh_tool_core::ToolOutputPayload::ok("denied"),
+                },
+                ContentPart::ToolResult {
+                    tool_use_id: "legacy_1".to_string(),
+                    name: Some("apply_patch".to_string()),
+                    result: qaqh_tool_core::ToolOutputPayload::ok("ok"),
+                },
+            ],
+        ),
     ]);
     let (normalized, _) = normalize(&request, Protocol::OpenAiResponses).unwrap();
-    assert!(matches!(normalized.messages[0].parts[0], Part::ToolCall(_)));
+    assert!(matches!(normalized.messages[0].parts[0], ContentPart::ToolCall(_)));
     assert!(matches!(
         normalized.messages[0].parts[1],
-        Part::NativeToolCall(_)
+        ContentPart::NativeToolCall(_)
     ));
     assert!(
-        matches!(&normalized.messages[1].parts[0], Part::ToolResult(result) if result.call_id.as_deref() == Some("call_1") && result.content == "denied")
+        matches!(&normalized.messages[1].parts[0], ContentPart::ToolResult { tool_use_id, result, .. } if tool_use_id == "call_1" && result.text == "denied")
     );
     assert!(
-        matches!(&normalized.messages[1].parts[1], Part::ToolResult(result) if result.call_id.as_deref() == Some("legacy_1") && result.content == "ok")
+        matches!(&normalized.messages[1].parts[1], ContentPart::ToolResult { tool_use_id, result, .. } if tool_use_id == "legacy_1" && result.text == "ok")
     );
 }

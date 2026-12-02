@@ -118,6 +118,7 @@ impl Capture {
             let discarded = chunk.text.len() - kept_bytes;
             omitted += discarded as u64;
         }
+        self.model_pending.shrink_to_fit();
         self.model_pending_bytes = 0;
         ModelRead {
             chunks,
@@ -151,6 +152,34 @@ impl Capture {
 
     pub fn next_offset(&self) -> u64 {
         self.next_offset
+    }
+
+    pub fn release_after_finalize(&mut self) {
+        for decoder in &mut self.decoders {
+            decoder.pending.clear();
+            decoder.pending.shrink_to_fit();
+        }
+        self.head.clear();
+        self.head.shrink_to_fit();
+        self.tail.clear();
+        self.tail.shrink_to_fit();
+        self.head_bytes = 0;
+        self.tail_bytes = 0;
+        self.preview.clear();
+        self.preview.shrink_to_fit();
+    }
+
+    #[cfg(test)]
+    pub fn resident_bytes(&self) -> usize {
+        self.head_bytes
+            + self.tail_bytes
+            + self.model_pending_bytes
+            + self.preview.len()
+            + self
+                .decoders
+                .iter()
+                .map(|decoder| decoder.pending.len())
+                .sum::<usize>()
     }
 
     fn append_text(&mut self, source: OutputSource, text: &str) -> Vec<OutputChunk> {

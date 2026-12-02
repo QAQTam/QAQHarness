@@ -21,10 +21,10 @@ fn v11_upgrade_creates_empty_v12_tables() {
             error,
             DbError::UnsupportedSchema {
                 found: 11,
-                expected: 20
+                expected: 21
             }
         ),
-        "expected UnsupportedSchema(11, 20), got: {error:?}"
+        "expected UnsupportedSchema(11, 21), got: {error:?}"
     );
 
     let message = error.to_string();

@@ -43,7 +43,6 @@ impl ToolMode {
             "standard" => Ok(Self::Standard),
             "minimal" => Ok(Self::Core),
             "custom" => Ok(Self::Custom),
-            // 压测档单列错因：既不能静默当产品档跑，也不能混进"未知档"里丢掉语义。
             "minimal:b" | "minimal:c" => Err(ToolModeError::LoadTestTier(runtime_mode.to_string())),
             other => Err(ToolModeError::Unknown(other.to_string())),
         }

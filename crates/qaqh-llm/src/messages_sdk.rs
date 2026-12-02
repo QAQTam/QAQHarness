@@ -4,12 +4,12 @@ use std::sync::atomic::AtomicBool;
 
 use futures::StreamExt;
 use crate::{
-    Anthropic, ChatRequest, Error as SdkError, ImagePart, Message as WireMessage, ModelAdapter,
-    Part, ProviderState, ProviderStateFormat, Reasoning as WireReasoning, ReasoningConfig,
-    ReasoningMode, RequestOptions, ToolCall as WireToolCall, ToolResult as WireToolResult,
-    ToolResultPart, ToolSpec, TransportConfig, Usage as WireUsage,
-    message::{ContentBlock, Message}, stream::StreamEvent as SdkEvent, usage,
+    Anthropic, ChatRequest, Error as SdkError, Message as WireMessage, ModelAdapter, ContentPart,
+    ProviderState, ProviderStateFormat, Reasoning as WireReasoning, ReasoningConfig, ReasoningMode,
+    RequestOptions, ToolSpec, TransportConfig, Usage as WireUsage,
+    stream::StreamEvent as SdkEvent, usage,
 };
+use crate::model::{Message, Role};
 use qaqh_config::provider::ProviderUsage;
 use qaqh_tool_core::ToolDef;
 use reqwest::header::{HeaderName, HeaderValue};
@@ -85,10 +85,10 @@ fn thinking_budget(effort: &str, large: bool) -> u32 {
     }
 }
 
-fn extract_text(content: &[ContentBlock]) -> Option<String> {
+fn extract_text(content: &[ContentPart]) -> Option<String> {
     let mut out = String::new();
     for b in content {
-        if let ContentBlock::Text { text } = b {
+        if let ContentPart::Text { text, .. } = b {
             out.push_str(text);
         }
     }
@@ -124,7 +124,7 @@ fn extract_anthropic_thinking_items(message: &WireMessage) -> Vec<serde_json::Va
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::Reasoning(reasoning) => reasoning
+            ContentPart::Reasoning(reasoning) => reasoning
                 .state
                 .as_ref()
                 .filter(|state| state.format == ProviderStateFormat::AnthropicMessages)
@@ -136,7 +136,7 @@ fn extract_anthropic_thinking_items(message: &WireMessage) -> Vec<serde_json::Va
         .collect()
 }
 
-fn part_from_anthropic_thinking_item(item: &serde_json::Value) -> Option<Part> {
+fn part_from_anthropic_thinking_item(item: &serde_json::Value) -> Option<ContentPart> {
     if !is_valid_anthropic_thinking_item(item) {
         return None;
     }
@@ -157,7 +157,7 @@ fn part_from_anthropic_thinking_item(item: &serde_json::Value) -> Option<Part> {
         "redacted_thinking" => (crate::ReasoningKind::Redacted, None),
         _ => return None,
     };
-    Some(Part::Reasoning(WireReasoning {
+    Some(ContentPart::Reasoning(WireReasoning {
         kind: rk,
         summary: None,
         text,
@@ -190,44 +190,44 @@ pub(crate) fn project_messages_with_options(
     let mut in_head_system = true;
 
     for (msg_index, msg) in messages.iter().enumerate() {
-        if !matches!(msg.role.as_str(), "system" | "developer") {
+        if !msg.role.is_system() {
             in_head_system = false;
         }
-        match msg.role.as_str() {
-            "system" | "developer" => {
-                if let Some(t) = extract_text(&msg.content) {
+        match msg.role.clone() {
+            Role::System | Role::Developer => {
+                if let Some(t) = extract_text(&msg.parts) {
                     if in_head_system {
                         system_parts.push(t);
                     } else {
 
-                        projected.push(WireMessage::new(crate::Role::User, vec![Part::text(t)]));
+                        projected.push(WireMessage::new(crate::Role::User, vec![ContentPart::text(t)]));
                     }
                 }
             }
-            "user" => {
-                let mut parts: Vec<Part> = Vec::new();
-                for block in &msg.content {
+            Role::User => {
+                let mut parts: Vec<ContentPart> = Vec::new();
+                for block in &msg.parts {
                     match block {
-                        ContentBlock::Text { text } => {
+                        ContentPart::Text { text, .. } => {
                             if !text.is_empty() {
-                                parts.push(Part::text(text));
+                                parts.push(ContentPart::text(text));
                             }
                         }
-                        ContentBlock::Image { mime_type, data } => {
+                        ContentPart::Image { mime_type, data } => {
 
-                            parts.push(Part::text(format!(
+                            parts.push(ContentPart::text(format!(
                                 "[Image #{}: {}, ~{} bytes — call read_image(image_index={}) to view it yourself]",
                                 img_idx, mime_type, data.len(), img_idx
                             )));
                             img_idx += 1;
                         }
-                        ContentBlock::ImageRef {
+                        ContentPart::ImageRef {
                             mime_type,
                             bytes_len,
                             ..
                         } => {
 
-                            parts.push(Part::text(format!(
+                            parts.push(ContentPart::text(format!(
                                 "[Image #{}: {}, ~{bytes_len} bytes — call read_image(image_index={}) to view it yourself]",
                                 img_idx, mime_type, img_idx
                             )));
@@ -243,46 +243,39 @@ pub(crate) fn project_messages_with_options(
                 }
                 projected.push(WireMessage::new(crate::Role::User, parts));
             }
-            "assistant" => {
-                let mut parts: Vec<Part> = Vec::new();
+            Role::Assistant => {
+                let mut parts: Vec<ContentPart> = Vec::new();
                 let mut has_opaque_thinking = false;
-                for block in &msg.content {
-                    if let ContentBlock::ResponseOutputItem { item } = block
-                        && let Some(part) = part_from_anthropic_thinking_item(item)
+                for block in &msg.parts {
+                    if let ContentPart::ServerItem(item) = block
+                        && let Some(part) = part_from_anthropic_thinking_item(item.payload())
                     {
                         has_opaque_thinking = true;
                         parts.push(part);
                     }
                 }
-                for block in &msg.content {
+                for block in &msg.parts {
                     match block {
-                        ContentBlock::Text { text } if !text.is_empty() => {
-                            parts.push(Part::text(text));
+                        ContentPart::Text { text, .. } if !text.is_empty() => {
+                            parts.push(ContentPart::text(text));
                         }
-                        ContentBlock::Reasoning { reasoning, .. }
-                            if !reasoning.is_empty() && !has_opaque_thinking && !qwen4_max_opt =>
+                        ContentPart::Reasoning(reasoning)
+                            if !has_opaque_thinking && !qwen4_max_opt =>
                         {
-                            let mut r = WireReasoning::text(reasoning);
+                            let Some(thinking) = reasoning.display_text() else {
+                                continue;
+                            };
+                            if thinking.is_empty() {
+                                continue;
+                            }
+                            let mut r = WireReasoning::text(thinking);
                             r.state = Some(ProviderState::new(
                                 ProviderStateFormat::AnthropicMessages,
-                                serde_json::json!({"type": "thinking", "thinking": reasoning}),
+                                serde_json::json!({"type": "thinking", "thinking": thinking}),
                             ));
-                            parts.push(Part::Reasoning(r));
+                            parts.push(ContentPart::Reasoning(r));
                         }
-                        ContentBlock::ToolUse { id, name, input } => {
-
-                            let mut call = WireToolCall::new(
-                                name.clone(),
-                                super::sdk_common::wire_tool_input(input),
-                            );
-
-                            call.id = if id.is_empty() {
-                                None
-                            } else {
-                                Some(id.clone())
-                            };
-                            parts.push(Part::ToolCall(call));
-                        }
+                        ContentPart::ToolCall(call) => parts.push(ContentPart::ToolCall(call.clone())),
                         _ => {}
                     }
                 }
@@ -290,53 +283,50 @@ pub(crate) fn project_messages_with_options(
                     projected.push(WireMessage::new(crate::Role::Assistant, parts));
                 }
             }
-            "tool" => {
+            Role::Tool => {
 
                 let stale = stale_boundary.is_some_and(|boundary| msg_index < boundary);
                 let mut dropped = 0usize;
 
                 let ref_count = msg
-                    .content
+                    .parts
                     .iter()
-                    .filter(|b| matches!(b, ContentBlock::ImageRef { .. }))
+                    .filter(|b| matches!(b, ContentPart::ImageRef { .. }))
                     .count();
                 let mut skip_inline = ref_count;
-                let mut parts: Vec<Part> = Vec::new();
+                let mut parts: Vec<ContentPart> = Vec::new();
                 let mut last_result: Option<usize> = None;
-                for block in &msg.content {
+                for block in &msg.parts {
                     match block {
-                        ContentBlock::ToolResult {
+                        ContentPart::ToolResult {
                             tool_use_id,
+                            name,
                             result,
                         } => {
-                            let name = tool_result_name(&names, msg.name.as_deref(), tool_use_id);
-                            let mut tr = WireToolResult::new(
-                                if tool_use_id.is_empty() {
-                                    None
-                                } else {
-                                    Some(tool_use_id.clone())
-                                },
-                                name,
-                                result.render_xml_envelope(),
-                            );
-                            tr.is_error = !result.is_success();
-                            for img in &result.images {
-                                if skip_inline > 0 {
-                                    skip_inline -= 1;
-                                    continue;
-                                }
-                                if stale {
-                                    dropped += 1;
-                                    continue;
-                                }
-                                tr.parts.push(ToolResultPart::Image {
-                                    image: ImagePart::base64(&img.mime_type, &img.data),
+                            let resolved = name
+                                .clone()
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| {
+                                    tool_result_name(&names, msg.name.as_deref(), tool_use_id)
                                 });
+                            let mut result = result.clone();
+                            let skip = skip_inline.min(result.images.len());
+                            if skip > 0 {
+                                result.images.drain(..skip);
+                                skip_inline -= skip;
                             }
-                            parts.push(Part::ToolResult(tr));
+                            if stale && !result.images.is_empty() {
+                                dropped += result.images.len();
+                                result.images.clear();
+                            }
+                            parts.push(ContentPart::ToolResult {
+                                tool_use_id: tool_use_id.clone(),
+                                name: Some(resolved),
+                                result,
+                            });
                             last_result = Some(parts.len() - 1);
                         }
-                        ContentBlock::Image { mime_type, data } => {
+                        ContentPart::Image { mime_type, data } => {
                             if skip_inline > 0 {
                                 skip_inline -= 1;
                                 continue;
@@ -353,7 +343,7 @@ pub(crate) fn project_messages_with_options(
                                 );
                             }
                         }
-                        ContentBlock::ImageRef {
+                        ContentPart::ImageRef {
                             sha256, mime_type, ..
                         } => {
                             if stale {
@@ -380,10 +370,10 @@ pub(crate) fn project_messages_with_options(
                     }
                 }
                 if dropped > 0
-                    && let Some(Part::ToolResult(tr)) = parts.last_mut()
+                    && let Some(ContentPart::ToolResult { result, .. }) = parts.last_mut()
                 {
-                    tr.content.push('\n');
-                    tr.content.push_str(super::sdk_common::STALE_IMAGE_STUB);
+                    result.text.push('\n');
+                    result.text.push_str(super::sdk_common::STALE_IMAGE_STUB);
                 }
                 if !parts.is_empty() {
                     projected.push(WireMessage::new(crate::Role::Tool, parts));
@@ -401,10 +391,11 @@ pub(crate) fn project_messages_with_options(
     out
 }
 
-fn attach_image(parts: &mut [Part], idx: usize, mime_type: &str, data: &str) {
-    if let Some(Part::ToolResult(tr)) = parts.get_mut(idx) {
-        tr.parts.push(ToolResultPart::Image {
-            image: ImagePart::base64(mime_type, data),
+fn attach_image(parts: &mut [ContentPart], idx: usize, mime_type: &str, data: &str) {
+    if let Some(ContentPart::ToolResult { result, .. }) = parts.get_mut(idx) {
+        result.images.push(qaqh_tool_core::ToolImage {
+            mime_type: mime_type.to_string(),
+            data: data.to_string(),
         });
     }
 }
@@ -728,7 +719,7 @@ fn reconcile_absent_tool_calls(
         .collect();
     let mut next_index = tools.keys().copied().max().map_or(0, |max| max + 1);
     for part in &message.parts {
-        let Part::ToolCall(call) = part else {
+        let ContentPart::ToolCall(call) = part else {
             continue;
         };
         if call.name.is_empty() {
@@ -883,13 +874,8 @@ mod tests {
     use super::*;
     use crate::{Protocol, normalize};
 
-    fn qa_msg(role: &str, content: Vec<ContentBlock>) -> Message {
-        Message {
-            msg_id: None,
-            role: role.into(),
-            name: None,
-            content,
-        }
+    fn qa_msg(role: &str, content: Vec<ContentPart>) -> Message {
+        Message::new(Role::from_name(role), content)
     }
 
     fn normalized(request: &ChatRequest) -> crate::NormalizedChat {
@@ -898,8 +884,8 @@ mod tests {
             .0
     }
 
-    fn wire_tool_call(id: Option<&str>, name: &str, arguments: serde_json::Value) -> Part {
-        Part::ToolCall(WireToolCall {
+    fn wire_tool_call(id: Option<&str>, name: &str, arguments: serde_json::Value) -> ContentPart {
+        ContentPart::ToolCall(crate::types::ToolCall {
             id: id.map(str::to_string),
             name: name.to_string(),
             arguments,
@@ -918,10 +904,10 @@ mod tests {
                 r#"{"pattern":"a"}"#.to_string(),
             ),
         );
-        let message = WireMessage {
-            role: crate::Role::Assistant,
-            parts: vec![
-                Part::text("narration"),
+        let message = WireMessage::new(
+            crate::Role::Assistant,
+            vec![
+                ContentPart::text("narration"),
 
                 wire_tool_call(
                     Some("call_streamed"),
@@ -939,7 +925,7 @@ mod tests {
 
                 wire_tool_call(Some("call_nameless"), "", serde_json::json!({})),
             ],
-        };
+        );
         reconcile_absent_tool_calls(&mut tools, &message);
         assert_eq!(tools.len(), 3, "无名条目丢弃，缺席条目补齐: {tools:?}");
         let oneshot = tools
@@ -960,14 +946,14 @@ mod tests {
     fn reconcile_passes_unparseable_argument_text_through_verbatim() {
         let mut tools = std::collections::HashMap::new();
         let doubled = r#"{"a":1}{"a":1}"#;
-        let message = WireMessage {
-            role: crate::Role::Assistant,
-            parts: vec![wire_tool_call(
+        let message = WireMessage::new(
+            crate::Role::Assistant,
+            vec![wire_tool_call(
                 Some("call_x"),
                 "grep",
                 serde_json::Value::String(doubled.into()),
             )],
-        };
+        );
         reconcile_absent_tool_calls(&mut tools, &message);
         let entry = tools.values().next().expect("entry");
         assert_eq!(entry.2, doubled);
@@ -1080,25 +1066,23 @@ mod tests {
         let b64 = "Zm9vYmFy";
         let sha =
             qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
-        let result = qaqh_tool_core::ToolOutputPayload::ok("image attached").with_image("image/png", b64);
+        let result = qaqh_tool_core::ToolOutputPayload::ok("image attached")
+            .with_image("image/png", b64);
         let msgs = vec![
             Message::user("look"),
             qa_msg(
                 "assistant",
-                vec![ContentBlock::ToolUse {
-                    id: "toolu_1".into(),
-                    name: "read_image".into(),
-                    input: serde_json::json!({"path": "a.png"}),
-                }],
+                vec![ContentPart::tool_use("toolu_1", "read_image", serde_json::json!({"path": "a.png"}))],
             ),
             qa_msg(
                 "tool",
                 vec![
-                    ContentBlock::ToolResult {
+                    ContentPart::ToolResult {
                         tool_use_id: "toolu_1".into(),
+                        name: None,
                         result,
                     },
-                    ContentBlock::ImageRef {
+                    ContentPart::ImageRef {
                         sha256: sha,
                         mime_type: "image/png".into(),
                         bytes_len: b64.len(),
@@ -1113,13 +1097,13 @@ mod tests {
             .iter()
             .find(|m| m.role == crate::ExternalRole::Tool)
             .expect("tool message");
-        let Part::ToolResult(tr) = &tool_msg.parts[0] else {
+        let ContentPart::ToolResult { result: tr, .. } = &tool_msg.parts[0] else {
             panic!("expected tool result part");
         };
         let images: Vec<_> = tr
-            .parts
+            .images
             .iter()
-            .filter(|p| matches!(p, ToolResultPart::Image { .. }))
+            .filter(|p| matches!(p, qaqh_tool_core::ToolImage { .. }))
             .collect();
         assert_eq!(images.len(), 1, "同一张图只应投影一次");
     }
@@ -1132,11 +1116,12 @@ mod tests {
             qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let image_blocks = |id: &str| {
             vec![
-                ContentBlock::ToolResult {
+                ContentPart::ToolResult {
                     tool_use_id: id.into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("image attached"),
                 },
-                ContentBlock::ImageRef {
+                ContentPart::ImageRef {
                     sha256: sha.clone(),
                     mime_type: "image/png".into(),
                     bytes_len: b64.len(),
@@ -1144,11 +1129,7 @@ mod tests {
             ]
         };
         let tool_use = |id: &str| {
-            vec![ContentBlock::ToolUse {
-                id: id.into(),
-                name: "read_image".into(),
-                input: serde_json::json!({"path": "a.png"}),
-            }]
+            vec![ContentPart::tool_use(id.to_string(), "read_image", serde_json::json!({"path": "a.png"}))]
         };
         let msgs = vec![
             Message::user("round 1"),
@@ -1167,33 +1148,33 @@ mod tests {
             .collect();
         assert_eq!(tool_msgs.len(), 2);
 
-        let Part::ToolResult(stale) = &tool_msgs[0].parts[0] else {
+        let ContentPart::ToolResult { result: stale, .. } = &tool_msgs[0].parts[0] else {
             panic!("expected tool result part");
         };
         assert!(
             stale
-                .parts
+                .images
                 .iter()
-                .all(|p| !matches!(p, ToolResultPart::Image { .. })),
+                .all(|p| !matches!(p, qaqh_tool_core::ToolImage { .. })),
             "stale 工具图不得重发像素"
         );
         assert!(
-            stale.content.contains("image removed from replay"),
+            stale.text.contains("image removed from replay"),
             "stale 工具结果必须带说明行，实际: {}",
-            stale.content
+            stale.text
         );
 
-        let Part::ToolResult(fresh) = &tool_msgs[1].parts[0] else {
+        let ContentPart::ToolResult { result: fresh, .. } = &tool_msgs[1].parts[0] else {
             panic!("expected tool result part");
         };
         let images = fresh
-            .parts
+            .images
             .iter()
-            .filter(|p| matches!(p, ToolResultPart::Image { .. }))
+            .filter(|p| matches!(p, qaqh_tool_core::ToolImage { .. }))
             .count();
         assert_eq!(images, 1, "当轮工具图必须投影");
         assert!(
-            !fresh.content.contains("image removed from replay"),
+            !fresh.text.contains("image removed from replay"),
             "当轮工具结果不得带说明行"
         );
     }
@@ -1207,20 +1188,17 @@ mod tests {
         let msgs = vec![
             qa_msg(
                 "assistant",
-                vec![ContentBlock::ToolUse {
-                    id: "toolu_1".into(),
-                    name: "read_image".into(),
-                    input: serde_json::json!({"path": "a.png"}),
-                }],
+                vec![ContentPart::tool_use("toolu_1", "read_image", serde_json::json!({"path": "a.png"}))],
             ),
             qa_msg(
                 "tool",
                 vec![
-                    ContentBlock::ToolResult {
+                    ContentPart::ToolResult {
                         tool_use_id: "toolu_1".into(),
+                        name: None,
                         result: qaqh_tool_core::ToolOutputPayload::ok("image attached"),
                     },
-                    ContentBlock::ImageRef {
+                    ContentPart::ImageRef {
                         sha256: sha,
                         mime_type: "image/png".into(),
                         bytes_len: b64.len(),
@@ -1235,13 +1213,13 @@ mod tests {
             .iter()
             .find(|m| m.role == crate::ExternalRole::Tool)
             .expect("tool message");
-        let Part::ToolResult(tr) = &tool_msg.parts[0] else {
+        let ContentPart::ToolResult { result: tr, .. } = &tool_msg.parts[0] else {
             panic!("expected tool result part");
         };
         assert_eq!(
-            tr.parts
+            tr.images
                 .iter()
-                .filter(|p| matches!(p, ToolResultPart::Image { .. }))
+                .filter(|p| matches!(p, qaqh_tool_core::ToolImage { .. }))
                 .count(),
             1,
             "无 user 边界时保守保留像素"
@@ -1253,9 +1231,7 @@ mod tests {
         let msgs = vec![
             qa_msg(
                 "user",
-                vec![ContentBlock::Text {
-                    text: String::new(),
-                }],
+                vec![ContentPart::Text { text: String::new(), provider_state: None }],
             ),
             Message::user("real"),
         ];
@@ -1287,9 +1263,9 @@ mod tests {
         let msgs = vec![
             Message::system("stable prompt"),
             Message::user("hi"),
-            qa_msg("assistant", vec![ContentBlock::text("report")]),
-            qa_msg("system", vec![ContentBlock::text(notice)]),
-            qa_msg("developer", vec![ContentBlock::text("plain mid notice")]),
+            qa_msg("assistant", vec![ContentPart::text("report")]),
+            qa_msg("system", vec![ContentPart::text(notice)]),
+            qa_msg("developer", vec![ContentPart::text("plain mid notice")]),
         ];
         let projected = project_messages(msgs, 0);
         assert_eq!(
@@ -1298,7 +1274,7 @@ mod tests {
             "system + user + assistant + 两条中段通知原位 user"
         );
         assert_eq!(projected[0].role, crate::Role::System);
-        let Part::Text { text, .. } = &projected[0].parts[0] else {
+        let ContentPart::Text { text, .. } = &projected[0].parts[0] else {
             panic!("top entry must be system text");
         };
         assert_eq!(text, "stable prompt", "top system must stay byte-stable");
@@ -1308,7 +1284,7 @@ mod tests {
             crate::Role::User,
             "无 marker 的中段 developer 也原位 user"
         );
-        let Part::Text { text, .. } = &last.parts[0] else {
+        let ContentPart::Text { text, .. } = &last.parts[0] else {
             panic!("notice must project as user text");
         };
         assert_eq!(text, "plain mid notice");
@@ -1328,17 +1304,14 @@ mod tests {
             qa_msg(
                 "assistant",
                 vec![
-                    ContentBlock::Reasoning {
-                        reasoning: "hm hm".into(),
-                        kind: Some(crate::message::ReasoningKind::Text),
-                    },
-                    ContentBlock::text("done"),
+                    ContentPart::reasoning_with_kind("hm hm".to_string(), Some(crate::model::ReasoningKind::Text)),
+                    ContentPart::text("done"),
                 ],
             ),
         ];
         let projected = project_messages(msgs, 0);
         let assistant = &projected[1];
-        let Part::Reasoning(r) = &assistant.parts[0] else {
+        let ContentPart::Reasoning(r) = &assistant.parts[0] else {
             panic!("expected reasoning part");
         };
         let state = r.state.as_ref().expect("replay state");
@@ -1354,35 +1327,29 @@ mod tests {
             qa_msg(
                 "assistant",
                 vec![
-                    ContentBlock::ToolUse {
-                        id: "toolu_1".into(),
-                        name: "exec".into(),
-                        input: serde_json::json!({ "command": "x" }),
-                    },
-                    ContentBlock::ToolUse {
-                        id: "toolu_2".into(),
-                        name: "exec".into(),
-                        input: serde_json::json!({ "command": "y" }),
-                    },
+                    ContentPart::tool_use("toolu_1", "exec", serde_json::json!({ "command": "x" })),
+                    ContentPart::tool_use("toolu_2", "exec", serde_json::json!({ "command": "y" })),
                 ],
             ),
             qa_msg(
                 "tool",
-                vec![ContentBlock::ToolResult {
+                vec![ContentPart::ToolResult {
                     tool_use_id: "toolu_1".into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("ran1"),
                 }],
             ),
             qa_msg(
                 "tool",
-                vec![ContentBlock::ToolResult {
+                vec![ContentPart::ToolResult {
                     tool_use_id: "toolu_2".into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("ran2"),
                 }],
             ),
             qa_msg(
                 "user",
-                vec![ContentBlock::text(
+                vec![ContentPart::text(
                     "[workspace-changes] app.py is now empty",
                 )],
             ),
@@ -1394,7 +1361,7 @@ mod tests {
             .messages
             .iter()
             .flat_map(|m| m.parts.iter())
-            .filter(|p| matches!(p, Part::ToolResult(_)))
+            .filter(|p| matches!(p, ContentPart::ToolResult { result: _, .. }))
             .collect();
         assert_eq!(trs.len(), 2);
     }
@@ -1405,34 +1372,35 @@ mod tests {
             Message::user("read it"),
             qa_msg(
                 "assistant",
-                vec![ContentBlock::ToolUse {
-                    id: "toolu_9".into(),
-                    name: "read".into(),
-                    input: serde_json::json!({ "path": "a.txt" }),
-                }],
+                vec![ContentPart::tool_use("toolu_9", "read", serde_json::json!({ "path": "a.txt" }))],
             ),
             qa_msg(
                 "tool",
-                vec![ContentBlock::ToolResult {
+                vec![ContentPart::ToolResult {
                     tool_use_id: "toolu_9".into(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("contents"),
                 }],
             ),
         ];
         let request = ChatRequest::new(project_messages(msgs, 0));
         let norm = normalized(&request);
-        let trs: Vec<&crate::ToolResult> = norm
+        let trs: Vec<(&str, Option<&str>, &qaqh_tool_core::ToolOutputPayload)> = norm
             .messages
             .iter()
             .flat_map(|m| m.parts.iter())
             .filter_map(|p| match p {
-                Part::ToolResult(tr) => Some(tr),
+                ContentPart::ToolResult {
+                    tool_use_id,
+                    name,
+                    result,
+                } => Some((tool_use_id.as_str(), name.as_deref(), result)),
                 _ => None,
             })
             .collect();
         assert_eq!(trs.len(), 1, "tool result 不该被当作 orphan 丢弃");
-        assert_eq!(trs[0].name, "read", "name 必须回填成真实函数名");
-        assert_eq!(trs[0].call_id.as_deref(), Some("toolu_9"));
+        assert_eq!(trs[0].1, Some("read"), "name 必须回填成真实函数名");
+        assert_eq!(trs[0].0, "toolu_9");
     }
 
     #[test]
@@ -1441,16 +1409,13 @@ mod tests {
             Message::user("run"),
             qa_msg(
                 "assistant",
-                vec![ContentBlock::ToolUse {
-                    id: String::new(),
-                    name: "exec".into(),
-                    input: serde_json::json!({ "command": "ls" }),
-                }],
+                vec![ContentPart::tool_use(String::new(), "exec", serde_json::json!({ "command": "ls" }))],
             ),
             qa_msg(
                 "tool",
-                vec![ContentBlock::ToolResult {
+                vec![ContentPart::ToolResult {
                     tool_use_id: String::new(),
+                    name: None,
                     result: qaqh_tool_core::ToolOutputPayload::ok("done"),
                 }],
             ),
@@ -1461,51 +1426,58 @@ mod tests {
         let norm = normalize(&request, Protocol::AnthropicMessages)
             .expect("空 id 不应触发 normalize 失败")
             .0;
-        let trs: Vec<&crate::ToolResult> = norm
+        let trs: Vec<(&str, Option<&str>, &qaqh_tool_core::ToolOutputPayload)> = norm
             .messages
             .iter()
             .flat_map(|m| m.parts.iter())
             .filter_map(|p| match p {
-                Part::ToolResult(tr) => Some(tr),
+                ContentPart::ToolResult {
+                    tool_use_id,
+                    name,
+                    result,
+                } => Some((tool_use_id.as_str(), name.as_deref(), result)),
                 _ => None,
             })
             .collect();
         assert_eq!(trs.len(), 1, "按 name 回填后仍应配对成功");
         assert!(
-            trs[0].call_id.as_deref().is_some_and(|id| !id.is_empty()),
+            !trs[0].0.is_empty(),
             "SDK 必须补一个非空 call id，实际：{:?}",
-            trs[0].call_id
+            trs[0].0
         );
     }
 
     #[test]
     fn tool_result_pairs_by_id_even_when_name_is_blank() {
-        let mut call = WireToolCall::new("lookup".to_string(), serde_json::json!({}));
+        let mut call = crate::types::ToolCall::new("lookup".to_string(), serde_json::json!({}));
         call.id = Some("call_1".to_string());
-        let mut result = WireToolResult::new(
-            Some("call_1".to_string()),
-            String::new(),
-            "real output".to_string(),
-        );
-        result.is_error = false;
+        let result = ContentPart::ToolResult {
+            tool_use_id: "call_1".to_string(),
+            name: Some(String::new()),
+            result: qaqh_tool_core::ToolOutputPayload::ok("real output"),
+        };
         let request = ChatRequest::new(vec![
-            WireMessage::new(crate::Role::Assistant, vec![Part::ToolCall(call)]),
-            WireMessage::new(crate::Role::Tool, vec![Part::ToolResult(result)]),
+            WireMessage::new(crate::Role::Assistant, vec![ContentPart::ToolCall(call)]),
+            WireMessage::new(crate::Role::Tool, vec![result]),
         ]);
         let norm = normalize(&request, Protocol::AnthropicMessages)
             .expect("id 命中即应配对")
             .0;
-        let trs: Vec<&crate::ToolResult> = norm
+        let trs: Vec<(&str, Option<&str>, &qaqh_tool_core::ToolOutputPayload)> = norm
             .messages
             .iter()
             .flat_map(|m| m.parts.iter())
             .filter_map(|p| match p {
-                Part::ToolResult(tr) => Some(tr),
+                ContentPart::ToolResult {
+                    tool_use_id,
+                    name,
+                    result,
+                } => Some((tool_use_id.as_str(), name.as_deref(), result)),
                 _ => None,
             })
             .collect();
         assert_eq!(trs.len(), 1, "name 为空不该导致 result 被丢弃");
-        assert_eq!(trs[0].content, "real output", "真实输出必须保住");
+        assert_eq!(trs[0].2.text, "real output", "真实输出必须保住");
     }
 
     #[test]
@@ -1583,7 +1555,7 @@ mod tests {
         let valid_wire = WireMessage::new(
             crate::Role::Assistant,
             vec![
-                Part::Reasoning(WireReasoning {
+                ContentPart::Reasoning(WireReasoning {
                     kind: crate::ReasoningKind::Text,
                     summary: None,
                     text: Some("摘要内容".into()),
@@ -1596,7 +1568,7 @@ mod tests {
                         }),
                     )),
                 }),
-                Part::Reasoning(WireReasoning {
+                ContentPart::Reasoning(WireReasoning {
                     kind: crate::ReasoningKind::Text,
                     summary: None,
                     text: Some("加密失败无签名".into()),
@@ -1609,7 +1581,7 @@ mod tests {
                         }),
                     )),
                 }),
-                Part::Reasoning(WireReasoning {
+                ContentPart::Reasoning(WireReasoning {
                     kind: crate::ReasoningKind::Redacted,
                     summary: None,
                     text: None,
@@ -1633,32 +1605,24 @@ mod tests {
             qa_msg(
                 "assistant",
                 vec![
-                    ContentBlock::ResponseOutputItem {
-                        item: extracted[0].clone(),
-                    },
-                    ContentBlock::Reasoning {
-                        reasoning: "摘要内容".into(),
-                        kind: Some(crate::message::ReasoningKind::Summary),
-                    },
-                    ContentBlock::text("a1"),
+                    ContentPart::ServerItem(crate::ServerItem::responses(extracted[0].clone())),
+                    ContentPart::reasoning_with_kind("摘要内容".to_string(), Some(crate::model::ReasoningKind::Summary)),
+                    ContentPart::text("a1"),
                 ],
             ),
             Message::user("q2"),
             qa_msg(
                 "assistant",
                 vec![
-                    ContentBlock::Reasoning {
-                        reasoning: "仅摘要无密文".into(),
-                        kind: Some(crate::message::ReasoningKind::Summary),
-                    },
-                    ContentBlock::text("a2"),
+                    ContentPart::reasoning_with_kind("仅摘要无密文".to_string(), Some(crate::model::ReasoningKind::Summary)),
+                    ContentPart::text("a2"),
                 ],
             ),
         ];
         let projected = project_messages_with_options(history, 0, true);
         let r1_parts = &projected[1].parts;
         assert_eq!(r1_parts.len(), 2, "有真实密文时不得从 Reasoning 块重复造假块");
-        let Part::Reasoning(r1) = &r1_parts[0] else {
+        let ContentPart::Reasoning(r1) = &r1_parts[0] else {
             panic!("expected reasoning replay");
         };
         assert_eq!(
@@ -1671,6 +1635,6 @@ mod tests {
             1,
             "qwen4-max 开启优化且缺失 signature 时不得用纯摘要伪造 thinking 回放"
         );
-        assert!(matches!(r2_parts[0], Part::Text { .. }));
+        assert!(matches!(r2_parts[0], ContentPart::Text { .. }));
     }
-}
+        }
