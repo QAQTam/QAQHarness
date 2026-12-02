@@ -201,6 +201,7 @@ pub(crate) fn inspector_dock(
         }
         list = list.child(
             div()
+                .flex_shrink_0()
                 .p_2p5()
                 .rounded(px(RADIUS_CONTROL))
                 .bg(t.surface_subtle)

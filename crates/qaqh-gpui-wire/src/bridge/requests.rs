@@ -12,13 +12,11 @@ pub(super) async fn handle_request(
     request: BridgeRequest,
 ) {
     let outcome: Result<ControlResponse, String> = match &request {
-        BridgeRequest::Reconnect | BridgeRequest::Select { .. } => unreachable!("由连接属主处理"),
+        BridgeRequest::Reconnect | BridgeRequest::Select { .. } | BridgeRequest::Refill(_) => {
+            unreachable!("由连接属主处理")
+        }
         BridgeRequest::RefreshRoster => {
             poll_roster(client, to_ui).await;
-            return;
-        }
-        BridgeRequest::Refill(session_id) => {
-            refill(client, to_ui, session_id).await;
             return;
         }
         BridgeRequest::LoadTranscript {
@@ -386,13 +384,13 @@ pub(super) async fn poll_roster(
     ok
 }
 
-/// 重灌：快照（尾部窗口）+ todo + team。
+/// 重灌：快照（尾部窗口）+ todo + team；返回权威快照水位 `snapshot.seq` 供事件流尾追附着。
 pub(super) async fn refill(
     client: &V3Client<YamuxTransport>,
     to_ui: &UnboundedSender<BridgeMsg>,
     session_id: &SessionId,
-) {
-    match call(
+) -> Option<u64> {
+    let snapshot_seq = match call(
         client,
         ControlRequest::Session(SessionRequest::GetSessionSnapshot {
             session_id: session_id.clone(),
@@ -403,22 +401,30 @@ pub(super) async fn refill(
     .await
     {
         Ok(ControlResponse::Session(SessionResponse::Snapshot(snapshot))) => {
+            let seq = snapshot.seq;
             trace(&format!(
                 "snapshot {} seq={} blocks={} tools={} interactions={}",
                 session_id.as_str(),
-                snapshot.seq,
+                seq,
                 snapshot.tail_blocks.len(),
                 snapshot.tool_calls.len(),
                 snapshot.pending_interactions.len(),
             ));
             let _ = to_ui.unbounded_send(BridgeMsg::Snapshot(snapshot));
+            Some(seq)
         }
-        Ok(other) => send_line(to_ui, format!("快照回执形状异常：{other:?}")),
-        Err(error) => send_line(
-            to_ui,
-            format!("快照读取失败（{}）：{error}", session_id.as_str()),
-        ),
-    }
+        Ok(other) => {
+            send_line(to_ui, format!("快照回执形状异常：{other:?}"));
+            None
+        }
+        Err(error) => {
+            send_line(
+                to_ui,
+                format!("快照读取失败（{}）：{error}", session_id.as_str()),
+            );
+            None
+        }
+    };
     for request in [
         SessionRequest::GetTodos {
             session_id: session_id.clone(),
@@ -452,4 +458,5 @@ pub(super) async fn refill(
         Ok(other) => trace(&format!("工具目录请求回执异常：{other:?}")),
         Err(error) => trace(&format!("工具目录请求失败：{error}")),
     }
+    snapshot_seq
 }
