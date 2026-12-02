@@ -1,0 +1,7 @@
+[toolchain]
+# 全仓唯一工具链锁定源（见 docs/adr/0061-locked-nightly-2026-12-02-and-selective-cranelift.md）：
+# 精确锁定日期避免浮动 nightly 导致 API 漂移；享用并行前端（2026-11-14 默认启用）与
+# 业务层 dev 按包 Cranelift 混合编译；业务源码禁止引入非必要 #![feature(...)]。
+channel = "nightly-2026-12-02"
+profile = "minimal"
+components = ["rustfmt", "clippy", "rust-src", "rustc-codegen-cranelift-preview"]

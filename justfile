@@ -13,23 +13,27 @@ default:
 
 # ── 快速检查与硬标准门禁 ──────────────────────────────
 
-# 核心 workspace 零告警检查
+# 核心 workspace 零告警检查（切入 core/ 以加载 core/.cargo/config.toml；原生 build.warnings=deny 不打穿缓存）
 [unix]
+[working-directory: 'core']
 check-core:
-    CARGO_TARGET_DIR="{{core_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{test_jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
+    CARGO_TARGET_DIR="{{core_target}}" CARGO_BUILD_WARNINGS=deny cargo check --locked -j{{test_jobs}} --workspace --lib --bins
 
 [windows]
+[working-directory: 'core']
 check-core:
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{test_jobs}} --manifest-path core/Cargo.toml --workspace --lib --bins
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked -j{{test_jobs}} --workspace --lib --bins
 
-# 桌面端 workspace 零告警检查
+# 桌面端 workspace 零告警检查（切入 desktop/ 以加载 desktop/.cargo/config.toml）
 [unix]
+[working-directory: 'desktop']
 check-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" RUSTFLAGS="-D warnings" cargo check --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
+    CARGO_TARGET_DIR="{{desktop_target}}" CARGO_BUILD_WARNINGS=deny cargo check --locked -j{{test_jobs}} --workspace --lib --bins
 
 [windows]
+[working-directory: 'desktop']
 check-desktop:
-    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:RUSTFLAGS = "-D warnings"; cargo check --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml --workspace --lib --bins
+    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked -j{{test_jobs}} --workspace --lib --bins
 
 # 双端全量零告警检查
 check: check-core check-desktop
@@ -46,48 +50,65 @@ hs05:
 
 # 桌面端单测（wire / render / session）
 [unix]
+[working-directory: 'desktop']
 test-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
 [windows]
+[working-directory: 'desktop']
 test-desktop:
-    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} --manifest-path desktop/Cargo.toml -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+
+# 进程级隔离并行单测（依赖本机 cargo-nextest，天然隔离全局 static 竞态）
+[unix]
+[working-directory: 'desktop']
+nextest-desktop:
+    CARGO_TARGET_DIR="{{desktop_target}}" cargo nextest run --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui
+
+[unix]
+[working-directory: 'core']
+nextest-core *args:
+    CARGO_TARGET_DIR="{{core_target}}" cargo nextest run --locked -j{{test_jobs}} {{args}}
 
 # ── 构建（前后端独立二进制，默认满核不限速）──────────
 
 # 1. 编译核心（默认 release；可传 debug）
 [unix]
+[working-directory: 'core']
 build-core profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
     export CARGO_TARGET_DIR="{{core_target}}"
     if [ "{{profile}}" = "release" ]; then
         CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked --manifest-path core/Cargo.toml -p qaqh-daemon
+            cargo build --release --locked -p qaqh-daemon
     else
-        cargo build --locked --manifest-path core/Cargo.toml -p qaqh-daemon
+        cargo build --locked -p qaqh-daemon
     fi
 
 [windows]
+[working-directory: 'core']
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path core/Cargo.toml -p qaqh-daemon } else { cargo build --locked --manifest-path core/Cargo.toml -p qaqh-daemon }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-daemon } else { cargo build --locked -p qaqh-daemon }
 
 # 2. 编译桌面端（默认 release；可传 debug）
 [unix]
+[working-directory: 'desktop']
 build-desktop profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    python3 desktop/scripts/check-capabilities.py
+    python3 scripts/check-capabilities.py
     export CARGO_TARGET_DIR="{{desktop_target}}"
     if [ "{{profile}}" = "release" ]; then
-        cargo build --release --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui
+        cargo build --release --locked -p qaqh-gpui
     else
-        cargo build --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui
+        cargo build --locked -p qaqh-gpui
     fi
 
 [windows]
+[working-directory: 'desktop']
 build-desktop profile="release":
-    python3 desktop/scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui } else { cargo build --locked --manifest-path desktop/Cargo.toml -p qaqh-gpui }
+    python3 scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-gpui } else { cargo build --locked -p qaqh-gpui }
 
 # 3. 装配安装包到根目录 package/（含 qaqh / qaqh --desktop 入口与平台安装脚本）
 package profile="release":
