@@ -406,6 +406,7 @@ fn todo_card_panel(
         list = list.child(
             div()
                 .id(SharedString::from(format!("floating-todo-row-{idx}")))
+                .flex_shrink_0()
                 .px_2()
                 .py_1()
                 .rounded(px(RADIUS_CHIP))
@@ -618,6 +619,13 @@ fn has_live_answer_stream(store: &SessionStore) -> bool {
     })
 }
 
+fn is_live_unreferenced_tool(
+    referenced: &HashSet<&ToolCallId>,
+    tool: &ToolCallView,
+) -> bool {
+    !referenced.contains(&tool.tool_call_id) && !is_terminal_status(tool.status)
+}
+
 fn has_live_foldable_tail(store: &SessionStore) -> bool {
     let has_live_reasoning = store.streaming.iter().any(|(_, kind, text)| {
         *kind != BlockKind::Answer && has_assistant_text(*kind, text)
@@ -634,7 +642,7 @@ fn has_live_foldable_tail(store: &SessionStore) -> bool {
         .tools
         .iter()
         .any(|tool| {
-            !referenced.contains(&tool.tool_call_id) && is_trace_foldable_tool_view(store, tool)
+            is_live_unreferenced_tool(&referenced, tool) && is_trace_foldable_tool_view(store, tool)
         })
 }
 
@@ -1695,6 +1703,7 @@ fn render_inline_todo_card(
                                 "todo-inline-row-{}-{idx}",
                                 tool.tool_call_id.as_str()
                             )))
+                            .flex_shrink_0()
                             .px_1p5()
                             .py_1()
                             .rounded(px(RADIUS_CHIP))
@@ -2020,6 +2029,7 @@ fn tool_card(
     let mut card = div()
         .flex()
         .flex_col()
+        .flex_shrink_0()
         .max_w_full()
         .rounded(px(RADIUS_CARD))
         .border_1()
@@ -2480,7 +2490,9 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
             }
         }
         for tool in &store.tools {
-            if !referenced.contains(&tool.tool_call_id) && is_trace_foldable_tool_view(store, tool) {
+            if is_live_unreferenced_tool(&referenced, tool)
+                && is_trace_foldable_tool_view(store, tool)
+            {
                 bump_tool(classify_tool_bucket(store, tool));
             }
         }
@@ -2921,7 +2933,9 @@ fn work_trace_card(
                 let referenced: HashSet<&ToolCallId> =
                     store.entries.iter().filter_map(|block| block.tool_call_id.as_ref()).collect();
                 for tool in &store.tools {
-                    if !referenced.contains(&tool.tool_call_id) && is_trace_foldable_tool_view(store, tool) {
+                    if is_live_unreferenced_tool(&referenced, tool)
+                        && is_trace_foldable_tool_view(store, tool)
+                    {
                         slots.push(TraceSlot::UnrefTool(tool.tool_call_id.clone()));
                     }
                 }
@@ -3011,7 +3025,7 @@ fn work_trace_card(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .children(body_rows);
+                .children(body_rows.into_iter().map(|row| div().flex_shrink_0().child(row)));
 
             div()
                 .relative()
@@ -4240,7 +4254,7 @@ impl Render for SessionStore {
                 .tools
                 .iter()
                 .filter_map(|tool| {
-                    if referenced_tools.contains(&tool.tool_call_id) {
+                    if !is_live_unreferenced_tool(&referenced_tools, tool) {
                         return None;
                     }
                     if collapse_work_trace && is_trace_foldable_tool_view(store, tool) {
@@ -4509,5 +4523,71 @@ impl Render for SessionStore {
             .children(crate::code_panel::render(self, &t, &ty, window, cx))
             .children(crate::terminal_panel::render(self, &t, &ty, window, cx))
             .children(crate::composer::model_params_modal(self, cx, &t))
+    }
+}
+
+#[cfg(test)]
+mod unref_tool_tests {
+    use super::*;
+
+    fn sample_tool(id: &str, status: ToolCallStatus) -> ToolCallView {
+        ToolCallView {
+            tool_call_id: ToolCallId::new(id).expect("valid tool call id"),
+            turn_id: None,
+            tool_name: "exec_command".to_string(),
+            status,
+            started_at_ms: 1,
+            finished_at_ms: None,
+            args: None,
+            output: None,
+            output_truncated: false,
+            diff: None,
+            code_delta: None,
+            metrics: None,
+            exec_session_id: None,
+            interaction_id: None,
+            effects: Vec::new(),
+            view: None,
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn live_unreferenced_tool_rejects_terminal_history_outside_tail_window() {
+        let referenced_id = ToolCallId::new("call-in-window").expect("id");
+        let mut referenced = HashSet::new();
+        referenced.insert(&referenced_id);
+
+        for terminal in [
+            ToolCallStatus::Succeeded,
+            ToolCallStatus::Failed,
+            ToolCallStatus::Cancelled,
+            ToolCallStatus::Indeterminate,
+        ] {
+            let historical = sample_tool("call-older-than-tail", terminal);
+            assert!(
+                !is_live_unreferenced_tool(&referenced, &historical),
+                "已终态窗外工具 {terminal:?} 不得误挂到尾部实时流"
+            );
+        }
+
+        for live in [
+            ToolCallStatus::Pending,
+            ToolCallStatus::AwaitingInteraction,
+            ToolCallStatus::Running,
+            ToolCallStatus::Cancelling,
+        ] {
+            let active = sample_tool("call-live", live);
+            assert!(
+                is_live_unreferenced_tool(&referenced, &active),
+                "未落块的活跃工具 {live:?} 应允许进入尾部兜底"
+            );
+        }
+
+        let in_window_running = sample_tool("call-in-window", ToolCallStatus::Running);
+        assert!(
+            !is_live_unreferenced_tool(&referenced, &in_window_running),
+            "已在 entries 中引用的工具不得重复进入尾部兜底"
+        );
     }
 }

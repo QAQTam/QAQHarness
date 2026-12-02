@@ -526,7 +526,14 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             cx.emit(crate::store::SessionNavEvent::SessionRemoved { session_id });
         }
         SessionEvent::ResyncRequired { reason, .. } => {
-            // 两类真缺口才走这里:清暂态,整份重取快照(禁止拼接)。
+            // 两类真缺口才走这里:清暂态,整份重取快照并由连接属主以新水位重新附着事件流(禁止拼接)。
+            // 这是协议内置自愈流程,记诊断而不写入 `operation_error` 打扰用户。
+            qaqh_gpui_wire::diagnostics::record(
+                "resync_required",
+                Some(store.session_id.as_str()),
+                Some(&format!("{reason:?}")),
+                Some(store.seq),
+            );
             store.snapshot_pending = true;
             clear_transient(store);
             let _ = store
@@ -534,7 +541,6 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
                 .unbounded_send(qaqh_gpui_wire::bridge::BridgeRequest::Refill(
                     store.session_id.clone(),
                 ));
-            store.operation_error = Some(format!("时间线需要重新同步（{reason:?}）"));
         }
     }
 }
