@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BACKEND="${QAQH_BACKEND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-GPUI="${QAQH_GPUI_DIR:-$BACKEND/../qaqh-gpui}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKEND="${QAQH_BACKEND_DIR:-$REPO_ROOT/core}"
+GPUI="${QAQH_GPUI_DIR:-$REPO_ROOT/desktop}"
 BACKEND="${BACKEND%/}"
 GPUI="${GPUI%/}"
 BACKEND_TARGET="${CARGO_TARGET_DIR:-$BACKEND/target}"
