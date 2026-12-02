@@ -88,3 +88,8 @@ opt-level = 2
 lto = "thin"
 codegen-units = 16
 strip = true
+
+# 临时本地补丁（修复上游 gpui-base 0.11.0 inline_flow::hanging_len CJK 折行 Panic，见 longbridge/gpui-kit#4306 / PR #4309）。
+# 上游合入并发布新版后删除此段与平级目录 ../gpui-base-0.11.0-patch。
+[patch.crates-io]
+gpui-base = { path = "../gpui-base-0.11.0-patch" }

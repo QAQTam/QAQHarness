@@ -329,6 +329,7 @@ fn popover_option_row(
 ) -> AnyElement {
     div()
         .id(id)
+        .flex_shrink_0()
         .px_2()
         .py_1p5()
         .rounded(px(RADIUS_CHIP))
@@ -574,6 +575,7 @@ fn model_popover(
                 list = list
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_2()
                             .pt_1()
                             .flex()
