@@ -9,6 +9,7 @@
 //! 用于环境验证;默认启动窗口。
 
 mod app;
+mod crash_guard;
 #[cfg(feature = "acceptance")]
 mod acceptance;
 
@@ -27,13 +28,19 @@ fn main() {
     qaqh_gpui_wire::diagnostics::init(env!("QAQH_VERSION"));
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [] => app::launch(),
+        [] => {
+            crash_guard::install(true);
+            app::launch();
+        }
         [flag] if flag == "--version" => println!("qaqh-gpui {}{}", env!("QAQH_VERSION"), if cfg!(feature = "acceptance") { " [acceptance]" } else { "" }),
         [flag] if flag == "--diagnostics" => println!("{}", qaqh_gpui_wire::diagnostics::report()),
         [flag] if flag == "--probe" => qaqh_gpui_wire::bridge::probe(),
         [flag] if flag == "--help" => println!("QAQHarness native desktop client\n\nqaqh-gpui                Open the desktop window\nqaqh-gpui --probe        Check daemon connectivity\nqaqh-gpui --diagnostics  Export redacted diagnostics\nqaqh-gpui --version      Show build information"),
         #[cfg(feature = "acceptance")]
-        [flag, _root] if flag == "--acceptance-root" => app::launch(),
+        [flag, _root] if flag == "--acceptance-root" => {
+            crash_guard::install(false);
+            app::launch();
+        }
         _ => { eprintln!("Unknown arguments; use qaqh-gpui --help"); std::process::exit(2); },
     }
 }
