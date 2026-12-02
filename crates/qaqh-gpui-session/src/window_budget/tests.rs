@@ -281,3 +281,19 @@ fn budget_view_leaves_small_session_untouched() {
     assert_eq!(view.entries.len(), 10);
     assert_eq!(*view.transcript_before_ord, Some(0));
 }
+
+/// 宪法 #12 反证:单条热点 blob 连续命中 10,000 次时,LRU `order` 队列不得无界增长。
+#[test]
+fn shared_blob_cache_compacts_lru_order_on_repeated_hits() {
+    let cache = SharedBlobCache::default();
+    let hash = ContentHash::from_bytes([7u8; 32]);
+    cache.put(hash, vec![1u8; 256]);
+    for _ in 0..10_000 {
+        assert!(cache.get(&hash).is_some());
+    }
+    assert!(
+        cache.order_len() <= cache.len() * 4 + 64,
+        "blob_cache LRU order 随命中无界增长:len={}",
+        cache.order_len()
+    );
+}

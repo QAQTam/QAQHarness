@@ -393,7 +393,7 @@ impl SessionStore {
         let scroll_list = timeline_list.clone();
         let overlay_weak = overlay.downgrade();
         timeline_list.set_scroll_handler(move |_, _, cx| {
-            let away = !scroll_list.is_following_tail();
+            let away = crate::timeline_overlay::away_from_list(&scroll_list);
             let overlay_weak = overlay_weak.clone();
             cx.defer(move |cx| {
                 let _ = overlay_weak.update(cx, |overlay, cx| overlay.observe_scroll(away, cx));

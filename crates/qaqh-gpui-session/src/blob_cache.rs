@@ -30,6 +30,21 @@ impl Inner {
         self.seq += 1;
         self.stamp.insert(hash, self.seq);
         self.order.push_back((hash, self.seq));
+        self.compact_order_if_needed();
+    }
+
+    /// 热点重复命中不触发淘汰时,定期清掉过期 stamp,防 `order` 随渲染帧无界增长。
+    fn compact_order_if_needed(&mut self) {
+        let cap = self.entries.len().saturating_mul(4) + 64;
+        if self.order.len() <= cap {
+            return;
+        }
+        let stamp = &self.stamp;
+        self.order
+            .retain(|(hash, seq)| stamp.get(hash).copied() == Some(*seq));
+        if self.order.capacity() > cap * 2 {
+            self.order.shrink_to(cap);
+        }
     }
 
     /// 逐出最旧一项;队列耗尽返回 `false`。
@@ -100,5 +115,10 @@ impl SharedBlobCache {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    #[cfg(test)]
+    pub fn order_len(&self) -> usize {
+        self.inner().order.len()
     }
 }
