@@ -37,7 +37,7 @@ pub fn truncate_bounded(text: &str, cap: usize) -> String {
     while start < text.len() && !text.is_char_boundary(start) {
         start += 1;
     }
-    text[start..].to_string()
+    text.get(start..).unwrap_or_default().to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -128,7 +128,9 @@ impl Timeline {
     pub fn push(&mut self, mut entry: Entry) -> &mut Entry {
         if let EntryKey::Notice(_) = entry.key {
         } else if let Some(existing) = self.entries.get_mut(&entry.key) {
-            existing.title = entry.title;
+            if existing.title.is_empty() && !entry.title.is_empty() {
+                existing.title = entry.title;
+            }
             return existing;
         }
         self.appended_total += 1;
@@ -156,10 +158,10 @@ impl Timeline {
 
     fn trim(&mut self) {
         while self.order.len() > MAX_ENTRIES {
-            if let Some(oldest) = self.order.pop_front() {
-                if self.entries.remove(&oldest).is_some() {
-                    self.evicted_total += 1;
-                }
+            if let Some(oldest) = self.order.pop_front()
+                && self.entries.remove(&oldest).is_some()
+            {
+                self.evicted_total += 1;
             }
         }
     }
@@ -385,15 +387,15 @@ impl AppState {
     }
 
     pub fn record_exec(&mut self, snapshot: &ExecSessionSnapshot) {
-        if self.exec.len() >= MAX_EXEC_SESSIONS && !self.exec.contains_key(&snapshot.exec_session_id) {
-            if let Some(oldest) = self
+        if self.exec.len() >= MAX_EXEC_SESSIONS
+            && !self.exec.contains_key(&snapshot.exec_session_id)
+            && let Some(oldest) = self
                 .exec
                 .iter()
                 .find(|(_, pane)| pane.finished)
                 .map(|(id, _)| id.clone())
-            {
-                self.exec.remove(&oldest);
-            }
+        {
+            self.exec.remove(&oldest);
         }
         let pane = self.exec.entry(snapshot.exec_session_id.clone()).or_default();
         pane.preview = truncate_bounded(&snapshot.output_preview, MAX_EXEC_PREVIEW);

@@ -135,15 +135,22 @@ async fn run_turn(link: Arc<dyn CoreLink>, options: &RunOptions) -> Result<i32, 
         Err(error) => return Err(error.to_string()),
     }
     let mut live = subscription.live;
-    let mut answer = String::new();
+    let mut answers: std::collections::BTreeMap<qaqh_protocol::BlockId, String> =
+        std::collections::BTreeMap::new();
     let mut reasoning = String::new();
     let mut terminal: Option<(TurnId, TurnTerminal, UsageInfo)> = None;
     while let Some(frame) = live.recv().await {
         match &frame.event {
-            SessionEvent::AnswerDelta { text, .. } => answer.push_str(text),
+            SessionEvent::AnswerDelta { block_id, text, .. } => {
+                answers.entry(block_id.clone()).or_default().push_str(text);
+            }
             SessionEvent::ReasoningDelta { text, .. } => reasoning.push_str(text),
-            SessionEvent::BlockFinal { content, .. } => {
-                answer = crate::sdk::inline_text(content);
+            SessionEvent::BlockFinal {
+                block_id, content, ..
+            } => {
+                if answers.contains_key(block_id) || answers.is_empty() {
+                    answers.insert(block_id.clone(), crate::sdk::inline_text(content));
+                }
             }
             SessionEvent::InteractionRequested { interaction, .. } => {
                 let _ = link
@@ -175,6 +182,7 @@ async fn run_turn(link: Arc<dyn CoreLink>, options: &RunOptions) -> Result<i32, 
     let Some((turn_id, finished, usage)) = terminal else {
         return Err("event stream closed before TurnFinished".to_string());
     };
+    let answer = answers.into_values().collect::<Vec<_>>().join("\n\n");
     if options.json {
         let payload = serde_json::json!({
             "session_id": session_id.to_string(),
@@ -217,14 +225,22 @@ async fn create_session(
     link: &Arc<dyn CoreLink>,
     options: &RunOptions,
 ) -> Result<SessionSummary, String> {
-    let model = options.model.as_ref().and_then(|raw| {
-        let (provider, model) = raw.split_once('/')?;
-        Some(ModelSelection {
-            provider_id: provider.to_string(),
-            model_id: model.to_string(),
-            options: ModelSelectionOptions::default(),
-        })
-    });
+    let model = match options.model.as_deref() {
+        Some(raw) => {
+            let Some((provider, model)) = raw.split_once('/') else {
+                return Err(format!("invalid --model {raw:?}: expected provider/model"));
+            };
+            if provider.trim().is_empty() || model.trim().is_empty() {
+                return Err(format!("invalid --model {raw:?}: expected provider/model"));
+            }
+            Some(ModelSelection {
+                provider_id: provider.to_string(),
+                model_id: model.to_string(),
+                options: ModelSelectionOptions::default(),
+            })
+        }
+        None => None,
+    };
     let request = ControlRequest::Session(SessionRequest::Create {
         title: None,
         cwd: options.cwd.clone(),

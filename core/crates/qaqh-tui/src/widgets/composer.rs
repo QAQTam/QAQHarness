@@ -1,83 +1,84 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthChar;
 
 use crate::state::Composer;
 use crate::theme::Theme;
 
-pub fn composer_lines(composer: &Composer, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub fn composer_lines(
+    composer: &Composer,
+    width: usize,
+    height: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let prompt_style = Style::default()
         .fg(theme.assistant)
         .add_modifier(Modifier::BOLD);
-    let text = if composer.buffer.is_empty() {
-        String::new()
-    } else {
-        composer.buffer.clone()
-    };
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut remaining = text.as_str();
-    let body_width = width.saturating_sub(2).max(8);
-    loop {
-        let take = byte_limit(remaining, body_width);
-        let (head, tail) = remaining.split_at(take);
-        lines.push(Line::from(Span::raw(head.to_string())));
-        if tail.is_empty() {
-            break;
-        }
-        remaining = tail;
-    }
-    if lines.is_empty() {
-        lines.push(Line::default());
-    }
-    let mut out = Vec::with_capacity(lines.len());
-    for (index, line) in lines.into_iter().enumerate() {
-        let prefix = if index == 0 { "› " } else { "  " };
-        let mut spans = vec![Span::styled(prefix.to_string(), prompt_style)];
-        spans.extend(line.spans);
-        out.push(Line::from(spans));
-    }
     if composer.buffer.is_empty() {
-        out[0] = Line::from(vec![
+        return vec![Line::from(vec![
             Span::styled("› ".to_string(), prompt_style),
             Span::styled(
                 "ask QAQHarness…".to_string(),
                 Style::default().fg(theme.text_dim),
             ),
-        ]);
+        ])];
     }
-    out
+    let body_width = width.saturating_sub(2).max(8);
+    let visible_rows = height.saturating_sub(1).max(1);
+    let (lines, cursor_row, _) = layout_composer(composer, body_width);
+    let scroll_y = cursor_row.saturating_sub(visible_rows.saturating_sub(1));
+    lines
+        .into_iter()
+        .enumerate()
+        .skip(scroll_y)
+        .take(visible_rows)
+        .map(|(index, line)| {
+            let prefix = if index == 0 { "› " } else { "  " };
+            Line::from(vec![
+                Span::styled(prefix.to_string(), prompt_style),
+                Span::raw(line),
+            ])
+        })
+        .collect()
 }
 
 pub fn cursor_position(composer: &Composer, area: ratatui::layout::Rect) -> (u16, u16) {
     let body_width = (area.width as usize).saturating_sub(2).max(8);
-    let chars: Vec<char> = composer.buffer.chars().collect();
-    let mut row = 0usize;
-    let mut column = 0usize;
-    for ch in chars.iter().take(composer.cursor.min(chars.len())) {
-        if *ch == '\n' {
-            row += 1;
-            column = 0;
-            continue;
-        }
-        column += 1;
-        if column >= body_width {
-            row += 1;
-            column = 0;
-        }
-    }
-    let x = area.x + 2 + column as u16;
-    let y = area.y + row as u16;
+    let visible_rows = (area.height as usize).saturating_sub(1).max(1);
+    let (_, cursor_row, cursor_col) = layout_composer(composer, body_width);
+    let scroll_y = cursor_row.saturating_sub(visible_rows.saturating_sub(1));
+    let top_offset = u16::from(area.height > 1);
+    let x = area.x + 2 + cursor_col as u16;
+    let y = area.y + top_offset + (cursor_row - scroll_y) as u16;
     (
         x.min(area.x + area.width.saturating_sub(1)),
         y.min(area.y + area.height.saturating_sub(1)),
     )
 }
 
-fn byte_limit(text: &str, chars: usize) -> usize {
-    if chars == 0 {
-        return 0;
+fn layout_composer(composer: &Composer, body_width: usize) -> (Vec<String>, usize, usize) {
+    let mut lines = vec![String::new()];
+    let mut current_width = 0usize;
+    let mut cursor_pos = None;
+    for (index, ch) in composer.buffer.chars().enumerate() {
+        if index == composer.cursor {
+            cursor_pos = Some((lines.len() - 1, current_width));
+        }
+        if ch == '\n' {
+            lines.push(String::new());
+            current_width = 0;
+            continue;
+        }
+        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if current_width + ch_width > body_width && current_width > 0 {
+            lines.push(String::new());
+            current_width = 0;
+        }
+        if let Some(last) = lines.last_mut() {
+            last.push(ch);
+        }
+        current_width += ch_width;
     }
-    text.char_indices()
-        .nth(chars)
-        .map(|(index, _)| index)
-        .unwrap_or(text.len())
+    let (cursor_row, cursor_col) = cursor_pos.unwrap_or((lines.len() - 1, current_width));
+    (lines, cursor_row, cursor_col)
 }
