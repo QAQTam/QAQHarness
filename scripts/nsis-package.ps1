@@ -96,11 +96,12 @@ if ($staged -ne $coreBin) {
     Copy-Item -Force $coreBin $staged
 }
 
-Write-Host "[nsis] 4/4 cargo packager --formats $Formats"
+$outDir = Join-Path $DesktopTarget $Profile
+Write-Host "[nsis] 4/4 cargo packager --formats $Formats --out-dir $outDir"
 $before = Get-Date
 Push-Location (Join-Path $Repo 'desktop/crates/qaqh-gpui')
 try {
-    & $packager --formats $Formats --release
+    & $packager --formats $Formats --release --out-dir $outDir
     if ($LASTEXITCODE -ne 0) { throw "cargo packager 失败（exit=$LASTEXITCODE）" }
 } finally {
     Pop-Location
