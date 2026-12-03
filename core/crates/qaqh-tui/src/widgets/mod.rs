@@ -62,7 +62,12 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState, theme: &Theme) {
         frame.render_widget(Paragraph::new(exec_lines), split[1]);
     }
 
-    let composer_lines = composer::composer_lines(&state.composer, rows[1].width as usize, theme);
+    let composer_lines = composer::composer_lines(
+        &state.composer,
+        rows[1].width as usize,
+        rows[1].height as usize,
+        theme,
+    );
     frame.render_widget(
         Paragraph::new(composer_lines).block(
             Block::default()
@@ -123,14 +128,15 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState, theme: &Theme) {
         };
         let help = vec![
             Line::from("enter      send prompt"),
-            Line::from("alt+enter  newline"),
+            Line::from("shift/alt+enter  newline"),
             Line::from("ctrl+c     quit"),
             Line::from("esc        cancel turn / close overlay"),
             Line::from("ctrl+n     new session"),
+            Line::from("tab        switch session"),
             Line::from("ctrl+t     toggle sidebar"),
             Line::from("pgup/pgdn  scroll timeline"),
             Line::from("ctrl+r     toggle reasoning"),
-            Line::from("!          focus pending interaction"),
+            Line::from("y / a / n  approve once / session / reject"),
         ];
         frame.render_widget(Clear, rect);
         frame.render_widget(

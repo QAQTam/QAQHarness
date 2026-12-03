@@ -336,3 +336,136 @@ fn link_mode_labels_are_stable_for_status_bar() {
     assert_eq!(LinkMode::Attached.label(), "attached");
     let _: Arc<str> = Arc::from("noop");
 }
+
+#[test]
+fn tool_output_delta_and_timeline_append_preserve_tool_name() {
+    let mut state = AppState::new(LinkMode::InProcess);
+    let call_id = ToolCallId::new("TOOL-PRESERVE").expect("tool id");
+    crate::reducer::apply_event(
+        &mut state,
+        &frame(
+            1,
+            SessionEvent::ToolCallUpdated {
+                session_id: session(),
+                call: Box::new(ToolCallView {
+                    tool_call_id: call_id.clone(),
+                    ..tool_call(ToolCallStatus::Running, "")
+                }),
+            },
+        ),
+    );
+    crate::reducer::apply_event(
+        &mut state,
+        &frame(
+            2,
+            SessionEvent::ToolOutputDelta {
+                session_id: session(),
+                tool_call_id: call_id.clone(),
+                text: "line 1\n".to_string(),
+            },
+        ),
+    );
+    let mut appended = block(10, BlockKind::ToolResult, "done");
+    appended.tool_call_id = Some(call_id.clone());
+    crate::reducer::apply_event(
+        &mut state,
+        &frame(
+            3,
+            SessionEvent::TimelineAppended {
+                session_id: session(),
+                block: Box::new(appended),
+            },
+        ),
+    );
+    let key = crate::state::EntryKey::Tool(call_id);
+    let entry = state.timeline.get(&key).expect("tool entry");
+    assert_eq!(entry.title, "exec_command");
+    assert_eq!(entry.output_tail, "line 1\n");
+}
+
+#[test]
+fn keymap_distinguishes_ask_typing_from_permission_approval() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use qaqh_protocol::InteractionKind;
+    use crate::keymap::{Action, resolve};
+
+    for ch in ['y', 'a', 'n'] {
+        let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        assert_eq!(resolve(key, Some(InteractionKind::Ask)), Action::Insert(ch));
+    }
+    assert_eq!(
+        resolve(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Some(InteractionKind::Ask)),
+        Action::AcceptAsk
+    );
+    assert_eq!(
+        resolve(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), Some(InteractionKind::Permission)),
+        Action::ApproveOnce
+    );
+    assert_eq!(
+        resolve(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE), Some(InteractionKind::Permission)),
+        Action::ApproveSession
+    );
+    assert_eq!(
+        resolve(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), Some(InteractionKind::Permission)),
+        Action::Reject
+    );
+    assert_eq!(
+        resolve(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), None),
+        Action::Newline
+    );
+}
+
+#[test]
+fn composer_multiline_and_cjk_cursor_stay_below_top_border() {
+    let mut composer = crate::state::Composer::default();
+    composer.insert_str("你好");
+    composer.insert('\n');
+    composer.insert_str("世界");
+    let theme = Theme::dark(ColorSupport::TrueColor);
+    let lines = crate::widgets::composer::composer_lines(&composer, 24, 3, &theme);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].to_string(), "› 你好");
+    assert_eq!(lines[1].to_string(), "  世界");
+
+    let area = ratatui::layout::Rect::new(0, 10, 24, 3);
+    let (x, y) = crate::widgets::composer::cursor_position(&composer, area);
+    assert_eq!(y, 12);
+    assert_eq!(x, 6);
+}
+
+#[test]
+fn reasoning_block_final_preserves_reasoning_kind() {
+    let mut state = AppState::new(LinkMode::InProcess);
+    let block_id = BlockId::new("BLK-THINK").expect("block id");
+    crate::reducer::apply_event(
+        &mut state,
+        &frame(
+            1,
+            SessionEvent::ReasoningDelta {
+                session_id: session(),
+                block_id: block_id.clone(),
+                text: "step 1".to_string(),
+            },
+        ),
+    );
+    crate::reducer::apply_event(
+        &mut state,
+        &frame(
+            2,
+            SessionEvent::BlockFinal {
+                session_id: session(),
+                block_id: block_id.clone(),
+                content: ContentRef::Inline {
+                    text: "step 1\nstep 2".to_string(),
+                },
+            },
+        ),
+    );
+    let entry = state
+        .timeline
+        .get(&crate::state::EntryKey::Block(block_id))
+        .expect("reasoning entry");
+    assert_eq!(entry.kind, crate::state::EntryKind::Reasoning);
+    assert_eq!(entry.text, "step 1\nstep 2");
+    assert!(entry.finished);
+}

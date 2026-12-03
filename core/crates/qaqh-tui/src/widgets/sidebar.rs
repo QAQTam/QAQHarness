@@ -18,7 +18,10 @@ pub fn sidebar_lines(state: &AppState, width: usize, theme: &Theme) -> Vec<Line<
         return lines;
     }
     for (index, summary) in state.sessions.iter().enumerate() {
-        let selected = index == state.session_index;
+        let selected = match &state.session_id {
+            Some(active) => active == &summary.session_id,
+            None => index == state.session_index,
+        };
         let pointer = if selected { "▸ " } else { "  " };
         let label = summary
             .title

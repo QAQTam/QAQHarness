@@ -41,9 +41,13 @@ fn apply_block(state: &mut AppState, block: &BlockView) {
     let kind = block_entry_kind(block.kind);
     let key = block_key(block);
     let text = inline_text(&block.content);
-    let entry = state.timeline.push(Entry::new_entry(key, kind));
-    entry.title = block_title(block);
-    entry.text = truncate_bounded(&text, MAX_TEXT_BYTES);
+    let entry = state.timeline.ensure(key, kind);
+    if entry.title.is_empty() || (entry.title == "tool" && block.tool_call_id.is_none()) {
+        entry.title = block_title(block);
+    }
+    if !(entry.kind == EntryKind::Tool && text.is_empty()) {
+        entry.text = truncate_bounded(&text, MAX_TEXT_BYTES);
+    }
     if block.subagent_terminal.is_some() {
         entry.kind = EntryKind::Notice;
     }
@@ -168,13 +172,13 @@ pub fn apply_event(state: &mut AppState, frame: &SessionEventFrame) {
         } => {
             state.busy = false;
             state.phase = None;
-            state.usage = Some(usage.clone());
+            state.usage = Some(*usage);
             state.status = format!("turn {terminal:?}");
             state.clear_terminal_exec();
             state.timeline.clear_terminal_output_tails();
         }
         SessionEvent::ContextUsageObserved { usage, .. } => {
-            state.usage = Some(usage.clone());
+            state.usage = Some(*usage);
         }
         SessionEvent::ProviderRetrying {
             attempt,
@@ -199,9 +203,7 @@ pub fn apply_event(state: &mut AppState, frame: &SessionEventFrame) {
         } => {
             let key = EntryKey::Block(block_id.clone());
             let text = inline_text(content);
-            let entry = state
-                .timeline
-                .push(Entry::new_entry(key, EntryKind::Answer));
+            let entry = state.timeline.ensure(key, EntryKind::Answer);
             entry.text = truncate_bounded(&text, MAX_TEXT_BYTES);
             entry.finished = true;
         }
@@ -225,15 +227,17 @@ pub fn apply_event(state: &mut AppState, frame: &SessionEventFrame) {
             ..
         } => {
             let key = EntryKey::Tool(tool_call_id.clone());
-            let entry = state.timeline.push(Entry::new_entry(key, EntryKind::Tool));
-            entry.title = tool_name.clone();
+            let entry = state.timeline.ensure(key, EntryKind::Tool);
+            if entry.title.is_empty() {
+                entry.title = tool_name.clone();
+            }
             push_bounded(&mut entry.text, delta, MAX_TEXT_BYTES);
         }
         SessionEvent::ToolOutputDelta {
             tool_call_id, text, ..
         } => {
             let key = EntryKey::Tool(tool_call_id.clone());
-            let entry = state.timeline.push(Entry::new_entry(key, EntryKind::Tool));
+            let entry = state.timeline.ensure(key, EntryKind::Tool);
             push_bounded(&mut entry.output_tail, text, MAX_OUTPUT_TAIL);
         }
         SessionEvent::InteractionRequested { interaction, .. } => {

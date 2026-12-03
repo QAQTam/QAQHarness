@@ -23,8 +23,32 @@ use crate::theme::Theme;
 use crate::widgets;
 
 const FRAME_BUDGET: Duration = Duration::from_millis(33);
+const IDLE_POLL: Duration = Duration::from_millis(250);
+const CLOCK_TICK: Duration = Duration::from_secs(1);
 const TAIL_BLOCKS: u32 = 200;
 const TAIL_TURNS: u32 = 40;
+
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> Result<Self, TuiError> {
+        enable_raw_mode()?;
+        let mut stdout = std::io::stdout();
+        if let Err(error) = execute!(stdout, EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(TuiError::Terminal(error));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let mut stdout = std::io::stdout();
+        let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
@@ -74,26 +98,32 @@ pub fn run(
         bridge_loop(bridge_link, request_rx, update_tx, options).await;
     });
 
-    enable_raw_mode()?;
-    let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+    let _guard = TerminalGuard::enter()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
     let theme = Theme::resolve();
     let mut last_draw = Instant::now();
+    let mut last_clock = Instant::now();
+    let mut dirty = true;
     let mut result = Ok(());
 
     loop {
         while let Ok(update) = update_rx.try_recv() {
             apply_update(&mut state, update);
+            dirty = true;
         }
         if state.quit {
             break;
         }
-        let timeout = FRAME_BUDGET.saturating_sub(last_draw.elapsed());
+        let timeout = if dirty {
+            FRAME_BUDGET.saturating_sub(last_draw.elapsed())
+        } else {
+            IDLE_POLL
+        };
         if event::poll(timeout)? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     handle_key(&mut state, key, &request_tx);
+                    dirty = true;
                 }
                 Event::Paste(text) => {
                     let (text, truncated) = paste_guard::sanitize(&text);
@@ -101,12 +131,24 @@ pub fn run(
                     if truncated {
                         state.status = "paste truncated to 64 KiB".to_string();
                     }
+                    dirty = true;
+                }
+                Event::Resize(_, _) => {
+                    dirty = true;
                 }
                 _ => {}
             }
         }
-        if last_draw.elapsed() >= FRAME_BUDGET || state.quit {
+        if state.quit {
+            break;
+        }
+        if last_clock.elapsed() >= CLOCK_TICK {
+            last_clock = Instant::now();
+            dirty = true;
+        }
+        if dirty && last_draw.elapsed() >= FRAME_BUDGET {
             last_draw = Instant::now();
+            dirty = false;
             if let Err(error) = terminal.draw(|frame| widgets::draw(frame, &state, &theme)) {
                 result = Err(TuiError::Terminal(error));
                 break;
@@ -114,11 +156,9 @@ pub fn run(
         }
     }
 
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
     let _ = request_tx.send(UiRequest::Shutdown);
     bridge.abort();
+    drop(_guard);
     result
 }
 
@@ -146,7 +186,7 @@ fn handle_key(
     request_tx: &mpsc::UnboundedSender<UiRequest>,
 ) {
     let interaction = state.active_interaction().cloned();
-    match keymap::resolve(key, interaction.is_some()) {
+    match keymap::resolve(key, interaction.as_ref().map(|item| item.kind)) {
         Action::Quit => state.quit = true,
         Action::Send => {
             if !state.composer.is_empty() && !state.busy {
@@ -165,6 +205,8 @@ fn handle_key(
         Action::NewSession => {
             let _ = request_tx.send(UiRequest::CreateSession);
         }
+        Action::NextSession => switch_session(state, request_tx, 1),
+        Action::PrevSession => switch_session(state, request_tx, -1),
         Action::ToggleSidebar => state.show_sidebar = !state.show_sidebar,
         Action::ToggleHelp => state.show_help = !state.show_help,
         Action::ToggleReasoning => state.timeline.toggle_reasoning_collapse(),
@@ -241,6 +283,31 @@ fn handle_key(
     }
 }
 
+fn switch_session(
+    state: &mut AppState,
+    request_tx: &mpsc::UnboundedSender<UiRequest>,
+    delta: isize,
+) {
+    if state.sessions.len() <= 1 {
+        return;
+    }
+    let current = state
+        .session_id
+        .as_ref()
+        .and_then(|active| {
+            state
+                .sessions
+                .iter()
+                .position(|summary| &summary.session_id == active)
+        })
+        .unwrap_or(state.session_index.min(state.sessions.len() - 1));
+    let len = state.sessions.len() as isize;
+    let next = (current as isize + delta).rem_euclid(len) as usize;
+    state.session_index = next;
+    let id = state.sessions[next].session_id.clone();
+    let _ = request_tx.send(UiRequest::OpenSession(id));
+}
+
 async fn bridge_loop(
     link: Arc<dyn CoreLink>,
     mut requests: mpsc::UnboundedReceiver<UiRequest>,
@@ -260,6 +327,9 @@ async fn bridge_loop(
                         "created session {}",
                         summary.session_id
                     )));
+                    if let Ok(list) = list_sessions(&link).await {
+                        let _ = updates.send(UiUpdate::Sessions(list));
+                    }
                     if let Err(error) =
                         open_session(&link, &updates, &mut session, &mut pump, summary.session_id)
                             .await
@@ -278,12 +348,14 @@ async fn bridge_loop(
             }
             UiRequest::Prompt(text) => {
                 let Some(id) = session.clone() else {
+                    let _ = updates.send(UiUpdate::Stopped);
                     let _ = updates.send(UiUpdate::Error("no session selected".to_string()));
                     continue;
                 };
                 let input_id = match InputId::new(format!("IN-{}", unique_suffix())) {
                     Ok(id) => id,
                     Err(error) => {
+                        let _ = updates.send(UiUpdate::Stopped);
                         let _ = updates.send(UiUpdate::Error(error.to_string()));
                         continue;
                     }
@@ -296,6 +368,7 @@ async fn bridge_loop(
                     images: Vec::new(),
                 });
                 if let Err(error) = link.call(request).await {
+                    let _ = updates.send(UiUpdate::Stopped);
                     let _ = updates.send(UiUpdate::Error(error.to_string()));
                 }
             }
@@ -337,13 +410,13 @@ async fn bootstrap(
     options: &TuiOptions,
 ) -> Result<(), String> {
     let _ = updates.send(UiUpdate::Info("ready".to_string()));
+    let list = list_sessions(link).await?;
+    let chosen = list.first().map(|summary| summary.session_id.clone());
+    let _ = updates.send(UiUpdate::Sessions(list));
     if let Some(raw) = options.session.as_deref() {
         let id = SessionId::new(raw).map_err(|error| error.to_string())?;
         return open_session(link, updates, session, pump, id).await;
     }
-    let list = list_sessions(link).await?;
-    let chosen = list.first().map(|summary| summary.session_id.clone());
-    let _ = updates.send(UiUpdate::Sessions(list));
     match chosen {
         Some(id) => open_session(link, updates, session, pump, id).await,
         None => {
@@ -369,14 +442,22 @@ async fn create_session(
     link: &Arc<dyn CoreLink>,
     options: &TuiOptions,
 ) -> Result<SessionSummary, String> {
-    let model = options.model.as_ref().and_then(|raw| {
-        let (provider, model) = raw.split_once('/')?;
-        Some(ModelSelection {
-            provider_id: provider.to_string(),
-            model_id: model.to_string(),
-            options: ModelSelectionOptions::default(),
-        })
-    });
+    let model = match options.model.as_deref() {
+        Some(raw) => {
+            let Some((provider, model)) = raw.split_once('/') else {
+                return Err(format!("invalid --model {raw:?}: expected provider/model"));
+            };
+            if provider.trim().is_empty() || model.trim().is_empty() {
+                return Err(format!("invalid --model {raw:?}: expected provider/model"));
+            }
+            Some(ModelSelection {
+                provider_id: provider.to_string(),
+                model_id: model.to_string(),
+                options: ModelSelectionOptions::default(),
+            })
+        }
+        None => None,
+    };
     let request = ControlRequest::Session(SessionRequest::Create {
         title: None,
         cwd: options.cwd.clone(),
