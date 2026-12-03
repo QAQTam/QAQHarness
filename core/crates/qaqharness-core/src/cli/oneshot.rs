@@ -137,18 +137,33 @@ async fn run_turn(link: Arc<dyn CoreLink>, options: &RunOptions) -> Result<i32, 
     let mut live = subscription.live;
     let mut answers: std::collections::BTreeMap<qaqh_protocol::BlockId, String> =
         std::collections::BTreeMap::new();
-    let mut reasoning = String::new();
+    let mut reasonings: std::collections::BTreeMap<qaqh_protocol::BlockId, String> =
+        std::collections::BTreeMap::new();
     let mut terminal: Option<(TurnId, TurnTerminal, UsageInfo)> = None;
     while let Some(frame) = live.recv().await {
         match &frame.event {
             SessionEvent::AnswerDelta { block_id, text, .. } => {
                 answers.entry(block_id.clone()).or_default().push_str(text);
             }
-            SessionEvent::ReasoningDelta { text, .. } => reasoning.push_str(text),
+            SessionEvent::ReasoningDelta { block_id, text, .. } => {
+                reasonings.entry(block_id.clone()).or_default().push_str(text);
+            }
+            SessionEvent::TimelineAppended { block, .. } => match block.kind {
+                qaqh_protocol::BlockKind::Answer => {
+                    answers.insert(block.block_id.clone(), crate::sdk::inline_text(&block.content));
+                }
+                qaqh_protocol::BlockKind::Reasoning => {
+                    reasonings
+                        .insert(block.block_id.clone(), crate::sdk::inline_text(&block.content));
+                }
+                _ => {}
+            },
             SessionEvent::BlockFinal {
                 block_id, content, ..
             } => {
-                if answers.contains_key(block_id) || answers.is_empty() {
+                if reasonings.contains_key(block_id) {
+                    reasonings.insert(block_id.clone(), crate::sdk::inline_text(content));
+                } else if answers.contains_key(block_id) {
                     answers.insert(block_id.clone(), crate::sdk::inline_text(content));
                 }
             }
@@ -183,6 +198,7 @@ async fn run_turn(link: Arc<dyn CoreLink>, options: &RunOptions) -> Result<i32, 
         return Err("event stream closed before TurnFinished".to_string());
     };
     let answer = answers.into_values().collect::<Vec<_>>().join("\n\n");
+    let reasoning = reasonings.into_values().collect::<Vec<_>>().join("\n\n");
     if options.json {
         let payload = serde_json::json!({
             "session_id": session_id.to_string(),

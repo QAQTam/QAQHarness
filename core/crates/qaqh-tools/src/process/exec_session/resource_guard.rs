@@ -4,6 +4,8 @@ use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
 pub struct ResourceGuardConfig {

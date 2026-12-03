@@ -249,7 +249,7 @@ impl ExecSessionManager {
         let cancellation = Arc::clone(&request.cancellation);
         let id = ExecSessionId::new(format!("execs_{}", ulid::Ulid::generate()));
 
-        let (argv, guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
+        #[allow(unused_mut)] let (argv, mut guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
         let build_spec = |argv: Vec<String>, wrapped: bool| crate::pty::SessionSpec {
             argv,
             env: super::resource_guard::augment_child_env(request.env.clone(), wrapped),
