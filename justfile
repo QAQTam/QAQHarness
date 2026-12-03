@@ -168,6 +168,11 @@ build-desktop profile="release":
 package profile="release":
     python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}"
 
+# 3b. Windows NSIS 安装包支线（cargo-packager；与 just package 口径一致，只交付两个原生二进制）
+[windows]
+nsis profile="release":
+    pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/nsis-package.ps1 -Profile {{profile}}
+
 # 4. 打 Arch Linux 原生 pacman 包（.pkg.tar.zst + .sha256，复用 package 装配产物）
 [unix]
 arch-package profile="release" pkgrel="1": (package profile)
