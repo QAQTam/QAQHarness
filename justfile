@@ -59,6 +59,17 @@ test-desktop:
 test-desktop:
     $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
+# 核心与 TUI 单测（qaqharness-core + qaqh-tui）
+[unix]
+[working-directory: 'core']
+test-core:
+    CARGO_TARGET_DIR="{{core_target}}" cargo test --locked -j{{test_jobs}} -p qaqharness-core -p qaqh-tui
+
+[windows]
+[working-directory: 'core']
+test-core:
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked -j{{test_jobs}} -p qaqharness-core -p qaqh-tui
+
 # 进程级隔离并行单测（依赖本机 cargo-nextest，天然隔离全局 static 竞态）
 [unix]
 [working-directory: 'desktop']
@@ -84,9 +95,9 @@ build-core profile="release":
     fi
     if [ "{{profile}}" = "release" ]; then
         CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked -p qaqharness-core
+            cargo build --release --locked -p qaqharness-core --bin qaqh
     else
-        cargo build --locked -p qaqharness-core
+        cargo build --locked -p qaqharness-core --bin qaqh
     fi
 
 # 1b. 本机专属指令集编译（自动对齐当前 CPU：如 Ivy Bridge 启 SSE4.2/AES-NI/ERMS 且零 AVX2 SIGILL 风险）
@@ -129,7 +140,7 @@ pgo-core jobs="2":
 [windows]
 [working-directory: 'core']
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqharness-core } else { cargo build --locked -p qaqharness-core }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqharness-core --bin qaqh } else { cargo build --locked -p qaqharness-core --bin qaqh }
 
 # 2. 编译桌面端（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]

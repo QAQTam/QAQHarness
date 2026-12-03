@@ -21,10 +21,13 @@ acceptance = ["qaqh-gpui-session/acceptance"]
 # 嵌入 resources/windows/app.rc(应用图标);Linux 构建不拉这个包。
 embed-resource = "3.0"
 
-# Windows NSIS 安装包配置(经 cargo-packager 装配,与 Linux packaging/install.sh tar.gz 口径并存)。
-# 装配不含构建:两个 release exe 由 scripts/build-release-windows.ps1 预先产出。
-# icons/resources 相对本 manifest 目录(crates/qaqh-gpui),仓库级资产在根,故 ../../;
-# binaries 相对路径从 out_dir(= workspace target/<profile>)解析,故只写裸名,须以 --release 装配。
+# Windows NSIS 安装包配置(经 cargo-packager 装配)。
+# 装配不含构建,且 cargo-packager 只认 out_dir(= desktop/target/<profile>)下的裸名:
+#   `qaqh-gpui` 由 `just build-desktop` 产出;`qaqh` 由 `just build-core` 产出到
+#   core/target/<profile>,**必须先复制进 desktop/target/<profile>** 才能被装配。
+# 唯一的端到端打包入口是 `just package` / `just release`(scripts/package.py,只交付
+# 两个原生二进制 + 安装脚本),cargo-packager 这条 NSIS 支线目前无仓内脚本调用。
+# icons/resources 相对本 manifest 目录(crates/qaqh-gpui),仓库级资产在根,故 ../../。
 [package.metadata.packager]
 product-name = "QAQHarness"
 identifier = "io.github.QAQTam.QAQHarness"
