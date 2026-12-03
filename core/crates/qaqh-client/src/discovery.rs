@@ -62,26 +62,38 @@ fn find_on_path(command: &str) -> Option<PathBuf> {
 
 pub fn daemon_executable() -> Result<PathBuf, String> {
     let exe = if cfg!(windows) { "qaqh.exe" } else { "qaqh" };
+    let mut searched: Vec<PathBuf> = Vec::new();
 
     if let Some(root) = std::env::var("QAQH_BACKEND_ROOT")
         .ok()
         .filter(|value| !value.trim().is_empty())
     {
-        let p = PathBuf::from(root).join("target").join("debug").join(exe);
-        if p.exists() {
-            return Ok(p);
+        for profile in ["debug", "release"] {
+            let candidate = PathBuf::from(&root).join("target").join(profile).join(exe);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+            searched.push(candidate);
         }
     }
 
-    if let Some(dir) = std::env::current_exe()
+    let current_dir = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-    {
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+
+    if let Some(dir) = current_dir.as_ref() {
         for base in [dir.join("resources"), dir.clone()] {
-            let p = base.join(exe);
-            if p.exists() {
-                return Ok(p);
+            let candidate = base.join(exe);
+            if candidate.exists() {
+                return Ok(candidate);
             }
+            searched.push(candidate);
+        }
+        for candidate in monorepo_candidates(dir, exe) {
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+            searched.push(candidate);
         }
     }
 
@@ -97,12 +109,29 @@ pub fn daemon_executable() -> Result<PathBuf, String> {
         };
     }
 
-    Err(
-        "qaqh core executable not found: install it next to the client (or in its \
-         resources/ directory), set QAQH_BACKEND_ROOT for the dev layout, or set \
-         QAQH_DAEMON_ALLOW_PATH=1 to allow a PATH lookup"
-            .to_string(),
-    )
+    let hits = searched
+        .iter()
+        .take(6)
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    Err(format!(
+        "qaqh core executable not found: `{exe}` must sit next to the client (or in its \
+         resources/ directory) for an installed layout, or under \
+         <repo>/core/target/{{debug,release}}/ for the monorepo dev layout; \
+         set QAQH_BACKEND_ROOT to override, or QAQH_DAEMON_ALLOW_PATH=1 to allow a PATH lookup.\n\
+         searched:\n  {hits}"
+    ))
+}
+
+fn monorepo_candidates(client_dir: &Path, exe: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for ancestor in client_dir.ancestors().take(5) {
+        for profile in ["debug", "release"] {
+            out.push(ancestor.join("core").join("target").join(profile).join(exe));
+        }
+    }
+    out
 }
 
 #[cfg(target_os = "linux")]
@@ -377,6 +406,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("建临时目录");
         path
+    }
+
+    #[test]
+    fn monorepo_candidates_cover_core_target_profiles() {
+        let client_dir = Path::new("D:/repo/desktop/target/release");
+        let candidates = monorepo_candidates(client_dir, "qaqh.exe");
+        assert!(
+            candidates
+                .iter()
+                .any(|path| path.ends_with("core/target/debug/qaqh.exe")),
+            "dev layout must probe core/target/debug: {candidates:?}"
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|path| path.ends_with("core/target/release/qaqh.exe")),
+            "dev layout must probe core/target/release: {candidates:?}"
+        );
     }
 
     #[test]
