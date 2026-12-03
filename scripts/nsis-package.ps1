@@ -4,7 +4,8 @@
 # shell/cmd 过渡包装脚本（ADR-0062 §2.6 / ADR-0063 §2.1）。
 #
 # 步骤（任一步失败即中止，Fail-Closed）：
-#   1. 前置检查 cargo-packager（缺则给出安装命令）
+#   1. 前置检查 cargo-packager：已就绪直接用；缺失则自动 `cargo install cargo-packager`
+#      （装机失败才中止，并把 `just package` 作为替代口径提示出来）
 #   2. `just build-core <profile>`   → <core-target>/<profile>/qaqh(.exe)
 #   3. `just build-desktop <profile>`→ <desktop-target>/<profile>/qaqh-gpui(.exe)
 #   4. 把 qaqh 暂存进 desktop target（cargo-packager 只认 out_dir 下的裸名）
@@ -15,6 +16,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $ErrorActionPreference = 'Stop'
 
 $Repo = Split-Path -Parent $PSScriptRoot
@@ -22,9 +24,53 @@ $CoreTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-P
 $DesktopTarget = if ($env:QAQH_GPUI_TARGET_DIR) { $env:QAQH_GPUI_TARGET_DIR } else { Join-Path $Repo 'desktop/target' }
 $Suffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 
-if (-not (Get-Command cargo-packager -ErrorAction SilentlyContinue)) {
-    throw "cargo-packager 未安装。先执行：cargo install cargo-packager --locked（或用 `just package` 走 zip/tar.gz 口径）"
+function Resolve-CargoPackager {
+    $existing = Get-Command cargo-packager -ErrorAction SilentlyContinue
+    if ($existing) {
+        Write-Host "[nsis] 0/4 cargo-packager 已就绪：$($existing.Source)"
+        return $existing.Source
+    }
+
+    $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+    $candidates = @()
+    if ($env:CARGO_HOME) { $candidates += (Join-Path $env:CARGO_HOME 'bin/cargo-packager.exe') }
+    $candidates += (Join-Path $homeDir '.cargo/bin/cargo-packager.exe')
+    foreach ($candidate in $candidates) {
+        if (Test-Path $candidate) {
+            Write-Host "[nsis] 0/4 cargo-packager 已就绪（不在 PATH，直接用绝对路径）：$candidate"
+            return $candidate
+        }
+    }
+
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        throw "未找到 cargo，无法自动安装 cargo-packager；请先装 Rust 工具链"
+    }
+
+    $installArgs = @('install', 'cargo-packager', '--locked')
+    if ($env:QAQH_JOBS) { $installArgs += "-j$($env:QAQH_JOBS)" }
+    Write-Host "[nsis] 0/4 未检测到 cargo-packager，自动安装：cargo $($installArgs -join ' ')（首次需数分钟，可用 QAQH_JOBS 限并发）"
+    & cargo @installArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo install cargo-packager 失败（exit=$LASTEXITCODE）；也可改用 just package 走 zip/tar.gz 口径"
+    }
+
+    $installed = Get-Command cargo-packager -ErrorAction SilentlyContinue
+    if ($installed) {
+        Write-Host "[nsis] 0/4 cargo-packager 安装完成：$($installed.Source)"
+        return $installed.Source
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path $candidate) {
+            Write-Host "[nsis] 0/4 cargo-packager 安装完成（当前会话 PATH 未刷新，用绝对路径）：$candidate"
+            return $candidate
+        }
+    }
+    throw "cargo install 报告成功，但在 PATH 与 ~/.cargo/bin 都找不到 cargo-packager"
 }
+
+$packager = Resolve-CargoPackager
+& $packager --version
+if ($LASTEXITCODE -ne 0) { throw "cargo-packager --version 失败（exit=$LASTEXITCODE）" }
 
 Write-Host "[nsis] 1/4 编译核心（$Profile）"
 & just build-core $Profile
@@ -54,7 +100,7 @@ Write-Host "[nsis] 4/4 cargo packager --formats $Formats"
 $before = Get-Date
 Push-Location (Join-Path $Repo 'desktop/crates/qaqh-gpui')
 try {
-    & cargo packager --formats $Formats --release
+    & $packager --formats $Formats --release
     if ($LASTEXITCODE -ne 0) { throw "cargo packager 失败（exit=$LASTEXITCODE）" }
 } finally {
     Pop-Location
