@@ -85,6 +85,7 @@ class ConnectionService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceExceptionGuard)
     private var connection: CoreConnection? = null
+    private var networkMonitor: NetworkMonitor? = null
     private val countdownJobs = HashMap<String, kotlinx.coroutines.Job>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -137,9 +138,14 @@ class ConnectionService : Service() {
         }
         scope.launch { sessionDiscoveryLoop(conn) }
         conn.start()
+        networkMonitor = NetworkMonitor(applicationContext, scope) {
+            conn.client.notifyNetworkChanged()
+        }.also { it.start() }
     }
 
     override fun onDestroy() {
+        networkMonitor?.stop()
+        networkMonitor = null
         scope.cancel()
         connection?.client?.shutdown() // 主循环在 service scope 里,scope.cancel 已停编排
         connection = null

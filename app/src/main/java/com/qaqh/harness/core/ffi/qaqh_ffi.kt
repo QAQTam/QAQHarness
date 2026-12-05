@@ -729,6 +729,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_list_sessions(
     ): Int
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_notify_network_changed(
+    ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_read_attachment_fd(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_reject_interaction(
@@ -810,6 +812,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_list_sessions(`ptr`: Long,`includeArchived`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_notify_network_changed(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_read_attachment_fd(`ptr`: Long,`fd`: Int,`maxBytes`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_reject_interaction(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -989,6 +993,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_list_sessions() and 0xFFFF) != 52682) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_notify_network_changed() and 0xFFFF) != 33823) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_read_attachment_fd() and 0xFFFF) != 60676) {
@@ -1517,6 +1524,12 @@ public interface MobileHostInterface {
     fun `listSessions`(`includeArchived`: kotlin.Boolean): List<MobileSessionSummary>
     
     /**
+     * Signal a host network transition (e.g. Android ConnectivityManager.NetworkCallback Wi-Fi <-> 5G)
+     * so the dual-backend mesh coordinator re-probes QUIC/iroh peer paths.
+     */
+    fun `notifyNetworkChanged`(): kotlin.ULong
+    
+    /**
      * Zero-copy read of an Android SAF `ParcelFileDescriptor.detachFd()` without copying to disk.
      * Ownership of `fd` is transferred to Rust and closed on return.
      */
@@ -1795,6 +1808,23 @@ open class MobileHost: Disposable, AutoCloseable, MobileHostInterface
         it,
         
         FfiConverterBoolean.lower(`includeArchived`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Signal a host network transition (e.g. Android ConnectivityManager.NetworkCallback Wi-Fi <-> 5G)
+     * so the dual-backend mesh coordinator re-probes QUIC/iroh peer paths.
+     */override fun `notifyNetworkChanged`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_notify_network_changed(
+        it,
+        _status)
 }
     }
     )

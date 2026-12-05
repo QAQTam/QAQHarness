@@ -172,6 +172,10 @@ class CoreClient(private val scope: CoroutineScope) {
         connected.value = false
     }
 
+    /** 通知本地内核宿主机网络切换，触发双后端互联路径重探。 */
+    fun notifyNetworkChanged(): Long =
+        runCatching { host?.notifyNetworkChanged()?.toLong() ?: 0L }.getOrDefault(0L)
+
     // ── 流编排 ──
 
     suspend fun attach(sessionId: String): CommandAck =
