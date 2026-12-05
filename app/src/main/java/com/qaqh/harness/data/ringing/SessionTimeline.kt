@@ -164,6 +164,26 @@ class SessionTimeline(
         }
     }
 
+    /** 发送内存渲染的 PDF 页面（多模态图片）给本地内核理解。 */
+    suspend fun sendRenderedImages(
+        pngPages: List<ByteArray>,
+        caption: String,
+    ): CommandAck? {
+        _sendError.value = null
+        return try {
+            val ack = connection.sendRenderedImages(pngPages, caption)
+            if (ack.status != "accepted") {
+                _sendError.value = "文档未受理:${ack.code ?: ""} ${ack.message ?: ""}".trim()
+            }
+            ack
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _sendError.value = "文档发送失败:${e.message}"
+            null
+        }
+    }
+
     // ---- 测试钩子（JVM 回归：直接灌强类型 FFI 快照与事件走真实 reducer）----
 
     internal fun applyEventForTest(event: MobileSessionEvent, seq: Long = event.eventSeq()) {

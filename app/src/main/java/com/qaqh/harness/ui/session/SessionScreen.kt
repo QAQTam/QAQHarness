@@ -102,6 +102,7 @@ import com.mikepenz.markdown.m3.markdownTypography
 import com.qaqh.harness.connection.ConnectionService
 import com.qaqh.harness.connection.PendingApproval
 import com.qaqh.harness.data.core.CoreConnection
+import com.qaqh.harness.data.device.DocumentHelper
 import com.qaqh.harness.data.ringing.SessionTimeline
 import com.qaqh.harness.data.ringing.TurnSegmenter
 import com.qaqh.harness.data.ringing.model.AskAnswer
@@ -161,6 +162,24 @@ fun SessionScreen(
             val fds = mutableListOf<CoreConnection.FdAttachment>()
             var handedOff = false
             try {
+                // PDF 文档：优先用系统原生 PdfRenderer 在内存渲染页面发给视觉模型（扫描件也能看懂）
+                if (uris.size == 1) {
+                    val singleUri = uris.first()
+                    val meta = resolveUriMetadata(context, singleUri)
+                    if (DocumentHelper.isPdf(meta.first, meta.second)) {
+                        val pages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            DocumentHelper.renderPdfPagesToPng(context, singleUri)
+                        }
+                        if (pages.isNotEmpty()) {
+                            val prompt = caption.ifBlank {
+                                "请帮我看看这份 PDF 文档（${meta.first}，共渲染前 ${pages.size} 页），用通俗大白话总结重点和需要注意的地方。"
+                            }
+                            handedOff = true
+                            timeline.sendRenderedImages(pages, prompt)
+                            return@launch
+                        }
+                    }
+                }
                 for (uri in uris) {
                     val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                         ?: continue

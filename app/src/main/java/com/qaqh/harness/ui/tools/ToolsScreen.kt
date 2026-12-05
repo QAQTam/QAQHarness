@@ -1,5 +1,10 @@
 package com.qaqh.harness.ui.tools
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,7 +21,10 @@ import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.FormatSize
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TabletAndroid
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -41,12 +49,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.qaqh.harness.data.device.AndroidPrintHelper
 import com.qaqh.harness.data.device.ActionResult
 import com.qaqh.harness.data.device.AndroidActionExecutor
 import com.qaqh.harness.data.device.DeviceClass
 import com.qaqh.harness.data.device.DeviceProfile
+import com.qaqh.harness.data.device.DocumentHelper
 import com.qaqh.harness.ui.nav.GlassNavBarContentPadding
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 移动端原生工具屏：已裁掉旧桌面遥控器占位项，展示本机设备能力分级与
@@ -67,6 +79,72 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
             is ActionResult.Error -> result.reason
         }
         scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun queryNameAndMime(uri: Uri): Pair<String, String?> {
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        var name: String? = null
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) name = c.getString(idx)
+                    }
+                }
+        }
+        return (name?.takeIf { it.isNotBlank() } ?: "文档") to mime
+    }
+
+    val printPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val (name, _) = queryNameAndMime(uri)
+            feedback(AndroidPrintHelper.printImageUri(context, uri, name))
+        }
+    }
+
+    val printDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val (name, mime) = queryNameAndMime(uri)
+            when {
+                DocumentHelper.isPdf(name, mime) -> {
+                    feedback(AndroidPrintHelper.printPdfUri(context, uri, name))
+                }
+                DocumentHelper.isDocx(name, mime) -> {
+                    scope.launch {
+                        val text = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                ?.let { DocumentHelper.extractDocxText(it) }
+                        }
+                        if (text.isNullOrBlank()) {
+                            feedback(ActionResult.Error("未能从 Word 文档提取到文字"))
+                        } else {
+                            feedback(AndroidPrintHelper.printPlainText(context, name, text))
+                        }
+                    }
+                }
+                else -> {
+                    scope.launch {
+                        val text = withContext(Dispatchers.IO) {
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.use {
+                                    it.readBytes().toString(Charsets.UTF_8)
+                                }
+                            }.getOrNull()
+                        }
+                        if (text.isNullOrBlank()) {
+                            feedback(ActionResult.Error("暂仅支持直接打印 PDF、Word(.docx)、照片与纯文本"))
+                        } else {
+                            feedback(AndroidPrintHelper.printPlainText(context, name, text))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Column(modifier.fillMaxSize()) {
@@ -124,6 +202,57 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                         )
+                    }
+                }
+            }
+
+            item {
+                Card {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Text("家用打印机一键打印", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Text(
+                            "选好文件或照片直接弹出系统打印预览，长辈只需点一下“打印”即可出纸（支持局域网 Wi-Fi 打印机）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    printDocLauncher.launch(
+                                        arrayOf(
+                                            "application/pdf",
+                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                            "text/plain",
+                                        ),
+                                    )
+                                },
+                            ) {
+                                Icon(Icons.Outlined.Description, null, Modifier.size(18.dp))
+                                Text("  打印 PDF / Word")
+                            }
+                            Button(
+                                onClick = {
+                                    printPhotoLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                            ) {
+                                Icon(Icons.Outlined.Image, null, Modifier.size(18.dp))
+                                Text("  打印照片")
+                            }
+                        }
                     }
                 }
             }

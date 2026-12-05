@@ -2,7 +2,11 @@ package com.qaqh.harness.data.device
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class DeviceProfileAndActionTest {
 
@@ -28,5 +32,28 @@ class DeviceProfileAndActionTest {
         assertEquals("com.autonavi.minimap", AndroidActionExecutor.matchApp(apps, "高德")?.packageName)
         assertEquals("cn.hsa.app", AndroidActionExecutor.matchApp(apps, "医保")?.packageName)
         assertNull(AndroidActionExecutor.matchApp(apps, "不存在的应用"))
+    }
+
+    @Test
+    fun `extractDocxText parses Chinese paragraphs from word document xml`() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:r><w:t>体检报告摘要</w:t></w:r></w:p>
+                <w:p><w:r><w:t>血压正常，建议每日散步30分钟。</w:t></w:r></w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+        val bos = ByteArrayOutputStream()
+        ZipOutputStream(bos).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(xml.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val extracted = DocumentHelper.extractDocxText(bos.toByteArray())
+        assertEquals("体检报告摘要\n血压正常，建议每日散步30分钟。", extracted)
+        assertTrue(DocumentHelper.isPdf("report.PDF", null))
+        assertTrue(DocumentHelper.isDocx("通知.docx", null))
     }
 }
