@@ -3,6 +3,8 @@ package com.qaqh.harness.data.device
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
@@ -129,6 +131,34 @@ object AndroidActionExecutor {
         }
         val timeText = String.format("%02d:%02d", hour, minute)
         return launchSafely(context, intent, "已拉起闹钟设置：$timeText")
+    }
+
+    /** Google Clock / 原生时钟倒计时（无需 Root）。 */
+    fun setTimer(context: Context, seconds: Int, message: String = ""): ActionResult {
+        if (seconds <= 0) return ActionResult.Error("倒计时秒数必须大于 0")
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            if (message.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, message.trim())
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launchSafely(context, intent, "已拉起倒计时：${seconds} 秒")
+    }
+
+    /** 一键开关手电筒（公开 CameraManager API，不打开相机界面）。 */
+    fun toggleFlashlight(context: Context, turnOn: Boolean): ActionResult {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return ActionResult.Error("当前设备不支持手电筒控制")
+        return runCatching {
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return ActionResult.Error("未检测到可用闪光灯")
+            cm.setTorchMode(cameraId, turnOn)
+            ActionResult.Ok(if (turnOn) "已打开手电筒" else "已关闭手电筒")
+        }.getOrElse { e ->
+            ActionResult.Error("手电筒切换失败：${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     fun openMaps(context: Context, destination: String): ActionResult {
