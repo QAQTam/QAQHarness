@@ -6,6 +6,7 @@ import com.qaqh.harness.core.ffi.MobileImageRef
 import com.qaqh.harness.core.ffi.MobileInteractionView
 import com.qaqh.harness.core.ffi.MobileSessionEvent
 import com.qaqh.harness.core.ffi.MobileSessionSnapshot
+import com.qaqh.harness.core.ffi.MobileToolBridge
 import com.qaqh.harness.data.ringing.model.CommandAck
 import com.qaqh.harness.data.ringing.model.InteractionKinds
 import com.qaqh.harness.data.ringing.model.InteractionRequested
@@ -43,6 +44,7 @@ class CoreConnection(
     private val token: String,
     private val tlsFingerprint: String?,
     private val scope: CoroutineScope,
+    toolBridge: MobileToolBridge? = null,
 ) {
     sealed interface State {
         data object Disconnected : State
@@ -108,7 +110,7 @@ class CoreConnection(
     private val _sessionSeed = MutableStateFlow<String?>(null)
     val sessionSeed: StateFlow<String?> = _sessionSeed.asStateFlow()
 
-    val client = CoreClient(scope)
+    val client = CoreClient(scope, toolBridge)
 
     private var mainLoop: Job? = null
     private val mutex = Mutex()
