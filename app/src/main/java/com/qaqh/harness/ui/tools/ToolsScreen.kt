@@ -1,5 +1,6 @@
 package com.qaqh.harness.ui.tools
 
+import android.Manifest
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,17 +23,22 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FlashlightOff
+import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TabletAndroid
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +46,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.qaqh.harness.data.device.AndroidContactsHelper
 import com.qaqh.harness.data.device.AndroidPrintHelper
 import com.qaqh.harness.data.device.ActionResult
 import com.qaqh.harness.data.device.AndroidActionExecutor
+import com.qaqh.harness.data.device.ContactEntry
 import com.qaqh.harness.data.device.DeviceClass
 import com.qaqh.harness.data.device.DeviceProfile
 import com.qaqh.harness.data.device.DocumentHelper
@@ -72,6 +81,10 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
     val snackbarHostState = remember { SnackbarHostState() }
     val profile = remember(context) { DeviceProfile.detect(context) }
     var appQuery by remember { mutableStateOf("") }
+    var hasContactsPerm by remember { mutableStateOf(AndroidContactsHelper.hasReadPermission(context)) }
+    var contacts by remember { mutableStateOf<List<ContactEntry>>(emptyList()) }
+    var contactQuery by remember { mutableStateOf("") }
+    var torchOn by remember { mutableStateOf(false) }
 
     fun feedback(result: ActionResult) {
         val msg = when (result) {
@@ -79,6 +92,25 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
             is ActionResult.Error -> result.reason
         }
         scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    val contactsPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasContactsPerm = granted
+        if (granted) {
+            scope.launch {
+                contacts = withContext(Dispatchers.IO) { AndroidContactsHelper.loadContacts(context) }
+            }
+        } else {
+            feedback(ActionResult.Error("未授予通讯录权限，仍可直接输入号码拨号"))
+        }
+    }
+
+    LaunchedEffect(hasContactsPerm) {
+        if (hasContactsPerm) {
+            contacts = withContext(Dispatchers.IO) { AndroidContactsHelper.loadContacts(context) }
+        }
     }
 
     fun queryNameAndMime(uri: Uri): Pair<String, String?> {
@@ -267,6 +299,84 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            Icon(Icons.Outlined.Phone, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Text("联系人与快捷拨号", style = MaterialTheme.typography.titleSmall)
+                        }
+                        if (!hasContactsPerm) {
+                            Text(
+                                "授权通讯录后可按姓名快速找人；拨号仅预填号码到电话界面，由本人点拨打，防误拨。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FilledTonalButton(
+                                onClick = { contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                            ) {
+                                Text("开启通讯录读取权限")
+                            }
+                        } else {
+                            val matched = remember(contacts, contactQuery) {
+                                AndroidContactsHelper.searchContacts(contacts, contactQuery, maxResults = 6)
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = contactQuery,
+                                    onValueChange = { contactQuery = it },
+                                    placeholder = { Text("输入姓名或号码，如 儿子 / 138…") },
+                                    singleLine = true,
+                                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    enabled = contactQuery.isNotBlank(),
+                                    onClick = {
+                                        val target = matched.firstOrNull()?.phoneNumber ?: contactQuery
+                                        feedback(AndroidActionExecutor.openDialer(context, target))
+                                    },
+                                ) {
+                                    Text("拨号")
+                                }
+                            }
+                            if (matched.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    matched.forEach { person ->
+                                        AssistChip(
+                                            onClick = {
+                                                feedback(AndroidActionExecutor.openDialer(context, person.phoneNumber))
+                                            },
+                                            leadingIcon = { Icon(Icons.Outlined.Phone, null, Modifier.size(16.dp)) },
+                                            label = { Text(person.displayName) },
+                                        )
+                                    }
+                                }
+                            } else if (contactQuery.isNotBlank()) {
+                                Text(
+                                    "未找到匹配联系人，点右侧“拨号”可直接拨打输入的号码",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(20.dp))
                             Text("打开本机应用（无 Root）", style = MaterialTheme.typography.titleSmall)
                         }
@@ -370,6 +480,29 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
                                 },
                                 leadingIcon = { Icon(Icons.Outlined.Alarm, null, Modifier.size(18.dp)) },
                                 label = { Text("设闹钟") },
+                            )
+                            AssistChip(
+                                onClick = {
+                                    feedback(AndroidActionExecutor.setTimer(context, 15 * 60, "提醒"))
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.Timer, null, Modifier.size(18.dp)) },
+                                label = { Text("倒计时15分") },
+                            )
+                            AssistChip(
+                                onClick = {
+                                    val next = !torchOn
+                                    val res = AndroidActionExecutor.toggleFlashlight(context, next)
+                                    if (res is ActionResult.Ok) torchOn = next
+                                    feedback(res)
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (torchOn) Icons.Outlined.FlashlightOff else Icons.Outlined.FlashlightOn,
+                                        null,
+                                        Modifier.size(18.dp),
+                                    )
+                                },
+                                label = { Text(if (torchOn) "关手电筒" else "手电筒") },
                             )
                         }
                     }

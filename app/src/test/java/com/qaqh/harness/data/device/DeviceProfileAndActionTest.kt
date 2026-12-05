@@ -56,4 +56,21 @@ class DeviceProfileAndActionTest {
         assertTrue(DocumentHelper.isPdf("report.PDF", null))
         assertTrue(DocumentHelper.isDocx("通知.docx", null))
     }
+
+    @Test
+    fun `searchContacts prioritizes starred and matches chinese names or digits`() {
+        val list = listOf(
+            ContactEntry("张医生", "138-0013-8000", starred = false),
+            ContactEntry("儿子", "139 1234 5678", starred = true),
+            ContactEntry("女儿", "137-9876-5432", starred = true),
+        )
+        val defaults = AndroidContactsHelper.searchContacts(list, "")
+        assertEquals(listOf("儿子", "女儿"), defaults.map { it.displayName })
+
+        val byName = AndroidContactsHelper.searchContacts(list, "医生")
+        assertEquals("张医生", byName.single().displayName)
+
+        val byDigits = AndroidContactsHelper.searchContacts(list, "5678")
+        assertEquals("儿子", byDigits.single().displayName)
+    }
 }
