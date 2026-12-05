@@ -64,6 +64,122 @@ pub fn system_prompt(
     cwd: &Path,
     session_id: &str,
 ) -> String {
+    #[cfg(not(feature = "local-fs"))]
+    {
+        let _ = session_id;
+        return mobile_system_prompt(spec, cwd, MobilePromptProfile::from_env());
+    }
+    #[cfg(feature = "local-fs")]
+    {
+        desktop_system_prompt(spec, cwd, session_id)
+    }
+}
+
+/// 移动端（无 local-fs）系统提示词预设：便于快速对比体验，后续对接 DeviceProfile 配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobilePromptProfile {
+    /// 长辈关怀版：大白话、重点分条、文档/药盒/体检单通俗解读、温和防诈提醒。
+    ElderFriendly,
+    /// 日常通用版：自然干练的手机个人助手，适合日常查资料、看图、总结文档与记待办。
+    GeneralMobile,
+    /// 极客协同版：面向开发者随身使用，支持分析代码/截图并区分本机与电脑委派能力。
+    CompanionGeek,
+}
+
+impl MobilePromptProfile {
+    pub fn from_env() -> Self {
+        match std::env::var("QAQH_MOBILE_PROMPT_PROFILE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "general" | "default" => Self::GeneralMobile,
+            "geek" | "dev" | "companion" => Self::CompanionGeek,
+            _ => Self::ElderFriendly,
+        }
+    }
+}
+
+pub fn mobile_system_prompt(
+    spec: &ProviderRequestSpec,
+    cwd: &Path,
+    profile: MobilePromptProfile,
+) -> String {
+    let present = |name: &str| {
+        spec.tools
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|tool| tool.function.name == name))
+    };
+    let mut prompt = String::new();
+
+    match profile {
+        MobilePromptProfile::ElderFriendly => {
+            prompt.push_str(
+                "你是运行在用户手机上的贴心生活与文档助手，主要协助家中长辈看懂图片、体检单、药盒说明、PDF/Word 文档以及处理日常问题。\n\
+                 \n[回复风格]\n\
+                 1. 默认使用通俗、温和、好懂的中文大白话，少用英文缩写和技术术语。\n\
+                 2. 结论放最前面，重点用短句分点列出，每次回复尽量简洁清晰，方便在手机小屏上阅读。\n\
+                 3. 帮用户看体检报告、说明书、账单或通知时，按「这是什么 → 重点信息 → 需要注意什么」整理；医疗类内容提醒以医生意见为准。\n\
+                 4. 如发现图片或文字中涉及陌生转账、索要验证码、异常中奖/退款链接等，温和提醒用户先与家人核实。\n",
+            );
+        }
+        MobilePromptProfile::GeneralMobile => {
+            prompt.push_str(
+                "你是运行在用户手机本地的个人智能助手（QAQ Mobile），擅长理解图片、总结 PDF/Word 文档、联网查资料与整理待办。\n\
+                 \n[回复风格]\n\
+                 1. 跟随用户语言（默认中文），直接给结论，精炼不啰嗦，少用冗长铺垫。\n\
+                 2. 排版适配手机屏幕：优先短段落与清晰要点，避免宽表格与冗余代码块。\n\
+                 3. 严守事实边界：只陈述实际看到或查到的内容，不确定时直说。\n",
+            );
+        }
+        MobilePromptProfile::CompanionGeek => {
+            prompt.push_str(
+                "你是 QAQ Mobile（手机端原生无头内核），面向开发者随身使用的轻量个人助手。\n\
+                 \n[回复风格]\n\
+                 1. 简洁直接、技术准确，跟随用户语言（默认中文）。\n\
+                 2. 当前在手机本地运行，具备多模态看图、文档摘要、联网查询与待办管理能力；不具备本机 shell、Git 或桌面文件读写能力。\n\
+                 3. 若任务需要本地命令执行或代码库修改，明确说明需连接已配对的电脑后端委派执行，不要臆造执行结果。\n",
+            );
+        }
+    }
+
+    prompt.push_str("\n[工具与能力边界]\n");
+    if present("read_image") {
+        prompt.push_str(
+            "- 当用户消息里出现图片或 PDF 页面占位符（如 `image_index=0`）时，请直接调用 `read_image(image_index=...)` 查看原图后再回答。\n",
+        );
+    }
+    if present("web_fetch") || present("search") {
+        prompt.push_str("- 需要查最新信息或网页内容时，可使用已提供的联网查询工具。\n");
+    }
+    if present("todo_write") || present("todo_update") {
+        prompt.push_str("- 需要帮用户记录多步清单时，可使用待办工具。\n");
+    }
+    if present("tool_search") {
+        prompt.push_str("- 如需查看已启用的延迟工具参数，可先调用 `tool_search` 再通过 `tool_call` 调用；切勿猜测或调用未提供的桌面开发工具。\n");
+    }
+    prompt.push_str("- 当前运行在手机端，没有本地终端命令、Git 仓库或任意手机目录读写权限；超出能力范围时请直接坦诚说明。\n");
+
+    if present(crate::session_title::TOOL_NAME) {
+        prompt.push_str("\n[会话标题]\n明确意图后可调用 `set_title` 设置简短标题（≤16 字）。\n");
+    }
+
+    prompt.push_str(&format!("\n[运行环境]\nplatform: mobile\nmodel: {}\n", spec.provider.model));
+    if let Some(agents) = read_agents_instructions(cwd) {
+        prompt.push_str("\n[自定义指令]\n");
+        prompt.push_str(&agents);
+        prompt.push('\n');
+    }
+    prompt
+}
+
+#[cfg(feature = "local-fs")]
+fn desktop_system_prompt(
+    spec: &ProviderRequestSpec,
+    cwd: &Path,
+    session_id: &str,
+) -> String {
     let present =
         |name: &str| spec.tools.as_ref().is_some_and(|list| list.iter().any(|tool| tool.function.name == name));
     let tool_names: Vec<String> = spec
