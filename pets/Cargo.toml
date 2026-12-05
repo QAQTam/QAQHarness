@@ -1,0 +1,37 @@
+[package]
+name = "qaqh-pet"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Native Windows Rust desktop pet for QAQ-Harness (RingingV2 + Streamable-HTTP MCP + Win32 UpdateLayeredWindow)"
+
+[[bin]]
+name = "qaqh-pet"
+path = "src/main.rs"
+
+[dependencies]
+# RingingV2 客户端（与 Electron / TUI / Android 共用同一份 Rust 协议栈，零转换层）
+qaqh-client = { path = "../qaqh-backend/crates/qaqh-client" }
+# Windows API（使用本地最新 windows-rs main fork：windows-sys 0.100.0）
+windows-sys = { path = "../qaq-winui-reactor/crates/libs/sys", features = [
+    "libloaderapi",
+    "winbase",
+    "windef",
+    "wingdi",
+    "winuser",
+] }
+# 纯 CPU 2D 软光栅（原生 Premultiplied Alpha，彻底绕开 GDI Alpha 归零坑与 GPU 驱动透明黑底问题）
+tiny-skia = "0.11.4"
+# 中文/多语种软光栅排版（自动读 Windows 系统字体）
+cosmic-text = "0.19.0"
+# 外部透明 PNG 皮肤包加载
+png = "0.17.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+opt-level = "s"
