@@ -1,0 +1,22 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+.tools/
+tmp/
+
+# ZCode session-local state
+.zcode/
+
+# Rust core 产物(build-core.sh 重生成;.kt 绑定入库,.so 不入库)
+app/src/main/jniLibs/
+
+# 本地签名密钥与配置（严禁入库）
+keystore/
+signing.properties
