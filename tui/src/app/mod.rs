@@ -928,7 +928,12 @@ pub enum ModalHit {
     AskCustom {
         question: usize,
     },
+    /// 批准（仅本次）。
     PermissionApprove,
+    /// 批准（本会话内同类请求放行）。
+    PermissionApproveSession,
+    /// 批准（持久放行，落配置）。
+    PermissionApprovePersistent,
     PermissionDeny,
     PermissionTrust,
 }
@@ -1884,7 +1889,7 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                     );
                     return;
                 };
-                let panel = PermissionPanel::from_request_view(&call_id, view);
+                let panel = PermissionPanel::from_request_view(&interaction_id, &call_id, view);
                 if let Some(sess) = self.sessions.get_mut(&session_id) {
                     sess.restore_permission_from_snapshot(panel);
                 }
@@ -2879,7 +2884,7 @@ mod tests {
             risk: "high".into(),
             consequence: "会删除构建产物".into(),
         };
-        let panel = PermissionPanel::from_request_view("c1", &view);
+        let panel = PermissionPanel::from_request_view("int_1", "c1", &view);
         assert_eq!(panel.category, session::PermissionCategory::Exec);
         assert_eq!(panel.risk, session::PermissionRisk::High);
         assert_eq!(panel.tool_call_id, "c1");

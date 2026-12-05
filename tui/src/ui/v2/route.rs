@@ -147,6 +147,7 @@ mod tests {
     fn permission() -> PermissionPanel {
         PermissionPanel {
             tool_call_id: "tool-1".into(),
+            interaction_id: "int_test".into(),
             tool_name: "bash".into(),
             action_summary: Some("cargo test".into()),
             reason: String::new(),

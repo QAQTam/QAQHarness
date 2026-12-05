@@ -894,7 +894,15 @@ fn dispatch_modal_hit(app: &mut App, hit: ModalHit) {
     match hit {
         ModalHit::AskOption { question, option } => app.mouse_ask_option(question, option),
         ModalHit::AskCustom { question } => app.mouse_ask_custom(question),
-        ModalHit::PermissionApprove => app.respond_permission(true),
+        ModalHit::PermissionApprove => {
+            app.respond_permission_with_scope(crate::protocol::PermissionGrantScope::Once)
+        }
+        ModalHit::PermissionApproveSession => {
+            app.respond_permission_with_scope(crate::protocol::PermissionGrantScope::Session)
+        }
+        ModalHit::PermissionApprovePersistent => {
+            app.respond_permission_with_scope(crate::protocol::PermissionGrantScope::Persistent)
+        }
         ModalHit::PermissionDeny => app.respond_permission(false),
         ModalHit::PermissionTrust => app.mouse_permission_toggle_trust(),
     }

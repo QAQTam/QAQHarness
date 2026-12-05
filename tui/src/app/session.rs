@@ -494,6 +494,9 @@ pub fn option_index_for_key(ch: char) -> Option<usize> {
 /// 工具权限面板。
 #[derive(Debug, Clone)]
 pub struct PermissionPanel {
+    /// 交互 id（**应答命令的权威键**：`CommandRequest::RespondInteraction` 要
+    /// `interaction_id`，它与 `tool_call_id` 是不同 id，不能互推）。
+    pub interaction_id: String,
     pub tool_call_id: String,
     pub tool_name: String,
     /// 有界动作摘要（目前 daemon 对 exec 下发 command/args/shell/cwd）。
@@ -1125,8 +1128,13 @@ impl PermissionPanel {
     /// RingingV3 把审批详情做成结构化字段直接随 `InteractionView` 下发
     /// （`PermissionRequestView`），前端只做薄投影——这是 `ADR-0042` 的
     /// 「开箱即渲染」：审批卡不需要二次取正文，也就没有解析失败这条失败路径。
-    pub fn from_request_view(tool_call_id: &str, view: &PermissionRequestView) -> Self {
+    pub fn from_request_view(
+        interaction_id: &str,
+        tool_call_id: &str,
+        view: &PermissionRequestView,
+    ) -> Self {
         Self {
+            interaction_id: interaction_id.to_owned(),
             tool_call_id: tool_call_id.to_owned(),
             tool_name: if view.tool_name.is_empty() {
                 "（未标注工具）".to_owned()
@@ -1543,6 +1551,7 @@ mod tests {
     fn perm(tool_call_id: &str) -> PermissionPanel {
         PermissionPanel {
             tool_call_id: tool_call_id.into(),
+            interaction_id: "int_test".into(),
             tool_name: "bash".into(),
             action_summary: None,
             reason: String::new(),
@@ -1571,7 +1580,7 @@ mod tests {
             risk: "high".into(),
             consequence: "会运行本地测试".into(),
         };
-        let panel = PermissionPanel::from_request_view("call_1", &view);
+        let panel = PermissionPanel::from_request_view("int_1", "call_1", &view);
         assert_eq!(panel.tool_call_id, "call_1");
         assert_eq!(panel.tool_name, "exec");
         assert_eq!(panel.action_summary.as_deref(), Some("run cargo test"));

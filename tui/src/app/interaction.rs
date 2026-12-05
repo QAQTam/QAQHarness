@@ -8,46 +8,6 @@ use crate::protocol::{AskAnswer, PermissionGrantScope};
 /// 但空串会让模型读到「没有解释的拒绝」，所以给一句稳定的人话）。
 const PERMISSION_REJECT_REASON: &str = "用户拒绝";
 
-/// 按 `tool_call_id` 定位那条未决审批交互的 id。
-///
-/// **为什么需要一次查询**：`PermissionPanel` 只保留 `tool_call_id`（审批卡的渲染
-/// 身份），而 V3 的应答命令要的是 `interaction_id`——二者是不同 id（daemon 侧
-/// `int_<ulid>` 发放）。这里**不从名字猜**、不在本地缓存里瞎配，直接取一次
-/// **极小尾窗**（`tail_blocks/tail_turns = 1`，与 `acp` 桥同一口径）的权威快照：
-/// `SessionSnapshot.pending_interactions` 不受尾窗裁剪，是这条映射的唯一真值。
-///
-/// 找不到 = daemon 侧已经处理掉了（超时/别端应答）→ 明确报错，不静默重试。
-async fn pending_permission_interaction_id(
-    api: &ApiCtx,
-    session_id: &str,
-    tool_call_id: &str,
-) -> Result<String, String> {
-    let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
-    let snapshot = match api
-        .call(ControlRequest::Session(SessionRequest::GetSessionSnapshot {
-            session_id: session,
-            tail_blocks: 1,
-            tail_turns: 1,
-        }))
-        .await?
-    {
-        ControlResponse::Session(SessionResponse::Snapshot(snapshot)) => snapshot,
-        other => return Err(format!("审批定位快照回执形状不符：{other:?}")),
-    };
-    snapshot
-        .pending_interactions
-        .iter()
-        .find(|view| {
-            view.kind == InteractionKind::Permission
-                && view
-                    .tool_call_id
-                    .as_ref()
-                    .is_some_and(|call| call.as_str() == tool_call_id)
-        })
-        .map(|view| view.interaction_id.as_str().to_owned())
-        .ok_or_else(|| format!("daemon 侧已没有这条审批（{tool_call_id}）"))
-}
-
 impl App {
     // ───────────────────── 鼠标：弹窗按钮的动作 ─────────────────────
     //
@@ -264,20 +224,13 @@ impl App {
                 text: PERMISSION_REJECT_REASON.to_string(),
             },
         };
+        let interaction_id = panel.interaction_id.clone();
         self.spawn_api(move |api, tx| async move {
-            let result = match pending_permission_interaction_id(
-                &api,
-                &session_id,
-                &panel.tool_call_id,
-            )
-            .await
-            {
-                Ok(interaction_id) => api
-                    .respond_interaction(&session_id, &interaction_id, resolution)
-                    .await
-                    .map(|_| ()),
-                Err(error) => Err(error),
-            };
+            // 应答键是 `interaction_id`（面板自带），不做反查、不多发一次 RPC。
+            let result = api
+                .respond_interaction(&session_id, &interaction_id, resolution)
+                .await
+                .map(|_| ());
             let _ = tx.send(AppMsg::Action(ActionResult::Ack {
                 session_id: Some(session_id),
                 label: "权限",
@@ -706,6 +659,7 @@ mod tests {
         let mut session = SessionState::new(session_id.clone());
         session.pending_permissions.push(PermissionPanel {
             tool_call_id: "tool-1".into(),
+            interaction_id: "int_test".into(),
             tool_name: "bash".into(),
             action_summary: None,
             reason: String::new(),
