@@ -1,6 +1,7 @@
 //! 覆盖层/首页按键路由（自 app/mod.rs 拆分，行为不变）。
 
 use super::*;
+use crate::protocol::WorkspaceId;
 use crate::app::transcript_view::TimelineBlockKind;
 
 fn move_index(current: usize, count: usize, delta: isize) -> usize {
@@ -91,15 +92,15 @@ impl App {
             // （`sidebar_rows`）与这里必须同口径，否则子代理会从另一个列表漏出来
             // ——而且它每写一条消息都刷新 `updated_at`，每隔几秒就往上跳一次，
             // 把真正的会话顶下去。
-            .filter(|(_, m)| !self.is_subagent_session(&m.meta.session_id))
-            .filter(|(_, m)| (show_archived || !m.meta.archived) && !m.meta.ephemeral)
+            .filter(|(_, m)| !self.is_subagent_session(m.session_id.as_str()))
+            .filter(|(_, m)| show_archived || !m.archived)
             .filter(|(_, m)| self.session_matches_cwd_filter(m))
             .map(|(i, _)| i)
             .collect()
     }
 
     /// 管理台的可见行（分组头 + 会话行）。分组数据源是 `workspace.list` 注册表
-    /// 与 `SessionListEntry.workspace_id` 的权威匹配；查无此 id / 未分组 / 注册表
+    /// 与 `SessionSummary.workspace_id` 的权威匹配；查无此 id / 未分组 / 注册表
     /// 为空（旧 daemon）的会话全部落「未分组」或平面列表，保证任何会话都可见。
     pub(crate) fn manager_rows(&self, show_archived: bool) -> Vec<ManagerRow> {
         let items = self.filtered_sessions(show_archived);
@@ -111,7 +112,10 @@ impl App {
         for (group_index, workspace) in self.workspaces.iter().enumerate() {
             let mut in_group = Vec::new();
             remaining.retain(|list_index| {
-                if self.session_list_cache[*list_index].workspace_id.as_deref()
+                if self.session_list_cache[*list_index]
+                    .workspace_id
+                    .as_ref()
+                    .map(|id| id.as_str())
                     == Some(workspace.id.as_str())
                 {
                     in_group.push(*list_index);
@@ -141,7 +145,7 @@ impl App {
         };
         self.session_list_cache
             .get(list_index)
-            .map(|entry| entry.meta.session_id.clone())
+            .map(|entry| entry.session_id.as_str().to_owned())
     }
 
     /// 工作区选择模式的确认落点（纯决策；命令发送在 [`App::confirm_workspace_pick`]）。
@@ -221,17 +225,36 @@ impl App {
             }
             return;
         };
-        let (command, label) = match target {
-            WorkspacePickTarget::Move { workspace_id } => (
-                RingingCommand::WorkspaceMoveSession { workspace_id },
-                "移入工作区",
-            ),
-            WorkspacePickTarget::Detach => (RingingCommand::WorkspaceDetach {}, "移出工作区"),
-            WorkspacePickTarget::SetCwd { path } => {
-                (RingingCommand::WorkspaceSet { path }, "迁移工作区")
+        match target {
+            WorkspacePickTarget::Move { workspace_id } => {
+                let (Ok(session), Ok(workspace)) = (
+                    SessionId::new(&session_id),
+                    WorkspaceId::new(&workspace_id),
+                ) else {
+                    self.toast(NoticeLevel::Error, "会话/工作区 id 不合法，未发送");
+                    return;
+                };
+                self.send_workspace_command(
+                    WorkspaceRequest::MoveSession {
+                        session_id: session,
+                        workspace_id: workspace,
+                    },
+                    "移入工作区",
+                );
             }
-        };
-        self.send_workspace_command(session_id, command, label);
+            // RingingV3 的 `WorkspaceRequest` 只有 `List/Create/Rename/Delete/MoveSession`
+            // 五个原语：**没有**「移出工作区」与「改注册路径」。协议是最高准则
+            // （`ADR-0042`），前端不自己发明写路径，也不假装成功——明确报错、
+            // 留在页面上，等协议补齐再接线。
+            WorkspacePickTarget::Detach => self.toast(
+                NoticeLevel::Warn,
+                "RingingV3 暂无「移出工作区」原语（WorkspaceRequest 无 detach）",
+            ),
+            WorkspacePickTarget::SetCwd { .. } => self.toast(
+                NoticeLevel::Warn,
+                "RingingV3 暂无「迁移工作区路径」原语（WorkspaceRequest 无 set-path）",
+            ),
+        }
     }
 
     /// Workspace 会话行点击：索引以管理台可见行（分组头 + 会话行）为准，
@@ -421,11 +444,11 @@ impl App {
     }
 
     /// `resume` 模式只显示当前 cwd 及其子目录下的会话。
-    fn session_matches_cwd_filter(&self, entry: &SessionListEntry) -> bool {
+    fn session_matches_cwd_filter(&self, entry: &SessionSummary) -> bool {
         let Some(filter) = self.session_cwd_filter.as_deref() else {
             return true;
         };
-        let Some(cwd) = entry.meta.cwd.as_deref() else {
+        let Some(cwd) = entry.cwd.as_deref() else {
             return false;
         };
 
@@ -464,7 +487,7 @@ impl App {
             }
             KeyCode::Enter => {
                 if let Some(&idx) = items.get(self.home_selected) {
-                    let session_id = self.session_list_cache[idx].meta.session_id.clone();
+                    let session_id = self.session_list_cache[idx].session_id.as_str().to_owned();
                     self.open_session_tab(&session_id);
                 }
                 return true;
@@ -498,7 +521,7 @@ impl App {
             }
             KeyCode::Char('x') => {
                 if let Some(&idx) = items.get(self.home_selected) {
-                    let session_id = self.session_list_cache[idx].meta.session_id.clone();
+                    let session_id = self.session_list_cache[idx].session_id.as_str().to_owned();
                     self.overlays.push(Overlay::Confirm {
                         action: ConfirmAction::ArchiveSession(session_id),
                     });
@@ -507,14 +530,14 @@ impl App {
             }
             KeyCode::Char('u') => {
                 if let Some(&idx) = items.get(self.home_selected) {
-                    let session_id = self.session_list_cache[idx].meta.session_id.clone();
+                    let session_id = self.session_list_cache[idx].session_id.as_str().to_owned();
                     self.unarchive_session(session_id);
                 }
                 return true;
             }
             KeyCode::Char('D') => {
                 if let Some(&idx) = items.get(self.home_selected) {
-                    let session_id = self.session_list_cache[idx].meta.session_id.clone();
+                    let session_id = self.session_list_cache[idx].session_id.as_str().to_owned();
                     self.overlays.push(Overlay::Confirm {
                         action: ConfirmAction::DeleteSession(session_id),
                     });
@@ -1178,29 +1201,20 @@ impl App {
                         self.open_workspace_pick(selected, &rows, show_archived, WorkspacePickAction::SetCwd);
                     }
                     // 原生目录选择器注册新工作区：选择器跑在独立线程，回程走
-                    // `FolderPicked`。远端直连的路径是 daemon 侧的，本机选目录无意义。
+                    // `FolderPicked`。RingingV3 只剩本地 daemon（远端改由设备配对
+                    // 接入），选择器选的就是 daemon 所在机器的目录，无「远端路径」分支。
                     KeyCode::Char('C') => {
-                        if matches!(
-                            self.startup_target,
-                            crate::runtime::ConnectTarget::Remote(_)
-                        ) {
-                            self.toast(
-                                NoticeLevel::Warn,
-                                "远端直连：目录属于 daemon 侧，本机选择器不适用",
-                            );
-                        } else {
-                            self.spawn_api(move |_api, tx| async move {
-                                let picked = tokio::task::spawn_blocking(move || {
-                                    rfd::FileDialog::new()
-                                        .set_title("选择要注册为工作区的目录")
-                                        .pick_folder()
-                                        .map(|path| path.to_string_lossy().into_owned())
-                                })
-                                .await
-                                .unwrap_or(None);
-                                let _ = tx.send(AppMsg::FolderPicked(picked));
-                            });
-                        }
+                        self.spawn_api(move |_api, tx| async move {
+                            let picked = tokio::task::spawn_blocking(move || {
+                                rfd::FileDialog::new()
+                                    .set_title("选择要注册为工作区的目录")
+                                    .pick_folder()
+                                    .map(|path| path.to_string_lossy().into_owned())
+                            })
+                            .await
+                            .unwrap_or(None);
+                            let _ = tx.send(AppMsg::FolderPicked(picked));
+                        });
                     }
                     KeyCode::Char('x') => {
                         if let Some(session_id) =
@@ -1505,9 +1519,8 @@ mod tests {
         app.handle(AppMsg::Action(ActionResult::Uploaded {
             session_id: "gone".into(),
             path: "/tmp/x.png".into(),
-            result: Ok(qaqh_ringing_contract::fact::ContentRef::new(
-                qaqh_ringing_contract::fact::ContentHash::new("0".repeat(64)),
-            )),
+            result: Ok(crate::protocol::ContentHash::from_hex(&"0".repeat(64))
+                .expect("content hash")),
         }));
         assert!(
             app.toasts
@@ -1525,9 +1538,8 @@ mod tests {
         app.handle(AppMsg::Action(ActionResult::Uploaded {
             session_id: "A".into(),
             path: "/tmp/shot.png".into(),
-            result: Ok(qaqh_ringing_contract::fact::ContentRef::new(
-                qaqh_ringing_contract::fact::ContentHash::new("0".repeat(64)),
-            )),
+            result: Ok(crate::protocol::ContentHash::from_hex(&"0".repeat(64))
+                .expect("content hash")),
         }));
         assert_eq!(
             app.sessions["A"].composer.attachments.len(),
@@ -1721,17 +1733,23 @@ mod tests {
     }
     // ── 管理台分组与工作区选择 ──
 
-    fn list_entry(session_id: &str, workspace_id: Option<&str>) -> SessionListEntry {
-        let mut wire = serde_json::json!({
-            "session_id": session_id,
-            "created_at": 1u64,
-            "updated_at": 2u64,
-            "model": "m1",
-        });
-        if let Some(workspace_id) = workspace_id {
-            wire["workspace_id"] = serde_json::json!(workspace_id);
+    /// `SessionSummary` 夹具（V3：`session_id`/`workspace_id` 都是 newtype，无 `.meta`）。
+    fn list_entry(session_id: &str, workspace_id: Option<&str>) -> SessionSummary {
+        SessionSummary {
+            session_id: SessionId::new(session_id).expect("session id"),
+            title: None,
+            workspace_id: workspace_id.map(|id| WorkspaceId::new(id).expect("workspace id")),
+            cwd: None,
+            archived: false,
+            model_selection: None,
+            tool_mode: crate::protocol::ToolMode::Standard,
+            custom_tools: Vec::new(),
+            settings_revision: 0,
+            handoff_from: None,
+            activity: ActivityState::Idle,
+            created_at_ms: 1,
+            updated_at_ms: 2,
         }
-        serde_json::from_value(wire).expect("list entry")
     }
 
     fn workspace(id: &str, path: &str) -> session::WorkspaceEntry {
@@ -1766,7 +1784,10 @@ mod tests {
                     None => "group:ungrouped".into(),
                 },
                 ManagerRow::Session { list_index } => {
-                    format!("session:{}", app.session_list_cache[list_index].meta.session_id)
+                    format!(
+                        "session:{}",
+                        app.session_list_cache[list_index].session_id.as_str()
+                    )
                 }
             })
             .collect();

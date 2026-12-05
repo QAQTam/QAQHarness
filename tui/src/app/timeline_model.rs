@@ -1052,8 +1052,9 @@ impl TimelineModel {
             self.dropped_missing_turn += 1;
             return ApplyOutcome::Missing;
         };
-        // 终态一旦成立不可回退（协议铁律）；重复投递幂等。
-        if turn.sealed && turn.state == state {
+        // 终态一旦成立不可回退（协议铁律）：**先到的终态赢**，后续任何终态事件
+        // 都只算幂等重放（含「成功后又被报失败」这类上游自相矛盾的投递）。
+        if turn.sealed {
             return ApplyOutcome::Unchanged;
         }
         turn.state = state;
@@ -1565,5 +1566,175 @@ impl Turn {
         };
         discard_sealed_reasoning(&mut turn);
         turn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::v3_fixtures as fx;
+
+    fn empty_cache() -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    /// **delta → final**：增量拼接后由 `BlockFinal` 整块覆盖并封口。
+    ///
+    /// 反证：把 `seal_block_text` 里的赋值去掉，第二条断言变红；把
+    /// `append_stream_text` 的块查找去掉，第一条变红。
+    #[test]
+    fn streamed_answer_seals_with_authoritative_text() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        model.apply_event(&fx::answer_delta("b1", "你"), &cache);
+        model.apply_event(&fx::answer_delta("b1", "好"), &cache);
+        let blocks = &model.turns[0].rounds[0].blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "你好");
+        assert_eq!(blocks[0].kind, TimelineBlockKind::Text);
+
+        model.apply_event(&fx::block_final("b1", "你好，世界"), &cache);
+        let block = &model.turns[0].rounds[0].blocks[0];
+        assert_eq!(block.text, "你好，世界", "定稿全文必须覆盖增量");
+        assert_eq!(block.state, TimelineBlockState::Sealed);
+    }
+
+    /// **终态单调**：重复的 `TurnFinished` 幂等，且不允许回退。
+    #[test]
+    fn turn_terminal_is_monotonic_and_idempotent() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        let finished = fx::turn_finished("t1", TurnTerminal::Completed);
+        assert_eq!(model.apply_event(&finished, &cache), ApplyOutcome::Applied);
+        assert_eq!(
+            model.apply_event(&finished, &cache),
+            ApplyOutcome::Unchanged,
+            "重复终态必须幂等"
+        );
+        let failed = fx::turn_finished(
+            "t1",
+            TurnTerminal::Failed {
+                code: "boom".into(),
+                message: "炸了".into(),
+            },
+        );
+        model.apply_event(&failed, &cache);
+        assert_eq!(
+            model.turns[0].state,
+            TimelineTurnState::Completed,
+            "终态一旦成立不可回退"
+        );
+    }
+
+    /// **块归位**：先到的增量落在最新回合，权威 `TimelineAppended` 到达后同 id
+    /// 覆盖（不得复制、不得残留在旧回合）。
+    #[test]
+    fn timeline_appended_rehomes_streamed_block() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        model.apply_event(&fx::answer_delta("b1", "半截"), &cache);
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(fx::answer_block("b1", "t1", 7, "权威全文")),
+            },
+            &cache,
+        );
+        let blocks = &model.turns[0].rounds[0].blocks;
+        assert_eq!(blocks.len(), 1, "同 id 不得复制");
+        assert_eq!(blocks[0].text, "权威全文", "权威全文覆盖增量");
+    }
+
+    /// **用户块回填**：`Input` 块的正文进 `user_text`（吸顶 pin 与导出的依据）。
+    #[test]
+    fn user_block_fills_turn_text() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(fx::user_block("b0", "t1", 1, "跑一下测试")),
+            },
+            &cache,
+        );
+        assert_eq!(model.turns[0].user_text, "跑一下测试");
+    }
+
+    /// **缺回合**：窗口外的块事件计入 `Missing`（可观测），不 panic 不静默。
+    #[test]
+    fn late_block_for_unknown_turn_is_counted() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        let outcome = model.apply_event(&fx::answer_delta("b9", "迟到"), &cache);
+        assert_eq!(outcome, ApplyOutcome::Missing);
+        assert_eq!(model.dropped_missing_turn, 1);
+    }
+
+    /// **快照替换不回退**：内存已见终态、快照说还在跑 → 保留内存版本。
+    #[test]
+    fn stale_snapshot_cannot_rollback_terminal_state() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        model.apply_event(
+            &fx::turn_finished("t1", TurnTerminal::Completed),
+            &cache,
+        );
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![fx::turn_summary("t1", 1, None)];
+        model.replace_from_snapshot(&snapshot, &cache);
+        assert_eq!(
+            model.turns[0].state,
+            TimelineTurnState::Completed,
+            "快照比内存旧时不得把已封口回合退回 Running"
+        );
+    }
+
+    /// **Blob 占位可见**：未取回的外置正文必须显式画占位，取回后回填。
+    ///
+    /// 反证：把 `content_text` 的 Blob 分支改成返回空串，第一条断言变红。
+    #[test]
+    fn blob_content_shows_placeholder_then_hydrates() {
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        let hash = crate::protocol::ContentHash::from_bytes([7u8; 32]);
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(BlockView {
+                    content: ContentRef::Blob { hash, len: 42 },
+                    ..fx::answer_block("b1", "t1", 1, "")
+                }),
+            },
+            &cache,
+        );
+        let placeholder = model.turns[0].rounds[0].blocks[0].text.clone();
+        assert!(placeholder.contains("正文待取回"), "占位必须可见：{placeholder}");
+
+        assert!(model.hydrate_content(&hash.to_hex(), "真正的正文"));
+        assert_eq!(model.turns[0].rounds[0].blocks[0].text, "真正的正文");
+    }
+
+    /// **窗口判据**：快照回合数达到窗口上限时 `has_more = true`。
+    #[test]
+    fn has_more_tracks_window_saturation() {
+        let mut model = TimelineModel::default();
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = (0..SESSION_TURN_WINDOW)
+            .map(|index| fx::turn_summary(&format!("t{index}"), u64::from(index), None))
+            .collect();
+        model.replace_from_snapshot(&snapshot, &HashMap::new());
+        assert!(model.has_more, "占满窗口说明可能还有更早历史");
+
+        let mut short = fx::snapshot();
+        short.turns = vec![fx::turn_summary("t1", 1, None)];
+        short.tail_blocks = vec![fx::answer_block("b1", "t1", 1, "hi")];
+        model.replace_from_snapshot(&short, &HashMap::new());
+        assert!(!model.has_more, "不足一窗说明已到头");
     }
 }

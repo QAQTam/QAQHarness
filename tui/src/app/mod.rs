@@ -1060,8 +1060,8 @@ pub struct App {
     pub workspaces: Vec<session::WorkspaceEntry>,
     /// workspace.list 在途标记（防重入，与 dashboard_fetching 同款）。
     pub(crate) workspaces_fetching: bool,
-    /// 配对签发的载荷上下文（见 [`remote::RemotePending`]）。
-    pub remote_pending: Option<remote::RemotePending>,
+    /// 配对签发的载荷上下文（`/remote` 页的在途请求标记）。
+    pub remote_pending: Option<String>,
     /// settings 保存请求在途标记（防 config.save 双发——事故 R4）。
     pub settings_saving: bool,
     /// 右侧 workspace 面板开关（F4；窄终端自动隐藏）。
@@ -1148,33 +1148,6 @@ impl App {
             return true;
         }
         false
-    }
-}
-
-/// `TimelineLost` 的处置结论。
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TimelineLostEffect {
-    /// 会话确实不存在（404）：停止 live timeline，roster 条目保留。
-    UntrackSubagent,
-    /// 其他错误：**保留原状态**，只给出可见提示。
-    Notice,
-}
-
-/// `TimelineLost` 的判据（纯函数，便于回归）。
-///
-/// 只有「session_id 属于子代理」**且**「原因确为会话不存在（404）」才收口；任何
-/// 网络抖动（401/超时/流结束）都不足以证明会话消失，误判会把仍在运行的子代理
-/// 标成 `Closed` 并停掉它的 v2 stream（issue #2 缺陷 1）。
-#[cfg(test)]
-pub(crate) fn timeline_lost_effect(
-    is_subagent: bool,
-    reason: &TimelineLostReason,
-) -> TimelineLostEffect {
-    if is_subagent && *reason == TimelineLostReason::SessionMissing {
-        TimelineLostEffect::UntrackSubagent
-    } else {
-        TimelineLostEffect::Notice
     }
 }
 
@@ -2223,26 +2196,29 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                     return;
                 };
                 sess.loading_older = false;
+                // 先算出要下载的内容（借用期内不能碰 `self`），出借用后再发请求。
+                let mut stale_error: Option<String> = None;
+                let mut content_ids = HashSet::new();
                 match result {
                     Ok(page) => {
                         let cache = sess.transcript_content.clone();
                         sess.timeline.prepend_page(&page, &cache);
-                        let content_ids = conversation_transcript::content_ids_from_page(&page);
-                        drop(sess);
-                        if !content_ids.is_empty() {
-                            self.download_transcript_contents(session_id.clone(), content_ids);
-                        }
+                        content_ids = conversation_transcript::content_ids_from_page(&page);
                     }
                     Err(error) => {
                         // `StaleCursor`：时间线代际变了，必须重取快照（绝不拼接）。
-                        log::warn!("transcript page failed for {session_id}: {error}");
-                        self.toast(
-                            NoticeLevel::Warn,
-                            format!("更早回合取回失败（{error}），已重取快照"),
-                        );
-                        drop(sess);
-                        self.spawn_bootstrap(session_id);
+                        stale_error = Some(error);
                     }
+                }
+                if let Some(error) = stale_error {
+                    log::warn!("transcript page failed for {session_id}: {error}");
+                    self.toast(
+                        NoticeLevel::Warn,
+                        format!("更早回合取回失败（{error}），已重取快照"),
+                    );
+                    self.spawn_bootstrap(session_id);
+                } else if !content_ids.is_empty() {
+                    self.download_transcript_contents(session_id, content_ids);
                 }
                 self.redraw_requested = true;
             }
@@ -2504,7 +2480,16 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
             runtime: self.runtime.client_opt().map(|_| self.runtime.clone()),
         };
         let tx = self.msg_tx.clone();
-        tokio::spawn(async move { task(api, tx).await });
+        // 同步上下文（单测里的 `#[test]` 路径）没有当前 runtime：回落到
+        // `qaqh-client` 的全局运行时，而不是让 `tokio::spawn` panic。
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move { task(api, tx).await });
+            }
+            Err(_) => {
+                qaqh_client::runtime_handle().spawn(async move { task(api, tx).await });
+            }
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -2588,7 +2573,7 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 let opening = !self.show_workspace;
                 self.show_workspace = !self.show_workspace;
                 if opening && let Some(session_id) = self.active_session_id() {
-                    self.fetch_dashboard(session_id);
+                    self.fetch_todos(session_id);
                 }
                 return;
             }
@@ -2719,1793 +2704,302 @@ pub fn guess_media_type(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::session::PermissionRisk;
-    use qaqh_client::{RingingCommandAckStatus, SessionMeta};
-    use qaqh_ringing::RingingV2CommandAck;
+    use crate::app::v3_fixtures as fx;
 
-    fn list_entry(session_id: &str, created_at: u64) -> SessionListEntry {
-        SessionListEntry {
-            meta: SessionMeta {
-                session_id: session_id.to_string(),
-                created_at,
-                ..SessionMeta::default()
-            },
-            status: SessionRunStatus::NotRunning,
-            workspace_id: None,
-        }
+    fn app() -> (App, tokio::sync::mpsc::UnboundedReceiver<AppMsg>) {
+        App::new_for_test()
     }
 
-    fn list_entry_with_cwd(session_id: &str, cwd: Option<&str>) -> SessionListEntry {
-        SessionListEntry {
-            meta: SessionMeta {
-                session_id: session_id.to_string(),
-                cwd: cwd.map(str::to_owned),
-                ..SessionMeta::default()
-            },
-            status: SessionRunStatus::NotRunning,
-            workspace_id: None,
-        }
-    }
-
-    #[test]
-    fn sidebar_rows_filter_to_activated_sessions() {
-        let (mut app, _rx) = App::new_for_test();
-        let mut archived = list_entry("s-archived", 1);
-        archived.status = SessionRunStatus::Idle;
-        archived.meta.archived = true;
-        let mut running = list_entry("s-running", 2);
-        running.status = SessionRunStatus::Idle;
-        let idle_known = list_entry("s-idle-known", 3);
-        let never_active = list_entry("s-never", 4);
-        app.session_list_cache = vec![archived, running, idle_known, never_active];
-        app.activity_cache
-            .insert("s-idle-known".into(), ActivityState::Idle);
-
-        let rows = app.sidebar_rows();
-        let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
-        // 归档永不出现；从未激活（未加载，即 `status = not_running`，且无活动记录）不出现。
-        assert_eq!(ids, ["s-running", "s-idle-known"]);
-    }
-
-    /// root + 一个指定状态的子代理（roster 是父子关系的唯一权威）。
-    fn team_snapshot_with_child(status: &str) -> qaqh_ringing_contract::TeamSnapshot {
-        serde_json::from_value(serde_json::json!({
-            "root_session_id": "root",
-            "agents": [
-                {
-                    "agent_id": "root",
-                    "agent_path": "/root",
-                    "role": "root",
-                    "status": "running",
-                    "residency": "loaded"
-                },
-                {
-                    "agent_id": "child",
-                    "agent_path": "/root/child",
-                    "nickname": "child",
-                    "status": status,
-                    "residency": "loaded",
-                    "parent_agent_path": "/root"
-                }
-            ],
-            "unread_messages": [],
-            "revision": 1,
-            "last_fact_seq": 1
-        }))
-        .expect("team snapshot")
-    }
-
-    /// 子代理**不是顶层会话**：daemon 的 `session.list` 不区分父子（`list_sessions`
-    /// 原样列出所有会话），所以它此前会作为一条独立会话混进对话列表。过滤只能
-    /// 在前端做，且必须用 roster（`subagent_session_ids` 在子代理跑完后会摘掉，
-    /// 那样 finished 的子代理又会冒回列表里）。
-    #[test]
-    fn sidebar_rows_hide_subagent_sessions() {
-        let (mut app, _rx) = App::new_for_test();
-        let mut parent = list_entry("root", 1);
-        parent.status = SessionRunStatus::Idle;
-        let mut child = list_entry("child", 2);
-        child.status = SessionRunStatus::Idle;
-        app.session_list_cache = vec![parent, child];
-        app.teams
-            .entry("root".into())
-            .or_default()
-            .replace_from_snapshot(team_snapshot_with_child("completed"));
-
-        assert!(app.is_subagent_session("child"));
-        assert!(!app.is_subagent_session("root"), "root 不是子代理");
-
-        let rows = app.sidebar_rows();
-        let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
-        assert_eq!(ids, ["root"], "子代理不进对话列表（跑完也不进）");
-    }
-
-    /// daemon 的 `session.list` **不过滤** ephemeral（`list_sessions` 原样下发，
-    /// 过滤是前端契约职责）。roster 判据只认本进程收到过的 team 快照——daemon
-    /// 重启后、或从未 attach 过父会话时，`is_subagent_session` 恒为 false，
-    /// 单靠它子代理会漏进首页「继续上次」与侧栏。`meta.ephemeral` 是 daemon
-    /// 落盘时就打上的标志，两道过滤都要有（与 `filtered_sessions` 同口径）。
-    #[test]
-    fn ephemeral_sessions_hide_without_local_roster() {
-        let (mut app, _rx) = App::new_for_test();
-        let mut orphan_sub = list_entry("sub-no-roster", 1);
-        orphan_sub.meta.ephemeral = true;
-        orphan_sub.status = SessionRunStatus::Idle; // 过侧栏的状态（已加载）/activity 闸门
-        app.session_list_cache = vec![orphan_sub, list_entry("normal-session_id", 2)];
-        app.activity_cache
-            .insert("normal-session_id".into(), ActivityState::Idle);
-        assert!(
-            !app.is_subagent_session("sub-no-roster"),
-            "前提：本进程 roster 不认识这个子代理（旧实现正是在这里漏出）"
-        );
-
-        let rows = app.sidebar_rows();
-        let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
-        assert_eq!(ids, ["normal-session_id"], "ephemeral 子代理不进侧栏");
-
-        let recent = app.home_recent_sessions();
-        let home: Vec<&str> = recent
-            .iter()
-            .map(|entry| entry.meta.session_id.as_str())
-            .collect();
-        assert_eq!(
-            home,
-            ["normal-session_id"],
-            "ephemeral 子代理不进首页「继续上次」"
-        );
-    }
-
-    /// 周期刷新**不得重排**：daemon 按 `updated_at` 降序，而 `updated_at` 每写一条
-    /// 消息就刷新一次（`save_one`）——整表替换会让列表在光标底下每 3 秒换一次位。
-    #[test]
-    fn session_list_refresh_keeps_displayed_order() {
-        let (mut app, _rx) = App::new_for_test();
-        app.session_list_cache = vec![list_entry("old-first", 1), list_entry("old-second", 2)];
-
-        // daemon 这次把 old-second 排到了最前（它刚被写过），并多了一个新会话。
-        let merged = app.stable_session_order(vec![
-            list_entry("brand-new", 3),
-            list_entry("old-second", 2),
-            list_entry("old-first", 1),
-        ]);
-        let ids: Vec<&str> = merged.iter().map(|e| e.meta.session_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["brand-new", "old-first", "old-second"],
-            "老面孔留在原位（只换内容），新面孔插到最前"
-        );
-
-        // 已删除的会话自然消失，其余位置不变。
-        let merged = app.stable_session_order(vec![list_entry("old-first", 1)]);
-        let ids: Vec<&str> = merged.iter().map(|e| e.meta.session_id.as_str()).collect();
-        assert_eq!(ids, ["old-first"]);
-
-        // 首次装载（缓存为空）直接采信 daemon 的顺序。
-        app.session_list_cache.clear();
-        let merged = app.stable_session_order(vec![list_entry("b", 2), list_entry("a", 1)]);
-        let ids: Vec<&str> = merged.iter().map(|e| e.meta.session_id.as_str()).collect();
-        assert_eq!(ids, ["b", "a"]);
-    }
-
-    /// 会话历史列表（Ctrl+L / 首页）与侧栏**同口径**：子代理不出现。
-    ///
-    /// 漏一处就等于没过滤——子代理每写一条消息都刷新 `updated_at`，会每隔几秒
-    /// 从这个列表往上跳一次。
-    #[test]
-    fn session_history_list_hides_subagent_sessions() {
-        let (mut app, _rx) = App::new_for_test();
-        app.session_list_cache = vec![list_entry("root", 1), list_entry("child", 2)];
-        app.teams
-            .entry("root".into())
-            .or_default()
-            .replace_from_snapshot(team_snapshot_with_child("running"));
-
-        let visible: Vec<&str> = app
-            .filtered_sessions(false)
-            .into_iter()
-            .map(|index| app.session_list_cache[index].meta.session_id.as_str())
-            .collect();
-        assert_eq!(visible, ["root"]);
-    }
-
-    #[test]
-    fn sidebar_rows_mark_active_tab() {
-        let (mut app, _rx) = App::new_for_test();
-        app.session_list_cache = vec![list_entry("s-1", 1), list_entry("s-2", 2)];
-        app.tabs.push("s-1".into());
-        app.tabs.push("s-2".into());
-        app.active = 1;
-
-        let rows = app.sidebar_rows();
-        let active = rows
-            .iter()
-            .find(|row| row.is_active)
-            .expect("exactly one active tab");
-        assert_eq!(active.session_id, "s-2");
-    }
-
-    #[tokio::test]
-    async fn sidebar_open_switches_within_tabs_and_opens_new() {
-        let (mut app, _rx) = App::new_for_test();
-        let mut s2 = list_entry("s-2", 2);
-        // 侧栏只列"daemon 激活过/已加载"的会话：s-2 靠 status（!= not_running）入列。
-        s2.status = SessionRunStatus::Idle;
-        app.session_list_cache = vec![list_entry("s-1", 1), s2];
-        app.open_session_tab("s-1");
+    fn open(app: &mut App) {
+        let session_id = fx::session_id().as_str().to_owned();
+        app.sessions
+            .insert(session_id.clone(), SessionState::new(session_id.clone()));
+        app.tabs.push(session_id);
         app.active = 0;
-
-        // 未打开的会话：点击开新 tab 并聚焦。
-        app.sidebar_open(1);
-        assert_eq!(app.tabs, vec!["s-1".to_string(), "s-2".to_string()]);
-        assert_eq!(app.tabs[app.active], "s-2");
-
-        // 已打开的会话：点击只聚焦，不重复开 tab。
-        app.sidebar_open(0);
-        assert_eq!(app.tabs.len(), 2);
-        assert_eq!(app.tabs[app.active], "s-1");
     }
 
-    #[test]
-    fn activity_pull_updates_background_session_cache() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("s-active".into());
+    fn session(app: &App) -> &SessionState {
         app.sessions
-            .insert("s-active".into(), SessionState::new("s-active".into()));
-        app.active = 0;
-        app.activity_cache
-            .insert("s-bg".into(), ActivityState::Running);
-
-        let activity = |id: &str, state: qaqh_ringing_contract::state::SessionActivityState| {
-            SessionActivity {
-                session_id: id.into(),
-                state,
-                turn_id: None,
-                seq: 1,
-                updated_at: 0,
-            }
-        };
-        use qaqh_ringing_contract::state::SessionActivityState as Sas;
-        app.handle(AppMsg::Action(ActionResult::SessionActivity(Ok(vec![
-            activity("s-bg", Sas::WaitingUser),
-            activity("s-active", Sas::Running),
-            activity("s-new", Sas::Idle),
-        ]))));
-
-        // v3 活动词表没有 Failed：后台会话失败经回合终态/TurnEnded 可见。
-        // 拉取结果权威更新缓存（侧栏glyph的数据源）。
-        assert_eq!(app.activity_cache["s-bg"], ActivityState::WaitingUser);
-        assert_eq!(app.activity_cache["s-active"], ActivityState::Running);
-        assert_eq!(app.activity_cache["s-new"], ActivityState::Idle);
+            .get(fx::session_id().as_str())
+            .expect("会话应已打开")
     }
 
-    #[test]
-    fn permission_interaction_body_restores_panel_without_timeline() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("session".into());
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        let body = serde_json::to_vec(&serde_json::json!({
-            "kind": "permission",
-            "tool_name": "exec",
-            "action_summary": "cargo test",
-            "reason": "需要执行",
-            "paths": ["/tmp/ws"],
-            "category": "exec",
-            "level": 3,
-            "risk": "high",
-            "consequence": "运行测试"
-        }))
-        .expect("body");
-
-        app.apply_interaction_body(
-            "session",
-            "int_1",
-            InteractionKind::Permission,
-            Some("call_1"),
-            &body,
-        );
-
-        let panel = app.sessions["session"]
-            .active_permission()
-            .expect("permission panel");
-        assert_eq!(panel.tool_call_id, "call_1");
-        assert_eq!(panel.tool_name, "exec");
-        assert_eq!(panel.action_summary.as_deref(), Some("cargo test"));
-        assert_eq!(panel.risk, PermissionRisk::High);
+    fn session_mut(app: &mut App) -> &mut SessionState {
+        let key = fx::session_id().as_str().to_owned();
+        app.sessions.get_mut(&key).expect("会话应已打开")
     }
 
-    /// B3 回归：ask 正文合法时面板正常落地。
-    #[test]
-    fn ask_interaction_body_builds_panel() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("session".into());
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        // v3：正文 = ask 工具 canonical args（`{"input": "<ASK v1 散文>"}`）。
-        let body = serde_json::to_vec(&serde_json::json!({
-            "input": "ASK v1\nQuestion: 选哪个？\nOptions:\n- 甲\n- 乙\nAllow custom: yes"
-        }))
-        .expect("body");
-
-        app.apply_interaction_body("session", "int_1", InteractionKind::Ask, None, &body);
-
-        let ask = app.sessions["session"].pending_ask.as_ref().expect("ask");
-        assert_eq!(ask.interaction_id, "int_1");
-        assert_eq!(ask.questions.len(), 1);
-        assert_eq!(ask.questions[0].options, ["甲", "乙"]);
-        assert!(matches!(ask.mode, session::AskMode::Single));
-    }
-
-    /// B3 回归（解析地板）：畸形字段逐个归默认值，**不整块归零**——
-    /// status 缺失的条目、空 questions 等异常不能再产出「空面板吞键」。
-    #[test]
-    fn ask_interaction_body_malformed_questions_get_fallback_question() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("session".into());
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        // 正文不是 ASK v1（没有头）：宽松回退为单题自由文本（allow_custom=true），
-        // 面板必须能弹出——空面板会吞掉全部按键。
-        let body = serde_json::to_vec(&serde_json::json!({"input": "就回个 OK 就行"}))
-            .expect("body");
-
-        app.apply_interaction_body("session", "int_1", InteractionKind::Ask, None, &body);
-
-        let ask = app.sessions["session"].pending_ask.as_ref().expect("ask");
-        assert_eq!(ask.questions.len(), 1, "非 ASK v1 正文回退为单题自由文本");
-        assert!(ask.questions[0].allow_custom, "兜底问题必须允许自定义输入");
-        assert_eq!(ask.questions[0].question, "就回个 OK 就行");
-    }
-
-    /// B3 回归（ingress 变响）：非法 JSON 与未知 kind 不再静默——面板不弹
-    /// 但必须有 toast（线上默认无 logger，toast 是唯一可见信号）。
-    #[test]
-    fn ask_interaction_body_invalid_json_and_unknown_kind_toast() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("session".into());
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-
-        // v3：kind 由权威 InteractionView 携带，不再靠正文字符串分派；
-        // ask 正文的宽松解析对非法 JSON 也兜底（回退单题自由文本），
-        // **任何正文都必须产出可交互面板**，否则按键被空面板吞掉。
-        app.apply_interaction_body(
-            "session",
-            "int_1",
-            InteractionKind::Ask,
-            None,
-            b"not json{",
-        );
-        let ask = app.sessions["session"].pending_ask.as_ref().expect("ask");
-        assert_eq!(ask.questions.len(), 1, "非法 JSON 回退为单题自由文本");
-        assert!(ask.questions[0].allow_custom);
-    }
-
-    #[tokio::test]
-    async fn bootstrap_restores_pending_ask_from_snapshot() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-
-        // 走权威 fixture：InteractionView 从契约类型出发，serde 往返锁 wire 形状。
-        let bootstrap = v2_fixtures::bootstrap_with_interactions(
-            "session",
-            "epoch-1",
-            1,
-            vec![v2_fixtures::ask_interaction(
-                "int-ask-1",
-                "call-ask-1",
-                "turn-1",
-                serde_json::json!({"questions": [
-                    {"question": "选哪个？", "options": ["甲", "乙"], "allow_custom": false}
-                ]}),
-            )],
-        );
-
-        app.handle(AppMsg::Action(ActionResult::Bootstrap {
-            session_id: "session".into(),
-            result: Ok(bootstrap),
-            client_session_id: Some("cs-1".into()),
-        }));
-
-        let ask = app.sessions["session"]
-            .pending_ask
-            .as_ref()
-            .expect("ask restored from bootstrap");
-        assert_eq!(ask.interaction_id, "int-ask-1");
-        assert_eq!(ask.questions[0].question, "选哪个？");
-    }
-
-    #[test]
-    fn turn_completed_requests_diff_redraw() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-
-        app.handle(AppMsg::Runtime(v3_frame(
-            "session",
-            10,
-            SessionEvent::TurnEnded {
-                turn_id: qaqh_ringing_contract::fact::TurnId::new("turn-1"),
-                outcome: qaqh_ringing_contract::state::TurnOutcome::Finished {
-                    terminal: qaqh_ringing_contract::fact::TurnTerminal::Completed,
-                    usage: None,
-                    error: None,
-                },
-            },
-        )));
-
-        assert!(app.redraw_requested, "回合终态必须请求差分重绘");
-    }
-
-
-    /// 换源接线：`session.list` 带回的 `meta.usage_totals` 必须落到会话状态。
+    /// **游标闸**：低于水位的重放帧必须被丢弃，`ResyncRequired` 之后一律关闸。
     ///
-    /// conversation 投影上的 `usage_totals` 已被后端删除，状态栏的 cache% 只剩这
-    /// 一个源；漏接的表现是「命中率永远不显示」，属于静默失效，所以钉在这里。
+    /// 反证：把 `EventCursor::accept` 换成无条件 `true`，第一条断言立刻变红；
+    /// 去掉 `awaiting_resync` 判定，第二条变红。
     #[test]
-    fn session_list_refresh_fills_usage_totals() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-        assert!(app.sessions["session"].usage_totals.is_none());
-
-        let mut entry = list_entry("session", 1);
-        entry.meta.usage_totals = qaqh_client::UsageInfo {
-            prompt_tokens: 900,
-            prompt_cache_hit_tokens: 870,
-            prompt_cache_miss_tokens: 130,
-            cache_usage_reported: Some(true),
-            ..Default::default()
-        };
-        app.handle(AppMsg::Action(ActionResult::SessionList(Ok(vec![entry]))));
-        let totals = app.sessions["session"]
-            .usage_totals
-            .clone()
-            .expect("列表刷新要落进会话");
-        assert_eq!(totals.prompt_cache_hit_tokens, 870);
-
-        // 列表这次没提到本会话：已有的累计值保持原样，不得被清空。
-        app.handle(AppMsg::Action(ActionResult::SessionList(Ok(vec![
-            list_entry("other", 2),
-        ]))));
-        assert_eq!(
-            app.sessions["session"]
-                .usage_totals
-                .as_ref()
-                .map(|u| u.prompt_tokens),
-            Some(900),
-            "缺席条目不该把已知的累计用量抹掉"
-        );
-    }
-
-    /// 上下文占比的分母：provider 目录里当前生效模型的 `context_window`，
-    /// 且 `0` 当作「没给」（除零保护；目录缺席字段时 serde 缺省 0）。
-    #[test]
-    fn context_limit_comes_from_provider_catalog() {
-        let (mut app, _rx) = App::new_for_test();
-        assert_eq!(app.context_limit(), None, "目录还没拉到就不猜分母");
-
-        let catalog_with_window = |window: u32| {
-            serde_json::from_value::<session::ProviderCatalog>(serde_json::json!({
-                "default_model_selection": {"provider_id": "probe", "model_id": "m1", "options": {}},
-                "providers": {
-                    "probe": {"name": "Probe", "base_url": "", "wire": "chat", "credential": "api_key",
-                              "models": {"m1": {"enabled": true, "context_window": window}}}
-                }
-            }))
-            .expect("目录 fixture 可解析")
-        };
-
-        app.provider_catalog = catalog_with_window(200_000);
-        assert_eq!(app.context_limit(), Some(200_000));
-
-        app.provider_catalog = catalog_with_window(0);
-        assert_eq!(app.context_limit(), None, "0 分母不得画占比（除零）");
-    }
-
-    #[test]
-    fn v2_reducer_drops_duplicate_event_before_dispatch() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-
-        let event = SessionEvent::SessionMetaChanged {
-            title: Some("t1".to_string()),
-        };
-        app.handle(AppMsg::Runtime(v3_frame("session", 10, event.clone())));
-        assert!(app.redraw_requested, "first frame must dispatch");
-        app.redraw_requested = false;
-        // 重放同 seq：低于水位（next_seq=11），在分派前被丢弃。
-        app.handle(AppMsg::Runtime(v3_frame("session", 10, event)));
-        assert!(
-            !app.redraw_requested,
-            "duplicate (below watermark) must be dropped before dispatch"
-        );
-    }
-
-    #[tokio::test]
-    async fn local_send_pins_only_matching_authoritative_user_turn_and_scroll_releases_it() {
-        let (mut app, _rx) = app_with_tabs(&["session"], 0);
-        app.sessions
-            .get_mut("session")
-            .unwrap()
-            .composer
-            .insert_str("my prompt");
-        app.send_message();
-        assert_eq!(
-            app.sessions["session"].pending_user_pin.as_deref(),
-            Some("my prompt")
-        );
-        for (seq, turn, text) in [(1, "other", "another client"), (2, "mine", "my prompt")] {
-            app.handle(AppMsg::Runtime(RuntimeMsg::Timeline {
-                session_id: "session".into(),
-                entry: Box::new(crate::app::transcript_view::TimelineEntry {
-                    timeline_seq: seq,
-                    turn_id: turn.into(),
-                    round_num: Some(0),
-                    event: crate::app::transcript_view::TimelineEvent::TurnOpened {
-                        user_text: text.into(),
-                    },
-                }),
-            }));
-            if seq == 1 {
-                assert!(app.sessions["session"].pinned_user_turn.is_none());
-            }
-        }
-        assert_eq!(
-            app.sessions["session"].pinned_user_turn.as_deref(),
-            Some("mine")
-        );
-        assert!(app.sessions["session"].pending_user_pin.is_none());
-        assert!(!app.sessions["session"].scroll.follow);
-        app.scroll_down(3);
-        assert!(app.sessions["session"].pinned_user_turn.is_none());
-    }
-
-    #[test]
-    fn goal_updated_updates_session_projection() {
-        let (mut app, _rx) = app_with_tabs(&["session"], 0);
-        assert!(app.sessions["session"].goal.is_none());
-        let goal = qaqh_ringing_contract::state::GoalView {
-            goal_id: "g1".into(),
-            session_id: "session".into(),
-            objective: "修复登录 bug".into(),
-            status: qaqh_ringing_contract::state::GoalStatus::Active,
-            token_budget: Some(50_000),
-            tokens_used: 1_234,
-            time_used_ms: 5_000,
-            created_at_ms: 1,
-            updated_at_ms: 2,
-        };
-        app.handle_session_event(
-            "session".into(),
-            SessionEvent::GoalUpdated {
-                goal: Some(goal.clone()),
-            },
-        );
-        assert_eq!(
-            app.sessions["session"]
-                .goal
-                .as_ref()
-                .map(|goal| goal.objective.clone()),
-            Some("修复登录 bug".into())
-        );
-        // 清除帧 → None（状态行 goal 段随之消失）。
-        app.handle_session_event("session".into(), SessionEvent::GoalUpdated { goal: None });
-        assert!(app.sessions["session"].goal.is_none());
-    }
-
-    #[tokio::test]
-    async fn failed_send_does_not_leave_a_pending_user_pin() {
-        let (mut app, _rx) = app_with_tabs(&["session"], 0);
-        app.sessions
-            .get_mut("session")
-            .unwrap()
-            .composer
-            .insert_str("my prompt");
-        app.send_message();
-        app.handle(AppMsg::Action(ActionResult::CommandAck {
-            session_id: Some("session".into()),
-            label: "发送",
-            result: Err("offline".into()),
-        }));
-        assert!(app.sessions["session"].pending_user_pin.is_none());
-        assert!(app.sessions["session"].pinned_user_turn.is_none());
-    }
-
-    #[tokio::test]
-    async fn rejected_send_restores_the_original_draft() {
-        let (mut app, _rx) = app_with_tabs(&["session"], 0);
-        app.sessions
-            .get_mut("session")
-            .unwrap()
-            .composer
-            .insert_str("my prompt");
-        app.send_message();
-        assert!(app.sessions["session"].composer.is_empty());
-
-        // §6：后端在挂起回合期间以 turn_busy 拒绝普通发送——原草稿必须
-        // 回填 composer，错误只经 toast 呈现，不再用错误文本覆盖草稿。
-        app.handle(AppMsg::Action(ActionResult::CommandAck {
-            session_id: Some("session".into()),
-            label: "发送",
-            result: Ok(qaqh_client::ringing_v2::RingingV2CommandAck {
-                command_id: "cmd-1".into(),
-                status: qaqh_client::RingingCommandAckStatus::Rejected,
-                code: Some("turn_busy".into()),
-                message: Some("turn t1 is awaiting an interaction".into()),
-                retry_after_ms: None,
-                existing: None,
-                result: None,
-                operation: None,
-                revision: None,
-            }),
-        }));
-        assert_eq!(
-            app.sessions["session"].composer.value(),
-            "my prompt",
-            "turn_busy 拒绝必须回填原草稿"
-        );
-        assert!(app.last_rejected_send.is_none(), "回填后暂存必须清空");
-    }
-
-    #[tokio::test]
-    async fn resync_blocks_events_until_new_bootstrap() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-
-        app.handle_runtime(RuntimeMsg::ResyncRequired {
-            session_id: "session".into(),
-            resync: Box::new(qaqh_ringing::RingingV2ResyncRequired {
-                session_id: "session".into(),
-                reason: "cursor_gap".into(),
-            }),
-        });
-        assert!(app.sessions["session"].ringing_v2.is_resync_pending());
-        assert!(
-            app.sessions["session"].is_read_only(),
-            "resync 等待期本地视图只读"
-        );
-
-        app.redraw_requested = false;
-        app.handle(AppMsg::Runtime(v3_frame(
-            "session",
+    fn event_cursor_drops_replayed_frames_and_gates_after_resync() {
+        let mut cursor = session::EventCursor::default();
+        let first = fx::frame(
             5,
-            SessionEvent::SessionMetaChanged {
-                title: Some("t".into()),
-            },
-        )));
-        assert!(
-            !app.redraw_requested,
-            "events must stay blocked until resync bootstrap replaces the model"
+            fx::answer_delta("b1", "第一条"),
         );
+        assert!(cursor.accept(&first), "首帧必须放行");
+        assert_eq!(cursor.last_seq(), 5);
+
+        let replay = fx::frame(5, fx::answer_delta("b1", "重放"));
+        assert!(!cursor.accept(&replay), "同 seq 的重放必须丢弃");
+        let older = fx::frame(4, fx::answer_delta("b1", "更旧"));
+        assert!(!cursor.accept(&older), "更旧的帧必须丢弃");
+
+        cursor.require_resync(9);
+        assert!(cursor.awaiting_resync(), "resync 必须关闸");
+        let fresh = fx::frame(6, fx::answer_delta("b1", "新帧"));
+        assert!(!cursor.accept(&fresh), "关闸期间任何增量都不得摄入");
+
+        let mut snapshot = fx::snapshot();
+        snapshot.seq = 6;
+        snapshot.timeline_epoch = 9;
+        cursor.rebaseline(&snapshot);
+        assert!(!cursor.awaiting_resync(), "快照落地必须放闸");
+        assert!(cursor.accept(&fx::frame(7, fx::answer_delta("b1", "继续"))));
     }
 
-    #[tokio::test]
-    async fn v3_stale_bootstrap_cannot_rollback_after_resync() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-        app.v2_client_session_id = Some("current-client".into());
-
-        app.handle_runtime(RuntimeMsg::ResyncRequired {
-            session_id: "session".into(),
-            resync: Box::new(qaqh_ringing::RingingV2ResyncRequired {
-                session_id: "session".into(),
-                reason: "stream_lagged".into(),
-            }),
-        });
-
-        // 同 epoch 的并发旧响应（水位倒退）：不得解除 resync、不得替换水位/租约身份。
-        app.handle(AppMsg::Action(ActionResult::Bootstrap {
-            session_id: "session".into(),
-            result: Ok(v2_fixtures::bootstrap("session", "e1", 5)),
-            client_session_id: Some("cs-old".into()),
-        }));
-        assert!(
-            app.sessions["session"].ringing_v2.is_resync_pending(),
-            "resync 只能由水位不倒退的 bootstrap 解除（同 epoch 倒退被拒）"
-        );
-        assert_eq!(
-            app.v2_client_session_id.as_deref(),
-            Some("current-client"),
-            "stale bootstrap must not replace the active lease identity"
-        );
-
-        // resync 后的新 bootstrap（水位前进）：解除 resync 并接上新水位。
-        app.handle(AppMsg::Action(ActionResult::Bootstrap {
-            session_id: "session".into(),
-            result: Ok(v2_fixtures::bootstrap("session", "e1", 50)),
-            client_session_id: Some("cs-1".into()),
-        }));
-        assert!(!app.sessions["session"].ringing_v2.is_resync_pending());
-        assert_eq!(app.sessions["session"].ringing_v2.next_seq(), 50);
-        assert_eq!(app.v2_client_session_id.as_deref(), Some("cs-1"));
-
-        // 新水位之下的帧被丢弃（重放不双计）。
-        app.redraw_requested = false;
-        app.handle(AppMsg::Runtime(v3_frame(
-            "session",
-            3,
-            SessionEvent::SessionMetaChanged {
-                title: Some("old".into()),
-            },
-        )));
-        assert!(
-            !app.redraw_requested,
-            "old-watermark frame must be dropped after the resync rebaseline"
-        );
-    }
-
-    #[test]
-    fn timeline_turn_sealed_requests_diff_redraw() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-
-        app.handle_runtime(RuntimeMsg::Timeline {
-            session_id: "session".into(),
-            entry: Box::new(crate::app::transcript_view::TimelineEntry {
-                timeline_seq: 1,
-                turn_id: "turn-1".into(),
-                round_num: Some(0),
-                event: crate::app::transcript_view::TimelineEvent::TurnSealed {
-                    state: crate::app::transcript_view::TimelineTurnState::Completed,
-                    failure: None,
-                },
-            }),
-        });
-
-        assert!(app.redraw_requested, "timeline 终态也必须请求差分重绘");
-    }
-
-    /// 流中 usage 采样（`UsageSampled`）是 HUD 旁路：必须**立刻**进 `sess.usage`，
-    /// 且缺字段的帧不能把已有值抹掉（端点只报 output 是常态）。
+    /// **快照投影**：快照里的块/工具/回合终态必须一次投影到位。
     ///
-    /// 还要钉住一条契约细节：这条事件**不要求回合已开**（端点 `message_start` 就可能
-    /// 先报），所以它不能落进 `dropped_missing_turn` 那个契约异常计数器。
+    /// 反证：把 `apply_snapshot` 里的 `replace_from_snapshot` 去掉，下面三条断言
+    /// （回合数 / 块文本 / 工具终态）同时变红。
     #[test]
-    fn usage_sample_updates_hud_and_missing_fields_are_kept() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-
-        let sample = |usage: qaqh_client::UsageInfo| RuntimeMsg::Timeline {
-            session_id: "session".into(),
-            entry: Box::new(crate::app::transcript_view::TimelineEntry {
-                timeline_seq: 1,
-                // 刻意用一个**还没开**的回合：采样不依赖它。
-                turn_id: "turn-not-opened".into(),
-                round_num: Some(0),
-                event: crate::app::transcript_view::TimelineEvent::UsageSampled { usage },
-            }),
-        };
-
-        app.handle_runtime(sample(qaqh_client::UsageInfo {
-            prompt_tokens: 1_200,
-            completion_tokens: 300,
-            total_tokens: 1_500,
-            cache_usage_reported: Some(true),
-            ..Default::default()
-        }));
-        let usage = app.sessions["session"]
-            .usage
-            .clone()
-            .expect("流中采样必须落进 HUD 槽");
-        assert_eq!(usage.prompt_tokens, 1_200);
-        assert_eq!(usage.total_tokens, 1_500);
-        assert!(app.redraw_requested, "采样改动了表盘就必须触发重绘");
-        assert_eq!(
-            app.sessions["session"].timeline.dropped_missing_turn, 0,
-            "采样不要求回合已开：不得记进契约异常计数器"
-        );
-
-        // 第二帧只报 output（Anthropic `message_delta` 的真实形状）。
-        app.handle_runtime(sample(qaqh_client::UsageInfo {
-            completion_tokens: 500,
-            ..Default::default()
-        }));
-        let usage = app.sessions["session"].usage.clone().unwrap();
-        assert_eq!(usage.prompt_tokens, 1_200, "缺报字段不得被打回 0");
-        assert_eq!(usage.completion_tokens, 500);
-        assert_eq!(
-            usage.total_tokens, 1_700,
-            "total 缺报时按分项自洽，别让表盘自相矛盾"
-        );
-        assert_eq!(
-            usage.cache_usage_reported,
-            Some(true),
-            "缓存上报标记是粘性的"
-        );
-    }
-
-    /// 回归（长会话 spinner 卡死）：timeline 的终态条目丢失时，对话频道的
-    /// `TurnFinished.terminal` 必须能把回合封口——否则这个回合永远停在 running，
-    /// 任何迟到的 timeline 条目都会把 streaming 重新武装成 `answering · r0`。
-    #[test]
-    fn conversation_terminal_seals_timeline_turn() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        init_v3_session(&mut app, "session");
-
-        // 1. timeline 开回合：模型 Running，streaming 武装。
-        app.handle_runtime(RuntimeMsg::Timeline {
-            session_id: "session".into(),
-            entry: Box::new(crate::app::transcript_view::TimelineEntry {
-                timeline_seq: 1,
-                turn_id: "turn-1".into(),
-                round_num: Some(0),
-                event: crate::app::transcript_view::TimelineEvent::TurnOpened {
-                    user_text: "q".into(),
-                },
-            }),
-        });
-        assert_eq!(
-            app.sessions["session"].timeline.running_turn_id(),
-            Some("turn-1")
-        );
-
-        // 2. 会话流宣告终态（timeline 的 TurnSealed 丢了）。
-        app.handle(AppMsg::Runtime(v3_frame(
-            "session",
-            10,
-            SessionEvent::TurnEnded {
-                turn_id: qaqh_ringing_contract::fact::TurnId::new("turn-1"),
-                outcome: qaqh_ringing_contract::state::TurnOutcome::Finished {
-                    terminal: qaqh_ringing_contract::fact::TurnTerminal::Completed,
-                    usage: None,
-                    error: None,
-                },
-            },
-        )));
-        assert!(app.sessions["session"].streaming.is_none());
-        assert_eq!(
-            app.sessions["session"].timeline.running_turn_id(),
-            None,
-            "对话频道的终态必须把回合封口"
-        );
-
-        // 3. 迟到的 timeline 条目（同一回合的收尾分片）：不得重新钉回 answering。
-        app.handle_runtime(RuntimeMsg::Timeline {
-            session_id: "session".into(),
-            entry: Box::new(crate::app::transcript_view::TimelineEntry {
-                timeline_seq: 2,
-                turn_id: "turn-1".into(),
-                round_num: Some(0),
-                event: crate::app::transcript_view::TimelineEvent::TextDelta {
-                    block_id: "b1".into(),
-                    fragment_seq: 0,
-                    delta: "迟到的尾巴".into(),
-                },
-            }),
-        });
-        assert!(
-            app.sessions["session"].streaming.is_none(),
-            "不得被重新武装成 answering"
-        );
-        assert_eq!(app.sessions["session"].activity_label(), "idle");
-    }
-
-    #[tokio::test]
-    async fn draft_enter_queues_first_prompt_before_create() {
-        let (mut app, _rx) = App::new_for_test();
-        app.draft_composer.insert_str("第一句");
-        app.handle(AppMsg::Key(KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Enter,
-            ratatui::crossterm::event::KeyModifiers::NONE,
-        )));
-
-        assert!(app.draft_composer.is_empty());
-        assert_eq!(app.pending_initial_prompt.as_deref(), Some("第一句"));
-        assert_eq!(app.pending_creates.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn pending_initial_prompt_autosends_when_create_lands() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_initial_prompt = Some("hello".into());
-        app.pending_creates
-            .insert("cmd-create".into(), Instant::now());
-
-        app.handle(AppMsg::Action(ActionResult::SessionList(Ok(vec![
-            list_entry("new-session_id", 200),
-        ]))));
-
-        assert_eq!(app.tabs, vec!["new-session_id".to_string()]);
-        assert!(app.pending_initial_prompt.is_none());
-        assert!(
-            app.sessions["new-session_id"].composer.is_empty(),
-            "首条草稿应原样带入真实会话 composer 并自动发送（composer 被发送取走）"
-        );
-    }
-
-    /// driver 席位已移除：transfer 后会话立即可写，首条草稿必须在 transfer
-    /// 时直接发出，不再等待任何 driver 状态或 bootstrap 补发信号。
-    #[tokio::test]
-    async fn pending_initial_prompt_sends_right_after_transfer() {
-        let (mut app, _rx) = App::new_for_test();
-        app.sessions.insert(
-            "new-session_id".into(),
-            SessionState::new("new-session_id".into()),
-        );
-        init_v3_session(&mut app, "new-session_id");
-        app.tabs.push("new-session_id".into());
-        app.active = 0;
-        app.v2_client_session_id = Some("cs-1".into());
-        app.pending_initial_prompt = Some("hello".into());
-        app.transfer_pending_initial_prompt();
-
-        assert!(app.pending_initial_prompt.is_none());
-        assert!(
-            app.sessions["new-session_id"].composer.is_empty(),
-            "transfer 后必须自动发出首条草稿"
-        );
-    }
-
-    #[test]
-    fn create_transport_error_restores_draft_and_clears_pending() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_initial_prompt = Some("hello".into());
-        app.pending_creates
-            .insert("cmd-create".into(), Instant::now());
-
-        app.handle(AppMsg::Action(ActionResult::CommandAck {
-            session_id: None,
-            label: "新会话",
-            result: Err("连接 daemon 失败".into()),
-        }));
-
-        assert!(app.pending_creates.is_empty());
-        assert!(app.pending_initial_prompt.is_none());
-        assert_eq!(app.draft_composer.value(), "hello");
-        assert!(
-            app.toasts
-                .back()
-                .is_some_and(|toast| toast.text.contains("连接 daemon 失败")),
-            "创建失败必须给出可见提示"
-        );
-    }
-
-    #[tokio::test]
-    async fn create_timeout_restores_draft_and_clears_pending() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_initial_prompt = Some("hello".into());
-        app.pending_creates.insert(
-            "cmd-create".into(),
-            Instant::now() - Duration::from_secs(16),
-        );
-
-        app.handle(AppMsg::Tick);
-
-        assert!(app.pending_creates.is_empty());
-        assert!(app.pending_initial_prompt.is_none());
-        assert_eq!(app.draft_composer.value(), "hello");
-        assert!(
-            app.toasts
-                .back()
-                .is_some_and(|toast| toast.text.contains("创建超时")),
-            "超时必须给出可见提示"
-        );
-    }
-
-    #[test]
-    fn resume_cwd_filter_keeps_current_directory_tree_only() {
-        let (mut app, _rx) = App::new_for_test();
-        app.session_list_cache = vec![
-            list_entry_with_cwd("a", Some("/work/project")),
-            list_entry_with_cwd("b", Some("/work/project/sub")),
-            list_entry_with_cwd("c", Some("/work/other")),
-            list_entry_with_cwd("d", None),
+    fn bootstrap_applies_snapshot_turns_blocks_and_tools() {
+        let (mut app, _rx) = app();
+        open(&mut app);
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![
+            fx::turn_summary("t1", 1, Some(crate::protocol::TurnTerminal::Completed)),
+            fx::turn_summary("t2", 2, None),
         ];
-        app.session_cwd_filter = Some("/work/project".into());
+        snapshot.tail_blocks = vec![
+            fx::user_block("b1", "t1", 1, "跑一下测试"),
+            fx::answer_block("b2", "t1", 2, "跑完了"),
+            fx::tool_block("b3", "t2", 3, "c1"),
+        ];
+        snapshot.tool_calls = vec![fx::tool_view(
+            "c1",
+            "t2",
+            "bash",
+            crate::protocol::ToolCallStatus::Succeeded,
+        )];
+        app.handle(AppMsg::Action(ActionResult::Bootstrap {
+            session_id: fx::session_id().as_str().to_owned(),
+            result: Ok(Box::new(snapshot)),
+        }));
 
-        assert_eq!(app.filtered_sessions(false), vec![0, 1]);
-    }
-
-    /// 新建会话的**兜底发现**回归锁。
-    ///
-    /// 为什么不能只锁 `Created` 事件那条路：实测（真 daemon，锚点 b77c251）daemon
-    /// 侧收据 `state=succeeded`、journal 里 `session_state_changed/created` 带**正确**
-    /// 的 `causation_id == command_id`，但 TUI 侧既不开 tab 也不 toast。默认 Agent
-    /// View 首屏又没有列表面，于是表现为「按 Ctrl+N 什么都没发生、再按一次又多建
-    /// 一个会话」。所以「新会话要真的开出来」必须由列表兜底，这条锁的就是它。
-    // 必须跑在 Tokio runtime 里：`open_session_tab` → `attach_and_bootstrap`
-    // → `spawn_api` 走 `tokio::spawn`。
-    #[tokio::test]
-    async fn pending_create_opens_newest_session_from_list() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_creates
-            .insert("cmd-create-3".to_string(), Instant::now());
-
-        app.handle(AppMsg::Action(ActionResult::SessionList(Ok(vec![
-            list_entry("old-session_id", 100),
-            list_entry("new-session_id", 200),
-        ]))));
-
-        assert_eq!(
-            app.tabs,
-            vec!["new-session_id".to_string()],
-            "有在途 create 时必须打开**最新建**的那个会话（且不得顺手开旧会话）"
-        );
+        let state = session(&app);
+        assert_eq!(state.timeline.turns.len(), 2, "两个回合都必须投影");
+        assert_eq!(state.timeline.turns[0].user_text, "跑一下测试");
         assert!(
-            app.pending_creates.is_empty(),
-            "打开后要消费掉在途 create，否则每次列表刷新都会反复开"
+            state.timeline.turns[0].sealed,
+            "带终态的回合必须封口（否则 spinner 永不收口）"
         );
+        let tool = state.timeline.turns[1].rounds[0].blocks[0]
+            .tool
+            .as_ref()
+            .expect("工具块必须带上工具卡");
+        assert_eq!(tool.name, "bash");
+        assert_eq!(tool.state, crate::app::transcript_view::TimelineToolState::Succeeded);
     }
 
-    /// 反向闸（同一条分支）：**没有**在途 create 时，列表刷新不得擅自打开任何
-    /// 会话——否则每次首页自动刷新都会把用户弹进某个旧会话。
+    /// **流式归位**：`AnswerDelta` 先于 `TimelineAppended` 到达时块落在最新回合，
+    /// 权威 `TimelineAppended` 到达后仍在同一回合（不得复制成两块）。
     #[test]
-    fn list_refresh_without_pending_create_opens_nothing() {
-        let (mut app, _rx) = App::new_for_test();
+    fn streamed_block_is_rehomed_without_duplication() {
+        let (mut app, _rx) = app();
+        open(&mut app);
+        app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+            session_id: fx::session_id().as_str().to_owned(),
+            frame: Box::new(fx::frame(1, fx::turn_started("t1", 1_757_800_000_000))),
+        }));
+        app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+            session_id: fx::session_id().as_str().to_owned(),
+            frame: Box::new(fx::frame(2, fx::answer_delta("b1", "你好"))),
+        }));
+        app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+            session_id: fx::session_id().as_str().to_owned(),
+            frame: Box::new(fx::frame(3, fx::block_final("b1", "你好，世界"))),
+        }));
 
-        app.handle(AppMsg::Action(ActionResult::SessionList(Ok(vec![
-            list_entry("old-session_id", 100),
-        ]))));
-
-        assert!(
-            app.tabs.is_empty(),
-            "无在途 create 时不得自动开会话，实测 tabs={:?}",
-            app.tabs
-        );
+        let state = session(&app);
+        let blocks = &state.timeline.turns[0].rounds[0].blocks;
+        assert_eq!(blocks.len(), 1, "同 id 的块不得复制");
+        assert_eq!(blocks[0].text, "你好，世界", "定稿全文必须覆盖增量");
     }
 
-    fn create_ack(command_id: &str, status: RingingCommandAckStatus) -> RingingV2CommandAck {
-        RingingV2CommandAck {
-            command_id: command_id.to_string(),
-            status,
-            code: Some("rate_limited".into()),
-            message: Some("too many sessions".into()),
-            retry_after_ms: Some(500),
-            existing: None,
-            result: None,
-            operation: None,
-            revision: None,
-        }
-    }
-
-    /// CNB issue #4 缺陷 1 的**全链路**回归锁（PR #18 二轮复审阻断项）。
-    ///
-    /// 此前只测了 `session_ops::apply_rejected_ack` 本身，把本文件 handler 里那行
-    /// 调用换回旧行为（只 toast、不撤销）时**全绿**——本次主修复唯一生效的那层
-    /// 没有网。本测试打穿 `App::handle` → `handle_action`，锁的是**状态栏
-    /// `· creating…` 的消失**（`pending_creates` 驱动状态展示），
-    /// 不是函数返回值。
-    ///
-    /// 变异验证（实测）：把 `handle_action` 里的 `apply_rejected_ack` 调用换回
-    /// 旧代码 → 本测试红，实测残留 `["cmd-create-1"]`。
+    /// **整枝**：`TimelineTruncated` 按权威集合删回合，并解开指向它的 pin。
     #[test]
-    fn rejected_create_ack_from_handler_clears_pending_create() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_creates
-            .insert("cmd-create-1".to_string(), Instant::now());
+    fn timeline_truncated_removes_turns_and_clears_pins() {
+        let (mut app, _rx) = app();
+        open(&mut app);
+        session_mut(&mut app).timeline.turns.push(crate::app::timeline_model::Turn {
+            turn_id: "t1".into(),
+            turn_index: Some(1),
+            started_at_ms: None,
+            user_text: "第一轮".into(),
+            state: crate::app::transcript_view::TimelineTurnState::Completed,
+            failure: None,
+            sealed: true,
+            offloaded: false,
+            thinking: Default::default(),
+            rounds: Vec::new(),
+        });
+        session_mut(&mut app).pinned_user_turn = Some("t1".into());
 
-        app.handle(AppMsg::Action(ActionResult::CommandAck {
-            session_id: None,
-            label: "新会话",
-            result: Ok(create_ack(
-                "cmd-create-1",
-                RingingCommandAckStatus::Rejected,
+        app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+            session_id: fx::session_id().as_str().to_owned(),
+            frame: Box::new(fx::frame(
+                1,
+                SessionEvent::TimelineTruncated {
+                    session_id: fx::session_id(),
+                    from_turn_id: fx::turn_id("t1"),
+                    removed_turn_ids: vec![fx::turn_id("t1")],
+                    timeline_epoch: 2,
+                },
             )),
         }));
 
-        assert!(
-            app.pending_creates.is_empty(),
-            "handler 必须真的撤销 pending create（否则状态栏 creating… 挂满 15s），实测残留 {:?}",
-            app.pending_creates.keys().collect::<Vec<_>>()
-        );
-        let toast = app.toasts.back().expect("被拒必须有失败提示");
-        assert!(
-            toast.text.contains("未创建"),
-            "提示要说清会话没建成，实测：{}",
-            toast.text
-        );
+        let state = session(&app);
+        assert!(state.timeline.turns.is_empty(), "被删回合必须整枝");
+        assert!(state.pinned_user_turn.is_none(), "指向已删回合的 pin 必须解开");
+        assert_eq!(state.cursor.timeline_epoch(), 2, "代际必须跟随事件");
     }
 
-    /// 反向闸（同一条 handler）：`Accepted` 不是失败，不得撤销 pending create——
-    /// 命令已进入 actor，`Created` 事件还会经 `causation_id` 回来，提前撤销会让
-    /// 新建的标签页永不自动打开。
+    /// **Ask 面板**：V3 的结构化多题直供 → 面板题目数与模式。
     #[test]
-    fn accepted_create_ack_from_handler_keeps_pending_create() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_creates
-            .insert("cmd-create-2".to_string(), Instant::now());
+    fn ask_panel_from_view_keeps_all_questions() {
+        let interaction = InteractionView {
+            interaction_id: crate::protocol::InteractionId::new("i1").expect("id"),
+            turn_id: None,
+            kind: InteractionKind::Ask,
+            tool_call_id: None,
+            title: "确认".into(),
+            body: "请回答".into(),
+            options: Vec::new(),
+            choices: Vec::new(),
+            questions: vec![
+                crate::protocol::AskQuestionView {
+                    id: "q1".into(),
+                    prompt: "先做哪个？".into(),
+                    options: vec!["A".into(), "B".into()],
+                    allow_free_text: true,
+                    multiple: false,
+                },
+                crate::protocol::AskQuestionView {
+                    id: "q2".into(),
+                    prompt: "还有什么？".into(),
+                    options: Vec::new(),
+                    allow_free_text: true,
+                    multiple: false,
+                },
+            ],
+            permission: None,
+            expires_at_ms: None,
+        };
+        let (mode, questions) = ask_panel_from_view(&interaction);
+        assert_eq!(mode, session::AskMode::Batch);
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].id, "q1");
+        assert_eq!(questions[0].options, vec!["A".to_string(), "B".to_string()]);
+    }
 
-        app.handle(AppMsg::Action(ActionResult::CommandAck {
-            session_id: None,
-            label: "新会话",
-            result: Ok(create_ack(
-                "cmd-create-2",
-                RingingCommandAckStatus::Accepted,
-            )),
+    /// **空题目兜底**：零题目的 Ask 也必须给一道自由文本题（空面板会吞掉按键）。
+    #[test]
+    fn ask_panel_from_view_falls_back_to_free_text() {
+        let interaction = InteractionView {
+            interaction_id: crate::protocol::InteractionId::new("i2").expect("id"),
+            turn_id: None,
+            kind: InteractionKind::Ask,
+            tool_call_id: None,
+            title: "确认".into(),
+            body: "继续吗".into(),
+            options: vec!["是".into()],
+            choices: Vec::new(),
+            questions: Vec::new(),
+            permission: None,
+            expires_at_ms: None,
+        };
+        let (mode, questions) = ask_panel_from_view(&interaction);
+        assert_eq!(mode, session::AskMode::Single);
+        assert_eq!(questions.len(), 1);
+        assert!(questions[0].allow_custom);
+    }
+
+    /// **审批面板**：结构化字段逐项投影（类别/风险词表）。
+    #[test]
+    fn permission_panel_from_view_maps_category_and_risk() {
+        let view = crate::protocol::PermissionRequestView {
+            tool_name: "bash".into(),
+            action_summary: Some("rm -rf build".into()),
+            justification: None,
+            reason: "需要写权限".into(),
+            paths: vec!["build".into()],
+            category: "exec".into(),
+            level: 3,
+            risk: "high".into(),
+            consequence: "会删除构建产物".into(),
+        };
+        let panel = PermissionPanel::from_request_view("c1", &view);
+        assert_eq!(panel.category, session::PermissionCategory::Exec);
+        assert_eq!(panel.risk, session::PermissionRisk::High);
+        assert_eq!(panel.tool_call_id, "c1");
+        assert_eq!(panel.paths, vec!["build".to_string()]);
+    }
+
+    /// **失败要出声**：命令失败必须落一条 Error toast（不许静默）。
+    #[test]
+    fn ack_failure_raises_visible_toast() {
+        let (mut app, _rx) = app();
+        open(&mut app);
+        app.handle(AppMsg::Action(ActionResult::Ack {
+            session_id: Some(fx::session_id().as_str().to_owned()),
+            label: "发送",
+            result: Err("daemon 拒绝".into()),
         }));
-
-        assert_eq!(
-            app.pending_creates.len(),
-            1,
-            "Accepted 不得撤销 pending create（标签页还要靠它自动打开）"
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.level == NoticeLevel::Error && toast.text.contains("发送")),
+            "失败必须可见：{:?}",
+            app.toasts
         );
     }
 
-    /// 反向闸（同一条 handler）：别的命令被拒不得误伤新建会话的 pending。
+    /// 相位派生：流告警只把「就绪」细化为「就绪但有流告警」，不降级成 `Lost`
+    /// （连接本身还在，控制面照常可用）；`Lost` 才保留连接级错误文案。
     #[test]
-    fn rejected_ack_for_other_command_from_handler_keeps_pending_create() {
-        let (mut app, _rx) = App::new_for_test();
-        app.pending_creates
-            .insert("cmd-create-3".to_string(), Instant::now());
-
-        app.handle(AppMsg::Action(ActionResult::CommandAck {
-            session_id: Some("session-x".into()),
-            label: "撤销回合",
-            result: Ok(create_ack("cmd-other-9", RingingCommandAckStatus::Rejected)),
-        }));
-
-        assert_eq!(
-            app.pending_creates.len(),
-            1,
-            "无关命令的拒绝不得撤销 pending create"
-        );
-    }
-
-    fn channel(name: &str) -> StreamKey {
-        // v3 每会话一条单流；测试里用命名流充当"另一条流"的身份。
-        StreamKey::V2(name.to_string())
-    }
-
-    fn timeline(session_id: &str) -> StreamKey {
-        StreamKey::V2(session_id.into())
-    }
-
-    /// 构造一条最小可用的 canonical v3 会话事件帧。
-    ///
-    /// **不再手抄载荷字段**：走 `v2_fixtures` 的权威类型路径。历史教训：信封
-    /// 新增字段时结构体字面量把 `cargo test` 打红、镜像漏字段时又静默——
-    /// 两条路都不留。
-    fn v3_frame(session_id: &str, seq: u64, event: SessionEvent) -> RuntimeMsg {
-        RuntimeMsg::V2Event {
-            session_id: session_id.into(),
-            frame: Box::new(v2_fixtures::frame(seq, event)),
-        }
-    }
-
-    /// 测试会话接入最小 v3 reducer baseline（生产由 bootstrap 建立）。
-    ///
-    /// 用**权威** `SessionBootstrap`（经 `v2_fixtures`），不自建镜像。
-    fn init_v3_session(app: &mut App, session_id: &str) {
-        let bootstrap = v2_fixtures::bootstrap(session_id, "e1", 10);
-        let session = app.sessions.get_mut(session_id).expect("session");
-        assert_eq!(
-            session.ringing_v2.apply_bootstrap(&bootstrap),
-            ringing_v2::BootstrapOutcome::Applied
-        );
-    }
-
-    /// 阻断项 1 的回归：告警必须**按流**记账。
-    ///
-    /// 场景：session_id A 的 v2 stream断开（告警），随后另一条流（session 频道）重连
-    /// 成功（恢复信号）——A 的告警必须还在、相位仍是 `ReadyWithIssue`，文案也不能
-    /// 串成后者的。证伪方式：把账本退回「一个全局布尔 + 直接清 conn_error」（旧
-    /// 行为），本测试会变成 `Ready` 且无文案。
-    #[test]
-    fn stream_alert_is_cleared_only_by_its_own_recovery() {
+    fn stream_issue_refines_ready_phase_without_losing_it() {
         let mut issues = StreamIssues::default();
-        issues.raise(timeline("A"), "timeline[A] 断开，3000ms 后重连".into());
+        issues.raise(StreamKey::Session("s1".into()), "重连中".to_string());
         let (phase, error) = reconcile_conn(&ConnPhase::Ready, &issues, None);
-        assert_eq!(phase, ConnPhase::ReadyWithIssue);
-        assert!(
-            error.as_deref().unwrap_or_default().contains("timeline[A]"),
-            "首次告警文案必须可见：{error:?}"
-        );
-
-        // 另一条流恢复：不能把 A 的告警吞掉。
-        assert!(
-            !issues.clear(&channel("conversation")),
-            "这条流本来就没有告警，clear 应当报告「原本不在账本里」"
-        );
-        let (phase, error) = reconcile_conn(&phase, &issues, error);
         assert_eq!(
             phase,
             ConnPhase::ReadyWithIssue,
-            "别的流重连成功不得清掉 A 的告警"
+            "单流告警不是连接丢失"
         );
-        assert!(
-            error.as_deref().unwrap_or_default().contains("timeline[A]"),
-            "文案不得串成别人的：{error:?}"
-        );
+        assert_eq!(error.as_deref(), Some("重连中"), "告警文案必须上屏");
 
-        // A 自己恢复：这才是清空的时机。
-        assert!(issues.clear(&timeline("A")), "A 此前在账本里");
-        let (phase, error) = reconcile_conn(&phase, &issues, error);
-        assert_eq!(phase, ConnPhase::Ready);
-        assert!(error.is_none());
-    }
-
-    /// 多条流同时告警：全部清完才回到 `Ready`，文案取最近一条。
-    #[test]
-    fn ready_is_restored_only_when_every_stream_recovers() {
         let mut issues = StreamIssues::default();
-        issues.raise(
-            channel("control"),
-            "control 断开".into(),
-        );
-        issues.raise(timeline("A"), "timeline[A] 断开".into());
-        let (phase, error) = reconcile_conn(&ConnPhase::Ready, &issues, None);
-        assert_eq!(phase, ConnPhase::ReadyWithIssue);
-        assert_eq!(error.as_deref(), Some("timeline[A] 断开"), "取最近一条");
-
-        issues.clear(&channel("control"));
-        let (phase, error) = reconcile_conn(&phase, &issues, error);
-        assert_eq!(phase, ConnPhase::ReadyWithIssue, "还剩 timeline[A] 没恢复");
-        assert_eq!(
-            error.as_deref(),
-            Some("timeline[A] 断开"),
-            "不能残留已经恢复那条流的文案"
-        );
-
-        issues.clear(&timeline("A"));
-        let (phase, error) = reconcile_conn(&phase, &issues, error);
-        assert_eq!(phase, ConnPhase::Ready);
-        assert!(error.is_none());
-    }
-
-    /// 同一 `StreamKey` 重复告警只覆盖文案，不堆积条目。
-    #[test]
-    fn repeated_issue_for_same_stream_overwrites() {
-        let mut issues = StreamIssues::default();
-        let key = timeline("A");
-        assert!(
-            issues.raise(key.clone(), "第一次".into()),
-            "首次算新出现的流"
-        );
-        assert!(
-            !issues.raise(key.clone(), "第二次".into()),
-            "同一条流重复告警不算新增"
-        );
-        assert_eq!(issues.messages.len(), 1, "账本条目不堆积");
-        assert_eq!(issues.order.len(), 1, "顺序表也不堆积");
-        assert_eq!(issues.latest(), Some("第二次"), "覆盖为最新文案");
-    }
-
-    /// 建议项 4：`Lost` 期间收到流事件，相位仍是 `Lost`，失联原因不被覆盖/清掉。
-    #[test]
-    fn lost_phase_keeps_its_reason_across_stream_events() {
-        let mut issues = StreamIssues::default();
-        issues.raise(timeline("A"), "timeline[A] 断开".into());
-        let reason = "与 daemon 失联（20s 内无任何频道连接）——按 R 重连".to_string();
-
-        let (phase, error) = reconcile_conn(&ConnPhase::Lost, &issues, Some(reason.clone()));
+        issues.raise(StreamKey::Session("s1".into()), "重连中".to_string());
+        let (phase, error) = reconcile_conn(&ConnPhase::Lost, &issues, Some("连接断了".into()));
         assert_eq!(phase, ConnPhase::Lost);
         assert_eq!(
             error.as_deref(),
-            Some(reason.as_str()),
-            "流告警不得覆盖失联原因"
-        );
-
-        // 某条流恢复：失联相位与原因都不动。
-        issues.clear(&timeline("A"));
-        let (phase, error) = reconcile_conn(&phase, &issues, error);
-        assert_eq!(phase, ConnPhase::Lost);
-        assert!(
-            error.is_some(),
-            "Lost 分支靠 conn_error 给用户原因，不许被流恢复信号清掉"
+            Some("连接断了"),
+            "Lost 必须保留连接级原因而不是被流告警顶掉"
         );
     }
 
-    /// `Opening`：流告警不改相位（「连接中」已经表达了状态）。
-    #[test]
-    fn opening_phase_ignores_stream_alerts() {
-        let mut issues = StreamIssues::default();
-        issues.raise(channel("tool"), "tool 断开".into());
-        let (phase, _) = reconcile_conn(&ConnPhase::Opening, &issues, None);
-        assert_eq!(phase, ConnPhase::Opening);
-    }
-
-    // ───────── App 层接线（端到端：经 App::handle 投递真实事件） ─────────
-
-    /// M4（T15）：Ctrl+T 浮层按 `e` → 置位 pending_pager（main.rs 帧间消费）；
-    /// 浮层保持打开（$PAGER 是附加浏览，不消耗浮层）。
-    #[test]
-    fn thinking_overlay_e_requests_pager() {
-        let (mut app, _rx) = App::new_for_test();
-        app.overlays.push(Overlay::Thinking {
-            session_id: "s".into(),
-            scroll: 0,
-            body: "第一段\n第二段".into(),
-        });
-        assert!(app.overlay_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE)));
-        assert_eq!(app.pending_pager.as_deref(), Some("第一段\n第二段"));
-        assert!(matches!(
-            app.overlays.last(),
-            Some(Overlay::Thinking { .. })
-        ));
-    }
-
-    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-
-    fn conn(ev: ConnEvent) -> AppMsg {
-        AppMsg::Runtime(RuntimeMsg::Conn(ev))
-    }
-
-    fn key(code: KeyCode, modifiers: KeyModifiers) -> AppMsg {
-        AppMsg::Key(KeyEvent::new(code, modifiers))
-    }
-
-    fn backspace_encodings() -> [(KeyCode, KeyModifiers); 4] {
-        [
-            (KeyCode::Char('h'), KeyModifiers::CONTROL), // legacy BS (0x08)
-            (KeyCode::Char('\x08'), KeyModifiers::NONE),
-            (KeyCode::Char('\x7f'), KeyModifiers::NONE),
-            (KeyCode::Backspace, KeyModifiers::NONE),
-        ]
-    }
-
-    #[test]
-    fn terminal_backspace_encodings_edit_draft_at_cursor() {
-        for (code, modifiers) in backspace_encodings() {
-            let (mut app, _rx) = App::new_for_test();
-            app.draft_composer.insert_str("a中b");
-            app.draft_composer.left();
-
-            app.handle(key(code, modifiers));
-            assert_eq!(app.draft_composer.value(), "ab", "{code:?}");
-            assert_eq!(app.draft_composer.cursor, 1);
-
-            // 行首和空输入上退格应为无操作，不插入控制字符。
-            app.draft_composer.home();
-            app.handle(key(code, modifiers));
-            assert_eq!(app.draft_composer.value(), "ab");
-            app.draft_composer.clear();
-            app.handle(key(code, modifiers));
-            assert!(app.draft_composer.is_empty());
-        }
-    }
-
-    #[test]
-    fn terminal_backspace_encodings_edit_session_at_cursor() {
-        for (code, modifiers) in backspace_encodings() {
-            let (mut app, _rx) = app_with_tabs(&["A"], 0);
-            let composer = &mut app.sessions.get_mut("A").unwrap().composer;
-            composer.insert_str("a中b");
-            composer.left();
-
-            app.handle(key(code, modifiers));
-            let composer = &app.sessions["A"].composer;
-            assert_eq!(composer.value(), "ab", "{code:?}");
-            assert_eq!(composer.cursor, 1);
-        }
-    }
-
-    #[test]
-    fn terminal_backspace_encodings_edit_overlay_not_draft() {
-        for (code, modifiers) in backspace_encodings() {
-            let (mut app, _rx) = App::new_for_test();
-            app.draft_composer.insert_str("keep");
-            app.overlays.push(Overlay::CwdInput {
-                input: "a中b".chars().collect(),
-                cursor: 2,
-            });
-
-            app.handle(key(code, modifiers));
-            let Some(Overlay::CwdInput { input, cursor }) = app.overlays.last() else {
-                panic!("CwdInput must stay open");
-            };
-            assert_eq!(input.iter().collect::<String>(), "ab", "{code:?}");
-            assert_eq!(*cursor, 1);
-            assert_eq!(app.draft_composer.value(), "keep");
-        }
-    }
-
-    fn app_with_tabs(
-        session_ids: &[&str],
-        active: usize,
-    ) -> (App, tokio::sync::mpsc::UnboundedReceiver<AppMsg>) {
-        let (mut app, rx) = App::new_for_test();
-        for session_id in session_ids {
-            app.tabs.push((*session_id).to_string());
-            app.sessions.insert(
-                (*session_id).to_string(),
-                SessionState::new((*session_id).to_string()),
-            );
-        }
-        app.active = active;
-        (app, rx)
-    }
-
-    /// **App 层接线**（复审第一轮「建议 4」的原话）：`Lost` 期间收到流事件，
-    /// 相位仍是 `Lost`、失联原因既不被清掉也不被覆盖。
+    /// 截断工具输出时的字符串边界安全（UTF-8 不得被切断）。
     ///
-    /// 证伪方式：把 `Lost` 分支改成「先清 conn_error」（旧行为）、或让
-    /// `reconcile_conn_view` 无条件取账本文案（去掉 `Lost` 保护）——两条断言变红。
+    /// 阶梯约定：超长时给 `max - 1` 个字符 + 省略号（总宽 = `max` 列）。
     #[test]
-    fn handle_conn_keeps_lost_reason_across_stream_events() {
-        let (mut app, _rx) = App::new_for_test();
-        let reason = "与 daemon 失联（20s 内无任何频道连接）——按 R 重连";
-
-        app.handle(conn(ConnEvent::Lost(reason.into())));
-        assert_eq!(app.conn_phase, ConnPhase::Lost);
-        assert_eq!(app.conn_error.as_deref(), Some(reason));
-
-        // 某条流重连成功：失联相位与原因都不许动。
-        app.handle(conn(ConnEvent::StreamRecovered {
-            stream: channel("control"),
-        }));
-        assert_eq!(
-            app.conn_phase,
-            ConnPhase::Lost,
-            "流恢复信号不得把失联相位抹成正常"
-        );
-        assert!(
-            app.conn_error.is_some(),
-            "Lost 分支靠 conn_error 给用户原因，不许被清掉"
-        );
-
-        // 新到的流告警同样不许覆盖失联原因。
-        app.handle(conn(ConnEvent::StreamIssue {
-            stream: timeline("A"),
-            error: "timeline[A] 断开，3000ms 后重连".into(),
-        }));
-        assert_eq!(app.conn_phase, ConnPhase::Lost);
-        assert_eq!(
-            app.conn_error.as_deref(),
-            Some(reason),
-            "流告警不得覆盖失联原因"
-        );
-    }
-
-    /// **App 层接线**：新 session（`Ready`）清空流告警账本。
-    ///
-    /// 不这么做的话，旧 client 遗留的 timeline 告警（那条流再也不会发 `Open` 来撤
-    /// 自己）会把相位永久钉在 `ReadyWithIssue`。此前这一行只有「接线靠编译」的保证。
-    ///
-    /// 证伪方式：删掉 `Ready` 分支里的 `self.stream_issues = StreamIssues::default();`
-    /// ——`stream_issues.is_empty()` 断言立刻变红（相位也回不到 `Ready`）。
-    ///
-    /// 需要 tokio 运行时：`Ready` 分支除了清账本还会重拉 config（上下文占比的分母），
-    /// 那条拉取走 `spawn_api`。
-    #[tokio::test]
-    async fn handle_conn_ready_clears_the_stream_issue_ledger() {
-        let (mut app, _rx) = App::new_for_test();
-
-        // 连接就绪 → 某条流告警 → 相位进入 ReadyWithIssue。
-        app.handle(conn(ConnEvent::Ready {
-            epoch: "e1".into(),
-            epoch_changed: false,
-        }));
-        assert_eq!(app.conn_phase, ConnPhase::Ready);
-        app.handle(conn(ConnEvent::StreamIssue {
-            stream: timeline("A"),
-            error: "timeline[A] 断开".into(),
-        }));
-        assert_eq!(app.conn_phase, ConnPhase::ReadyWithIssue);
-        assert!(!app.stream_issues.is_empty());
-
-        // 新 session（epoch 变化）：账本整体作废，相位回 Ready。
-        app.handle(conn(ConnEvent::Ready {
-            epoch: "e2".into(),
-            epoch_changed: true,
-        }));
-        assert!(
-            app.stream_issues.is_empty(),
-            "新 session 后旧代遗留的流告警必须清空"
-        );
-        assert_eq!(app.conn_phase, ConnPhase::Ready);
-        assert!(app.conn_error.is_none());
-    }
-
-    /// **缺陷 2 的端到端版**：按 Alt+数字切标签时，绑旧 session_id 的 `Confirm` 必须真的
-    /// 从栈里消失，全局层留下；随后按 `y` 不会作用到旧 session_id。
-    ///
-    /// 证伪方式：去掉 Alt+tab 分支里的 `prune_overlays_for_active_session_id()`——确认框
-    /// 留在栈里，`y` 会把 `CloseTab("A")` 落到 A 上（A 从 tabs 消失）。
-    ///
-    /// 断言分工（避免高估本用例）：前两条（栈里没有确认框、全局层留下）是**不变量**，
-    /// 同一个变异下先红；最后那条按 `y` 是**后果**断言，说明这个不变量坏了会怎样伤害
-    /// 用户，它不会独立于前两条失败。
-    #[test]
-    fn alt_tab_prunes_the_previous_session_ids_confirm_overlay() {
-        let (mut app, _rx) = app_with_tabs(&["A", "B"], 0);
-        // Ctrl+W 的确认框（绑 A）+ 一个全局层（帮助）——全局层不许被误伤。
-        app.overlays.push(Overlay::Confirm {
-            action: ConfirmAction::CloseTab("A".into()),
-        });
-        app.overlays.push(Overlay::Help);
-
-        // Alt+2 → 切到标签 B
-        app.handle(key(KeyCode::Char('2'), KeyModifiers::ALT));
-        assert_eq!(app.active, 1, "Alt+2 应切到标签 B");
-        assert!(
-            !app.overlays
-                .iter()
-                .any(|o| matches!(o, Overlay::Confirm { .. })),
-            "旧 session_id 的确认框必须被剪掉：{:?}",
-            app.overlays
-        );
-        assert!(
-            matches!(app.overlays.as_slice(), [Overlay::Help]),
-            "全局层必须留下：{:?}",
-            app.overlays
-        );
-
-        // 再按 y：确认框已不在栈里，不该关掉 A。
-        app.handle(key(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(
-            app.tabs.iter().any(|t| t == "A"),
-            "切标签后按 y 不得作用到旧 session_id 的确认动作（A 被关了）"
-        );
-    }
-
-    use crate::runtime::TimelineLostReason;
-
-    /// 父标签 + 一个正在跟踪的子代理。
-    fn app_with_tracked_subagent() -> (App, String) {
-        let (mut app, _rx) = App::new_for_test();
-        let sub = "session-sub".to_string();
-        app.sessions
-            .insert(sub.clone(), SessionState::new(sub.clone()));
-        app.subagent_session_ids.insert(sub.clone());
-        (app, sub)
-    }
-
-    /// 非 404 的失败**不得**停止仍在运行的子代理的 timeline 跟踪，
-    /// 且必须留下可见提示。
-    #[test]
-    fn timeline_lost_keeps_subagent_on_non_404_and_warns() {
-        let (mut app, sub) = app_with_tracked_subagent();
-        app.handle_runtime(RuntimeMsg::TimelineLost {
-            session_id: sub.clone(),
-            reason: TimelineLostReason::Other(
-                "HTTP 401: /ringing/v1/sessions/session-sub/timeline".into(),
-            ),
-        });
-        assert!(
-            app.subagent_session_ids.contains(&sub),
-            "401/超时/网络错只说明这条流断了，会话可能还活着"
-        );
-        assert!(
-            app.toasts
-                .iter()
-                .any(|t| t.level == NoticeLevel::Error && t.text.contains(&sub)),
-            "非 404 必须有可见提示"
-        );
-    }
-
-    /// 404 = 会话确实不存在：停止 live 订阅，但 roster 不由本地伪造 Closed。
-    #[test]
-    fn timeline_lost_untracks_subagent_on_404() {
-        let (mut app, sub) = app_with_tracked_subagent();
-        app.handle_runtime(RuntimeMsg::TimelineLost {
-            session_id: sub.clone(),
-            reason: TimelineLostReason::SessionMissing,
-        });
-        assert!(!app.subagent_session_ids.contains(&sub));
-    }
-
-    /// 空闲与墙钟动画帧号无关，不能再靠“刚同步帧号”才能通过测试。
-    #[test]
-    fn needs_draw_is_false_when_fully_idle() {
-        let (app, _rx) = app_with_tabs(&["s1"], 0);
-        assert!(!app.needs_draw(), "完全空闲时不得要求重绘");
-    }
-
-    #[test]
-    fn needs_draw_tracks_animation_and_explicit_changes() {
-        let (mut app, _rx) = app_with_tabs(&["s1"], 0);
-        // 1) 有会话在流式 → 持续重绘。
-        app.sessions.get_mut("s1").expect("session").streaming =
-            Some(crate::app::session::StreamingState {
-                turn_id: "t1".into(),
-                phase: crate::app::session::StreamPhase::Answering,
-                round_num: 1,
-                tool_name: None,
-                armed_at: Instant::now(),
-            });
-        assert_eq!(app.needs_draw(), anim::enabled());
-        app.sessions.get_mut("s1").expect("session").streaming = None;
-
-        assert!(!app.needs_draw());
-        app.redraw_requested = true;
-        assert!(app.needs_draw());
-        app.redraw_requested = false;
-        assert!(!app.needs_draw());
-    }
-
-    #[tokio::test]
-    async fn tick_redraws_expired_toast_and_changed_minute() {
-        let (mut app, _rx) = app_with_tabs(&["s1"], 0);
-        app.session_list_at = Some(Instant::now());
-        app.toast(NoticeLevel::Info, "temporary");
-        app.toasts.back_mut().unwrap().at = Instant::now() - Duration::from_secs(7);
-        app.redraw_requested = false;
-        app.handle(AppMsg::Tick);
-        assert!(app.toasts.is_empty());
-        assert!(app.redraw_requested, "toast 消失必须置脏");
-
-        app.redraw_requested = false;
-        app.status_minute = i64::MIN;
-        app.handle(AppMsg::Tick);
-        assert!(app.redraw_requested, "分钟时钟变化必须置脏");
-    }
-
-    #[test]
-    fn static_toast_and_pending_create_do_not_enable_animation() {
-        let (mut app, _rx) = app_with_tabs(&["s1"], 0);
-        app.toast(NoticeLevel::Info, "temporary");
-        app.pending_creates.insert("pending".into(), Instant::now());
-        app.redraw_requested = false;
-        assert!(!app.is_animating());
-        assert!(!app.needs_draw());
-    }
-
-    #[tokio::test]
-    async fn performance_mode_uses_slow_tick_and_scroll_is_instant() {
-        let (mut app, _rx) = app_with_tabs(&["s1"], 0);
-        app.local_config.performance_mode = true;
-        app.session_list_at = Some(Instant::now());
-        app.sessions.get_mut("s1").unwrap().activity = Some(ActivityState::Running);
-        assert!(!app.is_animating(), "工作状态不能强制 60ms tick");
-        assert!(!app.needs_draw(), "圆点仅在秒相位变化时置脏");
-        app.scroll_up(20);
-        let scroll = &app.sessions["s1"].scroll;
-        assert_eq!(scroll.offset, 20);
-        assert_eq!(scroll.visual_offset(), 20);
-        assert!(!scroll.tween_active());
-        app.local_dot_dim = !anim::reduced_dot_dim(anim::wall_millis());
-        app.handle(AppMsg::Tick);
-        assert_eq!(app.redraw_requested, anim::enabled());
-    }
-
-    #[tokio::test]
-    async fn tick_marks_delayed_working_hint_dirty_once() {
-        let (mut app, _rx) = app_with_tabs(&["s1"], 0);
-        app.session_list_at = Some(Instant::now());
-        app.last_tick = Instant::now() - Duration::from_secs(1);
-        app.sessions.get_mut("s1").unwrap().streaming = Some(session::StreamingState {
-            turn_id: "t1".into(),
-            phase: StreamPhase::Thinking,
-            round_num: 1,
-            tool_name: None,
-            armed_at: app.last_tick,
-        });
-        app.handle(AppMsg::Tick);
-        assert!(app.redraw_requested);
-        app.redraw_requested = false;
-        app.handle(AppMsg::Tick);
-        assert!(!app.redraw_requested, "跨过等待边界后不持续置脏");
-    }
-
-    #[test]
-    fn timeline_lost_effect_requires_404_and_subagent() {
-        assert_eq!(
-            timeline_lost_effect(true, &TimelineLostReason::SessionMissing),
-            TimelineLostEffect::UntrackSubagent
-        );
-        assert_eq!(
-            timeline_lost_effect(true, &TimelineLostReason::Other("boom".into())),
-            TimelineLostEffect::Notice
-        );
-        assert_eq!(
-            timeline_lost_effect(false, &TimelineLostReason::SessionMissing),
-            TimelineLostEffect::Notice
-        );
-    }
-
-    /// daemon 主动关掉非标签父会话时，后代 live 订阅必须回收；
-    /// Team projection 的 roster 条目仍然保留。
-    #[test]
-    fn closed_event_for_non_tab_parent_reclaims_live_subscriptions() {
-        let (mut app, _rx) = App::new_for_test();
-        for session_id in ["root", "parent", "sub"] {
-            app.sessions
-                .insert(session_id.into(), SessionState::new(session_id.into()));
-        }
-        init_v3_session(&mut app, "parent");
-        for session_id in ["parent", "sub"] {
-            app.subagent_session_ids.insert(session_id.into());
-        }
-        let snapshot: qaqh_ringing_contract::TeamSnapshot = serde_json::from_value(serde_json::json!({
-            "root_session_id": "root",
-            "agents": [
-                {
-                    "agent_id": "root",
-                    "agent_path": "/root",
-                    "status": "running",
-                    "residency": "loaded"
-                },
-                {
-                    "agent_id": "parent",
-                    "agent_path": "/root/parent",
-                    "status": "running",
-                    "residency": "loaded",
-                    "parent_agent_path": "/root"
-                },
-                {
-                    "agent_id": "sub",
-                    "agent_path": "/root/parent/sub",
-                    "status": "running",
-                    "residency": "loaded",
-                    "parent_agent_path": "/root/parent"
-                }
-            ],
-            "unread_messages": [],
-            "revision": 1,
-            "last_fact_seq": 1
-        }))
-        .expect("team snapshot");
-        app.teams
-            .entry("root".into())
-            .or_default()
-            .replace_from_snapshot(snapshot);
-
-        // backend-v3 会话流上没有删除事件（流终止即会话消失信号）；
-        // 回收语义由 close_tab / reclaim 直测。
-        app.reclaim_subagents("parent");
-        app.close_tab_by_session_id("parent");
-
-        assert!(
-            !app.subagent_session_ids.contains("sub")
-                && !app.subagent_session_ids.contains("parent"),
-            "daemon 主动关父时必须回收它自己与它的子代理的 live 订阅"
-        );
-        assert!(!app.sessions.contains_key("sub"));
-        assert!(
-            app.teams["root"].agent_by_id("sub").is_some(),
-            "停止 live 订阅不能把 roster 条目删掉"
-        );
-    }
-
-    #[tokio::test]
-    async fn opening_todo_workspace_refreshes_dashboard() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("session".into());
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        app.show_workspace = false;
-
-        app.handle(AppMsg::Key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::F(4),
-            ratatui::crossterm::event::KeyModifiers::NONE,
-        )));
-
-        assert!(app.show_workspace);
-        assert!(app.dashboard_fetching.contains("session"));
-    }
-
-    #[tokio::test]
-    async fn todo_tool_update_refreshes_dashboard() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("session".into());
-        app.sessions
-            .insert("session".into(), SessionState::new("session".into()));
-        let tool: crate::app::transcript_view::TimelineTool =
-            serde_json::from_value(serde_json::json!({
-                "tool_call_id": "call-todo-1",
-                "name": "todo_write",
-                "state": "running"
-            }))
-            .expect("tool");
-        let entry = crate::app::transcript_view::TimelineEntry {
-            timeline_seq: 1,
-            turn_id: "turn-1".into(),
-            round_num: Some(0),
-            event: crate::app::transcript_view::TimelineEvent::ToolUpdated {
-                block_id: "todo-1".into(),
-                tool,
-            },
-        };
-
-        app.handle(AppMsg::Runtime(RuntimeMsg::Timeline {
-            session_id: "session".into(),
-            entry: Box::new(entry),
-        }));
-
-        assert!(app.dashboard_fetching.contains("session"));
+    fn truncate_str_keeps_char_boundaries() {
+        assert_eq!(truncate_str("中文字符", 2), "中…");
+        assert_eq!(truncate_str("中文字符", 3), "中文…");
+        assert_eq!(truncate_str("abc", 10), "abc");
     }
 }

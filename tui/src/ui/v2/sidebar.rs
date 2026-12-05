@@ -257,24 +257,28 @@ mod tests {
         use crate::app::session::SessionState;
         use crate::ui::v2::hit::{FrameId, HitMapBuilder};
         use crate::ui::v2::route::ScreenRoute;
-        use qaqh_client::{SessionListEntry, SessionMeta, SessionRunStatus};
         use ratatui::{Terminal, backend::TestBackend};
 
         let (mut app, _rx) = crate::app::App::new_for_test();
         for id in ["s-1", "s-2"] {
             app.tabs.push(id.into());
             app.sessions.insert(id.into(), SessionState::new(id.into()));
-            let mut entry = SessionListEntry {
-                meta: SessionMeta {
-                    session_id: id.into(),
+            app.session_list_cache
+                .push(crate::protocol::SessionSummary {
+                    session_id: crate::protocol::SessionId::new(id).expect("session id"),
                     title: Some(id.into()),
-                    ..SessionMeta::default()
-                },
-                status: SessionRunStatus::Idle,
-                workspace_id: None,
-            };
-            entry.meta.title = Some(id.into());
-            app.session_list_cache.push(entry);
+                    workspace_id: None,
+                    cwd: None,
+                    archived: false,
+                    model_selection: None,
+                    tool_mode: crate::protocol::ToolMode::Standard,
+                    custom_tools: Vec::new(),
+                    settings_revision: 0,
+                    handoff_from: None,
+                    activity: crate::protocol::ActivityState::Idle,
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                });
         }
         app.active = 0;
         let theme = theme();
@@ -319,22 +323,28 @@ mod tests {
         use crate::app::session::SessionState;
         use crate::ui::v2::hit::{FrameId, HitMapBuilder};
         use crate::ui::v2::route::ScreenRoute;
-        use qaqh_client::{SessionListEntry, SessionMeta, SessionRunStatus};
         use ratatui::{Terminal, backend::TestBackend};
 
         let (mut app, _rx) = crate::app::App::new_for_test();
         for id in ["s-1", "s-2"] {
             app.tabs.push(id.into());
             app.sessions.insert(id.into(), SessionState::new(id.into()));
-            app.session_list_cache.push(SessionListEntry {
-                meta: SessionMeta {
-                    session_id: id.into(),
+            app.session_list_cache
+                .push(crate::protocol::SessionSummary {
+                    session_id: crate::protocol::SessionId::new(id).expect("session id"),
                     title: Some(id.into()),
-                    ..SessionMeta::default()
-                },
-                status: SessionRunStatus::NotRunning,
-                workspace_id: None,
-            });
+                    workspace_id: None,
+                    cwd: None,
+                    archived: false,
+                    model_selection: None,
+                    tool_mode: crate::protocol::ToolMode::Standard,
+                    custom_tools: Vec::new(),
+                    settings_revision: 0,
+                    handoff_from: None,
+                    activity: crate::protocol::ActivityState::Idle,
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                });
         }
         app.select_tab(1);
         let theme = theme();

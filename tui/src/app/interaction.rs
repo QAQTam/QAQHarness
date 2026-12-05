@@ -2,6 +2,51 @@
 
 use super::*;
 use crate::app::session::PermissionRisk;
+use crate::protocol::{AskAnswer, PermissionGrantScope};
+
+/// 拒绝审批时回给模型的理由（V3 的 `Reject` 带正文；TUI 不收用户理由，
+/// 但空串会让模型读到「没有解释的拒绝」，所以给一句稳定的人话）。
+const PERMISSION_REJECT_REASON: &str = "用户拒绝";
+
+/// 按 `tool_call_id` 定位那条未决审批交互的 id。
+///
+/// **为什么需要一次查询**：`PermissionPanel` 只保留 `tool_call_id`（审批卡的渲染
+/// 身份），而 V3 的应答命令要的是 `interaction_id`——二者是不同 id（daemon 侧
+/// `int_<ulid>` 发放）。这里**不从名字猜**、不在本地缓存里瞎配，直接取一次
+/// **极小尾窗**（`tail_blocks/tail_turns = 1`，与 `acp` 桥同一口径）的权威快照：
+/// `SessionSnapshot.pending_interactions` 不受尾窗裁剪，是这条映射的唯一真值。
+///
+/// 找不到 = daemon 侧已经处理掉了（超时/别端应答）→ 明确报错，不静默重试。
+async fn pending_permission_interaction_id(
+    api: &ApiCtx,
+    session_id: &str,
+    tool_call_id: &str,
+) -> Result<String, String> {
+    let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+    let snapshot = match api
+        .call(ControlRequest::Session(SessionRequest::GetSessionSnapshot {
+            session_id: session,
+            tail_blocks: 1,
+            tail_turns: 1,
+        }))
+        .await?
+    {
+        ControlResponse::Session(SessionResponse::Snapshot(snapshot)) => snapshot,
+        other => return Err(format!("审批定位快照回执形状不符：{other:?}")),
+    };
+    snapshot
+        .pending_interactions
+        .iter()
+        .find(|view| {
+            view.kind == InteractionKind::Permission
+                && view
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|call| call.as_str() == tool_call_id)
+        })
+        .map(|view| view.interaction_id.as_str().to_owned())
+        .ok_or_else(|| format!("daemon 侧已没有这条审批（{tool_call_id}）"))
+}
 
 impl App {
     // ───────────────────── 鼠标：弹窗按钮的动作 ─────────────────────
@@ -103,17 +148,17 @@ impl App {
         }
         let answers = answers
             .into_iter()
-            .map(|(question_id, answer)| qaqh_client::AskAnswer {
+            .map(|(question_id, answer)| AskAnswer {
                 question_id,
-                answer,
+                // 单选问题只回一个标签；多选问题（`AskQuestionView.multiple`）
+                // 由面板合成为多条，本仓当前面板是单选逐题作答。
+                answers: vec![answer],
             })
             .collect();
-        self.send_interaction_command(
+        self.send_interaction_resolution(
             session_id,
-            RingingCommand::InteractionAskRespond {
-                interaction_id,
-                answers,
-            },
+            interaction_id,
+            CommandInteractionResolution::Answer { answers },
             "提交回答",
         );
     }
@@ -134,14 +179,69 @@ impl App {
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.pending_ask = None;
         }
-        self.send_interaction_command(
+        self.send_interaction_resolution(
             session_id,
-            RingingCommand::InteractionAskDismiss { interaction_id },
+            interaction_id,
+            CommandInteractionResolution::Dismiss,
             "跳过 ask",
         );
     }
 
+    /// 审批应答的唯一出口：`Ok`/`Err` 一律经 `ActionResult::Ack` 回显。
+    ///
+    /// 这是「Ask 应答」与「审批应答」共用的发送端——两者在 V3 是同一个
+    /// `CommandRequest::RespondInteraction`，只是 `resolution` 变体不同。
+    fn send_interaction_resolution(
+        &mut self,
+        session_id: String,
+        interaction_id: String,
+        resolution: CommandInteractionResolution,
+        label: &'static str,
+    ) {
+        self.spawn_api(move |api, tx| async move {
+            let result = api
+                .respond_interaction(&session_id, &interaction_id, resolution)
+                .await
+                .map(|_| ());
+            let _ = tx.send(AppMsg::Action(ActionResult::Ack {
+                session_id: Some(session_id),
+                label,
+                result,
+            }));
+        });
+    }
+
+    /// 审批应答：`approved` 沿用「勾了信任目录 = 持久放行，否则单次放行」的旧语义。
     pub fn respond_permission(&mut self, approved: bool) {
+        let scope = approved.then(|| {
+            let trust = self
+                .active_session()
+                .and_then(|sess| sess.active_permission())
+                .is_some_and(|panel| panel.trust_folder);
+            if trust {
+                PermissionGrantScope::Persistent
+            } else {
+                PermissionGrantScope::Once
+            }
+        });
+        self.respond_active_permission(scope);
+    }
+
+    /// 显式作用域的审批放行（键位 1/2/3 = once / session / persistent）。
+    pub fn respond_permission_with_scope(&mut self, scope: PermissionGrantScope) {
+        self.respond_active_permission(Some(scope));
+    }
+
+    /// 拒绝当前审批。
+    pub fn reject_permission(&mut self) {
+        self.respond_active_permission(None);
+    }
+
+    /// `Some(scope)` = 放行；`None` = 拒绝。
+    ///
+    /// 面板**乐观下架**（与 ask 同一套纪律），应答结果经 `ActionResult::Ack`
+    /// 落地：失败必须可见，不能让用户以为已经批了。
+    fn respond_active_permission(&mut self, scope: Option<PermissionGrantScope>) {
         let Some(session_id) = self.active_session_id() else {
             return;
         };
@@ -158,22 +258,27 @@ impl App {
             // 下架 + 记入已解决：应答之后补投的同 id 权限请求不再入队（防幽灵面板）。
             sess.resolve_permission(&panel.tool_call_id);
         }
-        let cmd = RingingCommand::ToolPermissionRespond {
-            tool_call_id: panel.tool_call_id,
-            approved,
-            trust_folder: panel.trust_folder,
-            // 后端 v4.2 给命令面加了显式 `scope`（Once/Session/Persistent）。
-            // runtime 的兜底是 `scope.unwrap_or(if trust_folder { Persistent } else { Once })`，
-            // 传 None 与本仓现有「勾 trust_folder = 持久信任，否则单次放行」逐字等价，
-            // 不改变行为。「本对话默认授权」要在弹窗里做成第三档是产品决定，不塞在
-            // 这次适配里。
-            scope: None,
+        let resolution = match scope {
+            Some(scope) => CommandInteractionResolution::Approve { scope },
+            None => CommandInteractionResolution::Reject {
+                text: PERMISSION_REJECT_REASON.to_string(),
+            },
         };
         self.spawn_api(move |api, tx| async move {
-            let result = api
-                .send_interaction_command(Some(&session_id.clone()), cmd)
-                .await;
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
+            let result = match pending_permission_interaction_id(
+                &api,
+                &session_id,
+                &panel.tool_call_id,
+            )
+            .await
+            {
+                Ok(interaction_id) => api
+                    .respond_interaction(&session_id, &interaction_id, resolution)
+                    .await
+                    .map(|_| ()),
+                Err(error) => Err(error),
+            };
+            let _ = tx.send(AppMsg::Action(ActionResult::Ack {
                 session_id: Some(session_id),
                 label: "权限",
                 result,
@@ -202,7 +307,10 @@ impl App {
     pub(super) fn permission_key(&mut self, session_id: &str, key: KeyEvent) -> bool {
         use ratatui::crossterm::event::KeyCode;
         enum D {
+            /// `a`：旧语义（勾信任目录 = 持久，否则单次）。
             Approve,
+            /// `1`/`2`/`3`：显式三档作用域。
+            ApproveWith(PermissionGrantScope),
             Deny,
             ToggleTrust,
             Scroll(i32),
@@ -217,6 +325,10 @@ impl App {
             };
             match key.code {
                 KeyCode::Char('a') => D::Approve,
+                // 三作用域一条不少：`1` 单次 / `2` 本会话 / `3` 持久。
+                KeyCode::Char('1') => D::ApproveWith(PermissionGrantScope::Once),
+                KeyCode::Char('2') => D::ApproveWith(PermissionGrantScope::Session),
+                KeyCode::Char('3') => D::ApproveWith(PermissionGrantScope::Persistent),
                 KeyCode::Char('d') | KeyCode::Esc => D::Deny,
                 KeyCode::Char('t')
                     if perm.risk == PermissionRisk::High && !perm.paths.is_empty() =>
@@ -233,7 +345,8 @@ impl App {
         };
         match decision {
             D::Approve => self.respond_permission(true),
-            D::Deny => self.respond_permission(false),
+            D::ApproveWith(scope) => self.respond_permission_with_scope(scope),
+            D::Deny => self.reject_permission(),
             D::ToggleTrust => {
                 if let Some(s) = self.sessions.get_mut(session_id)
                     && let Some(p) = s.pending_permissions.first_mut()

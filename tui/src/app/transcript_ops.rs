@@ -1,16 +1,58 @@
 //! 对话动作（发送/取消/模式切换）与滚动（自 app/mod.rs 拆分）。
 //!
-//! backend-v3 命令面拍平：`conversation.send_message` 走权威 payload 结构体，
-//! 模式切换并入 `session.settings.patch`；压缩/撤销命令已从协议删除（见各函数）。
+//! RingingV3 命令面：发送走 `CommandRequest::SendPrompt`（`ApiCtx::send_prompt`）、
+//! 中止走 `CancelTurn`、工具档/模型走 `SessionRequest::{SetToolMode,PatchSettings}`、
+//! 撤销走 `SessionRequest::Truncate`、向上翻页走 `SessionRequest::TranscriptPage`。
+//! V2 的 `ConversationSendMessage`/`ConversationCancel` 命令信封、`QueryRequest`
+//! 与 `SessionTurn` 逐回合抓取已随 `ADR-0042` 物理退役；手动压缩在 V3 里不存在
+//! （见 [`App::compact`] 的显式回执）。
 
 use super::*;
-use qaqh_ringing::ConversationSendMessage;
-use qaqh_ringing_contract::fact::InputPurpose;
+use crate::app::timeline_model::TimelineModel;
+use crate::protocol::{ModelSelection, SessionSettingsPatch, SettingOverride, ToolMode, TurnId};
+
+/// `SessionState::tool_mode` 是展示/乐观更新用的 `String`（协议 `ToolMode` 没有
+/// `Display`）：快照/摘要 ↔ 本地字符串的互转只在这两个函数里做，别在调用点
+/// 各写一套字符串比较。
+fn tool_mode_label(mode: ToolMode) -> &'static str {
+    match mode {
+        ToolMode::Core => "core",
+        ToolMode::Standard => "standard",
+        ToolMode::Custom => "custom",
+        ToolMode::Ptc => "ptc",
+    }
+}
+
+fn tool_mode_from_label(label: &str) -> ToolMode {
+    match label.trim() {
+        "core" => ToolMode::Core,
+        "custom" => ToolMode::Custom,
+        "ptc" => ToolMode::Ptc,
+        // 空串 = V2 语义下的「默认档」，也是 `standard` 的唯一回退。
+        _ => ToolMode::Standard,
+    }
+}
+
+/// 已载入块里最小的权威序号，即翻页锚点（`before_ord` = 「早于它的块」）。
+///
+/// V3 的翻页按**块序号**锚定（V2 是逐回合 `session.turn` 抓取），所以窗口里
+/// 一块都没有时就没有锚点——那是「无更早可取」，由调用点修正标志。
+fn oldest_block_ord(timeline: &TimelineModel) -> Option<u64> {
+    timeline
+        .turns
+        .iter()
+        .flat_map(|turn| turn.rounds.iter())
+        .flat_map(|round| round.blocks.iter())
+        .map(|block| u64::from(block.block_order))
+        .min()
+}
 
 impl App {
-    /// 尾窗翻页批次：一次 PageUp 取回的存根回合数。批次小延迟低、反馈快；
-    /// 滚动到顶会再次触发，等效无限前翻。
-    const LOAD_OLDER_BATCH: usize = 10;
+    /// 尾窗翻页批次：一次 PageUp 取回的**块**数。
+    ///
+    /// V2 按回合抓取（10 回合）；V3 的 `SessionRequest::TranscriptPage` 以块为
+    /// 单位（`limit`），典型回合四块上下——40 块与原口径大致等量，手感不变。
+    const LOAD_OLDER_BLOCK_LIMIT: u32 = 40;
 
     /// 切换指定工具卡正文；鼠标和键盘共用此语义入口。
     pub fn toggle_tool_expanded(&mut self, block_id: &str) -> bool {
@@ -114,35 +156,23 @@ impl App {
         // 返回，标记却会一直挂着）。
         self.pending_initial_prompt = None;
         let content_refs: Vec<ContentRef> = attachments.into_iter().map(|a| a.content).collect();
+        // 输入 id 由本侧生成：daemon 用它做幂等去重，也让 `Input` 块与
+        // `CommandResponse::Accepted{input_id}` 能对上。
+        let input_id = uuid::Uuid::new_v4().to_string();
         self.spawn_api(move |api, tx| async move {
             let result = api
-                .send_command(
-                    Some(&session_id.clone()),
-                    // backend-v3：命令面拍平，`conversation.send_message` 的
-                    // payload 是权威结构体（`qaqh_ringing::ConversationSendMessage`）。
-                    RingingCommand::ConversationSendMessage(ConversationSendMessage {
-                        text,
-                        images: vec![],
-                        attachments: (!content_refs.is_empty()).then_some(content_refs),
-                        // `message_id: None` = 回落到 command_id（用户/UI 消息的
-                        // 既定语义）；`input_purpose: TriggerTurn` = 投递并触发回合
-                        //（QueueOnly/Steer 只服务子代理注入，UI 用不到）。
-                        message_id: None,
-                        input_purpose: InputPurpose::TriggerTurn,
-                        as_system: false,
-                        // regular UI messages are neither inter-agent deliveries
-                        // nor terminal notifications.
-                        inter_agent: None,
-                        subagent_terminal: None,
-                        // widget-directive §4：widget follow-up 的 modelContent
-                        // 快照由带宿主桥的客户端携带；TUI 无 widget 宿主，缺席。
-                        widget_context: None,
-                    }),
-                    Default::default(),
+                .send_prompt(
+                    &session_id,
+                    &input_id,
+                    &text,
+                    content_refs,
+                    // TUI 输入框目前不带内联图片引用（图片按 blob 附件上传），
+                    // 留空即「这条输入没有图片」，不是丢弃用户内容。
+                    Vec::new(),
                 )
                 .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
+                .map(|_| ());
+            let _ = tx.send(AppMsg::Action(ActionResult::Ack {
                 session_id: Some(session_id),
                 label: "发送",
                 result,
@@ -165,15 +195,8 @@ impl App {
             return;
         }
         self.spawn_api(move |api, tx| async move {
-            let result = api
-                .send_command(
-                    Some(&session_id.clone()),
-                    RingingCommand::ConversationCancel { turn_id: None },
-                    Default::default(),
-                )
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
+            let result = api.cancel_turn(&session_id).await.map(|_| ());
+            let _ = tx.send(AppMsg::Action(ActionResult::Ack {
                 session_id: Some(session_id),
                 label: "中止",
                 result,
@@ -181,12 +204,12 @@ impl App {
         });
     }
 
-    /// 工具档切换（Ctrl+P 之外的会话内入口）：standard ↔ minimal 循环。
+    /// 工具档切换（Ctrl+P 之外的会话内入口）：standard ↔ core 循环。
     ///
-    /// lts 词表里 plan/code 旧双档已拆除，会话级工具面的权威旋钮是
-    /// `session.settings.patch.tools`（`ToolsSettingPatch`）。这里把「轻档 /
-    /// 全档」映射成两个词表值：Code = `default`（standard 全量），Plan =
-    /// `preset minimal`（8 工具最小集）。`none` 被 daemon 显式拒绝，不映射。
+    /// V3 的权威旋钮是 `SessionRequest::SetToolMode`（四档：Core / Standard /
+    /// Custom / Ptc）。会话内入口只做「全量 ↔ 精简」两档循环；`Custom`（白名单）
+    /// 与 `Ptc`（可编程工具调用）需要额外上下文，不在这里凭空切过去——从它们
+    /// 出发一律落回 `Standard`（与 V2 的 `standard ↔ minimal` 同一手感）。
     pub fn toggle_mode(&mut self) {
         if self.reject_if_read_only("切换工具档") {
             return;
@@ -194,57 +217,41 @@ impl App {
         let Some(session_id) = self.active_session_id() else {
             return;
         };
-        let next = match self.sessions.get(&session_id).map(|s| s.tool_mode.as_str()) {
-            Some(mode) if mode == session::DEFAULT_TOOL_MODE => "minimal",
-            _ => session::DEFAULT_TOOL_MODE,
+        let current = self
+            .sessions
+            .get(&session_id)
+            .map(|s| tool_mode_from_label(&s.tool_mode))
+            .unwrap_or(ToolMode::Standard);
+        let next = if current == ToolMode::Standard {
+            ToolMode::Core
+        } else {
+            ToolMode::Standard
         };
         if let Some(sess) = self.sessions.get_mut(&session_id) {
-            sess.tool_mode = next.to_owned(); // 乐观更新
+            sess.tool_mode = tool_mode_label(next).to_owned(); // 乐观更新
         }
-        let tools = if next == session::DEFAULT_TOOL_MODE {
-            qaqh_ringing::ToolsSettingPatch::Default
-        } else {
-            qaqh_ringing::ToolsSettingPatch::Preset {
-                name: next.to_owned(),
-            }
-        };
-        self.spawn_api(move |api, tx| async move {
-            let result = api
-                .send_command(
-                    Some(&session_id.clone()),
-                    RingingCommand::SessionSettingsPatch {
-                        patch: qaqh_ringing::SessionSettingsPatch {
-                            tools: Some(tools),
-                            ..Default::default()
-                        },
-                    },
-                    Default::default(),
-                )
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                session_id: Some(session_id),
-                label: "切换工具档",
-                result,
-            }));
+        self.send_session_request(session_id, "切换工具档", move |session_id| {
+            Ok(SessionRequest::SetToolMode {
+                session_id,
+                mode: next,
+            })
         });
     }
 
+    /// 手动压缩入口。
+    ///
+    /// V3 移除了手动压缩 RPC（命令面没有 `ConversationCompact`）：压缩由 daemon
+    /// 在服务端自动执行，结果以 `SessionSnapshot::pinned_compaction` 与压缩条目
+    /// 呈现。键位与 slash 入口保留，但必须给出**明确回执**——静默无效比没有
+    /// 入口更糟（用户会以为压缩发生了）。
     pub fn compact(&mut self) {
         if self.reject_if_read_only("压缩") {
             return;
         }
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        // backend-v3 移除了手动压缩命令（`ConversationCompact` 不在命令目录）：
-        // 压缩由 daemon 服务端自动执行，以 `TimelineEntry::Compaction` 落 timeline。
-        // 这里保留入口只为了给 slash 调用方一个明确回执，而不是静默无效。
         self.toast(
             NoticeLevel::Info,
-            "v3 daemon 会自动压缩上下文（历史以摘要条目呈现），无需手动触发",
+            "当前 daemon 不支持手动压缩：V3 由服务端自动压缩上下文（历史以压缩摘要呈现）",
         );
-        let _ = session_id;
     }
 
     pub fn undo_turn(&mut self) {
@@ -291,12 +298,12 @@ impl App {
         });
     }
 
-    /// `/model`：会话级模型切换（backend-v3 `session.settings.patch`）。
+    /// `/model`：会话级模型切换（`SessionRequest::PatchSettings`）。
     ///
     /// 目录里的模型按（provider, model）字典序循环，选中即写
-    /// `model_selection: Use { value }`，`settings_revision` CAS 基线取
-    /// `session.list` 缓存里该会话的 meta。乐观更新本地 conversation 缓存；
-    /// 409（revision 冲突）= meta 过期，下次列表刷新后再试。
+    /// `model_selection: Use { value }`；`expected_revision` 取 `session.list`
+    /// 缓存里该会话的 `settings_revision`（V3 的乐观锁基线）。冲突 =
+    /// 摘要过期，下次列表刷新后再试。乐观更新本地 conversation 缓存。
     pub fn cycle_session_model(&mut self) {
         let Some(session_id) = self.active_session_id() else {
             return;
@@ -319,46 +326,27 @@ impl App {
             .as_deref()
             .and_then(|model| selections.iter().position(|(_, m)| m == model))
             .map_or(0, |i| (i + 1) % selections.len());
-        let next = selections[idx].clone();
-        let (provider_id, model_id) = next;
-        let settings_revision = self
+        let (provider_id, model_id) = selections[idx].clone();
+        let expected_revision = self
             .session_list_cache
             .iter()
-            .find(|entry| entry.meta.session_id == session_id)
-            .map(|entry| entry.meta.settings_revision)
+            .find(|entry| entry.session_id.as_str() == session_id)
+            .map(|entry| entry.settings_revision)
             .unwrap_or(0);
-        let session_id_move = session_id.clone();
-        let model_id_move = model_id.clone();
-        self.spawn_api(move |api, tx| async move {
-            let options = qaqh_client::CommandOptions {
-                command_id: None,
-                preconditions: vec![qaqh_ringing::CommandPrecondition::SettingsRevision {
-                    revision: settings_revision,
-                }],
-            };
-            let result = api
-                .send_command(
-                    Some(&session_id_move),
-                    RingingCommand::SessionSettingsPatch {
-                        patch: qaqh_ringing::SessionSettingsPatch {
-                            model_selection: Some(qaqh_types::SettingValue::Use {
-                                value: qaqh_types::ModelSelection {
-                                    provider_id,
-                                    model_id: model_id_move,
-                                    options: Default::default(),
-                                },
-                            }),
-                            ..Default::default()
-                        },
-                    },
-                    options,
-                )
-                .await;
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                session_id: Some(session_id_move),
-                label: "切换模型",
-                result: result.map_err(|e| e.to_string()),
-            }));
+        let patch = SessionSettingsPatch {
+            model_selection: Some(SettingOverride::Use(ModelSelection {
+                provider_id,
+                model_id: model_id.clone(),
+                options: Default::default(),
+            })),
+            ..Default::default()
+        };
+        self.send_session_request(session_id.clone(), "切换模型", move |session_id| {
+            Ok(SessionRequest::PatchSettings {
+                session_id,
+                patch,
+                expected_revision,
+            })
         });
         // 乐观更新：worker 下一轮装配请求即用新模型。
         if let Some(sess) = self.sessions.get_mut(&session_id) {
@@ -370,109 +358,54 @@ impl App {
         self.redraw_requested = true;
     }
 
-    pub fn undo_turn_from(&mut self, _session_id: String, _turn_id: String) {
-        // backend-v3 移除了 `ConversationUndoTurn` 命令：回合一旦提交即为
-        // 不可回滚事实（B09 裁定的「明确允许丢失暂态」的同一面）。入口保留
-        // 是为了给确认弹窗一个明确回执，而不是静默无效。
-        self.toast(
-            NoticeLevel::Info,
-            "v3 daemon 不支持撤销已提交回合（事实不可回滚）",
-        );
+    /// 撤销到指定回合：`SessionRequest::Truncate` 截断时间线并回滚上下文
+    /// （daemon 递增 `timeline_epoch`，`TimelineTruncated` 事件带走被删回合）。
+    pub fn undo_turn_from(&mut self, session_id: String, turn_id: String) {
+        self.send_session_request(session_id, "撤销", move |session_id| {
+            let turn_id = TurnId::new(&turn_id).map_err(|error| error.to_string())?;
+            Ok(SessionRequest::Truncate {
+                session_id,
+                turn_id,
+            })
+        });
     }
 
-
+    /// 向上翻页（PageUp / 顶部按钮）：按最先载入块的 `ord` 取更早一页。
+    ///
+    /// `timeline_epoch` 由游标给出；失配时 daemon 回 `StaleCursor`，页面上抛成
+    /// [`ActionResult::Page`] 的 `Err`——`handle_action` 在那里 toast 并用
+    /// `spawn_bootstrap` 重取快照，**绝不**把错位的历史拼进来。
     pub fn load_older(&mut self) {
         let Some(session_id) = self.active_session_id() else {
             return;
         };
-        if self
-            .sessions
-            .get(&session_id)
-            .is_some_and(|session| session.loading_older)
-        {
+        let Some(session) = self.sessions.get(&session_id) else {
+            return;
+        };
+        if session.loading_older {
             return;
         }
-        // 最旧的一批存根先取（turns 按序排列，`offloaded` 是尾窗转换的存根标记）。
-        let stub_ids: Vec<String> = self
-            .sessions
-            .get(&session_id)
-            .map(|session| {
-                session
-                    .timeline
-                    .turns
-                    .iter()
-                    .filter(|turn| turn.offloaded)
-                    .map(|turn| turn.turn_id.clone())
-                    .take(Self::LOAD_OLDER_BATCH)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if stub_ids.is_empty() {
-            // 无存根还报 has_more：修正标志，避免「加载更早」死按钮。
+        let Some(before_ord) = oldest_block_ord(&session.timeline) else {
+            // 没有已载入块 = 没有翻页锚点：修正标志，避免「加载更早」死按钮。
             if let Some(session) = self.sessions.get_mut(&session_id) {
                 session.timeline.has_more = false;
             }
             return;
-        }
+        };
+        let timeline_epoch = session.cursor.timeline_epoch();
         if let Some(session) = self.sessions.get_mut(&session_id) {
             session.loading_older = true;
         }
         self.spawn_api(move |api, tx| async move {
-            let ids = stub_ids.clone();
-            let queries = ids.into_iter().map(|turn_id| {
-                api.query(QueryRequest::SessionTurn {
-                    session_id: session_id.clone(),
-                    turn_id,
-                })
-            });
-            let values = futures::future::join_all(queries).await;
-            let results: Vec<(String, Result<serde_json::Value, String>)> =
-                stub_ids.into_iter().zip(values).collect();
-            let _ = tx.send(AppMsg::Action(ActionResult::TurnsLoaded {
-                session_id,
-                results,
-            }));
-        });
-    }
-
-    // ───────────────────────── 交互响应命令 ─────────────────────────
-
-    /// 会话命令统一出口（backend-v3：命令面拍平，target 由
-    /// `ApiCtx::send_command` 按 `Some(session_id)` 映射）。
-    pub(super) fn send_session_command(
-        &mut self,
-        session_id: String,
-        command: RingingCommand,
-        label: &'static str,
-    ) {
-        self.spawn_api(move |api, tx| async move {
             let result = api
-                .send_command(Some(&session_id), command, Default::default())
+                .transcript_page(
+                    &session_id,
+                    before_ord,
+                    Self::LOAD_OLDER_BLOCK_LIMIT,
+                    timeline_epoch,
+                )
                 .await;
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                session_id: Some(session_id),
-                label,
-                result,
-            }));
-        });
-    }
-
-    /// 交互应答（permission / ask / plan）专用：与 [`App::send_control_command`] 同款，
-    /// 但走带 ack 上限的 `send_interaction_command`。超时经既有 `CommandAck` 错误分支
-    /// 落到状态栏 toast。
-    pub(super) fn send_interaction_command(
-        &mut self,
-        session_id: String,
-        command: RingingCommand,
-        label: &'static str,
-    ) {
-        self.spawn_api(move |api, tx| async move {
-            let result = api.send_interaction_command(Some(&session_id), command).await;
-            let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                session_id: Some(session_id),
-                label,
-                result,
-            }));
+            let _ = tx.send(AppMsg::Action(ActionResult::Page { session_id, result }));
         });
     }
 

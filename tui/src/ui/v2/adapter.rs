@@ -830,7 +830,7 @@ impl ArtifactBody {
     }
 }
 
-fn artifact_body(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> ArtifactBody {
+fn artifact_body(artifact: Option<&ToolArtifactView>, _tool: &ToolCard) -> ArtifactBody {
     let Some(artifact) = artifact else {
         return ArtifactBody::default();
     };
@@ -1072,974 +1072,173 @@ const fn tool_state(state: TimelineToolState) -> ToolState {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::transcript_view::{TimelineFailure, TimelineToolDisplay, TimelineTurnState};
+    use crate::app::timeline_model::TimelineModel;
+    use crate::app::v3_fixtures as fx;
 
-    /// `todo_write` 的清单来自入参 `args_json`——服务端输出里只有
-    /// `replaced`/`total`/`assigned`/`current_id` 记账，没有清单本身。
-    #[test]
-    fn todo_block_only_parses_todo_write() {
-        let args = r#"{"items":[{"title":"a","status":"pending"}]}"#;
-        assert!(todo_block("todo_write", Some(args)).is_some());
-        assert!(todo_block("exec", Some(args)).is_none());
-        assert!(todo_block("todo_write", None).is_none());
-        assert!(todo_block("todo_write", Some("not json")).is_none());
+    fn model_with_tool(view: crate::protocol::ToolArtifactView, name: &str) -> TimelineModel {
+        model_with_tool_status(view, name, crate::protocol::ToolCallStatus::Succeeded)
     }
 
-    /// 当前清单 = **最后一次成功**的 `todo_write`。
-    ///
-    /// 失败的那次参数本身可解析（真实日志里 `id` 引用了不存在的项），只有状态
-    /// 能区分——所以扫的时候必须带状态过滤，否则面板会显示一份根本没落地的计划；
-    /// 同理运行中的那次也不能算数（参数可能还没到齐）。
-    #[test]
-    fn current_todo_takes_the_last_successful_write() {
-        let model = model(vec![
-            turn(vec![todo_tool_block(
-                "old",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"title":"旧计划","status":"pending"}]}"#,
-            )]),
-            turn(vec![
-                todo_tool_block(
-                    "rejected",
-                    TimelineToolState::Failed,
-                    r#"{"items":[{"id":"T9","title":"被拒的计划","status":"pending"}]}"#,
-                ),
-                todo_tool_block(
-                    "running",
-                    TimelineToolState::Running,
-                    r#"{"items":[{"title":"运行中的计划","status":"pending"}]}"#,
-                ),
-            ]),
-        ]);
-
-        let todo = current_todo(&model).expect("todo");
-        assert_eq!(todo.items.len(), 1);
-        assert_eq!(todo.items[0].title, "旧计划");
-    }
-
-    /// 没有任何成功的 `todo_write` 时返回 `None`（面板不显示），而不是 panic
-    /// 或退回最后一条失败参数。
-    #[test]
-    fn current_todo_is_none_without_a_successful_write() {
-        assert!(current_todo(&TimelineModel::default()).is_none());
-
-        let model = model(vec![
-            turn(vec![tool_block_of(
-                "other",
-                "exec",
-                TimelineToolState::Succeeded,
-            )]),
-            turn(vec![todo_tool_block(
-                "cancelled",
-                TimelineToolState::Cancelled,
-                r#"{"items":[{"title":"取消的计划","status":"pending"}]}"#,
-            )]),
-        ]);
-        assert!(current_todo(&model).is_none());
-    }
-
-    /// B1 回归：成功的 `todo_update` delta 必须按时间顺序折叠进清单。
-    /// 模型逐条推进状态时，面板不能再冻结在最后一次整表写。
-    #[test]
-    fn current_todo_folds_successful_updates() {
-        let model = model(vec![
-            turn(vec![todo_tool_block_with(
-                "write-1",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"title":"定位瓶颈","status":"pending"},{"title":"写修复","status":"pending"}]}"#,
-                Some(
-                    r#"{"replaced":0,"total":2,"assigned":["T1","T2"],"current_id":"T1","message":"Plan updated: 2 item(s).","status":"ok"}"#,
-                ),
-            )]),
-            turn(vec![
-                todo_update_block(
-                    "upd-1",
-                    TimelineToolState::Succeeded,
-                    r#"{"id":"T1","status":"in_progress"}"#,
-                ),
-                todo_update_block(
-                    "upd-2",
-                    TimelineToolState::Succeeded,
-                    r#"{"id":"T1","status":"completed","evidence":"profiler 输出"}"#,
-                ),
-                // T2 不动，仍是 pending。
-            ]),
-        ]);
-
-        let todo = current_todo(&model).expect("todo");
-        assert_eq!(todo.items.len(), 2);
-        assert_eq!(
-            todo.items[0].status,
-            super::super::transcript::TodoStatus::Completed
-        );
-        assert_eq!(
-            todo.items[0].evidence.as_deref(),
-            Some("profiler 输出"),
-            "delta 携带的 evidence 必须写进条目"
-        );
-        assert_eq!(
-            todo.items[1].status,
-            super::super::transcript::TodoStatus::Pending
-        );
-    }
-
-    /// 失败/取消的 `todo_update` 不得折叠（与 `todo_write` 同一纪律：被拒的
-    /// 调用不代表生效状态）。
-    #[test]
-    fn current_todo_ignores_failed_updates() {
-        let model = model(vec![
-            turn(vec![todo_tool_block(
-                "write-1",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"title":"唯一任务","status":"in_progress"}]}"#,
-            )]),
-            turn(vec![todo_update_block(
-                "upd-bad",
-                TimelineToolState::Failed,
-                r#"{"id":"T1","status":"completed"}"#,
-            )]),
-        ]);
-
-        let todo = current_todo(&model).expect("todo");
-        assert_eq!(
-            todo.items[0].status,
-            super::super::transcript::TodoStatus::InProgress,
-            "失败的 delta 不得改状态"
-        );
-    }
-
-    /// 悬空 delta（id 不在清单、也不在历史标题里）不得错改任何条目。
-    #[test]
-    fn current_todo_ignores_dangling_update_ids() {
-        let model = model(vec![
-            turn(vec![todo_tool_block(
-                "write-1",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"title":"A","status":"pending"}]}"#,
-            )]),
-            turn(vec![todo_update_block(
-                "upd-ghost",
-                TimelineToolState::Succeeded,
-                r#"{"id":"T99","status":"completed"}"#,
-            )]),
-        ]);
-
-        let todo = current_todo(&model).expect("todo");
-        assert_eq!(
-            todo.items[0].status,
-            super::super::transcript::TodoStatus::Pending,
-            "悬空 delta 不得波及现有条目"
-        );
-    }
-
-    /// delta 先于任何成功 write 到达（乱序回放）时无处可叠：忽略，不 panic
-    /// 也不凭空造清单。
-    #[test]
-    fn current_todo_drops_update_before_any_write() {
-        let model = model(vec![turn(vec![todo_update_block(
-            "upd-orphan",
-            TimelineToolState::Succeeded,
-            r#"{"id":"T1","status":"completed"}"#,
-        )])]);
-        assert!(current_todo(&model).is_none());
-    }
-
-    /// `todo_update` 的入参解析：单一形态 `{id, status, evidence?}`。
-    #[test]
-    fn parse_update_accepts_single_shape_and_rejects_garbage() {
-        use super::super::transcript::{TodoBlock, TodoStatus};
-        let (id, status, evidence) =
-            TodoBlock::parse_update(r#"{"id":"T1","status":"completed","evidence":"done"}"#)
-                .expect("valid delta");
-        assert_eq!(id, "T1");
-        assert_eq!(status, TodoStatus::Completed);
-        assert_eq!(evidence, Some(Some("done".to_owned())));
-
-        // evidence 缺省 = 不动原值。
-        let (_, _, evidence) =
-            TodoBlock::parse_update(r#"{"id":"T1","status":"in_progress"}"#).expect("valid");
-        assert_eq!(evidence, None);
-
-        assert!(TodoBlock::parse_update(r#"{"id":"","status":"pending"}"#).is_none());
-        assert!(TodoBlock::parse_update(r#"{"id":"T1","status":"archived"}"#).is_none());
-        assert!(TodoBlock::parse_update(r#"{"status":"pending"}"#).is_none());
-        assert!(TodoBlock::parse_update("not json").is_none());
-    }
-
-    /// B1 单一事实源：app 侧的 todo 触发判定必须与渲染侧家族谓词一致。
-    #[test]
-    fn todo_family_predicate_covers_the_trio() {
-        use super::super::transcript::is_todo_tool;
-        assert!(is_todo_tool("todo_write"));
-        assert!(is_todo_tool("todo_update"));
-        assert!(is_todo_tool("todo_list"));
-        assert!(!is_todo_tool("todo"));
-        assert!(!is_todo_tool("todo_list_extra"));
-        assert!(!is_todo_tool("exec"));
-    }
-
-    /// `TimelineModel` 有私有字段，测试里不能直接写字面量。
-    fn model(turns: Vec<Turn>) -> TimelineModel {
+    fn model_with_tool_status(
+        view: crate::protocol::ToolArtifactView,
+        name: &str,
+        status: crate::protocol::ToolCallStatus,
+    ) -> TimelineModel {
         let mut model = TimelineModel::default();
-        model.turns = turns;
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![fx::turn_summary("t1", 1, None)];
+        snapshot.tail_blocks = vec![fx::tool_block("b1", "t1", 1, "c1")];
+        let mut call = fx::tool_view("c1", "t1", name, status);
+        call.view = Some(view);
+        snapshot.tool_calls = vec![call];
+        model.replace_from_snapshot(&snapshot, &HashMap::new());
         model
     }
 
-    /// 入参省略 `title` 时，面板要显示**上一版**的标题（后端沿用同 id 的旧标题），
-    /// 而不是空串或光秃秃的 id。
-    ///
-    /// 这里必须带上成功回执：第一轮建 T1 时入参里没有 id，只有回执的
-    /// `assigned` 才说得清「那条就是 T1」。
-    #[test]
-    fn current_todo_inherits_titles_across_writes() {
-        let model = model(vec![
-            turn(vec![todo_tool_block_with(
-                "first",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"title":"跑通后端契约","status":"in_progress"}]}"#,
-                Some(
-                    r#"{"replaced":0,"total":1,"assigned":["T1"],"current_id":"T1","message":"Plan updated: 1 item(s) (1 new).","status":"ok"}"#,
-                ),
-            )]),
-            turn(vec![todo_tool_block(
-                "second",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"id":"T1","status":"completed"},{"id":"T2","status":"pending"}]}"#,
-            )]),
-        ]);
-        let todo = current_todo(&model).expect("todo");
-        assert_eq!(todo.items.len(), 2);
-        assert_eq!(todo.items[0].title, "跑通后端契约");
-        // T2 从没出现过：继承不到就保持空，由渲染层退回显示 id。
-        assert_eq!(todo.items[1].title, "");
-    }
-
-    /// 回执缺失（老会话 / 回放）时不能瞎猜 id：宁可继承不到，也不能把 T1 的
-    /// 标题安到 T2 头上。
-    #[test]
-    fn current_todo_skips_title_inheritance_without_an_assigned_receipt() {
-        let model = model(vec![
-            turn(vec![todo_tool_block(
-                "first",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"title":"跑通后端契约","status":"in_progress"}]}"#,
-            )]),
-            turn(vec![todo_tool_block(
-                "second",
-                TimelineToolState::Succeeded,
-                r#"{"items":[{"id":"T1","status":"completed"}]}"#,
-            )]),
-        ]);
-        let todo = current_todo(&model).expect("todo");
-        assert_eq!(todo.items[0].title, "");
-    }
-
-    fn todo_tool_block(id: &str, state: TimelineToolState, args: &str) -> Block {
-        todo_tool_block_with(id, state, args, None)
-    }
-
-    /// `todo_update` 工具块（B1 测试专用：delta 入参，无 output）。
-    fn todo_update_block(id: &str, state: TimelineToolState, args: &str) -> Block {
-        let mut block = tool_block_of(id, "todo_update", state);
-        let tool = block.tool.as_mut().expect("tool");
-        tool.args_json = Some(args.to_string());
-        block
-    }
-
-    fn todo_tool_block_with(
-        id: &str,
-        state: TimelineToolState,
-        args: &str,
-        output: Option<&str>,
-    ) -> Block {
-        let mut block = tool_block_of(id, "todo_write", state);
-        let tool = block.tool.as_mut().expect("tool");
-        tool.args_json = Some(args.to_string());
-        tool.output = output.map(str::to_owned);
-        block
-    }
-
-    fn tool_block_of(id: &str, name: &str, state: TimelineToolState) -> Block {
-        let mut block = block(id, TimelineBlockKind::Tool, TimelineBlockState::Sealed, "");
-        block.tool = Some(tool_card(name, state));
-        block
-    }
-
-    fn block(id: &str, kind: TimelineBlockKind, state: TimelineBlockState, text: &str) -> Block {
-        Block {
-            block_id: id.to_string(),
-            block_order: 0,
-            kind,
-            state,
-            text: text.to_string(),
-            tool: None,
-            reasoning_kind: None,
-            last_fragment: 0,
-            rev: 7,
-        }
-    }
-
-    fn turn(blocks: Vec<Block>) -> Turn {
-        Turn {
-            turn_id: "turn-1".to_string(),
-            turn_index: Some(1),
-            started_at_ms: None,
-            user_text: "hello".to_string(),
-            state: TimelineTurnState::Running,
-            failure: None,
-            sealed: false,
-            offloaded: false,
-            thinking: Default::default(),
-            rounds: vec![crate::app::timeline_model::Round {
-                round_num: 1,
-                sealed: false,
-                is_final: false,
-                blocks,
-            }],
-        }
-    }
-
-    #[test]
-    fn maps_user_and_core_blocks_in_order() {
-        let blocks = from_turn(&turn(vec![
-            block(
-                "a",
-                TimelineBlockKind::Text,
-                TimelineBlockState::Open,
-                "answer",
-            ),
-            block(
-                "t",
-                TimelineBlockKind::Reasoning,
-                TimelineBlockState::Open,
-                "thinking",
-            ),
-        ]));
-        assert_eq!(blocks.len(), 3);
-        assert!(matches!(blocks[0].kind, BlockKind::User { .. }));
-        assert!(matches!(blocks[1].kind, BlockKind::Assistant { .. }));
-        assert!(matches!(blocks[2].kind, BlockKind::Thinking { .. }));
-        assert_eq!(blocks[1].revision, 7);
-    }
-
-    #[test]
-    fn expanded_thinking_ids_flow_into_the_view_model() {
-        let turns = vec![turn(vec![block(
-            "thinking",
-            TimelineBlockKind::Reasoning,
-            TimelineBlockState::Sealed,
-            "first\nsecond",
-        )])];
-        let expanded = HashSet::from(["thinking".to_string()]);
-        let blocks = from_turns_with_expanded_blocks(&turns, &HashSet::new(), &expanded);
-        let Some(TranscriptBlock {
-            kind: BlockKind::Thinking { expanded, .. },
-            ..
-        }) = blocks.get(1)
-        else {
-            panic!("thinking block missing");
-        };
-        assert!(*expanded);
-    }
-
-    #[test]
-    fn sealed_empty_reasoning_is_not_rendered() {
-        let blocks = from_turn(&turn(vec![block(
-            "r",
-            TimelineBlockKind::Reasoning,
-            TimelineBlockState::Sealed,
-            "",
-        )]));
-        assert_eq!(blocks.len(), 1, "only user block remains");
-    }
-
-    /// `reasoning_kind` 的显示规则：加密/被抹除的思考**不进** view model，
-    /// 摘要则透传（渲染层据此在头部标注「摘要」）。
-    #[test]
-    fn non_displayable_reasoning_is_dropped_and_summary_passes_through() {
-        use qaqh_client::ReasoningKind;
-
-        let mut encrypted = block(
-            "r1",
-            TimelineBlockKind::Reasoning,
-            TimelineBlockState::Sealed,
-            "opaque",
-        );
-        encrypted.reasoning_kind = Some(ReasoningKind::Encrypted);
-        assert!(
-            from_block("t1", false, &encrypted).is_none(),
-            "加密思考是必须逐字回放的协议状态，不是给用户看的正文"
-        );
-
-        let mut redacted = block(
-            "r2",
-            TimelineBlockKind::Reasoning,
-            TimelineBlockState::Sealed,
-            "x",
-        );
-        redacted.reasoning_kind = Some(ReasoningKind::Redacted);
-        assert!(
-            from_block("t1", false, &redacted).is_none(),
-            "被安全策略抹除的思考不该画成空壳"
-        );
-
-        let mut summary = block(
-            "r3",
-            TimelineBlockKind::Reasoning,
-            TimelineBlockState::Open,
-            "服务端摘要",
-        );
-        summary.reasoning_kind = Some(ReasoningKind::Summary);
-        let projected = from_block("t1", false, &summary).expect("摘要可展示");
-        assert!(
-            matches!(
-                projected.kind,
-                BlockKind::Thinking {
-                    kind: Some(ReasoningKind::Summary),
-                    ..
-                }
-            ),
-            "摘要必须带类别到达渲染层，否则会被冒充成完整思考"
-        );
-    }
-
-    #[test]
-    fn expanded_tool_ids_flow_into_the_view_model() {
-        let mut tool_block = block(
-            "tool",
-            TimelineBlockKind::Tool,
-            TimelineBlockState::Sealed,
-            "",
-        );
-        tool_block.tool = Some(ToolCard {
-            exit_code: None,
-            completed_at_ms: None,
-            tool_call_id: "call".to_string(),
-            name: "exec".to_string(),
-            state: TimelineToolState::Succeeded,
-            summary: Some("cargo test".to_string()),
-            args_json: None,
-            output: Some("output".to_string()),
-            diff: None,
-            progress: String::new(),
-            progress_truncated: false,
-            progress_bytes_total: 0,
-            progress_stream: None,
-            failure: None,
-            permission: None,
-            display: None,
-            stream_estimate: None,
-        });
-        let turns = vec![turn(vec![tool_block])];
-        let expanded = HashSet::from(["tool".to_string()]);
-        let blocks = from_turns_with_expanded(&turns, &expanded);
-        let Some(TranscriptBlock {
-            kind: BlockKind::Tool(tool),
-            ..
-        }) = blocks.get(1)
-        else {
-            panic!("tool block missing");
-        };
-        assert!(tool.expanded);
-    }
-
-    #[test]
-    fn maps_tool_terminal_state_and_failure() {
-        let mut tool_block = block(
-            "tool",
-            TimelineBlockKind::Tool,
-            TimelineBlockState::Sealed,
-            "",
-        );
-        tool_block.tool = Some(ToolCard {
-            exit_code: None,
-            completed_at_ms: None,
-            tool_call_id: "call".to_string(),
-            name: "exec".to_string(),
-            state: TimelineToolState::Failed,
-            summary: Some("cargo test".to_string()),
-            args_json: None,
-            output: Some("failure output".to_string()),
-            diff: None,
-            progress: String::new(),
-            progress_truncated: false,
-            progress_bytes_total: 2048,
-            progress_stream: None,
-            failure: Some(TimelineFailure {
-                code: "exit_1".to_string(),
-                message: "one test failed".to_string(),
-            }),
-            permission: None,
-            display: None,
-            stream_estimate: None,
-        });
-        let blocks = from_turn(&turn(vec![tool_block]));
-        let Some(TranscriptBlock {
-            kind: BlockKind::Tool(tool),
-            ..
-        }) = blocks.get(1)
-        else {
-            panic!("tool block missing");
-        };
-        assert_eq!(tool.state, ToolState::Failed);
-        assert_eq!(tool.bytes, Some(2048));
-        assert!(
-            tool.failure
-                .as_deref()
-                .is_some_and(|value| value.contains("exit_1"))
-        );
-    }
-
-    /// 用户块必须带上**权威**墙钟（来自 v2 信封，落在回合上）；缺席保持 None。
-    #[test]
-    fn user_block_carries_the_authoritative_wall_clock_only_when_known() {
-        let mut unknown = turn(vec![]);
-        unknown.started_at_ms = None;
-        assert_eq!(from_turn(&unknown)[0].at_ms, None);
-
-        let mut known = turn(vec![]);
-        known.started_at_ms = Some(1_759_000_000_000);
-        assert_eq!(from_turn(&known)[0].at_ms, Some(1_759_000_000_000));
-    }
-
-    /// W3/D10：压缩分隔条插在锚点回合之后，且不改变原有块的顺序。
-    #[test]
-    fn compaction_mark_splices_after_its_anchor_turn() {
-        let mut first = turn(vec![block(
-            "a",
-            TimelineBlockKind::Text,
-            TimelineBlockState::Sealed,
-            "one",
-        )]);
-        first.turn_id = "t1".to_string();
-        let mut second = turn(vec![block(
-            "b",
-            TimelineBlockKind::Text,
-            TimelineBlockState::Sealed,
-            "two",
-        )]);
-        second.turn_id = "t2".to_string();
-        let turns = vec![first, second];
-        let marks = vec![CompactionMark {
-            after_turn_id: Some("t1".to_string()),
-            context_revision: 9,
-        }];
-
-        let blocks = from_turns_with_expanded_blocks(&turns, &HashSet::new(), &HashSet::new());
-        let spliced = splice_compaction_marks(blocks, &turns, &marks);
-        let kinds: Vec<&str> = spliced
-            .iter()
-            .map(|block| match &block.kind {
-                BlockKind::User { .. } => "user",
-                BlockKind::Assistant { .. } => "assistant",
-                BlockKind::System { .. } => "divider",
-                BlockKind::Thinking { .. } => "thinking",
-                BlockKind::Tool(_) => "tool",
+    fn tool_of(model: &TimelineModel) -> ToolBlock {
+        let blocks = from_turns(&model.turns);
+        blocks
+            .into_iter()
+            .find_map(|block| match block.kind {
+                BlockKind::Tool(tool) => Some(*tool),
+                _ => None,
             })
-            .collect();
-        // user(t1) assistant(t1) divider user(t2) assistant(t2)
-        assert_eq!(kinds, ["user", "assistant", "divider", "user", "assistant"]);
-        assert_eq!(spliced[2].id.to_string(), "compaction:9");
+            .expect("工具卡必须被渲染")
     }
 
-    /// 锚点回合已被淘汰（`cap_turns` / 深翻页）时分隔条顶到最前，而不是消失。
+    /// **文件改动族**：路径与动词来自 `FileMutation.op`，行数来自权威增量。
     #[test]
-    fn compaction_mark_with_evicted_anchor_goes_to_the_top() {
-        let turns = vec![turn(vec![block(
-            "a",
-            TimelineBlockKind::Text,
-            TimelineBlockState::Sealed,
-            "one",
-        )])];
-        let marks = vec![CompactionMark {
-            after_turn_id: Some("turn-evicted".to_string()),
-            context_revision: 3,
-        }];
-        let blocks = from_turns_with_expanded_blocks(&turns, &HashSet::new(), &HashSet::new());
-        let spliced = splice_compaction_marks(blocks, &turns, &marks);
-        assert!(matches!(spliced[0].kind, BlockKind::System { .. }));
-        assert_eq!(spliced.len(), 3);
+    fn file_mutation_renders_path_op_and_lines() {
+        let model = model_with_tool(
+            crate::protocol::ToolArtifactView::FileMutation {
+                path: "src/main.rs".into(),
+                op: crate::protocol::ToolFileOp::Patched,
+                lines_added: 7,
+                lines_removed: 2,
+                diff: crate::protocol::ContentRef::Inline {
+                    text: "@@ -1 +1 @@\n-a\n+b".into(),
+                },
+                pending_id: None,
+            },
+            "apply_patch",
+        );
+        let tool = tool_of(&model);
+        match tool.header.as_ref().expect("文件改动必须有头部") {
+            ToolHeader::Path { path, op } => {
+                assert_eq!(path, "src/main.rs");
+                assert_eq!(*op, PathOp::Patch);
+            }
+            other => panic!("头部应为 Path：{other:?}"),
+        }
+        let stats = tool.line_stats.expect("权威行差必须上屏");
+        assert_eq!((stats.add, stats.del, stats.estimating), (7, 2, false));
+        assert!(tool.diff.as_deref().is_some_and(|diff| diff.contains("+b")));
     }
 
-    /// 窗口里还没有回合时的锚（`None`）同样渲染在顶部。
+    /// **执行输出**：退出码进状态行，输出进正文。
     #[test]
-    fn compaction_mark_without_turns_renders_at_the_top() {
-        let marks = vec![CompactionMark {
-            after_turn_id: None,
-            context_revision: 1,
-        }];
-        let spliced = splice_compaction_marks(Vec::new(), &[], &marks);
-        assert_eq!(spliced.len(), 1);
-        assert!(matches!(spliced[0].kind, BlockKind::System { .. }));
+    fn exec_output_renders_exit_code_and_body() {
+        let model = model_with_tool(
+            crate::protocol::ToolArtifactView::ExecOutput {
+                exit_code: Some(3),
+                output: crate::protocol::ContentRef::Inline {
+                    text: "boom".into(),
+                },
+                exec_session_id: None,
+                yielded: false,
+            },
+            "bash",
+        );
+        let tool = tool_of(&model);
+        assert_eq!(tool.exit_code, Some(3));
+        assert_eq!(tool.output.as_deref(), Some("boom"));
+        assert!(matches!(tool.header, Some(ToolHeader::Shell { .. })));
     }
 
-    /// 分隔条文本是「此前已压缩」——与 webui W3 同一句用户可见文案。
+    /// **失败退出码**：非零退出码进状态行（不是塞进正文里让人找）。
     #[test]
-    fn compaction_divider_text_is_user_visible() {
-        let marks = vec![CompactionMark {
-            after_turn_id: None,
-            context_revision: 1,
-        }];
-        let spliced = splice_compaction_marks(Vec::new(), &[], &marks);
-        let Some(TranscriptBlock {
-            kind: BlockKind::System { text },
-            ..
-        }) = spliced.first()
-        else {
-            panic!("divider missing");
-        };
-        assert!(text.contains("此前已压缩"), "{text}");
+    fn failed_exec_labels_exit_code() {
+        let model = model_with_tool_status(
+            crate::protocol::ToolArtifactView::ExecOutput {
+                exit_code: Some(3),
+                output: crate::protocol::ContentRef::Inline {
+                    text: "boom".into(),
+                },
+                exec_session_id: None,
+                yielded: false,
+            },
+            "bash",
+            crate::protocol::ToolCallStatus::Failed,
+        );
+        let tool = tool_of(&model);
+        assert_eq!(tool.failure.as_deref(), Some("exit 3"));
     }
 
-    /// 「正在压缩」的 live 卡接在块序列**末尾**：表头给保留回合数，正文给摘要尾部；
-    /// 摘要增长会改块 `revision`——全屏块缓存的键是 `(block_id, revision)`，键不变
-    /// 这张卡就永远画的是第一帧。
+    /// **检索命中**：查询词进头部，命中列表进正文（不解析 JSON）。
     #[test]
-    fn in_flight_compact_appends_a_live_card_at_the_tail() {
+    fn search_hits_render_query_and_lines() {
+        let model = model_with_tool(
+            crate::protocol::ToolArtifactView::SearchHits {
+                query: "fn main".into(),
+                hits: vec![crate::protocol::ToolSearchHitView {
+                    path: "src/main.rs".into(),
+                    line: Some(12),
+                    excerpt: "fn main() {".into(),
+                }],
+                total_matches: Some(9),
+            },
+            "grep",
+        );
+        let tool = tool_of(&model);
+        match tool.header.as_ref().expect("检索必须有头部") {
+            ToolHeader::Query { query, .. } => assert_eq!(query, "fn main"),
+            other => panic!("头部应为 Query：{other:?}"),
+        }
+        let body = tool.output.as_deref().unwrap_or_default();
+        assert!(body.contains("src/main.rs:12"), "{body}");
+        assert!(body.contains("共 9 处命中"), "截断必须可见：{body}");
+    }
+
+    /// **子代理动作**：名称与摘要上屏（不依赖 timeline 文本）。
+    #[test]
+    fn subagent_op_renders_label_and_summary() {
+        let model = model_with_tool(
+            crate::protocol::ToolArtifactView::SubagentOp {
+                op: crate::protocol::ToolSubagentOpKind::Spawned,
+                session_id: "ses-child".into(),
+                name: Some("explorer".into()),
+                summary: "已派生".into(),
+                task_text: Some("找一下入口".into()),
+            },
+            "spawn_agent",
+        );
+        let tool = tool_of(&model);
+        match tool.header.as_ref().expect("子代理动作必须有头部") {
+            ToolHeader::Other { label } => assert!(label.contains("explorer"), "{label}"),
+            other => panic!("头部应为 Other：{other:?}"),
+        }
+        let body = tool.output.as_deref().unwrap_or_default();
+        assert!(body.contains("已派生") && body.contains("找一下入口"), "{body}");
+    }
+
+    /// **思考块**：空思考在封口后不画（B1：丢弃必须可见的是「丢弃」，不是空壳）。
+    #[test]
+    fn sealed_empty_thinking_is_hidden() {
         let mut model = TimelineModel::default();
-        model.turns = vec![turn(vec![block(
-            "a",
-            TimelineBlockKind::Text,
-            TimelineBlockState::Sealed,
-            "one",
-        )])];
-        model.begin_compact("c1".into(), 12, 3);
-
-        let blocks = tail_blocks(&model);
-        let last = blocks.last().expect("末尾挂着压缩卡");
-        assert_eq!(last.id.to_string(), "compaction:c1:live");
-        assert_eq!(last.state, BlockState::Live);
-        let text = tail_system_text(&model);
-        assert!(text.contains("保留 3/12 回合"), "{text}");
-        // 摘要还没开始：只有表头，不留空行。
-        assert!(!text.contains('\n'), "{text}");
-        assert_eq!(last.revision, 0);
-
-        // 摘要流式增长 → 文本进卡，`revision` 跟着字数走。
-        model.update_compact("c1", "摘要 abc".into());
-        let text = tail_system_text(&model);
-        assert!(text.contains("摘要 abc"), "{text}");
-        assert_eq!(tail_blocks(&model).last().unwrap().revision, 6);
-
-        // 超过预算只留**尾部**：头部对「压到哪了」没有信息量，一整段摘要会把真实
-        // 对话整个顶出屏幕。
-        model.update_compact("c1", format!("{}尾", "头".repeat(300)));
-        let text = tail_system_text(&model);
-        let preview = text.split_once('\n').expect("表头 + 摘要两行").1;
-        assert!(
-            preview.starts_with('…') && preview.ends_with('尾'),
-            "{preview}"
-        );
-        assert_eq!(preview.chars().count(), 221, "省略号 + 220 字预算");
-
-        // 收卡后卡不再出现。
-        model.finish_compact("c1");
-        assert!(
-            !tail_blocks(&model)
-                .iter()
-                .any(|b| b.id.to_string().ends_with(":live")),
-            "终态之后不得残留 live 卡"
-        );
-    }
-
-    /// 渲染入口取出的块序列（子代理预览那条 turns-only 路径不算）。
-    fn tail_blocks(model: &TimelineModel) -> Vec<TranscriptBlock> {
-        let empty = HashSet::new();
-        from_model_with_expanded_blocks(model, &empty, &empty)
-    }
-
-    /// 末块（压缩卡恒在末尾）的 `System` 文本。
-    fn tail_system_text(model: &TimelineModel) -> String {
-        match &tail_blocks(model).last().expect("末块存在").kind {
-            BlockKind::System { text } => text.clone(),
-            other => panic!("压缩卡必须用 System 块承载：{other:?}"),
-        }
-    }
-
-    /// display 契约的 exec 卡：头部是 Shell 命令、正文是 `\r` 归一后的输出，
-    /// 模型向 JSON（legacy output）彻底不上屏；summary 收敛进状态行。
-    #[test]
-    fn display_shell_card_renders_body_not_model_json() {
-        let mut card = tool_card("exec", TimelineToolState::Succeeded);
-        card.output = Some(
-            r#"{"status":"completed","exit_code":0,"output":"hello\r\nworld\r\n"}"#.to_string(),
-        );
-        card.display = Some(TimelineToolDisplay {
-            summary: Some("exit 0 · cargo check".to_string()),
-            diff: None,
-            lines_added: 0,
-            lines_removed: 0,
-            header: Some(TimelineToolHeader::Shell {
-                command: "cargo check".to_string(),
-            }),
-            body: Some(TimelineToolBody::Shell {
-                output: "hello\r\nworld\r\n".to_string(),
-                exit_code: Some(0),
-                truncated: false,
-            }),
-            metrics: None,
-            outcome: None,
-        });
-        let tool = from_tool(&card);
-        assert_eq!(
-            tool.header,
-            Some(ToolHeader::Shell {
-                command: "cargo check".to_string()
-            })
-        );
-        assert_eq!(tool.summary, None, "头部在时 summary 全量去重");
-        assert_eq!(tool.output.as_deref(), Some("hello\nworld\n"));
-        assert_eq!(tool.streams, None);
-        assert_eq!(tool.exit_code, Some(0));
-    }
-
-    /// Path 头的 op 是文件改动族动词的唯一事实源，投影**不得丢弃**：
-    /// 曾因「工具名已经说了操作」被略去，四个语义各异的工具族
-    /// （edit/write/apply_patch/delete）读起来只剩「Edited」一种说法。
-    #[test]
-    fn path_header_keeps_op_as_verb_fact() {
-        for (wire_op, view_op) in [
-            (
-                crate::app::transcript_view::TimelinePathOp::Edit,
-                super::super::transcript::PathOp::Edit,
-            ),
-            (
-                crate::app::transcript_view::TimelinePathOp::Write,
-                super::super::transcript::PathOp::Write,
-            ),
-            (
-                crate::app::transcript_view::TimelinePathOp::Patch,
-                super::super::transcript::PathOp::Patch,
-            ),
-            (
-                crate::app::transcript_view::TimelinePathOp::Delete,
-                super::super::transcript::PathOp::Delete,
-            ),
-            (
-                crate::app::transcript_view::TimelinePathOp::Read,
-                super::super::transcript::PathOp::Read,
-            ),
-        ] {
-            let mut card = tool_card("edit", TimelineToolState::Succeeded);
-            card.display = Some(TimelineToolDisplay {
-                summary: None,
-                diff: None,
-                lines_added: 0,
-                lines_removed: 0,
-                header: Some(TimelineToolHeader::Path {
-                    path: "src/lib.rs".to_string(),
-                    op: wire_op,
-                }),
-                body: None,
-                metrics: None,
-                outcome: None,
-            });
-            let tool = from_tool(&card);
-            assert_eq!(
-                tool.header,
-                Some(ToolHeader::Path {
-                    path: "src/lib.rs".to_string(),
-                    op: view_op,
-                }),
-                "{wire_op:?} 必须原样投影"
-            );
-        }
-    }
-
-    /// H16 兜底（无 display）：output 原样透出——JSON 拆包考古层已删
-    /// （2026-10-03），全部内置工具挂 typed display 后不再有 JSON 模型向
-    /// 正文需要拆解。
-    #[test]
-    fn json_output_passes_through_without_display() {
-        let json = r#"{"status":"failed","exit_code":2,"output":"boom"}"#;
-        let mut card = tool_card("exec", TimelineToolState::Failed);
-        card.output = Some(json.to_string());
-        let tool = from_tool(&card);
-        assert_eq!(tool.streams, None, "不再拆流");
-        assert_eq!(tool.output.as_deref(), Some(json), "正文原样透出");
-    }
-
-    /// 无 display 且 output 不是 exec 形 JSON：正文原样透出，但 `\r` 覆盖行
-    /// 折叠成终屏语义（CRLF → LF、行内覆盖只留最后一段）。
-    #[test]
-    fn plain_output_passes_through_with_cr_normalized() {
-        let mut card = tool_card("exec", TimelineToolState::Succeeded);
-        card.output = Some("50%\r100%\r\nprogress done\n".to_string());
-        let tool = from_tool(&card);
-        assert_eq!(tool.streams, None);
-        assert_eq!(tool.output.as_deref(), Some("100%\nprogress done\n"));
-    }
-
-    /// 非 JSON 的失败 message 照旧完整透出（`code: message`），不受 JSON 拆包影响。
-    #[test]
-    fn plain_failure_message_is_kept() {
-        let mut card = tool_card("exec", TimelineToolState::Failed);
-        card.failure = Some(TimelineFailure {
-            code: "spawn_failed".to_string(),
-            message: "no supported shell found".to_string(),
-        });
-        let tool = from_tool(&card);
-        assert_eq!(
-            tool.failure.as_deref(),
-            Some("spawn_failed: no supported shell found")
-        );
-    }
-
-    /// 失败标签硬化：多行 / 超长 message 压成单行有界，不挤爆状态行 Span。
-    #[test]
-    fn failure_label_bounds_messages_to_one_line() {
-        // 多行 message：首行。
-        let mut card = tool_card("edit", TimelineToolState::Failed);
-        card.failure = Some(TimelineFailure {
-            code: "stale_file".to_string(),
-            message: "file changed since read
-Hint: re-read the file"
-                .to_string(),
-        });
-        assert_eq!(
-            from_tool(&card).failure.as_deref(),
-            Some("stale_file: file changed since read")
-        );
-
-        // 无换行的超长单行：有界 + `…`。
-        let mut card = tool_card("exec", TimelineToolState::Failed);
-        card.failure = Some(TimelineFailure {
-            code: "execution".to_string(),
-            message: "x".repeat(FAILURE_LABEL_MAX_CHARS + 40),
-        });
-        let label = from_tool(&card).failure.expect("label");
-        assert_eq!(
-            label.chars().count(),
-            "execution: ".len() + FAILURE_LABEL_MAX_CHARS + 1
-        );
-        assert!(label.ends_with('…'));
-        assert!(!label.contains('\n'), "标签必须是单行");
-    }
-
-    /// message 与 code 同义（exec timeout：`timeout`/`timeout`）时不再拼第二遍。
-    #[test]
-    fn failure_label_deduplicates_message_that_repeats_the_code() {
-        let mut card = tool_card("exec", TimelineToolState::Failed);
-        card.failure = Some(TimelineFailure {
-            code: "timeout".to_string(),
-            message: "timeout".to_string(),
-        });
-        assert_eq!(from_tool(&card).failure.as_deref(), Some("timeout"));
-    }
-
-    /// 契约切片：顶层 exit_code/completed_at_ms 进入 ToolCard，并参与退出码
-    /// 优先级——display 缺席时标签仍能给出 `exit N`，无需 JSON 考古。
-    #[test]
-    fn terminal_slots_flow_through_and_feed_the_exit_label() {
-        let mut card = tool_card("exec", TimelineToolState::Failed);
-        card.output = Some("boom".to_string());
-        card.exit_code = Some(101);
-        card.completed_at_ms = Some(1_759_488_000_000);
-        let tool = from_tool(&card);
-        assert_eq!(tool.exit_code, Some(101));
-        assert_eq!(tool.failure.as_deref(), Some("exit 101"));
-
-        // typed body 优先于顶层槽（同一事实的两个投影，先到者胜）。
-        let mut card = tool_card("exec", TimelineToolState::Failed);
-        card.exit_code = Some(1);
-        card.display = Some(TimelineToolDisplay {
-            summary: None,
-            diff: None,
-            lines_added: 0,
-            lines_removed: 0,
-            header: None,
-            body: Some(crate::app::transcript_view::TimelineToolBody::Shell {
-                output: String::new(),
-                exit_code: Some(7),
-                truncated: false,
-            }),
-            metrics: None,
-            outcome: None,
-        });
-        assert_eq!(from_tool(&card).exit_code, Some(7));
-    }
-
-    #[test]
-    fn terminal_display_lines_become_authoritative_line_stats() {
-        let mut card = tool_card("edit", TimelineToolState::Succeeded);
-        card.display = Some(TimelineToolDisplay {
-            summary: None,
-            diff: None,
-            lines_added: 3,
-            lines_removed: 1,
-            header: None,
-            body: None,
-            metrics: None,
-            outcome: None,
-        });
-        assert_eq!(
-            from_tool(&card).line_stats,
-            Some(LineStats {
-                add: 3,
-                del: 1,
-                estimating: false
-            })
-        );
-    }
-
-    #[test]
-    fn streaming_estimate_is_flagged_estimating_and_loses_to_terminal() {
-        use crate::app::timeline_model::StreamEstimate;
-
-        let mut card = tool_card("edit", TimelineToolState::Running);
-        card.stream_estimate = Some(StreamEstimate { add: 5, del: 2 });
-        assert_eq!(
-            from_tool(&card).line_stats,
-            Some(LineStats {
-                add: 5,
-                del: 2,
-                estimating: true
-            })
-        );
-
-        // 终态权威值一到，估算让位。
-        card.display = Some(TimelineToolDisplay {
-            summary: None,
-            diff: None,
-            lines_added: 5,
-            lines_removed: 4,
-            header: None,
-            body: None,
-            metrics: None,
-            outcome: None,
-        });
-        assert_eq!(
-            from_tool(&card).line_stats,
-            Some(LineStats {
-                add: 5,
-                del: 4,
-                estimating: false
-            })
-        );
-    }
-
-    fn tool_card(name: &str, state: TimelineToolState) -> ToolCard {
-        ToolCard {
-            exit_code: None,
-            completed_at_ms: None,
-            tool_call_id: "c1".to_string(),
-            name: name.to_string(),
-            state,
-            summary: None,
-            args_json: None,
-            output: None,
-            diff: None,
-            progress: String::new(),
-            progress_truncated: false,
-            progress_bytes_total: 0,
-            progress_stream: None,
-            failure: None,
-            permission: None,
-            display: None,
-            stream_estimate: None,
-        }
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![fx::turn_summary("t1", 1, Some(crate::protocol::TurnTerminal::Completed))];
+        snapshot.tail_blocks = vec![fx::text_block(
+            "b1",
+            "t1",
+            1,
+            crate::protocol::BlockKind::Reasoning,
+            "",
+        )];
+        model.replace_from_snapshot(&snapshot, &HashMap::new());
+        assert!(block_visible(&model.turns[0].rounds[0].blocks[0], BlockState::Sealed) == false);
     }
 }

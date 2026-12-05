@@ -7,20 +7,23 @@
 //! `connection_busy` 上）。这些判定全部写在纯函数里（clock 由调用方注入），
 //! 于是可以在没有 daemon、没有浏览器的情况下被测试覆盖。
 //!
-//! 契约真源：`qaqh-backend/docs/spec-service-surface-siwc-dsaccount.md` §3；
-//! 壳层已跑通的两条流程：桌面端 `src/lib/siwc.ts` / `src/dsaccount/flow.ts`。
+//! 契约真源：`core/crates/qaqh-protocol/src/account.rs`（RingingV3 强类型面）+
+//! `qaqh-backend/docs/spec-service-surface-siwc-dsaccount.md` §3（流程语义，
+//! 服务面本身已随 V2 退役）；壳层已跑通的两条流程：桌面端 `src/lib/siwc.ts` /
+//! `src/dsaccount/flow.ts`。
 //!
 //! ## 本层不做的事
 //!
 //! - 不发请求（`account_ops` 负责）；
 //! - 不碰浏览器（`browser` 负责）；
-//! - 不解析 `Value` 之外的形状（typed DTO 全部来自 `qaqh_client`，本仓不手抄）。
+//! - 不解析任何 JSON：视图类型就是 RingingV3 账号域的强类型载荷
+//!   （`qaqh_protocol::account`，经 `crate::protocol` 转出，本仓不手抄）。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qaqh_client::{
-    DsAccountBalance, DsAccountSignInStatus, DsAccountStatus, DsFlowState, SiwcConnectionState,
-    SiwcFlowState, SiwcProfiles, SiwcSignInStatus, SiwcStatus,
+use crate::protocol::{
+    AccountServiceError, DsAccountStatusView, DsBalanceView, DsFlowState, DsSignInStatusView,
+    SiwcConnectionState, SiwcFlowState, SiwcProfilesView, SiwcSignInStatusView, SiwcStatusView,
 };
 
 /// 轮询间隔（毫秒）。与桌面端一致：1s 一次，足以让「浏览器里刚点完授权」
@@ -84,18 +87,6 @@ impl AccountKind {
             Self::DeepSeekAccount => "DeepSeek 账号",
         }
     }
-
-    /// 服务面方法名（`siwc.status` / `dsaccount.status` …）。
-    ///
-    /// 用格式串而不是各写一份常量表：方法名的**两段式**是协议事实
-    /// （`service.rs` 的白名单就是 `siwc.*` / `dsaccount.*`），多一份手写表只会漂移。
-    pub fn method(self, suffix: &str) -> String {
-        let prefix = match self {
-            Self::ChatGptPlan => "siwc",
-            Self::DeepSeekAccount => "dsaccount",
-        };
-        format!("{prefix}.{suffix}")
-    }
 }
 
 /// 登录流程的位置（UI 只读这个枚举决定文案与状态）。
@@ -144,10 +135,10 @@ pub struct ModelOption {
 /// 「未知」。
 #[derive(Debug, Clone, Default)]
 pub struct AccountBook {
-    pub siwc: Option<SiwcStatus>,
-    pub profiles: Option<SiwcProfiles>,
-    pub ds: Option<DsAccountStatus>,
-    pub balance: Option<DsAccountBalance>,
+    pub siwc: Option<SiwcStatusView>,
+    pub profiles: Option<SiwcProfilesView>,
+    pub ds: Option<DsAccountStatusView>,
+    pub balance: Option<DsBalanceView>,
     pub models: Vec<ModelOption>,
     pub models_kind: Option<AccountKind>,
 }
@@ -346,8 +337,10 @@ pub enum FlowOutcome {
 /// `siwc.sign_in.status` 的结论。
 ///
 /// 防御性判据：`flow_id` 与本地不一致时按 superseded 处理（协议说 daemon 会直接
-/// 报 `profile_not_found`，但「形状对不上就当成功」是更坏的兜底）。
-pub fn apply_siwc_flow(flow: &mut Flow, mine: &str, status: &SiwcSignInStatus) -> FlowOutcome {
+/// 报 `profile_not_found`，但「形状对不上就当成功」是更坏的兜底）。终态 `failed`
+/// 里的结构化错误同样可能表达「这个流程已经不是你的了」（见
+/// [`is_superseded_error`]），那条也必须走 superseded 而不是显示成登录失败。
+pub fn apply_siwc_flow(flow: &mut Flow, mine: &str, status: &SiwcSignInStatusView) -> FlowOutcome {
     if status.flow_id != mine {
         *flow = Flow::Superseded;
         return FlowOutcome::Superseded;
@@ -369,6 +362,14 @@ pub fn apply_siwc_flow(flow: &mut Flow, mine: &str, status: &SiwcSignInStatus) -
             }
         }
         SiwcFlowState::Failed => {
+            if status
+                .error
+                .as_ref()
+                .is_some_and(|error| is_superseded_error(AccountKind::ChatGptPlan, error))
+            {
+                *flow = Flow::Superseded;
+                return FlowOutcome::Superseded;
+            }
             let (code, message) = status
                 .error
                 .as_ref()
@@ -387,7 +388,7 @@ pub fn apply_siwc_flow(flow: &mut Flow, mine: &str, status: &SiwcSignInStatus) -
 ///
 /// 与 siwc 的两处差别（spec §3）：状态查询**不带参数**，所以「被顶掉」靠
 /// `attempt_id` 比对识别；终态多一个 `cancelled`。
-pub fn apply_ds_flow(flow: &mut Flow, mine: &str, status: &DsAccountSignInStatus) -> FlowOutcome {
+pub fn apply_ds_flow(flow: &mut Flow, mine: &str, status: &DsSignInStatusView) -> FlowOutcome {
     if let Some(attempt_id) = status.attempt_id.as_deref()
         && attempt_id != mine
     {
@@ -437,15 +438,20 @@ pub fn apply_ds_flow(flow: &mut Flow, mine: &str, status: &DsAccountSignInStatus
     }
 }
 
-/// 服务面报错是否意味着「我不是当前流程了」。
+/// 结构化服务错误是否意味着「我不是当前流程了」。
 ///
-/// siwc 的 `sign_in.status` 用 `profile_not_found` 表达这件事（daemon 把
-/// `SiwcError` 的 Display 直接放进 `action_failed` 的 message，形如
-/// `profile_not_found: 登录流程 id 不匹配…`）。dsaccount 不需要这条：它靠
-/// `attempt_id` 比对就能认出 superseded。
-pub fn is_superseded_error(kind: AccountKind, message: &str) -> bool {
+/// 判据落在**字段**上，不解析文案（`ADR-0042` 零字符串约定）：
+///
+/// - `code == "profile_not_found"`：siwc 的登录流程 id 已不属于本终端（被新一次
+///   登录顶掉 / daemon 侧被收掉）；
+/// - `requires_reauth == false`：这条错误**不是**凭据问题。重新登录的前提是凭据
+///   失效，而「流程被顶掉」恰恰不涉及凭据——两者混为一谈会把用户推去做一次
+///   注定失败的重登。
+///
+/// dsaccount 不需要这条：它靠 `attempt_id` 比对就能认出 superseded。
+pub fn is_superseded_error(kind: AccountKind, error: &AccountServiceError) -> bool {
     match kind {
-        AccountKind::ChatGptPlan => message.contains("profile_not_found"),
+        AccountKind::ChatGptPlan => error.code == "profile_not_found" && !error.requires_reauth,
         AccountKind::DeepSeekAccount => false,
     }
 }
@@ -472,7 +478,7 @@ pub enum SiwcAction {
     RetryLater,
 }
 
-pub fn siwc_view(status: &SiwcStatus) -> SiwcView {
+pub fn siwc_view(status: &SiwcStatusView) -> SiwcView {
     let retryable = status.error.as_ref().is_some_and(|e| e.retryable);
     let detail = status.error.as_ref().map(|e| {
         if e.retryable {
@@ -539,7 +545,7 @@ pub struct DsView {
     pub storage_broken: bool,
 }
 
-pub fn ds_view(status: &DsAccountStatus) -> DsView {
+pub fn ds_view(status: &DsAccountStatusView) -> DsView {
     if let Some(error) = status.storage_error.as_ref() {
         return DsView {
             headline: "本地凭据读取失败".into(),
@@ -622,26 +628,53 @@ mod tests {
             );
         }
     }
-    use qaqh_client::{DsAccountFlow, DsAccountProfile, DsRevokeOutcome, ServiceError};
-    use serde_json::json;
+    use crate::protocol::{
+        DsAccountFlowView, DsAccountProfileView, DsRevokeOutcomeView, SiwcProfileState,
+        SiwcProfileView,
+    };
 
-    fn siwc_status(value: serde_json::Value) -> SiwcStatus {
-        serde_json::from_value(value).expect("siwc.status fixture")
+    /// `siwc.status` 视图（默认空态：未登录、无 profile、无错误）。
+    fn siwc_status(status: SiwcConnectionState, sharing: bool) -> SiwcStatusView {
+        SiwcStatusView {
+            status,
+            sharing,
+            profiles: u64::from(status != SiwcConnectionState::Disconnected),
+            usage_url: "https://chatgpt.com/codex/settings/usage".into(),
+            api_base: "https://api.openai.com/v1".into(),
+            profile_id: None,
+            label: None,
+            email: None,
+            name: None,
+            error: None,
+        }
     }
 
-    fn ds_status(value: serde_json::Value) -> DsAccountStatus {
-        serde_json::from_value(value).expect("dsaccount.status fixture")
+    /// `dsaccount.status` 视图（默认空态）。
+    fn ds_status() -> DsAccountStatusView {
+        DsAccountStatusView {
+            signed_in: false,
+            account: None,
+            storage_error: None,
+            inference_origin: "https://api.deepseek.com".into(),
+            usage_url: "https://platform.deepseek.com/usage".into(),
+            top_up_url: "https://platform.deepseek.com/top_up".into(),
+            flow: DsAccountFlowView {
+                attempt_id: None,
+                state: DsFlowState::Idle,
+                authorize_url: None,
+                expires_at_ms: 0,
+                error: None,
+            },
+            revoke: DsRevokeOutcomeView {
+                state: "idle".into(),
+                attempts: 0,
+                message: None,
+            },
+        }
     }
 
-    fn ds_flow_value() -> serde_json::Value {
-        json!({
-            "attemptId": null, "state": "idle",
-            "authorizeUrl": null, "expiresAtMs": 0, "error": null
-        })
-    }
-
-    fn ds_profile() -> DsAccountProfile {
-        DsAccountProfile {
+    fn ds_profile() -> DsAccountProfileView {
+        DsAccountProfileView {
             user_id: "u_1".into(),
             label: "工作号".into(),
             provider: Some("WECHAT".into()),
@@ -663,78 +696,71 @@ mod tests {
             Some(AccountKind::DeepSeekAccount)
         );
         assert_eq!(AccountKind::from_credential("api_key"), None);
-        assert_eq!(
-            AccountKind::ChatGptPlan.method("sign_in.status"),
-            "siwc.sign_in.status"
-        );
-        assert_eq!(
-            AccountKind::DeepSeekAccount.method("sign_in.start"),
-            "dsaccount.sign_in.start"
-        );
+        assert_eq!(AccountKind::ChatGptPlan.title(), "ChatGPT 套餐");
+        assert_eq!(AccountKind::DeepSeekAccount.title(), "DeepSeek 账号");
     }
 
     /// 品牌口径的五条：`sharing=false` 不得出套餐标识；`connecting` 不得出；
     /// 可重试错误保留凭据（不引导重登）。
     #[test]
     fn siwc_copy_follows_the_brand_posture() {
-        let disconnected = siwc_status(json!({
-            "status": "disconnected", "sharing": false, "profiles": 0,
-            "usageUrl": "u", "apiBase": "a"
-        }));
+        let disconnected = siwc_status(SiwcConnectionState::Disconnected, false);
         let view = siwc_view(&disconnected);
         assert_eq!(view.headline, "未登录");
         assert!(!view.plan_badge);
         assert_eq!(view.action, SiwcAction::SignIn);
 
-        let connecting = siwc_status(json!({
-            "status": "connecting", "sharing": false, "profiles": 1,
-            "usageUrl": "u", "apiBase": "a"
-        }));
+        let connecting = siwc_status(SiwcConnectionState::Connecting, false);
         let view = siwc_view(&connecting);
         assert!(!view.plan_badge, "connecting 期间不得显示套餐标识");
         assert_eq!(view.action, SiwcAction::Cancel);
         assert!(view.headline.contains("浏览器"));
 
-        let sharing = siwc_status(json!({
-            "status": "connected", "sharing": true, "profiles": 1,
-            "usageUrl": "u", "apiBase": "a",
-            "profileId": "p_1", "label": "工作", "email": "a@b.c"
-        }));
+        let sharing = SiwcStatusView {
+            profile_id: Some("p_1".into()),
+            label: Some("工作".into()),
+            email: Some("a@b.c".into()),
+            ..siwc_status(SiwcConnectionState::Connected, true)
+        };
         let view = siwc_view(&sharing);
         assert!(view.plan_badge, "connected+sharing 才是计费事实陈述");
         assert_eq!(view.headline, "工作 (a@b.c)");
         assert_eq!(view.action, SiwcAction::ManageUsage);
 
-        let no_sharing = siwc_status(json!({
-            "status": "connected", "sharing": false, "profiles": 1,
-            "usageUrl": "u", "apiBase": "a", "profileId": "p_1"
-        }));
+        let no_sharing = SiwcStatusView {
+            profile_id: Some("p_1".into()),
+            ..siwc_status(SiwcConnectionState::Connected, false)
+        };
         let view = siwc_view(&no_sharing);
         assert!(!view.plan_badge, "已登录但没授权套餐时不得冒充「在用套餐」");
         assert_eq!(view.headline, "已登录 · 套餐未启用");
 
-        let reauth = siwc_status(json!({
-            "status": "reauth_required", "sharing": false, "profiles": 1,
-            "usageUrl": "u", "apiBase": "a",
-            "error": {
-                "code": "sign_in_required", "message": "需要重新登录",
-                "retryable": false, "requiresReauth": true
-            }
-        }));
+        let reauth = SiwcStatusView {
+            error: Some(AccountServiceError {
+                code: "sign_in_required".into(),
+                message: "需要重新登录".into(),
+                retryable: false,
+                requires_reauth: true,
+                request_id: None,
+            }),
+            ..siwc_status(SiwcConnectionState::ReauthRequired, false)
+        };
         let view = siwc_view(&reauth);
         assert_eq!(view.headline, "需要重新登录");
         assert_eq!(view.action, SiwcAction::SignIn);
         assert!(!view.plan_badge);
 
         // 可重试：稍后重试 + 保留凭据（不得把用户推去重登）。
-        let retryable = siwc_status(json!({
-            "status": "reauth_required", "sharing": false, "profiles": 1,
-            "usageUrl": "u", "apiBase": "a",
-            "error": {
-                "code": "transport_error", "message": "网络中断",
-                "retryable": true, "requiresReauth": false
-            }
-        }));
+        let retryable = SiwcStatusView {
+            error: Some(AccountServiceError {
+                code: "transport_error".into(),
+                message: "网络中断".into(),
+                retryable: true,
+                requires_reauth: false,
+                request_id: None,
+            }),
+            ..siwc_status(SiwcConnectionState::ReauthRequired, false)
+        };
         let view = siwc_view(&retryable);
         assert_eq!(view.action, SiwcAction::RetryLater);
         assert!(
@@ -747,33 +773,20 @@ mod tests {
 
     #[test]
     fn ds_copy_distinguishes_broken_storage_from_signed_out() {
-        let broken = ds_status(json!({
-            "signedIn": false,
-            "account": null,
-            "storageError": "凭据文件损坏",
-            "inferenceOrigin": "https://api.deepseek.com",
-            "usageUrl": "u", "topUpUrl": "t",
-            "flow": ds_flow_value(),
-            "revoke": { "state": "idle", "attempts": 0, "message": null }
-        }));
+        let broken = DsAccountStatusView {
+            storage_error: Some("凭据文件损坏".into()),
+            ..ds_status()
+        };
         let view = ds_view(&broken);
         assert!(view.storage_broken);
         assert!(!view.signed_in);
         assert_eq!(view.headline, "本地凭据读取失败");
 
-        let signed = ds_status(json!({
-            "signedIn": true,
-            "account": {
-                "user_id": "u_1", "label": "工作号", "provider": "WECHAT",
-                "currency": "CNY", "inference_origin": "https://api.deepseek.com",
-                "saved_at_ms": 1728000000000u64, "has_credential": true
-            },
-            "storageError": null,
-            "inferenceOrigin": "https://api.deepseek.com",
-            "usageUrl": "u", "topUpUrl": "t",
-            "flow": ds_flow_value(),
-            "revoke": { "state": "idle", "attempts": 0, "message": null }
-        }));
+        let signed = DsAccountStatusView {
+            signed_in: true,
+            account: Some(ds_profile()),
+            ..ds_status()
+        };
         let view = ds_view(&signed);
         assert!(view.signed_in);
         assert!(view.headline.contains("u_1"));
@@ -822,10 +835,13 @@ mod tests {
             id: "f_1".into(),
             deadline_ms: 10_000,
         };
-        let pending: SiwcSignInStatus = serde_json::from_value(json!({
-            "flowId": "f_1", "state": "pending", "expiresAtMs": 99_000u64
-        }))
-        .expect("pending");
+        let pending = SiwcSignInStatusView {
+            flow_id: "f_1".into(),
+            state: SiwcFlowState::Pending,
+            expires_at_ms: Some(99_000),
+            profile_id: None,
+            error: None,
+        };
         assert_eq!(
             apply_siwc_flow(&mut flow, "f_1", &pending),
             FlowOutcome::Continue
@@ -838,10 +854,13 @@ mod tests {
             }
         );
 
-        let completed: SiwcSignInStatus = serde_json::from_value(json!({
-            "flowId": "f_1", "state": "completed", "profileId": "p_1"
-        }))
-        .expect("completed");
+        let completed = SiwcSignInStatusView {
+            flow_id: "f_1".into(),
+            state: SiwcFlowState::Completed,
+            expires_at_ms: None,
+            profile_id: Some("p_1".into()),
+            error: None,
+        };
         assert_eq!(
             apply_siwc_flow(&mut flow, "f_1", &completed),
             FlowOutcome::Completed {
@@ -855,27 +874,59 @@ mod tests {
             id: "f_1".into(),
             deadline_ms: 10_000,
         };
-        let other: SiwcSignInStatus = serde_json::from_value(json!({
-            "flowId": "f_2", "state": "pending", "expiresAtMs": 1u64
-        }))
-        .expect("other");
+        let other = SiwcSignInStatusView {
+            flow_id: "f_2".into(),
+            state: SiwcFlowState::Pending,
+            expires_at_ms: Some(1),
+            profile_id: None,
+            error: None,
+        };
         assert_eq!(
             apply_siwc_flow(&mut flow, "f_1", &other),
             FlowOutcome::Superseded
+        );
+        assert_eq!(flow, Flow::Superseded);
+
+        // 终态 `failed` 里带 `profile_not_found` 同样是「被顶掉」（结构化判据）。
+        let mut flow = Flow::Pending {
+            id: "f_1".into(),
+            deadline_ms: 10_000,
+        };
+        let displaced = SiwcSignInStatusView {
+            flow_id: "f_1".into(),
+            state: SiwcFlowState::Failed,
+            expires_at_ms: None,
+            profile_id: None,
+            error: Some(AccountServiceError {
+                code: "profile_not_found".into(),
+                message: "登录流程 id 不匹配（可能已被新的登录取代）".into(),
+                retryable: false,
+                requires_reauth: false,
+                request_id: None,
+            }),
+        };
+        assert_eq!(
+            apply_siwc_flow(&mut flow, "f_1", &displaced),
+            FlowOutcome::Superseded,
+            "被顶掉不是登录失败，不该把用户推去重登"
         );
         assert_eq!(flow, Flow::Superseded);
     }
 
     #[test]
     fn ds_status_detects_superseded_by_attempt_id_and_terminal_cancel() {
+        let ds_flow = |attempt_id: Option<&str>, state: DsFlowState| DsSignInStatusView {
+            attempt_id: attempt_id.map(str::to_string),
+            state,
+            authorize_url: None,
+            expires_at_ms: 0,
+            error: None,
+        };
         let mut flow = Flow::Pending {
             id: "a_1".into(),
             deadline_ms: 10_000,
         };
-        let other: DsAccountSignInStatus = serde_json::from_value(json!({
-            "attempt_id": "a_2", "state": "authorizing"
-        }))
-        .expect("other attempt");
+        let other = ds_flow(Some("a_2"), DsFlowState::Authorizing);
         assert_eq!(
             apply_ds_flow(&mut flow, "a_1", &other),
             FlowOutcome::Superseded
@@ -885,10 +936,7 @@ mod tests {
             id: "a_1".into(),
             deadline_ms: 10_000,
         };
-        let idle: DsAccountSignInStatus = serde_json::from_value(json!({
-            "attempt_id": null, "state": "idle"
-        }))
-        .expect("idle");
+        let idle = ds_flow(None, DsFlowState::Idle);
         assert_eq!(
             apply_ds_flow(&mut flow, "a_1", &idle),
             FlowOutcome::Superseded,
@@ -899,19 +947,13 @@ mod tests {
             id: "a_1".into(),
             deadline_ms: 10_000,
         };
-        let cancelled: DsAccountSignInStatus = serde_json::from_value(json!({
-            "attempt_id": "a_1", "state": "cancelled", "error": null
-        }))
-        .expect("cancelled");
+        let cancelled = ds_flow(Some("a_1"), DsFlowState::Cancelled);
         assert!(matches!(
             apply_ds_flow(&mut flow, "a_1", &cancelled),
             FlowOutcome::Failed { code, .. } if code == "sign_in_cancelled"
         ));
 
-        let signed: DsAccountSignInStatus = serde_json::from_value(json!({
-            "attempt_id": "a_1", "state": "signed-in"
-        }))
-        .expect("signed-in");
+        let signed = ds_flow(Some("a_1"), DsFlowState::SignedIn);
         let mut flow = Flow::Pending {
             id: "a_1".into(),
             deadline_ms: 10_000,
@@ -925,17 +967,28 @@ mod tests {
 
     #[test]
     fn superseded_error_is_only_recognised_for_siwc() {
+        let error = |code: &str, requires_reauth: bool| AccountServiceError {
+            code: code.into(),
+            message: "登录流程 id 不匹配（可能已被新的登录取代）".into(),
+            retryable: false,
+            requires_reauth,
+            request_id: None,
+        };
         assert!(is_superseded_error(
             AccountKind::ChatGptPlan,
-            "profile_not_found: 登录流程 id 不匹配（可能已被新的登录取代）"
+            &error("profile_not_found", false)
         ));
         assert!(!is_superseded_error(
             AccountKind::ChatGptPlan,
-            "transport_error: 网络中断"
+            &error("transport_error", false)
         ));
+        assert!(
+            !is_superseded_error(AccountKind::ChatGptPlan, &error("profile_not_found", true)),
+            "要求重登的凭据错误不能被当成「被顶掉」"
+        );
         assert!(!is_superseded_error(
             AccountKind::DeepSeekAccount,
-            "profile_not_found"
+            &error("profile_not_found", false)
         ));
     }
 
@@ -967,13 +1020,7 @@ mod tests {
             "没有快照时不许编一个「未登录」"
         );
         let book = AccountBook {
-            ds: Some(ds_status(json!({
-                "signedIn": false, "account": null, "storageError": null,
-                "inferenceOrigin": "https://api.deepseek.com",
-                "usageUrl": "u", "topUpUrl": "t",
-                "flow": ds_flow_value(),
-                "revoke": { "state": "idle", "attempts": 0, "message": null }
-            }))),
+            ds: Some(ds_status()),
             ..Default::default()
         };
         assert_eq!(book.summary(AccountKind::DeepSeekAccount), "未登录");
@@ -997,24 +1044,40 @@ mod tests {
         );
     }
 
-    /// fixture 只用一次，避免「未使用」警告同时把形状钉在编译期。
+    /// fixture 的真实性：`SiwcProfilesView` 的活动 profile 与 pending 条目分属两个
+    /// 列表（注册中途条目不得混进可选列表）。
     #[test]
-    fn ds_fixtures_match_the_authoritative_dtos() {
-        let flow: DsAccountFlow = serde_json::from_value(ds_flow_value()).expect("flow");
-        assert_eq!(flow.state, DsFlowState::Idle);
-        let revoke: DsRevokeOutcome = serde_json::from_value(json!({
-            "state": "idle", "attempts": 0, "message": null
-        }))
-        .expect("revoke");
-        assert_eq!(revoke.state, "idle");
-        let error = ServiceError {
-            code: "sign_in_required".into(),
-            message: "需要重新登录".into(),
-            retryable: false,
-            requires_reauth: true,
-            request_id: None,
+    fn profiles_view_separates_pending_from_ready_profiles() {
+        let profiles = SiwcProfilesView {
+            active: Some("p_1".into()),
+            profiles: vec![SiwcProfileView {
+                id: "p_1".into(),
+                label: "工作".into(),
+                status: SiwcProfileState::Connected,
+                sharing: true,
+                client_id: Some("c_1".into()),
+                scopes: vec!["openid".into()],
+                saved_at_ms: Some(1_728_000_000_000),
+                email: Some("a@b.c".into()),
+                name: Some("工作号".into()),
+                pending: false,
+            }],
+            pending: vec![SiwcProfileView {
+                id: "p_2".into(),
+                label: "注册中".into(),
+                status: SiwcProfileState::Disconnected,
+                sharing: false,
+                client_id: None,
+                scopes: Vec::new(),
+                saved_at_ms: None,
+                email: None,
+                name: None,
+                pending: true,
+            }],
         };
-        assert!(error.requires_reauth);
+        assert_eq!(profiles.active.as_deref(), Some("p_1"));
+        assert!(!profiles.profiles[0].pending);
+        assert!(profiles.pending[0].pending);
         assert_eq!(ds_profile().user_id, "u_1");
     }
 

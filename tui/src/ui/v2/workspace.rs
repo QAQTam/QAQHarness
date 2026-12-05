@@ -1429,168 +1429,111 @@ fn draw_remote(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         format!(" 当前连接：{}", app.runtime.current_target().describe()),
         secondary,
     )));
+    // 远端机型不再由本页拼 https 直连：RingingV3 的跨机通路是**配对**
+    // （邀请码 + iroh 加密身份），本页只负责签发邀请与管理已配对设备。
     lines.push(Line::from(Span::styled(
-        format!(
-            " 面板 {}：{}",
-            st.panel + 1,
-            if st.panel == 0 {
-                "直连远端 daemon"
-            } else {
-                "局域网与设备配对"
-            }
-        ),
+        " 远端设备通过配对接入：生成邀请码 → 手机扫码 → 出现在下方设备表。",
         dim,
     )));
     lines.push(Line::default());
 
-    if st.panel == 0 {
-        lines.push(remote_row(
-            RemoteField::BaseUrl,
-            st,
-            "目标",
-            if st.draft_url.is_empty() {
-                "http://<ip>:<port>"
-            } else {
-                &st.draft_url
-            },
-            theme,
-        ));
-        lines.push(remote_row(
-            RemoteField::Token,
-            st,
-            "token",
-            if st.draft_token.is_empty() {
-                "（Enter 输入；不回显、不落盘）"
-            } else {
-                "●●●●"
-            },
-            theme,
-        ));
-        lines.push(remote_row(RemoteField::Connect, st, "连接", "", theme));
-        lines.push(remote_row(RemoteField::GoLocal, st, "回到本地", "", theme));
+    lines.push(remote_row(
+        crate::app::remote::RemoteField::DeviceName,
+        st,
+        "设备名",
+        if st.device_name.is_empty() {
+            "（给手机起个名）"
+        } else {
+            &st.device_name
+        },
+        theme,
+    ));
+    lines.push(remote_row(
+        crate::app::remote::RemoteField::Issue,
+        st,
+        "生成邀请码",
+        "",
+        theme,
+    ));
+    lines.push(remote_row(
+        crate::app::remote::RemoteField::RefreshDevices,
+        st,
+        "设备 (r)",
+        &format!("{}", st.devices.len()),
+        theme,
+    ));
+    lines.push(remote_row(
+        crate::app::remote::RemoteField::Reconnect,
+        st,
+        "重连 (R)",
+        "",
+        theme,
+    ));
+
+    if let Some(invite) = st.invite.as_ref() {
+        lines.push(Line::default());
         lines.push(Line::from(Span::styled(
-            " 只支持 http://：daemon 的局域网证书是自签的，客户端没有指纹锚定能力。",
-            dim,
+            format!(
+                " 配对邀请 · {} 秒后过期",
+                st.invite_countdown.unwrap_or(0)
+            ),
+            Style::new().fg(theme.accent.success),
         )));
-    } else {
-        match st.lan.as_ref() {
-            None => lines.push(Line::from(Span::styled(
-                " 读不到 daemon.json（本机没有在跑的 daemon？）",
-                Style::new().fg(theme.accent.error),
-            ))),
-            Some(lan) => {
+        match crate::app::qr::render_semiblocks(&invite.code, width) {
+            Ok(qr) => {
+                for row in qr {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {row}"),
+                        Style::default(),
+                    )));
+                }
+            }
+            Err(error) => {
                 lines.push(Line::from(Span::styled(
-                    format!(" {:<12}{}", "回环面", lan.endpoint),
+                    format!(" {error}"),
+                    Style::new().fg(theme.accent.error),
+                )));
+                // 画不出码不等于没签发：把邀请码本身给出来，用户可以另处生成。
+                lines.push(Line::from(Span::styled(
+                    format!(" 邀请码：{}", invite.code),
                     dim,
                 )));
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        " {:<12}{}",
-                        "局域网面",
-                        lan.lan_endpoint.as_deref().unwrap_or("未开启")
-                    ),
-                    secondary,
-                )));
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        " {:<12}{} · daemon {} · pid {}",
-                        "证书指纹",
-                        short_fingerprint(lan.tls_fingerprint.as_deref()),
-                        lan.daemon_version,
-                        lan.pid
-                    ),
-                    dim,
-                )));
-                lines.push(Line::default());
             }
         }
-        lines.push(remote_row(
-            RemoteField::DeviceName,
-            st,
-            "设备名",
-            if st.device_name.is_empty() {
-                "（给手机起个名）"
-            } else {
-                &st.device_name
-            },
-            theme,
-        ));
-        lines.push(remote_row(
-            RemoteField::Scope,
-            st,
-            "档位 ←→",
-            crate::app::remote_ops::PAIR_SCOPE_LABELS
-                .get(st.scope_index)
-                .copied()
-                .unwrap_or(""),
-            theme,
-        ));
-        lines.push(remote_row(RemoteField::Issue, st, "生成配对码", "", theme));
-        lines.push(remote_row(
-            RemoteField::RefreshDevices,
-            st,
-            "设备 (r)",
-            &format!("{}", st.devices.len()),
-            theme,
-        ));
+    }
 
-        if let Some(ticket) = st.ticket.as_ref() {
-            lines.push(Line::default());
+    lines.push(Line::default());
+    if st.devices.is_empty() {
+        lines.push(Line::from(Span::styled(" 暂无已配对设备", dim)));
+    } else {
+        for (index, device) in st.devices.iter().enumerate() {
+            let mark = if index == st.device_sel { "▸ " } else { "  " };
+            let online = if device.online { "在线" } else { "离线" };
+            let paired = chrono::DateTime::from_timestamp_millis(
+                i64::try_from(device.paired_at_ms).unwrap_or(0),
+            )
+            .map(|time| {
+                time.with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
             lines.push(Line::from(Span::styled(
                 format!(
-                    " 配对码 · {} · 档位 {} · {} 秒后过期",
-                    ticket.device_name,
-                    ticket.scope,
-                    st.ticket_countdown.unwrap_or(0)
+                    "  {mark}{:<20}{:<6}{:<10}{}",
+                    clip_width(&device.label, 20),
+                    online,
+                    paired,
+                    device.device_id
                 ),
-                Style::new().fg(theme.accent.success),
+                secondary,
             )));
-            match crate::app::qr::render_semiblocks(&ticket.payload, width) {
-                Ok(qr) => {
-                    for row in qr {
-                        lines.push(Line::from(Span::styled(
-                            format!("  {row}"),
-                            Style::default(),
-                        )));
-                    }
-                }
-                Err(error) => {
-                    lines.push(Line::from(Span::styled(
-                        format!(" {error}"),
-                        Style::new().fg(theme.accent.error),
-                    )));
-                    // 画不出码不等于没签发：把载荷本身给出来，用户可以另处生成。
-                    lines.push(Line::from(Span::styled(
-                        format!(" 载荷：{}", ticket.payload),
-                        dim,
-                    )));
-                }
-            }
         }
-
-        lines.push(Line::default());
-        if st.devices.is_empty() {
-            lines.push(Line::from(Span::styled(" 暂无已配对设备", dim)));
-        } else {
-            for (index, device) in st.devices.iter().enumerate() {
-                let mark = if index == st.device_sel { "▸ " } else { "  " };
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "  {mark}{:<20}{:<9}{:<9}{}",
-                        clip_width(&device.name, 20),
-                        device.platform,
-                        device.scope,
-                        device.device_id
-                    ),
-                    secondary,
-                )));
-            }
-            if let Some(armed) = st.revoke_armed.as_ref() {
-                lines.push(Line::from(Span::styled(
-                    format!(" 再按一次 x 确认吊销 {armed}"),
-                    Style::new().fg(theme.semantic.warning),
-                )));
-            }
+        if let Some(armed) = st.revoke_armed.as_ref() {
+            lines.push(Line::from(Span::styled(
+                format!(" 再按一次 x 确认吊销 {armed}"),
+                Style::new().fg(theme.semantic.warning),
+            )));
         }
     }
 
@@ -1921,7 +1864,13 @@ fn draw_team_roster(
         let visual = workspace_visual(app, WorkspaceHit::SubagentRow(index), focused);
         // 后端 v4.2 删掉了快照里的 `role`（ADR-0033：身份以 agent_path 为权威，
         // 展示名走 nickname）。列位保留，角色名取路径末段，取不到时给 "-"。
-        let role = agent.agent_path.name().unwrap_or("-");
+        // RingingV3 的 `agent_path` 是扁平字符串：展示名取路径末段（取不到给 "-"）。
+        let role = agent
+            .agent_path
+            .rsplit('/')
+            .next()
+            .filter(|segment| !segment.is_empty())
+            .unwrap_or("-");
         let nickname = agent.nickname.as_deref().unwrap_or("-");
         let status = crate::app::team::status_label(agent.status);
         let residency = crate::app::team::residency_label(agent.residency);
@@ -2004,7 +1953,7 @@ fn draw_team_inbox(f: &mut Frame, team: &crate::app::team::TeamState, area: Rect
                     Style::new().fg(theme.text.primary),
                 ),
                 Span::styled(
-                    format!("  [{}]", crate::app::team::delivery_label(message.delivery)),
+                    format!("  [{}]", crate::app::team::delivery_label(&message.delivery)),
                     Style::new().fg(theme.accent.assistant),
                 ),
             ]));
@@ -2439,7 +2388,6 @@ mod tests {
                         state: TimelineBlockState::Sealed,
                         text: "第一回合的回答".into(),
                         tool: None,
-                        reasoning_kind: None,
                         last_fragment: 0,
                         rev: 0,
                     }],
@@ -2467,14 +2415,12 @@ mod tests {
                             state: TimelineBlockState::Sealed,
                             text: "第二回合的回答".into(),
                             tool: None,
-                            reasoning_kind: None,
                             last_fragment: 0,
                             rev: 0,
                         },
                         Block {
                             block_id: "b3".into(),
                             block_order: 1,
-                            reasoning_kind: None,
                             kind: TimelineBlockKind::Tool,
                             state: TimelineBlockState::Sealed,
                             text: String::new(),
@@ -2494,7 +2440,8 @@ mod tests {
                                 progress_stream: None,
                                 failure: None,
                                 permission: None,
-                                display: None,
+                                view: None,
+                                metrics: None,
                                 stream_estimate: None,
                             }),
                             last_fragment: 0,
@@ -2579,42 +2526,39 @@ mod tests {
             "root".into(),
             crate::app::session::SessionState::new("root".into()),
         );
-        let snapshot: qaqh_ringing_contract::TeamSnapshot =
-            serde_json::from_value(serde_json::json!({
-            "root_session_id": "root",
-            "agents": [
-                {
-                    "agent_id": "root",
-                    "agent_path": "/root",
-                    "role": "root",
-                    "status": "running",
-                    "residency": "loaded"
+        let snapshot = crate::protocol::TeamSnapshot {
+            root_session_id: Some(
+                crate::protocol::SessionId::new("root").expect("session id"),
+            ),
+            agents: vec![
+                crate::protocol::TeamAgentSnapshot {
+                    agent_id: crate::protocol::SessionId::new("root").expect("agent id"),
+                    agent_path: "/root".into(),
+                    nickname: None,
+                    status: crate::protocol::TeamAgentStatus::Running,
+                    residency: crate::protocol::TeamAgentResidency::Loaded,
+                    parent_agent_path: None,
                 },
-                {
-                    "agent_id": "child",
-                    "agent_path": "/root/reviewer",
-                    "nickname": "reviewer",
-                    "role": "review",
-                    "status": "running",
-                    "residency": "unloaded",
-                    "parent_agent_path": "/root"
-                }
+                crate::protocol::TeamAgentSnapshot {
+                    agent_id: crate::protocol::SessionId::new("child").expect("agent id"),
+                    agent_path: "/root/reviewer".into(),
+                    nickname: Some("reviewer".into()),
+                    status: crate::protocol::TeamAgentStatus::Running,
+                    residency: crate::protocol::TeamAgentResidency::Unloaded,
+                    parent_agent_path: Some("/root".into()),
+                },
             ],
-            "unread_messages": [
-                {
-                    "message_id": "msg-1",
-                    // ADR-0019：署名是 adjacently-tagged InterAgentActor。
-                    "author": {"kind": "path", "data": "/root"},
-                    "recipient": {"kind": "path", "data": "/root/reviewer"},
-                    "task_id": "task-1",
-                    "delivery": "steer",
-                    "created_at_ms": 1
-                }
-            ],
-            "revision": 3,
-            "last_fact_seq": 9
-        }))
-        .expect("team snapshot");
+            unread_messages: vec![crate::protocol::TeamInboxSummary {
+                message_id: "msg-1".into(),
+                author: "/root".into(),
+                recipient: "/root/reviewer".into(),
+                task_id: Some("task-1".into()),
+                delivery: "steer".into(),
+                created_at_ms: 1,
+            }],
+            revision: 3,
+            last_fact_seq: 9,
+        };
         app.teams
             .entry("root".into())
             .or_default()
@@ -2640,18 +2584,23 @@ mod tests {
     }
 
     fn app_with_session_list() -> App {
-        use qaqh_client::{SessionListEntry, SessionMeta, SessionRunStatus};
-
         let (mut app, _rx) = App::new_for_test();
         app.session_list_cache = (0..6)
-            .map(|index| SessionListEntry {
-                meta: SessionMeta {
-                    session_id: format!("session-{index}"),
-                    created_at: index,
-                    ..SessionMeta::default()
-                },
-                status: SessionRunStatus::NotRunning,
+            .map(|index| crate::protocol::SessionSummary {
+                session_id: crate::protocol::SessionId::new(format!("session-{index}"))
+                    .expect("session id"),
+                title: Some(format!("session-{index}")),
                 workspace_id: None,
+                cwd: None,
+                archived: false,
+                model_selection: None,
+                tool_mode: crate::protocol::ToolMode::Standard,
+                custom_tools: Vec::new(),
+                settings_revision: 0,
+                handoff_from: None,
+                activity: crate::protocol::ActivityState::Idle,
+                created_at_ms: index,
+                updated_at_ms: index,
             })
             .collect();
         app.session_list_at = Some(std::time::Instant::now());
@@ -2800,12 +2749,12 @@ mod tests {
         app.overlays.push(Overlay::Account(state));
         app.account.siwc = Some(
             serde_json::from_value(serde_json::json!({
-                "status": "connected",
+                "status": "Connected",
                 "sharing": false,
                 "profiles": 1,
-                "usageUrl": "https://chatgpt.com/codex/settings/usage",
-                "apiBase": "https://api.openai.com/v1",
-                "profileId": "p_1",
+                "usage_url": "https://chatgpt.com/codex/settings/usage",
+                "api_base": "https://api.openai.com/v1",
+                "profile_id": "p_1",
                 "label": "工作",
                 "email": "a@b.c"
             }))
@@ -2842,24 +2791,33 @@ mod tests {
         let (mut app, _rx) = App::new_for_test();
         app.tabs.push("session".into());
         let mut session = SessionState::new("session".into());
-        session.dashboard = Some(crate::app::session::DashboardSnapshot {
-            recent_edits: Vec::new(),
-            tasks: vec![
-                crate::app::session::DashboardTask {
+        session.todos = Some(crate::protocol::TodoListSnapshot {
+            items: vec![
+                crate::protocol::TodoItemView {
                     id: "t1".into(),
-                    subject: "完成鼠标交互".into(),
+                    title: "完成鼠标交互".into(),
                     description: String::new(),
-                    status: "in_progress".into(),
+                    status: crate::protocol::TodoStatus::InProgress,
                     evidence: None,
+                    owner: None,
                 },
-                crate::app::session::DashboardTask {
+                crate::protocol::TodoItemView {
                     id: "t2".into(),
-                    subject: "补齐命中测试".into(),
+                    title: "补齐命中测试".into(),
                     description: String::new(),
-                    status: "pending".into(),
+                    status: crate::protocol::TodoStatus::Pending,
                     evidence: None,
+                    owner: None,
                 },
             ],
+            current_id: None,
+            counts: crate::protocol::TodoCountsView {
+                pending: 1,
+                in_progress: 1,
+                completed: 0,
+                cancelled: 0,
+                total: 2,
+            },
         });
         app.sessions.insert("session".into(), session);
         app
@@ -2904,15 +2862,23 @@ mod tests {
         let (mut app, _rx) = App::new_for_test();
         app.tabs.push("session".into());
         let mut session = SessionState::new("session".into());
-        session.dashboard = Some(crate::app::session::DashboardSnapshot {
-            recent_edits: Vec::new(),
-            tasks: vec![crate::app::session::DashboardTask {
+        session.todos = Some(crate::protocol::TodoListSnapshot {
+            items: vec![crate::protocol::TodoItemView {
                 id: "t1".into(),
-                subject: "完成视觉重构".into(),
+                title: "完成视觉重构".into(),
                 description: "中文描述不应越界".into(),
-                status: "in_progress".into(),
+                status: crate::protocol::TodoStatus::InProgress,
                 evidence: None,
+                owner: None,
             }],
+            current_id: None,
+            counts: crate::protocol::TodoCountsView {
+                pending: 0,
+                in_progress: 1,
+                completed: 0,
+                cancelled: 0,
+                total: 1,
+            },
         });
         app.sessions.insert("session".into(), session);
         let mut terminal = Terminal::new(TestBackend::new(24, 8)).expect("terminal");

@@ -2136,7 +2136,6 @@ mod tests {
                     text: "思考链第一行\n第二行更长的思考内容".into(),
                     duration: None,
                     expanded: true,
-                    kind: None,
                 },
             ),
             TranscriptBlock::new(
@@ -2209,41 +2208,12 @@ mod tests {
                 text: "first\nlatest thought".to_string(),
                 duration: None,
                 expanded: false,
-                kind: None,
             },
         );
         let text = text_of(&render_block(&block, 40, &theme()));
         assert!(text.contains("Thinking…"));
         assert!(text.contains("latest thought"));
         assert!(!text.contains("first"));
-    }
-
-    /// 订阅套餐路径只给服务端**摘要**：头部必须说出来，与完整思考区分。
-    /// （`reasoning_kind` 从 timeline wire 透传到渲染层的另一侧见 adapter 测试。）
-    #[test]
-    fn summary_reasoning_is_labelled_and_plain_text_is_not() {
-        let render = |kind: Option<ReasoningKind>| {
-            let block = TranscriptBlock::new(
-                "thinking-summary",
-                BlockKind::Thinking {
-                    text: "服务端摘要".to_string(),
-                    duration: None,
-                    expanded: false,
-                    kind,
-                },
-            )
-            .with_state(BlockState::Sealed);
-            text_of(&render_block(&block, 40, &theme()))
-        };
-        assert!(
-            render(Some(ReasoningKind::Summary)).contains("摘要"),
-            "摘要不给标记 = 把服务端摘要冒充成模型完整思考"
-        );
-        assert!(
-            !render(Some(ReasoningKind::Text)).contains("摘要"),
-            "完整思考不该被叫成摘要"
-        );
-        assert!(!render(None).contains("摘要"), "本字段引入前的历史块不标注");
     }
 
     #[test]
@@ -2254,7 +2224,6 @@ mod tests {
                 text: "first line\nsecond line".to_string(),
                 duration: Some(Duration::from_millis(1200)),
                 expanded: true,
-                kind: None,
             },
         )
         .with_state(BlockState::Sealed);
@@ -2797,7 +2766,6 @@ more context follows"
                     text: String::new(),
                     duration: Some(Duration::from_millis(1200)),
                     expanded: false,
-                    kind: None,
                 },
             )
             .with_state(BlockState::Sealed),
