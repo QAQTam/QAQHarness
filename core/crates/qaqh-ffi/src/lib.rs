@@ -2,6 +2,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod bridge_tools;
 mod error;
 mod types;
 
@@ -20,6 +21,7 @@ use qaqharness_core::runtime::{BootOptions, CoreRuntime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
+pub use bridge_tools::MobileToolBridge;
 pub use error::CoreError;
 pub use types::{
     HostHealth, MobileAskAnswer, MobileBlockView, MobileEventListener, MobileInteractionView,
@@ -607,6 +609,14 @@ impl MobileHost {
     /// so the dual-backend mesh coordinator re-probes QUIC/iroh peer paths.
     pub fn notify_network_changed(&self) -> u64 {
         self.core.mesh().notify_network_changed()
+    }
+
+    /// Register the Kotlin-side native Android tool bridge (MCP-style first-class tools callable by the LLM).
+    pub fn register_tool_bridge(&self, bridge: Box<dyn MobileToolBridge>) {
+        let shared: Arc<dyn MobileToolBridge> = Arc::from(bridge);
+        qaqh_engine::host_tools::install_host_tool_factory(Arc::new(move || {
+            bridge_tools::build_android_bridge_tools(Arc::clone(&shared))
+        }));
     }
 }
 

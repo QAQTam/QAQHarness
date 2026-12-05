@@ -565,7 +565,7 @@ pub fn v2_tools(
     todo_host: Arc<dyn crate::workspace::todo::TodoHost>,
     manager: Weak<Mutex<ToolManager>>,
 ) -> Vec<ErasedAsyncTool> {
-    vec![
+    let mut tools = vec![
         ErasedAsyncTool::erase(WebFetchTool),
         ErasedAsyncTool::erase(SearchTool),
         ErasedAsyncTool::erase(AskTool),
@@ -573,11 +573,19 @@ pub fn v2_tools(
             host: todo_host.clone(),
         }),
         ErasedAsyncTool::erase(TodoUpdateTool { host: todo_host }),
-        ErasedAsyncTool::erase(SkillListTool),
-        ErasedAsyncTool::erase(VisualizeTool),
-        ErasedAsyncTool::erase(ToolSearchToolV2 { manager }),
-        ErasedAsyncTool::erase(ToolCallToolV2),
-    ]
+    ];
+    #[cfg(feature = "local-fs")]
+    {
+        tools.push(ErasedAsyncTool::erase(SkillListTool));
+        tools.push(ErasedAsyncTool::erase(VisualizeTool));
+        tools.push(ErasedAsyncTool::erase(ToolSearchToolV2 { manager }));
+        tools.push(ErasedAsyncTool::erase(ToolCallToolV2));
+    }
+    #[cfg(not(feature = "local-fs"))]
+    {
+        let _ = manager;
+    }
+    tools
 }
 
 #[cfg(test)]

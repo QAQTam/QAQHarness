@@ -14,6 +14,7 @@ pub mod context_usage;
 pub mod handoff;
 mod handoff_fork_schedule;
 mod host_impl;
+pub mod host_tools;
 pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
 pub(crate) mod loop_provider;
