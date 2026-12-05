@@ -737,6 +737,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_send_prompt(
     ): Int
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_send_prompt_with_media(
+    ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_session_snapshot(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_set_default_model(
@@ -744,6 +746,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_shutdown(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_subscribe_session(
+    ): Int
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_upload_session_blob(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_upsert_provider(
     ): Int
@@ -814,6 +818,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_send_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`inputId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`inlineAttachments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_send_prompt_with_media(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`inputId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`images`: RustBuffer.ByValue,`attachmentHashes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_session_snapshot(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`tailBlocks`: Int,`tailTurns`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_set_default_model(`ptr`: Long,`providerId`: RustBuffer.ByValue,`modelId`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -822,6 +828,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_subscribe_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`sinceSeq`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_upload_session_blob(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`mimeType`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_upsert_provider(`ptr`: Long,`providerJson`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_upsert_provider_model(`ptr`: Long,`providerId`: RustBuffer.ByValue,`modelJson`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -995,6 +1003,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_send_prompt() and 0xFFFF) != 47502) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_send_prompt_with_media() and 0xFFFF) != 32908) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_session_snapshot() and 0xFFFF) != 38439) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1005,6 +1016,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_subscribe_session() and 0xFFFF) != 36095) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_upload_session_blob() and 0xFFFF) != 54344) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_upsert_provider() and 0xFFFF) != 53434) {
@@ -1514,6 +1528,11 @@ public interface MobileHostInterface {
     
     fun `sendPrompt`(`sessionId`: kotlin.String, `inputId`: kotlin.String, `text`: kotlin.String, `inlineAttachments`: List<kotlin.String>): kotlin.String
     
+    /**
+     * Send a prompt with uploaded multimodal image blobs and/or generic attachment blob hashes.
+     */
+    fun `sendPromptWithMedia`(`sessionId`: kotlin.String, `inputId`: kotlin.String, `text`: kotlin.String, `images`: List<MobileImageRef>, `attachmentHashes`: List<kotlin.String>): kotlin.String
+    
     fun `sessionSnapshot`(`sessionId`: kotlin.String, `tailBlocks`: kotlin.UInt, `tailTurns`: kotlin.UInt): MobileSessionSnapshot
     
     fun `setDefaultModel`(`providerId`: kotlin.String, `modelId`: kotlin.String, `expectedRevision`: kotlin.ULong)
@@ -1521,6 +1540,11 @@ public interface MobileHostInterface {
     fun `shutdown`()
     
     fun `subscribeSession`(`sessionId`: kotlin.String, `sinceSeq`: kotlin.ULong, `listener`: MobileEventListener): MobileSubscription
+    
+    /**
+     * Store raw attachment bytes into the session content hub and detect supported image magic bytes.
+     */
+    fun `uploadSessionBlob`(`sessionId`: kotlin.String, `mimeType`: kotlin.String, `bytes`: kotlin.ByteArray): MobileUploadedBlob
     
     fun `upsertProvider`(`providerJson`: kotlin.String, `expectedRevision`: kotlin.ULong)
     
@@ -1848,6 +1872,28 @@ open class MobileHost: Disposable, AutoCloseable, MobileHostInterface
     
 
     
+    /**
+     * Send a prompt with uploaded multimodal image blobs and/or generic attachment blob hashes.
+     */
+    @Throws(CoreException::class)override fun `sendPromptWithMedia`(`sessionId`: kotlin.String, `inputId`: kotlin.String, `text`: kotlin.String, `images`: List<MobileImageRef>, `attachmentHashes`: List<kotlin.String>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_send_prompt_with_media(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`inputId`),
+        FfiConverterString.lower(`text`),
+        FfiConverterSequenceTypeMobileImageRef.lower(`images`),
+        FfiConverterSequenceString.lower(`attachmentHashes`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(CoreException::class)override fun `sessionSnapshot`(`sessionId`: kotlin.String, `tailBlocks`: kotlin.UInt, `tailTurns`: kotlin.UInt): MobileSessionSnapshot {
             return FfiConverterTypeMobileSessionSnapshot.lift(
     callWithHandle {
@@ -1903,6 +1949,26 @@ open class MobileHost: Disposable, AutoCloseable, MobileHostInterface
         FfiConverterString.lower(`sessionId`),
         FfiConverterULong.lower(`sinceSeq`),
         FfiConverterTypeMobileEventListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Store raw attachment bytes into the session content hub and detect supported image magic bytes.
+     */
+    @Throws(CoreException::class)override fun `uploadSessionBlob`(`sessionId`: kotlin.String, `mimeType`: kotlin.String, `bytes`: kotlin.ByteArray): MobileUploadedBlob {
+            return FfiConverterTypeMobileUploadedBlob.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_upload_session_blob(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`mimeType`),
+        FfiConverterByteArray.lower(`bytes`),_status)
 }
     }
     )
@@ -2341,6 +2407,10 @@ data class MobileBlockView (
     val `toolCallId`: kotlin.String?
     , 
     val `createdAtMs`: kotlin.ULong
+    , 
+    val `imageCount`: kotlin.UInt
+    , 
+    val `attachmentCount`: kotlin.UInt
     
 ){
     
@@ -2365,6 +2435,8 @@ public object FfiConverterTypeMobileBlockView: FfiConverterRustBuffer<MobileBloc
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -2376,7 +2448,9 @@ public object FfiConverterTypeMobileBlockView: FfiConverterRustBuffer<MobileBloc
             FfiConverterString.allocationSize(value.`text`) +
             FfiConverterBoolean.allocationSize(value.`truncated`) +
             FfiConverterOptionalString.allocationSize(value.`toolCallId`) +
-            FfiConverterULong.allocationSize(value.`createdAtMs`)
+            FfiConverterULong.allocationSize(value.`createdAtMs`) +
+            FfiConverterUInt.allocationSize(value.`imageCount`) +
+            FfiConverterUInt.allocationSize(value.`attachmentCount`)
     )
 
     override fun write(value: MobileBlockView, buf: ByteBuffer) {
@@ -2388,6 +2462,51 @@ public object FfiConverterTypeMobileBlockView: FfiConverterRustBuffer<MobileBloc
             FfiConverterBoolean.write(value.`truncated`, buf)
             FfiConverterOptionalString.write(value.`toolCallId`, buf)
             FfiConverterULong.write(value.`createdAtMs`, buf)
+            FfiConverterUInt.write(value.`imageCount`, buf)
+            FfiConverterUInt.write(value.`attachmentCount`, buf)
+    }
+}
+
+
+
+data class MobileImageRef (
+    val `hashHex`: kotlin.String
+    , 
+    val `len`: kotlin.ULong
+    , 
+    val `mimeType`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileImageRef: FfiConverterRustBuffer<MobileImageRef> {
+    override fun read(buf: ByteBuffer): MobileImageRef {
+        return MobileImageRef(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileImageRef) = (
+            FfiConverterString.allocationSize(value.`hashHex`) +
+            FfiConverterULong.allocationSize(value.`len`) +
+            FfiConverterString.allocationSize(value.`mimeType`)
+    )
+
+    override fun write(value: MobileImageRef, buf: ByteBuffer) {
+            FfiConverterString.write(value.`hashHex`, buf)
+            FfiConverterULong.write(value.`len`, buf)
+            FfiConverterString.write(value.`mimeType`, buf)
     }
 }
 
@@ -2640,6 +2759,49 @@ public object FfiConverterTypeMobileToolCallView: FfiConverterRustBuffer<MobileT
             FfiConverterULong.write(value.`startedAtMs`, buf)
             FfiConverterOptionalULong.write(value.`finishedAtMs`, buf)
             FfiConverterOptionalString.write(value.`argsPreview`, buf)
+    }
+}
+
+
+
+data class MobileUploadedBlob (
+    val `hashHex`: kotlin.String
+    , 
+    val `len`: kotlin.ULong
+    , 
+    val `detectedImageMime`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileUploadedBlob: FfiConverterRustBuffer<MobileUploadedBlob> {
+    override fun read(buf: ByteBuffer): MobileUploadedBlob {
+        return MobileUploadedBlob(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileUploadedBlob) = (
+            FfiConverterString.allocationSize(value.`hashHex`) +
+            FfiConverterULong.allocationSize(value.`len`) +
+            FfiConverterOptionalString.allocationSize(value.`detectedImageMime`)
+    )
+
+    override fun write(value: MobileUploadedBlob, buf: ByteBuffer) {
+            FfiConverterString.write(value.`hashHex`, buf)
+            FfiConverterULong.write(value.`len`, buf)
+            FfiConverterOptionalString.write(value.`detectedImageMime`, buf)
     }
 }
 
@@ -2975,6 +3137,30 @@ sealed class MobileSessionEvent {
         companion object
     }
     
+    data class BlockFinal(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `blockId`: kotlin.String, 
+        val `text`: kotlin.String, 
+        val `truncated`: kotlin.Boolean) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class TimelineAppended(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `block`: com.qaqh.harness.core.ffi.MobileBlockView) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
     data class ToolCallUpdated(
         val `seq`: kotlin.ULong, 
         val `sessionId`: kotlin.String, 
@@ -3089,34 +3275,46 @@ public object FfiConverterTypeMobileSessionEvent : FfiConverterRustBuffer<Mobile
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            6 -> MobileSessionEvent.ToolCallUpdated(
+            6 -> MobileSessionEvent.BlockFinal(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            7 -> MobileSessionEvent.TimelineAppended(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterTypeMobileBlockView.read(buf),
+                )
+            8 -> MobileSessionEvent.ToolCallUpdated(
                 FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterTypeMobileToolCallView.read(buf),
                 )
-            7 -> MobileSessionEvent.InteractionRequested(
+            9 -> MobileSessionEvent.InteractionRequested(
                 FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterTypeMobileInteractionView.read(buf),
                 )
-            8 -> MobileSessionEvent.InteractionResolved(
+            10 -> MobileSessionEvent.InteractionResolved(
                 FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            9 -> MobileSessionEvent.PromptBlocked(
+            11 -> MobileSessionEvent.PromptBlocked(
                 FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            10 -> MobileSessionEvent.ResyncRequired(
+            12 -> MobileSessionEvent.ResyncRequired(
                 FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterULong.read(buf),
                 )
-            11 -> MobileSessionEvent.Other(
+            13 -> MobileSessionEvent.Other(
                 FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 )
@@ -3174,6 +3372,26 @@ public object FfiConverterTypeMobileSessionEvent : FfiConverterRustBuffer<Mobile
                 + FfiConverterString.allocationSize(value.`sessionId`)
                 + FfiConverterString.allocationSize(value.`blockId`)
                 + FfiConverterString.allocationSize(value.`text`)
+            )
+        }
+        is MobileSessionEvent.BlockFinal -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`blockId`)
+                + FfiConverterString.allocationSize(value.`text`)
+                + FfiConverterBoolean.allocationSize(value.`truncated`)
+            )
+        }
+        is MobileSessionEvent.TimelineAppended -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterTypeMobileBlockView.allocationSize(value.`block`)
             )
         }
         is MobileSessionEvent.ToolCallUpdated -> {
@@ -3276,22 +3494,38 @@ public object FfiConverterTypeMobileSessionEvent : FfiConverterRustBuffer<Mobile
                 FfiConverterString.write(value.`text`, buf)
                 Unit
             }
-            is MobileSessionEvent.ToolCallUpdated -> {
+            is MobileSessionEvent.BlockFinal -> {
                 buf.putInt(6)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`blockId`, buf)
+                FfiConverterString.write(value.`text`, buf)
+                FfiConverterBoolean.write(value.`truncated`, buf)
+                Unit
+            }
+            is MobileSessionEvent.TimelineAppended -> {
+                buf.putInt(7)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterTypeMobileBlockView.write(value.`block`, buf)
+                Unit
+            }
+            is MobileSessionEvent.ToolCallUpdated -> {
+                buf.putInt(8)
                 FfiConverterULong.write(value.`seq`, buf)
                 FfiConverterString.write(value.`sessionId`, buf)
                 FfiConverterTypeMobileToolCallView.write(value.`call`, buf)
                 Unit
             }
             is MobileSessionEvent.InteractionRequested -> {
-                buf.putInt(7)
+                buf.putInt(9)
                 FfiConverterULong.write(value.`seq`, buf)
                 FfiConverterString.write(value.`sessionId`, buf)
                 FfiConverterTypeMobileInteractionView.write(value.`interaction`, buf)
                 Unit
             }
             is MobileSessionEvent.InteractionResolved -> {
-                buf.putInt(8)
+                buf.putInt(10)
                 FfiConverterULong.write(value.`seq`, buf)
                 FfiConverterString.write(value.`sessionId`, buf)
                 FfiConverterString.write(value.`interactionId`, buf)
@@ -3299,14 +3533,14 @@ public object FfiConverterTypeMobileSessionEvent : FfiConverterRustBuffer<Mobile
                 Unit
             }
             is MobileSessionEvent.PromptBlocked -> {
-                buf.putInt(9)
+                buf.putInt(11)
                 FfiConverterULong.write(value.`seq`, buf)
                 FfiConverterString.write(value.`sessionId`, buf)
                 FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
             is MobileSessionEvent.ResyncRequired -> {
-                buf.putInt(10)
+                buf.putInt(12)
                 FfiConverterULong.write(value.`seq`, buf)
                 FfiConverterString.write(value.`sessionId`, buf)
                 FfiConverterString.write(value.`reason`, buf)
@@ -3314,7 +3548,7 @@ public object FfiConverterTypeMobileSessionEvent : FfiConverterRustBuffer<Mobile
                 Unit
             }
             is MobileSessionEvent.Other -> {
-                buf.putInt(11)
+                buf.putInt(13)
                 FfiConverterULong.write(value.`seq`, buf)
                 FfiConverterString.write(value.`kind`, buf)
                 Unit
@@ -3559,6 +3793,34 @@ public object FfiConverterSequenceTypeMobileBlockView: FfiConverterRustBuffer<Li
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeMobileBlockView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileImageRef: FfiConverterRustBuffer<List<MobileImageRef>> {
+    override fun read(buf: ByteBuffer): List<MobileImageRef> {
+        val len = buf.getInt()
+        return List<MobileImageRef>(len) {
+            FfiConverterTypeMobileImageRef.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileImageRef>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileImageRef.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileImageRef>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileImageRef.write(it, buf)
         }
     }
 }

@@ -1,6 +1,10 @@
 package com.qaqh.harness.data.core
 
-import com.qaqh.harness.data.core.SessionEvent as ContractEvent
+import android.os.ParcelFileDescriptor
+import com.qaqh.harness.core.ffi.MobileImageRef
+import com.qaqh.harness.core.ffi.MobileInteractionView
+import com.qaqh.harness.core.ffi.MobileSessionEvent
+import com.qaqh.harness.core.ffi.MobileSessionSnapshot
 import com.qaqh.harness.data.ringing.model.CommandAck
 import com.qaqh.harness.data.ringing.model.InteractionKinds
 import com.qaqh.harness.data.ringing.model.InteractionRequested
@@ -13,28 +17,25 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import kotlin.math.min
 
 /**
- * FFI 传输层之上的会话级编排(替代旧 RingingConnection 的对外契约):
- *
- * - 连接状态机 `State`(四态,Home/Settings/Service 零改动消费);
- * - 交互投影 `SessionEvent`(ConnectionService 的审批/活动通知源);
- * - bootstrap 快照流(聊天屏 reducer 的底座;Open/reset 后都会重发);
- * - 命令面(sendMessage/审批应答)。
- *
- * 租约续租/重协商/单流退避重连在 Rust 内部完成;这里只负责——
- * 连接失败退避重试、目标会话切换(attach + activate_stream)、
- * 快照拉取时机(Open 状态 / resync 信号)。
+ * FFI 传输层之上的会话级编排：
+ * - 直接消费 UniFFI 强类型 [MobileSessionSnapshot] 与 [MobileSessionEvent]（零 V2 JSON 转换层）
+ * - 连接状态机 [State]（四态，Home/Settings/Service 复用）
+ * - 交互/活动投影 [SessionEvent]（ConnectionService 的审批/活动通知源）
+ * - 命令面（sendUserMessage / sendAttachmentsFromFds / 审批应答）
  */
 class CoreConnection(
     private val endpoint: String,
@@ -52,12 +53,11 @@ class CoreConnection(
 
         data class Failed(
             val reason: String,
-            /** 401(token 无效/设备被吊销):UI 应掉回配对屏,而不是无限重试。 */
             val unauthorized: Boolean = false,
         ) : State
     }
 
-    /** 从会话流投影出的交互/活动事件(ConnectionService 消费)。 */
+    /** 从会话流投影出的交互/活动事件（ConnectionService 消费）。 */
     sealed interface SessionEvent {
         data class Activity(val state: String, val turnId: String?) : SessionEvent
 
@@ -73,8 +73,15 @@ class CoreConnection(
         data class SessionTitle(val title: String?) : SessionEvent
     }
 
-    /** bootstrap 快照 + 触发原因。 */
-    data class Snapshot(val sessionId: String, val bootstrap: SessionBootstrap, val seq: Long)
+    /** 强类型 V3 会话快照 + seq 水位。 */
+    data class Snapshot(val sessionId: String, val snapshot: MobileSessionSnapshot, val seq: Long)
+
+    /** 脱离于 SAF ContentResolver 的只读文件描述符载荷（所有权移交 Rust 零拷贝读取后自动关闭）。 */
+    data class FdAttachment(
+        val fd: Int,
+        val displayName: String,
+        val mimeType: String?,
+    )
 
     private val _state = MutableStateFlow<State>(State.Disconnected)
     val state: StateFlow<State> = _state
@@ -82,14 +89,15 @@ class CoreConnection(
     private val _events = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<SessionEvent> = _events
 
-    private val _snapshots = MutableSharedFlow<Snapshot>(extraBufferCapacity = 8, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+    private val _snapshots = MutableSharedFlow<Snapshot>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
     val snapshots: SharedFlow<Snapshot> = _snapshots
 
-    /** 当前会话的最新快照(迟到订阅者直接取现值,不用等下一次 Open)。 */
     private val _latestSnapshot = MutableStateFlow<Snapshot?>(null)
     val latestSnapshot: StateFlow<Snapshot?> = _latestSnapshot.asStateFlow()
 
-    /** 当前活跃租约(replay=1;保留旧契约——切会话/重连感知用)。 */
     private val _leases = MutableSharedFlow<String>(
         replay = 1,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
@@ -109,7 +117,6 @@ class CoreConnection(
         mainLoop = scope.launch { runWithBackoff() }
     }
 
-    /** 切换目标会话:attach + 起单流(快照由流 Open 状态触发拉取)。 */
     fun setSessionId(newSessionId: String?) {
         scope.launch {
             mutex.withLock {
@@ -130,13 +137,84 @@ class CoreConnection(
 
     // ── 命令面 ──
 
-    /** 发送用户消息(v4.x 已退役 driver 席位门控,直接发送)。 */
     suspend fun sendUserMessage(text: String): CommandAck {
         val seed = _sessionSeed.value ?: error("no session")
         return client.sendMessage(seed, text)
     }
 
-    /** 新建会话(Global 命令,也不需要已选会话)。 */
+    /**
+     * Android 原生“选完即发”零拷贝附件管线：
+     * 1. 每个 [FdAttachment.fd] 直接移交 [CoreClient.readAttachmentFd] 在 Rust 侧零拷贝直读并关闭 FD（不落 cacheDir）；
+     * 2. 写入会话 Blob Hub 并做魔数检测：PNG/JPEG/GIF/WebP 走多模态 [MobileImageRef] 直发模型，
+     *    文本文件附带安全截断预览与 Blob 引用，二进制文件附带元信息与 Blob 引用；
+     * 3. 单次 [CoreClient.sendPromptWithMedia] 原子投递。
+     */
+    suspend fun sendAttachmentsFromFds(
+        attachments: List<FdAttachment>,
+        caption: String = "",
+    ): CommandAck {
+        val seed = _sessionSeed.value ?: error("no session")
+        require(attachments.isNotEmpty()) { "attachments must not be empty" }
+
+        val images = mutableListOf<MobileImageRef>()
+        val blobHashes = mutableListOf<String>()
+        val textParts = mutableListOf<String>()
+        val trimmedCaption = caption.trim()
+        if (trimmedCaption.isNotEmpty()) {
+            textParts += trimmedCaption
+        }
+
+        var consumedCount = 0
+        try {
+            for (item in attachments) {
+                consumedCount += 1
+                // 所有权在此刻移交 Rust read_attachment_fd（无论成功或失败，Rust 侧都会关闭该 FD）
+                val bytes = client.readAttachmentFd(item.fd)
+                val mime = item.mimeType?.trim().orEmpty().ifEmpty { "application/octet-stream" }
+                val uploaded = client.uploadSessionBlob(seed, mime, bytes)
+                val imgMime = uploaded.detectedImageMime
+                if (imgMime != null) {
+                    images += MobileImageRef(
+                        hashHex = uploaded.hashHex,
+                        len = uploaded.len,
+                        mimeType = imgMime,
+                    )
+                } else {
+                    blobHashes += uploaded.hashHex
+                    val decoded = decodeUtf8TextOrNull(bytes)
+                    if (decoded != null) {
+                        val truncated = if (decoded.length > MAX_INLINE_TEXT_CHARS) {
+                            decoded.take(MAX_INLINE_TEXT_CHARS) + "\n…（已截断，完整内容已存入会话附件）"
+                        } else {
+                            decoded
+                        }
+                        textParts += buildString {
+                            append("[附件: ").append(item.displayName)
+                            append(" (").append(formatBytes(bytes.size.toLong())).append(")]\n")
+                            append("```\n").append(truncated).append("\n```")
+                        }
+                    } else {
+                        textParts += "[附件: ${item.displayName} ($mime, ${formatBytes(bytes.size.toLong())})]"
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            // 尚未交给 Rust 的剩余 FD 必须主动回收，防止泄漏
+            for (i in consumedCount until attachments.size) {
+                runCatching { ParcelFileDescriptor.adoptFd(attachments[i].fd).close() }
+            }
+            throw t
+        }
+
+        val finalText = textParts.joinToString("\n\n")
+        return client.sendPromptWithMedia(
+            sessionId = seed,
+            text = finalText,
+            images = images,
+            attachmentHashes = blobHashes,
+        )
+    }
+
     suspend fun createSession(
         cwd: String? = null,
         title: String? = null,
@@ -152,7 +230,6 @@ class CoreConnection(
     suspend fun setSessionArchived(sessionId: String, archived: Boolean): CommandAck =
         client.setSessionArchived(sessionId, archived)
 
-    /** 按交互类型应答(admin/Direct 身份的 canonical 命令通道)。 */
     suspend fun respondInteraction(
         sessionId: String,
         kind: String,
@@ -164,7 +241,7 @@ class CoreConnection(
         return when (kind) {
             InteractionKinds.PERMISSION -> client.respondToolPermission(
                 sessionId,
-                callId ?: error("permission 交互缺少 call_id"),
+                callId ?: interactionId,
                 approved,
             )
             InteractionKinds.ASK -> if (answersJson == null) {
@@ -192,7 +269,6 @@ class CoreConnection(
                 lease?.clientSessionId?.let { _leases.tryEmit(it) }
                 backoffMs = 1_000L
                 watchConnection()
-                // watchConnection 正常返回 = shutdown;循环条件兜底
                 return
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -210,52 +286,40 @@ class CoreConnection(
         }
     }
 
-    /**
-     * 连接后的常驻编排:目标会话切换 → attach+流;流 Open/reset → bootstrap →
-     * 投影快照与交互事件。直到 stop。
-     */
     private suspend fun watchConnection() {
         var activeSeed: String? = null
         val jobs = mutableListOf<Job>()
         try {
-            // 事件投影泵:交互/活动/标题 → SessionEvent
             jobs += scope.launch {
                 client.frames.collect { frame ->
                     when (val e = frame.event) {
-                        is ContractEvent.ActivityChanged ->
-                            _events.tryEmit(SessionEvent.Activity(e.activity, e.currentTurnId))
-                        is ContractEvent.InteractionRequested -> {
-                            val v = e.interaction
+                        is MobileSessionEvent.ActivityChanged ->
                             _events.tryEmit(
-                                SessionEvent.InteractionRequested(
-                                    InteractionRequested(
-                                        sessionId = frame.sessionId,
-                                        interactionId = v.interactionId,
-                                        callId = v.callId,
-                                        kind = v.kind,
-                                        request = v.request,
-                                        expiresAtMs = v.expiresAtMs,
-                                    ),
+                                SessionEvent.Activity(
+                                    state = normalizeActivity(e.activity),
+                                    turnId = e.currentTurnId,
                                 ),
                             )
-                        }
-                        is ContractEvent.InteractionResolved ->
+                        is MobileSessionEvent.InteractionRequested ->
+                            _events.tryEmit(
+                                SessionEvent.InteractionRequested(
+                                    e.interaction.toInteractionRequested(frame.sessionId),
+                                ),
+                            )
+                        is MobileSessionEvent.InteractionResolved ->
                             _events.tryEmit(
                                 SessionEvent.InteractionResolved(
                                     InteractionResolved(
                                         interactionId = e.interactionId,
-                                        decision = e.decision,
+                                        decision = JsonPrimitive(e.resolution.lowercase()),
                                     ),
                                     causationCommandId = null,
                                 ),
                             )
-                        is ContractEvent.SessionMetaChanged ->
-                            _events.tryEmit(SessionEvent.SessionTitle(e.title))
                         else -> Unit
                     }
                 }
             }
-            // 快照泵:Open 状态与 resync 都触发 bootstrap;bootstrap 后投影快照内积压交互
             jobs += scope.launch {
                 client.statuses.collect { st ->
                     if (st.sessionId == activeSeed && st.isOpen) refreshSnapshot(st.sessionId)
@@ -264,7 +328,6 @@ class CoreConnection(
             jobs += scope.launch {
                 client.resets.collect { r -> refreshSnapshot(r.sessionId) }
             }
-            // 会话切换泵:seed 变化 → deactivate 旧流,attach + activate 新流
             while (scope.isActive) {
                 val wanted = _sessionSeed.first { it != activeSeed }
                 activeSeed?.let { seed -> runCatching { client.deactivateStream(seed) } }
@@ -281,53 +344,86 @@ class CoreConnection(
         }
     }
 
-    /** bootstrap → 快照投影(交互积压 + seq 水位);session 未物化保持 1s 短退避。 */
     private suspend fun refreshSnapshot(sessionId: String) {
         while (scope.isActive) {
-            val boot = try {
-                client.bootstrap(sessionId)
+            val snap = try {
+                client.snapshot(sessionId)
             } catch (e: CoreTransportException) {
-                if (e.code == "session_not_found" || e.httpStatus == 404 || e.httpStatus == 409) {
+                if (e.code == "session_not_found") {
                     delay(1_000)
                     continue
                 }
-                android.util.Log.w(TAG, "bootstrap failed: ${e.message}")
+                android.util.Log.w(TAG, "snapshot failed: ${e.message}")
                 return
             } catch (e: Exception) {
-                android.util.Log.w(TAG, "bootstrap failed: ${e.message}")
+                android.util.Log.w(TAG, "snapshot failed: ${e.message}")
                 return
             }
-            _snapshots.tryEmit(Snapshot(sessionId, boot, boot.state.seq))
-            _latestSnapshot.value = Snapshot(sessionId, boot, boot.state.seq)
-            // 同步权威快照活动态，避免切会话后顶栏仍沿用上一个会话的 _activity
+            val seq = snap.seq.toLong()
+            val wrapped = Snapshot(sessionId, snap, seq)
+            _snapshots.tryEmit(wrapped)
+            _latestSnapshot.value = wrapped
             if (_sessionSeed.value == sessionId) {
-                _events.tryEmit(SessionEvent.Activity(boot.state.activity, boot.state.currentTurnId))
-            }
-            // 快照内已挂起的交互也要投影(重连/后加入的客户端看到积压请求)
-            boot.state.interactions.filter { it.resolution == null }.forEach { v ->
+                val activeTurnId = snap.tailBlocks.lastOrNull()?.turnId
                 _events.tryEmit(
-                    SessionEvent.InteractionRequested(
-                        InteractionRequested(
-                            sessionId = sessionId,
-                            interactionId = v.interactionId,
-                            callId = v.callId,
-                            kind = v.kind,
-                            request = v.request,
-                            expiresAtMs = v.expiresAtMs,
-                        ),
+                    SessionEvent.Activity(
+                        state = normalizeActivity(snap.activity),
+                        turnId = if (normalizeActivity(snap.activity) == "idle") null else activeTurnId,
                     ),
                 )
             }
-            // Connected 的权威字段(epoch)随快照补齐
+            snap.pendingInteractions.forEach { v ->
+                _events.tryEmit(
+                    SessionEvent.InteractionRequested(v.toInteractionRequested(sessionId)),
+                )
+            }
             val st = _state.value
             if (st is State.Connected && st.serverEpoch.isEmpty()) {
-                _state.value = st.copy(serverEpoch = boot.serverEpoch)
+                _state.value = st.copy(serverEpoch = "local-${snap.timelineEpoch}")
             }
             return
         }
     }
 
+    private fun MobileInteractionView.toInteractionRequested(sessionId: String): InteractionRequested =
+        InteractionRequested(
+            sessionId = sessionId,
+            interactionId = interactionId,
+            callId = toolCallId,
+            kind = kind.lowercase(),
+            request = buildJsonObject {
+                put("title", title)
+                put("summary", body)
+                put("options", JsonArray(options.map(::JsonPrimitive)))
+            },
+            expiresAtMs = null,
+        )
+
     private companion object {
         const val TAG = "CoreConnection"
+        const val MAX_INLINE_TEXT_CHARS = 32_768
+
+        fun decodeUtf8TextOrNull(bytes: ByteArray): String? {
+            if (bytes.isEmpty()) return ""
+            // 含 NUL 字节直接视作二进制，不强转 UTF-8
+            val checkLen = min(bytes.size, 8_192)
+            for (i in 0 until checkLen) {
+                if (bytes[i] == 0.toByte()) return null
+            }
+            return try {
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun formatBytes(bytes: Long): String = when {
+            bytes < 1_024 -> "$bytes B"
+            bytes < 1_024 * 1_024 -> String.format("%.1f KB", bytes / 1_024.0)
+            else -> String.format("%.2f MB", bytes / (1_024.0 * 1_024.0))
+        }
     }
 }

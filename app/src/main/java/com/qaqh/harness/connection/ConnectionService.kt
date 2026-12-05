@@ -14,9 +14,8 @@ import androidx.core.app.NotificationCompat.ProgressStyle
 import com.qaqh.harness.MainActivity
 import com.qaqh.harness.R
 import com.qaqh.harness.data.core.CoreConnection
-import com.qaqh.harness.data.core.CoreFrame
 import com.qaqh.harness.data.core.CoreJson
-import com.qaqh.harness.data.core.SessionEvent as ContractSessionEvent
+import com.qaqh.harness.core.ffi.MobileSessionEvent
 import com.qaqh.harness.data.pairing.CredentialStore
 import com.qaqh.harness.data.ringing.model.ApprovalChallenge
 import com.qaqh.harness.data.ringing.model.ApprovalDecisions
@@ -188,11 +187,11 @@ class ConnectionService : Service() {
                 .filter { it.sessionId == seed }
                 .collect { frame ->
                     when (val e = frame.event) {
-                        is ContractSessionEvent.ToolDeclared ->
+                        is MobileSessionEvent.ToolCallUpdated ->
                             _todos.value = TodoState.ingestTool(
                                 _todos.value,
-                                e.toolName,
-                                e.args?.toString(),
+                                e.call.toolName,
+                                e.call.argsPreview,
                             ) ?: _todos.value
                         else -> Unit
                     }
