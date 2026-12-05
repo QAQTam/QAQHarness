@@ -67,7 +67,7 @@
 - [x] 工作区注册表条目直吃协议强类型（删 `session::WorkspaceEntry` String 镜像）
 - [x] `/settings` `/account` `/remote` `/subagents` `/workspace` `doctor`/`resume` 切 V3
 - [x] `justfile` + `scripts/package.py` + `arch_package.py` + `nsis-package.ps1` 三方二进制口径
-- [x] 单测复活（363 passed / 0 failed）+ V3 端到端联调（真 `qaqh serve`）
+- [x] 单测复活（362 passed / 0 failed）+ V3 端到端联调（真 `qaqh serve`）
 - [ ] 真机 GUI/TUI 操作验收（需有终端的人）
 - [ ] Windows/macOS 打包实测
 - [ ] 跨机配对兑换联调（依赖 27.0.0 `iroh` 远端切片）
