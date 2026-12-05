@@ -51,3 +51,12 @@ probes/*.log
 # 根目录散落的探针/构建日志残留（非源码，正式日志归 probes/）
 /mt.log
 /probe_allowed.txt
+
+# mobile/android/ 本地签名密钥、SDK 路径与 Gradle 构建产物（绝不入库）
+mobile/android/keystore/
+mobile/android/signing.properties
+mobile/android/local.properties
+mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/android/build/
+mobile/android/app/build/

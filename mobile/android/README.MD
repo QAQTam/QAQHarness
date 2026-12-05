@@ -8,7 +8,7 @@
 传输层 = **Rust core via UniFFI**:后端仓 `crates/qaqh-ffi` 包 `qaqh-client`
 (lease 续租/重协商、退避重连、SSE 单流、TLS 指纹 pin 全在 Rust),Kotlin 侧
 只保留 UI + 契约数据模型(`app/src/main/java/com/qaqh/harness/data/core/`)。
-后端更换到 `../QAQHarness/core`，可用 `QAQH_BACKEND_DIR` 指定其他检出。项目后续改动需要确认
+后端默认指向同仓 `../../core`，可用 `QAQH_BACKEND_DIR` 指定其他检出。项目后续改动需要确认
 
 ## 构建 Android APK
 
