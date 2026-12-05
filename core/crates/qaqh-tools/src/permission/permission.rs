@@ -110,6 +110,9 @@ pub fn extract_target_paths_in(
 }
 
 pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) -> Option<String> {
+    if tool_name == "mcp_call" {
+        return summarize_mcp_call(args);
+    }
     if tool_name != "exec_command" {
         return None;
     }
@@ -167,6 +170,71 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
 
 fn json_display(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"?\"".to_string())
+}
+
+fn sensitive_field(key: &str) -> bool {
+    let lowered = key.to_ascii_lowercase();
+    ["key", "token", "secret", "password", "passwd", "authorization", "cookie"]
+        .iter()
+        .any(|needle| lowered.contains(needle))
+}
+
+fn redacted_value(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(key, value)| {
+                    if sensitive_field(key) && !value.is_null() {
+                        (
+                            key.clone(),
+                            serde_json::Value::String("[redacted]".to_string()),
+                        )
+                    } else {
+                        (key.clone(), redacted_value(value))
+                    }
+                })
+                .collect(),
+        ),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(redacted_value).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn redacted_preview(value: &serde_json::Value) -> String {
+    redacted_value(value).to_string()
+}
+
+fn summarize_mcp_call(args: &serde_json::Value) -> Option<String> {
+    const PREVIEW_CHARS: usize = 120;
+    let server = args
+        .get("server")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let tool = args
+        .get("tool")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    let mut parts = vec![
+        format!("server: {}", json_display(server)),
+        format!("tool: {}", json_display(tool)),
+    ];
+    if let Some(payload) = args.get("args") {
+        let preview: String = redacted_preview(payload)
+            .chars()
+            .take(PREVIEW_CHARS)
+            .collect();
+        if !preview.trim().is_empty() && preview != "{}" && preview != "null" {
+            parts.push(format!("args: {preview}"));
+        }
+    }
+    Some(bounded_action_summary(parts.join(" · ")))
 }
 
 fn bounded_action_summary(value: String) -> String {

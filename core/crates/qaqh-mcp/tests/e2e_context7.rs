@@ -37,6 +37,8 @@ async fn e2e_context7_real_server() {
             default_timeout_secs: 120,
             max_concurrent_calls: 2,
             cwd: String::new(),
+            enabled: true,
+            origin: qaqh_config::config::McpServerOrigin::Local,
         },
     );
     let settings = qaqh_mcp::connection::LifecycleSettings {
@@ -44,6 +46,7 @@ async fn e2e_context7_real_server() {
         reconnect_cooldown: Duration::from_secs(5),
         close_timeout: Duration::from_secs(5),
         idle_tick: Duration::from_millis(100),
+        stderr_grace: Duration::from_millis(50),
     };
     let manager = McpManager::with_settings(cfg, settings);
 

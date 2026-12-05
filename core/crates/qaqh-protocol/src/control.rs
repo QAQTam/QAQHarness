@@ -112,6 +112,8 @@ pub enum ControlRequest {
     Fs(FsRequest),
     /// 工具目录域。
     ToolCatalog(ToolCatalogRequest),
+    /// MCP 服务管理域。
+    Mcp(crate::mcp::McpRequest),
     /// 工作区分组域。
     Workspace(WorkspaceRequest),
 }
@@ -141,6 +143,8 @@ pub enum ControlResponse {
     Fs(FsResponse),
     /// 工具目录域。
     ToolCatalog(ToolCatalogResponse),
+    /// MCP 服务管理域。
+    Mcp(crate::mcp::McpResponse),
     /// 工作区分组域。
     Workspace(WorkspaceResponse),
     /// 失败（任何域共用一个错误通道，前端不需要逐域写错误处理）。
@@ -385,6 +389,81 @@ pub enum MarketplaceRequest {
         /// 条目 id。
         id: String,
     },
+    /// 列出已注册市场。
+    ListMarketplaces,
+    /// 注册一个市场（Git URL 或本地目录）。
+    AddMarketplace {
+        /// 市场名（唯一）。
+        name: String,
+        /// Git URL 或本地目录绝对路径。
+        location: String,
+        /// 是否为本地目录。
+        is_local: bool,
+    },
+    /// 移除已注册市场（不删除已装插件目录）。
+    RemoveMarketplace {
+        /// 市场名。
+        name: String,
+    },
+    /// 重新拉取/重扫市场清单。
+    UpdateMarketplace {
+        /// 市场名。
+        name: String,
+    },
+    /// 原子启停一个已装插件（联动其 Skills / MCP / Hooks）。
+    SetPluginEnabled {
+        /// 市场名。
+        marketplace: String,
+        /// 插件名。
+        plugin: String,
+        /// 目标状态。
+        enabled: bool,
+    },
+}
+
+/// 已注册市场视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketplaceSourceView {
+    /// 市场名。
+    pub name: String,
+    /// Git URL 或本地目录。
+    pub location: String,
+    /// 是否本地目录。
+    pub is_local: bool,
+    /// 清单内插件数；`0` 表示清单不可读（需要更新）。
+    pub plugin_count: u32,
+}
+
+/// 插件贡献组件视图。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginContributionView {
+    /// 技能目录名。
+    pub skills: Vec<String>,
+    /// 命令名。
+    pub commands: Vec<String>,
+    /// 托管 MCP 服务名。
+    pub mcp_servers: Vec<String>,
+    /// Hook 事件数。
+    pub hooks: u32,
+}
+
+/// 已装插件视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledPluginView {
+    /// 市场名。
+    pub marketplace: String,
+    /// 插件名。
+    pub plugin: String,
+    /// 版本（未知时为空串）。
+    pub version: String,
+    /// 描述。
+    pub description: String,
+    /// 安装目录。
+    pub path: String,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 贡献组件。
+    pub contributions: PluginContributionView,
 }
 
 /// Marketplace 条目。
@@ -409,6 +488,17 @@ pub enum MarketplaceResponse {
     Items(Vec<MarketplaceItem>),
     /// 安装/卸载受理。
     Ack,
+    /// 已注册市场列表。
+    Sources(Vec<MarketplaceSourceView>),
+    /// 已装插件列表。
+    InstalledPlugins(Vec<InstalledPluginView>),
+    /// 插件启停结果。
+    PluginToggled {
+        /// 插件名。
+        plugin: String,
+        /// 目标状态。
+        enabled: bool,
+    },
 }
 
 /// 配对域请求。

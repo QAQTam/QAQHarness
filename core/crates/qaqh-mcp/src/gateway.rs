@@ -88,7 +88,7 @@ fn fault_kind_for(kind: &McpErrorKind) -> qaqh_tool_core::v2::McpFaultKind {
 
 impl GatewayTransport for ManagerTransport {
     fn authorized_servers(&self) -> Vec<String> {
-        self.manager.config().servers.keys().cloned().collect()
+        self.manager.enabled_servers()
     }
 
     fn list_tools(
@@ -97,6 +97,10 @@ impl GatewayTransport for ManagerTransport {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<GwToolInfo>, ToolFailure>> + Send>> {
         let manager = Arc::clone(&self.manager);
         Box::pin(async move {
+            let allowed = manager
+                .server_config(&server)
+                .and_then(|cfg| cfg.tools)
+                .map(|tools| tools.into_iter().collect::<std::collections::BTreeSet<_>>());
             let conn = manager
                 .get_or_connect(&server)
                 .await
@@ -117,6 +121,10 @@ impl GatewayTransport for ManagerTransport {
             })?;
             Ok(tools
                 .iter()
+                .filter(|tool| match &allowed {
+                    Some(allowlist) => allowlist.contains(tool.name.as_ref()),
+                    None => true,
+                })
                 .map(|tool| GwToolInfo {
                     name: tool.name.to_string(),
                     description: tool.description.as_deref().unwrap_or_default().to_owned(),
@@ -136,6 +144,27 @@ impl GatewayTransport for ManagerTransport {
     ) -> Pin<Box<dyn Future<Output = Result<GwCallOutcome, ToolFailure>> + Send>> {
         let manager = Arc::clone(&self.manager);
         Box::pin(async move {
+            let allowlist = manager
+                .server_config(&server)
+                .and_then(|cfg| cfg.tools)
+                .map(|tools| tools.into_iter().collect::<std::collections::BTreeSet<_>>());
+            if let Some(allowlist) = &allowlist
+                && !allowlist.contains(&tool)
+            {
+                return Err(ToolFailure::new(
+                    ErrorStage::Policy,
+                    ToolErrorCode::policy_denied(),
+                    ErrorDetail::PolicyDenied {
+                        reason: format!(
+                            "MCP tool {tool:?} is not in the allowlist of server {server:?}"
+                        ),
+                    },
+                )
+                .with_hint(format!(
+                    "configured allowlist: {:?}",
+                    allowlist.iter().collect::<Vec<_>>()
+                )));
+            }
             let conn = manager
                 .get_or_connect(&server)
                 .await

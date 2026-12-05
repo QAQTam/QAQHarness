@@ -119,7 +119,7 @@ pub struct PersistentMcpConfig {
     pub servers: Option<HashMap<String, PersistentMcpServerConfig>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistentMcpServerConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +146,39 @@ pub struct PersistentMcpServerConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+
+    #[serde(default = "default_enabled_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+pub fn default_enabled_true() -> bool {
+    true
+}
+
+impl Default for PersistentMcpServerConfig {
+    fn default() -> Self {
+        Self {
+            command: None,
+            args: None,
+            env: None,
+            url: None,
+            headers: None,
+            tools: None,
+            resources: None,
+            default_timeout_secs: None,
+            max_concurrent_calls: None,
+            cwd: None,
+            enabled: true,
+            origin: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

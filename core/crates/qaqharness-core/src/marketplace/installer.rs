@@ -82,8 +82,9 @@ pub fn plan(
 ) -> Result<InstallPlan, String> {
     let Some(relative) = entry.source.market_relative_path() else {
         return Err(format!(
-            "插件 {:?} 的 source 不是市场内路径（v1 安装器仅投影 path source；npm/url 请用宿主原生 marketplace 安装）",
-            entry.name
+            "插件 {:?} 的 source 类别是 {}，不是市场内路径（安装器仅投影 path/local source；github/git/git-subdir/url/npm 请用宿主原生 marketplace 安装）",
+            entry.name,
+            entry.source.kind()
         ));
     };
     let plugin_root = market_root.join(relative);
@@ -197,6 +198,7 @@ pub fn execute(
             target: plan.target.flag().to_string(),
             skills: report.copied_skills.clone(),
             mcp_servers: report.imported_servers.clone(),
+            enabled: true,
 
             secret_keys: plan
                 .mcp_servers
@@ -268,6 +270,39 @@ pub struct InstalledRecord {
     pub mcp_servers: Vec<String>,
     #[serde(default)]
     pub secret_keys: Vec<String>,
+
+    #[serde(default = "enabled_true")]
+    pub enabled: bool,
+}
+
+pub fn enabled_true() -> bool {
+    true
+}
+
+pub fn set_enabled(
+    ledger_home: &Path,
+    marketplace: &str,
+    plugin: &str,
+    enabled: bool,
+) -> Result<InstalledRecord, String> {
+    let mut ledger = InstalledLedger {
+        records: installed_list(ledger_home)?,
+    };
+    let record = ledger
+        .records
+        .iter_mut()
+        .find(|record| {
+            record.marketplace == marketplace
+                && record.plugin == plugin
+                && record.target == HostTarget::Qaqh.flag()
+        })
+        .ok_or_else(|| {
+            format!("插件 {marketplace}/{plugin} 未安装到 QAQHarness（仅有账本记录才能启停）")
+        })?;
+    record.enabled = enabled;
+    let snapshot = record.clone();
+    ledger_save(ledger_home, ledger)?;
+    Ok(snapshot)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
