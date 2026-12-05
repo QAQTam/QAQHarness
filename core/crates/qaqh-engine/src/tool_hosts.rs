@@ -55,32 +55,43 @@ impl SessionToolHosts {
                 qaqh_mcp::McpCallTool::new(transport, artifact_blob_store()),
             ));
         }
-        let mut subagent = qaqh_subagent::v2::v2_tools(
-            Arc::clone(&self.subagent),
-            Arc::clone(&self.task),
-            Arc::clone(&self.goal),
-        );
-        let keep = |name: &str| -> bool {
-            let is_task = name.starts_with("task_");
-            let is_goal = name.starts_with("create_goal")
-                || name.starts_with("update_goal")
-                || name.starts_with("get_goal");
-            let is_agent = matches!(
-                name,
-                "spawn_subagent" | "send_message" | "wait_agent" | "list_agents" | "interrupt_agent"
+        #[cfg(feature = "local-fs")]
+        {
+            let mut subagent = qaqh_subagent::v2::v2_tools(
+                Arc::clone(&self.subagent),
+                Arc::clone(&self.task),
+                Arc::clone(&self.goal),
             );
-            if is_task {
-                team_mode
-            } else if is_goal {
-                !is_child
-            } else if is_agent {
-                !is_child || !team_mode
-            } else {
-                false
-            }
-        };
-        subagent.retain(|tool| keep(tool.spec().name.as_str()));
-        tools.extend(subagent);
+            let keep = |name: &str| -> bool {
+                let is_task = name.starts_with("task_");
+                let is_goal = name.starts_with("create_goal")
+                    || name.starts_with("update_goal")
+                    || name.starts_with("get_goal");
+                let is_agent = matches!(
+                    name,
+                    "spawn_subagent"
+                        | "send_message"
+                        | "wait_agent"
+                        | "list_agents"
+                        | "interrupt_agent"
+                );
+                if is_task {
+                    team_mode
+                } else if is_goal {
+                    !is_child
+                } else if is_agent {
+                    !is_child || !team_mode
+                } else {
+                    false
+                }
+            };
+            subagent.retain(|tool| keep(tool.spec().name.as_str()));
+            tools.extend(subagent);
+        }
+        #[cfg(not(feature = "local-fs"))]
+        {
+            let _ = (is_child, team_mode);
+        }
         tools
     }
 }
