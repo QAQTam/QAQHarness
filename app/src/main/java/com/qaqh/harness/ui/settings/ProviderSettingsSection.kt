@@ -570,6 +570,13 @@ private fun buildModelDefJson(modelId: String): String = buildJsonObject {
     put("display_name", modelId)
     put("context_window", 128000)
     put("max_output_tokens", 8192)
+    put(
+        "capabilities",
+        buildJsonObject {
+            put("tool_calls", true)
+            put("image_input", true)
+        },
+    )
 }.toString()
 
 private fun buildProviderUpsertJson(
