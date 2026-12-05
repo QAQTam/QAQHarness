@@ -1,19 +1,19 @@
 //! Team projection state for the TUI roster and inbox.
 //!
-//! `TeamSnapshot` / `TeamDelta` are the only authoritative roster/inbox source.
+//! `TeamSnapshot`（`SessionRequest::GetTeam` → `TeamOverview.team`）是 roster/inbox
+//! 的唯一权威来源；RingingV3 的会话流上没有 Team 增量帧，子代理 live 状态只由
+//! 子会话的 `ActivityChanged` 提示（`apply_child_activity_hint`）补齐。
 //! The TUI deliberately does not derive agent identity from `spawn_subagent`
 //! tool cards or transcript text.
 
 use std::collections::BTreeMap;
 
 use super::*;
-use qaqh_ringing_contract::fact::ActivityState;
-use qaqh_ringing_contract::fact::InterAgentActor;
-use qaqh_ringing_contract::fact::InterAgentDelivery as Delivery;
-use qaqh_ringing_contract::team::{
+use crate::protocol::{
     TeamAgentResidency as Residency, TeamAgentSnapshot as Agent, TeamAgentStatus as Status,
     TeamInboxSummary as InboxMessage, TeamSnapshot as Snapshot,
 };
+use crate::protocol::agent::AGENT_PATH_ROOT;
 
 /// Per-root-session view of the backend Team projection.
 ///
@@ -65,13 +65,13 @@ impl TeamState {
                 snapshot
                     .agents
                     .iter()
-                    .find(|agent| agent.agent_path.is_root())
+                    .find(|agent| agent.agent_path == AGENT_PATH_ROOT)
                     .map(|agent| agent.agent_id.as_str().to_owned())
             });
         self.agents = snapshot
             .agents
             .into_iter()
-            .map(|agent| (agent.agent_path.as_str().to_owned(), agent))
+            .map(|agent| (agent.agent_path.clone(), agent))
             .collect();
         self.pending_status.clear();
         self.pending_residency.clear();
@@ -196,23 +196,21 @@ pub fn residency_label(residency: Residency) -> &'static str {
     }
 }
 
-pub fn delivery_label(delivery: Delivery) -> &'static str {
-    match delivery {
-        Delivery::Queue => "queue",
-        Delivery::Trigger => "trigger",
-        Delivery::Interrupt => "interrupt",
-        Delivery::Steer => "steer",
-        Delivery::Interject => "interject",
-    }
+/// 投递方式的展示标签。
+///
+/// RingingV3 的 `TeamInboxSummary.delivery` 已经是**线缆标签字符串**
+/// （`queue`/`trigger`/`interrupt`/`steer`/`interject`），本仓不再为它维护第二套
+/// 枚举：未知标签原样显示——改写或兜成默认值等于对着屏幕撒谎。
+pub fn delivery_label(delivery: &str) -> &str {
+    delivery
 }
 
-/// ADR-0019：inter-agent 署名是 `Path`/`Session` union，`as_str` 已从枚举上
-/// 退役。两种内层新类型各自提供 `as_str`，按变体直读即可（无分配）。
-pub fn actor_label(actor: &InterAgentActor) -> &str {
-    match actor {
-        InterAgentActor::Path(path) => path.as_str(),
-        InterAgentActor::Session(session) => session.as_str(),
-    }
+/// 跨代理署名（`TeamInboxSummary.author` / `recipient`）的展示标签。
+///
+/// RingingV3 直接把署名做成字符串（同根 path / 跨根会话 id 都由后端渲染好），
+/// 前端只做薄投影，不做 union 分派。
+pub fn actor_label(actor: &str) -> &str {
+    actor
 }
 
 impl App {
@@ -222,7 +220,7 @@ impl App {
             return;
         }
         self.spawn_api(move |api, tx| async move {
-            let result = api.team_v2(&session_id).await;
+            let result = api.team(&session_id).await;
             let _ = tx.send(AppMsg::Action(ActionResult::Team { session_id, result }));
         });
     }
@@ -463,27 +461,25 @@ mod tests {
                 {
                     "agent_id": "root-session_id",
                     "agent_path": "/root",
-                    "role": "root",
-                    "status": "running",
-                    "residency": "loaded"
+                    "status": "Running",
+                    "residency": "Loaded"
                 },
                 {
                     "agent_id": "child-session_id",
                     "agent_path": "/root/reviewer",
                     "nickname": "reviewer",
-                    "role": "review",
-                    "status": "running",
-                    "residency": "loaded",
+                    "status": "Running",
+                    "residency": "Loaded",
                     "parent_agent_path": "/root"
                 }
             ],
             "unread_messages": [
                 {
                     "message_id": "msg-1",
-                    // ADR-0019：署名是 adjacently-tagged InterAgentActor，
-                    // 不再是裸字符串（同根 path / 跨根 session）。
-                    "author": {"kind": "path", "data": "/root"},
-                    "recipient": {"kind": "path", "data": "/root/reviewer"},
+                    // RingingV3：署名与投递方式都是后端渲染好的线缆字符串，
+                    // 前端不做 union 分派、不再有 adjacently-tagged 结构。
+                    "author": "/root",
+                    "recipient": "/root/reviewer",
                     "task_id": "task-1",
                     "delivery": "steer",
                     "created_at_ms": 1
@@ -502,7 +498,7 @@ mod tests {
 
         let filtered = state.roster(Some("/root/review"));
         assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].agent_path.as_str(), "/root/reviewer");
+        assert_eq!(filtered[0].agent_path, "/root/reviewer");
         assert_eq!(state.mention_candidates().len(), 1);
         assert_eq!(
             state.mention_candidates()[0].agent_id.as_str(),

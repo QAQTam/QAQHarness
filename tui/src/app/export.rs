@@ -126,9 +126,8 @@ fn export_block(out: &mut String, block: &Block) {
 }
 
 fn export_tool(out: &mut String, tool: &ToolCard) {
-    let d = tool.display.as_ref();
     let mut head = format!("### ⚙ {} · {}", tool.name, tool_state_label(tool.state));
-    if let Some(m) = d.and_then(|d| d.metrics.as_ref()) {
+    if let Some(m) = tool.metrics.as_ref() {
         if m.elapsed_ms > 0 {
             head.push_str(&format!(" · {:.1}s", m.elapsed_ms as f64 / 1000.0));
         }
@@ -139,29 +138,13 @@ fn export_tool(out: &mut String, tool: &ToolCard) {
     out.push_str(&head);
     out.push_str("\n\n");
 
-    // header（投影优先）。
-    if let Some(h) = d.and_then(|d| d.header.as_ref()) {
-        use crate::app::transcript_view::TimelineToolHeader as H;
-        let line = match h {
-            H::Path { path, .. } => Some(format!("- 路径：`{path}`")),
-            H::Shell { command } => Some(format!("- 命令：`{command}`")),
-            H::Query { query, scope } => Some(match scope {
-                Some(s) => format!("- 查询：`{query}`（{s}）"),
-                None => format!("- 查询：`{query}`"),
-            }),
-            H::Other { label } => Some(format!("- {label}")),
-            H::Unknown => None,
-        };
-        if let Some(line) = line {
-            out.push_str(&line);
-            out.push('\n');
-        }
+    // header：`ToolArtifactView` 是后端直供的结构化产出视图（`ADR-0046`）；
+    // 本仓不再解析工具正文，也不维护 header/body 第二套投影。
+    if let Some(line) = tool.view.as_ref().and_then(artifact_header) {
+        out.push_str(&line);
+        out.push('\n');
     }
-    // summary（投影优先 → H16 旧字段回退）。
-    let summary = d
-        .and_then(|d| d.summary.as_deref())
-        .filter(|s| !s.is_empty())
-        .or(tool.summary.as_deref().filter(|s| !s.is_empty()));
+    let summary = tool.summary.as_deref().filter(|s| !s.is_empty());
     if let Some(s) = summary {
         out.push_str(&format!("- 摘要：{}", s.replace('\n', " ")));
         out.push('\n');
@@ -176,38 +159,51 @@ fn export_tool(out: &mut String, tool: &ToolCard) {
     }
     out.push('\n');
 
-    // body（投影变体优先 → 旧字段回退）。
-    let body = d.and_then(|d| d.body.as_ref());
-    match body {
-        Some(TimelineToolBody::Shell { output, .. }) => push_fenced(out, "sh", output),
-        Some(TimelineToolBody::Streams { stdout, stderr, .. }) => {
-            if !stdout.trim().is_empty() {
-                out.push_str("stdout:\n");
-                push_fenced(out, "", stdout);
-            }
-            if !stderr.trim().is_empty() {
-                out.push_str("stderr:\n");
-                push_fenced(out, "", stderr);
-            }
-        }
-        Some(TimelineToolBody::Diff { unified, .. }) => push_fenced(out, "diff", unified),
-        Some(TimelineToolBody::Text { text, .. }) => push_fenced(out, "", text),
-        Some(TimelineToolBody::Subagent { name, .. }) => {
-            out.push_str(&format!("（subagent：{name}）\n\n"));
-        }
-        Some(TimelineToolBody::None) => {}
-        Some(TimelineToolBody::Unknown) => {}
-        None => {
-            if let Some(diff) = tool.diff.as_deref().filter(|s| !s.trim().is_empty()) {
-                push_fenced(out, "diff", diff);
-            } else if let Some(output) = tool.output.as_deref().filter(|s| !s.trim().is_empty()) {
-                push_fenced(out, "", output);
-            }
-        }
+    // body：diff 优先（补丁预览），否则原始输出。执行类产物沿用 `sh` 高亮。
+    let lang = match tool.view {
+        Some(ToolArtifactView::ExecOutput { .. }) => "sh",
+        _ => "",
+    };
+    if let Some(diff) = tool.diff.as_deref().filter(|s| !s.trim().is_empty()) {
+        push_fenced(out, "diff", diff);
+    } else if let Some(output) = tool.output.as_deref().filter(|s| !s.trim().is_empty()) {
+        push_fenced(out, lang, output);
     }
 
     if let Some(f) = &tool.failure {
         out.push_str(&format!("> ✗ 失败（{}）：{}\n\n", f.code, f.message));
+    }
+}
+
+/// 结构化产出视图的头部摘要行（只读字段，不做推断）。
+///
+/// 只覆盖「导出时值得单列一行」的少量变体：路径、变更统计、查询命中、退出码与
+/// 子代理/任务板动作。其余变体由 `ToolCard::summary` 承载，不在这里二次编故事。
+fn artifact_header(view: &ToolArtifactView) -> Option<String> {
+    match view {
+        ToolArtifactView::FileRead { path, .. } => Some(format!("- 路径：`{path}`")),
+        ToolArtifactView::FileMutation {
+            path,
+            lines_added,
+            lines_removed,
+            ..
+        } => Some(format!(
+            "- 路径：`{path}`（+{lines_added}/-{lines_removed}）"
+        )),
+        ToolArtifactView::SearchHits {
+            query,
+            total_matches,
+            ..
+        } => Some(match total_matches {
+            Some(total) => format!("- 查询：`{query}`（{total} 命中）"),
+            None => format!("- 查询：`{query}`"),
+        }),
+        ToolArtifactView::ExecOutput { exit_code, .. } => {
+            exit_code.map(|code| format!("- 退出码：{code}"))
+        }
+        ToolArtifactView::SubagentOp { summary, .. } => Some(format!("- 子代理：{summary}")),
+        ToolArtifactView::TaskBoardOp { summary, .. } => Some(format!("- 任务板：{summary}")),
+        _ => None,
     }
 }
 
@@ -280,8 +276,7 @@ fn human_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::app::transcript_view::{
-        TimelineBlockState, TimelineFailure, TimelineToolDisplay, TimelineToolState,
-        TimelineTurnState,
+        TimelineBlockState, TimelineFailure, TimelineToolState, TimelineTurnState,
     };
     use crate::app::timeline_model::{Block, Round, ToolCard, Turn};
 
@@ -293,7 +288,6 @@ mod tests {
             state: TimelineBlockState::Sealed,
             text: text.into(),
             tool: None,
-            reasoning_kind: None,
             last_fragment: 0,
             rev: 1,
         }
@@ -307,7 +301,6 @@ mod tests {
             state: TimelineBlockState::Sealed,
             text: String::new(),
             tool: Some(tool),
-            reasoning_kind: None,
             last_fragment: 0,
             rev: 1,
         }
@@ -328,9 +321,10 @@ mod tests {
             progress_truncated: false,
             progress_bytes_total: 0,
             progress_stream: None,
+            metrics: None,
             failure: None,
             permission: None,
-            display: None,
+            view: None,
             stream_estimate: None,
         }
     }
@@ -368,21 +362,15 @@ mod tests {
                     block_text("b1", 0, "已修复。"),
                     {
                         let mut c = card("bash", TimelineToolState::Succeeded);
-                        c.display = Some(TimelineToolDisplay {
-                            summary: Some("cargo test 通过".into()),
-                            diff: None,
-                            lines_added: 0,
-                            lines_removed: 0,
-                            header: Some(crate::app::transcript_view::TimelineToolHeader::Shell {
-                                command: "cargo test".into(),
-                            }),
-                            body: Some(TimelineToolBody::Shell {
-                                output: "202 passed".into(),
-                                exit_code: Some(0),
-                                truncated: false,
-                            }),
-                            metrics: None,
-                            outcome: None,
+                        c.summary = Some("cargo test 通过".into());
+                        c.output = Some("202 passed".into());
+                        c.view = Some(ToolArtifactView::ExecOutput {
+                            exit_code: Some(0),
+                            output: crate::protocol::ContentRef::Inline {
+                                text: "202 passed".into(),
+                            },
+                            exec_session_id: None,
+                            yielded: false,
                         });
                         block_tool("b2", 1, c)
                     },
@@ -391,6 +379,8 @@ mod tests {
                         c.failure = Some(TimelineFailure {
                             code: "E1".into(),
                             message: "补丁不匹配".into(),
+                            retryable: false,
+                            recovery_hint: None,
                         });
                         block_tool("b3", 2, c)
                     },
@@ -411,7 +401,7 @@ mod tests {
         assert!(md.contains("> 修复登录 bug"), "用户引用：{md}");
         assert!(md.contains("已修复。"), "{md}");
         assert!(md.contains("### ⚙ bash · 已完成"), "{md}");
-        assert!(md.contains("- 命令：`cargo test`"), "{md}");
+        assert!(md.contains("- 退出码：0"), "{md}");
         assert!(md.contains("- 摘要：cargo test 通过"), "{md}");
         assert!(md.contains("```sh\n202 passed\n```"), "shell body：{md}");
         assert!(md.contains("> ✗ 失败（E1）：补丁不匹配"), "失败内联：{md}");

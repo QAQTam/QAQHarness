@@ -1,4 +1,17 @@
 //! 设置面板动作与配置读写（自 app/mod.rs 拆分，行为不变）。
+//!
+//! ## 三个写口（RingingV3 强类型面）
+//!
+//! - **应用设置**：草稿 [`ConfigPatch`] 序列化成 JSON 文本 →
+//!   `ConfigRequest::PatchFull`（只发脏字段）。回读走 `ConfigRequest::LoadFull`
+//!   → `ConfigResponse::FullDocument{raw}` → [`ConfigDto`]；解析失败**必须可见**
+//!   （草稿保留，用户不会以为已经存进去了）。
+//! - **模型目录**（provider/模型/默认模型）：`ConfigRequest::{UpsertProvider,
+//!   UpsertProviderModel,DeleteProvider,DeleteProviderModel,SetDefaultModel}`，
+//!   `expected_revision` 取 `provider_catalog()` 快照的修订号（CAS）。
+//! - **TUI 本地项**（渲染模式等）：`local_config`，永不进后端写请求。
+
+use crate::protocol::{ConfigPatch, JsonText};
 
 use super::*;
 
@@ -93,7 +106,8 @@ impl App {
         }
     }
 
-    /// `config.load` 落地后的补课：设置页先打开、配置后到的那条路径。
+    /// 配置落地（`ConfigRequest::LoadFull` 回执）后的补课：设置页先打开、
+    /// 配置后到的那条路径。
     ///
     /// 只在这两个面板之一开着时才去取账号状态——否则每次配置刷新都顺手打三个
     /// 网络请求，而用户根本没在看账号。
@@ -124,7 +138,7 @@ impl App {
 
     pub fn fetch_config(&mut self) {
         self.spawn_api(move |api, tx| async move {
-            let result = api.query(QueryRequest::ConfigLoad).await;
+            let result = load_config_dto(&api).await;
             let _ = tx.send(AppMsg::Action(ActionResult::ConfigLoaded(result)));
         });
     }
@@ -150,12 +164,12 @@ impl App {
     ///
     /// 目录为空（全新 daemon 未配置任何 provider）时返回 `None`：daemon 会以
     /// 「请选择服务商和模型」拒绝创建，调用方据此提示去设置页配置。
-    pub fn default_model_selection(&self) -> Option<qaqh_types::ModelSelection> {
+    pub fn default_model_selection(&self) -> Option<crate::protocol::ModelSelection> {
         if let Ok(raw) = std::env::var("QAQH_MODEL_SELECTION") {
             let raw = raw.trim();
             if let Some((provider_id, model_id)) = raw.split_once('/')
                 && !provider_id.is_empty() && !model_id.is_empty() {
-                    return Some(qaqh_types::ModelSelection {
+                    return Some(crate::protocol::ModelSelection {
                         provider_id: provider_id.to_owned(),
                         model_id: model_id.to_owned(),
                         options: Default::default(),
@@ -167,7 +181,7 @@ impl App {
             return Some(selection);
         }
         let (provider_id, model_id) = self.provider_catalog.first_enabled_selection()?;
-        Some(qaqh_types::ModelSelection {
+        Some(crate::protocol::ModelSelection {
             provider_id,
             model_id,
             options: Default::default(),
@@ -175,7 +189,7 @@ impl App {
     }
 
     /// 上下文窗口分母：provider 目录里当前生效模型的 `context_window`
-    /// （daemon `provider.model.upsert` 的同源定义；缺省 383k 由后端兜）。
+    /// （daemon `UpsertProviderModel` 的同源定义；缺省 383k 由后端兜）。
     ///
     /// v2 conversation 投影上的 `context_limit` 已随后端 Info 面板一起删除；
     /// `ConfigDto.context_length` 也在 lts 端点族清理中退役——目录一个 daemon
@@ -216,7 +230,7 @@ impl App {
             .unwrap_or_else(|| "api_key".to_string())
     }
 
-    /// `config.save`：把设置页草稿作为 Merge Patch 发送（只发脏字段）。
+    /// 设置保存：把设置页草稿作为 Merge Patch 发送（只发脏字段）。
     pub(super) fn save_settings(&mut self, st: &mut SettingsState) {
         if self.settings_saving {
             return;
@@ -252,23 +266,22 @@ impl App {
             self.redraw_requested = true;
             self.toast(NoticeLevel::Info, "TUI 本地设置已保存（仅本地文件）");
         }
-        // 本地-only 保存到此结束：不 spawn API，不 config.save，不 config.load。
+        // 本地-only 保存到此结束：不 spawn API，不发 PatchFull，不回读配置。
         if st.draft.is_empty() {
             return;
         }
+        // 草稿 → 补丁 JSON 文本。序列化失败是**代码错误**（ConfigPatch 全是
+        // Option 标量/嵌套结构），但也不能吞：回滚 saving 标记并可见报错。
+        let patch = match serde_json::to_string(&st.draft) {
+            Ok(patch) => patch,
+            Err(error) => {
+                self.toast(NoticeLevel::Error, format!("设置序列化失败：{error}"));
+                return;
+            }
+        };
         self.settings_saving = true;
-        let payload = serde_json::to_value(&st.draft).unwrap_or(serde_json::Value::Null);
         self.spawn_api(move |api, tx| async move {
-            let result = match api
-                .config_action(RingingCommand::ConfigSave { patch: payload })
-                .await
-            {
-                Ok(_) => api
-                    .query(QueryRequest::ConfigLoad)
-                    .await
-                    .map_err(|error| format!("已写入，但配置回读失败（保留草稿）：{error}")),
-                Err(error) => Err(error),
-            };
+            let result = patch_full(&api, JsonText::new(patch), "设置").await;
             let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
                 label: "设置",
                 result,
@@ -278,9 +291,9 @@ impl App {
 
     /// 端口字段回车：即时走各自的单写口（不进草稿）。
     ///
-    /// 目录分区（模型/默认模型/新增/删除）在这里发 `provider.*` /
-    /// `model.selection.set_default` 命令——`config_revision` CAS 由
-    /// `catalog_write` 用 `provider.list` 快照的 revision 统一携带。
+    /// 目录分区（模型/默认模型/新增/删除）在这里发 `ConfigRequest` 目录命令——
+    /// `expected_revision` CAS 由 `catalog_write` 用 `provider_catalog()` 快照的
+    /// 修订号统一携带。
     pub(super) fn settings_port_activate(&mut self, st: &mut SettingsState) {
         match st.row().id {
             settings::FieldId::PermissionLevel => {
@@ -409,45 +422,49 @@ impl App {
     /// state 上）；权限级别的数字快捷键走 App 层按键路径。
     pub(super) fn settings_port_cycle(&mut self, _st: &mut SettingsState, _delta: i32) {}
 
-    // ───────────────────────── 模型目录写口（E26：五种目录命令带 config_revision）─────────
+    // ─────────────── 模型目录写口（五种目录请求都带 expected_revision）───────────────
 
-    /// 目录写命令统一出口：携带 `config_revision` CAS，成功后重拉目录。
-    pub(super) fn catalog_write(&mut self, command: RingingCommand, label: &'static str) {
-        let revision = self.provider_catalog.revision;
+    /// 目录写口统一出口。
+    ///
+    /// 请求里已经带好 `expected_revision`（CAS 基线由调用方从目录快照取），这里
+    /// 只负责：写成功 → 回读权威配置 → 重拉目录。任何一步失败都原样上抛，
+    /// `ConfigWrite` 处理器负责 toast（不吞）。
+    pub(super) fn catalog_write(&mut self, request: ConfigRequest, label: &'static str) {
         self.spawn_api(move |api, tx| async move {
-            let options = qaqh_client::CommandOptions {
-                command_id: None,
-                preconditions: vec![qaqh_ringing::CommandPrecondition::ConfigRevision { revision }],
+            let result = match api.config(request).await {
+                Ok(ConfigResponse::Stored) => load_config_dto(&api)
+                    .await
+                    .map_err(|error| format!("已写入，但配置回读失败（保留草稿）：{error}")),
+                Ok(other) => Err(format!("{label} 回执形状不符：{other:?}")),
+                Err(error) => Err(error),
             };
-            let result = match api.send_command(None, command, options).await {
-                Ok(ack) if ack.status == RingingCommandAckStatus::Rejected => Err(
-                    ack.message.unwrap_or_else(|| "目录写入被拒".to_string()),
-                ),
-                Ok(_) => Ok(serde_json::json!({})),
-                Err(e) => Err(e.to_string()),
-            };
+            let written = result.is_ok();
             let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
                 label,
                 result,
             }));
-            // 目录变了：重拉（ConfigWrite 处理器会 fetch_config；目录单独拉）。
+            if !written {
+                // 写没落地，目录不会变：不做无意义的回读。
+                return;
+            }
+            // 目录变了：重拉（`ConfigWrite` 处理器对非「设置」标签只补配置，
+            // 目录的唯一权威是 `provider_catalog()`）。
             let catalog = api.provider_catalog().await;
             let _ = tx.send(AppMsg::Action(ActionResult::ProviderCatalog(catalog)));
         });
     }
 
-    /// 全局默认模型：`model.selection.set_default`（不再依赖 default_profile）。
+    /// 全局默认模型：`ConfigRequest::SetDefaultModel`（不再依赖 default_profile）。
     pub fn apply_default_model(&mut self, provider_id: String, model_id: String) {
-        self.catalog_write(
-            RingingCommand::ModelSelectionSetDefault {
-                selection: qaqh_types::ModelSelection {
-                    provider_id,
-                    model_id,
-                    options: Default::default(),
-                },
+        let request = ConfigRequest::SetDefaultModel {
+            selection: crate::protocol::ModelSelection {
+                provider_id,
+                model_id,
+                options: Default::default(),
             },
-            "默认模型",
-        );
+            expected_revision: self.provider_catalog.revision,
+        };
+        self.catalog_write(request, "默认模型");
     }
 
     /// 手动添加/更新模型（v3 已删预置目录，模型定义由用户声明）。
@@ -458,22 +475,40 @@ impl App {
         context_window: u32,
         max_output_tokens: u32,
     ) {
-        self.catalog_write(
-            RingingCommand::ProviderModelUpsert {
-                provider_id: provider_id.clone(),
-                model_id: model_id.clone(),
-                model: qaqh_profile::ModelDef {
-                    enabled: true,
-                    display_name: Some(model_id.clone()),
-                    context_window,
-                    max_output_tokens,
-                    reasoning_levels: Vec::new(),
-                    capabilities: Default::default(),
-                    defaults: Default::default(),
-                },
-            },
-            "添加模型",
-        );
+        let model = qaqh_config::profile::ModelDef {
+            enabled: true,
+            display_name: Some(model_id.clone()),
+            context_window,
+            max_output_tokens,
+            ..Default::default()
+        };
+        // 线缆要求 `ModelDef` 载荷自带 `id`（daemon 以它作目录键，见
+        // `v3_bridge` 的 `UpsertProviderModel`）。
+        let mut payload = match serde_json::to_value(&model) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.toast(NoticeLevel::Error, format!("模型定义序列化失败：{error}"));
+                return;
+            }
+        };
+        let Some(map) = payload.as_object_mut() else {
+            self.toast(NoticeLevel::Error, "模型定义不是 JSON 对象".to_string());
+            return;
+        };
+        map.insert("id".into(), serde_json::Value::String(model_id));
+        let model = match serde_json::to_string(&payload) {
+            Ok(model) => model,
+            Err(error) => {
+                self.toast(NoticeLevel::Error, format!("模型定义序列化失败：{error}"));
+                return;
+            }
+        };
+        let request = ConfigRequest::UpsertProviderModel {
+            provider_id,
+            model: JsonText::new(model),
+            expected_revision: self.provider_catalog.revision,
+        };
+        self.catalog_write(request, "添加模型");
     }
 
     /// 新增/更新 provider（BYOK 密钥走 SecretWrite：空 = Keep）。
@@ -486,66 +521,75 @@ impl App {
         credential: String,
         api_key: String,
     ) {
-        // wire/credential 走 serde 词表直译（规范名，无 FromStr）。
-        let wire = match wire.as_str() {
-            "chat" => qaqh_types::Wire::Chat,
-            "responses" => qaqh_types::Wire::Responses,
-            "messages" => qaqh_types::Wire::Messages,
-            "gemini" => qaqh_types::Wire::Gemini,
-            other => {
-                self.toast(NoticeLevel::Error, format!("未知 wire 拼写: {other:?}"));
+        // wire/credential 是目录字段的**规范名**（词表见 `settings::{WIRE_PROTOCOLS,
+        // CREDENTIALS}`）；本地先拦，脏值不发到 daemon。
+        if !settings::WIRE_PROTOCOLS.contains(&wire.as_str()) {
+            self.toast(NoticeLevel::Error, format!("未知 wire 拼写: {wire:?}"));
+            return;
+        }
+        if !settings::CREDENTIALS.contains(&credential.as_str()) {
+            self.toast(NoticeLevel::Error, format!("未知凭据来源: {credential:?}"));
+            return;
+        }
+        // 密钥：空 = Keep（不动已存密钥），非空 = Set（覆盖）。
+        // `SecretWrite` 是 `{operation, value}` 的强类型枚举（qaqh-engine 的
+        // `ProviderUpsertDto` 字段），明文只在这一条写请求里经过。
+        let secret = if api_key.is_empty() {
+            serde_json::json!({ "operation": "keep" })
+        } else {
+            serde_json::json!({ "operation": "set", "value": api_key })
+        };
+        let payload = serde_json::json!({
+            "id": id,
+            "name": name,
+            "base_url": base_url,
+            "wire": wire,
+            "credential": credential,
+            "headers": {},
+            "compat": serde_json::Value::Null,
+            "api_key": secret,
+        });
+        let provider = match serde_json::to_string(&payload) {
+            Ok(provider) => provider,
+            Err(error) => {
+                self.toast(NoticeLevel::Error, format!("provider 序列化失败：{error}"));
                 return;
             }
         };
-        let credential = match credential.as_str() {
-            "api_key" => qaqh_types::CredentialSource::ApiKey,
-            "chatgpt_plan" => qaqh_types::CredentialSource::ChatgptPlan,
-            "deepseek_account" => qaqh_types::CredentialSource::DeepseekAccount,
-            other => {
-                self.toast(NoticeLevel::Error, format!("未知凭据来源: {other:?}"));
-                return;
-            }
+        let request = ConfigRequest::UpsertProvider {
+            provider: JsonText::new(provider),
+            expected_revision: self.provider_catalog.revision,
         };
-        self.catalog_write(
-            RingingCommand::ProviderUpsert {
-                id: id.clone(),
-                provider: qaqh_ringing::ProviderUpsertDto {
-                    name,
-                    base_url,
-                    wire,
-                    credential,
-                    headers: Default::default(),
-                    compat: None,
-                    api_key: if api_key.is_empty() {
-                        qaqh_ringing::SecretWrite::Keep
-                    } else {
-                        qaqh_ringing::SecretWrite::Set(api_key)
-                    },
-                },
-            },
-            "保存 provider",
-        );
+        self.catalog_write(request, "保存 provider");
     }
 
     /// 删除模型（默认引用预检在端口激活处完成）。
     pub fn apply_delete_model(&mut self, provider_id: String, model_id: String) {
-        self.catalog_write(
-            RingingCommand::ProviderModelDelete {
-                provider_id: provider_id.clone(),
-                model_id: model_id.clone(),
-            },
-            "删除模型",
-        );
+        let request = ConfigRequest::DeleteProviderModel {
+            provider_id,
+            model_id,
+            expected_revision: self.provider_catalog.revision,
+        };
+        self.catalog_write(request, "删除模型");
     }
 
     pub fn set_permission_level(&mut self, level: u8) {
-        // 最新 ConfigPatch 接受 1..=4；旧独立写口仍只接受 1..=3。
-        // 使用相同的配置事务与 reload 广播，同时支持 sandbox-run。
+        // `ConfigDto.permission_level` 是**唯一**入口（值域 1..=4，含
+        // `sandbox-run`）：独立写口 `ConfigSetPermissionLevel` 已退役，统一走
+        // 全量补丁（与草稿同一条事务 + 同一次 reload 广播）。
+        let patch = ConfigPatch {
+            permission_level: Some(u64::from(level)),
+            ..Default::default()
+        };
+        let patch = match serde_json::to_string(&patch) {
+            Ok(patch) => patch,
+            Err(error) => {
+                self.toast(NoticeLevel::Error, format!("权限级别序列化失败：{error}"));
+                return;
+            }
+        };
         self.spawn_api(move |api, tx| async move {
-            let result = api
-                // backend-v3：权限档位有专用命令（值域 1..=4）。
-                .config_action(RingingCommand::ConfigSetPermissionLevel { level })
-                .await;
+            let result = patch_full(&api, JsonText::new(patch), "权限级别").await;
             let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
                 label: "权限级别",
                 result,
@@ -584,6 +628,37 @@ impl App {
     }
 }
 
+/// `ConfigRequest::LoadFull` → 权威 [`ConfigDto`]。
+///
+/// 解析失败**原样上抛**（`ConfigLoaded(Err)` / `ConfigWrite{result: Err}` 都会
+/// toast 出来）：配置读模型解析不了就是故障，绝不回落到「空配置」——
+/// 空配置会让设置页把每一项都显示成默认值，用户照着改就是把真实配置写坏。
+async fn load_config_dto(api: &ApiCtx) -> Result<ConfigDto, String> {
+    match api.config(ConfigRequest::LoadFull).await? {
+        ConfigResponse::FullDocument { raw } => serde_json::from_str::<ConfigDto>(raw.as_str())
+            .map_err(|error| format!("配置文档解析失败：{error}")),
+        other => Err(format!("配置回执形状不符：{other:?}")),
+    }
+}
+
+/// 全量补丁写口：`PatchFull` 生效后**回读**权威文档。
+///
+/// 回读失败仍然报错（草稿保留），绝不把「写进去了但没读回来」当成功：
+/// 前端读模型与磁盘不一致时，用户看到的每一个值都可能是旧的。
+async fn patch_full(
+    api: &ApiCtx,
+    patch: JsonText,
+    label: &'static str,
+) -> Result<ConfigDto, String> {
+    match api.config(ConfigRequest::PatchFull { patch }).await? {
+        ConfigResponse::Stored => {}
+        other => return Err(format!("{label} 回执形状不符：{other:?}")),
+    }
+    load_config_dto(api)
+        .await
+        .map_err(|error| format!("已写入，但配置回读失败（保留草稿）：{error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,7 +672,7 @@ mod tests {
         app.settings_saving = true;
         app.handle(AppMsg::Action(ActionResult::ConfigWrite {
             label: "设置",
-            result: Ok(serde_json::to_value(ConfigDto::default()).unwrap()),
+            result: Ok(ConfigDto::default()),
         }));
         let Some(Overlay::Settings(st)) = app.overlays.last() else {
             panic!("settings")
@@ -615,7 +690,7 @@ mod tests {
         app.settings_saving = true;
         app.handle(AppMsg::Action(ActionResult::ConfigWrite {
             label: "设置",
-            result: Ok(serde_json::Value::Null),
+            result: Err("已写入，但配置回读失败（保留草稿）：配置文档解析失败".into()),
         }));
         let Some(Overlay::Settings(st)) = app.overlays.last() else {
             panic!("settings")
@@ -746,7 +821,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(
             rx.try_recv().is_err(),
-            "不得发送 config.save/config.load 请求"
+            "不得发送 PatchFull / LoadFull 请求"
         );
         // 再次保存可以原子替换既有文件。
         st.cycle(None, 1).unwrap();

@@ -1,21 +1,32 @@
-//! 账号面的服务调用（`Client::service_call`）与结果落地。
+//! 账号面的控制面调用（`ControlRequest::Account`）与结果落地。
 //!
-//! 这一层只做三件事：发请求、把 `Value` 反序列化成**权威 DTO**、把结论写回
-//! [`account::AccountState`] / [`account::AccountBook`]。所有判定（何时轮询、
-//! 何时算被顶掉、何时该 cancel）都在 `account` 模块的纯函数里。
+//! 这一层只做三件事：发请求、把回执按**预期变体**严格映射成 [`AccountOutcome`]、
+//! 把结论写回 [`account::AccountState`] / [`account::AccountBook`]。所有判定
+//!（何时轮询、何时算被顶掉、何时该 cancel）都在 `account` 模块的纯函数里。
 //!
-//! ## 不手抄响应形状
+//! ## 不手抄形状、不解析 JSON
 //!
-//! `qaqh_client::service_types::*` 是 daemon 投影的 typed 镜像（后端 2026-10-19
-//! 交付）。本仓直接 `serde_json::from_value::<SiwcStatus>(..)`——解析失败就报错，
-//! 绝不「猜字段名」。手抄一份结构正是桌面端已经付过一次的代价。
+//! 回执就是 `qaqh_protocol::account` 的强类型视图（经 `crate::protocol` 转出）。
+//! 变体与 (档, 动作) 对不上时立刻报形状错误——**绝不**「猜字段名」或退化成
+//! `Value` 手解：手抄/手解一份结构正是桌面端已经付过一次的代价。
+//!
+//! ## V2 服务面已退役
+//!
+//! `siwc.*` / `dsaccount.*` 的 `service_call` 路径（方法名 + 任意 JSON 参数）
+//! 随 RingingV2 一起物理退场；`qaqh-client` 只剩 RingingV3 的控制面。
+//! 账号域唯一入口是 [`AccountRequest`]，唯一的服务身份是 owner（daemon 侧
+//! `require_owner`）。
 
-use serde_json::{Value, json};
+use crate::protocol::{
+    AccountRequest, AccountResponse, DsAccountModelView, DsAccountStatusView, DsBalanceView,
+    DsSignInStartView, DsSignInStatusView, DsVerifyView, SiwcModelView, SiwcProfilesView,
+    SiwcSignInStartView, SiwcSignInStatusView, SiwcSignOutView, SiwcStatusView,
+};
 
 use super::account::{self, AccountKind, AccountState, Flow, FlowOutcome, ModelOption, PollAction};
 use super::*;
 
-/// 一次服务调用的用途（结果回来时的分派键）。
+/// 一次账号域请求的用途（结果回来时的分派键）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountOp {
     Status,
@@ -25,9 +36,33 @@ pub enum AccountOp {
     SignInPoll { id: String },
     SignInCancel,
     SignOut,
-    SelectProfile,
     Balance,
     Verify,
+}
+
+/// 账号域回执的**类型化**结论（每条动作只认自己那一种视图）。
+#[derive(Debug)]
+pub enum AccountOutcome {
+    SiwcStatus(SiwcStatusView),
+    SiwcProfiles(SiwcProfilesView),
+    SiwcModels(Vec<SiwcModelView>),
+    SiwcSignInStart(SiwcSignInStartView),
+    SiwcSignInPoll {
+        id: String,
+        status: SiwcSignInStatusView,
+    },
+    SiwcSignedOut(SiwcSignOutView),
+    DsStatus(DsAccountStatusView),
+    DsModels(Vec<DsAccountModelView>),
+    DsSignInStart(DsSignInStartView),
+    DsSignInPoll {
+        id: String,
+        status: DsSignInStatusView,
+    },
+    DsSignedOut,
+    SignedInCancelled,
+    DsBalance(DsBalanceView),
+    DsVerify(DsVerifyView),
 }
 
 /// 账号面后台结果。
@@ -35,7 +70,78 @@ pub enum AccountOp {
 pub struct AccountResult {
     pub kind: AccountKind,
     pub op: AccountOp,
-    pub result: Result<Value, String>,
+    pub result: Result<AccountOutcome, String>,
+}
+
+/// 把回执按 (档, 动作) 映射成类型化结论。
+///
+/// 这里的 `(kind, op)` 与回执变体是**一一对应**的：siwc 的动作只能回 siwc 视图，
+/// 对不上就是形状错误（daemon 换了投影 / 请求串了档），必须报出来而不是猜一个。
+fn account_outcome(
+    kind: AccountKind,
+    op: &AccountOp,
+    response: AccountResponse,
+) -> Result<AccountOutcome, String> {
+    let outcome = match (kind, op, response) {
+        (AccountKind::ChatGptPlan, AccountOp::Status, AccountResponse::SiwcStatus(view)) => {
+            AccountOutcome::SiwcStatus(view)
+        }
+        (AccountKind::DeepSeekAccount, AccountOp::Status, AccountResponse::DsStatus(view)) => {
+            AccountOutcome::DsStatus(view)
+        }
+        (AccountKind::ChatGptPlan, AccountOp::Profiles, AccountResponse::SiwcProfiles(view)) => {
+            AccountOutcome::SiwcProfiles(view)
+        }
+        (AccountKind::ChatGptPlan, AccountOp::Models, AccountResponse::SiwcModels(items)) => {
+            AccountOutcome::SiwcModels(items)
+        }
+        (AccountKind::DeepSeekAccount, AccountOp::Models, AccountResponse::DsModels(items)) => {
+            AccountOutcome::DsModels(items)
+        }
+        (
+            AccountKind::ChatGptPlan,
+            AccountOp::SignInStart,
+            AccountResponse::SiwcSignInStart(view),
+        ) => AccountOutcome::SiwcSignInStart(view),
+        (
+            AccountKind::DeepSeekAccount,
+            AccountOp::SignInStart,
+            AccountResponse::DsSignInStart(view),
+        ) => AccountOutcome::DsSignInStart(view),
+        (
+            AccountKind::ChatGptPlan,
+            AccountOp::SignInPoll { id },
+            AccountResponse::SiwcSignInPoll(status),
+        ) => AccountOutcome::SiwcSignInPoll {
+            id: id.clone(),
+            status,
+        },
+        (
+            AccountKind::DeepSeekAccount,
+            AccountOp::SignInPoll { id },
+            AccountResponse::DsSignInPoll(status),
+        ) => AccountOutcome::DsSignInPoll {
+            id: id.clone(),
+            status,
+        },
+        (_, AccountOp::SignInCancel, AccountResponse::Ack) => AccountOutcome::SignedInCancelled,
+        (AccountKind::ChatGptPlan, AccountOp::SignOut, AccountResponse::SiwcSignOut(view)) => {
+            AccountOutcome::SiwcSignedOut(view)
+        }
+        (AccountKind::DeepSeekAccount, AccountOp::SignOut, AccountResponse::Ack) => {
+            AccountOutcome::DsSignedOut
+        }
+        (AccountKind::DeepSeekAccount, AccountOp::Balance, AccountResponse::DsBalance(view)) => {
+            AccountOutcome::DsBalance(view)
+        }
+        (AccountKind::DeepSeekAccount, AccountOp::Verify, AccountResponse::DsVerify(view)) => {
+            AccountOutcome::DsVerify(view)
+        }
+        (kind, op, other) => {
+            return Err(format!("账号回执形状不符（{kind:?} {op:?}）：{other:?}"));
+        }
+    };
+    Ok(outcome)
 }
 
 impl App {
@@ -93,18 +199,7 @@ impl App {
                 }
             }
             A::SelectProfile(index) => {
-                if let Some(profile) = self
-                    .account
-                    .profiles
-                    .as_ref()
-                    .and_then(|p| p.profiles.get(index))
-                {
-                    let id = profile.id.clone();
-                    if let Some(st) = self.account_overlay_mut(kind) {
-                        st.selected = index;
-                    }
-                    self.select_account_profile(id);
-                }
+                self.select_account_profile(index);
             }
             A::SelectModel(index) => {
                 if let Some(model) = self.account.models_for(kind).get(index) {
@@ -187,7 +282,25 @@ impl App {
             st.close_when_started = false;
             st.authorize_url = None;
         }
-        self.spawn_account(kind, AccountOp::SignInStart, "sign_in.start", json!({}));
+        let request = match kind {
+            AccountKind::ChatGptPlan => AccountRequest::SiwcSignInStart,
+            AccountKind::DeepSeekAccount => AccountRequest::DsSignInStart {
+                locale: self.account_locale(),
+            },
+        };
+        self.spawn_account(kind, AccountOp::SignInStart, request);
+    }
+
+    /// `dsaccount.sign_in.start` 的界面语言（V3 必填项）。
+    ///
+    /// 取配置里的 `lang`（与桌面端同一词表），未设置时用 `zh`——daemon 自己的
+    /// 默认文案也是简体中文，不传空串（空串会被它当成一个未知语言）。
+    fn account_locale(&self) -> String {
+        self.config
+            .as_ref()
+            .and_then(|config| config.lang.clone())
+            .filter(|lang| !lang.trim().is_empty())
+            .unwrap_or_else(|| "zh".to_string())
     }
 
     /// 取消进行中的登录。**超时路径也走这里**（协议硬要求，见 `account::PollAction`）。
@@ -211,20 +324,36 @@ impl App {
             st.busy = Some("登出");
             st.error = None;
         }
-        self.spawn_account(kind, AccountOp::SignOut, "sign_out", json!({}));
+        let request = match kind {
+            AccountKind::ChatGptPlan => AccountRequest::SiwcSignOut { profile_id: None },
+            AccountKind::DeepSeekAccount => AccountRequest::DsSignOut,
+        };
+        self.spawn_account(kind, AccountOp::SignOut, request);
     }
 
-    pub fn select_account_profile(&mut self, profile_id: String) {
+    /// 切换活动 `siwc` profile。
+    ///
+    /// **RingingV3 账号域没有这条写口**：`AccountRequest` 只覆盖状态 / 目录 /
+    /// 登录 / 登出（`v3_bridge::handle_account` 对通用 `Select` 一律
+    /// `Unavailable`），V2 服务面的 `siwc.profile.select` 已随服务面退役。
+    ///
+    /// 因此这里**不伪造成功**：面板键位与鼠标命中照旧保留，但必须给出可见的
+    /// 失败说明——静默改本地高亮或发一条注定被拒的命令都是撒谎。
+    pub fn select_account_profile(&mut self, index: usize) {
+        let who = self
+            .account
+            .profiles
+            .as_ref()
+            .and_then(|profiles| profiles.profiles.get(index))
+            .map(|profile| profile.label.clone())
+            .unwrap_or_else(|| format!("第 {} 个账户", index + 1));
+        let message =
+            format!("RingingV3 账号域尚未提供账户切换（{who}）：请在设置页切换 provider");
         if let Some(st) = self.account_overlay_mut(AccountKind::ChatGptPlan) {
-            st.busy = Some("切换账户");
-            st.error = None;
+            st.error = Some(message.clone());
         }
-        self.spawn_account(
-            AccountKind::ChatGptPlan,
-            AccountOp::SelectProfile,
-            "profile.select",
-            json!({ "profile_id": profile_id }),
-        );
+        self.toast(NoticeLevel::Error, message);
+        self.redraw_requested = true;
     }
 
     pub fn refresh_account_balance(&mut self) {
@@ -239,8 +368,7 @@ impl App {
         self.spawn_account(
             AccountKind::DeepSeekAccount,
             AccountOp::Verify,
-            "verify",
-            json!({}),
+            AccountRequest::DsVerify,
         );
     }
 
@@ -251,11 +379,11 @@ impl App {
         }
     }
 
-    /// 「管理用量」页点击模型：`model.selection.set_default` 即时写。
+    /// 「管理用量」页点击模型：`ConfigRequest::SetDefaultModel` 即时写。
     ///
-    /// v3 起全局默认模型的唯一写口是目录命令面（`config.save` 草稿不再承载
-    /// 端点族字段），目录里按 model_id 反查 provider 后落默认；查不到说明
-    /// 目录没登记该模型，显式提示而不是静默丢命令。
+    /// 全局默认模型的唯一写口是目录写面（设置草稿不再承载端点族字段），目录里
+    /// 按 model_id 反查 provider 后落默认；查不到说明目录没登记该模型，显式
+    /// 提示而不是静默丢命令。
     pub fn save_config_model(&mut self, model: String) {
         let Some((provider_id, model_id)) = self
             .provider_catalog
@@ -276,16 +404,17 @@ impl App {
 
     // ───────────────────────── 发送 ─────────────────────────
 
-    fn spawn_account(
-        &self,
-        kind: AccountKind,
-        op: AccountOp,
-        method_suffix: &'static str,
-        params: Value,
-    ) {
-        let method = kind.method(method_suffix);
+    /// 账号域唯一出口：`ControlRequest::Account(..)` → 按 (档, 动作) 严格映射。
+    ///
+    /// 没有「通用服务调用」这一层了：请求是强类型枚举，回执必须命中本动作
+    /// 预期的那个变体，否则报形状错误（Fail-Closed，绝不猜）。
+    fn spawn_account(&self, kind: AccountKind, op: AccountOp, request: AccountRequest) {
         self.spawn_api(move |api, tx| async move {
-            let result = api.service_call(&method, params).await;
+            let result = match api.call(ControlRequest::Account(request)).await {
+                Ok(ControlResponse::Account(response)) => account_outcome(kind, &op, response),
+                Ok(other) => Err(format!("账号回执形状不符：{other:?}")),
+                Err(error) => Err(error),
+            };
             let _ = tx.send(AppMsg::Action(ActionResult::Account(AccountResult {
                 kind,
                 op,
@@ -295,39 +424,48 @@ impl App {
     }
 
     fn spawn_account_status(&self, kind: AccountKind) {
-        self.spawn_account(kind, AccountOp::Status, "status", json!({}));
+        let request = match kind {
+            AccountKind::ChatGptPlan => AccountRequest::SiwcStatus,
+            AccountKind::DeepSeekAccount => AccountRequest::DsStatus,
+        };
+        self.spawn_account(kind, AccountOp::Status, request);
     }
 
     fn spawn_account_profiles(&self, kind: AccountKind) {
-        self.spawn_account(kind, AccountOp::Profiles, "profiles", json!({}));
+        self.spawn_account(kind, AccountOp::Profiles, AccountRequest::SiwcProfiles);
     }
 
     pub(super) fn spawn_account_models(&self, kind: AccountKind) {
-        self.spawn_account(kind, AccountOp::Models, "models", json!({}));
+        let request = match kind {
+            AccountKind::ChatGptPlan => AccountRequest::SiwcModels,
+            AccountKind::DeepSeekAccount => AccountRequest::DsModels,
+        };
+        self.spawn_account(kind, AccountOp::Models, request);
     }
 
     fn spawn_account_balance(&self, kind: AccountKind) {
-        self.spawn_account(kind, AccountOp::Balance, "balance", json!({}));
+        self.spawn_account(kind, AccountOp::Balance, AccountRequest::DsBalance);
     }
 
     fn spawn_account_cancel(&self, kind: AccountKind, id: String) {
-        // 两个档的参数名不同（协议事实）：siwc 用 `flow_id`，dsaccount 用
+        // 两个档的标识类型不同（协议事实）：siwc 用 `flow_id`，dsaccount 用
         // `attempt_id`，且 dsaccount 的 id 必须是**当前**尝试。
-        let params = match kind {
-            AccountKind::ChatGptPlan => json!({ "flow_id": id }),
-            AccountKind::DeepSeekAccount => json!({ "attempt_id": id }),
+        let request = match kind {
+            AccountKind::ChatGptPlan => AccountRequest::SiwcSignInCancel { flow_id: id },
+            AccountKind::DeepSeekAccount => AccountRequest::DsSignInCancel { attempt_id: id },
         };
-        self.spawn_account(kind, AccountOp::SignInCancel, "sign_in.cancel", params);
+        self.spawn_account(kind, AccountOp::SignInCancel, request);
     }
 
     fn spawn_account_poll(&self, kind: AccountKind, id: String) {
-        // dsaccount 的状态查询**不带参数**（本机只有一个当前尝试），
-        // siwc 必须带 `flow_id`。
-        let params = match kind {
-            AccountKind::ChatGptPlan => json!({ "flow_id": id.clone() }),
-            AccountKind::DeepSeekAccount => json!({}),
+        // dsaccount 的轮询在 daemon 侧查「本机当前尝试」，但请求仍要带
+        // `attempt_id`：它是本终端的幂等凭据，回执里的 id 要与它比对才能认出
+        // 「被顶掉」。
+        let request = match kind {
+            AccountKind::ChatGptPlan => AccountRequest::SiwcSignInPoll { flow_id: id.clone() },
+            AccountKind::DeepSeekAccount => AccountRequest::DsSignInPoll { attempt_id: id.clone() },
         };
-        self.spawn_account(kind, AccountOp::SignInPoll { id }, "sign_in.status", params);
+        self.spawn_account(kind, AccountOp::SignInPoll { id }, request);
     }
 
     // ───────────────────────── tick 轮询 ─────────────────────────
@@ -382,14 +520,13 @@ impl App {
             AccountOp::SignInStart
                 | AccountOp::SignInCancel
                 | AccountOp::SignOut
-                | AccountOp::SelectProfile
                 | AccountOp::Verify
         ) && let Some(st) = self.account_overlay_mut(kind)
         {
             st.busy = None;
         }
-        let value = match result {
-            Ok(value) => value,
+        let outcome = match result {
+            Ok(outcome) => outcome,
             Err(error) => {
                 if op == AccountOp::SignInStart
                     && self
@@ -401,24 +538,56 @@ impl App {
                     self.redraw_requested = true;
                     return;
                 }
-                let polling = matches!(op, AccountOp::SignInPoll { .. });
-                self.account_failed(kind, polling, error);
+                self.account_failed(kind, error);
                 return;
             }
         };
-        match op {
-            AccountOp::Status => self.apply_account_status(kind, value),
-            AccountOp::Profiles => match serde_json::from_value(value) {
-                Ok(profiles) => {
-                    self.account.profiles = Some(profiles);
-                    self.redraw_requested = true;
-                }
-                Err(error) => self.account_parse_error(kind, "siwc.profiles", &error),
-            },
-            AccountOp::Models => self.apply_account_models(kind, value),
-            AccountOp::SignInStart => self.apply_sign_in_start(kind, value),
-            AccountOp::SignInPoll { id } => self.apply_sign_in_poll(kind, &id, value),
-            AccountOp::SignInCancel => {
+        match outcome {
+            AccountOutcome::SiwcStatus(view) => self.apply_siwc_status(view),
+            AccountOutcome::DsStatus(view) => self.apply_ds_status(view),
+            AccountOutcome::SiwcProfiles(view) => {
+                self.account.profiles = Some(view);
+                self.redraw_requested = true;
+            }
+            AccountOutcome::SiwcModels(items) => {
+                let models = items
+                    .into_iter()
+                    .map(|model| ModelOption {
+                        value: model.slug.clone(),
+                        label: format!("{} ({})", model.display_name, model.slug),
+                    })
+                    .collect();
+                self.store_account_models(kind, models);
+            }
+            AccountOutcome::DsModels(items) => {
+                // 平台条目只有 id 是稳定键（`raw` 是上游原样 JSON，不在这里解读）。
+                let models = items
+                    .into_iter()
+                    .filter_map(|model| model.id)
+                    .map(|id| ModelOption {
+                        label: id.clone(),
+                        value: id,
+                    })
+                    .collect();
+                self.store_account_models(kind, models);
+            }
+            AccountOutcome::SiwcSignInStart(view) => self.apply_siwc_sign_in_start(view),
+            AccountOutcome::DsSignInStart(view) => self.apply_ds_sign_in_start(view),
+            AccountOutcome::SiwcSignInPoll { id, status } => {
+                let Some(st) = self.account_overlay_mut(kind) else {
+                    return;
+                };
+                let outcome = account::apply_siwc_flow(&mut st.flow, &id, &status);
+                self.finish_flow(kind, outcome);
+            }
+            AccountOutcome::DsSignInPoll { id, status } => {
+                let Some(st) = self.account_overlay_mut(kind) else {
+                    return;
+                };
+                let outcome = account::apply_ds_flow(&mut st.flow, &id, &status);
+                self.finish_flow(kind, outcome);
+            }
+            AccountOutcome::SignedInCancelled => {
                 if let Some(st) = self.account_overlay_mut(kind) {
                     if st.flow.is_pending() || st.flow == Flow::Starting {
                         st.flow = Flow::Idle;
@@ -429,130 +598,69 @@ impl App {
                 self.spawn_account_status(kind);
                 self.redraw_requested = true;
             }
-            AccountOp::SignOut => self.apply_sign_out(kind, value),
-            AccountOp::SelectProfile => {
-                self.apply_account_status(kind, value);
-                // 切了账户必须重取目录（品牌口径：`siwc.models` 随活动 profile 变）。
-                self.spawn_account_models(kind);
+            AccountOutcome::SiwcSignedOut(view) => self.apply_siwc_sign_out(view),
+            AccountOutcome::DsSignedOut => self.apply_ds_sign_out(),
+            AccountOutcome::DsBalance(view) => {
+                self.account.balance = Some(view);
+                self.redraw_requested = true;
             }
-            AccountOp::Balance => match serde_json::from_value(value) {
-                Ok(balance) => {
-                    self.account.balance = Some(balance);
-                    self.redraw_requested = true;
-                }
-                Err(error) => self.account_parse_error(kind, "dsaccount.balance", &error),
-            },
-            AccountOp::Verify => self.apply_verify(value),
+            AccountOutcome::DsVerify(view) => self.apply_verify(view),
         }
         // 设置页的「账号登录」行与模型候选跟着快照走（设置页可能正压在下面）。
         self.refresh_settings_account_summary();
     }
 
-    fn apply_account_status(&mut self, kind: AccountKind, value: Value) {
-        match kind {
-            AccountKind::ChatGptPlan => {
-                match serde_json::from_value::<qaqh_client::SiwcStatus>(value) {
-                    Ok(status) => self.account.siwc = Some(status),
-                    Err(error) => self.account_parse_error(kind, "siwc.status", &error),
-                }
-            }
-            AccountKind::DeepSeekAccount => {
-                match serde_json::from_value::<qaqh_client::DsAccountStatus>(value) {
-                    Ok(status) => {
-                        let signed_in = status.signed_in;
-                        self.account.ds = Some(status);
-                        if signed_in {
-                            self.spawn_account_balance(kind);
-                            if self.account.models_for(kind).is_empty() {
-                                self.spawn_account_models(kind);
-                            }
-                        }
-                    }
-                    Err(error) => self.account_parse_error(kind, "dsaccount.status", &error),
-                }
+    fn apply_siwc_status(&mut self, status: SiwcStatusView) {
+        self.account.siwc = Some(status);
+        self.redraw_requested = true;
+    }
+
+    fn apply_ds_status(&mut self, status: DsAccountStatusView) {
+        let signed_in = status.signed_in;
+        self.account.ds = Some(status);
+        if signed_in {
+            self.spawn_account_balance(AccountKind::DeepSeekAccount);
+            if self
+                .account
+                .models_for(AccountKind::DeepSeekAccount)
+                .is_empty()
+            {
+                self.spawn_account_models(AccountKind::DeepSeekAccount);
             }
         }
         self.redraw_requested = true;
     }
 
-    fn apply_account_models(&mut self, kind: AccountKind, value: Value) {
-        let models: Result<Vec<ModelOption>, String> = match kind {
-            AccountKind::ChatGptPlan => {
-                serde_json::from_value::<Vec<qaqh_client::SiwcModel>>(value)
-                    .map(|items| {
-                        items
-                            .into_iter()
-                            .map(|model| ModelOption {
-                                value: model.slug.clone(),
-                                label: format!("{} ({})", model.display_name, model.slug),
-                            })
-                            .collect()
-                    })
-                    .map_err(|e| format!("siwc.models 解析失败：{e}"))
-            }
-            AccountKind::DeepSeekAccount => {
-                serde_json::from_value::<Vec<qaqh_client::DsAccountModel>>(value)
-                    .map(|items| {
-                        items
-                            .into_iter()
-                            .filter_map(|model| {
-                                let id = model.id?;
-                                Some(ModelOption {
-                                    label: id.clone(),
-                                    value: id,
-                                })
-                            })
-                            .collect()
-                    })
-                    .map_err(|e| format!("dsaccount.models 解析失败：{e}"))
-            }
-        };
-        match models {
-            Ok(models) => {
-                // backend-v3：账号模型目录不再进设置页（provider 目录是唯一权威）；
-                // 这里只喂账号面板的展示快照。
-                self.account.store_models(kind, models);
-                self.redraw_requested = true;
-            }
-            Err(message) => {
-                if let Some(st) = self.account_overlay_mut(kind) {
-                    st.error = Some(message.clone());
-                }
-                self.toast(NoticeLevel::Error, message);
-            }
-        }
+    /// 账号面板的模型快照。
+    ///
+    /// backend-v3：账号模型目录不再进设置页（provider 目录是唯一权威），
+    /// 这里只喂账号面板的展示快照，档位隔离由 `AccountBook::store_models` 保证。
+    fn store_account_models(&mut self, kind: AccountKind, models: Vec<ModelOption>) {
+        self.account.store_models(kind, models);
+        self.redraw_requested = true;
     }
 
-    fn apply_sign_in_start(&mut self, kind: AccountKind, value: Value) {
+    fn apply_siwc_sign_in_start(&mut self, start: SiwcSignInStartView) {
         let now = account::now_ms();
-        match kind {
-            AccountKind::ChatGptPlan => {
-                match serde_json::from_value::<qaqh_client::SiwcSignInStart>(value) {
-                    Ok(start) => {
-                        if let Some(st) = self.account_overlay_mut(kind) {
-                            st.started(start.flow_id.clone(), start.expires_at_ms, now);
-                            st.authorize_url = Some(start.authorize_url.clone());
-                        }
-                        self.finish_sign_in_start(kind, &start.authorize_url);
-                    }
-                    Err(error) => self.account_parse_error(kind, "siwc.sign_in.start", &error),
-                }
-            }
-            AccountKind::DeepSeekAccount => {
-                match serde_json::from_value::<qaqh_client::DsAccountSignInStart>(value) {
-                    Ok(start) => {
-                        // `expiresIn` 是**秒**（siwc 是毫秒，别混）。
-                        let deadline = now.saturating_add(start.expires_in.saturating_mul(1_000));
-                        if let Some(st) = self.account_overlay_mut(kind) {
-                            st.started(start.attempt_id.clone(), deadline, now);
-                            st.authorize_url = Some(start.authorize_url.clone());
-                        }
-                        self.finish_sign_in_start(kind, &start.authorize_url);
-                    }
-                    Err(error) => self.account_parse_error(kind, "dsaccount.sign_in.start", &error),
-                }
-            }
+        let kind = AccountKind::ChatGptPlan;
+        if let Some(st) = self.account_overlay_mut(kind) {
+            st.started(start.flow_id.clone(), start.expires_at_ms, now);
+            st.authorize_url = Some(start.authorize_url.clone());
         }
+        self.finish_sign_in_start(kind, &start.authorize_url);
+        self.redraw_requested = true;
+    }
+
+    fn apply_ds_sign_in_start(&mut self, start: DsSignInStartView) {
+        let now = account::now_ms();
+        let kind = AccountKind::DeepSeekAccount;
+        // `expires_in` 是**秒**（siwc 是毫秒，别混）。
+        let deadline = now.saturating_add(start.expires_in.saturating_mul(1_000));
+        if let Some(st) = self.account_overlay_mut(kind) {
+            st.started(start.attempt_id.clone(), deadline, now);
+            st.authorize_url = Some(start.authorize_url.clone());
+        }
+        self.finish_sign_in_start(kind, &start.authorize_url);
         self.redraw_requested = true;
     }
 
@@ -584,37 +692,6 @@ impl App {
                     st.error = Some(format!("{error}（可复制授权链接手动打开：{url}）"));
                 }
                 self.redraw_requested = true;
-            }
-        }
-    }
-
-    fn apply_sign_in_poll(&mut self, kind: AccountKind, id: &str, value: Value) {
-        match kind {
-            AccountKind::ChatGptPlan => {
-                match serde_json::from_value::<qaqh_client::SiwcSignInStatus>(value) {
-                    Ok(status) => {
-                        let Some(st) = self.account_overlay_mut(kind) else {
-                            return;
-                        };
-                        let outcome = account::apply_siwc_flow(&mut st.flow, id, &status);
-                        self.finish_flow(kind, outcome);
-                    }
-                    Err(error) => self.account_parse_error(kind, "siwc.sign_in.status", &error),
-                }
-            }
-            AccountKind::DeepSeekAccount => {
-                match serde_json::from_value::<qaqh_client::DsAccountSignInStatus>(value) {
-                    Ok(status) => {
-                        let Some(st) = self.account_overlay_mut(kind) else {
-                            return;
-                        };
-                        let outcome = account::apply_ds_flow(&mut st.flow, id, &status);
-                        self.finish_flow(kind, outcome);
-                    }
-                    Err(error) => {
-                        self.account_parse_error(kind, "dsaccount.sign_in.status", &error)
-                    }
-                }
             }
         }
     }
@@ -654,32 +731,33 @@ impl App {
         }
     }
 
-    fn apply_sign_out(&mut self, kind: AccountKind, value: Value) {
-        match kind {
-            AccountKind::ChatGptPlan => {
-                match serde_json::from_value::<qaqh_client::SiwcSignOutResult>(value) {
-                    Ok(result) => {
-                        let message = if result.revoked {
-                            "已登出".to_string()
-                        } else {
-                            // 远端撤销未确认：本地已清，不要吓唬用户「登出失败」。
-                            "已登出（远端撤销未确认，可在 ChatGPT 设置里断开）".to_string()
-                        };
-                        if let Some(st) = self.account_overlay_mut(kind) {
-                            st.notice = Some(message.clone());
-                        }
-                        self.toast(NoticeLevel::Info, message);
-                    }
-                    Err(error) => self.account_parse_error(kind, "siwc.sign_out", &error),
-                }
-            }
-            AccountKind::DeepSeekAccount => {
-                if let Some(st) = self.account_overlay_mut(kind) {
-                    st.notice = Some("已登出".into());
-                }
-                self.toast(NoticeLevel::Info, "DeepSeek 账号已登出".to_string());
-            }
+    fn apply_siwc_sign_out(&mut self, result: SiwcSignOutView) {
+        let kind = AccountKind::ChatGptPlan;
+        let message = if result.revoked {
+            "已登出".to_string()
+        } else {
+            // 远端撤销未确认：本地已清，不要吓唬用户「登出失败」。
+            "已登出（远端撤销未确认，可在 ChatGPT 设置里断开）".to_string()
+        };
+        if let Some(st) = self.account_overlay_mut(kind) {
+            st.notice = Some(message.clone());
         }
+        self.toast(NoticeLevel::Info, message);
+        self.clear_account_snapshots(kind);
+    }
+
+    fn apply_ds_sign_out(&mut self) {
+        let kind = AccountKind::DeepSeekAccount;
+        if let Some(st) = self.account_overlay_mut(kind) {
+            st.notice = Some("已登出".into());
+        }
+        self.toast(NoticeLevel::Info, "DeepSeek 账号已登出".to_string());
+        self.clear_account_snapshots(kind);
+    }
+
+    /// 登出后快照全部作废（包括另一档的 profile 表：它属于同一个服务身份），
+    /// 然后整组重取本档状态。
+    fn clear_account_snapshots(&mut self, kind: AccountKind) {
         self.account.siwc = None;
         self.account.profiles = None;
         self.account.ds = None;
@@ -687,47 +765,40 @@ impl App {
         self.refresh_account(kind);
     }
 
-    fn apply_verify(&mut self, value: Value) {
-        match serde_json::from_value::<qaqh_client::DsAccountVerify>(value) {
-            Ok(verify) if verify.valid => {
-                if let Some(st) = self.account_overlay_mut(AccountKind::DeepSeekAccount) {
-                    st.notice = Some("凭据有效".into());
-                    st.error = None;
-                }
-            }
-            Ok(verify) => {
-                let reason = verify.reason.unwrap_or_else(|| "凭据无效".into());
-                if let Some(st) = self.account_overlay_mut(AccountKind::DeepSeekAccount) {
-                    st.error = Some(reason.clone());
-                }
-                self.toast(
-                    NoticeLevel::Error,
-                    if verify.cleared {
-                        format!("{reason}（本地凭据已清除，请重新登录）")
-                    } else {
-                        reason
-                    },
-                );
-                self.account.ds = None;
-                self.account.balance = None;
-                self.spawn_account_status(AccountKind::DeepSeekAccount);
-            }
-            Err(error) => self.account_parse_error(AccountKind::DeepSeekAccount, "verify", &error),
-        }
-        self.redraw_requested = true;
-    }
-
-    fn account_failed(&mut self, kind: AccountKind, polling: bool, error: String) {
-        // 轮询期的错误分两类：被顶掉（停止）与暂时故障（保留流程继续等）。
-        if polling && account::is_superseded_error(kind, &error) {
-            if let Some(st) = self.account_overlay_mut(kind) {
-                st.flow = Flow::Superseded;
-                st.notice = Some("本次登录已被新的登录流程取代（已停止等待）".into());
+    fn apply_verify(&mut self, verify: DsVerifyView) {
+        if verify.valid {
+            if let Some(st) = self.account_overlay_mut(AccountKind::DeepSeekAccount) {
+                st.notice = Some("凭据有效".into());
                 st.error = None;
             }
             self.redraw_requested = true;
             return;
         }
+        let reason = verify.reason.unwrap_or_else(|| "凭据无效".into());
+        if let Some(st) = self.account_overlay_mut(AccountKind::DeepSeekAccount) {
+            st.error = Some(reason.clone());
+        }
+        self.toast(
+            NoticeLevel::Error,
+            if verify.cleared {
+                format!("{reason}（本地凭据已清除，请重新登录）")
+            } else {
+                reason
+            },
+        );
+        self.account.ds = None;
+        self.account.balance = None;
+        self.spawn_account_status(AccountKind::DeepSeekAccount);
+        self.redraw_requested = true;
+    }
+
+    /// 调用失败落地。
+    ///
+    /// 「被顶掉」**不**走这里：它是结构化判据（`SiwcSignInStatusView.error` 的
+    /// `code` / `requires_reauth`），在 `account::apply_siwc_flow` 里判定。这里的
+    /// 错误是传输/权限层的（`ApiCtx::call` 只给文本），因此照原样可见地报出来，
+    /// 并保留流程（终态只由回执决定，不由一次失败的网络读决定）。
+    fn account_failed(&mut self, kind: AccountKind, error: String) {
         // 轮询每秒一拍：同一条错误不该每拍弹一次 toast（把用户的提示栏刷成瀑布）。
         let repeated = self
             .account_overlay_mut(kind)
@@ -743,15 +814,6 @@ impl App {
         if !repeated {
             self.toast(NoticeLevel::Error, format!("{}: {error}", kind.title()));
         }
-        self.redraw_requested = true;
-    }
-
-    fn account_parse_error(&mut self, kind: AccountKind, method: &str, error: &serde_json::Error) {
-        let message = format!("{method} 响应解析失败：{error}");
-        if let Some(st) = self.account_overlay_mut(kind) {
-            st.error = Some(message.clone());
-        }
-        self.toast(NoticeLevel::Error, message);
         self.redraw_requested = true;
     }
 
@@ -791,18 +853,25 @@ mod tests {
             assert!(
                 matches!(app.overlays.last(), Some(Overlay::Account(st)) if st.close_when_started)
             );
-            let start = match kind {
-                AccountKind::ChatGptPlan => json!({
-                    "flowId": "mine", "authorizeUrl": "https://example.com/auth",
-                    "redirectUri": "http://127.0.0.1:1234/callback", "expiresAtMs": u64::MAX,
-                    "usageUrl": "https://example.com/usage"
-                }),
-                AccountKind::DeepSeekAccount => json!({
-                    "attemptId": "mine", "authorizeUrl": "https://example.com/auth", "expiresIn": 60,
-                    "redirectUri": "http://127.0.0.1:1234/callback"
-                }),
+            match kind {
+                AccountKind::ChatGptPlan => {
+                    app.apply_siwc_sign_in_start(SiwcSignInStartView {
+                        flow_id: "mine".into(),
+                        authorize_url: "https://example.com/auth".into(),
+                        redirect_uri: "http://127.0.0.1:1234/callback".into(),
+                        expires_at_ms: u64::MAX,
+                        usage_url: "https://example.com/usage".into(),
+                    });
+                }
+                AccountKind::DeepSeekAccount => {
+                    app.apply_ds_sign_in_start(DsSignInStartView {
+                        attempt_id: "mine".into(),
+                        authorize_url: "https://example.com/auth".into(),
+                        redirect_uri: "http://127.0.0.1:1234/callback".into(),
+                        expires_in: 60,
+                    });
+                }
             };
-            app.apply_sign_in_start(kind, start);
             assert!(app.overlays.is_empty());
             assert!(
                 !app.toasts
@@ -841,7 +910,11 @@ mod tests {
         app.handle_account_result(AccountResult {
             kind,
             op: AccountOp::Profiles,
-            result: Ok(json!({"active": null, "profiles": [], "pending": []})),
+            result: Ok(AccountOutcome::SiwcProfiles(SiwcProfilesView {
+                active: None,
+                profiles: Vec::new(),
+                pending: Vec::new(),
+            })),
         });
         assert!(
             matches!(app.overlays.last(), Some(Overlay::Account(st)) if st.busy == Some("发起登录"))
@@ -849,7 +922,16 @@ mod tests {
         app.handle_account_result(AccountResult {
             kind,
             op: AccountOp::SignInPoll { id: "old".into() },
-            result: Ok(json!({"flowId": "old", "state": "completed", "profileId": "old-profile"})),
+            result: Ok(AccountOutcome::SiwcSignInPoll {
+                id: "old".into(),
+                status: SiwcSignInStatusView {
+                    flow_id: "old".into(),
+                    state: crate::protocol::SiwcFlowState::Completed,
+                    expires_at_ms: None,
+                    profile_id: Some("old-profile".into()),
+                    error: None,
+                },
+            }),
         });
         assert!(
             matches!(app.overlays.last(), Some(Overlay::Account(st)) if st.flow == Flow::Starting)

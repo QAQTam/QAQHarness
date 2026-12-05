@@ -1,19 +1,21 @@
 //! 设置页状态（`Overlay::Settings`）：行模型 + 草稿脏字段 + 编辑缓冲。
 //!
-//! 写纪律（对齐 qaqh-electron 的「两套读模型、三个写口」+ 后端 E25/E26 裁定）：
+//! 写纪律（对齐 qaqh-electron 的「两套读模型、三个写口」）：
 //! - **应用设置**：文本/数值/枚举/开关字段只累积 [`ConfigPatch`] 脏字段（K3
-//!   Merge Patch），`s` 一次性 `config.save`——禁止整包写回；
-//! - **模型目录**（provider/模型/默认模型）：`provider.*` 与
-//!   `model.selection.set_default` **即时写**（`config_revision` CAS），不进
-//!   config.save 草稿——目录权威是 `provider.list`，不是 ConfigDto；
-//! - permissionLevel 是服务端独立写端口（数字即时生效）；
-//! - apiKey 只进不出（SecretWrite::Set，空 = 保持现值）；
-//! - ConfigChanged 重拉只替换 loaded 快照，脏字段草稿值优先（B5 回声拉回教训）。
+//!   Merge Patch），`s` 一次性 `ConfigRequest::PatchFull`——禁止整包写回；
+//! - **模型目录**（provider/模型/默认模型）：`ConfigRequest::{UpsertProvider,
+//!   UpsertProviderModel,DeleteProvider,DeleteProviderModel,SetDefaultModel}`
+//!   **即时写**（`expected_revision` CAS），不进设置草稿——目录权威是
+//!   `ConfigRequest::ListProviders` 的回执，不是 ConfigDto；
+//! - permissionLevel 是 `ConfigDto` 上的普通字段，但走独立即时入口
+//!   （数字键 1-4 立刻 `PatchFull`，不进草稿）；
+//! - apiKey 只进不出（`SecretWrite::Set`，空 = 保持现值）；
+//! - 配置重读只替换 loaded 快照，脏字段草稿值优先（B5 回声拉回教训）。
 //!
 //! 历史（2026-11-06 v3 对齐）：旧「端点与模型（BYOK）」六字段 + activeProfile
-//! 从 config.save 草稿整体退役——endpoint/协议/密钥/模型定义全部迁入 provider
-//! 目录（`provider.upsert` / `provider.model.upsert`），全局默认模型走
-//! `model.selection.set_default`（不再依赖 default_profile）。
+//! 从设置草稿整体退役——endpoint/协议/密钥/模型定义全部迁入 provider
+//! 目录（`UpsertProvider` / `UpsertProviderModel`），全局默认模型走
+//! `SetDefaultModel`（不再依赖 default_profile）。
 //!
 //! 4.0.0（ADR-0018）：子代理配置段与 `complianceEnabled` 从 ConfigDto/
 //! ConfigPatch 退役——子代理=会话，预算/工具面与父同律，限额是内核常量，
@@ -21,13 +23,13 @@
 
 use crate::protocol::{ConfigDto, ConfigPatch, ExecPatch};
 
-/// provider 编辑表单的 wire 词表（`qaqh_types::Wire` 的规范 serde 拼写）。
+/// provider 编辑表单的 wire 词表（`qaqh_config::provider::Wire` 的 serde 拼写）。
 ///
-/// v3 起这是**目录字段**（`provider.upsert` 的 `wire`），不再是 ConfigPatch 的
-/// 旧拼写值域——规范名直发，无需任何读写侧拼写映射。
+/// 这是**目录字段**（`ConfigRequest::UpsertProvider` 的 `wire`），不再是
+/// ConfigPatch 的旧拼写值域——规范名直发，无需任何读写侧拼写映射。
 pub const WIRE_PROTOCOLS: [&str; 4] = ["chat", "responses", "messages", "gemini"];
 
-/// provider 编辑表单的凭据来源（`qaqh_types::CredentialSource` 的 serde 拼写）。
+/// provider 编辑表单的凭据来源（`qaqh_config::provider::CredentialSource` 的 serde 拼写）。
 pub const CREDENTIALS: [&str; 3] = ["api_key", "chatgpt_plan", "deepseek_account"];
 
 /// 可聚焦字段的稳定标识（行序即 UI 顺序）。
@@ -38,7 +40,7 @@ pub enum FieldId {
     /// 它是**入口**而不是可编辑值：Enter 打开账号面板，值由
     /// `app::account::AccountBook` 的最近快照给出（`account_summary`）。
     Account,
-    // ── 模型目录（即时写：provider.* / model.selection.set_default）──
+    // ── 模型目录（即时写：ConfigRequest::{UpsertProvider,..} / SetDefaultModel）──
     /// 全局默认模型：←→ 在目录模型间循环，Enter 应用（`set_default`）。
     DefaultModel,
     /// 新增模型：目标 provider（←→ 循环已有 provider）。
@@ -49,7 +51,7 @@ pub enum FieldId {
     AddModelContext,
     /// 新增模型：单次输出上限（tokens）。
     AddModelMaxTokens,
-    /// 新增模型：提交（`provider.model.upsert`）。
+    /// 新增模型：提交（`ConfigRequest::UpsertProviderModel`）。
     AddModelApply,
     /// 新增 provider：ID（目录主键，[a-z0-9_-]）。
     NewProviderId,
@@ -59,19 +61,19 @@ pub enum FieldId {
     NewProviderWire,
     /// provider 凭据来源。
     NewProviderCredential,
-    /// provider API Key（SecretWrite::Set；空 = 不设/保持）。
+    /// provider API Key（`SecretWrite::Set`；空 = 不设/保持）。
     NewProviderApiKey,
     NewProviderApply,
     /// 删除模型：←→ 循环目录模型；Enter 提交删除（预检默认引用）。
     DeleteModelSel,
     DeleteModelApply,
-    // ── 应用设置（config.save 草稿）──
+    // ── 应用设置（`ConfigRequest::PatchFull` 草稿）──
     AutoCompactThreshold,
     SandboxEnabled,
     PermissionLevel,
     ExecDefaultShell,
     SessionIdleUnloadSecs,
-    /// Goal 模式总开关（ADR-0015，config.save 草稿）。
+    /// Goal 模式总开关（ADR-0015，设置草稿）。
     GoalsEnabled,
     /// Goal 单目标 token 预算上限；空提交 = 清除（null）。
     GoalsMaxTokenBudget,
@@ -263,7 +265,7 @@ pub struct EditBuffer {
 
 /// 设置页 UI 状态。随 `Overlay::Settings` 持有，Esc 关闭即丢弃草稿（取消）。
 ///
-/// 目录分区**没有草稿**：provider/model/默认模型全部即时写（`config_revision`
+/// 目录分区**没有草稿**：provider/model/默认模型全部即时写（`expected_revision`
 /// CAS），Esc 取消不了已生效的目录变更——与 electron 的 `registry.perform()`
 /// 同一口径。
 #[derive(Debug, Clone, Default)]
@@ -277,7 +279,7 @@ pub struct SettingsState {
     pub performance_draft: Option<bool>,
     /// 「账号登录」行的一行摘要。
     pub account_summary: String,
-    /// provider 目录快照（`provider.list`）。App 在打开设置页与目录更新时写入；
+    /// provider 目录快照（`ConfigRequest::ListProviders`）。App 在打开设置页与目录更新时写入；
     /// 目录分区的循环候选与展示全部读它。
     pub catalog: crate::app::session::ProviderCatalog,
     /// 目录分区的循环/编辑状态（与 ConfigPatch 草稿彻底隔离）。
@@ -286,7 +288,7 @@ pub struct SettingsState {
     pub scroll: usize,
 }
 
-/// 模型目录分区的编辑缓冲（即时写，不经 config.save）。
+/// 模型目录分区的编辑缓冲（即时写，不进设置草稿）。
 #[derive(Debug, Clone, Default)]
 pub struct CatalogDraft {
     /// 「新增模型」目标 provider（None = 目录第一个）。
@@ -301,7 +303,7 @@ pub struct CatalogDraft {
     pub new_provider_wire: Option<String>,
     /// None = 展示 `api_key`。
     pub new_provider_credential: Option<String>,
-    /// 空提交 = 保持/不设密钥（SecretWrite::Keep 语义由 apply 侧决定）。
+    /// 空提交 = 保持/不设密钥（`SecretWrite::Keep` 语义由 apply 侧决定）。
     pub new_provider_api_key: String,
     /// 「删除模型」循环状态（"provider/model"）。
     pub delete_model_sel: Option<String>,
@@ -680,8 +682,8 @@ impl SettingsState {
 
     /// 提交编辑缓冲（逐字段校验；失败返回 Err 且不落地）。
     ///
-    /// 应用设置写 `draft`（config.save 草稿）；目录分区写 `catalog_draft`
-    ///（即时写，由 App 层的端口激活发命令）。
+    /// 应用设置写 `draft`（`PatchFull` 草稿）；目录分区写 `catalog_draft`
+    ///（即时写，由 App 层的端口激活发 `ConfigRequest`）。
     pub fn commit_edit(
         &mut self,
         loaded: Option<&ConfigDto>,
@@ -1083,7 +1085,7 @@ mod tests {
     }
 
     /// 目录分区展示：默认模型读 `default_model_selection`；目录草稿字段的编辑
-    /// 状态互不污染 config.save 草稿。
+    /// 状态互不污染设置草稿。
     #[test]
     fn catalog_section_displays_default_and_form_fields() {
         let cat = catalog();
@@ -1098,9 +1100,9 @@ mod tests {
             "probe/m1",
             "default_model_selection 直接展示"
         );
-        // 循环切到另一个模型：状态进 catalog_draft，config.save 草稿仍为空。
+        // 循环切到另一个模型：状态进 catalog_draft，设置草稿仍为空。
         st.cycle(None, 1).unwrap();
-        assert!(st.draft.is_empty(), "目录操作不得污染 config.save 草稿");
+        assert!(st.draft.is_empty(), "目录操作不得污染设置草稿");
         let sel = st.catalog_draft.default_model_sel.as_deref().expect("cycle 写入");
         assert!(sel == "another/a1" || sel == "probe/m1", "候选必须在目录里: {sel}");
         // 显示值不再是目录默认。
@@ -1136,7 +1138,7 @@ mod tests {
         assert!(err.contains("[a-z0-9_-]"), "{err}");
     }
 
-    /// 新增模型表单：数字字段进 catalog_draft 而非 config.save 草稿。
+    /// 新增模型表单：数字字段进 catalog_draft 而非设置草稿。
     #[test]
     fn add_model_fields_write_catalog_draft_only() {
         let mut st = SettingsState {
@@ -1146,11 +1148,11 @@ mod tests {
         let buf = EditBuffer { buf: "200000".chars().collect(), cursor: 6 };
         st.commit_edit(None, buf).unwrap();
         assert_eq!(st.catalog_draft.add_model_context, Some(200_000));
-        assert!(st.draft.is_empty(), "目录字段不得进 config.save 草稿");
+        assert!(st.draft.is_empty(), "目录字段不得进设置草稿");
         assert!(!st.dirty(FieldId::AddModelContext), "目录字段无草稿语义");
     }
 
-    /// config.save 草稿在 v3 应用设置面上只含剩余字段（无 wire/model/credential）。
+    /// 设置草稿在 v3 应用设置面上只含剩余字段（无 wire/model/credential）。
     #[test]
     fn draft_merge_patch_has_no_byok_keys() {
         let mut st = SettingsState {
@@ -1250,6 +1252,6 @@ mod tests {
             st.catalog_draft.new_provider_credential.as_deref(),
             Some("chatgpt_plan")
         );
-        assert!(st.draft.is_empty(), "表单枚举不进 config.save 草稿");
+        assert!(st.draft.is_empty(), "表单枚举不进设置草稿");
     }
 }

@@ -16,7 +16,7 @@ use crate::protocol::{
 
 // ───────────────────────── 展示层本地类型 ─────────────────────────
 
-/// 会话工具档（lts `qaqh_types::tool_mode` 词表：standard/minimal[:b|:c]/custom）。
+/// 会话工具档（RingingV3 `ToolMode` 四档：core/standard/custom/ptc）。
 /// 会话创建时携带；`session.settings.patch` 的 `tools` 可在线切换（见
 /// `transcript_ops::toggle_mode`）。plan/code 旧双档已随 backend-v3 拆除。
 pub const DEFAULT_TOOL_MODE: &str = "standard";
@@ -1252,7 +1252,6 @@ mod tests {
                 kind: TimelineBlockKind::Tool,
                 state: TimelineBlockState::Sealed,
                 text: String::new(),
-                reasoning_kind: None,
                 tool: Some(ToolCard {
                     exit_code: None,
                     completed_at_ms: None,
@@ -1267,9 +1266,10 @@ mod tests {
                     progress_truncated: false,
                     progress_bytes_total: 0,
                     progress_stream: None,
+                    metrics: None,
                     failure: None,
                     permission: None,
-                    display: None,
+                    view: None,
                     stream_estimate: None,
                 }),
                 last_fragment: 0,
@@ -1306,7 +1306,6 @@ mod tests {
                 state: TimelineBlockState::Sealed,
                 text: "first\nsecond".into(),
                 tool: None,
-                reasoning_kind: None,
                 last_fragment: 0,
                 rev: 1,
             }],
@@ -1452,20 +1451,21 @@ mod tests {
     }
 
     #[test]
-    fn permission_panel_from_interaction_body_keeps_approval_details() {
-        let body = serde_json::to_vec(&serde_json::json!({
-            "kind": "permission",
-            "tool_name": "exec",
-            "action_summary": "run cargo test",
-            "reason": "需要执行命令",
-            "paths": ["/tmp/workspace"],
-            "category": "exec",
-            "level": 3,
-            "risk": "high",
-            "consequence": "会运行本地测试",
-        }))
-        .expect("body");
-        let panel = PermissionPanel::from_interaction_body("call_1", &body).expect("panel");
+    fn permission_panel_from_request_view_keeps_approval_details() {
+        // V3 把审批详情做成结构化字段随交互帧下发：面板构造不再解析任何 JSON
+        //（旧 `from_interaction_body(bytes)` 的畸形/缺字段失败路径已退役）。
+        let view = PermissionRequestView {
+            tool_name: "exec".into(),
+            action_summary: Some("run cargo test".into()),
+            justification: None,
+            reason: "需要执行命令".into(),
+            paths: vec!["/tmp/workspace".into()],
+            category: "exec".into(),
+            level: 3,
+            risk: "high".into(),
+            consequence: "会运行本地测试".into(),
+        };
+        let panel = PermissionPanel::from_request_view("call_1", &view);
         assert_eq!(panel.tool_call_id, "call_1");
         assert_eq!(panel.tool_name, "exec");
         assert_eq!(panel.action_summary.as_deref(), Some("run cargo test"));

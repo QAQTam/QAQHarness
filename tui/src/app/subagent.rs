@@ -1,6 +1,6 @@
 //! 子代理观测导航与 timeline 跟踪。
 //!
-//! roster 身份完全来自 `TeamSnapshot/TeamDelta`；本模块只负责：
+//! roster 身份完全来自 `TeamSnapshot`（`SessionRequest::GetTeam`）；本模块只负责：
 //! - 对 loaded 子代理建立只读 timeline 订阅；
 //! - 在父/子 agent 之间移动观测焦点；
 //! - 终态/卸载后停止 live 订阅，但保留 roster 条目与本地 transcript 快照。
@@ -8,6 +8,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
+use crate::protocol::TeamAgentStatus;
 
 impl App {
     // ── 视图栈 ──
@@ -50,7 +51,7 @@ impl App {
             .filter(|agent_id| {
                 self.team_for_agent(agent_id)
                     .and_then(|(_, team)| team.agent_by_id(agent_id))
-                    .is_some_and(|agent| agent.status == qaqh_ringing_contract::team::TeamAgentStatus::Running)
+                    .is_some_and(|agent| agent.status == TeamAgentStatus::Running)
             })
             .collect()
     }
@@ -74,31 +75,17 @@ impl App {
         }
     }
 
-    /// `SessionAttach`（无 actor 副作用）→ bootstrap。timeline 流由 runtime
-    /// 在 session_id 进入跟踪集后自动建立。
+    /// bootstrap 子会话的权威快照。
+    ///
+    /// RingingV3 没有 V2 的「attach 命令」：session_id 进入 `sync_tracked` 的跟踪集后，
+    /// runtime 直接为该会话建立 `SessionEvents` 流（`Runtime::set_tracked_session_ids`），
+    /// 事件流建立/重连成功时 app 会再收 `SessionStreamOpen` 回头对齐快照。
     fn attach_subagent_session_id(&mut self, session_id: String) {
         self.spawn_api(move |api, tx| async move {
-            let attach = api
-                .send_command(
-                    Some(&session_id),
-                    RingingCommand::SessionAttach {},
-                    Default::default(),
-                )
-                .await;
-            if let Err(e) = attach {
-                let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                    session_id: Some(session_id.clone()),
-                    label: "attach",
-                    result: Err(e),
-                }));
-                return;
-            }
             let result = api.bootstrap(&session_id).await;
-            let client_session_id = api.v2_client_session_id().await;
             let _ = tx.send(AppMsg::Action(ActionResult::Bootstrap {
                 session_id,
                 result,
-                client_session_id,
             }));
         });
     }
@@ -204,29 +191,28 @@ mod tests {
         app.tabs.push("root".into());
         app.sessions
             .insert("root".into(), SessionState::new("root".into()));
-        let snapshot: qaqh_ringing_contract::TeamSnapshot = serde_json::from_value(serde_json::json!({
+        let snapshot: crate::protocol::TeamSnapshot = serde_json::from_value(serde_json::json!({
             "root_session_id": "root",
             "agents": [
                 {
                     "agent_id": "root",
                     "agent_path": "/root",
-                    "role": "root",
-                    "status": "running",
-                    "residency": "loaded"
+                    "status": "Running",
+                    "residency": "Loaded"
                 },
                 {
                     "agent_id": "child",
                     "agent_path": "/root/child",
                     "nickname": "child",
-                    "status": "running",
-                    "residency": "loaded",
+                    "status": "Running",
+                    "residency": "Loaded",
                     "parent_agent_path": "/root"
                 },
                 {
                     "agent_id": "grand",
                     "agent_path": "/root/child/grand",
-                    "status": "completed",
-                    "residency": "unloaded",
+                    "status": "Completed",
+                    "residency": "Unloaded",
                     "parent_agent_path": "/root/child"
                 }
             ],

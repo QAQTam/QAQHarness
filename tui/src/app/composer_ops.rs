@@ -199,8 +199,11 @@ impl App {
                 }
                 self.slash_selected = 0;
                 self.show_workspace = true;
+                // 工作区页的数据源是 `SessionRequest::GetTodos`（V2 的
+                // `session.dashboard` 已退役）；在途去重与落地都在
+                // [`App::fetch_todos`] 一处。
                 if let Some(session_id) = self.active_session_id() {
-                    self.fetch_dashboard(session_id);
+                    self.fetch_todos(session_id);
                 }
                 true
             }
@@ -382,7 +385,7 @@ impl App {
     /// Composer 按键。
     pub(super) fn composer_key(&mut self, key: KeyEvent) {
         use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        if self.active_v2_read_only() && matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+        if self.active_read_only() && matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
             let action = if key.code == KeyCode::Enter {
                 "发送"
             } else {
@@ -650,20 +653,17 @@ impl App {
         self.spawn_api(move |api, tx| async move {
             let read_path = path.clone();
             let result =
-                tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
-                    let bytes = std::fs::read(&read_path).map_err(|e| e.to_string())?;
-                    let media = guess_media_type(&read_path);
-                    Ok((bytes, media))
-                })
+                tokio::task::spawn_blocking(move || std::fs::read(&read_path))
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|r| r);
+                .and_then(|read| read.map_err(|e| e.to_string()));
             match result {
-                Ok((bytes, media)) => {
-                    // 上传走 qaqh-client（multipart 组装在 client 侧），返回的
-                    // ContentRef 过桥回本仓镜像类型。没有连接（测试替身）时
-                    // `upload_content` 立刻返回 Err——`session_id` 仍然照实回传。
-                    let uploaded = api.upload_content(&session_id, &media, bytes).await;
+                Ok(bytes) => {
+                    // RingingV3 是**内容寻址**上传：客户端只交字节，服务端回
+                    // `ContentHash`，`ContentRef::Blob` 由 `ActionResult::Uploaded`
+                    // 在 app 层组装（媒体类型不再是上传参数）。没有连接（测试替身）
+                    // 时 `upload_content` 立刻返回 Err——`session_id` 仍然照实回传。
+                    let uploaded = api.upload_content(&session_id, bytes).await;
                     let _ = tx.send(AppMsg::Action(ActionResult::Uploaded {
                         session_id,
                         path,
