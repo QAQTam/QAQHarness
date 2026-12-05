@@ -1,13 +1,13 @@
-# TUI RingingV3 迁移施工说明（子代理必读）
+# `tui/` RingingV3 运行时契约与施工规矩（贡献者必读）
 
-工作目录：`/home/qaqtam/项目/qaqh-wt-tui-v3`（git worktree，分支 `feat/tui-ringing-v3-m0`）。
+适用范围：`tui/`（独立 workspace）。本文件是迁移后的**运行时契约快照**——改 `ApiCtx`/`ActionResult`/`SessionState`/`runtime` 之前先读它，改完同步更新。
 编译/检查命令（**只**用这个，不要 `cargo build`/`cargo test`）：
 
 ```bash
 cargo check --manifest-path tui/Cargo.toml -j2 --message-format short 2>&1 | rg '^src/<你的文件>'
 ```
 
-## 现状（已由主代理完成，勿改动）
+## 现状（已落地，改动先对齐本表）
 
 - `tui/src/protocol/mod.rs`：`pub use qaqh_protocol::*;` + `pub use qaqh_config::profile::{ConfigDto,ConfigPatch,ExecPatch};`。所有协议类型都从这里取（`crate::protocol::Xxx`），**禁止**直接 `use qaqh_ringing*` / `use qaqh_types` / `use qaqh_client::*`（V2 crate 已从依赖中删除）。
 - `tui/src/runtime.rs`：V3 运行时。`Runtime::call(ControlRequest) -> Result<ControlResponse, String>`；`RuntimeMsg::{Conn, SessionEvent{session_id, frame}, SessionStreamOpen}`；`ConnEvent::{Opening, Ready{epoch,epoch_changed}, Lost, StreamIssue{stream}, StreamRecovered{stream}}`；`StreamKey::Session(String)`；`ConnectTarget::Local{launch_daemon_if_missing}`（**没有 Remote**）。
@@ -68,11 +68,11 @@ cargo check --manifest-path tui/Cargo.toml -j2 --message-format short 2>&1 | rg 
 | `UsageInfo{prompt_tokens,completion_tokens,...}` | `UsageInfo{input_tokens,output_tokens,cached_input_tokens: Option,reasoning_tokens: Option}` |
 | `SessionTurnSnapshot` 分页 | `SessionRequest::TranscriptPage{before_ord,limit,timeline_epoch}` |
 
-## 硬规矩
+## 硬规矩（宪法条款在 `tui/` 的落地形态）
 
 1. **只改你被分配的文件的实现细节**；`app/mod.rs`、`protocol/mod.rs`、`runtime.rs`、`session.rs`、`timeline_model.rs`、`transcript_view.rs`、`ui/v2/*`、`terminal/agent/*` 由主代理独占。需要新 helper 时，在 `impl App` 里**你自己的文件**内追加 `pub(super) fn`（app 是多个 `impl App` 块拼成的，可以直接加）。
 2. 禁止 reintroduce V2：不许出现 `qaqh_ringing`、`qaqh_types`、`qaqh_client::`、`genui`、`/ringing/v2`、`daemon.json`、`legacy_*`、`compat_*`。
 3. 禁止吞错：`Result` 必须 `toast`/`Err` 上抛，不许 `.ok()` 静默丢弃。
 4. 禁止删除 UI 功能：键位、面板、鼠标命中语义、滚动、动画一律保留；只换数据源。
 5. 测试（`#[cfg(test)] mod tests`）：若原测试依赖 V2 词汇，改成 V3 等价的，或删掉该测试并在注释里说明「V2 线缆词汇退役」。不要留 `#[ignore]`。
-6. 完成后在你的回复里报告：改了哪些文件、哪些行为变化（尤其用户可见的）、还有哪些编译错误（按文件列出）。
+6. 提交前跑 `just check-tui` + `cargo test --manifest-path tui/Cargo.toml`，并在提交说明里写清用户可见的行为变化（含「本次不支持的路径」）。
