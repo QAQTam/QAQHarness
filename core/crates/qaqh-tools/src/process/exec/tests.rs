@@ -2009,3 +2009,53 @@ fn exec_command_shell_arg_whitelist_is_enum_enforced() {
         );
     }
 }
+
+#[test]
+fn minimal_child_env_passes_toolchain_vars_and_blocks_secrets() {
+    let _guard = crate::process::exec::env_overlay::test_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev_android = std::env::var_os("ANDROID_HOME");
+    let prev_ndk = std::env::var_os("ANDROID_NDK_HOME");
+    let prev_java = std::env::var_os("JAVA_HOME");
+    let prev_secret = std::env::var_os("QAQH_TEST_SECRET_API_KEY");
+
+    unsafe {
+        std::env::set_var("ANDROID_HOME", "D:\\sdk");
+        std::env::set_var("ANDROID_NDK_HOME", "D:\\sdk\\ndk\\test");
+        std::env::set_var("JAVA_HOME", "C:\\jdk");
+        std::env::set_var("QAQH_TEST_SECRET_API_KEY", "super-secret-value");
+    }
+
+    let env: std::collections::HashMap<String, String> = super::direct::minimal_child_env()
+        .into_iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v))
+        .collect();
+
+    unsafe {
+        match prev_android {
+            Some(v) => std::env::set_var("ANDROID_HOME", v),
+            None => std::env::remove_var("ANDROID_HOME"),
+        }
+        match prev_ndk {
+            Some(v) => std::env::set_var("ANDROID_NDK_HOME", v),
+            None => std::env::remove_var("ANDROID_NDK_HOME"),
+        }
+        match prev_java {
+            Some(v) => std::env::set_var("JAVA_HOME", v),
+            None => std::env::remove_var("JAVA_HOME"),
+        }
+        match prev_secret {
+            Some(v) => std::env::set_var("QAQH_TEST_SECRET_API_KEY", v),
+            None => std::env::remove_var("QAQH_TEST_SECRET_API_KEY"),
+        }
+    }
+
+    assert_eq!(env.get("ANDROID_HOME").map(String::as_str), Some("D:\\sdk"));
+    assert_eq!(
+        env.get("ANDROID_NDK_HOME").map(String::as_str),
+        Some("D:\\sdk\\ndk\\test")
+    );
+    assert_eq!(env.get("JAVA_HOME").map(String::as_str), Some("C:\\jdk"));
+    assert!(!env.contains_key("QAQH_TEST_SECRET_API_KEY"));
+}
