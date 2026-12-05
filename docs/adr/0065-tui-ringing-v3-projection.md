@@ -67,7 +67,7 @@
 - [x] 新 `src/protocol/mod.rs`（整 crate 转出）+ 新 `src/runtime.rs`（V3 连接/流泵/重连）
 - [x] transcript reducer 改吃 `SessionSnapshot`/`SessionEvent`（`timeline_model::apply_event`）
 - [x] 工具富卡片改吃 `ToolArtifactView`（`adapter::artifact_header/artifact_body`）
-- [x] 审批/Ask 改吃结构化 `InteractionView`（三作用域 + 多题 + 多选）
+- [x] 审批/Ask 改吃结构化 `InteractionView`：`PermissionPanel` 自带 `interaction_id`（应答不再反查快照/不多发一次 RPC）、三作用域键盘 `1/2/3` 与鼠标三按钮同一语义、多题 + 多选
 - [x] 工作区注册表条目直吃协议强类型（删 `session::WorkspaceEntry` String 镜像）
 - [x] `/settings` `/account` `/remote` `/subagents` `/workspace` `doctor`/`resume` 切 V3
 - [x] `justfile` + `scripts/package.py` + `arch_package.py` + `nsis-package.ps1` 三方二进制口径

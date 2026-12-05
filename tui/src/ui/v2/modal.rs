@@ -495,8 +495,12 @@ fn draw_permission(
         content_area,
     );
     draw_scroll_edge(f, content_area, scroll, visible, total);
+    // 三个作用域都必须可点：只给「批准」一个按钮，等于让鼠标用户永远只能拿到
+    // 最小授权（键盘 1/2/3 却有三档），两套输入会走向不同策略。
     let specs = [
-        ("a 批准", ModalHit::PermissionApprove),
+        ("1 仅本次", ModalHit::PermissionApprove),
+        ("2 本会话", ModalHit::PermissionApproveSession),
+        ("3 持久", ModalHit::PermissionApprovePersistent),
         ("d/Esc 拒绝", ModalHit::PermissionDeny),
     ];
     let rects = button_row_rects(&specs, footer_area);
@@ -1372,6 +1376,7 @@ mod tests {
     fn permission_panel() -> PermissionPanel {
         PermissionPanel {
             tool_call_id: "tool-1".into(),
+            interaction_id: "int_test".into(),
             tool_name: "bash".into(),
             action_summary: Some("cargo test --all-targets".into()),
             reason: "运行测试".into(),
@@ -1716,6 +1721,7 @@ mod tests {
         let theme = Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor);
         let panel = PermissionPanel {
             tool_call_id: "tool-1".into(),
+            interaction_id: "int_test".into(),
             tool_name: "bash".into(),
             action_summary: Some("cargo test --all-targets".into()),
             reason: "运行测试".into(),
@@ -1749,7 +1755,11 @@ mod tests {
         assert!(text.contains("工具权限"));
         assert!(text.contains("cargotest--all-targets"));
         assert!(text.contains("High"));
-        assert!(text.contains("批准"));
+        // 三档作用域都必须出现在页脚（鼠标与键盘 1/2/3 同一组语义）。
+        assert!(text.contains("仅本次"), "缺「仅本次」作用域按钮：{text}");
+        assert!(text.contains("本会话"), "缺「本会话」作用域按钮：{text}");
+        assert!(text.contains("持久"), "缺「持久」作用域按钮：{text}");
+        assert!(text.contains("拒绝"), "缺拒绝按钮：{text}");
     }
 
 }
