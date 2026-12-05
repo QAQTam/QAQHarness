@@ -49,25 +49,28 @@ fn init_platform_logger() {
                     .with_max_level(log::LevelFilter::Info)
                     .with_tag("qaqh-core"),
             );
+            std::panic::set_hook(Box::new(|info| {
+                log::error!("[RUST PANIC] {info}");
+            }));
         }
     });
 }
 
 fn parse_session_id(raw: &str) -> Result<SessionId, CoreError> {
     SessionId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
-        message: format!("invalid session_id: {error}"),
+        detail: format!("invalid session_id: {error}"),
     })
 }
 
 fn parse_interaction_id(raw: &str) -> Result<InteractionId, CoreError> {
     InteractionId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
-        message: format!("invalid interaction_id: {error}"),
+        detail: format!("invalid interaction_id: {error}"),
     })
 }
 
 fn parse_input_id(raw: &str) -> Result<InputId, CoreError> {
     InputId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
-        message: format!("invalid input_id: {error}"),
+        detail: format!("invalid input_id: {error}"),
     })
 }
 
@@ -80,19 +83,19 @@ impl MobileHost {
         let trimmed_root = data_root.trim();
         if trimmed_root.is_empty() {
             return Err(CoreError::InvalidArgument {
-                message: "data_root must not be empty".to_string(),
+                detail: "data_root must not be empty".to_string(),
             });
         }
         let trimmed_user = os_user.trim();
         if trimmed_user.is_empty() {
             return Err(CoreError::InvalidArgument {
-                message: "os_user must not be empty".to_string(),
+                detail: "os_user must not be empty".to_string(),
             });
         }
 
         let virtual_workspace = PathBuf::from(trimmed_root).join("virtual_workspace");
         std::fs::create_dir_all(&virtual_workspace).map_err(|error| CoreError::Io {
-            message: format!("create virtual workspace: {error}"),
+            detail: format!("create virtual workspace: {error}"),
         })?;
 
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -101,7 +104,7 @@ impl MobileHost {
             .enable_all()
             .build()
             .map_err(|error| CoreError::Runtime {
-                message: format!("build tokio runtime: {error}"),
+                detail: format!("build tokio runtime: {error}"),
             })?;
 
         let mut options = BootOptions::embedded();
@@ -110,7 +113,7 @@ impl MobileHost {
 
         let core = rt
             .block_on(CoreRuntime::boot(options))
-            .map_err(|message| CoreError::BootFailed { message })?;
+            .map_err(|message| CoreError::BootFailed { detail: message })?;
         let local = LocalClient::new(Arc::clone(&core), "android-local");
 
         Ok(Arc::new(Self {
@@ -132,7 +135,7 @@ impl MobileHost {
                 Ok(HostHealth { uptime_ms, peers })
             }
             other => Err(CoreError::Runtime {
-                message: format!("unexpected health response: {other:?}"),
+                detail: format!("unexpected health response: {other:?}"),
             }),
         }
     }
@@ -149,7 +152,7 @@ impl MobileHost {
                 Ok(items.into_iter().map(Into::into).collect())
             }
             other => Err(CoreError::Runtime {
-                message: format!("unexpected session list response: {other:?}"),
+                detail: format!("unexpected session list response: {other:?}"),
             }),
         }
     }
@@ -167,7 +170,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Session(SessionResponse::Created(summary)) => Ok(summary.into()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected create session response: {other:?}"),
+                detail: format!("unexpected create session response: {other:?}"),
             }),
         }
     }
@@ -185,7 +188,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Session(SessionResponse::Summary(summary)) => Ok(summary.into()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected rename session response: {other:?}"),
+                detail: format!("unexpected rename session response: {other:?}"),
             }),
         }
     }
@@ -198,7 +201,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Session(SessionResponse::Summary(summary)) => Ok(summary.into()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected archive session response: {other:?}"),
+                detail: format!("unexpected archive session response: {other:?}"),
             }),
         }
     }
@@ -218,14 +221,14 @@ impl MobileHost {
             )
             .await
             .map_err(|_| CoreError::Runtime {
-                message: "in-process session_snapshot timed out".to_string(),
+                detail: "in-process session_snapshot timed out".to_string(),
             })?
             .map_err(CoreError::from)
         })?;
         match resp {
             SessionResponse::Snapshot(snapshot) => Ok((*snapshot).into()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected snapshot response: {other:?}"),
+                detail: format!("unexpected snapshot response: {other:?}"),
             }),
         }
     }
@@ -255,7 +258,7 @@ impl MobileHost {
                 Ok(input_id.as_str().to_string())
             }
             other => Err(CoreError::Runtime {
-                message: format!("unexpected send_prompt response: {other:?}"),
+                detail: format!("unexpected send_prompt response: {other:?}"),
             }),
         }
     }
@@ -268,7 +271,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Command(CommandResponse::CancelAccepted) => Ok(()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected cancel_turn response: {other:?}"),
+                detail: format!("unexpected cancel_turn response: {other:?}"),
             }),
         }
     }
@@ -327,7 +330,7 @@ impl MobileHost {
             tokio::time::timeout(CALL_TIMEOUT, self.local.subscribe(&session_id, since_seq))
                 .await
                 .map_err(|_| CoreError::Runtime {
-                    message: "in-process subscribe timed out".to_string(),
+                    detail: "in-process subscribe timed out".to_string(),
                 })?
                 .map_err(CoreError::from)
         })?;
@@ -388,7 +391,7 @@ impl MobileHost {
                 })
             }
             other => Err(CoreError::Runtime {
-                message: format!("unexpected list_providers response: {other:?}"),
+                detail: format!("unexpected list_providers response: {other:?}"),
             }),
         }
     }
@@ -406,7 +409,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Config(_) => Ok(()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected upsert_provider response: {other:?}"),
+                detail: format!("unexpected upsert_provider response: {other:?}"),
             }),
         }
     }
@@ -423,7 +426,27 @@ impl MobileHost {
         match resp {
             ControlResponse::Config(_) => Ok(()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected delete_provider response: {other:?}"),
+                detail: format!("unexpected delete_provider response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn upsert_provider_model(
+        &self,
+        provider_id: String,
+        model_json: String,
+        expected_revision: u64,
+    ) -> Result<(), CoreError> {
+        let model = JsonText::new(model_json);
+        let resp = self.call_v3(ControlRequest::Config(ConfigRequest::UpsertProviderModel {
+            provider_id,
+            model,
+            expected_revision,
+        }))?;
+        match resp {
+            ControlResponse::Config(_) => Ok(()),
+            other => Err(CoreError::Runtime {
+                detail: format!("unexpected upsert_provider_model response: {other:?}"),
             }),
         }
     }
@@ -446,7 +469,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Config(_) => Ok(()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected set_default_model response: {other:?}"),
+                detail: format!("unexpected set_default_model response: {other:?}"),
             }),
         }
     }
@@ -456,7 +479,7 @@ impl MobileHost {
     pub fn read_attachment_fd(&self, fd: i32, max_bytes: u64) -> Result<Vec<u8>, CoreError> {
         if fd < 0 {
             return Err(CoreError::InvalidArgument {
-                message: format!("invalid file descriptor: {fd}"),
+                detail: format!("invalid file descriptor: {fd}"),
             });
         }
         let cap = if max_bytes == 0 {
@@ -491,7 +514,7 @@ impl MobileHost {
         match resp {
             ControlResponse::Command(CommandResponse::InteractionAccepted) => Ok(()),
             other => Err(CoreError::Runtime {
-                message: format!("unexpected respond_interaction response: {other:?}"),
+                detail: format!("unexpected respond_interaction response: {other:?}"),
             }),
         }
     }
@@ -501,7 +524,7 @@ impl MobileHost {
             tokio::time::timeout(CALL_TIMEOUT, self.local.call(request))
                 .await
                 .map_err(|_| CoreError::Runtime {
-                    message: "in-process V3 call timed out".to_string(),
+                    detail: "in-process V3 call timed out".to_string(),
                 })?
                 .map_err(CoreError::from)
         })
@@ -521,11 +544,11 @@ fn read_raw_fd_bounded(fd: i32, max_bytes: u64) -> Result<Vec<u8>, CoreError> {
     limited
         .read_to_end(&mut buf)
         .map_err(|error| CoreError::Io {
-            message: format!("read fd {fd}: {error}"),
+            detail: format!("read fd {fd}: {error}"),
         })?;
     if buf.len() as u64 > max_bytes {
         return Err(CoreError::InvalidArgument {
-            message: format!("attachment exceeds max_bytes ({max_bytes})"),
+            detail: format!("attachment exceeds max_bytes ({max_bytes})"),
         });
     }
     Ok(buf)
@@ -534,6 +557,6 @@ fn read_raw_fd_bounded(fd: i32, max_bytes: u64) -> Result<Vec<u8>, CoreError> {
 #[cfg(not(unix))]
 fn read_raw_fd_bounded(_fd: i32, _max_bytes: u64) -> Result<Vec<u8>, CoreError> {
     Err(CoreError::Runtime {
-        message: "raw fd attachment reading is only supported on Unix/Android".to_string(),
+        detail: "raw fd attachment reading is only supported on Unix/Android".to_string(),
     })
 }

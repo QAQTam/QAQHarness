@@ -1,22 +1,22 @@
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
-    #[error("invalid argument: {message}")]
-    InvalidArgument { message: String },
-    #[error("boot failed: {message}")]
-    BootFailed { message: String },
-    #[error("rpc error ({code}): {message}")]
-    Rpc { code: String, message: String },
-    #[error("io error: {message}")]
-    Io { message: String },
-    #[error("runtime error: {message}")]
-    Runtime { message: String },
+    #[error("invalid argument: {detail}")]
+    InvalidArgument { detail: String },
+    #[error("boot failed: {detail}")]
+    BootFailed { detail: String },
+    #[error("rpc error ({code}): {detail}")]
+    Rpc { code: String, detail: String },
+    #[error("io error: {detail}")]
+    Io { detail: String },
+    #[error("runtime error: {detail}")]
+    Runtime { detail: String },
 }
 
 impl From<qaqh_protocol::RpcError> for CoreError {
     fn from(error: qaqh_protocol::RpcError) -> Self {
         Self::Rpc {
             code: format!("{:?}", error.code),
-            message: error.message,
+            detail: error.message,
         }
     }
 }
