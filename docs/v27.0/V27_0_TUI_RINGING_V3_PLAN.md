@@ -85,7 +85,7 @@
 
 ---
 
-## 五、验收门禁（8 GiB RAM 宿主机受控 `-j2`）
+## 五、验收门禁（8 GiB RAM 宿主机受控 `-j4`）
 
 ```bash
 set -euo pipefail
