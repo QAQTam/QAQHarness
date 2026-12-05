@@ -130,6 +130,8 @@ fn server_cfg() -> McpServerConfig {
         default_timeout_secs: 60,
         max_concurrent_calls: 4,
         cwd: String::new(),
+        enabled: true,
+        origin: qaqh_config::config::McpServerOrigin::Local,
     }
 }
 
@@ -148,6 +150,7 @@ fn make_manager_named(server: Option<&str>) -> Arc<McpManager> {
         reconnect_cooldown: Duration::from_millis(300),
         close_timeout: Duration::from_secs(2),
         idle_tick: Duration::from_millis(50),
+        stderr_grace: Duration::from_millis(50),
     };
     McpManager::with_connect_factory(cfg, settings, mock_factory())
 }

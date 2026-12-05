@@ -86,6 +86,8 @@ fn base_cfg(import_external: bool) -> qaqh_config::config::McpConfig {
                 default_timeout_secs: 60,
                 max_concurrent_calls: 1,
                 cwd: String::new(),
+                enabled: true,
+                origin: qaqh_config::config::McpServerOrigin::Local,
             },
         )]),
         import_external,
@@ -382,6 +384,7 @@ fn sample_external() -> ExternalServer {
         url: String::new(),
         headers: BTreeMap::new(),
         source: ExternalSource::Codex,
+        enabled: true,
     }
 }
 

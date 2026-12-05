@@ -44,16 +44,18 @@ impl SessionToolHosts {
 
         #[cfg(feature = "mcp")]
         {
-            let transport: Arc<dyn qaqh_mcp::GatewayTransport> =
-                Arc::new(qaqh_mcp::ManagerTransport {
-                    manager: qaqh_mcp::manager_slot(),
-                });
-            tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-                qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
-            ));
-            tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-                qaqh_mcp::McpCallTool::new(transport, artifact_blob_store()),
-            ));
+            let manager = qaqh_mcp::manager_slot();
+            let mcp_cfg = manager.config();
+            if mcp_cfg.effective_enabled() && mcp_cfg.any_server_enabled() {
+                let transport: Arc<dyn qaqh_mcp::GatewayTransport> =
+                    Arc::new(qaqh_mcp::ManagerTransport { manager });
+                tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+                    qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
+                ));
+                tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+                    qaqh_mcp::McpCallTool::new(transport, artifact_blob_store()),
+                ));
+            }
         }
         #[cfg(feature = "local-fs")]
         {

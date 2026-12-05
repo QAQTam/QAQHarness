@@ -98,6 +98,48 @@ pub struct SessionApprovalStore {
     pub allow_escalated_exec: bool,
     pub allow_net: bool,
     pub allow_write: bool,
+    pub allowed_mcp_servers: HashSet<String>,
+}
+
+fn mcp_server_of(args: &serde_json::Value) -> Option<&str> {
+    args.get("server")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|server| !server.is_empty())
+}
+
+impl SessionApprovalStore {
+    pub fn grant(&mut self, tool_name: &str, category: &str, args: &serde_json::Value) {
+        if tool_name == "mcp_call" {
+            if let Some(server) = mcp_server_of(args) {
+                self.allowed_mcp_servers.insert(server.to_owned());
+            }
+            return;
+        }
+        match category {
+            "exec" => {
+                self.allow_exec = true;
+                if args
+                    .get("with_escalated_permissions")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    self.allow_escalated_exec = true;
+                }
+            }
+            "net" => {
+                self.allow_net = true;
+            }
+            "write" => {
+                self.allow_write = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn allows_mcp_server(&self, server: &str) -> bool {
+        self.allowed_mcp_servers.contains(server)
+    }
 }
 
 pub struct WorkspaceToolPort {
@@ -243,25 +285,7 @@ impl WorkspaceToolPort {
             .session_approvals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match details.category.as_str() {
-            "exec" => {
-                store.allow_exec = true;
-                if args
-                    .get("with_escalated_permissions")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true)
-                {
-                    store.allow_escalated_exec = true;
-                }
-            }
-            "net" => {
-                store.allow_net = true;
-            }
-            "write" => {
-                store.allow_write = true;
-            }
-            _ => {}
-        }
+        store.grant(&details.tool_name, &details.category, args);
     }
 
     pub(crate) fn is_session_approved(&self, challenge: &qaqh_tools::workspace::PermissionChallenge) -> bool {
@@ -275,6 +299,10 @@ impl WorkspaceToolPort {
             .session_approvals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if challenge.tool_name() == "mcp_call" {
+            return mcp_server_of(challenge.normalized_args())
+                .is_some_and(|server| store.allows_mcp_server(server));
+        }
         match challenge.category() {
             qaqh_tools::workspace::ToolCategory::Exec => {
                 let requests_escalation = challenge.tool_name() == "exec_command"
@@ -707,3 +735,6 @@ mod settlement_failure_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod mcp_approval_tests;

@@ -58,6 +58,8 @@ pub struct LifecycleSettings {
     pub close_timeout: Duration,
 
     pub idle_tick: Duration,
+
+    pub stderr_grace: Duration,
 }
 
 impl Default for LifecycleSettings {
@@ -67,6 +69,7 @@ impl Default for LifecycleSettings {
             reconnect_cooldown: Duration::from_secs(5),
             close_timeout: Duration::from_secs(2),
             idle_tick: Duration::from_millis(200),
+            stderr_grace: Duration::from_millis(50),
         }
     }
 }
@@ -90,6 +93,8 @@ struct ConnState {
     inflight: u64,
 
     idle_since: Option<Instant>,
+
+    last_error: Option<String>,
 
     tools: Option<Arc<Vec<rmcp::model::Tool>>>,
 
@@ -142,6 +147,7 @@ impl ServerConnection {
                 cooling_until: None,
                 inflight: 0,
                 idle_since: None,
+                last_error: None,
                 tools: None,
                 resources: None,
                 resource_templates: None,
@@ -202,6 +208,47 @@ impl ServerConnection {
         state.cooling_until = Some(Instant::now() + self.settings.reconnect_cooldown);
     }
 
+    pub fn record_last_error(&self, message: String) {
+        self.lock_state().last_error = Some(message);
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.lock_state().last_error.clone()
+    }
+
+    pub fn clear_last_error(&self) {
+        self.lock_state().last_error = None;
+    }
+
+    pub fn idle_secs_left(&self) -> Option<u64> {
+        let idle_secs = self.idle_secs.load(Ordering::Relaxed);
+        if idle_secs == 0 {
+            return None;
+        }
+        let state = self.lock_state();
+        if !state.connected {
+            return None;
+        }
+        let idle_since = state.idle_since?;
+        let elapsed = idle_since.elapsed().as_secs();
+        Some(idle_secs.saturating_sub(elapsed))
+    }
+
+    pub fn inflight(&self) -> u64 {
+        self.lock_state().inflight
+    }
+
+    fn failure_with_stderr(&self, kind: McpErrorKind, detail: String) -> McpError {
+        let tail = crate::adapter::stderr_tail(&self.name);
+        let message = if tail.trim().is_empty() {
+            detail
+        } else {
+            format!("{detail} | stderr: {tail}")
+        };
+        self.record_last_error(message.clone());
+        McpError::new(kind, message)
+    }
+
     pub async fn ensure_connected(self: &Arc<Self>) -> Result<(), McpError> {
         {
             let state = self.lock_state();
@@ -255,7 +302,7 @@ impl ServerConnection {
         match attempt {
             Err(_elapsed) => {
                 self.arm_cooldown();
-                Err(McpError::new(
+                Err(self.failure_with_stderr(
                     McpErrorKind::ConnectTimeout,
                     format!(
                         "server {}: connect timed out after {connect_timeout:?}",
@@ -265,7 +312,8 @@ impl ServerConnection {
             }
             Ok(Err(error)) => {
                 self.arm_cooldown();
-                Err(McpError::new(
+                tokio::time::sleep(self.settings.stderr_grace).await;
+                Err(self.failure_with_stderr(
                     McpErrorKind::ConnectFailed,
                     format!("server {}: connect failed: {error}", self.name),
                 ))
@@ -282,6 +330,7 @@ impl ServerConnection {
                     ));
                 }
                 self.store_connected(service);
+                self.clear_last_error();
 
                 self.refresh_tools_cache().await;
 
@@ -817,6 +866,11 @@ impl ServerConnection {
             (state.service.take(), had_tools)
         };
         drop(service);
+        self.record_last_error(format!(
+            "server {} crashed: {detail} | stderr: {}",
+            self.name,
+            crate::adapter::stderr_tail(&self.name)
+        ));
         log::warn!("[mcp] server {} crashed: {detail}", self.name);
 
         #[cfg(unix)]
