@@ -139,6 +139,7 @@ mod tests {
                 question: "继续？".into(),
                 options: vec!["是".into(), "否".into()],
                 allow_custom: false,
+                multiple: false,
             }],
         )
     }

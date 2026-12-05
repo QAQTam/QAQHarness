@@ -146,13 +146,13 @@ impl App {
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.pending_ask = None;
         }
+        // 面板按 `AskQuestion.multiple` 已把答案合成 `Vec<String>`（单选/自由文本
+        // 各一条，多选多条），这里原样透传给协议，不做二次压缩。
         let answers = answers
             .into_iter()
-            .map(|(question_id, answer)| AskAnswer {
+            .map(|(question_id, answers)| AskAnswer {
                 question_id,
-                // 单选问题只回一个标签；多选问题（`AskQuestionView.multiple`）
-                // 由面板合成为多条，本仓当前面板是单选逐题作答。
-                answers: vec![answer],
+                answers,
             })
             .collect();
         self.send_interaction_resolution(
@@ -626,8 +626,12 @@ impl App {
                         p.customs[qi].clear();
                     } else {
                         p.customs[qi] = p.input.trim().to_owned();
+                        // 自定义文本与预设项互斥：单选清 selections，多选清 multi。
                         if let Some(selection) = p.selections.get_mut(qi) {
                             *selection = None;
+                        }
+                        if let Some(picked) = p.multi.get_mut(qi) {
+                            picked.clear();
                         }
                     }
                     p.input.clear();
@@ -679,12 +683,14 @@ mod tests {
                     question: "第一题".into(),
                     options: vec!["A".into(), "B".into(), "C".into()],
                     allow_custom: true,
+                    multiple: false,
                 },
                 AskQuestion {
                     id: "q2".into(),
                     question: "第二题".into(),
                     options: vec!["D".into(), "E".into()],
                     allow_custom: true,
+                    multiple: false,
                 },
             ],
         ));

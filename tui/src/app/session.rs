@@ -47,6 +47,9 @@ pub struct AskQuestion {
     pub question: String,
     pub options: Vec<String>,
     pub allow_custom: bool,
+    /// 是否多选（`AskQuestionView.multiple`）。多选问题的答案是多条标签，
+    /// 协议里 `AskAnswer.answers` 本来就是 `Vec<String>`——不能把它压成一个。
+    pub multiple: bool,
 }
 
 /// 权限面板类别（canonical body 的 `category` 字符串的展示层枚举）。
@@ -282,8 +285,11 @@ pub struct AskPanel {
     pub interaction_id: String,
     pub mode: AskMode,
     pub questions: Vec<AskQuestion>,
-    /// 每个问题选中的预设项下标。
+    /// 每个问题选中的预设项下标（单选问题：至多一个）。
     pub selections: Vec<Option<usize>>,
+    /// 多选问题的已选下标集合（升序；与 `selections` 互斥使用：单选问题写前者，
+    /// 多选问题写这里）。
+    pub multi: Vec<Vec<usize>>,
     /// 每个问题的自定义输入（提交时优先于预设项）。
     pub customs: Vec<String>,
     /// 正在编辑自定义输入的问题下标。
@@ -310,6 +316,7 @@ impl AskPanel {
             mode,
             questions,
             selections: vec![None; n],
+            multi: vec![Vec::new(); n],
             customs: vec![String::new(); n],
             editing_custom: None,
             input: String::new(),
@@ -347,11 +354,28 @@ impl AskPanel {
         }
     }
 
+    /// 选项是否处于选中态（`multi` 与 `selections` 两条存储的**唯一**查询入口）。
+    pub fn is_selected(&self, question_idx: usize, option_idx: usize) -> bool {
+        if self.questions.get(question_idx).is_some_and(|q| q.multiple) {
+            return self
+                .multi
+                .get(question_idx)
+                .is_some_and(|picked| picked.contains(&option_idx));
+        }
+        self.selections
+            .get(question_idx)
+            .is_some_and(|value| *value == Some(option_idx))
+    }
+
     pub fn select_option(&mut self, question_idx: usize, option_idx: usize) {
         let Some(question) = self.questions.get(question_idx) else {
             return;
         };
         if option_idx >= question.options.len() {
+            return;
+        }
+        if question.multiple {
+            self.toggle_option(question_idx, option_idx);
             return;
         }
         if let Some(selection) = self.selections.get_mut(question_idx) {
@@ -367,11 +391,35 @@ impl AskPanel {
     }
 
     pub fn toggle_option(&mut self, question_idx: usize, option_idx: usize) {
-        let selected = self
-            .selections
-            .get(question_idx)
-            .is_some_and(|value| *value == Some(option_idx));
-        if selected {
+        let Some(question) = self.questions.get(question_idx) else {
+            return;
+        };
+        if option_idx >= question.options.len() {
+            return;
+        }
+        if question.multiple {
+            if let Some(picked) = self.multi.get_mut(question_idx) {
+                match picked.iter().position(|index| *index == option_idx) {
+                    Some(position) => {
+                        picked.remove(position);
+                    }
+                    None => {
+                        picked.push(option_idx);
+                        picked.sort_unstable();
+                    }
+                }
+            }
+            // 多选与自定义文本互斥：选了预设项就清掉自由输入。
+            if let Some(custom) = self.customs.get_mut(question_idx) {
+                custom.clear();
+            }
+            if let Some(cursor) = self.option_cursor.get_mut(question_idx) {
+                *cursor = option_idx;
+            }
+            self.error = None;
+            return;
+        }
+        if self.is_selected(question_idx, option_idx) {
             if let Some(selection) = self.selections.get_mut(question_idx) {
                 *selection = None;
             }
@@ -390,23 +438,49 @@ impl AskPanel {
     pub fn first_unanswered(&self) -> Option<usize> {
         (0..self.questions.len()).find(|&idx| {
             let custom = self.customs.get(idx).is_some_and(|v| !v.trim().is_empty());
-            !custom && self.selections.get(idx).and_then(|value| *value).is_none()
+            if custom {
+                return false;
+            }
+            if self.questions.get(idx).is_some_and(|q| q.multiple) {
+                return self.multi.get(idx).is_none_or(|picked| picked.is_empty());
+            }
+            self.selections.get(idx).and_then(|value| *value).is_none()
         })
     }
 
     /// 提交前检查：每个问题都必须有答案（自定义输入优先）。
-    pub fn collect_answers(&self) -> Result<Vec<(String, String)>, String> {
+    ///
+    /// 返回值是 `(question_id, answers)`：多选问题带回多条标签，单选与自由文本
+    /// 各一条——与协议 `AskAnswer.answers: Vec<String>` 一一对应，不在这一层
+    /// 把多选压成单选（那会让用户看到自己勾了两个、后端只收到一个）。
+    pub fn collect_answers(&self) -> Result<Vec<(String, Vec<String>)>, String> {
         let mut out = Vec::new();
         for (idx, q) in self.questions.iter().enumerate() {
             let custom = self.customs[idx].trim();
             if !custom.is_empty() {
-                out.push((q.id.clone(), custom.to_owned()));
+                out.push((q.id.clone(), vec![custom.to_owned()]));
                 continue;
+            }
+            if q.multiple {
+                let picked: Vec<String> = self
+                    .multi
+                    .get(idx)
+                    .map(|indices| {
+                        indices
+                            .iter()
+                            .filter_map(|index| q.options.get(*index).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !picked.is_empty() {
+                    out.push((q.id.clone(), picked));
+                    continue;
+                }
             }
             if let Some(sel) = self.selections[idx]
                 && let Some(opt) = q.options.get(sel)
             {
-                out.push((q.id.clone(), opt.clone()));
+                out.push((q.id.clone(), vec![opt.clone()]));
                 continue;
             }
             if q.options.is_empty() && q.allow_custom {
@@ -1000,6 +1074,69 @@ pub fn accumulate_turn_usage(slot: &mut Option<UsageInfo>, turn: &UsageInfo) {
         (None, Some(part)) => Some(part),
         (total, None) => total,
     };
+}
+
+#[cfg(test)]
+mod multi_select_tests {
+    use super::*;
+
+    fn question(multiple: bool) -> AskQuestion {
+        AskQuestion {
+            id: "q1".into(),
+            question: "选哪些？".into(),
+            options: vec!["甲".into(), "乙".into(), "丙".into()],
+            allow_custom: true,
+            multiple,
+        }
+    }
+
+    /// **多选**：勾选多条全部回传（不退化成单选），自定义文本与预设项互斥。
+    ///
+    /// 反证：把 `collect_answers` 的多选分支删掉，第一条断言只剩一条答案；
+    /// 把 `toggle_option` 的多选分支回退成单选，重复勾选第二条会覆盖第一条。
+    #[test]
+    fn multiple_choice_returns_every_selected_label() {
+        let mut panel = AskPanel::new("i1".into(), AskMode::Single, vec![question(true)]);
+        panel.toggle_option(0, 0);
+        panel.toggle_option(0, 2);
+        assert!(panel.is_selected(0, 0) && panel.is_selected(0, 2));
+        let answers = panel.collect_answers().expect("两题都已作答");
+        assert_eq!(
+            answers,
+            vec![("q1".to_string(), vec!["甲".to_string(), "丙".to_string()])]
+        );
+
+        // 再点一次取消勾选。
+        panel.toggle_option(0, 0);
+        let answers = panel.collect_answers().expect("还剩一条");
+        assert_eq!(answers[0].1, vec!["丙".to_string()]);
+
+        // 自定义文本优先于预设项。
+        panel.customs[0] = "自己填的".into();
+        let answers = panel.collect_answers().expect("自定义可作答");
+        assert_eq!(answers[0].1, vec!["自己填的".to_string()]);
+    }
+
+    /// **单选**：与多选严格分开（勾第二个替换第一个，而不是累积）。
+    #[test]
+    fn single_choice_replaces_previous_selection() {
+        let mut panel = AskPanel::new("i2".into(), AskMode::Single, vec![question(false)]);
+        panel.select_option(0, 0);
+        panel.select_option(0, 2);
+        assert!(!panel.is_selected(0, 0), "单选不得累积");
+        assert!(panel.is_selected(0, 2));
+        assert_eq!(
+            panel.collect_answers().expect("已作答"),
+            vec![("q1".to_string(), vec!["丙".to_string()])]
+        );
+    }
+
+    /// 未作答的多选问题必须在 `first_unanswered` 里被点到。
+    #[test]
+    fn empty_multiple_choice_counts_as_unanswered() {
+        let panel = AskPanel::new("i3".into(), AskMode::Single, vec![question(true)]);
+        assert_eq!(panel.first_unanswered(), Some(0));
+    }
 }
 
 impl PermissionPanel {
