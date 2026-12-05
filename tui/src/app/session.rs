@@ -75,26 +75,6 @@ pub struct ConversationCache {
     pub model: Option<String>,
 }
 
-/// `workspace.list` 条目（daemon 工作区注册表的 typed 镜像；与
-/// qaqh-electron 的 `WorkspaceEntry` 同源生成物）。只读，本仓不发它的写模型。
-///
-/// 两条正交轴（electron `tabs/store.ts` 同口径）：`session_ids` 是**组织归属**
-/// （`move_session`/`detach` 维护），会话运行目录是 `SessionMeta.cwd`
-/// （`workspace.set` 维护）——移动归属不迁移运行目录，反之亦然。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-pub struct WorkspaceEntry {
-    pub id: String,
-    pub path: String,
-    pub title: String,
-    #[serde(default)]
-    pub order: i64,
-    #[serde(default)]
-    pub session_ids: Vec<String>,
-    /// 注册目录已不存在：管理台不给「迁运行目录/在此新建」入口（必败创建）。
-    #[serde(default)]
-    pub missing_dir: bool,
-}
-
 // ───────────────────── provider 目录（model_selection 来源）─────────────
 
 /// `provider.list` 命令结果的 typed 读模型（实测 wire 形状，见
@@ -1736,34 +1716,6 @@ mod tests {
         // 已解决的 id 不被快照复活。
         s.resolve_permission("c9");
         assert!(!s.restore_permission_from_snapshot(perm("c9")));
-    }
-    /// workspace.list 条目镜像的 wire 形状闸：snake_case 字段，
-    /// `order`/`session_ids`/`missing_dir` 可缺省（serde default）。
-    #[test]
-    fn workspace_entry_mirror_parses_daemon_wire() {
-        let entry: WorkspaceEntry = serde_json::from_value(serde_json::json!({
-            "id": "w1",
-            "path": "D:/p1",
-            "title": "p1",
-            "order": 3,
-            "session_ids": ["a", "b"],
-            "missing_dir": true,
-        }))
-        .expect("完整条目可解析");
-        assert_eq!(entry.id, "w1");
-        assert_eq!(entry.order, 3);
-        assert_eq!(entry.session_ids.len(), 2);
-        assert!(entry.missing_dir);
-
-        let minimal: WorkspaceEntry = serde_json::from_value(serde_json::json!({
-            "id": "w2",
-            "path": "D:/p2",
-            "title": "",
-        }))
-        .expect("缺省字段可解析");
-        assert_eq!(minimal.order, 0);
-        assert!(minimal.session_ids.is_empty());
-        assert!(!minimal.missing_dir);
     }
 }
 

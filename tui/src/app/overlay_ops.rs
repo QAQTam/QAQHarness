@@ -1,7 +1,6 @@
 //! 覆盖层/首页按键路由（自 app/mod.rs 拆分，行为不变）。
 
 use super::*;
-use crate::protocol::WorkspaceId;
 use crate::app::transcript_view::TimelineBlockKind;
 
 fn move_index(current: usize, count: usize, delta: isize) -> usize {
@@ -227,13 +226,12 @@ impl App {
         };
         match target {
             WorkspacePickTarget::Move { workspace_id } => {
-                let (Ok(session), Ok(workspace)) = (
-                    SessionId::new(&session_id),
-                    WorkspaceId::new(&workspace_id),
-                ) else {
-                    self.toast(NoticeLevel::Error, "会话/工作区 id 不合法，未发送");
+                // 会话 id 来自 UI 字符串，仍需校验；工作区 id 已是协议强类型。
+                let Ok(session) = SessionId::new(&session_id) else {
+                    self.toast(NoticeLevel::Error, "会话 id 不合法，未发送");
                     return;
                 };
+                let workspace = workspace_id;
                 self.send_workspace_command(
                     WorkspaceRequest::MoveSession {
                         session_id: session,
@@ -1752,9 +1750,9 @@ mod tests {
         }
     }
 
-    fn workspace(id: &str, path: &str) -> session::WorkspaceEntry {
-        session::WorkspaceEntry {
-            id: id.into(),
+    fn workspace(id: &str, path: &str) -> crate::protocol::WorkspaceEntry {
+        crate::protocol::WorkspaceEntry {
+            id: crate::protocol::WorkspaceId::new(id).expect("workspace id"),
             path: path.into(),
             title: String::new(),
             order: 0,
@@ -1821,7 +1819,7 @@ mod tests {
         assert_eq!(
             app.resolve_workspace_pick(WorkspacePickAction::Move, 0),
             Some(WorkspacePickTarget::Move {
-                workspace_id: "w1".into()
+                workspace_id: crate::protocol::WorkspaceId::new("w1").expect("workspace id")
             })
         );
         assert_eq!(

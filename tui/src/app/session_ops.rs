@@ -6,7 +6,7 @@
 //! 本模块不保留任何旧词表分支。
 
 use super::*;
-use crate::protocol::ModelSelection;
+use crate::protocol::{ModelSelection, WorkspaceEntry};
 
 /// 首页「继续上次」块最多显示的会话数（超过的去 Ctrl+L 列表里翻）。
 const HOME_RECENT_SESSIONS: usize = 5;
@@ -477,28 +477,10 @@ impl App {
 
     // ───────────────────────── 命令发送 ─────────────────────────
 
-    /// `workspace.list` → 注册表条目的本地投影。
-    ///
-    /// V3 的条目是强类型（`WorkspaceId` / `SessionId`），而 `App::workspaces`
-    /// 与 `ActionResult::Workspaces` 目前仍是 `session::WorkspaceEntry`
-    /// （`String` 镜像）：投影只在**这一个函数**里做，别在调用点散开成第二处。
-    async fn workspace_entries(api: &ApiCtx) -> Result<Vec<session::WorkspaceEntry>, String> {
+    /// 工作区注册表（`WorkspaceRequest::List`，直接吃协议强类型条目）。
+    async fn workspace_entries(api: &ApiCtx) -> Result<Vec<WorkspaceEntry>, String> {
         match api.workspace(WorkspaceRequest::List).await? {
-            WorkspaceResponse::List(entries) => Ok(entries
-                .into_iter()
-                .map(|entry| session::WorkspaceEntry {
-                    id: entry.id.as_str().to_owned(),
-                    path: entry.path,
-                    title: entry.title,
-                    order: i64::from(entry.order),
-                    session_ids: entry
-                        .session_ids
-                        .iter()
-                        .map(|session_id| session_id.as_str().to_owned())
-                        .collect(),
-                    missing_dir: entry.missing_dir,
-                })
-                .collect()),
+            WorkspaceResponse::List(entries) => Ok(entries),
             other => Err(format!("workspace.list 回执形状不符：{other:?}")),
         }
     }
@@ -831,8 +813,10 @@ mod tests {
 
     /// 工作区注册表的投影：强类型 id → 本地 `String` 镜像（唯一一处）。
     #[test]
-    fn workspace_entries_project_typed_ids() {
-        let entry = crate::protocol::WorkspaceEntry {
+    fn workspace_entries_keep_protocol_identity() {
+        // 注册表条目**就是**协议类型：本仓不再做 String 镜像投影，
+        // 因此这里断言的是协议字段本身（`WorkspaceId`/`SessionId` 强类型不丢失）。
+        let entry = WorkspaceEntry {
             id: WorkspaceId::new("ws-1").expect("workspace id"),
             path: "/tmp/project".into(),
             title: "project".into(),
@@ -840,23 +824,13 @@ mod tests {
             session_ids: vec![SessionId::new("s-1").expect("session id")],
             missing_dir: true,
         };
-        let projected = session::WorkspaceEntry {
-            id: entry.id.as_str().to_owned(),
-            path: entry.path,
-            title: entry.title,
-            order: i64::from(entry.order),
-            session_ids: entry
-                .session_ids
-                .iter()
-                .map(|session_id| session_id.as_str().to_owned())
-                .collect(),
-            missing_dir: entry.missing_dir,
-        };
-        assert_eq!(projected.id, "ws-1");
-        assert_eq!(projected.order, 7);
-        assert_eq!(projected.session_ids, ["s-1"]);
-        assert!(projected.missing_dir);
+        assert_eq!(entry.id.as_str(), "ws-1");
+        assert_eq!(entry.order, 7);
+        assert_eq!(entry.session_ids[0].as_str(), "s-1");
+        assert!(entry.missing_dir);
     }
+
+
 
     fn agent(agent_id: &str, agent_path: &str, parent: Option<&str>) -> TeamAgentSnapshot {
         TeamAgentSnapshot {
