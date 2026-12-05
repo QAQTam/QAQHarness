@@ -55,6 +55,7 @@ fn tool_call(status: ToolCallStatus, output: &str) -> ToolCallView {
         tool_call_id: ToolCallId::new("TOOL-1").expect("tool id"),
         turn_id: Some(TurnId::new("TRN-1").expect("turn id")),
         tool_name: "exec_command".to_string(),
+        brief: None,
         status,
         started_at_ms: 1,
         finished_at_ms: if matches!(

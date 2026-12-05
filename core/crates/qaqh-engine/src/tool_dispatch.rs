@@ -17,7 +17,7 @@ pub(crate) fn failure_message(failure: &ToolFailure) -> String {
     }
 }
 
-fn base_settlement(call_id: &str, tool_name: &str, status: &'static str) -> ToolSettlement {
+pub(crate) fn base_settlement(call_id: &str, tool_name: &str, status: &'static str) -> ToolSettlement {
     ToolSettlement {
         call_id: call_id.to_string(),
         tool_name: tool_name.to_string(),
@@ -178,6 +178,12 @@ impl SessionLoop {
             self.observe_permission_denied(tool_name, input, turn, call_id, reason)
                 .await;
             return DispatchOutcome::Settled(false, reason.to_string(), Vec::new());
+        }
+        if tool_name == qaqh_tool_core::PTC_TOOL_NAME {
+            return crate::ptc_host::execute_run_code(
+                self, turn, call_id, input, args_json, cancel_rx,
+            )
+            .await;
         }
         let request = ToolRequest {
             execution_id: ulid::Ulid::generate().to_string(),
@@ -356,68 +362,6 @@ impl SessionLoop {
                     Err(error) => return DispatchOutcome::Failed(LoopError::Db(error)),
                 };
                 let grant_interaction_id = if let Some((interaction_id, answer)) = answer {
-                    if answer.approved {
-                        let effective_scope = if answer.trust_folder
-                            && answer.scope == PermissionGrantScope::Once
-                        {
-                            PermissionGrantScope::Persistent
-                        } else {
-                            answer.scope
-                        };
-                        if matches!(
-                            effective_scope,
-                            PermissionGrantScope::Session | PermissionGrantScope::Persistent
-                        ) {
-                            self.port.grant_session_approval(&details, &input);
-                            let workspace_root =
-                                qaqh_tools::workspace::resolve_target_path(self.current_cwd());
-                            for path_str in &details.paths {
-                                let resolved =
-                                    qaqh_tools::workspace::resolve_target_path(std::path::PathBuf::from(path_str));
-                                if !resolved.starts_with(&workspace_root) {
-                                    let dir_to_trust = if resolved.is_dir() {
-                                        resolved
-                                    } else {
-                                        resolved
-                                            .parent()
-                                            .map(std::path::Path::to_path_buf)
-                                            .unwrap_or(resolved)
-                                    };
-                                    self.port.trust_dir(dir_to_trust.clone());
-                                    if effective_scope == PermissionGrantScope::Persistent {
-                                        if let Some(store) = self
-                                            .port
-                                            .trusted_store
-                                            .get()
-                                            .cloned()
-                                            .flatten()
-                                        {
-                                            let trusted = dir_to_trust.clone();
-                                            tokio::task::spawn_blocking(move || {
-                                                store.trust(&trusted)
-                                            })
-                                            .await
-                                            .expect("trust_folder blocking task must not panic")
-                                            .unwrap_or_else(|error| {
-                                                log::warn!(
-                                                    "[permission] persistent trust write failed: {error}"
-                                                )
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if answer.trust_folder
-                            || effective_scope == PermissionGrantScope::Persistent
-                        {
-                            let cwd = self.current_cwd();
-                            self.port.trust_dir(cwd);
-                            if let Some(hooks) = self.hooks_ref() {
-                                hooks.trust_project();
-                            }
-                        }
-                    }
                     if !answer.approved {
                         settle_failed(
                             self,
@@ -437,6 +381,15 @@ impl SessionLoop {
                         .await;
                         return DispatchOutcome::Settled(false, "denied by user".into(), Vec::new());
                     }
+                    self.apply_approved_permission(
+                        &details,
+                        &input,
+                        &request,
+                        &call_id,
+                        answer,
+                        &interaction_id,
+                    )
+                    .await;
                     interaction_id.as_str().to_string()
                 } else {
                     if *cancel_rx.borrow() {
@@ -469,19 +422,76 @@ impl SessionLoop {
                 {
                     return DispatchOutcome::Failed(LoopError::Db(error));
                 }
-                self.port.grant_approval(ToolApprovalGrant {
-                    interaction_id: grant_interaction_id,
-                    call_id: call_id.clone(),
-                    execution_id: request.execution_id.clone(),
-                    args_hash: crate::tool_job::WorkspaceToolPort::args_hash(&request.args),
-                    workspace_root: self.port.workspace_root(),
-                });
+                let _ = grant_interaction_id;
                 self.execute_authorized(&request, &tool_name, cancel_rx).await
             }
             _ => DispatchOutcome::Failed(LoopError::Db(qaqh_session::db::DbError::Corrupt(
                 "suspended tool resume answer kind mismatch".to_string(),
             ))),
         }
+    }
+
+    pub(crate) async fn apply_approved_permission(
+        &self,
+        details: &PermissionRequestView,
+        input: &serde_json::Value,
+        request: &ToolRequest,
+        call_id: &str,
+        answer: crate::ports::PermissionAnswer,
+        interaction_id: &InteractionId,
+    ) {
+        let effective_scope = if answer.trust_folder && answer.scope == PermissionGrantScope::Once {
+            PermissionGrantScope::Persistent
+        } else {
+            answer.scope
+        };
+        if matches!(
+            effective_scope,
+            PermissionGrantScope::Session | PermissionGrantScope::Persistent
+        ) {
+            self.port.grant_session_approval(details, input);
+            let workspace_root = qaqh_tools::workspace::resolve_target_path(self.current_cwd());
+            for path_str in &details.paths {
+                let resolved =
+                    qaqh_tools::workspace::resolve_target_path(std::path::PathBuf::from(path_str));
+                if !resolved.starts_with(&workspace_root) {
+                    let dir_to_trust = if resolved.is_dir() {
+                        resolved
+                    } else {
+                        resolved
+                            .parent()
+                            .map(std::path::Path::to_path_buf)
+                            .unwrap_or(resolved)
+                    };
+                    self.port.trust_dir(dir_to_trust.clone());
+                    if effective_scope == PermissionGrantScope::Persistent
+                        && let Some(store) = self.port.trusted_store.get().cloned().flatten()
+                    {
+                        let trusted = dir_to_trust.clone();
+                        tokio::task::spawn_blocking(move || store.trust(&trusted))
+                            .await
+                            .expect("trust_folder blocking task must not panic")
+                            .unwrap_or_else(|error| {
+                                log::warn!("[permission] persistent trust write failed: {error}")
+                            });
+                    }
+                }
+            }
+        }
+        if answer.trust_folder || effective_scope == PermissionGrantScope::Persistent {
+            let cwd = self.current_cwd();
+            self.port.trust_dir(cwd);
+            if let Some(hooks) = self.hooks_ref() {
+                hooks.trust_project();
+            }
+        }
+        self.port.grant_approval(ToolApprovalGrant {
+            interaction_id: interaction_id.as_str().to_string(),
+            call_id: call_id.to_string(),
+            execution_id: request.execution_id.clone(),
+            args_hash: crate::tool_job::WorkspaceToolPort::args_hash(&request.args),
+            workspace_root: self.port.workspace_root(),
+        });
     }
 
     pub(crate) async fn file_ledger(&self) -> Result<Vec<crate::handoff::FileNote>, String> {

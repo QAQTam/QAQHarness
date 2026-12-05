@@ -1,6 +1,6 @@
-//! 工具模式（`Core` / `Standard` / `Custom`）的线缆枚举与运行时档位映射。
+//! 工具模式（`Core` / `Standard` / `Custom` / `Ptc`）的线缆枚举与运行时档位映射。
 //!
-//! 产品档位只有三档；压测档（`minimal:b` / `minimal:c`）**显式拒绝**而不是折叠成
+//! 产品档位只有四档；压测档（`minimal:b` / `minimal:c`）**显式拒绝**而不是折叠成
 //! 产品档，避免"压测配置悄悄跑成标准模式"这种静默降级（Fail-Closed）。
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ pub enum ToolMode {
     Standard,
     /// 自定义白名单模式：工具集由 [`crate::ToolCatalog`] 的白名单驱动。
     Custom,
+    /// 可编程工具调用模式：工作区核心工具折入 `run_code`（`oxc + rquickjs` 沙箱）执行。
+    Ptc,
 }
 
 /// 运行时档位映射失败原因（[`ToolMode::from_runtime_mode`] 的错误面）。
@@ -43,6 +45,7 @@ impl ToolMode {
             "standard" => Ok(Self::Standard),
             "minimal" => Ok(Self::Core),
             "custom" => Ok(Self::Custom),
+            "ptc" => Ok(Self::Ptc),
             "minimal:b" | "minimal:c" => Err(ToolModeError::LoadTestTier(runtime_mode.to_string())),
             other => Err(ToolModeError::Unknown(other.to_string())),
         }
@@ -75,6 +78,7 @@ mod tests {
         );
         assert_eq!(ToolMode::from_runtime_mode(Some("minimal")), Ok(ToolMode::Core));
         assert_eq!(ToolMode::from_runtime_mode(Some("custom")), Ok(ToolMode::Custom));
+        assert_eq!(ToolMode::from_runtime_mode(Some("ptc")), Ok(ToolMode::Ptc));
     }
 
     #[test]
@@ -96,5 +100,6 @@ mod tests {
         assert!(ToolMode::Custom.is_allowlist_driven());
         assert!(!ToolMode::Core.is_allowlist_driven());
         assert!(!ToolMode::Standard.is_allowlist_driven());
+        assert!(!ToolMode::Ptc.is_allowlist_driven());
     }
 }

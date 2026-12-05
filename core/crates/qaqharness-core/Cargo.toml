@@ -78,8 +78,10 @@ desktop = [
     "qaqh-engine/local-exec",
     "qaqh-engine/mcp",
     "qaqh-engine/gitx",
+    "qaqh-engine/ptc",
     "qaqh-tools/local-fs",
     "qaqh-tools/local-exec",
+    "qaqh-tools/ptc",
 ]
 
 [target.'cfg(windows)'.build-dependencies]

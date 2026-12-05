@@ -166,8 +166,14 @@ mod schema_spot_check {
         let edit_props = edit_params["properties"]
             .as_object()
             .expect("edit properties");
-        assert_eq!(edit_props.len(), 4, "edit schema: {edit_params}");
-        for canonical in ["file_path", "old_string", "new_string", "replace_all"] {
+        assert_eq!(edit_props.len(), 5, "edit schema: {edit_params}");
+        for canonical in [
+            "file_path",
+            "old_string",
+            "new_string",
+            "replace_all",
+            "brief",
+        ] {
             assert!(
                 edit_props.contains_key(canonical),
                 "edit schema missing canonical field {canonical}: {edit_params}"

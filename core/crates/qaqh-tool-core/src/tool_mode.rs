@@ -9,7 +9,28 @@ pub const MINIMAL_C: &str = "minimal:c";
 
 pub const CUSTOM: &str = "custom";
 
-pub const KNOWN_MODES: &[&str] = &[STANDARD, MINIMAL, MINIMAL_B, MINIMAL_C, CUSTOM];
+pub const PTC: &str = "ptc";
+
+pub const PTC_TOOL_NAME: &str = "run_code";
+
+pub const KNOWN_MODES: &[&str] = &[STANDARD, MINIMAL, MINIMAL_B, MINIMAL_C, CUSTOM, PTC];
+
+pub const PTC_WRAPPED_TOOLS: &[&str] = &[
+    "read",
+    "edit",
+    "write",
+    "apply_patch",
+    "exec_command",
+    "write_stdin",
+    "glob",
+    "grep",
+    "copy_range",
+    "read_image",
+];
+
+pub fn is_ptc_wrapped(name: &str) -> bool {
+    PTC_WRAPPED_TOOLS.contains(&name)
+}
 
 pub const MINIMAL_PREFIX: &str = "minimal";
 
@@ -59,7 +80,7 @@ pub const STANDARD_DIRECT_TOOLS: &[&str] = &[
 ];
 
 pub fn is_known(mode: &str) -> bool {
-    matches!(mode, STANDARD | MINIMAL | MINIMAL_B | MINIMAL_C | CUSTOM)
+    matches!(mode, STANDARD | MINIMAL | MINIMAL_B | MINIMAL_C | CUSTOM | PTC)
 }
 
 pub fn is_minimal_family(mode: &str) -> bool {
@@ -95,6 +116,9 @@ mod tests {
         assert_eq!(preset_tools(MINIMAL_C), Some(MINIMAL_TOOLS_C));
         assert_eq!(preset_tools(STANDARD), None);
         assert_eq!(preset_tools(CUSTOM), None);
+        assert_eq!(preset_tools(PTC), None);
         assert_eq!(preset_tools(""), None);
+        assert!(is_ptc_wrapped("read"));
+        assert!(!is_ptc_wrapped("ask"));
     }
 }

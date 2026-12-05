@@ -50,6 +50,7 @@ pub struct ProviderRequestSpec {
     pub context_window: u32,
 
     pub auto_compact_threshold: f64,
+    pub ptc_instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +110,13 @@ impl ProviderRequestSpec {
             effort: None,
             context_window: 0,
             auto_compact_threshold: 0.0,
+            ptc_instructions: None,
         }
+    }
+
+    pub fn with_ptc_instructions(mut self, instructions: Option<String>) -> Self {
+        self.ptc_instructions = instructions;
+        self
     }
 
     pub fn with_context(mut self, context_window: u32, auto_compact_threshold: f64) -> Self {

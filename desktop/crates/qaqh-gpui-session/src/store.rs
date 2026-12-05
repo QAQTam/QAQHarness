@@ -1302,8 +1302,17 @@ provider_retry: None,
         }
     }
 
-    /// 工具模式切换(三档:Core/Standard/Custom;V3 不认压测档)。
+    pub fn is_tool_mode_locked(&self) -> bool {
+        !self.turns.is_empty()
+            || !self.entries.is_empty()
+            || self.activity != ActivityState::Idle
+    }
+
+    /// 工具模式切换；会话开始后禁止中途切换。
     pub fn patch_tool_mode(&mut self, mode: ToolMode) {
+        if self.is_tool_mode_locked() {
+            return;
+        }
         let _ = self.requests.unbounded_send(BridgeRequest::Session(
             SessionRequest::SetToolMode {
                 session_id: self.session_id.clone(),

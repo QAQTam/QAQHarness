@@ -307,6 +307,7 @@ impl SkeletonSession {
             tool_call_id: tool_call_id.clone(),
             turn_id: Some(turn_id.clone()),
             tool_name: "exec_command".to_string(),
+            brief: None,
             status: ToolCallStatus::Running,
             started_at_ms: now_ms(),
             finished_at_ms: None,
@@ -410,6 +411,7 @@ impl SkeletonSession {
             tool_call_id: tool_call_id.clone(),
             turn_id: Some(turn_id.clone()),
             tool_name: "exec_command".to_string(),
+            brief: None,
             status: ToolCallStatus::Succeeded,
             started_at_ms: now_ms(),
             finished_at_ms: Some(now_ms()),
@@ -523,6 +525,9 @@ fn skeleton_catalog(mode: ToolMode) -> ToolCatalog {
     };
     let builtin_available = |name: &str| match mode {
         ToolMode::Core => name == "read_file" || name == "exec_command",
+        ToolMode::Ptc => {
+            !qaqh_tool_core::is_ptc_wrapped(name) || name == qaqh_tool_core::PTC_TOOL_NAME
+        }
         ToolMode::Standard | ToolMode::Custom => true,
     };
     let dynamic_available = mode == ToolMode::Custom;

@@ -31,6 +31,8 @@ pub enum ToolsSettingPatch {
         /// 白名单工具名称列表。
         tools: Vec<String>,
     },
+    /// 切到 PTC 模式（`Ptc`）。
+    Ptc,
 }
 
 /// 会话级设置增量补丁（由 `expected_revision` 乐观锁保护）。

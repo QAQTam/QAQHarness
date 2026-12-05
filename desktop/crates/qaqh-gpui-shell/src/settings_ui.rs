@@ -25,7 +25,7 @@ use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, card, card_padded, pill, relative_time, soft,
 };
 use qaqh_gpui_kit::primitives::{
-    action_button, section_card, section_header, segmented_button, setting_row,
+    action_button, section_card, section_header, segmented_button, segmented_button_disabled, setting_row,
 };
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::Palette;
@@ -2789,17 +2789,19 @@ fn session(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> 
         }
     }
 
+    let locked = store.is_tool_mode_locked();
     let tools = [
-        (qaqh_protocol::ToolMode::Standard, ToolsSettingPatch::Standard, "标准"),
-        (qaqh_protocol::ToolMode::Core, ToolsSettingPatch::Core, "精简"),
+        (qaqh_protocol::ToolMode::Standard, ToolsSettingPatch::Standard, "标准模式"),
+        (qaqh_protocol::ToolMode::Ptc, ToolsSettingPatch::Ptc, "PTC 模式"),
     ]
     .map(|(mode, patch, label)| {
         let target = meta.session_id.clone();
         let active = meta.tool_mode == mode;
-        segmented_button(
+        segmented_button_disabled(
             format!("session-tools-{label}"),
             label,
             active,
+            locked,
             t,
             cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
                 let result = patch_session(

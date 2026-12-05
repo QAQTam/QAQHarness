@@ -33,6 +33,29 @@ where
     })
 }
 
+pub fn inject_brief_property(schema: &mut serde_json::Value) {
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    let Some(props) = obj.get_mut("properties").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    props.entry("brief".to_string()).or_insert_with(|| {
+        serde_json::json!({
+            "type": "string",
+            "description": "Optional short summary (<=30 chars) of what this call is doing, shown in the UI."
+        })
+    });
+}
+
+pub fn strip_brief(raw: &serde_json::Value) -> serde_json::Value {
+    let mut cleaned = raw.clone();
+    if let Some(obj) = cleaned.as_object_mut() {
+        obj.remove("brief");
+    }
+    cleaned
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolDomain {
 
@@ -132,7 +155,7 @@ impl ErasedAsyncTool {
         };
         let resources: ErasedResources = {
             let tool = Arc::clone(&tool);
-            Arc::new(move |raw| match serde_json::from_value::<T::Args>(raw.clone()) {
+            Arc::new(move |raw| match serde_json::from_value::<T::Args>(strip_brief(raw)) {
                 Ok(args) => tool.resources(&args),
 
                 Err(_) => ResourceScope::Opaque(OpaqueBoundary::ProgrammaticSubcalls),
@@ -173,7 +196,7 @@ impl ErasedAsyncTool {
 }
 
 fn decode_args<A: DeserializeOwned>(raw: &serde_json::Value) -> Result<A, ToolFailure> {
-    serde_json::from_value::<A>(raw.clone()).map_err(|error| {
+    serde_json::from_value::<A>(strip_brief(raw)).map_err(|error| {
         ToolFailure::new(
             ErrorStage::ArgsDecode,
             ToolErrorCode::field_violation(),
@@ -282,5 +305,55 @@ pub(crate) mod tests {
             ErrorDetail::FieldViolation { .. }
         ));
         assert!(error.recovery_hint.is_some());
+    }
+
+    #[test]
+    fn erased_decode_accepts_injected_brief_with_deny_unknown_fields() {
+        struct StrictTool;
+        impl AsyncTool for StrictTool {
+            type Args = StrictArgs;
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new("strict_brief").expect("valid"),
+                    domain: ToolDomain::ControlPlane,
+                    description: "strict decoder brief stub".to_string(),
+                    category: crate::permission::ToolCategory::Read,
+                    risk: ToolRisk::ReadOnly,
+                    capabilities: ToolCapabilities::default(),
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(1),
+                }
+            }
+            fn resources(&self, _args: &Self::Args) -> ResourceScope {
+                ResourceScope::None
+            }
+            fn run(&self, _ctx: Arc<ToolCallContext>, _args: Self::Args) -> BoxToolFuture {
+                Box::pin(async {
+                    Ok(ToolArtifact::ControlAck {
+                        tool: "strict_brief".to_string(),
+                        message: "ok".to_string(),
+                    })
+                })
+            }
+        }
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct StrictArgs {
+            #[allow(dead_code)]
+            expected: String,
+        }
+
+        let tool = ErasedAsyncTool::erase(StrictTool);
+        let mut schema = tool.input_schema().clone();
+        inject_brief_property(&mut schema);
+        assert!(schema["properties"]["brief"].is_object());
+        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+        assert!(
+            tool.run(
+                Arc::new(crate::v2::tests::stub_context()),
+                &serde_json::json!({ "expected": "ok", "brief": "测试摘要" }),
+            )
+            .is_ok()
+        );
     }
 }

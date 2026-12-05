@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 21;
+pub const SCHEMA_VERSION: u32 = 22;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 20;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 22;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -68,6 +68,7 @@ CREATE TABLE tool_calls (
     turn_id            TEXT NOT NULL REFERENCES turns(turn_id),
     session_id         TEXT NOT NULL REFERENCES sessions(session_id),
     tool_name          TEXT NOT NULL,
+    brief              TEXT,
     status             TEXT NOT NULL, -- 'pending'|'awaiting_interaction'|'running'|'cancelling'|'succeeded'|'failed'|'cancelled'|'indeterminate'
     args_json          TEXT,
     output_text        TEXT,

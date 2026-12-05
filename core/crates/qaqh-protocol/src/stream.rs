@@ -214,6 +214,8 @@ pub struct ToolCallView {
     pub turn_id: Option<TurnId>,
     /// 工具名。
     pub tool_name: String,
+    /// 模型提供的短意图摘要（供折叠态直显）。
+    pub brief: Option<String>,
     /// 状态。
     pub status: ToolCallStatus,
     /// 开始时刻（毫秒）。

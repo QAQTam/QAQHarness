@@ -282,6 +282,7 @@ impl SessionOwner {
                 .transpose()
                 .map_err(|error| DbError::Corrupt(format!("turn id: {error}")))?,
             tool_name: tool_name.to_string(),
+            brief: db_store::tool_calls::extract_brief_from_args_json(args_json),
             status,
             started_at_ms: db_store::util::now_ms() as u64,
             finished_at_ms: None,

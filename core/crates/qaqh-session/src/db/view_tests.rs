@@ -259,3 +259,36 @@ fn transcript_page_tool_calls_scoped_to_page_blocks_only() {
         "分页 tool_calls 只能包含本页 blocks 实际引用的工具，不得把同 turn 窗外未加载的 call-1/call-2 提前泄出"
     );
 }
+
+#[test]
+fn tool_call_brief_persists_from_args_and_projects_into_view() {
+    let (_dir, db) = open_db();
+    db.write_blocking(|conn| {
+        seed_session(conn, "ses-brief");
+        crate::db::turns::start_turn(conn, "turn-1", "ses-brief", None)?;
+        db_store::tool_calls::upsert_tool_call(
+            conn,
+            &db_store::tool_calls::ToolCallUpsert {
+                call_id: "call-brief".to_string(),
+                session_id: "ses-brief".to_string(),
+                turn_id: "turn-1".to_string(),
+                tool_name: "read".to_string(),
+                args_json: Some(r#"{"path":"a.rs","brief":"读取主模块入口"}"#.to_string()),
+                status: "running",
+            },
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .expect("seed brief");
+
+    let row = db
+        .read_blocking(|conn| db_store::tool_calls::tool_call_by_id(conn, "call-brief"))
+        .expect("read row")
+        .expect("row exists");
+    assert_eq!(row.brief.as_deref(), Some("读取主模块入口"));
+
+    let view = db
+        .read_blocking(|conn| crate::db::projection::tool_call_view(conn, &row))
+        .expect("project view");
+    assert_eq!(view.brief.as_deref(), Some("读取主模块入口"));
+}

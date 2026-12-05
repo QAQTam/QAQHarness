@@ -104,7 +104,12 @@ fn apply_tool_call(state: &mut AppState, call: &ToolCallView) {
     let entry = state
         .timeline
         .push(Entry::new_entry(key, EntryKind::Tool));
-    entry.title = call.tool_name.clone();
+    entry.title = call
+        .brief
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| call.tool_name.clone(), str::to_string);
     entry.status = Some(call.status);
     entry.finished = is_terminal(call.status);
     entry.failed = matches!(

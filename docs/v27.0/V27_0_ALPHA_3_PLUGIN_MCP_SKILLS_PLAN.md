@@ -1,6 +1,8 @@
-# `27.0.0-alpha.2` 执行蓝图：Plugin / MCP / Skills 生态闭环与桌面端管理工作台
+# `27.0.0-alpha.3` 执行蓝图：Plugin / MCP / Skills 生态闭环与桌面端管理工作台
 
-> **状态**：`已定稿（待实施 · 硬前置为 v27.0.0-alpha.1 封板或对应核心稳定基线）` · 2026-12-02
+> **排期顺延说明（2026-12-05）**：原定 `27.0.0-alpha.2` 已调整为 [`V27_0_ALPHA_2_PTC_AND_BRIEF_PLAN.md`](V27_0_ALPHA_2_PTC_AND_BRIEF_PLAN.md)（`ToolMode::Ptc` 正式启用 + 工具调用 `brief` 与桌面折叠期直显）；本蓝图顺延至 **`27.0.0-alpha.3`**，文中待立项的 ADR 编号顺延为 `ADR-0065`（`0062`–`0064` 已分别由工具检索瘦身、单核多形态合体与 PTC/brief 占用）。
+>
+> **状态**：`已定稿（顺延至 27.0.0-alpha.3）` · 2026-12-02（2026-12-05 顺延标注）
 > **依据**：[AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0022](../adr/0022-marketplace-neutral-canonical.md)（待由 `ADR-0062` 升级演进）、[ADR-0042](../adr/0042-ringing-v3-rust-native-ipc-and-quic.md)（RingingV3）、[ADR-0055](../adr/0055-rust-comment-purge-zero-exception.md)（核心零注释铁律）、[ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)（有界内存契约）
 > **权威验收 Spec**：[V27_0_ALPHA_2_PLUGIN_MCP_SKILLS.spec.md](specs/V27_0_ALPHA_2_PLUGIN_MCP_SKILLS.spec.md)
 > **目标仓库**：`/home/qaqtam/项目/QAQHarness`（双 Workspace：`core/` + `desktop/`）

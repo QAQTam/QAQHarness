@@ -31,5 +31,9 @@ pub use registry::{
     PolicyDiagnostic, RegistrySnapshot,
 };
 pub use scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
-pub use spec::{spawn_blocking_tool, AsyncTool, BoxToolFuture, ErasedAsyncTool, ToolDomain, ToolSpec};
+pub use spec::{
+    inject_brief_property, spawn_blocking_tool, strip_brief, AsyncTool, BoxToolFuture,
+    ErasedAsyncTool,
+    ToolDomain, ToolSpec,
+};
 pub use turn::{ControlPlaneCapabilities, ControlPlaneKind, ControlPlaneTool, TurnDirective};

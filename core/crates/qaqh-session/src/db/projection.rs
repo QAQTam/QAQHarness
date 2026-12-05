@@ -71,6 +71,7 @@ pub fn tool_call_view(conn: &Connection, call: &ToolCallRow) -> Result<ToolCallV
                 .map_err(|error| DbError::Corrupt(format!("{who} turn id: {error}")))?,
         ),
         tool_name: call.tool_name.clone(),
+        brief: call.brief.clone(),
         status: status_to_view(&call.status)?,
         started_at_ms: ms(call.started_at_ms),
         finished_at_ms: call.finished_at_ms.map(ms),

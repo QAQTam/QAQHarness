@@ -90,6 +90,7 @@ impl QaqhService {
             .map_err(QaqhError::message)?;
         let mode = match meta.tool_mode.as_str() {
             "minimal" | "minimal:b" | "minimal:c" => qaqh_protocol::ToolMode::Core,
+            "ptc" => qaqh_protocol::ToolMode::Ptc,
             "custom" => qaqh_protocol::ToolMode::Custom,
             _ => qaqh_protocol::ToolMode::Standard,
         };

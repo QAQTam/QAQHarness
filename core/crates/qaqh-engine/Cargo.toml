@@ -36,6 +36,7 @@ local-fs = ["qaqh-tools/local-fs"]
 local-exec = ["qaqh-tools/local-exec", "dep:qaqh-sandbox"]
 mcp = ["dep:qaqh-mcp"]
 gitx = ["dep:qaqh-gitx"]
+ptc = ["qaqh-tools/ptc"]
 schema = ["dep:schemars"]
 
 [target.'cfg(windows)'.dependencies]

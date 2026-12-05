@@ -68,7 +68,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 5, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 6, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -140,6 +140,7 @@ fn core_vocab_primitives_round_trip() {
     round_trip(JsonText::new("{\"a\":1}"));
     round_trip(ActivityState::WaitingUser);
     round_trip(ToolMode::Custom);
+    round_trip(ToolMode::Ptc);
     round_trip(Wire::Messages);
     round_trip(CredentialSource::DeepseekAccount);
 }
@@ -262,6 +263,7 @@ fn option_and_vec_positions_never_drift() {
             tool_call_id: ToolCallId::new("CALL-9").expect("valid"),
             turn_id: Some(TurnId::new("T2").expect("valid")),
             tool_name: "read".into(),
+            brief: Some("读取核心文件".into()),
             status: ToolCallStatus::AwaitingInteraction,
             started_at_ms: 30,
             finished_at_ms: None,
@@ -462,6 +464,19 @@ fn every_session_dto_round_trips() {
     round_trip(SessionRequest::SetToolMode {
         session_id: session_id(),
         mode: ToolMode::Core,
+    });
+    round_trip(SessionRequest::SetToolMode {
+        session_id: session_id(),
+        mode: ToolMode::Ptc,
+    });
+    round_trip(SessionRequest::PatchSettings {
+        session_id: session_id(),
+        patch: SessionSettingsPatch {
+            model_selection: None,
+            tools: Some(ToolsSettingPatch::Ptc),
+            team_mode: None,
+        },
+        expected_revision: 4,
     });
     round_trip(SessionRequest::Attach {
         session_id: session_id(),
@@ -972,6 +987,7 @@ fn stream_frames_and_events_round_trip() {
                 tool_call_id: ToolCallId::new("C1").expect("valid"),
                 turn_id: Some(TurnId::new("T1").expect("valid")),
                 tool_name: "read".into(),
+                brief: None,
                 status: ToolCallStatus::Succeeded,
                 started_at_ms: 1,
                 finished_at_ms: Some(2),
@@ -1493,6 +1509,7 @@ fn call_with(view: Option<ToolArtifactView>, failure: Option<ToolFailureView>) -
             tool_call_id: ToolCallId::new("C-P5-0").expect("valid"),
             turn_id: Some(TurnId::new("T-P5-0").expect("valid")),
             tool_name: "edit".into(),
+            brief: None,
             status: ToolCallStatus::Succeeded,
             started_at_ms: 1,
             finished_at_ms: Some(2),
