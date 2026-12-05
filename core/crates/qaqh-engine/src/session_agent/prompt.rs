@@ -141,6 +141,11 @@ pub fn mobile_system_prompt(
     }
 
     prompt.push_str("\n[工具与能力边界]\n");
+    if present("android_open_app") || present("android_find_contact") || present("android_print_text") {
+        prompt.push_str(
+            "- 你已配备本机原生操作工具（打开应用 `android_open_app` / 列出应用 `android_list_apps` / 查通讯录 `android_find_contact` / 预填拨号 `android_dial` / 设闹钟 `android_set_alarm` / 倒计时 `android_set_timer` / 地图导航 `android_open_maps` / 手电筒 `android_toggle_flashlight` / 系统设置 `android_open_settings` / 大字打印 `android_print_text` / 找最近文件与照片 `android_list_recent_files` / 主动读取文件 `android_read_file` / 直接打印文件或照片 `android_print_file`）。用户口头要求操作手机、找最近文件或打印时，请直接主动调用工具完成，不要只给文字教程。\n",
+        );
+    }
     if present("read_image") {
         prompt.push_str(
             "- 当用户消息里出现图片或 PDF 页面占位符（如 `image_index=0`）时，请直接调用 `read_image(image_index=...)` 查看原图后再回答。\n",
