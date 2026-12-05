@@ -60,3 +60,15 @@ mobile/android/.gradle/
 mobile/android/.kotlin/
 mobile/android/build/
 mobile/android/app/build/
+
+# mobile/harmony/ 真机调试签名材料、本地工具链与构建产物（绝不入库）
+mobile/harmony/app/build-profile.json5
+mobile/harmony/local.properties
+mobile/harmony/node_modules/
+mobile/harmony/pnpm-store/
+mobile/harmony/**/oh_modules/
+mobile/harmony/**/build/
+mobile/harmony/.cxx/
+mobile/harmony/.docs/
+mobile/harmony/command-line-tools/
+mobile/harmony/commandline-tools-*/

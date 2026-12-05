@@ -2,4 +2,4 @@
 
 建议鸿蒙使用ArkTS等原生前后端设计app，且力克复用鸿蒙的系统组件ui等，同时sdk需要控制在新版本确保新功能支持
 
-BACKEND:"E:\qaqh-backend"
+BACKEND: 同仓 `../../core`（原独立仓 `E:\qaqh-backend` 已并入主仓）
