@@ -2,15 +2,14 @@ package com.qaqh.harness.data.core
 
 import com.qaqh.harness.core.ffi.CoreException
 import com.qaqh.harness.core.ffi.MobileAskAnswer
-import com.qaqh.harness.core.ffi.MobileBlockView
 import com.qaqh.harness.core.ffi.MobileEventListener
 import com.qaqh.harness.core.ffi.MobileHost
-import com.qaqh.harness.core.ffi.MobileInteractionView
+import com.qaqh.harness.core.ffi.MobileImageRef
 import com.qaqh.harness.core.ffi.MobilePermissionScope
 import com.qaqh.harness.core.ffi.MobileSessionEvent
 import com.qaqh.harness.core.ffi.MobileSessionSnapshot
 import com.qaqh.harness.core.ffi.MobileSubscription
-import com.qaqh.harness.core.ffi.MobileToolCallView
+import com.qaqh.harness.core.ffi.MobileUploadedBlob
 import com.qaqh.harness.core.ffi.ProviderCatalogSnapshot
 import com.qaqh.harness.core.ffi.SubscriptionAttached
 import com.qaqh.harness.data.ringing.model.ApprovalChallenge
@@ -50,33 +49,56 @@ data class LeaseState(
     val clientSessionId: String,
 )
 
-internal fun filterLightweightEvent(event: SessionEvent): SessionEvent? = when (event) {
-    is SessionEvent.ToolOutputDelta,
-    is SessionEvent.ToolArgumentsDelta,
-    is SessionEvent.ExecSessionStarted,
-    is SessionEvent.ExecSessionStateChanged,
-    is SessionEvent.ExecSessionOutputDelta,
-    is SessionEvent.ExecSessionFinished,
-    is SessionEvent.SubagentUpdated,
-    -> null
+/**
+ * 强类型 V3 减负过滤器：直接在 [MobileSessionEvent] 上做轻量裁剪，零 JSON 转换层。
+ * - 丢弃 [MobileSessionEvent.Other]
+ * - 思考增量剥离正文（只保留阶段占位供“正在思考”摘要）
+ * - 时间线落库块丢弃纯思考/工具输出/压缩块
+ */
+internal fun filterLightweightEvent(event: MobileSessionEvent): MobileSessionEvent? = when (event) {
+    is MobileSessionEvent.Other -> null
 
-    is SessionEvent.MessageDelta ->
-        if (event.blockKind == "reasoning") event.copy(text = "") else event
+    is MobileSessionEvent.ReasoningDelta ->
+        if (event.text.isEmpty()) event else event.copy(text = "")
 
-    is SessionEvent.ToolFinished ->
-        if (event.output != null) event.copy(output = null) else event
-
-    is SessionEvent.TimelineAppended -> when (event.entry.str("kind")) {
-        "tool_result", "compaction" -> null
-        "assistant_block" ->
-            if (event.entry.obj("data")?.str("block_kind") == "reasoning") null else event
-        else -> event
+    is MobileSessionEvent.TimelineAppended -> {
+        val kindLower = event.block.kind.lowercase()
+        when {
+            kindLower.contains("reason") ||
+                kindLower.contains("toolresult") ||
+                kindLower.contains("tool_result") ||
+                kindLower.contains("compaction") -> null
+            else -> event
+        }
     }
 
     else -> event
 }
 
-data class CoreFrame(val sessionId: String, val seq: Long, val event: SessionEvent)
+internal fun MobileSessionEvent.eventSeq(): Long = when (this) {
+    is MobileSessionEvent.ActivityChanged -> seq.toLong()
+    is MobileSessionEvent.TurnStarted -> seq.toLong()
+    is MobileSessionEvent.TurnFinished -> seq.toLong()
+    is MobileSessionEvent.AnswerDelta -> seq.toLong()
+    is MobileSessionEvent.ReasoningDelta -> seq.toLong()
+    is MobileSessionEvent.BlockFinal -> seq.toLong()
+    is MobileSessionEvent.TimelineAppended -> seq.toLong()
+    is MobileSessionEvent.ToolCallUpdated -> seq.toLong()
+    is MobileSessionEvent.InteractionRequested -> seq.toLong()
+    is MobileSessionEvent.InteractionResolved -> seq.toLong()
+    is MobileSessionEvent.PromptBlocked -> seq.toLong()
+    is MobileSessionEvent.ResyncRequired -> seq.toLong()
+    is MobileSessionEvent.Other -> seq.toLong()
+}
+
+internal fun normalizeActivity(raw: String): String = when (raw.lowercase()) {
+    "running", "working" -> "running"
+    "waitinguser", "waiting_user" -> "waiting_user"
+    "cancelling" -> "cancelling"
+    else -> "idle"
+}
+
+data class CoreFrame(val sessionId: String, val seq: Long, val event: MobileSessionEvent)
 
 data class CoreReset(val sessionId: String, val reason: String)
 
@@ -93,6 +115,8 @@ class CoreTransportException(val error: CoreException) :
 
 /**
  * 进程内无头 RingingV3 后端（[MobileHost]）的 Kotlin 异步桥接层。
+ * 零 V2 JSON 转换层：直接向 [CoreConnection] / [com.qaqh.harness.data.ringing.SessionTimeline]
+ * 暴露 UniFFI 强类型 [MobileSessionSnapshot] 与 [MobileSessionEvent]。
  */
 class CoreClient(private val scope: CoroutineScope) {
 
@@ -100,8 +124,6 @@ class CoreClient(private val scope: CoroutineScope) {
     private var host: MobileHost? = null
 
     private val subscriptions = ConcurrentHashMap<String, MobileSubscription>()
-    private val activeTurnBySession = ConcurrentHashMap<String, String>()
-    private val answerBuffers = ConcurrentHashMap<String, StringBuilder>()
 
     private val connected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = connected.asStateFlow()
@@ -178,9 +200,8 @@ class CoreClient(private val scope: CoroutineScope) {
                     _resets.tryEmit(CoreReset(sessionId, event.reason))
                     return
                 }
-                val (seq, projected) = projectEvent(event) ?: return
-                val filtered = filterLightweightEvent(projected) ?: return
-                rawFrames.trySend(CoreFrame(sessionId, seq, filtered))
+                val filtered = filterLightweightEvent(event) ?: return
+                rawFrames.trySend(CoreFrame(sessionId, filtered.eventSeq(), filtered))
             }
 
             override fun onClosed(reason: String) {
@@ -195,9 +216,12 @@ class CoreClient(private val scope: CoroutineScope) {
         subscriptions.remove(sessionId)?.let { runCatching { it.cancel() } }
     }
 
-    suspend fun bootstrap(sessionId: String): SessionBootstrap = withContext(Dispatchers.IO) {
-        val snap = guarded { h().sessionSnapshot(sessionId, 80u, 30u) }
-        projectSnapshot(snap)
+    suspend fun snapshot(
+        sessionId: String,
+        tailBlocks: UInt = 80u,
+        tailTurns: UInt = 30u,
+    ): MobileSessionSnapshot = withContext(Dispatchers.IO) {
+        guarded { h().sessionSnapshot(sessionId, tailBlocks, tailTurns) }
     }
 
     suspend fun leaseState(): LeaseState? = host?.let {
@@ -270,6 +294,27 @@ class CoreClient(private val scope: CoroutineScope) {
         val inputId = "in_${UUID.randomUUID().toString().replace("-", "")}"
         val accepted = guarded {
             h().sendPrompt(sessionId, inputId, text, inlineAttachments)
+        }
+        CommandAck(commandId = accepted, status = "accepted")
+    }
+
+    suspend fun uploadSessionBlob(
+        sessionId: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): MobileUploadedBlob = withContext(Dispatchers.IO) {
+        guarded { h().uploadSessionBlob(sessionId, mimeType, bytes) }
+    }
+
+    suspend fun sendPromptWithMedia(
+        sessionId: String,
+        text: String,
+        images: List<MobileImageRef>,
+        attachmentHashes: List<String>,
+    ): CommandAck = withContext(Dispatchers.IO) {
+        val inputId = "in_${UUID.randomUUID().toString().replace("-", "")}"
+        val accepted = guarded {
+            h().sendPromptWithMedia(sessionId, inputId, text, images, attachmentHashes)
         }
         CommandAck(commandId = accepted, status = "accepted")
     }
@@ -354,7 +399,7 @@ class CoreClient(private val scope: CoroutineScope) {
             guarded { h().setDefaultModel(providerId, modelId, expectedRevision) }
         }
 
-    // ── 内部投影 ──
+    // ── 内部工具 ──
 
     private fun h(): MobileHost = host ?: throw CoreTransportException(
         CoreException.Runtime(detail = "local mobile host not booted"),
@@ -364,180 +409,6 @@ class CoreClient(private val scope: CoroutineScope) {
         block()
     } catch (e: CoreException) {
         throw CoreTransportException(e)
-    }
-
-    private fun projectSnapshot(snap: MobileSessionSnapshot): SessionBootstrap {
-        val timeline = snap.tailBlocks.map { block -> projectBlockEntry(block) }
-        val tools = snap.toolCalls.map { call -> projectToolCall(call) }
-        val interactions = snap.pendingInteractions.map { interaction -> projectInteraction(interaction) }
-        val activity = normalizeActivity(snap.activity)
-        val distinctTurnIds = snap.tailBlocks.mapNotNull { it.turnId }.distinct()
-        val turns = distinctTurnIds.mapIndexed { idx, tid ->
-            val isLastActive = idx == distinctTurnIds.lastIndex && activity != "idle"
-            TurnView(
-                turnId = tid,
-                phase = if (isLastActive) "running" else null,
-                outcome = if (isLastActive) null else buildJsonObject {
-                    put("kind", "finished")
-                    put("data", buildJsonObject { put("terminal", "completed") })
-                },
-            )
-        }
-        return SessionBootstrap(
-            schema = "ringing.v3.mobile",
-            version = 3,
-            serverEpoch = "local-${snap.timelineEpoch}",
-            sessionId = snap.sessionId,
-            state = SessionState(
-                sessionId = snap.sessionId,
-                seq = snap.seq.toLong(),
-                activity = activity,
-                title = snap.title,
-                turns = turns,
-                timeline = timeline,
-                tools = tools,
-                interactions = interactions,
-            ),
-        )
-    }
-
-    private fun projectBlockEntry(b: MobileBlockView): JsonElement {
-        val kindLower = b.kind.lowercase()
-        val inlineContent = buildJsonObject {
-            put("kind", "inline")
-            put("data", buildJsonObject { put("text", b.text) })
-        }
-        val turnId = b.turnId ?: "turn_${b.blockId}"
-        return buildJsonObject {
-            when {
-                kindLower.contains("user") || kindLower.contains("input") -> {
-                    put("kind", "input")
-                    put(
-                        "data",
-                        buildJsonObject {
-                            put("block_id", b.blockId)
-                            put("turn_id", turnId)
-                            put("content", inlineContent)
-                        },
-                    )
-                }
-                kindLower.contains("reason") -> {
-                    put("kind", "assistant_block")
-                    put(
-                        "data",
-                        buildJsonObject {
-                            put("block_id", b.blockId)
-                            put("turn_id", turnId)
-                            put("block_kind", "reasoning")
-                            put("content", inlineContent)
-                        },
-                    )
-                }
-                else -> {
-                    put("kind", "assistant_block")
-                    put(
-                        "data",
-                        buildJsonObject {
-                            put("block_id", b.blockId)
-                            put("turn_id", turnId)
-                            put("block_kind", "answer")
-                            put("content", inlineContent)
-                        },
-                    )
-                }
-            }
-        }
-    }
-
-    private fun projectToolCall(t: MobileToolCallView): ToolCallView = ToolCallView(
-        callId = t.toolCallId,
-        turnId = t.turnId,
-        toolName = t.toolName,
-        args = t.argsPreview?.let { JsonPrimitive(it) },
-        state = buildJsonObject { put("kind", t.status.lowercase()) },
-    )
-
-    private fun projectInteraction(i: MobileInteractionView): InteractionView = InteractionView(
-        interactionId = i.interactionId,
-        callId = i.toolCallId,
-        turnId = i.turnId,
-        kind = i.kind.lowercase(),
-        request = buildJsonObject {
-            put("title", i.title)
-            put("summary", i.body)
-            put("options", JsonArray(i.options.map(::JsonPrimitive)))
-        },
-    )
-
-    private fun projectEvent(event: MobileSessionEvent): Pair<Long, SessionEvent>? = when (event) {
-        is MobileSessionEvent.ActivityChanged -> {
-            if (event.currentTurnId != null) {
-                activeTurnBySession[event.sessionId] = event.currentTurnId
-            } else {
-                activeTurnBySession.remove(event.sessionId)
-            }
-            event.seq.toLong() to SessionEvent.ActivityChanged(
-                activity = normalizeActivity(event.activity),
-                currentTurnId = event.currentTurnId,
-            )
-        }
-        is MobileSessionEvent.TurnStarted -> {
-            activeTurnBySession[event.sessionId] = event.turnId
-            event.seq.toLong() to SessionEvent.TurnStarted(
-                turnId = event.turnId,
-                inputId = event.inputId,
-            )
-        }
-        is MobileSessionEvent.TurnFinished -> {
-            activeTurnBySession.remove(event.sessionId)
-            val termLower = event.terminal.lowercase()
-            val kind = when {
-                termLower.contains("fail") -> "failed"
-                termLower.contains("cancel") -> "cancelled"
-                else -> "completed"
-            }
-            event.seq.toLong() to SessionEvent.TurnEnded(
-                turnId = event.turnId,
-                outcome = buildJsonObject {
-                    put("kind", kind)
-                    if (kind == "failed") put("message", event.terminal)
-                },
-            )
-        }
-        is MobileSessionEvent.AnswerDelta -> {
-            val cumulative = synchronized(answerBuffers) {
-                val sb = answerBuffers.getOrPut(event.blockId) { StringBuilder() }
-                sb.append(event.text)
-                sb.toString()
-            }
-            event.seq.toLong() to SessionEvent.MessageDelta(
-                turnId = activeTurnBySession[event.sessionId] ?: "",
-                blockId = event.blockId,
-                blockKind = "answer",
-                text = cumulative,
-            )
-        }
-        is MobileSessionEvent.ReasoningDelta -> event.seq.toLong() to SessionEvent.MessageDelta(
-            turnId = activeTurnBySession[event.sessionId] ?: "",
-            blockId = event.blockId,
-            blockKind = "reasoning",
-            text = event.text,
-        )
-        is MobileSessionEvent.InteractionRequested -> event.seq.toLong() to SessionEvent.InteractionRequested(
-            interaction = projectInteraction(event.interaction),
-        )
-        is MobileSessionEvent.InteractionResolved -> event.seq.toLong() to SessionEvent.InteractionResolved(
-            interactionId = event.interactionId,
-            status = event.resolution.lowercase(),
-        )
-        else -> null
-    }
-
-    private fun normalizeActivity(raw: String): String = when (raw.lowercase()) {
-        "running", "working" -> "running"
-        "waitinguser", "waiting_user" -> "waiting_user"
-        "cancelling" -> "cancelling"
-        else -> "idle"
     }
 
     private fun parseAskAnswers(answersJson: String): List<MobileAskAnswer> {

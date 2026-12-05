@@ -6,6 +6,12 @@
 package com.qaqh.harness.ui.session
 
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -62,7 +68,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.runtime.Composable
@@ -141,6 +149,59 @@ fun SessionScreen(
     val activity by ConnectionService.activity.collectAsState()
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Android 原生“选完即发”零拷贝附件：通过 Photo Picker / SAF 获取 Uri，直接 detachFd 交 Rust 直读
+    fun dispatchUrisZeroCopy(uris: List<Uri>) {
+        if (uris.isEmpty() || sending) return
+        val caption = input.trim()
+        input = ""
+        sending = true
+        scope.launch {
+            val fds = mutableListOf<CoreConnection.FdAttachment>()
+            var handedOff = false
+            try {
+                for (uri in uris) {
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                        ?: continue
+                    val fd = pfd.detachFd()
+                    val meta = resolveUriMetadata(context, uri)
+                    fds += CoreConnection.FdAttachment(
+                        fd = fd,
+                        displayName = meta.first,
+                        mimeType = meta.second,
+                    )
+                }
+                if (fds.isNotEmpty()) {
+                    handedOff = true
+                    timeline.sendAttachments(fds, caption)
+                } else {
+                    snackbarHostState.showSnackbar("无法打开所选附件")
+                }
+            } catch (e: Exception) {
+                if (!handedOff) {
+                    fds.forEach { item ->
+                        runCatching { android.os.ParcelFileDescriptor.adoptFd(item.fd).close() }
+                    }
+                }
+                snackbarHostState.showSnackbar("读取附件失败：${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5),
+    ) { uris ->
+        dispatchUrisZeroCopy(uris)
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) dispatchUrisZeroCopy(listOf(uri))
+    }
 
     // 进入会话：服务切流 + attach；退出时停 SSE
     LaunchedEffect(sessionId) { ConnectionService.selectSession(sessionId) }
@@ -188,7 +249,6 @@ fun SessionScreen(
     }
 
     // 错误提示走 Snackbar：不再占输入区上方常驻行（与审批条叠罗汉）
-    val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(sendError) {
         val err = sendError ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(err)
@@ -349,12 +409,28 @@ fun SessionScreen(
 
         SnackbarHost(snackbarHostState)
 
-        // 输入行：胶囊输入框 + 圆形发送钮（与玻璃导航条同一圆角语言）
+        // 输入行：零拷贝图片/文件入口 + 胶囊输入框 + 圆形发送钮
         Row(
             Modifier.fillMaxWidth().padding(horizontal = ScreenPadding, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(BlockSpacing),
         ) {
+            IconButton(
+                enabled = !sending,
+                onClick = {
+                    imagePickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+            ) {
+                Icon(Icons.Outlined.Image, contentDescription = "发送图片")
+            }
+            IconButton(
+                enabled = !sending,
+                onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+            ) {
+                Icon(Icons.Outlined.AttachFile, contentDescription = "发送文件")
+            }
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -868,3 +944,22 @@ fun ApprovalCard(approval: PendingApproval, modifier: Modifier = Modifier) {
         }
     }
 }
+
+private fun resolveUriMetadata(context: Context, uri: Uri): Pair<String, String?> {
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    var name: String? = null
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = cursor.getString(idx)
+                }
+            }
+    }
+    val displayName = name?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "attachment"
+    return displayName to mime
+}
+
