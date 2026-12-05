@@ -5,7 +5,7 @@
 //! 不存在「fixture 漂移而测试还绿」这条路。
 
 use crate::protocol::{
-    ActivityState, BlockId, BlockKind, BlockView, ContentRef, DeliveryClass, FrameMeta,
+    ActivityState, BlockId, BlockKind, BlockView, ContentRef, FrameMeta,
     SessionEvent, SessionEventFrame, SessionId, SessionSnapshot, ToolCallId, ToolCallStatus,
     ToolCallView, ToolMode, TurnId, TurnSummary, TurnTerminal, UsageInfo,
 };
@@ -148,10 +148,6 @@ pub fn frame(seq: u64, event: SessionEvent) -> SessionEventFrame {
     }
 }
 
-/// `DeliveryClass` 只是为了让测试能显式比对分级（避免误用 Reliable）。
-pub fn delivery_of(event: &SessionEvent) -> DeliveryClass {
-    event.delivery()
-}
 
 /// 一次 `TurnStarted`。
 pub fn turn_started(turn: &str, at_ms: u64) -> SessionEvent {
@@ -172,14 +168,6 @@ pub fn answer_delta(block: &str, text: &str) -> SessionEvent {
     }
 }
 
-/// 一次推理增量。
-pub fn reasoning_delta(block: &str, text: &str) -> SessionEvent {
-    SessionEvent::ReasoningDelta {
-        session_id: session_id(),
-        block_id: block_id(block),
-        text: text.to_string(),
-    }
-}
 
 /// 一次块定稿。
 pub fn block_final(block: &str, text: &str) -> SessionEvent {

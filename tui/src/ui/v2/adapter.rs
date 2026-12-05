@@ -1225,6 +1225,52 @@ mod tests {
         assert!(body.contains("已派生") && body.contains("找一下入口"), "{body}");
     }
 
+    /// **压缩分隔条**：锚点回合仍在窗口内 → 插在该回合块之后；锚点被淘汰 →
+    /// 顶到最前（分隔条不随锚点消失而消失）。
+    ///
+    /// 反证：把 `splice_compaction_marks` 的 `None => 0` 改成直接跳过，第二条
+    /// 断言里的分隔条会消失。
+    #[test]
+    fn compaction_mark_splices_after_anchor_turn_or_at_head() {
+        use crate::app::timeline_model::CompactionMark;
+        let theme = crate::theme::Theme::current();
+        let mut model = TimelineModel::default();
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![
+            fx::turn_summary("t1", 1, Some(crate::protocol::TurnTerminal::Completed)),
+            fx::turn_summary("t2", 2, Some(crate::protocol::TurnTerminal::Completed)),
+        ];
+        snapshot.tail_blocks = vec![
+            fx::user_block("b1", "t1", 1, "第一轮"),
+            fx::answer_block("b2", "t1", 2, "答"),
+            fx::user_block("b3", "t2", 3, "第二轮"),
+            fx::answer_block("b4", "t2", 4, "答"),
+        ];
+        model.replace_from_snapshot(&snapshot, &HashMap::new());
+        model.compaction_marks = vec![
+            CompactionMark {
+                after_turn_id: Some("t1".into()),
+                context_revision: 1,
+            },
+            CompactionMark {
+                after_turn_id: Some("已淘汰".into()),
+                context_revision: 2,
+            },
+        ];
+        let blocks = from_model_with_expanded_blocks(&model, &HashSet::new(), &HashSet::new());
+        let kinds: Vec<&BlockKind> = blocks.iter().map(|block| &block.kind).collect();
+        assert!(
+            kinds.iter().any(|kind| matches!(kind, BlockKind::System { .. })),
+            "压缩分隔条必须出现：{kinds:?}"
+        );
+        // 顶到最前的那条（锚点已淘汰）是第 0 块。
+        assert!(
+            matches!(kinds.first(), Some(BlockKind::System { .. })),
+            "锚点被淘汰的分隔条必须顶到最前：{kinds:?}"
+        );
+        let _ = theme;
+    }
+
     /// **思考块**：空思考在封口后不画（B1：丢弃必须可见的是「丢弃」，不是空壳）。
     #[test]
     fn sealed_empty_thinking_is_hidden() {

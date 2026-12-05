@@ -160,14 +160,6 @@ pub fn apply_bash_progress(buf: &mut String, chunk: &str) -> bool {
     buf.len() > MAX_PROGRESS_LEN && retain_utf8_tail(buf, PROGRESS_TAIL_KEEP)
 }
 
-#[cfg(test)]
-fn normalize_progress_history(chunks: &[&str]) -> String {
-    let mut buf = String::new();
-    for c in chunks {
-        apply_bash_progress(&mut buf, c);
-    }
-    buf
-}
 
 /// 参数流式行数估算（`TimelineEvent::ToolEstimated` 旁路）：口径是「已吐出的
 /// 参数里能数出多少行」，**不是**实际改动行。瞬态值——不进快照，终态
@@ -370,9 +362,6 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub fn is_streaming(&self) -> bool {
-        self.state == TimelineTurnState::Running
-    }
 }
 
 impl TimelineModel {
@@ -414,6 +403,13 @@ pub struct CompactionMark {
     pub after_turn_id: Option<String>,
     /// 权威 `CompactionApplied.context_revision`（去重与诊断用）。
     pub context_revision: u64,
+}
+
+impl Turn {
+    /// 该回合是否仍在跑（`sealed` 与 `state` 分离时的权威判据是 `state`）。
+    pub fn is_streaming(&self) -> bool {
+        self.state == TimelineTurnState::Running
+    }
 }
 
 /// 单会话 transcript 模型。`version` 每次变更自增，用于渲染缓存。
@@ -1201,12 +1197,6 @@ impl TimelineModel {
 
     pub fn last_turn_id(&self) -> Option<&str> {
         self.turns.last().map(|t| t.turn_id.as_str())
-    }
-
-    /// 窗口内是否还有 running turn（仅测试辅助）。
-    #[cfg(test)]
-    pub fn is_streaming(&self) -> bool {
-        self.turns.iter().any(|t| t.is_streaming())
     }
 
     /// 窗口内**最新回合**的 id，且仅当它仍在跑。

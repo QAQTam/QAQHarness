@@ -363,10 +363,6 @@ impl Runtime {
         })
     }
 
-    #[cfg(test)]
-    pub fn stub_for_test_with_target(target: ConnectTarget) -> Arc<Self> {
-        Self::stub_with_target(target)
-    }
 
     #[cfg(test)]
     fn stub_with_target(target: ConnectTarget) -> Arc<Self> {
