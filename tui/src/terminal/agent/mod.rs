@@ -401,20 +401,6 @@ impl FramePublisher {
         self.current.as_ref()
     }
 
-    /// 在已发布帧里查坐标；测试用 helper。生产事件走 `PointerState::handle`。
-    #[cfg(test)]
-    fn resolve(
-        &self,
-        column: u16,
-        row: u16,
-        button: ratatui::crossterm::event::MouseButton,
-    ) -> Option<PointerTarget> {
-        let frame = self.current.as_ref()?;
-        match frame.resolve(column, row, button) {
-            Ok(Some(region)) => Some(region.target.clone()),
-            _ => None,
-        }
-    }
 }
 
 fn draw_and_publish<B>(

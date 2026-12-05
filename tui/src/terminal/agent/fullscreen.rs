@@ -1020,20 +1020,7 @@ impl FullscreenTranscriptCache {
         out
     }
 
-    #[cfg(test)]
-    pub(super) fn rendered_lines(&self) -> Vec<Line<'static>> {
-        self.window(0, self.total_lines)
-    }
 
-    /// 工具类命中区域（`block_id`, start, end）——测试用，不暴露内部结构。
-    #[cfg(test)]
-    pub(super) fn tool_spans(&self) -> Vec<(String, usize, usize)> {
-        self.spans
-            .iter()
-            .filter(|span| matches!(span.kind, SpanKind::Tool))
-            .map(|span| (span.block_id.clone(), span.start, span.end))
-            .collect()
-    }
 
     pub(super) fn sync(&mut self, session: &SessionState, width: u16, theme: &Theme) {
         let key = FullscreenTranscriptKey {
@@ -1324,14 +1311,6 @@ impl TranscriptCaches {
             .unwrap_or(0)
     }
 
-    /// 测试用：某会话已渲染行的纯文本视图（点击展开的端到端断言用）。
-    #[cfg(test)]
-    pub(super) fn lines_for_test(&self, session_id: &str) -> Vec<Line<'static>> {
-        self.entries
-            .get(session_id)
-            .map(|cache| cache.rendered_lines())
-            .unwrap_or_default()
-    }
 
 }
 
