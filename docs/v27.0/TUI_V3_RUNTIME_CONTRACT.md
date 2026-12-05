@@ -1,7 +1,7 @@
 # `tui/` RingingV3 运行时契约与施工规矩（贡献者必读）
 
 适用范围：`tui/`（独立 workspace）。本文件是迁移后的**运行时契约快照**——改 `ApiCtx`/`ActionResult`/`SessionState`/`runtime` 之前先读它，改完同步更新。
-编译/检查命令（**只**用这个，不要 `cargo build`/`cargo test`）：
+编译/检查命令（`tui/` 是独立 workspace，必须带 `--manifest-path`；只查单文件错误时这样过滤）：
 
 ```bash
 cargo check --manifest-path tui/Cargo.toml -j2 --message-format short 2>&1 | rg '^src/<你的文件>'
