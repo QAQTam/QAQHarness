@@ -23,7 +23,6 @@ pub mod qr;
 pub mod remote;
 pub(crate) mod remote_ops;
 pub mod render_line;
-pub(crate) mod ringing_v2;
 pub mod session;
 mod session_ops;
 pub mod settings;
@@ -31,12 +30,12 @@ mod settings_ops;
 pub mod slash;
 pub mod subagent;
 pub mod team;
-pub(crate) mod timeline_compat;
 pub mod timeline_model;
+pub(crate) mod transcript_view;
 mod transcript_ops;
-/// v2 权威载荷的测试构造器（见模块文档：手抄信封的漂移已被真实击中过）。
+/// RingingV3 权威载荷的测试构造器（快照/事件/工具视图）。
 #[cfg(test)]
-pub(crate) mod v2_fixtures;
+pub(crate) mod v3_fixtures;
 
 use self::keymap::{GlobalKey, ModalRoute};
 use self::paste_guard::PasteGuard;
@@ -48,26 +47,19 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 
 use crate::app::slash::SlashCmd;
-use crate::protocol::ConfigDto;
-#[cfg(test)]
-use crate::runtime::TimelineLostReason;
+use crate::protocol::{
+    ActivityState, BlockKind, CommandInteractionResolution, CommandRequest, CommandResponse,
+    ConfigDto, ConfigRequest, ConfigResponse, ContentHash, ContentRef, ControlRequest,
+    ControlResponse, GoalStatus, ImageRefView, InputId, InteractionId, InteractionKind,
+    InteractionView, PairingRequest, PairingResponse, SessionEvent, SessionEventFrame, SessionId,
+    SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, TeamOverview,
+    TodoListSnapshot, ToolArtifactView, ToolCallStatus, ToolCallView, ToolFailureView,
+    TranscriptPage, TurnTerminal, UsageInfo, WorkspaceRequest, WorkspaceResponse,
+};
 use crate::runtime::{ConnEvent, Runtime, RuntimeMsg, StreamKey};
-use qaqh_client::{
-    CommandOptions, QueryRequest, SessionActivity, SessionListEntry, SessionRunStatus,
-};
-use qaqh_ringing::{
-    CommandTarget, RingingCommand, RingingCommandAckStatus, RingingCommandState as CommandState,
-    RingingV2CommandAck, RingingV2CommandStatus,
-};
-use qaqh_ringing_contract::events::{HookRunStatus, InteractionEndStatus};
-use qaqh_ringing_contract::fact::{ActivityState, ContentRef, ContentValue, InteractionKind};
-use qaqh_ringing_contract::state::{InteractionView, TimelineEntry as WireTimelineEntry};
-use qaqh_ringing_contract::{
-    SessionBootstrap, SessionEvent, SessionEventFrame, TeamResponse,
-};
 use session::{
     AskPanel, AskQuestion, Composer, PermissionPanel, SessionState, StreamPhase,
-    conversation_cache_from_state, streaming_done, sync_streaming_from_timeline,
+    conversation_cache_from_snapshot, sync_streaming_from_timeline,
 };
 use team::TeamState;
 
@@ -94,17 +86,15 @@ use team::TeamState;
 pub enum ActionResult {
     Bootstrap {
         session_id: String,
-        result: Result<SessionBootstrap, String>,
-        client_session_id: Option<String>,
+        result: Result<Box<SessionSnapshot>, String>,
     },
-    /// 尾窗翻页批次（`session.turn`）的结果：`(turn_id, 原始应答)`。
-    ///
-    /// 载荷保持 Value：typed 解析在 handler 里落地（解析失败必须可见），
-    /// 与 account_ops 同款取舍。
-    TurnsLoaded {
+    /// 向上翻页（`SessionRequest::TranscriptPage`）的结果。
+    Page {
         session_id: String,
-        results: Vec<(String, Result<serde_json::Value, String>)>,
+        result: Result<Box<TranscriptPage>, String>,
     },
+    /// 新建会话（`SessionResponse::Created` 携带权威摘要）。
+    SessionCreated(Result<SessionSummary, String>),
     /// 工作区注册表快照（`workspace.list`）。
     Workspaces {
         result: Result<Vec<session::WorkspaceEntry>, String>,
@@ -114,44 +104,40 @@ pub enum ActionResult {
         label: &'static str,
         result: Result<(), String>,
     },
-    /// v2 ask / plan / permission 交互正文（content store 取回后按 body 构造挂起面板）。
-    InteractionBody {
-        session_id: String,
-        interaction_id: String,
-        /// interaction 的权威 kind（v3 起随事件携带，正文按 kind 分派）。
-        kind: InteractionKind,
-        /// permission 回复需要 canonical call id；ask / plan 为空。
-        call_id: Option<String>,
-        result: Result<Vec<u8>, String>,
-    },
-    TranscriptContent {
+    /// 大内容按哈希取回（工具输出/附件预览）。
+    Content {
         session_id: String,
         content_id: String,
         result: Result<String, String>,
     },
-    CommandAck {
+    /// 会话/命令域的一次性受理回执（调用方已把具体应答折成 `Result<(), _>`）。
+    ///
+    /// 只保留「成功/失败 + 标签」：V3 的受理语义是 `CommandResponse`（`Accepted`
+    /// 表示已入队，真正开始由 `TurnStarted` 宣告），没有 V2 那套 receipt 轮询，
+    /// 所以除新建会话外都不需要回执载荷。
+    Ack {
         session_id: Option<String>,
         label: &'static str,
-        result: Result<RingingV2CommandAck, String>,
+        result: Result<(), String>,
     },
-    SessionList(Result<Vec<SessionListEntry>, String>),
-    SessionActivity(Result<Vec<SessionActivity>, String>),
+    SessionList(Result<Vec<SessionSummary>, String>),
     /// `provider.list` 的 typed 结果（model_selection 的目录来源）。
     ProviderCatalog(Result<session::ProviderCatalog, String>),
-    ConfigLoaded(Result<serde_json::Value, String>),
+    ConfigLoaded(Result<ConfigDto, String>),
     ConfigWrite {
         label: &'static str,
-        result: Result<serde_json::Value, String>,
+        /// 写后回读的配置读模型（`ConfigRequest::LoadFull` 的结果）。
+        result: Result<ConfigDto, String>,
     },
     Uploaded {
         session_id: String,
         path: String,
-        result: Result<ContentRef, String>,
+        result: Result<ContentHash, String>,
     },
-    /// `/remote`：`pairing/tokens` 的结果（一次性配对令牌 + 有效期 + 指纹）。
-    PairTicket(Result<qaqh_client::RingingV2PairTokenResponse, String>),
+    /// `/remote`：一次性配对邀请（邀请码 + 到期时刻）。
+    PairInvite(Result<session::PairInvite, String>),
     /// `/remote`：设备列表结果（内容不含 token 材料，可直接上屏）。
-    Devices(Result<Vec<qaqh_client::RingingV2DeviceWire>, String>),
+    Devices(Result<Vec<crate::protocol::DeviceView>, String>),
     /// `/remote`：吊销结果。`device_id` 随结果回传，用来精确清掉两步确认的置位——
     /// 失败时不能把用户的「再按一次确认」状态一起吞掉。
     DeviceRevoked {
@@ -162,13 +148,13 @@ pub enum ActionResult {
     RemoteReconnect {
         result: Result<String, String>,
     },
-    Dashboard {
+    Todos {
         session_id: String,
-        result: Result<session::DashboardSnapshot, String>,
+        result: Result<TodoListSnapshot, String>,
     },
     Team {
         session_id: String,
-        result: Result<TeamResponse, String>,
+        result: Result<Box<TeamOverview>, String>,
     },
     /// 账号面（`siwc.*` / `dsaccount.*`）的一次服务调用结果。
     ///
@@ -207,114 +193,44 @@ pub enum AppMsg {
     FolderPicked(Option<String>),
 }
 
-// ───────────────────────── ask 正文：ASK v1 解析 ─────────────────────────
+// ───────────────────────── ask 交互：结构化题目 ─────────────────────────
 //
-// backend-v3 起 ask 交互正文 = ask 工具的 canonical args（`{"input": "<ASK v1
-// 散文>"}`，`session_loop::run_ask` 单点序列化）；旧 `qaqh-domain::interaction_body`
-// 的 `{kind, mode, questions}` 形状已随 crate 删除。解析端在 TUI：
-// - 严格语法是**生产侧**的职责（`qaqh-workspace::ask_user`）；展示侧宽松解析，
-//   失败回退为单题自由文本——面板必须能弹出，用户至少能把看到的东西交回去。
-// - 回答按题 id（`q1`/`q2`…）回传，与后端 `NormalizedAskQuestion` 同 id 空间。
-fn parse_ask_body(bytes: &[u8]) -> (session::AskMode, Vec<AskQuestion>) {
-    let raw = String::from_utf8_lossy(bytes).to_string();
-    let prose = serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("input")
-                .and_then(|input| input.as_str())
-                .map(str::to_owned)
+// RingingV3 把 Ask 题目做成 `InteractionView.questions: Vec<AskQuestionView>`
+// 随交互帧直供（`ADR-0042`「开箱即渲染」）：本仓不再解析 ASK v1 散文，也没有
+// 「正文畸形」这条失败路径。唯一需要兜底的是**零题目**——空面板会吞掉全部按键
+// （见 `interaction::ask_key`），此时给一道自由文本题，让用户至少能交回文字。
+fn ask_panel_from_view(interaction: &InteractionView) -> (session::AskMode, Vec<AskQuestion>) {
+    let questions: Vec<AskQuestion> = interaction
+        .questions
+        .iter()
+        .map(|question| AskQuestion {
+            id: question.id.clone(),
+            question: question.prompt.clone(),
+            options: question.options.clone(),
+            allow_custom: question.allow_free_text,
         })
-        .unwrap_or(raw);
-    parse_ask_v1(&prose).unwrap_or_else(|| {
-        // 兜底：整段正文变成一道自由文本题。空正文也兜（空面板会吞掉全部按键，
-        // 见 `interaction::ask_key`）。
-        (
+        .collect();
+    if questions.is_empty() {
+        return (
             session::AskMode::Single,
             vec![AskQuestion {
-                id: "q1".into(),
-                question: if prose.trim().is_empty() {
-                    "模型请求确认（正文未携带问题）".to_owned()
+                id: "q1".to_string(),
+                question: if interaction.body.is_empty() {
+                    interaction.title.clone()
                 } else {
-                    prose.trim().to_owned()
+                    interaction.body.clone()
                 },
-                options: Vec::new(),
+                options: interaction.options.clone(),
                 allow_custom: true,
             }],
-        )
-    })
-}
-
-/// ASK v1 的**宽松**解析（生产侧严格语法的容错镜像）。
-///
-/// 结构：`ASK v1` 头 + `Question: …` / `Options:` / `- 选项` / `Allow custom:
-/// yes|no` 行，空行分隔题块。未知行忽略（严格侧会拒绝；展示侧尽力而为）。
-fn parse_ask_v1(input: &str) -> Option<(session::AskMode, Vec<AskQuestion>)> {
-    let mut lines = input.lines();
-    let header = lines.next()?;
-    if header.trim() != "ASK v1" {
-        return None;
+        );
     }
-    let mut questions: Vec<AskQuestion> = Vec::new();
-    let mut question: Option<String> = None;
-    let mut options: Vec<String> = Vec::new();
-    let mut allow_custom = true;
-    let finish = |question: &mut Option<String>,
-                      options: &mut Vec<String>,
-                      allow_custom: &mut bool,
-                      questions: &mut Vec<AskQuestion>| {
-        if let Some(text) = question.take() {
-            questions.push(AskQuestion {
-                id: format!("q{}", questions.len() + 1),
-                question: text,
-                options: std::mem::take(options),
-                allow_custom: *allow_custom,
-            });
-        }
-        *allow_custom = true;
-    };
-    for raw in lines {
-        let line = raw.trim();
-        if line.is_empty() {
-            finish(&mut question, &mut options, &mut allow_custom, &mut questions);
-            continue;
-        }
-        if let Some(text) = line.strip_prefix("Question: ") {
-            finish(&mut question, &mut options, &mut allow_custom, &mut questions);
-            let text = text.trim();
-            if !text.is_empty() {
-                question = Some(text.to_owned());
-            }
-            continue;
-        }
-        if line == "Options:" || line.starts_with("- ") || line.starts_with("Allow custom: ") {
-            if line == "Options:" {
-                continue;
-            }
-            if let Some(text) = line.strip_prefix("- ") {
-                let text = text.trim();
-                if !text.is_empty() {
-                    options.push(text.to_owned());
-                }
-                continue;
-            }
-            if let Some(value) = line.strip_prefix("Allow custom: ") {
-                allow_custom = value.trim() != "no";
-                continue;
-            }
-        }
-        // 未知行：忽略（宽松）。
-    }
-    finish(&mut question, &mut options, &mut allow_custom, &mut questions);
-    if questions.is_empty() {
-        return None;
-    }
-    let mode = if questions.len() == 1 {
-        session::AskMode::Single
-    } else {
+    let mode = if questions.len() > 1 {
         session::AskMode::Batch
+    } else {
+        session::AskMode::Single
     };
-    Some((mode, questions))
+    (mode, questions)
 }
 
 /// 后台任务取用的 API 句柄。
@@ -326,7 +242,7 @@ fn parse_ask_v1(input: &str) -> Option<(session::AskMode, Vec<AskQuestion>)> {
 pub struct ApiCtx {
     /// `None` = 没有连接（只有 [`crate::runtime::Runtime::stub_for_test`] 的测试
     /// 替身会这样）。任务照常运行，取用连接时立刻返回 `Err`，而不是去碰 daemon。
-    pub client: Option<Arc<qaqh_client::Client>>,
+    pub runtime: Option<Arc<Runtime>>,
 }
 
 /// 交互应答（permission / ask / plan）的 ack 上限。
@@ -345,86 +261,143 @@ pub struct ApiCtx {
 pub(crate) const INTERACTION_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ApiCtx {
-    /// 取出连接；没有连接时给出可读的错误（测试替身路径）。
-    fn client(&self) -> Result<&Arc<qaqh_client::Client>, String> {
-        self.client
+    /// 取出运行时；没有连接时给出可读的错误（测试替身路径）。
+    fn runtime(&self) -> Result<&Arc<Runtime>, String> {
+        self.runtime
             .as_ref()
             .ok_or_else(|| "无连接（测试替身）".to_string())
     }
 
-    /// 发送 Ringing 命令（返回权威类型的 ack）。
-    ///
-    /// target 规则（`RingingV2CommandEnvelope::validate` 的权威分类）：
-    /// `Some(session_id)` → `CommandTarget::Session`，`None` → `CommandTarget::Global`。
-    /// 全局命令（config.save / profile.apply / session.create …）与 session 命令
-    /// 的调用点恰好按这个约定分流，无需调用方关心 target。
-    pub async fn send_command(
-        &self,
-        session_id: Option<&str>,
-        command: RingingCommand,
-        options: CommandOptions,
-    ) -> Result<RingingV2CommandAck, String> {
-        let target = match session_id {
-            Some(session_id) => CommandTarget::Session {
-                session_id: session_id.to_owned(),
-            },
-            None => CommandTarget::Global,
-        };
-        self.client()?
-            .send_command(target, command, options)
-            .await
-            .map_err(|e| e.to_string())
+    /// 控制面一问一答（**本仓唯一 RPC 出口**）。
+    pub async fn call(&self, request: ControlRequest) -> Result<ControlResponse, String> {
+        self.runtime()?.call(request).await
     }
 
-    /// 拉取一次 Team projection 快照（roster / inbox 的唯一权威来源）。
-    ///
-    /// backend-v3 起会话流上没有 TeamDelta：roster 只能靠这个端点刷新
-    /// （tab 切换 / attach 后 / SubagentUpdated 触发）。
-    pub async fn team_v2(&self, session_id: &str) -> Result<TeamResponse, String> {
-        self.client()?
-            .team_v2(session_id)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// 交互应答专用：与 [`ApiCtx::send_command`] 同款，但等待命令进入终态，
-    /// 并带 [`INTERACTION_ACK_TIMEOUT`] 上限。
-    ///
-    /// v2 的 HTTP ack 只表示命令已受理；业务完成必须轮询 receipt。若只等 ack，
-    /// daemon 卡在 worker 时 UI 永远不会给出超时反馈（ask-hang 的原始回归）。
-    pub async fn send_interaction_command(
-        &self,
-        session_id: Option<&str>,
-        command: RingingCommand,
-    ) -> Result<RingingV2CommandAck, String> {
-        let command_id = uuid::Uuid::new_v4().to_string();
-        let options = CommandOptions {
-            command_id: Some(command_id.clone()),
-            ..Default::default()
-        };
-        match tokio::time::timeout(INTERACTION_ACK_TIMEOUT, async {
-            let ack = self.send_command(session_id, command, options).await?;
-            if ack.status == RingingCommandAckStatus::Rejected {
-                return Ok(ack);
-            }
-            loop {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let Ok(status) = self.command_status(&command_id).await else {
-                    continue;
-                };
-                match status.state {
-                    CommandState::Succeeded => return Ok(ack.clone()),
-                    CommandState::Failed | CommandState::Rejected => {
-                        let detail = status.error_code.as_deref().unwrap_or("command_failed");
-                        return Err(format!("命令未成功：{detail}"));
-                    }
-                    CommandState::Accepted | CommandState::Running => {}
+    /// 会话 bootstrap（`SessionSnapshot` 原子恢复：块 + 工具 + 未决交互 + 执行会话）。
+    pub async fn bootstrap(&self, session_id: &str) -> Result<Box<SessionSnapshot>, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        let mut last: Option<String> = None;
+        // 新会话在首个事实落盘前可能尚未可见（`NotFound`）——这是**瞬态**，
+        // 短退避重试而不是立刻报错。
+        for _ in 0..120 {
+            let request = SessionRequest::GetSessionSnapshot {
+                session_id: session.clone(),
+                tail_blocks: Self::BOOTSTRAP_TAIL_BLOCKS,
+                tail_turns: Self::BOOTSTRAP_TAIL_TURNS,
+            };
+            match self.call(ControlRequest::Session(request)).await {
+                Ok(ControlResponse::Session(SessionResponse::Snapshot(snapshot))) => {
+                    return Ok(snapshot);
+                }
+                Ok(other) => return Err(format!("快照回执形状不符：{other:?}")),
+                Err(error) => {
+                    last = Some(error.clone());
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
             }
-        })
-        .await
+        }
+        Err(format!(
+            "bootstrap: 会话未在预期时间内物化（最后一次：{}）",
+            last.unwrap_or_default()
+        ))
+    }
+
+    /// 向上翻页（`StaleCursor` 由调用方重拉快照，绝不拼接假历史）。
+    pub async fn transcript_page(
+        &self,
+        session_id: &str,
+        before_ord: u64,
+        limit: u32,
+        timeline_epoch: u64,
+    ) -> Result<Box<TranscriptPage>, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        match self
+            .call(ControlRequest::Session(SessionRequest::TranscriptPage {
+                session_id: session,
+                before_ord,
+                limit,
+                timeline_epoch,
+            }))
+            .await?
         {
-            Ok(result) => result,
+            ControlResponse::Session(SessionResponse::Page(page)) => Ok(page),
+            other => Err(format!("翻页回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 会话列表（`include_archived` 由调用方按侧栏过滤口径决定）。
+    pub async fn session_list(&self, include_archived: bool) -> Result<Vec<SessionSummary>, String> {
+        match self
+            .call(ControlRequest::Session(SessionRequest::List {
+                include_archived,
+            }))
+            .await?
+        {
+            ControlResponse::Session(SessionResponse::Sessions(sessions)) => Ok(sessions),
+            other => Err(format!("会话列表回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 投递用户输入。
+    pub async fn send_prompt(
+        &self,
+        session_id: &str,
+        input_id: &str,
+        text: &str,
+        attachments: Vec<ContentRef>,
+        images: Vec<ImageRefView>,
+    ) -> Result<CommandResponse, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        let input = InputId::new(input_id).map_err(|error| error.to_string())?;
+        match self
+            .call(ControlRequest::Command(CommandRequest::SendPrompt {
+                session_id: session,
+                input_id: input,
+                text: text.to_string(),
+                attachments,
+                images,
+            }))
+            .await?
+        {
+            ControlResponse::Command(response) => Ok(response),
+            other => Err(format!("发送回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 取消当前回合。
+    pub async fn cancel_turn(&self, session_id: &str) -> Result<CommandResponse, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        match self
+            .call(ControlRequest::Command(CommandRequest::CancelTurn {
+                session_id: session,
+            }))
+            .await?
+        {
+            ControlResponse::Command(response) => Ok(response),
+            other => Err(format!("取消回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 交互应答（审批 / 多题 Ask）。带 [`INTERACTION_ACK_TIMEOUT`] 上限：面板已
+    /// 乐观下架，ack 永不返回时用户既看不到面板也看不到反馈。
+    pub async fn respond_interaction(
+        &self,
+        session_id: &str,
+        interaction_id: &str,
+        resolution: CommandInteractionResolution,
+    ) -> Result<CommandResponse, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        let interaction =
+            InteractionId::new(interaction_id).map_err(|error| error.to_string())?;
+        let request = ControlRequest::Command(CommandRequest::RespondInteraction {
+            session_id: session,
+            interaction_id: interaction,
+            resolution,
+        });
+        match tokio::time::timeout(INTERACTION_ACK_TIMEOUT, self.call(request)).await {
+            Ok(Ok(ControlResponse::Command(response))) => Ok(response),
+            Ok(Ok(other)) => Err(format!("交互回执形状不符：{other:?}")),
+            Ok(Err(error)) => Err(error),
             Err(_) => Err(format!(
                 "应答超时（{}s 未收到 daemon 确认）",
                 INTERACTION_ACK_TIMEOUT.as_secs()
@@ -432,26 +405,131 @@ impl ApiCtx {
         }
     }
 
-    /// 会话 bootstrap（v3 单一 `SessionState` 快照原子恢复）。
-    pub async fn bootstrap(&self, session_id: &str) -> Result<SessionBootstrap, String> {
-        let client = self.client()?;
-        // 新建会话在首个 canonical 事实落盘前，v2 快照端点是 404/409（会话尚未
-        // 物化）——这是**瞬态**，短退避重试而不是立刻报错。
-        let mut last: Option<String> = None;
-        for _ in 0..120 {
-            match client.bootstrap(session_id, Some(Self::BOOTSTRAP_TAIL_BLOCKS)).await {
-                Ok(bootstrap) => return Ok(bootstrap),
-                Err(error) if error.is_session_not_ready() => {
-                    last = Some(error.to_string());
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                }
-                Err(error) => return Err(error.to_string()),
-            }
+    /// 中断/终止正在运行的 exec 会话。
+    pub async fn exec_control(
+        &self,
+        request: CommandRequest,
+    ) -> Result<CommandResponse, String> {
+        match self.call(ControlRequest::Command(request)).await? {
+            ControlResponse::Command(response) => Ok(response),
+            other => Err(format!("exec 控制回执形状不符：{other:?}")),
         }
-        Err(format!(
-            "bootstrap: 会话未在预期时间内物化（最后一次：{}）",
-            last.unwrap_or_default()
-        ))
+    }
+
+    /// 目标（`ADR-0015`）读写。
+    pub async fn set_goal(
+        &self,
+        session_id: &str,
+        objective: &str,
+        status: Option<GoalStatus>,
+        token_budget: Option<u64>,
+    ) -> Result<SessionResponse, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        self.session_response(SessionRequest::SetGoal {
+            session_id: session,
+            objective: objective.to_string(),
+            status,
+            token_budget,
+        })
+        .await
+    }
+
+    /// 清除目标。
+    pub async fn clear_goal(&self, session_id: &str) -> Result<SessionResponse, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        self.session_response(SessionRequest::ClearGoal {
+            session_id: session,
+        })
+        .await
+    }
+
+    /// `todo` 快照（工作区页/仪表盘）。
+    pub async fn todos(&self, session_id: &str) -> Result<TodoListSnapshot, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        match self
+            .session_response(SessionRequest::GetTodos {
+                session_id: session,
+            })
+            .await?
+        {
+            SessionResponse::Todos(todos) => Ok(todos),
+            other => Err(format!("todo 回执形状不符：{other:?}")),
+        }
+    }
+
+    /// Team 协作与任务板快照（roster / inbox / task board 的唯一权威来源）。
+    pub async fn team(&self, session_id: &str) -> Result<Box<TeamOverview>, String> {
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        match self
+            .session_response(SessionRequest::GetTeam {
+                session_id: session,
+            })
+            .await?
+        {
+            SessionResponse::Team(team) => Ok(team),
+            other => Err(format!("team 回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 会话域请求的通用出口（形状校验在调用方按变体落地）。
+    pub async fn session_response(
+        &self,
+        request: SessionRequest,
+    ) -> Result<SessionResponse, String> {
+        match self.call(ControlRequest::Session(request)).await? {
+            ControlResponse::Session(response) => Ok(response),
+            other => Err(format!("会话回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 配置域请求。
+    pub async fn config(&self, request: ConfigRequest) -> Result<ConfigResponse, String> {
+        match self.call(ControlRequest::Config(request)).await? {
+            ControlResponse::Config(response) => Ok(response),
+            other => Err(format!("配置回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 工作区分组域请求。
+    pub async fn workspace(&self, request: WorkspaceRequest) -> Result<WorkspaceResponse, String> {
+        match self.call(ControlRequest::Workspace(request)).await? {
+            ControlResponse::Workspace(response) => Ok(response),
+            other => Err(format!("工作区回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 一次配对域调用。
+    pub async fn pairing(&self, request: PairingRequest) -> Result<PairingResponse, String> {
+        match self.call(ControlRequest::Pairing(request)).await? {
+            ControlResponse::Pairing(response) => Ok(response),
+            other => Err(format!("配对回执形状不符：{other:?}")),
+        }
+    }
+
+    /// 上传附件/图片（内容寻址：`sha256(bytes)` 由客户端算，服务端复核）。
+    pub async fn upload_content(&self, session_id: &str, data: Vec<u8>) -> Result<ContentHash, String> {
+        let runtime = self.runtime()?;
+        let client = runtime
+            .client_opt()
+            .ok_or_else(|| "无连接（测试替身）".to_string())?;
+        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
+        client
+            .upload_blob(&session, &data)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// 按内容哈希取回正文（大工具输出、附件、图片字节）。
+    pub async fn fetch_content(&self, hash: &ContentHash) -> Result<Vec<u8>, String> {
+        let runtime = self.runtime()?;
+        let client = runtime
+            .client_opt()
+            .ok_or_else(|| "无连接（测试替身）".to_string())?;
+        client
+            .fetch_blob(hash)
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|error| error.to_string())
     }
 
     /// 首屏 bootstrap 的尾窗块预算（`timeline_tail`，后端按回合边界回退）。
@@ -461,138 +539,58 @@ impl ApiCtx {
     /// 正文由 `session.turn` 按 PageUp 批量取回（`load_older`）。
     const BOOTSTRAP_TAIL_BLOCKS: u32 = 400;
 
-    /// 当前 canonical v2 lease 的 client_session_id。
-    pub async fn v2_client_session_id(&self) -> Option<String> {
-        self.client()
-            .ok()?
-            .v2_session_state()
-            .await
-            .map(|state| state.client_session_id)
-    }
+    /// 首屏 bootstrap 的尾窗回合预算（与块预算一起给出，两侧都按回合边界回退）。
+    const BOOTSTRAP_TAIL_TURNS: u32 = 80;
 
-    // ───────────────────────── /remote：设备配对 ─────────────────────────
-    //
-    // 三个调用都在 `qaqh-client` 里（本仓不自建 HTTP）。Admin 身份才够得着：本地
-    // daemon 的 token 就是 admin token，所以「读本机 daemon + 发配对码」这条链在
-    // 默认部署下天然成立。
-
-    /// 申请一次性配对令牌（120 秒）。
-    pub async fn issue_pairing_token(
-        &self,
-        scope: qaqh_client::PairScope,
-        device_name: &str,
-        platform: &str,
-    ) -> Result<qaqh_client::RingingV2PairTokenResponse, String> {
-        self.client()?
-            .issue_pairing_token(scope, device_name, platform)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// 已配对设备列表（不含 token 材料）。
-    pub async fn list_devices(&self) -> Result<Vec<qaqh_client::RingingV2DeviceWire>, String> {
-        self.client()?
-            .list_devices()
-            .await
-            .map_err(|e| e.to_string())
-    }
-    /// 吊销设备。
-    pub async fn revoke_device(&self, device_id: &str) -> Result<(), String> {
-        self.client()?
-            .revoke_device(device_id)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// 服务面查询（`session.list` / `session.activity` / `todo.status`…）。
-    pub async fn query(&self, request: QueryRequest) -> Result<serde_json::Value, String> {
-        self.client()?
-            .query(request)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// provider 目录快照（`provider.list`，Admin；全局同步命令，结果在 ack）。
-    pub async fn provider_catalog(&self) -> Result<session::ProviderCatalog, String> {
-        let value = self.config_action(RingingCommand::ProviderList {}).await?;
-        serde_json::from_value::<session::ProviderCatalog>(value)
-            .map_err(|error| format!("provider.list 解析失败: {error}"))
-    }
-
-    /// 全局动作命令（backend-v3：`/actions` 端点已删，`config.save` /
-    /// `config.set_permission_level` / `profile.apply` 等动作业入命令面）。
-    ///
-    /// 返回命令的**同步结果载荷**（B05 receipt；无载荷 = 空对象）；拒绝时
-    /// `Err(daemon 给出的 message)`。
-    pub async fn config_action(&self, command: RingingCommand) -> Result<serde_json::Value, String> {
-        let ack = self
-            .send_command(None, command, CommandOptions::default())
-            .await?;
-        match ack.status {
-            RingingCommandAckStatus::Rejected => Err(ack
-                .message
-                .unwrap_or_else(|| "命令被拒绝".to_string())),
-            RingingCommandAckStatus::Accepted => {
-                Ok(ack.result.unwrap_or_else(|| serde_json::json!({})))
-            }
+    /// 申请一次性配对邀请（默认 120 秒有效）。二维码由 `/remote` 页渲染。
+    pub async fn create_pair_invite(&self, ttl_ms: u64) -> Result<session::PairInvite, String> {
+        match self
+            .pairing(PairingRequest::CreateInvite { ttl_ms })
+            .await?
+        {
+            PairingResponse::Invite {
+                code,
+                expires_at_ms,
+            } => Ok(session::PairInvite {
+                code,
+                expires_at_ms,
+            }),
+            other => Err(format!("配对邀请回执形状不符：{other:?}")),
         }
     }
 
-    /// 服务面直调（`siwc.*` / `dsaccount.*` 等账号面方法）。
-    ///
-    /// 方法名在 `qaqh_client::SERVICE_METHODS` 白名单里，越界在客户端就拒
-    /// （一个请求都不发）；失败保留 daemon 的 `{ code, message }` 形状——错误文案
-    /// 里的 `profile_not_found` 正是「登录被顶掉」的判据（见 `account::is_superseded_error`）。
-    pub async fn service_call(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        self.client()?
-            .service_call(method, params)
-            .await
-            .map_err(|e| e.to_string())
+    /// 已配对设备列表（不含任何令牌材料）。
+    pub async fn list_devices(&self) -> Result<Vec<crate::protocol::DeviceView>, String> {
+        match self.pairing(PairingRequest::ListDevices).await? {
+            PairingResponse::Devices(devices) => Ok(devices),
+            other => Err(format!("设备列表回执形状不符：{other:?}")),
+        }
     }
 
-    /// 命令回执轮询（ACK ≠ 完成）。
-    pub async fn command_status(&self, command_id: &str) -> Result<RingingV2CommandStatus, String> {
-        self.client()?
-            .command_status(command_id)
-            .await
-            .map_err(|e| e.to_string())
+    /// 吊销设备（**即踢流**：`ADR-0042` 铁律 5）。
+    pub async fn revoke_device(&self, device_id: &str) -> Result<(), String> {
+        match self
+            .pairing(PairingRequest::RevokeDevice {
+                device_id: device_id.to_string(),
+            })
+            .await?
+        {
+            PairingResponse::Revoked => Ok(()),
+            other => Err(format!("吊销回执形状不符：{other:?}")),
+        }
     }
 
-    /// 上传附件内容（multipart 组装在 client 侧）。
-    pub async fn upload_content(
-        &self,
-        session_id: &str,
-        media_type: &str,
-        data: Vec<u8>,
-    ) -> Result<qaqh_client::ContentRef, String> {
-        self.client()?
-            .upload_content(session_id, media_type, data)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// 取回 content store 里的交互正文（v2 ask / plan / permission）。
-    pub async fn download_content_by_id(&self, content_id: &str) -> Result<Vec<u8>, String> {
-        self.client()?
-            .download_content_by_id(content_id)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// 取回 transcript 正文的有界预览，避免大工具输出一次性进入 TUI 内存。
-    pub async fn download_content_preview_by_id(
-        &self,
-        content_id: &str,
-    ) -> Result<Vec<u8>, String> {
-        self.client()?
-            .content_v2_range(content_id, Some("bytes=0-65536"))
-            .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(|e| e.to_string())
+    /// 服务商与模型目录（`ConfigRequest::ListProviders`，配置修订号随回执给出）。
+    pub async fn provider_catalog(&self) -> Result<session::ProviderCatalog, String> {
+        match self.config(ConfigRequest::ListProviders).await? {
+            ConfigResponse::Providers { raw, revision } => {
+                let mut catalog: session::ProviderCatalog = serde_json::from_str(raw.as_str())
+                    .map_err(|error| format!("provider 目录解析失败: {error}"))?;
+                catalog.revision = revision;
+                Ok(catalog)
+            }
+            other => Err(format!("provider 目录回执形状不符：{other:?}")),
+        }
     }
 }
 
@@ -1000,14 +998,12 @@ pub struct App {
     /// Team deltas are ephemeral; a child can become `running` while the root
     /// snapshot is still in flight. Keep the hint until the Team projection can
     /// supply the agent identity.
-    pending_team_status: BTreeMap<String, qaqh_ringing_contract::team::TeamAgentStatus>,
+    pending_team_status: BTreeMap<String, crate::protocol::TeamAgentStatus>,
     pub active: usize,
 
     pub overlays: Vec<Overlay>,
     pub conn_phase: ConnPhase,
     pub epoch: String,
-    /// 当前 canonical v2 lease 的 client_session_id（本客户端 v2 身份）。
-    pub v2_client_session_id: Option<String>,
     /// 最近一次发送的原草稿（session_id, text）：发送被拒（如 turn_busy）时
     /// 回填 composer，避免用户整段重打。发送被接受或回填后清空。
     pub last_rejected_send: Option<(String, String)>,
@@ -1030,7 +1026,7 @@ pub struct App {
     pub toasts: VecDeque<Toast>,
     /// 新建会话的 command_id → 发起时间（等 causation_id 关联）。
     pub pending_creates: HashMap<String, Instant>,
-    pub session_list_cache: Vec<SessionListEntry>,
+    pub session_list_cache: Vec<SessionSummary>,
     pub session_list_at: Option<Instant>,
     /// provider 目录（`provider.list` 快照）：`session.create` 强制
     /// `model_selection`（backend-v3），这是它的唯一权威来源。
@@ -1228,7 +1224,6 @@ impl App {
             overlays: Vec::new(),
             conn_phase: ConnPhase::Opening,
             epoch: String::new(),
-            v2_client_session_id: None,
             last_rejected_send: None,
             conn_error: None,
             stream_issues: StreamIssues::default(),
@@ -1316,7 +1311,7 @@ impl App {
         }
         self.spawn_api(move |api, tx| async move {
             let result = api
-                .config_action(RingingCommand::WorkspaceCreate { path })
+                .workspace(WorkspaceRequest::Create { path })
                 .await
                 .map(|_| ());
             let _ = tx.send(AppMsg::Action(ActionResult::WorkspaceAck {
@@ -1471,140 +1466,30 @@ impl App {
         sess.composer.insert_str(&text);
     }
 
-    fn handle_runtime(&mut self, msg: RuntimeMsg) {
+fn handle_runtime(&mut self, msg: RuntimeMsg) {
         match msg {
             RuntimeMsg::Conn(ev) => self.handle_conn(ev),
-            RuntimeMsg::V2Event { session_id, frame } => {
-                self.handle_v2_event(session_id, *frame)
+            RuntimeMsg::SessionEvent { session_id, frame } => {
+                self.handle_event_frame(session_id, *frame)
             }
-            RuntimeMsg::V2StreamOpen { session_id } => {
-                // 规范顺序 open -> bootstrap -> subscribe：流只从 bootstrap 的
-                // snapshot 水位起放 replay，快照本身不进流。故每次流建立/重连
-                // 都重新 bootstrap，补齐「流未连上期间」写入的交互/状态。
+            RuntimeMsg::SessionStreamOpen { session_id } => {
+                // 规范顺序 open -> snapshot -> subscribe：流只从快照 `seq` 起放
+                // replay，快照本身不进流。故每次流建立/重连都重取快照，补齐
+                // 「流未连上期间」写入的交互/状态。
                 self.spawn_bootstrap(session_id);
-            }
-            RuntimeMsg::ResyncRequired { session_id, resync } => {
-                // 服务端判定缺口/过期（cursor_gap / stream_lagged）→ 状态机标记
-                // resync（本地视图只读），再重新 bootstrap；只有新快照验证通过
-                // 才原子替换状态（B01/B09）。
-                if let Some(sess) = self.sessions.get_mut(&session_id) {
-                    sess.ringing_v2.begin_resync(&resync);
-                }
-                self.spawn_bootstrap(session_id);
-            }
-            #[cfg(test)]
-            RuntimeMsg::Timeline { session_id, entry } => {
-                // `TurnStarted` is an ephemeral control delta and can race the
-                // child timeline attach. The reliable timeline replay carries
-                // the same live-state signal; use it only as a status hint,
-                // never as roster identity.
-                if matches!(
-                    &entry.event,
-                    crate::app::timeline_compat::TimelineEvent::TurnOpened { .. }
-                ) {
-                    self.apply_child_activity_hint(
-                        &session_id,
-                        qaqh_ringing_contract::fact::ActivityState::Running,
-                    );
-                }
-                // 单一事实源（B1）：与 `transcript::is_todo_tool`（对齐后端
-                // `is_todo_tool`）同一家族谓词。曾手写 `starts_with("todo")`
-                // 化石——与置顶面板的精确名门不一致，两面板行为漂移的来源。
-                let todo_tool_touched = matches!(
-                    &entry.event,
-                    crate::app::timeline_compat::TimelineEvent::ToolUpdated { tool, .. }
-                        if crate::ui::v2::transcript::is_todo_tool(&tool.name)
-                );
-                let Some(sess) = self.sessions.get_mut(&session_id) else {
-                    return;
-                };
-                // TurnSealed 是 timeline 上的权威终态：立即收口 streaming，不等
-                // 对话频道 TurnCompleted（两条独立 SSE，可能乱序或丢失）。
-                let turn_sealed = matches!(
-                    &entry.event,
-                    crate::app::timeline_compat::TimelineEvent::TurnSealed { .. }
-                );
-                // 流中 usage 采样（后端 ~1s 节流）：这条是 **HUD 旁路**——transcript
-                // reducer 明确丢弃它（`timeline_model::apply` 入口早退），实时刷新只能在
-                // 这里接。权威收口仍是对话频道的 `AssistantBlockSealed` / `TurnFinished`。
-                if let crate::app::timeline_compat::TimelineEvent::UsageSampled { usage } =
-                    &entry.event
-                    && session::merge_sampled_usage(&mut sess.usage, usage)
-                {
-                    self.redraw_requested = true;
-                }
-                if let Some(terminal) = sess.timeline.apply(&entry) {
-                    streaming_done(sess, Some(&terminal.turn_id));
-                }
-                sync_streaming_from_timeline(sess);
-                if let crate::app::timeline_compat::TimelineEvent::TurnOpened { user_text } =
-                    &entry.event
-                    && sess.pending_user_pin.as_deref() == Some(user_text.as_str())
-                {
-                    sess.pending_user_pin = None;
-                    sess.pinned_user_turn = Some(entry.turn_id.clone());
-                    sess.scroll.follow = false;
-                    sess.scroll.tween = None;
-                }
-                if !sess.scroll.follow {
-                    // 非跟随模式：内容增长等价于视口上移。
-                    sess.scroll.offset = sess.scroll.offset.saturating_add(0);
-                }
-                if turn_sealed {
-                    self.redraw_requested = true;
-                }
-                if todo_tool_touched {
-                    // v2 投影没有 dashboard 增量；todo 工具的 timeline 更新是
-                    // 前端可依赖的刷新触发点。
-                    self.fetch_dashboard(session_id);
-                }
-            }
-            #[cfg(test)]
-            RuntimeMsg::TimelineLost { session_id, reason } => {
-                self.handle_timeline_lost(&session_id, &reason)
             }
         }
     }
 
-    /// v2 stream丢失：只有 404（会话不存在）才收口子代理，其余保留现状并提示。
-    #[cfg(test)]
-    fn handle_timeline_lost(&mut self, session_id: &str, reason: &TimelineLostReason) {
-        match timeline_lost_effect(self.subagent_session_ids.contains(session_id), reason) {
-            TimelineLostEffect::UntrackSubagent => {
-                // 子代理会话已消失（404）：停止 live 订阅；Team projection
-                // 仍是 roster 权威，不能在这里伪造 completed/closed。
-                self.untrack_subagent(session_id);
-            }
-            TimelineLostEffect::Notice => {
-                // 401/超时/网络错/流结束：会话可能还活着——状态不动，但必须可见。
-                self.toast(
-                    NoticeLevel::Error,
-                    format!("timeline 断开[{session_id}]: {}", reason.describe()),
-                );
-            }
-        }
-    }
-
-    /// **手动重连**（T-03）：关掉当前客户端并重建一个。
-    ///
-    /// 只在失联相位可用——`qaqh-client` 自己会为租约过期/daemon 重启重连，
-    /// 健康的连接上按这个键只会把好连接推倒重来。重建会重读 `daemon.json`
-    /// （含 pid 判活），所以 daemon 换了端口/token 也能恢复；成功后的相位由
-    /// 运行时推 `Ready` 回来（并触发一次全量 attach + bootstrap）。
+    /// 手动重连（状态栏 `R` 与 `/remote` 页共用）。
     fn request_reconnect(&mut self) {
-        if self.conn_phase != ConnPhase::Lost {
-            self.toast(NoticeLevel::Info, "连接正常，无需重连");
-            return;
-        }
         let runtime = self.runtime.clone();
         let tx = self.msg_tx.clone();
-        self.toast(NoticeLevel::Info, "正在重连 daemon…");
         tokio::spawn(async move {
-            if let Err(e) = runtime.rebuild().await {
-                // 失败就留在 Lost 并把原因显示出来（状态栏会渲染 conn_error）。
-                let _ = tx.send(AppMsg::Runtime(RuntimeMsg::Conn(ConnEvent::Lost(format!(
-                    "重连失败：{e}"
-                )))));
+            if let Err(error) = runtime.rebuild().await {
+                let _ = tx.send(AppMsg::Action(ActionResult::RemoteReconnect {
+                    result: Err(error),
+                }));
             }
         });
     }
@@ -1623,80 +1508,19 @@ impl App {
                     self.epoch = epoch.clone();
                 }
                 self.conn_error = None;
-                // 新 session（首次协商 / 租约重建 / daemon 重启）：所有流都随旧
-                // client 作废，告警账本整体清空——否则旧代遗留的 timeline 告警
-                // 会永久挂在状态栏上（那条流再也不会发 `Open` 来撤自己）。
+                // 新连接（首次握手 / 手动重连 / daemon 重启）：所有流都随旧客户端
+                // 作废，告警账本整体清空——否则旧代遗留的告警会永久挂在状态栏上
+                // （那条流再也不会发 `Recovered` 来撤自己）。
                 self.stream_issues = StreamIssues::default();
-                // 重拉配置（设置页读模型）与 provider 目录：目录是
-                // `session.create` 的 model_selection 与上下文分母的唯一权威来源
-                // （backend-v3），daemon 重启或换 profile 都得跟着刷新。
+                // 重拉配置（设置页读模型）与 provider 目录：目录是 `session.create`
+                // 的 model_selection 与上下文分母的唯一权威来源。
                 self.fetch_config();
-                // 重拉 provider 目录：`session.create` 强制 model_selection
-                // （backend-v3），目录是它的唯一权威来源。
                 self.fetch_provider_catalog();
-                // 重 open（租约重建 / daemon 重启）：重新 attach 全部 open session_ids
-                // 并 re-baseline；epoch 变化时 v2 stream自行重放。
-                // 子代理 session_id 走 SessionAttach（无 actor 副作用，运行中的子代理
-                // 不能被 resume）。
-                let session_ids = self.tabs.clone();
-                let sub_session_ids: Vec<String> =
-                    self.subagent_session_ids.iter().cloned().collect();
-                if !session_ids.is_empty() || !sub_session_ids.is_empty() {
-                    self.spawn_api(move |api, tx| async move {
-                        for session_id in session_ids {
-                            let attach = api
-                                .send_command(
-                                    Some(&session_id),
-                                    RingingCommand::SessionResume {},
-                                    Default::default(),
-                                )
-                                .await;
-                            if let Err(e) = attach {
-                                let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                                    session_id: Some(session_id.clone()),
-                                    label: "resume",
-                                    result: Err(e),
-                                }));
-                                continue;
-                            }
-                            let team = api.team_v2(&session_id).await;
-                            let _ = tx.send(AppMsg::Action(ActionResult::Team {
-                                session_id: session_id.clone(),
-                                result: team,
-                            }));
-                            let result = api.bootstrap(&session_id).await;
-                            let client_session_id = api.v2_client_session_id().await;
-                            let _ = tx.send(AppMsg::Action(ActionResult::Bootstrap {
-                                session_id,
-                                result,
-                                client_session_id,
-                            }));
-                        }
-                        for session_id in sub_session_ids {
-                            let attach = api
-                                .send_command(
-                                    Some(&session_id),
-                                    RingingCommand::SessionAttach {},
-                                    Default::default(),
-                                )
-                                .await;
-                            if let Err(e) = attach {
-                                let _ = tx.send(AppMsg::Action(ActionResult::CommandAck {
-                                    session_id: Some(session_id.clone()),
-                                    label: "attach",
-                                    result: Err(e),
-                                }));
-                                continue;
-                            }
-                            let result = api.bootstrap(&session_id).await;
-                            let client_session_id = api.v2_client_session_id().await;
-                            let _ = tx.send(AppMsg::Action(ActionResult::Bootstrap {
-                                session_id,
-                                result,
-                                client_session_id,
-                            }));
-                        }
-                    });
+                // 重 open：重新取全部 open 会话与在跟踪子代理的快照并 re-baseline。
+                let mut session_ids = self.tabs.clone();
+                session_ids.extend(self.subagent_session_ids.iter().cloned());
+                for session_id in session_ids {
+                    self.spawn_bootstrap(session_id);
                 }
                 if epoch_changed {
                     self.toast(NoticeLevel::Warn, "daemon 重启：已重建连接并恢复会话");
@@ -1731,36 +1555,40 @@ impl App {
         self.conn_error = error;
     }
 
-    // ───────────────────────── canonical v3 会话事件 ─────────────────────────
+    // ───────────────────────── 会话事件（RingingV3 单流） ─────────────────────────
 
-    /// 一条 canonical v3 会话事件帧（单流单游标：`SessionEventFrame { seq, event }`）。
+    /// 一条权威会话事件帧（单会话单 `seq`）。
     ///
-    /// 水位与身份由 `ringing_v2` reducer 把关；事件本体按权威词表分派——
-    /// transcript 家族进 `conversation_transcript` 适配层（改 timeline），
-    /// 活动/交互/子代理/meta 在这里驱动 UI。backend-v3 没有投影频道：
-    /// 消息、工具、交互、执行会话用同一套事件表达（spec §6.1）。
-    fn handle_v2_event(&mut self, session_id: String, frame: SessionEventFrame) {
-        let accepted = {
-            let Some(sess) = self.sessions.get_mut(&session_id) else {
-                return;
-            };
-            match sess.ringing_v2.apply_frame(&frame) {
-                ringing_v2::ApplyOutcome::Applied { .. } => true,
-                // 快照水位之下的重放：正常路径，debug 记录即可。
-                ringing_v2::ApplyOutcome::Duplicate => {
-                    log::debug!(
-                        "drop v3 event seq={} for {session_id}: below watermark",
-                        frame.seq
-                    );
-                    false
-                }
-                outcome => {
-                    log::warn!("drop v3 event seq={} for {session_id}: {outcome:?}", frame.seq);
-                    false
-                }
+    /// 游标（[`session::EventCursor`]）负责单调去重与 resync 闸；事件本体按 V3
+    /// 词表分派。`ResyncRequired` 是**普通事件**（协议原语），收到即关闸并重取快照
+    /// ——绝不在旧代际上继续拼接增量。
+    fn handle_event_frame(&mut self, session_id: String, frame: SessionEventFrame) {
+        if let SessionEvent::ResyncRequired {
+            reason,
+            timeline_epoch,
+            ..
+        } = &frame.event
+        {
+            if let Some(sess) = self.sessions.get_mut(&session_id) {
+                sess.cursor.require_resync(*timeline_epoch);
             }
-        };
+            log::warn!("session {session_id} requires resync: {reason:?}");
+            self.toast(
+                NoticeLevel::Warn,
+                format!("会话 {session_id} 需要重同步，已重取快照"),
+            );
+            self.spawn_bootstrap(session_id);
+            return;
+        }
+        let accepted = self
+            .sessions
+            .get_mut(&session_id)
+            .is_some_and(|sess| sess.cursor.accept(&frame));
         if !accepted {
+            log::debug!(
+                "drop event seq={} for {session_id}: below watermark or awaiting resync",
+                frame.meta.seq
+            );
             return;
         }
         self.handle_session_event(session_id, frame.event);
@@ -1771,85 +1599,85 @@ impl App {
     /// **ingress 必须响**（B3 纪律延续）：每个分支要么消费、要么显式注释为何忽略。
     fn handle_session_event(&mut self, session_id: String, event: SessionEvent) {
         match &event {
-            // ── transcript 家族：适配层改 timeline，随后做 UI 旁路记账 ──
+            // ── transcript 家族：reducer 改模型，随后做 UI 旁路记账 ──
             SessionEvent::TimelineAppended { .. }
-            | SessionEvent::MessageDelta { .. }
-            | SessionEvent::ToolDeclared { .. }
+            | SessionEvent::AnswerDelta { .. }
+            | SessionEvent::ReasoningDelta { .. }
+            | SessionEvent::BlockFinal { .. }
+            | SessionEvent::ToolCallUpdated { .. }
             | SessionEvent::ToolArgumentsDelta { .. }
-            | SessionEvent::ToolStateChanged { .. }
-            | SessionEvent::ToolOutputDelta { .. }
-            | SessionEvent::ToolFinished { .. } => {
-                let frame = SessionEventFrame {
-                    seq: 0,
-                    event: event.clone(),
-                };
+            | SessionEvent::ToolOutputDelta { .. } => {
                 let mut todo_refresh = false;
                 if let Some(sess) = self.sessions.get_mut(&session_id) {
-                    // 流式指示器跟随工具声明（v3 事件携带 tool_name）。
+                    // 流式指示器跟随工具事件（V3 事件携带工具名）。
                     match &event {
-                        SessionEvent::ToolDeclared { tool_name, .. }
-                        | SessionEvent::ToolArgumentsDelta { tool_name, .. } => {
+                        SessionEvent::ToolCallUpdated { call, .. } => {
+                            if let Some(s) = sess.streaming.as_mut() {
+                                s.phase = match call.status {
+                                    crate::protocol::ToolCallStatus::AwaitingInteraction
+                                    | crate::protocol::ToolCallStatus::Running => {
+                                        StreamPhase::ToolCalling
+                                    }
+                                    _ => StreamPhase::Answering,
+                                };
+                                s.tool_name = Some(call.tool_name.clone());
+                            }
+                            if !session::tool_is_terminal(call.status)
+                                && crate::ui::v2::transcript::is_todo_tool(&call.tool_name)
+                            {
+                                todo_refresh = false;
+                            }
+                        }
+                        SessionEvent::ToolArgumentsDelta { tool_name, .. } => {
                             if let Some(s) = sess.streaming.as_mut() {
                                 s.phase = StreamPhase::ToolCalling;
                                 s.tool_name = Some(tool_name.clone());
                             }
                         }
-                        SessionEvent::ToolFinished { .. } => {
-                            if let Some(s) = sess.streaming.as_mut() {
-                                s.phase = StreamPhase::Answering;
-                                s.tool_name = None;
-                            }
-                        }
                         _ => {}
                     }
-                    conversation_transcript::apply_frame(sess, &frame);
-                    if let SessionEvent::TimelineAppended {
-                        entry:
-                            WireTimelineEntry::Input {
-                                turn_id: Some(turn_id),
-                                ..
-                            },
-                    } = &event
+                    conversation_transcript::apply_event(sess, &event);
+                    // 工具终态：todo 工具收口后刷新任务板。
+                    if let SessionEvent::ToolCallUpdated { call, .. } = &event
+                        && session::tool_is_terminal(call.status)
+                        && crate::ui::v2::transcript::is_todo_tool(&call.tool_name)
                     {
-                        // Input 块兜着回合的 user_text：吸顶 pin 在这里兑现
-                        // （v3 时序：TurnStarted 先到、Input 块后到）。
+                        todo_refresh = true;
+                    }
+                    // `Input` 块兜着回合的 user_text：吸顶 pin 在这里兑现
+                    // （V3 时序：TurnStarted 先到、Input 块后到）。
+                    if let SessionEvent::TimelineAppended { block, .. } = &event
+                        && block.kind == BlockKind::User
+                        && let Some(turn_id) = block.turn_id.as_ref()
+                    {
+                        let turn_id = turn_id.as_str().to_owned();
                         let turn_text = sess
                             .timeline
                             .turns
                             .iter()
-                            .find(|turn| turn.turn_id == turn_id.as_ref())
+                            .find(|turn| turn.turn_id == turn_id)
                             .map(|turn| turn.user_text.clone())
                             .unwrap_or_default();
                         if !turn_text.is_empty()
                             && sess.pending_user_pin.as_deref() == Some(turn_text.as_str())
                         {
                             sess.pending_user_pin = None;
-                            sess.pinned_user_turn = Some(turn_id.as_ref().to_owned());
+                            sess.pinned_user_turn = Some(turn_id);
                             sess.scroll.follow = false;
                             sess.scroll.tween = None;
                         }
                     }
-                    if let SessionEvent::ToolFinished { call_id, .. } = &event {
-                        // conversation 事件不再携带工具名：从本地工具卡按 call_id
-                        // 找回名称，保留 todo 工具完成后刷新置顶 dashboard 的行为。
-                        todo_refresh = sess
-                            .timeline
-                            .turns
-                            .iter()
-                            .any(|turn| {
-                                turn.rounds.iter().flat_map(|round| &round.blocks).any(|block| {
-                                    block.block_id == call_id.as_str()
-                                        && block.tool.as_ref().is_some_and(|tool| {
-                                            crate::ui::v2::transcript::is_todo_tool(&tool.name)
-                                        })
-                                })
-                            });
+                    if matches!(
+                        event,
+                        SessionEvent::ToolCallUpdated { .. } | SessionEvent::BlockFinal { .. }
+                    ) {
+                        sync_streaming_from_timeline(sess);
                     }
                 }
                 if todo_refresh {
-                    self.fetch_dashboard(session_id.clone());
+                    self.fetch_todos(session_id.clone());
                 }
-                let content_ids = conversation_transcript::content_ids_from_frame(&frame);
+                let content_ids = conversation_transcript::content_ids_from_event(&event);
                 if !content_ids.is_empty() {
                     self.download_transcript_contents(session_id.clone(), content_ids);
                 }
@@ -1860,61 +1688,69 @@ impl App {
                 let Some(sess) = self.sessions.get_mut(&session_id) else {
                     return;
                 };
-                // v3 帧不带墙钟：回合起点用到达时刻近似（只影响 tok/s 的分母口径，
-                // 终点同理——见 `last_turn_finished`）。
-                let now_ms = now_unix_ms();
-                sess.timeline.record_turn_time(turn_id.as_ref(), Some(now_ms));
+                conversation_transcript::apply_event(sess, &event);
                 sess.streaming = Some(session::StreamingState {
-                    turn_id: turn_id.as_ref().to_string(),
+                    turn_id: turn_id.as_str().to_string(),
                     phase: StreamPhase::Thinking,
                     round_num: 0,
                     tool_name: None,
                     armed_at: Instant::now(),
                 });
                 sess.last_error = None;
-                // 吸顶 pin 等 Input 块兑现（见 TimelineAppended 分支）；此处只保证跟随。
+                // 吸顶 pin 等 Input 块兑现；此处只保证跟随。
                 if sess.pending_user_pin.is_none() && sess.pinned_user_turn.is_none() {
                     sess.scroll.follow = true;
                     sess.scroll.offset = 0;
                 }
                 self.redraw_requested = true;
             }
-            SessionEvent::TurnEnded { turn_id, outcome } => {
+            SessionEvent::TurnFinished {
+                turn_id,
+                terminal,
+                usage,
+                ..
+            } => {
                 let Some(sess) = self.sessions.get_mut(&session_id) else {
                     return;
                 };
-                // transcript 先封口（TurnSealed 单调落进 timeline：任一侧丢失
-                // 都不允许把 UI 永久钉在 working）。
-                let frame = SessionEventFrame {
-                    seq: 0,
-                    event: event.clone(),
-                };
-                conversation_transcript::apply_frame(sess, &frame);
-                streaming_done(sess, Some(turn_id.as_ref()));
-                match outcome {
-                    qaqh_ringing_contract::state::TurnOutcome::Finished { usage, error, .. } => {
-                        if let Some(u) = usage {
-                            sess.usage = Some(u.clone());
-                        }
-                        if let Some(e) = error {
-                            sess.last_error = Some(e.clone());
-                        }
-                    }
-                    qaqh_ringing_contract::state::TurnOutcome::Interrupted { .. } => {}
+                // transcript 先封口（终态单调落进模型：任一侧丢失都不允许把 UI
+                // 永久钉在 working）。
+                conversation_transcript::apply_event(sess, &event);
+                session::streaming_done(sess, Some(turn_id.as_str()));
+                session::accumulate_turn_usage(&mut sess.usage_totals, usage);
+                sess.usage = Some(usage.clone());
+                if let TurnTerminal::Failed { code, message } = terminal {
+                    sess.last_error = Some(crate::app::transcript_view::TimelineFailure {
+                        code: code.clone(),
+                        message: message.clone(),
+                        retryable: false,
+                        recovery_hint: None,
+                    });
                 }
-                sess.last_turn_finished = Some((turn_id.as_ref().to_owned(), now_unix_ms()));
+                sess.last_turn_finished = Some((turn_id.as_str().to_owned(), now_unix_ms()));
+                sync_streaming_from_timeline(sess);
                 self.redraw_requested = true;
             }
             SessionEvent::TurnPhaseChanged { .. } => {
-                // 非终态 phase（waiting_user/cancelling）已由权威 activity 与
-                // 挂起面板表达；流式指示器由 timeline 收敛负责。
+                // 非终态 phase（waiting_user/cancelling）已由权威 `ActivityChanged`
+                // 与挂起面板表达；流式指示器由模型收敛负责。
+            }
+            SessionEvent::ContextUsageObserved { usage, .. } => {
+                // 单次请求用量（上下文占用/吐字速率的分母）：只服务 HUD 表盘，
+                // 不进 transcript、不参与累计（累计只认 `TurnFinished`）。
+                if let Some(sess) = self.sessions.get_mut(&session_id)
+                    && sess.usage.as_ref() != Some(usage)
+                {
+                    sess.usage = Some(usage.clone());
+                    self.redraw_requested = true;
+                }
             }
             // ── 活动状态 ──
             SessionEvent::ActivityChanged {
                 activity,
                 current_turn_id: _,
+                ..
             } => {
-                self.apply_child_activity_hint(&session_id, *activity);
                 if let Some(sess) = self.sessions.get_mut(&session_id) {
                     sess.activity = Some(*activity);
                 }
@@ -1924,59 +1760,47 @@ impl App {
                 }
                 self.redraw_requested = true;
             }
-            // ── 交互（permission / ask / plan 统一交互面）──
-            SessionEvent::InteractionRequested { interaction } => {
-                let interaction_id = interaction.interaction_id.as_ref().to_owned();
+            // ── 交互（permission / ask 统一交互面）──
+            SessionEvent::InteractionRequested { interaction, .. } => {
+                let interaction_id = interaction.interaction_id.as_str().to_owned();
                 let requested = self.sessions.get_mut(&session_id).is_some_and(|sess| {
-                    sess.ringing_v2
-                        .apply_interaction_requested(interaction_id.as_str())
-                        == ringing_v2::InteractionOutcome::Requested
+                    sess.cursor.note_interaction(interaction_id.as_str())
                 });
                 if requested {
-                    self.request_interaction(session_id, interaction.clone());
+                    self.request_interaction(session_id, interaction.as_ref().clone());
                 }
             }
             SessionEvent::InteractionResolved {
-                interaction_id,
-                status,
-                ..
+                interaction_id, ..
             } => {
-                let outcome = match status {
-                    InteractionEndStatus::Resolved => self
-                        .sessions
-                        .get_mut(&session_id)
-                        .is_some_and(|sess| {
-                            sess.ringing_v2
-                                .apply_interaction_resolved(interaction_id.as_str())
-                                != ringing_v2::InteractionOutcome::AlreadyTerminal
-                        }),
-                    // Expired / Cancelled：同一封口语义。
-                    _ => self.sessions.get_mut(&session_id).is_some_and(|sess| {
-                        sess.ringing_v2
-                            .apply_interaction_expired(interaction_id.as_str())
-                            != ringing_v2::InteractionOutcome::AlreadyTerminal
-                    }),
-                };
-                if outcome {
+                let known = self
+                    .sessions
+                    .get_mut(&session_id)
+                    .is_some_and(|sess| sess.cursor.resolve_interaction(interaction_id.as_str()));
+                if known {
                     self.clear_interaction(&session_id, interaction_id.as_str());
                 }
             }
             // ── 子代理 ──
-            SessionEvent::SubagentUpdated { subagent } => {
-                let child = subagent.child_session_id.as_ref().to_owned();
-                if subagent.status.is_some() {
-                    // 终态：只停 live 订阅；roster 仍以 /team 快照为权威。
+            SessionEvent::SubagentUpdated { subagent, .. } => {
+                let child = subagent.session_id.as_str().to_owned();
+                if matches!(
+                    subagent.status,
+                    crate::protocol::TeamAgentStatus::Completed
+                        | crate::protocol::TeamAgentStatus::Errored
+                        | crate::protocol::TeamAgentStatus::Shutdown
+                ) {
+                    // 终态：只停 live 订阅；roster 仍以 `SessionRequest::GetTeam` 为权威。
                     self.untrack_subagent(&child);
                 } else {
-                    // Control snapshot/delta is not roster authority, but it is a
-                    // reliable early signal that the child session exists and should
-                    // be attached before TeamSnapshot/tool-card UI catches up.
+                    // 快照/增量不是 roster 权威，但它是「子会话已存在、应该在
+                    // TeamOverview/tool-card 追赶上来之前先 attach」的可靠早期信号。
                     self.ensure_subagent_tracked(&session_id, &child);
                     self.fetch_team(session_id.clone());
                 }
             }
             // ── meta ──
-            SessionEvent::SessionMetaChanged { title } => {
+            SessionEvent::SessionMetaChanged { title, .. } => {
                 if let Some(title) = title {
                     if let Some(sess) = self.sessions.get_mut(&session_id) {
                         sess.title = Some(title.clone());
@@ -1986,43 +1810,42 @@ impl App {
                 }
             }
             // ── 执行会话（spec §6）：TUI v1 只记账不渲染专用面板 ──
-            SessionEvent::ExecSessionStarted { .. }
-            | SessionEvent::ExecSessionStateChanged { .. }
-            | SessionEvent::ExecSessionOutputDelta { .. }
-            | SessionEvent::ExecSessionFinished { .. } => {
+            SessionEvent::ExecSessionUpdated { .. } | SessionEvent::ExecOutputDelta { .. } => {
                 log::debug!("exec session event for {session_id}");
                 self.redraw_requested = true;
             }
-            // ── 4.0.0 新增事件（硬截断 / ADR-0015 goal / ADR-0016 handoff）──
+            // ── 硬截断（ADR-0015 前的 timeline 回滚）──
             SessionEvent::TimelineTruncated {
-                removed_turn_ids, ..
+                removed_turn_ids,
+                timeline_epoch,
+                ..
             } => {
-                // 硬截断：内核已把 from_turn_id 起(含)的整段历史从事实源删除。
-                // 客户端按权威 `removed_turn_ids` 整枝本地视图——集合是内核算
-                // 出的，客户端不得自行按顺序推断（见 events.rs 契约注释）。
-                // 断线重连无需处理本帧：bootstrap 快照里本就没有被删的回合。
+                // 内核已把 from_turn_id 起(含)的整段历史从事实源删除。客户端按权威
+                // `removed_turn_ids` 整枝本地视图——集合是内核算出的，客户端不得
+                // 自行按顺序推断。
                 let Some(sess) = self.sessions.get_mut(&session_id) else {
                     return;
                 };
+                sess.cursor.set_timeline_epoch(*timeline_epoch);
                 sess.timeline.turns.retain(|turn| {
                     !removed_turn_ids
                         .iter()
-                        .any(|id| id.as_ref() == turn.turn_id.as_str())
+                        .any(|id| id.as_str() == turn.turn_id.as_str())
                 });
                 // 指向已整枝回合的旁路口账一并失效，否则滚动 pin / working
                 // 指示器会钉在一条已经不存在的回合上。
-                let pinned_removed = sess.pinned_user_turn.as_deref().is_some_and(|id| {
-                    removed_turn_ids.iter().any(|r| r.as_ref() == id)
-                });
+                let pinned_removed = sess
+                    .pinned_user_turn
+                    .as_deref()
+                    .is_some_and(|id| removed_turn_ids.iter().any(|r| r.as_str() == id));
                 if pinned_removed {
                     sess.pinned_user_turn = None;
                     sess.pending_user_pin = None;
                 }
-                let streaming_removed = sess.streaming.as_ref().is_some_and(|s| {
-                    removed_turn_ids
-                        .iter()
-                        .any(|r| r.as_ref() == s.turn_id.as_str())
-                });
+                let streaming_removed = sess
+                    .streaming
+                    .as_ref()
+                    .is_some_and(|s| removed_turn_ids.iter().any(|r| r.as_str() == s.turn_id));
                 if streaming_removed {
                     sess.streaming = None;
                 }
@@ -2031,10 +1854,9 @@ impl App {
                     sess.timeline.rebaseline_epoch.saturating_add(1);
                 self.redraw_requested = true;
             }
-            SessionEvent::GoalUpdated { goal } => {
-                // ADR-0015：会话目标变化（set/迁移/记账/清除）。与 bootstrap
-                // `state.goal` 同形状；状态行 goal 段只读这里。记账帧频率高，
-                // 只重绘不 toast——瞬时反馈留给用户主动发起的 set/clear。
+            SessionEvent::GoalUpdated { goal, .. } => {
+                // ADR-0015：会话目标变化（set/迁移/记账/清除）。状态行 goal 段只
+                // 读这里。记账帧频率高，只重绘不 toast。
                 if let Some(sess) = self.sessions.get_mut(&session_id) {
                     sess.goal = goal.clone();
                 }
@@ -2042,156 +1864,65 @@ impl App {
             }
             SessionEvent::HandoffSealed { .. } => {
                 // ADR-0016：内核 fork 完成的纯信息广播（双发：封箱线与后继线）。
-                // TUI 不跟踪工作链血缘，后继会话由 session.list / Created 事件
-                // 接入；投影切换不在本仓职责内，显式忽略该帧（B3 纪律）。
+                // TUI 不跟踪工作链血缘，后继会话由 `SessionRequest::List` 接入。
                 log::debug!("handoff sealed for {session_id}");
             }
             SessionEvent::ProviderRetrying {
                 attempt,
                 max_attempts,
-                delay_secs,
-                error,
+                delay_ms,
+                reason,
                 ..
             } => {
-                // gate 侧重试的瞬态旁路帧（timeline_model 同律：usage/retry 不进
-                // transcript 状态）。TUI 无重试 HUD 投影，显式忽略、只留日志
+                // gate 侧重试的瞬态旁路帧。TUI 无重试 HUD 投影，显式忽略、只留日志
                 // （B3 纪律）——不发 watermark 之外的本地状态。
                 log::info!(
-                    "provider retrying for {session_id}: attempt {attempt}/{max_attempts} in {delay_secs}s ({error})"
+                    "provider retrying for {session_id}: attempt {attempt}/{max_attempts} in {delay_ms}ms ({reason})"
                 );
             }
-            SessionEvent::HookStarted {
-                run_id,
-                event,
-                hook_name,
-                ..
-            } => {
-                // ADR-0038：hook 开始帧与 ProviderRetrying 同律——仅展示、不落库、
-                // 不进 bootstrap。本仓没有 hook 运行条 HUD，故只留日志（B3 纪律：
-                // 显式说明为何忽略）。run_id 用于与随后的 HookFinished 关联。
-                log::debug!("hook {event}/{hook_name} started (run={run_id}) for {session_id}");
-            }
-            SessionEvent::HookFinished {
-                run_id,
-                status,
-                summary,
-                duration_ms,
-            } => {
-                // 终态里 Completed 静默；其余必须出声——否则「hook 拦了/没跑」在 UI
-                // 上完全无线索，用户只会看到工具凭空不执行。
-                let label = match status {
-                    HookRunStatus::Completed => None,
-                    HookRunStatus::Failed => Some("失败"),
-                    HookRunStatus::TimedOut => Some("超时"),
-                    HookRunStatus::SkippedUntrusted => Some("未信任被跳过"),
-                    HookRunStatus::SkippedDisabled => Some("已禁用被跳过"),
-                };
-                if let Some(label) = label {
-                    let detail = summary.clone().unwrap_or_default();
-                    let detail = if detail.is_empty() {
-                        String::new()
-                    } else {
-                        format!("：{}", detail.replace('\n', " "))
-                    };
-                    self.toast(
-                        NoticeLevel::Warn,
-                        format!("生命周期 hook {label}（{duration_ms}ms）{detail}"),
-                    );
+            SessionEvent::PinnedCompactionChanged { .. } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    conversation_transcript::apply_event(sess, &event);
                 }
-                log::debug!("hook run={run_id} finished {status:?} in {duration_ms}ms");
+                self.redraw_requested = true;
             }
-            SessionEvent::PromptBlocked { reason } => {
-                // UserPromptSubmit hook 拒了这次输入：不入库、不建回合、不进上下文。
-                // 吞掉它 = 用户输入凭空消失且零回执，所以这条必须显式 toast。
+            SessionEvent::CatalogChanged { .. } => {
+                // 工具目录变更：前端据此重取 `ToolCatalogRequest::Get`。本仓的工具
+                // 面板以 timeline 工具卡为准，目录只用于名称/风险提示，忽略即可。
+                log::debug!("tool catalog changed for {session_id}");
+            }
+            SessionEvent::PromptBlocked { reason, .. } => {
+                // hook 拒了这次输入：不入库、不建回合、不进上下文。吞掉它 =
+                // 用户输入凭空消失且零回执，所以这条必须显式 toast。
                 log::info!("prompt blocked for {session_id}: {reason}");
                 self.toast(
                     NoticeLevel::Error,
                     format!("hook 拦下本次输入：{}", reason.replace('\n', " ")),
                 );
             }
+            SessionEvent::SessionRemoved { .. } => {
+                self.toast(NoticeLevel::Warn, format!("会话 {session_id} 已被删除"));
+                self.tabs.retain(|tab| tab != &session_id);
+                self.sessions.remove(&session_id);
+                self.sync_tracked();
+                self.redraw_requested = true;
+            }
+            SessionEvent::ResyncRequired { .. } => {
+                // 已在 `handle_event_frame` 入口处理（关闸 + 重取快照）。
+            }
         }
     }
 
-    /// v2 `InteractionRequested` → 本仓挂起面板。
+    /// 权威 `InteractionView` → 本仓挂起面板。
     ///
-    /// ask / plan / permission 的正文都由 canonical `request` 提供；kind 由
-    /// 权威 `InteractionView` 携带（不再靠正文里的 `kind` 字符串分派）。
-    /// permission 需要把 `call_id` 一并带到异步回调，供面板答复。
+    /// V3 把审批详情与 Ask 题目都做成**结构化字段**随交互帧下发，本仓不再取正文
+    /// 内容、不再解析 JSON——面板弹出路径没有「正文取不到」这条失败分支。
     fn request_interaction(&mut self, session_id: String, interaction: InteractionView) {
-        let interaction_id = interaction.interaction_id.as_ref().to_owned();
-        let call_id = match interaction.kind {
-            InteractionKind::Permission => interaction
-                .call_id
-                .as_ref()
-                .map(|id| id.as_str().to_owned()),
-            InteractionKind::Ask => None,
-        };
-        self.deliver_interaction_body(
-            session_id,
-            interaction_id,
-            interaction.kind,
-            call_id,
-            &interaction.request,
-        );
-    }
-
-    /// 把交互正文（inline / ref / unavailable）送到面板构造入口。
-    fn deliver_interaction_body(
-        &mut self,
-        session_id: String,
-        interaction_id: String,
-        kind: InteractionKind,
-        call_id: Option<String>,
-        request: &ContentValue,
-    ) {
-        match request {
-            ContentValue::Inline { text } => {
-                self.apply_interaction_body(
-                    &session_id,
-                    &interaction_id,
-                    kind,
-                    call_id.as_deref(),
-                    text.as_bytes(),
-                );
-            }
-            ContentValue::Ref { content_ref } => {
-                self.download_interaction_body(
-                    session_id,
-                    interaction_id,
-                    kind,
-                    call_id,
-                    content_ref.hash().as_str(),
-                );
-            }
-            ContentValue::Unavailable(reason) => {
-                // B3 审计出口 3：曾 `=> {}`——正文不可用时无日志无 toast，
-                // 面板不弹且不可见原因。ingress 必须响。
-                log::warn!(
-                    "interaction {interaction_id} for {session_id}: request unavailable: {reason:?}"
-                );
-                self.toast(
-                    NoticeLevel::Warn,
-                    format!("交互请求正文不可用[{session_id}]，面板未弹出"),
-                );
-            }
-        }
-    }
-
-    /// v3 bootstrap 中的挂起交互 → 本仓面板。
-    ///
-    /// 这条路径不是实时事件的重复实现：v2 客户端按 snapshot 水位起流，
-    /// snapshot 与 subscribe 之间的事实不会再从流里 replay，必须由 bootstrap
-    /// 补齐。ask / plan / permission 的正文都按快照携带的 content value 取回。
-    fn restore_pending_interaction(&mut self, session_id: String, interaction: InteractionView) {
-        let interaction_id = interaction.interaction_id.as_ref().to_owned();
-        let call_id = match interaction.kind {
-            InteractionKind::Permission => interaction
-                .call_id
-                .as_ref()
-                .filter(|id| !id.as_str().is_empty())
-                .map(|id| id.as_str().to_owned()),
-            InteractionKind::Ask => None,
-        };
+        let interaction_id = interaction.interaction_id.as_str().to_owned();
+        let call_id = interaction
+            .tool_call_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned());
         if self.suppressed_interactions.contains(&interaction_id)
             || call_id
                 .as_deref()
@@ -2202,13 +1933,36 @@ impl App {
         if self.has_pending_interaction(&session_id, &interaction_id, call_id.as_deref()) {
             return;
         }
-        self.deliver_interaction_body(
-            session_id,
-            interaction_id,
-            interaction.kind,
-            call_id,
-            &interaction.request,
-        );
+        let kind = interaction.kind;
+        match kind {
+            InteractionKind::Permission => {
+                let Some(view) = interaction.permission.as_ref() else {
+                    log::warn!(
+                        "interaction {interaction_id} for {session_id}: permission without details"
+                    );
+                    self.toast(NoticeLevel::Warn, "审批请求缺少结构化详情，面板未弹出");
+                    return;
+                };
+                let Some(call_id) = call_id else {
+                    log::warn!(
+                        "interaction {interaction_id} for {session_id}: permission without call id"
+                    );
+                    return;
+                };
+                let panel = PermissionPanel::from_request_view(&call_id, view);
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.restore_permission_from_snapshot(panel);
+                }
+            }
+            InteractionKind::Ask => {
+                let (mode, questions) = ask_panel_from_view(&interaction);
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.pending_ask = Some(AskPanel::new(interaction_id, mode, questions));
+                    sess.scroll.follow = true;
+                }
+            }
+        }
+        self.redraw_requested = true;
     }
 
     fn has_pending_interaction(
@@ -2229,30 +1983,7 @@ impl App {
         })
     }
 
-    fn download_interaction_body(
-        &mut self,
-        session_id: String,
-        interaction_id: String,
-        kind: InteractionKind,
-        call_id: Option<String>,
-        content_id: &str,
-    ) {
-        let content_id = content_id.to_string();
-        self.spawn_api(move |api, tx| async move {
-            let result = match api.download_content_by_id(&content_id).await {
-                Ok(bytes) => Ok(bytes),
-                Err(error) => Err(error.to_string()),
-            };
-            let _ = tx.send(AppMsg::Action(ActionResult::InteractionBody {
-                session_id,
-                interaction_id,
-                kind,
-                call_id,
-                result,
-            }));
-        });
-    }
-
+    /// 大内容按哈希取回（有界预览，避免整块工具输出一次性进 TUI 内存）。
     fn download_transcript_contents(
         &mut self,
         session_id: String,
@@ -2279,11 +2010,14 @@ impl App {
                     let tx = tx.clone();
                     let session_id = session_id.clone();
                     async move {
-                        let result = api
-                            .download_content_preview_by_id(&content_id)
-                            .await
-                            .map(transcript_content_preview);
-                        let _ = tx.send(AppMsg::Action(ActionResult::TranscriptContent {
+                        let result = match crate::protocol::ContentHash::from_hex(&content_id) {
+                            Ok(hash) => api
+                                .fetch_content(&hash)
+                                .await
+                                .map(transcript_content_preview),
+                            Err(error) => Err(error.to_string()),
+                        };
+                        let _ = tx.send(AppMsg::Action(ActionResult::Content {
                             session_id,
                             content_id,
                             result,
@@ -2296,52 +2030,7 @@ impl App {
         });
     }
 
-    /// 交互正文（按权威 `InteractionKind` 分派）→ 挂起面板。
-    fn apply_interaction_body(
-        &mut self,
-        session_id: &str,
-        interaction_id: &str,
-        kind: InteractionKind,
-        call_id: Option<&str>,
-        bytes: &[u8],
-    ) {
-        if self.suppressed_interactions.contains(interaction_id)
-            || call_id.is_some_and(|call_id| self.suppressed_interactions.contains(call_id))
-        {
-            return;
-        }
-        let Some(sess) = self.sessions.get_mut(session_id) else {
-            return;
-        };
-        match kind {
-            InteractionKind::Ask => {
-                // 宽松解析（生产侧严格）：至少一道题，畸形回退自由文本——
-                // 空面板会吞掉全部按键（见 `interaction::ask_key`）。
-                let (mode, questions) = parse_ask_body(bytes);
-                let panel = AskPanel::new(interaction_id.to_string(), mode, questions);
-                sess.pending_ask = Some(panel);
-                sess.scroll.follow = true;
-            }
-            InteractionKind::Permission => {
-                let Some(call_id) = call_id else {
-                    log::warn!(
-                        "interaction {interaction_id} for {session_id}: permission without call_id"
-                    );
-                    return;
-                };
-                if let Some(panel) = PermissionPanel::from_interaction_body(call_id, bytes) {
-                    sess.restore_permission_from_snapshot(panel);
-                } else {
-                    log::warn!(
-                        "interaction {interaction_id} for {session_id}: permission body invalid"
-                    );
-                    self.toast(NoticeLevel::Warn, "permission 正文畸形，面板未弹出");
-                }
-            }
-        }
-    }
-
-    /// 交互 resolved / expired：按 `interaction_id` 清对应挂起面板。
+    /// 交互 resolved / dismissed：按 `interaction_id` 清对应挂起面板。
     fn clear_interaction(&mut self, session_id: &str, interaction_id: &str) {
         let Some(sess) = self.sessions.get_mut(session_id) else {
             return;
@@ -2355,539 +2044,100 @@ impl App {
         }
     }
 
+    /// 权威 `InteractionView` 的多题 Ask → 展示层题目。
+    ///
+    /// V3 的题目结构由后端直供（`AskQuestionView`），不存在「正文畸形」这条路径；
+    /// 唯一需要兜底的是**零题目**（面板会吞掉全部按键），此时给一道自由文本题。
+    fn skip_empty_ask(&self) -> bool {
+        false
+    }
 
-    // ───────────────────────── 后台结果 ─────────────────────────
+    fn restore_pending_interaction(&mut self, session_id: String, interaction: InteractionView) {
+        self.request_interaction(session_id, interaction);
+    }    // ───────────────────────── 后台结果 ─────────────────────────
     // ───────────────────────── 后台结果 ─────────────────────────
 
     fn handle_action(&mut self, action: ActionResult) {
         match action {
-            ActionResult::Bootstrap {
-                session_id,
-                result,
-                client_session_id,
-            } => {
-                match result {
-                    Ok(b) => {
-                        let bootstrap_session_id = session_id.clone();
-                        let bootstrap_activity = b.state.activity;
-                        let transcript_content_ids =
-                            conversation_transcript::content_ids_from_bootstrap(&b);
-                        let Some(sess) = self.sessions.get_mut(&bootstrap_session_id) else {
-                            return;
-                        };
-                        // reducer 先接管水位/交互身份，再由 UI 投影消费同一
-                        // 快照；后续事件只经 reducer 放行。被拒的旧响应必须在这里
-                        // 终止，不能继续把旧 UI 状态盖到新模型上。**吃的是权威
-                        // typed bootstrap**（`SessionState` 单一权威，backend-v3）。
-                        let outcome = sess.ringing_v2.apply_bootstrap(&b);
-                        if outcome != ringing_v2::BootstrapOutcome::Applied {
-                            log::warn!(
-                                "bootstrap reducer rejected for {bootstrap_session_id}: {outcome:?}"
-                            );
-                            return;
-                        }
-                        // 只有快照被 reducer 接受后才更新 lease 身份；被拒的旧响应
-                        // 不能连 `client_session_id` 一起把写身份拉回旧代。
-                        if client_session_id.is_some() {
-                            self.v2_client_session_id = client_session_id;
-                        }
-
-                        let active_turn_ids: HashSet<String> = b
-                            .state
-                            .turns
-                            .iter()
-                            .filter(|turn| turn.outcome.is_none())
-                            .map(|turn| turn.turn_id.as_ref().to_owned())
-                            .collect();
-                        sess.current_rounds
-                            .retain(|turn_id, _| active_turn_ids.contains(turn_id));
-
-                        // 快照即 transcript 基线（v3：timeline/turns/tools 同源）。
-                        sess.activity = Some(bootstrap_activity);
-                        // goal 与快照同源（ADR-0015）；`GoalUpdated` 帧后续增量维护。
-                        sess.goal = b.state.goal.clone();
-                        let first_load = !sess.ready;
-                        let was_follow = sess.scroll.follow;
-                        let transcript = conversation_transcript::page_from_bootstrap(
-                            &b,
-                            &sess.transcript_content,
-                        );
-                        sess.timeline.replace_from_page(&transcript);
-                        sess.pending_input_text.clear();
-                        sess.ready = true;
-                        if let Some(text) = &sess.pending_user_pin
-                            && let Some(turn) = sess
-                                .timeline
-                                .turns
-                                .iter()
-                                .rev()
-                                .find(|turn| turn.user_text == *text)
-                        {
-                            sess.pinned_user_turn = Some(turn.turn_id.clone());
-                            sess.pending_user_pin = None;
-                        }
-                        if sess.pinned_user_turn.as_ref().is_some_and(|id| {
-                            !sess.timeline.turns.iter().any(|turn| turn.turn_id == *id)
-                        }) {
-                            sess.pinned_user_turn = None;
-                        }
-                        if (first_load || was_follow)
-                            && sess.pinned_user_turn.is_none()
-                            && sess.pending_user_pin.is_none()
-                        {
-                            sess.scroll.follow = true;
-                            sess.scroll.offset = 0;
-                        }
-                        // Snapshot status is authoritative after a reconnect and
-                        // drives the same spinner/working convergence as live deltas.
-                        sync_streaming_from_timeline(sess);
-                        // 快照里本仓只缓存 model；单次请求用量取最新 assistant
-                        // block。累计用量与上下文分母不在快照上：前者由
-                        // `session.list` 的 `meta.usage_totals` 刷，后者是
-                        // provider 目录里当前生效模型的 `context_window`
-                        // （见 `App::context_limit`）。
-                        let (conv, latest_usage) = conversation_cache_from_state(&b.state);
-                        sess.usage = latest_usage;
-                        sess.conversation = Some(conv);
-                        self.apply_child_activity_hint(&bootstrap_session_id, bootstrap_activity);
-                        // bootstrap 的 `interactions` 是 daemon 维护的未决集合。
-                        // 不能只恢复 permission：快照水位会跳过“快照中已经挂起”
-                        // 的事实，ask / plan 也必须从这里补面板。
-                        let pending_interactions = b.state.interactions.clone();
-                        // `subagents` 不是 roster 权威，但它是 bootstrap 时唯一能
-                        // 补齐「事件早于 TeamSnapshot / tool card」的 live 子会话
-                        // 信号；这里只消费为 timeline attach。
-                        let bootstrap_subagents: Vec<String> = b
-                            .state
-                            .subagents
-                            .iter()
-                            .filter(|subagent| subagent.status.is_none())
-                            .map(|subagent| subagent.child_session_id.as_ref().to_owned())
-                            .collect();
-
-                        for interaction in pending_interactions {
-                            self.restore_pending_interaction(
-                                bootstrap_session_id.clone(),
-                                interaction,
-                            );
-                        }
-                        for child in bootstrap_subagents {
-                            self.ensure_subagent_tracked(&bootstrap_session_id, &child);
-                        }
-                        // bootstrap 落地是首屏草稿**最常见**的就绪点（快照窗口
-                        // 结束、权威状态一次性成立），在这里补发，草稿不必等
-                        // 用户手动二次回车。
-                        self.maybe_autosend_pending_prompt(&bootstrap_session_id);
-                        self.redraw_requested = true;
-                        // 快照不携带 dashboard（workspace 面板独立拉取）。
-                        self.fetch_dashboard(bootstrap_session_id.clone());
-                        self.download_transcript_contents(
-                            bootstrap_session_id,
-                            transcript_content_ids,
-                        );
-                    }
-                    Err(e) => self.toast(
-                        NoticeLevel::Error,
-                        format!("bootstrap 失败[{session_id}]: {e}"),
-                    ),
-                }
-            }
-            ActionResult::InteractionBody {
-                session_id,
-                interaction_id,
-                kind,
-                call_id,
-                result,
-            } => match result {
-                Ok(bytes) => self.apply_interaction_body(
-                    &session_id,
-                    &interaction_id,
-                    kind,
-                    call_id.as_deref(),
-                    &bytes,
-                ),
-                Err(e) => self.toast(
-                    NoticeLevel::Warn,
-                    format!("交互正文取回失败[{session_id}]: {e}"),
-                ),
-            },
-            ActionResult::TranscriptContent {
-                session_id,
-                content_id,
-                result,
-            } => {
-                if let Some(sess) = self.sessions.get_mut(&session_id) {
-                    sess.pending_transcript_content.remove(&content_id);
-                    match result {
-                        Ok(text) => {
-                            sess.transcript_content
-                                .insert(content_id.clone(), text.clone());
-                            conversation_transcript::apply_hydrated_content(
-                                sess,
-                                &content_id,
-                                &text,
-                            );
-                            self.redraw_requested = true;
-                        }
-                        Err(error) => {
-                            log::warn!(
-                                "transcript content fetch failed for {session_id}/{content_id}: {error}"
-                            );
-                        }
-                    }
-                }
-            }
-            ActionResult::CommandAck {
-                session_id,
-                label,
-                result,
-            } => match result {
-                Ok(ack) => {
-                    let is_create = session_id.is_none();
-                    // backend-v3（B05）：`session.create` 的同步结果直接携带
-                    // `session_id`——立即开 tab，不等列表兜底（兜底仍在）。
-                    if is_create
-                        && ack.status == RingingCommandAckStatus::Accepted
-                        && let Some(created) = ack
-                            .result
-                            .as_ref()
-                            .and_then(|v| v.get("session_id"))
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned)
-                        && !self.tabs.contains(&created)
-                    {
-                        self.open_session_tab(&created);
-                        self.pending_creates.remove(&ack.command_id);
-                        self.transfer_pending_initial_prompt();
-                        self.toast(NoticeLevel::Info, format!("新会话已创建 {created}"));
-                    }
-                    if label == "发送"
-                        && ack.status != qaqh_client::RingingCommandAckStatus::Rejected
-                        && let Some(session_id) = session_id.as_deref()
-                        && self.last_rejected_send.as_ref().is_some_and(
-                            |(stashed, _)| stashed == session_id,
-                        )
-                    {
-                        self.last_rejected_send = None;
-                    }
-                    if ack.status == qaqh_client::RingingCommandAckStatus::Rejected {
-                        // 缺陷 1（CNB issue #4）：拒绝是终态，不会再有
-                        // `causation_id == command_id` 的 `Created` 事件。不撤销
-                        // pending create 的话，状态栏的 `· creating…` 会一直挂到
-                        // 15s 过期（`handle_tick`），用户以为还在创建。
-                        //
-                        // 是否 create 命令按 `session_id.is_none()` 判：wire 层
-                        // `RingingCommandEnvelope::validate` 要求 session_id 缺失时命令
-                        // 必须是 `SessionCreate`（`qaqh-ringing/src/envelope.rs:177`），
-                        // 故这是权威判据，不靠 label 猜。
-                        let msg = session_ops::apply_rejected_ack(
-                            &mut self.pending_creates,
-                            label,
-                            &ack,
-                            is_create,
-                        );
-                        if is_create && let Some(text) = self.pending_initial_prompt.take() {
-                            self.draft_composer.insert_str(&text);
-                        }
-                        self.toast(NoticeLevel::Error, msg.clone());
-                        if let Some(session_id) = session_id
-                            && let Some(sess) = self.sessions.get_mut(&session_id)
-                        {
-                            if label == "发送" {
-                                sess.pending_user_pin = None;
-                                sess.pinned_user_turn = None;
-                                // §6：发送被拒（如 turn_busy）时回填**原草稿**，
-                                // 错误经 toast 呈现——不再用错误文本覆盖
-                                // composer（那等于让用户整段重打）。用户在被拒
-                                // 窗口内已输入新内容时不覆盖。
-                                if let Some((_, text)) = self
-                                    .last_rejected_send
-                                    .take_if(|(stashed, _)| stashed == &session_id)
-                                    && sess.composer.is_empty()
-                                {
-                                    sess.composer.insert_str(&text);
-                                }
-                            } else {
-                                sess.composer.input = msg.chars().collect(); // 不丢内容
-                                sess.composer.cursor = sess.composer.input.len();
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    if session_id.is_none() {
-                        self.abort_pending_create(format!("{label}: {e}"));
-                        return;
-                    }
-                    if label == "发送"
-                        && let Some(sess) =
-                            session_id.as_ref().and_then(|id| self.sessions.get_mut(id))
-                    {
-                        sess.pending_user_pin = None;
-                        sess.pinned_user_turn = None;
-                    }
-                    let lease_dead = e.contains("lease");
-                    self.toast(NoticeLevel::Error, format!("{label}: {e}"));
-                    if lease_dead {
-                        // 等 supervisor 重新 open 后 Ready 处理器会重 attach。
-                    }
-                }
-            },
-            ActionResult::SessionList(Ok(list)) => {
-                self.session_list_refresh
-                    .list_completed(true, Instant::now());
-                // 新建会话的**兜底发现**：`Ctrl+N` 后不能只等
-                // `SessionStateEvent::Created` 那条可靠事件——实测（真 daemon，
-                // 锚点 b77c251）daemon 侧收据 state=succeeded、journal 里
-                // `session_state_changed/created` 带正确 causation_id，但 TUI 侧
-                // 既不开 tab 也不 toast，v2 Agent View 首屏没有列表面，于是
-                // 「按 Ctrl+N 什么都没发生、再按一次又多建一个会话」。
-                //
-                // 这里用列表兜底：有在途 create 时，把**最新建的那个**会话开出来。
-                // 判据取 `created_at` 最大者，且必须是本地还没有 tab 的 session_id ——
-                // 否则会去开一个用户没要求的旧会话。
-                if !self.pending_creates.is_empty()
-                    && let Some(entry) = list.iter().max_by_key(|e| e.meta.created_at)
-                {
-                    let session_id = entry.meta.session_id.clone();
-                    if !self.tabs.contains(&session_id) {
-                        self.open_session_tab(&session_id);
-                        self.pending_creates.clear();
-                        self.transfer_pending_initial_prompt();
-                        self.toast(NoticeLevel::Info, format!("新会话已创建 {session_id}"));
-                    }
-                }
-                // 累计用量的权威源：`SessionMeta.usage_totals` 是后端唯一的聚合点
-                // （投影上的 `usage_totals` 已删），列表刷新时顺带给在跟踪的会话补数。
-                // 状态栏的 cache% 用它，单次请求的命中率抖动过大。
-                for entry in &list {
-                    if let Some(sess) = self.sessions.get_mut(&entry.meta.session_id) {
-                        sess.usage_totals = Some(entry.meta.usage_totals.clone());
-                    }
-                }
-                self.session_list_cache = self.stable_session_order(list);
-                self.session_list_at = Some(Instant::now());
-                // 首页选中越界回绕
-                let count = self.filtered_sessions(self.home_show_archived).len();
-                if count > 0 && self.home_selected >= count {
-                    self.home_selected = count - 1;
-                }
-            }
-            ActionResult::SessionList(Err(e)) => {
-                self.session_list_refresh
-                    .list_completed(false, Instant::now());
-                self.toast(NoticeLevel::Error, format!("session.list: {e}"));
-            }
-            // 权威类型 `SessionActivity`（生产者本就是 `Vec<SessionActivity>`）：
-            // 此前这里是 `item.get("seed")` + `item.get("state")` 手取两个键，
-            // 与 G2 删掉的那类手解同款。现在字段在类型上，改形状会编译报错。
-            // （引号里的 `"seed"` 是**当时的 wire 键名**，已随后端 identity 迁移
-            //   退场；这里保留原样，免得把历史读成现状。）
-            ActionResult::SessionActivity(Ok(items)) => {
-                self.session_list_refresh.finish();
-                for item in items {
-                    // `session.activity` 的词表是 `state::SessionActivityState`，
-                    // 缓存存的是 `fact::ActivityState`——同组 4 值，恒等映射。
-                    let state = match item.state {
-                        qaqh_ringing_contract::state::SessionActivityState::Idle => {
-                            ActivityState::Idle
-                        }
-                        qaqh_ringing_contract::state::SessionActivityState::Running => {
-                            ActivityState::Running
-                        }
-                        qaqh_ringing_contract::state::SessionActivityState::WaitingUser => {
-                            ActivityState::WaitingUser
-                        }
-                        qaqh_ringing_contract::state::SessionActivityState::Cancelling => {
-                            ActivityState::Cancelling
-                        }
-                    };
-                    self.activity_cache.insert(item.session_id.clone(), state);
-                }
-            }
-            ActionResult::SessionActivity(Err(_)) => self.session_list_refresh.finish(),
-            ActionResult::ProviderCatalog(Ok(catalog)) => {
-                if self.provider_catalog.revision != catalog.revision {
-                    log::info!(
-                        "provider catalog updated: revision {} -> {} ({} providers)",
-                        self.provider_catalog.revision,
-                        catalog.revision,
-                        catalog.providers.len()
-                    );
-                }
-                self.provider_catalog = catalog;
-                self.provider_catalog_fetched = true;
-                // 设置页正开着就同步目录快照（目录分区的候选全部读它）。
-                if let Some(Overlay::Settings(st)) = self.overlays.last_mut() {
-                    st.catalog = self.provider_catalog.clone();
-                }
-            }
-            ActionResult::ProviderCatalog(Err(e)) => {
-                log::warn!("provider.list: {e}");
-            },
-            // `/remote` 页的三类结果：状态机都在 remote_ops 里，避免把这个 match 撑大。
-            ev @ (ActionResult::PairTicket(..)
-            | ActionResult::Devices(..)
-            | ActionResult::DeviceRevoked { .. }
-            | ActionResult::RemoteReconnect { .. }) => self.handle_remote_result(ev),
-            ActionResult::Account(result) => self.handle_account_result(result),
-            ActionResult::ConfigLoaded(Ok(v)) => match serde_json::from_value::<ConfigDto>(v) {
-                Ok(dto) => {
-                    self.config = Some(dto);
-                    // 设置页可能先于 config.load 打开：凭据来源在这里才第一次知道，
-                    // 账号行摘要/模型候选要跟着补一次（否则账号档会显示成 BYOK）。
-                    self.after_config_loaded();
-                }
-                Err(e) => {
-                    let hint = if e.to_string().contains("missing field `sandbox`") {
-                        "；daemon 未返回新版沙箱配置，请更新并重启当前连接的 daemon"
-                    } else {
-                        ""
-                    };
-                    self.toast(
-                        NoticeLevel::Error,
-                        format!("config.load 解析失败: {e}{hint}"),
-                    );
-                }
-            },
-            ActionResult::ConfigLoaded(Err(e)) => {
-                self.toast(NoticeLevel::Error, format!("config.load: {e}"));
-            }
-            ActionResult::ConfigWrite { label, result } => match result {
-                Ok(value) => {
-                    self.toast(NoticeLevel::Info, format!("{label} 已保存"));
-                    if label != "设置" {
-                        self.fetch_config();
-                    }
-                    if label == "设置" {
-                        self.settings_saving = false;
-                        match serde_json::from_value::<ConfigDto>(value) {
-                            Ok(dto) => {
-                                self.config = Some(dto);
-                                for overlay in &mut self.overlays {
-                                    if let Overlay::Settings(st) = overlay {
-                                        st.draft = Default::default();
-                                    }
-                                }
-                                self.after_config_loaded();
-                            }
-                            Err(error) => self.toast(
-                                NoticeLevel::Error,
-                                format!("设置已写入，但配置回读失败（保留草稿）：{error}"),
-                            ),
-                        }
-                    }
-                }
-                Err(e) => {
-                    if label == "设置" {
-                        self.settings_saving = false;
-                    }
-                    self.toast(NoticeLevel::Error, format!("{label}: {e}"));
-                }
-            },
-            ActionResult::Uploaded {
-                session_id,
-                path,
-                result,
-            } => match result {
-                Ok(content) => {
-                    if let Some(sess) = self.sessions.get_mut(&session_id) {
-                        sess.composer
-                            .attachments
-                            .push(session::Attachment { content });
-                        self.toast(NoticeLevel::Info, "附件已上传".to_string());
-                    } else {
-                        // 上传途中目标会话被关闭（异步竞态）：上传成功也无处可挂，
-                        // 必须说出来而不是静默丢弃。
+            ActionResult::Bootstrap { session_id, result } => {
+                let snapshot = match result {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
                         self.toast(
                             NoticeLevel::Error,
-                            format!("附件已上传但目标会话已关闭：{session_id}"),
+                            format!("快照拉取失败[{session_id}]：{error}"),
                         );
-                    }
-                }
-                Err(e) => {
-                    // 修正 winui 的静默吞错：上传失败必须可见。
-                    self.toast(NoticeLevel::Error, format!("附件上传失败 {path}: {e}"));
-                }
-            },
-            ActionResult::Dashboard { session_id, result } => {
-                self.dashboard_fetching.remove(&session_id);
-                match result {
-                    Ok(dash) => {
-                        if let Some(sess) = self.sessions.get_mut(&session_id)
-                            && (!dash.tasks.is_empty() || !dash.recent_edits.is_empty())
-                        {
-                            // 同上：dashboard 更新不触碰 transcript 渲染缓存。
-                            sess.dashboard = Some(dash);
-                        }
-                    }
-                    Err(_e) => {}
-                }
-            }
-            ActionResult::TurnsLoaded { session_id, results } => {
-                // 尾窗翻页回流（`load_older`）：typed 解析失败必须可见（account_ops
-                // 同款取舍），快照 null = 回合正文不可取（归档外/压缩丢弃）——标记
-                // 为不可用，避免每次 PageUp 都重复请求同一批 id。
-                let mut content_ids = HashSet::new();
-                let mut failures = 0usize;
-                {
-                    let Some(sess) = self.sessions.get_mut(&session_id) else {
                         return;
-                    };
-                    sess.loading_older = false;
-                    for (turn_id, value) in results {
-                        let parsed = match value {
-                            Ok(v) => serde_json::from_value::<
-                                Option<qaqh_ringing_contract::SessionTurnSnapshot>,
-                            >(v)
-                            .map_err(|e| e.to_string()),
-                            Err(e) => Err(e),
-                        };
-                        match parsed {
-                            Ok(Some(snapshot)) => {
-                                let filled = conversation_transcript::turn_from_snapshot(
-                                    &snapshot,
-                                    &sess.transcript_content,
-                                );
-                                content_ids
-                                    .extend(conversation_transcript::content_ids_from_snapshot(
-                                        &snapshot,
-                                    ));
-                                if !sess.timeline.fill_turn(filled) {
-                                    failures += 1;
-                                }
-                            }
-                            Ok(None) => {
-                                if let Some(turn) = sess
-                                    .timeline
-                                    .turns
-                                    .iter_mut()
-                                    .find(|turn| turn.turn_id == turn_id)
-                                {
-                                    turn.offloaded = false;
-                                    turn.user_text = "〔回合正文不可用〕".to_owned();
-                                }
-                                sess.timeline.bump();
-                            }
-                            Err(e) => {
-                                // 保留存根：下一次 PageUp 会重试同一批。
-                                failures += 1;
-                                log::warn!("session.turn 失败[{session_id}/{turn_id}]: {e}");
-                            }
-                        }
                     }
-                    if sess.timeline.turns.iter().all(|turn| !turn.offloaded) {
-                        sess.timeline.has_more = false;
-                    }
+                };
+                let transcript_content_ids =
+                    conversation_transcript::content_ids_from_snapshot(&snapshot);
+                let pending_interactions = snapshot.pending_interactions.clone();
+                let subagents: Vec<String> = snapshot
+                    .subagents
+                    .iter()
+                    .filter(|subagent| {
+                        !matches!(
+                            subagent.status,
+                            crate::protocol::TeamAgentStatus::Completed
+                                | crate::protocol::TeamAgentStatus::Errored
+                                | crate::protocol::TeamAgentStatus::Shutdown
+                        )
+                    })
+                    .map(|subagent| subagent.session_id.as_str().to_owned())
+                    .collect();
+                let activity = snapshot.activity;
+                let Some(sess) = self.sessions.get_mut(&session_id) else {
+                    return;
+                };
+                // 游标先接管水位（快照是权威基线），再由 UI 投影消费同一快照；
+                // 后续事件只经游标放行。
+                sess.cursor.rebaseline(&snapshot);
+                sess.cursor.reset_interactions();
+                let first_load = !sess.ready;
+                let was_follow = sess.scroll.follow;
+                conversation_transcript::apply_snapshot(sess, &snapshot);
+                sess.pending_input_text.clear();
+                // 吸顶 pin 兑现：快照里已经有对应回合的 user 文本时立即绑定。
+                if let Some(text) = &sess.pending_user_pin
+                    && let Some(turn) = sess
+                        .timeline
+                        .turns
+                        .iter()
+                        .rev()
+                        .find(|turn| turn.user_text == *text)
+                {
+                    sess.pinned_user_turn = Some(turn.turn_id.clone());
+                    sess.pending_user_pin = None;
                 }
-                if !content_ids.is_empty() {
-                    self.download_transcript_contents(session_id.clone(), content_ids);
+                if sess.pinned_user_turn.as_ref().is_some_and(|id| {
+                    !sess.timeline.turns.iter().any(|turn| turn.turn_id == *id)
+                }) {
+                    sess.pinned_user_turn = None;
                 }
-                if failures > 0 {
-                    self.toast(
-                        NoticeLevel::Warn,
-                        format!("更早回合取回失败 {failures} 条（可再次 PageUp 重试）"),
-                    );
+                if (first_load || was_follow)
+                    && sess.pinned_user_turn.is_none()
+                    && sess.pending_user_pin.is_none()
+                {
+                    sess.scroll.follow = true;
+                    sess.scroll.offset = 0;
+                }
+                // Snapshot 的活动状态与实时事件同一口径（working 收敛）。
+                sync_streaming_from_timeline(sess);
+                sess.conversation = Some(session::conversation_cache_from_snapshot(&snapshot));
+                self.apply_child_activity_hint(&session_id, activity);
+                // 快照的 `pending_interactions` 是 daemon 维护的未决集合：快照水位
+                // 会跳过「快照中已经挂起」的事实，面必须从这里补。
+                for interaction in pending_interactions {
+                    self.restore_pending_interaction(session_id.clone(), interaction);
+                }
+                for child in subagents {
+                    self.ensure_subagent_tracked(&session_id, &child);
+                }
+                // 快照落地是首屏草稿**最常见**的就绪点，在这里补发。
+                self.maybe_autosend_pending_prompt(&session_id);
+                if !transcript_content_ids.is_empty() {
+                    self.download_transcript_contents(session_id.clone(), transcript_content_ids);
                 }
                 self.redraw_requested = true;
             }
@@ -2919,13 +2169,247 @@ impl App {
                     Err(e) => self.toast(NoticeLevel::Error, format!("{label}失败：{e}")),
                 }
             }
+            ActionResult::SessionCreated(result) => match result {
+                Ok(summary) => {
+                    let created = summary.session_id.as_str().to_owned();
+                    if !self.tabs.contains(&created) {
+                        self.open_session_tab(&created);
+                        self.pending_creates.clear();
+                        self.transfer_pending_initial_prompt();
+                        self.toast(NoticeLevel::Info, format!("新会话已创建 {created}"));
+                    }
+                }
+                Err(error) => {
+                    // 拒绝是终态：不撤销 pending create 的话，状态栏的
+                    // `· creating…` 会一直挂到超时，用户以为还在创建。
+                    self.abort_pending_create(format!("新建会话: {error}"));
+                }
+            },
+            ActionResult::Ack {
+                session_id,
+                label,
+                result,
+            } => match result {
+                Ok(()) => {
+                    if label == "发送" {
+                        if let Some(session_id) = session_id.as_deref()
+                            && self
+                                .last_rejected_send
+                                .as_ref()
+                                .is_some_and(|(stashed, _)| stashed == session_id)
+                        {
+                            self.last_rejected_send = None;
+                        }
+                    }
+                }
+                Err(error) => {
+                    if session_id.is_none() {
+                        self.abort_pending_create(format!("{label}: {error}"));
+                        return;
+                    }
+                    // 发送失败：本地乐观 pin 必须解开，草稿由调用方回填。
+                    if label == "发送"
+                        && let Some(sess) =
+                            session_id.as_ref().and_then(|id| self.sessions.get_mut(id))
+                    {
+                        sess.pending_user_pin = None;
+                        sess.pinned_user_turn = None;
+                    }
+                    self.toast(NoticeLevel::Error, format!("{label}: {error}"));
+                }
+            },
+            ActionResult::Page { session_id, result } => {
+                let Some(sess) = self.sessions.get_mut(&session_id) else {
+                    return;
+                };
+                sess.loading_older = false;
+                match result {
+                    Ok(page) => {
+                        let cache = sess.transcript_content.clone();
+                        sess.timeline.prepend_page(&page, &cache);
+                        let content_ids = conversation_transcript::content_ids_from_page(&page);
+                        drop(sess);
+                        if !content_ids.is_empty() {
+                            self.download_transcript_contents(session_id.clone(), content_ids);
+                        }
+                    }
+                    Err(error) => {
+                        // `StaleCursor`：时间线代际变了，必须重取快照（绝不拼接）。
+                        log::warn!("transcript page failed for {session_id}: {error}");
+                        self.toast(
+                            NoticeLevel::Warn,
+                            format!("更早回合取回失败（{error}），已重取快照"),
+                        );
+                        drop(sess);
+                        self.spawn_bootstrap(session_id);
+                    }
+                }
+                self.redraw_requested = true;
+            }
+            ActionResult::Content {
+                session_id,
+                content_id,
+                result,
+            } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.pending_transcript_content.remove(&content_id);
+                    match result {
+                        Ok(text) => {
+                            conversation_transcript::apply_hydrated_content(
+                                sess,
+                                &content_id,
+                                &text,
+                            );
+                            sess.timeline.hydrate_content(&content_id, &text);
+                            self.redraw_requested = true;
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "content fetch failed for {session_id}/{content_id}: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+            ActionResult::SessionList(Ok(list)) => {
+                self.session_list_refresh
+                    .list_completed(true, Instant::now());
+                // 新建会话的**兜底发现**：有在途 create 时把最新建的那个开出来。
+                if !self.pending_creates.is_empty()
+                    && let Some(entry) = list.iter().max_by_key(|e| e.created_at_ms)
+                {
+                    let session_id = entry.session_id.as_str().to_owned();
+                    if !self.tabs.contains(&session_id) {
+                        self.open_session_tab(&session_id);
+                        self.pending_creates.clear();
+                        self.transfer_pending_initial_prompt();
+                        self.toast(NoticeLevel::Info, format!("新会话已创建 {session_id}"));
+                    }
+                }
+                // 侧栏的活动点与已打开会话的活动状态都来自这里（V3 没有独立的
+                // activity 端点，活动状态随摘要下发）。
+                for entry in &list {
+                    let session_id = entry.session_id.as_str().to_owned();
+                    self.activity_cache.insert(session_id.clone(), entry.activity);
+                    if let Some(sess) = self.sessions.get_mut(&session_id) {
+                        sess.activity = Some(entry.activity);
+                        sess.title = entry.title.clone();
+                        if sess.tool_mode.is_empty() {
+                            sess.tool_mode = session::tool_mode_label(entry.tool_mode).to_string();
+                        }
+                    }
+                }
+                self.session_list_cache = self.stable_session_order(list);
+                self.session_list_at = Some(Instant::now());
+                let count = self.filtered_sessions(self.home_show_archived).len();
+                if count > 0 && self.home_selected >= count {
+                    self.home_selected = count - 1;
+                }
+            }
+            ActionResult::SessionList(Err(error)) => {
+                self.session_list_refresh
+                    .list_completed(false, Instant::now());
+                self.toast(NoticeLevel::Error, format!("session.list: {error}"));
+            }
+            ActionResult::ProviderCatalog(Ok(catalog)) => {
+                if self.provider_catalog.revision != catalog.revision {
+                    log::info!(
+                        "provider catalog updated: revision {} -> {} ({} providers)",
+                        self.provider_catalog.revision,
+                        catalog.revision,
+                        catalog.providers.len()
+                    );
+                }
+                self.provider_catalog = catalog;
+                self.provider_catalog_fetched = true;
+                if let Some(Overlay::Settings(st)) = self.overlays.last_mut() {
+                    st.catalog = self.provider_catalog.clone();
+                }
+            }
+            ActionResult::ProviderCatalog(Err(error)) => {
+                log::warn!("config.providers: {error}");
+            }
+            ev @ (ActionResult::PairInvite(..)
+            | ActionResult::Devices(..)
+            | ActionResult::DeviceRevoked { .. }
+            | ActionResult::RemoteReconnect { .. }) => self.handle_remote_result(ev),
+            ActionResult::Account(result) => self.handle_account_result(result),
+            ActionResult::ConfigLoaded(Ok(dto)) => {
+                self.config = Some(dto);
+                // 设置页可能先于配置加载打开：凭据来源在这里才第一次知道，
+                // 账号行摘要/模型候选要跟着补一次（否则账号档会显示成 BYOK）。
+                self.after_config_loaded();
+            }
+            ActionResult::ConfigLoaded(Err(error)) => {
+                self.toast(NoticeLevel::Error, format!("config.load: {error}"));
+            }
+            ActionResult::ConfigWrite { label, result } => match result {
+                Ok(dto) => {
+                    self.toast(NoticeLevel::Info, format!("{label} 已保存"));
+                    self.settings_saving = false;
+                    if label == "设置" {
+                        self.config = Some(dto);
+                        for overlay in &mut self.overlays {
+                            if let Overlay::Settings(st) = overlay {
+                                st.draft = Default::default();
+                            }
+                        }
+                        self.after_config_loaded();
+                    } else {
+                        self.fetch_config();
+                    }
+                }
+                Err(error) => {
+                    if label == "设置" {
+                        self.settings_saving = false;
+                    }
+                    self.toast(NoticeLevel::Error, format!("{label}: {error}"));
+                }
+            },
+            ActionResult::Uploaded {
+                session_id,
+                path,
+                result,
+            } => match result {
+                Ok(hash) => {
+                    let Some(sess) = self.sessions.get_mut(&session_id) else {
+                        // 上传途中目标会话被关闭（异步竞态）：上传成功也无处可挂，
+                        // 必须说出来而不是静默丢弃。
+                        self.toast(
+                            NoticeLevel::Error,
+                            format!("附件已上传但目标会话已关闭：{session_id}"),
+                        );
+                        return;
+                    };
+                    sess.composer.attachments.push(session::Attachment {
+                        content: ContentRef::Blob {
+                            hash,
+                            len: 0,
+                        },
+                    });
+                    self.toast(NoticeLevel::Info, "附件已上传".to_string());
+                }
+                Err(error) => {
+                    self.toast(NoticeLevel::Error, format!("附件上传失败 {path}: {error}"));
+                }
+            },
+            ActionResult::Todos { session_id, result } => {
+                self.dashboard_fetching.remove(&session_id);
+                match result {
+                    Ok(todos) => {
+                        if let Some(sess) = self.sessions.get_mut(&session_id) {
+                            sess.todos = Some(todos);
+                        }
+                    }
+                    Err(error) => log::warn!("todo.status for {session_id}: {error}"),
+                }
+            }
             ActionResult::Team { session_id, result } => match result {
-                Ok(response) => {
-                    let snapshot = response.team;
+                Ok(overview) => {
                     self.teams
                         .entry(session_id.clone())
                         .or_default()
-                        .replace_from_snapshot(snapshot);
+                        .replace_from_snapshot(overview.team);
                     self.reconcile_team_tracking(&session_id);
                     self.flush_pending_team_status();
                     self.redraw_requested = true;
@@ -2990,24 +2474,21 @@ impl App {
     fn spawn_bootstrap(&mut self, session_id: String) {
         self.spawn_api(move |api, tx| async move {
             let result = api.bootstrap(&session_id).await;
-            let client_session_id = api.v2_client_session_id().await;
             let _ = tx.send(AppMsg::Action(ActionResult::Bootstrap {
                 session_id,
                 result,
-                client_session_id,
             }));
         });
     }
 
-    fn active_v2_read_only(&self) -> bool {
-        self.active_session()
-            .is_some_and(SessionState::v2_is_read_only)
+    fn active_read_only(&self) -> bool {
+        self.active_session().is_some_and(SessionState::is_read_only)
     }
 
     /// 只读（reset）时的写控制统一拦截；interaction 应答不经过这里。
     /// （上游已移除全会话 driver 席位，sends 不再被 driver gate。）
-    fn reject_if_v2_read_only(&mut self, action: &str) -> bool {
-        if !self.active_v2_read_only() {
+    fn reject_if_read_only(&mut self, action: &str) -> bool {
+        if !self.active_read_only() {
             return false;
         }
         self.toast(NoticeLevel::Warn, format!("会话只读，{action}不可用"));
@@ -3020,7 +2501,7 @@ impl App {
         Fut: std::future::Future<Output = ()> + Send,
     {
         let api = ApiCtx {
-            client: self.runtime.client_opt(),
+            runtime: self.runtime.client_opt().map(|_| self.runtime.clone()),
         };
         let tx = self.msg_tx.clone();
         tokio::spawn(async move { task(api, tx).await });
@@ -3762,11 +3243,11 @@ mod tests {
         for (seq, turn, text) in [(1, "other", "another client"), (2, "mine", "my prompt")] {
             app.handle(AppMsg::Runtime(RuntimeMsg::Timeline {
                 session_id: "session".into(),
-                entry: Box::new(crate::app::timeline_compat::TimelineEntry {
+                entry: Box::new(crate::app::transcript_view::TimelineEntry {
                     timeline_seq: seq,
                     turn_id: turn.into(),
                     round_num: Some(0),
-                    event: crate::app::timeline_compat::TimelineEvent::TurnOpened {
+                    event: crate::app::transcript_view::TimelineEvent::TurnOpened {
                         user_text: text.into(),
                     },
                 }),
@@ -3888,7 +3369,7 @@ mod tests {
         });
         assert!(app.sessions["session"].ringing_v2.is_resync_pending());
         assert!(
-            app.sessions["session"].v2_is_read_only(),
+            app.sessions["session"].is_read_only(),
             "resync 等待期本地视图只读"
         );
 
@@ -3971,12 +3452,12 @@ mod tests {
 
         app.handle_runtime(RuntimeMsg::Timeline {
             session_id: "session".into(),
-            entry: Box::new(crate::app::timeline_compat::TimelineEntry {
+            entry: Box::new(crate::app::transcript_view::TimelineEntry {
                 timeline_seq: 1,
                 turn_id: "turn-1".into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::TurnSealed {
-                    state: crate::app::timeline_compat::TimelineTurnState::Completed,
+                event: crate::app::transcript_view::TimelineEvent::TurnSealed {
+                    state: crate::app::transcript_view::TimelineTurnState::Completed,
                     failure: None,
                 },
             }),
@@ -3998,12 +3479,12 @@ mod tests {
 
         let sample = |usage: qaqh_client::UsageInfo| RuntimeMsg::Timeline {
             session_id: "session".into(),
-            entry: Box::new(crate::app::timeline_compat::TimelineEntry {
+            entry: Box::new(crate::app::transcript_view::TimelineEntry {
                 timeline_seq: 1,
                 // 刻意用一个**还没开**的回合：采样不依赖它。
                 turn_id: "turn-not-opened".into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::UsageSampled { usage },
+                event: crate::app::transcript_view::TimelineEvent::UsageSampled { usage },
             }),
         };
 
@@ -4058,11 +3539,11 @@ mod tests {
         // 1. timeline 开回合：模型 Running，streaming 武装。
         app.handle_runtime(RuntimeMsg::Timeline {
             session_id: "session".into(),
-            entry: Box::new(crate::app::timeline_compat::TimelineEntry {
+            entry: Box::new(crate::app::transcript_view::TimelineEntry {
                 timeline_seq: 1,
                 turn_id: "turn-1".into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::TurnOpened {
+                event: crate::app::transcript_view::TimelineEvent::TurnOpened {
                     user_text: "q".into(),
                 },
             }),
@@ -4095,11 +3576,11 @@ mod tests {
         // 3. 迟到的 timeline 条目（同一回合的收尾分片）：不得重新钉回 answering。
         app.handle_runtime(RuntimeMsg::Timeline {
             session_id: "session".into(),
-            entry: Box::new(crate::app::timeline_compat::TimelineEntry {
+            entry: Box::new(crate::app::transcript_view::TimelineEntry {
                 timeline_seq: 2,
                 turn_id: "turn-1".into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::TextDelta {
+                event: crate::app::transcript_view::TimelineEvent::TextDelta {
                     block_id: "b1".into(),
                     fragment_seq: 0,
                     delta: "迟到的尾巴".into(),
@@ -5003,18 +4484,18 @@ mod tests {
         app.tabs.push("session".into());
         app.sessions
             .insert("session".into(), SessionState::new("session".into()));
-        let tool: crate::app::timeline_compat::TimelineTool =
+        let tool: crate::app::transcript_view::TimelineTool =
             serde_json::from_value(serde_json::json!({
                 "tool_call_id": "call-todo-1",
                 "name": "todo_write",
                 "state": "running"
             }))
             .expect("tool");
-        let entry = crate::app::timeline_compat::TimelineEntry {
+        let entry = crate::app::transcript_view::TimelineEntry {
             timeline_seq: 1,
             turn_id: "turn-1".into(),
             round_num: Some(0),
-            event: crate::app::timeline_compat::TimelineEvent::ToolUpdated {
+            event: crate::app::transcript_view::TimelineEvent::ToolUpdated {
                 block_id: "todo-1".into(),
                 tool,
             },

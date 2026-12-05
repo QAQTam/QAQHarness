@@ -8,10 +8,9 @@
 //! （D1 有损客户端纪律）——思考信息以回合头的聚合计数呈现。
 
 use crate::app::session::SessionState;
-use crate::app::timeline_compat::{
-    TimelineBlockKind, TimelineToolBody, TimelineToolState, TimelineTurnState,
-};
+use crate::app::transcript_view::{TimelineBlockKind, TimelineToolState, TimelineTurnState};
 use crate::app::timeline_model::{Block, ToolCard, Turn};
+use crate::protocol::ToolArtifactView;
 
 /// 渲染整个会话为 Markdown。
 pub(crate) fn export_markdown(sess: &SessionState) -> String {
@@ -142,7 +141,7 @@ fn export_tool(out: &mut String, tool: &ToolCard) {
 
     // header（投影优先）。
     if let Some(h) = d.and_then(|d| d.header.as_ref()) {
-        use crate::app::timeline_compat::TimelineToolHeader as H;
+        use crate::app::transcript_view::TimelineToolHeader as H;
         let line = match h {
             H::Path { path, .. } => Some(format!("- 路径：`{path}`")),
             H::Shell { command } => Some(format!("- 命令：`{command}`")),
@@ -280,7 +279,7 @@ fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::timeline_compat::{
+    use crate::app::transcript_view::{
         TimelineBlockState, TimelineFailure, TimelineToolDisplay, TimelineToolState,
         TimelineTurnState,
     };
@@ -374,7 +373,7 @@ mod tests {
                             diff: None,
                             lines_added: 0,
                             lines_removed: 0,
-                            header: Some(crate::app::timeline_compat::TimelineToolHeader::Shell {
+                            header: Some(crate::app::transcript_view::TimelineToolHeader::Shell {
                                 command: "cargo test".into(),
                             }),
                             body: Some(TimelineToolBody::Shell {

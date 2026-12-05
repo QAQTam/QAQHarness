@@ -388,7 +388,7 @@ impl App {
             } else {
                 "中止"
             };
-            self.reject_if_v2_read_only(action);
+            self.reject_if_read_only(action);
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

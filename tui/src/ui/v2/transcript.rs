@@ -19,9 +19,21 @@ use super::display_tool_name;
 
 /// Path 头部的操作语义（动词事实源）。直接吃权威 wire 类型，本仓不手抄镜像
 /// ——纪律同 protocol/mod.rs。
-pub use crate::app::timeline_compat::TimelinePathOp as PathOp;
+/// 文件类工具的动词（渲染词汇，不是线缆类型）。
+///
+/// RingingV3 用 `ToolArtifactView::FileMutation.op: ToolFileOp` 表达权威语义，
+/// 本枚举是它在卡片头部那一行里的渲染投影。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PathOp {
+    Read,
+    Write,
+    Edit,
+    List,
+    Patch,
+    Delete,
+    Unknown,
+}
 /// 思考类别（摘要 / 完整 / 加密 / 已抹除）：显示规则的单一真源在 `qaqh_client`。
-pub use qaqh_client::ReasoningKind;
 const MIN_WIDTH: usize = 20;
 
 /// 工具正文的预览行数（终态）。与三家一致取 3——再多就不是「扫一眼」了。
@@ -96,7 +108,7 @@ impl ToolState {
 /// write→Wrote、patch→Patched、delete→Deleted。没有它，头部只剩
 /// 「改过某个文件」一种说法——改一行、整文件覆盖和删除读起来一样。
 ///
-/// op 用权威 wire 类型 `crate::app::timeline_compat::TimelinePathOp`（Copy），本仓不手抄镜像
+/// op 用权威 wire 类型 `crate::app::transcript_view::TimelinePathOp`（Copy），本仓不手抄镜像
 /// ——纪律同 protocol/mod.rs。它没实现 `Hash`，所以这里的 `Hash` derive 全部
 /// 撤除：这些 view 类型从未被哈希过（全仓零使用点），derive 是历史遗留的死
 /// 面——而且 wire 类型缺哪个 trait 都不该倒逼本仓改后端。
@@ -363,11 +375,6 @@ pub enum BlockKind {
         text: String,
         duration: Option<Duration>,
         expanded: bool,
-        /// 思考类别；`None` = 后端未标注（本字段引入前的历史块）。
-        ///
-        /// `Encrypted` / `Redacted` 不该出现在这里（adapter 依
-        /// `ReasoningKind::is_displayable()` 直接丢弃），留着只为类型完整。
-        kind: Option<ReasoningKind>,
     },
     Tool(Box<ToolBlock>),
     System {
@@ -482,11 +489,9 @@ pub fn render_block(block: &TranscriptBlock, width: usize, theme: &Theme) -> Vec
             text,
             duration,
             expanded,
-            kind,
         } => render_thinking(
             text,
             *duration,
-            *kind,
             block.state == BlockState::Live,
             *expanded,
             width,
@@ -569,7 +574,6 @@ fn render_assistant(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static
 fn render_thinking(
     text: &str,
     duration: Option<Duration>,
-    kind: Option<ReasoningKind>,
     live: bool,
     expanded: bool,
     width: usize,
@@ -579,13 +583,9 @@ fn render_thinking(
     let prefix = format!("{} ", theme.glyph.thinking);
     let continuation = " ".repeat(prefix.width());
     let mut lines = Vec::new();
-    // 订阅套餐路径只给服务端**摘要**。把它渲染成和完整思考一模一样的一句话，
-    // 就是替上游撒谎——所以摘要必须在头部明说（标记沿用中文提示的既有风格）。
-    let tag = if matches!(kind, Some(ReasoningKind::Summary)) {
-        " · 摘要"
-    } else {
-        ""
-    };
+    // RingingV3 的块事件不再携带「思考类别」（摘要/加密/抹除）：协议里没有这个
+    // 事实，渲染层就不再给思考打任何可信度标签——不知道就不说。
+    let tag = "";
 
     if live {
         lines.push(Line::from(vec![

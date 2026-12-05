@@ -1,4 +1,4 @@
-//! qaqh-tui：QAQ-Harness 的终端前端（V2 Fullscreen；Ringing v2）。
+//! qaqh-tui：QAQ-Harness 的终端前端（Fullscreen；RingingV3）。
 
 // Windows/MSVC：链接测试二进制时，个别以 /MT 编译的原生依赖与主程序的 /MD
 // 动态 CRT 混链，link.exe 会输出 LNK4098（默认库 LIBCMT 冲突）。这是 Rust 在
@@ -9,7 +9,6 @@
 #![cfg_attr(windows, allow(linker_messages))]
 
 mod app;
-mod genui;
 mod local_config;
 mod protocol;
 mod runtime;
@@ -74,63 +73,44 @@ fn main() -> Result<()> {
         }
         Some("--help") | Some("-h") | Some("help") => {
             println!(
-                "qaqh-tui {} — QAQ-Harness 终端客户端 (qaqh.Ringing v{})",
+                "qaqh-tui {} — QAQ-Harness 终端客户端 (RingingV3)",
                 env!("CARGO_PKG_VERSION"),
-                qaqh_client::RINGING_V2_VERSION
             );
             println!();
             println!("用法:");
-            println!("  qaqh-tui            连接本地 daemon 并进入 V2 全屏 TUI");
+            println!("  qaqh-tui            连接本地 daemon 并进入全屏 TUI");
             println!("  qaqh-tui resume     直接浏览当前工作区下的会话");
             println!("  qaqh-tui --no-spawn 不自动拉起 daemon（仅连接已有实例）");
-            println!("  qaqh-tui --remote http://<ip>:<port> --token <T>  直连远端 daemon");
-            println!("  qaqh-tui doctor     自检：发现/pid 判活/open 握手");
+            println!("  qaqh-tui doctor     自检：daemon.endpoint 发现 + V3 握手 + 版本探针");
             println!("  qaqh-tui --version  打印版本");
             println!();
             println!(
                 "环境: QAQH_DATA_DIR（数据目录覆盖）、QAQH_BACKEND_ROOT（daemon 拉起候选）、QAQH_DEFAULT_CWD（新建会话默认工作区，支持 ~/ 展开）、QAQH_THEME=night|day|terminal|auto"
             );
             println!(
-                "     QAQH_REMOTE_URL / QAQH_REMOTE_TOKEN / QAQH_REMOTE_TLS_FP（远端直连，等价于 \
-                 --remote/--token/--tls-fp；凭据走环境变量比走 argv 安全，argv 在同机进程表里可读）"
+                "     QAQH_CHANNEL（发布渠道，须与 daemon 一致；缺省 dev/stable 按构建档）、\
+                 QAQH_TUI_LOG=<path>（诊断日志）"
             );
             println!();
-            println!(
-                "远端 https:// 需要证书指纹锚定（--tls-fp 或 QAQH_REMOTE_TLS_FP，daemon 自签证书的 \
-                 sha256）：客户端以该指纹为唯一信任锚。无指纹时请使用 http://。"
-            );
             return Ok(());
         }
         _ => {}
     }
 
     if args.iter().any(|arg| arg == "--v1") {
-        bail!("v1 全屏兼容路径已删除；当前仅支持 V2 fullscreen");
+        bail!("v1 全屏兼容路径已删除；当前仅支持 fullscreen");
     }
     if args.iter().any(|arg| arg == "--v2-inline") || std::env::var_os("QAQH_V2_INLINE").is_some() {
-        bail!("v2 inline 旧版设计已删除；当前仅支持 V2 fullscreen");
+        bail!("inline 旧版设计已删除；当前仅支持 fullscreen");
     }
 
     let resume = args.iter().any(|arg| arg == "resume");
     let no_spawn = args.iter().any(|arg| arg == "--no-spawn");
-    // 远端直连目标（`--remote/--token` 或同名环境变量）。校验放在这里：给了个
-    // 非法地址却要先进终端、再对着空白屏猜原因，是最差的失败方式。
-    let remote = runtime::resolve_remote_target(
-        &args,
-        std::env::var("QAQH_REMOTE_URL").ok().as_deref(),
-        std::env::var("QAQH_REMOTE_TOKEN").ok().as_deref(),
-        std::env::var("QAQH_REMOTE_TLS_FP").ok().as_deref(),
-    )
-    .map_err(anyhow::Error::msg)?;
-    if remote.is_some() && !no_spawn {
-        // 直连模式不拉 daemon，`--no-spawn` 只是没写出来而已——明示而不是静默。
-        println!("远端直连：不读取 daemon.json、不自动拉起 daemon（等价 --no-spawn）");
-    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("构建 tokio runtime")?;
-    runtime.block_on(terminal::agent::run(no_spawn, resume, remote))
+    runtime.block_on(terminal::agent::run(no_spawn, resume))
 }
 
 // ───────────────────────── doctor 自检 ─────────────────────────
@@ -145,53 +125,63 @@ fn doctor() -> Result<()> {
 async fn doctor_async() -> Result<()> {
     println!("== qaqh-tui doctor ==");
 
-    // 1) discovery + pid 存活。
-    match qaqh_client::read_discovery() {
-        Ok(d) if qaqh_client::discovery::process_is_running(d.pid) => {
-            println!(
-                "[1] daemon.json: endpoint={} pid={} epoch={} version={} channel={}",
-                d.endpoint, d.pid, d.server_epoch, d.daemon_version, d.channel
-            );
-            println!("[2] pid {} 存活", d.pid);
+    // 1) 端点发现：`daemon.endpoint` 是 postcard 编码的无版本契约，渠道/构建 id
+    //    不匹配一律 Fail-Closed（硬连的后果是把旧形状按新形状解码）。
+    let root = qaqh_client::data_dir();
+    let channel = std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
+        if cfg!(debug_assertions) {
+            "dev".into()
+        } else {
+            "stable".into()
         }
-        Ok(d) => {
-            println!("[1] daemon.json 过期（pid {} 已退出）", d.pid);
-            println!("[2] 运行 qaqh-tui 时会尝试拉起 daemon");
-        }
-        Err(e) => {
-            println!(
-                "[1] daemon.json 不可用（数据目录: {}）：{e}",
-                qaqh_client::discovery::data_dir().display()
-            );
-            println!("[2] 运行 qaqh-tui 时会尝试拉起 daemon");
+    });
+    println!("[1] 数据目录: {}", root.display());
+    match qaqh_client::v3::resolve_daemon_endpoint(&root, &channel, None) {
+        Ok(endpoint) => println!(
+            "[2] daemon.endpoint: build_id={} channel={} ipc={:?} rev={} written_at={}",
+            endpoint.build_id,
+            endpoint.channel.0,
+            endpoint.local_ipc,
+            endpoint.protocol_rev,
+            endpoint.written_at_ms
+        ),
+        Err(error) => {
+            println!("[2] daemon.endpoint 不可用（渠道 {channel}）：{error}");
+            println!("    运行 qaqh-tui（不带 --no-spawn）时会尝试拉起 daemon");
         }
     }
 
-    // 2) open 握手。协议代差/凭据问题都在这一步暴露。
-    match qaqh_client::Client::connect_async(qaqh_client::ClientOptions {
-        launch_daemon_if_missing: true,
-        ..Default::default()
-    })
-    .await
+    // 2) 握手 + 版本探针。协议代差、渠道失配、凭据问题都在这一步暴露。
+    let instance = uuid::Uuid::new_v4().to_string();
+    let client = qaqh_client::v3::V3Client::connect_local(&root, None, &channel, &instance, true)
+        .await
+        .map_err(|error| anyhow::anyhow!("[3] V3 握手失败：{error} —— 请更新客户端或重启 daemon"))?;
+    match client
+        .call(qaqh_protocol::ControlRequest::System(
+            qaqh_protocol::SystemRequest::Version,
+        ))
+        .await
+        .map_err(|error| anyhow::anyhow!("[3] 版本探针失败：{error}"))?
     {
-        Ok(client) => {
-            match client.session_state().await {
-                Some(state) => println!(
-                    "[3] open: session={} epoch={} lease_ttl={}ms renew={}ms",
-                    state.client_session_id,
-                    state.server_epoch,
-                    state.lease_ttl_ms,
-                    state.renew_interval_ms
-                ),
-                None => bail!("[3] open 成功但未协商出 session"),
-            }
-            println!("[4] OK —— 可以运行 qaqh-tui");
-            client.close();
-            Ok(())
-        }
-        Err(qaqh_client::ClientError::Negotiation(m)) => {
-            bail!("[3] open 被拒（协议代差）: {m} —— 请更新客户端或 daemon")
-        }
-        Err(e) => bail!("[3] open 失败: {e}"),
+        qaqh_protocol::ControlResponse::System(qaqh_protocol::SystemResponse::Version {
+            build_id,
+            protocol_rev,
+        }) => println!("[3] 握手成功：build_id={build_id} protocol_rev={protocol_rev}"),
+        other => bail!("[3] 版本探针回执形状不符：{other:?}"),
     }
+    match client
+        .call(qaqh_protocol::ControlRequest::System(
+            qaqh_protocol::SystemRequest::Health,
+        ))
+        .await
+        .map_err(|error| anyhow::anyhow!("[4] 存活探针失败：{error}"))?
+    {
+        qaqh_protocol::ControlResponse::System(qaqh_protocol::SystemResponse::Health {
+            uptime_ms,
+            peers,
+        }) => println!("[4] 存活：uptime={uptime_ms}ms peers={peers}"),
+        other => bail!("[4] 存活探针回执形状不符：{other:?}"),
+    }
+    println!("[5] OK —— 可以运行 qaqh-tui");
+    Ok(())
 }

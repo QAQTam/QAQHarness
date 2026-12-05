@@ -1,18 +1,18 @@
-//! 单会话状态：timeline 模型、流式相位、挂起交互面板、composer、滚动。
+//! 单会话状态：transcript 模型、流式相位、挂起交互面板、composer、滚动。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::app::ringing_v2::RingingV2SessionModel;
-use crate::app::timeline_compat::TimelineBlockKind;
 use crate::app::timeline_model::TimelineModel;
-use serde::Deserialize;
-// 权威契约类型（backend-v3 直连 `qaqh-ringing-contract`，无镜像）。
+use crate::app::transcript_view::{TimelineBlockKind, TimelineFailure};
+// 权威契约类型（RingingV3 直连 `qaqh-protocol`，无镜像）。
 // TUI 自有的展示层类型（AskMode / AskQuestion / PermissionCategory /
-// PermissionRisk / ConversationCache / DashboardSnapshot）在
-// 本模块定义——它们是渲染概念，不是 wire 概念。
-use qaqh_ringing_contract::fact::{ActivityState, ContentRef, TurnError, UsageInfo};
-use qaqh_ringing_contract::SessionState as ContractSessionState;
+// PermissionRisk / ConversationCache）在本模块定义——它们是渲染概念，
+// 不是 wire 概念。
+use crate::protocol::{
+    ActivityState, ContentRef, GoalView, PermissionRequestView, SessionEventFrame, SessionSnapshot,
+    TodoListSnapshot, ToolMode, UsageInfo,
+};
 
 // ───────────────────────── 展示层本地类型 ─────────────────────────
 
@@ -20,6 +20,16 @@ use qaqh_ringing_contract::SessionState as ContractSessionState;
 /// 会话创建时携带；`session.settings.patch` 的 `tools` 可在线切换（见
 /// `transcript_ops::toggle_mode`）。plan/code 旧双档已随 backend-v3 拆除。
 pub const DEFAULT_TOOL_MODE: &str = "standard";
+
+/// `ToolMode` → 本仓的工具档字符串（`session.tool_mode` 与设置页对照用的词表）。
+pub fn tool_mode_label(mode: ToolMode) -> &'static str {
+    match mode {
+        ToolMode::Core => "core",
+        ToolMode::Standard => "standard",
+        ToolMode::Custom => "custom",
+        ToolMode::Ptc => "ptc",
+    }
+}
 
 /// ask 面板的单题模式（v3 正文是 ASK v1 散文，题数 ≥2 即 batch）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,24 +72,6 @@ pub struct ConversationCache {
     pub model: Option<String>,
 }
 
-/// `session.dashboard` 的 typed 读模型（B08 权威 DTO 的 TUI 侧形状，
-/// 由 `protocol` 闸测试对照 daemon handler 锁定）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-pub struct DashboardSnapshot {
-    pub tasks: Vec<DashboardTask>,
-    pub recent_edits: Vec<String>,
-}
-
-/// `session.dashboard` 的单条任务卡。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct DashboardTask {
-    pub id: String,
-    pub subject: String,
-    pub description: String,
-    pub status: String,
-    pub evidence: Option<String>,
-}
-
 /// `workspace.list` 条目（daemon 工作区注册表的 typed 镜像；与
 /// qaqh-electron 的 `WorkspaceEntry` 同源生成物）。只读，本仓不发它的写模型。
 ///
@@ -115,7 +107,7 @@ pub struct ProviderCatalog {
     pub revision: u64,
     /// 全局默认模型（`model.selection.set_default` 的读回）。缺席 = 未设置。
     #[serde(default)]
-    pub default_model_selection: Option<qaqh_types::ModelSelection>,
+    pub default_model_selection: Option<crate::protocol::ModelSelection>,
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderEntry>,
 }
@@ -205,6 +197,85 @@ pub struct StreamingState {
     pub tool_name: Option<String>,
     /// 武装时刻：幽灵清除的宽限判据（见 [`STREAM_GHOST_GRACE`]）。
     pub armed_at: Instant,
+}
+
+/// 会话事件流游标（单会话单 `seq` 的客户端账本）。
+///
+/// 三条不变量：
+/// 1. **单调去重**：`seq <= last_seq` 的帧是重放（断线续订的正常路径），丢弃且
+///    不计为异常；
+/// 2. **resync 闸**：收到 `ResyncRequired` 或翻页 `StaleCursor` 后暂停摄入，直到
+///    新快照落地（否则旧代际的增量会把错位的历史拼进新时间线）；
+/// 3. **快照基线**：快照带 `seq` 与 `timeline_epoch`，落地即成为新基线。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventCursor {
+    last_seq: u64,
+    timeline_epoch: u64,
+    awaiting_resync: bool,
+    /// 尚在等待处置的交互 id（重复投递幂等：同 id 只弹一次面板）。
+    live_interactions: HashSet<String>,
+}
+
+impl EventCursor {
+    /// 已摄入的最大序号（续订 `since_seq` 的依据）。
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
+
+    /// 当前时间线代际（翻页校验用）。
+    pub fn timeline_epoch(&self) -> u64 {
+        self.timeline_epoch
+    }
+
+    /// 是否处于「等新快照」状态。
+    pub fn awaiting_resync(&self) -> bool {
+        self.awaiting_resync
+    }
+
+    /// 尝试摄入一帧：返回 `true` 表示该帧是新的、应当应用。
+    pub fn accept(&mut self, frame: &SessionEventFrame) -> bool {
+        if self.awaiting_resync {
+            return false;
+        }
+        if frame.meta.seq <= self.last_seq {
+            return false;
+        }
+        self.last_seq = frame.meta.seq;
+        true
+    }
+
+    /// 进入 resync（缺口/代际不符）：在快照落地前拒绝一切增量。
+    pub fn require_resync(&mut self, timeline_epoch: u64) {
+        self.awaiting_resync = true;
+        self.timeline_epoch = timeline_epoch;
+    }
+
+    /// 新快照落地：重置基线并放行增量。
+    pub fn rebaseline(&mut self, snapshot: &SessionSnapshot) {
+        self.last_seq = snapshot.seq;
+        self.timeline_epoch = snapshot.timeline_epoch;
+        self.awaiting_resync = false;
+    }
+
+    /// 记一条待处置交互；返回 `true` 表示首次出现（调用方据此弹面板）。
+    pub fn note_interaction(&mut self, interaction_id: &str) -> bool {
+        self.live_interactions.insert(interaction_id.to_owned())
+    }
+
+    /// 交互已被处置/过期；返回 `true` 表示它此前确实在等待（调用方据此收面板）。
+    pub fn resolve_interaction(&mut self, interaction_id: &str) -> bool {
+        self.live_interactions.remove(interaction_id)
+    }
+
+    /// 时间线代际变更（截断事件携带新代际）。
+    pub fn set_timeline_epoch(&mut self, timeline_epoch: u64) {
+        self.timeline_epoch = timeline_epoch;
+    }
+
+    /// 清空交互账本（快照重基线：快照自带权威 `pending_interactions`）。
+    pub fn reset_interactions(&mut self) {
+        self.live_interactions.clear();
+    }
 }
 
 /// 工作提示的反闪烁窗口；动画禁用时仍需在越过该边界后显示静态提示。
@@ -670,13 +741,15 @@ pub struct SessionState {
     pub current_rounds: HashMap<String, u32>,
     /// bootstrap 快照的 conversation 缓存（model 单值）。
     pub conversation: Option<ConversationCache>,
-    /// canonical v3 会话状态机：水位、resync、interaction。
-    pub ringing_v2: RingingV2SessionModel,
+    /// 会话事件流游标：单调 `seq` 去重、时间线代际与 resync 闸。
+    pub cursor: EventCursor,
     pub activity: Option<ActivityState>,
     /// **最近一次请求**的 provider 真值用量（`AssistantBlock` / `TurnEnded` 携带）。
     pub usage: Option<UsageInfo>,
-    /// 会话累计用量：`SessionMeta.usage_totals` 随 `session.list` 刷新，是后端
-    /// 唯一的聚合点（本仓不再自己按轮累加，避免与 daemon 口径漂移）。
+    /// 会话累计用量：按权威 `TurnFinished.usage` 逐回合累加。
+    ///
+    /// RingingV3 的 `SessionSummary` 不带聚合用量（后端没有这个聚合点），所以
+    /// 累加口径落在客户端，说明书上也写「本会话内已观测累计」而不是「服务端总计」。
     pub usage_totals: Option<UsageInfo>,
     /// 最近**已结束**回合的 `(turn_id, 信封 ts_ms)`。
     ///
@@ -691,10 +764,10 @@ pub struct SessionState {
     pub responded_permissions: RespondedPermissions,
     /// 会话持久目标（ADR-0015）。bootstrap `state.goal` 与 `GoalUpdated` 帧
     /// 同形状；`None` = 无 goal。状态行 goal 段只读这里。
-    pub goal: Option<qaqh_ringing_contract::state::GoalView>,
-    /// workspace 面板数据（`session.dashboard` typed 拉取）。
-    pub dashboard: Option<DashboardSnapshot>,
-    pub last_error: Option<TurnError>,
+    pub goal: Option<GoalView>,
+    /// todo 快照（`SessionRequest::GetTodos`；工作区面板与任务板共用）。
+    pub todos: Option<TodoListSnapshot>,
+    pub last_error: Option<TimelineFailure>,
     pub composer: Composer,
     pub scroll: ScrollState,
     /// 本地发送等待权威 TurnOpened；绑定后按回合 user 行吸顶，不随流输出滚走。
@@ -710,6 +783,8 @@ pub struct SessionState {
     pub expanded_thinking_revision: u64,
     /// bootstrap / re-baseline 是否已就绪。
     pub ready: bool,
+    /// 渲染代际：快照替换 / 大内容取回后自增，渲染缓存据此整片失效。
+    pub rendering_epoch: u64,
     /// 加载更早：in-flight 去重。
     pub loading_older: bool,
     /// 后台 tab 停流标记：非可见 tab 的 v2 stream 被退订以省事件处理，
@@ -720,7 +795,6 @@ pub struct SessionState {
 
 impl SessionState {
     pub fn new(session_id: String) -> Self {
-        let ringing_v2 = RingingV2SessionModel::new(session_id.clone());
         Self {
             session_id,
             title: None,
@@ -731,7 +805,7 @@ impl SessionState {
             pending_transcript_content: HashSet::new(),
             current_rounds: HashMap::new(),
             conversation: None,
-            ringing_v2,
+            cursor: EventCursor::default(),
             activity: None,
             usage: None,
             usage_totals: None,
@@ -741,7 +815,7 @@ impl SessionState {
             pending_permissions: Vec::new(),
             responded_permissions: RespondedPermissions::default(),
             goal: None,
-            dashboard: None,
+            todos: None,
             last_error: None,
             composer: Composer::default(),
             scroll: ScrollState {
@@ -756,6 +830,7 @@ impl SessionState {
             expanded_thinking: HashSet::new(),
             expanded_thinking_revision: 0,
             ready: false,
+            rendering_epoch: 0,
             loading_older: false,
             suspended: false,
         }
@@ -845,8 +920,8 @@ impl SessionState {
 
     /// 只读仅由 resync 状态决定：本地视图已知过期时不给写入口；
     /// 交互应答仍可继续。
-    pub fn v2_is_read_only(&self) -> bool {
-        self.ringing_v2.is_read_only()
+    pub fn is_read_only(&self) -> bool {
+        self.cursor.awaiting_resync
     }
 
     /// 状态栏标签（working / waiting / idle…）。
@@ -867,6 +942,15 @@ impl SessionState {
             _ => "idle".into(),
         }
     }
+}
+
+/// 会话退出流式的统一收口。
+pub fn tool_is_terminal(status: crate::protocol::ToolCallStatus) -> bool {
+    use crate::protocol::ToolCallStatus as S;
+    matches!(
+        status,
+        S::Succeeded | S::Failed | S::Cancelled | S::Indeterminate
+    )
 }
 
 /// 会话退出流式的统一收口。
@@ -899,117 +983,60 @@ pub const STREAM_GHOST_GRACE: Duration = Duration::from_secs(2);
 /// 换源口径：累计用量取 `SessionMeta.usage_totals`（后端唯一的聚合点，随
 /// `session.list` 到达）；上下文窗口分母在 provider 目录（`App::context_limit`），
 /// 不在本仓另存副本。
-pub fn conversation_cache_from_state(
-    state: &ContractSessionState,
-) -> (ConversationCache, Option<UsageInfo>) {
-    let mut cache = ConversationCache::default();
-    let mut usage = None;
-    for entry in state.timeline.iter().rev() {
-        if let qaqh_ringing_contract::state::TimelineEntry::AssistantBlock {
-            model,
-            usage: block_usage,
-            ..
-        } = entry
-        {
-            cache.model = Some(model.clone());
-            usage = block_usage.clone();
-            break;
-        }
+pub fn conversation_cache_from_snapshot(snapshot: &SessionSnapshot) -> ConversationCache {
+    ConversationCache {
+        model: snapshot
+            .model_selection
+            .as_ref()
+            .map(|selection| format!("{}/{}", selection.provider_id, selection.model_id)),
     }
-    (cache, usage)
 }
 
-/// 把一帧**流中 usage 采样**（`TimelineEvent::UsageSampled`）合进 HUD 的用量槽。
+/// 把一帧**回合终态用量**并入会话累计（`TurnFinished.usage` 是权威单回合用量）。
 ///
-/// 语义是后端契约写的「有才更新」（`qaqh-domain/src/timeline.rs:499-508`）：采样由端点
-/// 随手报，**缺字段是常态**（Anthropic 的 `message_delta` 只带 output）。整包替换的
-/// 后果不是少一个数，而是**界面说谎**：刚拿到的 prompt/缓存值被打回 0，状态栏的
-/// 上下文占比突然变空、缓存命中率从「有」变成「没上报」。
-///
-/// `total_tokens` 单独处理：采样没给就按两个分项自洽地补，否则 HUD 会出现
-/// 「prompt 刚涨、总数还是旧的」这种自相矛盾。
-///
-/// 返回是否真的有字段变化——调用方据此决定要不要强制重绘（采样 ~1/s，不必帧帧重画）。
-#[cfg(test)]
-pub fn merge_sampled_usage(slot: &mut Option<UsageInfo>, sample: &UsageInfo) -> bool {
-    let before = slot.clone();
+/// RingingV3 没有独立的流中采样帧（V2 的 `UsageSampled` 已退役），HUD 的实时
+/// 刷新改由 `ContextUsageObserved` 承担——那条事件只更新「当前请求」槽，不参与
+/// 累计；累计只认终态，避免同一回合被重试重复累加。
+pub fn accumulate_turn_usage(slot: &mut Option<UsageInfo>, turn: &UsageInfo) {
     let target = slot.get_or_insert_with(UsageInfo::default);
-    if sample.prompt_tokens != 0 {
-        target.prompt_tokens = sample.prompt_tokens;
-    }
-    if sample.completion_tokens != 0 {
-        target.completion_tokens = sample.completion_tokens;
-    }
-    if sample.prompt_cache_hit_tokens != 0 {
-        target.prompt_cache_hit_tokens = sample.prompt_cache_hit_tokens;
-    }
-    if sample.prompt_cache_miss_tokens != 0 {
-        target.prompt_cache_miss_tokens = sample.prompt_cache_miss_tokens;
-    }
-    if sample.reasoning_tokens != 0 {
-        target.reasoning_tokens = sample.reasoning_tokens;
-    }
-    // `cache_usage_reported` 是**粘性**开关：报过就在，没报（`None`）不代表"不支持"。
-    if let Some(reported) = sample.cache_usage_reported {
-        target.cache_usage_reported = Some(reported);
-    }
-    for (key, value) in &sample.extras {
-        target.extras.insert(key.clone(), *value);
-    }
-    if sample.total_tokens != 0 {
-        target.total_tokens = sample.total_tokens;
-    } else if target.prompt_tokens != 0 && target.completion_tokens != 0 {
-        target.total_tokens = target
-            .prompt_tokens
-            .saturating_add(target.completion_tokens);
-    }
-    *slot != before
+    target.input_tokens = target.input_tokens.saturating_add(turn.input_tokens);
+    target.output_tokens = target.output_tokens.saturating_add(turn.output_tokens);
+    target.cached_input_tokens = match (target.cached_input_tokens, turn.cached_input_tokens) {
+        (Some(total), Some(part)) => Some(total.saturating_add(part)),
+        (None, Some(part)) => Some(part),
+        (total, None) => total,
+    };
+    target.reasoning_tokens = match (target.reasoning_tokens, turn.reasoning_tokens) {
+        (Some(total), Some(part)) => Some(total.saturating_add(part)),
+        (None, Some(part)) => Some(part),
+        (total, None) => total,
+    };
 }
 
 impl PermissionPanel {
-    /// 从 canonical permission interaction body 构造授权面板。
+    /// 从权威 `PermissionRequestView` 构造授权面板（**不再解析任何正文 JSON**）。
     ///
-    /// body 由后端 `interaction_body::permission_body` 单点序列化；这里不做
-    /// timeline / tool-card 兜底，缺字段只做展示级降级。
-    pub fn from_interaction_body(tool_call_id: &str, bytes: &[u8]) -> Option<Self> {
-        #[derive(Deserialize)]
-        struct Body {
-            #[serde(default)]
-            tool_name: String,
-            #[serde(default)]
-            action_summary: Option<String>,
-            #[serde(default)]
-            reason: String,
-            #[serde(default)]
-            paths: Vec<String>,
-            #[serde(default)]
-            category: String,
-            #[serde(default)]
-            level: u8,
-            #[serde(default)]
-            risk: String,
-            #[serde(default)]
-            consequence: String,
-        }
-
-        let body: Body = serde_json::from_slice(bytes).ok()?;
-        Some(Self {
+    /// RingingV3 把审批详情做成结构化字段直接随 `InteractionView` 下发
+    /// （`PermissionRequestView`），前端只做薄投影——这是 `ADR-0042` 的
+    /// 「开箱即渲染」：审批卡不需要二次取正文，也就没有解析失败这条失败路径。
+    pub fn from_request_view(tool_call_id: &str, view: &PermissionRequestView) -> Self {
+        Self {
             tool_call_id: tool_call_id.to_owned(),
-            tool_name: if body.tool_name.is_empty() {
-                "（恢复中）".to_owned()
+            tool_name: if view.tool_name.is_empty() {
+                "（未标注工具）".to_owned()
             } else {
-                body.tool_name
+                view.tool_name.clone()
             },
-            action_summary: body.action_summary,
-            reason: body.reason,
-            paths: body.paths,
-            category: permission_category_from_tag(&body.category),
-            level: body.level,
-            risk: permission_risk_from_tag(&body.risk),
-            consequence: body.consequence,
+            action_summary: view.action_summary.clone(),
+            reason: view.reason.clone(),
+            paths: view.paths.clone(),
+            category: permission_category_from_tag(&view.category),
+            level: view.level,
+            risk: permission_risk_from_tag(&view.risk),
+            consequence: view.consequence.clone(),
             trust_folder: false,
             scroll: 0,
-        })
+        }
     }
 }
 
@@ -1173,7 +1200,7 @@ mod tests {
 
     // ───────────── streaming ↔ timeline 收敛（"working 卡死"回归） ─────────────
 
-    use crate::app::timeline_compat::TimelineTurnState;
+    use crate::app::transcript_view::TimelineTurnState;
     use crate::app::timeline_model::Turn;
 
     fn turn(id: &str, state: TimelineTurnState) -> Turn {
@@ -1208,7 +1235,7 @@ mod tests {
 
     #[test]
     fn tool_expansion_toggles_only_existing_tool_blocks() {
-        use crate::app::timeline_compat::{
+        use crate::app::transcript_view::{
             TimelineBlockKind, TimelineBlockState, TimelineToolState,
         };
         use crate::app::timeline_model::{Block, Round, ToolCard};
@@ -1263,7 +1290,7 @@ mod tests {
 
     #[test]
     fn thinking_expansion_toggles_only_reasoning_blocks() {
-        use crate::app::timeline_compat::{TimelineBlockKind, TimelineBlockState};
+        use crate::app::transcript_view::{TimelineBlockKind, TimelineBlockState};
         use crate::app::timeline_model::{Block, Round};
 
         let mut s = SessionState::new("session".into());
@@ -1612,4 +1639,13 @@ mod tests {
         assert!(minimal.session_ids.is_empty());
         assert!(!minimal.missing_dir);
     }
+}
+
+/// `/remote` 页的一次性配对邀请（邀请码 + 到期时刻）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairInvite {
+    /// 邀请码（二维码正文，只在这一次下发）。
+    pub code: String,
+    /// 到期时刻（毫秒 Unix）。
+    pub expires_at_ms: u64,
 }
