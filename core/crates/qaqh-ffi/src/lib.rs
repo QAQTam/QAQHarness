@@ -602,6 +602,12 @@ impl MobileHost {
     pub fn shutdown(&self) {
         let _ = self.core.shutdown_token().send(true);
     }
+
+    /// Signal a host network transition (e.g. Android ConnectivityManager.NetworkCallback Wi-Fi <-> 5G)
+    /// so the dual-backend mesh coordinator re-probes QUIC/iroh peer paths.
+    pub fn notify_network_changed(&self) -> u64 {
+        self.core.mesh().notify_network_changed()
+    }
 }
 
 impl MobileHost {
