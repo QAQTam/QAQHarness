@@ -347,8 +347,14 @@ impl App {
             .and_then(|profiles| profiles.profiles.get(index))
             .map(|profile| profile.label.clone())
             .unwrap_or_else(|| format!("第 {} 个账户", index + 1));
-        let message =
-            format!("RingingV3 账号域尚未提供账户切换（{who}）：请在设置页切换 provider");
+        // 与后端**同一口径**的说明：`AccountRequest::Select` 在 `v3_bridge` 里返回
+        // `Unavailable("generic account manager does not exist; use provider-specific
+        // SIWC/DeepSeek account operations")`——V3 只有 per-provider 的账号动作，
+        // 没有通用账号管理器。所以这里给用户的动作也必须是 per-provider 的：
+        // 重新走该 provider 的登录流程，而不是「切换 provider」。
+        let message = format!(
+            "RingingV3 没有通用账号切换（{who}）：按 Enter 重新走该 provider 的登录授权"
+        );
         if let Some(st) = self.account_overlay_mut(AccountKind::ChatGptPlan) {
             st.error = Some(message.clone());
         }

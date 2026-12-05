@@ -45,7 +45,11 @@
   1. `ReasoningKind` 的「摘要/加密」区分**不可恢复**（协议无字段）；
   2. 手动压缩（`Ctrl+K`）在 V3 没有 RPC，键位保留但显式提示「当前 daemon 不支持」，模型层 `in_flight_compact` 能力保留待接线；
   3. 会话累计用量由客户端按 `TurnFinished.usage` 累加（V3 `SessionSummary` 不带聚合），口径是「本会话内已观测累计」；
-  4. 真机 GUI/TUI 操作验收、Windows/macOS 打包实测、跨机配对兑换**未跑**（详见蓝图 §六「未覆盖清单」）。
+  4. 真机 GUI/TUI 操作验收、Windows/macOS 打包实测、跨机配对兑换**未跑**（详见蓝图 §六「未覆盖清单」）；
+  5. **通用账号切换不可用**：`AccountRequest::Select` 在后端 `v3_bridge` 返回
+     `Unavailable`（"generic account manager does not exist"），V3 只有 per-provider
+     账号动作。TUI 保留键位与命中区但**不伪造成功**，按 Enter 给出可见说明并指向
+     「重新走该 provider 的登录授权」——要恢复真正的切换能力必须由后端补协议。
 - **失败模式**：`EventCursor` 的 resync 闸若被绕过，旧代际增量会拼进新时间线（错位的假历史）——因此 `accept` 在闸关闭时**无条件拒绝**，不存在「尽量应用」的分支。
 - **闸门冲击**：新增 `just check-tui`/`test-tui`/`test-tui-e2e`，`package-debug` 由两二进制变三二进制；HS-01 静态铁闸**零变化**（实测仍 ALL GREEN）。
 - **并发写入者撞车留痕**（宪法第 15 条）：本切片施工期（2026-12-06 夜间）主检出树
