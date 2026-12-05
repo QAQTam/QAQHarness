@@ -87,7 +87,10 @@ impl CoreRuntime {
             channel: options.channel,
             ..Default::default()
         };
-        let os_user = local_os_user()?;
+        let os_user = match options.os_user {
+            Some(user) if !user.trim().is_empty() => user.trim().to_string(),
+            _ => local_os_user()?,
+        };
         let state = ServerState::new(config, os_user);
         let backend = RealBackend::new(
             service.clone(),
