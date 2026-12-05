@@ -31,13 +31,6 @@ import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 // This is a helper for safely working with byte buffers returned from the Rust code.
 // A rust-owned buffer is represented by its capacity, its current length, and a
@@ -657,43 +650,37 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
-internal interface UniffiCallbackInterfaceCoreHandlersMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`sessionId`: RustBuffer.ByValue,`seq`: Long,`eventJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+internal interface UniffiCallbackInterfaceMobileEventListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`info`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-internal interface UniffiCallbackInterfaceCoreHandlersMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`sessionId`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+internal interface UniffiCallbackInterfaceMobileEventListenerMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-internal interface UniffiCallbackInterfaceCoreHandlersMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`sessionId`: RustBuffer.ByValue,`status`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+internal interface UniffiCallbackInterfaceMobileEventListenerMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`reason`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-internal interface UniffiCallbackInterfaceCoreHandlersMethod3 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "onEvent", "onReset", "onStatus", "onLiveness")
-internal open class UniffiVTableCallbackInterfaceCoreHandlers(
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onAttached", "onEvent", "onClosed")
+internal open class UniffiVTableCallbackInterfaceMobileEventListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-    @JvmField internal var `onEvent`: UniffiCallbackInterfaceCoreHandlersMethod0? = null,
-    @JvmField internal var `onReset`: UniffiCallbackInterfaceCoreHandlersMethod1? = null,
-    @JvmField internal var `onStatus`: UniffiCallbackInterfaceCoreHandlersMethod2? = null,
-    @JvmField internal var `onLiveness`: UniffiCallbackInterfaceCoreHandlersMethod3? = null,
+    @JvmField internal var `onAttached`: UniffiCallbackInterfaceMobileEventListenerMethod0? = null,
+    @JvmField internal var `onEvent`: UniffiCallbackInterfaceMobileEventListenerMethod1? = null,
+    @JvmField internal var `onClosed`: UniffiCallbackInterfaceMobileEventListenerMethod2? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
         `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-        `onEvent`: UniffiCallbackInterfaceCoreHandlersMethod0? = null,
-        `onReset`: UniffiCallbackInterfaceCoreHandlersMethod1? = null,
-        `onStatus`: UniffiCallbackInterfaceCoreHandlersMethod2? = null,
-        `onLiveness`: UniffiCallbackInterfaceCoreHandlersMethod3? = null,
-    ): UniffiVTableCallbackInterfaceCoreHandlers(`uniffiFree`,`uniffiClone`,`onEvent`,`onReset`,`onStatus`,`onLiveness`,), Structure.ByValue
+        `onAttached`: UniffiCallbackInterfaceMobileEventListenerMethod0? = null,
+        `onEvent`: UniffiCallbackInterfaceMobileEventListenerMethod1? = null,
+        `onClosed`: UniffiCallbackInterfaceMobileEventListenerMethod2? = null,
+    ): UniffiVTableCallbackInterfaceMobileEventListener(`uniffiFree`,`uniffiClone`,`onAttached`,`onEvent`,`onClosed`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCoreHandlers) {
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMobileEventListener) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
+        `onAttached` = other.`onAttached`
         `onEvent` = other.`onEvent`
-        `onReset` = other.`onReset`
-        `onStatus` = other.`onStatus`
-        `onLiveness` = other.`onLiveness`
+        `onClosed` = other.`onClosed`
     }
 
 }
@@ -722,73 +709,55 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
-    external fun uniffi_qaqh_ffi_checksum_func_connect_client(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_answer_interaction(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_func_pair_device(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_approve_interaction(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_activate_stream(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_archive_session(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_attach(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_cancel_turn(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_bootstrap_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_create_session(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_cancel_turn(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_data_root(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_config_load_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_delete_provider(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_deactivate_stream(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_health(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_device_challenges_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_list_providers(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_download_content(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_list_sessions(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_list_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_read_attachment_fd(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_read_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_reject_interaction(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_lease_state(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_rename_session(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_plan_read_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_send_prompt(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_ask(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_session_snapshot(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_device_approval(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_set_default_model(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_tool_permission(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_shutdown(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_send_command_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_subscribe_session(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_send_message(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_upsert_provider(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_service_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_upsert_provider_model(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_session_activity_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobilesubscription_cancel(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_session_dashboard_json(
+    external fun uniffi_qaqh_ffi_checksum_constructor_mobilehost_boot(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_session_list_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_attached(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_session_meta_json(
+    external fun uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_event(
     ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_shutdown(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_skills_catalog_json(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_skills_list_tools_json(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_todo_status_json(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_upload_content(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_qaqhclient_workspace_list_json(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_corehandlers_on_event(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_corehandlers_on_reset(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_corehandlers_on_status(
-    ): Int
-    external fun uniffi_qaqh_ffi_checksum_method_corehandlers_on_liveness(
+    external fun uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_closed(
     ): Int
     external fun ffi_qaqh_ffi_uniffi_contract_version(
     ): Int
@@ -806,77 +775,65 @@ internal object UniffiLib {
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "qaqh_ffi"))
-        uniffiCallbackInterfaceCoreHandlers.register(this)
+        uniffiCallbackInterfaceMobileEventListener.register(this)
         
     }
 
     internal fun ensureInitialized() = Unit
-    external fun uniffi_qaqh_ffi_fn_clone_qaqhclient(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_qaqh_ffi_fn_clone_mobilehost(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_qaqh_ffi_fn_free_qaqhclient(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_qaqh_ffi_fn_free_mobilehost(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_activate_stream(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
+    external fun uniffi_qaqh_ffi_fn_constructor_mobilehost_boot(`dataRoot`: RustBuffer.ByValue,`osUser`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_attach(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_bootstrap_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_cancel_turn(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`turnId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_config_load_json(`ptr`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_deactivate_stream(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_device_challenges_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_download_content(`ptr`: Long,`contentRef`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_fs_list_json(`ptr`: Long,`path`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_fs_read_json(`ptr`: Long,`path`: RustBuffer.ByValue,`maxBytes`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_lease_state(`ptr`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_plan_read_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_ask(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`answersJson`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_device_approval(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`challengeId`: RustBuffer.ByValue,`decision`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_respond_tool_permission(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`toolCallId`: RustBuffer.ByValue,`approved`: Byte,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_send_command_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`commandJson`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_send_message(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_service_json(`ptr`: Long,`method`: RustBuffer.ByValue,`paramsJson`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_session_activity_json(`ptr`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_session_dashboard_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_session_list_json(`ptr`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_session_meta_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_shutdown(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_answer_interaction(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_skills_catalog_json(`ptr`: Long,`cwd`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_skills_list_tools_json(`ptr`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_todo_status_json(`ptr`: Long,`sessionId`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_upload_content(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`mediaType`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_method_qaqhclient_workspace_list_json(`ptr`: Long,
-    ): Long
-    external fun uniffi_qaqh_ffi_fn_init_callback_vtable_corehandlers(`vtable`: UniffiVTableCallbackInterfaceCoreHandlers,
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_approve_interaction(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`scope`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
-    external fun uniffi_qaqh_ffi_fn_func_connect_client(`baseUrl`: RustBuffer.ByValue,`deviceToken`: RustBuffer.ByValue,`tlsFp`: RustBuffer.ByValue,`handlers`: Long,
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_archive_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_cancel_turn(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_create_session(`ptr`: Long,`title`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_data_root(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_delete_provider(`ptr`: Long,`providerId`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_health(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_list_providers(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_list_sessions(`ptr`: Long,`includeArchived`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_read_attachment_fd(`ptr`: Long,`fd`: Int,`maxBytes`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_reject_interaction(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_rename_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_send_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`inputId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`inlineAttachments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_session_snapshot(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`tailBlocks`: Int,`tailTurns`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_set_default_model(`ptr`: Long,`providerId`: RustBuffer.ByValue,`modelId`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_shutdown(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_subscribe_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`sinceSeq`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_qaqh_ffi_fn_func_pair_device(`baseUrl`: RustBuffer.ByValue,`pairingToken`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`platform`: RustBuffer.ByValue,`tlsFp`: RustBuffer.ByValue,
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_upsert_provider(`ptr`: Long,`providerJson`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_upsert_provider_model(`ptr`: Long,`providerId`: RustBuffer.ByValue,`modelJson`: RustBuffer.ByValue,`expectedRevision`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_clone_mobilesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_qaqh_ffi_fn_free_mobilesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_method_mobilesubscription_cancel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_init_callback_vtable_mobileeventlistener(`vtable`: UniffiVTableCallbackInterfaceMobileEventListener,
+    ): Unit
     external fun ffi_qaqh_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_qaqh_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -996,106 +953,79 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if ((lib.uniffi_qaqh_ffi_checksum_func_connect_client() and 0xFFFF) != 2280) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_answer_interaction() and 0xFFFF) != 12089) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_func_pair_device() and 0xFFFF) != 39060) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_approve_interaction() and 0xFFFF) != 16) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_activate_stream() and 0xFFFF) != 15221) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_archive_session() and 0xFFFF) != 33677) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_attach() and 0xFFFF) != 30841) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_cancel_turn() and 0xFFFF) != 33250) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_bootstrap_json() and 0xFFFF) != 9679) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_create_session() and 0xFFFF) != 48614) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_cancel_turn() and 0xFFFF) != 11064) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_data_root() and 0xFFFF) != 37852) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_config_load_json() and 0xFFFF) != 51966) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_delete_provider() and 0xFFFF) != 12446) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_deactivate_stream() and 0xFFFF) != 54871) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_health() and 0xFFFF) != 19584) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_device_challenges_json() and 0xFFFF) != 62323) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_list_providers() and 0xFFFF) != 13303) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_download_content() and 0xFFFF) != 61832) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_list_sessions() and 0xFFFF) != 52682) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_list_json() and 0xFFFF) != 41663) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_read_attachment_fd() and 0xFFFF) != 60676) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_fs_read_json() and 0xFFFF) != 62888) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_reject_interaction() and 0xFFFF) != 39268) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_lease_state() and 0xFFFF) != 31935) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_rename_session() and 0xFFFF) != 49806) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_plan_read_json() and 0xFFFF) != 29463) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_send_prompt() and 0xFFFF) != 47502) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_ask() and 0xFFFF) != 17418) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_session_snapshot() and 0xFFFF) != 38439) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_device_approval() and 0xFFFF) != 11846) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_set_default_model() and 0xFFFF) != 60725) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_respond_tool_permission() and 0xFFFF) != 33583) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_shutdown() and 0xFFFF) != 56923) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_send_command_json() and 0xFFFF) != 41784) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_subscribe_session() and 0xFFFF) != 36095) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_send_message() and 0xFFFF) != 32547) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_upsert_provider() and 0xFFFF) != 53434) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_service_json() and 0xFFFF) != 15520) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_upsert_provider_model() and 0xFFFF) != 64381) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_session_activity_json() and 0xFFFF) != 62245) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilesubscription_cancel() and 0xFFFF) != 16478) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_session_dashboard_json() and 0xFFFF) != 14805) {
+    if ((lib.uniffi_qaqh_ffi_checksum_constructor_mobilehost_boot() and 0xFFFF) != 4864) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_session_list_json() and 0xFFFF) != 49634) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_attached() and 0xFFFF) != 33119) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_session_meta_json() and 0xFFFF) != 11934) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_event() and 0xFFFF) != 25696) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_shutdown() and 0xFFFF) != 5737) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_skills_catalog_json() and 0xFFFF) != 39261) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_skills_list_tools_json() and 0xFFFF) != 51293) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_todo_status_json() and 0xFFFF) != 18262) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_upload_content() and 0xFFFF) != 22667) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_qaqhclient_workspace_list_json() and 0xFFFF) != 30797) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_corehandlers_on_event() and 0xFFFF) != 54347) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_corehandlers_on_reset() and 0xFFFF) != 56685) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_corehandlers_on_status() and 0xFFFF) != 9695) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_qaqh_ffi_checksum_method_corehandlers_on_liveness() and 0xFFFF) != 44511) {
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_closed() and 0xFFFF) != 38035) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1111,46 +1041,6 @@ public fun uniffiEnsureInitialized() {
 }
 
 // Async support
-// Async return type handlers
-
-internal const val UNIFFI_RUST_FUTURE_POLL_READY = 0.toByte()
-internal const val UNIFFI_RUST_FUTURE_POLL_WAKE = 1.toByte()
-
-internal val uniffiContinuationHandleMap = UniffiHandleMap<CancellableContinuation<Byte>>()
-
-// FFI type for Rust future continuations
-internal object uniffiRustFutureContinuationCallbackImpl: UniffiRustFutureContinuationCallback {
-    override fun callback(data: Long, pollResult: Byte) {
-        uniffiContinuationHandleMap.remove(data).resume(pollResult)
-    }
-}
-
-internal suspend fun<T, F, E: kotlin.Exception> uniffiRustCallAsync(
-    rustFuture: Long,
-    pollFunc: (Long, UniffiRustFutureContinuationCallback, Long) -> Unit,
-    completeFunc: (Long, UniffiRustCallStatus) -> F,
-    freeFunc: (Long) -> Unit,
-    liftFunc: (F) -> T,
-    errorHandler: UniffiRustCallStatusErrorHandler<E>
-): T {
-    try {
-        do {
-            val pollResult = suspendCancellableCoroutine<Byte> { continuation ->
-                pollFunc(
-                    rustFuture,
-                    uniffiRustFutureContinuationCallbackImpl,
-                    uniffiContinuationHandleMap.insert(continuation)
-                )
-            }
-        } while (pollResult != UNIFFI_RUST_FUTURE_POLL_READY);
-
-        return liftFunc(
-            uniffiRustCallWithError(errorHandler, { status -> completeFunc(rustFuture, status) })
-        )
-    } finally {
-        freeFunc(rustFuture)
-    }
-}
 
 // Public interface members begin here.
 
@@ -1329,33 +1219,6 @@ private class JavaLangRefCleanable(
 /**
  * @suppress
  */
-public object FfiConverterUShort: FfiConverter<UShort, Short> {
-    override fun lift(value: Short): UShort {
-        return value.toUShort()
-    }
-
-    fun lift(value: Int): UShort {
-        return value.toUShort()
-    }
-
-    override fun read(buf: ByteBuffer): UShort {
-        return lift(buf.getShort())
-    }
-
-    override fun lower(value: UShort): Short {
-        return value.toShort()
-    }
-
-    override fun allocationSize(value: UShort) = 2UL
-
-    override fun write(value: UShort, buf: ByteBuffer) {
-        buf.putShort(value.toShort())
-    }
-}
-
-/**
- * @suppress
- */
 public object FfiConverterUInt: FfiConverter<UInt, Int> {
     override fun lift(value: Int): UInt {
         return value.toUInt()
@@ -1373,6 +1236,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
     }
 }
 
@@ -1594,119 +1480,56 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 //
 
 
-/**
- * 已连接的 Ringing v2 客户端句柄。
- */
-public interface QaqhClientInterface {
+public interface MobileHostInterface {
+    
+    fun `answerInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `answers`: List<MobileAskAnswer>)
+    
+    fun `approveInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `scope`: MobilePermissionScope)
+    
+    fun `archiveSession`(`sessionId`: kotlin.String): MobileSessionSummary
+    
+    fun `cancelTurn`(`sessionId`: kotlin.String)
+    
+    fun `createSession`(`title`: kotlin.String?): MobileSessionSummary
+    
+    fun `dataRoot`(): kotlin.String
+    
+    fun `deleteProvider`(`providerId`: kotlin.String, `expectedRevision`: kotlin.ULong)
+    
+    fun `health`(): HostHealth
+    
+    fun `listProviders`(): ProviderCatalogSnapshot
+    
+    fun `listSessions`(`includeArchived`: kotlin.Boolean): List<MobileSessionSummary>
     
     /**
-     * 起一个 seed 的常驻单流（事件走 `CoreHandlers.on_event`）。
+     * Zero-copy read of an Android SAF `ParcelFileDescriptor.detachFd()` without copying to disk.
+     * Ownership of `fd` is transferred to Rust and closed on return.
      */
-    suspend fun `activateStream`(`sessionId`: kotlin.String)
+    fun `readAttachmentFd`(`fd`: kotlin.Int, `maxBytes`: kotlin.ULong): kotlin.ByteArray
     
-    /**
-     * attach 一个 seed（SessionResume 命令；租约重协商后由 client 自动重放）。
-     */
-    suspend fun `attach`(`sessionId`: kotlin.String): kotlin.String
+    fun `rejectInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `reason`: kotlin.String)
     
-    /**
-     * bootstrap 快照（SessionState JSON，含 `seq` 水位）。流 Open / on_reset
-     * 之后都应重新拉取。
-     */
-    suspend fun `bootstrapJson`(`sessionId`: kotlin.String): kotlin.String
+    fun `renameSession`(`sessionId`: kotlin.String, `title`: kotlin.String): MobileSessionSummary
     
-    /**
-     * `conversation.cancel`。
-     */
-    suspend fun `cancelTurn`(`sessionId`: kotlin.String, `turnId`: kotlin.String?): kotlin.String
+    fun `sendPrompt`(`sessionId`: kotlin.String, `inputId`: kotlin.String, `text`: kotlin.String, `inlineAttachments`: List<kotlin.String>): kotlin.String
     
-    suspend fun `configLoadJson`(): kotlin.String
+    fun `sessionSnapshot`(`sessionId`: kotlin.String, `tailBlocks`: kotlin.UInt, `tailTurns`: kotlin.UInt): MobileSessionSnapshot
     
-    suspend fun `deactivateStream`(`sessionId`: kotlin.String)
+    fun `setDefaultModel`(`providerId`: kotlin.String, `modelId`: kotlin.String, `expectedRevision`: kotlin.ULong)
     
-    /**
-     * 不透明 challenge 列表（`RingingV2DeviceChallenges` JSON）。
-     */
-    suspend fun `deviceChallengesJson`(`sessionId`: kotlin.String): kotlin.String
-    
-    /**
-     * 下载并做 sha256 校验（ContentRef 内含摘要）。
-     */
-    suspend fun `downloadContent`(`contentRef`: kotlin.String): kotlin.ByteArray
-    
-    suspend fun `fsListJson`(`path`: kotlin.String): kotlin.String
-    
-    suspend fun `fsReadJson`(`path`: kotlin.String, `maxBytes`: kotlin.ULong): kotlin.String
-    
-    /**
-     * 当前租约状态（open 协商结果；壳层状态机的 Connected 字段来源）。
-     */
-    suspend fun `leaseState`(): LeaseState?
-    
-    suspend fun `planReadJson`(`sessionId`: kotlin.String): kotlin.String
-    
-    /**
-     * `interaction.ask.respond`；`answers_json` 是 `Vec<AskAnswer>` 的 JSON。
-     */
-    suspend fun `respondAsk`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `answersJson`: kotlin.String): kotlin.String
-    
-    /**
-     * 审批应答（一次性消费 challenge）→ 命令 ack JSON。
-     */
-    suspend fun `respondDeviceApproval`(`sessionId`: kotlin.String, `challengeId`: kotlin.String, `decision`: kotlin.String, `payloadJson`: kotlin.String?): kotlin.String
-    
-    /**
-     * `tool.permission.respond`（device 侧 daemon 强制 `trust_folder=false`）。
-     */
-    suspend fun `respondToolPermission`(`sessionId`: kotlin.String, `toolCallId`: kotlin.String, `approved`: kotlin.Boolean): kotlin.String
-    
-    /**
-     * 通用命令逃生口：`command_json` 是 `RingingCommand` 的 JSON（tag="type"）。
-     * `session_id = None` → `CommandTarget::Global`。
-     */
-    suspend fun `sendCommandJson`(`sessionId`: kotlin.String?, `commandJson`: kotlin.String): kotlin.String
-    
-    /**
-     * `conversation.send_message`（纯文本便捷面；富内容用 `send_command_json`）。
-     */
-    suspend fun `sendMessage`(`sessionId`: kotlin.String, `text`: kotlin.String): kotlin.String
-    
-    suspend fun `serviceJson`(`method`: kotlin.String, `paramsJson`: kotlin.String?): kotlin.String
-    
-    suspend fun `sessionActivityJson`(): kotlin.String
-    
-    suspend fun `sessionDashboardJson`(`sessionId`: kotlin.String): kotlin.String
-    
-    suspend fun `sessionListJson`(): kotlin.String
-    
-    suspend fun `sessionMetaJson`(`sessionId`: kotlin.String): kotlin.String
-    
-    /**
-     * 停全部后台任务（续租 + 流）。幂等。（不叫 close：uniffi 生成的
-     * Disposable.close() 是对象销毁语义，避免冲突。）
-     */
     fun `shutdown`()
     
-    suspend fun `skillsCatalogJson`(`cwd`: kotlin.String?): kotlin.String
+    fun `subscribeSession`(`sessionId`: kotlin.String, `sinceSeq`: kotlin.ULong, `listener`: MobileEventListener): MobileSubscription
     
-    suspend fun `skillsListToolsJson`(): kotlin.String
+    fun `upsertProvider`(`providerJson`: kotlin.String, `expectedRevision`: kotlin.ULong)
     
-    suspend fun `todoStatusJson`(`sessionId`: kotlin.String): kotlin.String
-    
-    /**
-     * 上传二进制（如手机相册图）→ `ContentRef` JSON。
-     */
-    suspend fun `uploadContent`(`sessionId`: kotlin.String, `mediaType`: kotlin.String, `data`: kotlin.ByteArray): kotlin.String
-    
-    suspend fun `workspaceListJson`(): kotlin.String
+    fun `upsertProviderModel`(`providerId`: kotlin.String, `modelJson`: kotlin.String, `expectedRevision`: kotlin.ULong)
     
     companion object
 }
 
-/**
- * 已连接的 Ringing v2 客户端句柄。
- */
-open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
+open class MobileHost: Disposable, AutoCloseable, MobileHostInterface
 {
 
     @Suppress("UNUSED_PARAMETER")
@@ -1790,7 +1613,7 @@ open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
                 return;
             }
             uniffiRustCall { status ->
-                UniffiLib.uniffi_qaqh_ffi_fn_free_qaqhclient(handle, status)
+                UniffiLib.uniffi_qaqh_ffi_fn_free_mobilehost(handle, status)
             }
         }
     }
@@ -1803,550 +1626,265 @@ open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
             throw InternalException("uniffiCloneHandle() called on NoHandle object");
         }
         return uniffiRustCall() { status ->
-            UniffiLib.uniffi_qaqh_ffi_fn_clone_qaqhclient(handle, status)
+            UniffiLib.uniffi_qaqh_ffi_fn_clone_mobilehost(handle, status)
         }
     }
 
     
-    /**
-     * 起一个 seed 的常驻单流（事件走 `CoreHandlers.on_event`）。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `activateStream`(`sessionId`: kotlin.String) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_activate_stream(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_void(future) },
-        // lift function
-        { },
+    @Throws(CoreException::class)override fun `answerInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `answers`: List<MobileAskAnswer>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_answer_interaction(
+        it,
         
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * attach 一个 seed（SessionResume 命令；租约重协商后由 client 自动重放）。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `attach`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_attach(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * bootstrap 快照（SessionState JSON，含 `seq` 水位）。流 Open / on_reset
-     * 之后都应重新拉取。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `bootstrapJson`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_bootstrap_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * `conversation.cancel`。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `cancelTurn`(`sessionId`: kotlin.String, `turnId`: kotlin.String?) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_cancel_turn(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-        FfiConverterOptionalString.lower(`turnId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `configLoadJson`() : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_config_load_json(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `deactivateStream`(`sessionId`: kotlin.String) {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_deactivate_stream(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_void(future) },
-        // lift function
-        { },
-        
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * 不透明 challenge 列表（`RingingV2DeviceChallenges` JSON）。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `deviceChallengesJson`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_device_challenges_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * 下载并做 sha256 校验（ContentRef 内含摘要）。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `downloadContent`(`contentRef`: kotlin.String) : kotlin.ByteArray {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_download_content(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`contentRef`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterByteArray.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `fsListJson`(`path`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_fs_list_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`path`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `fsReadJson`(`path`: kotlin.String, `maxBytes`: kotlin.ULong) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_fs_read_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`path`),
-        FfiConverterULong.lower(`maxBytes`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * 当前租约状态（open 协商结果；壳层状态机的 Connected 字段来源）。
-     */
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `leaseState`() : LeaseState? {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_lease_state(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterOptionalTypeLeaseState.lift(it) },
-        // Error FFI converter
-        UniffiNullRustCallStatusErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `planReadJson`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_plan_read_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * `interaction.ask.respond`；`answers_json` 是 `Vec<AskAnswer>` 的 JSON。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `respondAsk`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `answersJson`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_respond_ask(
-                uniffiHandle,
-                
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`interactionId`),
-        FfiConverterString.lower(`answersJson`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
+        FfiConverterSequenceTypeMobileAskAnswer.lower(`answers`),_status)
+}
     }
+    
+    
 
     
-    /**
-     * 审批应答（一次性消费 challenge）→ 命令 ack JSON。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `respondDeviceApproval`(`sessionId`: kotlin.String, `challengeId`: kotlin.String, `decision`: kotlin.String, `payloadJson`: kotlin.String?) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_respond_device_approval(
-                uniffiHandle,
-                
+    @Throws(CoreException::class)override fun `approveInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `scope`: MobilePermissionScope)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_approve_interaction(
+        it,
+        
         FfiConverterString.lower(`sessionId`),
-        FfiConverterString.lower(`challengeId`),
-        FfiConverterString.lower(`decision`),
-        FfiConverterOptionalString.lower(`payloadJson`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
+        FfiConverterString.lower(`interactionId`),
+        FfiConverterTypeMobilePermissionScope.lower(`scope`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreException::class)override fun `archiveSession`(`sessionId`: kotlin.String): MobileSessionSummary {
+            return FfiConverterTypeMobileSessionSummary.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_archive_session(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
     )
     }
+    
+
+    
+    @Throws(CoreException::class)override fun `cancelTurn`(`sessionId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_cancel_turn(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreException::class)override fun `createSession`(`title`: kotlin.String?): MobileSessionSummary {
+            return FfiConverterTypeMobileSessionSummary.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_create_session(
+        it,
+        
+        FfiConverterOptionalString.lower(`title`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `dataRoot`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_data_root(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreException::class)override fun `deleteProvider`(`providerId`: kotlin.String, `expectedRevision`: kotlin.ULong)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_delete_provider(
+        it,
+        
+        FfiConverterString.lower(`providerId`),
+        FfiConverterULong.lower(`expectedRevision`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreException::class)override fun `health`(): HostHealth {
+            return FfiConverterTypeHostHealth.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_health(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreException::class)override fun `listProviders`(): ProviderCatalogSnapshot {
+            return FfiConverterTypeProviderCatalogSnapshot.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_list_providers(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreException::class)override fun `listSessions`(`includeArchived`: kotlin.Boolean): List<MobileSessionSummary> {
+            return FfiConverterSequenceTypeMobileSessionSummary.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_list_sessions(
+        it,
+        
+        FfiConverterBoolean.lower(`includeArchived`),_status)
+}
+    }
+    )
+    }
+    
 
     
     /**
-     * `tool.permission.respond`（device 侧 daemon 强制 `trust_folder=false`）。
+     * Zero-copy read of an Android SAF `ParcelFileDescriptor.detachFd()` without copying to disk.
+     * Ownership of `fd` is transferred to Rust and closed on return.
      */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `respondToolPermission`(`sessionId`: kotlin.String, `toolCallId`: kotlin.String, `approved`: kotlin.Boolean) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_respond_tool_permission(
-                uniffiHandle,
-                
+    @Throws(CoreException::class)override fun `readAttachmentFd`(`fd`: kotlin.Int, `maxBytes`: kotlin.ULong): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_read_attachment_fd(
+        it,
+        
+        FfiConverterInt.lower(`fd`),
+        FfiConverterULong.lower(`maxBytes`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreException::class)override fun `rejectInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `reason`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_reject_interaction(
+        it,
+        
         FfiConverterString.lower(`sessionId`),
-        FfiConverterString.lower(`toolCallId`),
-        FfiConverterBoolean.lower(`approved`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
+        FfiConverterString.lower(`interactionId`),
+        FfiConverterString.lower(`reason`),_status)
+}
     }
+    
+    
 
     
-    /**
-     * 通用命令逃生口：`command_json` 是 `RingingCommand` 的 JSON（tag="type"）。
-     * `session_id = None` → `CommandTarget::Global`。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sendCommandJson`(`sessionId`: kotlin.String?, `commandJson`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_send_command_json(
-                uniffiHandle,
-                
-        FfiConverterOptionalString.lower(`sessionId`),
-        FfiConverterString.lower(`commandJson`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * `conversation.send_message`（纯文本便捷面；富内容用 `send_command_json`）。
-     */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sendMessage`(`sessionId`: kotlin.String, `text`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_send_message(
-                uniffiHandle,
-                
+    @Throws(CoreException::class)override fun `renameSession`(`sessionId`: kotlin.String, `title`: kotlin.String): MobileSessionSummary {
+            return FfiConverterTypeMobileSessionSummary.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_rename_session(
+        it,
+        
         FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`title`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreException::class)override fun `sendPrompt`(`sessionId`: kotlin.String, `inputId`: kotlin.String, `text`: kotlin.String, `inlineAttachments`: List<kotlin.String>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_send_prompt(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`inputId`),
         FfiConverterString.lower(`text`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
+        FfiConverterSequenceString.lower(`inlineAttachments`),_status)
+}
+    }
     )
     }
+    
 
     
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `serviceJson`(`method`: kotlin.String, `paramsJson`: kotlin.String?) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_service_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`method`),
-        FfiConverterOptionalString.lower(`paramsJson`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sessionActivityJson`() : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_session_activity_json(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sessionDashboardJson`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_session_dashboard_json(
-                uniffiHandle,
-                
+    @Throws(CoreException::class)override fun `sessionSnapshot`(`sessionId`: kotlin.String, `tailBlocks`: kotlin.UInt, `tailTurns`: kotlin.UInt): MobileSessionSnapshot {
+            return FfiConverterTypeMobileSessionSnapshot.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_session_snapshot(
+        it,
+        
         FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
+        FfiConverterUInt.lower(`tailBlocks`),
+        FfiConverterUInt.lower(`tailTurns`),_status)
+}
+    }
     )
     }
+    
 
     
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sessionListJson`() : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_session_list_json(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
+    @Throws(CoreException::class)override fun `setDefaultModel`(`providerId`: kotlin.String, `modelId`: kotlin.String, `expectedRevision`: kotlin.ULong)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_set_default_model(
+        it,
+        
+        FfiConverterString.lower(`providerId`),
+        FfiConverterString.lower(`modelId`),
+        FfiConverterULong.lower(`expectedRevision`),_status)
+}
     }
-
     
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sessionMetaJson`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_session_meta_json(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
     
-    /**
-     * 停全部后台任务（续租 + 流）。幂等。（不叫 close：uniffi 生成的
-     * Disposable.close() 是对象销毁语义，避免冲突。）
-     */override fun `shutdown`()
+
+    override fun `shutdown`()
         = 
     callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_shutdown(
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_shutdown(
         it,
         _status)
 }
@@ -2355,117 +1893,321 @@ open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
     
 
     
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `skillsCatalogJson`(`cwd`: kotlin.String?) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_skills_catalog_json(
-                uniffiHandle,
-                
-        FfiConverterOptionalString.lower(`cwd`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `skillsListToolsJson`() : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_skills_list_tools_json(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
-    }
-
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `todoStatusJson`(`sessionId`: kotlin.String) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_todo_status_json(
-                uniffiHandle,
-                
+    @Throws(CoreException::class)override fun `subscribeSession`(`sessionId`: kotlin.String, `sinceSeq`: kotlin.ULong, `listener`: MobileEventListener): MobileSubscription {
+            return FfiConverterTypeMobileSubscription.lift(
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_subscribe_session(
+        it,
+        
         FfiConverterString.lower(`sessionId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
+        FfiConverterULong.lower(`sinceSeq`),
+        FfiConverterTypeMobileEventListener.lower(`listener`),_status)
+}
+    }
     )
     }
+    
 
     
+    @Throws(CoreException::class)override fun `upsertProvider`(`providerJson`: kotlin.String, `expectedRevision`: kotlin.ULong)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_upsert_provider(
+        it,
+        
+        FfiConverterString.lower(`providerJson`),
+        FfiConverterULong.lower(`expectedRevision`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreException::class)override fun `upsertProviderModel`(`providerId`: kotlin.String, `modelJson`: kotlin.String, `expectedRevision`: kotlin.ULong)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_upsert_provider_model(
+        it,
+        
+        FfiConverterString.lower(`providerId`),
+        FfiConverterString.lower(`modelJson`),
+        FfiConverterULong.lower(`expectedRevision`),_status)
+}
+    }
+    
+    
+
+    
+
+    
+
+
+    
+    companion object {
+        
     /**
-     * 上传二进制（如手机相册图）→ `ContentRef` JSON。
+     * Boot an embedded headless QAQ-Harness core rooted at Android's private `data_root`.
      */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `uploadContent`(`sessionId`: kotlin.String, `mediaType`: kotlin.String, `data`: kotlin.ByteArray) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_upload_content(
-                uniffiHandle,
-                
-        FfiConverterString.lower(`sessionId`),
-        FfiConverterString.lower(`mediaType`),
-        FfiConverterByteArray.lower(`data`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
+    @Throws(CoreException::class) fun `boot`(`dataRoot`: kotlin.String, `osUser`: kotlin.String): MobileHost {
+            return FfiConverterTypeMobileHost.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_constructor_mobilehost_boot(
+    
+        
+        FfiConverterString.lower(`dataRoot`),
+        FfiConverterString.lower(`osUser`),_status)
+}
     )
+    }
+    
+
+        
+    }
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileHost: FfiConverter<MobileHost, Long> {
+    override fun lower(value: MobileHost): Long {
+        return value.uniffiCloneHandle()
     }
 
-    
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `workspaceListJson`() : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithHandle { uniffiHandle ->
-            UniffiLib.uniffi_qaqh_ffi_fn_method_qaqhclient_workspace_list_json(
-                uniffiHandle,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
+    override fun lift(value: Long): MobileHost {
+        return MobileHost(UniffiWithHandle, value)
     }
+
+    override fun read(buf: ByteBuffer): MobileHost {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: MobileHost) = 8UL
+
+    override fun write(value: MobileHost, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+public interface MobileSubscriptionInterface {
+    
+    fun `cancel`()
+    
+    companion object
+}
+
+open class MobileSubscription: Disposable, AutoCloseable, MobileSubscriptionInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_qaqh_ffi_fn_free_mobilesubscription(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_qaqh_ffi_fn_clone_mobilesubscription(handle, status)
+        }
+    }
+
+    override fun `cancel`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilesubscription_cancel(
+        it,
+        _status)
+}
+    }
+    
+    
 
     
 
@@ -2485,41 +2227,32 @@ open class QaqhClient: Disposable, AutoCloseable, QaqhClientInterface
 /**
  * @suppress
  */
-public object FfiConverterTypeQaqhClient: FfiConverter<QaqhClient, Long> {
-    override fun lower(value: QaqhClient): Long {
+public object FfiConverterTypeMobileSubscription: FfiConverter<MobileSubscription, Long> {
+    override fun lower(value: MobileSubscription): Long {
         return value.uniffiCloneHandle()
     }
 
-    override fun lift(value: Long): QaqhClient {
-        return QaqhClient(UniffiWithHandle, value)
+    override fun lift(value: Long): MobileSubscription {
+        return MobileSubscription(UniffiWithHandle, value)
     }
 
-    override fun read(buf: ByteBuffer): QaqhClient {
+    override fun read(buf: ByteBuffer): MobileSubscription {
         return lift(buf.getLong())
     }
 
-    override fun allocationSize(value: QaqhClient) = 8UL
+    override fun allocationSize(value: MobileSubscription) = 8UL
 
-    override fun write(value: QaqhClient, buf: ByteBuffer) {
+    override fun write(value: MobileSubscription, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
 
 
 
-/**
- * 当前租约的协商结果（ClientV2SessionState 的窄投影）。
- */
-data class LeaseState (
-    val `clientInstanceId`: kotlin.String
+data class HostHealth (
+    val `uptimeMs`: kotlin.ULong
     , 
-    val `clientSessionId`: kotlin.String
-    , 
-    val `serverEpoch`: kotlin.String
-    , 
-    val `leaseTtlMs`: kotlin.ULong
-    , 
-    val `renewIntervalMs`: kotlin.ULong
+    val `peers`: kotlin.UInt
     
 ){
     
@@ -2533,87 +2266,461 @@ data class LeaseState (
 /**
  * @suppress
  */
-public object FfiConverterTypeLeaseState: FfiConverterRustBuffer<LeaseState> {
-    override fun read(buf: ByteBuffer): LeaseState {
-        return LeaseState(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
+public object FfiConverterTypeHostHealth: FfiConverterRustBuffer<HostHealth> {
+    override fun read(buf: ByteBuffer): HostHealth {
+        return HostHealth(
             FfiConverterULong.read(buf),
-            FfiConverterULong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: LeaseState) = (
-            FfiConverterString.allocationSize(value.`clientInstanceId`) +
-            FfiConverterString.allocationSize(value.`clientSessionId`) +
-            FfiConverterString.allocationSize(value.`serverEpoch`) +
-            FfiConverterULong.allocationSize(value.`leaseTtlMs`) +
-            FfiConverterULong.allocationSize(value.`renewIntervalMs`)
-    )
-
-    override fun write(value: LeaseState, buf: ByteBuffer) {
-            FfiConverterString.write(value.`clientInstanceId`, buf)
-            FfiConverterString.write(value.`clientSessionId`, buf)
-            FfiConverterString.write(value.`serverEpoch`, buf)
-            FfiConverterULong.write(value.`leaseTtlMs`, buf)
-            FfiConverterULong.write(value.`renewIntervalMs`, buf)
-    }
-}
-
-
-
-/**
- * 配对成功结果；`device_token` 明文只此一次，调用方负责立即入库。
- */
-data class PairResult (
-    val `deviceId`: kotlin.String
-    , 
-    val `deviceToken`: kotlin.String
-    , 
-    val `scope`: kotlin.String
-    , 
-    val `daemonVersion`: kotlin.String
-    , 
-    val `protocolVersion`: kotlin.UInt
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypePairResult: FfiConverterRustBuffer<PairResult> {
-    override fun read(buf: ByteBuffer): PairResult {
-        return PairResult(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
             FfiConverterUInt.read(buf),
         )
     }
 
-    override fun allocationSize(value: PairResult) = (
-            FfiConverterString.allocationSize(value.`deviceId`) +
-            FfiConverterString.allocationSize(value.`deviceToken`) +
-            FfiConverterString.allocationSize(value.`scope`) +
-            FfiConverterString.allocationSize(value.`daemonVersion`) +
-            FfiConverterUInt.allocationSize(value.`protocolVersion`)
+    override fun allocationSize(value: HostHealth) = (
+            FfiConverterULong.allocationSize(value.`uptimeMs`) +
+            FfiConverterUInt.allocationSize(value.`peers`)
     )
 
-    override fun write(value: PairResult, buf: ByteBuffer) {
-            FfiConverterString.write(value.`deviceId`, buf)
-            FfiConverterString.write(value.`deviceToken`, buf)
-            FfiConverterString.write(value.`scope`, buf)
-            FfiConverterString.write(value.`daemonVersion`, buf)
-            FfiConverterUInt.write(value.`protocolVersion`, buf)
+    override fun write(value: HostHealth, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`uptimeMs`, buf)
+            FfiConverterUInt.write(value.`peers`, buf)
+    }
+}
+
+
+
+data class MobileAskAnswer (
+    val `questionId`: kotlin.String
+    , 
+    val `answers`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileAskAnswer: FfiConverterRustBuffer<MobileAskAnswer> {
+    override fun read(buf: ByteBuffer): MobileAskAnswer {
+        return MobileAskAnswer(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileAskAnswer) = (
+            FfiConverterString.allocationSize(value.`questionId`) +
+            FfiConverterSequenceString.allocationSize(value.`answers`)
+    )
+
+    override fun write(value: MobileAskAnswer, buf: ByteBuffer) {
+            FfiConverterString.write(value.`questionId`, buf)
+            FfiConverterSequenceString.write(value.`answers`, buf)
+    }
+}
+
+
+
+data class MobileBlockView (
+    val `blockId`: kotlin.String
+    , 
+    val `turnId`: kotlin.String?
+    , 
+    val `ord`: kotlin.ULong
+    , 
+    val `kind`: kotlin.String
+    , 
+    val `text`: kotlin.String
+    , 
+    val `truncated`: kotlin.Boolean
+    , 
+    val `toolCallId`: kotlin.String?
+    , 
+    val `createdAtMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileBlockView: FfiConverterRustBuffer<MobileBlockView> {
+    override fun read(buf: ByteBuffer): MobileBlockView {
+        return MobileBlockView(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileBlockView) = (
+            FfiConverterString.allocationSize(value.`blockId`) +
+            FfiConverterOptionalString.allocationSize(value.`turnId`) +
+            FfiConverterULong.allocationSize(value.`ord`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterBoolean.allocationSize(value.`truncated`) +
+            FfiConverterOptionalString.allocationSize(value.`toolCallId`) +
+            FfiConverterULong.allocationSize(value.`createdAtMs`)
+    )
+
+    override fun write(value: MobileBlockView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`blockId`, buf)
+            FfiConverterOptionalString.write(value.`turnId`, buf)
+            FfiConverterULong.write(value.`ord`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterBoolean.write(value.`truncated`, buf)
+            FfiConverterOptionalString.write(value.`toolCallId`, buf)
+            FfiConverterULong.write(value.`createdAtMs`, buf)
+    }
+}
+
+
+
+data class MobileInteractionView (
+    val `interactionId`: kotlin.String
+    , 
+    val `turnId`: kotlin.String?
+    , 
+    val `kind`: kotlin.String
+    , 
+    val `toolCallId`: kotlin.String?
+    , 
+    val `title`: kotlin.String
+    , 
+    val `body`: kotlin.String
+    , 
+    val `options`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileInteractionView: FfiConverterRustBuffer<MobileInteractionView> {
+    override fun read(buf: ByteBuffer): MobileInteractionView {
+        return MobileInteractionView(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileInteractionView) = (
+            FfiConverterString.allocationSize(value.`interactionId`) +
+            FfiConverterOptionalString.allocationSize(value.`turnId`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterOptionalString.allocationSize(value.`toolCallId`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`body`) +
+            FfiConverterSequenceString.allocationSize(value.`options`)
+    )
+
+    override fun write(value: MobileInteractionView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`interactionId`, buf)
+            FfiConverterOptionalString.write(value.`turnId`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterOptionalString.write(value.`toolCallId`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`body`, buf)
+            FfiConverterSequenceString.write(value.`options`, buf)
+    }
+}
+
+
+
+data class MobileSessionSnapshot (
+    val `sessionId`: kotlin.String
+    , 
+    val `title`: kotlin.String?
+    , 
+    val `archived`: kotlin.Boolean
+    , 
+    val `activity`: kotlin.String
+    , 
+    val `timelineEpoch`: kotlin.ULong
+    , 
+    val `seq`: kotlin.ULong
+    , 
+    val `tailBlocks`: List<MobileBlockView>
+    , 
+    val `toolCalls`: List<MobileToolCallView>
+    , 
+    val `pendingInteractions`: List<MobileInteractionView>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileSessionSnapshot: FfiConverterRustBuffer<MobileSessionSnapshot> {
+    override fun read(buf: ByteBuffer): MobileSessionSnapshot {
+        return MobileSessionSnapshot(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeMobileBlockView.read(buf),
+            FfiConverterSequenceTypeMobileToolCallView.read(buf),
+            FfiConverterSequenceTypeMobileInteractionView.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileSessionSnapshot) = (
+            FfiConverterString.allocationSize(value.`sessionId`) +
+            FfiConverterOptionalString.allocationSize(value.`title`) +
+            FfiConverterBoolean.allocationSize(value.`archived`) +
+            FfiConverterString.allocationSize(value.`activity`) +
+            FfiConverterULong.allocationSize(value.`timelineEpoch`) +
+            FfiConverterULong.allocationSize(value.`seq`) +
+            FfiConverterSequenceTypeMobileBlockView.allocationSize(value.`tailBlocks`) +
+            FfiConverterSequenceTypeMobileToolCallView.allocationSize(value.`toolCalls`) +
+            FfiConverterSequenceTypeMobileInteractionView.allocationSize(value.`pendingInteractions`)
+    )
+
+    override fun write(value: MobileSessionSnapshot, buf: ByteBuffer) {
+            FfiConverterString.write(value.`sessionId`, buf)
+            FfiConverterOptionalString.write(value.`title`, buf)
+            FfiConverterBoolean.write(value.`archived`, buf)
+            FfiConverterString.write(value.`activity`, buf)
+            FfiConverterULong.write(value.`timelineEpoch`, buf)
+            FfiConverterULong.write(value.`seq`, buf)
+            FfiConverterSequenceTypeMobileBlockView.write(value.`tailBlocks`, buf)
+            FfiConverterSequenceTypeMobileToolCallView.write(value.`toolCalls`, buf)
+            FfiConverterSequenceTypeMobileInteractionView.write(value.`pendingInteractions`, buf)
+    }
+}
+
+
+
+data class MobileSessionSummary (
+    val `id`: kotlin.String
+    , 
+    val `title`: kotlin.String?
+    , 
+    val `cwd`: kotlin.String?
+    , 
+    val `archived`: kotlin.Boolean
+    , 
+    val `updatedAtMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileSessionSummary: FfiConverterRustBuffer<MobileSessionSummary> {
+    override fun read(buf: ByteBuffer): MobileSessionSummary {
+        return MobileSessionSummary(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileSessionSummary) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterOptionalString.allocationSize(value.`title`) +
+            FfiConverterOptionalString.allocationSize(value.`cwd`) +
+            FfiConverterBoolean.allocationSize(value.`archived`) +
+            FfiConverterULong.allocationSize(value.`updatedAtMs`)
+    )
+
+    override fun write(value: MobileSessionSummary, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterOptionalString.write(value.`title`, buf)
+            FfiConverterOptionalString.write(value.`cwd`, buf)
+            FfiConverterBoolean.write(value.`archived`, buf)
+            FfiConverterULong.write(value.`updatedAtMs`, buf)
+    }
+}
+
+
+
+data class MobileToolCallView (
+    val `toolCallId`: kotlin.String
+    , 
+    val `turnId`: kotlin.String?
+    , 
+    val `toolName`: kotlin.String
+    , 
+    val `status`: kotlin.String
+    , 
+    val `startedAtMs`: kotlin.ULong
+    , 
+    val `finishedAtMs`: kotlin.ULong?
+    , 
+    val `argsPreview`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileToolCallView: FfiConverterRustBuffer<MobileToolCallView> {
+    override fun read(buf: ByteBuffer): MobileToolCallView {
+        return MobileToolCallView(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileToolCallView) = (
+            FfiConverterString.allocationSize(value.`toolCallId`) +
+            FfiConverterOptionalString.allocationSize(value.`turnId`) +
+            FfiConverterString.allocationSize(value.`toolName`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterULong.allocationSize(value.`startedAtMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`finishedAtMs`) +
+            FfiConverterOptionalString.allocationSize(value.`argsPreview`)
+    )
+
+    override fun write(value: MobileToolCallView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`toolCallId`, buf)
+            FfiConverterOptionalString.write(value.`turnId`, buf)
+            FfiConverterString.write(value.`toolName`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterULong.write(value.`startedAtMs`, buf)
+            FfiConverterOptionalULong.write(value.`finishedAtMs`, buf)
+            FfiConverterOptionalString.write(value.`argsPreview`, buf)
+    }
+}
+
+
+
+data class ProviderCatalogSnapshot (
+    val `rawJson`: kotlin.String
+    , 
+    val `revision`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProviderCatalogSnapshot: FfiConverterRustBuffer<ProviderCatalogSnapshot> {
+    override fun read(buf: ByteBuffer): ProviderCatalogSnapshot {
+        return ProviderCatalogSnapshot(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ProviderCatalogSnapshot) = (
+            FfiConverterString.allocationSize(value.`rawJson`) +
+            FfiConverterULong.allocationSize(value.`revision`)
+    )
+
+    override fun write(value: ProviderCatalogSnapshot, buf: ByteBuffer) {
+            FfiConverterString.write(value.`rawJson`, buf)
+            FfiConverterULong.write(value.`revision`, buf)
+    }
+}
+
+
+
+data class SubscriptionAttached (
+    val `attachSeq`: kotlin.ULong
+    , 
+    val `timelineEpoch`: kotlin.ULong
+    , 
+    val `gap`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSubscriptionAttached: FfiConverterRustBuffer<SubscriptionAttached> {
+    override fun read(buf: ByteBuffer): SubscriptionAttached {
+        return SubscriptionAttached(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SubscriptionAttached) = (
+            FfiConverterULong.allocationSize(value.`attachSeq`) +
+            FfiConverterULong.allocationSize(value.`timelineEpoch`) +
+            FfiConverterBoolean.allocationSize(value.`gap`)
+    )
+
+    override fun write(value: SubscriptionAttached, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`attachSeq`, buf)
+            FfiConverterULong.write(value.`timelineEpoch`, buf)
+            FfiConverterBoolean.write(value.`gap`, buf)
     }
 }
 
@@ -2623,7 +2730,7 @@ public object FfiConverterTypePairResult: FfiConverterRustBuffer<PairResult> {
 
 sealed class CoreException: kotlin.Exception() {
     
-    class Discovery(
+    class InvalidArgument(
         
         val `detail`: kotlin.String
         ) : CoreException() {
@@ -2631,7 +2738,7 @@ sealed class CoreException: kotlin.Exception() {
             get() = "detail=${ `detail` }"
     }
     
-    class Negotiation(
+    class BootFailed(
         
         val `detail`: kotlin.String
         ) : CoreException() {
@@ -2639,42 +2746,30 @@ sealed class CoreException: kotlin.Exception() {
             get() = "detail=${ `detail` }"
     }
     
-    class Transport(
-        
-        val `detail`: kotlin.String
-        ) : CoreException() {
-        override val message
-            get() = "detail=${ `detail` }"
-    }
-    
-    class Protocol(
-        
-        val `detail`: kotlin.String
-        ) : CoreException() {
-        override val message
-            get() = "detail=${ `detail` }"
-    }
-    
-    class Http(
-        
-        val `status`: kotlin.UShort, 
-        
-        val `path`: kotlin.String
-        ) : CoreException() {
-        override val message
-            get() = "status=${ `status` }, path=${ `path` }"
-    }
-    
-    class Api(
-        
-        val `status`: kotlin.UShort, 
+    class Rpc(
         
         val `code`: kotlin.String, 
         
         val `detail`: kotlin.String
         ) : CoreException() {
         override val message
-            get() = "status=${ `status` }, code=${ `code` }, detail=${ `detail` }"
+            get() = "code=${ `code` }, detail=${ `detail` }"
+    }
+    
+    class Io(
+        
+        val `detail`: kotlin.String
+        ) : CoreException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+    
+    class Runtime(
+        
+        val `detail`: kotlin.String
+        ) : CoreException() {
+        override val message
+            get() = "detail=${ `detail` }"
     }
     
 
@@ -2696,25 +2791,20 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
         
 
         return when(buf.getInt()) {
-            1 -> CoreException.Discovery(
+            1 -> CoreException.InvalidArgument(
                 FfiConverterString.read(buf),
                 )
-            2 -> CoreException.Negotiation(
+            2 -> CoreException.BootFailed(
                 FfiConverterString.read(buf),
                 )
-            3 -> CoreException.Transport(
+            3 -> CoreException.Rpc(
+                FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            4 -> CoreException.Protocol(
+            4 -> CoreException.Io(
                 FfiConverterString.read(buf),
                 )
-            5 -> CoreException.Http(
-                FfiConverterUShort.read(buf),
-                FfiConverterString.read(buf),
-                )
-            6 -> CoreException.Api(
-                FfiConverterUShort.read(buf),
-                FfiConverterString.read(buf),
+            5 -> CoreException.Runtime(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
@@ -2723,37 +2813,30 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
 
     override fun allocationSize(value: CoreException): ULong {
         return when(value) {
-            is CoreException.Discovery -> (
+            is CoreException.InvalidArgument -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterString.allocationSize(value.`detail`)
             )
-            is CoreException.Negotiation -> (
+            is CoreException.BootFailed -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterString.allocationSize(value.`detail`)
             )
-            is CoreException.Transport -> (
+            is CoreException.Rpc -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
-                + FfiConverterString.allocationSize(value.`detail`)
-            )
-            is CoreException.Protocol -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`detail`)
-            )
-            is CoreException.Http -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterUShort.allocationSize(value.`status`)
-                + FfiConverterString.allocationSize(value.`path`)
-            )
-            is CoreException.Api -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterUShort.allocationSize(value.`status`)
                 + FfiConverterString.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is CoreException.Io -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is CoreException.Runtime -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
                 + FfiConverterString.allocationSize(value.`detail`)
             )
         }
@@ -2761,36 +2844,29 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
 
     override fun write(value: CoreException, buf: ByteBuffer) {
         when(value) {
-            is CoreException.Discovery -> {
+            is CoreException.InvalidArgument -> {
                 buf.putInt(1)
                 FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
-            is CoreException.Negotiation -> {
+            is CoreException.BootFailed -> {
                 buf.putInt(2)
                 FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
-            is CoreException.Transport -> {
+            is CoreException.Rpc -> {
                 buf.putInt(3)
+                FfiConverterString.write(value.`code`, buf)
                 FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
-            is CoreException.Protocol -> {
+            is CoreException.Io -> {
                 buf.putInt(4)
                 FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
-            is CoreException.Http -> {
+            is CoreException.Runtime -> {
                 buf.putInt(5)
-                FfiConverterUShort.write(value.`status`, buf)
-                FfiConverterString.write(value.`path`, buf)
-                Unit
-            }
-            is CoreException.Api -> {
-                buf.putInt(6)
-                FfiConverterUShort.write(value.`status`, buf)
-                FfiConverterString.write(value.`code`, buf)
                 FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
@@ -2801,18 +2877,48 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
 
 
 
+
+enum class MobilePermissionScope {
+    
+    ONCE,
+    SESSION,
+    PERSISTENT;
+
+    
+
+
+    companion object
+}
+
+
 /**
- * v2 单流状态（`qaqh_client::V2StreamStatus` 的窄映射；`ReconnectReason`
- * 序列化成 `lagged:<n>` / `stream_terminated:<code>` 字符串）。
+ * @suppress
  */
-sealed class StreamStatus {
+public object FfiConverterTypeMobilePermissionScope: FfiConverterRustBuffer<MobilePermissionScope> {
+    override fun read(buf: ByteBuffer) = try {
+        MobilePermissionScope.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobilePermissionScope) = 4UL
+
+    override fun write(value: MobilePermissionScope, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class MobileSessionEvent {
     
-    object Connecting : StreamStatus()
-    
-    
-    data class Open(
-        val `serverEpoch`: kotlin.String, 
-        val `cursor`: kotlin.String?) : StreamStatus()
+    data class ActivityChanged(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `activity`: kotlin.String, 
+        val `currentTurnId`: kotlin.String?) : MobileSessionEvent()
         
     {
         
@@ -2820,9 +2926,12 @@ sealed class StreamStatus {
         companion object
     }
     
-    data class Reconnecting(
-        val `retryMs`: kotlin.ULong, 
-        val `reason`: kotlin.String?) : StreamStatus()
+    data class TurnStarted(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `turnId`: kotlin.String, 
+        val `inputId`: kotlin.String?, 
+        val `startedAtMs`: kotlin.ULong) : MobileSessionEvent()
         
     {
         
@@ -2830,8 +2939,102 @@ sealed class StreamStatus {
         companion object
     }
     
-    data class Closed(
-        val `reason`: kotlin.String) : StreamStatus()
+    data class TurnFinished(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `turnId`: kotlin.String, 
+        val `terminal`: kotlin.String) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class AnswerDelta(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `blockId`: kotlin.String, 
+        val `text`: kotlin.String) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class ReasoningDelta(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `blockId`: kotlin.String, 
+        val `text`: kotlin.String) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class ToolCallUpdated(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `call`: com.qaqh.harness.core.ffi.MobileToolCallView) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class InteractionRequested(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `interaction`: com.qaqh.harness.core.ffi.MobileInteractionView) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class InteractionResolved(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `interactionId`: kotlin.String, 
+        val `resolution`: kotlin.String) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class PromptBlocked(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `reason`: kotlin.String) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class ResyncRequired(
+        val `seq`: kotlin.ULong, 
+        val `sessionId`: kotlin.String, 
+        val `reason`: kotlin.String, 
+        val `timelineEpoch`: kotlin.ULong) : MobileSessionEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Other(
+        val `seq`: kotlin.ULong, 
+        val `kind`: kotlin.String) : MobileSessionEvent()
         
     {
         
@@ -2852,78 +3055,268 @@ sealed class StreamStatus {
 /**
  * @suppress
  */
-public object FfiConverterTypeStreamStatus : FfiConverterRustBuffer<StreamStatus>{
-    override fun read(buf: ByteBuffer): StreamStatus {
+public object FfiConverterTypeMobileSessionEvent : FfiConverterRustBuffer<MobileSessionEvent>{
+    override fun read(buf: ByteBuffer): MobileSessionEvent {
         return when(buf.getInt()) {
-            1 -> StreamStatus.Connecting
-            2 -> StreamStatus.Open(
+            1 -> MobileSessionEvent.ActivityChanged(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterOptionalString.read(buf),
                 )
-            3 -> StreamStatus.Reconnecting(
+            2 -> MobileSessionEvent.TurnStarted(
                 FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
                 FfiConverterOptionalString.read(buf),
+                FfiConverterULong.read(buf),
                 )
-            4 -> StreamStatus.Closed(
+            3 -> MobileSessionEvent.TurnFinished(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            4 -> MobileSessionEvent.AnswerDelta(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            5 -> MobileSessionEvent.ReasoningDelta(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            6 -> MobileSessionEvent.ToolCallUpdated(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterTypeMobileToolCallView.read(buf),
+                )
+            7 -> MobileSessionEvent.InteractionRequested(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterTypeMobileInteractionView.read(buf),
+                )
+            8 -> MobileSessionEvent.InteractionResolved(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            9 -> MobileSessionEvent.PromptBlocked(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            10 -> MobileSessionEvent.ResyncRequired(
+                FfiConverterULong.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterULong.read(buf),
+                )
+            11 -> MobileSessionEvent.Other(
+                FfiConverterULong.read(buf),
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
 
-    override fun allocationSize(value: StreamStatus): ULong = when(value) {
-        is StreamStatus.Connecting -> {
+    override fun allocationSize(value: MobileSessionEvent): ULong = when(value) {
+        is MobileSessionEvent.ActivityChanged -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`activity`)
+                + FfiConverterOptionalString.allocationSize(value.`currentTurnId`)
             )
         }
-        is StreamStatus.Open -> {
+        is MobileSessionEvent.TurnStarted -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
-                + FfiConverterString.allocationSize(value.`serverEpoch`)
-                + FfiConverterOptionalString.allocationSize(value.`cursor`)
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`turnId`)
+                + FfiConverterOptionalString.allocationSize(value.`inputId`)
+                + FfiConverterULong.allocationSize(value.`startedAtMs`)
             )
         }
-        is StreamStatus.Reconnecting -> {
+        is MobileSessionEvent.TurnFinished -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
-                + FfiConverterULong.allocationSize(value.`retryMs`)
-                + FfiConverterOptionalString.allocationSize(value.`reason`)
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`turnId`)
+                + FfiConverterString.allocationSize(value.`terminal`)
             )
         }
-        is StreamStatus.Closed -> {
+        is MobileSessionEvent.AnswerDelta -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`blockId`)
+                + FfiConverterString.allocationSize(value.`text`)
+            )
+        }
+        is MobileSessionEvent.ReasoningDelta -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`blockId`)
+                + FfiConverterString.allocationSize(value.`text`)
+            )
+        }
+        is MobileSessionEvent.ToolCallUpdated -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterTypeMobileToolCallView.allocationSize(value.`call`)
+            )
+        }
+        is MobileSessionEvent.InteractionRequested -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterTypeMobileInteractionView.allocationSize(value.`interaction`)
+            )
+        }
+        is MobileSessionEvent.InteractionResolved -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`interactionId`)
+                + FfiConverterString.allocationSize(value.`resolution`)
+            )
+        }
+        is MobileSessionEvent.PromptBlocked -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
                 + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+        is MobileSessionEvent.ResyncRequired -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`sessionId`)
+                + FfiConverterString.allocationSize(value.`reason`)
+                + FfiConverterULong.allocationSize(value.`timelineEpoch`)
+            )
+        }
+        is MobileSessionEvent.Other -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`seq`)
+                + FfiConverterString.allocationSize(value.`kind`)
             )
         }
     }
 
-    override fun write(value: StreamStatus, buf: ByteBuffer) {
+    override fun write(value: MobileSessionEvent, buf: ByteBuffer) {
         when(value) {
-            is StreamStatus.Connecting -> {
+            is MobileSessionEvent.ActivityChanged -> {
                 buf.putInt(1)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`activity`, buf)
+                FfiConverterOptionalString.write(value.`currentTurnId`, buf)
                 Unit
             }
-            is StreamStatus.Open -> {
+            is MobileSessionEvent.TurnStarted -> {
                 buf.putInt(2)
-                FfiConverterString.write(value.`serverEpoch`, buf)
-                FfiConverterOptionalString.write(value.`cursor`, buf)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`turnId`, buf)
+                FfiConverterOptionalString.write(value.`inputId`, buf)
+                FfiConverterULong.write(value.`startedAtMs`, buf)
                 Unit
             }
-            is StreamStatus.Reconnecting -> {
+            is MobileSessionEvent.TurnFinished -> {
                 buf.putInt(3)
-                FfiConverterULong.write(value.`retryMs`, buf)
-                FfiConverterOptionalString.write(value.`reason`, buf)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`turnId`, buf)
+                FfiConverterString.write(value.`terminal`, buf)
                 Unit
             }
-            is StreamStatus.Closed -> {
+            is MobileSessionEvent.AnswerDelta -> {
                 buf.putInt(4)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`blockId`, buf)
+                FfiConverterString.write(value.`text`, buf)
+                Unit
+            }
+            is MobileSessionEvent.ReasoningDelta -> {
+                buf.putInt(5)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`blockId`, buf)
+                FfiConverterString.write(value.`text`, buf)
+                Unit
+            }
+            is MobileSessionEvent.ToolCallUpdated -> {
+                buf.putInt(6)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterTypeMobileToolCallView.write(value.`call`, buf)
+                Unit
+            }
+            is MobileSessionEvent.InteractionRequested -> {
+                buf.putInt(7)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterTypeMobileInteractionView.write(value.`interaction`, buf)
+                Unit
+            }
+            is MobileSessionEvent.InteractionResolved -> {
+                buf.putInt(8)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`interactionId`, buf)
+                FfiConverterString.write(value.`resolution`, buf)
+                Unit
+            }
+            is MobileSessionEvent.PromptBlocked -> {
+                buf.putInt(9)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
                 FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is MobileSessionEvent.ResyncRequired -> {
+                buf.putInt(10)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`sessionId`, buf)
+                FfiConverterString.write(value.`reason`, buf)
+                FfiConverterULong.write(value.`timelineEpoch`, buf)
+                Unit
+            }
+            is MobileSessionEvent.Other -> {
+                buf.putInt(11)
+                FfiConverterULong.write(value.`seq`, buf)
+                FfiConverterString.write(value.`kind`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -2936,30 +3329,13 @@ public object FfiConverterTypeStreamStatus : FfiConverterRustBuffer<StreamStatus
 
 
 
-/**
- * 外推事件回调（Rust 后台线程 → JVM；Kotlin 侧自行 marshal 到 UI 线程）。
- */
-public interface CoreHandlers {
+public interface MobileEventListener {
     
-    /**
-     * 单流事件帧；`event_json` 是 `SessionEvent`（tag="type" snake_case）。
-     */
-    fun `onEvent`(`sessionId`: kotlin.String, `seq`: kotlin.ULong, `eventJson`: kotlin.String)
+    fun `onAttached`(`info`: SubscriptionAttached)
     
-    /**
-     * 服务端 resync_required：调用方应重新 bootstrap 再继续。
-     */
-    fun `onReset`(`sessionId`: kotlin.String, `reason`: kotlin.String)
+    fun `onEvent`(`event`: MobileSessionEvent)
     
-    /**
-     * 单流状态迁移（每 seed 一条）。
-     */
-    fun `onStatus`(`sessionId`: kotlin.String, `status`: StreamStatus)
-    
-    /**
-     * 字节级存活信号（含 15s keepalive）。
-     */
-    fun `onLiveness`()
+    fun `onClosed`(`reason`: kotlin.String)
     
     companion object
 }
@@ -2967,52 +3343,37 @@ public interface CoreHandlers {
 
 
 // Put the implementation in an object so we don't pollute the top-level namespace
-internal object uniffiCallbackInterfaceCoreHandlers {
-    internal object `onEvent`: UniffiCallbackInterfaceCoreHandlersMethod0 {
-        override fun callback(`uniffiHandle`: Long,`sessionId`: RustBuffer.ByValue,`seq`: Long,`eventJson`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeCoreHandlers.handleMap.get(uniffiHandle)
+internal object uniffiCallbackInterfaceMobileEventListener {
+    internal object `onAttached`: UniffiCallbackInterfaceMobileEventListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`info`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMobileEventListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onAttached`(
+                    FfiConverterTypeSubscriptionAttached.lift(`info`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onEvent`: UniffiCallbackInterfaceMobileEventListenerMethod1 {
+        override fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMobileEventListener.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`onEvent`(
-                    FfiConverterString.lift(`sessionId`),
-                    FfiConverterULong.lift(`seq`),
-                    FfiConverterString.lift(`eventJson`),
+                    FfiConverterTypeMobileSessionEvent.lift(`event`),
                 )
             }
             val writeReturn = { _: Unit -> Unit }
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `onReset`: UniffiCallbackInterfaceCoreHandlersMethod1 {
-        override fun callback(`uniffiHandle`: Long,`sessionId`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeCoreHandlers.handleMap.get(uniffiHandle)
+    internal object `onClosed`: UniffiCallbackInterfaceMobileEventListenerMethod2 {
+        override fun callback(`uniffiHandle`: Long,`reason`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMobileEventListener.handleMap.get(uniffiHandle)
             val makeCall = { ->
-                uniffiObj.`onReset`(
-                    FfiConverterString.lift(`sessionId`),
+                uniffiObj.`onClosed`(
                     FfiConverterString.lift(`reason`),
-                )
-            }
-            val writeReturn = { _: Unit -> Unit }
-            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
-        }
-    }
-    internal object `onStatus`: UniffiCallbackInterfaceCoreHandlersMethod2 {
-        override fun callback(`uniffiHandle`: Long,`sessionId`: RustBuffer.ByValue,`status`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeCoreHandlers.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`onStatus`(
-                    FfiConverterString.lift(`sessionId`),
-                    FfiConverterTypeStreamStatus.lift(`status`),
-                )
-            }
-            val writeReturn = { _: Unit -> Unit }
-            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
-        }
-    }
-    internal object `onLiveness`: UniffiCallbackInterfaceCoreHandlersMethod3 {
-        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeCoreHandlers.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`onLiveness`(
                 )
             }
             val writeReturn = { _: Unit -> Unit }
@@ -3022,29 +3383,28 @@ internal object uniffiCallbackInterfaceCoreHandlers {
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
-            FfiConverterTypeCoreHandlers.handleMap.remove(handle)
+            FfiConverterTypeMobileEventListener.handleMap.remove(handle)
         }
     }
 
     internal object uniffiClone: UniffiCallbackInterfaceClone {
         override fun callback(handle: Long): Long {
-            return FfiConverterTypeCoreHandlers.handleMap.clone(handle)
+            return FfiConverterTypeMobileEventListener.handleMap.clone(handle)
         }
     }
 
-    internal var vtable = UniffiVTableCallbackInterfaceCoreHandlers.UniffiByValue(
+    internal var vtable = UniffiVTableCallbackInterfaceMobileEventListener.UniffiByValue(
         uniffiFree,
         uniffiClone,
+        `onAttached`,
         `onEvent`,
-        `onReset`,
-        `onStatus`,
-        `onLiveness`,
+        `onClosed`,
     )
 
     // Registers the foreign callback with the Rust side.
     // This method is generated for each callback interface.
     internal fun register(lib: UniffiLib) {
-        lib.uniffi_qaqh_ffi_fn_init_callback_vtable_corehandlers(vtable)
+        lib.uniffi_qaqh_ffi_fn_init_callback_vtable_mobileeventlistener(vtable)
     }
 }
 
@@ -3053,7 +3413,39 @@ internal object uniffiCallbackInterfaceCoreHandlers {
  *
  * @suppress
  */
-public object FfiConverterTypeCoreHandlers: FfiConverterCallbackInterface<CoreHandlers>()
+public object FfiConverterTypeMobileEventListener: FfiConverterCallbackInterface<MobileEventListener>()
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
 
 
 
@@ -3093,28 +3485,24 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
-public object FfiConverterOptionalTypeLeaseState: FfiConverterRustBuffer<LeaseState?> {
-    override fun read(buf: ByteBuffer): LeaseState? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeLeaseState.read(buf)
-    }
-
-    override fun allocationSize(value: LeaseState?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeLeaseState.allocationSize(value)
+public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
+    override fun read(buf: ByteBuffer): List<kotlin.String> {
+        val len = buf.getInt()
+        return List<kotlin.String>(len) {
+            FfiConverterString.read(buf)
         }
     }
 
-    override fun write(value: LeaseState?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeLeaseState.write(value, buf)
+    override fun allocationSize(value: List<kotlin.String>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterString.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.String>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterString.write(it, buf)
         }
     }
 }
@@ -3122,55 +3510,140 @@ public object FfiConverterOptionalTypeLeaseState: FfiConverterRustBuffer<LeaseSt
 
 
 
-
-
-
-
-        /**
-         * 连接 daemon（remote 直连模式）：open 租约 + 起续租/attach 重放后台任务。
-         *
-         * 之后调用方负责 `attach(seed) → activate_stream(seed)` 编排。
-         */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `connectClient`(`baseUrl`: kotlin.String, `deviceToken`: kotlin.String, `tlsFp`: kotlin.String?, `handlers`: CoreHandlers) : QaqhClient {
-        return uniffiRustCallAsync(
-        UniffiLib.uniffi_qaqh_ffi_fn_func_connect_client(
-        FfiConverterString.lower(`baseUrl`),
-        FfiConverterString.lower(`deviceToken`),
-        FfiConverterOptionalString.lower(`tlsFp`),
-        FfiConverterTypeCoreHandlers.lower(`handlers`),),
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_u64(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_u64(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_u64(future) },
-        // lift function
-        { FfiConverterTypeQaqhClient.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileAskAnswer: FfiConverterRustBuffer<List<MobileAskAnswer>> {
+    override fun read(buf: ByteBuffer): List<MobileAskAnswer> {
+        val len = buf.getInt()
+        return List<MobileAskAnswer>(len) {
+            FfiConverterTypeMobileAskAnswer.read(buf)
+        }
     }
 
-        /**
-         * 手机侧配对：消费一次性 `pairing_token` 换 `device_token`（免鉴权端点）。
-         */
-    @Throws(CoreException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `pairDevice`(`baseUrl`: kotlin.String, `pairingToken`: kotlin.String, `deviceName`: kotlin.String, `platform`: kotlin.String, `tlsFp`: kotlin.String?) : PairResult {
-        return uniffiRustCallAsync(
-        UniffiLib.uniffi_qaqh_ffi_fn_func_pair_device(
-        FfiConverterString.lower(`baseUrl`),
-        FfiConverterString.lower(`pairingToken`),
-        FfiConverterString.lower(`deviceName`),
-        FfiConverterString.lower(`platform`),
-        FfiConverterOptionalString.lower(`tlsFp`),),
-        { future, callback, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_qaqh_ffi_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.ffi_qaqh_ffi_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypePairResult.lift(it) },
-        // Error FFI converter
-        CoreException.ErrorHandler,
-    )
+    override fun allocationSize(value: List<MobileAskAnswer>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileAskAnswer.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
     }
 
+    override fun write(value: List<MobileAskAnswer>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileAskAnswer.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileBlockView: FfiConverterRustBuffer<List<MobileBlockView>> {
+    override fun read(buf: ByteBuffer): List<MobileBlockView> {
+        val len = buf.getInt()
+        return List<MobileBlockView>(len) {
+            FfiConverterTypeMobileBlockView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileBlockView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileBlockView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileBlockView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileBlockView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileInteractionView: FfiConverterRustBuffer<List<MobileInteractionView>> {
+    override fun read(buf: ByteBuffer): List<MobileInteractionView> {
+        val len = buf.getInt()
+        return List<MobileInteractionView>(len) {
+            FfiConverterTypeMobileInteractionView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileInteractionView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileInteractionView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileInteractionView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileInteractionView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileSessionSummary: FfiConverterRustBuffer<List<MobileSessionSummary>> {
+    override fun read(buf: ByteBuffer): List<MobileSessionSummary> {
+        val len = buf.getInt()
+        return List<MobileSessionSummary>(len) {
+            FfiConverterTypeMobileSessionSummary.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileSessionSummary>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileSessionSummary.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileSessionSummary>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileSessionSummary.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileToolCallView: FfiConverterRustBuffer<List<MobileToolCallView>> {
+    override fun read(buf: ByteBuffer): List<MobileToolCallView> {
+        val len = buf.getInt()
+        return List<MobileToolCallView>(len) {
+            FfiConverterTypeMobileToolCallView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileToolCallView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileToolCallView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileToolCallView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileToolCallView.write(it, buf)
+        }
+    }
+}
 

@@ -92,18 +92,15 @@ class ConnectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIFICATION_ID, statusNotification("正在连接电脑端…"))
+        startForeground(NOTIFICATION_ID, statusNotification("正在启动本地内核…"))
+        val localDataRoot = applicationContext.filesDir.resolve("qaqh").absolutePath
         val creds = CredentialStore(this).load()
-        if (creds == null) {
-            stopSelf()
-            return
-        }
         Companion.deviceScope = creds?.scope
         Companion.running = this
         val conn = CoreConnection(
-            endpoint = creds.baseUrl,
-            token = creds.token,
-            tlsFingerprint = creds.tlsFingerprint, // https 自签:指纹 pin 在 Rust 侧注入
+            endpoint = localDataRoot,
+            token = "android-local",
+            tlsFingerprint = null,
             scope = scope,
         )
         connection = conn
@@ -131,10 +128,10 @@ class ConnectionService : Service() {
                 _connectionState.value = st
                 notifyStatus(
                     when (st) {
-                        is CoreConnection.State.Connected -> "已连接电脑端"
-                        is CoreConnection.State.Connecting -> "正在连接电脑端…"
-                        is CoreConnection.State.Failed -> "连接失败,将自动重试"
-                        CoreConnection.State.Disconnected -> "已断开"
+                        is CoreConnection.State.Connected -> "本地内核运行中"
+                        is CoreConnection.State.Connecting -> "正在启动本地内核…"
+                        is CoreConnection.State.Failed -> "本地内核启动异常，重试中…"
+                        CoreConnection.State.Disconnected -> "本地内核已停止"
                     }
                 )
             }
@@ -692,6 +689,29 @@ class ConnectionService : Service() {
                 Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             )
+        }
+
+        suspend fun listProviders(): com.qaqh.harness.core.ffi.ProviderCatalogSnapshot? =
+            connection?.client?.listProviders()
+
+        suspend fun upsertProvider(providerJson: String, expectedRevision: ULong) {
+            val conn = connection ?: error("本地内核尚未启动")
+            conn.client.upsertProvider(providerJson, expectedRevision)
+        }
+
+        suspend fun deleteProvider(providerId: String, expectedRevision: ULong) {
+            val conn = connection ?: error("本地内核尚未启动")
+            conn.client.deleteProvider(providerId, expectedRevision)
+        }
+
+        suspend fun upsertProviderModel(providerId: String, modelJson: String, expectedRevision: ULong) {
+            val conn = connection ?: error("本地内核尚未启动")
+            conn.client.upsertProviderModel(providerId, modelJson, expectedRevision)
+        }
+
+        suspend fun setDefaultModel(providerId: String, modelId: String, expectedRevision: ULong) {
+            val conn = connection ?: error("本地内核尚未启动")
+            conn.client.setDefaultModel(providerId, modelId, expectedRevision)
         }
 
         fun start(context: Context) {

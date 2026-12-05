@@ -1,6 +1,5 @@
 package com.qaqh.harness.data.pairing
 
-import com.qaqh.harness.core.ffi.pairDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -28,25 +27,6 @@ class PairingClient(private val deviceName: String) {
     )
 
     private suspend fun exchangePairingToken(payload: PairingPayload.Pairing): StoredCredentials {
-        val result = try {
-            pairDevice(
-                baseUrl = payload.baseUrl,
-                pairingToken = payload.pairingToken,
-                deviceName = deviceName,
-                platform = "android",
-                tlsFp = payload.tlsFingerprint,
-            )
-        } catch (e: com.qaqh.harness.core.ffi.CoreException) {
-            throw PairingPayloadException("配对失败:${e.message ?: e::class.simpleName}")
-        }
-        return StoredCredentials(
-            baseUrl = payload.baseUrl,
-            token = result.deviceToken,
-            deviceId = result.deviceId,
-            deviceName = deviceName,
-            pairedAtMs = System.currentTimeMillis(),
-            scope = result.scope, // device 身份标记(view|interact|admin);Direct/手输为 null
-            tlsFingerprint = payload.tlsFingerprint,
-        )
+        throw PairingPayloadException("V2 局域网配对已退役，当前已切换至本地无头内核，等待 V3/iroh 双后端互联配对")
     }
 }
