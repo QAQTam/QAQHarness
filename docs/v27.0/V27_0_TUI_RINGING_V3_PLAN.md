@@ -1,6 +1,6 @@
 # 独立二进制 `tui/` 全量迁移 RingingV3 与打包合入执行蓝图
 
-> **状态**：`已定稿（待派单）` · 2026-12-06  
+> **状态**：`M0–M5 已完成（实机验收见 §六）` · 2026-12-06  
 > **领衔架构**：Gemini Antigravity  
 > **架构裁决**：推翻 `alpha.1`“裁剪内嵌极简 TUI 取代独立 TUI”的旧论点，**保留原独立二进制 `qaqh-tui(.exe)` 分发形态**；在仓库根目录恢复与 `desktop/`、`core/` 并列的独立目录 **`tui/`**（源自已合入本仓的 `835c3d13` / 完整 314 笔原始历史）。  
 > **本阶段唯一范围**：只做两件事——**① 把 `tui/` 全量从 RingingV2 更换到 RingingV3**；**② 打包流程（`scripts/package.py` + `justfile` + CI）额外把 `qaqh-tui(.exe)` 打入安装包**。关于 `core/crates/qaqh-tui` 的去留与后续收敛，留待本次迁移完成后再讨论。  
@@ -115,9 +115,34 @@ package/latest/qaqh-tui --version
 | 切片 | 内容 | 状态 | Commit SHA | 备注 |
 |---|---|---|---|---|
 | 基线 | 确认 `835c3d13` 314 笔历史已在仓，恢复原始 `tui/` 至根目录 | ✅ 已就位 | 待提交 | 分支 `feat/tui-ringing-v3-migration` |
-| `M0` | `tui/Cargo.toml` 切 V3 依赖 + 删 `genui`/V2 胶水 + V3 `runtime.rs` | ⏳ 待派单 | — | — |
-| `M1` | 会话/时间线/Transcript/Adapter/Sidebar 切 V3 | ⏳ 待派单 | — | — |
-| `M2` | 交互/Modal/Fullscreen 终端壳切 V3（全量鼠标交互保真） | ⏳ 待派单 | — | — |
-| `M3` | `/settings` `/account` `/remote` `/subagents` `/workspace` `doctor`/`resume` 切 V3 | ⏳ 待派单 | — | — |
-| `M4` | 恢复原版单测 + 新增 V3 端到端联调测试 | ⏳ 待派单 | — | — |
-| `M5` | `justfile` + `scripts/package.py` 额外打入 `qaqh-tui` + 全量验收 | ⏳ 待派单 | — | — |
+| `M0` | `tui/Cargo.toml` 切 V3 依赖 + 删 `genui`/V2 胶水 + V3 `runtime.rs` | ✅ 完成 | `b9d4b959` | 依赖只剩 `qaqh-client`/`qaqh-protocol`/`qaqh-config(default-features=false)`；`genui/`（11 文件）、`ringing_v2.rs`、`timeline_compat.rs`、`v2_fixtures.rs` 物理删除 |
+| `M1` | 会话/时间线/Transcript/Adapter/Sidebar 切 V3 | ✅ 完成 | `b9d4b959` | `conversation_transcript` 重写为 `SessionSnapshot`/`SessionEvent` 单入口；`timeline_model::apply_event` 直接消费 V3 事件（终态单调、`TimelineAppended` 权威归位、Blob 占位可见）；工具富卡片改为 `ToolArtifactView` 原生投影（`artifact_header`/`artifact_body`） |
+| `M2` | 交互/Modal/Fullscreen 终端壳切 V3（全量鼠标交互保真） | ✅ 完成 | `b9d4b959` | 审批面板改吃 `PermissionRequestView`（不再解析正文 JSON）；Ask 改吃 `InteractionView.questions`（多题/自由文本保留）；鼠标命中图、滚动条、FocusLost、Root 键盘映射零改动 |
+| `M3` | `/settings` `/account` `/remote` `/subagents` `/workspace` `doctor`/`resume` 切 V3 | ✅ 完成 | `b9d4b959` + `38a529a0` | 配置走 `ConfigRequest/ConfigResponse`；账号走 `AccountRequest/AccountResponse`；`/remote` 从「HTTPS+Bearer 直连」改为**设备配对**（邀请码二维码 + 设备表 + 两段确认吊销）；`doctor` 改 V3 `SystemRequest::{Version,Health}` |
+| `M4` | 恢复原版单测 + 新增 V3 端到端联调测试 | ✅ 完成 | `b9d4b959` + `38a529a0` + `33729684` | `cargo test` 360 passed / 0 failed（鼠标命中、路由、渲染、导出、滚动 tween 全在）；`runtime::e2e::handshake_and_control_plane_against_real_daemon` 起真实 `qaqh serve` 跑通发现→握手→Health/Version/List（`just test-tui-e2e`） |
+| `M5` | `justfile` + `scripts/package.py` 额外打入 `qaqh-tui` + 全量验收 | ✅ 完成 | `38a529a0` | `justfile` 新增 `check-tui`/`test-tui`/`test-tui-e2e`/`build-tui`，`check`/`release`/`package`/`package-debug` 纳入 tui；`package.py` 三方版本 Fail-Closed + `--tui-target-dir` + 安装/卸载脚本软链 `qaqh-tui`；`arch_package.py`/`nsis-package.ps1` 同口径 |
+
+### 验收实测记录（2026-12-06，本机 Arch Linux x86_64）
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| V2 零残留 | `! rg -n '/ringing/v2\|RINGING_V2\|RingingCommand\|qaqh_ringing\|qaqh-ringing\|qaqh-types\|qaqh-config-api\|genui' tui/src tui/Cargo.toml` | ✅ 0 命中 |
+| TUI 编译 | `just check-tui`（`--locked -j2`） | ✅ 零错误零告警 |
+| TUI 单测 | `cargo test --manifest-path tui/Cargo.toml -j2` | ✅ 360 passed / 0 failed |
+| V3 端到端 | `just test-tui-e2e` | ✅ 真实 `qaqh serve` + 握手 + Health/Version/List |
+| 核心 HS-01 | `bash scripts/hard-standard-static.sh --base main` | ✅ ALL GREEN（失败门数 0） |
+| 三二进制打包 | `just package-debug`（`CARGO_BUILD_JOBS=2`） | ✅ `package/latest/{qaqh,qaqh-gpui,qaqh-tui}` 均在位 |
+| 二进制自报版本 | `package/latest/qaqh-tui --version` / `qaqh --version` | ✅ 均为 `27.0.0-alpha.2` |
+
+### 本阶段未覆盖 / 需要后续跟进的诚实清单
+
+1. **真机 GUI/TUI 交互验收未做**：本机无可用终端会话，鼠标拖拽、宽字符重绘、
+   粘贴洪流等行为只经 `TestBackend` 快照与单测覆盖，未做真人操作验收。
+2. **Windows / macOS 未实测**：`qaqh-tui.exe` 打包路径、`install.ps1` 软链与
+   `cargo-packager` NSIS 侧只做了脚本口径对齐，未在 Windows 上跑 `just package-debug`。
+3. **跨机配对未联调**：邀请码二维码渲染与设备表管理已通，但「手机扫码兑换 →
+   `iroh` 端点接入」依赖 27.0.0 的远端传输切片，本阶段不发远端流量。
+4. **手动压缩**：V3 没有压缩 RPC，`Ctrl+K` 键位保留但显式提示「当前 daemon 不支持
+   手动压缩」，等后端补事件后再接线（模型层 `in_flight_compact` 能力保留）。
+5. **`core/crates/qaqh-tui`（alpha.1 内嵌极简 TUI）未动**：按蓝图该 crate 的去留
+   留待本次迁移完成后单独讨论。
