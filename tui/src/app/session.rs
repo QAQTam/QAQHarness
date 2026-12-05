@@ -209,28 +209,20 @@ pub struct StreamingState {
 /// 3. **快照基线**：快照带 `seq` 与 `timeline_epoch`，落地即成为新基线。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EventCursor {
-    last_seq: u64,
-    timeline_epoch: u64,
-    awaiting_resync: bool,
+    pub last_seq: u64,
+    pub timeline_epoch: u64,
+    pub awaiting_resync: bool,
     /// 尚在等待处置的交互 id（重复投递幂等：同 id 只弹一次面板）。
     live_interactions: HashSet<String>,
 }
 
 impl EventCursor {
-    /// 已摄入的最大序号（续订 `since_seq` 的依据）。
-    pub fn last_seq(&self) -> u64 {
-        self.last_seq
-    }
 
     /// 当前时间线代际（翻页校验用）。
     pub fn timeline_epoch(&self) -> u64 {
         self.timeline_epoch
     }
 
-    /// 是否处于「等新快照」状态。
-    pub fn awaiting_resync(&self) -> bool {
-        self.awaiting_resync
-    }
 
     /// 尝试摄入一帧：返回 `true` 表示该帧是新的、应当应用。
     pub fn accept(&mut self, frame: &SessionEventFrame) -> bool {
@@ -737,8 +729,6 @@ pub struct SessionState {
     pub transcript_content: HashMap<String, String>,
     /// Content refs currently being fetched; prevents duplicate requests on replay.
     pub pending_transcript_content: HashSet<String>,
-    /// Most recent canonical model round for each active turn.
-    pub current_rounds: HashMap<String, u32>,
     /// bootstrap 快照的 conversation 缓存（model 单值）。
     pub conversation: Option<ConversationCache>,
     /// 会话事件流游标：单调 `seq` 去重、时间线代际与 resync 闸。
@@ -803,7 +793,6 @@ impl SessionState {
             pending_input_text: HashMap::new(),
             transcript_content: HashMap::new(),
             pending_transcript_content: HashSet::new(),
-            current_rounds: HashMap::new(),
             conversation: None,
             cursor: EventCursor::default(),
             activity: None,

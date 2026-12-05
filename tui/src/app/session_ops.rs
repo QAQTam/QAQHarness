@@ -2,8 +2,8 @@
 //!
 //! 数据源全部是 RingingV3：列表与排序吃 `SessionSummary`（`session.list` 一次
 //! 给全活动状态），生命周期命令走 `SessionRequest::*` + `SessionResponse`。
-//! V2 的 `SessionListEntry{meta,status}` / `QueryRequest` / `RingingCommand`
-//! 已随 `ADR-0042` 物理退役，本模块不保留任何 V2 词表分支。
+//! 上一代（V2）的会话列表条目、查询请求与命令面词表已随 `ADR-0042` 物理退役，
+//! 本模块不保留任何旧词表分支。
 
 use super::*;
 use crate::protocol::ModelSelection;

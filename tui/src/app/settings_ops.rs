@@ -155,38 +155,6 @@ impl App {
         });
     }
 
-    /// 新会话的 `model_selection`（backend-v3 强制项）。
-    ///
-    /// 来源优先级（对齐 electron `model-config.ts`：先目录默认，再回退）：
-    /// 1. `QAQH_MODEL_SELECTION=provider/model` 环境变量（显式覆盖）；
-    /// 2. 目录的 `default_model_selection`（设置页「默认模型」写入）；
-    /// 3. 目录里第一个（字典序）启用模型。
-    ///
-    /// 目录为空（全新 daemon 未配置任何 provider）时返回 `None`：daemon 会以
-    /// 「请选择服务商和模型」拒绝创建，调用方据此提示去设置页配置。
-    pub fn default_model_selection(&self) -> Option<crate::protocol::ModelSelection> {
-        if let Ok(raw) = std::env::var("QAQH_MODEL_SELECTION") {
-            let raw = raw.trim();
-            if let Some((provider_id, model_id)) = raw.split_once('/')
-                && !provider_id.is_empty() && !model_id.is_empty() {
-                    return Some(crate::protocol::ModelSelection {
-                        provider_id: provider_id.to_owned(),
-                        model_id: model_id.to_owned(),
-                        options: Default::default(),
-                    });
-                }
-            log::warn!("QAQH_MODEL_SELECTION 格式应为 provider/model，收到 {raw:?}（忽略）");
-        }
-        if let Some(selection) = self.provider_catalog.default_model_selection.clone() {
-            return Some(selection);
-        }
-        let (provider_id, model_id) = self.provider_catalog.first_enabled_selection()?;
-        Some(crate::protocol::ModelSelection {
-            provider_id,
-            model_id,
-            options: Default::default(),
-        })
-    }
 
     /// 上下文窗口分母：provider 目录里当前生效模型的 `context_window`
     /// （daemon `UpsertProviderModel` 的同源定义；缺省 383k 由后端兜）。

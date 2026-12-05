@@ -157,9 +157,6 @@ pub struct Runtime {
     /// 名下，**进程内只铸一次**——重连复用同一身份，daemon 侧才能把同一窗口的
     /// 重连归并为同一实例（`ADR-0042` 铁律 5）。
     client_instance_id: String,
-    /// 自引用弱指针：`rebuild` 是 `&self` 方法，但要为**新**客户端再起流泵，
-    /// 需要 `Arc<Self>`。用 `Weak` 打破循环。
-    self_arc: std::sync::Weak<Runtime>,
 }
 
 impl Runtime {
@@ -174,7 +171,7 @@ impl Runtime {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let (client, epoch) = Self::connect(&target, &client_instance_id).await?;
 
-        let runtime = Arc::new_cyclic(|weak| Self {
+        let runtime = Arc::new(Self {
             client: RwLock::new(Some(client)),
             msg_tx: msg_tx.clone(),
             tracked: Mutex::new(HashSet::new()),
@@ -183,7 +180,6 @@ impl Runtime {
             generation: AtomicU64::new(0),
             target: Mutex::new(target),
             client_instance_id,
-            self_arc: weak.clone(),
         });
 
         let _ = msg_tx.send(RuntimeMsg::Conn(ConnEvent::Ready {
@@ -224,16 +220,7 @@ impl Runtime {
         self.target.lock().expect("target lock").clone()
     }
 
-    /// 客户端进程实例 id（诊断与在线面板关联用）。
-    pub fn client_instance_id(&self) -> &str {
-        &self.client_instance_id
-    }
 
-    /// 当前客户端（`spawn_api` 取用）。重建后拿到的是新实例。
-    pub fn client(&self) -> Arc<V3Client<YamuxTransport>> {
-        self.client_opt()
-            .expect("runtime client（只有测试替身没有连接，生产路径不该走到这里）")
-    }
 
     /// 当前客户端；没有连接时返回 `None`（只有测试替身会这样）。
     pub fn client_opt(&self) -> Option<Arc<V3Client<YamuxTransport>>> {
@@ -315,10 +302,6 @@ impl Runtime {
         }
     }
 
-    /// 当前事件的代数（测试与诊断用）。
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
-    }
 
     pub async fn shutdown(&self) {
         for (_, handle) in self.streams.lock().expect("streams lock").drain() {
@@ -388,7 +371,7 @@ impl Runtime {
     #[cfg(test)]
     fn stub_with_target(target: ConnectTarget) -> Arc<Self> {
         let (msg_tx, _rx) = mpsc::unbounded_channel();
-        Arc::new_cyclic(|weak| Self {
+        Arc::new(Self {
             client: RwLock::new(None),
             msg_tx,
             tracked: Mutex::new(HashSet::new()),
@@ -397,7 +380,6 @@ impl Runtime {
             generation: AtomicU64::new(0),
             target: Mutex::new(target),
             client_instance_id: "test-instance".to_string(),
-            self_arc: weak.clone(),
         })
     }
 }
@@ -522,5 +504,111 @@ mod tests {
             .await
             .expect_err("无连接必须报错");
         assert!(error.contains("尚未连接"), "{error}");
+    }
+}
+/// **端到端联调**（真本地 `qaqh serve`）：发现 → 握手 → 控制面 RPC → 会话事件流。
+///
+/// 前置：`QAQH_E2E_CORE_BIN` 指向已构建的 `qaqh`（`just build-core debug` 的产物，
+/// `just test-tui-e2e` 会自动喂）。没有它时本测试**不做假绿**：打印跳过原因并返回
+/// ——这是「外部二进制缺失」的前置条件，不是被测代码的失败模式（那些全在同一
+/// 文件里的其它测试里断言）。
+#[cfg(test)]
+mod e2e {
+    use std::path::PathBuf;
+
+    use qaqh_protocol::{
+        ControlRequest, ControlResponse, SessionRequest, SessionResponse, SystemRequest,
+        SystemResponse,
+    };
+
+    fn core_bin() -> Option<PathBuf> {
+        std::env::var_os("QAQH_E2E_CORE_BIN")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+    }
+
+    /// 数据根必须命名为 `qaqh`（`qaqh-config::platform` 的路径守卫）且 0700。
+    fn data_root() -> PathBuf {
+        let root = std::env::temp_dir()
+            .join(format!("qaqh-tui-e2e-{}", std::process::id()))
+            .join("qaqh");
+        let _ = std::fs::remove_dir_all(root.parent().expect("parent"));
+        std::fs::create_dir_all(&root).expect("创建数据目录");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+        }
+        root
+    }
+
+    #[tokio::test]
+    async fn handshake_and_control_plane_against_real_daemon() {
+        let Some(core) = core_bin() else {
+            eprintln!(
+                "跳过 V3 端到端联调：未设置 QAQH_E2E_CORE_BIN（先 `just build-core debug`，\
+                 再 `just test-tui-e2e`）"
+            );
+            return;
+        };
+        let root = data_root();
+        let mut child = std::process::Command::new(&core)
+            .arg("serve")
+            .env("QAQH_DATA_DIR", &root)
+            .env("QAQH_CHANNEL", "dev")
+            .env("RUST_BACKTRACE", "0")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("启动 qaqh serve");
+
+        // 等端点发布（服务端写完 daemon.endpoint 才算可连）。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let published = qaqh_client::v3::resolve_daemon_endpoint(&root, "dev", None).is_ok();
+            if published || std::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+
+        let client = qaqh_client::v3::V3Client::connect_local(
+            &root,
+            None,
+            "dev",
+            &format!("tui-e2e-{}", std::process::id()),
+            false,
+        )
+        .await
+        .expect("V3 握手");
+
+        match client.call(ControlRequest::System(SystemRequest::Version)).await {
+            Ok(ControlResponse::System(SystemResponse::Version { build_id, protocol_rev })) => {
+                assert!(!build_id.is_empty(), "build_id 不得为空");
+                assert!(protocol_rev > 0, "协议修订号必须为正");
+            }
+            other => panic!("Version 回执形状不符：{other:?}"),
+        }
+        match client.call(ControlRequest::System(SystemRequest::Health)).await {
+            Ok(ControlResponse::System(SystemResponse::Health { peers, .. })) => {
+                assert!(peers >= 1, "至少本客户端在线");
+            }
+            other => panic!("Health 回执形状不符：{other:?}"),
+        }
+        match client
+            .call(ControlRequest::Session(SessionRequest::List {
+                include_archived: true,
+            }))
+            .await
+        {
+            Ok(ControlResponse::Session(SessionResponse::Sessions(sessions))) => {
+                assert!(sessions.is_empty(), "全新数据根不应有会话");
+            }
+            other => panic!("会话列表回执形状不符：{other:?}"),
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(root.parent().expect("parent"));
     }
 }

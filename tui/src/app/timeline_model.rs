@@ -264,14 +264,6 @@ impl From<TimelineTool> for ToolCard {
     }
 }
 
-/// 工具是否已到终态（权威数字已就位）。对应 webui `isTerminalToolStatus`
-/// （`webui/src/tools/StepRow.tsx:155`）：终态一到，估算槽必须让位给真值。
-fn tool_state_is_terminal(state: TimelineToolState) -> bool {
-    matches!(
-        state,
-        TimelineToolState::Succeeded | TimelineToolState::Failed | TimelineToolState::Cancelled
-    )
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -466,30 +458,6 @@ impl TimelineModel {
         self.version += 1;
     }
 
-    /// 回填一个回合的**权威源 fact 墙钟**（v2 信封 `ts_ms`）。
-    ///
-    /// `None` 是合法输入（合成 ephemeral 事件按协议不带 `ts_ms`）：它表示
-    /// 「时间不可知」，调用方不得退化成 `Instant::now()`。
-    ///
-    /// 回合还没物化（timeline 流尚未 attach / 条目还没到）时暂存，等
-    /// `TurnOpened` 建立回合时兑现——两条独立 SSE 的到达顺序不保证。
-    pub fn record_turn_time(&mut self, turn_id: &str, ts_ms: Option<u64>) {
-        let Some(ts_ms) = ts_ms else {
-            return;
-        };
-        match self.turns.iter_mut().find(|t| t.turn_id == turn_id) {
-            Some(turn) => {
-                if turn.started_at_ms == Some(ts_ms) {
-                    return; // 幂等重放
-                }
-                turn.started_at_ms = Some(ts_ms);
-            }
-            None => {
-                self.pending_turn_ms.insert(turn_id.to_string(), ts_ms);
-            }
-        }
-        self.bump();
-    }
 
 
 
@@ -598,29 +566,8 @@ impl TimelineModel {
             .and_then(|turn| turn.started_at_ms)
     }
 
-    fn find_turn_mut(&mut self, turn_id: &str) -> Option<&mut Turn> {
-        self.turns.iter_mut().find(|t| t.turn_id == turn_id)
-    }
 
-    fn find_round_mut(turn: &mut Turn, round_num: u32) -> &mut Round {
-        if let Some(idx) = turn.rounds.iter().position(|r| r.round_num == round_num) {
-            return &mut turn.rounds[idx];
-        }
-        turn.rounds.push(Round {
-            round_num,
-            ..Round::default()
-        });
-        let idx = turn
-            .rounds
-            .iter()
-            .position(|r| r.round_num == round_num)
-            .expect("just pushed");
-        &mut turn.rounds[idx]
-    }
 
-    fn find_block_mut<'a>(round: &'a mut Round, block_id: &str) -> Option<&'a mut Block> {
-        round.blocks.iter_mut().find(|b| b.block_id == block_id)
-    }
 
 /// 摄入一条权威 `SessionEvent`（幂等）。
     ///
@@ -1216,13 +1163,6 @@ impl TimelineModel {
         self.bump();
     }
 
-    /// 取一段外置正文（按内容哈希的缓存已在 app 层填充）。
-    fn hydrated_text(
-        content: &Option<ContentRef>,
-        cache: &HashMap<String, String>,
-    ) -> Option<String> {
-        content.as_ref().map(|content| content_text(content, cache))
-    }
 
     /// 内存中回合滑动窗口上限（对照 opencode sync 的 messages limit=100 +
     /// 窗口外裁剪）。超出时从最旧一侧丢弃并置 has_more=true——加载更早仍可用
@@ -1408,6 +1348,8 @@ fn tool_state(status: ToolCallStatus) -> TimelineToolState {
         ToolCallStatus::AwaitingInteraction | ToolCallStatus::Running | ToolCallStatus::Cancelling => {
             TimelineToolState::Running
         }
+        // `yielded`（长驻命令把控制权交还模型）由 `tool_from_view` 单独判定，
+        // 这里只映射普通成功。
         ToolCallStatus::Succeeded => TimelineToolState::Succeeded,
         ToolCallStatus::Failed | ToolCallStatus::Indeterminate => TimelineToolState::Failed,
         ToolCallStatus::Cancelled => TimelineToolState::Cancelled,
@@ -1425,10 +1367,20 @@ fn tool_from_view(
         Some(ToolArtifactView::ExecOutput { exit_code, .. }) => *exit_code,
         _ => None,
     };
+    // yielded（`ExecOutput.yielded`）= 命令仍在后台跑、控制权已交还模型：这是
+    // 独立状态，不能画成「已完成」，也不能继续画转圈。
+    let yielded = matches!(
+        &view,
+        Some(ToolArtifactView::ExecOutput { yielded: true, .. })
+    );
     TimelineTool {
         tool_call_id: call.tool_call_id.as_str().to_owned(),
         name: call.tool_name.clone(),
-        state: tool_state(call.status),
+        state: if yielded {
+            TimelineToolState::Backgrounded
+        } else {
+            tool_state(call.status)
+        },
         summary: call.brief.clone(),
         args_json: content_text_opt(&call.args, cache),
         output: content_text_opt(&call.output, cache),

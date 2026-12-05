@@ -28,10 +28,8 @@ pub enum PathOp {
     Read,
     Write,
     Edit,
-    List,
     Patch,
     Delete,
-    Unknown,
 }
 /// 思考类别（摘要 / 完整 / 加密 / 已抹除）：显示规则的单一真源在 `qaqh_client`。
 const MIN_WIDTH: usize = 20;
@@ -954,8 +952,7 @@ fn path_op_verb(op: PathOp, running: bool) -> Option<&'static str> {
         PathOp::Write => ("Wrote", "Write"),
         PathOp::Patch => ("Patched", "Patch"),
         PathOp::Delete => ("Deleted", "Delete"),
-        PathOp::Read | PathOp::List => ("Read", "Reading"),
-        PathOp::Unknown => return None,
+        PathOp::Read => ("Read", "Reading"),
     };
     Some(if running { present } else { past })
 }
