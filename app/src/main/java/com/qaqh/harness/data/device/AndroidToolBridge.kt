@@ -126,6 +126,23 @@ class AndroidToolBridge(private val appContext: Context) : MobileToolBridge {
                 runOnMainSync { AndroidPrintHelper.printPlainText(appContext, title, content) }.toJson()
             }
 
+            "android_list_recent_files" -> {
+                val query = args.str("query")
+                val kind = args.str("kind").ifBlank { "all" }
+                val limit = args.int("limit") ?: 12
+                AndroidFileStore.listRecentFilesJson(appContext, query, kind, limit)
+            }
+
+            "android_read_file" -> {
+                val fileId = args.str("file_id")
+                AndroidFileStore.readFileJson(appContext, fileId)
+            }
+
+            "android_print_file" -> {
+                val fileId = args.str("file_id")
+                runOnMainSync { AndroidFileStore.printFile(appContext, fileId) }.toJson()
+            }
+
             else -> errorJson("未知的 Android 工具：$toolName")
         }
     }
