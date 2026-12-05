@@ -17,10 +17,14 @@
 2. **`src/protocol/mod.rs` 只做整 crate 转出**：`pub use qaqh_protocol::*;` + 配置三型 + 无版本前缀。手挑清单会制造「清单漏项 → 下游自行 import」的第二条路径，接缝必须落在 crate 边界。
 3. **TUI 自有投影词汇独立成模块**（`app/transcript_view.rs`）：它由 V3 的 `BlockView`/`ToolCallView`/`ToolArtifactView` **单向派生**，绝不回传、绝不参与协商。视图层（`ui/v2/*`）零协议依赖。
 4. **清理 `genui/`**：`ToolArtifactView` 已是结构化产出的权威（ADR-0046），`ui/v2/adapter.rs` 直接按变体投影成富卡片（`artifact_header`/`artifact_body`），删除 A2UI 编译链与 `regex` 依赖。
-5. **`/remote` 改为设备配对**：删除「拼 `https://` 地址 + Bearer + 证书指纹 + `daemon.json`」的 V2 直连路径；页面只剩 `PairingRequest::{CreateInvite,ListDevices,RevokeDevice}` + 邀请码二维码 + 两段确认吊销。跨机通路归 27.0.0 的 `iroh` 切片。
-6. **事件摄入单入口 + 游标闸**：`app/session.rs::EventCursor` 承担单调 `seq` 去重与 `ResyncRequired` 关闸；收到 resync 时**两条腿一起走**（重取 `SessionSnapshot` + `restart_stream(0)` 全量回放），只重取快照会漏掉缺口与重连之间的可靠帧。
-7. **Ask 多选按协议回传**：`AskQuestion.multiple` 为真时，`AskPanel` 的多选集合回传**多条**标签（`AskAnswer.answers: Vec<String>`），不退化成单选；单选与多选在存储上分开（`selections` / `multi`），渲染分别用 `◉/○` 与 `☑/☐`。
-8. **三方二进制打包**：`scripts/package.py` 新增 `--tui-target-dir`，把 `qaqh-tui(.exe)` 与 `qaqh`/`qaqh-gpui` 并列装配，安装脚本软链 `$BIN_DIR/qaqh-tui`，卸载同步清理；版本号三方（`core`/`desktop`/`tui`）**Fail-Closed** 比对，任一不一致直接 `FAIL`。`justfile` 新增 `check-tui`/`test-tui`/`test-tui-e2e`/`build-tui` 并纳入 `check`/`release`/`package`/`package-debug`。
+5. **注册表条目直接吃协议类型**：`App::workspaces` / `ActionResult::Workspaces` /
+   `WorkspacePickTarget::Move` 全是 `crate::protocol::{WorkspaceEntry, WorkspaceId}`，
+   `session::WorkspaceEntry`（String 镜像）与唯一的投影函数一并删除——镜像层的存在
+   本身就是「两处字段各自漂移」的入场券。
+6. **`/remote` 改为设备配对**：删除「拼 `https://` 地址 + Bearer + 证书指纹 + `daemon.json`」的 V2 直连路径；页面只剩 `PairingRequest::{CreateInvite,ListDevices,RevokeDevice}` + 邀请码二维码 + 两段确认吊销。跨机通路归 27.0.0 的 `iroh` 切片。
+7. **事件摄入单入口 + 游标闸**：`app/session.rs::EventCursor` 承担单调 `seq` 去重与 `ResyncRequired` 关闸；收到 resync 时**两条腿一起走**（重取 `SessionSnapshot` + `restart_stream(0)` 全量回放），只重取快照会漏掉缺口与重连之间的可靠帧。
+8. **Ask 多选按协议回传**：`AskQuestion.multiple` 为真时，`AskPanel` 的多选集合回传**多条**标签（`AskAnswer.answers: Vec<String>`），不退化成单选；单选与多选在存储上分开（`selections` / `multi`），渲染分别用 `◉/○` 与 `☑/☐`。
+9. **三方二进制打包**：`scripts/package.py` 新增 `--tui-target-dir`，把 `qaqh-tui(.exe)` 与 `qaqh`/`qaqh-gpui` 并列装配，安装脚本软链 `$BIN_DIR/qaqh-tui`，卸载同步清理；版本号三方（`core`/`desktop`/`tui`）**Fail-Closed** 比对，任一不一致直接 `FAIL`。`justfile` 新增 `check-tui`/`test-tui`/`test-tui-e2e`/`build-tui` 并纳入 `check`/`release`/`package`/`package-debug`。
 
 ## 3. 被否选项
 
@@ -60,6 +64,7 @@
 - [x] transcript reducer 改吃 `SessionSnapshot`/`SessionEvent`（`timeline_model::apply_event`）
 - [x] 工具富卡片改吃 `ToolArtifactView`（`adapter::artifact_header/artifact_body`）
 - [x] 审批/Ask 改吃结构化 `InteractionView`（三作用域 + 多题 + 多选）
+- [x] 工作区注册表条目直吃协议强类型（删 `session::WorkspaceEntry` String 镜像）
 - [x] `/settings` `/account` `/remote` `/subagents` `/workspace` `doctor`/`resume` 切 V3
 - [x] `justfile` + `scripts/package.py` + `arch_package.py` + `nsis-package.ps1` 三方二进制口径
 - [x] 单测复活（363 passed / 0 failed）+ V3 端到端联调（真 `qaqh serve`）

@@ -53,7 +53,8 @@ use crate::protocol::{
     ControlResponse, ImageRefView, InputId, InteractionId, InteractionKind,
     InteractionView, PairingRequest, PairingResponse, SessionEvent, SessionEventFrame, SessionId,
     SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, TeamOverview,
-    TodoListSnapshot, TranscriptPage, TurnTerminal, WorkspaceRequest, WorkspaceResponse,
+    TodoListSnapshot, TranscriptPage, TurnTerminal, WorkspaceEntry, WorkspaceId, WorkspaceRequest,
+    WorkspaceResponse,
 };
 use crate::runtime::{ConnEvent, Runtime, RuntimeMsg, StreamKey};
 use session::{
@@ -94,9 +95,9 @@ pub enum ActionResult {
     },
     /// 新建会话（`SessionResponse::Created` 携带权威摘要）。
     SessionCreated(Result<SessionSummary, String>),
-    /// 工作区注册表快照（`workspace.list`）。
+    /// 工作区注册表快照（`WorkspaceRequest::List`）。
     Workspaces {
-        result: Result<Vec<session::WorkspaceEntry>, String>,
+        result: Result<Vec<WorkspaceEntry>, String>,
     },
     /// 工作区命令（create/move/detach/set）的ack：Ok = 刷新注册表与会话列表。
     WorkspaceAck {
@@ -739,7 +740,8 @@ pub enum WorkspacePickAction {
 /// 选择确认后的抽象落点（决策与命令发送解耦，便于单测）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorkspacePickTarget {
-    Move { workspace_id: String },
+    /// 目标工作区（协议强类型 id，不再过一遍字符串镜像）。
+    Move { workspace_id: WorkspaceId },
     Detach,
     SetCwd { path: String },
 }
@@ -1019,7 +1021,7 @@ pub struct App {
     pub account: account::AccountBook,
     /// 工作区注册表快照（`workspace.list`）。管理台分组的数据源；空 = 注册表
     /// 未拉到或旧 daemon 无此服务，此时管理台退化为平面列表。
-    pub workspaces: Vec<session::WorkspaceEntry>,
+    pub workspaces: Vec<WorkspaceEntry>,
     /// workspace.list 在途标记（防重入，与 dashboard_fetching 同款）。
     pub(crate) workspaces_fetching: bool,
     /// settings 保存请求在途标记（防 config.save 双发——事故 R4）。
