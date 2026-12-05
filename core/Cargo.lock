@@ -4459,15 +4459,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sbx-cli"
-version = "0.1.0"
-dependencies = [
- "qaqh-sandbox",
- "serde_json",
- "windows",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"

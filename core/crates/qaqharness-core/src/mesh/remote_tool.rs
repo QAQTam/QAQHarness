@@ -7,7 +7,6 @@ use qaqh_tool_core::v2::TurnDirective;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-/// 手机端向电脑端委派单个工具调用的请求载荷。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteToolRequest {
     pub turn_id: String,
@@ -17,7 +16,6 @@ pub struct RemoteToolRequest {
     pub cwd: String,
 }
 
-/// 电脑端返回的工具执行结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteToolResponse {
     pub ok: bool,
@@ -41,7 +39,6 @@ impl std::fmt::Display for RemoteToolError {
     }
 }
 
-/// 跨端工具调用传输接口（Phase 2 由 iroh RingingV3 bi-stream 实现）。
 pub trait RemoteToolTransport: Send + Sync {
     fn invoke_remote(
         &self,
@@ -50,7 +47,6 @@ pub trait RemoteToolTransport: Send + Sync {
     ) -> BoxFuture<'_, Result<RemoteToolResponse, RemoteToolError>>;
 }
 
-/// 默认离线传输：尚未配对或电脑端离线时返回可理解的结构化错误，绝不 panic。
 #[derive(Debug, Default, Clone)]
 pub struct OfflineRemoteTransport;
 
@@ -69,7 +65,6 @@ impl RemoteToolTransport for OfflineRemoteTransport {
     }
 }
 
-/// 工具归属路由器：判定哪些工具留在手机本地，哪些委派给电脑后端。
 #[derive(Debug, Clone)]
 pub struct RemoteToolRouter {
     extra_remote_tools: BTreeSet<String>,
@@ -109,8 +104,6 @@ impl RemoteToolRouter {
     }
 }
 
-/// 实现 `qaqh_engine::ports::ToolExecutor` 的混合执行器：
-/// 将 `ToolBatch` 中桌面专属工具路由至电脑端，本地工具保留在手机进程内执行，按原序合并结果。
 pub struct RemoteToolExecutor<L, T> {
     local: Arc<L>,
     remote: Arc<T>,

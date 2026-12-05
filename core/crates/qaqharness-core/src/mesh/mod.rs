@@ -8,7 +8,6 @@ pub use remote_tool::{
     RemoteToolResponse, RemoteToolRouter, RemoteToolTransport,
 };
 
-/// 双后端互联配对票据（`qaqh-peer://v1?...`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerTicket {
     pub node_id: String,
@@ -86,7 +85,6 @@ impl PeerTicket {
     }
 }
 
-/// 互联节点连接状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeshPeerState {
     Disconnected,
@@ -95,8 +93,6 @@ pub enum MeshPeerState {
     Reprobing,
 }
 
-/// 进程内双后端互联协调器：持有网络切换代数通道，供 Android `ConnectivityManager.NetworkCallback`
-/// 触发底层 QUIC/iroh 路径重探。
 pub struct MeshCoordinator {
     network_epoch: AtomicU64,
     network_tx: watch::Sender<u64>,
@@ -117,7 +113,6 @@ impl MeshCoordinator {
         }
     }
 
-    /// 宿主机网络切换通知（Wi-Fi ↔ 5G / 链路属性变化），递增代数并唤醒重探任务。
     pub fn notify_network_changed(&self) -> u64 {
         let next = self.network_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.network_tx.send(next);

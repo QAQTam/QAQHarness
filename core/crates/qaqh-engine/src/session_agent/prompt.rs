@@ -75,14 +75,10 @@ pub fn system_prompt(
     }
 }
 
-/// 移动端（无 local-fs）系统提示词预设：便于快速对比体验，后续对接 DeviceProfile 配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobilePromptProfile {
-    /// 长辈关怀版：大白话、重点分条、文档/药盒/体检单通俗解读、温和防诈提醒。
     ElderFriendly,
-    /// 日常通用版：自然干练的手机个人助手，适合日常查资料、看图、总结文档与记待办。
     GeneralMobile,
-    /// 极客协同版：面向开发者随身使用，支持分析代码/截图并区分本机与电脑委派能力。
     CompanionGeek,
 }
 
