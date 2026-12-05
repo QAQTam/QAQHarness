@@ -117,7 +117,7 @@ package/latest/qaqh-tui --version
 | 基线 | 确认 `835c3d13` 314 笔历史已在仓，恢复原始 `tui/` 至根目录 | ✅ 已就位 | 待提交 | 分支 `feat/tui-ringing-v3-migration` |
 | `M0` | `tui/Cargo.toml` 切 V3 依赖 + 删 `genui`/V2 胶水 + V3 `runtime.rs` | ✅ 完成 | `b9d4b959` | 依赖只剩 `qaqh-client`/`qaqh-protocol`/`qaqh-config(default-features=false)`；`genui/`（11 文件）、`ringing_v2.rs`、`timeline_compat.rs`、`v2_fixtures.rs` 物理删除 |
 | `M1` | 会话/时间线/Transcript/Adapter/Sidebar 切 V3 | ✅ 完成 | `b9d4b959` | `conversation_transcript` 重写为 `SessionSnapshot`/`SessionEvent` 单入口；`timeline_model::apply_event` 直接消费 V3 事件（终态单调、`TimelineAppended` 权威归位、Blob 占位可见）；工具富卡片改为 `ToolArtifactView` 原生投影（`artifact_header`/`artifact_body`） |
-| `M2` | 交互/Modal/Fullscreen 终端壳切 V3（全量鼠标交互保真） | ✅ 完成 | `b9d4b959` | 审批面板改吃 `PermissionRequestView`（不再解析正文 JSON）；Ask 改吃 `InteractionView.questions`（多题/自由文本保留）；鼠标命中图、滚动条、FocusLost、Root 键盘映射零改动 |
+| `M2` | 交互/Modal/Fullscreen 终端壳切 V3（全量鼠标交互保真） | ✅ 完成 | `b9d4b959` + `9fbbdb78` | 审批面板改吃 `PermissionRequestView`（不再解析正文 JSON，三作用域 `Once/Session/Persistent` 全在）；Ask 改吃 `InteractionView.questions`，**多题 + 多选**都按协议回传（`multiple` 问题回多条标签，不再压成单选）；鼠标命中图、滚动条、FocusLost、Root 键盘映射零改动 |
 | `M3` | `/settings` `/account` `/remote` `/subagents` `/workspace` `doctor`/`resume` 切 V3 | ✅ 完成 | `b9d4b959` + `38a529a0` | 配置走 `ConfigRequest/ConfigResponse`；账号走 `AccountRequest/AccountResponse`；`/remote` 从「HTTPS+Bearer 直连」改为**设备配对**（邀请码二维码 + 设备表 + 两段确认吊销）；`doctor` 改 V3 `SystemRequest::{Version,Health}` |
 | `M4` | 恢复原版单测 + 新增 V3 端到端联调测试 | ✅ 完成 | `b9d4b959` + `38a529a0` + `33729684` | `cargo test` 360 passed / 0 failed（鼠标命中、路由、渲染、导出、滚动 tween 全在）；`runtime::e2e::handshake_and_control_plane_against_real_daemon` 起真实 `qaqh serve` 跑通发现→握手→Health/Version/List（`just test-tui-e2e`） |
 | `M5` | `justfile` + `scripts/package.py` 额外打入 `qaqh-tui` + 全量验收 | ✅ 完成 | `38a529a0` | `justfile` 新增 `check-tui`/`test-tui`/`test-tui-e2e`/`build-tui`，`check`/`release`/`package`/`package-debug` 纳入 tui；`package.py` 三方版本 Fail-Closed + `--tui-target-dir` + 安装/卸载脚本软链 `qaqh-tui`；`arch_package.py`/`nsis-package.ps1` 同口径 |
@@ -133,6 +133,7 @@ package/latest/qaqh-tui --version
 | 核心 HS-01 | `bash scripts/hard-standard-static.sh --base main` | ✅ ALL GREEN（失败门数 0） |
 | 三二进制打包 | `just package-debug`（`CARGO_BUILD_JOBS=2`） | ✅ `package/latest/{qaqh,qaqh-gpui,qaqh-tui}` 均在位 |
 | 二进制自报版本 | `package/latest/qaqh-tui --version` / `qaqh --version` | ✅ 均为 `27.0.0-alpha.2` |
+| 真终端实跑 | 打包出的 `qaqh-tui` 在 pty 里连真实 `qaqh serve` | ✅ 首屏渲染正常、yamux ping/pong ~300µs、`Ctrl+Q` 退出码 0、日志 `v3-mux: driver 正常收摊` |
 
 ### 本阶段未覆盖 / 需要后续跟进的诚实清单
 
