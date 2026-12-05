@@ -19,6 +19,8 @@ pub fn build_session_tool_surface(
     let mut v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool> = Vec::new();
     #[cfg(feature = "local-fs")]
     v2_tools.extend(crate::file::v2::v2_tools(&files));
+    #[cfg(not(feature = "local-fs"))]
+    v2_tools.push(crate::file::v2::read_image_tool());
     #[cfg(feature = "local-exec")]
     v2_tools.extend(crate::process::v2::v2_tools());
     v2_tools.extend(crate::workspace::v2::v2_tools(
