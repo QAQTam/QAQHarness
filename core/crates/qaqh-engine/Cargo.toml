@@ -11,14 +11,14 @@ qaqh-auth = { path = "../qaqh-auth" }
 qaqh-config = { path = "../qaqh-config" }
 qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-llm = { path = "../qaqh-llm" }
-qaqh-gitx = { path = "../qaqh-gitx" }
-qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-gitx = { path = "../qaqh-gitx", optional = true }
+qaqh-mcp = { path = "../qaqh-mcp", optional = true }
+qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-subagent = { path = "../qaqh-subagent" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
-qaqh-tools = { path = "../qaqh-tools" }
+qaqh-tools = { path = "../qaqh-tools", default-features = false }
 chrono = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 log = "0.4"
@@ -31,6 +31,11 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 ulid = { workspace = true }
 
 [features]
+default = ["local-fs", "local-exec", "mcp", "gitx"]
+local-fs = ["qaqh-tools/local-fs"]
+local-exec = ["qaqh-tools/local-exec", "dep:qaqh-sandbox"]
+mcp = ["dep:qaqh-mcp"]
+gitx = ["dep:qaqh-gitx"]
 schema = ["dep:schemars"]
 
 [target.'cfg(windows)'.dependencies]

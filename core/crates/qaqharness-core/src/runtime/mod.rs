@@ -12,7 +12,7 @@ use crate::ringing_state::{DeviceRegistry, PendingCommandStore};
 use crate::v3_bridge::RealBackend;
 use crate::v3_server::state::{ServerConfig, ServerState};
 
-pub(crate) mod local;
+pub mod local;
 pub(crate) mod probe;
 
 pub struct BootOptions {
@@ -20,6 +20,7 @@ pub struct BootOptions {
     pub session_idle_sweep: bool,
     pub own_data_root: bool,
     pub data_root: Option<std::path::PathBuf>,
+    pub os_user: Option<String>,
 }
 
 impl BootOptions {
@@ -29,6 +30,7 @@ impl BootOptions {
             session_idle_sweep: true,
             own_data_root: true,
             data_root: None,
+            os_user: None,
         }
     }
 
@@ -38,6 +40,7 @@ impl BootOptions {
             session_idle_sweep: false,
             own_data_root: true,
             data_root: None,
+            os_user: None,
         }
     }
 }

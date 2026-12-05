@@ -2,7 +2,21 @@
 mod blob;
 mod config_account;
 mod fs;
+#[cfg(feature = "desktop")]
 mod gitx;
+#[cfg(not(feature = "desktop"))]
+mod gitx {
+    use qaqh_protocol::{GitxRequest, GitxResponse, RpcError};
+    use super::{bad_request, CallContext, RealBackend};
+
+    pub(super) async fn handle(
+        _backend: &RealBackend,
+        _context: &CallContext,
+        _request: GitxRequest,
+    ) -> Result<GitxResponse, RpcError> {
+        Err(bad_request("gitx is disabled on this platform"))
+    }
+}
 mod marketplace;
 mod receipts;
 mod session;

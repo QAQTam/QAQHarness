@@ -19,13 +19,12 @@ members = [
     "crates/qaqh-client",
     "crates/qaqh-mcp",
     "crates/sbx-cli",
+    "crates/qaqh-ffi",
 ]
 
 # 未接线 crate：功能源码保留，但不参与构建。
-# qaqh-ffi / qaqh-harmony-napi = 移动端 FFI(27.0.0 开启 Mobile 纯 V3 联调时移回,
-# 见 V4_8_EXECUTION_PLAN §一.4);其源码仍消费已退役的 V2 客户端 API,不陪葬构建。
+# qaqh-harmony-napi = 鸿蒙 N-API 绑定，待鸿蒙端切 V3 时移回。
 exclude = [
-    "crates/qaqh-ffi",
     "crates/qaqh-harmony-napi",
 ]
 

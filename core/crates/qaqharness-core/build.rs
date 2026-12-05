@@ -20,6 +20,9 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 fn embed_windows_icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     const ICON_PATH: &str = "../../assets/qaqh-harness.ico";
     println!("cargo:rerun-if-changed={ICON_PATH}");
     let mut res = winresource::WindowsResource::new();

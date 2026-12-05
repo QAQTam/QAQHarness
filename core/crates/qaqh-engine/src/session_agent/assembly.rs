@@ -200,7 +200,7 @@ pub struct SpawnInput<'a> {
     pub permission_level: u8,
     pub sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     pub workspace_root: PathBuf,
-    pub exec_sessions: Arc<qaqh_tools::process::exec_session::ExecSessionManager>,
+    pub exec_sessions: Arc<crate::ExecSessionManager>,
 
     pub todo_host: Arc<dyn qaqh_tools::workspace::todo::TodoHost>,
 
@@ -220,7 +220,7 @@ impl<'a> SpawnInput<'a> {
         custom_tools: &[String],
         workspace_root: PathBuf,
         owner: Arc<SessionOwner>,
-        exec_sessions: Arc<qaqh_tools::process::exec_session::ExecSessionManager>,
+        exec_sessions: Arc<crate::ExecSessionManager>,
         todo_host: Arc<dyn qaqh_tools::workspace::todo::TodoHost>,
     ) -> Result<Self, String> {
         Ok(Self {

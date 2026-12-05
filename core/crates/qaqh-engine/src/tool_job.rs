@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_tools::process::exec_session::ExecSessionManager;
+use crate::ExecSessionManager;
 use qaqh_protocol::PermissionRequestView;
 use qaqh_session::owner::ToolLifecycle;
 use std::{
@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "local-exec")]
 use crate::tool_exec_host::{OwnerExecPublisher, SessionExecHost};
 use crate::tool_settlement::failed_settlement;
 use crate::tool_surface::FrozenSurfaceState;
@@ -108,6 +109,7 @@ pub struct WorkspaceToolPort {
     pub(crate) lifecycle: ToolLifecycle,
     pub(crate) exec_sessions: Arc<ExecSessionManager>,
 
+    #[cfg(feature = "local-exec")]
     pub(crate) spill: Arc<crate::spill_gate::ExecSpillGate>,
 
     pub(crate) registry: std::sync::OnceLock<Arc<qaqh_tool_core::v2::NativeToolRegistry>>,
@@ -136,6 +138,7 @@ impl WorkspaceToolPort {
             session_approvals: Mutex::new(SessionApprovalStore::default()),
             lifecycle,
             exec_sessions,
+            #[cfg(feature = "local-exec")]
             spill: Arc::new(crate::spill_gate::ExecSpillGate::new()),
             registry: std::sync::OnceLock::new(),
             frozen: std::sync::OnceLock::new(),
@@ -365,14 +368,18 @@ impl WorkspaceToolPort {
             })?;
 
         let cancellation = qaqh_tools::workspace::tool_api::CancellationToken::new();
-        let exec_host = Arc::new(SessionExecHost {
-            manager: Arc::clone(&self.exec_sessions),
-            publisher: Arc::new(OwnerExecPublisher {
-                lifecycle: self.lifecycle.clone(),
-            }),
-            origin_turn_id: request.turn_id.clone(),
-            spill: Arc::clone(&self.spill),
-        });
+        #[cfg(feature = "local-exec")]
+        let exec_host: Option<Arc<dyn qaqh_tools::workspace::tool_api::ExecSessionHost>> =
+            Some(Arc::new(SessionExecHost {
+                manager: Arc::clone(&self.exec_sessions),
+                publisher: Arc::new(OwnerExecPublisher {
+                    lifecycle: self.lifecycle.clone(),
+                }),
+                origin_turn_id: request.turn_id.clone(),
+                spill: Arc::clone(&self.spill),
+            }));
+        #[cfg(not(feature = "local-exec"))]
+        let exec_host = None;
         let context = qaqh_tools::workspace::tool_api::ToolCallContext {
             call_id: request.call_id.clone(),
             session_id: self.session_id.clone(),
@@ -386,7 +393,7 @@ impl WorkspaceToolPort {
             timeout: Duration::ZERO,
             cancellation,
             exec_progress: None,
-            exec_host: Some(exec_host),
+            exec_host,
             official_web: None,
             source: qaqh_tools::workspace::tool_api::ToolCallSource::Model,
         };

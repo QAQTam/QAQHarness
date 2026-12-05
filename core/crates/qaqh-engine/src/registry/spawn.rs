@@ -43,6 +43,7 @@ pub(crate) fn ensure_session_workspace(
                 })?;
             }
 
+            #[cfg(feature = "gitx")]
             match qaqh_gitx::WorktreeManager::new(&path).record_for_session(session_id) {
                 Ok(Some(record)) if record.path.is_dir() => return Ok(record.path),
                 Ok(Some(record)) => {

@@ -60,8 +60,13 @@ pub fn cache_system_path() {
 }
 
 pub fn detect_shell() {
-    let shell = qaqh_tools::workspace::bootstrap_exec_shell();
-    log::info!("[runtime] exec shell bootstrap: {shell}");
+    #[cfg(feature = "local-exec")]
+    {
+        let shell = qaqh_tools::workspace::bootstrap_exec_shell();
+        log::info!("[runtime] exec shell bootstrap: {shell}");
+    }
+    #[cfg(not(feature = "local-exec"))]
+    log::info!("[runtime] exec shell bootstrap skipped (local-exec disabled)");
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);

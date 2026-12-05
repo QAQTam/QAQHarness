@@ -7,6 +7,7 @@ pub mod agent;
 pub(crate) mod context_manager;
 pub(crate) mod control_plane;
 pub mod error;
+#[cfg(feature = "gitx")]
 mod gitx_host;
 mod goal_host;
 pub mod context_usage;
@@ -41,13 +42,15 @@ pub(crate) mod session_persist;
 pub(crate) mod session_sink;
 pub mod session_title;
 mod shell;
+#[cfg(feature = "local-exec")]
 pub mod spill_gate;
-#[cfg(test)]
+#[cfg(all(test, feature = "local-exec"))]
 mod spill_gate_tests;
 mod subagent_supervisor;
 mod todo_host;
 pub(crate) mod tool_batch;
 pub(crate) mod tool_dispatch;
+#[cfg(feature = "local-exec")]
 pub(crate) mod tool_exec_host;
 pub(crate) mod tool_execute;
 mod tool_hosts;
@@ -61,9 +64,46 @@ pub(crate) mod turn_suspend;
 
 pub use error::{QaqhError, QaqhResult};
 pub use progress::{AttemptBlocks, ProgressSink, ProgressStream};
+#[cfg(feature = "local-exec")]
 pub use qaqh_tools::process::exec_session::{
     ExecSessionManager, StopResult as ExecSessionStopResult,
 };
+#[cfg(not(feature = "local-exec"))]
+pub use exec_disabled::{ExecSessionManager, ExecSessionStopResult};
+
+#[cfg(not(feature = "local-exec"))]
+mod exec_disabled {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ExecSessionStopResult {
+        StopRequested,
+        AlreadyFinished,
+        NotFound,
+    }
+
+    #[derive(Debug, Default)]
+    pub struct ExecSessionManager;
+
+    impl ExecSessionManager {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn shutdown(&self) {}
+        pub fn shutdown_session(&self, _session_id: &str) -> Result<usize, String> {
+            Ok(0)
+        }
+        pub fn owner_session_id(&self, _id: &qaqh_tool_core::ExecSessionId) -> Option<String> {
+            None
+        }
+        pub fn stop(
+            &self,
+            _owner_session_id: &str,
+            _id: &qaqh_tool_core::ExecSessionId,
+            _reason: qaqh_protocol::ExecStopReason,
+        ) -> ExecSessionStopResult {
+            ExecSessionStopResult::NotFound
+        }
+    }
+}
 pub use registry::{AgentRegistry, cache_system_path, detect_os_info, detect_shell};
 pub use service::QaqhService;
 pub use shell::{

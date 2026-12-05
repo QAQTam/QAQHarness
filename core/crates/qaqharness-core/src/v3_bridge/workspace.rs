@@ -154,16 +154,24 @@ pub(super) fn effective_session_workspace(
             .map_err(|error| format!("create session workspace {}: {error}", path.display()))?;
     }
 
-    match qaqh_gitx::WorktreeManager::new(&path).record_for_session(session_id) {
-        Ok(Some(record)) if record.path.is_dir() => Ok(record.path),
-        Ok(Some(record)) => Err(format!(
-            "session {session_id} is bound to missing worktree {}",
-            record.path.display()
-        )),
-        Ok(None) => Ok(path),
-        Err(error) => Err(format!(
-            "session {session_id} worktree lookup failed: {error}"
-        )),
+    #[cfg(feature = "desktop")]
+    {
+        match qaqh_gitx::WorktreeManager::new(&path).record_for_session(session_id) {
+            Ok(Some(record)) if record.path.is_dir() => Ok(record.path),
+            Ok(Some(record)) => Err(format!(
+                "session {session_id} is bound to missing worktree {}",
+                record.path.display()
+            )),
+            Ok(None) => Ok(path),
+            Err(error) => Err(format!(
+                "session {session_id} worktree lookup failed: {error}"
+            )),
+        }
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = session_id;
+        Ok(path)
     }
 }
 
