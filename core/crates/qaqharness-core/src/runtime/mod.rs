@@ -50,6 +50,7 @@ pub struct CoreRuntime {
     state: Arc<ServerState>,
     backend: RealBackend,
     hub: Arc<RingingHub>,
+    mesh: Arc<crate::mesh::MeshCoordinator>,
     shutdown: watch::Sender<bool>,
     data_root: std::path::PathBuf,
     _lock: Option<File>,
@@ -107,6 +108,7 @@ impl CoreRuntime {
             state,
             backend,
             hub,
+            mesh: Arc::new(crate::mesh::MeshCoordinator::new()),
             shutdown,
             data_root,
             _lock: lock,
@@ -132,6 +134,10 @@ impl CoreRuntime {
 
     pub fn hub(&self) -> &Arc<RingingHub> {
         &self.hub
+    }
+
+    pub fn mesh(&self) -> &Arc<crate::mesh::MeshCoordinator> {
+        &self.mesh
     }
 
     pub fn data_root(&self) -> &std::path::Path {

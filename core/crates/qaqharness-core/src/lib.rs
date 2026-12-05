@@ -6,6 +6,7 @@ pub mod acp;
 pub mod cli;
 #[cfg(feature = "desktop")]
 pub mod link;
+pub mod mesh;
 pub mod runtime;
 pub mod sdk;
 
