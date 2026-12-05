@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 # RingingV2 客户端（与 Electron / TUI / Android 共用同一份 Rust 协议栈，零转换层）
-qaqh-client = { path = "../qaqh-backend/crates/qaqh-client" }
+qaqh-client = { path = "../core/crates/qaqh-client" }
 # Windows API（使用本地最新 windows-rs main fork：windows-sys 0.100.0）
 windows-sys = { path = "../qaq-winui-reactor/crates/libs/sys", features = [
     "libloaderapi",
