@@ -431,7 +431,8 @@ impl AgentRegistry {
 
         input.trusted_store = Some(Arc::clone(&self.trusted_folders));
 
-        let extra_v2_tools = hosts.v2_tools(is_child, team_mode);
+        let mut extra_v2_tools = hosts.v2_tools(is_child, team_mode);
+        extra_v2_tools.extend(crate::host_tools::build_host_tools());
         input.extra_v2_tools = extra_v2_tools;
         let loop_ = crate::session_agent::assembly::assemble(input)?;
 
