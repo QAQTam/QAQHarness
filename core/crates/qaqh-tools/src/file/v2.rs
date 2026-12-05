@@ -679,8 +679,13 @@ pub fn v2_tools(files: &FileRuntime) -> Vec<ErasedAsyncTool> {
         ErasedAsyncTool::erase(ConfirmApplyTool {
             files: files.clone(),
         }),
-        ErasedAsyncTool::erase(ReadImageTool),
+        read_image_tool(),
     ]
+}
+
+/// 独立暴露 read_image 工具：即使关闭 local-fs（如移动端），也需支持按 image_index 读取用户上传图片。
+pub fn read_image_tool() -> ErasedAsyncTool {
+    ErasedAsyncTool::erase(ReadImageTool)
 }
 
 #[cfg(test)]
