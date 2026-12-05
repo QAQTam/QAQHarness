@@ -602,10 +602,10 @@ impl App {
     /// 取代 V2 的 `session.dashboard`：V3 没有 dashboard 复合端点，任务卡就是
     /// todo 列表本身（`DashboardSnapshot` / `DashboardTask` 已随 V2 退役）。
     pub(super) fn fetch_todos(&mut self, session_id: String) {
-        if session_id.is_empty() || self.dashboard_fetching.contains(&session_id) {
+        if session_id.is_empty() || self.todos_fetching.contains(&session_id) {
             return;
         }
-        self.dashboard_fetching.insert(session_id.clone());
+        self.todos_fetching.insert(session_id.clone());
         self.spawn_api(move |api, tx| async move {
             let result = api.todos(&session_id).await;
             let _ = tx.send(AppMsg::Action(ActionResult::Todos { session_id, result }));
