@@ -101,7 +101,18 @@ class MainActivity : FragmentActivity() {
 fun AppRoot(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val store = remember { CredentialStore(context) }
-    var credentials by remember { mutableStateOf<StoredCredentials?>(store.load()) }
+    val localFallbackCreds = remember(context) {
+        StoredCredentials(
+            baseUrl = context.applicationContext.filesDir.resolve("qaqh").absolutePath,
+            token = "android-local",
+            deviceId = "android-local",
+            deviceName = "${Build.MODEL}（本地内核）",
+            pairedAtMs = System.currentTimeMillis(),
+            scope = null,
+            tlsFingerprint = null,
+        )
+    }
+    var credentials by remember { mutableStateOf<StoredCredentials?>(store.load() ?: localFallbackCreds) }
     var pairing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()

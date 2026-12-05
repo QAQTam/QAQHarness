@@ -97,6 +97,7 @@ fun SettingsScreen(
             }
             SettingRow("服务地址", credentials.baseUrl)
         }
+        ProviderSettingsSection()
         SettingSection("外观与主题") {
             val context = LocalContext.current
             val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BACKEND="$(cd "${QAQH_BACKEND_DIR:-$PROJECT/../qaqh-backend}" && pwd)"
+BACKEND="$(cd "${QAQH_BACKEND_DIR:-$PROJECT/../QAQHarness/core}" && pwd)"
 PROFILE="${1:-debug}"
 NDK_VERSION=30.0.16248370
 ABIS=(arm64-v8a x86_64)

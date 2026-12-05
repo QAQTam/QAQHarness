@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -7,7 +9,29 @@ plugins {
 
 val coreAbis = listOf("arm64-v8a", "x86_64")
 
+val signingPropsFile = rootProject.file("signing.properties")
+val signingProps = Properties().apply {
+    if (signingPropsFile.isFile) {
+        signingPropsFile.inputStream().use { load(it) }
+    }
+}
+val hasLocalSigning = signingPropsFile.isFile &&
+    signingProps.getProperty("storeFile")?.isNotBlank() == true
+
 android {
+    signingConfigs {
+        if (hasLocalSigning) {
+            create("localRelease") {
+                storeFile = rootProject.file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
     namespace = "com.qaqh.harness"
     compileSdk = 37
     ndkVersion = "30.0.16248370"
@@ -22,7 +46,15 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (hasLocalSigning) {
+                signingConfig = signingConfigs.getByName("localRelease")
+            }
+        }
         release {
+            if (hasLocalSigning) {
+                signingConfig = signingConfigs.getByName("localRelease")
+            }
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
