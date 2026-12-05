@@ -1011,8 +1011,9 @@ pub struct App {
     pub pending_initial_prompt: Option<String>,
     pub startup_intent: StartupIntent,
     pub activity_cache: HashMap<String, ActivityState>,
-    dashboard_fetching: HashSet<String>,
-    /// config.load 的 typed 快照（ConfigDto 镜像；ConfigChanged 到达时重拉）。
+    /// `SessionRequest::GetTodos` 在途集合（防重入）。
+    todos_fetching: HashSet<String>,
+    /// 配置读模型快照（`ConfigRequest::LoadFull` 的 typed 结果；写后与重连时重拉）。
     pub config: Option<ConfigDto>,
     pub local_config: crate::local_config::LocalConfig,
     pub(crate) local_store: Option<crate::local_config::Store>,
@@ -1022,7 +1023,7 @@ pub struct App {
     /// 工作区注册表快照（`workspace.list`）。管理台分组的数据源；空 = 注册表
     /// 未拉到或旧 daemon 无此服务，此时管理台退化为平面列表。
     pub workspaces: Vec<WorkspaceEntry>,
-    /// workspace.list 在途标记（防重入，与 dashboard_fetching 同款）。
+    /// workspace.list 在途标记（防重入，与 todos_fetching 同款）。
     pub(crate) workspaces_fetching: bool,
     /// settings 保存请求在途标记（防 config.save 双发——事故 R4）。
     pub settings_saving: bool,
@@ -1174,7 +1175,7 @@ impl App {
             pending_initial_prompt: None,
             startup_intent: StartupIntent::New,
             activity_cache: HashMap::new(),
-            dashboard_fetching: HashSet::new(),
+            todos_fetching: HashSet::new(),
             config: None,
             local_config: crate::local_config::LocalConfig::default(),
             local_store: None,
@@ -2324,7 +2325,7 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 }
             },
             ActionResult::Todos { session_id, result } => {
-                self.dashboard_fetching.remove(&session_id);
+                self.todos_fetching.remove(&session_id);
                 match result {
                     Ok(todos) => {
                         if let Some(sess) = self.sessions.get_mut(&session_id) {
