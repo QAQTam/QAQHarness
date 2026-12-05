@@ -1,6 +1,7 @@
 package com.qaqh.harness.data.core
 
 import android.os.ParcelFileDescriptor
+import com.qaqh.harness.data.device.DocumentHelper
 import com.qaqh.harness.core.ffi.MobileImageRef
 import com.qaqh.harness.core.ffi.MobileInteractionView
 import com.qaqh.harness.core.ffi.MobileSessionEvent
@@ -181,7 +182,11 @@ class CoreConnection(
                     )
                 } else {
                     blobHashes += uploaded.hashHex
-                    val decoded = decodeUtf8TextOrNull(bytes)
+                    val decoded = if (DocumentHelper.isDocx(item.displayName, mime)) {
+                        DocumentHelper.extractDocxText(bytes)
+                    } else {
+                        decodeUtf8TextOrNull(bytes)
+                    }
                     if (decoded != null) {
                         val truncated = if (decoded.length > MAX_INLINE_TEXT_CHARS) {
                             decoded.take(MAX_INLINE_TEXT_CHARS) + "\n…（已截断，完整内容已存入会话附件）"
@@ -212,6 +217,29 @@ class CoreConnection(
             text = finalText,
             images = images,
             attachmentHashes = blobHashes,
+        )
+    }
+
+    /** 发送内存渲染的多模态图片字节（如 PdfRenderer 渲染的 PDF 页面，不落盘）。 */
+    suspend fun sendRenderedImages(
+        pngPages: List<ByteArray>,
+        caption: String,
+    ): CommandAck {
+        val seed = _sessionSeed.value ?: error("no session")
+        require(pngPages.isNotEmpty()) { "pngPages must not be empty" }
+        val images = pngPages.map { bytes ->
+            val uploaded = client.uploadSessionBlob(seed, "image/png", bytes)
+            MobileImageRef(
+                hashHex = uploaded.hashHex,
+                len = uploaded.len,
+                mimeType = uploaded.detectedImageMime ?: "image/png",
+            )
+        }
+        return client.sendPromptWithMedia(
+            sessionId = seed,
+            text = caption.trim(),
+            images = images,
+            attachmentHashes = emptyList(),
         )
     }
 
