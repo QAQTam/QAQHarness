@@ -824,9 +824,16 @@ fn ask_rows(
 
     let cursor = panel.option_cursor(focus);
     for (index, option) in question.options.iter().enumerate() {
-        let selected = panel.selections[focus] == Some(index);
+        let selected = panel.is_selected(focus, index);
         let focused = cursor == index;
-        let marker = if selected { "◉" } else { "○" };
+        // 多选画方框（☑/☐），单选画圆点（◉/○）：用户一眼能看出能不能多勾。
+        let marker = if question.multiple {
+            if selected { "☑" } else { "☐" }
+        } else if selected {
+            "◉"
+        } else {
+            "○"
+        };
         let shortcut = option_shortcut_label(index).unwrap_or('·');
         let option_style = if selected {
             Style::new()
@@ -1171,12 +1178,14 @@ mod tests {
                     question: "第一题".into(),
                     options: vec!["A".into(), "B".into()],
                     allow_custom: true,
+                    multiple: false,
                 },
                 DomainAskQuestion {
                     id: "q2".into(),
                     question: "第二题：请选择完整方案".into(),
                     options: vec!["方案一".into(), "方案二".into(), "方案三".into()],
                     allow_custom: true,
+                    multiple: false,
                 },
             ],
         )
@@ -1202,6 +1211,7 @@ mod tests {
                 question: "选哪个？".into(),
                 options: vec!["方案甲".into(), "方案乙".into(), "方案丙".into()],
                 allow_custom: false,
+                multiple: false,
             }],
         )
     }

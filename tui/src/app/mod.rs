@@ -207,6 +207,7 @@ fn ask_panel_from_view(interaction: &InteractionView) -> (session::AskMode, Vec<
             question: question.prompt.clone(),
             options: question.options.clone(),
             allow_custom: question.allow_free_text,
+            multiple: question.multiple,
         })
         .collect();
     if questions.is_empty() {
@@ -221,6 +222,7 @@ fn ask_panel_from_view(interaction: &InteractionView) -> (session::AskMode, Vec<
                 },
                 options: interaction.options.clone(),
                 allow_custom: true,
+                multiple: false,
             }],
         );
     }
