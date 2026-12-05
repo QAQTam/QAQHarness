@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.qaqh.harness.data.device.AndroidFileStore
 import com.qaqh.harness.data.device.AndroidContactsHelper
 import com.qaqh.harness.data.device.AndroidPrintHelper
 import com.qaqh.harness.data.device.ActionResult
@@ -85,6 +86,8 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
     var contacts by remember { mutableStateOf<List<ContactEntry>>(emptyList()) }
     var contactQuery by remember { mutableStateOf("") }
     var torchOn by remember { mutableStateOf(false) }
+    var authorizedFolders by remember { mutableStateOf(AndroidFileStore.authorizedFolderLabels(context)) }
+    var hasPhotoPerm by remember { mutableStateOf(AndroidFileStore.hasPhotoPermission(context)) }
 
     fun feedback(result: ActionResult) {
         val msg = when (result) {
@@ -105,6 +108,29 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
         } else {
             feedback(ActionResult.Error("未授予通讯录权限，仍可直接输入号码拨号"))
         }
+    }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            if (AndroidFileStore.addAuthorizedFolder(context, treeUri)) {
+                authorizedFolders = AndroidFileStore.authorizedFolderLabels(context)
+                feedback(ActionResult.Ok("已授权文件夹，模型现在可以主动查找、读取并打印里面的文档"))
+            } else {
+                feedback(ActionResult.Error("持久化文件夹权限失败"))
+            }
+        }
+    }
+
+    val photoPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasPhotoPerm = granted
+        feedback(
+            if (granted) ActionResult.Ok("已授权相册读取，模型可主动查找最近照片")
+            else ActionResult.Error("未授予相册权限"),
+        )
     }
 
     LaunchedEffect(hasContactsPerm) {
@@ -283,6 +309,31 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
                             ) {
                                 Icon(Icons.Outlined.Image, null, Modifier.size(18.dp))
                                 Text("  打印照片")
+                            }
+                        }
+                        val folderSummary = if (authorizedFolders.isEmpty()) {
+                            "未授权文档文件夹（授权后模型可主动找最近文件并打印）"
+                        } else {
+                            "已授权目录：${authorizedFolders.joinToString("、")}"
+                        }
+                        Text(
+                            folderSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            FilledTonalButton(onClick = { folderPickerLauncher.launch(null) }) {
+                                Text("授权常用文档文件夹")
+                            }
+                            if (!hasPhotoPerm) {
+                                FilledTonalButton(
+                                    onClick = { photoPermLauncher.launch(AndroidFileStore.photoPermissionName()) },
+                                ) {
+                                    Text("允许模型查最近照片")
+                                }
                             }
                         }
                     }
