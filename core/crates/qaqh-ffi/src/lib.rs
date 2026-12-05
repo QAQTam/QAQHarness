@@ -3,44 +3,41 @@
 uniffi::setup_scaffolding!();
 
 mod error;
+mod types;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use qaqh_protocol::{
-    ControlRequest, ControlResponse, SessionRequest, SessionResponse, SystemRequest,
+    CommandInteractionResolution, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
+    ContentRef, ControlRequest, ControlResponse, InputId, InteractionId, JsonText, ModelSelection,
+    ModelSelectionOptions, SessionId, SessionRequest, SessionResponse, SystemRequest,
     SystemResponse,
 };
 use qaqharness_core::runtime::local::LocalClient;
 use qaqharness_core::runtime::{BootOptions, CoreRuntime};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 
 pub use error::CoreError;
+pub use types::{
+    HostHealth, MobileAskAnswer, MobileBlockView, MobileEventListener, MobileInteractionView,
+    MobilePermissionScope, MobileSessionEvent, MobileSessionSnapshot, MobileSessionSummary,
+    MobileSubscription, MobileToolCallView, ProviderCatalogSnapshot, SubscriptionAttached,
+};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 16 * 1024 * 1024;
 
 static LOGGER_INIT: Once = Once::new();
 
-#[derive(uniffi::Record, Debug, Clone)]
-pub struct HostHealth {
-    pub uptime_ms: u64,
-    pub peers: u32,
-}
-
-#[derive(uniffi::Record, Debug, Clone)]
-pub struct MobileSessionSummary {
-    pub id: String,
-    pub title: Option<String>,
-    pub cwd: Option<String>,
-    pub updated_at_ms: u64,
-}
-
 #[derive(uniffi::Object)]
 pub struct MobileHost {
     rt: tokio::runtime::Runtime,
     core: Arc<CoreRuntime>,
     local: LocalClient,
+    virtual_workspace: PathBuf,
 }
 
 fn init_platform_logger() {
@@ -54,6 +51,24 @@ fn init_platform_logger() {
             );
         }
     });
+}
+
+fn parse_session_id(raw: &str) -> Result<SessionId, CoreError> {
+    SessionId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
+        message: format!("invalid session_id: {error}"),
+    })
+}
+
+fn parse_interaction_id(raw: &str) -> Result<InteractionId, CoreError> {
+    InteractionId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
+        message: format!("invalid interaction_id: {error}"),
+    })
+}
+
+fn parse_input_id(raw: &str) -> Result<InputId, CoreError> {
+    InputId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
+        message: format!("invalid input_id: {error}"),
+    })
 }
 
 #[uniffi::export]
@@ -75,6 +90,11 @@ impl MobileHost {
             });
         }
 
+        let virtual_workspace = PathBuf::from(trimmed_root).join("virtual_workspace");
+        std::fs::create_dir_all(&virtual_workspace).map_err(|error| CoreError::Io {
+            message: format!("create virtual workspace: {error}"),
+        })?;
+
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("qaqh-mobile")
@@ -93,7 +113,12 @@ impl MobileHost {
             .map_err(|message| CoreError::BootFailed { message })?;
         let local = LocalClient::new(Arc::clone(&core), "android-local");
 
-        Ok(Arc::new(Self { rt, core, local }))
+        Ok(Arc::new(Self {
+            rt,
+            core,
+            local,
+            virtual_workspace,
+        }))
     }
 
     pub fn data_root(&self) -> String {
@@ -112,22 +137,316 @@ impl MobileHost {
         }
     }
 
-    pub fn list_sessions(&self, include_archived: bool) -> Result<Vec<MobileSessionSummary>, CoreError> {
+    pub fn list_sessions(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<MobileSessionSummary>, CoreError> {
         let resp = self.call_v3(ControlRequest::Session(SessionRequest::List {
             include_archived,
         }))?;
         match resp {
-            ControlResponse::Session(SessionResponse::Sessions(items)) => Ok(items
-                .into_iter()
-                .map(|s| MobileSessionSummary {
-                    id: s.session_id.as_str().to_string(),
-                    title: s.title,
-                    cwd: s.cwd,
-                    updated_at_ms: s.updated_at_ms,
-                })
-                .collect()),
+            ControlResponse::Session(SessionResponse::Sessions(items)) => {
+                Ok(items.into_iter().map(Into::into).collect())
+            }
             other => Err(CoreError::Runtime {
                 message: format!("unexpected session list response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn create_session(&self, title: Option<String>) -> Result<MobileSessionSummary, CoreError> {
+        let cwd = Some(self.virtual_workspace.to_string_lossy().into_owned());
+        let resp = self.call_v3(ControlRequest::Session(SessionRequest::Create {
+            title,
+            cwd,
+            tool_mode: None,
+            model_selection: None,
+            custom_tools: None,
+            handoff_from: None,
+        }))?;
+        match resp {
+            ControlResponse::Session(SessionResponse::Created(summary)) => Ok(summary.into()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected create session response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn rename_session(
+        &self,
+        session_id: String,
+        title: String,
+    ) -> Result<MobileSessionSummary, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let resp = self.call_v3(ControlRequest::Session(SessionRequest::Rename {
+            session_id,
+            title,
+        }))?;
+        match resp {
+            ControlResponse::Session(SessionResponse::Summary(summary)) => Ok(summary.into()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected rename session response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn archive_session(&self, session_id: String) -> Result<MobileSessionSummary, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let resp = self.call_v3(ControlRequest::Session(SessionRequest::Archive {
+            session_id,
+        }))?;
+        match resp {
+            ControlResponse::Session(SessionResponse::Summary(summary)) => Ok(summary.into()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected archive session response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn session_snapshot(
+        &self,
+        session_id: String,
+        tail_blocks: u32,
+        tail_turns: u32,
+    ) -> Result<MobileSessionSnapshot, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let resp = self.rt.block_on(async {
+            tokio::time::timeout(
+                CALL_TIMEOUT,
+                self.local
+                    .session_snapshot(&session_id, tail_blocks, tail_turns),
+            )
+            .await
+            .map_err(|_| CoreError::Runtime {
+                message: "in-process session_snapshot timed out".to_string(),
+            })?
+            .map_err(CoreError::from)
+        })?;
+        match resp {
+            SessionResponse::Snapshot(snapshot) => Ok((*snapshot).into()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected snapshot response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn send_prompt(
+        &self,
+        session_id: String,
+        input_id: String,
+        text: String,
+        inline_attachments: Vec<String>,
+    ) -> Result<String, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let input_id = parse_input_id(&input_id)?;
+        let attachments = inline_attachments
+            .into_iter()
+            .map(|text| ContentRef::Inline { text })
+            .collect();
+        let resp = self.call_v3(ControlRequest::Command(CommandRequest::SendPrompt {
+            session_id,
+            input_id,
+            text,
+            attachments,
+            images: Vec::new(),
+        }))?;
+        match resp {
+            ControlResponse::Command(CommandResponse::Accepted { input_id }) => {
+                Ok(input_id.as_str().to_string())
+            }
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected send_prompt response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn cancel_turn(&self, session_id: String) -> Result<(), CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let resp = self.call_v3(ControlRequest::Command(CommandRequest::CancelTurn {
+            session_id,
+        }))?;
+        match resp {
+            ControlResponse::Command(CommandResponse::CancelAccepted) => Ok(()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected cancel_turn response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn approve_interaction(
+        &self,
+        session_id: String,
+        interaction_id: String,
+        scope: MobilePermissionScope,
+    ) -> Result<(), CoreError> {
+        self.respond_interaction(
+            session_id,
+            interaction_id,
+            CommandInteractionResolution::Approve {
+                scope: scope.into(),
+            },
+        )
+    }
+
+    pub fn reject_interaction(
+        &self,
+        session_id: String,
+        interaction_id: String,
+        reason: String,
+    ) -> Result<(), CoreError> {
+        self.respond_interaction(
+            session_id,
+            interaction_id,
+            CommandInteractionResolution::Reject { text: reason },
+        )
+    }
+
+    pub fn answer_interaction(
+        &self,
+        session_id: String,
+        interaction_id: String,
+        answers: Vec<MobileAskAnswer>,
+    ) -> Result<(), CoreError> {
+        self.respond_interaction(
+            session_id,
+            interaction_id,
+            CommandInteractionResolution::Answer {
+                answers: answers.into_iter().map(Into::into).collect(),
+            },
+        )
+    }
+
+    pub fn subscribe_session(
+        &self,
+        session_id: String,
+        since_seq: u64,
+        listener: Box<dyn MobileEventListener>,
+    ) -> Result<Arc<MobileSubscription>, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let subscription = self.rt.block_on(async {
+            tokio::time::timeout(CALL_TIMEOUT, self.local.subscribe(&session_id, since_seq))
+                .await
+                .map_err(|_| CoreError::Runtime {
+                    message: "in-process subscribe timed out".to_string(),
+                })?
+                .map_err(CoreError::from)
+        })?;
+
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let listener: Arc<dyn MobileEventListener> = Arc::from(listener);
+
+        self.rt.spawn(async move {
+            let mut sub = subscription;
+            listener.on_attached(SubscriptionAttached {
+                attach_seq: sub.attach_seq,
+                timeline_epoch: sub.timeline_epoch,
+                gap: sub.gap,
+            });
+            for frame in sub.replay.drain(..) {
+                if *cancel_rx.borrow() {
+                    listener.on_closed("cancelled".to_string());
+                    return;
+                }
+                listener.on_event(types::project_event_frame(&frame));
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.changed() => {
+                        if changed.is_err() || *cancel_rx.borrow() {
+                            listener.on_closed("cancelled".to_string());
+                            break;
+                        }
+                    }
+                    recv = sub.live.recv() => {
+                        match recv {
+                            Ok(frame) => listener.on_event(types::project_event_frame(&frame)),
+                            Err(RecvError::Lagged(skipped)) => {
+                                listener.on_closed(format!("lagged:{skipped}"));
+                                break;
+                            }
+                            Err(RecvError::Closed) => {
+                                listener.on_closed("stream_closed".to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Arc::new(MobileSubscription::new(cancel_tx)))
+    }
+
+    pub fn list_providers(&self) -> Result<ProviderCatalogSnapshot, CoreError> {
+        let resp = self.call_v3(ControlRequest::Config(ConfigRequest::ListProviders))?;
+        match resp {
+            ControlResponse::Config(ConfigResponse::Providers { raw, revision }) => {
+                Ok(ProviderCatalogSnapshot {
+                    raw_json: raw.as_str().to_string(),
+                    revision,
+                })
+            }
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected list_providers response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn upsert_provider(
+        &self,
+        provider_json: String,
+        expected_revision: u64,
+    ) -> Result<(), CoreError> {
+        let provider = JsonText::new(provider_json);
+        let resp = self.call_v3(ControlRequest::Config(ConfigRequest::UpsertProvider {
+            provider,
+            expected_revision,
+        }))?;
+        match resp {
+            ControlResponse::Config(_) => Ok(()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected upsert_provider response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn delete_provider(
+        &self,
+        provider_id: String,
+        expected_revision: u64,
+    ) -> Result<(), CoreError> {
+        let resp = self.call_v3(ControlRequest::Config(ConfigRequest::DeleteProvider {
+            provider_id,
+            expected_revision,
+        }))?;
+        match resp {
+            ControlResponse::Config(_) => Ok(()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected delete_provider response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn set_default_model(
+        &self,
+        provider_id: String,
+        model_id: String,
+        expected_revision: u64,
+    ) -> Result<(), CoreError> {
+        let selection = ModelSelection {
+            provider_id,
+            model_id,
+            options: ModelSelectionOptions::default(),
+        };
+        let resp = self.call_v3(ControlRequest::Config(ConfigRequest::SetDefaultModel {
+            selection,
+            expected_revision,
+        }))?;
+        match resp {
+            ControlResponse::Config(_) => Ok(()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected set_default_model response: {other:?}"),
             }),
         }
     }
@@ -154,6 +473,29 @@ impl MobileHost {
 }
 
 impl MobileHost {
+    fn respond_interaction(
+        &self,
+        session_id: String,
+        interaction_id: String,
+        resolution: CommandInteractionResolution,
+    ) -> Result<(), CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let interaction_id = parse_interaction_id(&interaction_id)?;
+        let resp = self.call_v3(ControlRequest::Command(
+            CommandRequest::RespondInteraction {
+                session_id,
+                interaction_id,
+                resolution,
+            },
+        ))?;
+        match resp {
+            ControlResponse::Command(CommandResponse::InteractionAccepted) => Ok(()),
+            other => Err(CoreError::Runtime {
+                message: format!("unexpected respond_interaction response: {other:?}"),
+            }),
+        }
+    }
+
     fn call_v3(&self, request: ControlRequest) -> Result<ControlResponse, CoreError> {
         self.rt.block_on(async {
             tokio::time::timeout(CALL_TIMEOUT, self.local.call(request))
