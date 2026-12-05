@@ -18,7 +18,6 @@ members = [
     "crates/qaqh-subagent",
     "crates/qaqh-client",
     "crates/qaqh-mcp",
-    "crates/sbx-cli",
     "crates/qaqh-ffi",
 ]
 

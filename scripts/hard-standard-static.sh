@@ -45,7 +45,7 @@ check_zero() {
     fi
 }
 
-RETIRED_CRATES="oauth-core siwc dsaccount sbx-win ringing-runtime marketplace qaqh-runtime qaqh-agent-runtime qaqh-memwatch qaqh-profile qaqh-hooks workspace file-tools process-tools pty permission qaqh-ringing-v3 qaqh-core-vocab qaqh-v3-transport qaqh-gate mutil-ai qaqh-types qaqh-daemon qaqh-acp"
+RETIRED_CRATES="oauth-core siwc dsaccount sbx-win sbx-cli ringing-runtime marketplace qaqh-runtime qaqh-agent-runtime qaqh-memwatch qaqh-profile qaqh-hooks workspace file-tools process-tools pty permission qaqh-ringing-v3 qaqh-core-vocab qaqh-v3-transport qaqh-gate mutil-ai qaqh-types qaqh-daemon qaqh-acp"
 
 echo "=== HS-01 反腐结构静态铁闸（base=$BASE） ==="
 

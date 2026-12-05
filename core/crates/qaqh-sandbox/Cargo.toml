@@ -16,7 +16,6 @@ host = [
     "dep:libc",
     "dep:seccompiler",
 ]
-win-helper = []
 
 [dependencies]
 qaqh-config = { path = "../qaqh-config", default-features = false, optional = true }
