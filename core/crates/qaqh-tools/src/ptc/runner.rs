@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
 use rquickjs::Value;
 use serde_json::Value as Json;
+use tokio::sync::watch;
 
-use crate::ptc::bridge::{SubCallRecord, ToolBridge, ToolHost};
+use crate::ptc::bridge::{DEFAULT_MAX_SUBCALLS, SubCallRecord, ToolBridge, ToolHost};
 use crate::ptc::contract::view_tool_call_error;
 use crate::ptc::sandbox::{Sandbox, STATE_GLOBAL};
 use crate::ptc::strip::strip_function_body_ts;
@@ -18,6 +19,7 @@ pub struct RunOptions {
     pub parent_call_id: String,
     pub pause_depth: Option<Arc<AtomicUsize>>,
     pub cancel: Option<Arc<AtomicBool>>,
+    pub max_subcalls: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,7 @@ pub struct UnhandledToolError {
     pub stage: Option<String>,
     pub code: Option<String>,
     pub retryable: Option<bool>,
+    pub detail: Option<Json>,
     pub hint: Option<String>,
 }
 
@@ -36,6 +39,7 @@ pub enum RunFailureKind {
     Timeout,
     Cancelled,
     OutOfMemory,
+    SubcallLimitExceeded,
 }
 
 #[derive(Debug)]
@@ -57,6 +61,7 @@ pub struct RunReport {
     pub outcome: RunOutcome,
     pub subcalls: Vec<SubCallRecord>,
     pub console: Vec<String>,
+    pub console_truncated: bool,
     pub elapsed: Duration,
 }
 
@@ -86,29 +91,43 @@ pub async fn run_function_body(
     }
     sandbox.install_console().await.map_err(sandbox_fault)?;
 
-    let bridge = ToolBridge::new(host, &options.parent_call_id);
+    let max_subcalls = options.max_subcalls.unwrap_or(DEFAULT_MAX_SUBCALLS).max(1);
+    let interrupt_flag = Arc::clone(&sandbox.interrupt_flag);
+    interrupt_flag.store(false, Ordering::Release);
+    let limit_exceeded = Arc::new(AtomicBool::new(false));
+    let (abort_tx, abort_rx) = watch::channel(false);
+
+    let bridge = ToolBridge::new(
+        host,
+        &options.parent_call_id,
+        max_subcalls,
+        Arc::clone(&interrupt_flag),
+        Arc::clone(&limit_exceeded),
+        abort_tx.clone(),
+    );
     bridge
         .install(sandbox.context())
         .await
         .map_err(sandbox_fault)?;
 
-    let interrupt_flag = Arc::clone(&sandbox.interrupt_flag);
-    interrupt_flag.store(false, Ordering::Relaxed);
-
     let watchdog_timeout = options.timeout;
     let watchdog_flag = Arc::clone(&interrupt_flag);
+    let watchdog_abort = abort_tx;
     let pause_depth = options.pause_depth.clone();
     let cancel_flag = options.cancel.clone();
     let cancelled_by_user = Arc::new(AtomicBool::new(false));
     let cancelled_ref = Arc::clone(&cancelled_by_user);
+    let timed_out_by_watchdog = Arc::new(AtomicBool::new(false));
+    let timed_out_ref = Arc::clone(&timed_out_by_watchdog);
     let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let watchdog = std::thread::spawn(move || {
         let tick = Duration::from_millis(25);
         let mut active_elapsed = Duration::ZERO;
         loop {
             if cancel_flag.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-                cancelled_ref.store(true, Ordering::Relaxed);
-                watchdog_flag.store(true, Ordering::Relaxed);
+                cancelled_ref.store(true, Ordering::Release);
+                watchdog_flag.store(true, Ordering::Release);
+                let _ = watchdog_abort.send(true);
                 break;
             }
             if pause_depth
@@ -117,7 +136,9 @@ pub async fn run_function_body(
             {
                 active_elapsed = active_elapsed.saturating_add(tick);
                 if active_elapsed >= watchdog_timeout {
-                    watchdog_flag.store(true, Ordering::Relaxed);
+                    timed_out_ref.store(true, Ordering::Release);
+                    watchdog_flag.store(true, Ordering::Release);
+                    let _ = watchdog_abort.send(true);
                     break;
                 }
             }
@@ -128,23 +149,41 @@ pub async fn run_function_body(
         }
     });
 
-    let raw = execute_in_vm(sandbox, &js).await;
+    let raw = execute_in_vm(sandbox, &js, abort_rx).await;
     let _ = done_tx.send(());
     let _ = watchdog.join();
+    interrupt_flag.store(false, Ordering::Release);
 
-    let was_cancelled = cancelled_by_user.load(Ordering::Relaxed);
-    let outcome = classify_and_finalize(sandbox, raw, was_cancelled).await;
+    let was_cancelled = cancelled_by_user.load(Ordering::Acquire);
+    let was_timed_out = timed_out_by_watchdog.load(Ordering::Acquire);
+    let hit_subcall_limit = limit_exceeded.load(Ordering::Acquire);
+    let attempted = bridge.attempted_subcalls();
+    let outcome = classify_and_finalize(
+        sandbox,
+        raw,
+        was_cancelled,
+        was_timed_out,
+        hit_subcall_limit,
+        max_subcalls,
+        attempted,
+    )
+    .await;
     let subcalls = bridge.take_records();
-    let console = sandbox.take_console();
+    let (console, console_truncated) = sandbox.take_console();
     Ok(RunReport {
         outcome,
         subcalls,
         console,
+        console_truncated,
         elapsed: started.elapsed(),
     })
 }
 
-async fn execute_in_vm(sandbox: &Sandbox, js: &str) -> Result<Option<Json>, rquickjs::Error> {
+async fn execute_in_vm(
+    sandbox: &Sandbox,
+    js: &str,
+    mut abort_rx: watch::Receiver<bool>,
+) -> Result<Option<Json>, rquickjs::Error> {
     let js = js.to_string();
     sandbox
         .context()
@@ -156,7 +195,15 @@ async fn execute_in_vm(sandbox: &Sandbox, js: &str) -> Result<Option<Json>, rqui
             let console: Value = js_ctx.globals().get("console")?;
             let returned: Value = entry.call((tools, state, console))?;
             let resolved: Value = match returned.try_into_promise() {
-                Ok(promise) => promise.into_future::<Value>().await?,
+                Ok(promise) => {
+                    tokio::select! {
+                        biased;
+                        _ = abort_rx.wait_for(|aborted| *aborted) => {
+                            return Err(rquickjs::Error::Exception);
+                        }
+                        res = promise.into_future::<Value>() => res?,
+                    }
+                }
                 Err(value) => value,
             };
             value_to_json(&js_ctx, resolved)
@@ -180,7 +227,7 @@ async fn catch_exception(sandbox: &Sandbox) -> (String, Option<UnhandledToolErro
                 (Some(name), None) => name,
                 (None, None) => format!("exception: {value:?}"),
             };
-            (text, view_tool_call_error(&value).map(to_unhandled))
+            (text, view_tool_call_error(&js_ctx, &value).map(to_unhandled))
         })
         .await
         .unwrap_or_else(|_job_error| ("job exception".to_string(), None))
@@ -192,6 +239,7 @@ fn to_unhandled(view: crate::ptc::contract::ToolCallErrorView) -> UnhandledToolE
         stage: view.stage,
         code: view.code,
         retryable: view.retryable,
+        detail: view.detail,
         hint: view.hint,
     }
 }
@@ -200,7 +248,40 @@ async fn classify_and_finalize(
     sandbox: &Sandbox,
     result: Result<Option<Json>, rquickjs::Error>,
     was_cancelled: bool,
+    was_timed_out: bool,
+    hit_subcall_limit: bool,
+    max_subcalls: usize,
+    attempted_subcalls: u64,
 ) -> RunOutcome {
+    if hit_subcall_limit {
+        let _ = sandbox.clear_state().await;
+        return RunOutcome::Failed {
+            kind: RunFailureKind::SubcallLimitExceeded,
+            message: format!(
+                "run_code exceeded its limit of {max_subcalls} tool calls (call {attempted_subcalls} was not dispatched); the program may contain an infinite loop — check loop termination or split work into smaller run_code calls"
+            ),
+            tool_error: None,
+            state_reset: true,
+        };
+    }
+    if was_cancelled {
+        let _ = sandbox.clear_state().await;
+        return RunOutcome::Failed {
+            kind: RunFailureKind::Cancelled,
+            message: "run_code cancelled".to_string(),
+            tool_error: None,
+            state_reset: true,
+        };
+    }
+    if was_timed_out {
+        let _ = sandbox.clear_state().await;
+        return RunOutcome::Failed {
+            kind: RunFailureKind::Timeout,
+            message: "InternalError: interrupted (timeout)".to_string(),
+            tool_error: None,
+            state_reset: true,
+        };
+    }
     match result {
         Ok(value) => RunOutcome::Completed {
             value,

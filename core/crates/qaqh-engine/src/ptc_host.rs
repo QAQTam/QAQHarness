@@ -19,7 +19,10 @@ mod enabled {
         SandboxLimits, ToolHost, render_ptc_sdk_instructions,
     };
     use qaqh_tools::workspace::tool_api::CancellationToken;
-    use tokio::sync::{Mutex as AsyncMutex, watch};
+    use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
+
+    const MAX_PARALLEL_READS: u32 = 8;
+    const MAX_REPORT_CHARS: usize = 32_768;
 
     use crate::session_loop::SessionLoop;
     use crate::tool_dispatch::{DispatchOutcome, base_settlement};
@@ -85,6 +88,7 @@ mod enabled {
         cancel_flag: Arc<AtomicBool>,
         pause_depth: Arc<AtomicUsize>,
         images: Arc<Mutex<Vec<ToolImage>>>,
+        subcall_gate: Arc<Semaphore>,
     }
 
     impl SessionPtcBridge {
@@ -222,6 +226,7 @@ mod enabled {
             let cancel_flag = Arc::clone(&self.cancel_flag);
             let pause_depth = Arc::clone(&self.pause_depth);
             let images = Arc::clone(&self.images);
+            let subcall_gate = Arc::clone(&self.subcall_gate);
             let tool_names = self.tool_names.clone();
             let sub_call_id = call_id.to_string();
             let tool = tool.to_string();
@@ -263,6 +268,38 @@ mod enabled {
                     read_only: !loop_.port.is_writeish(&tool, &args),
                     args: args_bytes,
                 };
+                let permits_needed = if request.read_only {
+                    1
+                } else {
+                    MAX_PARALLEL_READS
+                };
+                let mut cancel_watch = cancel_rx.clone();
+                let _gate_permit = tokio::select! {
+                    biased;
+                    _ = crate::interaction_ctrl::wait_for_turn_cancel(&mut cancel_watch) => {
+                        return Err(ToolFailure::new(
+                            ErrorStage::Cancelled,
+                            ToolErrorCode::cancelled(),
+                            ErrorDetail::SandboxBlocked {
+                                reason: "cancelled while waiting for subcall slot".to_string(),
+                            },
+                        ));
+                    }
+                    permit = Arc::clone(&subcall_gate).acquire_many_owned(permits_needed) => {
+                        match permit {
+                            Ok(permit) => permit,
+                            Err(_) => {
+                                return Err(ToolFailure::new(
+                                    ErrorStage::Scheduler,
+                                    ToolErrorCode::io_fault(),
+                                    ErrorDetail::IoFault {
+                                        reason: "subcall concurrency gate closed".to_string(),
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                };
                 match loop_.port.precheck(&request) {
                     ToolAdmission::Authorized => {}
                     ToolAdmission::Denied(reason) => {
@@ -284,6 +321,7 @@ mod enabled {
                             cancel_flag: Arc::clone(&cancel_flag),
                             pause_depth,
                             images: Arc::clone(&images),
+                            subcall_gate: Arc::clone(&subcall_gate),
                         };
                         helper
                             .authorize_subcall(&sub_call_id, &tool, &args, &request, details)
@@ -330,14 +368,67 @@ mod enabled {
                 ToolErrorCode::policy_denied(),
                 ErrorDetail::PolicyDenied { reason },
             ),
-            crate::tool_job::ToolFailure::NotStarted(reason)
-            | crate::tool_job::ToolFailure::TerminalError(reason)
+            crate::tool_job::ToolFailure::TerminalError {
+                structured: Some(v2),
+                ..
+            } => v2,
+            crate::tool_job::ToolFailure::NotStarted(reason) => {
+                if reason.starts_with("cancelled") {
+                    ToolFailure::new(
+                        ErrorStage::Cancelled,
+                        ToolErrorCode::cancelled(),
+                        ErrorDetail::SandboxBlocked { reason },
+                    )
+                } else if reason.starts_with("invalid tool JSON")
+                    || reason.starts_with("tool arguments exceed")
+                {
+                    ToolFailure::new(
+                        ErrorStage::ArgsDecode,
+                        ToolErrorCode::field_violation(),
+                        ErrorDetail::FieldViolation {
+                            field: "args".to_string(),
+                            reason,
+                        },
+                    )
+                } else if reason.starts_with("unknown tool:") || reason.contains("Unknown tool:") {
+                    ToolFailure::new(
+                        ErrorStage::Registry,
+                        ToolErrorCode::field_violation(),
+                        ErrorDetail::FieldViolation {
+                            field: "tool".to_string(),
+                            reason,
+                        },
+                    )
+                } else {
+                    ToolFailure::new(
+                        ErrorStage::Execution,
+                        ToolErrorCode::io_fault(),
+                        ErrorDetail::IoFault { reason },
+                    )
+                }
+            }
+            crate::tool_job::ToolFailure::TerminalError {
+                message: reason,
+                structured: None,
+            }
             | crate::tool_job::ToolFailure::AfterStart(reason) => ToolFailure::new(
                 ErrorStage::Execution,
                 ToolErrorCode::io_fault(),
                 ErrorDetail::IoFault { reason },
             ),
         }
+    }
+
+    fn truncate_report(text: String) -> String {
+        let total = text.chars().count();
+        if total <= MAX_REPORT_CHARS {
+            return text;
+        }
+        let omitted = total - MAX_REPORT_CHARS;
+        let head: String = text.chars().take(MAX_REPORT_CHARS).collect();
+        format!(
+            "{head}\n[report_truncated: {omitted} chars omitted; return smaller slices or filter inside run_code]"
+        )
     }
 
     fn format_report(report: &RunReport) -> (bool, String) {
@@ -367,13 +458,32 @@ mod enabled {
                     RunFailureKind::Timeout => "timeout",
                     RunFailureKind::Cancelled => "cancelled",
                     RunFailureKind::OutOfMemory => "out_of_memory",
+                    RunFailureKind::SubcallLimitExceeded => "subcall_limit_exceeded",
                 };
                 lines.push(format!("[run_code failed: {kind_str}] {message}"));
                 if let Some(te) = tool_error {
-                    lines.push(format!(
-                        "tool_error: tool={:?} stage={:?} code={:?} retryable={:?} hint={:?}",
-                        te.tool, te.stage, te.code, te.retryable, te.hint
-                    ));
+                    let mut parts = Vec::new();
+                    if let Some(tool) = te.tool.as_deref() {
+                        parts.push(format!("tool={tool}"));
+                    }
+                    if let Some(stage) = te.stage.as_deref() {
+                        parts.push(format!("stage={stage}"));
+                    }
+                    if let Some(code) = te.code.as_deref() {
+                        parts.push(format!("code={code}"));
+                    }
+                    if let Some(retryable) = te.retryable {
+                        parts.push(format!("retryable={retryable}"));
+                    }
+                    if let Some(detail) = te.detail.as_ref() {
+                        parts.push(format!("detail={detail}"));
+                    }
+                    if let Some(hint) = te.hint.as_deref().filter(|h| !h.is_empty()) {
+                        parts.push(format!("hint={hint}"));
+                    }
+                    if !parts.is_empty() {
+                        lines.push(format!("tool_error: {}", parts.join(" ")));
+                    }
                 }
                 if *state_reset {
                     lines.push("[state_reset: true]".to_string());
@@ -384,6 +494,12 @@ mod enabled {
         if !report.console.is_empty() {
             lines.push(format!("\n--- console ---\n{}", report.console.join("\n")));
         }
+        if report.console_truncated {
+            lines.push(
+                "[console_truncated: true — program continued normally; read current state rather than repeating completed actions]"
+                    .to_string(),
+            );
+        }
         if !report.subcalls.is_empty() {
             let sub_lines: Vec<String> = report
                 .subcalls
@@ -392,19 +508,22 @@ mod enabled {
                     if sub.ok {
                         format!("{} · {} · ok", sub.call_id, sub.tool)
                     } else {
-                        format!(
-                            "{} · {} · failed({})",
-                            sub.call_id,
-                            sub.tool,
-                            sub.failure_code.as_deref().unwrap_or("error")
-                        )
+                        match (&sub.failure_code, &sub.failure_summary) {
+                            (Some(code), Some(summary)) => {
+                                format!("{} · {} · failed({code}: {summary})", sub.call_id, sub.tool)
+                            }
+                            (Some(code), None) => {
+                                format!("{} · {} · failed({code})", sub.call_id, sub.tool)
+                            }
+                            _ => format!("{} · {} · failed(error)", sub.call_id, sub.tool),
+                        }
                     }
                 })
                 .collect();
             lines.push(format!("\n--- subcalls ({}) ---\n{}", sub_lines.len(), sub_lines.join("\n")));
         }
         lines.push(format!("[elapsed: {}ms]", report.elapsed.as_millis()));
-        (ok, lines.join("\n"))
+        (ok, truncate_report(lines.join("\n")))
     }
 
     fn store_images(session_id: &str, raw: Vec<ToolImage>) -> Vec<ImageRefView> {
@@ -477,6 +596,7 @@ mod enabled {
             });
         }
         let images = Arc::new(Mutex::new(Vec::new()));
+        let subcall_gate = Arc::new(Semaphore::new(MAX_PARALLEL_READS as usize));
         let bridge = Arc::new(SessionPtcBridge {
             loop_: Arc::clone(&strong_loop),
             turn: turn.clone(),
@@ -485,6 +605,7 @@ mod enabled {
             cancel_flag: Arc::clone(&cancel_flag),
             pause_depth: Arc::clone(&pause_depth),
             images: Arc::clone(&images),
+            subcall_gate,
         });
         let engine = loop_.ptc_host.get_or_spawn().await;
         let report_res = engine
@@ -497,6 +618,7 @@ mod enabled {
                     parent_call_id: call_id.to_string(),
                     pause_depth: Some(pause_depth),
                     cancel: Some(Arc::clone(&cancel_flag)),
+                    max_subcalls: None,
                 },
             )
             .await;
