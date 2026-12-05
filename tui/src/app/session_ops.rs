@@ -235,7 +235,7 @@ impl App {
     /// 空输入仍创建一个空会话，行为对齐原来的 Ctrl+N；有输入时不在前端预造
     /// timeline，避免出现“本地临时消息 + 后端回放”双份正文。会话刚开时
     /// 权威 bootstrap 可能尚未落地（此时 v2 面只读，直接发送会被
-    /// `reject_if_v2_read_only` 拦下），因此就绪即发、未就绪则把文本留在
+    /// `reject_if_read_only` 拦下），因此就绪即发、未就绪则把文本留在
     /// composer 等就绪信号重试（见 [`App::maybe_autosend_pending_prompt`]）。
     pub(super) fn start_draft_conversation(&mut self) {
         let text = self.draft_composer.value();

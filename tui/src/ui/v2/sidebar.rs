@@ -21,7 +21,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use qaqh_ringing_contract::fact::ActivityState as DomainActivityState;
+use crate::protocol::ActivityState as DomainActivityState;
 
 use crate::app::App;
 use crate::app::anim;

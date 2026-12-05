@@ -15,7 +15,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::remote::{RemoteField, RemoteState};
 use crate::app::render_line::edit_window;
 use crate::app::settings::{FieldKind, ROWS, SettingsState};
-use crate::app::timeline_compat::TimelineTurnState;
+use crate::app::transcript_view::TimelineTurnState;
 use crate::app::{App, ManagerRow, Overlay, WorkspaceHit, WorkspacePick, WorkspacePickAction};
 use crate::protocol::ConfigDto;
 use crate::theme::Theme;
@@ -271,6 +271,16 @@ fn footer_back_area(footer: Rect) -> Rect {
 ///
 /// 颜色与优先级规则统一在 `ui::v2::button`（spec §5），这里只把"指针语义状态"
 /// 翻成 `ButtonVisual`。`focused` 是调用方的选中/焦点语义（列表行是 selected）。
+/// 会话标题（未命名时用 id 尾段兜底，与首页/侧栏同口径）。
+fn session_title(summary: &crate::protocol::SessionSummary) -> String {
+    summary
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| summary.session_id.as_str().to_owned())
+}
+
 fn workspace_visual(app: &App, target: WorkspaceHit, focused: bool) -> ButtonVisual {
     ButtonVisual::derive(
         true,
@@ -431,9 +441,9 @@ fn draw_session_list(
                         continue;
                     };
                     let title_width = width.saturating_sub(38 + ws_width).max(12);
-                    let title = fit_width(&meta.meta.display_title(), title_width);
+                    let title = fit_width(&session_title(meta), title_width);
                     let updated =
-                        chrono::DateTime::from_timestamp_millis(meta.meta.updated_at as i64)
+                        chrono::DateTime::from_timestamp_millis(meta.updated_at_ms as i64)
                             .map(|time| {
                                 time.with_timezone(&chrono::Local)
                                     .format("%m-%d %H:%M")
@@ -441,16 +451,16 @@ fn draw_session_list(
                             })
                             .unwrap_or_default();
                     let marker = if is_selected { "▶" } else { " " };
-                    let open = if app.tabs.contains(&meta.meta.session_id) {
+                    let open = if app.tabs.iter().any(|tab| tab == meta.session_id.as_str()) {
                         "▣"
-                    } else if meta.meta.archived {
+                    } else if meta.archived {
                         "▤"
                     } else {
                         " "
                     };
                     let activity = app
                         .activity_cache
-                        .get(&meta.meta.session_id)
+                        .get(meta.session_id.as_str())
                         .map(|value| format!("{value:?}"))
                         .unwrap_or_default();
                     let mut spans = vec![Span::styled(
@@ -463,7 +473,6 @@ fn draw_session_list(
                     )];
                     if show_ws_col {
                         let ws_name = meta
-                            .meta
                             .cwd
                             .as_deref()
                             .and_then(|cwd| {
@@ -494,7 +503,7 @@ fn draw_session_list(
                         Style::new().fg(theme.text.muted),
                     ));
                     spans.push(Span::styled(
-                        format!("  #{}", meta.meta.session_id),
+                        format!("  #{}", meta.session_id.as_str()),
                         Style::new().fg(theme.text.dim),
                     ));
                     let line = Line::from(spans);
@@ -1068,7 +1077,7 @@ fn account_lines(
                             "   ● 在用 ChatGPT 套餐（按套餐额度计费）",
                             accent,
                         )));
-                    } else if status.status == qaqh_client::SiwcConnectionState::Connected {
+                    } else if status.status == crate::protocol::SiwcConnectionState::Connected {
                         lines.push(Line::from(Span::styled(
                             "   ○ 已登录但套餐未启用（不使用套餐额度）",
                             Style::new().fg(theme.semantic.warning),
@@ -1724,7 +1733,7 @@ fn todo_layout(app: &App, area: Rect, theme: &Theme) -> TodoLayout {
     };
     let mut lines = Vec::new();
     let mut task_ranges = Vec::new();
-    let Some(dashboard) = session.dashboard.as_ref() else {
+    let Some(todos) = session.todos.as_ref() else {
         lines.push(Line::from(Span::styled(
             " 尚无 todo · agent 使用 todo 工具后在这里实时更新",
             Style::new().fg(theme.text.dim),
@@ -1741,12 +1750,8 @@ fn todo_layout(app: &App, area: Rect, theme: &Theme) -> TodoLayout {
         };
     };
 
-    let total = dashboard.tasks.len();
-    let done = dashboard
-        .tasks
-        .iter()
-        .filter(|task| task.status == "completed")
-        .count();
+    let total = todos.counts.total;
+    let done = todos.counts.completed;
     lines.push(Line::from(vec![
         Span::styled(
             format!(" {done}/{total} 已完成"),
@@ -1758,18 +1763,18 @@ fn todo_layout(app: &App, area: Rect, theme: &Theme) -> TodoLayout {
         ),
     ]));
     lines.push(Line::default());
-    for (task_index, task) in dashboard.tasks.iter().enumerate() {
+    for (task_index, task) in todos.items.iter().enumerate() {
         let start = lines.len();
-        let (glyph, style) = match task.status.as_str() {
-            "in_progress" => ("◐", Style::new().fg(theme.accent.running)),
-            "completed" => ("●", Style::new().fg(theme.accent.success)),
-            "cancelled" => ("✕", Style::new().fg(theme.text.dim)),
-            _ => ("○", Style::new().fg(theme.text.secondary)),
+        let (glyph, style) = match task.status {
+            crate::protocol::TodoStatus::InProgress => ("◐", Style::new().fg(theme.accent.running)),
+            crate::protocol::TodoStatus::Completed => ("●", Style::new().fg(theme.accent.success)),
+            crate::protocol::TodoStatus::Cancelled => ("✕", Style::new().fg(theme.text.dim)),
+            crate::protocol::TodoStatus::Pending => ("○", Style::new().fg(theme.text.secondary)),
         };
         lines.push(Line::from(vec![
             Span::styled(format!(" {glyph} "), style),
             Span::styled(
-                format!("[{}] {}", task.id, task.subject),
+                format!("[{}] {}", task.id, task.title),
                 Style::new().fg(theme.text.primary),
             ),
         ]));
@@ -1943,7 +1948,7 @@ fn draw_team_roster(
             ),
             Span::styled(
                 format!(" {residency}"),
-                if agent.residency == qaqh_ringing_contract::team::TeamAgentResidency::Unloaded {
+                if agent.residency == crate::protocol::TeamAgentResidency::Unloaded {
                     Style::new().fg(theme.text.dim)
                 } else {
                     Style::new().fg(theme.accent.assistant)
@@ -2404,7 +2409,7 @@ mod tests {
 
     /// 造一个带两回合的会话（第二回合带一个工具块）。
     fn app_with_turns() -> App {
-        use crate::app::timeline_compat::{
+        use crate::app::transcript_view::{
             TimelineBlockKind, TimelineBlockState, TimelineToolState, TimelineTurnState,
         };
         use crate::app::timeline_model::{Block, Round, ToolCard, Turn};

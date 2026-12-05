@@ -28,9 +28,9 @@ use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::session::SessionState;
-use crate::app::timeline_compat::TimelineBlockKind;
+use crate::app::transcript_view::TimelineBlockKind;
 use crate::app::{App, AppMsg, ConnPhase, ModalHit, StartupIntent, WorkspaceHit};
-use crate::runtime::{ConnectTarget, RemoteTarget, Runtime, RuntimeMsg};
+use crate::runtime::{ConnectTarget, Runtime, RuntimeMsg};
 use crate::theme::Theme;
 use crate::ui::v2::hit::{
     AgentTarget, FrameHitMap, FrameId, HitMapBuilder, HitProbe, PointerTarget, ProbeFailure,
@@ -42,7 +42,7 @@ use crate::ui::v2::scrollbar::ScrollbarMetrics;
 use crate::ui::v2::transcript::BlockState;
 use crate::ui::v2::workspace;
 use crate::app::NoticeLevel;
-use qaqh_ringing_contract::state::GoalStatus;
+use crate::protocol::GoalStatus;
 
 mod fullscreen;
 mod pointer;
@@ -60,11 +60,11 @@ const TICK_INTERVAL: Duration = Duration::from_millis(200);
 const TICK_ANIM_INTERVAL: Duration = Duration::from_millis(60);
 const MAX_SLASH_ROWS: usize = 4;
 
-/// 启动真实 V2 fullscreen Agent shell。
+/// 启动真实 fullscreen Agent shell。
 ///
-/// `remote = Some` 时直连远端 daemon：不读 `daemon.json`、不判活、不拉起，且
-/// `--no-spawn` 被隐含（`ConnectTarget::Remote` 一侧本就不 spawn）。
-pub async fn run(no_spawn: bool, resume: bool, remote: Option<RemoteTarget>) -> Result<()> {
+/// 远端不再由本进程拼 HTTPS 直连：RingingV3 的跨机通路是配对（`PairingRequest`
+/// + `iroh` 加密身份），远端机型接入留待 27.0.0 远端切片；本地 IPC 是唯一形态。
+pub async fn run(no_spawn: bool, resume: bool) -> Result<()> {
     let (app_tx, mut app_rx) = mpsc::unbounded_channel::<AppMsg>();
     let (rt_tx, mut rt_rx) = mpsc::unbounded_channel::<RuntimeMsg>();
     {
@@ -78,18 +78,15 @@ pub async fn run(no_spawn: bool, resume: bool, remote: Option<RemoteTarget>) -> 
         });
     }
 
-    let target = match remote {
-        Some(remote) => ConnectTarget::Remote(remote),
-        None => ConnectTarget::Local {
-            launch_daemon_if_missing: !no_spawn,
-        },
+    let target = ConnectTarget::Local {
+        launch_daemon_if_missing: !no_spawn,
     };
     let runtime = Runtime::start(rt_tx, target).await.map_err(|error| {
-        // 协议代差（open 426）是「两端版本不匹配」而不是网络故障——
+        // 握手拒绝是「两端版本不匹配」而不是网络故障——
         // 统一文案会让用户去查网络/防火墙，方向全错。
-        if matches!(error, qaqh_client::ClientError::Negotiation(_)) {
+        if error.contains("握手被拒") || error.contains("HandshakeRejected") {
             anyhow::anyhow!(
-                "协议代差：TUI 与 daemon 的 Ringing 契约版本不匹配（open 被拒）。\n                 请把两端都更新到同一代 backend（qaqh-tui doctor 可看详细拒绝原因）"
+                "协议代差：TUI 与 daemon 的 RingingV3 契约版本不匹配（握手被拒）。\n                 请把两端都更新到同一代 backend（qaqh-tui doctor 可看详细拒绝原因）"
             )
         } else {
             anyhow::anyhow!("连接 daemon 失败: {error}")
@@ -1657,30 +1654,31 @@ fn usage_segments(
     let mut spans = vec![Span::styled(
         format!(
             " · ↑{}k ↓{}k",
-            usage.prompt_tokens / 1000,
-            usage.completion_tokens / 1000
+            usage.input_tokens / 1000,
+            usage.output_tokens / 1000
         ),
         dim,
     )];
-    // 上下文占用：`prompt_tokens` 是本次请求的输入（≈ 当前上下文），除以 daemon
-    // 给的窗口上限。v1 就是 `↑xk ↓yk (pct%)`，v2 移植时把手动百分比弄丢了。
+    // 上下文占用：`input_tokens` 是本次请求的输入（≈ 当前上下文），除以 daemon
+    // 给的窗口上限。分母缺席时整段不画——不猜比例。
     if let Some(limit) = context_limit.filter(|limit| *limit > 0) {
-        let pct = (u64::from(usage.prompt_tokens) * 100 / u64::from(limit)).min(999);
+        let pct = (usage.input_tokens * 100 / u64::from(limit)).min(999);
         spans.push(Span::styled(format!(" ({pct}%)"), dim));
     }
     if let Some(rate) = token_rate(session) {
         spans.push(Span::styled(format!(" · {rate:.0} tok/s"), dim));
     }
     // 缓存命中率取**会话累计**（`usage_totals`）：单次请求的命中率抖动过大。
+    //
+    // RingingV3 的 `UsageInfo` 只报 `cached_input_tokens`（命中数）而没有分母
+    // 字段，分母就是同一笔 `input_tokens`：命中率 = 命中 / 输入。真实 0 与「没上报」
+    // 靠 `Option` 区分——`None` 时整段不画，绝不把不上报画成 0%。
     if let Some(totals) = session.usage_totals.as_ref()
-        && totals.cache_usage_reported == Some(true)
+        && let Some(hit) = totals.cached_input_tokens
+        && totals.input_tokens > 0
     {
-        let hit = u64::from(totals.prompt_cache_hit_tokens);
-        let miss = u64::from(totals.prompt_cache_miss_tokens);
-        // `checked_div` 顺手把 `hit + miss == 0`（没有可比的请求）挡掉。
-        if let Some(pct) = (hit * 100).checked_div(hit + miss) {
-            spans.push(Span::styled(format!(" · cache {pct}%"), dim));
-        }
+        let pct = hit.saturating_mul(100) / totals.input_tokens;
+        spans.push(Span::styled(format!(" · cache {pct}%"), dim));
     }
     spans
 }
@@ -1699,7 +1697,7 @@ fn token_rate(session: &SessionState) -> Option<f64> {
     }
     let (turn_id, finished_at_ms) = session.last_turn_finished.as_ref()?;
     let usage = session.usage.as_ref()?;
-    if usage.completion_tokens == 0 {
+    if usage.output_tokens == 0 {
         return None;
     }
     let started_at_ms = session.timeline.turn_started_at_ms(turn_id)?;
@@ -1708,7 +1706,7 @@ fn token_rate(session: &SessionState) -> Option<f64> {
     if elapsed_ms < 500 {
         return None;
     }
-    Some(f64::from(usage.completion_tokens) * 1000.0 / elapsed_ms as f64)
+    Some(usage.output_tokens as f64 * 1000.0 / elapsed_ms as f64)
 }
 
 /// 底部快捷键提示的两个版本（完整 / 紧凑）。
@@ -1824,7 +1822,7 @@ mod tests {
     use super::*;
     use crate::app::Overlay;
     use crate::app::session::{PermissionPanel, SessionState};
-    use crate::app::timeline_compat::{
+    use crate::app::transcript_view::{
         TimelineBlock, TimelineBlockKind, TimelineBlockState, TimelineEntry, TimelineEvent,
     };
     use crate::app::timeline_model::TimelineModel;
@@ -2207,7 +2205,7 @@ mod tests {
             3,
             "turn-thinking",
             TimelineEvent::TurnSealed {
-                state: crate::app::timeline_compat::TimelineTurnState::Completed,
+                state: crate::app::transcript_view::TimelineTurnState::Completed,
                 failure: None,
             },
         ));
@@ -2234,12 +2232,12 @@ mod tests {
                     state: TimelineBlockState::Sealed,
                     text: String::new(),
                     reasoning_kind: None,
-                    tool: Some(crate::app::timeline_compat::TimelineTool {
+                    tool: Some(crate::app::transcript_view::TimelineTool {
                         exit_code: None,
                         completed_at_ms: None,
                         tool_call_id: "call-1".to_string(),
                         name: "exec".to_string(),
-                        state: crate::app::timeline_compat::TimelineToolState::Succeeded,
+                        state: crate::app::transcript_view::TimelineToolState::Succeeded,
                         summary: Some("cargo test".to_string()),
                         args_json: None,
                         output: Some("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".to_string()),
@@ -2271,12 +2269,12 @@ mod tests {
                     state: TimelineBlockState::Sealed,
                     text: String::new(),
                     reasoning_kind: None,
-                    tool: Some(crate::app::timeline_compat::TimelineTool {
+                    tool: Some(crate::app::transcript_view::TimelineTool {
                         exit_code: None,
                         completed_at_ms: None,
                         tool_call_id: "call-todo".to_string(),
                         name: "todo_write".to_string(),
-                        state: crate::app::timeline_compat::TimelineToolState::Succeeded,
+                        state: crate::app::transcript_view::TimelineToolState::Succeeded,
                         summary: None,
                         args_json: Some(
                             r#"{"items":[
@@ -2360,12 +2358,12 @@ mod tests {
                         state: TimelineBlockState::Sealed,
                         text: String::new(),
                         reasoning_kind: None,
-                        tool: Some(crate::app::timeline_compat::TimelineTool {
+                        tool: Some(crate::app::transcript_view::TimelineTool {
                             exit_code: None,
                             completed_at_ms: None,
                             tool_call_id: format!("call-{}", index + 1),
                             name: "read".to_string(),
-                            state: crate::app::timeline_compat::TimelineToolState::Succeeded,
+                            state: crate::app::transcript_view::TimelineToolState::Succeeded,
                             summary: None,
                             args_json: None,
                             output: Some(format!("L1: {path}")),
@@ -2374,15 +2372,15 @@ mod tests {
                             progress_truncated: false,
                             progress_stream: None,
                             progress_bytes_total: 0,
-                            display: Some(crate::app::timeline_compat::TimelineToolDisplay {
+                            display: Some(crate::app::transcript_view::TimelineToolDisplay {
                                 summary: None,
                                 diff: None,
                                 lines_added: 0,
                                 lines_removed: 0,
                                 header: Some(
-                                    crate::app::timeline_compat::TimelineToolHeader::Path {
+                                    crate::app::transcript_view::TimelineToolHeader::Path {
                                         path: path.to_string(),
-                                        op: crate::app::timeline_compat::TimelinePathOp::Read,
+                                        op: crate::app::transcript_view::TimelinePathOp::Read,
                                     },
                                 ),
                                 body: None,
@@ -2484,7 +2482,7 @@ mod tests {
             3,
             "t2",
             TimelineEvent::TurnSealed {
-                state: crate::app::timeline_compat::TimelineTurnState::Completed,
+                state: crate::app::transcript_view::TimelineTurnState::Completed,
                 failure: None,
             },
         ));
@@ -3274,7 +3272,7 @@ mod tests {
             4,
             "turn-1",
             TimelineEvent::TurnSealed {
-                state: crate::app::timeline_compat::TimelineTurnState::Completed,
+                state: crate::app::transcript_view::TimelineTurnState::Completed,
                 failure: None,
             },
         ));
@@ -3294,7 +3292,7 @@ mod tests {
         let mut session = app.sessions["session-1"].clone();
         let mut cache = FullscreenTranscriptCache::default();
         assert_lazy_matches_reference(&session, &mut cache, 79);
-        let mut page = crate::app::timeline_compat::TimelinePage {
+        let mut page = crate::app::transcript_view::TimelinePage {
             schema: "qaqh.Ringing".into(),
             version: 1,
             server_epoch: "ep".into(),
@@ -3302,18 +3300,18 @@ mod tests {
             has_more: true,
             total_turns: 1,
             truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
+            snapshot: crate::app::transcript_view::TimelineSnapshot {
                 watermark: 100,
-                turns: vec![crate::app::timeline_compat::TimelineTurn {
+                turns: vec![crate::app::transcript_view::TimelineTurn {
                     turn_id: "turn-1".into(),
                     turn_index: Some(1),
                     created_seq: 1,
                     user_text: "new snapshot prompt".into(),
                     sealed: true,
                     offloaded: false,
-                    state: crate::app::timeline_compat::TimelineTurnState::Completed,
+                    state: crate::app::transcript_view::TimelineTurnState::Completed,
                     failure: None,
-                    rounds: vec![crate::app::timeline_compat::TimelineRound {
+                    rounds: vec![crate::app::transcript_view::TimelineRound {
                         round_num: 0,
                         sealed: true,
                         is_final: true,
@@ -3345,18 +3343,18 @@ mod tests {
         let mut session = app.sessions["session-1"].clone();
         let mut cache = FullscreenTranscriptCache::default();
         for body in [
-            crate::app::timeline_compat::TimelineToolBody::Text {
+            crate::app::transcript_view::TimelineToolBody::Text {
                 text: String::new(),
                 truncated: true,
             },
-            crate::app::timeline_compat::TimelineToolBody::Streams {
+            crate::app::transcript_view::TimelineToolBody::Streams {
                 stdout: "out".into(),
                 stderr: "err".into(),
                 exit_code: Some(0),
                 truncated: true,
                 interleaved: false,
             },
-            crate::app::timeline_compat::TimelineToolBody::Diff {
+            crate::app::transcript_view::TimelineToolBody::Diff {
                 unified: "diff".into(),
                 files: vec![],
             },

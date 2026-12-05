@@ -1,17 +1,20 @@
-//! timeline reducer：timeline 事件的唯一消费者（对照 winui `block_transcript.rs`
-//! 的语义，修正为幂等可重放）。
+//! transcript reducer：权威 `SessionEvent` 的唯一消费者（对照 winui
+//! `block_transcript.rs` 的语义，修正为幂等可重放）。
 //!
-//! 快照（bootstrap/分页）整体替换模型；SSE 条目按严格 +1 光标送达（transport
-//! 层保证），但 reducer 本身必须对重复应用幂等——undo 后的重取、断点续传的
-//! 回放都可能造成重复条目。
+//! 快照（`SessionSnapshot` / `TranscriptPage`）整体替换模型；事件帧按单流 `seq`
+//! 单调送达（`qaqh-client` 保证尾追顺序），但 reducer 本身必须对重复应用幂等
+//! ——undo 后的重取、断点续传的回放都可能造成重复条目。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::app::timeline_compat::{
-    TimelineBlock, TimelineBlockKind, TimelineBlockState, TimelineEntry, TimelineFailure,
-    TimelinePage, TimelineTool, TimelineToolState, TimelineTurn, TimelineTurnState,
+use crate::app::transcript_view::{
+    TimelineBlockKind, TimelineBlockState, TimelineFailure, TimelineTool, TimelineToolState,
+    TimelineTurnState,
 };
-use qaqh_client::ReasoningKind;
+use crate::protocol::{
+    BlockKind, BlockView, ContentRef, SessionEvent, SessionSnapshot, ToolArtifactView,
+    ToolCallStatus, ToolCallView, TranscriptPage, TurnSummary, TurnTerminal,
+};
 
 const MAX_PROGRESS_LEN: usize = 8192;
 const PROGRESS_TAIL_KEEP: usize = 6144;
@@ -203,12 +206,16 @@ pub struct ToolCard {
     pub progress_bytes_total: u64,
     /// 契约 §5.1（P2）：进度流标识（"stdout"|"stderr"|"mixed"；未知按 None）。
     pub progress_stream: Option<String>,
+    /// 执行度量（耗时/权威输出字节/重试次数）；缺失不画。
+    pub metrics: Option<crate::app::transcript_view::TimelineToolMetrics>,
     pub failure: Option<TimelineFailure>,
-    pub permission: Option<crate::app::timeline_compat::TimelineToolPermission>,
-    /// 类型化展示投影（09-18 跨仓契约 §3.3）；None → H16 完整回退旧字段。
-    pub display: Option<crate::app::timeline_compat::TimelineToolDisplay>,
-    /// 顶层退出码（契约切片 2026-10-03）：runtime 从 display body 提取，
-    /// 新数据无需拆 body/JSON 即可拿到。
+    pub permission: Option<crate::app::transcript_view::TimelineToolPermission>,
+    /// 结构化产出视图（富卡片的唯一来源，`ADR-0046`）。
+    ///
+    /// 后端自 `v4.10` 起直接下发 `ToolArtifactView`，前端不再解析工具文本、也
+    /// 不再维护「header/body」第二套投影——渲染层按变体出卡片。
+    pub view: Option<ToolArtifactView>,
+    /// 顶层退出码（`ToolArtifactView::ExecOutput` 携带）。
     pub exit_code: Option<i32>,
     /// 调用完成墙钟（epoch ms，runtime 终态发射时盖戳）；缺席不画。
     pub completed_at_ms: Option<u64>,
@@ -246,9 +253,10 @@ impl From<TimelineTool> for ToolCard {
             progress_truncated,
             progress_bytes_total: t.progress_bytes_total,
             progress_stream: t.progress_stream,
+            metrics: t.metrics,
             failure: t.failure,
             permission: t.permission,
-            display: t.display,
+            view: t.view,
             exit_code: t.exit_code,
             completed_at_ms: t.completed_at_ms,
             stream_estimate: None,
@@ -273,12 +281,6 @@ pub struct Block {
     pub state: TimelineBlockState,
     pub text: String,
     pub tool: Option<ToolCard>,
-    /// 思考块类别（`qaqh-domain/src/timeline.rs` 的 `TimelineBlock.reasoning_kind`）。
-    ///
-    /// 只有 `kind == Reasoning` 时可能有值。**必须透传到渲染层**：订阅套餐路径只给
-    /// 服务端**摘要**，与模型完整思考长得一模一样，渲染成同一句话就是产品说谎
-    /// （见 `qaqh_client::ReasoningKind` 的模块注释）。
-    pub reasoning_kind: Option<ReasoningKind>,
     /// TextDelta 的单调 fragment 计数（BlockCheckpoint 不重置）。
     pub(crate) last_fragment: u64,
     /// 渲染修订号：**只要该块的可见内容可能变化就自增**。
@@ -290,20 +292,6 @@ pub struct Block {
 }
 
 impl Block {
-    fn from_wire(b: TimelineBlock) -> Self {
-        Self {
-            block_id: b.block_id,
-            block_order: b.block_order,
-            kind: b.kind,
-            state: b.state,
-            text: b.text,
-            tool: b.tool.map(ToolCard::from),
-            reasoning_kind: b.reasoning_kind,
-            last_fragment: 0,
-            rev: 1,
-        }
-    }
-
     /// 标记内容已变（任何可能影响渲染的写入之后调用）。
     pub(crate) fn touch(&mut self) {
         self.rev = self.rev.wrapping_add(1);
@@ -362,9 +350,8 @@ pub struct Turn {
     /// 本回合的**权威源 fact 墙钟**（毫秒，来自 v2 信封的 `ts_ms`，beta-readiness
     /// W1/C3）。
     ///
-    /// 为什么不在 timeline wire 上取：`TimelineEntry` 根本没有时间字段，唯一的
-    /// 权威墙钟在 canonical v2 信封上。所以这里由 `record_turn_time` 从
-    /// `ConversationDelta::TurnStarted` 的信封时间回填。
+    /// 权威墙钟来自 `SessionEvent::TurnStarted.started_at_ms` / `TurnSummary`，
+    /// 由 reducer 在开回合时写入。
     ///
     /// `None` = **时间未知**（合成 ephemeral 事件按协议不带 `ts_ms`，历史快照也
     /// 不携带）。TUI 绝不补本地时钟——本地时钟会把「服务端时间」画成一个看起来
@@ -373,12 +360,11 @@ pub struct Turn {
     pub user_text: String,
     pub state: TimelineTurnState,
     pub failure: Option<TimelineFailure>,
-    /// 服务端已封口（线协议 `TimelineTurn.sealed`）。
+    /// 服务端已封口（`TurnSummary.terminal` 存在 = 终态已成立）。
     ///
     /// 不可用 `state != Running` 代替：后端判定「原地 reopen」用的**正是**
-    /// `sealed`（`qaqh-runtime/src/timeline.rs:208-244`）。两者一旦分离
-    /// （sealed 却仍 Running），用 state 推断就会漏判——那正是本字段所修的
-    /// 那类错位。线协议本就携带它，此前在 `from_wire` 被丢弃。
+    /// 「回合是否已封口」。两者一旦分离（sealed 却仍 Running），用 state 推断
+    /// 就会漏判——那正是本字段所修的那类错位。
     pub sealed: bool,
     /// T-06：该回合已被 offload —— 常驻内存里只剩「预览壳」：block 正文被截到
     /// 512 字符、`tool.output`/`tool.diff` 被清空（见 `qaqh-runtime/src/timeline.rs`
@@ -392,85 +378,23 @@ pub struct Turn {
 }
 
 impl Turn {
-    fn from_wire(t: TimelineTurn) -> Self {
-        let mut turn = Self {
-            turn_id: t.turn_id,
-            turn_index: t.turn_index,
-            // timeline wire 不携带墙钟（见 `Turn::started_at_ms`）：快照回合的
-            // 时间在历史路径上确实不可得，保持未知而不是伪造。
-            started_at_ms: None,
-            user_text: t.user_text,
-            state: t.state,
-            failure: t.failure,
-            sealed: t.sealed,
-            offloaded: t.offloaded,
-            thinking: ThinkingStats::default(),
-            rounds: t
-                .rounds
-                .into_iter()
-                .map(|r| Round {
-                    round_num: r.round_num,
-                    sealed: r.sealed,
-                    is_final: r.is_final,
-                    blocks: r.blocks.into_iter().map(Block::from_wire).collect(),
-                })
-                .collect(),
-        };
-        // D1：分页/re-baseline 重放到达的 sealed reasoning 同样丢 body 只计数
-        // （有损客户端纪律，幂等——重复调用对已清空块是 no-op）。
-        discard_sealed_reasoning(&mut turn);
-        turn
-    }
-
     pub fn is_streaming(&self) -> bool {
         self.state == TimelineTurnState::Running
     }
 }
 
 impl TimelineModel {
-    /// 尾窗翻页：把一个「未载入存根」回合就地替换为按 `session.turn` 取回的
-    /// 正文。存根判定 = `offloaded`（bootstrap 尾窗转换的标记）；已载入过或
-    /// 找不到该回合时返回 false（调用方按失败计数，不重复改写）。
-    ///
-    /// `turn_index` 沿用存根的值：快照转换按窗口内位置编号，替换不得漂移。
-    pub(crate) fn fill_turn(&mut self, filled: TimelineTurn) -> bool {
-        let Some(pos) = self
-            .turns
-            .iter()
-            .position(|turn| turn.turn_id == filled.turn_id)
-        else {
-            return false;
-        };
-        if !self.turns[pos].offloaded {
-            return false;
-        }
-        let turn_index = self.turns[pos].turn_index;
-        let mut replacement = Turn::from_wire(filled);
-        replacement.turn_index = turn_index;
-        self.turns[pos] = replacement;
-        self.bump();
-        true
-    }
 }
 
-/// timeline 条目携带的 turn 终态（`TurnSealed`）。
+/// 压缩**进行中**的瞬态镜像。
 ///
-/// 调用方据此收口 streaming 状态：终态在 timeline 通道上必然可见，因而
-/// 不依赖对话频道 `TurnCompleted` 的到达顺序（两者是独立 SSE）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnTerminal {
-    pub turn_id: String,
-    pub state: TimelineTurnState,
-}
-
-/// 压缩**进行中**的瞬态镜像（`ConversationDelta::CompactStarted/Progress/Finished`）。
-///
-/// 后端把这三帧定为瞬态：不入 fact 链、不进快照，重连时由 hub 的
-/// `conversation:compact:{compact_id}` 槽重放最新一帧，终态帧清槽。两条口径要记住：
+/// 三条口径要记住：
 /// - `summary` 是**累计全文**快照而非增量（worker 桥接侧合并 chunk 后整帧重发），
 ///   所以按 `compact_id` 整块替换——丢一帧自愈，重复投递幂等。
-/// - 持久分界仍是 `CompactionApplied`（[`CompactionMark`]）；这张卡只负责「正在压」
-///   的可见性，收到 durable fact 或终态帧就该消失。
+/// - 持久分界是 [`CompactionMark`]（`PinnedCompactionChanged` 落锚）；这张卡只负责
+///   「正在压」的可见性。
+/// - RingingV3 的 `SessionEvent` 词表里没有压缩进度帧，模型层能力保留给执行会话/
+///   手动压缩接线复用（生产路径当前无人调用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFlightCompact {
     /// 权威 `compact_id`（三帧同源，用于幂等与串代丢弃）。
@@ -698,314 +622,449 @@ impl TimelineModel {
         round.blocks.iter_mut().find(|b| b.block_id == block_id)
     }
 
-    /// 应用一条 timeline 条目（幂等）；返回该条目携带的 turn 终态（若有）。
-    pub fn apply(&mut self, entry: &TimelineEntry) -> Option<TurnTerminal> {
-        use crate::app::timeline_compat::TimelineEvent as E;
-        let turn_id = entry.turn_id.as_str();
-
-        // 流中 usage 采样（后端旁路，发射方自带 ~1s 节流）与 `ToolEstimated` 同族：
-        // 瞬态、不改任何块/回合状态、不进快照。协议还明确它**不要求回合/块已开**
-        // （端点 `message_start` 就可能先报 usage），所以必须在 turn 查找**之前**
-        // 早退——否则每条采样都会把 `dropped_missing_turn` 记成契约异常。
-        // 官方 usage 的收口在对话频道 `AssistantBlockSealed` / `TurnFinished`
-        // （`app::mod` 写 `sess.usage`）；这条只服务 HUD 表盘的实时刷新，不属于
-        // transcript reducer 的状态域，接线在 `app::handle_runtime` 的 timeline 分支
-        // （`session::merge_sampled_usage`）。
-        // UsageSampled / ProviderRetrying 都是「渲染层旁路」的瞬态事件：不改
-        // 任何块/回合状态、不进快照，在 reducer 入口直接早退（缺回合也不算
-        // 契约异常，不计入 dropped_missing_turn）。
-        if let E::UsageSampled { .. } | E::ProviderRetrying { .. } = &entry.event {
-            return None;
-        }
-
-        if let E::TurnOpened { user_text } = &entry.event {
-            // 用索引而非 `find_turn_mut` 的借用：reopen 分支改完字段后还要
-            // 调 `self.bump()`，借用必须在该调用前结束。
-            match self.turns.iter().position(|t| t.turn_id == turn_id) {
-                None => {
-                    self.turns.push(Turn {
-                        turn_id: turn_id.to_owned(),
-                        // 实时事件不带全局序号：分页游标只服务历史（参见 `Turn::turn_index`）。
-                        turn_index: None,
-                        // 信封时间可能比 timeline 条目先到（两条独立 SSE，且
-                        // timeline 需要先 attach）：先到的那个暂存在
-                        // `pending_turn_ms`，在这里兑现。
-                        started_at_ms: self.pending_turn_ms.remove(turn_id),
-                        user_text: user_text.clone(),
-                        state: TimelineTurnState::Running,
-                        failure: None,
-                        sealed: false,
-                        thinking: ThinkingStats::default(),
-                        // 实时新建的回合不可能已 offload（offload 只作用于已封口的
-                        // 回合的重载路径）。
-                        offloaded: false,
-                        rounds: Vec::new(),
-                    });
-                    self.bump();
-                }
-                // 镜像后端「原地 reopen」（`qaqh-runtime/src/timeline.rs:208-244`）：
-                // daemon 重启后 worker 的 turn 计数可能滞后，于是把**已 sealed** 的
-                // turn_id 复用给新输入；后端此时原地重置该回合（换 user_text、
-                // sealed=false、state=Running、rounds.clear()，并重置 fragment
-                // 计数），而非报 `DuplicateTurn`。
-                //
-                // 不同步这一步的后果：TUI 保留上一轮的 rounds，新流入的内容与旧
-                // 内容混在同一回合；且 state 停在终态 → `running_turn_id()` 不认它，
-                // 流式指示与后续收口全部错位（后端称之为「同一族错位症状」）。
-                Some(idx) if self.turns[idx].sealed => {
-                    let pending_ts = self.pending_turn_ms.remove(turn_id);
-                    let turn = &mut self.turns[idx];
-                    turn.user_text = user_text.clone();
-                    turn.state = TimelineTurnState::Running;
-                    turn.failure = None;
-                    turn.sealed = false;
-                    // 原地 reopen = 新输入复用同一 turn_id：上一个时间戳属于
-                    // 上一轮，必须清掉（新 TurnStarted 会重新回填）。
-                    turn.started_at_ms = pending_ts;
-                    turn.thinking = ThinkingStats::default();
-                    // 清 rounds 同时丢弃 per-block `last_fragment`——等价于后端
-                    // 重置 `next_fragment`，使续流复用块 id 时 seq=0 不被拒。
-                    turn.rounds.clear();
-                    // 同 id 回合重开会复用 user/block id，旧缓存不得跨代复活。
-                    self.rebaseline_epoch = self.rebaseline_epoch.saturating_add(1);
-                    self.bump();
-                }
-                // 运行中的重复 `TurnOpened`：后端不会发出（会返回 `DuplicateTurn`），
-                // 只可能是快照+回放的幂等重投，保持 no-op。
-                Some(_) => {}
-            }
-            return None;
-        }
-
-        let turn = match self.find_turn_mut(turn_id) {
-            Some(turn) => turn,
-            // 快照窗口之外的迟到条目：忽略（re-baseline 会补齐权威状态），
-            // 但计入 B1 可观测信号——持续增长意味着契约破坏或窗口异常。
-            None => {
-                self.dropped_missing_turn += 1;
-                return None;
-            }
-        };
-
-        // 本条目携带的 turn 终态（TurnSealed）。
-        let mut terminal: Option<TurnTerminal> = None;
-        let mut changed = true;
-        // match 内 turn 可变借用存活，无法直接触碰 self——missing-block 丢弃
-        // 先记局部计数，match 后再汇总到 self（与 changed 标志同套路）。
-        let mut missing_block_drops: u8 = 0;
-        match &entry.event {
-            E::TurnOpened { .. } => unreachable!(),
-            E::BlockOpened { block } => {
-                let round = Self::find_round_mut(turn, entry.round_num.unwrap_or(0));
-                let mut wire = Block::from_wire(block.clone());
-                match round
-                    .blocks
-                    .iter()
-                    .position(|b| b.block_id == wire.block_id)
-                {
-                    Some(idx) => {
-                        wire.rev = round.blocks[idx].rev.wrapping_add(1);
-                        round.blocks[idx] = wire;
-                    }
-                    None => {
-                        // 按 block_order 插入，保持块序稳定。
-                        let pos = round
-                            .blocks
-                            .iter()
-                            .position(|b| b.block_order > wire.block_order)
-                            .unwrap_or(round.blocks.len());
-                        round.blocks.insert(pos, wire);
-                    }
-                }
-            }
-            E::TextDelta {
-                block_id,
-                fragment_seq,
-                delta,
+/// 摄入一条权威 `SessionEvent`（幂等）。
+    ///
+    /// **时序事实**（V3 单流）：`TurnStarted` 先于任何块事件到达；`AnswerDelta` /
+    /// `ReasoningDelta` / `ToolOutputDelta` 不带 `turn_id`（它们靠 `block_id` /
+    /// `tool_call_id` 归位），所以块在没有权威 `TimelineAppended` 之前挂到**最新
+    /// 回合**上；`TimelineAppended` 到达时按权威 `turn_id` 重新归位（同 id 覆盖）。
+    /// 这不是猜测：协议保证每个块必有且仅有一次 `TimelineAppended`（`ord` 是权威序号）。
+    ///
+    /// `cache` 是按内容哈希取回的外置正文（`ContentRef::Blob`），缺失时显式渲染
+    /// 占位文案，绝不把「还没取回来」静默当成空内容。
+    pub fn apply_event(
+        &mut self,
+        event: &SessionEvent,
+        cache: &HashMap<String, String>,
+    ) -> ApplyOutcome {
+        use SessionEvent as E;
+        match event {
+            E::TurnStarted {
+                turn_id,
+                started_at_ms,
+                ..
             } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                if let Some(block) = Self::find_block_mut(round, block_id) {
-                    // 单调 fragment 计数：重复/回放的增量被丢弃。
-                    // daemon 契约：open_block 恒空文本开块、首分片 seq=0 且严格
-                    // 递增（append_text 校验 FragmentOutOfOrder）。fresh 块必须
-                    // 接受 seq=0，否则首条 delta 被静默丢弃（流式首行吞字），
-                    // 只能等 BlockCheckpoint 自愈；快照带文本的块不算 fresh，
-                    // seq=0 回放依旧幂等丢弃。
-                    let is_fresh = block.text.is_empty() && block.last_fragment == 0;
-                    if *fragment_seq > block.last_fragment || (is_fresh && *fragment_seq == 0) {
-                        block.text.push_str(delta);
-                        block.last_fragment = *fragment_seq;
-                        block.touch();
-                    } else {
-                        changed = false;
-                    }
-                } else {
-                    missing_block_drops += 1;
-                    changed = false;
-                }
+                self.open_turn(turn_id.as_str(), Some(*started_at_ms));
+                ApplyOutcome::Applied
             }
-            E::BlockCheckpoint {
-                block_id,
-                arg,
-                text,
-            } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                if let Some(block) = Self::find_block_mut(round, block_id) {
-                    // 权威语义（`qaqh-runtime` `checkpoint_block`）：`arg` 是服务端按
-                    // **已交付事件**算出的差值——即客户端此刻还缺的余量，所以追加不会
-                    // 与已应用的 `TextDelta` 重复；`text` 非空则是整流全量覆盖（丢/乱序
-                    // delta 后、或非追加改写时才会出现）。
-                    //
-                    // 注意：**不能**写成 `block.text = text.clone()`。`text` 在正常增量
-                    // 路径下是空串（`skip_serializing_if` 会让它直接缺席），那样写会在
-                    // 每个检查点把已流出的正文清空。
-                    if let Some(arg) = arg {
-                        block.text.push_str(arg);
-                    }
-                    if !text.is_empty() {
-                        block.text = text.clone();
-                    }
-                    block.touch();
-                } else {
-                    missing_block_drops += 1;
-                    changed = false;
-                }
+            E::TimelineAppended { block, .. } => self.upsert_block_view(block, cache),
+            E::AnswerDelta { block_id, text, .. } => {
+                self.append_stream_text(block_id.as_str(), TimelineBlockKind::Text, text)
             }
-            E::ToolUpdated { block_id, tool } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                if let Some(block) = Self::find_block_mut(round, block_id) {
-                    // 终态一到就换权威数字：估算槽清零，不留一个「约等于」在真值
-                    // 旁边（webui `reducer.ts:296-298` 同口径）。非终态替换
-                    // （运行中快照）保留已收到的估算——整卡重建会把它冲掉。
-                    let prior = (!tool_state_is_terminal(tool.state))
-                        .then(|| {
-                            block
-                                .tool
-                                .as_ref()
-                                .and_then(|existing| existing.stream_estimate)
-                        })
-                        .flatten();
-                    let mut card = ToolCard::from(tool.clone());
-                    card.stream_estimate = prior;
-                    block.tool = Some(card);
-                    block.touch();
-                } else {
-                    missing_block_drops += 1;
-                    changed = false;
-                }
+            E::ReasoningDelta { block_id, text, .. } => {
+                self.append_stream_text(block_id.as_str(), TimelineBlockKind::Reasoning, text)
             }
-            // TODO(M3): stream/bytes_total 是跨仓契约 §5 的进度元数据，消费在 M3 接入。
-            E::ToolProgress {
-                block_id,
-                chunk,
-                truncated,
-                stream: _,
-                bytes_total: _,
-            } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                if let Some(block) = Self::find_block_mut(round, block_id) {
-                    if let Some(tool) = block.tool.as_mut() {
-                        let is_bash_stream = matches!(
-                            tool.name.as_str(),
-                            "bash" | "exec" | "shell" | "pwsh" | "powershell"
-                        );
-                        let local_truncated = if is_bash_stream {
-                            apply_bash_progress(&mut tool.progress, chunk)
-                        } else {
-                            tool.progress.push_str(chunk);
-                            retain_utf8_tail(&mut tool.progress, MAX_PROGRESS_LEN)
-                        };
-                        tool.progress_truncated |= *truncated || local_truncated;
-                        block.touch();
-                    } else {
-                        missing_block_drops += 1;
-                        changed = false;
-                    }
-                } else {
-                    missing_block_drops += 1;
-                    changed = false;
-                }
-            }
-            // 参数流式行数估算（后端旁路）：不改块状态，只把瞬态数字挂到工具卡；
-            // 终态已有权威数字时丢弃迟到帧（webui `reducer.ts:322-328` 同口径）。
-            E::ToolEstimated {
-                block_id,
+            E::BlockFinal {
+                block_id, content, ..
+            } => self.seal_block_text(block_id.as_str(), content, cache),
+            E::ToolCallUpdated { call, .. } => self.upsert_tool_view(call, cache),
+            E::ToolArgumentsDelta {
+                tool_call_id,
+                tool_name,
                 lines_added,
                 lines_removed,
-            } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                if let Some(block) = Self::find_block_mut(round, block_id) {
-                    let applied = match block.tool.as_mut() {
-                        Some(tool) if !tool_state_is_terminal(tool.state) => {
-                            tool.stream_estimate = Some(StreamEstimate {
-                                add: *lines_added,
-                                del: *lines_removed,
-                            });
-                            true
-                        }
-                        // 终态：估算不许改写真值，也不触发重绘。
-                        Some(_) => false,
-                        None => {
-                            missing_block_drops += 1;
-                            false
-                        }
-                    };
-                    if applied {
-                        block.touch();
+                args_complete,
+                ..
+            } => self.stream_tool_args(
+                tool_call_id.as_str(),
+                tool_name,
+                *lines_added,
+                *lines_removed,
+                *args_complete,
+            ),
+            E::ToolOutputDelta {
+                tool_call_id, text, ..
+            } => self.append_tool_output(tool_call_id.as_str(), text),
+            E::TurnFinished {
+                turn_id, terminal, ..
+            } => self.seal_turn(turn_id.as_str(), terminal),
+            E::PinnedCompactionChanged { summary, .. } => match summary {
+                Some(compaction) => {
+                    self.record_compaction(compaction.pinned_at_ms);
+                    ApplyOutcome::Applied
+                }
+                None => {
+                    if self.compaction_marks.is_empty() {
+                        ApplyOutcome::Unchanged
                     } else {
-                        changed = false;
+                        self.compaction_marks.clear();
+                        self.bump();
+                        ApplyOutcome::Applied
                     }
-                } else {
-                    missing_block_drops += 1;
-                    changed = false;
+                }
+            },
+            // 其余事件属于 app 层状态域（活动/交互/元信息/执行会话），不进 transcript。
+            _ => ApplyOutcome::Unchanged,
+        }
+    }
+
+    /// 取回合下标；`turn_id` 不在窗口内返回 `None`。
+    fn turn_index_of(&self, turn_id: &str) -> Option<usize> {
+        self.turns.iter().position(|turn| turn.turn_id == turn_id)
+    }
+
+    /// 打开（或原地 reopen）一个回合。
+    ///
+    /// reopen 与后端同律：daemon 重启后 worker 的回合计数可能滞后，把已 sealed 的
+    /// `turn_id` 复用给新输入，此时后端原地重置该回合而不是报重复——客户端不同步
+    /// 这一步就会把新旧内容混在同一回合里（上一轮 rounds 残留）。
+    fn open_turn(&mut self, turn_id: &str, started_at_ms: Option<u64>) {
+        match self.turn_index_of(turn_id) {
+            None => {
+                self.turns.push(Turn {
+                    turn_id: turn_id.to_owned(),
+                    turn_index: None,
+                    started_at_ms,
+                    user_text: String::new(),
+                    state: TimelineTurnState::Running,
+                    failure: None,
+                    sealed: false,
+                    offloaded: false,
+                    thinking: ThinkingStats::default(),
+                    rounds: Vec::new(),
+                });
+            }
+            Some(index) => {
+                let turn = &mut self.turns[index];
+                if turn.sealed {
+                    turn.sealed = false;
+                    turn.state = TimelineTurnState::Running;
+                    turn.failure = None;
+                    turn.rounds.clear();
+                    turn.thinking = ThinkingStats::default();
+                }
+                if let Some(started_at_ms) = started_at_ms {
+                    turn.started_at_ms = Some(started_at_ms);
                 }
             }
-            // 上方已早退（HUD 旁路，不进 transcript 状态）。
-            E::UsageSampled { .. } | E::ProviderRetrying { .. } => {
-                unreachable!("旁路事件（usage/重试）在 apply 入口已早退")
+        }
+        self.bump();
+    }
+
+    /// 最新回合（流式增量在没有 `turn_id` 时的归位锚）。
+    fn current_turn_index(&self) -> Option<usize> {
+        self.turns.len().checked_sub(1)
+    }
+
+    fn round_mut(&mut self, turn_index: usize) -> &mut Round {
+        // V3 的块是**扁平**的（权威序号 `ord`），没有后端 "round" 概念；渲染层
+        // 只把 rounds 当块容器（`flat_map(blocks)`），所以固定单轮即可。
+        let turn = &mut self.turns[turn_index];
+        if turn.rounds.is_empty() {
+            turn.rounds.push(Round {
+                round_num: 0,
+                sealed: false,
+                is_final: true,
+                blocks: Vec::new(),
+            });
+        }
+        &mut turn.rounds[0]
+    }
+
+    /// 把权威 `BlockView` 落到回合的块列表（同 id 覆盖，幂等）。
+    fn upsert_block_view(
+        &mut self,
+        block: &BlockView,
+        cache: &HashMap<String, String>,
+    ) -> ApplyOutcome {
+        let Some(turn_id) = block.turn_id.as_ref() else {
+            // 会话级横幅（`turn_id == None`）没有回合锚：transcript 不投影它
+            // （横幅由状态栏/会话头表达），显式忽略而不是挂到错误回合上。
+            return ApplyOutcome::Unchanged;
+        };
+        let turn_id = turn_id.as_str().to_owned();
+        if self.turn_index_of(&turn_id).is_none() {
+            self.open_turn(&turn_id, None);
+        }
+        let Some(turn_index) = self.turn_index_of(&turn_id) else {
+            return ApplyOutcome::Missing;
+        };
+        let block_id = block.block_id.as_str().to_owned();
+        let kind = block_kind(block.kind);
+        let text = content_text(&block.content, cache);
+        if block.kind == BlockKind::User {
+            let turn = &mut self.turns[turn_index];
+            if !text.is_empty() {
+                turn.user_text = text.clone();
             }
-            E::BlockSealed { block_id } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                if let Some(block) = Self::find_block_mut(round, block_id) {
+        }
+        // 从**其它**回合摘掉同名块（`TimelineAppended` 可能迟于流式增量到达，块先
+        // 落在上一回合的临时锚上）。
+        for (index, turn) in self.turns.iter_mut().enumerate() {
+            if index == turn_index {
+                continue;
+            }
+            if let Some(round) = turn.rounds.first_mut() {
+                round.blocks.retain(|existing| existing.block_id != block_id);
+            }
+        }
+        let tool = block.tool_call_id.as_ref().and_then(|call_id| {
+            tool_card_by_id(self, call_id.as_str())
+                .or_else(|| (block.kind == BlockKind::ToolCall).then(empty_tool_card))
+        });
+        let round = self.round_mut(turn_index);
+        match round
+            .blocks
+            .iter()
+            .position(|existing| existing.block_id == block_id)
+        {
+            Some(index) => {
+                let existing = &mut round.blocks[index];
+                existing.kind = kind;
+                if !text.is_empty() {
+                    existing.text = text;
+                }
+                if let Some(tool) = tool {
+                    existing.tool = Some(tool);
+                }
+                existing.touch();
+            }
+            None => round.blocks.push(Block {
+                block_id,
+                block_order: block.ord as u32,
+                kind,
+                state: TimelineBlockState::Open,
+                text,
+                tool,
+                last_fragment: 0,
+                rev: 1,
+            }),
+        }
+        self.bump();
+        ApplyOutcome::Applied
+    }
+
+    /// 流式文本增量归位到块（块不存在则按类别开一个）。
+    fn append_stream_text(
+        &mut self,
+        block_id: &str,
+        kind: TimelineBlockKind,
+        delta: &str,
+    ) -> ApplyOutcome {
+        if delta.is_empty() {
+            return ApplyOutcome::Unchanged;
+        }
+        let Some(turn_index) = self.current_turn_index() else {
+            self.dropped_missing_turn += 1;
+            return ApplyOutcome::Missing;
+        };
+        let round = self.round_mut(turn_index);
+        match round
+            .blocks
+            .iter_mut()
+            .find(|existing| existing.block_id == block_id)
+        {
+            Some(block) => {
+                block.text.push_str(delta);
+                block.kind = kind;
+                block.touch();
+            }
+            None => round.blocks.push(Block {
+                block_id: block_id.to_owned(),
+                block_order: round.blocks.len() as u32,
+                kind,
+                state: TimelineBlockState::Open,
+                text: delta.to_owned(),
+                tool: None,
+                last_fragment: 0,
+                rev: 1,
+            }),
+        }
+        self.bump();
+        ApplyOutcome::Applied
+    }
+
+    /// `BlockFinal`：全文以引用给出，整块替换并封口。
+    fn seal_block_text(
+        &mut self,
+        block_id: &str,
+        content: &ContentRef,
+        cache: &HashMap<String, String>,
+    ) -> ApplyOutcome {
+        let text = content_text(content, cache);
+        let mut found = false;
+        for turn in &mut self.turns {
+            for round in &mut turn.rounds {
+                if let Some(block) = round
+                    .blocks
+                    .iter_mut()
+                    .find(|existing| existing.block_id == block_id)
+                {
+                    if block.text != text {
+                        block.text = text.clone();
+                    }
                     block.state = TimelineBlockState::Sealed;
                     block.touch();
-                } else {
-                    missing_block_drops += 1;
-                    changed = false;
+                    found = true;
                 }
             }
-            E::RoundSealed { is_final } => {
-                let round_num = entry.round_num.unwrap_or(0);
-                let round = Self::find_round_mut(turn, round_num);
-                round.sealed = true;
-                round.is_final = *is_final;
+        }
+        if !found {
+            self.dropped_missing_block += 1;
+            return ApplyOutcome::Missing;
+        }
+        self.bump();
+        ApplyOutcome::Applied
+    }
+
+    /// `ToolCallUpdated`：整卡替换（跨页归属键是 `tool_call_id`）。
+    fn upsert_tool_view(
+        &mut self,
+        call: &ToolCallView,
+        cache: &HashMap<String, String>,
+    ) -> ApplyOutcome {
+        let tool = tool_from_view(call, cache);
+        let terminal = tool_is_terminal(&tool);
+        let anchored = call
+            .turn_id
+            .as_ref()
+            .map(|turn_id| turn_id.as_str().to_owned())
+            .filter(|turn_id| self.turn_index_of(turn_id).is_some())
+            .or_else(|| self.turns.last().map(|turn| turn.turn_id.clone()));
+        let Some(turn_id) = anchored else {
+            self.dropped_missing_turn += 1;
+            return ApplyOutcome::Missing;
+        };
+        let Some(turn_index) = self.turn_index_of(&turn_id) else {
+            return ApplyOutcome::Missing;
+        };
+        let block_id = call.tool_call_id.as_str().to_owned();
+        let fresh_state = if terminal {
+            TimelineBlockState::Sealed
+        } else {
+            TimelineBlockState::Open
+        };
+        let round = self.round_mut(turn_index);
+        match round
+            .blocks
+            .iter_mut()
+            .find(|block| block.block_id == block_id)
+        {
+            Some(block) => {
+                block.kind = TimelineBlockKind::Tool;
+                block.tool = Some(ToolCard::from(tool));
+                block.state = fresh_state;
+                block.touch();
             }
-            E::TurnSealed { state, failure } => {
-                turn.state = *state;
-                turn.failure = failure.clone();
-                turn.sealed = true;
-                // D1：封口即丢 reasoning body，聚合计数入回合头（§4.6）。
-                discard_sealed_reasoning(turn);
-                terminal = Some(TurnTerminal {
-                    turn_id: turn_id.to_owned(),
-                    state: *state,
-                });
-                changed = true;
+            None => round.blocks.push(Block {
+                block_id,
+                block_order: round.blocks.len() as u32,
+                kind: TimelineBlockKind::Tool,
+                state: fresh_state,
+                text: String::new(),
+                tool: Some(ToolCard::from(tool)),
+                last_fragment: 0,
+                rev: 1,
+            }),
+        }
+        self.bump();
+        ApplyOutcome::Applied
+    }
+
+    /// 参数流式增量：只更新「还在涨」的估算数字，不碰权威字段。
+    fn stream_tool_args(
+        &mut self,
+        tool_call_id: &str,
+        tool_name: &str,
+        lines_added: Option<u32>,
+        lines_removed: Option<u32>,
+        args_complete: bool,
+    ) -> ApplyOutcome {
+        let Some(card) = self.find_tool_card_mut(tool_call_id) else {
+            self.dropped_missing_block += 1;
+            return ApplyOutcome::Missing;
+        };
+        if card.name.is_empty() {
+            card.name = tool_name.to_string();
+        }
+        if card.state == TimelineToolState::Prepared {
+            card.state = TimelineToolState::Running;
+        }
+        card.stream_estimate = if args_complete {
+            None
+        } else {
+            Some(StreamEstimate {
+                add: lines_added.unwrap_or(0),
+                del: lines_removed.unwrap_or(0),
+            })
+        };
+        self.bump();
+        ApplyOutcome::Applied
+    }
+
+    /// 执行输出增量（`exec` 流式）：按 bash 进度语义折叠回车覆盖。
+    fn append_tool_output(&mut self, tool_call_id: &str, text: &str) -> ApplyOutcome {
+        if text.is_empty() {
+            return ApplyOutcome::Unchanged;
+        }
+        let Some(card) = self.find_tool_card_mut(tool_call_id) else {
+            self.dropped_missing_block += 1;
+            return ApplyOutcome::Missing;
+        };
+        let is_bash = matches!(
+            card.name.as_str(),
+            "bash" | "exec" | "shell" | "pwsh" | "powershell"
+        );
+        let mut buf = std::mem::take(&mut card.progress);
+        if is_bash {
+            card.progress_truncated |= apply_bash_progress(&mut buf, text);
+        } else {
+            buf.push_str(text);
+            card.progress_truncated |= retain_utf8_tail(&mut buf, MAX_PROGRESS_LEN);
+        }
+        card.progress = buf;
+        card.progress_bytes_total = card.progress_bytes_total.saturating_add(text.len() as u64);
+        if card.state == TimelineToolState::Prepared {
+            card.state = TimelineToolState::Running;
+        }
+        self.bump();
+        ApplyOutcome::Applied
+    }
+
+    fn find_tool_card_mut(&mut self, tool_call_id: &str) -> Option<&mut ToolCard> {
+        for turn in &mut self.turns {
+            for round in &mut turn.rounds {
+                for block in &mut round.blocks {
+                    if let Some(tool) = &mut block.tool
+                        && tool.tool_call_id == tool_call_id
+                    {
+                        return Some(tool);
+                    }
+                }
             }
         }
-        if missing_block_drops > 0 {
-            self.dropped_missing_block += u64::from(missing_block_drops);
+        None
+    }
+
+    /// `TurnFinished`：终态单调，封口并丢弃 reasoning body（只留聚合计数）。
+    fn seal_turn(&mut self, turn_id: &str, terminal: &TurnTerminal) -> ApplyOutcome {
+        let state = terminal_state(terminal);
+        let failure = match terminal {
+            TurnTerminal::Failed { code, message } => Some(TimelineFailure {
+                code: code.clone(),
+                message: message.clone(),
+                retryable: false,
+                recovery_hint: None,
+            }),
+            _ => None,
+        };
+        let Some(turn) = self.turns.iter_mut().find(|turn| turn.turn_id == turn_id) else {
+            self.dropped_missing_turn += 1;
+            return ApplyOutcome::Missing;
+        };
+        // 终态一旦成立不可回退（协议铁律）；重复投递幂等。
+        if turn.sealed && turn.state == state {
+            return ApplyOutcome::Unchanged;
         }
-        if changed {
-            self.bump();
+        turn.state = state;
+        turn.failure = failure;
+        turn.sealed = true;
+        for round in &mut turn.rounds {
+            round.sealed = true;
         }
-        terminal
+        discard_sealed_reasoning(turn);
+        self.bump();
+        ApplyOutcome::Applied
     }
 
     /// 快照整体替换（re-baseline / 打开标签页）。
@@ -1013,78 +1072,155 @@ impl TimelineModel {
     /// 快照是**点时刻**状态，投递可能晚于它描述的时刻：长会话里重连 / 分页触发的
     /// rebaseline，其快照可能截于「回合封口之前」而在封口**之后**才到达，把已经
     /// 看到终态的回合退回 Running。回合状态是**单调**的（Running → 终态；唯一反向
-    /// 路径是后端显式 reopen，那是实时 `TurnOpened` 事件，不走快照），所以这里
-    /// 只允许前进、不允许回退——否则窗口里会留下一个永不封口的幽灵 Running 回合，
-    /// 把 UI 永久钉在 working（输入框上方的 spinner + 状态栏 answering）。
-    pub fn replace_from_page(&mut self, page: &TimelinePage) {
+    /// 路径是后端显式 reopen，那是实时 `TurnStarted`），所以这里只允许前进。
+    pub fn replace_from_snapshot(
+        &mut self,
+        snapshot: &SessionSnapshot,
+        cache: &HashMap<String, String>,
+    ) {
+        let mut blocks_by_turn: HashMap<String, Vec<BlockView>> = HashMap::new();
+        for block in &snapshot.tail_blocks {
+            let Some(turn_id) = block.turn_id.as_ref() else {
+                continue;
+            };
+            blocks_by_turn
+                .entry(turn_id.as_str().to_owned())
+                .or_default()
+                .push(block.clone());
+        }
         let known = std::mem::take(&mut self.turns);
-        self.turns = page
-            .snapshot
+        self.turns = snapshot
             .turns
             .iter()
-            .map(|wire| {
-                let fresh = Turn::from_wire(wire.clone());
-                match known
+            .map(|summary| {
+                let turn_id = summary.turn_id.as_str().to_owned();
+                let authority = blocks_by_turn.get(&turn_id).cloned().unwrap_or_default();
+                let fresh = Turn::from_snapshot(summary, &authority, &snapshot.tool_calls, cache);
+                if let Some(stale_snapshot) = known
                     .iter()
-                    .find(|k| k.turn_id == fresh.turn_id && k.sealed && !fresh.sealed)
+                    .find(|k| k.turn_id == turn_id && k.sealed && !fresh.sealed)
                 {
                     // 内存里已见终态、快照却说还在跑 → 快照比内存旧，保留内存版本。
-                    Some(stale_snapshot) => stale_snapshot.clone(),
-                    None => fresh,
+                    return stale_snapshot.clone();
                 }
+                fresh
             })
             .collect();
-        self.has_more = page.has_more;
-        self.total_turns = page.total_turns;
-        self.truncated_before = page.truncated_before;
-        self.dropped_turns = page.total_turns.saturating_sub(self.turns.len());
-        // 快照整体替换 = 权威全量。跨代残留的「等待回填」状态必须清掉：
-        // 压缩锚同理（与 webui 一致：快照重载清除分隔），否则旧代的锚会画在
-        // 新一代的回合之间。
+        // 流已开但快照窗口还没覆盖到的**未封口**回合（TurnStarted 先到）：保留，
+        // 否则新回合会在 rebaseline 时凭空消失。
+        for turn in known {
+            if !turn.sealed && !self.turns.iter().any(|k| k.turn_id == turn.turn_id) {
+                self.turns.push(turn);
+            }
+        }
+        self.turns.sort_by_key(|turn| turn.turn_index.unwrap_or(u64::MAX));
+        self.has_more = snapshot.turns.len() as u32 >= SESSION_TURN_WINDOW;
+        self.total_turns = self.total_turns.max(self.turns.len() + self.dropped_turns);
         self.pending_turn_ms.clear();
-        self.compaction_marks.clear();
-        // 瞬态压缩卡同理：快照是权威全量，跨代的「正在压」不得残留成一张永不收口的卡。
-        self.in_flight_compact = None;
         self.rebaseline_epoch = self.rebaseline_epoch.saturating_add(1);
         self.bump();
     }
 
+    /// 外置正文取回后回填到模型（占位文案 → 真文本）。
+    ///
+    /// 占位由 [`content_text`] 生成（`[正文待取回 <hex 前 12 位>… · N 字节]`）。
+    /// 这里按同一前缀匹配替换：块正文、工具卡的 args/output/diff 都覆盖。返回是否
+    /// 真有替换——调用方据此决定重绘。
+    pub fn hydrate_content(&mut self, content_id: &str, text: &str) -> bool {
+        let head: String = content_id.chars().take(12).collect();
+        let marker = format!("[正文待取回 {head}");
+        let mut changed = false;
+        for turn in &mut self.turns {
+            for round in &mut turn.rounds {
+                for block in &mut round.blocks {
+                    if block.text.starts_with(&marker) && block.text != text {
+                        block.text = text.to_owned();
+                        block.touch();
+                        changed = true;
+                    }
+                    if let Some(tool) = block.tool.as_mut() {
+                        for slot in [&mut tool.args_json, &mut tool.output, &mut tool.diff] {
+                            if slot.as_deref().is_some_and(|value| value.starts_with(&marker)) {
+                                *slot = Some(text.to_owned());
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            self.bump();
+        }
+        changed
+    }
 
-    /// 加载更早的回合（滚动上翻分页）。
-    #[cfg(test)]
-    pub fn prepend_older(&mut self, page: &TimelinePage) {
-        let older: Vec<Turn> = page
-            .snapshot
-            .turns
-            .iter()
-            .map(|t| Turn::from_wire(t.clone()))
-            .collect();
-        if older.is_empty() {
+    /// 向上翻页：把更早的一页前插到窗口头部。
+    pub fn prepend_page(&mut self, page: &TranscriptPage, cache: &HashMap<String, String>) {
+        if page.blocks.is_empty() {
             self.has_more = false;
-            // 空页 = 翻到头那一刻。服务端此时仍会带真实总数与 truncated_before，
-            // 必须一并接收——「历史到底多长」「是否被裁剪」正是在这一刻才确定，
-            // 早先就丢弃会让 UI 永远说不出「还有 N 轮够不到」。
-            self.total_turns = self.total_turns.max(page.total_turns);
-            self.truncated_before = page.truncated_before;
             self.bump();
             return;
         }
-        let last_id = older.last().map(|t| t.turn_id.clone()).unwrap_or_default();
-        let mut merged: Vec<Turn> = older;
+        let mut blocks_by_turn: HashMap<String, Vec<BlockView>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for block in &page.blocks {
+            let Some(turn_id) = block.turn_id.as_ref() else {
+                continue;
+            };
+            let key = turn_id.as_str().to_owned();
+            if !order.contains(&key) {
+                order.push(key.clone());
+            }
+            blocks_by_turn.entry(key).or_default().push(block.clone());
+        }
+        let mut merged: Vec<Turn> = Vec::new();
+        for turn_id in order {
+            if let Some(existing) = self.turns.iter().find(|t| t.turn_id == turn_id) {
+                merged.push(existing.clone());
+                continue;
+            }
+            let blocks = blocks_by_turn.remove(&turn_id).unwrap_or_default();
+            let started_at_ms = blocks.first().map(|block| block.created_at_ms);
+            merged.push(Turn {
+                turn_id,
+                turn_index: None,
+                started_at_ms,
+                user_text: String::new(),
+                // 历史页里的回合一律按已封口呈现；权威终态随下一次快照/事件到来。
+                state: TimelineTurnState::Completed,
+                failure: None,
+                sealed: true,
+                offloaded: false,
+                thinking: ThinkingStats::default(),
+                rounds: vec![Round {
+                    round_num: 0,
+                    sealed: true,
+                    is_final: true,
+                    blocks: blocks
+                        .iter()
+                        .map(|block| Block::from_view(block, &page.tool_calls, cache))
+                        .collect(),
+                }],
+            });
+        }
+        let overlap: HashSet<String> = merged.iter().map(|t| t.turn_id.clone()).collect();
         for turn in self.turns.drain(..) {
-            if turn.turn_id == last_id {
-                // 服务端分页含边界回合：用内存中较新的版本（older 尾与现存首重合）。
-                merged.pop();
-                merged.push(turn);
-            } else {
+            if !overlap.contains(&turn.turn_id) {
                 merged.push(turn);
             }
         }
         self.turns = merged;
-        self.has_more = page.has_more;
-        self.total_turns = self.total_turns.max(page.total_turns);
-        self.truncated_before = page.truncated_before;
+        self.has_more = page.next_before_ord.is_some();
         self.bump();
+    }
+
+    /// 取一段外置正文（按内容哈希的缓存已在 app 层填充）。
+    fn hydrated_text(
+        content: &Option<ContentRef>,
+        cache: &HashMap<String, String>,
+    ) -> Option<String> {
+        content.as_ref().map(|content| content_text(content, cache))
     }
 
     /// 内存中回合滑动窗口上限（对照 opencode sync 的 messages limit=100 +
@@ -1135,13 +1271,8 @@ impl TimelineModel {
     /// 窗口内**最新回合**的 id，且仅当它仍在跑。
     ///
     /// 只认最后一个回合，而不是「最新的 running 回合」：一个会话里的回合是
-    /// **串行**的（后端对运行中的重复 `TurnOpened` 直接返回 `DuplicateTurn`），
-    /// 所以只要某回合后面还有更新的回合，它就**不可能**还在跑——那是终态条目
-    /// 丢失或快照过期留下的幽灵。
-    ///
-    /// 旧实现取「最新的 running 回合」，于是当前回合一封口，窗口里更旧的幽灵就
-    /// 顶上来冒充 live：输入框上方的 spinner 与状态栏的 `answering · r0` 就此
-    /// 永久卡住（长会话里攒下幽灵后"有概率"复现）。
+    /// **串行**的，所以只要某回合后面还有更新的回合，它就**不可能**还在跑
+    /// ——那是终态事件丢失或快照过期留下的幽灵。
     pub fn running_turn_id(&self) -> Option<&str> {
         self.turns
             .last()
@@ -1150,7 +1281,7 @@ impl TimelineModel {
     }
 
     /// 该 turn 在窗口内的运行态：`Some(true)` 仍在跑，`Some(false)` 已终态，
-    /// `None` 表示已滑出窗口（尾部窗口语义下等于"更旧、已被更新 turn 顶掉"）。
+    /// `None` 表示已滑出窗口。
     pub fn turn_running(&self, turn_id: &str) -> Option<bool> {
         self.turns
             .iter()
@@ -1159,2190 +1290,280 @@ impl TimelineModel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::timeline_compat::{TimelineEvent, TimelineToolState, TimelineTurnState};
+/// 事件摄入结论（可观测：`Missing` 持续增长 = 快照窗口与事件流不同步）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// 已处理且模型有变化。
+    Applied,
+    /// 已处理但无变化（幂等重放 / 与 transcript 无关的事件）。
+    Unchanged,
+    /// 事件引用的回合/块不在窗口内（自愈靠重取快照，不计为错误）。
+    Missing,
+}
 
-    fn entry(seq: u64, turn: &str, event: TimelineEvent) -> TimelineEntry {
-        TimelineEntry {
-            timeline_seq: seq,
-            turn_id: turn.to_owned(),
-            round_num: Some(0),
-            event,
-        }
+/// 首屏快照请求的回合窗口（与 `ApiCtx::BOOTSTRAP_TAIL_TURNS` 同一口径）。
+///
+/// 快照返回的回合数**等于**窗口上限时视为「可能还有更早的历史」（`has_more`），
+/// 否则一定是到头了——这是唯一可靠的判据（`SessionSnapshot` 不带 `has_more`）。
+const SESSION_TURN_WINDOW: u32 = 80;
+
+/// `BlockKind` → 渲染类别。
+fn block_kind(kind: BlockKind) -> TimelineBlockKind {
+    match kind {
+        BlockKind::User | BlockKind::Answer | BlockKind::ToolResult => TimelineBlockKind::Text,
+        BlockKind::Reasoning => TimelineBlockKind::Reasoning,
+        BlockKind::ToolCall => TimelineBlockKind::Tool,
+        BlockKind::System => TimelineBlockKind::Notice,
     }
+}
 
-    #[test]
-    fn replace_from_page_advances_rebaseline_epoch() {
-        let page = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 0,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 0,
-                turns: vec![],
-            },
-        };
-        let mut model = TimelineModel::default();
-        let version = model.version;
-        model.replace_from_page(&page);
-        assert_eq!(model.rebaseline_epoch, 1);
-        assert_eq!(model.dropped_turns, 0);
-        assert_eq!(model.version, version + 1);
-    }
-
-    /// 权威墙钟来自 v2 信封（timeline wire 根本没有时间字段），且**不伪造**：
-    /// 缺席保持 `None`，绝不用本地时钟兜底。
-    #[test]
-    fn authoritative_wall_clock_comes_from_the_envelope_and_is_never_faked() {
-        use crate::app::timeline_compat::TimelineEvent as E;
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            E::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].started_at_ms, None, "timeline wire 不带墙钟");
-
-        m.record_turn_time("t1", Some(1_759_000_000_000));
-        assert_eq!(m.turns[0].started_at_ms, Some(1_759_000_000_000));
-        assert_eq!(m.turn_started_at_ms("t1"), Some(1_759_000_000_000));
-
-        // 幂等：重放同一时间不推 version。
-        let version = m.version;
-        m.record_turn_time("t1", Some(1_759_000_000_000));
-        assert_eq!(m.version, version);
-
-        // 无时间戳的合成事件（协议如此）不得把已知时间抹掉，也不得造一个。
-        m.record_turn_time("t1", None);
-        assert_eq!(m.turns[0].started_at_ms, Some(1_759_000_000_000));
-    }
-
-    /// 信封时间早于 timeline 条目时暂存，回合物化时兑现（两条独立 SSE 的乱序）。
-    #[test]
-    fn envelope_time_arriving_before_the_turn_is_applied_on_materialization() {
-        use crate::app::timeline_compat::TimelineEvent as E;
-        let mut m = TimelineModel::default();
-        m.record_turn_time("t-late", Some(42));
-        assert!(m.turns.is_empty());
-
-        m.apply(&entry(
-            1,
-            "t-late",
-            E::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].started_at_ms, Some(42));
-    }
-
-    /// 权威语义：`BlockCheckpoint.arg` 是**增量**，必须**追加**而不是覆盖。
-    ///
-    /// 这是后端正常路径下发的形态：`arg` 携带「按已交付事件算出的余量」，
-    /// `text` 为空并因 `skip_serializing_if` 直接缺席。
-    ///
-    /// 锁的是一个**差点写错**的地方：旧代码无条件 `block.text = text.clone()`。
-    /// 若只把镜像的 `text` 放宽为可缺省（而不改语义），每个检查点都会把已流出
-    /// 的正文清空——本仓历史上最忌讳的「真吞字」。
-    #[test]
-    fn incremental_checkpoint_appends_and_never_wipes() {
-        use crate::app::timeline_compat::TimelineEvent as E;
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            E::TurnOpened {
-                user_text: "问".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            E::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Text,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            E::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 1,
-                delta: "回答".into(),
-            },
-        ));
-        // 增量检查点：arg = 已交付事件之后仍缺的余量，text 缺席。
-        m.apply(&entry(
-            4,
-            "t1",
-            E::BlockCheckpoint {
-                block_id: "b1".into(),
-                arg: Some("开始了".into()),
-                text: String::new(),
-            },
-        ));
-
-        let text = m.turns[0].rounds[0].blocks[0].text.clone();
-        assert_eq!(
-            text, "回答开始了",
-            "增量检查点必须**追加**：既不能丢掉 arg（少文本），也不能用空的 text 覆盖（吞文本）"
-        );
-
-        // 后半段：整流形态（text 非空）仍然覆盖，且随后的增量继续追加。
-        m.apply(&entry(
-            5,
-            "t1",
-            E::BlockCheckpoint {
-                block_id: "b1".into(),
-                arg: None,
-                text: "重建后的全文".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "重建后的全文");
-        m.apply(&entry(
-            6,
-            "t1",
-            E::BlockCheckpoint {
-                block_id: "b1".into(),
-                arg: Some("！".into()),
-                text: String::new(),
-            },
-        ));
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "重建后的全文！");
-    }
-
-    #[test]
-    fn turn_and_text_flow() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "你好".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Text,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 1,
-                delta: "回答".into(),
-            },
-        ));
-        m.apply(&entry(
-            4,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 2,
-                delta: "开始".into(),
-            },
-        ));
-        m.apply(&entry(
-            5,
-            "t1",
-            TimelineEvent::BlockCheckpoint {
-                block_id: "b1".into(),
-                // 全量覆盖形态（`arg` 缺席）——正是这段文本触发整流的情形。
-                arg: None,
-                text: "回答开始了".into(),
-            },
-        ));
-        m.apply(&entry(
-            6,
-            "t1",
-            TimelineEvent::BlockSealed {
-                block_id: "b1".into(),
-            },
-        ));
-        m.apply(&entry(
-            7,
-            "t1",
-            TimelineEvent::RoundSealed { is_final: true },
-        ));
-        m.apply(&entry(
-            8,
-            "t1",
-            TimelineEvent::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-
-        assert_eq!(m.turns.len(), 1);
-        let turn = &m.turns[0];
-        assert_eq!(turn.state, TimelineTurnState::Completed);
-        assert_eq!(turn.rounds[0].blocks[0].text, "回答开始了");
-        assert!(m.turns.iter().all(|t| !t.is_streaming()));
-    }
-
-    /// 流式文本块的构造夹具（`block_order` 恒 0，够用）。
-    fn text_block(id: &str) -> TimelineBlock {
-        TimelineBlock {
-            block_id: id.into(),
-            block_order: 0,
-            kind: TimelineBlockKind::Text,
-            state: TimelineBlockState::Open,
-            text: String::new(),
-            tool: None,
-            reasoning_kind: None,
-        }
-    }
-
-    /// **T-07 回归**：已 sealed 的回合收到新 `TurnOpened` 必须**原地 reopen**。
-    ///
-    /// 后端语义（`qaqh-runtime/src/timeline.rs:208-244`）：daemon 重启后 worker 的
-    /// turn 计数可能滞后，于是把**已 sealed** 的 turn_id 复用给新输入；后端此时
-    /// 原地重置该回合，而非报 `DuplicateTurn`。
-    ///
-    /// 旧行为是直接 no-op（只有 `find_turn_mut().is_none()` 才建回合），后果是
-    /// 上一轮的 rounds 残留、state 停在终态 → 新旧内容混在同一回合，且
-    /// `running_turn_id()` 不认它（流式指示与收口全部错位）。
-    #[test]
-    fn sealed_turn_is_reopened_in_place() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "第一轮".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: text_block("b1"),
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "旧内容".into(),
-            },
-        ));
-        // 上一轮还有第二个块：它不会被新尝试复用，是「旧内容残留」的探针
-        // （只在 reopen 真正清空 rounds 时才会消失）。
-        m.apply(&entry(
-            4,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: text_block("b2"),
-            },
-        ));
-        m.apply(&entry(
-            5,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b2".into(),
-                fragment_seq: 0,
-                delta: "上一轮的残留".into(),
-            },
-        ));
-        m.apply(&entry(
-            6,
-            "t1",
-            TimelineEvent::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-        assert!(m.turns[0].sealed, "TurnSealed 必须置 sealed");
-        let version_before = m.version;
-
-        // 复用同一 turn_id 的新输入
-        m.apply(&entry(
-            7,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "第二轮".into(),
-            },
-        ));
-
-        assert_eq!(m.turns.len(), 1, "必须原地 reopen，不得新建回合");
-        let turn = &m.turns[0];
-        assert_eq!(turn.user_text, "第二轮", "user_text 必须换新");
-        assert_eq!(turn.state, TimelineTurnState::Running, "必须回到 Running");
-        assert!(!turn.sealed, "reopen 后不再是 sealed");
-        assert!(turn.rounds.is_empty(), "上一轮 rounds 必须清空");
-        assert!(
-            m.version > version_before,
-            "内容变化必须 bump，否则渲染缓存不失效"
-        );
-
-        // 端到端可见性：新尝试复用 b1，旧块 b2 不得再出现。
-        m.apply(&entry(
-            8,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: text_block("b1"),
-            },
-        ));
-        m.apply(&entry(
-            9,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "新首行".into(),
-            },
-        ));
-        let blocks = &m.turns[0].rounds[0].blocks;
-        assert_eq!(blocks.len(), 1, "旧块不得残留在同一回合里");
-        assert_eq!(blocks[0].block_id, "b1");
-        assert_eq!(blocks[0].text, "新首行");
-    }
-
-    /// 运行中的重复 `TurnOpened` **不是** reopen：后端对该情形返回
-    /// `DuplicateTurn`，能到达 reducer 的只有快照/回放的幂等重投，不得改内容。
-    ///
-    /// 与 [`sealed_turn_is_reopened_in_place`] 构成一对：`sealed` 是唯一判据。
-    #[test]
-    fn running_turn_duplicate_opened_keeps_content() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "第一轮".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: text_block("b1"),
-            },
-        ));
-        let version_before = m.version;
-
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "重投".into(),
-            },
-        ));
-
-        let turn = &m.turns[0];
-        assert_eq!(turn.user_text, "第一轮", "运行中的重复不得改 user_text");
-        assert_eq!(turn.rounds.len(), 1, "运行中的重复不得清 rounds");
-        assert_eq!(m.version, version_before, "运行中的重复必须是 no-op");
-    }
-
-    #[test]
-    fn duplicate_and_replayed_entries_are_idempotent() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Text,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        let v = m.version;
-        // 重复 TurnOpened → no-op
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        assert_eq!(m.version, v);
-        // 重复 fragment → 丢弃
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 1,
-                delta: "a".into(),
-            },
-        ));
-        let v2 = m.version;
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 1,
-                delta: "a".into(),
-            },
-        ));
-        assert_eq!(m.version, v2);
-    }
-
-    #[test]
-    fn tool_lifecycle_and_progress() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "run".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b2".into(),
-                    block_order: 1,
-                    kind: TimelineBlockKind::Tool,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    reasoning_kind: None,
-                    tool: Some(TimelineTool {
-                        exit_code: None,
-                        completed_at_ms: None,
-                        display: None,
-                        progress_bytes_total: 0,
-                        progress_stream: None,
-                        tool_call_id: "c1".into(),
-                        name: "exec".into(),
-                        state: TimelineToolState::Prepared,
-                        summary: None,
-                        args_json: Some("{}".into()),
-                        output: None,
-                        diff: None,
-                        progress: String::new(),
-                        progress_truncated: false,
-                        failure: None,
-                        permission: None,
-                    }),
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::ToolProgress {
-                block_id: "b2".into(),
-                chunk: "out1\n".into(),
-                truncated: false,
-                stream: None,
-                bytes_total: 0,
-            },
-        ));
-        m.apply(&entry(
-            4,
-            "t1",
-            TimelineEvent::ToolProgress {
-                block_id: "b2".into(),
-                chunk: "out2\n".into(),
-                truncated: false,
-                stream: None,
-                bytes_total: 0,
-            },
-        ));
-        m.apply(&entry(
-            5,
-            "t1",
-            TimelineEvent::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-
-        let tool = m.turns[0].rounds[0].blocks[0].tool.as_ref().unwrap();
-        assert_eq!(tool.state, TimelineToolState::Prepared);
-        assert_eq!(tool.progress, "out1\nout2\n");
-    }
-
-    #[test]
-    fn cap_turns_keeps_recent_window() {
-        let mut m = TimelineModel::default();
-        for i in 1..=10 {
-            m.apply(&entry(
-                i,
-                &format!("t{i}"),
-                TimelineEvent::TurnOpened {
-                    user_text: format!("n{i}"),
-                },
-            ));
-        }
-        assert_eq!(m.turns.len(), 10);
-        m.cap_turns(4);
-        assert_eq!(m.turns.len(), 4);
-        assert_eq!(m.turns[0].turn_id, "t7", "保留最近的窗口");
-        assert_eq!(m.turns[3].turn_id, "t10");
-        assert!(m.has_more, "窗口外的更早回合标记可加载");
-        // 上限内调用是 no-op。
-        let v = m.version;
-        m.cap_turns(4);
-        assert_eq!(m.version, v);
-    }
-
-    /// T-08：翻到窗口开头（服务端回空页）且服务端声明「物化窗口覆盖不到历史
-    /// 开头」时，模型必须同时记住两件事——「没有更多可交付」与「历史并不止于此」。
-    /// 只记前者，UI 就既不翻不动也不说明，用户只能反复按 PgUp 干等一个永远不来的页。
-    ///
-    /// 破坏验证：把 `truncated_before` 的赋值去掉 → 本测试红。
-    #[test]
-    fn empty_page_at_the_wall_records_truncation() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "n1".into(),
-            },
-        ));
-        // 200 轮的会话，timeline 重建后只物化到 t1..t40；客户端一路 PgUp 到开头。
-        let wall = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 200,
-            truncated_before: true,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 0,
-                turns: vec![],
-            },
-        };
-        m.prepend_older(&wall);
-        assert!(!m.has_more, "空页 ⇒ 没有可再翻的页");
-        assert!(m.truncated_before, "服务端声明被裁剪 ⇒ 模型必须记住");
-        assert_eq!(
-            m.total_turns, 200,
-            "总数是会话真实回合数，不是本窗口大小——否则说不出「还有多少轮够不到」"
-        );
-    }
-
-    /// 反向闸：窗口完整时不得谎报「被裁剪」，否则每个正常会话都会挂一条警告。
-    #[test]
-    fn complete_window_reports_no_truncation() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "n1".into(),
-            },
-        ));
-        let wall = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 1,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 0,
-                turns: vec![],
-            },
-        };
-        m.prepend_older(&wall);
-        assert!(!m.truncated_before, "窗口完整 ⇒ 不得报警告");
-        assert_eq!(m.total_turns, 1);
-    }
-
-    #[test]
-    fn prepend_older_merges_boundary() {
-        let mut m = TimelineModel::default();
-        for i in 3..=4 {
-            m.apply(&entry(
-                i as u64,
-                &format!("t{i}"),
-                TimelineEvent::TurnOpened {
-                    user_text: format!("n{i}"),
-                },
-            ));
-        }
-        // 服务端返回 t1..t3，其中 t3 为边界重复。
-        let page = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 4,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 3,
-                turns: (1..=3)
-                    .map(|i| crate::app::timeline_compat::TimelineTurn {
-                        turn_index: None,
-                        turn_id: format!("t{i}"),
-                        created_seq: i as u64,
-                        user_text: format!("n{i}"),
-                        sealed: true,
-                        offloaded: false,
-                        state: TimelineTurnState::Completed,
-                        failure: None,
-                        rounds: vec![],
-                    })
-                    .collect(),
-            },
-        };
-        m.prepend_older(&page);
-        assert_eq!(m.turns.len(), 4);
-        assert_eq!(m.turns[0].turn_id, "t1");
-        assert_eq!(m.turns[2].turn_id, "t3");
-        assert_eq!(m.turns[3].turn_id, "t4");
-    }
-
-    /// BUG-2026-09-15-05：翻页游标取自 `turn_index`（全局回合序号），**不是**
-    /// `turn_id`——后者会被 worker 复用，当不了稳定游标。这条钉住「本页最旧那个
-    /// 回合带着序号进来了」，因为 `load_older` 的游标正是从它取的。
-    #[test]
-    fn prepend_older_carries_global_turn_index_for_the_next_cursor() {
-        let mut m = TimelineModel::default();
-        // 常驻窗口是重建后的最后 40 轮：t21..t60（id 由全局序号派生）
-        m.apply(&entry(
-            60,
-            "t60",
-            TimelineEvent::TurnOpened {
-                user_text: "n60".into(),
-            },
-        ));
-        // 深翻页回来的那页：全局序号 11..=21（id 是 t12..t22）
-        let page = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: true,
-            total_turns: 60,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 3,
-                turns: (11..=21u64)
-                    .map(|i| crate::app::timeline_compat::TimelineTurn {
-                        turn_index: Some(i),
-                        turn_id: format!("t{}", i + 1),
-                        created_seq: i,
-                        user_text: format!("n{}", i + 1),
-                        sealed: true,
-                        offloaded: false,
-                        state: TimelineTurnState::Completed,
-                        failure: None,
-                        rounds: vec![],
-                    })
-                    .collect(),
-            },
-        };
-        m.prepend_older(&page);
-        assert_eq!(
-            m.turns.first().and_then(|t| t.turn_index),
-            Some(11),
-            "下一页的游标 = 本页最旧回合的全局序号"
-        );
-        // 反向闸：实时追加的回合不带序号——拿它当游标会翻错页，故 `load_older`
-        // 必须 `and_then`（那条路径不在这里测，但这条断言钉住了「None 是可能的」）。
-        assert_eq!(m.turns.last().and_then(|t| t.turn_index), None);
-    }
-
-    #[test]
-    fn strip_ansi_removes_csi_and_osc() {
-        let s = "\x1b[31mred\x1b[0m plain \x1b[2K\x1b[1A";
-        assert_eq!(strip_ansi_escapes(s), "red plain ");
-        let s2 = "a\x1b]0;title\x07b";
-        assert_eq!(strip_ansi_escapes(s2), "ab");
-    }
-
-    #[test]
-    fn bash_progress_simple_line_append() {
-        let mut buf = String::new();
-        apply_bash_progress(&mut buf, "hello\n");
-        apply_bash_progress(&mut buf, "world\n");
-        assert_eq!(buf, "hello\nworld\n");
-    }
-
-    #[test]
-    fn bash_progress_carriage_return_overwrites_line() {
-        let mut buf = String::new();
-        apply_bash_progress(&mut buf, "Downloading 10%\r");
-        apply_bash_progress(&mut buf, "Downloading 50%\r");
-        apply_bash_progress(&mut buf, "Downloading 100%\n");
-        assert_eq!(buf, "Downloading 100%\n");
-    }
-
-    #[test]
-    fn bash_progress_apt_like_simulation() {
-        // debian apt 无 tty 时多为行日志，tty 时 \r 覆盖；此处模拟后者
-        let chunks = [
-            "Get:1 http://deb.debian.org stable InRelease [100 kB]\n",
-            "0% [Working]\r",
-            "5% [Waiting]\r",
-            "100% [Done]\n",
-            "Fetched 10 MB in 1s\n",
-        ];
-        let out = normalize_progress_history(&chunks);
-        assert!(out.contains("Get:1"), "首行保留");
-        assert!(out.contains("100% [Done]"), "最后覆盖行保留");
-        assert!(!out.contains("0% [Working]"), "被覆盖的中间行不应保留");
-        assert!(!out.contains("\r"), "不应透出 \r");
-        assert!(!out.contains("\x1b"), "ANSI 已剥离");
-    }
-
-    #[test]
-    fn bash_progress_ansi_stripped_from_chunk() {
-        let mut buf = String::new();
-        apply_bash_progress(&mut buf, "\x1b[32mOK\x1b[0m\n");
-        assert_eq!(buf, "OK\n");
-        let mut buf2 = String::new();
-        apply_bash_progress(&mut buf2, "\x1b[2K\r\x1b[33mprogress 50%\x1b[0m\r");
-        // \r 覆写语义需保留最后非空
-        assert_eq!(buf2, "progress 50%");
-    }
-
-    #[test]
-    fn bash_progress_crlf_is_newline() {
-        let mut buf = String::new();
-        apply_bash_progress(&mut buf, "line1\r\nline2\r\n");
-        assert_eq!(buf, "line1\nline2\n");
-    }
-
-    #[test]
-    fn bash_progress_multiple_cr_in_one_chunk() {
-        let mut buf = String::new();
-        apply_bash_progress(&mut buf, "a\rb\rc\n");
-        assert_eq!(buf, "c\n");
-        let mut buf2 = String::new();
-        apply_bash_progress(&mut buf2, "first\nsecond\rOVER\n");
-        assert_eq!(buf2, "first\nOVER\n");
-    }
-
-    #[test]
-    fn bash_progress_tail_truncation_keeps_utf8() {
-        let mut buf = String::new();
-        let chunk = "x".repeat(9000) + "\n";
-        apply_bash_progress(&mut buf, &chunk);
-        assert!(buf.len() <= 8192, "超长应截尾 {}", buf.len());
-        assert!(buf.is_char_boundary(0));
-        assert!(buf.ends_with("\n") || !buf.is_empty());
-        // 中文：3 bytes/char，8192 字节预算约 2730 字，6144 保留约 2048 字
-        let mut buf2 = String::new();
-        let zh = "中".repeat(5000);
-        apply_bash_progress(&mut buf2, &zh);
-        assert!(buf2.is_char_boundary(0));
-        // 15000 bytes -> 截到 6144 字节尾 -> 2048 个中文
-        assert_eq!(buf2.chars().count(), 2048);
-        assert!(buf2.len() <= 8192);
-    }
-
-    #[test]
-    fn non_bash_progress_is_bounded_and_marks_truncation() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Tool,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    reasoning_kind: None,
-                    tool: Some(TimelineTool {
-                        exit_code: None,
-                        completed_at_ms: None,
-                        display: None,
-                        progress_bytes_total: 0,
-                        progress_stream: None,
-                        tool_call_id: "c1".into(),
-                        name: "read".into(),
-                        state: TimelineToolState::Running,
-                        summary: None,
-                        args_json: None,
-                        output: None,
-                        diff: None,
-                        progress: String::new(),
-                        progress_truncated: false,
-                        failure: None,
-                        permission: None,
-                    }),
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::ToolProgress {
-                block_id: "b1".into(),
-                chunk: format!("{}{}", "x".repeat(9000), "tail"),
-                truncated: false,
-                stream: None,
-                bytes_total: 0,
-            },
-        ));
-
-        let tool = m.turns[0].rounds[0].blocks[0].tool.as_ref().unwrap();
-        assert!(tool.progress.len() <= MAX_PROGRESS_LEN);
-        assert!(tool.progress.ends_with("tail"));
-        assert!(tool.progress_truncated);
-    }
-
-    #[test]
-    fn tool_progress_event_truncation_is_propagated() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Tool,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    reasoning_kind: None,
-                    tool: Some(TimelineTool {
-                        exit_code: None,
-                        completed_at_ms: None,
-                        display: None,
-                        progress_bytes_total: 0,
-                        progress_stream: None,
-                        tool_call_id: "c1".into(),
-                        name: "exec".into(),
-                        state: TimelineToolState::Running,
-                        summary: None,
-                        args_json: None,
-                        output: None,
-                        diff: None,
-                        progress: String::new(),
-                        progress_truncated: false,
-                        failure: None,
-                        permission: None,
-                    }),
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::ToolProgress {
-                block_id: "b1".into(),
-                chunk: "tail".into(),
-                truncated: true,
-                stream: None,
-                bytes_total: 0,
-            },
-        ));
-
-        let tool = m.turns[0].rounds[0].blocks[0].tool.as_ref().unwrap();
-        assert_eq!(tool.progress, "tail");
-        assert!(tool.progress_truncated);
-    }
-
-    // ── 参数流式行数估算（`ToolEstimated`，webui `reducer.test.ts:470-522` 同族）──
-
-    /// 打开一个含「写工具」块的回合；`state` 控制起手态（running / succeeded…）。
-    fn model_with_tool(state: &str) -> TimelineModel {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "改代码".into(),
-            },
-        ));
-        let tool: TimelineTool = serde_json::from_value(serde_json::json!({
-            "tool_call_id": "c1",
-            "name": "edit",
-            "state": state,
-        }))
-        .unwrap();
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Tool,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    reasoning_kind: None,
-                    tool: Some(tool),
-                },
-            },
-        ));
-        m
-    }
-
-    fn tool_card_of(m: &TimelineModel) -> &ToolCard {
-        m.turns[0].rounds[0].blocks[0]
-            .tool
-            .as_ref()
-            .expect("expect tool block")
-    }
-
-    fn estimated(seq: u64, add: u32, del: u32) -> TimelineEntry {
-        entry(
-            seq,
-            "t1",
-            TimelineEvent::ToolEstimated {
-                block_id: "b1".into(),
-                lines_added: add,
-                lines_removed: del,
-            },
-        )
-    }
-
-    fn tool_update(seq: u64, raw: serde_json::Value) -> TimelineEntry {
-        let tool: TimelineTool = serde_json::from_value(raw).unwrap();
-        entry(
-            seq,
-            "t1",
-            TimelineEvent::ToolUpdated {
-                block_id: "b1".into(),
-                tool,
-            },
-        )
-    }
-
-    #[test]
-    fn tool_estimated_attaches_to_running_card() {
-        let mut m = model_with_tool("running");
-        m.apply(&estimated(3, 7, 2));
-        assert_eq!(
-            tool_card_of(&m).stream_estimate,
-            Some(StreamEstimate { add: 7, del: 2 })
-        );
-    }
-
-    #[test]
-    fn tool_estimated_updates_in_place() {
-        let mut m = model_with_tool("running");
-        m.apply(&estimated(3, 1, 0));
-        m.apply(&estimated(4, 9, 4));
-        assert_eq!(
-            tool_card_of(&m).stream_estimate,
-            Some(StreamEstimate { add: 9, del: 4 })
-        );
-        assert_eq!(m.turns[0].rounds[0].blocks.len(), 1, "不得新增块");
-    }
-
-    #[test]
-    fn non_terminal_tool_update_preserves_estimate() {
-        let mut m = model_with_tool("running");
-        m.apply(&estimated(3, 7, 2));
-        // 运行中的快照更新整卡重建，估算不能被冲掉。
-        m.apply(&tool_update(
-            4,
-            serde_json::json!({
-                "tool_call_id": "c1",
-                "name": "edit",
-                "state": "running",
-                "args_json": "{\"path\":\"a.rs\"}",
-            }),
-        ));
-        assert_eq!(
-            tool_card_of(&m).stream_estimate,
-            Some(StreamEstimate { add: 7, del: 2 })
-        );
-    }
-
-    #[test]
-    fn tool_estimated_cleared_by_terminal_update() {
-        let mut m = model_with_tool("running");
-        m.apply(&estimated(3, 9, 4));
-        m.apply(&tool_update(
-            4,
-            serde_json::json!({
-                "tool_call_id": "c1",
-                "name": "edit",
-                "state": "succeeded",
-                "diff": "--- a\n+++ b\n+x\n",
-            }),
-        ));
-        assert_eq!(
-            tool_card_of(&m).stream_estimate,
-            None,
-            "终态一到即清空：约等于不许活在真值旁边"
-        );
-    }
-
-    #[test]
-    fn late_tool_estimated_cannot_rewrite_terminal() {
-        let mut m = model_with_tool("succeeded");
-        m.apply(&estimated(3, 9, 4));
-        assert_eq!(tool_card_of(&m).stream_estimate, None, "终态卡拒收迟到估算");
-    }
-
-    #[test]
-    fn running_tool_renders_estimate_with_flag() {
-        let mut m = model_with_tool("running");
-        m.apply(&estimated(3, 5, 1));
-        let text = rendered_text_of(&m.turns[0], 80);
-        assert!(text.contains("+5"), "text={text}");
-        assert!(text.contains("−1"), "text={text}");
-        assert!(
-            text.contains("估算"),
-            "参数没走完的数字必须自报家门: text={text}"
-        );
-    }
-
-    #[test]
-    fn legacy_timeline_json_defaults_new_bounded_fields() {
-        let tool: TimelineTool = serde_json::from_value(serde_json::json!({
-            "tool_call_id": "c1",
-            "name": "exec",
-            "state": "running",
-            "progress": "tail"
-        }))
-        .unwrap();
-        assert!(!tool.progress_truncated);
-
-        let event: TimelineEvent = serde_json::from_value(serde_json::json!({
-            "type": "tool_progress",
-            "block_id": "b1",
-            "chunk": "tail"
-        }))
-        .unwrap();
-        assert!(matches!(
-            event,
-            TimelineEvent::ToolProgress {
-                truncated: false,
-                ..
+/// 解析一段正文引用（内联直取、窗口取预览、Blob 走内容缓存）。
+///
+/// Blob 未取回时给出**显式占位**而不是空串：空串会让用户以为工具什么都没输出
+/// （与 B1「丢弃必须可见」同一条纪律）。
+fn content_text(content: &ContentRef, cache: &HashMap<String, String>) -> String {
+    match content {
+        ContentRef::Inline { text } => text.clone(),
+        ContentRef::Windowed {
+            preview,
+            start_offset,
+            total_bytes,
+        } => {
+            if *total_bytes > preview.len() as u64 {
+                format!(
+                    "{preview}\n… [窗口预览 {}..{} / {total_bytes} 字节]",
+                    start_offset,
+                    start_offset + preview.len() as u64
+                )
+            } else {
+                preview.clone()
             }
-        ));
-
-        let turn: TimelineTurn = serde_json::from_value(serde_json::json!({
-            "turn_id": "t1",
-            "created_seq": 1,
-            "user_text": "hi",
-            "sealed": false,
-            "state": "running",
-            "rounds": []
-        }))
-        .unwrap();
-        assert!(!turn.offloaded);
-    }
-
-    #[test]
-    fn bash_progress_via_timeline_bash_vs_other_tool() {
-        // bash 工具应走 apply_bash_progress，普通工具保持 push_str
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        for (bid, name) in [("b_bash", "bash"), ("b_read", "read")] {
-            m.apply(&entry(
-                2,
-                "t1",
-                TimelineEvent::BlockOpened {
-                    block: TimelineBlock {
-                        block_id: bid.into(),
-                        block_order: if name == "bash" { 0 } else { 1 },
-                        kind: TimelineBlockKind::Tool,
-                        state: TimelineBlockState::Open,
-                        text: String::new(),
-                        reasoning_kind: None,
-                        tool: Some(TimelineTool {
-                            exit_code: None,
-                            completed_at_ms: None,
-                            display: None,
-                            progress_bytes_total: 0,
-                            progress_stream: None,
-                            tool_call_id: format!("c_{name}"),
-                            name: name.into(),
-                            state: TimelineToolState::Running,
-                            summary: None,
-                            args_json: None,
-                            output: None,
-                            diff: None,
-                            progress: String::new(),
-                            progress_truncated: false,
-                            failure: None,
-                            permission: None,
-                        }),
-                    },
-                },
-            ));
         }
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::ToolProgress {
-                block_id: "b_bash".into(),
-                chunk: "a\rb\n".into(),
-                truncated: false,
-                stream: None,
-                bytes_total: 0,
-            },
-        ));
-        m.apply(&entry(
-            4,
-            "t1",
-            TimelineEvent::ToolProgress {
-                block_id: "b_read".into(),
-                chunk: "a\rb\n".into(),
-                truncated: false,
-                stream: None,
-                bytes_total: 0,
-            },
-        ));
-        let bash_progress = m.turns[0].rounds[0]
-            .blocks
-            .iter()
-            .find(|b| b.block_id == "b_bash")
-            .unwrap()
-            .tool
+        ContentRef::Blob { hash, len } => {
+            let key = hash.to_hex();
+            match cache.get(&key) {
+                Some(text) => text.clone(),
+                None => {
+                    let head: String = key.chars().take(12).collect();
+                    format!("[正文待取回 {head}… · {len} 字节]")
+                }
+            }
+        }
+    }
+}
+
+/// 工具卡骨架（只有 id，其余待 `ToolCallUpdated` 补齐）。
+fn empty_tool_card() -> ToolCard {
+    ToolCard {
+        tool_call_id: String::new(),
+        name: String::new(),
+        state: TimelineToolState::Prepared,
+        summary: None,
+        args_json: None,
+        output: None,
+        diff: None,
+        progress: String::new(),
+        progress_truncated: false,
+        progress_bytes_total: 0,
+        progress_stream: None,
+        metrics: None,
+        failure: None,
+        permission: None,
+        exit_code: None,
+        completed_at_ms: None,
+        stream_estimate: None,
+        view: None,
+    }
+}
+
+/// 按 id 在模型里找一张工具卡的快照（用于把 `BlockView.tool_call_id` 接上）。
+fn tool_card_by_id(model: &TimelineModel, tool_call_id: &str) -> Option<ToolCard> {
+    for turn in &model.turns {
+        for round in &turn.rounds {
+            for block in &round.blocks {
+                if let Some(tool) = &block.tool
+                    && tool.tool_call_id == tool_call_id
+                {
+                    return Some(tool.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 工具状态是否已终态（终态不可回退）。
+fn tool_is_terminal(tool: &crate::app::transcript_view::TimelineTool) -> bool {
+    matches!(
+        tool.state,
+        TimelineToolState::Succeeded | TimelineToolState::Failed | TimelineToolState::Cancelled
+    )
+}
+
+/// `ToolCallStatus` → 展示状态。
+fn tool_state(status: ToolCallStatus) -> TimelineToolState {
+    match status {
+        ToolCallStatus::Pending => TimelineToolState::Prepared,
+        ToolCallStatus::AwaitingInteraction | ToolCallStatus::Running | ToolCallStatus::Cancelling => {
+            TimelineToolState::Running
+        }
+        ToolCallStatus::Succeeded => TimelineToolState::Succeeded,
+        ToolCallStatus::Failed | ToolCallStatus::Indeterminate => TimelineToolState::Failed,
+        ToolCallStatus::Cancelled => TimelineToolState::Cancelled,
+    }
+}
+
+/// `ToolCallView` → 工具卡（`view` 是富卡片的唯一来源，`ADR-0046`）。
+fn tool_from_view(
+    call: &ToolCallView,
+    cache: &HashMap<String, String>,
+) -> crate::app::transcript_view::TimelineTool {
+    use crate::app::transcript_view::{TimelineFailure, TimelineTool, TimelineToolMetrics};
+    let view = call.view.clone();
+    let exit_code = match &view {
+        Some(ToolArtifactView::ExecOutput { exit_code, .. }) => *exit_code,
+        _ => None,
+    };
+    TimelineTool {
+        tool_call_id: call.tool_call_id.as_str().to_owned(),
+        name: call.tool_name.clone(),
+        state: tool_state(call.status),
+        summary: call.brief.clone(),
+        args_json: content_text_opt(&call.args, cache),
+        output: content_text_opt(&call.output, cache),
+        diff: content_text_opt(&call.diff, cache),
+        // 流式进度由 `ToolOutputDelta` 单独累积（这里不覆盖已有进度）。
+        progress: String::new(),
+        progress_truncated: call.output_truncated,
+        progress_stream: None,
+        progress_bytes_total: call
+            .metrics
             .as_ref()
-            .unwrap()
-            .progress
-            .clone();
-        let read_progress = m.turns[0].rounds[0]
-            .blocks
-            .iter()
-            .find(|b| b.block_id == "b_read")
-            .unwrap()
-            .tool
-            .as_ref()
-            .unwrap()
-            .progress
-            .clone();
-        assert_eq!(bash_progress, "b\n", "bash 需 \r 覆写");
-        assert_eq!(read_progress, "a\rb\n", "非 bash 保持原文");
+            .map(|metrics| metrics.progress_bytes_total)
+            .unwrap_or(0),
+        metrics: call.metrics.as_ref().map(TimelineToolMetrics::from),
+        failure: call.failure.as_ref().map(TimelineFailure::from),
+        permission: None,
+        exit_code,
+        completed_at_ms: call.finished_at_ms,
+        view,
     }
+}
 
-    #[test]
-    fn snapshot_progress_normalized_for_bash() {
-        let page = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 1,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 1,
-                turns: vec![crate::app::timeline_compat::TimelineTurn {
-                    turn_index: None,
-                    turn_id: "t1".into(),
-                    created_seq: 1,
-                    user_text: "hi".into(),
-                    sealed: true,
-                    offloaded: false,
-                    state: TimelineTurnState::Completed,
-                    failure: None,
-                    rounds: vec![crate::app::timeline_compat::TimelineRound {
-                        round_num: 0,
-                        sealed: true,
-                        is_final: true,
-                        blocks: vec![TimelineBlock {
-                            block_id: "b1".into(),
-                            block_order: 0,
-                            kind: TimelineBlockKind::Tool,
-                            state: TimelineBlockState::Sealed,
-                            text: String::new(),
-                            reasoning_kind: None,
-                            tool: Some(TimelineTool {
-                                exit_code: None,
-                                completed_at_ms: None,
-                                display: None,
-                                progress_bytes_total: 0,
-                                progress_stream: None,
-                                tool_call_id: "c1".into(),
-                                name: "bash".into(),
-                                state: TimelineToolState::Succeeded,
-                                summary: None,
-                                args_json: None,
-                                output: None,
-                                diff: None,
-                                progress: "\x1b[31m0%\r100%\n".into(),
-                                progress_truncated: false,
-                                failure: None,
-                                permission: None,
-                            }),
-                        }],
-                    }],
-                }],
+fn content_text_opt(
+    content: &Option<ContentRef>,
+    cache: &HashMap<String, String>,
+) -> Option<String> {
+    content.as_ref().map(|content| content_text(content, cache))
+}
+
+/// `TurnTerminal` → 回合展示状态。
+fn terminal_state(terminal: &TurnTerminal) -> TimelineTurnState {
+    match terminal {
+        TurnTerminal::Completed => TimelineTurnState::Completed,
+        TurnTerminal::Failed { .. } => TimelineTurnState::Failed,
+        TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
+            TimelineTurnState::Cancelled
+        }
+    }
+}
+
+impl Block {
+    /// 由权威 `BlockView` 建块（快照/历史页路径）。
+    fn from_view(
+        block: &BlockView,
+        tools: &[ToolCallView],
+        cache: &HashMap<String, String>,
+    ) -> Self {
+        let kind = block_kind(block.kind);
+        let text = content_text(&block.content, cache);
+        let tool = block.tool_call_id.as_ref().and_then(|call_id| {
+            tools
+                .iter()
+                .find(|tool| tool.tool_call_id == *call_id)
+                .map(|view| ToolCard::from(tool_from_view(view, cache)))
+        });
+        let state = match &tool {
+            Some(card) => {
+                if matches!(
+                    card.state,
+                    TimelineToolState::Succeeded
+                        | TimelineToolState::Failed
+                        | TimelineToolState::Cancelled
+                ) {
+                    TimelineBlockState::Sealed
+                } else {
+                    TimelineBlockState::Open
+                }
+            }
+            None => match kind {
+                TimelineBlockKind::Text
+                | TimelineBlockKind::Reasoning
+                | TimelineBlockKind::Notice => TimelineBlockState::Sealed,
+                TimelineBlockKind::Tool => TimelineBlockState::Open,
             },
         };
-        let mut m = TimelineModel::default();
-        m.replace_from_page(&page);
-        let prog = m.turns[0].rounds[0].blocks[0]
-            .tool
-            .as_ref()
-            .unwrap()
-            .progress
-            .clone();
-        assert_eq!(prog, "100%\n");
-        assert!(!prog.contains("\x1b"));
-        assert!(!prog.contains("\r"));
-    }
-
-    #[test]
-    fn first_fragment_seq_zero_is_applied() {
-        // 回归：daemon 每块首分片 fragment_seq=0（open_block 空文本开块），
-        // 曾因 `0 > last_fragment(0)` 恒假被静默丢弃 —— 流式首行吞字，
-        // 只能等 BlockCheckpoint 自愈。fresh 块必须接受 seq=0。
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Text,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "首段".into(),
-            },
-        ));
-        m.apply(&entry(
-            4,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 1,
-                delta: "正文".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "首段正文");
-    }
-
-    #[test]
-    fn replayed_first_fragment_is_idempotent() {
-        // seq=0 应用后再次回放：text 非空 → 不再 fresh，幂等丢弃不重复追加。
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "hi".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Text,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        let first = entry(
-            3,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "首段".into(),
-            },
-        );
-        m.apply(&first);
-        let v = m.version;
-        m.apply(&first);
-        assert_eq!(m.version, v, "回放不得 bump version");
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "首段");
-    }
-
-    #[test]
-    fn snapshot_text_block_rejects_replayed_first_fragment() {
-        // re-baseline：快照块带累计文本（last_fragment=0），回放 seq=0
-        // 不得重复追加；后续活跃 delta（seq 更大）正常追加。
-        let page = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 1,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 10,
-                turns: vec![crate::app::timeline_compat::TimelineTurn {
-                    turn_index: None,
-                    turn_id: "t1".into(),
-                    created_seq: 1,
-                    user_text: "hi".into(),
-                    sealed: false,
-                    offloaded: false,
-                    state: TimelineTurnState::Running,
-                    failure: None,
-                    rounds: vec![crate::app::timeline_compat::TimelineRound {
-                        round_num: 0,
-                        sealed: false,
-                        is_final: false,
-                        blocks: vec![TimelineBlock {
-                            block_id: "b1".into(),
-                            block_order: 0,
-                            kind: TimelineBlockKind::Text,
-                            state: TimelineBlockState::Open,
-                            text: "快照内容".into(),
-                            tool: None,
-                            reasoning_kind: None,
-                        }],
-                    }],
-                }],
-            },
-        };
-        let mut m = TimelineModel::default();
-        m.replace_from_page(&page);
-        m.apply(&entry(
-            11,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "回放".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "快照内容");
-        m.apply(&entry(
-            12,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 3,
-                delta: "+增量".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "快照内容+增量");
-    }
-
-    /// B1 可观测回归：只有契约异常（block/turn 缺失）计入 dropped_*，
-    /// 设计内幂等重放（旧 fragment_seq）不计入；丢弃不 bump version。
-    #[test]
-    fn dropped_counters_signal_contract_anomalies_only() {
-        let mut m = TimelineModel::default();
-        // 引用缺失 turn 的事件：计入 missing_turn，不 bump version。
-        m.apply(&entry(
-            1,
-            "ghost",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "x".into(),
-            },
-        ));
-        assert_eq!(m.dropped_missing_turn, 1);
-        assert_eq!(m.dropped_missing_block, 0);
-        assert_eq!(m.version, 0, "丢弃不触发渲染缓存失效");
-
-        // 引用缺失 block 的事件：计入 missing_block。
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "问".into(),
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b-missing".into(),
-                fragment_seq: 0,
-                delta: "y".into(),
-            },
-        ));
-        assert_eq!(m.dropped_missing_block, 1);
-
-        // 设计内幂等重放（旧 fragment_seq）不计入丢弃。
-        m.apply(&entry(
-            4,
-            "t1",
-            TimelineEvent::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Text,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        m.apply(&entry(
-            5,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "首".into(),
-            },
-        ));
-        m.apply(&entry(
-            6,
-            "t1",
-            TimelineEvent::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 0,
-                delta: "重复".into(),
-            },
-        ));
-        assert_eq!(m.dropped_missing_block, 1, "重放不计入契约异常");
-        assert_eq!(m.turns[0].rounds[0].blocks[0].text, "首");
-    }
-
-    #[test]
-    fn turn_sealed_entry_reports_terminal_and_window_queries() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "q".into(),
-            },
-        ));
-        assert_eq!(m.running_turn_id(), Some("t1"));
-        assert_eq!(m.turn_running("t1"), Some(true));
-        assert_eq!(m.turn_running("t404"), None);
-        assert!(m.is_streaming());
-
-        let terminal = m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-        assert_eq!(
-            terminal,
-            Some(TurnTerminal {
-                turn_id: "t1".into(),
-                state: TimelineTurnState::Completed,
-            })
-        );
-        assert!(!m.is_streaming());
-        assert_eq!(m.running_turn_id(), None);
-        assert_eq!(m.turn_running("t1"), Some(false));
-    }
-
-    /// 回归：窗口里更旧的 running 幽灵**不得**冒充 live。
-    ///
-    /// 旧实现取「最新的 running 回合」：当前回合一封口，前面那个终态条目丢失的
-    /// 幽灵就顶上来 → `session_is_working` 恒真 → 输入框上方的 spinner 与状态栏
-    /// 的 `answering · r0` 永久卡住。
-    #[test]
-    fn older_running_ghost_does_not_masquerade_as_live() {
-        let m = TimelineModel {
-            turns: vec![
-                // t1 的 TurnSealed 丢了 / 被过期快照退回 → 模型停在 Running。
-                turn_with("t1", TimelineTurnState::Running, false),
-                // 当前回合已经封口。
-                turn_with("t2", TimelineTurnState::Completed, true),
-            ],
-            ..TimelineModel::default()
-        };
-        assert_eq!(
-            m.running_turn_id(),
-            None,
-            "t1 后面已经有更新的回合，它不可能还在跑"
-        );
-    }
-
-    /// 回归：快照整体替换不得把**已见终态**的回合退回 Running。
-    ///
-    /// 长会话里 rebaseline 的快照可能截于封口之前、投递于封口之后；不加单调
-    /// 约束就会在窗口里重新种下一个永不封口的幽灵。
-    #[test]
-    fn rebaseline_snapshot_cannot_resurrect_a_sealed_turn() {
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            TimelineEvent::TurnOpened {
-                user_text: "q".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            TimelineEvent::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-
-        // 过期快照：同一个 turn 仍写着 Running。
-        let page = TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 1,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 2,
-                turns: vec![crate::app::timeline_compat::TimelineTurn {
-                    turn_index: None,
-                    turn_id: "t1".into(),
-                    created_seq: 1,
-                    user_text: "q".into(),
-                    sealed: false,
-                    offloaded: false,
-                    state: TimelineTurnState::Running,
-                    failure: None,
-                    rounds: vec![],
-                }],
-            },
-        };
-        m.replace_from_page(&page);
-        assert!(m.turns[0].sealed, "终态不得被更旧的快照抹掉");
-        assert_eq!(m.turns[0].state, TimelineTurnState::Completed);
-        assert_eq!(m.running_turn_id(), None);
-    }
-
-        fn turn_with(turn_id: &str, state: TimelineTurnState, sealed: bool) -> Turn {
-        Turn {
-            turn_id: turn_id.into(),
-            turn_index: None,
-            started_at_ms: None,
-            user_text: "q".into(),
+        Self {
+            block_id: block.block_id.as_str().to_owned(),
+            block_order: block.ord as u32,
+            kind,
             state,
-            failure: None,
+            text,
+            tool,
+            last_fragment: 0,
+            rev: 1,
+        }
+    }
+}
+
+impl Turn {
+    /// 由权威回合摘要 + 该回合的块建回合。
+    fn from_snapshot(
+        summary: &TurnSummary,
+        blocks: &[BlockView],
+        tools: &[ToolCallView],
+        cache: &HashMap<String, String>,
+    ) -> Self {
+        let sealed = summary.terminal.is_some();
+        let state = match &summary.terminal {
+            Some(terminal) => terminal_state(terminal),
+            None => TimelineTurnState::Running,
+        };
+        let failure = match &summary.terminal {
+            Some(TurnTerminal::Failed { code, message }) => Some(TimelineFailure {
+                code: code.clone(),
+                message: message.clone(),
+                retryable: false,
+                recovery_hint: None,
+            }),
+            _ => None,
+        };
+        let user_text = blocks
+            .iter()
+            .find(|block| block.kind == BlockKind::User)
+            .map(|block| content_text(&block.content, cache))
+            .unwrap_or_default();
+        let mut turn = Self {
+            turn_id: summary.turn_id.as_str().to_owned(),
+            turn_index: Some(summary.ordinal),
+            started_at_ms: Some(summary.started_at_ms),
+            user_text,
+            state,
+            failure,
             sealed,
             offloaded: false,
             thinking: ThinkingStats::default(),
-            rounds: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn missing_turn_entry_has_no_terminal() {
-        // 快照窗口外的迟到条目：丢弃 + 计数，且不得伪造终态信号。
-        let mut m = TimelineModel::default();
-        let terminal = m.apply(&entry(
-            1,
-            "t404",
-            TimelineEvent::TurnSealed {
-                state: TimelineTurnState::Failed,
-                failure: None,
-            },
-        ));
-        assert!(terminal.is_none());
-        assert_eq!(m.dropped_missing_turn, 1);
-    }
-
-    // ── D1（M2）：seal 丢 reasoning body，聚合计数入回合头 ────
-
-    fn reasoning_turn_model() -> TimelineModel {
-        use crate::app::timeline_compat::TimelineEvent as E;
-        let mut m = TimelineModel::default();
-        m.apply(&entry(
-            1,
-            "t1",
-            E::TurnOpened {
-                user_text: "问".into(),
-            },
-        ));
-        m.apply(&entry(
-            2,
-            "t1",
-            E::BlockOpened {
-                block: TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Reasoning,
-                    state: TimelineBlockState::Open,
-                    text: String::new(),
-                    tool: None,
-                    reasoning_kind: None,
-                },
-            },
-        ));
-        m.apply(&entry(
-            3,
-            "t1",
-            E::TextDelta {
-                block_id: "b1".into(),
-                fragment_seq: 1,
-                delta: "第一段\n第二行".into(),
-            },
-        ));
-        m
-    }
-
-    #[test]
-    fn turn_seal_counts_reasoning_and_keeps_body_for_expansion() {
-        use crate::app::timeline_compat::{TimelineEvent as E, TimelineTurnState};
-        let mut m = reasoning_turn_model();
-        m.apply(&entry(
-            4,
-            "t1",
-            E::BlockSealed {
-                block_id: "b1".into(),
-            },
-        ));
-        m.apply(&entry(
-            5,
-            "t1",
-            E::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-        let t = &m.turns[0];
-        assert_eq!(t.thinking.segments, 1);
-        assert_eq!(t.thinking.lines, 2);
-        assert_eq!(
-            t.rounds[0].blocks[0].text, "第一段\n第二行",
-            "P3 thinking 历史展开要求保留 body"
-        );
-    }
-
-    #[test]
-    fn rebaseline_replay_discards_idempotently() {
-        use crate::app::timeline_compat::TimelineTurnState;
-        // 分页/re-baseline 重放：sealed reasoning 经 from_wire 保留 body 并重算计数。
-        let wire_turn = TimelineTurn {
-            turn_index: Some(1),
-            turn_id: "t1".into(),
-            created_seq: 1,
-            user_text: "问".into(),
-            sealed: true,
-            offloaded: false,
-            state: TimelineTurnState::Completed,
-            failure: None,
-            rounds: vec![crate::app::timeline_compat::TimelineRound {
-                round_num: 0,
-                sealed: true,
-                is_final: true,
-                blocks: vec![TimelineBlock {
-                    block_id: "b1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Reasoning,
-                    state: TimelineBlockState::Sealed,
-                    text: "重放的思考\n两行".into(),
-                    tool: None,
-                    reasoning_kind: None,
-                }],
-            }],
-        };
-        let mut m = TimelineModel::default();
-        m.replace_from_page(&TimelinePage {
-            schema: "qaqh.Ringing".into(),
-            version: 1,
-            server_epoch: "ep".into(),
-            session_id: "s".into(),
-            has_more: false,
-            total_turns: 1,
-            truncated_before: false,
-            snapshot: crate::app::timeline_compat::TimelineSnapshot {
-                watermark: 1,
-                turns: vec![wire_turn],
-            },
-        });
-        let t = &m.turns[0];
-        assert_eq!(t.thinking.segments, 1);
-        assert_eq!(t.thinking.lines, 2);
-        assert_eq!(
-            t.rounds[0].blocks[0].text, "重放的思考\n两行",
-            "P3 thinking 历史展开要求保留正文"
-        );
-        // 幂等：重复统计只重算聚合值，不重复累加。
-        super::discard_sealed_reasoning(&mut m.turns[0]);
-        assert_eq!(m.turns[0].thinking.segments, 1);
-        assert_eq!(m.turns[0].thinking.lines, 2);
-    }
-
-    #[test]
-    fn reopen_resets_thinking_stats() {
-        use crate::app::timeline_compat::{TimelineEvent as E, TimelineTurnState};
-        let mut m = reasoning_turn_model();
-        m.apply(&entry(
-            4,
-            "t1",
-            E::BlockSealed {
-                block_id: "b1".into(),
-            },
-        ));
-        m.apply(&entry(
-            5,
-            "t1",
-            E::TurnSealed {
-                state: TimelineTurnState::Completed,
-                failure: None,
-            },
-        ));
-        assert_eq!(m.turns[0].thinking.segments, 1);
-        // 原地 reopen：rounds 清空 + stats 归零。
-        m.apply(&entry(
-            6,
-            "t1",
-            E::TurnOpened {
-                user_text: "新问题".into(),
-            },
-        ));
-        assert_eq!(m.turns[0].thinking, Default::default());
-        assert!(m.turns[0].rounds.is_empty());
-    }
-
-    // ── 跨仓 wire fixture（契约 §8.3：后端 wire JSON → 前端模型/渲染） ──
-    // 每工具族最小集：成功 / 失败 / 截断 / path / MCP fallback / H16 旧 JSON /
-    // 未知变体容忍。JSON 形状以契约 §3.3 为准（后端 qaqh-domain 同源类型）。
-
-    fn wire_tool(raw: &str) -> ToolCard {
-        let tool: crate::app::timeline_compat::TimelineTool =
-            serde_json::from_str(raw).expect("wire fixture 必须可解析");
-        ToolCard::from(tool)
-    }
-
-    // ── mock 端点管线测试（2026-10-03 双重显示事故回归锁）──────────────
-    // 载荷 = daemon `TimelineIntent::ToolUpdated` 端点在**新数据形状**下发出
-    // 的 wire JSON（失败槽由 qaqh_domain::tool_failure_of 投影，与 output 不
-    // 再互为复制）。全链路：wire JSON → ToolCard → Turn → adapter → 渲染层，
-    // 断言：① 渲染层不再重复显示错误；② 传输数据（output=模型可见文本）
-    // 原样穿透，TUI 侧不得改动。
-
-    fn rendered_text_of(turn: &Turn, width: usize) -> String {
-        let theme = crate::theme::Theme::resolve(
-            crate::theme::ThemeKind::QaqhNight,
-            crate::theme::ColorSupport::TrueColor,
-        );
-        let mut out = String::new();
-        for block in crate::ui::v2::adapter::from_turn(turn) {
-            for line in crate::ui::v2::transcript::render_block(&block, width, &theme) {
-                for span in line.spans {
-                    out.push_str(&span.content);
-                }
-                out.push('\n');
-            }
-        }
-        out
-    }
-
-    fn turn_with_tool(raw_tool: &str) -> Turn {
-        let tool: crate::app::timeline_compat::TimelineTool =
-            serde_json::from_str(raw_tool).expect("mock 端点载荷必须可解析");
-        let card = ToolCard::from(tool);
-        Turn {
-            turn_id: "turn-1".into(),
-            turn_index: Some(1),
-            started_at_ms: None,
-            user_text: "run it".into(),
-            state: TimelineTurnState::Failed,
-            failure: None,
-            sealed: true,
-            offloaded: false,
-            thinking: Default::default(),
             rounds: vec![Round {
                 round_num: 0,
-                sealed: true,
+                sealed,
                 is_final: true,
-                blocks: vec![Block {
-                    block_id: "tool:c1".into(),
-                    block_order: 0,
-                    kind: TimelineBlockKind::Tool,
-                    state: TimelineBlockState::Sealed,
-                    text: String::new(),
-                    tool: Some(card),
-                    reasoning_kind: None,
-                    last_fragment: 0,
-                    rev: 1,
-                }],
+                blocks: blocks
+                    .iter()
+                    .map(|block| Block::from_view(block, tools, cache))
+                    .collect(),
             }],
-        }
-    }
-
-    #[test]
-    fn mock_endpoint_exec_failure_renders_error_once() {
-        // exec 非零退出：typed display（Shell 头 + Streams 体 + exit_code），
-        // 失败槽 = {execution, "exit 101"}；output 是模型向 canonical JSON
-        // （与 TUI 渲染无关，但必须原样穿透）。
-        let raw = r#"{
-            "tool_call_id": "c1",
-            "name": "exec",
-            "state": "failed",
-            "summary": null,
-            "args_json": "{}",
-            "output": "{\"status\":\"failed\",\"exit_code\":101,\"output\":\"could not compile\"}",
-            "progress": "",
-            "progress_truncated": false,
-            "progress_bytes_total": 0,
-            "display": {
-                "header": {"kind": "shell", "command": "cargo build"},
-                "body": {"kind": "streams", "stdout": "compiling", "stderr": "error: could not compile", "exit_code": 101, "truncated": false, "interleaved": false}
-            },
-            "failure": {"code": "execution", "message": "exit 101"},
-            "exit_code": 101,
-            "completed_at_ms": 1759488000000
-        }"#;
-        let turn = turn_with_tool(raw);
-        let card = turn.rounds[0].blocks[0].tool.as_ref().expect("card");
-        assert_eq!(
-            card.output.as_deref(),
-            Some(r#"{"status":"failed","exit_code":101,"output":"could not compile"}"#),
-            "传输层数据（模型可见文本）必须原样穿透"
-        );
-        assert_eq!(card.exit_code, Some(101), "顶层退出码槽随 wire 到达");
-        assert_eq!(
-            card.completed_at_ms,
-            Some(1_759_488_000_000),
-            "终态墙钟随 wire 到达"
-        );
-        let text = rendered_text_of(&turn, 100);
-        assert_eq!(
-            text.matches("could not compile").count(),
-            1,
-            "错误文本只能出现一次（stderr 正文）：
-{text}"
-        );
-        assert!(
-            text.contains("exit 101"),
-            "状态行 = exit code：
-{text}"
-        );
-        assert!(
-            text.contains("cargo build"),
-            "头部保留命令真相字段：
-{text}"
-        );
-        let stamp = crate::ui::v2::transcript::format_wall_clock(1_759_488_000_000)
-            .expect("固定 epoch 必须可格式化");
-        assert!(
-            !text.contains(&stamp),
-            "工具卡不打时间戳：
-{text}"
-        );
-    }
-
-    #[test]
-    fn mock_endpoint_plain_text_failure_renders_reason_once() {
-        // edit 纯文本失败（无 typed display）：legacy summary = output 首行 =
-        // 失败理由；失败槽与 output 不再复制。头部抑制 rest，状态行裸 code，
-        // 正文完整承载理由。
-        let raw = r#"{
-            "tool_call_id": "c2",
-            "name": "edit",
-            "state": "failed",
-            "summary": "file changed since read",
-            "args_json": "{}",
-            "output": "file changed since read\nHint: re-read the file",
-            "progress": "",
-            "progress_truncated": false,
-            "progress_bytes_total": 0,
-            "failure": {"code": "stale_file", "message": "file changed since read"}
-        }"#;
-        let turn = turn_with_tool(raw);
-        let text = rendered_text_of(&turn, 100);
-        assert_eq!(
-            text.matches("file changed since read").count(),
-            1,
-            "理由只能出现一次（正文）：
-{text}"
-        );
-        assert!(
-            text.contains("stale_file"),
-            "状态行 = 分类 code：
-{text}"
-        );
-        assert!(
-            text.contains("Hint: re-read the file"),
-            "正文证据完整：
-{text}"
-        );
-    }
-
-    #[test]
-    fn mock_endpoint_mcp_failure_renders_message_once() {
-        // MCP 失败：模型面仍是 §7 信封 JSON（output 原样穿透），但展示面走
-        // typed display（2026-10-03 契约补全：MCP 是最后一个挂 display 的工
-        // 具族）——正文 = 上游 content + hint，信封 JSON 不上屏。
-        let raw = r#"{
-            "tool_call_id": "c3",
-            "name": "mcp__srv__tool",
-            "state": "failed",
-            "summary": null,
-            "args_json": "{}",
-            "output": "{\"timeis\":\"2026-10-03 12:00:00\",\"status\":\"error\",\"code\":\"mcp_tool_error\",\"message\":\"tool reported failure:\\nboom: unknown tool\",\"hint\":\"Check the server config.\"}",
-            "progress": "",
-            "progress_truncated": false,
-            "progress_bytes_total": 0,
-            "display": {
-                "header": {"kind": "other", "label": ""},
-                "body": {"kind": "text", "text": "boom: unknown tool\nHint: Check the server config.", "truncated": false},
-                "outcome": {"state": "failed"}
-            },
-            "failure": {"code": "mcp_tool_error", "message": "boom: unknown tool"}
-        }"#;
-        let turn = turn_with_tool(raw);
-        let text = rendered_text_of(&turn, 100);
-        assert_eq!(
-            text.matches("boom: unknown tool").count(),
-            1,
-            "message 只能出现一次：
-{text}"
-        );
-        assert!(
-            text.contains("mcp_tool_error"),
-            "状态行 = 真实 code：
-{text}"
-        );
-        assert!(
-            text.contains("Check the server config."),
-            "hint 随正文：
-{text}"
-        );
-        assert!(
-            !text.contains(r#""status":"error""#),
-            "信封 JSON 不再整坨上屏：
-{text}"
-        );
-        let header = text.lines().nth(1).unwrap_or_default();
-        let theme = crate::theme::Theme::resolve(
-            crate::theme::ThemeKind::QaqhNight,
-            crate::theme::ColorSupport::TrueColor,
-        );
-        assert_eq!(
-            header.trim(),
-            format!(
-                "{} Failed (mcp_tool_error) Mcp Srv Tool",
-                theme.glyph.failure
-            ),
-            "MCP 卡头部 = 状态词 + 分类 code + 工具名：
-{header}"
-        );
-    }
-
-    #[test]
-    fn wire_fixture_exec_success_with_progress() {
-        let raw = r#"{
-            "tool_call_id": "call-1",
-            "name": "exec",
-            "state": "succeeded",
-            "summary": "cargo test \u00b7 2.3s",
-            "args_json": "{\"command\":\"cargo test\"}",
-            "progress_bytes_total": 12600,
-            "progress_stream": "stdout",
-            "display": {
-                "summary": "cargo test \u00b7 2.3s",
-                "header": {"kind": "shell", "command": "cargo test"},
-                "body": {"kind": "shell", "output": "test result: ok", "exit_code": 0, "truncated": false},
-                "metrics": {"elapsed_ms": 2300, "output_bytes": 4096, "retry_count": 0, "user_initiated": true}
-            }
-        }"#;
-        let card = wire_tool(raw);
-        assert_eq!(card.progress_bytes_total, 12600);
-        assert_eq!(card.progress_stream.as_deref(), Some("stdout"));
-        let d = card.display.as_ref().expect("display");
-        assert!(matches!(
-            d.header,
-            Some(crate::app::timeline_compat::TimelineToolHeader::Shell { ref command }) if command == "cargo test"
-        ));
-        assert!(matches!(
-            d.body,
-            Some(crate::app::timeline_compat::TimelineToolBody::Shell {
-                exit_code: Some(0),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn wire_fixture_exec_failure_and_truncated() {
-        let failed = r#"{
-            "tool_call_id": "call-2",
-            "name": "exec",
-            "state": "failed",
-            "failure": {"code": "E_TIMEOUT", "message": "超时"},
-            "display": {
-                "header": {"kind": "shell", "command": "sleep 99"},
-                "body": {"kind": "shell", "output": "", "exit_code": 1, "truncated": true}
-            }
-        }"#;
-        let card = wire_tool(failed);
-        assert!(matches!(
-            card.failure.as_ref().map(|f| f.code.as_str()),
-            Some("E_TIMEOUT")
-        ));
-        assert!(matches!(
-            card.display.as_ref().and_then(|d| d.body.as_ref()),
-            Some(crate::app::timeline_compat::TimelineToolBody::Shell {
-                truncated: true,
-                exit_code: Some(1),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn wire_fixture_read_path_header() {
-        let raw = r#"{
-            "tool_call_id": "call-3",
-            "name": "read",
-            "state": "succeeded",
-            "display": {
-                "summary": "120 lines",
-                "header": {"kind": "path", "path": "src/main.rs", "op": "read"},
-                "body": {"kind": "text", "text": "fn main() {}", "truncated": false}
-            }
-        }"#;
-        let card = wire_tool(raw);
-        assert!(matches!(
-            card.display.as_ref().and_then(|d| d.header.as_ref()),
-            Some(crate::app::timeline_compat::TimelineToolHeader::Path { path, op }) if path == "src/main.rs" && *op == crate::app::timeline_compat::TimelinePathOp::Read
-        ));
-    }
-
-    #[test]
-    fn wire_fixture_mcp_fallback() {
-        let raw = r#"{
-            "tool_call_id": "call-4",
-            "name": "mcp__github__list_issues",
-            "state": "succeeded",
-            "display": {
-                "summary": "args [repo=owner/name, state=open]",
-                "header": {"kind": "other", "label": "mcp__github__list_issues"},
-                "body": {"kind": "none"},
-                "metrics": {"elapsed_ms": 500, "output_bytes": 0, "retry_count": 0, "effective_tool_name": "list_issues", "user_initiated": false}
-            }
-        }"#;
-        let card = wire_tool(raw);
-        let d = card.display.as_ref().expect("display");
-        assert!(matches!(
-            d.header.as_ref(),
-            Some(crate::app::timeline_compat::TimelineToolHeader::Other { label }) if label == "mcp__github__list_issues"
-        ));
-        assert!(matches!(
-            d.body,
-            Some(crate::app::timeline_compat::TimelineToolBody::None)
-        ));
-        assert_eq!(
-            d.metrics
-                .as_ref()
-                .and_then(|m| m.effective_tool_name.as_deref()),
-            Some("list_issues")
-        );
-    }
-
-    #[test]
-    fn wire_fixture_legacy_without_display() {
-        // H16：旧 server 快照（无 display / 新字段）必须完整可解析并回退。
-        let raw = r#"{
-            "tool_call_id": "call-5",
-            "name": "bash",
-            "state": "succeeded",
-            "summary": "ls -la",
-            "output": "total 0"
-        }"#;
-        let card = wire_tool(raw);
-        assert!(card.display.is_none());
-        assert_eq!(card.progress_bytes_total, 0);
-        assert_eq!(card.progress_stream, None);
-        assert_eq!(card.output.as_deref(), Some("total 0"));
-    }
-
-    #[test]
-    fn wire_fixture_unknown_variants_tolerated() {
-        // 前向兼容：新 header/body 变体 → Unknown，不丢整块（H7）。
-        let raw = r#"{
-            "tool_call_id": "call-6",
-            "name": "future_tool",
-            "state": "succeeded",
-            "display": {
-                "header": {"kind": "hologram", "beam": 3},
-                "body": {"kind": "future_thing", "payload": [1, 2]}
-            }
-        }"#;
-        let card = wire_tool(raw);
-        let d = card.display.as_ref().expect("display 不丢");
-        assert!(matches!(
-            d.header,
-            Some(crate::app::timeline_compat::TimelineToolHeader::Unknown)
-        ));
-        assert!(matches!(
-            d.body,
-            Some(crate::app::timeline_compat::TimelineToolBody::Unknown)
-        ));
+        };
+        discard_sealed_reasoning(&mut turn);
+        turn
     }
 }

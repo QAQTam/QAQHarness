@@ -1639,11 +1639,11 @@ mod tests {
 
     fn open_turn(app: &mut App, id: &str, text: &str, seq: u64) {
         app.sessions.get_mut("layout").unwrap().timeline.apply(
-            &crate::app::timeline_compat::TimelineEntry {
+            &crate::app::transcript_view::TimelineEntry {
                 timeline_seq: seq,
                 turn_id: id.into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::TurnOpened {
+                event: crate::app::transcript_view::TimelineEvent::TurnOpened {
                     user_text: text.into(),
                 },
             },
@@ -1704,16 +1704,16 @@ mod tests {
         );
         let first_top = view.visible_start;
         app.sessions.get_mut("layout").unwrap().timeline.apply(
-            &crate::app::timeline_compat::TimelineEntry {
+            &crate::app::transcript_view::TimelineEntry {
                 timeline_seq: 3,
                 turn_id: "mine".into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::BlockOpened {
-                    block: crate::app::timeline_compat::TimelineBlock {
+                event: crate::app::transcript_view::TimelineEvent::BlockOpened {
+                    block: crate::app::transcript_view::TimelineBlock {
                         block_id: "answer".into(),
                         block_order: 0,
                         kind: TimelineBlockKind::Text,
-                        state: crate::app::timeline_compat::TimelineBlockState::Open,
+                        state: crate::app::transcript_view::TimelineBlockState::Open,
                         text: "long assistant output\n".repeat(100),
                         tool: None,
                         reasoning_kind: None,
@@ -1800,27 +1800,27 @@ mod tests {
             seq += 1;
             session
                 .timeline
-                .apply(&crate::app::timeline_compat::TimelineEntry {
+                .apply(&crate::app::transcript_view::TimelineEntry {
                     timeline_seq: seq,
                     turn_id: turn_id.clone(),
                     round_num: Some(0),
-                    event: crate::app::timeline_compat::TimelineEvent::TurnOpened {
+                    event: crate::app::transcript_view::TimelineEvent::TurnOpened {
                         user_text: format!("question-{i}"),
                     },
                 });
             seq += 1;
             session
                 .timeline
-                .apply(&crate::app::timeline_compat::TimelineEntry {
+                .apply(&crate::app::transcript_view::TimelineEntry {
                     timeline_seq: seq,
                     turn_id,
                     round_num: Some(0),
-                    event: crate::app::timeline_compat::TimelineEvent::BlockOpened {
-                        block: crate::app::timeline_compat::TimelineBlock {
+                    event: crate::app::transcript_view::TimelineEvent::BlockOpened {
+                        block: crate::app::transcript_view::TimelineBlock {
                             block_id: format!("answer-{i}"),
                             block_order: 0,
                             kind: TimelineBlockKind::Text,
-                            state: crate::app::timeline_compat::TimelineBlockState::Open,
+                            state: crate::app::transcript_view::TimelineBlockState::Open,
                             text: "a sizeable historical answer\n\n".repeat(20),
                             tool: None,
                             reasoning_kind: None,
@@ -1840,11 +1840,11 @@ mod tests {
         let misses = cache.render_misses;
         session
             .timeline
-            .apply(&crate::app::timeline_compat::TimelineEntry {
+            .apply(&crate::app::transcript_view::TimelineEntry {
                 timeline_seq: seq + 1,
                 turn_id: "turn-99".into(),
                 round_num: Some(0),
-                event: crate::app::timeline_compat::TimelineEvent::TextDelta {
+                event: crate::app::transcript_view::TimelineEvent::TextDelta {
                     block_id: "answer-99".into(),
                     fragment_seq: 1,
                     delta: "new tail".into(),

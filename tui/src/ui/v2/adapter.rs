@@ -1,23 +1,44 @@
-//! Timeline model → V2 transcript view model。
+//! transcript 模型 → 渲染视图模型。
 //!
-//! 适配层是唯一允许同时看到 `timeline_model` 与 V2 block 类型的地方；
-//! renderer 保持纯输入，便于快照和主题矩阵测试。
+//! 适配层是唯一允许同时看到 `timeline_model` 与渲染 block 类型的地方；
+//! renderer 保持纯输入，便于快照和主题矩阵测试。工具的富卡片**直接**由
+//! `ToolArtifactView`（`ADR-0046`）投影，不再经第二套 display 层。
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::app::timeline_compat::{
-    TimelineBlockKind, TimelineBlockState, TimelineToolBody, TimelineToolHeader, TimelineToolState,
+use crate::protocol::{ContentRef, ToolArtifactView, ToolFileOp};
+use crate::app::transcript_view::{
+    TimelineBlockKind, TimelineBlockState, TimelineToolState,
 };
 use crate::app::timeline_model::{
     Block, CompactionMark, InFlightCompact, LineStats, TimelineModel, ToolCard, Turn,
 };
 use crate::ui::v2::transcript::{
     BlockId, BlockKind, BlockState, TODO_TOOL_NAME, TodoBlock, ToolBlock, ToolHeader, ToolState,
-    ToolStreams, TranscriptBlock,
+    PathOp, ToolStreams, TranscriptBlock,
 };
 pub fn from_turns(turns: &[Turn]) -> Vec<TranscriptBlock> {
     from_turns_with_expanded(turns, &HashSet::new())
+}
+
+/// 内容引用 → 纯文本（内联直取、窗口取预览、Blob 只画占位）。
+///
+/// 渲染层拿不到内容缓存（它只吃投影后的字符串），所以 Blob 一律显示引用头；
+/// 正文早已由 `timeline_model` 在取回后回填到 `ToolCard` 的文本槽。
+fn content_text(content: &ContentRef) -> String {
+    match content {
+        ContentRef::Inline { text } => text.clone(),
+        ContentRef::Windowed {
+            preview,
+            start_offset,
+            total_bytes,
+        } => format!("{preview}\n… [窗口 {start_offset}..+{} / {total_bytes} 字节]", preview.len()),
+        ContentRef::Blob { hash, len } => {
+            let head: String = hash.to_hex().chars().take(12).collect();
+            format!("[正文 {head}… · {len} 字节]")
+        }
+    }
 }
 
 pub fn from_turns_with_expanded(
@@ -161,23 +182,14 @@ impl BlockSource<'_> {
             return None;
         }
         let tool = block.tool.as_ref()?;
-        let body_truncated = tool
-            .display
-            .as_ref()
-            .and_then(|d| d.body.as_ref())
-            .is_some_and(|body| match body {
-                TimelineToolBody::Text { truncated, .. }
-                | TimelineToolBody::Shell { truncated, .. }
-                | TimelineToolBody::Streams { truncated, .. } => *truncated,
-                _ => false,
-            });
-        let truncated = body_truncated
-            || tool
-                .display
-                .as_ref()
-                .and_then(|d| d.outcome.as_ref())
-                .and_then(|o| o.truncated)
-                .unwrap_or(false);
+        // 截断由两处权威信号合成：工具自身的输出截断标记（后端策略），与
+        // 本地进度缓冲的截断标记（前端展示上限）。
+        let truncated = tool.progress_truncated || {
+            matches!(
+                tool.view.as_ref(),
+                Some(ToolArtifactView::ExecOutput { .. })
+            ) && tool.output.is_none()
+        };
         super::transcript::lookup_group_key(
             &turn.turn_id,
             &tool.name,
@@ -282,12 +294,9 @@ fn block_state(turn_sealed: bool, block: &Block) -> BlockState {
 
 fn block_visible(block: &Block, state: BlockState) -> bool {
     match block.kind {
-        TimelineBlockKind::Reasoning => {
-            !block
-                .reasoning_kind
-                .is_some_and(|kind| !kind.is_displayable())
-                && !(block.text.is_empty() && state == BlockState::Sealed)
-        }
+        // RingingV3 不再下发「思考类别」（加密/摘要/抹除）：协议里没有这个字段，
+        // 本仓也就没有任何依据把某段思考判成不可展示。空块仍按 B1 丢弃。
+        TimelineBlockKind::Reasoning => !(block.text.is_empty() && state == BlockState::Sealed),
         TimelineBlockKind::Tool => block.tool.is_some(),
         _ => true,
     }
@@ -466,7 +475,6 @@ fn from_block(turn_id: &str, turn_sealed: bool, block: &Block) -> Option<Transcr
                 text: block.text.clone(),
                 duration: None,
                 expanded: false,
-                kind: block.reasoning_kind,
             }
         }
         TimelineBlockKind::Text => BlockKind::Assistant {
@@ -620,41 +628,28 @@ fn assigned_ids(tool: &ToolCard) -> Vec<String> {
 }
 
 fn from_tool(tool: &ToolCard) -> ToolBlock {
-    let display = tool.display.as_ref();
-    let header = display.and_then(|display| typed_header(display.header.as_ref()));
-    let body = display.map(|display| typed_body(display.body.as_ref()));
-    let outcome = display.and_then(|display| display.outcome.as_ref());
-    let metrics = display.and_then(|display| display.metrics.as_ref());
+    // 富卡片的**唯一**事实源是后端的结构化产出视图（`ADR-0046`）：本仓不再
+    // 维护第二套「display header/body」投影，也就没有「两层投影各自漂移」这条路。
+    let artifact = tool.view.as_ref();
+    let header = artifact_header(artifact, tool);
+    let body = artifact_body(artifact, tool);
 
-    // 正文两级来源：类型化 body → legacy `output` 原样透出（display 缺席的
-    // 自定义工具兜底；不再做任何 JSON 拆包——全部内置工具均已挂 typed
-    // display，旧会话兼容臂已删，2026-10-03）。
-    let typed_has_content = body.as_ref().is_some_and(|body| body.has_content());
+    let typed_has_content = body.has_content();
     let (raw_output, streams) = if typed_has_content {
-        let body = body.as_ref().expect("typed_has_content");
         (body.output.clone(), body.streams.clone())
     } else {
         (non_empty(tool.output.as_deref().unwrap_or_default()), None)
     };
-    // 退出码优先级：typed body → 顶层槽 → outcome。前两者互为同一事实的
-    // 投影，取先到者。
-    let exit_code = body
-        .as_ref()
-        .and_then(|body| body.exit_code)
-        .or(tool.exit_code)
-        .or_else(|| outcome.and_then(|outcome| outcome.exit_code));
-    let truncated = body.as_ref().is_some_and(|body| body.truncated)
-        || outcome
-            .and_then(|outcome| outcome.truncated)
-            .unwrap_or(false);
+    // 退出码优先级：结构化视图 → 顶层槽。同一事实的两个投影，取先到者。
+    let exit_code = body.exit_code.or(tool.exit_code);
+    let truncated = body.truncated || tool.progress_truncated;
     let output = raw_output.map(|text| normalize_cr(&text));
     let streams = streams.map(|streams| ToolStreams {
         stdout: normalize_cr(&streams.stdout),
         stderr: normalize_cr(&streams.stderr),
     });
     let diff = body
-        .as_ref()
-        .and_then(|body| body.diff.clone())
+        .diff
         .or_else(|| tool.diff.clone().filter(|diff| !diff.is_empty()))
         .map(|diff| normalize_cr(&diff));
     // 进度的 `\r` 覆盖折叠放宽到所有工具：bash 家族在 ToolCard 已归一（幂等），
@@ -663,27 +658,22 @@ fn from_tool(tool: &ToolCard) -> ToolBlock {
 
     let state = tool_state(tool.state);
     let summary = if header.is_some() {
-        // 头部已有命令/路径真相字段：display.summary（`exit 0 · cargo check`）
-        // 会与头部、状态行三处重复——结论收敛到状态行，头部只说「做了什么」。
+        // 头部已有命令/路径真相字段：摘要会与头部、状态行三处重复——结论收敛到
+        // 状态行，头部只说「做了什么」。
         None
     } else {
-        display
-            .and_then(|display| display.summary.as_deref())
-            .filter(|summary| !summary.is_empty())
-            .map(str::to_owned)
-            .or_else(|| tool.summary.clone())
+        tool.summary.clone().filter(|summary| !summary.is_empty())
     };
 
-    // 失败标签的证据判断用**解析后的正文**（typed body 优先于 legacy）：
-    // 正文非空 → 状态行只放分类 code，理由留给正文，不重复。
+    // 失败标签的证据判断用**解析后的正文**：正文非空 → 状态行只放分类 code，
+    // 理由留给正文，不重复。
     let has_terminal_body = diff.is_some()
         || streams.is_some()
         || output.as_deref().is_some_and(|out| !out.trim().is_empty());
 
-    // 行差数字（渲染唯一出口）：后端终态权威值（`display.lines_*`）优先；运行中
-    // 退到 `ToolEstimated` 旁路估算。两者都缺席则不画（含「无变更」0/0）。
-    let line_stats = display
-        .map(|display| (display.lines_added, display.lines_removed))
+    // 行差数字（渲染唯一出口）：结构化视图的权威值优先；运行中退到参数流式估算。
+    let line_stats = body
+        .line_stats
         .filter(|(add, del)| *add > 0 || *del > 0)
         .map(|(add, del)| LineStats {
             add,
@@ -707,21 +697,14 @@ fn from_tool(tool: &ToolCard) -> ToolBlock {
         diff,
         progress,
         failure: failure_label(tool, state, exit_code, has_terminal_body),
-        duration: metrics
+        duration: tool
+            .metrics
             .map(|metrics| Duration::from_millis(metrics.elapsed_ms))
-            .or_else(|| {
-                outcome
-                    .and_then(|outcome| outcome.duration_ms)
-                    .map(Duration::from_millis)
-            }),
-        bytes: metrics
+            .filter(|duration| !duration.is_zero()),
+        bytes: tool
+            .metrics
             .map(|metrics| metrics.output_bytes)
             .filter(|bytes| *bytes > 0)
-            .or_else(|| {
-                outcome
-                    .and_then(|outcome| outcome.output_bytes)
-                    .filter(|bytes| *bytes > 0)
-            })
             .or_else(|| (tool.progress_bytes_total > 0).then_some(tool.progress_bytes_total)),
         expanded: false,
         header,
@@ -732,45 +715,111 @@ fn from_tool(tool: &ToolCard) -> ToolBlock {
     }
 }
 
-/// 类型化头部（09-18 契约 §3.3）→ view 头部。
+/// 结构化产出视图 → 卡片头部（文件路径 / shell 命令 / 检索词 / 其它标签）。
 ///
-/// Path 的 `op` **必须保留**：它是文件改动族动词的唯一事实源
-/// （edit→Edited / write→Wrote / patch→Patched / delete→Deleted）。曾因
-/// 「工具名已经说了操作」被丢弃——工具名随后被动词折并后此理由失效，四个
-/// 语义各异的工具族读起来只剩「Edited」一种说法。
-fn typed_header(header: Option<&TimelineToolHeader>) -> Option<ToolHeader> {
-    match header? {
-        TimelineToolHeader::Shell { command } => Some(ToolHeader::Shell {
-            command: command.clone(),
-        }),
-        TimelineToolHeader::Path { path, op } => Some(ToolHeader::Path {
+/// `Path` 的 `op` **必须保留**：它是文件改动族动词的唯一事实源（新建/改写/
+/// 补丁/删除/预览语义各异，折并成一种说法就是产品说谎）。
+fn artifact_header(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> Option<ToolHeader> {
+    let artifact = artifact?;
+    match artifact {
+        ToolArtifactView::FileRead { path, .. } => Some(ToolHeader::Path {
             path: path.clone(),
-            op: *op,
+            op: PathOp::Read,
         }),
-        TimelineToolHeader::Query { query, scope } => Some(ToolHeader::Query {
+        ToolArtifactView::FileMutation { path, op, .. } => Some(ToolHeader::Path {
+            path: path.clone(),
+            op: match op {
+                ToolFileOp::Created => PathOp::Write,
+                ToolFileOp::Updated => PathOp::Edit,
+                ToolFileOp::Patched => PathOp::Patch,
+                ToolFileOp::Deleted => PathOp::Delete,
+                ToolFileOp::RangeCopy => PathOp::Edit,
+                ToolFileOp::Preview => PathOp::Read,
+            },
+        }),
+        ToolArtifactView::ExecOutput { yielded, .. } => Some(ToolHeader::Shell {
+            command: tool
+                .summary
+                .clone()
+                .filter(|summary| !summary.is_empty())
+                .unwrap_or_else(|| {
+                    if *yielded {
+                        format!("{}（已交还控制权）", tool.name)
+                    } else {
+                        tool.name.clone()
+                    }
+                }),
+        }),
+        ToolArtifactView::SearchHits { query, .. } => Some(ToolHeader::Query {
             query: query.clone(),
-            scope: scope.clone(),
+            scope: None,
         }),
-        TimelineToolHeader::Other { label } => Some(ToolHeader::Other {
-            label: label.clone(),
+        ToolArtifactView::WebDocument { url, .. } => Some(ToolHeader::Other {
+            label: url.clone(),
         }),
-        TimelineToolHeader::Unknown => None,
+        ToolArtifactView::SubagentOp { op, name, session_id, .. } => Some(ToolHeader::Other {
+            label: match name {
+                Some(name) => format!("{op:?} {name} · {session_id}"),
+                None => format!("{op:?} · {session_id}"),
+            },
+        }),
+        ToolArtifactView::TaskBoardOp { task_id, .. } => Some(ToolHeader::Other {
+            label: format!("task {task_id}"),
+        }),
+        ToolArtifactView::WorktreeOp {
+            worktree_id, branch, ..
+        } => Some(ToolHeader::Other {
+            label: match (branch, worktree_id) {
+                (Some(branch), Some(id)) => format!("worktree {id} · {branch}"),
+                (Some(branch), None) => format!("worktree {branch}"),
+                (None, Some(id)) => format!("worktree {id}"),
+                (None, None) => "worktree".to_string(),
+            },
+        }),
+        ToolArtifactView::ImageArtifact { source, mime, .. } => Some(ToolHeader::Other {
+            label: format!("{source} · {mime}"),
+        }),
+        ToolArtifactView::GoalState { status, .. } => Some(ToolHeader::Other {
+            label: format!("goal · {status}"),
+        }),
+        ToolArtifactView::TodoSnapshot { items } => Some(ToolHeader::Other {
+            label: format!("todo · {} 项", items.len()),
+        }),
+        ToolArtifactView::AskCard {
+            question_count, ..
+        } => Some(ToolHeader::Other {
+            label: format!("ask · {question_count} 题"),
+        }),
+        ToolArtifactView::SkillListing { names, .. } => Some(ToolHeader::Other {
+            label: format!("skills · {}", names.len()),
+        }),
+        ToolArtifactView::VisualizationAck { widget, .. } => Some(ToolHeader::Other {
+            label: format!("widget {widget}"),
+        }),
+        ToolArtifactView::McpCatalog { servers } => Some(ToolHeader::Other {
+            label: format!("mcp · {} 服务", servers.len()),
+        }),
+        ToolArtifactView::ControlAck { tool, .. } => Some(ToolHeader::Other {
+            label: tool.clone(),
+        }),
+        ToolArtifactView::External { server, tool, .. } => Some(ToolHeader::Other {
+            label: format!("{server}/{tool}"),
+        }),
     }
 }
 
-/// 类型化 body 的展开视图。`Subagent` / `None` / 未知变体不在此投影，
-/// 调用方回退 legacy 字段（H16）。
+/// 结构化产出视图 → 卡片正文（输出/分离流/diff/退出码/行差）。
 #[derive(Clone, Default)]
-struct TypedBody {
+struct ArtifactBody {
     output: Option<String>,
     streams: Option<ToolStreams>,
     diff: Option<String>,
     exit_code: Option<i32>,
     truncated: bool,
+    line_stats: Option<(u32, u32)>,
 }
 
-impl TypedBody {
-    /// body 是否携带了任何可见正文；否则回退 legacy / JSON 拆包。
+impl ArtifactBody {
     fn has_content(&self) -> bool {
         self.diff.is_some()
             || self.streams.is_some()
@@ -781,43 +830,151 @@ impl TypedBody {
     }
 }
 
-fn typed_body(body: Option<&TimelineToolBody>) -> TypedBody {
-    match body {
-        None | Some(TimelineToolBody::None | TimelineToolBody::Unknown) => TypedBody::default(),
-        Some(TimelineToolBody::Subagent { .. }) => TypedBody::default(),
-        Some(TimelineToolBody::Text { text, truncated }) => TypedBody {
-            output: non_empty(text),
-            truncated: *truncated,
-            ..TypedBody::default()
-        },
-        Some(TimelineToolBody::Diff { unified, .. }) => TypedBody {
-            diff: non_empty(unified),
-            ..TypedBody::default()
-        },
-        Some(TimelineToolBody::Shell {
-            output,
-            exit_code,
-            truncated,
-        }) => TypedBody {
-            output: non_empty(output),
-            exit_code: *exit_code,
-            truncated: *truncated,
-            ..TypedBody::default()
-        },
-        Some(TimelineToolBody::Streams {
-            stdout,
-            stderr,
-            exit_code,
-            truncated,
+fn artifact_body(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> ArtifactBody {
+    let Some(artifact) = artifact else {
+        return ArtifactBody::default();
+    };
+    match artifact {
+        ToolArtifactView::FileRead {
+            content,
+            line_count,
             ..
-        }) => TypedBody {
-            streams: (!stdout.is_empty() || !stderr.is_empty()).then(|| ToolStreams {
-                stdout: stdout.clone(),
-                stderr: stderr.clone(),
+        } => ArtifactBody {
+            output: Some(match line_count {
+                Some(lines) => format!("{} 行\n{}", lines, content_text(content)),
+                None => content_text(content),
             }),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::FileMutation {
+            diff,
+            lines_added,
+            lines_removed,
+            ..
+        } => ArtifactBody {
+            diff: Some(content_text(diff)),
+            line_stats: Some((
+                u32::try_from(*lines_added).unwrap_or(u32::MAX),
+                u32::try_from(*lines_removed).unwrap_or(u32::MAX),
+            )),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::ExecOutput {
+            exit_code, output, ..
+        } => ArtifactBody {
+            output: Some(content_text(output)),
             exit_code: *exit_code,
-            truncated: *truncated,
-            ..TypedBody::default()
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::SearchHits {
+            hits,
+            total_matches,
+            ..
+        } => {
+            let mut text = String::new();
+            for hit in hits {
+                match hit.line {
+                    Some(line) => text.push_str(&format!("{}:{line}  {}\n", hit.path, hit.excerpt)),
+                    None => text.push_str(&format!("{}  {}\n", hit.path, hit.excerpt)),
+                }
+            }
+            if let Some(total) = total_matches
+                && *total > hits.len() as u64
+            {
+                text.push_str(&format!("… 共 {total} 处命中（仅显示前 {} 条）\n", hits.len()));
+            }
+            ArtifactBody {
+                output: non_empty(&text),
+                ..ArtifactBody::default()
+            }
+        }
+        ToolArtifactView::WebDocument { content, .. } => ArtifactBody {
+            output: Some(content_text(content)),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::External { preview, payload, .. } => ArtifactBody {
+            output: Some(if preview.is_empty() {
+                content_text(payload)
+            } else {
+                preview.clone()
+            }),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::SubagentOp {
+            summary, task_text, ..
+        } => {
+            let mut text = summary.clone();
+            if let Some(task) = task_text
+                && !task.is_empty()
+            {
+                text.push_str("\n");
+                text.push_str(task);
+            }
+            ArtifactBody {
+                output: non_empty(&text),
+                ..ArtifactBody::default()
+            }
+        }
+        ToolArtifactView::TaskBoardOp { summary, .. }
+        | ToolArtifactView::WorktreeOp { summary, .. }
+        | ToolArtifactView::GoalState { summary, .. }
+        | ToolArtifactView::ControlAck {
+            message: summary, ..
+        }
+        | ToolArtifactView::VisualizationAck {
+            message: summary, ..
+        } => ArtifactBody {
+            output: non_empty(summary),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::TodoSnapshot { items } => {
+            let mut text = String::new();
+            for item in items {
+                text.push_str(&format!(
+                    "[{:?}] {} {}\n",
+                    item.status, item.id, item.title
+                ));
+            }
+            ArtifactBody {
+                output: non_empty(&text),
+                ..ArtifactBody::default()
+            }
+        }
+        ToolArtifactView::AskCard {
+            document_preview, ..
+        } => ArtifactBody {
+            output: non_empty(document_preview),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::SkillListing {
+            names,
+            resources,
+            entries,
+        } => {
+            let text = format!(
+                "技能：{}\n资源：{}\n条目：{}",
+                names.join(", "),
+                resources.join(", "),
+                entries.join(", ")
+            );
+            ArtifactBody {
+                output: non_empty(&text),
+                ..ArtifactBody::default()
+            }
+        }
+        ToolArtifactView::McpCatalog { servers } => {
+            let mut text = String::new();
+            for server in servers {
+                text.push_str(&format!("{} · {} 个工具\n", server.server, server.tools.len()));
+            }
+            ArtifactBody {
+                output: non_empty(&text),
+                ..ArtifactBody::default()
+            }
+        }
+        ToolArtifactView::ImageArtifact { image, .. } => ArtifactBody {
+            output: Some(content_text(image)),
+            ..ArtifactBody::default()
         },
     }
 }
@@ -918,7 +1075,7 @@ const fn tool_state(state: TimelineToolState) -> ToolState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::timeline_compat::{TimelineFailure, TimelineToolDisplay, TimelineTurnState};
+    use crate::app::transcript_view::{TimelineFailure, TimelineToolDisplay, TimelineTurnState};
 
     /// `todo_write` 的清单来自入参 `args_json`——服务端输出里只有
     /// `replaced`/`total`/`assigned`/`current_id` 记账，没有清单本身。
@@ -1646,23 +1803,23 @@ mod tests {
     fn path_header_keeps_op_as_verb_fact() {
         for (wire_op, view_op) in [
             (
-                crate::app::timeline_compat::TimelinePathOp::Edit,
+                crate::app::transcript_view::TimelinePathOp::Edit,
                 super::super::transcript::PathOp::Edit,
             ),
             (
-                crate::app::timeline_compat::TimelinePathOp::Write,
+                crate::app::transcript_view::TimelinePathOp::Write,
                 super::super::transcript::PathOp::Write,
             ),
             (
-                crate::app::timeline_compat::TimelinePathOp::Patch,
+                crate::app::transcript_view::TimelinePathOp::Patch,
                 super::super::transcript::PathOp::Patch,
             ),
             (
-                crate::app::timeline_compat::TimelinePathOp::Delete,
+                crate::app::transcript_view::TimelinePathOp::Delete,
                 super::super::transcript::PathOp::Delete,
             ),
             (
-                crate::app::timeline_compat::TimelinePathOp::Read,
+                crate::app::transcript_view::TimelinePathOp::Read,
                 super::super::transcript::PathOp::Read,
             ),
         ] {
@@ -1794,7 +1951,7 @@ Hint: re-read the file"
             lines_added: 0,
             lines_removed: 0,
             header: None,
-            body: Some(crate::app::timeline_compat::TimelineToolBody::Shell {
+            body: Some(crate::app::transcript_view::TimelineToolBody::Shell {
                 output: String::new(),
                 exit_code: Some(7),
                 truncated: false,

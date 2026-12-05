@@ -56,7 +56,7 @@ impl App {
                 .flat_map(|turn| turn.rounds.iter().rev())
                 .flat_map(|round| round.blocks.iter().rev())
                 .find(|block| {
-                    block.kind == crate::app::timeline_compat::TimelineBlockKind::Reasoning
+                    block.kind == crate::app::transcript_view::TimelineBlockKind::Reasoning
                         && !block.text.is_empty()
                 })
                 .map(|block| block.block_id.clone())
@@ -88,7 +88,7 @@ impl App {
     }
 
     pub fn send_message(&mut self) {
-        if self.reject_if_v2_read_only("发送") {
+        if self.reject_if_read_only("发送") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
@@ -151,7 +151,7 @@ impl App {
     }
 
     pub fn cancel_turn(&mut self) {
-        if self.reject_if_v2_read_only("中止") {
+        if self.reject_if_read_only("中止") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
@@ -188,7 +188,7 @@ impl App {
     /// 全档」映射成两个词表值：Code = `default`（standard 全量），Plan =
     /// `preset minimal`（8 工具最小集）。`none` 被 daemon 显式拒绝，不映射。
     pub fn toggle_mode(&mut self) {
-        if self.reject_if_v2_read_only("切换工具档") {
+        if self.reject_if_read_only("切换工具档") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
@@ -231,7 +231,7 @@ impl App {
     }
 
     pub fn compact(&mut self) {
-        if self.reject_if_v2_read_only("压缩") {
+        if self.reject_if_read_only("压缩") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
@@ -248,7 +248,7 @@ impl App {
     }
 
     pub fn undo_turn(&mut self) {
-        if self.reject_if_v2_read_only("撤销") {
+        if self.reject_if_read_only("撤销") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
@@ -266,7 +266,7 @@ impl App {
 
     /// 用户消息 context menu 的二次确认入口。
     pub fn confirm_undo_turn(&mut self, turn_id: String) {
-        if self.reject_if_v2_read_only("撤销") {
+        if self.reject_if_read_only("撤销") {
             return;
         }
         let Some(session_id) = self.active_session_id() else {
