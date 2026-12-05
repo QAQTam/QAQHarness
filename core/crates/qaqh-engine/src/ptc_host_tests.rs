@@ -1,0 +1,259 @@
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use qaqh_protocol::{PermissionGrantScope, TurnId};
+use qaqh_session::db as db_store;
+use qaqh_session::owner::OwnerDirectory;
+use qaqh_tool_core::{PTC_TOOL_NAME, PTC_WRAPPED_TOOLS};
+use qaqh_tools::workspace::registration::build_session_tool_surface;
+use qaqh_tools::workspace::todo::MemoryTodoHost;
+use qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool;
+use tokio::sync::watch;
+
+use crate::ports::PermissionAnswer;
+use crate::provider_job::ProviderRequestSpec;
+use crate::service::QaqhService;
+use crate::session_loop::SessionLoop;
+use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
+use crate::tool_surface::apply_mode_allowlists_for_mode;
+
+#[test]
+fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
+    let surface = build_session_tool_surface(
+        Arc::new(MemoryTodoHost::default()),
+        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+    );
+    let mut manager = surface
+        .manager
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    apply_mode_allowlists_for_mode(&mut manager, "ptc", Vec::new(), None);
+    let ptc_defs = manager.filtered_defs();
+    let ptc_names: Vec<&str> = ptc_defs.iter().map(|d| d.function.name.as_str()).collect();
+    assert!(ptc_names.contains(&PTC_TOOL_NAME));
+    assert!(manager.is_callable(PTC_TOOL_NAME));
+    for wrapped in PTC_WRAPPED_TOOLS {
+        assert!(!ptc_names.contains(&wrapped), "wrapped tool {wrapped} must stay hidden");
+        assert!(!manager.is_callable(wrapped), "wrapped tool {wrapped} must not be directly callable");
+    }
+    assert!(manager.is_callable("tool_search"));
+    assert!(manager.is_callable("todo_write"));
+    let sdk = crate::ptc_host::ptc_instructions("ptc", &manager).expect("sdk instructions");
+    assert!(sdk.contains("declare const tools:"));
+    assert!(!sdk.contains("brief?:"), "brief belongs on outer JSON schema, not internal JS SDK");
+
+    apply_mode_allowlists_for_mode(&mut manager, "standard", Vec::new(), None);
+    let std_defs = manager.filtered_defs();
+    let std_names: Vec<&str> = std_defs.iter().map(|d| d.function.name.as_str()).collect();
+    assert!(!std_names.contains(&PTC_TOOL_NAME));
+    assert!(!manager.is_callable(PTC_TOOL_NAME));
+    assert!(std_names.contains(&"read"));
+    assert!(manager.is_callable("read"));
+    assert!(crate::ptc_host::ptc_instructions("standard", &manager).is_none());
+}
+
+#[tokio::test]
+async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("QAQH_DATA_DIR", dir.path().join(".qaqh"));
+        std::env::set_var("HOME", dir.path());
+    }
+    let service = QaqhService::init(qaqh_config::platform::data_dir());
+    let rev = service.provider_catalog().unwrap()["revision"].as_u64().unwrap();
+    service
+        .provider_upsert(
+            "ptc-test-provider",
+            &crate::service::providers::ProviderUpsertDto {
+                name: "PTC Test".into(),
+                base_url: "http://127.0.0.1:9".into(),
+                wire: qaqh_config::provider::Wire::Responses,
+                credential: qaqh_config::provider::CredentialSource::ApiKey,
+                api_key: crate::service::providers::SecretWrite::Set("sk-ptc-test".into()),
+                headers: Default::default(),
+                compat: None,
+            },
+            Some(rev),
+        )
+        .await
+        .unwrap();
+    let rev = service.provider_catalog().unwrap()["revision"].as_u64().unwrap();
+    service
+        .provider_model_upsert(
+            "ptc-test-provider",
+            "ptc-test-model",
+            Some(rev),
+            qaqh_config::profile::ModelDef::default(),
+        )
+        .await
+        .unwrap();
+    let rev = service.provider_catalog().unwrap()["revision"].as_u64().unwrap();
+    service
+        .set_default_model_selection(
+            Some(rev),
+            qaqh_config::profile::ModelSelection {
+                provider_id: "ptc-test-provider".into(),
+                model_id: "ptc-test-model".into(),
+                options: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    let workdir = tempfile::tempdir().unwrap();
+    let session_id = service
+        .create_session_command(
+            Some(workdir.path().to_string_lossy().into_owned()),
+            Some("lock-test".into()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let sid = session_id.as_str().to_string();
+
+    service.set_tool_mode(&sid, "ptc").await.unwrap();
+    assert_eq!(service.session_meta(&sid).unwrap().tool_mode, "ptc");
+
+    service.set_tool_mode(&sid, "standard").await.unwrap();
+    assert_eq!(service.session_meta(&sid).unwrap().tool_mode, "standard");
+
+    let owner = service.owners.get_or_create(&sid);
+    owner.start_turn("T-LOCK-1", Some("IN-LOCK-1".into())).await.unwrap();
+
+    let err = service
+        .set_tool_mode(&sid, "ptc")
+        .await
+        .expect_err("mid-session tool_mode switch must fail closed");
+    assert!(err.contains("frozen"), "unexpected error: {err}");
+    assert_eq!(service.session_meta(&sid).unwrap().tool_mode, "standard");
+}
+
+#[tokio::test]
+async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let sample = dir.path().join("hello.txt");
+    std::fs::write(&sample, "ptc-ok\n").unwrap();
+
+    let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).unwrap());
+    let session_id = "S-PTC-EXEC";
+    let owner = owners
+        .create_session(db_store::sessions::NewSession {
+            session_id: session_id.into(),
+            parent_session_id: None,
+            title: "ptc".into(),
+            title_source: Some("user".into()),
+            cwd: None,
+            model: None,
+            tool_mode: Some("ptc".into()),
+            model_selection: None,
+            custom_tools: None,
+            frozen_annotation: None,
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+
+    let surface = build_session_tool_surface(
+        Arc::new(MemoryTodoHost::default()),
+        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+    );
+    {
+        let mut manager = surface.manager.lock().unwrap();
+        apply_mode_allowlists_for_mode(&mut manager, "ptc", Vec::new(), None);
+    }
+    let mut policy = ToolPolicySnapshot::workspace_write(dir.path());
+    policy.permission_level = qaqh_tools::workspace::PermissionLevel::ReadOnly;
+    let port = Arc::new(WorkspaceToolPort::new(
+        session_id,
+        Arc::clone(&surface.manager),
+        policy,
+        owner.lifecycle(),
+        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+    ));
+    port.install_native_registry(surface.registry);
+
+    let provider = qaqh_llm::ProviderConfig::chat(
+        "http://127.0.0.1:0",
+        "sk-test",
+        "test-model",
+        None,
+        None,
+        qaqh_config::provider::ThinkingParamMode::OpenAi,
+        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        true,
+        None,
+    );
+    let spec = ProviderRequestSpec::new(provider, 1024);
+    let loop_ = SessionLoop::new(
+        session_id,
+        Arc::clone(&owner),
+        port,
+        spec,
+        dir.path().to_path_buf(),
+    );
+
+    let turn = TurnId::new("T-PTC-1").unwrap();
+    owner.start_turn(turn.as_str(), Some("IN-PTC-1".into())).await.unwrap();
+
+    let args_val = serde_json::json!({
+        "brief": "读取并写入校验文件",
+        "code": format!(
+            "const r = await tools.read({{ requests: [{{ file_path: {} }}] }}); await tools.write({{ file_path: {}, content: 'written' }}); return r;",
+            serde_json::to_string(&sample.to_string_lossy().to_string()).unwrap(),
+            serde_json::to_string(&dir.path().join("out.txt").to_string_lossy().to_string()).unwrap(),
+        ),
+    });
+    let empty_rewrites = HashMap::new();
+    let empty_str = HashMap::new();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let loop_for_answer = Arc::clone(&loop_);
+    let answer_task = tokio::spawn(async move {
+        for _ in 0..200 {
+            if loop_for_answer.respond_permission(
+                "C-PTC-1:ptc:2",
+                PermissionAnswer {
+                    approved: true,
+                    trust_folder: false,
+                    scope: PermissionGrantScope::Once,
+                },
+            ) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    });
+
+    let cwd_str = dir.path().to_string_lossy().to_string();
+    let (messages, _directive) = loop_
+        .execute_tool_batch(
+            &turn,
+            None,
+            &[("C-PTC-1".to_string(), PTC_TOOL_NAME.to_string(), args_val)],
+            &cancel_rx,
+            &cwd_str,
+            &empty_rewrites,
+            &empty_str,
+            &empty_str,
+        )
+        .await
+        .expect("batch completed");
+    assert!(answer_task.await.unwrap(), "expected PTC write subcall approval prompt");
+    let rendered = format!("{messages:?}");
+    assert!(rendered.contains("ptc-ok"), "missing read output in {rendered}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("out.txt")).unwrap(), "written");
+
+    let snap = owner.snapshot().await.unwrap();
+    let row = snap
+        .tool_calls
+        .iter()
+        .find(|t| t.tool_call_id.as_str() == "C-PTC-1")
+        .unwrap();
+    assert_eq!(row.brief.as_deref(), Some("读取并写入校验文件"));
+}

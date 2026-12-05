@@ -127,6 +127,10 @@ fn apply_tools_patch(meta: &mut SessionMetadataPatch, tools: &ToolsSettingPatch)
             meta.tool_mode = Some(qaqh_tool_core::tool_mode::STANDARD.to_string());
             meta.custom_tools = Some(Vec::new());
         }
+        ToolsSettingPatch::Ptc => {
+            meta.tool_mode = Some(qaqh_tool_core::tool_mode::PTC.to_string());
+            meta.custom_tools = Some(Vec::new());
+        }
         ToolsSettingPatch::Custom { tools } => {
             if tools.is_empty() {
                 return Err(QaqhError::invalid(

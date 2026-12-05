@@ -42,7 +42,8 @@ fn tools_mode_label(mode: Option<ToolMode>) -> &'static str {
     match mode {
         Some(ToolMode::Core) => "精简",
         Some(ToolMode::Custom) => "自定义",
-        Some(ToolMode::Standard) | None => "标准",
+        Some(ToolMode::Ptc) => "PTC 模式",
+        Some(ToolMode::Standard) | None => "标准模式",
     }
 }
 
@@ -859,10 +860,9 @@ fn startup_composer_island(
         ))
         .content(move |_state, _window, cx| {
             let popover: WeakEntity<PopoverState> = cx.entity().downgrade();
-            let presets: [(Option<ToolMode>, &'static str, &'static str); 3] = [
-                (None, "标准工具", "完整工程读写、搜索与终端"),
-                (Some(ToolMode::Core), "精简", "基础文件读写与命令执行"),
-                (Some(ToolMode::Custom), "自定义", "只保留工具白名单内的工具"),
+            let presets: [(Option<ToolMode>, &'static str, &'static str); 2] = [
+                (None, "标准模式", "常规逐项调用工程工具"),
+                (Some(ToolMode::Ptc), "PTC 模式", "沙箱代码编排批量工具调用"),
             ];
             let mut card_box = popover_card(&t_copy, 224.);
             card_box = card_box.child(
@@ -872,7 +872,7 @@ fn startup_composer_island(
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t_copy.faint)
-                    .child("工具权限预设"),
+                    .child("工具模式"),
             );
             for (val, label, desc) in presets {
                 let selected = cur_mode == val;

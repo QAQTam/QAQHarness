@@ -183,6 +183,7 @@ fn tool_call_updated(session_id: &SessionId, ordinal: usize) -> SessionEvent {
             tool_call_id: ToolCallId::new(format!("call_hs03_{ordinal:08}")).expect("call id"),
             turn_id: None,
             tool_name: "exec_command".to_string(),
+            brief: None,
             status: ToolCallStatus::Succeeded,
             started_at_ms: ordinal as u64,
             finished_at_ms: Some(ordinal as u64 + 1),

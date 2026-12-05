@@ -126,7 +126,13 @@ impl AgentRegistry {
                 self.trusted_folders.snapshot(),
                 config.sandbox.enabled,
             );
-            Ok::<_, String>((provider, policy, allowed_tools, global_allowed_tools))
+            Ok::<_, String>((
+                session.tool_mode,
+                provider,
+                policy,
+                allowed_tools,
+                global_allowed_tools,
+            ))
         });
         let write = |instance: &AgentInstance| -> QaqhResult<()> {
             let loop_ = &instance.loop_;
@@ -180,13 +186,19 @@ impl AgentRegistry {
                     Ok(())
                 }
                 InternalSessionCommand::ReloadConfig => {
-                    let (provider, policy, allowed_tools, global_allowed_tools) = reload
+                    let (tool_mode, provider, policy, allowed_tools, global_allowed_tools) = reload
                         .clone()
                         .ok_or_else(|| format!("reload config unavailable for {session_id}"))?
                         .map_err(|error| {
                             format!("reload config failed for {session_id}: {error}")
                         })?;
-                    loop_.reload_runtime(provider, policy, allowed_tools, global_allowed_tools);
+                    loop_.reload_runtime(
+                        &tool_mode,
+                        provider,
+                        policy,
+                        allowed_tools,
+                        global_allowed_tools,
+                    );
                     Ok(())
                 }
             }

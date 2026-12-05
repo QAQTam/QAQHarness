@@ -18,7 +18,7 @@ use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, RADIUS_POPOVER, button,
     pill, shadow_composer, shadow_popover, soft,
 };
-use qaqh_gpui_kit::primitives::{icon_button, segmented_button, setting_row};
+use qaqh_gpui_kit::primitives::{icon_button, segmented_button, segmented_button_disabled, setting_row};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::delivery::DeliveryState;
 use qaqh_protocol::{ActivityState, ToolMode};
@@ -235,7 +235,8 @@ fn telemetry_footer(store: &SessionStore, t: &Palette) -> Option<AnyElement> {
 fn tools_mode_label(mode: ToolMode) -> &'static str {
     match mode {
         ToolMode::Core => "精简",
-        ToolMode::Standard => "标准",
+        ToolMode::Standard => "标准模式",
+        ToolMode::Ptc => "PTC 模式",
         ToolMode::Custom => "自定义",
     }
 }
@@ -730,14 +731,18 @@ fn tools_popover(
     t: &Palette,
 ) -> AnyElement {
     let current = store.tool_mode;
+    let locked = store.is_tool_mode_locked();
     let trigger = popover_trigger(
         cx,
         "composer-tools-btn",
         IconName::Wrench,
         tools_mode_label(current),
-        "切换会话工具权限预设",
+        "切换会话工具模式",
         t,
     );
+    if locked {
+        return trigger.disabled(true).into_any_element();
+    }
     let t = *t;
     Popover::new("composer-tools-popover")
         .anchor(Anchor::BottomLeft)
@@ -746,9 +751,8 @@ fn tools_popover(
         .content(move |_state, _window, cx| {
             let popover = cx.entity().downgrade();
             let presets = [
-                (ToolMode::Standard, "标准工具", "完整工程读写、搜索与终端"),
-                (ToolMode::Core, "精简", "基础文件读写与命令执行"),
-                (ToolMode::Custom, "自定义", "只开放白名单里的工具"),
+                (ToolMode::Standard, "标准模式", "常规逐项调用工程工具"),
+                (ToolMode::Ptc, "PTC 模式", "沙箱代码编排批量工具调用"),
             ];
             let mut card = popover_card(cx, &t, 224.);
             card = card.child(
@@ -758,7 +762,7 @@ fn tools_popover(
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.faint)
-                    .child("工具权限预设"),
+                    .child("工具模式"),
             );
             for (preset, title, desc) in presets {
                 let is_selected = current == preset;
@@ -1052,17 +1056,18 @@ pub fn model_params_modal(
 
     // 5. 工具策略预设
     let current_tool_mode = settings_meta.map(|m| m.tool_mode).unwrap_or(ToolMode::Standard);
+    let locked = store.is_tool_mode_locked();
     let tool_btns = [
-        (ToolMode::Standard, "标准"),
-        (ToolMode::Core, "精简"),
-        (ToolMode::Custom, "自定义"),
+        (ToolMode::Standard, "标准模式"),
+        (ToolMode::Ptc, "PTC 模式"),
     ]
     .into_iter()
     .map(|(preset, label)| {
-        segmented_button(
+        segmented_button_disabled(
             format!("mp-tools-{preset:?}"),
             label,
             current_tool_mode == preset,
+            locked,
             t,
             cx.listener(move |store, _, _, cx| {
                 store.patch_tool_mode(preset);

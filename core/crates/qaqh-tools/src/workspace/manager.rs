@@ -124,11 +124,13 @@ impl ToolManager {
                 continue;
             };
             let spec = tool.spec();
+            let mut input_schema = tool.input_schema().clone();
+            qaqh_tool_core::v2::inject_brief_property(&mut input_schema);
             let descriptor = ToolDescriptor {
                 name: ToolName::new(name).expect("registry names are validated at build"),
                 display_name: None,
                 description: spec.description.clone(),
-                input_schema: tool.input_schema().clone(),
+                input_schema,
                 output_schema: serde_json::json!({ "type": "object" }),
                 category: spec.category,
                 risk: spec.risk.clone(),
@@ -285,6 +287,50 @@ impl ToolManager {
             }
         }
         promoted
+    }
+
+    pub fn hide_tools(&mut self, names: &[&str]) -> usize {
+        let mut hidden = 0;
+        for name in names {
+            if let Some(tool) = self.builtins.get_mut(*name)
+                && tool.descriptor.exposure != ToolExposure::Hidden
+            {
+                tool.descriptor.exposure = ToolExposure::Hidden;
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+
+    pub fn reset_exposures(&mut self) {
+        for tool in self.builtins.values_mut() {
+            if tool.descriptor.exposure != ToolExposure::Internal {
+                tool.descriptor.exposure = ToolExposure::Direct;
+            }
+        }
+    }
+
+    pub fn is_global_allowed(&self, name: &str) -> bool {
+        self.global_allowed
+            .as_ref()
+            .is_none_or(|v| v.iter().any(|n| n == name))
+    }
+
+    pub fn ptc_tool_specs(&self) -> Vec<(String, String, serde_json::Value)> {
+        let mut out = Vec::new();
+        for &name in qaqh_tool_core::PTC_WRAPPED_TOOLS {
+            if !self.is_global_allowed(name) {
+                continue;
+            }
+            if let Some(tool) = self.builtins.get(name) {
+                out.push((
+                    name.to_owned(),
+                    tool.descriptor.description.clone(),
+                    tool.descriptor.input_schema.clone(),
+                ));
+            }
+        }
+        out
     }
 
     pub fn search_tools(&self, query: &str, max_results: usize) -> Vec<SearchHit> {

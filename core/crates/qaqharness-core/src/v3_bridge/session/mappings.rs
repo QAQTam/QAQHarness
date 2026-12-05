@@ -55,6 +55,7 @@ pub(super) fn runtime_mode(mode: ToolMode) -> String {
     match mode {
         ToolMode::Core => "minimal".into(),
         ToolMode::Standard => "standard".into(),
+        ToolMode::Ptc => "ptc".into(),
         ToolMode::Custom => "custom".into(),
     }
 }

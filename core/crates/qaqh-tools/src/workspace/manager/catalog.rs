@@ -31,7 +31,7 @@ pub fn project_tool_catalog(
         entries.push(project_entry(
             name,
             descriptor,
-            mode_allows(manager, name),
+            mode_allows(manager, mode, name),
             global_ceiling_allows(manager, name),
             capabilities,
         ));
@@ -40,7 +40,14 @@ pub fn project_tool_catalog(
     ToolCatalog::new(mode, entries)
 }
 
-fn mode_allows(manager: &ToolManager, name: &str) -> bool {
+fn mode_allows(manager: &ToolManager, mode: ToolMode, name: &str) -> bool {
+    if mode == ToolMode::Ptc {
+        if qaqh_tool_core::is_ptc_wrapped(name) {
+            return false;
+        }
+    } else if name == qaqh_tool_core::PTC_TOOL_NAME {
+        return false;
+    }
     manager
         .allowed
         .as_ref()

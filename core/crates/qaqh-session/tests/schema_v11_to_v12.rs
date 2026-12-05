@@ -21,10 +21,10 @@ fn v11_upgrade_creates_empty_v12_tables() {
             error,
             DbError::UnsupportedSchema {
                 found: 11,
-                expected: 21
-            }
+                expected
+            } if expected == qaqh_session::db::schema::SCHEMA_VERSION
         ),
-        "expected UnsupportedSchema(11, 21), got: {error:?}"
+        "expected UnsupportedSchema(11, SCHEMA_VERSION), got: {error:?}"
     );
 
     let message = error.to_string();

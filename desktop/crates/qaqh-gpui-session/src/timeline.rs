@@ -2053,8 +2053,15 @@ fn tool_card(
     } else {
         (state_label(tool.status), state_color(tool.status, t))
     };
+    let brief = tool_brief(tool);
     let fork_suffix = fork_suffix(name, args.as_ref());
-    let title = if let Some(command) = command {
+    let title = if let Some(brief) = brief {
+        if is_exec {
+            format!("{brief}  ·  {status}")
+        } else {
+            format!("{brief}  ·  {name}  ·  {status}{fork_suffix}")
+        }
+    } else if let Some(command) = command {
         let command = command.replace(['\r', '\n'], " ");
         format!("$ {command}  ·  {status}")
     } else if let Some(summary) = tool_summary(name, tool.status) {
@@ -2514,10 +2521,51 @@ fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) -> &'static s
     }
 }
 
+fn tool_brief(tool: &ToolCallView) -> Option<&str> {
+    tool.brief.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn extract_streaming_brief(raw: &str) -> Option<String> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+        return value
+            .get("brief")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    let key_idx = raw.find("\"brief\"")?;
+    let after_key = &raw[key_idx + "\"brief\"".len()..];
+    let colon_idx = after_key.find(':')?;
+    let after_colon = after_key[colon_idx + 1..].trim_start();
+    if !after_colon.starts_with('"') {
+        return None;
+    }
+    let bytes = after_colon.as_bytes();
+    let mut i = 1usize;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            let literal = &after_colon[..=i];
+            let parsed: String = serde_json::from_str(literal).ok()?;
+            let trimmed = parsed.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
 fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bool) -> String {
     let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
         (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut reasonings, mut retracted_answers) = (0usize, 0usize);
+    let mut latest_brief: Option<String> = None;
 
     let mut bump_tool = |bucket: &str| match bucket {
         "cmd" => cmds += 1,
@@ -2538,7 +2586,12 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
                     .and_then(|block| block.tool_call_id.as_ref())
                     .and_then(|call_id| find_tool(store, call_id));
                 match tool {
-                    Some(tool) => bump_tool(classify_tool_bucket(store, tool)),
+                    Some(tool) => {
+                        if let Some(brief) = tool_brief(tool) {
+                            latest_brief = Some(brief.to_string());
+                        }
+                        bump_tool(classify_tool_bucket(store, tool));
+                    }
                     None => bump_tool("other"),
                 }
             }
@@ -2560,10 +2613,18 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
             if is_live_unreferenced_tool(&referenced, tool)
                 && is_trace_foldable_tool_view(store, tool)
             {
+                if let Some(brief) = tool_brief(tool) {
+                    latest_brief = Some(brief.to_string());
+                }
                 bump_tool(classify_tool_bucket(store, tool));
             }
         }
         drop(bump_tool);
+        for stream in &store.arg_stream {
+            if let Some(brief) = extract_streaming_brief(&stream.text) {
+                latest_brief = Some(brief);
+            }
+        }
         others += store.arg_stream.len();
     }
 
@@ -2596,14 +2657,26 @@ fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bo
         parts.push(format!("中间消息 ×{retracted_answers}"));
     }
 
+    format_work_trace_summary(latest_brief, &parts, indices.len(), attach_live)
+}
+
+fn format_work_trace_summary(
+    latest_brief: Option<String>,
+    parts: &[String],
+    indices_len: usize,
+    attach_live: bool,
+) -> String {
     if attach_live {
-        if parts.is_empty() {
-            String::new()
-        } else {
-            parts.join(" · ")
+        match (latest_brief, parts.is_empty()) {
+            (Some(brief), true) => brief,
+            (Some(brief), false) => format!("{brief} · {}", parts.join(" · ")),
+            (None, true) => String::new(),
+            (None, false) => parts.join(" · "),
         }
     } else if parts.is_empty() {
-        format!("已完成 {} 步工作过程", indices.len())
+        latest_brief.unwrap_or_else(|| format!("已完成 {indices_len} 步工作过程"))
+    } else if let Some(brief) = latest_brief {
+        format!("{brief} · {}", parts.join(" · "))
     } else {
         format!("已完成工作过程 · {}", parts.join(" · "))
     }
@@ -2624,12 +2697,16 @@ fn render_arg_stream_item(
         target_files,
         args_complete,
     } = stream;
+    let streaming_brief = extract_streaming_brief(text);
     if tool_status_only(tool_name) {
-        let title = tool_summary(tool_name, ToolCallStatus::Pending)
-            .map_or_else(|| format!("正在准备 {tool_name}"), str::to_owned);
+        let title = streaming_brief
+            .or_else(|| tool_summary(tool_name, ToolCallStatus::Pending).map(str::to_owned))
+            .unwrap_or_else(|| format!("正在准备 {tool_name}"));
         return tool_status_line(tool_name, title, ToolCallStatus::Pending, t).into_any_element();
     }
-    let mut title = format!("正在准备 {tool_name}");
+    let mut title = streaming_brief
+        .map(|brief| format!("{brief}  ·  {tool_name}"))
+        .unwrap_or_else(|| format!("正在准备 {tool_name}"));
     if !target_files.is_empty() {
         title.push_str(&format!("  · {}", target_files.join(", ")));
     }
@@ -4766,6 +4843,7 @@ mod unref_tool_tests {
             tool_call_id: ToolCallId::new(id).expect("valid tool call id"),
             turn_id: None,
             tool_name: "exec_command".to_string(),
+            brief: None,
             status,
             started_at_ms: 1,
             finished_at_ms: None,
@@ -4820,5 +4898,41 @@ mod unref_tool_tests {
             !is_live_unreferenced_tool(&referenced, &in_window_running),
             "已在 entries 中引用的工具不得重复进入尾部兜底"
         );
+    }
+
+    #[test]
+    fn extract_streaming_brief_reads_partial_and_complete_json() {
+        assert_eq!(extract_streaming_brief("{\"brief\":\"正在读"), None);
+        assert_eq!(
+            extract_streaming_brief("{\"brief\":\"读取配置文件\",\"cmd\":\"cat Cargo.toml"),
+            Some("读取配置文件".to_string())
+        );
+        assert_eq!(
+            extract_streaming_brief("{\"cmd\":\"ls\",\"brief\":\"列出目录\"}"),
+            Some("列出目录".to_string())
+        );
+        assert_eq!(extract_streaming_brief("{\"brief\":\"   \"}"), None);
+    }
+
+    #[test]
+    fn summarize_work_trace_surfaces_tool_brief_when_collapsed() {
+        let mut call = sample_tool("call-with-brief", ToolCallStatus::Succeeded);
+        assert_eq!(tool_brief(&call), None);
+        call.brief = Some("  检查工作区配置  ".to_string());
+        assert_eq!(tool_brief(&call), Some("检查工作区配置"));
+
+        let parts = vec!["查阅 ×1".to_string()];
+        let settled = format_work_trace_summary(
+            tool_brief(&call).map(str::to_string),
+            &parts,
+            1,
+            false,
+        );
+        assert_eq!(settled, "检查工作区配置 · 查阅 ×1");
+
+        let live_brief =
+            extract_streaming_brief("{\"brief\":\"批量扫描模块\",\"code\":\"await tools.");
+        let live = format_work_trace_summary(live_brief, &parts, 1, true);
+        assert_eq!(live, "批量扫描模块 · 查阅 ×1");
     }
 }

@@ -15,7 +15,7 @@ members = [
 default-members = ["crates/qaqh-gpui"]
 
 [workspace.package]
-version = "27.0.0-alpha.1"
+version = "27.0.0-alpha.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

@@ -194,6 +194,8 @@ pub struct SpawnInput<'a> {
 
     pub config: &'a qaqh_config::Config,
 
+    pub tool_mode: String,
+
     pub allowed_tools: Vec<String>,
 
     pub global_allowed_tools: Option<Vec<String>>,
@@ -227,6 +229,7 @@ impl<'a> SpawnInput<'a> {
             session_id,
             owner,
             config,
+            tool_mode: tool_mode.to_string(),
             allowed_tools: session_tool_allowlist(tool_mode, custom_tools)?,
             global_allowed_tools: config
                 .tool_allowlist_enabled
@@ -250,6 +253,12 @@ pub fn session_tool_allowlist(
     if tool_mode.is_empty() || tool_mode == qaqh_tool_core::tool_mode::STANDARD {
         return Ok(Vec::new());
     }
+    if tool_mode == qaqh_tool_core::tool_mode::PTC {
+        #[cfg(feature = "ptc")]
+        return Ok(Vec::new());
+        #[cfg(not(feature = "ptc"))]
+        return Err("PTC tool mode is not enabled in this build".into());
+    }
     if let Some(tools) = qaqh_tool_core::tool_mode::preset_tools(tool_mode) {
         return Ok(tools.iter().map(|tool| (*tool).to_string()).collect());
     }
@@ -267,6 +276,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         session_id,
         owner,
         config,
+        tool_mode,
         allowed_tools,
         global_allowed_tools,
         permission_level,
@@ -288,19 +298,23 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         let mut manager = tool_manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::tool_surface::apply_mode_allowlists(
+        crate::tool_surface::apply_mode_allowlists_for_mode(
             &mut manager,
+            &tool_mode,
             allowed_tools,
             global_allowed_tools,
         );
     }
-    let defs = {
+    let (defs, ptc_instructions) = {
         let manager = tool_manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        tool_defs(&manager)
+        (
+            tool_defs(&manager),
+            crate::ptc_host::ptc_instructions(&tool_mode, &manager),
+        )
     };
-    let mut provider = provider_spec(config, defs)?;
+    let mut provider = provider_spec(config, defs)?.with_ptc_instructions(ptc_instructions);
 
     if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
         let (title, source) = owner.title_state();

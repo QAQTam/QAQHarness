@@ -81,6 +81,10 @@ impl SessionToolHosts {
         };
         subagent.retain(|tool| keep(tool.spec().name.as_str()));
         tools.extend(subagent);
+        #[cfg(feature = "ptc")]
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_tools::ptc::RunCodeTool,
+        ));
         tools
     }
 }

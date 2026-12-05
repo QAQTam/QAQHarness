@@ -98,7 +98,18 @@ pub fn segmented_button(
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
-    div()
+    segmented_button_disabled(id, label, active, false, t, listener)
+}
+
+pub fn segmented_button_disabled(
+    id: String,
+    label: impl Into<SharedString>,
+    active: bool,
+    disabled: bool,
+    t: &Palette,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    let base = div()
         .id(SharedString::from(id))
         .px_2p5()
         .py_1()
@@ -109,7 +120,6 @@ pub fn segmented_button(
         } else {
             FontWeight::NORMAL
         })
-        .cursor_pointer()
         .when(active, |style| {
             style
                 .bg(t.accent_soft)
@@ -117,13 +127,17 @@ pub fn segmented_button(
                 .border_1()
                 .border_color(crate::kit::soft(t.accent, 0.25))
         })
-        .when(!active, |style| {
-            style
-                .text_color(t.dim)
-                .hover(|style| style.bg(t.hover).text_color(t.text))
-        })
-        .on_click(listener)
-        .child(label.into())
+        .when(!active, |style| style.text_color(t.dim));
+    if disabled {
+        base.cursor_default().opacity(0.45).child(label.into())
+    } else {
+        base.cursor_pointer()
+            .when(!active, |style| {
+                style.hover(|style| style.bg(t.hover).text_color(t.text))
+            })
+            .on_click(listener)
+            .child(label.into())
+    }
 }
 
 pub fn step_button(

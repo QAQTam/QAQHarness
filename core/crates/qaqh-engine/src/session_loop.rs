@@ -50,6 +50,12 @@ pub struct SessionLoop {
     pub(crate) suspend_answer: Arc<Mutex<Option<(qaqh_protocol::InteractionId, crate::interaction_ctrl::ResumeAnswer)>>>,
 
     successor_hook: RwLock<Option<crate::handoff::SuccessorHook>>,
+
+    #[cfg_attr(not(feature = "ptc"), allow(dead_code))]
+    pub(crate) ptc_host: crate::ptc_host::SessionPtcHost,
+
+    #[cfg_attr(not(feature = "ptc"), allow(dead_code))]
+    weak_self: std::sync::OnceLock<std::sync::Weak<SessionLoop>>,
 }
 
 impl SessionLoop {
@@ -80,8 +86,11 @@ impl SessionLoop {
             suspended_batch: Mutex::new(None),
             suspend_answer: Arc::new(Mutex::new(None)),
             successor_hook: RwLock::new(None),
+            ptc_host: crate::ptc_host::SessionPtcHost::default(),
+            weak_self: std::sync::OnceLock::new(),
         });
 
+        let _ = loop_.weak_self.set(Arc::downgrade(&loop_));
         let ports: Arc<dyn crate::turn_engine::TurnEnginePorts> = loop_.clone();
         loop_.engine.spawn_driver(ports, effects_rx);
         loop_
@@ -382,17 +391,26 @@ impl SessionLoop {
         self.port.is_surface_frozen()
     }
 
+    #[cfg_attr(not(feature = "ptc"), allow(dead_code))]
+    pub(crate) fn weak_ref(&self) -> Option<Arc<SessionLoop>> {
+        self.weak_self.get().and_then(std::sync::Weak::upgrade)
+    }
+
     pub fn reload_runtime(
         &self,
+        tool_mode: &str,
         mut spec: ProviderRequestSpec,
         policy: crate::tool_job::ToolPolicySnapshot,
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
     ) {
-        let tools = self
-            .port
-            .update_tool_allowlists(allowed_tools, global_allowed_tools);
+        let tools = self.port.update_tool_allowlists_for_mode(
+            tool_mode,
+            allowed_tools,
+            global_allowed_tools,
+        );
         spec.tools = (!tools.is_empty()).then_some(tools);
+        spec.ptc_instructions = self.port.ptc_instructions(tool_mode);
 
         crate::handoff::ensure_declared(&mut spec.tools);
 

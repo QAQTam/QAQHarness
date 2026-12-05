@@ -23,6 +23,9 @@ pub(crate) mod model_layers;
 mod permission_reject_verify_tests;
 pub mod ports;
 pub mod progress;
+pub(crate) mod ptc_host;
+#[cfg(all(test, feature = "ptc"))]
+mod ptc_host_tests;
 pub(crate) mod provider_display;
 pub mod provider_job;
 pub(crate) mod provider_port;

@@ -228,6 +228,16 @@ fn desktop_system_prompt(
         );
     }
 
+    if let Some(ptc) = spec.ptc_instructions.as_deref()
+        && present(qaqh_tool_core::PTC_TOOL_NAME)
+    {
+        prompt.push('\n');
+        prompt.push_str(ptc);
+        if !ptc.ends_with('\n') {
+            prompt.push('\n');
+        }
+    }
+
     if present("handoff") {
         prompt.push_str(
             "\n[Context handoff]\n\

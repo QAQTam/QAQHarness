@@ -36,7 +36,7 @@ fn legacy_schema_13_is_rejected_fail_closed() {
     match error {
         DbError::UnsupportedSchema { found, expected } => {
             assert_eq!(found, 13);
-            assert_eq!(expected, 21);
+            assert_eq!(expected, db_store::schema::SCHEMA_VERSION);
         }
         other => panic!("expected UnsupportedSchema, got: {other:?}"),
     }
@@ -304,6 +304,7 @@ fn tool_event(index: u64) -> SessionEvent {
                 .expect("call id"),
             turn_id: None,
             tool_name: "read".to_string(),
+            brief: None,
             status: qaqh_protocol::ToolCallStatus::Running,
             started_at_ms: index,
             finished_at_ms: None,

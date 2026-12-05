@@ -150,6 +150,30 @@ impl SessionLoop {
 
         crate::session_interaction::tool_awaiting_interaction(&self.owner, call_id, interaction_id.as_str())
             .await?;
+        self.register_and_raise_permission(turn, call_id, interaction_id, details)
+            .await
+    }
+
+    #[cfg(feature = "ptc")]
+    pub(crate) async fn raise_ptc_permission(
+        &self,
+        turn: &TurnId,
+        sub_call_id: &str,
+        details: &PermissionRequestView,
+    ) -> Result<(InteractionId, oneshot::Receiver<PermissionAnswer>), DbError> {
+        let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
+            .expect("interaction id is loop-generated");
+        self.register_and_raise_permission(turn, sub_call_id, interaction_id, details)
+            .await
+    }
+
+    async fn register_and_raise_permission(
+        &self,
+        turn: &TurnId,
+        call_id: &str,
+        interaction_id: InteractionId,
+        details: &PermissionRequestView,
+    ) -> Result<(InteractionId, oneshot::Receiver<PermissionAnswer>), DbError> {
         let (tx, rx) = oneshot::channel();
         self.broker
             .register_permission(&self.engine.session_id, &interaction_id, call_id, tx);

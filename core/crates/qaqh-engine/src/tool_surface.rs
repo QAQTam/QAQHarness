@@ -26,19 +26,31 @@ pub(crate) fn effective_allowlist(
     }
 }
 
-pub(crate) fn apply_mode_allowlists(
+pub(crate) fn apply_mode_allowlists_for_mode(
     manager: &mut qaqh_tools::workspace::ToolManager,
+    tool_mode: &str,
     allowed_tools: Vec<String>,
     global_allowed_tools: Option<Vec<String>>,
 ) {
+    manager.reset_exposures();
     manager.set_global_allowed(global_allowed_tools);
+    let is_ptc = tool_mode == qaqh_tool_core::tool_mode::PTC;
     let is_standard = allowed_tools.is_empty();
     let explicit = allowed_tools.clone();
     manager.apply_init(allowed_tools);
-    if is_standard {
+    if is_ptc {
         manager.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+        manager.hide_tools(qaqh_tool_core::PTC_WRAPPED_TOOLS);
+        manager.promote_tools([qaqh_tool_core::PTC_TOOL_NAME]);
+    } else if is_standard {
+        manager.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+        manager.hide_tools(&[qaqh_tool_core::PTC_TOOL_NAME]);
     } else {
+        let keep_ptc = explicit.iter().any(|name| name == qaqh_tool_core::PTC_TOOL_NAME);
         manager.promote_tools(explicit);
+        if !keep_ptc {
+            manager.hide_tools(&[qaqh_tool_core::PTC_TOOL_NAME]);
+        }
     }
 }
 
@@ -112,8 +124,24 @@ impl WorkspaceToolPort {
             .clone()
     }
 
+    pub fn is_global_allowed(&self, name: &str) -> bool {
+        self.manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_global_allowed(name)
+    }
+
     pub fn update_tool_allowlists(
         &self,
+        allowed_tools: Vec<String>,
+        global_allowed_tools: Option<Vec<String>>,
+    ) -> Vec<qaqh_tool_core::ToolDef> {
+        self.update_tool_allowlists_for_mode("", allowed_tools, global_allowed_tools)
+    }
+
+    pub fn update_tool_allowlists_for_mode(
+        &self,
+        tool_mode: &str,
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
     ) -> Vec<qaqh_tool_core::ToolDef> {
@@ -133,8 +161,16 @@ impl WorkspaceToolPort {
             .manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        apply_mode_allowlists(&mut manager, allowed_tools, global_allowed_tools);
+        apply_mode_allowlists_for_mode(&mut manager, tool_mode, allowed_tools, global_allowed_tools);
         manager.filtered_defs()
+    }
+
+    pub fn ptc_instructions(&self, tool_mode: &str) -> Option<String> {
+        let manager = self
+            .manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::ptc_host::ptc_instructions(tool_mode, &manager)
     }
 
     pub fn is_parallel_read_only(&self, name: &str, args: &serde_json::Value) -> bool {
