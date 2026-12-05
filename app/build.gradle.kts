@@ -120,7 +120,6 @@ dependencies {
     implementation(libs.haze.blur.material3) // HazeBlurStyle.Material3 预设
     implementation(libs.haze.glass) // 液态玻璃：hazeGlass（折射/高光 shader，@ExperimentalHazeApi）
     implementation(libs.haze.glass.material3) // GlassStyle.Material3 预设
-    implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     // UniFFI 生成绑定(ffi 包)的运行时依赖;@aar 指 Android 形态
@@ -139,7 +138,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.mockwebserver3)
     // Roborazzi 截图回归：JVM（Robolectric）渲染 Compose，出 PNG 基线防视觉回归
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
