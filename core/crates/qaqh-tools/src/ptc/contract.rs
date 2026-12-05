@@ -73,6 +73,105 @@ fn detail_to_json(detail: &ErrorDetail) -> Json {
     }
 }
 
+pub const DEFAULT_CONSOLE_MAX_BYTES: usize = 24 * 1024;
+pub const DEFAULT_CONSOLE_MAX_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct ConsoleSink {
+    lines: Vec<String>,
+    bytes: usize,
+    max_bytes: usize,
+    max_entries: usize,
+    truncated: bool,
+}
+
+impl Default for ConsoleSink {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            bytes: 0,
+            max_bytes: DEFAULT_CONSOLE_MAX_BYTES,
+            max_entries: DEFAULT_CONSOLE_MAX_ENTRIES,
+            truncated: false,
+        }
+    }
+}
+
+impl ConsoleSink {
+    pub fn push(&mut self, line: String) {
+        if self.truncated {
+            return;
+        }
+        if self.lines.len() >= self.max_entries {
+            self.truncated = true;
+            return;
+        }
+        let remaining = self.max_bytes.saturating_sub(self.bytes);
+        if remaining == 0 {
+            self.truncated = true;
+            return;
+        }
+        if line.len() <= remaining {
+            self.bytes += line.len();
+            self.lines.push(line);
+        } else {
+            let mut end = remaining;
+            while end > 0 && !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end > 0 {
+                self.bytes += end;
+                self.lines.push(line[..end].to_string());
+            }
+            self.truncated = true;
+        }
+    }
+
+    pub fn take(&mut self) -> (Vec<String>, bool) {
+        let lines = std::mem::take(&mut self.lines);
+        let truncated = self.truncated;
+        self.bytes = 0;
+        self.truncated = false;
+        (lines, truncated)
+    }
+}
+
+pub fn summarize_detail(detail: &ErrorDetail) -> String {
+    match detail {
+        ErrorDetail::FieldViolation { field, reason } => {
+            format!("field `{field}`: {reason}")
+        }
+        ErrorDetail::TextMismatch { path, reason } => {
+            format!("text mismatch at {path}: {reason}")
+        }
+        ErrorDetail::PathOutsideWorkspace { path } => format!("path outside workspace: {path}"),
+        ErrorDetail::SandboxBlocked { reason } => format!("sandbox blocked: {reason}"),
+        ErrorDetail::PolicyDenied { reason } => format!("policy denied: {reason}"),
+        ErrorDetail::ProcessExited { exit_code } => format!("process exited with code {exit_code}"),
+        ErrorDetail::SkippedAfterFailure { cause_call_id } => {
+            format!("skipped after failure of {cause_call_id}")
+        }
+        ErrorDetail::McpFault {
+            server,
+            tool,
+            kind,
+        } => format!("mcp fault at {server}/{tool}: {kind:?}"),
+        ErrorDetail::BlobStoreFault { reason } => format!("blob store fault: {reason}"),
+        ErrorDetail::ResourceMissing { path } => format!("resource missing: {path}"),
+        ErrorDetail::ResourceOom {
+            scope,
+            peak_rss_bytes,
+        } => match peak_rss_bytes {
+            Some(bytes) => format!(
+                "OOM killed (scope={scope}, peak={:.2} GiB)",
+                *bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+            ),
+            None => format!("OOM killed (scope={scope})"),
+        },
+        ErrorDetail::IoFault { reason } => reason.clone(),
+    }
+}
+
 pub fn throw_tool_call_error<'js>(
     ctx: &Ctx<'js>,
     tool: &str,
@@ -109,17 +208,24 @@ pub fn throw_tool_call_error<'js>(
         }
         Err(error) => return error,
     }
-    if let Err(error) = error.set("hint", model.recovery_hint) {
+    let hint_text = model
+        .recovery_hint
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned);
+    if let Err(error) = error.set("hint", hint_text.clone()) {
         return error;
     }
-    if let Err(error) = error.set(
-        "message",
-        format!(
-            "tool `{tool}` failed: stage={} code={}",
-            model.stage.stage_debug(),
-            model.code
-        ),
-    ) {
+    let summary = summarize_detail(&model.detail);
+    let mut message = format!(
+        "tool `{tool}` failed: stage={} code={} ({summary})",
+        model.stage.stage_debug(),
+        model.code
+    );
+    if let Some(hint) = hint_text.as_deref() {
+        message.push_str(&format!(" — hint: {hint}"));
+    }
+    if let Err(error) = error.set("message", message) {
         return error;
     }
     let value = if let Ok(make_fn) = ctx.globals().get::<_, Function>(MAKE_TOOL_CALL_ERROR_FN) {
@@ -138,21 +244,37 @@ pub struct ToolCallErrorView {
     pub stage: Option<String>,
     pub code: Option<String>,
     pub retryable: Option<bool>,
+    pub detail: Option<Json>,
     pub hint: Option<String>,
 }
 
-pub fn view_tool_call_error(value: &Value<'_>) -> Option<ToolCallErrorView> {
+pub fn view_tool_call_error<'js>(
+    ctx: &Ctx<'js>,
+    value: &Value<'js>,
+) -> Option<ToolCallErrorView> {
     let object = value.as_object()?;
     let name: Option<String> = object.get("name").ok()?;
     if name.as_deref() != Some(TOOL_CALL_ERROR_NAME) {
         return None;
     }
+    let detail = object
+        .get::<_, Value<'js>>("detail")
+        .ok()
+        .and_then(|v| ctx.json_stringify(v).ok().flatten())
+        .and_then(|s| s.to_string().ok())
+        .and_then(|raw| serde_json::from_str::<Json>(&raw).ok());
+    let hint = object
+        .get::<_, Option<String>>("hint")
+        .ok()
+        .flatten()
+        .filter(|h| !h.is_empty());
     Some(ToolCallErrorView {
         tool: object.get("tool").ok(),
         stage: object.get("stage").ok(),
         code: object.get("code").ok(),
         retryable: object.get("retryable").ok(),
-        hint: object.get("hint").ok(),
+        detail,
+        hint,
     })
 }
 
@@ -180,7 +302,7 @@ impl StageDebug for ErrorStage {
 
 pub fn console_function<'js>(
     ctx: &Ctx<'js>,
-    sink: &Arc<Mutex<Vec<String>>>,
+    sink: &Arc<Mutex<ConsoleSink>>,
     level: &'static str,
 ) -> rquickjs::Result<Function<'js>> {
     let sink = Arc::clone(sink);

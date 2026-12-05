@@ -21,6 +21,8 @@ pub struct ToolExecResult {
     pub view: Option<qaqh_tool_core::v2::V3ToolView>,
 
     pub failure: Option<qaqh_tool_core::v2::V3ToolFailure>,
+
+    pub failure_v2: Option<qaqh_tool_core::v2::ToolFailure>,
 }
 
 pub fn wire_tool_result(text: &str, ok: bool) -> qaqh_tool_core::ToolOutputPayload {
@@ -242,6 +244,7 @@ fn failure(_name: &str, error: crate::workspace::WorkspaceToolError) -> ToolExec
         outcome: None,
         view: None,
         failure: None,
+        failure_v2: None,
     }
 }
 
@@ -334,6 +337,7 @@ pub async fn dispatch_authorized_v2_with_causal(
             outcome: None,
             view: None,
             failure: None,
+            failure_v2: None,
         }
     };
     if invocation.session_id != context.session_id {
@@ -645,6 +649,7 @@ pub async fn dispatch_authorized_v2_with_causal(
 
                 view: Some(project_v3_view(&artifact)),
                 failure: None,
+                failure_v2: None,
             })
         }
         Err(failure_v2) => {
@@ -716,6 +721,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                 view: None,
 
                 failure: Some(project_v3_failure(&failure_v2)),
+                failure_v2: Some(failure_v2),
             })
         }
     }

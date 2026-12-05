@@ -287,7 +287,10 @@ impl WorkspaceToolPort {
             _ => {
                 let terminal = exec_error_terminal(&run, &exec_result);
                 self.lifecycle.finished(run, terminal);
-                Err(ToolFailure::TerminalError(exec_result.content))
+                Err(ToolFailure::TerminalError {
+                    message: exec_result.content,
+                    structured: exec_result.failure_v2,
+                })
             }
         }
     }

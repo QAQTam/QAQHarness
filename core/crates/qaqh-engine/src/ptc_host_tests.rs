@@ -257,3 +257,141 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         .unwrap();
     assert_eq!(row.brief.as_deref(), Some("读取并写入校验文件"));
 }
+
+#[tokio::test]
+async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
+    let dir = tempfile::tempdir().unwrap();
+    let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).unwrap());
+    let session_id = "S-PTC-ERR";
+    let owner = owners
+        .create_session(db_store::sessions::NewSession {
+            session_id: session_id.into(),
+            parent_session_id: None,
+            title: "ptc-err".into(),
+            title_source: Some("user".into()),
+            cwd: None,
+            model: None,
+            tool_mode: Some("ptc".into()),
+            model_selection: None,
+            custom_tools: None,
+            frozen_annotation: None,
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+
+    let surface = build_session_tool_surface(
+        Arc::new(MemoryTodoHost::default()),
+        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+    );
+    {
+        let mut manager = surface.manager.lock().unwrap();
+        apply_mode_allowlists_for_mode(&mut manager, "ptc", Vec::new(), None);
+        let sdk = crate::ptc_host::ptc_instructions("ptc", &manager).expect("sdk instructions");
+        assert!(
+            sdk.contains("Wait ms (250..=30000)."),
+            "SDK must preserve exec_command yield_time_ms range doc:\n{sdk}"
+        );
+    }
+    let mut policy = ToolPolicySnapshot::workspace_write(dir.path());
+    policy.permission_level = qaqh_tools::workspace::PermissionLevel::SkipPermissions;
+    let port = Arc::new(WorkspaceToolPort::new(
+        session_id,
+        Arc::clone(&surface.manager),
+        policy,
+        owner.lifecycle(),
+        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+    ));
+    port.install_native_registry(surface.registry);
+
+    let provider = qaqh_llm::ProviderConfig::chat(
+        "http://127.0.0.1:0",
+        "sk-test",
+        "test-model",
+        None,
+        None,
+        qaqh_config::provider::ThinkingParamMode::OpenAi,
+        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        true,
+        None,
+    );
+    let spec = ProviderRequestSpec::new(provider, 1024);
+    let loop_ = SessionLoop::new(
+        session_id,
+        Arc::clone(&owner),
+        port,
+        spec,
+        dir.path().to_path_buf(),
+    );
+
+    let turn = TurnId::new("T-PTC-ERR-1").unwrap();
+    owner
+        .start_turn(turn.as_str(), Some("IN-PTC-ERR-1".into()))
+        .await
+        .unwrap();
+
+    let empty_rewrites = HashMap::new();
+    let empty_str = HashMap::new();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let cwd_str = dir.path().to_string_lossy().to_string();
+
+    // Repro 1: uncaught read on missing file must keep resource_missing + path + hint (not Execution/io_fault)
+    let read_args = serde_json::json!({
+        "brief": "读取不存在文件",
+        "code": "await tools.read({ requests: [{ file_path: 'missing_spec.md' }] });",
+    });
+    let (messages, _) = loop_
+        .execute_tool_batch(
+            &turn,
+            None,
+            &[("C-PTC-ERR-1".to_string(), PTC_TOOL_NAME.to_string(), read_args)],
+            &cancel_rx,
+            &cwd_str,
+            &empty_rewrites,
+            &empty_str,
+            &empty_str,
+        )
+        .await
+        .expect("batch completed");
+    let rendered = format!("{messages:?}");
+    assert!(
+        rendered.contains("resource_missing"),
+        "must preserve resource_missing code: {rendered}"
+    );
+    assert!(
+        rendered.contains("missing_spec.md"),
+        "must preserve missing path detail: {rendered}"
+    );
+
+    // Repro 2: exact user screenshot repro — exec_command yield_time_ms=120000 must preserve ArgsDecode + field_violation + range reason
+    let exec_args = serde_json::json!({
+        "brief": "测试超界 yield_time_ms",
+        "code": "await tools.exec_command({ cmd: 'echo hi', yield_time_ms: 120000 });",
+    });
+    let (messages, _) = loop_
+        .execute_tool_batch(
+            &turn,
+            None,
+            &[("C-PTC-ERR-2".to_string(), PTC_TOOL_NAME.to_string(), exec_args)],
+            &cancel_rx,
+            &cwd_str,
+            &empty_rewrites,
+            &empty_str,
+            &empty_str,
+        )
+        .await
+        .expect("batch completed");
+    let rendered = format!("{messages:?}");
+    assert!(
+        rendered.contains("ArgsDecode"),
+        "must preserve ArgsDecode stage: {rendered}"
+    );
+    assert!(
+        rendered.contains("field_violation"),
+        "must preserve field_violation code: {rendered}"
+    );
+    assert!(
+        rendered.contains("yield_time_ms must be between 250 and 30000"),
+        "must preserve exact range error detail: {rendered}"
+    );
+}
