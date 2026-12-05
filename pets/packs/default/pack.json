@@ -1,0 +1,60 @@
+{
+  "id": "default",
+  "name": "星灵 Astra",
+  "author": "QAQ-Harness",
+  "version": "0.1.0",
+  "sprites": {
+    "idle": "sprites/idle.png",
+    "blink": "sprites/blink.png",
+    "happy": "sprites/happy.png",
+    "worry": "sprites/worry.png",
+    "working": "sprites/working.png",
+    "gaming": "sprites/gaming.png",
+    "startled": "sprites/worry.png",
+    "waiting": "sprites/worry.png",
+    "pick": "sprites/worry.png",
+    "doze": "sprites/blink.png",
+    "sleepy": "sprites/blink.png",
+    "handoff": "sprites/happy.png"
+  },
+  "lines": {
+    "click": [
+      "星轨在线✦ 有什么需要我帮忙盯着的吗？",
+      "别戳啦，正在替你守着 Agent 呢~",
+      "算力满格！随时准备开工。",
+      "偷偷打一局……才没有摸鱼呢！",
+      "右键可以随时刷新余额或切换小游戏哦。"
+    ],
+    "double_click": [
+      "收到指令✦ 活力全开！",
+      "哇，今天写代码一定超级顺手！",
+      "双子星信号同步完成，继续冲鸭~"
+    ],
+    "work_start": [
+      "呀！老板派活了，掌机先收起来！",
+      "收到新回合✦ 立刻切回编码模式！",
+      "笔记本展开，盯紧工具执行中！"
+    ],
+    "work_end": [
+      "这轮任务搞定啦✦ 喘口气~",
+      "回合完成！要不要歇会儿再继续？",
+      "星轨归位，继续帮你守着桌面。"
+    ],
+    "work_error": [
+      "呜哇，刚刚那个回合好像报错了，快去看看！",
+      "星轨报警！需要主人看一眼错误详情。"
+    ],
+    "waiting_user": [
+      "敲玻璃！Agent 正在等你审批或回答哦~",
+      "主人看这里！有待确认的权限或问题！"
+    ],
+    "handoff": [
+      "已封箱交接✦ 上下文打包完毕，新会话接棒~",
+      "封箱完成！无缝切换下一段星程！"
+    ],
+    "low_balance": [
+      "余额有点吃紧啦，记得检查账户哦~",
+      "星能警报，账户余额低于阈值了！"
+    ]
+  }
+}
