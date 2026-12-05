@@ -50,16 +50,15 @@ use crate::app::slash::SlashCmd;
 use crate::protocol::{
     ActivityState, BlockKind, CommandInteractionResolution, CommandRequest, CommandResponse,
     ConfigDto, ConfigRequest, ConfigResponse, ContentHash, ContentRef, ControlRequest,
-    ControlResponse, GoalStatus, ImageRefView, InputId, InteractionId, InteractionKind,
+    ControlResponse, ImageRefView, InputId, InteractionId, InteractionKind,
     InteractionView, PairingRequest, PairingResponse, SessionEvent, SessionEventFrame, SessionId,
     SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, TeamOverview,
-    TodoListSnapshot, ToolArtifactView, ToolCallStatus, ToolCallView, ToolFailureView,
-    TranscriptPage, TurnTerminal, UsageInfo, WorkspaceRequest, WorkspaceResponse,
+    TodoListSnapshot, TranscriptPage, TurnTerminal, WorkspaceRequest, WorkspaceResponse,
 };
 use crate::runtime::{ConnEvent, Runtime, RuntimeMsg, StreamKey};
 use session::{
     AskPanel, AskQuestion, Composer, PermissionPanel, SessionState, StreamPhase,
-    conversation_cache_from_snapshot, sync_streaming_from_timeline,
+    sync_streaming_from_timeline,
 };
 use team::TeamState;
 
@@ -405,43 +404,8 @@ impl ApiCtx {
         }
     }
 
-    /// 中断/终止正在运行的 exec 会话。
-    pub async fn exec_control(
-        &self,
-        request: CommandRequest,
-    ) -> Result<CommandResponse, String> {
-        match self.call(ControlRequest::Command(request)).await? {
-            ControlResponse::Command(response) => Ok(response),
-            other => Err(format!("exec 控制回执形状不符：{other:?}")),
-        }
-    }
 
-    /// 目标（`ADR-0015`）读写。
-    pub async fn set_goal(
-        &self,
-        session_id: &str,
-        objective: &str,
-        status: Option<GoalStatus>,
-        token_budget: Option<u64>,
-    ) -> Result<SessionResponse, String> {
-        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
-        self.session_response(SessionRequest::SetGoal {
-            session_id: session,
-            objective: objective.to_string(),
-            status,
-            token_budget,
-        })
-        .await
-    }
 
-    /// 清除目标。
-    pub async fn clear_goal(&self, session_id: &str) -> Result<SessionResponse, String> {
-        let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
-        self.session_response(SessionRequest::ClearGoal {
-            session_id: session,
-        })
-        .await
-    }
 
     /// `todo` 快照（工作区页/仪表盘）。
     pub async fn todos(&self, session_id: &str) -> Result<TodoListSnapshot, String> {
@@ -1051,17 +1015,11 @@ pub struct App {
     pub(crate) local_dot_dim: bool,
     /// 两种账号档的最近快照（登录面板关闭后设置页仍要能显示状态与模型目录）。
     pub account: account::AccountBook,
-    /// 进程启动时的连接目标。`/remote` 页「回到本地」要恢复的是**这个**里的拉起
-    /// 标志，而不是硬编码 `true`——`--no-spawn` 启动的进程不该因为切一趟远端就
-    /// 获得拉 daemon 的权力。
-    pub startup_target: crate::runtime::ConnectTarget,
     /// 工作区注册表快照（`workspace.list`）。管理台分组的数据源；空 = 注册表
     /// 未拉到或旧 daemon 无此服务，此时管理台退化为平面列表。
     pub workspaces: Vec<session::WorkspaceEntry>,
     /// workspace.list 在途标记（防重入，与 dashboard_fetching 同款）。
     pub(crate) workspaces_fetching: bool,
-    /// 配对签发的载荷上下文（`/remote` 页的在途请求标记）。
-    pub remote_pending: Option<String>,
     /// settings 保存请求在途标记（防 config.save 双发——事故 R4）。
     pub settings_saving: bool,
     /// 右侧 workspace 面板开关（F4；窄终端自动隐藏）。
@@ -1180,9 +1138,6 @@ impl App {
         msg_tx: tokio::sync::mpsc::UnboundedSender<AppMsg>,
         initial_cwd: Option<String>,
     ) -> Self {
-        // 启动目标要记得住：`/remote` 页「回到本地」时恢复的是它（含 `--no-spawn`
-        // 带来的拉起标志），不是硬编码的 true。
-        let startup_target = runtime.current_target();
         Self {
             quit: false,
             runtime,
@@ -1221,10 +1176,8 @@ impl App {
             local_store: None,
             local_dot_dim: false,
             account: account::AccountBook::default(),
-            startup_target,
             workspaces: Vec::new(),
             workspaces_fetching: false,
-            remote_pending: None,
             settings_saving: false,
             show_workspace: true,
             tracked_session_ids: HashSet::new(),
@@ -1550,6 +1503,10 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 NoticeLevel::Warn,
                 format!("会话 {session_id} 需要重同步，已重取快照"),
             );
+            // 两条腿一起走：快照给出新基线，事件流从 0 全量回放（游标按 `seq`
+            // 去重，重复帧无害）。只重取快照而不重订流，会漏掉「缺口之后、
+            // 重连之前」的可靠帧。
+            self.runtime.restart_stream(&session_id, 0);
             self.spawn_bootstrap(session_id);
             return;
         }
@@ -2017,13 +1974,6 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
         }
     }
 
-    /// 权威 `InteractionView` 的多题 Ask → 展示层题目。
-    ///
-    /// V3 的题目结构由后端直供（`AskQuestionView`），不存在「正文畸形」这条路径；
-    /// 唯一需要兜底的是**零题目**（面板会吞掉全部按键），此时给一道自由文本题。
-    fn skip_empty_ask(&self) -> bool {
-        false
-    }
 
     fn restore_pending_interaction(&mut self, session_id: String, interaction: InteractionView) {
         self.request_interaction(session_id, interaction);
@@ -2682,24 +2632,6 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or_default()
 }
 
-pub fn guess_media_type(path: &str) -> String {
-    let ext = std::path::Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "pdf" => "application/pdf",
-        "json" => "application/json",
-        _ => "text/plain",
-    }
-    .to_string()
-}
 
 #[cfg(test)]
 mod tests {
@@ -2741,7 +2673,7 @@ mod tests {
             fx::answer_delta("b1", "第一条"),
         );
         assert!(cursor.accept(&first), "首帧必须放行");
-        assert_eq!(cursor.last_seq(), 5);
+        assert_eq!(cursor.last_seq, 5);
 
         let replay = fx::frame(5, fx::answer_delta("b1", "重放"));
         assert!(!cursor.accept(&replay), "同 seq 的重放必须丢弃");
@@ -2749,7 +2681,7 @@ mod tests {
         assert!(!cursor.accept(&older), "更旧的帧必须丢弃");
 
         cursor.require_resync(9);
-        assert!(cursor.awaiting_resync(), "resync 必须关闸");
+        assert!(cursor.awaiting_resync, "resync 必须关闸");
         let fresh = fx::frame(6, fx::answer_delta("b1", "新帧"));
         assert!(!cursor.accept(&fresh), "关闸期间任何增量都不得摄入");
 
@@ -2757,7 +2689,7 @@ mod tests {
         snapshot.seq = 6;
         snapshot.timeline_epoch = 9;
         cursor.rebaseline(&snapshot);
-        assert!(!cursor.awaiting_resync(), "快照落地必须放闸");
+        assert!(!cursor.awaiting_resync, "快照落地必须放闸");
         assert!(cursor.accept(&fx::frame(7, fx::answer_delta("b1", "继续"))));
     }
 

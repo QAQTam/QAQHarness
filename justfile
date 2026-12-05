@@ -6,6 +6,7 @@ set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 test_jobs := env_var_or_default("QAQH_JOBS", "2")
 core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/core/target")
 desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
+tui_target := env_var_or_default("QAQH_TUI_TARGET_DIR", justfile_directory() + "/tui/target")
 
 # 列出全部可用命令
 default:
@@ -36,7 +37,37 @@ check-desktop:
     $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked -j{{test_jobs}} --workspace --lib --bins
 
 # 双端全量零告警检查
-check: check-core check-desktop
+check: check-core check-desktop check-tui
+
+# TUI（独立 workspace）零告警检查。
+#
+# `tui/` 是本仓第三个独立 workspace（与 `core/`、`desktop/` 并列）：它有自己的
+# `Cargo.lock`，因此这里用 `--manifest-path` 而不是切目录 + `--workspace`
+# （后者会把根 workspace 的成员语义套上去）。
+[unix]
+check-tui:
+    CARGO_TARGET_DIR="{{tui_target}}" cargo check --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+
+[windows]
+check-tui:
+    $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo check --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+
+# TUI 单测（鼠标/命中图/路由/渲染 + V3 适配/协议闸）
+[unix]
+test-tui:
+    CARGO_TARGET_DIR="{{tui_target}}" cargo test --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+
+[windows]
+test-tui:
+    $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo test --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+
+# TUI + 真 daemon 的 V3 端到端联调（先编 core 拿到 `qaqh`，再喂给测试）。
+#
+# 单独一个目标而不是塞进 `test-tui`：端到端要起子进程、占一个本地 socket，
+# 在受限宿主机/CI 上应与纯单测分开跑（`-j1`，避免与构建抢内存）。
+[unix]
+test-tui-e2e: (build-core "debug")
+    QAQH_E2E_CORE_BIN="{{core_target}}/debug/qaqh" CARGO_TARGET_DIR="{{tui_target}}" cargo test --manifest-path tui/Cargo.toml -j1 -- e2e
 
 # HS-01 核心反腐静态铁闸
 [unix]
@@ -164,9 +195,31 @@ build-desktop profile="release":
 build-desktop profile="release":
     python3 scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-gpui } else { cargo build --locked -p qaqh-gpui }
 
-# 3. 装配安装包到根目录 package/（含 qaqh / qaqh --desktop 入口与平台安装脚本）
+# 2b. 编译 TUI 独立二进制（默认 release；可传 debug）
+#
+# 独立 workspace ⇒ 必须给 `--manifest-path`：`cargo build -p qaqh-tui` 在根目录
+# 会找错 workspace（根目录本身不是 workspace）。
+[unix]
+build-tui profile="release":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR="{{tui_target}}"
+    if [ -n "${QAQH_TARGET_CPU:-}" ]; then
+        export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=${QAQH_TARGET_CPU}"
+    fi
+    if [ "{{profile}}" = "release" ]; then
+        cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui
+    else
+        cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui
+    fi
+
+[windows]
+build-tui profile="release":
+    $env:CARGO_TARGET_DIR = "{{tui_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui } else { cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui }
+
+# 3. 装配安装包到根目录 package/（含 qaqh / qaqh-gpui / qaqh-tui 与平台安装脚本）
 package profile="release":
-    python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}"
+    python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}" --tui-target-dir "{{tui_target}}"
 
 # 3b. Windows NSIS 安装包支线（cargo-packager；与 just package 口径一致，只交付两个原生二进制）
 [windows]
@@ -181,14 +234,14 @@ arch-package profile="release" pkgrel="1": (package profile)
 # ── 一键三步发布流水线（核心 → 桌面 → package/）────────
 
 # 正式 release 三步流水线：1 编核心 → 2 编桌面 → 3 打安装包到 package/
-release: (build-core "release") (build-desktop "release") (package "release")
+release: (build-core "release") (build-desktop "release") (build-tui "release") (package "release")
 
 # 一键产出 Arch Linux release 原生包（1 编核心 → 2 编桌面 → 3 装包 → 4 makepkg .pkg.tar.zst）
 [unix]
 arch-release pkgrel="1": (build-core "release") (build-desktop "release") (arch-package "release" pkgrel)
 
 # 快速 debug 三步验证流水线：低内存快速验证打包产物与 qaqh CLI 入口
-package-debug: (build-core "debug") (build-desktop "debug") (package "debug")
+package-debug: (build-core "debug") (build-desktop "debug") (build-tui "debug") (package "debug")
 
 # 安装最新打包产物到本机用户目录（装完可直接执行 `qaqh` 与 `qaqh --desktop`）
 [unix]

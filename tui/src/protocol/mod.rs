@@ -22,9 +22,6 @@ pub use qaqh_protocol::*;
 // （`ConfigPatch`/`ExecPatch`），而 tokio/reqwest/磁盘加载一概不进来。
 pub use qaqh_config::profile::{ConfigDto, ConfigPatch, ExecPatch};
 
-// ── 传输出口（`qaqh-client` v3 面）────────────────────────────────────
-pub use qaqh_client::v3::V3Client;
-
 #[cfg(test)]
 mod tests {
     use super::*;

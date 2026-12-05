@@ -22,6 +22,7 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $PSScriptRoot
 $CoreTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Repo 'core/target' }
 $DesktopTarget = if ($env:QAQH_GPUI_TARGET_DIR) { $env:QAQH_GPUI_TARGET_DIR } else { Join-Path $Repo 'desktop/target' }
+$TuiTarget = if ($env:QAQH_TUI_TARGET_DIR) { $env:QAQH_TUI_TARGET_DIR } else { Join-Path $Repo 'tui/target' }
 $Suffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 
 function Resolve-CargoPackager {
@@ -80,9 +81,14 @@ Write-Host "[nsis] 2/4 编译桌面端（$Profile）"
 & just build-desktop $Profile
 if ($LASTEXITCODE -ne 0) { throw "just build-desktop $Profile 失败" }
 
+Write-Host "[nsis] 2b/4 编译独立 TUI（$Profile）"
+& just build-tui $Profile
+if ($LASTEXITCODE -ne 0) { throw "just build-tui $Profile 失败" }
+
 $coreBin = Join-Path $CoreTarget "$Profile/qaqh$Suffix"
 $desktopBin = Join-Path $DesktopTarget "$Profile/qaqh-gpui$Suffix"
-foreach ($bin in @($coreBin, $desktopBin)) {
+$tuiBin = Join-Path $TuiTarget "$Profile/qaqh-tui$Suffix"
+foreach ($bin in @($coreBin, $desktopBin, $tuiBin)) {
     if (-not (Test-Path $bin)) { throw "缺少构建产物：$bin" }
 }
 

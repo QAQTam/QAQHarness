@@ -1591,17 +1591,6 @@ fn remote_row(
     ])
 }
 
-/// 指纹只给短形式：全屏十六进制会把页面挤成一堵墙，全值在设备详情里另有出处。
-fn short_fingerprint(raw: Option<&str>) -> String {
-    match raw {
-        None => "无".to_string(),
-        Some("") => "无".to_string(),
-        Some(fp) => {
-            let body = fp.strip_prefix("sha256:").unwrap_or(fp);
-            format!("sha256:{}…", body.chars().take(8).collect::<String>())
-        }
-    }
-}
 
 /// 按显示宽度截断（设备名是用户自己起的，可能是中文）。
 fn clip_width(text: &str, columns: usize) -> String {
