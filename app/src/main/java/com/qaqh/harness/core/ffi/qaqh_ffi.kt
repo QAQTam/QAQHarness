@@ -650,6 +650,9 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceMobileToolBridgeMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`toolName`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceMobileEventListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`info`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -658,6 +661,25 @@ internal interface UniffiCallbackInterfaceMobileEventListenerMethod1 : com.sun.j
 }
 internal interface UniffiCallbackInterfaceMobileEventListenerMethod2 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`reason`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "invokeTool")
+internal open class UniffiVTableCallbackInterfaceMobileToolBridge(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `invokeTool`: UniffiCallbackInterfaceMobileToolBridgeMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `invokeTool`: UniffiCallbackInterfaceMobileToolBridgeMethod0? = null,
+    ): UniffiVTableCallbackInterfaceMobileToolBridge(`uniffiFree`,`uniffiClone`,`invokeTool`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMobileToolBridge) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `invokeTool` = other.`invokeTool`
+    }
+
 }
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "onAttached", "onEvent", "onClosed")
 internal open class UniffiVTableCallbackInterfaceMobileEventListener(
@@ -733,6 +755,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_read_attachment_fd(
     ): Int
+    external fun uniffi_qaqh_ffi_checksum_method_mobilehost_register_tool_bridge(
+    ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_reject_interaction(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobilehost_rename_session(
@@ -759,6 +783,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_qaqh_ffi_checksum_constructor_mobilehost_boot(
     ): Int
+    external fun uniffi_qaqh_ffi_checksum_method_mobiletoolbridge_invoke_tool(
+    ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_attached(
     ): Int
     external fun uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_event(
@@ -782,6 +808,7 @@ internal object UniffiLib {
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "qaqh_ffi"))
         uniffiCallbackInterfaceMobileEventListener.register(this)
+        uniffiCallbackInterfaceMobileToolBridge.register(this)
         
     }
 
@@ -816,6 +843,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_read_attachment_fd(`ptr`: Long,`fd`: Int,`maxBytes`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_qaqh_ffi_fn_method_mobilehost_register_tool_bridge(`ptr`: Long,`bridge`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_reject_interaction(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`interactionId`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_qaqh_ffi_fn_method_mobilehost_rename_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -843,6 +872,8 @@ internal object UniffiLib {
     external fun uniffi_qaqh_ffi_fn_free_mobilesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_qaqh_ffi_fn_method_mobilesubscription_cancel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_qaqh_ffi_fn_init_callback_vtable_mobiletoolbridge(`vtable`: UniffiVTableCallbackInterfaceMobileToolBridge,
     ): Unit
     external fun uniffi_qaqh_ffi_fn_init_callback_vtable_mobileeventlistener(`vtable`: UniffiVTableCallbackInterfaceMobileEventListener,
     ): Unit
@@ -1001,6 +1032,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_read_attachment_fd() and 0xFFFF) != 60676) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_register_tool_bridge() and 0xFFFF) != 26273) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobilehost_reject_interaction() and 0xFFFF) != 39268) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1038,6 +1072,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_constructor_mobilehost_boot() and 0xFFFF) != 4864) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_qaqh_ffi_checksum_method_mobiletoolbridge_invoke_tool() and 0xFFFF) != 10572) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_qaqh_ffi_checksum_method_mobileeventlistener_on_attached() and 0xFFFF) != 33119) {
@@ -1535,6 +1572,11 @@ public interface MobileHostInterface {
      */
     fun `readAttachmentFd`(`fd`: kotlin.Int, `maxBytes`: kotlin.ULong): kotlin.ByteArray
     
+    /**
+     * Register the Kotlin-side native Android tool bridge (MCP-style first-class tools callable by the LLM).
+     */
+    fun `registerToolBridge`(`bridge`: MobileToolBridge)
+    
     fun `rejectInteraction`(`sessionId`: kotlin.String, `interactionId`: kotlin.String, `reason`: kotlin.String)
     
     fun `renameSession`(`sessionId`: kotlin.String, `title`: kotlin.String): MobileSessionSummary
@@ -1849,6 +1891,22 @@ open class MobileHost: Disposable, AutoCloseable, MobileHostInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Register the Kotlin-side native Android tool bridge (MCP-style first-class tools callable by the LLM).
+     */override fun `registerToolBridge`(`bridge`: MobileToolBridge)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_qaqh_ffi_fn_method_mobilehost_register_tool_bridge(
+        it,
+        
+        FfiConverterTypeMobileToolBridge.lower(`bridge`),_status)
+}
+    }
+    
     
 
     
@@ -3678,6 +3736,70 @@ internal object uniffiCallbackInterfaceMobileEventListener {
  * @suppress
  */
 public object FfiConverterTypeMobileEventListener: FfiConverterCallbackInterface<MobileEventListener>()
+
+
+
+
+
+/**
+ * UniFFI 回调桥：由 Android Kotlin 侧实现，承接模型主动发起的本机原生工具调用。
+ */
+public interface MobileToolBridge {
+    
+    fun `invokeTool`(`toolName`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceMobileToolBridge {
+    internal object `invokeTool`: UniffiCallbackInterfaceMobileToolBridgeMethod0 {
+        override fun callback(`uniffiHandle`: Long,`toolName`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMobileToolBridge.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`invokeTool`(
+                    FfiConverterString.lift(`toolName`),
+                    FfiConverterString.lift(`argsJson`),
+                )
+            }
+            val writeReturn = { value: kotlin.String -> uniffiOutReturn.setValue(FfiConverterString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeMobileToolBridge.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeMobileToolBridge.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceMobileToolBridge.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `invokeTool`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_qaqh_ffi_fn_init_callback_vtable_mobiletoolbridge(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeMobileToolBridge: FfiConverterCallbackInterface<MobileToolBridge>()
 
 
 

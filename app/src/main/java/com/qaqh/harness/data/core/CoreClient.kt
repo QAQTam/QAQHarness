@@ -9,6 +9,7 @@ import com.qaqh.harness.core.ffi.MobilePermissionScope
 import com.qaqh.harness.core.ffi.MobileSessionEvent
 import com.qaqh.harness.core.ffi.MobileSessionSnapshot
 import com.qaqh.harness.core.ffi.MobileSubscription
+import com.qaqh.harness.core.ffi.MobileToolBridge
 import com.qaqh.harness.core.ffi.MobileUploadedBlob
 import com.qaqh.harness.core.ffi.ProviderCatalogSnapshot
 import com.qaqh.harness.core.ffi.SubscriptionAttached
@@ -118,7 +119,10 @@ class CoreTransportException(val error: CoreException) :
  * 零 V2 JSON 转换层：直接向 [CoreConnection] / [com.qaqh.harness.data.ringing.SessionTimeline]
  * 暴露 UniFFI 强类型 [MobileSessionSnapshot] 与 [MobileSessionEvent]。
  */
-class CoreClient(private val scope: CoroutineScope) {
+class CoreClient(
+    private val scope: CoroutineScope,
+    private val toolBridge: MobileToolBridge? = null,
+) {
 
     @Volatile
     private var host: MobileHost? = null
@@ -153,6 +157,9 @@ class CoreClient(private val scope: CoroutineScope) {
         val osUser = deviceToken.trim().ifEmpty { "android-local" }
         val booted = withContext(Dispatchers.IO) {
             guarded { MobileHost.boot(dataRoot = dataRoot, osUser = osUser) }
+        }
+        toolBridge?.let { bridge ->
+            runCatching { booted.registerToolBridge(bridge) }
         }
         host = booted
         connected.value = true

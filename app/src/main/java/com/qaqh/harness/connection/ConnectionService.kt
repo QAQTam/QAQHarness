@@ -16,6 +16,7 @@ import com.qaqh.harness.R
 import com.qaqh.harness.data.core.CoreConnection
 import com.qaqh.harness.data.core.CoreJson
 import com.qaqh.harness.core.ffi.MobileSessionEvent
+import com.qaqh.harness.data.device.AndroidToolBridge
 import com.qaqh.harness.data.pairing.CredentialStore
 import com.qaqh.harness.data.ringing.model.ApprovalChallenge
 import com.qaqh.harness.data.ringing.model.ApprovalDecisions
@@ -102,6 +103,7 @@ class ConnectionService : Service() {
             token = "android-local",
             tlsFingerprint = null,
             scope = scope,
+            toolBridge = AndroidToolBridge(applicationContext),
         )
         connection = conn
         Companion.connection = conn
