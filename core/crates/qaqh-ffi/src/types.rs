@@ -41,11 +41,15 @@ pub struct MobileBlockView {
     pub truncated: bool,
     pub tool_call_id: Option<String>,
     pub created_at_ms: u64,
+    pub image_count: u32,
+    pub attachment_count: u32,
 }
 
 impl From<BlockView> for MobileBlockView {
     fn from(b: BlockView) -> Self {
         let (text, truncated) = project_content_ref(b.content);
+        let image_count = b.images.len().min(u32::MAX as usize) as u32;
+        let attachment_count = b.attachments.len().min(u32::MAX as usize) as u32;
         Self {
             block_id: b.block_id.as_str().to_string(),
             turn_id: b.turn_id.map(|id| id.as_str().to_string()),
@@ -55,6 +59,8 @@ impl From<BlockView> for MobileBlockView {
             truncated,
             tool_call_id: b.tool_call_id.map(|id| id.as_str().to_string()),
             created_at_ms: b.created_at_ms,
+            image_count,
+            attachment_count,
         }
     }
 }
@@ -183,6 +189,20 @@ pub struct SubscriptionAttached {
     pub gap: bool,
 }
 
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct MobileUploadedBlob {
+    pub hash_hex: String,
+    pub len: u64,
+    pub detected_image_mime: Option<String>,
+}
+
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct MobileImageRef {
+    pub hash_hex: String,
+    pub len: u64,
+    pub mime_type: String,
+}
+
 #[derive(uniffi::Enum, Debug, Clone)]
 pub enum MobileSessionEvent {
     ActivityChanged {
@@ -215,6 +235,18 @@ pub enum MobileSessionEvent {
         session_id: String,
         block_id: String,
         text: String,
+    },
+    BlockFinal {
+        seq: u64,
+        session_id: String,
+        block_id: String,
+        text: String,
+        truncated: bool,
+    },
+    TimelineAppended {
+        seq: u64,
+        session_id: String,
+        block: MobileBlockView,
     },
     ToolCallUpdated {
         seq: u64,
@@ -305,6 +337,27 @@ pub(crate) fn project_event_frame(frame: &SessionEventFrame) -> MobileSessionEve
             block_id: block_id.as_str().to_string(),
             text: text.clone(),
         },
+        SessionEvent::BlockFinal {
+            session_id,
+            block_id,
+            content,
+        } => {
+            let (text, truncated) = project_content_ref(content.clone());
+            MobileSessionEvent::BlockFinal {
+                seq,
+                session_id: session_id.as_str().to_string(),
+                block_id: block_id.as_str().to_string(),
+                text,
+                truncated,
+            }
+        }
+        SessionEvent::TimelineAppended { session_id, block } => {
+            MobileSessionEvent::TimelineAppended {
+                seq,
+                session_id: session_id.as_str().to_string(),
+                block: (**block).clone().into(),
+            }
+        }
         SessionEvent::ToolCallUpdated { session_id, call } => MobileSessionEvent::ToolCallUpdated {
             seq,
             session_id: session_id.as_str().to_string(),

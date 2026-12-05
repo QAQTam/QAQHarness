@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use qaqh_protocol::{
     CommandInteractionResolution, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
-    ContentRef, ControlRequest, ControlResponse, InputId, InteractionId, JsonText, ModelSelection,
-    ModelSelectionOptions, SessionId, SessionRequest, SessionResponse, SystemRequest,
-    SystemResponse,
+    ContentHash, ContentRef, ControlRequest, ControlResponse, ImageRefView, InputId, InteractionId,
+    JsonText, ModelSelection, ModelSelectionOptions, SessionId, SessionRequest, SessionResponse,
+    SystemRequest, SystemResponse,
 };
 use qaqharness_core::runtime::local::LocalClient;
 use qaqharness_core::runtime::{BootOptions, CoreRuntime};
@@ -23,8 +23,9 @@ use tokio::sync::watch;
 pub use error::CoreError;
 pub use types::{
     HostHealth, MobileAskAnswer, MobileBlockView, MobileEventListener, MobileInteractionView,
-    MobilePermissionScope, MobileSessionEvent, MobileSessionSnapshot, MobileSessionSummary,
-    MobileSubscription, MobileToolCallView, ProviderCatalogSnapshot, SubscriptionAttached,
+    MobileImageRef, MobilePermissionScope, MobileSessionEvent, MobileSessionSnapshot,
+    MobileSessionSummary, MobileSubscription, MobileToolCallView, MobileUploadedBlob,
+    ProviderCatalogSnapshot, SubscriptionAttached,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -72,6 +73,22 @@ fn parse_input_id(raw: &str) -> Result<InputId, CoreError> {
     InputId::new(raw.to_string()).map_err(|error| CoreError::InvalidArgument {
         detail: format!("invalid input_id: {error}"),
     })
+}
+
+fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
 }
 
 #[uniffi::export]
@@ -259,6 +276,98 @@ impl MobileHost {
             }
             other => Err(CoreError::Runtime {
                 detail: format!("unexpected send_prompt response: {other:?}"),
+            }),
+        }
+    }
+
+    /// Store raw attachment bytes into the session content hub and detect supported image magic bytes.
+    pub fn upload_session_blob(
+        &self,
+        session_id: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    ) -> Result<MobileUploadedBlob, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let len = bytes.len() as u64;
+        let detected_image_mime = detect_image_mime(&bytes).map(str::to_string);
+        let effective_mime = detected_image_mime
+            .as_deref()
+            .or_else(|| {
+                let trimmed = mime_type.trim();
+                if trimmed.is_empty() { None } else { Some(trimmed) }
+            })
+            .unwrap_or("application/octet-stream");
+        let hash_hex = self.rt.block_on(async {
+            tokio::time::timeout(
+                CALL_TIMEOUT,
+                self.core.hub().put_content_async(
+                    session_id.as_str(),
+                    effective_mime,
+                    bytes,
+                    false,
+                ),
+            )
+            .await
+            .map_err(|_| CoreError::Runtime {
+                detail: "upload_session_blob timed out".to_string(),
+            })?
+            .map_err(|error| CoreError::Io {
+                detail: format!("store session blob: {error}"),
+            })
+        })?;
+        Ok(MobileUploadedBlob {
+            hash_hex,
+            len,
+            detected_image_mime,
+        })
+    }
+
+    /// Send a prompt with uploaded multimodal image blobs and/or generic attachment blob hashes.
+    pub fn send_prompt_with_media(
+        &self,
+        session_id: String,
+        input_id: String,
+        text: String,
+        images: Vec<MobileImageRef>,
+        attachment_hashes: Vec<String>,
+    ) -> Result<String, CoreError> {
+        let session_id = parse_session_id(&session_id)?;
+        let input_id = parse_input_id(&input_id)?;
+        let mut image_views = Vec::with_capacity(images.len());
+        for img in images {
+            let hash = ContentHash::from_hex(&img.hash_hex).map_err(|error| {
+                CoreError::InvalidArgument {
+                    detail: format!("invalid image hash: {error}"),
+                }
+            })?;
+            image_views.push(ImageRefView {
+                hash,
+                len: img.len,
+                mime_type: img.mime_type,
+            });
+        }
+        let mut attachments = Vec::with_capacity(attachment_hashes.len());
+        for hex in attachment_hashes {
+            let hash = ContentHash::from_hex(&hex).map_err(|error| {
+                CoreError::InvalidArgument {
+                    detail: format!("invalid attachment hash: {error}"),
+                }
+            })?;
+            attachments.push(ContentRef::Blob { hash, len: 0 });
+        }
+        let resp = self.call_v3(ControlRequest::Command(CommandRequest::SendPrompt {
+            session_id,
+            input_id,
+            text,
+            attachments,
+            images: image_views,
+        }))?;
+        match resp {
+            ControlResponse::Command(CommandResponse::Accepted { input_id }) => {
+                Ok(input_id.as_str().to_string())
+            }
+            other => Err(CoreError::Runtime {
+                detail: format!("unexpected send_prompt_with_media response: {other:?}"),
             }),
         }
     }
