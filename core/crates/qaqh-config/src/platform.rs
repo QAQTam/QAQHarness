@@ -100,13 +100,18 @@ pub fn ensure_data_root() -> io::Result<PathBuf> {
             "QAQ-Harness data root is empty",
         ));
     }
-    let owner_home = canonical_home()?;
-    if !data_root_is_pinned() {
-        validate_data_root_location(&root, &owner_home)?;
-    }
+    let pinned = data_root_is_pinned();
+    let owner_home_opt = if pinned {
+        canonical_home().ok()
+    } else {
+        let home = canonical_home()?;
+        validate_data_root_location(&root, &home)?;
+        Some(home)
+    };
     fs::create_dir_all(&root)?;
     reject_link(&root)?;
     let canonical_root = fs::canonicalize(&root)?;
+    let owner_home = owner_home_opt.unwrap_or_else(|| canonical_root.clone());
     let marker_path = canonical_root.join(DATA_ROOT_MARKER);
     if marker_path.exists() {
         return verify_data_root(&canonical_root);
@@ -148,11 +153,18 @@ pub fn verify_data_root(root: &Path) -> io::Result<PathBuf> {
         ));
     }
     reject_link(root)?;
-    let owner_home = canonical_home()?;
     let configured = data_dir();
-    validate_data_root_location(&configured, &owner_home)?;
+    let pinned = data_root_is_pinned();
+    let owner_home_opt = if pinned {
+        canonical_home().ok()
+    } else {
+        let home = canonical_home()?;
+        validate_data_root_location(&configured, &home)?;
+        Some(home)
+    };
     let expected = fs::canonicalize(configured)?;
     let canonical = fs::canonicalize(root)?;
+    let owner_home = owner_home_opt.unwrap_or_else(|| expected.clone());
     verify_data_root_paths(&canonical, &expected, &owner_home)
 }
 

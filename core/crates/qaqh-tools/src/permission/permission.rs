@@ -152,7 +152,11 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
         return None;
     }
 
-    if !with_escalated && !qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation {
+    #[cfg(feature = "local-exec")]
+    let has_write_isolation = qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation;
+    #[cfg(not(feature = "local-exec"))]
+    let has_write_isolation = false;
+    if !with_escalated && !has_write_isolation {
         parts.push(
             "WARNING: sandbox not enforced on this platform — the command will run with full user privileges (filesystem & network)"
                 .to_string(),

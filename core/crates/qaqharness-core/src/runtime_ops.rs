@@ -1,11 +1,15 @@
 use std::io::Write as _;
 
+#[cfg(feature = "desktop")]
 #[allow(unsafe_code)]
 pub(crate) fn reclaim_idle_heap() {
     unsafe {
         libmimalloc_sys::mi_collect(true);
     }
 }
+
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn reclaim_idle_heap() {}
 
 pub(crate) fn init_file_logging() {
     type LogWriter = std::io::BufWriter<std::fs::File>;

@@ -2,7 +2,7 @@
 name = "qaqh-ffi"
 version.workspace = true
 edition = "2024"
-description = "UniFFI bindings over qaqh-client for mobile shells (Android)"
+description = "UniFFI bindings over headless qaqharness-core (RingingV3) for mobile shells (Android)"
 license.workspace = true
 
 [lib]
@@ -14,12 +14,11 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+qaqharness-core = { path = "../qaqharness-core", default-features = false }
+qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-client = { path = "../qaqh-client" }
-qaqh-ringing = { path = "../qaqh-ringing" }
 uniffi = { version = "0.32.2", features = ["tokio", "cli"] }
-serde = { version = "1", features = ["derive"] }
 log = "0.4"
-serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
 

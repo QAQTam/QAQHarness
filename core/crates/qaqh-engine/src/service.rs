@@ -58,14 +58,20 @@ impl QaqhService {
             }
         }
 
+        #[cfg(feature = "mcp")]
         qaqh_mcp::install_manager(qaqh_mcp::McpManager::new(config.mcp.clone()));
 
-        apply_exec_env_overlay(&config);
-        apply_exec_resource_guard(&config);
+        #[cfg(feature = "local-exec")]
+        {
+            apply_exec_env_overlay(&config);
+            apply_exec_resource_guard(&config);
+        }
 
         if tokio::runtime::Handle::try_current().is_ok() {
+            #[cfg(feature = "mcp")]
             spawn_mcp_reloader();
             spawn_config_file_poller();
+            #[cfg(feature = "local-exec")]
             spawn_exec_env_reloader();
         }
 
@@ -269,19 +275,22 @@ impl QaqhService {
             component_count += 1;
             monitor.update_component(component);
         }
-        let mcp_connections = qaqh_mcp::manager_slot().connections();
-        let mcp_name_bytes = mcp_connections
-            .iter()
-            .map(|connection| connection.name().len() as u64)
-            .sum();
-        monitor.update_component(crate::memwatch::ComponentMemory {
-            name: "mcp.connections".into(),
-            item_count: mcp_connections.len() as u64,
-            payload_bytes: Some(mcp_name_bytes),
-            heap_estimate_bytes: None,
-            ..Default::default()
-        });
-        component_count += 1;
+        #[cfg(feature = "mcp")]
+        {
+            let mcp_connections = qaqh_mcp::manager_slot().connections();
+            let mcp_name_bytes = mcp_connections
+                .iter()
+                .map(|connection| connection.name().len() as u64)
+                .sum();
+            monitor.update_component(crate::memwatch::ComponentMemory {
+                name: "mcp.connections".into(),
+                item_count: mcp_connections.len() as u64,
+                payload_bytes: Some(mcp_name_bytes),
+                heap_estimate_bytes: None,
+                ..Default::default()
+            });
+            component_count += 1;
+        }
         let images = qaqh_tools::workspace::read_image::memory_stats();
         monitor.update_component(crate::memwatch::ComponentMemory {
             name: "workspace.image_registry".into(),
@@ -698,6 +707,7 @@ impl QaqhService {
     }
 }
 
+#[cfg(feature = "mcp")]
 fn spawn_mcp_reloader() {
     let rx = qaqh_config::watch::subscribe();
     tokio::spawn(async move {
@@ -725,6 +735,7 @@ fn spawn_mcp_reloader() {
     });
 }
 
+#[cfg(any(feature = "mcp", feature = "local-exec"))]
 async fn reload_loop<F, Fut>(
     mut rx: tokio::sync::watch::Receiver<Option<Arc<qaqh_config::Config>>>,
     on_publish: F,
@@ -740,6 +751,7 @@ async fn reload_loop<F, Fut>(
     }
 }
 
+#[cfg(feature = "local-exec")]
 fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
     let store = qaqh_config::secrets::SecretStore::default_location();
     let mut resolved = std::collections::BTreeMap::new();
@@ -760,6 +772,7 @@ fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
     true
 }
 
+#[cfg(feature = "local-exec")]
 fn apply_exec_resource_guard(config: &qaqh_config::Config) {
     let guard = config.exec.resource_guard.clone().sanitized();
     qaqh_tools::process::exec_session::resource_guard::set_process_config(
@@ -774,6 +787,7 @@ fn apply_exec_resource_guard(config: &qaqh_config::Config) {
     );
 }
 
+#[cfg(feature = "local-exec")]
 fn spawn_exec_env_reloader() {
     let rx = qaqh_config::watch::subscribe();
     tokio::spawn(async move {

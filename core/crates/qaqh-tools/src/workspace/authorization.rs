@@ -319,14 +319,19 @@ pub fn admit_with_context(
             .get("with_escalated_permissions")
             .and_then(serde_json::Value::as_bool)
             == Some(true);
-    let exec_backend_resolved =
-        qaqh_sandbox::exec_backend_enforces_write_isolation(&context.sandbox_spec);
+    #[cfg(feature = "local-exec")]
+    let (exec_backend_resolved, platform_write_isolation) = (
+        qaqh_sandbox::exec_backend_enforces_write_isolation(&context.sandbox_spec),
+        qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation,
+    );
+    #[cfg(not(feature = "local-exec"))]
+    let (exec_backend_resolved, platform_write_isolation) = (false, false);
     let exec_class = if !sandboxed
         && invocation.tool_name == "exec_command"
         && !requests_escalation
         && context.sandbox_spec.enabled
         && exec_backend_resolved
-        && qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation
+        && platform_write_isolation
     {
         Some(crate::workspace::permission::classify_exec_args(&invocation.args))
     } else {

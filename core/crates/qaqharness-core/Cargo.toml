@@ -13,23 +13,24 @@ path = "src/lib.rs"
 [[bin]]
 name = "qaqh"
 path = "src/main.rs"
+required-features = ["desktop"]
 
 [dependencies]
-agent-client-protocol = { version = "=5.2.0", features = ["stdio"] }
+agent-client-protocol = { version = "=5.2.0", features = ["stdio"], optional = true }
 uuid = { version = "1", features = ["v4"] }
 qaqh-config = { path = "../qaqh-config" }
-qaqh-tui = { path = "../qaqh-tui" }
+qaqh-tui = { path = "../qaqh-tui", optional = true }
 ulid = { workspace = true }
-qaqh-mcp = { path = "../qaqh-mcp" }
-qaqh-engine = { path = "../qaqh-engine" }
+qaqh-mcp = { path = "../qaqh-mcp", optional = true }
+qaqh-engine = { path = "../qaqh-engine", default-features = false }
 # v4.12 P6-2：命令面强类型化后，桥层直接构造 agent-runtime 的会话输入载荷
 # （`SessionTurnInput`）与 `qaqh_config::profile` 的配置 patch，不再经 V2 契约 crate 中转。
-qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
 qaqh-subagent = { path = "../qaqh-subagent" }
 # ADR-0033 切片 2：worktree 工具宿主安装（server.rs）。
-qaqh-gitx = { path = "../qaqh-gitx" }
+qaqh-gitx = { path = "../qaqh-gitx", optional = true }
 qaqh-session = { path = "../qaqh-session" }
-qaqh-tools = { path = "../qaqh-tools" }
+qaqh-tools = { path = "../qaqh-tools", default-features = false }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # v4.8 P3-6:CLI(status/stop/todo)改走 `V3Client::connect_local` 本地 IPC,
@@ -57,10 +58,29 @@ hex = { workspace = true }
 tempfile = { workspace = true }
 # v4.5 P2-2b（plan §三.5）：zed_integration 的 JSONC 解析/编辑单源（CST 一等
 # 编辑 API，替换基线 480 行手写状态机；features 在根 workspace 声明处统一）。
-jsonc-parser = { workspace = true }
-mimalloc = { workspace = true }
+jsonc-parser = { workspace = true, optional = true }
+mimalloc = { workspace = true, optional = true }
 # 生产期主动页归还：启动配置 mi_option_purge_delay，空闲 60s 周期调用 mi_collect(false) 还页给 OS。
-libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+libmimalloc-sys = { version = "0.1.49", features = ["extended"], optional = true }
+
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:agent-client-protocol",
+    "dep:qaqh-tui",
+    "dep:qaqh-mcp",
+    "dep:qaqh-sandbox",
+    "dep:qaqh-gitx",
+    "dep:jsonc-parser",
+    "dep:mimalloc",
+    "dep:libmimalloc-sys",
+    "qaqh-engine/local-fs",
+    "qaqh-engine/local-exec",
+    "qaqh-engine/mcp",
+    "qaqh-engine/gitx",
+    "qaqh-tools/local-fs",
+    "qaqh-tools/local-exec",
+]
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

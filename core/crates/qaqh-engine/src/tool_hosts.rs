@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::service::QaqhService;
 
+#[cfg(feature = "mcp")]
 fn artifact_blob_store() -> Arc<qaqh_tool_core::v2::DiskArtifactBlobStore> {
     Arc::new(qaqh_tool_core::v2::DiskArtifactBlobStore::new(
         qaqh_config::platform::data_dir().join("artifacts"),
@@ -13,6 +14,7 @@ pub(crate) struct SessionToolHosts {
     pub subagent: Arc<dyn qaqh_subagent::SubagentHost>,
     pub task: Arc<dyn qaqh_subagent::TaskBoardHost>,
     pub goal: Arc<dyn qaqh_subagent::goal::GoalHost>,
+    #[cfg(feature = "gitx")]
     pub gitx: Arc<dyn qaqh_gitx::GitxHost>,
     pub todo: Arc<dyn qaqh_tools::workspace::todo::TodoHost>,
 }
@@ -24,6 +26,7 @@ impl SessionToolHosts {
             subagent: Arc::new(service.clone()),
             task: Arc::new(service.clone()),
             goal: Arc::new(service.clone()),
+            #[cfg(feature = "gitx")]
             gitx: Arc::new(service.clone()),
             todo: Arc::new(service.clone()),
         })
@@ -34,18 +37,24 @@ impl SessionToolHosts {
         is_child: bool,
         team_mode: bool,
     ) -> Vec<qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool> {
+        #[cfg(feature = "gitx")]
         let mut tools = qaqh_gitx::v2::v2_tools(Arc::clone(&self.gitx));
+        #[cfg(not(feature = "gitx"))]
+        let mut tools: Vec<qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool> = Vec::new();
 
-        let transport: Arc<dyn qaqh_mcp::GatewayTransport> =
-            Arc::new(qaqh_mcp::ManagerTransport {
-                manager: qaqh_mcp::manager_slot(),
-            });
-        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-            qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
-        ));
-        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-            qaqh_mcp::McpCallTool::new(transport, artifact_blob_store()),
-        ));
+        #[cfg(feature = "mcp")]
+        {
+            let transport: Arc<dyn qaqh_mcp::GatewayTransport> =
+                Arc::new(qaqh_mcp::ManagerTransport {
+                    manager: qaqh_mcp::manager_slot(),
+                });
+            tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+                qaqh_mcp::McpListTool::new(Arc::clone(&transport)),
+            ));
+            tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+                qaqh_mcp::McpCallTool::new(transport, artifact_blob_store()),
+            ));
+        }
         let mut subagent = qaqh_subagent::v2::v2_tools(
             Arc::clone(&self.subagent),
             Arc::clone(&self.task),
@@ -76,7 +85,7 @@ impl SessionToolHosts {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mcp"))]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;

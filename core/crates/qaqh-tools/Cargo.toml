@@ -9,7 +9,7 @@ description = "QAQ-Harness tool domain: permission engine + workspace facade + f
 # 契约面（tool-core / types / protocol）与域内既有单源 crate。
 qaqh-auth = { path = "../qaqh-auth" }
 qaqh-protocol = { path = "../qaqh-protocol" }
-qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-config = { path = "../qaqh-config" }
@@ -25,7 +25,7 @@ ignore = "0.4.33"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 log = "0.4"
 path-clean = { workspace = true }
-portable-pty = "0.9"
+portable-pty = { version = "0.9", optional = true }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 schemars = "1"
@@ -35,7 +35,7 @@ sha2 = "0.11"
 similar = { version = "3.1", features = ["text"] }
 tempfile = { workspace = true }
 tokio = { version = "1", features = ["rt"] }
-ulid = { workspace = true }
+ulid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -57,11 +57,17 @@ windows-sys = { workspace = true, features = [
 # 中可解析（`CARGO_BIN_EXE_*` 只对本包的 bin target 生效）。
 name = "qaqh-tools-sandbox-exec"
 path = "../qaqh-sandbox/src/bin/qaqh-sandbox-exec.rs"
+required-features = ["local-exec"]
 
 [lints]
 workspace = true
 
 [features]
+default = ["local-fs", "local-exec"]
+# 桌面本地文件读写工具组（read/write/edit/delete/glob/grep/apply_patch）
+local-fs = []
+# 桌面本地进程/PTY/沙箱工具组（exec_command/write_stdin + qaqh-sandbox + portable-pty）
+local-exec = ["dep:qaqh-sandbox", "dep:portable-pty", "dep:ulid"]
 # 测试装置：暴露 v1 `ToolManager::register`（legacy ToolHandler）供跨 crate 测试使用；
 # 生产构建不启用。
 test-harness = []

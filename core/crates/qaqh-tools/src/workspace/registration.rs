@@ -17,7 +17,9 @@ pub fn build_session_tool_surface(
 
     let manager = std::sync::Arc::new(std::sync::Mutex::new(mgr));
     let mut v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool> = Vec::new();
+    #[cfg(feature = "local-fs")]
     v2_tools.extend(crate::file::v2::v2_tools(&files));
+    #[cfg(feature = "local-exec")]
     v2_tools.extend(crate::process::v2::v2_tools());
     v2_tools.extend(crate::workspace::v2::v2_tools(
         todo_host,

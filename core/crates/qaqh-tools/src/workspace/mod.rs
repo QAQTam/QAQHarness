@@ -5,6 +5,7 @@ pub use crate::file::copy_range;
 pub use crate::permission::conflict;
 pub use crate::file::grep_tool;
 pub use crate::file::pending;
+#[cfg(feature = "local-exec")]
 pub use crate::process::exec;
 
 pub use crate::file::apply_patch;
@@ -42,6 +43,7 @@ pub mod todo;
 pub mod visualize;
 
 pub use crate::permission::workspace;
+#[cfg(feature = "local-exec")]
 pub use crate::process::process_registry;
 
 pub mod registration;
@@ -55,6 +57,8 @@ pub mod audit;
 
 pub use crate::file::journal;
 
+#[cfg(feature = "local-exec")]
+#[cfg(feature = "local-exec")]
 pub use exec::{bootstrap as bootstrap_exec_shell, register_shell as register_exec_shell};
 pub use manager::ToolManager;
 
