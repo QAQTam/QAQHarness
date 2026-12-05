@@ -44,6 +44,13 @@
   4. 真机 GUI/TUI 操作验收、Windows/macOS 打包实测、跨机配对兑换**未跑**（详见蓝图 §六「未覆盖清单」）。
 - **失败模式**：`EventCursor` 的 resync 闸若被绕过，旧代际增量会拼进新时间线（错位的假历史）——因此 `accept` 在闸关闭时**无条件拒绝**，不存在「尽量应用」的分支。
 - **闸门冲击**：新增 `just check-tui`/`test-tui`/`test-tui-e2e`，`package-debug` 由两二进制变三二进制；HS-01 静态铁闸**零变化**（实测仍 ALL GREEN）。
+- **并发写入者撞车留痕**（宪法第 15 条）：本切片施工期（2026-12-06 夜间）主检出树
+  `/home/qaqtam/项目/QAQHarness` 上有另一写入者正在把 `qaqharness-core` 改名为
+  `qaqh-core`（未提交，涉及 `core/Cargo.toml`、`justfile`、`scripts/hard-standard-*.sh`、
+  `.github/workflows/*.yml` 等 18 个文件）。该改名**不触及** `tui/` 与
+  `qaqh-client`/`qaqh-protocol`/`qaqh-config`，本切片因此不受影响；但 `justfile` 双方
+  同名改动（对方改 crate 名、本方加 `*-tui` 目标）在合并时需**逐行复核**，
+  `build-core`/`test-core` 的 `-p qaqharness-core` 需按合并时的新 crate 名重解析。
 
 ## 5. 落地清单
 
