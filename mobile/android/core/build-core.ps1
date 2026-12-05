@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Project = Split-Path -Parent $PSScriptRoot
-$BackendDir = if ($env:QAQH_BACKEND_DIR) { $env:QAQH_BACKEND_DIR } else { Join-Path $Project "..\QAQHarness\core" }
+$BackendDir = if ($env:QAQH_BACKEND_DIR) { $env:QAQH_BACKEND_DIR } else { Join-Path $Project "..\..\core" }
 $Backend = (Resolve-Path $BackendDir).Path
 $NdkVersion = "30.0.16248370"
 $Abis = @("arm64-v8a", "x86_64")
