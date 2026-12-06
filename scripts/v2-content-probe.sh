@@ -36,7 +36,7 @@ esac
 mkdir -p "$DATA/sessions"
 
 echo "== building daemon =="
-cargo build -q -p qaqharness-core
+cargo build -q -p qaqh-core
 
 export QAQH_CONTENT_PROBE_ROOT="$ROOT"
 export QAQH_CONTENT_PROBE_DATA="$DATA"

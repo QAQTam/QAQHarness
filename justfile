@@ -90,16 +90,16 @@ test-desktop:
 test-desktop:
     $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
-# 核心与 TUI 单测（qaqharness-core + qaqh-tui）
+# 核心与 TUI 单测（qaqh-core + qaqh-tui）
 [unix]
 [working-directory: 'core']
 test-core:
-    CARGO_TARGET_DIR="{{core_target}}" cargo test --locked -j{{test_jobs}} -p qaqharness-core -p qaqh-tui
+    CARGO_TARGET_DIR="{{core_target}}" cargo test --locked -j{{test_jobs}} -p qaqh-core -p qaqh-tui
 
 [windows]
 [working-directory: 'core']
 test-core:
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked -j{{test_jobs}} -p qaqharness-core -p qaqh-tui
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-core -p qaqh-tui
 
 # 进程级隔离并行单测（依赖本机 cargo-nextest，天然隔离全局 static 竞态）
 [unix]
@@ -126,9 +126,9 @@ build-core profile="release":
     fi
     if [ "{{profile}}" = "release" ]; then
         CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked -p qaqharness-core --bin qaqh
+            cargo build --release --locked -p qaqh-core --bin qaqh
     else
-        cargo build --locked -p qaqharness-core --bin qaqh
+        cargo build --locked -p qaqh-core --bin qaqh
     fi
 
 # 1b. 本机专属指令集编译（自动对齐当前 CPU：如 Ivy Bridge 启 SSE4.2/AES-NI/ERMS 且零 AVX2 SIGILL 风险）
@@ -163,15 +163,15 @@ pgo-core jobs="2":
         cargo run --release --locked -j{{jobs}} -p qaqh-session --example perf_session >/dev/null
     echo "[PGO 2/3] 合并 LLVM Profile..."
     llvm-profdata merge -o "$PGO_DIR/merged.profdata" "$PGO_DIR"
-    echo "[PGO 3/3] 消费画像重编 qaqharness-core(qaqh) Release（冷热页拆分 + 分支优化）..."
+    echo "[PGO 3/3] 消费画像重编 qaqh-core(qaqh) Release（冷热页拆分 + 分支优化）..."
     RUSTFLAGS="-C profile-use=$PGO_DIR/merged.profdata -C llvm-args=-pgo-warn-missing-function $CPU_FLAG" \
-        cargo build --release --locked -j{{jobs}} -p qaqharness-core
+        cargo build --release --locked -j{{jobs}} -p qaqh-core
     echo "[PGO] 完成：$CARGO_TARGET_DIR/release/qaqh"
 
 [windows]
 [working-directory: 'core']
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqharness-core --bin qaqh } else { cargo build --locked -p qaqharness-core --bin qaqh }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-core --bin qaqh } else { cargo build --locked -p qaqh-core --bin qaqh }
 
 # 2. 编译桌面端（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]

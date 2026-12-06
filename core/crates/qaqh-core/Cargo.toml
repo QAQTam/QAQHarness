@@ -1,5 +1,5 @@
 [package]
-name = "qaqharness-core"
+name = "qaqh-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ description = "QAQHarness core: headless service, native TUI host, one-shot CLI 
 build = "build.rs"
 
 [lib]
-name = "qaqharness_core"
+name = "qaqh_core"
 path = "src/lib.rs"
 
 [[bin]]

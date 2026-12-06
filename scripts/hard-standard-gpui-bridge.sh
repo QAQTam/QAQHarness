@@ -40,7 +40,7 @@ CARGO_TARGET_DIR="$GPUI_TARGET" cargo test --locked -j"$JOBS" \
 
 step "4/4 真实跨进程握手联通烟测（独立临时 QAQH_DATA_DIR）"
 CARGO_TARGET_DIR="$BACKEND_TARGET" cargo build --locked -j"$JOBS" \
-    --manifest-path "$BACKEND/Cargo.toml" -p qaqharness-core --bin qaqh \
+    --manifest-path "$BACKEND/Cargo.toml" -p qaqh-core --bin qaqh \
     || fail "后端 daemon 构建失败"
 DAEMON_BIN="$BACKEND_TARGET/debug/qaqh"
 [ -x "$DAEMON_BIN" ] || fail "daemon 可执行文件不存在: $DAEMON_BIN"

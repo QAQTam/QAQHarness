@@ -8,7 +8,7 @@ members = [
     "crates/qaqh-auth",
     "crates/qaqh-engine",
     "crates/qaqh-transport",
-    "crates/qaqharness-core",
+    "crates/qaqh-core",
     "crates/qaqh-tui",
     "crates/qaqh-tools",
     "crates/qaqh-sandbox",

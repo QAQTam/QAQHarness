@@ -37,7 +37,7 @@ fs.mkdirSync(path.join(DATA, "sessions"), { recursive: true });
 console.log(`[${label}] checkout ${commit} …`);
 sh(`git -C "${WORKTREE}" checkout -f ${commit}`, { stdio: "ignore" });
 console.log(`[${label}] cargo build …`);
-sh(`cargo build -q -p qaqharness-core`, { cwd: WORKTREE, env: { ...process.env, CARGO_TARGET_DIR: TARGET_DIR } });
+sh(`cargo build -q -p qaqh-core`, { cwd: WORKTREE, env: { ...process.env, CARGO_TARGET_DIR: TARGET_DIR } });
 const daemonBin = path.join(TARGET_DIR, "debug", "qaqh.exe");
 if (!fs.existsSync(daemonBin)) throw new Error("daemon binary missing");
 

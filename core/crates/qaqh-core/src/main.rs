@@ -5,5 +5,5 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    qaqharness_core::cli::run()
+    qaqh_core::cli::run()
 }

@@ -2,7 +2,7 @@
 name = "qaqh-ffi"
 version.workspace = true
 edition = "2024"
-description = "UniFFI bindings over headless qaqharness-core (RingingV3) for mobile shells (Android)"
+description = "UniFFI bindings over headless qaqh-core (RingingV3) for mobile shells (Android)"
 license.workspace = true
 
 [lib]
@@ -14,7 +14,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
-qaqharness-core = { path = "../qaqharness-core", default-features = false }
+qaqh-core = { path = "../qaqh-core", default-features = false }
 qaqh-engine = { path = "../qaqh-engine", default-features = false }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-protocol = { path = "../qaqh-protocol" }
