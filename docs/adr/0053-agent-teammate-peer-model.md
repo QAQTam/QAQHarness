@@ -1,6 +1,6 @@
 # ADR-0053: Agent Teammate 平等队友管理体系（退役旧 parent-owned 子代理树，排期 `27.0.0-alpha.1`）
 
-状态: `已采纳（未实施 · 排期 27.0.0-alpha.1）` · 2026-11-29 拍板 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12 条）、[ADR-0014](0014-subagent-as-session.md)、[ADR-0016](0016-handoff-kernel-fork.md)、[ADR-0018](0018-subagent-terminal-truth.md)、[ADR-0033](0033-agent-team-2-colleagues-over-sessions.md)、[ADR-0052](0052-subagent-collab-deadlock-fixes.md) · **决策人：仓库所有者**
+状态: `已采纳（未实施 · 原排期 27.0.0-alpha.1，2026-12-06 重校准至 27.0.0-alpha.4）` · 2026-11-29 拍板 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12 条）、[ADR-0014](0014-subagent-as-session.md)、[ADR-0016](0016-handoff-kernel-fork.md)、[ADR-0018](0018-subagent-terminal-truth.md)、[ADR-0033](0033-agent-team-2-colleagues-over-sessions.md)、[ADR-0052](0052-subagent-collab-deadlock-fixes.md) · **决策人：仓库所有者**
 
 > 一句话：将多代理协作范式从旧的「父权从属子代理树（`parent_session_id → child` + `AgentPath` + 父停连坐杀子 + 禁用户直聊）」升级为「**平等团队容器（`Team`）+ 稳定逻辑成员（`Teammate`）+ 会话链头指针（`head_session_id`）**」；保留本仓 70%+ 优质会话/任务板底座，于 `v4.12`–`v4.15` 清债收口后在 **`27.0.0-alpha.1`** 一次性物理替换落地，零兼容层、零二次返工。
 
@@ -56,7 +56,7 @@
 
 ### 2.3 排期与分阶段落地策略
 
-- **正式实施版本位**：**`27.0.0-alpha.1`**（待 `v4.11` 桌面 OOM 封板与 `v4.12`–`v4.15` 反腐清场 + 六维硬标准签发 `PRE_27_0_0_SIGN_OFF.md` 后立即开工，施工蓝图见 [V27_0_ALPHA_1_PLAN.md](../v27.0/V27_0_ALPHA_1_PLAN.md)）。
+- **正式实施版本位**：原定 `27.0.0-alpha.1`，经 Monorepo 合体、PTC（`alpha.2`）、Plugin/MCP 与独立 TUI 迁 V3（`alpha.3`）顺延后，2026-12-06 重校准至 **`27.0.0-alpha.4`**（对应最新 `SCHEMA_VERSION 22→23`、`PROTOCOL_REV 6→7`、`core/`+`desktop/`+`tui/` 三端同步，施工蓝图见 [V27_0_ALPHA_4_AGENT_TEAMMATE_PLAN.md](../v27.0/V27_0_ALPHA_4_AGENT_TEAMMATE_PLAN.md)）。
 - **`v4.11`–`v4.15` 前置接缝与最小止血**：
   - `v4.11` 不大改旧子代理架构，仅做两处 ≤ 40 行的最小安全止血（防止子代理 `handoff` 逃逸 `SandboxMode::Main` + 防止 `unload_idle_sessions` 连坐杀在飞子代理），且禁止 GPUI 硬编码 `AgentPath`；
   - `v4.12`–`v4.15` 保持 `SessionCommand::SendInput`、`InteractionBroker`、`SessionOwner` 按任意 `SessionId` 对称，预留 `turn_engine/` 外置 `HandoffSuccessorHook` 接缝，并在 `v4.15 HS-06` 纳入对称性准入闸（已同步写入 [V4_12_TO_V4_15_REFORM_PLAN.md](../v4.12-4.15/V4_12_TO_V4_15_REFORM_PLAN.md) 与 [V4_12_TO_V4_15_REVIEWER_GUIDE.md](../v4.12-4.15/V4_12_TO_V4_15_REVIEWER_GUIDE.md)）。
