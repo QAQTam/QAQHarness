@@ -137,5 +137,5 @@ just test-tui
 | --- | --- | --- | --- | --- |
 | **`T1-0`** | SQLite `schema 22→23` + `qaqh-protocol` `PROTOCOL_REV 6→7` + 删除 `AgentPath`/`parent_agent_path` | ✅ 已完成 | `67e7feda` | 基线 `aebdca6d`;`-p qaqh-protocol -p qaqh-session` 全绿 |
 | **`T1-1`** | `qaqh-engine::team`(`MemberRouter` + 独立生命周期 + 显式 `StopTeam`/`DeleteTeam`)+ 物理清剿旧树 | ✅ 已完成 | `504432e6` | core 旧词表 rg==0;engine 177/179(2 个失败经主仓 `aebdca6d` 复验为既有环境问题) |
-| **`T1-2`** | 双向 `Handoff` 链头迁移 + `InteractionPolicy` 审批打通 + 6 组红→绿反证 | ⬜ 待启动 | — | `turn_engine/` 0 行改动 |
+| **`T1-2`** | 双向 `Handoff` 链头迁移 + `InteractionPolicy` 审批打通 + 6 组红→绿反证 | ✅ 已完成 | `e07baf59` | `turn_engine/` 0 行改动;`SandboxMode::Subagent`→`AutonomousSandbox`,`spawn/messaging` 按成员 `InteractionPolicy` 分流;`wait_for_agent_outcomes` 逐轮重解析链头 + 封箱不假醒;fork 提前 `advance_member_head` 并以 `turn_inter_agent_view`(新 DAO)继承原触发 `message_id` 续推;新集成套 `tests/teammate_lifecycle_invariants.rs` 6/6 绿(`--test-threads=1`,二次复跑稳定),T2/T3 反证(回退修复必红)实测通过;engine 177/179、core 146/147 与 `aebdca6d` 基线既有环境失败一致;`SandboxMode::Subagent`/`subagent_sandbox` 词表 rg==0 |
 | **`T1-3`** | `qaqh-subagent` 工具面收敛 + Desktop/TUI 三端联动 + 递增 `27.0.0-alpha.4` 封板 | ⬜ 待启动 | — | 全量门禁绿灯后回写 `ADR-0053` |
