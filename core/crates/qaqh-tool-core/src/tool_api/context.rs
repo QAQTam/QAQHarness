@@ -17,7 +17,7 @@ pub enum SandboxMode {
     #[default]
     Main,
 
-    Subagent,
+    AutonomousSandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

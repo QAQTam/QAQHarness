@@ -67,8 +67,14 @@ pub const SLASH_COMMANDS: &[SlashDef] = &[
     },
     SlashDef {
         name: "subagents",
-        desc: "子代理与 inbox",
-        hint: "/subagents  查看 Team roster、未读 inbox 与子代理 transcript",
+        desc: "队友与 inbox",
+        hint: "/subagents  查看 Team roster、未读 inbox；Enter 直聊、o 观测",
+        surface: SlashSurface::Workspace,
+    },
+    SlashDef {
+        name: "stopteam",
+        desc: "停止整队",
+        hint: "/stopteam  显式取消全队（含 lead）在飞回合（不影响队友会话存续）",
         surface: SlashSurface::Workspace,
     },
     SlashDef {
@@ -107,6 +113,8 @@ pub enum SlashCmd {
     Model,
     History,
     Subagents,
+    /// `/stopteam`：显式统一取消全队在飞回合（`ADR-0053`）。
+    StopTeam,
     Workspace,
     Clear,
     Export {
@@ -149,6 +157,7 @@ pub fn parse(input: &str) -> Option<SlashCmd> {
         "model" => Some(SlashCmd::Model),
         "history" => Some(SlashCmd::History),
         "subagents" => Some(SlashCmd::Subagents),
+        "stopteam" => Some(SlashCmd::StopTeam),
         "workspace" => Some(SlashCmd::Workspace),
         "clear" => Some(SlashCmd::Clear),
         "export" => {

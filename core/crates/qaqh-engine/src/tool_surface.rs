@@ -235,7 +235,7 @@ impl WorkspaceToolPort {
         let pre_bind_level = Some(policy.permission_level as u8).filter(|level| *level > 0);
         let sandbox = matches!(
             policy.sandbox,
-            qaqh_tools::workspace::tool_api::SandboxMode::Subagent
+            qaqh_tools::workspace::tool_api::SandboxMode::AutonomousSandbox
         );
         let invocation = qaqh_tools::workspace::ToolInvocation {
             session_id: self.session_id.clone(),

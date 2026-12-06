@@ -64,17 +64,16 @@ impl SubagentHost for TaggedSubagentHost {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(SpawnedSubagent {
-                session_id: format!("child-{}", self.tag),
                 child_session_id: format!("child-{}", self.tag),
-                parent_agent_path: "/root".to_string(),
-                child_agent_path: format!("/root/worker-{}", self.tag),
+                team_id: "team-1".to_string(),
+                member_id: format!("child-{}", self.tag),
+                name: format!("worker-{}", self.tag),
             })
         })
     }
     fn list_agents<'a>(
         &'a self,
         _caller: &'a str,
-        _prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
         Box::pin(async move { Ok(Vec::new()) })
     }
@@ -135,6 +134,7 @@ impl TaskBoardHost for TaggedTaskHost {
             title: request.title.to_string(),
             state: "open".to_string(),
             owner: None,
+            created_by: "m-lead".to_string(),
             claim_epoch: 0,
             depends_on: Vec::new(),
             artifacts: Vec::new(),
@@ -142,7 +142,6 @@ impl TaskBoardHost for TaggedTaskHost {
             write_scopes: Vec::new(),
             ready: true,
             write_scope_warnings: Vec::new(),
-            owner_session_id: None,
             result_ref: None,
             created_at_ms: 0,
             updated_at_ms: 0,
@@ -247,7 +246,7 @@ async fn two_host_sets_route_concurrently_without_cross_contamination() {
         names
     };
     assert_eq!(names(&tools_a), names(&tools_b), "两套宿主词表必须一致");
-    for name in ["spawn_subagent", "list_agents", "send_message", "wait_agent", "interrupt_agent"] {
+    for name in ["spawn_teammate", "list_teammates", "send_message", "wait_teammate", "interrupt_teammate"] {
         assert!(names(&tools_a).iter().any(|n| n == name), "v2 surface missing {name}");
     }
 

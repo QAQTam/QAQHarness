@@ -335,7 +335,6 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     let cwd_str = dir.path().to_string_lossy().to_string();
 
-    // Repro 1: uncaught read on missing file must keep resource_missing + path + hint (not Execution/io_fault)
     let read_args = serde_json::json!({
         "brief": "读取不存在文件",
         "code": "await tools.read({ requests: [{ file_path: 'missing_spec.md' }] });",
@@ -363,7 +362,6 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         "must preserve missing path detail: {rendered}"
     );
 
-    // Repro 2: exact user screenshot repro — exec_command yield_time_ms=120000 must preserve ArgsDecode + field_violation + range reason
     let exec_args = serde_json::json!({
         "brief": "测试超界 yield_time_ms",
         "code": "await tools.exec_command({ cmd: 'echo hi', yield_time_ms: 120000 });",

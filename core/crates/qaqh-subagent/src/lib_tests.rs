@@ -12,7 +12,6 @@ impl SubagentHost for StubHost {
     fn list_agents<'a>(
         &'a self,
         _caller_session_id: &'a str,
-        _path_prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
         Box::pin(async move { Err("stub".to_string()) })
     }
@@ -72,18 +71,15 @@ fn spawn_subagent_schema_never_accepts_api_keys() {
 }
 
 #[test]
-fn list_agents_schema_is_registered_and_path_prefix_is_optional() {
+fn list_agents_schema_takes_no_arguments() {
     let handler = qaqh_tool_core::tool_api::schema::schema_of::<ListAgentsArgs>();
     assert_eq!(handler["type"], "object");
     assert!(
-        handler["properties"]
-            .as_object()
-            .expect("properties")
-            .contains_key("path_prefix")
-    );
-    assert!(
-        handler.get("required").is_none(),
-        "path_prefix must default to /root"
+        handler
+            .get("properties")
+            .and_then(|value| value.as_object())
+            .is_none_or(|properties| properties.is_empty()),
+        "队友列表无参数: {handler}"
     );
 }
 
@@ -179,25 +175,25 @@ fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
 #[test]
 fn task_builder_injects_identity_and_wraps_context() {
 
-    let bare = build_subagent_task("do the thing", "", false);
+    let bare = build_teammate_task("do the thing", "", false);
     assert!(bare.contains("[SYSTEM]"));
-    assert!(bare.contains(SUBAGENT_IDENTITY_PROMPT));
+    assert!(bare.contains(TEAMMATE_IDENTITY_PROMPT));
     assert!(bare.contains("[TASK]\ndo the thing"));
     assert!(!bare.contains("[CONTEXT]"));
-    assert!(bare.contains("you do not see the parent conversation"));
+    assert!(bare.contains("you do not see the lead conversation"));
 
     let with_ctx =
-        build_subagent_task("review the diff", "repo at F:\\proj\nbranch main", false);
+        build_teammate_task("review the diff", "repo at F:\\proj\nbranch main", false);
     assert!(with_ctx.contains(
-        "<main_subagent_message>\nrepo at F:\\proj\nbranch main\n</main_subagent_message>"
+        "<lead_message>\nrepo at F:\\proj\nbranch main\n</lead_message>"
     ));
     assert!(with_ctx.contains("[TASK]\nreview the diff"));
 
     assert!(with_ctx.find("[SYSTEM]").unwrap() < with_ctx.find("[TASK]").unwrap());
 
-    let forked = build_subagent_task("continue", "", true);
+    let forked = build_teammate_task("continue", "", true);
     assert!(forked.contains("completed turns are seeded into your context"));
-    assert!(forked.contains("do not see the parent's current in-flight turn"));
+    assert!(forked.contains("do not see the lead's current in-flight turn"));
 }
 
 #[test]
@@ -280,14 +276,15 @@ async fn missing_task_keeps_the_legacy_error_code() {
     }
 }
 
-fn listed_agent(path: &str, id: &str, answer: Option<&str>) -> ListedAgent {
+fn listed_agent(name: &str, member: &str, answer: Option<&str>) -> ListedAgent {
     ListedAgent {
-        root_session_id: "root".to_string(),
-        agent_id: id.to_string(),
-        agent_path: path.to_string(),
-        parent_agent_path: Some("/root".to_string()),
-        nickname: None,
+        team_id: "team-1".to_string(),
+        member_id: member.to_string(),
+        name: name.to_string(),
         role: None,
+        interaction_policy: "interactive".to_string(),
+        head_session_id: member.to_string(),
+        reply_to_member_id: Some("m-lead".to_string()),
         status: ListedAgentStatus::Completed,
         residency: ListedAgentResidency::Unloaded,
         created_at_ms: 0,
@@ -299,15 +296,15 @@ fn listed_agent(path: &str, id: &str, answer: Option<&str>) -> ListedAgent {
 }
 
 #[test]
-fn wait_targets_resolve_by_path_or_id_and_carry_the_outcome() {
+fn wait_targets_resolve_by_name_or_head_and_carry_the_outcome() {
     let listed = vec![
-        listed_agent("/root/review", "child-a", Some("done")),
-        listed_agent("/root/explore", "child-b", None),
+        listed_agent("review", "child-a", Some("done")),
+        listed_agent("explore", "child-b", None),
     ];
 
-    let by_path = wait_targets_from_listing(&listed, &["/root/review".to_string()]);
+    let by_path = wait_targets_from_listing(&listed, &["review".to_string()]);
     assert_eq!(by_path.len(), 1);
-    assert_eq!(by_path[0].agent_path, "/root/review");
+    assert_eq!(by_path[0].name, "review");
     assert_eq!(by_path[0].status, ListedAgentStatus::Completed);
     assert_eq!(
         by_path[0]
@@ -319,10 +316,10 @@ fn wait_targets_resolve_by_path_or_id_and_carry_the_outcome() {
 
     let by_id = wait_targets_from_listing(
         &listed,
-        &["child-b".to_string(), "/root/missing".to_string()],
+        &["child-b".to_string(), "missing".to_string()],
     );
     assert_eq!(by_id.len(), 1, "未知目标被忽略");
-    assert_eq!(by_id[0].agent_path, "/root/explore");
+    assert_eq!(by_id[0].name, "explore");
     assert!(by_id[0].outcome.is_none(), "未结束的目标没有终态摘要");
 }
 
@@ -332,6 +329,7 @@ fn board_task(task_id: &str, state: &str, scopes: &[&str], deps: &[&str]) -> Tas
         title: String::new(),
         state: state.to_string(),
         owner: None,
+        created_by: "m-lead".to_string(),
         claim_epoch: 0,
         depends_on: deps.iter().map(|dep| dep.to_string()).collect(),
         artifacts: Vec::new(),
@@ -339,7 +337,6 @@ fn board_task(task_id: &str, state: &str, scopes: &[&str], deps: &[&str]) -> Tas
         write_scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
         ready: false,
         write_scope_warnings: Vec::new(),
-        owner_session_id: None,
         result_ref: None,
         created_at_ms: 0,
         updated_at_ms: 0,
@@ -419,14 +416,15 @@ impl DeliverySpyHost {
         })
     }
 
-    fn child_listing(agent_id: &str, path: &str, parent: Option<&str>) -> ListedAgent {
+    fn child_listing(member_id: &str, name: &str) -> ListedAgent {
         ListedAgent {
-            root_session_id: "root-1".to_string(),
-            agent_id: agent_id.to_string(),
-            agent_path: path.to_string(),
-            parent_agent_path: parent.map(str::to_string),
-            nickname: None,
+            team_id: "root-1".to_string(),
+            member_id: member_id.to_string(),
+            name: name.to_string(),
             role: None,
+            interaction_policy: "interactive".to_string(),
+            head_session_id: member_id.to_string(),
+            reply_to_member_id: Some("root-1".to_string()),
             status: ListedAgentStatus::Running,
             residency: ListedAgentResidency::Loaded,
             created_at_ms: 0,
@@ -449,16 +447,12 @@ impl SubagentHost for DeliverySpyHost {
             self.children
                 .lock()
                 .expect("children")
-                .push(Self::child_listing(
-                    &format!("child-{name}"),
-                    &format!("/root/{name}"),
-                    Some("/root"),
-                ));
+                .push(Self::child_listing(&format!("child-{name}"), &name));
             Ok(SpawnedSubagent {
-                session_id: format!("child-{name}"),
                 child_session_id: format!("child-{name}"),
-                parent_agent_path: "/root".to_string(),
-                child_agent_path: format!("/root/{name}"),
+                team_id: "root-1".to_string(),
+                member_id: format!("child-{name}"),
+                name,
             })
         })
     }
@@ -466,7 +460,6 @@ impl SubagentHost for DeliverySpyHost {
     fn list_agents<'a>(
         &'a self,
         _caller_session_id: &'a str,
-        _path_prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
         Box::pin(async move { Ok(self.children.lock().expect("children").clone()) })
     }
@@ -565,8 +558,8 @@ async fn send_message_explicit_queue_mode_is_preserved() {
 #[tokio::test]
 async fn default_spawn_name_skips_taken_siblings() {
     let host = DeliverySpyHost::with_children(vec![
-        DeliverySpyHost::child_listing("root-1", "/root", None),
-        DeliverySpyHost::child_listing("child-sub", "/root/sub", Some("/root")),
+        DeliverySpyHost::child_listing("root-1", "lead"),
+        DeliverySpyHost::child_listing("child-sub", "sub"),
     ]);
     let tool = SpawnSubagentTool {
         host: Arc::clone(&host) as Arc<dyn SubagentHost>,
@@ -590,92 +583,10 @@ async fn default_spawn_name_skips_taken_siblings() {
 }
 
 #[tokio::test]
-async fn default_spawn_name_falls_back_to_morpheus_namespace() {
-    struct MorpheusHost {
-        children: Vec<ListedAgent>,
-    }
-    impl SubagentHost for MorpheusHost {
-        fn spawn_subagent<'a>(
-            &'a self,
-            request: SpawnSubagentRequest<'a>,
-        ) -> HostFuture<'a, Result<SpawnedSubagent, String>> {
-            Box::pin(async move {
-                Ok(SpawnedSubagent {
-                    session_id: format!("child-{}", request.requested_name),
-                    child_session_id: format!("child-{}", request.requested_name),
-                    parent_agent_path: "/morpheus".to_string(),
-                    child_agent_path: format!("/morpheus/{}", request.requested_name),
-                })
-            })
-        }
-        fn list_agents<'a>(
-            &'a self,
-            _caller_session_id: &'a str,
-            path_prefix: &'a str,
-        ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
-            Box::pin(async move {
-                if path_prefix == "/root" {
-                    return Err(
-                        "path prefix /root crosses agent namespaces from /morpheus".to_string()
-                    );
-                }
-                assert_eq!(path_prefix, "/morpheus");
-                Ok(self.children.clone())
-            })
-        }
-        fn send_agent_message<'a>(
-            &'a self,
-            request: SendAgentMessageRequest<'a>,
-        ) -> HostFuture<'a, Result<SentAgentMessage, String>> {
-            Box::pin(async move {
-                Ok(SentAgentMessage {
-                    message_id: "msg-m1".to_string(),
-                    recipient: request.target.to_string(),
-                    delivery: request.delivery,
-                })
-            })
-        }
-        fn wait_agent<'a>(
-            &'a self,
-            _: WaitAgentRequest<'a>,
-        ) -> HostFuture<'a, Result<WaitAgentOutcome, String>> {
-            Box::pin(async move { Err("stub".to_string()) })
-        }
-        fn interrupt_agent<'a>(
-            &'a self,
-            _: InterruptAgentRequest<'a>,
-        ) -> HostFuture<'a, Result<InterruptedAgent, String>> {
-            Box::pin(async move { Err("stub".to_string()) })
-        }
-    }
-
-    let host = Arc::new(MorpheusHost {
-        children: vec![
-            DeliverySpyHost::child_listing("morph-1", "/morpheus", None),
-            DeliverySpyHost::child_listing("child-sub", "/morpheus/sub", Some("/morpheus")),
-        ],
-    });
-    let tool = SpawnSubagentTool { host };
-    let out = tool
-        .execute(
-            &collab_ctx("morph-1"),
-            SpawnSubagentArgs {
-                task_description: "work".to_string(),
-                agent_name: None,
-                context: None,
-                mode: None,
-            },
-        )
-        .await
-        .expect("spawn in morpheus");
-    assert_eq!(out.name, "sub_2");
-}
-
-#[tokio::test]
 async fn explicit_spawn_name_passes_through_untouched() {
     let host = DeliverySpyHost::with_children(vec![
-        DeliverySpyHost::child_listing("root-1", "/root", None),
-        DeliverySpyHost::child_listing("child-sub", "/root/sub", Some("/root")),
+        DeliverySpyHost::child_listing("root-1", "lead"),
+        DeliverySpyHost::child_listing("child-sub", "sub"),
     ]);
     let tool = SpawnSubagentTool { host };
     let output = tool

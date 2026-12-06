@@ -11,10 +11,10 @@ pub use qaqh_protocol::InterAgentDelivery;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagent {
-    pub session_id: String,
     pub child_session_id: String,
-    pub parent_agent_path: String,
-    pub child_agent_path: String,
+    pub team_id: String,
+    pub member_id: String,
+    pub name: String,
 }
 
 /// Explicit logical status exposed by `list_agents`.
@@ -62,26 +62,24 @@ pub struct AgentOutcome {
     pub exit_code: i32,
 }
 
-/// Logical agent metadata returned by `list_agents`.
+/// 团队成员摘要（`list_teammates` 读模型；`ADR-0053` 扁平身份）。
 ///
-/// This is intentionally independent of runtime handles and session storage:
-/// unloaded agents remain listable as long as their canonical graph metadata
-/// exists.
+/// 卸载成员仍可列出：身份权威在 `team_members` 表，与运行时驻留解耦。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListedAgent {
-    pub root_session_id: String,
-    pub agent_id: String,
-    pub agent_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_agent_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nickname: Option<String>,
+    pub team_id: String,
+    pub member_id: String,
+    pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    pub interaction_policy: String,
+    pub head_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_member_id: Option<String>,
     pub status: ListedAgentStatus,
     pub residency: ListedAgentResidency,
     pub created_at_ms: i64,
-    /// 终态摘要；子代理进入终态后出现（`process check` 的替代读法）。
+    /// 终态摘要；成员进入终态后出现（`process check` 的替代读法）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<AgentOutcome>,
 }
@@ -153,6 +151,7 @@ pub struct TaskBoardTask {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    pub created_by: String,
     pub claim_epoch: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
@@ -168,9 +167,6 @@ pub struct TaskBoardTask {
     /// 与其他进行中(claimed)任务的 write_scopes 前缀相交警告;绝不阻止操作。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_scope_warnings: Vec<String>,
-    /// Owner 的 session id(与 owner path 双轨;寻址权威见 ADR-0033)。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_ref: Option<String>,
     pub created_at_ms: i64,
@@ -357,7 +353,6 @@ pub trait SubagentHost: Send + Sync {
     fn list_agents<'a>(
         &'a self,
         caller_session_id: &'a str,
-        path_prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>>;
 
     fn send_agent_message<'a>(

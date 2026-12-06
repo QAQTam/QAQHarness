@@ -159,9 +159,6 @@ impl QaqhService {
     }
 
     #[doc(hidden)]
-    pub fn set_max_depth(&self, max_depth: usize) {
-        self.roots().set_max_depth(max_depth);
-    }
 
     #[doc(hidden)]
     pub fn set_message_quota_limits(&self, in_flight_per_pair: u64, outbound_per_sender: u64) {

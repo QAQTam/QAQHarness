@@ -426,3 +426,25 @@ pub fn inter_agent_deliveries(
     }
     Ok(views)
 }
+
+pub fn turn_inter_agent_view(
+    conn: &Connection,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Option<qaqh_protocol::InterAgentView>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT payload_json FROM blocks
+         WHERE kind = 'user' AND session_id = ?1 AND turn_id = ?2
+           AND payload_json LIKE '%\"inter_agent\"%'
+         ORDER BY ord DESC
+         LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(rusqlite::params![session_id, turn_id], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let Some(payload) = rows.next().transpose()? else {
+        return Ok(None);
+    };
+    let block = parse_typed::<BlockView>("block", "inter-agent input payload", &payload)?;
+    Ok(block.inter_agent)
+}

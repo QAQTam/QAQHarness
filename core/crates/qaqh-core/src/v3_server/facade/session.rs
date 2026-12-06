@@ -231,6 +231,9 @@ impl SkeletonSession {
             CommandRequest::ExecInterrupt { .. } | CommandRequest::ExecTerminate { .. } => Err(
                 not_wired("ExecSession 控制随 v4.7 P3-5d 接 ExecSessionManager"),
             ),
+            CommandRequest::StopTeam { .. } | CommandRequest::DeleteTeam { .. } => {
+                Err(not_wired("团队控制原语由 RealBackend(v3_bridge)承载"))
+            }
         }
     }
 

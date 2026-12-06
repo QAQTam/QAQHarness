@@ -193,6 +193,33 @@ impl App {
                 }
                 true
             }
+            SlashCmd::StopTeam => {
+                if let Some(sess) = self.active_session_mut() {
+                    sess.composer.clear();
+                }
+                self.slash_selected = 0;
+                let Some(session_id) = self.active_session_id() else {
+                    return true;
+                };
+                self.spawn_api(move |api, tx| async move {
+                    let result = async {
+                        let overview = api.team(&session_id).await?;
+                        let team_id = overview
+                            .team
+                            .team_id
+                            .clone()
+                            .ok_or("当前会话没有建队，无需 StopTeam")?;
+                        api.stop_team(&team_id).await
+                    }
+                    .await;
+                    let _ = tx.send(AppMsg::Action(ActionResult::Ack {
+                        session_id: None,
+                        label: "StopTeam",
+                        result,
+                    }));
+                });
+                true
+            }
             SlashCmd::Workspace => {
                 if let Some(sess) = self.active_session_mut() {
                     sess.composer.clear();

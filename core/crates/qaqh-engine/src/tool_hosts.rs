@@ -71,11 +71,11 @@ impl SessionToolHosts {
                     || name.starts_with("get_goal");
                 let is_agent = matches!(
                     name,
-                    "spawn_subagent"
+                    "spawn_teammate"
                         | "send_message"
-                        | "wait_agent"
-                        | "list_agents"
-                        | "interrupt_agent"
+                        | "wait_teammate"
+                        | "list_teammates"
+                        | "interrupt_teammate"
                 );
                 if is_task {
                     team_mode

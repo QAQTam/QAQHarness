@@ -90,8 +90,8 @@ pub use team::*;
 pub use workspace::*;
 
 pub use agent::{
-    AgentPath, AgentPathError, AgentPathSegmentError, InterAgentActor, InterAgentDelivery,
-    SubagentSpawnConfig, SubagentTerminalKind, SubagentTerminalNotification, SubagentView,
+    InterAgentActor, InterAgentDelivery, SubagentSpawnConfig, SubagentTerminalKind,
+    SubagentTerminalNotification, SubagentView,
 };
 pub use domain::{
     ActorKind, ActivityState, AssistantBlockKind, ContentRef, CredentialSource, ExecOutputSource,

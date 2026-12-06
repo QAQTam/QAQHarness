@@ -178,8 +178,17 @@ pub fn tool_defs(manager: &qaqh_tools::workspace::ToolManager) -> Vec<qaqh_tool_
     manager.filtered_defs()
 }
 
-pub fn subagent_sandbox() -> qaqh_tools::workspace::tool_api::SandboxMode {
-    qaqh_tools::workspace::tool_api::SandboxMode::Subagent
+pub fn sandbox_for_policy(
+    policy: Option<qaqh_protocol::InteractionPolicy>,
+) -> qaqh_tools::workspace::tool_api::SandboxMode {
+    match policy {
+        None | Some(qaqh_protocol::InteractionPolicy::Interactive) => {
+            qaqh_tools::workspace::tool_api::SandboxMode::Main
+        }
+        Some(qaqh_protocol::InteractionPolicy::AutonomousSandbox) => {
+            qaqh_tools::workspace::tool_api::SandboxMode::AutonomousSandbox
+        }
+    }
 }
 
 pub fn workspace_root(cwd: Option<String>, fallback: &Path) -> PathBuf {

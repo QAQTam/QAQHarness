@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 22;
+pub const SCHEMA_VERSION: u32 = 23;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 22;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 23;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -164,14 +164,35 @@ CREATE TABLE session_goals (
 );
 CREATE INDEX idx_session_goals_status ON session_goals(status);
 
+-- ADR-0053:平等团队容器。`teams` 是协作权威,成员链头指针在 `team_members`。
+CREATE TABLE teams (
+    team_id        TEXT PRIMARY KEY,
+    lead_member_id TEXT,
+    created_at_ms  INTEGER NOT NULL,
+    updated_at_ms  INTEGER NOT NULL
+);
+
+CREATE TABLE team_members (
+    member_id          TEXT PRIMARY KEY,
+    team_id            TEXT NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
+    name               TEXT NOT NULL,
+    role               TEXT NOT NULL,
+    interaction_policy TEXT NOT NULL,
+    head_session_id    TEXT NOT NULL,
+    reply_to_member_id TEXT,
+    created_at_ms      INTEGER NOT NULL,
+    updated_at_ms      INTEGER NOT NULL,
+    UNIQUE (team_id, name)
+);
+CREATE INDEX idx_team_members_head ON team_members(head_session_id);
+
 CREATE TABLE team_tasks (
     task_id          TEXT PRIMARY KEY,
-    root_session_id  TEXT NOT NULL,
+    team_id          TEXT NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
     title            TEXT NOT NULL,
     description_ref  TEXT,
     state            TEXT NOT NULL,
-    owner_path       TEXT,
-    owner_session_id TEXT,
+    owner_member_id  TEXT,
     claim_epoch      INTEGER NOT NULL DEFAULT 0,
     result_ref       TEXT,
     write_scopes     TEXT,
@@ -179,7 +200,7 @@ CREATE TABLE team_tasks (
     created_at_ms    INTEGER NOT NULL,
     updated_at_ms    INTEGER NOT NULL
 );
-CREATE INDEX idx_team_tasks_root ON team_tasks(root_session_id, state);
+CREATE INDEX idx_team_tasks_team ON team_tasks(team_id, state);
 
 CREATE TABLE team_task_dependencies (
     task_id    TEXT NOT NULL REFERENCES team_tasks(task_id) ON DELETE CASCADE,

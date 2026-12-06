@@ -1,10 +1,7 @@
 //! 会话目标（Goal）、待办（Todo）、团队协作（Team）与技能目录（Skills）视图 DTO。
 //!
-//! ## `ADR-0053` 退场登记（`27.0.0-alpha.1`）
-//!
-//! 本模块的 [`TeamAgentSnapshot::parent_agent_path`] 与 [`crate::AgentPath`] 是
-//! **`27.0.0-alpha.1` 退场目标**（`ADR-0053`）：多端联动原语落地后，层级代理路径
-//! 由会话级身份取代。退场前二者仍是活契约——不得新增消费方，也不得派生别名类型。
+//! `ADR-0053` 平等队友体系：稳定逻辑成员 [`TeammateView`]（`team_id + member_id +
+//! name` 扁平路由，链头指针 `head_session_id`）取代旧父权层级路径树快照。
 
 use crate::{ContentRef, GoalStatus, SessionId};
 use serde::{Deserialize, Serialize};
@@ -105,21 +102,50 @@ pub struct TodoListSnapshot {
     pub counts: TodoCountsView,
 }
 
-/// 团队成员快照。
+/// 成员交互策略（`ADR-0053`：显式取代旧 `SandboxMode::AutonomousSandbox` 硬拒）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionPolicy {
+    /// 默认：受限动作经 `InteractionBroker` 向前端上送审批 / Ask。
+    #[default]
+    Interactive,
+    /// 显式声明的无人值守自主沙箱（受限工具直接拒绝，不上送审批）。
+    AutonomousSandbox,
+}
+
+/// 成员执行后端（`ADR-0053` 本期唯一实现是本机原生会话；变体留待多端联动
+/// 里程碑按真实实现扩展，禁止空壳）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberBackend {
+    /// 本守护进程内的原生 `SessionLoop` 会话。
+    #[default]
+    NativeSession,
+}
+
+/// 平等队友视图：稳定逻辑成员 + 当前链头会话指针。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamAgentSnapshot {
-    /// 成员会话 id。
-    pub agent_id: SessionId,
-    /// 代理层级路径。
-    pub agent_path: String,
-    /// 昵称。
-    pub nickname: Option<String>,
+pub struct TeammateView {
+    /// 所属团队 id。
+    pub team_id: String,
+    /// 稳定成员 id（跨 handoff 链不变）。
+    pub member_id: String,
+    /// 队内唯一名称。
+    pub name: String,
+    /// 角色（`lead` / `teammate` 或自定义）。
+    pub role: String,
+    /// 交互策略。
+    pub interaction_policy: InteractionPolicy,
+    /// 执行后端。
+    pub backend: MemberBackend,
+    /// 当前链头会话 id（handoff 后指向后继）。
+    pub head_session_id: SessionId,
+    /// 终态回传目标成员 id（`None` = 无回执义务）。
+    pub reply_to_member_id: Option<String>,
     /// 活动状态。
     pub status: TeamAgentStatus,
     /// 常驻态。
     pub residency: TeamAgentResidency,
-    /// 父代理路径。
-    pub parent_agent_path: Option<String>,
 }
 
 /// 团队收件箱摘要。
@@ -205,10 +231,10 @@ pub struct TaskBoardSnapshot {
 /// 团队成员与收件箱快照。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamSnapshot {
-    /// 根会话 id。
-    pub root_session_id: Option<SessionId>,
-    /// 成员列表。
-    pub agents: Vec<TeamAgentSnapshot>,
+    /// 团队 id（未建队时为 `None`，仅任务板历史可见）。
+    pub team_id: Option<String>,
+    /// 成员列表（按 `member_id` 索引）。
+    pub members: Vec<TeammateView>,
     /// 未读消息。
     pub unread_messages: Vec<TeamInboxSummary>,
     /// 修订序号。

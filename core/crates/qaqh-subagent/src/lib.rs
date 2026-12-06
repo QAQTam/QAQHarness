@@ -25,9 +25,10 @@ pub use host::{
     task_is_ready, write_scope_warnings,
 };
 
-const SUBAGENT_IDENTITY_PROMPT: &str = "\
-You are a subagent engineer working in QAQ-Harness. Follow the main coding agent's \
-instructions exactly, never take unauthorized actions, and complete the assigned task faithfully.";
+const TEAMMATE_IDENTITY_PROMPT: &str = "\
+You are an equal teammate engineer in a QAQ-Harness agent team. Work autonomously on the
+assigned task, report back to the team lead via your final answer, never take unauthorized
+actions, and complete the task faithfully.";
 
 const WAIT_AGENT_MIN_TIMEOUT_MS: u64 = 1_000;
 const WAIT_AGENT_DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -36,12 +37,12 @@ const WAIT_AGENT_MAX_TIMEOUT_MS: u64 = 3_600_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpawnSubagentArgs {
-    /// Short description of the task for the subagent.
+    /// Short description of the task for the teammate.
     task_description: String,
-    /// Name for this subagent, verb+task phrase (e.g. 'explore_task', 'review_code').
+    /// Name for this teammate, verb+task phrase (e.g. 'explore_task', 'review_code').
     #[serde(default)]
     agent_name: Option<String>,
-    /// Optional background context to hand to the subagent before the task.
+    /// Optional background context to hand to the teammate before the task.
     #[serde(default)]
     context: Option<String>,
     /// Context inheritance: fresh (default) = child does not see this
@@ -70,13 +71,9 @@ pub struct SpawnSubagentOutput {
     task_text: String,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListAgentsArgs {
-    /// Absolute or caller-relative AgentPath prefix. Defaults to /root.
-    #[serde(default)]
-    path_prefix: Option<String>,
-}
+pub struct ListAgentsArgs {}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ListAgentsOutput {
@@ -99,23 +96,17 @@ impl ListAgentsTool {
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: ListAgentsArgs,
+        _args: ListAgentsArgs,
     ) -> Result<ListAgentsOutput, ToolExecutionError> {
-        let path_prefix = args
-            .path_prefix
-            .as_deref()
-            .map(str::trim)
-            .filter(|prefix| !prefix.is_empty())
-            .unwrap_or("/root");
         let host = self.host.as_ref();
         let agents = host
-            .list_agents(&ctx.session_id, path_prefix)
+            .list_agents(&ctx.session_id)
             .await
             .map_err(|error| {
                 subagent_error(
                     "list_error",
-                    format!("list_agents: {error}"),
-                    "Check that the path prefix names a valid AgentPath in the current root tree.",
+                    format!("list_teammates: {error}"),
+                    "Check that the caller session belongs to a team.",
                 )
             })?;
         Ok(ListAgentsOutput { agents })
@@ -125,7 +116,7 @@ impl ListAgentsTool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageArgs {
-    /// Recipient: AgentPath (absolute or caller-relative) or a session id
+    /// Recipient: teammate name, member id or head session id
     /// (cross-session chat).
     to: String,
     /// Message body to deliver to the recipient.
@@ -206,10 +197,10 @@ pub struct WaitAgentOutput {
     agents: Vec<WaitAgentTarget>,
 }
 
-/// `wait_agent(targets=...)` 的单个目标快照。
+/// `wait_teammate(targets=...)` 的单个目标快照。
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WaitAgentTarget {
-    pub agent_path: String,
+    pub name: String,
     pub status: ListedAgentStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<AgentOutcome>,
@@ -232,7 +223,7 @@ impl WaitAgentTool {
             return Err(subagent_error(
                 "invalid_timeout",
                 format!(
-                    "wait_agent timeout_ms must be between {WAIT_AGENT_MIN_TIMEOUT_MS} and \
+                    "wait_teammate timeout_ms must be between {WAIT_AGENT_MIN_TIMEOUT_MS} and \
                      {WAIT_AGENT_MAX_TIMEOUT_MS}"
                 ),
                 "Use a bounded wait timeout.",
@@ -245,8 +236,8 @@ impl WaitAgentTool {
 
             return Err(subagent_error(
                 "missing_targets",
-                "wait_agent: at least one target session id is required",
-                "Pass the session ids returned by spawn_subagent or list_agents.",
+                "wait_teammate: at least one target session id is required",
+                "Pass the session ids returned by spawn_teammate or list_teammates.",
             ));
         }
         match host
@@ -260,7 +251,7 @@ impl WaitAgentTool {
             .map_err(|error| {
                 subagent_error(
                     "wait_rejected",
-                    format!("wait_agent rejected: {error}"),
+                    format!("wait_teammate rejected: {error}"),
                     "Check that the caller has a committed canonical mailbox.",
                 )
             })? {
@@ -282,25 +273,20 @@ impl WaitAgentTool {
             }
             WaitAgentOutcome::Cancelled => Err(subagent_error(
                 "wait_cancelled",
-                "wait_agent was cancelled",
+                "wait_teammate was cancelled",
                 "The surrounding turn was cancelled.",
             )),
         }
     }
 }
 
-async fn list_agents_in_caller_namespace(
+async fn list_agents_in_caller_team(
     host: &dyn SubagentHost,
     caller_session_id: &str,
 ) -> Vec<ListedAgent> {
-    let listed = host.list_agents(caller_session_id, "/root").await;
-    match listed {
-        Ok(listed) => listed,
-        Err(_) => host
-            .list_agents(caller_session_id, "/morpheus")
-            .await
-            .unwrap_or_default(),
-    }
+    host.list_agents(caller_session_id)
+        .await
+        .unwrap_or_default()
 }
 
 async fn wait_agent_snapshot(
@@ -311,7 +297,7 @@ async fn wait_agent_snapshot(
     if targets.is_empty() {
         return Vec::new();
     }
-    let listed = list_agents_in_caller_namespace(host, caller_session_id).await;
+    let listed = list_agents_in_caller_team(host, caller_session_id).await;
     wait_targets_from_listing(&listed, targets)
 }
 
@@ -324,9 +310,13 @@ fn wait_targets_from_listing(listed: &[ListedAgent], targets: &[String]) -> Vec<
         .filter_map(|target| {
             listed
                 .iter()
-                .find(|agent| agent.agent_path == *target || agent.agent_id == *target)
+                .find(|agent| {
+                    agent.name == *target
+                        || agent.member_id == *target
+                        || agent.head_session_id == *target
+                })
                 .map(|agent| WaitAgentTarget {
-                    agent_path: agent.agent_path.clone(),
+                    name: agent.name.clone(),
                     status: agent.status,
                     outcome: agent.outcome.clone(),
                 })
@@ -337,7 +327,7 @@ fn wait_targets_from_listing(listed: &[ListedAgent], targets: &[String]) -> Vec<
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InterruptAgentArgs {
-    /// Session id (primary, from spawn_subagent/list_agents) or AgentPath.
+    /// Teammate name, member id or head session id (from spawn_teammate/list_teammates).
     target: String,
 }
 
@@ -371,8 +361,8 @@ impl InterruptAgentTool {
         if args.target.trim().is_empty() {
             return Err(subagent_error(
                 "missing_target",
-                "interrupt_agent target is required",
-                "Provide the target session id (from spawn_subagent/list_agents) or an AgentPath.",
+                "interrupt_teammate target is required",
+                "Provide the target session id (from spawn_teammate/list_teammates) or a teammate name.",
             ));
         }
         let host = self.host.as_ref();
@@ -385,8 +375,8 @@ impl InterruptAgentTool {
             .map_err(|error| {
                 subagent_error(
                     "interrupt_rejected",
-                    format!("interrupt_agent rejected: {error}"),
-                    "Root and self interrupts are forbidden; check the target path.",
+                    format!("interrupt_teammate rejected: {error}"),
+                    "Self interrupts are forbidden; check the target teammate.",
                 )
             })?;
         Ok(InterruptAgentOutput {
@@ -406,7 +396,7 @@ async fn handle_agent_message(
         return Err(subagent_error(
             "missing_target",
             "agent message target is required",
-            "Provide the target session id (from spawn_subagent/list_agents) or an AgentPath.",
+            "Provide the target session id (from spawn_teammate/list_teammates) or a teammate name.",
         ));
     }
     if args.message.trim().is_empty() {
@@ -461,18 +451,18 @@ impl SpawnSubagentTool {
     }
 }
 
-fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> String {
+fn build_teammate_task(task_description: &str, context: &str, fork: bool) -> String {
     let visibility = if fork {
-        "You are a forked subagent: the parent's completed turns are seeded into your context; you do not see the parent's current in-flight turn."
+        "You are a forked teammate: the lead's completed turns are seeded into your context; you do not see the lead's current in-flight turn."
     } else {
-        "You are a fresh subagent: you do not see the parent conversation."
+        "You are a fresh teammate: you do not see the lead conversation."
     };
     let mut parts = vec![format!(
-        "[SYSTEM]\n{SUBAGENT_IDENTITY_PROMPT}\n{visibility}"
+        "[SYSTEM]\n{TEAMMATE_IDENTITY_PROMPT}\n{visibility}"
     )];
     if !context.trim().is_empty() {
         parts.push(format!(
-            "[CONTEXT]\n<main_subagent_message>\n{}\n</main_subagent_message>",
+            "[CONTEXT]\n<lead_message>\n{}\n</lead_message>",
             context.trim()
         ));
     }
@@ -481,19 +471,19 @@ fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> Str
 }
 
 async fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> String {
-    let listed = list_agents_in_caller_namespace(host, &ctx.session_id).await;
-    let caller_path = listed
+    let listed = list_agents_in_caller_team(host, &ctx.session_id).await;
+    let caller_team = listed
         .iter()
-        .find(|agent| agent.agent_id == ctx.session_id)
-        .map(|agent| agent.agent_path.clone());
+        .find(|agent| agent.head_session_id == ctx.session_id)
+        .map(|agent| agent.team_id.clone());
     let taken: std::collections::HashSet<String> = listed
         .iter()
         .filter(|agent| {
-            caller_path
+            caller_team
                 .as_ref()
-                .is_none_or(|parent| agent.parent_agent_path.as_ref() == Some(parent))
+                .is_none_or(|team| agent.team_id == *team)
         })
-        .filter_map(|agent| agent.agent_path.rsplit('/').next().map(str::to_string))
+        .map(|agent| agent.name.clone())
         .collect();
     std::iter::once("sub".to_string())
         .chain((2..).map(|suffix| format!("sub_{suffix}")))
@@ -526,11 +516,11 @@ async fn handle_spawn_subagent(
     if task.trim().is_empty() {
         return Err(subagent_error(
             "missing_task",
-            "spawn_subagent: task_description is required",
+            "spawn_teammate: task_description is required",
             "Provide a task description.",
         ));
     }
-    let task_text = build_subagent_task(&task, &context, fork);
+    let task_text = build_teammate_task(&task, &context, fork);
 
     let parent_workspace = ctx.workspace_root.to_string_lossy();
     let workspace = if parent_workspace.is_empty() || parent_workspace == "." {
@@ -552,28 +542,23 @@ async fn handle_spawn_subagent(
         .map_err(|error| {
             subagent_error(
                 "spawn_error",
-                format!("spawn_subagent: host rejected spawn: {error}"),
-                "Check that the daemon can start subagent actors.",
+                format!("spawn_teammate: host rejected spawn: {error}"),
+                "Check that the daemon can start teammate sessions.",
             )
         })?;
-    if spawned.session_id.is_empty() {
+    if spawned.child_session_id.is_empty() {
         return Err(subagent_error(
             "spawn_error",
-            "spawn_subagent: host returned empty seed",
+            "spawn_teammate: host returned empty seed",
             "Check host/daemon logs.",
         ));
     }
 
     let SpawnedSubagent {
-        session_id,
         child_session_id,
-        child_agent_path,
+        member_id,
         ..
     } = spawned;
-    debug_assert_eq!(
-        session_id, child_session_id,
-        "spawn seed 与 child session id 必须同值（ADR-0033 双 ID 收编）"
-    );
 
     host.send_agent_message(SendAgentMessageRequest {
         caller_session_id: &ctx.session_id,
@@ -585,15 +570,15 @@ async fn handle_spawn_subagent(
     .map_err(|error| {
         subagent_error(
             "send_error",
-            format!("spawn_subagent: task delivery rejected: {error}"),
+            format!("spawn_teammate: task delivery rejected: {error}"),
             "The child session exists; retry with send_message(mode=trigger).",
         )
     })?;
     log::info!(
-        "[SUBAGENT] '{name}' child conversation created (seed={session_id}, path={child_agent_path}); task delivered"
+        "[SUBAGENT] teammate '{name}' session created (member={member_id}, head={child_session_id}); task delivered"
     );
     let content = format!(
-        "Colleague '{name}' spawned (session {child_session_id}); task delivered. Address it by session id: send_message(to=\"{child_session_id}\"), wait_agent(targets=[\"{child_session_id}\"]), interrupt_agent(target=\"{child_session_id}\"). Its final answer arrives as a message when the turn ends — do not poll."
+        "Colleague '{name}' spawned (session {child_session_id}); task delivered. Address it by name or session id: send_message(to=\"{name}\"), wait_teammate(targets=[\"{child_session_id}\"]), interrupt_teammate(target=\"{child_session_id}\"). Its final answer arrives as a message when the turn ends — do not poll."
     );
     Ok(SpawnSubagentOutput {
         session_id: child_session_id,
@@ -614,7 +599,7 @@ fn validate_agent_name(name: &str) -> Result<(), ToolExecutionError> {
         return Err(subagent_error(
             "invalid_agent_name",
             format!(
-                "spawn_subagent: invalid agent_name {name:?}; use lowercase [a-z0-9_] segments"
+                "spawn_teammate: invalid agent_name {name:?}; use lowercase [a-z0-9_] segments"
             ),
             "Use a verb+task name such as 'review_code' or 'explore_task'.",
         ));

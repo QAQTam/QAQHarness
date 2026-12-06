@@ -254,8 +254,9 @@ fn desktop_system_prompt(
     if has_team_tools {
         prompt.push_str(
             "\n[Team policy]\n\
-             Colleagues are conversations you start with spawn_subagent; address them by \
-             session id (send_message, wait_agent, interrupt_agent). Split write work into \
+             Colleagues are equal teammates you start with spawn_teammate; address them by \
+             name, member id or current head session id (send_message, wait_teammate, \
+             interrupt_teammate, list_teammates). Split write work into \
              disjoint scopes; record each task's expected file scope in its title or \
              acceptance criteria, and use task dependencies (task_update add_dependency) \
              when work must be ordered. Write-scope overlap is advisory, not a lock. \
@@ -264,7 +265,7 @@ fn desktop_system_prompt(
              then task_close complete. Task readiness never starts an owner. Task changes \
              never notify anyone: when a teammate must act on a task, send them a message; \
              completion answers arrive automatically when their turn ends. The root agent \
-             must wait_agent for required teammates (by session id) before giving the \
+             must wait_teammate for required teammates (by session id) before giving the \
              final answer.\n",
         );
     }

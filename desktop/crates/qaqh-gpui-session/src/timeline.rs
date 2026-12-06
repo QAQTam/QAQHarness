@@ -1088,11 +1088,11 @@ fn tool_summary(name: &str, status: ToolCallStatus) -> Option<&'static str> {
         "delete" => ("正在删除文件", "已删除文件"),
         "search" => ("正在搜索网页", "已搜索网页"),
         "web_fetch" => ("正在读取网页", "已读取网页"),
-        "spawn_subagent" => ("正在派生子代理", "已派生子代理"),
-        "send_message" => ("正在发送代理消息", "已发送代理消息"),
-        "wait_agent" => ("正在等待子代理", "子代理已返回"),
-        "list_agents" => ("正在查看代理列表", "已查看代理列表"),
-        "interrupt_agent" => ("正在打断子代理", "已打断子代理"),
+        "spawn_teammate" => ("正在召集队友", "已召集队友"),
+        "send_message" => ("正在发送队友消息", "已发送队友消息"),
+        "wait_teammate" => ("正在等待队友", "队友已返回"),
+        "list_teammates" => ("正在查看队友列表", "已查看队友列表"),
+        "interrupt_teammate" => ("正在打断队友", "已打断队友"),
         "task_create" => ("正在创建任务", "已创建任务"),
         "task_claim" => ("正在认领任务", "已更新认领"),
         "task_update" => ("正在更新任务", "已更新任务"),
@@ -1129,8 +1129,8 @@ fn tool_category_icon(name: &str, is_exec: bool) -> IconName {
         "glob" | "grep" | "search" | "web_fetch" => IconName::Search,
         "todo_write" | "todo_update" | "todo_list" | "task_create" | "task_claim"
         | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
-        "spawn_subagent" | "send_message" | "wait_agent" | "list_agents"
-        | "interrupt_agent" => IconName::Bot,
+        "spawn_teammate" | "send_message" | "wait_teammate" | "list_teammates"
+        | "interrupt_teammate" => IconName::Bot,
         "mcp_list" | "mcp_call" => IconName::Blocks,
         _ => IconName::Wrench,
     }
@@ -1213,7 +1213,7 @@ fn tool_status_only(name: &str) -> bool {
             | "todo_list"
             | "task_list"
             | "board_list"
-            | "list_agents"
+            | "list_teammates"
             | "get_goal"
             | "set_title"
     )
@@ -1332,7 +1332,7 @@ fn tool_toggle(
 
 /// spawn_subagent 的 fork 徽标后缀。
 fn fork_suffix(name: &str, args: Option<&serde_json::Value>) -> &'static str {
-    let is_fork = name == "spawn_subagent"
+    let is_fork = name == "spawn_teammate"
         && args
             .and_then(|args| args.get("mode"))
             .and_then(|mode| mode.as_str())

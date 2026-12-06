@@ -1,6 +1,5 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
 
-mod agent_catalog;
 pub mod activity;
 pub mod actors;
 pub mod agent;
@@ -13,7 +12,10 @@ mod goal_host;
 pub mod context_usage;
 pub mod handoff;
 mod handoff_fork_schedule;
-mod host_impl;
+pub(crate) mod host_impl;
+
+#[doc(hidden)]
+pub use host_impl::RuntimeTaskBoardSnapshot;
 pub mod host_tools;
 pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
@@ -50,7 +52,7 @@ mod shell;
 pub mod spill_gate;
 #[cfg(all(test, feature = "local-exec"))]
 mod spill_gate_tests;
-mod subagent_supervisor;
+pub(crate) mod team;
 mod todo_host;
 pub(crate) mod tool_batch;
 pub(crate) mod tool_dispatch;

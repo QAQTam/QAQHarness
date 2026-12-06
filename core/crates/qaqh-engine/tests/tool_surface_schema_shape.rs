@@ -12,7 +12,6 @@ impl qaqh_subagent::SubagentHost for NullSubagentHost {
     fn list_agents<'a>(
         &'a self,
         _caller_session_id: &'a str,
-        _path_prefix: &'a str,
     ) -> qaqh_subagent::HostFuture<'a, Result<Vec<qaqh_subagent::ListedAgent>, String>> {
         Box::pin(async { Err("stub".to_string()) })
     }
@@ -195,14 +194,14 @@ fn base_registry_omits_subagent_and_collaboration_tools() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let defs = manager.all_defs();
     for name in [
-        "spawn_subagent",
-        "list_agents",
+        "spawn_teammate",
+        "list_teammates",
         "send_message",
         "followup_task",
         "steer_agent",
         "interject_agent",
-        "wait_agent",
-        "interrupt_agent",
+        "wait_teammate",
+        "interrupt_teammate",
         "task_create",
         "task_claim",
         "task_update",
@@ -258,7 +257,7 @@ fn schema_descriptions_are_clean_and_telegraphic() {
     let defs = full_session_surface();
     assert!(
         defs.iter()
-            .any(|def| def.function.name == "spawn_subagent"),
+            .any(|def| def.function.name == "spawn_teammate"),
         "guard must cover the session-registered agent surface"
     );
     assert!(

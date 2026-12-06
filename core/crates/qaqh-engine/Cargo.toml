@@ -48,6 +48,7 @@ qaqh-subagent = { path = "../qaqh-subagent" }
 rmcp = { workspace = true, features = ["transport-io", "server"] }
 tempfile = "3"
 tiny_http = "0.12"
+rusqlite = { version = "0.41", features = ["bundled"] }
 qaqh-tools = { path = "../qaqh-tools", features = ["test-harness"] }
 
 [lints]

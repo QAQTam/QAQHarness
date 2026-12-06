@@ -1,8 +1,8 @@
-//! 子代理观测导航与 timeline 跟踪。
+//! 队友观测导航与 timeline 跟踪（`ADR-0053` 平等队友模型）。
 //!
 //! roster 身份完全来自 `TeamSnapshot`（`SessionRequest::GetTeam`）；本模块只负责：
-//! - 对 loaded 子代理建立只读 timeline 订阅；
-//! - 在父/子 agent 之间移动观测焦点；
+//! - 对 loaded 队友建立只读 timeline 订阅；
+//! - 沿 reply_to 回执链移动观测焦点（lead ↔ teammates）；
 //! - 终态/卸载后停止 live 订阅，但保留 roster 条目与本地 transcript 快照。
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -28,17 +28,17 @@ impl App {
 
     // ── 跟踪 ──
 
-    /// 该 session 是否是某个 roster 里的**非 root** 代理（即子代理会话）。
+    /// 该 session 是否是某个 roster 里的**非 lead** 成员（即队友会话）。
     ///
     /// 判定走 team roster 而不是 `subagent_session_ids`：后者只装「当前订阅中」的
     /// 子代理，一进终态就被摘掉；而侧栏要的是「**永远**不把子代理当顶层会话」，
     /// 所以需要一个在子代理跑完之后仍然成立的判据（roster 条目不会被裁）。
     pub fn is_subagent_session(&self, session_id: &str) -> bool {
         self.team_for_agent(session_id)
-            .is_some_and(|(_, team)| team.parent_agent_id(session_id).is_some())
+            .is_some_and(|(_, team)| team.parent_head_of(session_id).is_some())
     }
 
-    /// 当前观测会话下**正在运行**的子代理（预览条与 Ctrl+↑ 同源）。
+    /// 当前观测会话下**正在运行**的队友（预览条与 Ctrl+↑ 同源）。
     ///
     /// 只看 `Running`：预览条的存在感就该等于「有东西在替你干活」——done 之后
     /// 自然消失，不需要额外的清理时机。
@@ -50,13 +50,13 @@ impl App {
             .into_iter()
             .filter(|agent_id| {
                 self.team_for_agent(agent_id)
-                    .and_then(|(_, team)| team.agent_by_id(agent_id))
+                    .and_then(|(_, team)| team.agent_by_head(agent_id))
                     .is_some_and(|agent| agent.status == TeamAgentStatus::Running)
             })
             .collect()
     }
 
-    /// 确保子代理 `SessionState` 存在并进入 timeline 跟踪集。
+    /// 确保队友 `SessionState` 存在并进入 timeline 跟踪集。
     ///
     /// `parent` 只用于防止把会话自己当成自己的子代理；身份不来自该参数。
     pub(super) fn ensure_subagent_tracked(&mut self, parent: &str, session_id: &str) {
@@ -75,7 +75,7 @@ impl App {
         }
     }
 
-    /// bootstrap 子会话的权威快照。
+    /// bootstrap 队友会话的权威快照。
     ///
     /// RingingV3 没有 V2 的「attach 命令」：session_id 进入 `sync_tracked` 的跟踪集后，
     /// runtime 直接为该会话建立 `SessionEvents` 流（`Runtime::set_tracked_session_ids`），
@@ -99,7 +99,7 @@ impl App {
 
     // ── 按键导航 ──
 
-    /// 子代理观测导航：Ctrl+↑ 深入/在同级间循环、Ctrl+↓ 逐层返回、Esc 返回。
+    /// 队友观测导航：Ctrl+↑ 深入/在同级间循环、Ctrl+↓ 逐层返回、Esc 返回。
     pub(super) fn subagent_nav_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -129,7 +129,7 @@ impl App {
         }
     }
 
-    /// 在活动 agent 的子代理间循环切换：未观测时取最后一个 running，
+    /// 在直属队友间循环切换：未观测时取最后一个 running，
     /// 否则取最后一个 child；已观测时顺序前进并回绕。
     ///
     /// 键盘入口是 `Ctrl+↑`，鼠标入口是子代理预览条（`AgentTarget::Subagents`）——
@@ -160,16 +160,16 @@ impl App {
         self.inspect = Some(next);
     }
 
-    /// 查找某子代理 session_id 的直属父会话 session_id（Ctrl+↓ 逐层上溯用）。
-    /// 直属父是标签会话 → None（回到标签视图）；直属父也是子代理 → 返回父 session_id。
+    /// 查找某队友 head session 的回执对象当前 head（Ctrl+↓ 逐层上溯用）。
+    /// 回执对象是标签会话（lead tab）→ None（回到标签视图）。
     pub(crate) fn subagent_parent(&self, sub_session_id: &str) -> Option<String> {
         let parent = self
             .team_for_agent(sub_session_id)
-            .and_then(|(_, team)| team.parent_agent_id(sub_session_id))?;
+            .and_then(|(_, team)| team.parent_head_of(sub_session_id))?;
         (!self.tabs.contains(&parent)).then_some(parent)
     }
 
-    /// 观测态按键：仅滚动/翻页作用于子代理视图。
+    /// 观测态按键：仅滚动/翻页作用于队友视图。
     pub(super) fn inspect_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -192,28 +192,43 @@ mod tests {
         app.sessions
             .insert("root".into(), SessionState::new("root".into()));
         let snapshot: crate::protocol::TeamSnapshot = serde_json::from_value(serde_json::json!({
-            "root_session_id": "root",
-            "agents": [
+            "team_id": "team-root",
+            "members": [
                 {
-                    "agent_id": "root",
-                    "agent_path": "/root",
+                    "team_id": "team-root",
+                    "member_id": "m-lead",
+                    "name": "lead",
+                    "role": "lead",
+                    "interaction_policy": "interactive",
+                    "backend": "native_session",
+                    "head_session_id": "root",
+                    "reply_to_member_id": null,
                     "status": "Running",
                     "residency": "Loaded"
                 },
                 {
-                    "agent_id": "child",
-                    "agent_path": "/root/child",
-                    "nickname": "child",
+                    "team_id": "team-root",
+                    "member_id": "child",
+                    "name": "child",
+                    "role": "teammate",
+                    "interaction_policy": "interactive",
+                    "backend": "native_session",
+                    "head_session_id": "child",
+                    "reply_to_member_id": "m-lead",
                     "status": "Running",
-                    "residency": "Loaded",
-                    "parent_agent_path": "/root"
+                    "residency": "Loaded"
                 },
                 {
-                    "agent_id": "grand",
-                    "agent_path": "/root/child/grand",
+                    "team_id": "team-root",
+                    "member_id": "grand",
+                    "name": "grand",
+                    "role": "teammate",
+                    "interaction_policy": "interactive",
+                    "backend": "native_session",
+                    "head_session_id": "grand",
+                    "reply_to_member_id": "child",
                     "status": "Completed",
-                    "residency": "Unloaded",
-                    "parent_agent_path": "/root/child"
+                    "residency": "Unloaded"
                 }
             ],
             "unread_messages": [],
@@ -229,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_uses_agent_path_parent_links() {
+    fn navigation_uses_reply_to_links() {
         let app = app_with_team();
         assert_eq!(app.child_agent_ids("root"), vec!["child".to_string()]);
         assert_eq!(app.child_agent_ids("child"), vec!["grand".to_string()]);

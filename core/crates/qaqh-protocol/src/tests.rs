@@ -68,7 +68,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 6, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 7, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -520,8 +520,19 @@ fn every_session_dto_round_trips() {
     round_trip(SessionResponse::Team(Box::new(TeamOverview {
         session_id: session_id(),
         team: TeamSnapshot {
-            root_session_id: Some(session_id()),
-            agents: vec![],
+            team_id: Some("team-1".into()),
+            members: vec![TeammateView {
+                team_id: "team-1".into(),
+                member_id: "m-1".into(),
+                name: "worker".into(),
+                role: "teammate".into(),
+                interaction_policy: InteractionPolicy::Interactive,
+                backend: MemberBackend::NativeSession,
+                head_session_id: session_id(),
+                reply_to_member_id: Some("m-lead".into()),
+                status: TeamAgentStatus::Running,
+                residency: TeamAgentResidency::Loaded,
+            }],
             unread_messages: vec![],
             revision: 1,
             last_fact_seq: 2,
@@ -640,6 +651,20 @@ fn system_and_command_domains_round_trip() {
     });
     round_trip(CommandRequest::ExecTerminate {
         exec_session_id: ExecSessionId::new("execs_01").expect("valid"),
+    });
+    round_trip(CommandRequest::StopTeam {
+        team_id: "team-1".into(),
+    });
+    round_trip(CommandRequest::DeleteTeam {
+        team_id: "team-1".into(),
+    });
+    round_trip(SessionEvent::MemberSessionAdvanced {
+        team_id: "team-1".into(),
+        member_id: "m-1".into(),
+        name: "worker".into(),
+        previous_session_id: session_id(),
+        new_session_id: SessionId::new("SES-01M8CJZ6RV4A70EV0V0ABFXV2W").expect("valid"),
+        interaction_policy: InteractionPolicy::AutonomousSandbox,
     });
     round_trip(CommandResponse::Accepted {
         input_id: InputId::new("IN-1").expect("valid"),

@@ -344,7 +344,10 @@ fn deliver(
                 CommandRequest::SendPrompt { session_id, .. }
                 | CommandRequest::CancelTurn { session_id }
                 | CommandRequest::RespondInteraction { session_id, .. } => Some(session_id.clone()),
-                CommandRequest::ExecInterrupt { .. } | CommandRequest::ExecTerminate { .. } => None,
+                CommandRequest::ExecInterrupt { .. }
+                | CommandRequest::ExecTerminate { .. }
+                | CommandRequest::StopTeam { .. }
+                | CommandRequest::DeleteTeam { .. } => None,
             };
             BridgeMsg::Command {
                 session_id,

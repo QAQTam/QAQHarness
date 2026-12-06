@@ -77,7 +77,7 @@ pub async fn execute_with_context(
                 error.code(),
                 Some(&error.to_string()),
                 Some(ctx.permission_level),
-                matches!(ctx.sandbox, Some(SandboxMode::Subagent)),
+                matches!(ctx.sandbox, Some(SandboxMode::AutonomousSandbox)),
                 started,
             );
             return failure(&resolved_name, error);
@@ -165,7 +165,7 @@ pub async fn execute_with_context(
                 error.code(),
                 Some(challenge.reason()),
                 Some(ctx.permission_level),
-                matches!(ctx.sandbox, Some(SandboxMode::Subagent)),
+                matches!(ctx.sandbox, Some(SandboxMode::AutonomousSandbox)),
                 started,
             );
             failure(&resolved_name, error)
@@ -180,7 +180,7 @@ pub async fn execute_with_context(
                 error.code(),
                 Some(&reason),
                 Some(ctx.permission_level),
-                matches!(ctx.sandbox, Some(SandboxMode::Subagent)),
+                matches!(ctx.sandbox, Some(SandboxMode::AutonomousSandbox)),
                 started,
             );
             failure(&resolved_name, error)
@@ -278,7 +278,7 @@ pub async fn dispatch_authorized_v2_with_causal(
     let started = Instant::now();
     let (invocation, mut authorized_resources, authorized_workspace, grant) = call.into_parts();
     let pre_bind_level = Some(context.permission_level as u8).filter(|level| *level > 0);
-    let is_subagent_sandbox = matches!(context.sandbox, SandboxMode::Subagent);
+    let is_autonomous_sandbox = matches!(context.sandbox, SandboxMode::AutonomousSandbox);
     let name = invocation.tool_name.clone();
 
     let registry = {
@@ -313,7 +313,7 @@ pub async fn dispatch_authorized_v2_with_causal(
             &code,
             &reason,
             pre_bind_level,
-            is_subagent_sandbox,
+            is_autonomous_sandbox,
             terminal,
             &causal,
         );
@@ -474,7 +474,7 @@ pub async fn dispatch_authorized_v2_with_causal(
             effective_name: intent_effective,
             decision: Some(grant.as_str().to_string()),
             decision_reason: None,
-            sandbox: is_subagent_sandbox,
+            sandbox: is_autonomous_sandbox,
             objects: audit_objects(false),
             causal: causal_meta_for(&causal, &invocation, None, Vec::new(), Vec::new()),
         };
@@ -600,7 +600,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                     &facts,
                     elapsed_ms,
                     pre_bind_level,
-                    is_subagent_sandbox,
+                    is_autonomous_sandbox,
                     grant.as_str(),
                     audit_objects(true),
                     &causal,
@@ -610,7 +610,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                     &invocation,
                     started,
                     pre_bind_level,
-                    is_subagent_sandbox,
+                    is_autonomous_sandbox,
                     &facts,
                     &causal,
                 )
@@ -625,7 +625,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                         &reason,
                         elapsed_ms,
                         pre_bind_level,
-                        is_subagent_sandbox,
+                        is_autonomous_sandbox,
                         &causal,
                     );
                     if let Err(quarantine_error) = crate::workspace::audit::quarantine(&entry, &reason) {
@@ -678,7 +678,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                 failure_v2.code.as_str(),
                 &audit_reason,
                 pre_bind_level,
-                is_subagent_sandbox,
+                is_autonomous_sandbox,
                 terminal,
                 &causal,
             );
@@ -692,7 +692,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                         &reason,
                         elapsed_ms,
                         pre_bind_level,
-                        is_subagent_sandbox,
+                        is_autonomous_sandbox,
                         &causal,
                     );
                     if let Err(quarantine_error) = crate::workspace::audit::quarantine(&entry, &reason) {

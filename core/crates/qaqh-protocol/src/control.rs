@@ -242,6 +242,16 @@ pub enum CommandRequest {
         /// 执行会话 id。
         exec_session_id: ExecSessionId,
     },
+    /// 显式停止整队：取消全队所有在飞回合（`ADR-0053` 单成员 `CancelTurn` 绝不连坐）。
+    StopTeam {
+        /// 团队 id。
+        team_id: String,
+    },
+    /// 显式销毁整队：停止全队回合并删除团队、成员与任务板。
+    DeleteTeam {
+        /// 团队 id。
+        team_id: String,
+    },
 }
 
 /// 交互处置（覆盖审批作用域批准/拒绝、多题 Ask 回答与忽略关闭）。

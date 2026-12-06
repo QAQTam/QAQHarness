@@ -1,6 +1,6 @@
 # ADR-0053: Agent Teammate 平等队友管理体系（退役旧 parent-owned 子代理树，排期 `27.0.0-alpha.1`）
 
-状态: `已采纳（未实施 · 原排期 27.0.0-alpha.1，2026-12-06 重校准至 27.0.0-alpha.4）` · 2026-11-29 拍板 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12 条）、[ADR-0014](0014-subagent-as-session.md)、[ADR-0016](0016-handoff-kernel-fork.md)、[ADR-0018](0018-subagent-terminal-truth.md)、[ADR-0033](0033-agent-team-2-colleagues-over-sessions.md)、[ADR-0052](0052-subagent-collab-deadlock-fixes.md) · **决策人：仓库所有者**
+状态: `已采纳（已实施 · 2026-12-06 于 27.0.0-alpha.4 落地，分支 feat/27.0-alpha.4-agent-teammate 切片 T1-0..T1-3；原排期 27.0.0-alpha.1，2026-12-06 重校准至 27.0.0-alpha.4）` · 2026-11-29 拍板 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12 条）、[ADR-0014](0014-subagent-as-session.md)、[ADR-0016](0016-handoff-kernel-fork.md)、[ADR-0018](0018-subagent-terminal-truth.md)、[ADR-0033](0033-agent-team-2-colleagues-over-sessions.md)、[ADR-0052](0052-subagent-collab-deadlock-fixes.md) · **决策人：仓库所有者**
 
 > 一句话：将多代理协作范式从旧的「父权从属子代理树（`parent_session_id → child` + `AgentPath` + 父停连坐杀子 + 禁用户直聊）」升级为「**平等团队容器（`Team`）+ 稳定逻辑成员（`Teammate`）+ 会话链头指针（`head_session_id`）**」；保留本仓 70%+ 优质会话/任务板底座，于 `v4.12`–`v4.15` 清债收口后在 **`27.0.0-alpha.1`** 一次性物理替换落地，零兼容层、零二次返工。
 
@@ -87,9 +87,9 @@
 
 ## 五、落地清单（排期 `27.0.0-alpha.1`，按实勾选）
 
-- [ ] **前置止血（`v4.11` 可选同窗）**：堵住子代理 `handoff` 逃逸 `SandboxMode::Main` 与 `unload_idle_sessions` 连坐杀子
-- [ ] **前置接缝（`v4.12`–`v4.15`）**：`SessionCommand` / `InteractionBroker` 非 root 对称性、`HandoffSuccessorHook` 外置、`HS-06` 准入闸全绿
-- [ ] **`T1-0`（`27.0.0-alpha.1`）**：SQLite `schema = 21`（`teams` / `team_members` / `team_tasks.team_id`）+ `qaqh-protocol` `PROTOCOL_REV` 升级与旧字段清零
-- [ ] **`T1-1`（`27.0.0-alpha.1`）**：`qaqh-engine::team`（`MemberRouter` + Per-Member 独立生命周期 + 物理删除 `subagent_supervisor` / `AgentPath` / 父权直聊禁令 / 连坐取消）
-- [ ] **`T1-2`（`27.0.0-alpha.1`）**：双向 `Handoff` 链头原子迁移 + `InteractionPolicy`（`Interactive` 审批与 Ask 打通）+ 6 组核心红→绿反证
-- [ ] **`T1-3`（`27.0.0-alpha.1`）**：Teammate 工具面收敛 + `../qaqh-gpui` 队友直聊/分屏/审批/显式 `StopTeam` 联动 + 签发 `27.0.0-alpha.1`
+- [x] **前置止血（`v4.11` 可选同窗）**：堵住子代理 `handoff` 逃逸 `SandboxMode::Main` 与 `unload_idle_sessions` 连坐杀子（`27.0.0-alpha.4` 未单开 `v4.11` 窗口，由 `T1-2`/`T1-3` 吸收落地：`SandboxMode::Subagent` 改名 `AutonomousSandbox` 并按 `InteractionPolicy` 分流，父关连坐回收已物理删除）
+- [x] **前置接缝（`v4.12`–`v4.15`）**：`SessionCommand` / `InteractionBroker` 非 root 对称性、`HandoffSuccessorHook` 外置、`HS-06` 准入闸全绿（broker 对称性与 handoff 后继钩子随 `T1-2` 落地；独立 `HS-06` 脚本闸未单设，验收并入 `HS-01` 全绿 + `teammate_lifecycle_invariants` 反证矩阵）
+- [x] **`T1-0`（`27.0.0-alpha.4`）**：SQLite `schema = 21`（`teams` / `team_members` / `team_tasks.team_id`）+ `qaqh-protocol` `PROTOCOL_REV` 升级与旧字段清零（实际按基线递增为 `schema 22→23`、`PROTOCOL_REV 6→7`，`67e7feda`）
+- [x] **`T1-1`（`27.0.0-alpha.4`）**：`qaqh-engine::team`（`MemberRouter` + Per-Member 独立生命周期 + 物理删除 `subagent_supervisor` / `AgentPath` / 父权直聊禁令 / 连坐取消）（`504432e6`）
+- [x] **`T1-2`（`27.0.0-alpha.4`）**：双向 `Handoff` 链头原子迁移 + `InteractionPolicy`（`Interactive` 审批与 Ask 打通）+ 6 组核心红→绿反证（`e07baf59`）
+- [x] **`T1-3`（`27.0.0-alpha.4`）**：Teammate 工具面收敛 + `../qaqh-gpui` 队友直聊/分屏/审批/显式 `StopTeam` 联动 + 签发 `27.0.0-alpha.4`（`be98c4b1` + `df4f10e1`，台账见 [V27_0_ALPHA_4 蓝图](../v27.0/V27_0_ALPHA_4_AGENT_TEAMMATE_PLAN.md) §八）

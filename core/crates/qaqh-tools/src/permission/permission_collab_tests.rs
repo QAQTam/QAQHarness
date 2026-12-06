@@ -7,7 +7,7 @@ fn collaboration_tools_auto_approve_without_prompting() {
     let trusted = std::collections::HashSet::new();
     let cases: [(&str, serde_json::Value); 4] = [
         (
-            "spawn_subagent",
+            "spawn_teammate",
             serde_json::json!({"task_description": "do it"}),
         ),
         (
@@ -15,7 +15,7 @@ fn collaboration_tools_auto_approve_without_prompting() {
             serde_json::json!({"to": "/root/sub", "message": "act"}),
         ),
         (
-            "interrupt_agent",
+            "interrupt_teammate",
             serde_json::json!({"target": "/root/sub"}),
         ),
         ("task_claim", serde_json::json!({"task_id": "t-1"})),

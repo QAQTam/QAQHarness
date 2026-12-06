@@ -100,44 +100,50 @@ async fn spawn_failure_preserves_the_session_baseline() {
     );
 }
 
+fn team_member(
+    team_id: &str,
+    member_id: &str,
+    name: &str,
+    head_session_id: &str,
+    reply_to: Option<&str>,
+) -> crate::team::MemberIdentity {
+    crate::team::MemberIdentity {
+        team_id: team_id.to_string(),
+        member_id: member_id.to_string(),
+        name: name.to_string(),
+        role: if reply_to.is_none() { "lead" } else { "teammate" }.to_string(),
+        interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
+        head_session_id: head_session_id.to_string(),
+        reply_to_member_id: reply_to.map(str::to_string),
+        created_at_ms: unix_ms(),
+    }
+}
+
 #[test]
 fn list_agents_reports_residency_and_canonical_status() {
     let root = test_owner_dir().allocate_session();
     let child = "0198f1a0-0000-7000-8000-000000000011".to_string();
-    let child_path = AgentPath::parse("/root/review").expect("child path");
-    let now = unix_ms();
 
     let mut registry = AgentRegistry::new(test_owner_dir());
-    registry
-        .register_root_agent(&root, now)
-        .expect("register root metadata");
 
     registry
         .owners
         .ensure_session(child.as_str(), Some(&root), true)
         .expect("ensure child business row");
+    registry.teams.register(team_member(&root, "m-lead", "lead", &root, None));
     registry
-        .agent_catalog
-        .register(AgentMetadata {
-            root_session_id: root.clone(),
-            agent_id: child.clone(),
-            agent_path: child_path.clone(),
-            parent_agent_path: Some(AgentPath::root()),
-            nickname: None,
-            role: Some("review".to_string()),
-            created_at_ms: now,
-        })
-        .expect("register child metadata");
+        .teams
+        .register(team_member(&root, child.as_str(), "review", child.as_str(), Some("m-lead")));
     registry
         .residency
         .insert(child.as_str().to_string(), ListedAgentResidency::Unloaded);
 
     let listed = registry
-        .list_agents_with_state_for_caller(&root, "/root")
+        .list_agents_with_state_for_caller(&root)
         .expect("list agents with state");
     let child_state = listed
         .iter()
-        .find(|agent| agent.agent_id == child.as_str())
+        .find(|agent| agent.member_id == child.as_str())
         .expect("child listing");
 
     assert_eq!(child_state.status, ListedAgentStatus::PendingInit);
@@ -274,7 +280,7 @@ async fn cancelled_goal_turn_defers_audit_and_retrigger() {
 }
 
 #[tokio::test]
-async fn idle_unload_reaps_descendant_session_owners() {
+async fn idle_unload_on_idle_lead_keeps_teammate_resident() {
     use crate::provider_job::ProviderRequestSpec;
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
@@ -345,30 +351,37 @@ async fn idle_unload_reaps_descendant_session_owners() {
             loop_: child_loop,
         },
     );
-    registry
-        .link_subagent("ses-idle-parent", "ses-idle-child")
-        .expect("link lineage");
+    registry.teams.register(team_member(
+        "ses-idle-parent",
+        "ses-idle-child",
+        "worker",
+        "ses-idle-child",
+        Some("m-lead"),
+    ));
 
     let unloaded = registry.unload_idle_sessions(1);
-    assert_eq!(
-        unloaded,
-        vec!["ses-idle-parent".to_string()],
-        "seed 只应包含达到阈值的父会话"
+    assert!(
+        unloaded.contains(&"ses-idle-parent".to_string()),
+        "空闲 Lead 自身必须可卸载: {unloaded:?}"
     );
-
     assert_eq!(
         std::sync::Arc::strong_count(&parent_handle),
         1,
         "seed 根 owner 目录引用必须摘除（v4.4 P1-2 既有行为）"
     );
-    assert_eq!(
-        std::sync::Arc::strong_count(&child_handle),
-        1,
-        "被顺带卸载的子代 owner 目录引用必须一并摘除（P2-0 补漏）"
+    assert!(
+        !unloaded.contains(&"ses-idle-child".to_string())
+            || registry.instances.get("ses-idle-child").is_none(),
+        "队友仅按自身闲置时钟独立判定，绝不随 Lead 连坐"
     );
     assert!(
-        owners.take_session("ses-idle-child").is_none(),
-        "子代目录项已被回收，重复 take 应落空"
+        registry.instances.contains_key("ses-idle-child"),
+        "ADR-0053: Lead 卸载不得 abandon 在册队友"
+    );
+    assert!(
+        std::sync::Arc::strong_count(&child_handle) > 1
+            && owners.peek("ses-idle-child").is_some(),
+        "队友 owner 目录项不随 Lead 连坐回收"
     );
 }
 
@@ -625,19 +638,16 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
     {
         let mut registry = tree.lock().expect("tree lock");
 
-        registry.register_root_agent(&parent, unix_ms()).expect("root meta");
         registry
-            .agent_catalog
-            .register(AgentMetadata {
-                root_session_id: parent.clone(),
-                agent_id: child.clone(),
-                agent_path: AgentPath::parse("/root/sub").expect("child path"),
-                parent_agent_path: Some(AgentPath::root()),
-                nickname: None,
-                role: Some("sub".to_string()),
-                created_at_ms: unix_ms(),
-            })
-            .expect("child catalog");
+            .teams
+            .register(team_member(&parent, "m-lead", "lead", &parent, None));
+        registry.teams.register(team_member(
+            &parent,
+            child.as_str(),
+            "sub",
+            child.as_str(),
+            Some("m-lead"),
+        ));
         for (session_id, loop_) in [(&parent, &parent_loop), (&child, &child_loop)] {
             registry.instances.insert(
                 session_id.to_string(),
@@ -719,34 +729,26 @@ async fn listed_agents_project_last_terminal_and_answer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let owners = test_owner_dir();
     let root = owners.allocate_session();
-    let now = unix_ms();
     let dummy_url = "http://127.0.0.1:1";
 
     let mut registry = AgentRegistry::new(owners.clone());
-    registry.register_root_agent(&root, now).expect("register root metadata");
+    registry
+        .teams
+        .register(team_member(&root, "m-lead", "lead", &root, None));
 
     let sessions = [
-        ("ses-list-unloaded-completed", "/root/done_unloaded", "全部通过", ListedAgentResidency::Unloaded),
-        ("ses-list-unloaded-failed", "/root/broken_unloaded", "", ListedAgentResidency::Unloaded),
-        ("ses-list-unloaded-cancelled", "/root/stopped_unloaded", "", ListedAgentResidency::Unloaded),
-        ("ses-list-loaded-completed", "/root/done_loaded", "全部通过", ListedAgentResidency::Loaded),
-        ("ses-list-loaded-failed", "/root/broken_loaded", "", ListedAgentResidency::Loaded),
-        ("ses-list-loaded-cancelled", "/root/stopped_loaded", "", ListedAgentResidency::Loaded),
+        ("ses-list-unloaded-completed", "done_unloaded", "全部通过", ListedAgentResidency::Unloaded),
+        ("ses-list-unloaded-failed", "broken_unloaded", "", ListedAgentResidency::Unloaded),
+        ("ses-list-unloaded-cancelled", "stopped_unloaded", "", ListedAgentResidency::Unloaded),
+        ("ses-list-loaded-completed", "done_loaded", "全部通过", ListedAgentResidency::Loaded),
+        ("ses-list-loaded-failed", "broken_loaded", "", ListedAgentResidency::Loaded),
+        ("ses-list-loaded-cancelled", "stopped_loaded", "", ListedAgentResidency::Loaded),
     ];
-    for (session_id, path, answer, residency) in sessions {
+    for (session_id, name, answer, residency) in sessions {
         owners.ensure_session(session_id, Some(&root), true).expect("child row");
         registry
-            .agent_catalog
-            .register(AgentMetadata {
-                root_session_id: root.clone(),
-                agent_id: session_id.to_string(),
-                agent_path: AgentPath::parse(path).expect("child path"),
-                parent_agent_path: Some(AgentPath::root()),
-                nickname: None,
-                role: None,
-                created_at_ms: now,
-            })
-            .expect("register child metadata");
+            .teams
+            .register(team_member(&root, session_id, name, session_id, Some("m-lead")));
         registry.residency.insert(session_id.to_string(), residency);
         if residency == ListedAgentResidency::Loaded {
             registry.instances.insert(
@@ -769,9 +771,9 @@ async fn listed_agents_project_last_terminal_and_answer() {
                 .await
                 .expect("answer block");
         }
-        let terminal = if path.contains("done_") {
+        let terminal = if name.contains("done_") {
             qaqh_protocol::TurnTerminal::Completed
-        } else if path.contains("broken_") {
+        } else if name.contains("broken_") {
             qaqh_protocol::TurnTerminal::Failed {
                 code: "provider_failed".to_string(),
                 message: "上游断连".to_string(),
@@ -788,28 +790,28 @@ async fn listed_agents_project_last_terminal_and_answer() {
     }
 
     let listed = registry
-        .list_agents_with_state_for_caller(&root, "/root")
+        .list_agents_with_state_for_caller(&root)
         .expect("list agents with state");
-    let by_path = |path: &str| {
+    let by_name = |name: &str| {
         listed
             .iter()
-            .find(|agent| agent.agent_path == path)
-            .unwrap_or_else(|| panic!("listing for {path}"))
+            .find(|agent| agent.name == name)
+            .unwrap_or_else(|| panic!("listing for {name}"))
     };
     for suffix in ["unloaded", "loaded"] {
-        let completed = by_path(&format!("/root/done_{suffix}"));
+        let completed = by_name(&format!("done_{suffix}"));
         assert_eq!(completed.status, ListedAgentStatus::Completed, "{suffix}");
         let outcome = completed.outcome.as_ref().expect("completed outcome");
         assert_eq!(outcome.exit_code, 0);
         assert_eq!(outcome.answer.as_deref(), Some("全部通过"));
 
-        let failed = by_path(&format!("/root/broken_{suffix}"));
+        let failed = by_name(&format!("broken_{suffix}"));
         assert_eq!(failed.status, ListedAgentStatus::Errored, "{suffix}");
         let outcome = failed.outcome.as_ref().expect("failed outcome");
         assert_eq!(outcome.exit_code, 1);
         assert_eq!(outcome.answer.as_deref(), Some("上游断连"));
 
-        let cancelled = by_path(&format!("/root/stopped_{suffix}"));
+        let cancelled = by_name(&format!("stopped_{suffix}"));
         assert_eq!(cancelled.status, ListedAgentStatus::Interrupted, "{suffix}");
         assert!(cancelled.outcome.is_none(), "取消没有结论,不造答案 ({suffix})");
     }
@@ -899,21 +901,20 @@ async fn assemble_wait_agent_test_harness(
 
     {
         let mut registry = tree.lock().expect("tree lock");
-        registry
-            .register_root_agent("ses-wait-root", unix_ms())
-            .expect("root meta");
-        registry
-            .agent_catalog
-            .register(AgentMetadata {
-                root_session_id: "ses-wait-root".to_string(),
-                agent_id: "ses-wait-child".to_string(),
-                agent_path: AgentPath::parse("/root/sub").expect("child path"),
-                parent_agent_path: Some(AgentPath::root()),
-                nickname: None,
-                role: Some("sub".to_string()),
-                created_at_ms: unix_ms(),
-            })
-            .expect("child meta");
+        registry.teams.register(team_member(
+            "ses-wait-root",
+            "m-lead",
+            "lead",
+            "ses-wait-root",
+            None,
+        ));
+        registry.teams.register(team_member(
+            "ses-wait-root",
+            "ses-wait-child",
+            "sub",
+            "ses-wait-child",
+            Some("m-lead"),
+        ));
         registry.residency.insert(
             "ses-wait-child".to_string(),
             ListedAgentResidency::Loaded,
@@ -996,12 +997,12 @@ async fn wait_agent_settles_when_idle_child_has_only_explicit_queue_input() {
         "空闲子代理收到显式 QueueOnly 后 wait_agent 不得死等超时: {outcome:?}"
     );
     let listed = service
-        .list_agents("ses-wait-root", "/root")
+        .list_agents("ses-wait-root")
         .await
         .expect("list agents");
     let child = listed
         .iter()
-        .find(|agent| agent.agent_id == "ses-wait-child")
+        .find(|agent| agent.member_id == "ses-wait-child")
         .expect("child listed");
     assert_eq!(child.status, ListedAgentStatus::Completed);
 }
@@ -1076,10 +1077,6 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
         .expect("tree registry");
     {
         let mut registry = tree.lock().expect("tree lock");
-        registry
-            .register_root_agent(&root, unix_ms())
-            .expect("root meta");
-
         registry.get_or_spawn(&root).expect("real spawn");
     }
     let loop_ = {
@@ -1388,20 +1385,15 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
     {
         let mut registry = tree.lock().expect("tree lock");
         registry
-            .register_root_agent(&parent, unix_ms())
-            .expect("root meta");
-        registry
-            .agent_catalog
-            .register(AgentMetadata {
-                root_session_id: parent.clone(),
-                agent_id: child.clone(),
-                agent_path: AgentPath::parse("/root/sub").expect("child path"),
-                parent_agent_path: Some(AgentPath::root()),
-                nickname: None,
-                role: Some("sub".to_string()),
-                created_at_ms: unix_ms(),
-            })
-            .expect("child catalog");
+            .teams
+            .register(team_member(&parent, "m-lead", "lead", &parent, None));
+        registry.teams.register(team_member(
+            &parent,
+            child.as_str(),
+            "sub",
+            child.as_str(),
+            Some("m-lead"),
+        ));
         registry.instances.insert(
             parent.clone(),
             AgentInstance {
@@ -1482,7 +1474,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
 }
 
 #[tokio::test]
-async fn unload_idle_parent_with_running_child_skips_unload() {
+async fn unload_idle_lead_never_evicts_busy_teammate() {
     install_stderr_logger();
     let dir = tempfile::tempdir().expect("tempdir");
     let owners = std::sync::Arc::new(
@@ -1510,9 +1502,13 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
             },
         );
     }
-    registry
-        .link_subagent(&parent, &child)
-        .expect("link lineage");
+    registry.teams.register(team_member(
+        &parent,
+        child.as_str(),
+        "sub",
+        child.as_str(),
+        Some("m-lead"),
+    ));
 
     child_loop.send_input(input_for("长跑任务")).expect("child turn");
     let mut busy = false;
@@ -1527,38 +1523,32 @@ async fn unload_idle_parent_with_running_child_skips_unload() {
 
     let unloaded = registry.unload_idle_sessions(1);
     assert!(
-        unloaded.is_empty(),
-        "父会话存在在飞子代时严禁卸载(连坐强杀,旧实现必红): {unloaded:?}"
+        unloaded.contains(&parent),
+        "ADR-0053: Lead 空闲即独立卸载,不再被在飞队友阻塞: {unloaded:?}"
     );
-    assert!(registry.instances.contains_key(&parent), "父会话仍在驻");
+    assert!(!unloaded.contains(&child), "在飞队友绝不被动刀");
     assert!(registry.instances.contains_key(&child), "子代理未被强杀");
 
     wait_turn_settled(&child_loop).await;
     for _ in 0..400 {
-        let all_idle = [&parent, &child].iter().all(|id| {
-            registry
-                .instances
-                .get(*id)
-                .is_some_and(|instance| {
-                    instance.loop_.activity_state() == qaqh_protocol::ActivityState::Idle
-                        && instance.loop_.idle_secs() >= 1
-                })
-        });
-        if all_idle {
+        let child_idle = registry
+            .instances
+            .get(&child)
+            .is_some_and(|instance| {
+                instance.loop_.activity_state() == qaqh_protocol::ActivityState::Idle
+                    && instance.loop_.idle_secs() >= 1
+            });
+        if child_idle {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let unloaded = registry.unload_idle_sessions(1);
-    assert_eq!(
-        unloaded.len(),
-        2,
-        "双侧闲置后各自达到阈值,均可卸载(恢复既有语义): {unloaded:?}"
-    );
+    assert!(unloaded.contains(&child), "队友按自身闲置时钟独立卸载: {unloaded:?}");
     assert!(
         registry.instances.get(&parent).is_none()
             && registry.instances.get(&child).is_none(),
-        "闲置父会话与子代全部回收(close 连坐对闲置子代仍是正确行为)"
+        "Lead 已在上一阶段独立卸载,队友达阈值后各自回收,与连坐无关"
     );
 }
 

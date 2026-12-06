@@ -300,7 +300,7 @@ fn spawn_subagent_from_request(
     if let Some(workspace) = opts.workspace.as_deref().filter(|w| !w.is_empty() && *w != ".") {
         log::info!("[root-actor] inherited workspace for seed={session_id}: {workspace}");
     }
-    let spawned = registry.spawn_subagent_v2(
+    let spawned = registry.spawn_teammate(
         &session_id,
         &opts.parent_session_id,
         &opts.requested_name,
@@ -313,8 +313,8 @@ fn spawn_subagent_from_request(
         },
     )?;
     log::info!(
-        "[root-actor] spawned subagent seed={session_id} path={} tools={}",
-        spawned.child_agent_path,
+        "[root-actor] spawned teammate seed={session_id} name={} tools={}",
+        spawned.name,
         opts.tools.len()
     );
     Ok(spawned)

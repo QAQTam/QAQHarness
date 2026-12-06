@@ -22,7 +22,7 @@ impl AgentRegistry {
             session_id_bytes = session_id_bytes.saturating_add(session_id.capacity());
             worker_heap = worker_heap.saturating_add(std::mem::size_of::<AgentInstance>());
 
-            if self.supervisor.parent_of(session_id).is_some() {
+            if self.teams.by_head_session(session_id).is_some() {
                 subagent_workers += 1;
             } else {
                 session_workers += 1;
@@ -67,8 +67,15 @@ impl AgentRegistry {
         ]
     }
 
-    pub fn agent_metadata(&self, agent_id: &str) -> Option<AgentMetadata> {
-        self.agent_catalog.get_by_id(agent_id).cloned()
+    pub(crate) fn forget_team_at_head(&mut self, head_session_id: &str) {
+        if let Some(member) = self.teams.by_head_session(head_session_id) {
+            let member_id = member.member_id.clone();
+            self.teams.remove_member(&member_id);
+        }
+    }
+
+    pub(crate) fn member_identity(&self, session_id: &str) -> Option<crate::team::MemberIdentity> {
+        self.teams.by_head_session(session_id).cloned()
     }
 
     pub fn loop_for(
@@ -81,57 +88,39 @@ impl AgentRegistry {
         })
     }
 
-    pub fn list_agents_for_caller(
+    pub(crate) fn list_agents_with_state_for_caller(
         &mut self,
         caller_session_id: &str,
-        path_prefix: &str,
-    ) -> QaqhResult<Vec<AgentMetadata>> {
-        self.ensure_agent_projection(caller_session_id)?;
-        let caller = self
-            .agent_catalog
-            .get_by_id(caller_session_id)
-            .cloned()
-            .ok_or_else(|| format!("caller agent metadata missing for {caller_session_id}"))?;
-        let prefix = caller
-            .agent_path
-            .resolve(path_prefix)
-            .map_err(|error| format!("invalid path prefix {path_prefix:?}: {error}"))?;
-        if prefix.is_morpheus() != caller.agent_path.is_morpheus() {
-            return Err(format!(
-                "path prefix {prefix} crosses agent namespaces from {}",
-                caller.agent_path
-            )
-            .into());
-        }
-        Ok(self
-            .agent_catalog
-            .list_prefix(caller.root_session_id.as_str(), &prefix))
-    }
-
-    pub fn list_agents_with_state_for_caller(
-        &mut self,
-        caller_session_id: &str,
-        path_prefix: &str,
     ) -> QaqhResult<Vec<ListedAgent>> {
-        let agents = self.list_agents_for_caller(caller_session_id, path_prefix)?;
-        let mut listed = Vec::with_capacity(agents.len());
-        for agent in agents {
-            let residency = self.agent_residency(agent.agent_id.as_str());
-            let (status, outcome) = self.listed_agent_status(&agent, residency)?;
+        self.ensure_member_projection(caller_session_id)?;
+        let Some(team_id) = self.teams.team_for_session(caller_session_id) else {
+            return Ok(Vec::new());
+        };
+        let team_id = team_id.to_string();
+        let members: Vec<crate::team::MemberIdentity> = self
+            .teams
+            .members_of_team(&team_id)
+            .into_iter()
+            .cloned()
+            .collect();
+        let mut listed = Vec::with_capacity(members.len());
+        for member in members {
+            let residency = self.agent_residency(member.head_session_id.as_str());
+            let (status, outcome) = self.listed_agent_status(&member, residency)?;
             listed.push(ListedAgent {
-                root_session_id: agent.root_session_id.as_str().to_string(),
-                agent_id: agent.agent_id.as_str().to_string(),
-                agent_path: agent.agent_path.as_str().to_string(),
-                parent_agent_path: agent
-                    .parent_agent_path
-                    .as_ref()
-                    .map(|path| path.as_str().to_string()),
-                nickname: agent.nickname.clone(),
-                role: agent.role.clone(),
+                team_id: member.team_id.clone(),
+                member_id: member.member_id.clone(),
+                name: member.name.clone(),
+                role: Some(member.role.clone()),
+                interaction_policy: crate::team::router::policy_to_str(
+                    member.interaction_policy,
+                )
+                .to_string(),
+                head_session_id: member.head_session_id.clone(),
+                reply_to_member_id: member.reply_to_member_id.clone(),
                 status,
                 residency,
-                created_at_ms: agent.created_at_ms,
-
+                created_at_ms: member.created_at_ms,
                 outcome,
             });
         }
@@ -151,11 +140,11 @@ impl AgentRegistry {
 
     pub(super) fn listed_agent_status(
         &self,
-        agent: &AgentMetadata,
+        agent: &crate::team::MemberIdentity,
         residency: ListedAgentResidency,
     ) -> QaqhResult<(ListedAgentStatus, Option<qaqh_subagent::AgentOutcome>)> {
         if residency == ListedAgentResidency::Loaded
-            && let Some(instance) = self.instances.get(agent.agent_id.as_str())
+            && let Some(instance) = self.instances.get(agent.head_session_id.as_str())
         {
             let loop_ = &instance.loop_;
             if loop_.waiting_user() {
@@ -167,7 +156,7 @@ impl AgentRegistry {
 
         }
 
-        match self.owners.session_run_state(agent.agent_id.as_str()) {
+        match self.owners.session_run_state(agent.head_session_id.as_str()) {
             Ok(qaqh_session::owner::SessionRunState::Running) => {
                 Ok((ListedAgentStatus::Running, None))
             }
@@ -181,9 +170,13 @@ impl AgentRegistry {
                 Ok((ListedAgentStatus::PendingInit, None))
             }
             Ok(qaqh_session::owner::SessionRunState::Idle) => {
-                self.last_terminal_projection(agent.agent_id.as_str())
+                self.last_terminal_projection(agent.head_session_id.as_str())
             }
-            Err(error) => Err(format!("business status for {}: {error}", agent.agent_id).into()),
+            Err(error) => Err(format!(
+                "business status for {}: {error}",
+                agent.head_session_id
+            )
+            .into()),
         }
     }
 
@@ -237,117 +230,57 @@ impl AgentRegistry {
             .is_some_and(|instance| instance.loop_.turn_inflight())
     }
 
-    pub fn resolve_agent_for_caller(
+    pub(crate) fn resolve_member_for_caller(
         &mut self,
         caller_session_id: &str,
         target: &str,
-    ) -> QaqhResult<AgentMetadata> {
-        self.ensure_agent_projection(caller_session_id)?;
-
-        if target.contains('-') {
-            if let Some(metadata) = self.agent_catalog.get_by_id(target).cloned() {
-                return Ok(metadata);
-            }
-            let exists = self
-                .owners
-                .db()
-                .read_blocking({
-                    let target = target.to_string();
-                    move |conn| qaqh_session::db::sessions::session_exists(conn, &target)
-                })
-                .map_err(QaqhError::message)?;
-            if exists {
-                self.ensure_agent_projection(target)?;
-                return self
-                    .agent_catalog
-                    .get_by_id(target)
-                    .cloned()
-                    .ok_or_else(|| format!("target projection missing for {target}").into());
+    ) -> QaqhResult<crate::team::MemberIdentity> {
+        self.ensure_member_projection(caller_session_id)?;
+        let Some(team_id) = self.teams.team_for_session(caller_session_id) else {
+            return Err(format!("caller {caller_session_id} has no team").into());
+        };
+        let team_id = team_id.to_string();
+        let target = target.trim();
+        if let Some(member) = self.teams.by_name(&team_id, target) {
+            return Ok(member.clone());
+        }
+        if let Some(member) = self.teams.member(target) {
+            if member.team_id == team_id {
+                return Ok(member.clone());
             }
         }
-        let caller = self
-            .agent_catalog
-            .get_by_id(caller_session_id)
-            .cloned()
-            .ok_or_else(|| format!("caller agent metadata missing for {caller_session_id}"))?;
-        let target_path = caller
-            .agent_path
-            .resolve(target)
-            .map_err(|error| format!("invalid target agent path {target:?}: {error}"))?;
-        if target_path.is_morpheus() != caller.agent_path.is_morpheus() {
-            return Err(format!(
-                "target {target_path} crosses agent namespaces from {}",
-                caller.agent_path
-            )
-            .into());
+        if let Some(member) = self.teams.by_head_session(target) {
+            if member.team_id == team_id {
+                return Ok(member.clone());
+            }
         }
-        self.agent_catalog
-            .get_by_path(caller.root_session_id.as_str(), &target_path)
+        self.cold_load_team(&team_id)?;
+        self.teams
+            .by_name(&team_id, target)
+            .or_else(|| self.teams.member(target))
+            .or_else(|| self.teams.by_head_session(target))
             .cloned()
-            .ok_or_else(|| format!("target agent not found: {target_path}").into())
+            .ok_or_else(|| {
+                QaqhError::not_found(format!("no teammate {target:?} in team {team_id}"))
+            })
     }
 
-    pub(super) fn ensure_agent_projection(&mut self, session_id: &str) -> QaqhResult<()> {
-        if session_id.is_empty() || self.agent_catalog.get_by_id(session_id).is_some() {
+    pub(super) fn ensure_member_projection(&mut self, session_id: &str) -> QaqhResult<()> {
+        if session_id.is_empty() || self.teams.by_head_session(session_id).is_some() {
             return Ok(());
         }
-        let parent = self
+        if let Some(row) = self
             .owners
-            .session_parent(session_id)
-            .map_err(|error| format!("business parent lookup for {session_id}: {error}"))?;
-        let Some(parent) = parent else {
-            self.register_root_agent(session_id, unix_ms())?;
-            return Ok(());
-        };
-        self.ensure_agent_projection(&parent)?;
-        let parent_meta = self
-            .agent_catalog
-            .get_by_id(&parent)
-            .cloned()
-            .ok_or_else(|| format!("parent projection missing for {parent}"))?;
-        if self.spawn_names.is_none() {
-            self.spawn_names = Some(
-                self.owners
-                    .db()
-                    .read_blocking(|conn| qaqh_session::db::view::spawn_names(conn))
-                    .map_err(QaqhError::message)?,
-            );
+            .db()
+            .read_blocking({
+                let owned = session_id.to_string();
+                move |conn| qaqh_session::db::team::member_by_head_session(conn, &owned)
+            })
+            .map_err(QaqhError::message)?
+        {
+            let team_id = row.team_id.clone();
+            self.cold_load_team(&team_id)?;
         }
-        let name = self
-            .spawn_names
-            .as_ref()
-            .and_then(|names| names.get(session_id).cloned())
-            .unwrap_or_else(|| {
-
-                format!(
-                    "sub_{}",
-                    session_id
-                        .replace('-', "")
-                        .chars()
-                        .take(12)
-                        .collect::<String>()
-                )
-                .to_ascii_lowercase()
-            });
-        let child_path = parent_meta
-            .agent_path
-            .child(&name)
-            .map_err(|error| format!("invalid projected child name {name:?}: {error}"))?;
-        let metadata = AgentMetadata {
-            root_session_id: parent_meta.root_session_id.clone(),
-            agent_id: session_id.to_string(),
-            agent_path: child_path,
-            parent_agent_path: Some(parent_meta.agent_path.clone()),
-            nickname: None,
-            role: Some(name),
-            created_at_ms: unix_ms(),
-        };
-        self.agent_catalog
-            .register_with_alias(metadata, Some(session_id))
-            .map_err(|error| -> QaqhError { error.into() })?;
-        self.supervisor
-            .link(&parent, session_id)
-            .map_err(QaqhError::from)?;
         Ok(())
     }
 
