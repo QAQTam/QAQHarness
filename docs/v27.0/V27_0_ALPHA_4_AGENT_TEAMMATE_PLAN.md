@@ -135,7 +135,7 @@ just test-tui
 
 | 切片 | 内容 | 状态 | 提交 SHA | 备注 |
 | --- | --- | --- | --- | --- |
-| **`T1-0`** | SQLite `schema 22→23` + `qaqh-protocol` `PROTOCOL_REV 6→7` + 删除 `AgentPath`/`parent_agent_path` | ⬜ 待启动 | — | — |
+| **`T1-0`** | SQLite `schema 22→23` + `qaqh-protocol` `PROTOCOL_REV 6→7` + 删除 `AgentPath`/`parent_agent_path` | ✅ 已完成 | `67e7feda` | 基线 `aebdca6d`;`-p qaqh-protocol -p qaqh-session` 全绿 |
 | **`T1-1`** | `qaqh-engine::team`（`MemberRouter` + 独立生命周期 + 显式 `StopTeam`/`DeleteTeam`）+ 物理清剿旧树 | ⬜ 待启动 | — | — |
 | **`T1-2`** | 双向 `Handoff` 链头迁移 + `InteractionPolicy` 审批打通 + 6 组红→绿反证 | ⬜ 待启动 | — | `turn_engine/` 0 行改动 |
 | **`T1-3`** | `qaqh-subagent` 工具面收敛 + Desktop/TUI 三端联动 + 递增 `27.0.0-alpha.4` 封板 | ⬜ 待启动 | — | 全量门禁绿灯后回写 `ADR-0053` |
