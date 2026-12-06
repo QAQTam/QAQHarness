@@ -1,132 +1,83 @@
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use qaqh_tui::port::CoreLink;
+pub fn executable_name() -> &'static str {
+    if cfg!(windows) { "qaqh-tui.exe" } else { "qaqh-tui" }
+}
 
-use crate::link::{InProcessCoreLink, IpcCoreLink};
-use crate::runtime::probe::{self, ProbeOutcome};
-use crate::runtime::{BootOptions, CoreRuntime};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachMode {
-    Auto,
-    ForceInProcess,
-    ForceAttached,
+pub fn locate() -> Result<PathBuf, String> {
+    let name = executable_name();
+    let current = std::env::current_exe().map_err(|error| format!("locate qaqh: {error}"))?;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = current.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    if let Ok(canonical) = current.canonicalize()
+        && let Some(parent) = canonical.parent()
+        && !dirs.iter().any(|existing| existing == parent)
+    {
+        dirs.push(parent.to_path_buf());
+    }
+    if dirs.is_empty() {
+        return Err(format!("qaqh binary has no parent directory: {current:?}"));
+    }
+    for directory in &dirs {
+        for candidate in [directory.join(name), directory.join("resources").join(name)] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if let Some(root) = std::env::var_os("QAQH_TUI_DIR")
+        && !root.is_empty()
+    {
+        let candidate = PathBuf::from(root).join(name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    let searched = dirs
+        .iter()
+        .map(|directory| directory.join(name).display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "TUI binary `{name}` not found next to {} (looked for {searched} and resources/{name}; set QAQH_TUI_DIR to override)",
+        current.display(),
+    ))
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let mut mode = AttachMode::Auto;
-    let mut session = None;
-    let mut cwd = None;
-    let mut model = None;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--in-process" => mode = AttachMode::ForceInProcess,
-            "--attach" => mode = AttachMode::ForceAttached,
-            "--session" => match args.get(index + 1) {
-                Some(value) => {
-                    session = Some(value.clone());
-                    index += 1;
-                }
-                None => {
-                    eprintln!("qaqh: --session requires a session id");
-                    return 2;
-                }
-            },
-            "--cwd" => match args.get(index + 1) {
-                Some(value) => {
-                    cwd = Some(value.clone());
-                    index += 1;
-                }
-                None => {
-                    eprintln!("qaqh: --cwd requires a directory");
-                    return 2;
-                }
-            },
-            "--model" => match args.get(index + 1) {
-                Some(value) => {
-                    model = Some(value.clone());
-                    index += 1;
-                }
-                None => {
-                    eprintln!("qaqh: --model requires provider/model");
-                    return 2;
-                }
-            },
-            other => {
-                eprintln!("qaqh: unexpected argument {other} (try `qaqh --help`)");
-                return 2;
-            }
-        }
-        index += 1;
-    }
-    match launch(mode, session, cwd, model) {
-        Ok(code) => code,
+    let binary = match locate() {
+        Ok(binary) => binary,
         Err(error) => {
             eprintln!("qaqh: {error}");
+            return 1;
+        }
+    };
+    match exec_foreground(&binary, args) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("qaqh: failed to launch {}: {error}", binary.display());
             1
         }
     }
 }
 
-fn launch(
-    mode: AttachMode,
-    session: Option<String>,
-    cwd: Option<String>,
-    model: Option<String>,
-) -> Result<i32, String> {
-    let data_root = qaqh_config::platform::ensure_data_root().map_err(|error| error.to_string())?;
-    let channel = crate::runtime::daemon_channel();
-    let options = qaqh_tui::TuiOptions {
-        session,
-        cwd,
-        model,
-    };
-    match mode {
-        AttachMode::ForceAttached => {
-            let runtime = crate::cli::build_daemon_runtime().map_err(|error| error.to_string())?;
-            let client = runtime
-                .block_on(probe::attach(&data_root, &channel, "tui-attach"))
-                .map_err(|error| format!("--attach requested but {error}"))?;
-            let link: Arc<dyn CoreLink> = Arc::new(IpcCoreLink::new(client));
-            qaqh_tui::run(runtime.handle().clone(), link, options)
-                .map_err(|error| error.to_string())?;
-            Ok(0)
-        }
-        AttachMode::ForceInProcess => embedded(AttachMode::ForceInProcess, &options),
-        AttachMode::Auto => {
-            let runtime = crate::cli::build_daemon_runtime().map_err(|error| error.to_string())?;
-            match runtime.block_on(probe::probe(&data_root, &channel, "tui-probe")) {
-                ProbeOutcome::Attached(client) => {
-                    let link: Arc<dyn CoreLink> = Arc::new(IpcCoreLink::new(client));
-                    qaqh_tui::run(runtime.handle().clone(), link, options)
-                        .map_err(|error| error.to_string())?;
-                    Ok(0)
-                }
-                ProbeOutcome::NoCore(detail) => {
-                    log::info!("[tui] no running core ({detail}); booting in-process");
-                    embedded(AttachMode::ForceInProcess, &options)
-                }
-            }
-        }
-    }
+#[cfg(unix)]
+fn exec_foreground(binary: &Path, args: &[String]) -> Result<i32, String> {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = Command::new(binary);
+    command.args(args);
+    let error = command.exec();
+    Err(error.to_string())
 }
 
-fn embedded(_mode: AttachMode, options: &qaqh_tui::TuiOptions) -> Result<i32, String> {
-    let runtime = crate::cli::build_daemon_runtime().map_err(|error| error.to_string())?;
-    let core = runtime
-        .block_on(CoreRuntime::boot(BootOptions::embedded()))
-        .map_err(|error| format!("boot in-process core: {error}"))?;
-    let link = Arc::new(InProcessCoreLink::new(Arc::clone(&core)));
-    let result = qaqh_tui::run(
-        runtime.handle().clone(),
-        link.clone(),
-        options.clone(),
-    )
-    .map_err(|error| error.to_string());
-    runtime.block_on(async {
-        link.shutdown().await;
-        qaqh_mcp::shutdown_global().await;
-    });
-    result.map(|()| 0)
+#[cfg(not(unix))]
+fn exec_foreground(binary: &Path, args: &[String]) -> Result<i32, String> {
+    let mut command = Command::new(binary);
+    command.args(args);
+    let status = command.status().map_err(|error| error.to_string())?;
+    Ok(status.code().unwrap_or(1))
 }

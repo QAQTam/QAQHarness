@@ -4,10 +4,8 @@ use qaqh_protocol::{
     CommandRequest, ControlRequest, ControlResponse, InputId, SessionEvent, SessionRequest,
     SessionResponse,
 };
-use qaqh_tui::port::CoreLink;
-
 use crate::hard_standard::{EnvGuard, MockProvider, ScriptedReply};
-use crate::link::{InProcessCoreLink, IpcCoreLink};
+use crate::link::{CoreLink, InProcessCoreLink, IpcCoreLink, LinkMode};
 use crate::runtime::local::LocalClient;
 use crate::runtime::{BootOptions, CoreRuntime};
 use crate::sdk::{NewSession, QaqhCore};
@@ -98,8 +96,8 @@ async fn in_process_core_link_runs_turn_without_ipc_endpoint() {
     crate::hard_standard::seed_chat_provider(runtime.service(), &provider.url).await;
     let link = Arc::new(InProcessCoreLink::new(Arc::clone(&runtime)));
     assert_eq!(
-        qaqh_tui::port::CoreLink::mode(link.as_ref()),
-        qaqh_tui::port::LinkMode::InProcess
+        CoreLink::mode(link.as_ref()),
+        LinkMode::InProcess
     );
 
     let session = create_session_over_link(link.clone(), None).await;

@@ -5,9 +5,7 @@ use qaqh_protocol::{
     InteractionId, ModelSelection, ModelSelectionOptions, SessionEvent, SessionRequest,
     SessionResponse, SessionSummary, TurnId, TurnTerminal, UsageInfo,
 };
-use qaqh_tui::port::CoreLink;
-
-use crate::link::{InProcessCoreLink, IpcCoreLink};
+use crate::link::{CoreLink, InProcessCoreLink, IpcCoreLink};
 use crate::runtime::probe::{self, ProbeOutcome};
 use crate::runtime::{BootOptions, CoreRuntime};
 
@@ -89,7 +87,8 @@ fn execute(options: RunOptions) -> Result<i32, String> {
             let link: Arc<dyn CoreLink> = Arc::new(IpcCoreLink::new(client));
             runtime.block_on(run_turn(link, &options))
         }
-        ProbeOutcome::NoCore(_) => {
+        ProbeOutcome::NoCore(detail) => {
+            log::info!("[oneshot] no running core ({detail}); booting in-process");
             let core = runtime
                 .block_on(CoreRuntime::boot(BootOptions::embedded()))
                 .map_err(|error| format!("boot in-process core: {error}"))?;

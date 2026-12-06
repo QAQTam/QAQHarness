@@ -90,16 +90,16 @@ test-desktop:
 test-desktop:
     $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
-# 核心与 TUI 单测（qaqh-core + qaqh-tui）
+# 核心单测（qaqh-core）
 [unix]
 [working-directory: 'core']
 test-core:
-    CARGO_TARGET_DIR="{{core_target}}" cargo test --locked -j{{test_jobs}} -p qaqh-core -p qaqh-tui
+    CARGO_TARGET_DIR="{{core_target}}" cargo test --locked -j{{test_jobs}} -p qaqh-core
 
 [windows]
 [working-directory: 'core']
 test-core:
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-core -p qaqh-tui
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-core
 
 # 进程级隔离并行单测（依赖本机 cargo-nextest，天然隔离全局 static 竞态）
 [unix]
