@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""QAQHarness 跨平台打包脚本：将 core + desktop 产物统一装配到根目录 package/。
+"""QAQHarness 跨平台打包脚本：将 core + desktop + tui 产物统一装配到根目录 package/。
 
 产物特性：
-- 校验 core/Cargo.toml 与 desktop/Cargo.toml 版本严格一致（Fail-Closed）；
-- 只交付两个原生二进制，不装配任何 shell/cmd 过渡包装脚本：
+- 校验 core/Cargo.toml / desktop/Cargo.toml / tui/Cargo.toml 三方版本严格一致（Fail-Closed）；
+- 只交付三个原生二进制，不装配任何 shell/cmd 过渡包装脚本：
   - `qaqh`            → 裸命令进原生 TUI，`--desktop` 拉桌面端，`serve|run|status|stop|acp|todo|mcp|marketplace` 走核心子命令
   - `qaqh-gpui`       → 独立桌面端（GUI 子系统）
+  - `qaqh-tui`        → 独立终端客户端（RingingV3，独立 workspace 构建）
 - 生成各平台用户级安装脚本（Linux `install.sh` / Windows `install.ps1`），安装后全局可用 `qaqh`；
 - 输出至根目录 `package/`（含 `package/latest` 指向最新目录、归档包 `.tar.gz`/`.zip` 及 `.sha256`）。
 """
@@ -32,6 +33,15 @@ def read_workspace_version(manifest: Path) -> str:
     version = data.get("workspace", {}).get("package", {}).get("version")
     if not isinstance(version, str) or not version.strip():
         raise SystemExit(f"FAIL: missing [workspace.package].version in {manifest}")
+    return version.strip()
+
+
+def read_package_version(manifest: Path) -> str:
+    """读独立 workspace 的 `[package].version`（`tui/` 是自己一棵 workspace）。"""
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    version = data.get("package", {}).get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise SystemExit(f"FAIL: missing [package].version in {manifest}")
     return version.strip()
 
 
@@ -68,14 +78,15 @@ BIN_DIR="${QAQH_BIN_DIR:-$HOME/.local/bin}"
 APPS_DIR="$HOME/.local/share/applications"
 
 mkdir -p "$PREFIX" "$BIN_DIR" "$APPS_DIR"
-for file in qaqh qaqh-gpui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
+for file in qaqh qaqh-gpui qaqh-tui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
     if [ -f "$SRC_DIR/$file" ]; then
         cp -f "$SRC_DIR/$file" "$PREFIX/$file"
     fi
 done
-chmod +x "$PREFIX/qaqh" "$PREFIX/qaqh-gpui"
+chmod +x "$PREFIX/qaqh" "$PREFIX/qaqh-gpui" "$PREFIX/qaqh-tui"
 ln -sf "$PREFIX/qaqh" "$BIN_DIR/qaqh"
 ln -sf "$PREFIX/qaqh-gpui" "$BIN_DIR/qaqh-gpui"
+ln -sf "$PREFIX/qaqh-tui" "$BIN_DIR/qaqh-tui"
 
 cat >"$APPS_DIR/io.github.QAQTam.QAQHarness.desktop" <<EOF
 [Desktop Entry]
@@ -90,6 +101,7 @@ EOF
 echo "Installed QAQHarness to $PREFIX"
 echo "CLI linked at $BIN_DIR/qaqh (ensure $BIN_DIR is in your PATH)"
 echo "Try: qaqh --version  |  qaqh          |  qaqh --desktop"
+echo "Terminal-only client: qaqh-tui  |  qaqh-tui doctor"
 """
 
 
@@ -98,7 +110,7 @@ def render_unix_uninstaller() -> str:
 set -euo pipefail
 PREFIX="${QAQH_INSTALL_DIR:-$HOME/.local/lib/qaqharness}"
 BIN_DIR="${QAQH_BIN_DIR:-$HOME/.local/bin}"
-rm -f "$BIN_DIR/qaqh" "$BIN_DIR/qaqh-gpui" "$HOME/.local/share/applications/io.github.QAQTam.QAQHarness.desktop"
+rm -f "$BIN_DIR/qaqh" "$BIN_DIR/qaqh-gpui" "$BIN_DIR/qaqh-tui" "$HOME/.local/share/applications/io.github.QAQTam.QAQHarness.desktop"
 rm -rf "$PREFIX"
 echo "Uninstalled QAQHarness from $PREFIX"
 """
@@ -113,7 +125,7 @@ $SrcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $InstallDir = if ($env:QAQH_INSTALL_DIR) { $env:QAQH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'QAQHarness' }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-foreach ($file in @('qaqh.exe', 'qaqh-gpui.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY.md', 'manifest.json')) {
+foreach ($file in @('qaqh.exe', 'qaqh-gpui.exe', 'qaqh-tui.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY.md', 'manifest.json')) {
     $src = Join-Path $SrcDir $file
     if (Test-Path $src) {
         Copy-Item -Force $src (Join-Path $InstallDir $file)
@@ -130,6 +142,7 @@ if ($parts -notcontains $InstallDir) {
 }
 Write-Host "Installed QAQHarness to $InstallDir"
 Write-Host "Try: qaqh --version  |  qaqh  |  qaqh --desktop"
+Write-Host "Terminal-only client: qaqh-tui  |  qaqh-tui doctor"
 """
 
 
@@ -164,15 +177,18 @@ def main() -> None:
     parser.add_argument("--profile", choices=["debug", "release"], default="release")
     parser.add_argument("--core-target-dir", default="")
     parser.add_argument("--desktop-target-dir", default="")
+    parser.add_argument("--tui-target-dir", default="")
     parser.add_argument("--out-dir", default="")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
     core_version = read_workspace_version(repo_root / "core/Cargo.toml")
     desktop_version = read_workspace_version(repo_root / "desktop/Cargo.toml")
-    if core_version != desktop_version:
+    tui_version = read_package_version(repo_root / "tui/Cargo.toml")
+    if not (core_version == desktop_version == tui_version):
         raise SystemExit(
-            f"FAIL: version mismatch core={core_version} vs desktop={desktop_version}"
+            "FAIL: version mismatch "
+            f"core={core_version} desktop={desktop_version} tui={tui_version}"
         )
 
     os_name, arch, is_windows = host_platform()
@@ -182,14 +198,21 @@ def main() -> None:
     desktop_target = (
         Path(args.desktop_target_dir) if args.desktop_target_dir else repo_root / "desktop/target"
     )
+    tui_target = Path(args.tui_target_dir) if args.tui_target_dir else repo_root / "tui/target"
     core_bin = core_target / args.profile / f"qaqh{exe}"
     desktop_bin = desktop_target / args.profile / f"qaqh-gpui{exe}"
+    tui_bin = tui_target / args.profile / f"qaqh-tui{exe}"
 
-    for label, path in [("core qaqh", core_bin), ("desktop gpui", desktop_bin)]:
+    for label, path in [
+        ("core qaqh", core_bin),
+        ("desktop gpui", desktop_bin),
+        ("tui qaqh-tui", tui_bin),
+    ]:
         if not path.is_file():
             raise SystemExit(
                 f"FAIL: missing {label} binary at {path}\n"
-                f"Run `just build-core {args.profile}` and `just build-desktop {args.profile}` first."
+                f"Run `just build-core {args.profile}`, `just build-desktop {args.profile}` "
+                f"and `just build-tui {args.profile}` first."
             )
 
     client_version = subprocess.check_output([str(desktop_bin), "--version"], text=True).strip()
@@ -199,6 +222,11 @@ def main() -> None:
     if core_reported != f"qaqh {core_version}":
         raise SystemExit(
             f"FAIL: qaqh --version mismatch: {core_reported!r} != 'qaqh {core_version}'"
+        )
+    tui_reported = subprocess.check_output([str(tui_bin), "--version"], text=True).strip()
+    if tui_reported != f"qaqh-tui {tui_version}":
+        raise SystemExit(
+            f"FAIL: qaqh-tui --version mismatch: {tui_reported!r} != 'qaqh-tui {tui_version}'"
         )
 
     out_root = Path(args.out_dir) if args.out_dir else repo_root / "package"
@@ -212,6 +240,7 @@ def main() -> None:
 
     shutil.copy2(core_bin, bundle_dir / core_bin.name)
     shutil.copy2(desktop_bin, bundle_dir / desktop_bin.name)
+    shutil.copy2(tui_bin, bundle_dir / tui_bin.name)
 
     if is_windows:
         (bundle_dir / "install.ps1").write_text(render_windows_installer(), encoding="utf-8")
@@ -233,6 +262,7 @@ def main() -> None:
         "name": "QAQHarness",
         "version": core_version,
         "client_build": client_version,
+        "tui_build": tui_reported,
         "profile": args.profile,
         "platform": f"{os_name}-{arch}",
         "git_rev": git_rev,
