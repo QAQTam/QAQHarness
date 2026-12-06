@@ -1,4 +1,4 @@
-# ADR-0065：独立 `tui/` 全量投影 RingingV3（零 V2 残留与三方二进制打包）
+# ADR-0066：独立 `tui/` 全量投影 RingingV3（零 V2 残留与三方二进制打包）
 
 - **状态**：`已采纳并完成实施（M0–M5 已实测收口 · 2026-12-06）`
 - **适用版本**：`27.0.0-alpha.2`（开发分支 `feat/tui-ringing-v3-m0`，worktree `../qaqh-wt-tui-v3`）
