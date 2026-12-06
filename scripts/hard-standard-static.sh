@@ -536,7 +536,6 @@ for guard in \
     crates/qaqh-llm/src/lib.rs \
     crates/qaqh-engine/src/turn_engine/mod.rs \
     crates/qaqh-tools/src/permission/mod.rs \
-    crates/qaqh-tui/src/lib.rs \
     crates/qaqh-tools/src/workspace/mod.rs; do
     if ! rg -q 'forbid\(unsafe_code\)' "$guard" 2>/dev/null; then
         echo "  缺失 forbid(unsafe_code): $guard"

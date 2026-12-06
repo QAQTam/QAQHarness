@@ -26,13 +26,14 @@ pub fn run() {
         Some("todo") => std::process::exit(ops::todo_cli(&args[1..])),
         Some("mcp") => std::process::exit(mcp::mcp_cli(&args[1..])),
         Some("marketplace") => std::process::exit(marketplace::marketplace_cli(&args[1..])),
+        Some("resume" | "doctor") => std::process::exit(tui::run(&args)),
         Some("--desktop") => std::process::exit(desktop::run(&args[1..])),
         Some("--version" | "-V") => println!("qaqh {}", env!("QAQH_BUILD_VERSION")),
         Some("--help" | "-h") => help(),
         Some(flag) if flag.starts_with('-') => std::process::exit(tui::run(&args)),
         Some(command) => {
             eprintln!("unknown command: {command}");
-            eprintln!("expected serve, run, acp, status, stop, todo, mcp, marketplace, --desktop, --version, --help");
+            eprintln!("expected serve, run, acp, status, stop, todo, mcp, marketplace, resume, doctor, --desktop, --version, --help");
             std::process::exit(2);
         }
         None => std::process::exit(tui::run(&args)),
@@ -95,8 +96,8 @@ fn help() {
     println!("qaqh {}", env!("QAQH_BUILD_VERSION"));
     println!();
     println!("Usage:");
-    println!("  qaqh                  Start the native terminal UI");
-    println!("  qaqh --desktop        Launch the native desktop app");
+    println!("  qaqh [resume|doctor]  Launch the sibling terminal UI (qaqh-tui)");
+    println!("  qaqh --desktop        Launch the sibling desktop app (qaqh-gpui)");
     println!("  qaqh serve [--acp]    Run the headless RingingV3 core");
     println!("  qaqh run \"<prompt>\"   Run one turn and print the answer");
     println!("  qaqh acp              Run the Agent Client Protocol (stdio) adapter");

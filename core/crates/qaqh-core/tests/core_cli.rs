@@ -116,3 +116,53 @@ fn unknown_subcommand_exits_with_usage_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unknown command"), "stderr={stderr}");
 }
+
+#[test]
+fn tui_launch_fails_closed_without_sibling_binary() {
+    let dir = sandbox_dir("tui-missing");
+    let binary = copy_core(&dir);
+    let output = Command::new(&binary)
+        .env_remove("QAQH_TUI_DIR")
+        .output()
+        .expect("run qaqh");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "bare qaqh must fail closed when sibling qaqh-tui is missing"
+    );
+    assert!(
+        stderr.contains("qaqh-tui"),
+        "error must name the missing binary: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn tui_launch_execs_sibling_binary_and_forwards_args() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = sandbox_dir("tui-present");
+    let binary = copy_core(&dir);
+    let tui_bin = dir.join("qaqh-tui");
+    std::fs::write(&tui_bin, "#!/bin/sh\nprintf 'tui:%s\\n' \"$*\"\nexit 7\n")
+        .expect("write fake qaqh-tui");
+    std::fs::set_permissions(&tui_bin, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake qaqh-tui");
+
+    let output = Command::new(&binary)
+        .args(["resume", "--no-spawn"])
+        .output()
+        .expect("run qaqh resume --no-spawn");
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "exit code must pass through from qaqh-tui, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "tui:resume --no-spawn"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

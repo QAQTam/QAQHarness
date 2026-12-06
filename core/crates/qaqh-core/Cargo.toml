@@ -19,7 +19,6 @@ required-features = ["desktop"]
 agent-client-protocol = { version = "=5.2.0", features = ["stdio"], optional = true }
 uuid = { version = "1", features = ["v4"] }
 qaqh-config = { path = "../qaqh-config" }
-qaqh-tui = { path = "../qaqh-tui", optional = true }
 ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp", optional = true }
 qaqh-engine = { path = "../qaqh-engine", default-features = false }
@@ -67,7 +66,6 @@ libmimalloc-sys = { version = "0.1.49", features = ["extended"], optional = true
 default = ["desktop"]
 desktop = [
     "dep:agent-client-protocol",
-    "dep:qaqh-tui",
     "dep:qaqh-mcp",
     "dep:qaqh-sandbox",
     "dep:qaqh-gitx",

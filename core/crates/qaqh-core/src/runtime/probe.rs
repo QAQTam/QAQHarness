@@ -38,17 +38,3 @@ pub async fn probe(data_root: &Path, channel: &str, instance: &str) -> ProbeOutc
         },
     }
 }
-
-pub async fn attach(
-    data_root: &Path,
-    channel: &str,
-    instance: &str,
-) -> Result<AttachedClient, String> {
-    match probe(data_root, channel, instance).await {
-        ProbeOutcome::Attached(client) => Ok(client),
-        ProbeOutcome::NoCore(detail) => Err(format!(
-            "no running qaqh core on {}: {detail}",
-            data_root.display()
-        )),
-    }
-}
