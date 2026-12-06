@@ -1460,6 +1460,20 @@ provider_retry: None,
         self.activity == ActivityState::Running
     }
 
+    /// 是否还有需要常驻呼吸动效的活体状态(回合在跑/等待用户/取消中,或 PTY 仍在跑)。
+    ///
+    /// 呼吸光点不再用无限 `Animation::repeat()` 自驱,改由 `qaqh-gpui` 的
+    /// 8Hz 脉冲 ticker 按本函数决定要不要重绘;返回 false 时整窗保持静止。
+    pub fn wants_pulse(&self) -> bool {
+        matches!(
+            self.activity,
+            ActivityState::Running | ActivityState::WaitingUser | ActivityState::Cancelling
+        ) || self
+            .exec_sessions
+            .iter()
+            .any(|session| matches!(session.state, qaqh_protocol::ExecSessionStateView::Running))
+    }
+
     /// 向上翻页:以快照/上一页给出的最早 `ord` 为游标,请求更早的一页。
     ///
     /// `timeline_epoch` 由快照给出;失配时服务端回 `StaleCursor`,前端一律重取快照

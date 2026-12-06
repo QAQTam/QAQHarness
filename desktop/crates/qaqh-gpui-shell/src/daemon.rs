@@ -210,6 +210,25 @@ pub struct DaemonStore {
 }
 
 impl DaemonStore {
+    /// 是否还有常驻呼吸动效需要低频脉冲驱动(连接中/名册里有活体会话/当前会话在跑)。
+    ///
+    /// `qaqh-gpui` 的脉冲 ticker 每 125ms 问一次:true 才 `cx.notify()`,
+    /// 静止态零重绘(`DESIGN-LAW` §0.4);false 时连 ticker 也不产生帧。
+    pub fn wants_pulse(&self, cx: &gpui_kit::App) -> bool {
+        matches!(
+            self.connection,
+            qaqh_gpui_wire::bridge::ConnectionState::Connecting
+        ) || self
+            .sessions
+            .iter()
+            .any(|row| !matches!(row.activity, ActivityState::Idle))
+            || self.shell_opening.is_some()
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|store| store.read(cx).wants_pulse())
+    }
+
     pub fn new(
         requests: UnboundedSender<BridgeRequest>,
         workbench: qaqh_gpui_session::persist::Workbench,

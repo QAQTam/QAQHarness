@@ -3000,7 +3000,7 @@ fn work_trace_card(
                 .min_w_0()
                 .flex_1()
                 .child(if attach_live_tail {
-                    live_dot(format!("trace-dot-{trace_key}"), t.accent, true)
+                    live_dot(t.accent, true)
                 } else {
                     Icon::new(IconName::CircleCheck)
                         .with_size(Size::XSmall)
@@ -3221,7 +3221,7 @@ pub(crate) fn provider_retry_banner(store: &SessionStore, t: &Palette) -> Option
             .flex()
             .items_center()
             .gap_2()
-            .child(live_dot("provider-retry", t.warn, true))
+            .child(live_dot(t.warn, true))
             .child(
                 div()
                     .text_xs()
@@ -3536,11 +3536,7 @@ fn assistant_section(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(live_dot(
-                            format!("think-live-{}", block_id.as_str()),
-                            t.accent,
-                            true,
-                        ))
+                        .child(live_dot(t.accent, true))
                         .child(shimmer_label(
                             format!("think-shimmer-{}", block_id.as_str()),
                             "思考摘要",
@@ -3682,7 +3678,7 @@ fn assistant_section(
                     .items_center()
                     .gap_1p5()
                     .pt_0p5()
-                    .child(live_dot(format!("live-gen-{}", block_id.as_str()), t.accent, true))
+                    .child(live_dot(t.accent, true))
                     .child(shimmer_label(
                         format!("live-shimmer-{}", block_id.as_str()),
                         "正在生成…",
@@ -4329,6 +4325,18 @@ impl Render for SessionStore {
             self.timeline_follow_setting = Some(follow);
         }
 
+        // 每帧算一次"最后一条 assistant 块":旧实现把这段倒扫放进 list() 的行闭包,
+        // 每帧 O(可见行 × 总条目) —— 600 块正文时是上万次 entries.get。
+        let last_assistant = display_items.iter().rev().find_map(|item| match item {
+            TimelineItem::Single(idx)
+                if self.entries.get(*idx).is_some_and(|block| {
+                    matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
+                }) =>
+            {
+                Some(*idx)
+            }
+            _ => None,
+        });
         let entity = cx.entity();
         let items_for_list = display_items.clone();
         let timeline_list_el = list(list_state, move |index, window, cx| {
@@ -4341,30 +4349,9 @@ impl Render for SessionStore {
             if let Some(item) = items_for_list.get(index) {
                 let item_el = match item {
                     TimelineItem::Single(entry_idx) => {
-                        let (is_assistant, last_assistant) = {
-                            let store = entity.read(cx);
-                            let is_assistant = store
-                                .entries
-                                .get(*entry_idx)
-                                .is_some_and(|block| {
-                                    matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
-                                });
-                            let last_assistant = items_for_list.iter().rev().find_map(|item| {
-                                if let TimelineItem::Single(idx) = item
-                                    && store.entries.get(*idx).is_some_and(|block| {
-                                        matches!(
-                                            block.kind,
-                                            BlockKind::Answer | BlockKind::Reasoning
-                                        )
-                                    })
-                                {
-                                    Some(*idx)
-                                } else {
-                                    None
-                                }
-                            });
-                            (is_assistant, last_assistant)
-                        };
+                        let is_assistant = entity.read(cx).entries.get(*entry_idx).is_some_and(
+                            |block| matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning),
+                        );
                         match timeline_entry(window, cx, &entity, *entry_idx, &t, &ty, tail_max) {
                             Some(content) => {
                                 let wrapped = if is_assistant {

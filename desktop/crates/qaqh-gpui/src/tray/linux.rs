@@ -133,6 +133,8 @@ impl StatusNotifierItem {
         let _ = self.sender.unbounded_send(TrayCommand::ShowWindow);
     }
 
+    // 右键菜单由 `Menu` 属性指向的 dbusmenu 提供（KDE Plasma / Waybar 都走这条），
+    // 宿主不需要我们再弹一个自绘窗口；`ContextMenu` 按规范留空即可。
     fn context_menu(&self, _x: i32, _y: i32) {}
 
     fn scroll(&self, _delta: i32, _orientation: &str) {}
@@ -481,12 +483,28 @@ pub(super) fn prompt_exit_choice() -> ExitDecision {
         return ExitDecision::Cancel;
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let mut launched = false;
     for backend in dialog_order(&desktop) {
-        if let Some(decision) = run_dialog_backend(backend) {
-            return decision;
+        match run_dialog_backend(backend) {
+            Ok(Some(decision)) => return decision,
+            // 组件在、但自己报告打不开显示/不认参数:换下一个后端。
+            Ok(None) => launched = true,
+            Err(error) => eprintln!(
+                "[qaqh-gpui] tray: cannot launch {}: {error}",
+                backend_program(backend)
+            ),
         }
     }
-    ExitDecision::Cancel
+    if launched {
+        ExitDecision::Cancel
+    } else {
+        // 三件套全缺:这不是"用户取消",静默返回会让托盘「退出」变成点了没反应。
+        eprintln!(
+            "[qaqh-gpui] tray: no native dialog helper (kdialog/zenity/yad) found; \
+             install one to use the tray quit prompt"
+        );
+        ExitDecision::DialogUnavailable
+    }
 }
 
 fn dialog_order(desktop: &str) -> [DialogBackend; 3] {
@@ -494,6 +512,14 @@ fn dialog_order(desktop: &str) -> [DialogBackend; 3] {
         [DialogBackend::Kdialog, DialogBackend::Zenity, DialogBackend::Yad]
     } else {
         [DialogBackend::Zenity, DialogBackend::Kdialog, DialogBackend::Yad]
+    }
+}
+
+fn backend_program(backend: DialogBackend) -> &'static str {
+    match backend {
+        DialogBackend::Kdialog => "kdialog",
+        DialogBackend::Zenity => "zenity",
+        DialogBackend::Yad => "yad",
     }
 }
 
@@ -553,16 +579,20 @@ fn dialog_args(backend: DialogBackend) -> (&'static str, Vec<String>) {
     }
 }
 
-fn run_dialog_backend(backend: DialogBackend) -> Option<ExitDecision> {
+fn run_dialog_backend(backend: DialogBackend) -> std::io::Result<Option<ExitDecision>> {
     let (program, args) = dialog_args(backend);
     let output = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .output()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    parse_dialog_outcome(backend, output.status.code(), &stdout, &stderr)
+    Ok(parse_dialog_outcome(
+        backend,
+        output.status.code(),
+        &stdout,
+        &stderr,
+    ))
 }
 
 fn is_launch_failure(stderr: &str) -> bool {

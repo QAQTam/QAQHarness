@@ -419,7 +419,7 @@ fn session_row(
         .when(selected, |el| el.bg(selected_bg))
         .when(!selected, |el| el.hover(move |style| style.bg(hover_bg)))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(live_dot(format!("{prefix}-dot-{}", id.as_str()), color, active))
+        .child(live_dot(color, active))
         .child(
             div()
                 .flex_1()

@@ -84,7 +84,7 @@ pub(crate) fn sidebar_row(
                 .text_color(t.dim)
                 .hover(|h| h.bg(t.hover).text_color(t.text))
         })
-        .children(dot.map(|(color, pulse)| live_dot(format!("sb-{}", row.id), color, pulse)))
+        .children(dot.map(|(color, pulse)| live_dot(color, pulse)))
         .child(
             div()
                 .flex_1()
