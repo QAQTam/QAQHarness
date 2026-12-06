@@ -7,7 +7,7 @@ use qaqh_config::secrets::SecretStore;
 
 use crate::connection::{ConnStatus, ConnectFactory, LifecycleSettings, ServerConnection};
 use crate::error::{McpError, McpErrorKind};
-use qaqh_config::config::McpConfig;
+use qaqh_config::config::{McpConfig, McpServerConfig};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ApplyReport {
@@ -77,6 +77,33 @@ impl McpManager {
 
     pub fn config(&self) -> McpConfig {
         self.lock_cfg().clone()
+    }
+
+    pub fn server_config(&self, server: &str) -> Option<McpServerConfig> {
+        self.lock_cfg().servers.get(server).cloned()
+    }
+
+    pub fn enabled_servers(&self) -> Vec<String> {
+        self.lock_cfg()
+            .servers
+            .iter()
+            .filter(|(_, cfg)| cfg.enabled)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    pub async fn disconnect(&self, server: &str) -> bool {
+        let conn = {
+            let mut conns = self.lock_conns();
+            conns.remove(server)
+        };
+        match conn {
+            Some(conn) => {
+                conn.shutdown().await;
+                true
+            }
+            None => false,
+        }
     }
 
     fn lock_cfg(&self) -> std::sync::MutexGuard<'_, McpConfig> {
@@ -171,6 +198,12 @@ impl McpManager {
                 format!("unknown MCP server {server:?}; configured: {available:?}"),
             )
         })?;
+        if !server_cfg.enabled {
+            return Err(McpError::new(
+                McpErrorKind::Disabled,
+                format!("[mcp.servers.{server}] enabled=false — 该服务已被单独停用"),
+            ));
+        }
         let conn = {
             let mut conns = self.lock_conns();
             if let Some(existing) = conns.get(server) {
@@ -194,11 +227,18 @@ impl McpManager {
     }
 
     pub async fn prime_all(&self) {
-        if !self.snapshot_cfg().effective_enabled() {
+        let cfg = self.snapshot_cfg();
+        if !cfg.effective_enabled() {
             return;
         }
-        for name in self.snapshot_cfg().servers.keys() {
-            if let Err(error) = self.get_or_connect(name).await {
+        for name in cfg
+            .servers
+            .iter()
+            .filter(|(_, server)| server.enabled)
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+        {
+            if let Err(error) = self.get_or_connect(name.as_str()).await {
                 log::warn!("[mcp] prime {name}: {error}");
             }
         }

@@ -21,6 +21,82 @@ use process_wrap::tokio::ProcessGroup;
 
 use crate::connection::{ConnectFuture, notify_lists_changed};
 use crate::error::{McpError, McpErrorKind};
+use crate::sanitize::redact_secrets;
+
+pub const STDERR_RING_BYTES: usize = 4096;
+
+struct StderrRing {
+    bytes: std::collections::VecDeque<u8>,
+    secrets: Vec<String>,
+}
+
+impl Default for StderrRing {
+    fn default() -> Self {
+        Self {
+            bytes: std::collections::VecDeque::with_capacity(STDERR_RING_BYTES),
+            secrets: Vec::new(),
+        }
+    }
+}
+
+fn stderr_rings() -> &'static StdMutex<BTreeMap<String, StderrRing>> {
+    static RINGS: OnceLock<StdMutex<BTreeMap<String, StderrRing>>> = OnceLock::new();
+    RINGS.get_or_init(|| StdMutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn reset_stderr_tail(server: &str, secrets: Vec<String>) {
+    let mut rings = stderr_rings()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    rings.insert(
+        server.to_owned(),
+        StderrRing {
+            bytes: std::collections::VecDeque::with_capacity(STDERR_RING_BYTES),
+            secrets,
+        },
+    );
+}
+
+pub(crate) fn push_stderr_tail(server: &str, chunk: &[u8]) {
+    let mut rings = stderr_rings()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ring = rings.entry(server.to_owned()).or_default();
+    for byte in chunk {
+        while ring.bytes.len() >= STDERR_RING_BYTES {
+            ring.bytes.pop_front();
+        }
+        ring.bytes.push_back(*byte);
+    }
+}
+
+pub fn stderr_tail(server: &str) -> String {
+    let rings = stderr_rings()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(ring) = rings.get(server) else {
+        return String::new();
+    };
+    let raw = String::from_utf8_lossy(&ring.bytes.iter().copied().collect::<Vec<u8>>()).into_owned();
+    redact_secrets(&raw, &ring.secrets)
+}
+
+pub fn clear_stderr_tail(server: &str) {
+    let mut rings = stderr_rings()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    rings.remove(server);
+}
+
+fn resolved_secret_values(cfg: &McpServerConfig) -> Vec<String> {
+    cfg.env
+        .values()
+        .chain(cfg.headers.values())
+        .chain(cfg.args.iter())
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .collect()
+}
 
 #[doc(hidden)]
 pub struct NotifyBridge {
@@ -138,9 +214,25 @@ pub(crate) fn connect(name: &str, cfg: &McpServerConfig, secrets: &SecretStore) 
                     "[mcp] server {name}: spawning stdio transport (command={:?})",
                     resolved.command
                 );
-                let (transport, _stderr) = TokioChildProcess::builder(command)
-                    .stderr(Stdio::null())
+                let secret_values = resolved_secret_values(&resolved);
+                let (transport, stderr) = TokioChildProcess::builder(command)
+                    .stderr(Stdio::piped())
                     .spawn()?;
+                reset_stderr_tail(&name, secret_values);
+                if let Some(mut stderr) = stderr {
+                    let reader_name = name.clone();
+                    tokio::spawn(async move {
+                        use tokio::io::AsyncReadExt;
+                        let mut buf = [0u8; 1024];
+                        loop {
+                            match stderr.read(&mut buf).await {
+                                Ok(0) => break,
+                                Ok(read) => push_stderr_tail(&reader_name, &buf[..read]),
+                                Err(_) => break,
+                            }
+                        }
+                    });
+                }
 
                 if let Some(pid) = transport.id() {
                     record_spawn_pid(&name, pid);
@@ -256,6 +348,8 @@ mod tests {
             default_timeout_secs: 60,
             max_concurrent_calls: 1,
             cwd: String::new(),
+            enabled: true,
+            origin: qaqh_config::config::McpServerOrigin::Local,
         }
     }
 

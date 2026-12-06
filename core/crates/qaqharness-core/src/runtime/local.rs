@@ -10,7 +10,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::runtime::CoreRuntime;
 use crate::v3_server::facade::{
     BlobPush, CallContext, ConfigAccountFacade, FsFacade, GitxFacade, MarketplaceFacade,
-    SessionFacade, ShellFacade, SystemFacade,
+    McpFacade, SessionFacade, ShellFacade, SystemFacade,
 };
 
 pub struct Subscription {
@@ -93,6 +93,10 @@ impl LocalClient {
                 .handle_catalog(&self.context, request)
                 .await
                 .map(ControlResponse::ToolCatalog),
+            ControlRequest::Mcp(request) => backend
+                .handle_mcp(&self.context, request)
+                .await
+                .map(ControlResponse::Mcp),
             ControlRequest::Workspace(request) => backend
                 .handle_workspace(&self.context, request)
                 .await

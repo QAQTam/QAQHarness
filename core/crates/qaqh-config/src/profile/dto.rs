@@ -56,6 +56,8 @@ pub struct SandboxDto {
 pub struct McpDto {
     pub enabled: bool,
     pub idle_shutdown_secs: u64,
+    pub explicit_enabled: Option<bool>,
+    pub import_external: bool,
 
     pub servers: Vec<McpServerDto>,
 }
@@ -79,6 +81,9 @@ pub struct McpServerDto {
     pub max_concurrent_calls: u32,
 
     pub cwd: String,
+
+    pub enabled: bool,
+    pub origin: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -106,7 +111,28 @@ pub struct ConfigPatch {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goals: Option<GoalsPatch>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpPatch>,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_external: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_shutdown_secs: Option<u64>,
+}
+
+pub const MAX_MCP_IDLE_SHUTDOWN_SECS: u64 = 86_400;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -157,6 +183,26 @@ impl ConfigPatch {
         {
             return Err("goals.maxTokenBudget 必须大于 0（null = 清除上限）".to_string());
         }
+        if let Some(mcp) = &self.mcp {
+            if mcp.auto_mode == Some(false) {
+                return Err(
+                    "mcp.autoMode 只接受 true（回到跟随 servers 的自动模式）；关闭请改用 mcp.enabled=false"
+                        .to_string(),
+                );
+            }
+            if mcp.auto_mode == Some(true) && mcp.enabled.is_some() {
+                return Err(
+                    "mcp.autoMode=true 与 mcp.enabled 互斥（自动模式不接受显式开关）".to_string(),
+                );
+            }
+            if let Some(secs) = mcp.idle_shutdown_secs
+                && secs > MAX_MCP_IDLE_SHUTDOWN_SECS
+            {
+                return Err(format!(
+                    "mcp.idleShutdownSecs 必须在 0..={MAX_MCP_IDLE_SHUTDOWN_SECS}（0=永不回收），收到 {secs}"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -199,7 +245,13 @@ mod tests {
             "theme": null,
             "notificationsEnabled": true,
             "goals": { "enabled": true, "maxTokenBudget": null },
-            "mcp": { "enabled": false, "idleShutdownSecs": 300, "servers": [] },
+            "mcp": {
+                "enabled": false,
+                "idleShutdownSecs": 300,
+                "explicitEnabled": null,
+                "importExternal": true,
+                "servers": []
+            },
             "exec": { "defaultShell": "bash" },
             "sandbox": { "enabled": true },
             "sessionIdleUnloadSecs": 900,

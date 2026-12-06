@@ -7,8 +7,8 @@ pub mod resolver;
 pub mod store;
 
 pub use dto::{
-    ConfigDto, ConfigPatch, ExecDto, ExecPatch, GoalsDto, GoalsPatch, McpDto, McpServerDto,
-    SandboxDto, SandboxPatch,
+    ConfigDto, ConfigPatch, ExecDto, ExecPatch, GoalsDto, GoalsPatch, McpDto, McpPatch,
+    McpServerDto, SandboxDto, SandboxPatch,
 };
 pub use model::{
     ModelDef, ModelDefaults, ModelSelection, OpenRouterProviderRouting, ProfilesDocument, ProviderDef,

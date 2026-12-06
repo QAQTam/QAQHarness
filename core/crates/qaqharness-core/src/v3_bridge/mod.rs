@@ -18,6 +18,21 @@ mod gitx {
     }
 }
 mod marketplace;
+#[cfg(feature = "desktop")]
+mod mcp;
+#[cfg(not(feature = "desktop"))]
+mod mcp {
+    use qaqh_protocol::{McpRequest, McpResponse, RpcError};
+    use super::{bad_request, CallContext, RealBackend};
+
+    pub(super) async fn handle(
+        _backend: &RealBackend,
+        _context: &CallContext,
+        _request: McpRequest,
+    ) -> Result<McpResponse, RpcError> {
+        Err(bad_request("mcp is disabled on this platform"))
+    }
+}
 mod receipts;
 mod session;
 mod shell;
@@ -38,7 +53,8 @@ use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::Pairing
 use qaqh_session::RingingHub;
 use qaqh_protocol::{
     AccountRequest, AccountResponse, ConfigRequest, ConfigResponse, ErrorCode, FsRequest,
-    FsResponse, GitxRequest, GitxResponse, MarketplaceRequest, MarketplaceResponse, PairingRequest,
+    FsResponse, GitxRequest, GitxResponse, MarketplaceRequest, MarketplaceResponse, McpRequest,
+    McpResponse, PairingRequest,
     PairingResponse, RpcError, SessionRequest, SessionResponse, ShellRequest, ShellResponse,
     SystemRequest, SystemResponse, ToolCatalogRequest, ToolCatalogResponse, WorkspaceRequest,
     WorkspaceResponse,
@@ -49,7 +65,7 @@ use tokio::sync::watch;
 
 use crate::v3_server::facade::{
     BlobFacade, BlobPush, CallContext, ConfigAccountFacade, FsFacade, GitxFacade,
-    MarketplaceFacade, SessionFacade, ShellFacade, SystemFacade, V3Backend,
+    MarketplaceFacade, McpFacade, SessionFacade, ShellFacade, SystemFacade, V3Backend,
 };
 use crate::v3_server::identity::Scope;
 use crate::v3_server::session_runtime::SessionRuntime;
@@ -305,6 +321,16 @@ impl ConfigAccountFacade for RealBackend {
         request: PairingRequest,
     ) -> Result<PairingResponse, RpcError> {
         config_account::handle_pairing(self, context, request).await
+    }
+}
+
+impl McpFacade for RealBackend {
+    async fn handle_mcp(
+        &self,
+        context: &CallContext,
+        request: McpRequest,
+    ) -> Result<McpResponse, RpcError> {
+        mcp::handle(self, context, request).await
     }
 }
 

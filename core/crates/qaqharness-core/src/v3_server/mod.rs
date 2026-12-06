@@ -123,6 +123,11 @@ impl<T: MuxTransport, B: V3Backend> V3Server<T, B> {
                 .handle_catalog(context, request)
                 .await
                 .map(ControlResponse::ToolCatalog),
+            ControlRequest::Mcp(request) => self
+                .backend
+                .handle_mcp(context, request)
+                .await
+                .map(ControlResponse::Mcp),
             ControlRequest::Workspace(request) => self
                 .backend
                 .handle_workspace(context, request)

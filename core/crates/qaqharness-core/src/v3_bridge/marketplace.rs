@@ -1,10 +1,13 @@
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::marketplace::{installer, manifest, registry};
-use qaqh_protocol::{MarketplaceItem, MarketplaceRequest, MarketplaceResponse, RpcError};
+use qaqh_protocol::{
+    InstalledPluginView, MarketplaceItem, MarketplaceRequest, MarketplaceResponse,
+    MarketplaceSourceView, PluginContributionView, RpcError,
+};
 
 use super::bad_request;
 use super::internal;
@@ -13,7 +16,7 @@ use super::{CallContext, RealBackend};
 static MARKETPLACE_MUTATION: Mutex<()> = Mutex::new(());
 
 pub(super) async fn handle(
-    _backend: &RealBackend,
+    backend: &RealBackend,
     context: &CallContext,
     request: MarketplaceRequest,
 ) -> Result<MarketplaceResponse, RpcError> {
@@ -30,10 +33,88 @@ pub(super) async fn handle(
         }
         MarketplaceRequest::Installed => {
             let home = home_dir()?;
-            let items = tokio::task::spawn_blocking(move || installed_items(&home))
+            let plugins = tokio::task::spawn_blocking(move || installed_plugins(&home))
                 .await
                 .map_err(|error| internal(format!("marketplace installed task: {error}")))??;
-            Ok(MarketplaceResponse::Items(items))
+            Ok(MarketplaceResponse::InstalledPlugins(plugins))
+        }
+        MarketplaceRequest::ListMarketplaces => {
+            let home = home_dir()?;
+            let sources = tokio::task::spawn_blocking(move || list_sources(&home))
+                .await
+                .map_err(|error| internal(format!("marketplace sources task: {error}")))??;
+            Ok(MarketplaceResponse::Sources(sources))
+        }
+        MarketplaceRequest::AddMarketplace {
+            name,
+            location,
+            is_local,
+        } => {
+            context.identity.require_owner("Marketplace::AddMarketplace")?;
+            let home = home_dir()?;
+            tokio::task::spawn_blocking(move || {
+                let _guard = MARKETPLACE_MUTATION
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if is_local {
+                    registry::add(&home, &name, "", location.trim())
+                } else {
+                    registry::add(&home, &name, location.trim(), "")
+                }
+            })
+            .await
+            .map_err(|error| internal(format!("marketplace add task: {error}")))?
+            .map_err(map_marketplace_error)?;
+            Ok(MarketplaceResponse::Ack)
+        }
+        MarketplaceRequest::RemoveMarketplace { name } => {
+            context.identity.require_owner("Marketplace::RemoveMarketplace")?;
+            let home = home_dir()?;
+            tokio::task::spawn_blocking(move || {
+                let _guard = MARKETPLACE_MUTATION
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                registry::remove(&home, &name)
+            })
+            .await
+            .map_err(|error| internal(format!("marketplace remove task: {error}")))?
+            .map_err(map_marketplace_error)?;
+            Ok(MarketplaceResponse::Ack)
+        }
+        MarketplaceRequest::UpdateMarketplace { name } => {
+            context.identity.require_owner("Marketplace::UpdateMarketplace")?;
+            let home = home_dir()?;
+            tokio::task::spawn_blocking(move || {
+                let _guard = MARKETPLACE_MUTATION
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                registry::update(&home, &name)
+            })
+            .await
+            .map_err(|error| internal(format!("marketplace update task: {error}")))?
+            .map_err(map_marketplace_error)?;
+            Ok(MarketplaceResponse::Ack)
+        }
+        MarketplaceRequest::SetPluginEnabled {
+            marketplace,
+            plugin,
+            enabled,
+        } => {
+            context.identity.require_owner("Marketplace::SetPluginEnabled")?;
+            let home = home_dir()?;
+            let toggled = tokio::task::spawn_blocking(move || {
+                let _guard = MARKETPLACE_MUTATION
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                toggle_plugin(&home, &marketplace, &plugin, enabled)
+            })
+            .await
+            .map_err(|error| internal(format!("marketplace toggle task: {error}")))??;
+            let _ = backend.service.broadcast_reload_config().await;
+            Ok(MarketplaceResponse::PluginToggled {
+                plugin: toggled,
+                enabled,
+            })
         }
         MarketplaceRequest::Install { id, version } => {
             context.identity.require_owner("Marketplace::Install")?;
@@ -49,6 +130,7 @@ pub(super) async fn handle(
             })
             .await
             .map_err(|error| internal(format!("marketplace install task: {error}")))??;
+            let _ = backend.service.broadcast_reload_config().await;
             Ok(MarketplaceResponse::Ack)
         }
         MarketplaceRequest::Uninstall { id } => {
@@ -65,6 +147,7 @@ pub(super) async fn handle(
             })
             .await
             .map_err(|error| internal(format!("marketplace uninstall task: {error}")))??;
+            let _ = backend.service.broadcast_reload_config().await;
             Ok(MarketplaceResponse::Ack)
         }
     }
@@ -73,7 +156,6 @@ pub(super) async fn handle(
 #[derive(Default)]
 struct Catalog {
     items: Vec<MarketplaceItem>,
-    by_id: BTreeMap<String, MarketplaceItem>,
 }
 
 fn load_catalog(home: &Path) -> Result<Catalog, RpcError> {
@@ -99,33 +181,132 @@ fn load_catalog(home: &Path) -> Result<Catalog, RpcError> {
         }
     }
     items.sort_by(|left, right| left.id.cmp(&right.id));
-    let by_id = items
-        .iter()
-        .cloned()
-        .map(|item| (item.id.clone(), item))
-        .collect();
-    Ok(Catalog { items, by_id })
+    Ok(Catalog { items })
 }
 
-fn installed_items(home: &Path) -> Result<Vec<MarketplaceItem>, RpcError> {
-    let catalog = load_catalog(home)?;
+fn installed_plugins(home: &Path) -> Result<Vec<InstalledPluginView>, RpcError> {
     let records = installer::installed_list(home).map_err(map_marketplace_error)?;
-    let mut items = BTreeMap::new();
+    let mut out = Vec::new();
     for record in records
         .into_iter()
         .filter(|record| record.target == installer::HostTarget::Qaqh.flag())
     {
-        let id = item_id(&record.marketplace, &record.plugin);
-        let item = catalog.by_id.get(&id).cloned().unwrap_or(MarketplaceItem {
-            id: id.clone(),
-            name: record.plugin,
-            version: String::new(),
-            description: String::new(),
-            installed: true,
+        let package = package_of(home, &record.marketplace, &record.plugin);
+        let contributions = match &package {
+            Ok(package) => PluginContributionView {
+                skills: package.skills.clone(),
+                commands: package.commands.iter().map(|c| c.name.clone()).collect(),
+                mcp_servers: package.mcp_servers.iter().map(|s| s.name.clone()).collect(),
+                hooks: package.hooks.entries,
+            },
+            Err(_) => PluginContributionView {
+                skills: record.skills.clone(),
+                commands: Vec::new(),
+                mcp_servers: record.mcp_servers.clone(),
+                hooks: 0,
+            },
+        };
+        out.push(InstalledPluginView {
+            marketplace: record.marketplace.clone(),
+            plugin: record.plugin.clone(),
+            version: package.as_ref().map(|p| p.version.clone()).unwrap_or_default(),
+            description: package
+                .as_ref()
+                .map(|p| p.description.clone())
+                .unwrap_or_default(),
+            path: plugin_install_path(home, &record.marketplace, &record.plugin)
+                .display()
+                .to_string(),
+            enabled: record.enabled,
+            contributions,
         });
-        items.insert(id, item);
     }
-    Ok(items.into_values().collect())
+    out.sort_by(|left, right| {
+        (&left.marketplace, &left.plugin).cmp(&(&right.marketplace, &right.plugin))
+    });
+    Ok(out)
+}
+
+fn plugin_install_path(home: &Path, marketplace: &str, plugin: &str) -> PathBuf {
+    home.join(".qaqh/plugins/installed")
+        .join(marketplace)
+        .join(plugin)
+}
+
+fn package_of(
+    home: &Path,
+    marketplace: &str,
+    plugin: &str,
+) -> Result<crate::marketplace::plugin_pkg::PluginPackage, String> {
+    let root = plugin_install_path(home, marketplace, plugin);
+    if root.is_dir() {
+        return crate::marketplace::plugin_pkg::probe(&root, marketplace, plugin);
+    }
+    let market_root = registry::resolve_root(home, marketplace)?;
+    let manifest = manifest::load_manifest(&market_root)?;
+    let entry = manifest
+        .plugins
+        .iter()
+        .find(|entry| entry.name == plugin)
+        .ok_or_else(|| format!("插件 {plugin:?} 不在市场 {marketplace:?} 的清单中"))?;
+    let relative = entry
+        .source
+        .market_relative_path()
+        .ok_or_else(|| format!("插件 {plugin:?} 的 source 不在市场目录内"))?;
+    crate::marketplace::plugin_pkg::probe(&market_root.join(relative), marketplace, plugin)
+}
+
+fn list_sources(home: &Path) -> Result<Vec<MarketplaceSourceView>, RpcError> {
+    let registry = registry::load(home).map_err(map_marketplace_error)?;
+    let mut out = Vec::new();
+    for entry in registry.marketplaces {
+        let root = if entry.local.is_empty() {
+            registry::market_cache_path(home, &entry.name)
+        } else {
+            PathBuf::from(&entry.local)
+        };
+        let plugin_count = manifest::load_manifest(&root)
+            .map(|manifest| manifest.plugins.len() as u32)
+            .unwrap_or(0);
+        let is_local = !entry.local.is_empty();
+        out.push(MarketplaceSourceView {
+            name: entry.name,
+            location: if is_local { entry.local } else { entry.url },
+            is_local,
+            plugin_count,
+        });
+    }
+    Ok(out)
+}
+
+fn toggle_plugin(
+    home: &Path,
+    marketplace: &str,
+    plugin: &str,
+    enabled: bool,
+) -> Result<String, RpcError> {
+    let record = installer::set_enabled(home, marketplace, plugin, enabled)
+        .map_err(map_marketplace_error)?;
+    let secrets = qaqh_config::secrets::SecretStore::default_location();
+    let store = qaqh_config::ConfigStore::default_location();
+    let mut config = qaqh_config::Config::load().map_err(map_marketplace_error)?;
+    let mut touched = Vec::new();
+    for name in &record.mcp_servers {
+        if let Some(server) = config.mcp.servers.get_mut(name) {
+            server.enabled = enabled;
+            touched.push(name.clone());
+        }
+    }
+    if !touched.is_empty() {
+        config
+            .save_with(&store, &secrets)
+            .map_err(map_marketplace_error)?;
+        qaqh_config::watch::reload_from_disk();
+    }
+    log::info!(
+        "marketplace plugin {marketplace}/{plugin} enabled={enabled}; mcp servers toggled: {touched:?}"
+    );
+    Ok(record.plugin)
 }
 
 fn search_items(catalog: &Catalog, query: &str, limit: u32) -> Vec<MarketplaceItem> {
@@ -270,6 +451,9 @@ fn home_dir() -> Result<PathBuf, RpcError> {
 fn map_marketplace_error(error: impl std::fmt::Display) -> RpcError {
     bad_request(format!("marketplace operation failed: {error}"))
 }
+
+#[cfg(test)]
+mod toggle_tests;
 
 #[cfg(test)]
 mod tests {
