@@ -722,8 +722,14 @@ impl TimelineModel {
         let Some(turn_index) = self.turn_index_of(&turn_id) else {
             return ApplyOutcome::Missing;
         };
-        let block_id = block.block_id.as_str().to_owned();
-        let kind = block_kind(block.kind);
+        let Some(kind) = block_kind(block.kind) else {
+            // ToolResult 等非渲染块：输出权威在工具卡，不进 transcript。
+            return ApplyOutcome::Unchanged;
+        };
+        let Some(block_id) = model_block_id(block) else {
+            self.dropped_missing_block += 1;
+            return ApplyOutcome::Missing;
+        };
         let text = content_text(&block.content, cache);
         if block.kind == BlockKind::User {
             let turn = &mut self.turns[turn_index];
@@ -1143,7 +1149,7 @@ impl TimelineModel {
                     is_final: true,
                     blocks: blocks
                         .iter()
-                        .map(|block| Block::from_view(block, &page.tool_calls, cache))
+                        .filter_map(|block| Block::from_view(block, &page.tool_calls, cache))
                         .collect(),
                 }],
             });
@@ -1238,13 +1244,31 @@ pub enum ApplyOutcome {
 /// 否则一定是到头了——这是唯一可靠的判据（`SessionSnapshot` 不带 `has_more`）。
 const SESSION_TURN_WINDOW: u32 = 80;
 
-/// `BlockKind` → 渲染类别。
-fn block_kind(kind: BlockKind) -> TimelineBlockKind {
+/// `BlockKind` → 渲染类别；`None` = 该块不进 transcript。
+///
+/// `ToolResult` 是后端给模型上下文用的输出副本，权威输出已由 `ToolCallView.output`
+/// 承载并在工具卡里渲染；再投影成助手正文会把同一输出画第二遍（与 GPUI
+/// `BlockKind::ToolResult => return None` 同律）。
+fn block_kind(kind: BlockKind) -> Option<TimelineBlockKind> {
     match kind {
-        BlockKind::User | BlockKind::Answer | BlockKind::ToolResult => TimelineBlockKind::Text,
-        BlockKind::Reasoning => TimelineBlockKind::Reasoning,
-        BlockKind::ToolCall => TimelineBlockKind::Tool,
-        BlockKind::System => TimelineBlockKind::Notice,
+        BlockKind::User | BlockKind::Answer => Some(TimelineBlockKind::Text),
+        BlockKind::Reasoning => Some(TimelineBlockKind::Reasoning),
+        BlockKind::ToolCall => Some(TimelineBlockKind::Tool),
+        BlockKind::System => Some(TimelineBlockKind::Notice),
+        BlockKind::ToolResult => None,
+    }
+}
+
+/// 块在模型里的归属键。
+///
+/// 工具卡以 `tool_call_id` 为唯一键（`ToolCallView` 无 block_id 字段，跨页与事件
+/// 归属都靠 call_id）；后端 ToolCall 行的 ULID `block_id` 仅作权威排序序号。其余块
+/// 用内核 `block_id`。ToolCall 缺 call_id 属协议畸形 → `None`（fail-closed）。
+fn model_block_id(block: &BlockView) -> Option<String> {
+    if block.kind == BlockKind::ToolCall {
+        block.tool_call_id.as_ref().map(|id| id.as_str().to_owned())
+    } else {
+        Some(block.block_id.as_str().to_owned())
     }
 }
 
@@ -1417,8 +1441,9 @@ impl Block {
         block: &BlockView,
         tools: &[ToolCallView],
         cache: &HashMap<String, String>,
-    ) -> Self {
-        let kind = block_kind(block.kind);
+    ) -> Option<Self> {
+        let kind = block_kind(block.kind)?;
+        let block_id = model_block_id(block)?;
         let text = content_text(&block.content, cache);
         let tool = block.tool_call_id.as_ref().and_then(|call_id| {
             tools
@@ -1446,8 +1471,8 @@ impl Block {
                 TimelineBlockKind::Tool => TimelineBlockState::Open,
             },
         };
-        Self {
-            block_id: block.block_id.as_str().to_owned(),
+        Some(Self {
+            block_id,
             block_order: block.ord as u32,
             kind,
             state,
@@ -1455,7 +1480,7 @@ impl Block {
             tool,
             last_fragment: 0,
             rev: 1,
-        }
+        })
     }
 }
 
@@ -1502,7 +1527,7 @@ impl Turn {
                 is_final: true,
                 blocks: blocks
                     .iter()
-                    .map(|block| Block::from_view(block, tools, cache))
+                    .filter_map(|block| Block::from_view(block, tools, cache))
                     .collect(),
             }],
         };
@@ -1678,5 +1703,162 @@ mod tests {
         short.tail_blocks = vec![fx::answer_block("b1", "t1", 1, "hi")];
         model.replace_from_snapshot(&short, &HashMap::new());
         assert!(!model.has_more, "不足一窗说明已到头");
+    }
+
+    /// **工具输出只渲染一次（事件路径守卫）**：单次工具调用的真实后端序列
+    /// （declare → ToolCall 块 → Running → 输出增量 → 终态卡 → ToolResult 块）。
+    ///
+    /// 反证：把 `block_kind` 的 `ToolResult => None` 改回 `Text`，助手正文断言变红
+    /// （输出第二遍）；把 `model_block_id` 对 ToolCall 改回 ULID，工具卡数断言变红
+    /// （call_id 键与 ULID 键各一张卡，且 ULID 卡克隆后永远卡在 Running）。
+    #[test]
+    fn tool_output_renders_once_live() {
+        use std::collections::HashSet;
+        use crate::ui::v2::adapter::from_model_with_expanded_blocks;
+        use crate::ui::v2::transcript::{render_transcript, BlockKind as RBlockKind};
+        use crate::theme::{ColorSupport, Theme, ThemeKind};
+
+        let mut model = TimelineModel::default();
+        let cache = empty_cache();
+        let out = "line-A\nline-B";
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        model.apply_event(
+            &SessionEvent::ToolCallUpdated {
+                session_id: fx::session_id(),
+                call: Box::new(fx::tool_view("call_1", "t1", "read", ToolCallStatus::Pending)),
+            },
+            &cache,
+        );
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(fx::tool_block("block_tool_ulid", "t1", 2, "call_1")),
+            },
+            &cache,
+        );
+        model.apply_event(
+            &SessionEvent::ToolCallUpdated {
+                session_id: fx::session_id(),
+                call: Box::new(fx::tool_view("call_1", "t1", "read", ToolCallStatus::Running)),
+            },
+            &cache,
+        );
+        model.apply_event(
+            &SessionEvent::ToolOutputDelta {
+                session_id: fx::session_id(),
+                tool_call_id: fx::tool_call_id("call_1"),
+                text: out.to_string(),
+            },
+            &cache,
+        );
+        let mut done = fx::tool_view("call_1", "t1", "read", ToolCallStatus::Succeeded);
+        done.output = Some(ContentRef::Inline { text: out.to_string() });
+        done.finished_at_ms = Some(2);
+        model.apply_event(
+            &SessionEvent::ToolCallUpdated { session_id: fx::session_id(), call: Box::new(done) },
+            &cache,
+        );
+        let mut result_block =
+            fx::text_block("block_result_ulid", "t1", 3, BlockKind::ToolResult, out);
+        result_block.tool_call_id = Some(fx::tool_call_id("call_1"));
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(result_block),
+            },
+            &cache,
+        );
+        model.apply_event(&fx::turn_finished("t1", TurnTerminal::Completed), &cache);
+
+        // 模型里只有一张工具卡，且以 call_id 为键、已终态（无幽灵 Running 卡）。
+        let blocks = &model.turns[0].rounds[0].blocks;
+        let tool_blocks: Vec<_> = blocks
+            .iter()
+            .filter(|b| b.kind == TimelineBlockKind::Tool)
+            .collect();
+        assert_eq!(tool_blocks.len(), 1, "同一调用只应有一张工具卡");
+        assert_eq!(tool_blocks[0].block_id, "call_1", "工具卡归属键必须是 call_id");
+        assert_eq!(
+            tool_blocks[0].tool.as_ref().unwrap().state,
+            TimelineToolState::Succeeded,
+            "唯一工具卡必须随终态卡更新，不得卡在 Running"
+        );
+
+        let projected =
+            from_model_with_expanded_blocks(&model, &HashSet::new(), &HashSet::new());
+        let tool_cards = projected
+            .iter()
+            .filter(|b| matches!(b.kind, RBlockKind::Tool(_)))
+            .count();
+        let assistant_with_output = projected
+            .iter()
+            .filter(|b| match &b.kind {
+                RBlockKind::Assistant { text } => text.contains("line-A"),
+                _ => false,
+            })
+            .count();
+        assert_eq!(tool_cards, 1);
+        assert_eq!(assistant_with_output, 0, "ToolResult 不得投影成助手正文");
+        let theme = Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor);
+        let rendered = render_transcript(&projected, 80, &theme)
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(rendered.matches("line-A").count(), 1, "同一输出只应出现一次");
+    }
+
+    /// **工具输出只渲染一次（快照路径守卫）**：快照同时带 ToolCall 块、ToolResult
+    /// 块与权威工具视图时，ToolResult 不进 transcript，工具卡以 call_id 为键。
+    ///
+    /// 反证：把 `Block::from_view` 的 `block_kind(...)?` 改回直接映射，ToolResult
+    /// 会落成助手正文块，`assistant_with_output` 断言变红。
+    #[test]
+    fn tool_output_renders_once_snapshot() {
+        use std::collections::HashSet;
+        use crate::ui::v2::adapter::from_model_with_expanded_blocks;
+        use crate::ui::v2::transcript::BlockKind as RBlockKind;
+
+        let out = "line-A\nline-B";
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![fx::turn_summary("t1", 1, Some(TurnTerminal::Completed))];
+        let mut result_block =
+            fx::text_block("block_result_ulid", "t1", 2, BlockKind::ToolResult, out);
+        result_block.tool_call_id = Some(fx::tool_call_id("call_1"));
+        snapshot.tail_blocks = vec![
+            fx::tool_block("block_tool_ulid", "t1", 1, "call_1"),
+            result_block,
+        ];
+        let mut view = fx::tool_view("call_1", "t1", "read", ToolCallStatus::Succeeded);
+        view.output = Some(ContentRef::Inline { text: out.to_string() });
+        snapshot.tool_calls = vec![view];
+
+        let mut model = TimelineModel::default();
+        model.replace_from_snapshot(&snapshot, &empty_cache());
+        let blocks = &model.turns[0].rounds[0].blocks;
+        assert_eq!(blocks.len(), 1, "ToolResult 块不得进模型");
+        assert_eq!(blocks[0].block_id, "call_1");
+        assert_eq!(blocks[0].kind, TimelineBlockKind::Tool);
+
+        let projected =
+            from_model_with_expanded_blocks(&model, &HashSet::new(), &HashSet::new());
+        assert_eq!(
+            projected
+                .iter()
+                .filter(|b| matches!(b.kind, RBlockKind::Tool(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            projected
+                .iter()
+                .filter(|b| match &b.kind {
+                    RBlockKind::Assistant { text } => text.contains("line-A"),
+                    _ => false,
+                })
+                .count(),
+            0,
+            "快照路径同样不得把 ToolResult 投影成助手正文"
+        );
     }
 }
