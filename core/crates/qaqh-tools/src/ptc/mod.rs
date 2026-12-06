@@ -248,6 +248,7 @@ mod tests {
                     parent_call_id: "t1".to_string(),
                     pause_depth: None,
                     cancel: None,
+                    max_subcalls: None,
                 },
             )
             .await
@@ -276,6 +277,7 @@ mod tests {
                     parent_call_id: "t2".to_string(),
                     pause_depth: None,
                     cancel: None,
+                    max_subcalls: None,
                 },
             )
             .await
@@ -299,6 +301,7 @@ mod tests {
                     parent_call_id: "t3".to_string(),
                     pause_depth: None,
                     cancel: None,
+                    max_subcalls: None,
                 },
             )
             .await
@@ -322,6 +325,7 @@ mod tests {
                     parent_call_id: "t4".to_string(),
                     pause_depth: None,
                     cancel: None,
+                    max_subcalls: None,
                 },
             )
             .await
@@ -346,6 +350,7 @@ mod tests {
                     parent_call_id: "t5".to_string(),
                     pause_depth: None,
                     cancel: None,
+                    max_subcalls: None,
                 },
             )
             .await
@@ -376,6 +381,7 @@ mod tests {
                     parent_call_id: "t-pause".to_string(),
                     pause_depth: Some(pause_depth),
                     cancel: Some(Arc::new(AtomicBool::new(false))),
+                    max_subcalls: None,
                 },
             )
             .await
@@ -387,5 +393,162 @@ mod tests {
                 ..
             } if v["approved"] == serde_json::json!(true)
         ));
+    }
+
+    #[tokio::test]
+    async fn uncaught_tool_call_error_preserves_detail_and_hint() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let host: Arc<dyn ToolHost> = Arc::new(StubHost);
+        let rep = engine
+            .run(
+                "await tools.fail({});".to_string(),
+                host,
+                RunOptions {
+                    timeout: Duration::from_secs(5),
+                    reset_state: true,
+                    parent_call_id: "t-err".to_string(),
+                    pause_depth: None,
+                    cancel: None,
+                    max_subcalls: None,
+                },
+            )
+            .await
+            .expect("returns report");
+        match rep.outcome {
+            RunOutcome::Failed {
+                kind: RunFailureKind::ToolErrorUnhandled,
+                message,
+                tool_error: Some(te),
+                state_reset: true,
+            } => {
+                assert!(message.contains("anchor missing"), "{message}");
+                assert!(message.contains("re-read demo.txt"), "{message}");
+                assert_eq!(te.tool.as_deref(), Some("fail"));
+                assert_eq!(te.code.as_deref(), Some("text_mismatch"));
+                assert_eq!(te.hint.as_deref(), Some("re-read demo.txt"));
+                let detail = te.detail.expect("detail json must be preserved");
+                assert_eq!(detail["path"], serde_json::json!("demo.txt"));
+                assert_eq!(detail["reason"], serde_json::json!("anchor missing"));
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(rep.subcalls.len(), 1);
+        assert!(
+            rep.subcalls[0]
+                .failure_summary
+                .as_deref()
+                .is_some_and(|s| s.contains("anchor missing"))
+        );
+    }
+
+    #[tokio::test]
+    async fn subcall_limit_aborts_infinite_tool_loop_even_with_try_catch() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let host: Arc<dyn ToolHost> = Arc::new(StubHost);
+        let rep = engine
+            .run(
+                "while (true) { try { await tools.echo({ n: 1 }); } catch (e) {} }".to_string(),
+                host,
+                RunOptions {
+                    timeout: Duration::from_secs(5),
+                    reset_state: true,
+                    parent_call_id: "t-lim".to_string(),
+                    pause_depth: None,
+                    cancel: None,
+                    max_subcalls: Some(3),
+                },
+            )
+            .await
+            .expect("returns report");
+        assert!(matches!(
+            rep.outcome,
+            RunOutcome::Failed {
+                kind: RunFailureKind::SubcallLimitExceeded,
+                state_reset: true,
+                ..
+            }
+        ));
+        assert_eq!(rep.subcalls.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn console_overflow_truncates_without_aborting_execution() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let host: Arc<dyn ToolHost> = Arc::new(StubHost);
+        let rep = engine
+            .run(
+                "for (let i = 0; i < 400; i++) { console.log('x'.repeat(200)); } return 'done';"
+                    .to_string(),
+                host,
+                RunOptions {
+                    timeout: Duration::from_secs(5),
+                    reset_state: true,
+                    parent_call_id: "t-con".to_string(),
+                    pause_depth: None,
+                    cancel: None,
+                    max_subcalls: None,
+                },
+            )
+            .await
+            .expect("returns report");
+        assert!(rep.console_truncated, "overflow must set console_truncated");
+        assert!(matches!(
+            rep.outcome,
+            RunOutcome::Completed {
+                value: Some(ref v),
+                state_reset: false
+            } if *v == serde_json::json!("done")
+        ));
+    }
+
+    #[tokio::test]
+    async fn tools_object_has_null_prototype_and_rejects_non_object_args() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let host: Arc<dyn ToolHost> = Arc::new(StubHost);
+        let rep = engine
+            .run(
+                r#"
+                const protoIsNull = Object.getPrototypeOf(tools) === null;
+                try {
+                    await tools.echo("not-an-object" as any);
+                    return { protoIsNull, rejected: false };
+                } catch (e: any) {
+                    return {
+                        protoIsNull,
+                        rejected: true,
+                        stage: e.stage,
+                        code: e.code,
+                        reason: e.detail?.reason,
+                    };
+                }
+                "#
+                .to_string(),
+                host,
+                RunOptions {
+                    timeout: Duration::from_secs(5),
+                    reset_state: true,
+                    parent_call_id: "t-args".to_string(),
+                    pause_depth: None,
+                    cancel: None,
+                    max_subcalls: None,
+                },
+            )
+            .await
+            .expect("returns report");
+        match rep.outcome {
+            RunOutcome::Completed { value: Some(v), .. } => {
+                assert_eq!(v["protoIsNull"], serde_json::json!(true));
+                assert_eq!(v["rejected"], serde_json::json!(true));
+                assert_eq!(v["stage"], serde_json::json!("ArgsDecode"));
+                assert_eq!(v["code"], serde_json::json!("field_violation"));
+                assert!(
+                    v["reason"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("JSON object")),
+                    "{v}"
+                );
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
     }
 }

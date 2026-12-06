@@ -13,7 +13,7 @@ pub(crate) fn failure_message(failure: &ToolFailure) -> String {
         ToolFailure::Denied(reason)
         | ToolFailure::NotStarted(reason)
         | ToolFailure::AfterStart(reason) => reason.clone(),
-        ToolFailure::TerminalError(message) => message.clone(),
+        ToolFailure::TerminalError { message, .. } => message.clone(),
     }
 }
 

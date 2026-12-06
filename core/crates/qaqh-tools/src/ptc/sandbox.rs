@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Object, Value};
 
+use crate::ptc::contract::ConsoleSink;
+
 #[derive(Debug, Clone)]
 pub struct SandboxLimits {
     pub memory_limit: usize,
@@ -24,7 +26,7 @@ pub struct Sandbox {
     pub interrupt_flag: Arc<AtomicBool>,
     runtime: AsyncRuntime,
     ctx: AsyncContext,
-    console_sink: Arc<Mutex<Vec<String>>>,
+    console_sink: Arc<Mutex<ConsoleSink>>,
 }
 
 impl Sandbox {
@@ -40,7 +42,7 @@ impl Sandbox {
                 .await;
         }
         let ctx = AsyncContext::full(&runtime).await?;
-        let console_sink = Arc::new(Mutex::new(Vec::new()));
+        let console_sink = Arc::new(Mutex::new(ConsoleSink::default()));
         Ok(Self {
             interrupt_flag,
             runtime,
@@ -61,8 +63,11 @@ impl Sandbox {
             .and_then(|inner| inner)
     }
 
-    pub fn take_console(&self) -> Vec<String> {
-        std::mem::take(&mut self.console_sink.lock().unwrap_or_else(|e| e.into_inner()))
+    pub fn take_console(&self) -> (Vec<String>, bool) {
+        self.console_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     pub async fn state_is_initialized(&self) -> rquickjs::Result<bool> {
