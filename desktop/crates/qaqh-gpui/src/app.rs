@@ -189,6 +189,7 @@ fn spawn_main_window(cx: &mut App) -> MainWindow {
                         // 浏览器登录流程:2s 轮询 sign_in.status 至终态;团队页可见时低频轮询。
                         daemon.poll_sign_in();
                         daemon.poll_team_page();
+                        daemon.poll_mcp();
                         for store in &daemon.stores {
                             let store = store.read(cx);
                             if store.snapshot_pending

@@ -1795,7 +1795,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
     );
 
     let integration_rows =
-        crate::mcp_ui::settings_rows(config.mcp.enabled, config.mcp.import_external, cx, t);
+        crate::mcp_panel::settings_rows(config.mcp.enabled, config.mcp.import_external, cx, t);
 
     div()
         .flex()

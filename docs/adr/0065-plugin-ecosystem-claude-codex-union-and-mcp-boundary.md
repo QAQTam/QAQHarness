@@ -89,7 +89,7 @@
 2. **代价 A（已实测）**：`qaqh-config/src/config.rs` 由 945 行涨到 1051 行，**首次跨过宪法 #8 的 1000 行阈值**，从下一个提交起进入「净行数只减不增」管制，后续新增必须在子模块落刀。
 3. **代价 B**：协议新增第 13 域 + 5 个市场变体，`protocol_rev 6` 指纹变化，任何旧客户端必须同步升级（无 `serde(alias)` 逃生口）。
 4. **代价 C（契约破坏性变更）**：`MarketplaceRequest::Installed` 的回执由 `Items(MarketplaceItem)` 改为 `InstalledPlugins(Vec<InstalledPluginView>)`；`MarketplaceItem` 不再承载「已安装」语义的唯一真源。
-5. **前端现状（`2026-12-06` 补记）**：`E2-3` 首版已落盘——`mcp_state.rs`（`McpWorkbench` 状态归并）、`mcp_ui.rs`（全局双开关 + 服务列表 + 单服启停/探活/断开/删除/工具展开）、`plugins_ui.rs`（市场注册表 + 已装插件 + 启停/卸载）、`pages.rs` 四分栏、`settings_ui.rs` 双开关，wire 侧 `BridgeRequest/BridgeMsg::{Mcp,Marketplace}` 直通；`HS-05` 4/4 绿（`bridge.rs=586`，13 域含 `Mcp`，53 例单测，真跨进程握手 + 零残留停机）。**仍未做**：MCP 服务新增/编辑表单与 Secret 表单、删除二次确认、添加市场输入框、外部候选逐条勾选导入、空闲回收行内输入、状态自动轮询、GPUI 实窗人工验收（本机无显示环境）。
+5. **前端现状（`2026-12-06` 补记）**：`E2-3` 首版已落盘——`mcp_state.rs`（`McpWorkbench` 状态归并）、`mcp_ui.rs`（全局双开关 + 服务列表 + 单服启停/探活/断开/删除/工具展开）、`plugins_ui.rs`（市场注册表 + 已装插件 + 启停/卸载）、`pages.rs` 四分栏、`settings_ui.rs` 双开关，wire 侧 `BridgeRequest/BridgeMsg::{Mcp,Marketplace}` 直通；`HS-05` 4/4 绿（`bridge.rs=586`，13 域含 `Mcp`，53 例单测，真跨进程握手 + 零残留停机）。第二轮已补：`mcp_form.rs`（新增/编辑 + Secret 表单 + 编辑锁定原名）、删除二次确认、`mcp_panel.rs`（设置同源开关 / 空闲回收行内输入 / 外部候选勾选导入）、`MarketDraft` 注册市场表单、`poll_mcp` 6s 低频轮询。**仍未做**：市场条目浏览与「一键安装」（`Search`/`Install` 已透传但无列表 UI）、GPUI 实窗人工验收（本机无显示环境）。
 
 ## 5. 验证记录（2026-12-06）
 

@@ -101,7 +101,7 @@
 | `E2-0` 配置/协议契约冻结 | ✅ 完成 | `qaqh-config/src/{config,persistent,dto,mcp_import}.rs`、`profile/dto.rs`、`qaqh-protocol/src/{mcp,control,lib}.rs` | `cargo test -p qaqh-config`（64 lib + 5 `mcp_boundary` 绿）、`cargo test -p qaqh-protocol`（44 lib + 6 `mcp_contract` 绿） |
 | `E2-1` 核心 MCP 修复 + 按服授权 + Skill 对齐 | ✅ 完成 | `qaqh-mcp/src/{gateway,manager,connection,adapter}.rs`、`qaqh-engine/src/{tool_hosts,tool_job}.rs`、`qaqh-tools/src/permission/permission.rs`、`qaqh-skills/src/lib.rs` | `cargo test -p qaqh-mcp` 全绿（含 4 `allowlist_and_enabled` + 2 `stderr_ring`）、`cargo test -p qaqh-engine --lib mcp_approval`（4 绿）、`cargo test -p qaqh-skills`（5 绿） |
 | `E2-2` Claude/Codex 插件兼容 + V3 Bridge | ✅ 完成（后端） | `marketplace/{manifest,plugin_pkg,installer}.rs`、`v3_bridge/{mcp,marketplace}.rs`、`v3_server/facade/{mod,mcp}.rs` | `cargo test -p qaqharness-core --lib`（`toggle_tests` 2 绿 + `upsert` 3 绿 + 行情单测） |
-| `E2-3` 桌面端开关 + Plugins/MCP 工作台 | 🟡 **首版已落盘（剩余项见 §七.1）** | `desktop/crates/qaqh-gpui-shell/src/{mcp_state,mcp_ui,plugins_ui}.rs`、`qaqh-gpui-wire/src/bridge/{bridge,requests}.rs`、`pages.rs` 四分栏、`settings_ui.rs` 双开关 | `RUSTFLAGS=-D warnings cargo check --workspace --lib --bins` 零告警；`cargo test -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session`（5+45+3 绿）；`check-capabilities.py`（`bridge.rs=586 <= 650`）；`HS-05` 4/4 绿 |
+| `E2-3` 桌面端开关 + Plugins/MCP 工作台 | 🟡 **主流程已落盘（剩余项见 §七.1）** | `desktop/crates/qaqh-gpui-shell/src/{mcp_state,mcp_ui,mcp_form,mcp_panel,plugins_ui}.rs`、`qaqh-gpui-wire/src/bridge/{bridge,requests}.rs`、`pages.rs` 四分栏、`settings_ui.rs` 双开关、`qaqh-gpui/src/app.rs` 心跳轮询 | `RUSTFLAGS=-D warnings cargo check --workspace --lib --bins` 零告警；`cargo test -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session`（5+45+3 绿）；`check-capabilities.py`（`bridge.rs=586 <= 650`）；`HS-05` 4/4 绿 |
 | `E2-4` 红→绿反证 + `HS-01` | ✅ 完成（后端） | 见 §五、§六 | `bash scripts/hard-standard-static.sh --base main` → `HS-01 ALL GREEN`（10/10） |
 | `HS-05`（前端跨进程握手） | ✅ 4/4 绿 | `scripts/hard-standard-gpui-bridge.sh` | 能力闸（13 域含 `Mcp`、`bridge.rs=586`）+ workspace 零错误编译 + 53 例单测 + 真跨进程握手 `running uptime_ms=301 peers=1` 与优雅停机零残留 |
 
@@ -255,7 +255,8 @@
 
 1. **`E2-3` 首版已落盘，仍有明确未做项**（`2026-12-06` 补记）：
    - 已落盘：wire 双域透传（`BridgeRequest/BridgeMsg::{Mcp,Marketplace}`）、`mcp_state.rs`（快照/探活/错误/市场与插件状态归并）、`mcp_ui.rs`（全局双开关 + 服务列表 + 单服启停/探活/断开/删除/工具展开）、`plugins_ui.rs`（市场注册表 + 已装插件卡片 + 启停/卸载）、`pages.rs` 四分栏（Skills/插件/MCP/工具目录，旧只读 MCP 表已删除）、`settings_ui.rs` 双开关（与 MCP 页同源）。
-   - **未做**：新增/编辑 MCP 服务表单（`McpServerUpsert` + Secret 表单）、删除二次确认、添加市场输入框（`AddMarketplace`）、外部候选逐条勾选导入（当前只展示候选数与扫描路径）、空闲回收时长行内输入、状态自动轮询（现为开页/手动刷新）、**真实窗口人工验收**（本机无显示环境，GPUI 实窗未验）。
+   - 第二轮补完：新增/编辑服务表单（`mcp_form.rs`：身份/传输/命令/参数/工作目录/endpoint/环境变量/请求头/白名单/超时/并发，密钥走 `McpSecretInput::{SecretPlaintext,KeepSecretRef,Plain}`，编辑锁定原名、回填 `${secret:...}` 占位符）、删除二次确认（`confirm_delete`）、添加市场表单（`MarketDraft` + `AddMarketplace`）、外部候选逐条勾选导入、空闲回收行内输入、工具页 6s 低频轮询（`poll_mcp`，仅 MCP/插件分栏发请求）。
+   - **仍未做**：市场条目浏览与「一键安装」（`MarketplaceRequest::Search`/`Install` 已透传但无列表 UI，现只能注册/更新/移除市场与启停/卸载已装插件）、**真实窗口人工验收**（本机无显示环境，GPUI 实窗未验）。
 2. **`HS-05` 已 4/4 全绿**（`2026-12-06` 复跑）：能力闸（`bridge.rs=586 <= 650`、13 域含 `Mcp`）+ 前端 workspace 零错误编译 + `qaqh-gpui-wire/render/session` 53 例全绿 + 真跨进程握手与优雅停机零残留。
 3. **`qaqh-gpui-wire` 已实测编译通过**（`cd desktop && cargo check --locked -p qaqh-gpui-wire`），该步顺带抓到并修复了 `default_enabled_true` 误置于 `cfg(feature="runtime")` 模块的真实缺陷；**`qaqh-gpui-shell` / `qaqh-gpui` 未编译**（GPUI 重量级依赖 + 无显示环境无法实窗验收）。静态审计结论：desktop 侧无 `ConfigPatch`/`McpDto` 结构体字面量、无 `ControlRequest`/`ControlResponse` 穷尽匹配，新增字段与变体不构成源码破坏。
 4. **Windows / macOS 分支未验**：`stderr` 管道与进程组隔离均为 Unix 实测；`process-wrap` 的 Windows 路径未跑。

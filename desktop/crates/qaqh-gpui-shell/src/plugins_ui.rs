@@ -3,9 +3,11 @@
 //! Claude Code(`.claude-plugin`)与 Codex(`.codex-plugin`)双生态由后端并集消费,
 //! 前端只呈现 `MarketplaceResponse` 的强类型回执,不猜清单形状。
 
+use gpui_kit::component::Sizable;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, FontWeight, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, button, card, pill};
 use qaqh_gpui_kit::motion::stagger_enter;
 use qaqh_gpui_kit::theme::Palette;
@@ -317,6 +319,21 @@ pub(crate) fn render(
             cx.notify();
         }),
     );
+    let add_market = button(
+        cx,
+        BtnKind::Primary,
+        "plugin-add-market",
+        "添加市场",
+        t,
+        cx.listener(|daemon: &mut DaemonStore, _, window, cx| {
+            if daemon.mcp.market_form.is_some() {
+                daemon.mcp.market_form = None;
+            } else {
+                daemon.mcp.open_market(window, cx);
+            }
+            cx.notify();
+        }),
+    );
 
     let header = card(t)
         .p_4()
@@ -359,17 +376,22 @@ pub(crate) fn render(
                         .child("加载中…")
                         .into_any_element()
                 }))
+                .child(add_market)
                 .child(refresh),
         );
 
-    let mut out = vec![stagger_enter(
+    let mut out = Vec::new();
+    if let Some(form) = market_form(daemon, cx, t) {
+        out.push(form);
+    }
+    out.push(stagger_enter(
         format!("plugin-header-{}", daemon.page_epoch),
         0,
         3,
         header.into_any_element(),
         window,
         cx,
-    )];
+    ));
 
     if let Some(error) = &daemon.mcp.market_error {
         out.push(
@@ -434,4 +456,97 @@ pub(crate) fn render(
     );
 
     out
+}
+
+/// 市场注册表单:name + location + 是否本地目录。
+fn market_form(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Option<AnyElement> {
+    let form = daemon.mcp.market_form.as_ref()?;
+    let entity = cx.entity();
+    let is_local = form.is_local;
+    let local_toggle = Switch::new("plugin-market-local")
+        .checked(is_local)
+        .small()
+        .on_change(move |next: &bool, _, cx: &mut App| {
+            let next = *next;
+            entity.update(cx, |daemon, cx| {
+                if let Some(form) = daemon.mcp.market_form.as_mut() {
+                    form.is_local = next;
+                }
+                cx.notify();
+            });
+        })
+        .into_any_element();
+    let tx = daemon.requests.clone();
+    let save = button(
+        cx,
+        BtnKind::Primary,
+        "plugin-market-save",
+        "注册市场",
+        t,
+        cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
+            let outcome = daemon.mcp.submit_market(&tx, cx);
+            crate::settings_ui::report(daemon, outcome);
+            if daemon.mcp.market_form.is_none() {
+                let tx = daemon.requests.clone();
+                daemon.mcp.refresh_market(&tx);
+            }
+            cx.notify();
+        }),
+    );
+    let cancel = button(
+        cx,
+        BtnKind::Soft,
+        "plugin-market-cancel",
+        "取消",
+        t,
+        cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
+            daemon.mcp.market_form = None;
+            daemon.last_operation = None;
+            cx.notify();
+        }),
+    );
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text)
+                .child("注册市场"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(t.dim).child("市场名(唯一)"))
+                .child(Input::new(&form.name).small()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.dim)
+                        .child("Git URL 或本地目录绝对路径"),
+                )
+                .child(Input::new(&form.location).small()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_xs().text_color(t.dim).child("本地目录"))
+                .child(local_toggle),
+        )
+        .child(div().flex().items_center().gap_2().child(save).child(cancel));
+
+    Some(card(t).p_4().flex().flex_col().gap_2().child(body).into_any_element())
 }

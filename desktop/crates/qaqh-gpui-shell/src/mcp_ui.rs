@@ -209,12 +209,24 @@ fn global_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette)
             },
         ));
 
+    let add = button(
+        cx,
+        BtnKind::Primary,
+        "mcp-add-server",
+        "添加服务",
+        t,
+        cx.listener(|daemon: &mut DaemonStore, _, window, cx| {
+            crate::mcp_form::open_create(daemon, window, cx);
+            cx.notify();
+        }),
+    );
     let mut footer = div()
         .flex()
         .items_center()
         .gap_2()
         .child(refresh)
-        .child(scan);
+        .child(scan)
+        .child(add);
     if daemon.mcp.loading {
         footer = footer.child(div().text_xs().text_color(t.dim).child("读取中…"));
     }
@@ -337,16 +349,39 @@ fn server_card(
             cx.notify();
         }),
     );
+    let confirming = daemon.mcp.pending_delete.as_deref() == Some(name.as_str());
     let delete_tx = tx.clone();
     let delete_name = name.clone();
     let delete = button(
         cx,
-        BtnKind::Danger,
+        if confirming { BtnKind::Primary } else { BtnKind::Danger },
         format!("mcp-delete-{name}"),
-        "删除",
+        if confirming { "确认删除" } else { "删除" },
         t,
         cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
-            daemon.mcp.delete(&delete_tx, &delete_name);
+            if daemon.mcp.confirm_delete(&delete_name) {
+                daemon.mcp.delete(&delete_tx, &delete_name);
+            }
+            cx.notify();
+        }),
+    );
+    let edit_config = daemon.config.clone();
+    let edit_name = name.clone();
+    let edit = button(
+        cx,
+        BtnKind::Soft,
+        format!("mcp-edit-{name}"),
+        "编辑",
+        t,
+        cx.listener(move |daemon: &mut DaemonStore, _, window, cx| {
+            let outcome = crate::mcp_form::open_edit(
+                daemon,
+                edit_config.as_ref(),
+                &edit_name,
+                window,
+                cx,
+            );
+            crate::settings_ui::report(daemon, outcome);
             cx.notify();
         }),
     );
@@ -395,6 +430,7 @@ fn server_card(
                 .child(expand)
                 .child(probe)
                 .child(disconnect)
+                .child(edit)
                 .child(delete)
                 .child(toggle),
         );
@@ -490,14 +526,22 @@ pub(crate) fn render(
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> Vec<AnyElement> {
-    let mut out = vec![stagger_enter(
+    let mut out = Vec::new();
+    if let Some(form) = crate::mcp_form::render(daemon, cx, t) {
+        out.push(form);
+    }
+    out.push(stagger_enter(
         format!("mcp-global-{}", daemon.page_epoch),
         0,
         2,
         global_card(daemon, cx, t),
         window,
         cx,
-    )];
+    ));
+    out.push(crate::mcp_panel::idle_section(daemon, cx, t));
+    if let Some(external) = crate::mcp_panel::external_section(daemon, t, cx) {
+        out.push(external);
+    }
 
     let Some(snapshot) = daemon.mcp.snapshot.as_ref() else {
         let hint = if daemon.mcp.loading {
@@ -549,45 +593,4 @@ pub(crate) fn render(
             .into_any_element(),
     );
     out
-}
-
-/// 设置页「工具集成」两枚开关(与「工具 → MCP」同源,避免两处口径分叉)。
-pub(crate) fn settings_rows(
-    enabled: bool,
-    import_external: bool,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> Vec<Div> {
-    vec![
-        switch_row(
-            cx,
-            t,
-            "settings-mcp-enabled",
-            "启用 MCP 服务",
-            "关闭后立即断开全部连接并释放子进程；明细见「工具 → MCP」",
-            enabled,
-            |next| ConfigPatch {
-                mcp: Some(McpPatch {
-                    enabled: Some(next),
-                    ..McpPatch::default()
-                }),
-                ..ConfigPatch::default()
-            },
-        ),
-        switch_row(
-            cx,
-            t,
-            "settings-mcp-import",
-            "自动复用 Claude / Codex 外部配置",
-            "只读消费 ~/.codex/config.toml 与 ~/.claude.json，绝不回写",
-            import_external,
-            |next| ConfigPatch {
-                mcp: Some(McpPatch {
-                    import_external: Some(next),
-                    ..McpPatch::default()
-                }),
-                ..ConfigPatch::default()
-            },
-        ),
-    ]
 }

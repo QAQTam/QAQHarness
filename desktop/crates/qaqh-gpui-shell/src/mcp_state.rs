@@ -6,6 +6,10 @@
 use std::collections::HashSet;
 
 use futures::channel::mpsc::UnboundedSender;
+use gpui_kit::component::input::InputState;
+use gpui_kit::AppContext as _;
+use gpui_kit::{Entity, Window};
+use qaqh_config::profile::{ConfigPatch, McpPatch};
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
     InstalledPluginView, MarketplaceRequest, MarketplaceResponse, MarketplaceSourceView,
@@ -40,6 +44,25 @@ pub struct McpWorkbench {
     pub market_loading: bool,
     /// 市场域最近一次失败。
     pub market_error: Option<String>,
+    /// 进行中的服务表单(新增/编辑)。
+    pub form: Option<crate::mcp_form::McpDraft>,
+    /// 待二次确认删除的服务名(Fail-Closed:一次点击只置位,不直接删)。
+    pub pending_delete: Option<String>,
+    /// 外部候选中已勾选的原始名。
+    pub external_selected: HashSet<String>,
+    /// 空闲回收时长的行内输入(点「修改」才创建实体)。
+    pub idle: Option<Entity<InputState>>,
+    /// 进行中的市场注册表单。
+    pub market_form: Option<MarketDraft>,
+    /// 工具页心跳计数(每 3 拍 = 6s 拉一次)。
+    pub poll_tick: u32,
+}
+
+/// 市场注册表单(name + location + 是否本地目录)。
+pub struct MarketDraft {
+    pub name: Entity<InputState>,
+    pub location: Entity<InputState>,
+    pub is_local: bool,
 }
 
 impl McpWorkbench {
@@ -313,5 +336,141 @@ impl crate::daemon::DaemonStore {
     ) {
         self.mcp.apply_marketplace(result);
         cx.notify();
+    }
+}
+
+impl McpWorkbench {
+    /// 删除二次确认:首次置位返回 `false`,再次调用返回 `true` 并清位。
+    pub fn confirm_delete(&mut self, name: &str) -> bool {
+        if self.pending_delete.as_deref() == Some(name) {
+            self.pending_delete = None;
+            return true;
+        }
+        self.pending_delete = Some(name.to_owned());
+        false
+    }
+
+    /// 勾选/取消一个外部候选。
+    pub fn toggle_external(&mut self, name: &str) {
+        if !self.external_selected.remove(name) {
+            self.external_selected.insert(name.to_owned());
+        }
+    }
+
+    /// 导入已勾选的外部候选(空选集直接拒绝,不发空请求)。
+    pub fn import_selected(&mut self, tx: &UnboundedSender<BridgeRequest>) -> Result<(), String> {
+        if self.external_selected.is_empty() {
+            return Err("请先勾选要导入的外部服务".to_owned());
+        }
+        let mut names = self.external_selected.iter().cloned().collect::<Vec<_>>();
+        names.sort();
+        self.external_selected.clear();
+        let _ = tx.unbounded_send(BridgeRequest::Mcp(McpRequest::ImportExternal { names }));
+        Ok(())
+    }
+
+    /// 打开空闲回收行内输入。
+    pub fn open_idle(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<crate::daemon::DaemonStore>) {
+        let current = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.idle_shutdown_secs)
+            .unwrap_or(0);
+        let state = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("秒(0 = 永不回收,上限 86400)")
+        });
+        let seed = current.to_string();
+        state.update(cx, |state, cx| state.set_value(seed.as_str(), window, cx));
+        self.idle = Some(state);
+    }
+
+    /// 打开市场注册表单。
+    pub fn open_market(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<crate::daemon::DaemonStore>) {
+        self.market_form = Some(MarketDraft {
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("市场名(唯一)")),
+            location: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Git URL 或本地目录绝对路径")
+            }),
+            is_local: false,
+        });
+    }
+
+    /// 提交市场注册(name/location 任一为空即拒绝)。
+    pub fn submit_market(
+        &mut self,
+        tx: &UnboundedSender<BridgeRequest>,
+        cx: &gpui_kit::App,
+    ) -> Result<(), String> {
+        let form = self
+            .market_form
+            .as_ref()
+            .ok_or_else(|| "没有进行中的市场表单".to_owned())?;
+        let name = form.name.read(cx).value().trim().to_owned();
+        let location = form.location.read(cx).value().trim().to_owned();
+        if name.is_empty() || location.is_empty() {
+            return Err("市场名与地址都必须填写".to_owned());
+        }
+        let is_local = form.is_local;
+        let _ = tx.unbounded_send(BridgeRequest::Marketplace(
+            MarketplaceRequest::AddMarketplace {
+                name,
+                location,
+                is_local,
+            },
+        ));
+        self.market_form = None;
+        Ok(())
+    }
+}
+
+/// 应用空闲回收时长(解析失败即报错,不猜默认值)。
+pub fn apply_idle(
+    daemon: &mut crate::daemon::DaemonStore,
+    cx: &gpui_kit::App,
+) -> Result<(), String> {
+    let field = daemon
+        .mcp
+        .idle
+        .clone()
+        .ok_or_else(|| "没有进行中的空闲回收输入".to_owned())?;
+    let secs: u64 = field
+        .read(cx)
+        .value()
+        .trim()
+        .parse()
+        .map_err(|_| "空闲回收必须是整数秒".to_owned())?;
+    let result = crate::settings_ui::save(
+        daemon,
+        ConfigPatch {
+            mcp: Some(McpPatch {
+                idle_shutdown_secs: Some(secs),
+                ..McpPatch::default()
+            }),
+            ..ConfigPatch::default()
+        },
+    );
+    if result.is_ok() {
+        daemon.mcp.idle = None;
+    }
+    result
+}
+
+impl crate::daemon::DaemonStore {
+    /// 工具页低频轮询(心跳 2s × 3):MCP 分栏刷快照、插件分栏刷市场;
+    /// 其它分栏与页面不产生任何请求(静止零流量)。
+    pub fn poll_mcp(&mut self) {
+        if self.section != crate::daemon::PrimarySection::Tools {
+            return;
+        }
+        self.mcp.poll_tick = self.mcp.poll_tick.wrapping_add(1);
+        if !self.mcp.poll_tick.is_multiple_of(3) {
+            return;
+        }
+        let tx = self.requests.clone();
+        match self.tools_tab {
+            crate::pages::ToolsTab::Mcp => self.mcp.refresh(&tx),
+            crate::pages::ToolsTab::Plugins => self.mcp.refresh_market(&tx),
+            _ => {}
+        }
     }
 }
