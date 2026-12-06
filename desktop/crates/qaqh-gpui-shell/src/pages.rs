@@ -28,7 +28,17 @@ use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState};
 use qaqh_protocol::{ModelSelection, ToolMode};
 use qaqh_protocol::{SkillCatalogEntry, TaskState, TeamAgentStatus};
 
-use crate::daemon::{DaemonStore, ToolsTab, clean_session_title};
+use crate::daemon::{DaemonStore, clean_session_title};
+
+/// 「工具」页子分栏(Skills / 插件 / MCP / 工具目录)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolsTab {
+    #[default]
+    Skills,
+    Plugins,
+    Mcp,
+    Catalog,
+}
 
 fn token_badge(tokens: u32) -> String {
     if tokens >= 1_000_000 {
@@ -1029,6 +1039,21 @@ pub(crate) fn tools_page(
                 }),
             ),
             segmented_item(
+                "tools-tab-plugins",
+                "插件",
+                daemon.tools_tab == ToolsTab::Plugins,
+                t,
+                cx.listener(|daemon, _, _, cx| {
+                    if daemon.tools_tab != ToolsTab::Plugins {
+                        daemon.tools_tab = ToolsTab::Plugins;
+                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
+                        let tx = daemon.requests.clone();
+                        daemon.mcp.refresh_market(&tx);
+                        cx.notify();
+                    }
+                }),
+            ),
+            segmented_item(
                 "tools-tab-mcp",
                 "MCP",
                 daemon.tools_tab == ToolsTab::Mcp,
@@ -1037,9 +1062,9 @@ pub(crate) fn tools_page(
                     if daemon.tools_tab != ToolsTab::Mcp {
                         daemon.tools_tab = ToolsTab::Mcp;
                         daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        let _ = daemon
-                            .requests
-                            .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::LoadFull));
+                        daemon.refresh_config();
+                        let tx = daemon.requests.clone();
+                        daemon.mcp.refresh(&tx);
                         cx.notify();
                     }
                 }),
@@ -1087,7 +1112,8 @@ pub(crate) fn tools_page(
 
     let body = match daemon.tools_tab {
         ToolsTab::Skills => tools_skills_body(daemon, window, cx, t),
-        ToolsTab::Mcp => tools_mcp_body(daemon, window, cx, t),
+        ToolsTab::Plugins => crate::plugins_ui::render(daemon, window, cx, t),
+        ToolsTab::Mcp => crate::mcp_ui::render(daemon, window, cx, t),
         ToolsTab::Catalog => tools_catalog_body(daemon, cx, t),
     };
 
@@ -1561,181 +1587,6 @@ fn skill_group_section(
         .child(header)
         .child(body)
         .into_any_element()
-}
-
-fn tools_mcp_body(
-    daemon: &DaemonStore,
-    window: &mut Window,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> Vec<AnyElement> {
-    let Some(config) = &daemon.config else {
-        return vec![
-            card(t)
-                .p_4()
-                .text_xs()
-                .text_color(t.dim)
-                .child("正在读取 daemon MCP 配置…")
-                .into_any_element(),
-        ];
-    };
-
-    let mut out = Vec::new();
-
-    // 顶部概览卡
-    let summary_row = div()
-        .flex()
-        .flex_wrap()
-        .gap_3()
-        .child(
-            card(t)
-                .flex_1()
-                .min_w(px(240.))
-                .p_4()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(Icon::new(IconName::Cable).with_size(Size::XSmall).text_color(t.dim))
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("MCP 客户端")),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.dim)
-                                .child(SharedString::from(format!(
-                                    "{} 个服务 · 空闲 {}s 回收",
-                                    config.mcp.servers.len(),
-                                    config.mcp.idle_shutdown_secs
-                                ))),
-                        ),
-                )
-                .child(pill(
-                    if config.mcp.enabled { "已启用" } else { "已停用" },
-                    if config.mcp.enabled { t.ok } else { t.dim },
-                    t,
-                )),
-        )
-        .into_any_element();
-    out.push(stagger_enter(
-        format!("mcp-summary-{}", daemon.page_epoch),
-        0,
-        3,
-        summary_row,
-        window,
-        cx,
-    ));
-
-    // MCP servers 列表
-    let mcp_total = config.mcp.servers.len();
-    let mcp_cards: Vec<AnyElement> = if config.mcp.servers.is_empty() {
-        vec![
-            card(t)
-                .p_3p5()
-                .text_xs()
-                .text_color(t.dim)
-                .child("未配置 MCP Server（请在 ~/.qaqh/config.toml 中配置 [[mcp.servers]]）。")
-                .into_any_element(),
-        ]
-    } else {
-        config
-            .mcp
-            .servers
-            .iter()
-            .enumerate()
-            .map(|(idx, server)| {
-                let endpoint = if !server.command.is_empty() {
-                    if server.args.is_empty() {
-                        server.command.clone()
-                    } else {
-                        format!("{} {}", server.command, server.args.join(" "))
-                    }
-                } else {
-                    server.url.clone()
-                };
-                let tools_label = match &server.tools {
-                    None => "全部工具".to_owned(),
-                    Some(list) => format!("{} 个工具", list.len()),
-                };
-                let row = card(t)
-                    .p_3p5()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.text)
-                                            .child(server.name.clone()),
-                                    )
-                                    .child(pill(&server.transport, t.dim, t)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.dim)
-                                    .child(SharedString::from(format!(
-                                        "{tools_label} · 超时 {}s · 并发 {}",
-                                        server.default_timeout_secs, server.max_concurrent_calls
-                                    ))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(RADIUS_CHIP))
-                            .bg(t.surface_subtle)
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                            .text_xs()
-                            .text_color(t.dim)
-                            .truncate()
-                            .child(endpoint),
-                    )
-                    .into_any_element();
-                stagger_enter(
-                    format!("mcp-srv-{}-{idx}", daemon.page_epoch),
-                    idx,
-                    mcp_total,
-                    row,
-                    window,
-                    cx,
-                )
-            })
-            .collect()
-    };
-    out.push(
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.dim).child("MCP Servers"))
-            .children(mcp_cards)
-            .into_any_element(),
-    );
-
-    out
 }
 
 // ============================================================================

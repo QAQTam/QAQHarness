@@ -67,6 +67,12 @@ pub(super) async fn handle_request(
         BridgeRequest::Account(request) => {
             call(client, ControlRequest::Account(request.clone())).await
         }
+        BridgeRequest::Mcp(request) => {
+            call(client, ControlRequest::Mcp(request.clone())).await
+        }
+        BridgeRequest::Marketplace(request) => {
+            call(client, ControlRequest::Marketplace(request.clone())).await
+        }
         BridgeRequest::Workspace(request) => {
             call(client, ControlRequest::Workspace(request.clone())).await
         }
@@ -289,6 +295,8 @@ fn deliver(
                 BridgeRequest::Session(_) => BridgeMsg::Session(Err(error)),
                 BridgeRequest::Config(_) => BridgeMsg::Config(Err(error)),
                 BridgeRequest::Account(_) => BridgeMsg::Account(Err(error)),
+                BridgeRequest::Mcp(_) => BridgeMsg::Mcp(Err(error)),
+                BridgeRequest::Marketplace(_) => BridgeMsg::Marketplace(Err(error)),
                 BridgeRequest::Workspace(_) => BridgeMsg::Workspace(Err(error)),
                 BridgeRequest::ToolCatalog(ToolCatalogRequest::Get { session_id }) => {
                     BridgeMsg::ToolCatalog {
@@ -313,6 +321,10 @@ fn deliver(
         }
         (BridgeRequest::Account(_), Ok(ControlResponse::Account(response))) => {
             BridgeMsg::Account(Ok(response))
+        }
+        (BridgeRequest::Mcp(_), Ok(ControlResponse::Mcp(response))) => BridgeMsg::Mcp(Ok(response)),
+        (BridgeRequest::Marketplace(_), Ok(ControlResponse::Marketplace(response))) => {
+            BridgeMsg::Marketplace(Ok(response))
         }
         (BridgeRequest::Workspace(_), Ok(ControlResponse::Workspace(response))) => {
             BridgeMsg::Workspace(Ok(response))

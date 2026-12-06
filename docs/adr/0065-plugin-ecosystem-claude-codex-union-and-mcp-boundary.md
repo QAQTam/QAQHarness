@@ -1,6 +1,6 @@
 # ADR-0065：Claude Code / Codex 插件生态并集消费、MCP 权限分服隔离与「工具」工作台契约
 
-- **状态**：`已采纳（27.0.0-alpha.3 实施中 · 后端四切片已落盘并实测，桌面 UI 切片未动工 · 2026-12-06）`
+- **状态**：`已采纳（27.0.0-alpha.3 实施中 · 后端四切片已落盘并实测；桌面 UI 首版已落盘，编译/单测/HS-05 全绿，剩余项见执行蓝图 §七.1 · 2026-12-06）`
 - **适用版本**：`27.0.0-alpha.3`
 - **上游依据**：[AGENTS.md](../../AGENTS.md)《项目宪法 v2》第 1/2/3/5/6/8/10/12 条、[ADR-0022](0022-marketplace-neutral-canonical.md)、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)、[ADR-0057](0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)
 - **执行蓝图**：[V27_0_ALPHA_3_PLUGIN_MCP_SKILLS_PLAN.md](../v27.0/V27_0_ALPHA_3_PLUGIN_MCP_SKILLS_PLAN.md)
@@ -89,7 +89,7 @@
 2. **代价 A（已实测）**：`qaqh-config/src/config.rs` 由 945 行涨到 1051 行，**首次跨过宪法 #8 的 1000 行阈值**，从下一个提交起进入「净行数只减不增」管制，后续新增必须在子模块落刀。
 3. **代价 B**：协议新增第 13 域 + 5 个市场变体，`protocol_rev 6` 指纹变化，任何旧客户端必须同步升级（无 `serde(alias)` 逃生口）。
 4. **代价 C（契约破坏性变更）**：`MarketplaceRequest::Installed` 的回执由 `Items(MarketplaceItem)` 改为 `InstalledPlugins(Vec<InstalledPluginView>)`；`MarketplaceItem` 不再承载「已安装」语义的唯一真源。
-5. **未验范围**：桌面端（`E2-3`）**完全未动工**——`mcp_state.rs` / `mcp_ui.rs` / `plugins_ui.rs`、`settings_ui` 开关与「工具」四分栏均未实现；`qaqh-gpui` 侧未编译、未实窗验证。`hard-standard-gpui-bridge.sh` 因此未跑。
+5. **前端现状（`2026-12-06` 补记）**：`E2-3` 首版已落盘——`mcp_state.rs`（`McpWorkbench` 状态归并）、`mcp_ui.rs`（全局双开关 + 服务列表 + 单服启停/探活/断开/删除/工具展开）、`plugins_ui.rs`（市场注册表 + 已装插件 + 启停/卸载）、`pages.rs` 四分栏、`settings_ui.rs` 双开关，wire 侧 `BridgeRequest/BridgeMsg::{Mcp,Marketplace}` 直通；`HS-05` 4/4 绿（`bridge.rs=586`，13 域含 `Mcp`，53 例单测，真跨进程握手 + 零残留停机）。**仍未做**：MCP 服务新增/编辑表单与 Secret 表单、删除二次确认、添加市场输入框、外部候选逐条勾选导入、空闲回收行内输入、状态自动轮询、GPUI 实窗人工验收（本机无显示环境）。
 
 ## 5. 验证记录（2026-12-06）
 

@@ -161,7 +161,7 @@ fn send(daemon: &mut DaemonStore, request: BridgeRequest) -> Result<(), String> 
         .map_err(|_| "设置连接已断开".into())
 }
 
-fn save(daemon: &mut DaemonStore, patch: ConfigPatch) -> Result<(), String> {
+pub(crate) fn save(daemon: &mut DaemonStore, patch: ConfigPatch) -> Result<(), String> {
     patch.validate()?;
     send(daemon, crate::daemon::config_patch_request(&patch))
 }
@@ -170,7 +170,7 @@ fn catalog_command(daemon: &mut DaemonStore, request: ConfigRequest) -> Result<(
     send(daemon, BridgeRequest::Config(request))
 }
 
-fn report(daemon: &mut DaemonStore, result: Result<(), String>) {
+pub(crate) fn report(daemon: &mut DaemonStore, result: Result<(), String>) {
     if let Err(error) = result {
         daemon.last_operation = Some(error);
     }
@@ -1794,31 +1794,8 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
         t,
     );
 
-    let integration_rows: Vec<Div> = [(
-        "MCP 服务集成",
-        config.mcp.enabled,
-        config
-            .mcp
-            .servers
-            .iter()
-            .map(|server| server.name.as_str())
-            .collect::<Vec<_>>(),
-    )]
-    .into_iter()
-    .map(|(name, enabled, servers)| {
-        let desc = if servers.is_empty() {
-            "未配置任何服务实例".to_owned()
-        } else {
-            servers.join("、")
-        };
-        let status_pill = if enabled {
-            pill("已启用", t.ok, t)
-        } else {
-            pill("已停用", t.dim, t)
-        };
-        setting_row(name, &desc, status_pill.into_any_element(), t)
-    })
-    .collect();
+    let integration_rows =
+        crate::mcp_ui::settings_rows(config.mcp.enabled, config.mcp.import_external, cx, t);
 
     div()
         .flex()
@@ -1826,7 +1803,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
         .gap_5()
         .child(run_policy)
         .child(goal_section)
-        .child(section_card("工具集成（只读）", integration_rows, t))
+        .child(section_card("工具集成", integration_rows, t))
 }
 
 fn provider_form(

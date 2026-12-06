@@ -14,6 +14,8 @@ use gpui_kit::Entity;
 use gpui_kit::Subscription;
 use gpui_kit::Window;
 use qaqh_protocol::{ActivityState, SessionId, ToolMode, WorkspaceId};
+
+pub use crate::pages::ToolsTab;
 use qaqh_config::profile::ProfilesDocument;
 use qaqh_protocol::{
     AccountRequest, AccountResponse, ConfigRequest, ConfigResponse, DsAccountStatusView,
@@ -48,15 +50,6 @@ pub enum PrimarySection {
     Tools,
     Team,
     Access,
-}
-
-/// 「工具」页子分栏(Skills / MCP / 工具目录)。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ToolsTab {
-    #[default]
-    Skills,
-    Mcp,
-    Catalog,
 }
 
 /// 全局策略页行内输入框实体集合:改完回车或点应用即写 daemon,告别整页切表单。
@@ -206,6 +199,8 @@ pub struct DaemonStore {
     pub fly_box_epoch: u64,
     /// 缓存会话的导航事件订阅(随 LRU 淘汰一起清理)。
     pub session_subs: Vec<(SessionId, Subscription)>,
+    /// MCP 管理面 + 插件市场的客户端状态(渲染在 mcp_ui / plugins_ui)。
+    pub mcp: crate::mcp_state::McpWorkbench,
     pub requests: UnboundedSender<BridgeRequest>,
 }
 
@@ -345,6 +340,7 @@ impl DaemonStore {
             fly_box: None,
             fly_box_epoch: 0,
             session_subs: Vec::new(),
+            mcp: crate::mcp_state::McpWorkbench::default(),
             requests,
         }
     }
@@ -495,24 +491,23 @@ impl DaemonStore {
         cx.notify();
     }
 
+    /// 单请求投递；桥已断时丢弃(连接状态由 `ConnectionState` 反映,不静默续命)。
+    fn send(&self, request: BridgeRequest) {
+        let _ = self.requests.unbounded_send(request);
+    }
+
     /// 拉服务商目录(`config.list_providers`,`raw` 是 providers.toml JSON)。
     pub fn refresh_providers(&self) {
-        let _ = self
-            .requests
-            .unbounded_send(BridgeRequest::Config(ConfigRequest::ListProviders));
+        self.send(BridgeRequest::Config(ConfigRequest::ListProviders));
     }
 
     /// 拉全量配置快照(`config.load`)。
     pub fn refresh_config(&self) {
-        let _ = self
-            .requests
-            .unbounded_send(BridgeRequest::Config(ConfigRequest::LoadFull));
+        self.send(BridgeRequest::Config(ConfigRequest::LoadFull));
     }
 
     pub fn refresh_presets(&self) {
-        let _ = self
-            .requests
-            .unbounded_send(BridgeRequest::Config(ConfigRequest::ListProviderPresets));
+        self.send(BridgeRequest::Config(ConfigRequest::ListProviderPresets));
     }
 
     /// 扫描当前工作区目录下的 Skills。
@@ -529,16 +524,14 @@ impl DaemonStore {
                     .and(self.sessions.iter().find(|s| !s.archived))
                     .and_then(|row| row.cwd.clone())
             });
-        let _ = self
-            .requests
-            .unbounded_send(BridgeRequest::Session(SessionRequest::GetSkillsCatalog { cwd }));
+        self.send(BridgeRequest::Session(SessionRequest::GetSkillsCatalog { cwd }));
     }
 
     /// 刷新当前选中会话的后端工具目录（`ToolCatalogRequest::Get`）。
     pub fn refresh_tool_catalog(&self, cx: &gpui_kit::App) {
         if let Some(current) = &self.current {
             let session_id = current.read(cx).session_id.clone();
-            let _ = self.requests.unbounded_send(BridgeRequest::ToolCatalog(
+            self.send(BridgeRequest::ToolCatalog(
                 qaqh_protocol::ToolCatalogRequest::Get { session_id },
             ));
         }
@@ -548,11 +541,9 @@ impl DaemonStore {
     pub fn refresh_team_page(&mut self) {
         if let Some(seed) = self.team_page_seed.clone() {
             self.team_page_loading = true;
-            let _ = self
-                .requests
-                .unbounded_send(BridgeRequest::Session(SessionRequest::GetTeam {
-                    session_id: seed,
-                }));
+            self.send(BridgeRequest::Session(SessionRequest::GetTeam {
+                session_id: seed,
+            }));
         }
     }
 
@@ -734,6 +725,8 @@ impl DaemonStore {
             BridgeMsg::Session(result) => {
                 self.handle_session_response(result, window, cx);
             }
+            BridgeMsg::Mcp(result) => self.on_mcp(result, cx),
+            BridgeMsg::Marketplace(result) => self.on_marketplace(result, cx),
             BridgeMsg::Config(result) => {
                 self.handle_config_response(result, window, cx);
             }

@@ -27,9 +27,10 @@ use qaqh_client::v3::V3Client;
 use qaqh_protocol::{ContentHash, ContentRef, SessionId, TurnId};
 use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
-    ControlRequest, ControlResponse, SessionEventFrame, SessionRequest, SessionResponse,
-    SessionSnapshot, SessionSummary, ShellRequest, ShellResponse, ShellView, ToolCatalogRequest,
-    ToolCatalogResponse, TranscriptPage, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse,
+    ControlRequest, ControlResponse, MarketplaceRequest, MarketplaceResponse, McpRequest, McpResponse,
+    SessionEventFrame, SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, ShellRequest,
+    ShellResponse, ShellView, ToolCatalogRequest, ToolCatalogResponse, TranscriptPage, WorkspaceEntry,
+    WorkspaceRequest, WorkspaceResponse,
 };
 use qaqh_transport::YamuxTransport;
 
@@ -131,6 +132,10 @@ pub enum BridgeMsg {
     },
     Config(Result<ConfigResponse, String>),
     Account(Result<AccountResponse, String>),
+    /// MCP 管理面回执（全局快照 / 增删 / 单服启停 / 探活）。
+    Mcp(Result<McpResponse, String>),
+    /// 市场与插件回执（检索 / 安装 / 卸载 / 启停 / 市场注册）。
+    Marketplace(Result<MarketplaceResponse, String>),
     Workspace(Result<WorkspaceResponse, String>),
     ToolCatalog {
         session_id: SessionId,
@@ -192,6 +197,10 @@ pub enum BridgeRequest {
     },
     Config(ConfigRequest),
     Account(AccountRequest),
+    /// MCP 管理面直通（RingingV3 第 13 域；密钥永不上线缆，只传键名与 Secret 引用）。
+    Mcp(McpRequest),
+    /// 市场与插件直通（Claude Code / Codex 双生态并集）。
+    Marketplace(MarketplaceRequest),
     Workspace(WorkspaceRequest),
     ToolCatalog(ToolCatalogRequest),
     /// Shell 域直通（`Open`/`Close`/`List` 由桥附带流订阅/退订副作用）。

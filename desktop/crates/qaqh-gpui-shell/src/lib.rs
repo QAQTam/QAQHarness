@@ -5,6 +5,9 @@
 
 pub mod daemon;
 pub mod desktop;
+pub mod mcp_state;
+pub mod mcp_ui;
+pub mod plugins_ui;
 pub mod pages;
 pub mod settings_ui;
 pub mod shell_panel;
