@@ -4068,6 +4068,7 @@ dependencies = [
  "qaqh-tool-core",
  "qaqh-tools",
  "rmcp",
+ "rusqlite",
  "schemars 1.2.3",
  "serde",
  "serde_json",

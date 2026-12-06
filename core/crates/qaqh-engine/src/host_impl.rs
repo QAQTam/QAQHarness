@@ -631,38 +631,47 @@ impl QaqhService {
         should_cancel: &(dyn Fn() -> bool + Sync),
         targets: &[String],
     ) -> Result<WaitAgentOutcome, String> {
-        let agent_ids = {
-            let caller_session = caller_session_id.to_string();
-            let targets_owned: Vec<String> = targets.to_vec();
-            self.root_directory()
-                .with_tree(&caller_session, |registry| {
-                    let mut ids = Vec::with_capacity(targets_owned.len());
-                    for target in &targets_owned {
-                        ids.push(
-                            registry
-                                .resolve_member_for_caller(&caller_session, target)?
-                                .head_session_id,
-                        );
-                    }
-                    Ok::<Vec<String>, crate::error::QaqhError>(ids)
-                })?
-                .map_err(|error| error.to_string())?
-        };
+        let caller_session = caller_session_id.to_string();
+        let targets_owned: Vec<String> = targets.to_vec();
         let deadline = Instant::now() + timeout;
         loop {
             if should_cancel() {
                 return Ok(WaitAgentOutcome::Cancelled);
             }
-            let all_finished = agent_ids.iter().all(|id| {
-                matches!(
-                    self.owners.session_run_state(id),
-                    Ok(qaqh_session::owner::SessionRunState::Idle)
-                ) && !self
-                    .root_directory()
-                    .with_tree_read(id, |registry| registry.session_inflight(id))
-
-                    .unwrap_or(false)
-            });
+            let all_finished = {
+                self.root_directory()
+                    .with_tree(&caller_session, |registry| {
+                        let mut settled = true;
+                        for target in &targets_owned {
+                            let member = registry
+                                .resolve_member_for_caller(&caller_session, target)
+                                .map_err(|error| error.to_string())
+                                .map_err(crate::error::QaqhError::message)?;
+                            let head = member.head_session_id.clone();
+                            let idle = matches!(
+                                registry.owners.session_run_state(head.as_str()),
+                                Ok(qaqh_session::owner::SessionRunState::Idle)
+                            ) && !registry.session_inflight(head.as_str());
+                            if !idle {
+                                settled = false;
+                                break;
+                            }
+                            let sealed = registry
+                                .owners
+                                .db()
+                                .read_blocking(move |conn| {
+                                    qaqh_session::db::handoff::session_handed_off(conn, &head)
+                                })
+                                .unwrap_or(true);
+                            if sealed {
+                                settled = false;
+                                break;
+                            }
+                        }
+                        Ok::<bool, crate::error::QaqhError>(settled)
+                    })?
+                    .map_err(|error| error.to_string())?
+            };
             if all_finished {
                 return Ok(WaitAgentOutcome::Settled);
             }

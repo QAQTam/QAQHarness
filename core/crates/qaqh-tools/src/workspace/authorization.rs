@@ -301,7 +301,7 @@ pub fn admit_with_context(
 ) -> Admission {
 
     let level = context.permission_level;
-    let sandboxed = matches!(context.sandbox, SandboxMode::Subagent);
+    let sandboxed = matches!(context.sandbox, SandboxMode::AutonomousSandbox);
 
     let workspace_unset = matches!(
         context
@@ -377,7 +377,7 @@ pub fn admit_with_context(
                 && exec_hits_self_administration_paths(&invocation, &workspace_root)
             {
                 return Admission::Denied(format!(
-                    "subagent sandbox denied 'exec': session files are host-only"
+                    "teammate autonomous sandbox denied 'exec': session files are host-only"
                 ));
             }
             let grant = if exec_auto {
@@ -430,7 +430,7 @@ pub fn admit_with_context(
                 } else {
 
                     Admission::Denied(format!(
-                        "subagent sandbox denied '{}': {reason}",
+                        "teammate autonomous sandbox denied '{}': {reason}",
                         invocation.tool_name
                     ))
                 }
@@ -967,7 +967,7 @@ mod tests {
         ws: &std::path::Path,
         category: crate::workspace::permission::ToolCategory,
     ) -> Admission {
-        invoke_with_sandbox(SandboxMode::Subagent, tool, args, ws, category)
+        invoke_with_sandbox(SandboxMode::AutonomousSandbox, tool, args, ws, category)
     }
 
     #[test]

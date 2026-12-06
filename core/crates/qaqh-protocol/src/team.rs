@@ -102,7 +102,7 @@ pub struct TodoListSnapshot {
     pub counts: TodoCountsView,
 }
 
-/// 成员交互策略（`ADR-0053`：显式取代隐式 `SandboxMode::Subagent` 硬拒）。
+/// 成员交互策略（`ADR-0053`：显式取代旧 `SandboxMode::AutonomousSandbox` 硬拒）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InteractionPolicy {

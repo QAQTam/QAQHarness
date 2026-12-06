@@ -147,40 +147,8 @@ impl RootDirectory {
             return Ok(None);
         }
 
-        if let Err(error) = self.ensure_loaded(&successor_id).await {
-            let rolled_back = self
-                .owners
-                .db()
-                .write_blocking({
-                    let successor = successor_id.clone();
-                    move |conn| {
-                        qaqh_session::db::sessions::delete_session_tree(conn, &successor)?;
-                        Ok::<_, qaqh_session::db::DbError>(())
-                    }
-                })
-                .is_ok();
-            return Err(format!(
-                "handoff fork spawn failed for {successor_id} (row rolled back: {rolled_back}): {error}"
-            ));
-        }
-
-        let input = crate::session_input::SessionTurnInput {
-            text: snapshot.doc,
-            message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
-            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
-            as_system: false,
-            ..Default::default()
-        };
-        if let Err(error) = self
-            .dispatch(&successor_id, InternalSessionCommand::SendInput(input))
-            .await
-        {
-            log::error!(
-                "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
-            );
-        }
-
-        if let Some(member) = self.advance_member_head(&snapshot.sealed, &successor_id) {
+        let member = self.advance_member_head(&snapshot.sealed, &successor_id);
+        if let Some(member) = member.clone() {
             let sealed_session_id = qaqh_protocol::SessionId::new(snapshot.sealed.clone())
                 .map_err(|error| format!("sealed session id: {error}"))?;
             let successor_session_id = qaqh_protocol::SessionId::new(successor_id.clone())
@@ -198,6 +166,76 @@ impl RootDirectory {
                 .publish(event.clone());
             self.owners.get_or_create(&successor_id).publish(event);
         }
+
+        if let Err(error) = self.ensure_loaded(&successor_id).await {
+            if member.is_some() {
+                self.advance_member_head(&successor_id, &snapshot.sealed);
+            }
+            let rolled_back = self
+                .owners
+                .db()
+                .write_blocking({
+                    let successor = successor_id.clone();
+                    move |conn| {
+                        qaqh_session::db::sessions::delete_session_tree(conn, &successor)?;
+                        Ok::<_, qaqh_session::db::DbError>(())
+                    }
+                })
+                .is_ok();
+            return Err(format!(
+                "handoff fork spawn failed for {successor_id} (row rolled back: {rolled_back}): {error}"
+            ));
+        }
+
+        let mut input = crate::session_input::SessionTurnInput {
+            text: snapshot.doc.clone(),
+            message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
+            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
+            as_system: false,
+            ..Default::default()
+        };
+        if member
+            .as_ref()
+            .is_some_and(|member| member.reply_to_member_id.is_some())
+        {
+            let sealed = snapshot.sealed.clone();
+            let sealing_turn = snapshot.turn_id.clone();
+            let view = self
+                .owners
+                .db()
+                .read_blocking(move |conn| {
+                    qaqh_session::db::view::turn_inter_agent_view(conn, &sealed, &sealing_turn)
+                })
+                .ok()
+                .flatten();
+            if let Some(view) = view {
+                let team_id = member
+                    .as_ref()
+                    .map(|member| member.team_id.clone())
+                    .unwrap_or_default();
+                input.inter_agent = Some(crate::session_input::InterAgentEnvelope {
+                    message_id: view.message_id.clone(),
+                    root_session_id: team_id,
+                    author: snapshot.sealed.clone(),
+                    recipient: successor_id.clone(),
+                    other_recipients: vec![],
+                    task_id: view.task_id.clone(),
+                    reply_to: view.reply_to.clone(),
+                    causation_id: None,
+                    delivery: crate::session_input::InterAgentDelivery::Trigger,
+                    created_at_ms: crate::registry::handoff_fork::now_unix_ms(),
+                });
+            }
+        }
+        if let Err(error) = self
+            .dispatch(&successor_id, InternalSessionCommand::SendInput(input))
+            .await
+        {
+            log::error!(
+                "[handoff-fork] doc delivery to {successor_id} failed (chain live, session awaits manual continue): {error}"
+            );
+        }
+
         let sealed_session_id = qaqh_protocol::SessionId::new(snapshot.sealed.clone())
             .map_err(|error| format!("sealed session id: {error}"))?;
         let successor_session_id = qaqh_protocol::SessionId::new(successor_id.clone())

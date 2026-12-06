@@ -93,16 +93,13 @@ impl AgentRegistry {
             let global_allowed_tools = config
                 .tool_allowlist_enabled
                 .then(|| config.tool_allowlist.clone());
-            let role = if self
-                .owners
-                .session_parent(session_id)
-                .map_err(|error| error.to_string())?
-                .is_some()
-            {
-                crate::session_agent::assembly::subagent_sandbox()
-            } else {
-                qaqh_tools::workspace::tool_api::SandboxMode::Main
-            };
+            self.ensure_member_projection(session_id)
+                .map_err(|error| error.to_string())?;
+            let role = crate::session_agent::assembly::sandbox_for_policy(
+                self.teams
+                    .by_head_session(session_id)
+                    .map(|member| member.interaction_policy),
+            );
             let provider =
                 crate::session_agent::assembly::provider_spec(&config, Vec::new())?;
             let workspace_root = super::spawn::ensure_session_workspace(&self.owners, session_id)?;

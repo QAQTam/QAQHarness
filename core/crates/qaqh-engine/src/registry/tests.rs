@@ -123,7 +123,6 @@ fn team_member(
 fn list_agents_reports_residency_and_canonical_status() {
     let root = test_owner_dir().allocate_session();
     let child = "0198f1a0-0000-7000-8000-000000000011".to_string();
-    let now = unix_ms();
 
     let mut registry = AgentRegistry::new(test_owner_dir());
 
@@ -730,7 +729,6 @@ async fn listed_agents_project_last_terminal_and_answer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let owners = test_owner_dir();
     let root = owners.allocate_session();
-    let now = unix_ms();
     let dummy_url = "http://127.0.0.1:1";
 
     let mut registry = AgentRegistry::new(owners.clone());

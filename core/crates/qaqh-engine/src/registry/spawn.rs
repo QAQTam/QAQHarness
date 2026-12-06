@@ -363,25 +363,32 @@ impl AgentRegistry {
                 })?;
         }
         let reservation = self.reserve_spawn(root_session, session_id)?;
-        if let Err(error) = self.spawn_session_inprocess(session_id) {
+        if let Some(identity) = member.as_ref() {
+            if let Err(error) = self.persist_member(identity) {
+                let _ = self.release_spawn(
+                    root_session,
+                    &reservation.reservation_id,
+                    ReleaseReason::Cancelled,
+                );
+                return Err(error);
+            }
+        }
+        let spawn_result = self.spawn_session_inprocess(session_id);
+        if let Err(error) = spawn_result {
+            if let Some(identity) = member.as_ref() {
+                let closure_id = identity.member_id.clone();
+                let team_id = identity.team_id.clone();
+                let _ = self.owners.db().write_blocking(move |conn| {
+                    qaqh_session::db::team::member_delete(conn, &team_id, &closure_id)
+                });
+                self.teams.remove_member(&identity.member_id);
+            }
             let _ = self.release_spawn(
                 root_session,
                 &reservation.reservation_id,
                 ReleaseReason::Cancelled,
             );
             return Err(error);
-        }
-        if let Some(identity) = member.clone() {
-            if let Err(error) = self.persist_member(&identity) {
-                self.close(session_id);
-                let _ = self.release_spawn(
-                    root_session,
-                    &reservation.reservation_id,
-                    ReleaseReason::Reconciliation,
-                );
-                return Err(error);
-            }
-            self.teams.register(identity);
         }
         if let Err(error) = self.commit_spawn(root_session, &reservation.reservation_id) {
             if let Some(identity) = member {
@@ -471,35 +478,30 @@ impl AgentRegistry {
             Arc::clone(&hosts.todo),
         )?;
 
-        let is_child = self
-            .owners
-            .session_parent(session_id)
-            .map_err(QaqhError::message)?
-            .is_some();
-
-        let root_session_id = if is_child {
-            self.owners
-                .session_parent(session_id)
-                .map_err(QaqhError::message)?
-                .unwrap_or_else(|| session_id.to_string())
-        } else {
-            session_id.to_string()
-        };
+        self.ensure_member_projection(session_id)?;
+        let member = self.teams.by_head_session(session_id).cloned();
+        let is_child = member.as_ref().is_some_and(|m| !m.is_lead());
         let team_mode = self
             .owners
             .db()
             .read_blocking({
-                let root = root_session_id.clone();
+                let session = session_id.to_string();
                 move |conn| {
+                    let mut cursor = session;
+                    while let Some(parent) =
+                        qaqh_session::db::sessions::session_parent(conn, &cursor)?
+                    {
+                        cursor = parent;
+                    }
                     Ok::<_, qaqh_session::db::DbError>(qaqh_session::db::sessions::session_team_mode(
-                        &conn, &root,
+                        conn, &cursor,
                     ))
                 }
             })
             .unwrap_or(false);
-        if is_child {
-            input.sandbox = crate::session_agent::assembly::subagent_sandbox();
-        }
+        input.sandbox = crate::session_agent::assembly::sandbox_for_policy(
+            member.as_ref().map(|m| m.interaction_policy),
+        );
 
         input.trusted_store = Some(Arc::clone(&self.trusted_folders));
 
