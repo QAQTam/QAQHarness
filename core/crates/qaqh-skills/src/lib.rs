@@ -90,10 +90,13 @@ fn discovery_roots_with_home(workspace: &Path, home: Option<&Path>) -> Vec<(Path
     let mut roots = vec![
         (workspace.join(".qaqh/skills"), SkillScope::Project),
         (workspace.join(".agents/skills"), SkillScope::Project),
+        (workspace.join(".claude/skills"), SkillScope::Project),
     ];
     if let Some(home) = home {
         roots.push((home.join(".qaqh/skills"), SkillScope::User));
         roots.push((home.join(".agents/skills"), SkillScope::User));
+        roots.push((home.join(".claude/skills"), SkillScope::User));
+        roots.push((home.join(".codex/skills"), SkillScope::User));
     }
     roots
 }
@@ -110,11 +113,25 @@ pub fn discover(workspace: &Path) -> SkillCatalog {
 }
 
 pub fn discover_with_home(workspace: &Path, home: Option<&Path>) -> SkillCatalog {
+    discover_with_plugin_roots(workspace, home, &[])
+}
+
+pub fn discover_with_plugin_roots(
+    workspace: &Path,
+    home: Option<&Path>,
+    plugin_roots: &[PathBuf],
+) -> SkillCatalog {
     let mut catalog = SkillCatalog::default();
     let mut seen_names: std::collections::HashMap<String, ()> = std::collections::HashMap::new();
     let mut scanned_dirs = 0usize;
 
-    for (root, scope) in discovery_roots_with_home(workspace, home) {
+    let mut roots = discovery_roots_with_home(workspace, home);
+    roots.extend(
+        plugin_roots
+            .iter()
+            .map(|root| (root.clone(), SkillScope::User)),
+    );
+    for (root, scope) in roots {
         scan_root(
             &root,
             scope,
@@ -424,6 +441,9 @@ fn bundled_policy(name: &str) -> BundledPolicy {
         },
         "qaqh-visualize" => BundledPolicy::Lazy {
             gates: &["visualize", "tool_search"],
+        },
+        "qaqh-mcp" => BundledPolicy::Lazy {
+            gates: &["mcp_list"],
         },
         _ => BundledPolicy::Lazy { gates: &[] },
     }
@@ -737,8 +757,11 @@ mod tests {
         let section = dynamic_skills_section_with_home(temp.path(), &tools, Some(temp.path()));
         assert!(section.contains("[Skills]"));
         assert!(section.contains("- qaqh-host-env (bundled):"));
-        assert!(section.contains("- qaqh-mcp (bundled):"));
         assert!(section.contains("- qaqh-exec (bundled):"));
+        assert!(
+            !section.contains("- qaqh-mcp (bundled):"),
+            "qaqh-mcp 必须挂在 mcp_list 闸门下；工具面没有 mcp_list 时不得占位"
+        );
         assert!(!section.contains("- qaqh-ask (bundled):"));
         assert!(!section.contains("- qaqh-apply-patch (bundled):"));
         assert!(!section.contains("- qaqh-tool-search (bundled):"));
@@ -760,6 +783,14 @@ mod tests {
         assert!(with_search.contains("- qaqh-visualize (bundled):"));
         assert!(!with_search.contains("## ASK v1 grammar"));
         assert!(!with_search.contains("# Execution Sessions"));
+
+        let tools_with_mcp = ["exec_command".to_string(), "mcp_list".to_string()];
+        let with_mcp =
+            dynamic_skills_section_with_home(temp.path(), &tools_with_mcp, Some(temp.path()));
+        assert!(
+            with_mcp.contains("- qaqh-mcp (bundled):"),
+            "mcp_list 在场时 qaqh-mcp 技能条目必须恢复"
+        );
     }
 
     #[test]

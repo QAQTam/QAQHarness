@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::config::{McpConfig, McpServerConfig, McpTransportKind};
+use crate::config::{McpConfig, McpServerConfig, McpServerOrigin, McpTransportKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalSource {
@@ -19,7 +19,7 @@ pub enum ExternalSource {
 
 impl ExternalSource {
 
-    fn merge_prefix(self) -> &'static str {
+    pub fn merge_prefix(self) -> &'static str {
         match self {
             ExternalSource::Codex => "ext-codex-",
             ExternalSource::ClaudeUser => "ext-claude-",
@@ -53,6 +53,7 @@ pub struct ExternalServer {
     pub url: String,
     pub headers: BTreeMap<String, String>,
     pub source: ExternalSource,
+    pub enabled: bool,
 }
 
 impl ExternalServer {
@@ -81,6 +82,10 @@ impl ExternalServer {
             max_concurrent_calls: 1,
 
             cwd: String::new(),
+            enabled: self.enabled,
+            origin: McpServerOrigin::External {
+                source: self.source.from_flag().to_owned(),
+            },
         })
     }
 }
@@ -93,6 +98,7 @@ fn build_external(
     env: BTreeMap<String, String>,
     url: String,
     headers: BTreeMap<String, String>,
+    enabled: bool,
 ) -> Option<ExternalServer> {
     if !url.trim().is_empty() {
         return Some(ExternalServer {
@@ -103,6 +109,7 @@ fn build_external(
             url,
             headers,
             source,
+            enabled,
         });
     }
     if let Some(command) = command.filter(|command| !command.trim().is_empty()) {
@@ -114,6 +121,7 @@ fn build_external(
             url: String::new(),
             headers: BTreeMap::new(),
             source,
+            enabled,
         });
     }
     log::warn!("[mcp import] {source:?} server {name:?}: 缺 url 与 command，跳过（不再静默丢弃）");
@@ -177,7 +185,22 @@ fn parse_json_entry(
         _ => (None, Vec::new()),
     };
     let env = string_map(obj.get("env").or_else(|| obj.get("environment")));
-    build_external(name.to_owned(), source, command, args, env, url, headers)
+    let enabled = !json_entry_disabled(obj);
+    build_external(
+        name.to_owned(),
+        source,
+        command,
+        args,
+        env,
+        url,
+        headers,
+        enabled,
+    )
+}
+
+fn json_entry_disabled(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    obj.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false)
+        || obj.get("enabled").and_then(|v| v.as_bool()) == Some(false)
 }
 
 fn collect_json_entries(
@@ -244,6 +267,7 @@ pub fn scan_codex(path: &Path) -> Vec<ExternalServer> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_owned();
+            let enabled = entry.get("enabled").and_then(|v| v.as_bool()) != Some(false);
             build_external(
                 name.clone(),
                 ExternalSource::Codex,
@@ -252,6 +276,7 @@ pub fn scan_codex(path: &Path) -> Vec<ExternalServer> {
                 toml_string_map(entry.get("env")),
                 url,
                 toml_string_map(entry.get("headers")),
+                enabled,
             )
         })
         .collect()
@@ -332,6 +357,7 @@ pub struct MergeReport {
     pub merged: Vec<String>,
     pub skipped_collisions: Vec<String>,
     pub skipped_invalid: Vec<String>,
+    pub skipped_disabled: Vec<String>,
 }
 
 pub fn merge_external(cfg: &mut McpConfig, paths: &UserPaths) -> Option<MergeReport> {
@@ -344,6 +370,10 @@ pub fn merge_external(cfg: &mut McpConfig, paths: &UserPaths) -> Option<MergeRep
     candidates.extend(scan_opencode(&paths.opencode));
     for external in candidates {
         let merged_name = format!("{}{}", external.source.merge_prefix(), external.name);
+        if !external.enabled {
+            report.skipped_disabled.push(merged_name);
+            continue;
+        }
         if cfg.servers.contains_key(&merged_name) {
             report.skipped_collisions.push(merged_name);
             continue;
@@ -397,6 +427,8 @@ pub fn import_servers(
         report.imported.push(external.name.clone());
     }
 
-    config.enabled = Some(true);
+    if !report.imported.is_empty() {
+        config.enabled = Some(true);
+    }
     Ok(report)
 }

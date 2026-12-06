@@ -6,8 +6,8 @@ use qaqh_protocol::{ContentHash, SessionId};
 use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest,
     ConfigResponse, FsRequest, FsResponse, GitxRequest, GitxResponse, MarketplaceRequest,
-    MarketplaceResponse, PairingRequest, PairingResponse, RpcError, SessionRequest,
-    SessionResponse, ShellRequest, ShellResponse, SystemRequest, SystemResponse,
+    MarketplaceResponse, McpRequest, McpResponse, PairingRequest, PairingResponse, RpcError,
+    SessionRequest, SessionResponse, ShellRequest, ShellResponse, SystemRequest, SystemResponse,
     ToolCatalogRequest, ToolCatalogResponse, WorkspaceRequest, WorkspaceResponse,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -21,6 +21,7 @@ pub(crate) mod config_account;
 pub(crate) mod fs;
 pub(crate) mod gitx;
 pub(crate) mod marketplace;
+pub(crate) mod mcp;
 pub(crate) mod session;
 pub(crate) mod shell;
 pub(crate) mod system;
@@ -117,6 +118,14 @@ pub(crate) trait MarketplaceFacade {
     ) -> impl Future<Output = Result<MarketplaceResponse, RpcError>> + Send;
 }
 
+pub(crate) trait McpFacade {
+    fn handle_mcp(
+        &self,
+        context: &CallContext,
+        request: McpRequest,
+    ) -> impl Future<Output = Result<McpResponse, RpcError>> + Send;
+}
+
 pub(crate) trait GitxFacade {
     fn handle_gitx(
         &self,
@@ -187,6 +196,7 @@ pub(crate) trait V3Backend:
     + ShellFacade
     + ConfigAccountFacade
     + MarketplaceFacade
+    + McpFacade
     + GitxFacade
     + FsFacade
     + BlobFacade
@@ -235,6 +245,7 @@ pub(crate) struct SkeletonBackend {
     pub(crate) shell: shell::SkeletonShell,
     pub(crate) config_account: config_account::SkeletonConfigAccount,
     pub(crate) marketplace: marketplace::SkeletonMarketplace,
+    pub(crate) mcp: mcp::SkeletonMcp,
     pub(crate) gitx: gitx::SkeletonGitx,
     pub(crate) fs: fs::SkeletonFs,
     pub(crate) blob: blob::SkeletonBlob,
@@ -250,6 +261,7 @@ impl SkeletonBackend {
             shell: shell::SkeletonShell::new(Arc::clone(&state)),
             config_account: config_account::SkeletonConfigAccount::new(Arc::clone(&state)),
             marketplace: marketplace::SkeletonMarketplace::new(Arc::clone(&state)),
+            mcp: mcp::SkeletonMcp::new(),
             gitx: gitx::SkeletonGitx::new(Arc::clone(&state)),
             fs: fs::SkeletonFs::new(Arc::clone(&state)),
             blob: blob::SkeletonBlob::new(state),
@@ -344,6 +356,16 @@ impl MarketplaceFacade for SkeletonBackend {
         request: MarketplaceRequest,
     ) -> Result<MarketplaceResponse, RpcError> {
         self.marketplace.handle(context, request).await
+    }
+}
+
+impl McpFacade for SkeletonBackend {
+    async fn handle_mcp(
+        &self,
+        context: &CallContext,
+        request: McpRequest,
+    ) -> Result<McpResponse, RpcError> {
+        self.mcp.handle(context, request).await
     }
 }
 

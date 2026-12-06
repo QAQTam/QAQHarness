@@ -101,12 +101,74 @@ pub struct Config {
     pub hooks: crate::hooks::HookEventsConfig,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum McpTransportKind {
-
+    #[default]
     Stdio,
 
     Http,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum McpServerOrigin {
+    #[default]
+    Local,
+
+    External {
+        source: String,
+    },
+
+    Plugin {
+        marketplace: String,
+        plugin: String,
+    },
+}
+
+impl McpServerOrigin {
+    pub fn tag(&self) -> String {
+        match self {
+            Self::Local => "local".to_owned(),
+            Self::External { source } => format!("external:{source}"),
+            Self::Plugin {
+                marketplace,
+                plugin,
+            } => format!("plugin:{marketplace}:{plugin}"),
+        }
+    }
+
+    pub fn parse(tag: &str) -> Result<Self, String> {
+        let tag = tag.trim();
+        if tag.is_empty() || tag == "local" {
+            return Ok(Self::Local);
+        }
+        let mut parts = tag.split(':');
+        let kind = parts.next().unwrap_or_default();
+        let mut next_part = |slot: &str| -> Result<String, String> {
+            let value = parts.next().unwrap_or_default().trim();
+            if value.is_empty() {
+                return Err(format!("[mcp] server origin {tag:?}: 缺少 {slot}"));
+            }
+            Ok(value.to_owned())
+        };
+        let origin = match kind {
+            "external" => Self::External {
+                source: next_part("source")?,
+            },
+            "plugin" => Self::Plugin {
+                marketplace: next_part("marketplace")?,
+                plugin: next_part("plugin")?,
+            },
+            other => {
+                return Err(format!(
+                    "[mcp] server origin 未知类别 {other:?}（允许 local / external:<source> / plugin:<marketplace>:<plugin>）"
+                ));
+            }
+        };
+        if parts.next().is_some() {
+            return Err(format!("[mcp] server origin {tag:?}: 字段过多"));
+        }
+        Ok(origin)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -129,6 +191,32 @@ pub struct McpServerConfig {
     pub max_concurrent_calls: u32,
 
     pub cwd: String,
+
+    #[serde(default = "crate::persistent::default_enabled_true")]
+    pub enabled: bool,
+
+    #[serde(default)]
+    pub origin: McpServerOrigin,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            transport: McpTransportKind::Stdio,
+            command: String::new(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            url: String::new(),
+            headers: std::collections::BTreeMap::new(),
+            tools: None,
+            resources_enabled: true,
+            default_timeout_secs: 60,
+            max_concurrent_calls: 1,
+            cwd: String::new(),
+            enabled: true,
+            origin: McpServerOrigin::Local,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -150,7 +238,14 @@ pub struct McpConfig {
 impl McpConfig {
 
     pub fn effective_enabled(&self) -> bool {
-        self.enabled.unwrap_or(!self.servers.is_empty())
+        match self.enabled {
+            Some(explicit) => explicit,
+            None => self.any_server_enabled(),
+        }
+    }
+
+    pub fn any_server_enabled(&self) -> bool {
+        self.servers.values().any(|server| server.enabled)
     }
 }
 
@@ -255,6 +350,11 @@ pub(crate) fn map_mcp_config(
                 default_timeout_secs,
                 max_concurrent_calls,
                 cwd: ps.cwd.unwrap_or_default().trim().to_owned(),
+                enabled: ps.enabled,
+                origin: match ps.origin.as_deref() {
+                    None => McpServerOrigin::Local,
+                    Some(tag) => McpServerOrigin::parse(tag)?,
+                },
             },
         );
     }
@@ -679,8 +779,7 @@ falling back to 1 (read-only)"
 
                 enabled: self.mcp.enabled,
                 import_external: Some(self.mcp.import_external),
-                idle_shutdown_secs: (self.mcp.idle_shutdown_secs > 0)
-                    .then_some(self.mcp.idle_shutdown_secs),
+                idle_shutdown_secs: Some(self.mcp.idle_shutdown_secs),
                 inject_resource_env_block: Some(self.mcp.inject_resource_env_block),
                 servers: (!self.mcp.servers.is_empty()).then(|| {
                     self.mcp
@@ -703,6 +802,9 @@ falling back to 1 (read-only)"
                                     max_concurrent_calls: Some(s.max_concurrent_calls),
                                     cwd: (!s.cwd.trim().is_empty())
                                         .then(|| s.cwd.trim().to_owned()),
+                                    enabled: s.enabled,
+                                    origin: (s.origin != McpServerOrigin::Local)
+                                        .then(|| s.origin.tag()),
                                 },
                             )
                         })

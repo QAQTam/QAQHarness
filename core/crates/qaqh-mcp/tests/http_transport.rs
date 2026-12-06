@@ -127,6 +127,8 @@ fn make_manager(url: Option<String>) -> Arc<McpManager> {
                 default_timeout_secs: 60,
                 max_concurrent_calls: 4,
                 cwd: String::new(),
+                enabled: true,
+                origin: qaqh_config::config::McpServerOrigin::Local,
             },
         )]),
         None => BTreeMap::new(),
@@ -143,6 +145,7 @@ fn make_manager(url: Option<String>) -> Arc<McpManager> {
         reconnect_cooldown: Duration::from_millis(300),
         close_timeout: Duration::from_secs(2),
         idle_tick: Duration::from_millis(50),
+        stderr_grace: Duration::from_millis(50),
     };
 
     if has_url {
@@ -272,6 +275,8 @@ async fn http_url_required() {
                     resources_enabled: true,
                     default_timeout_secs: 60,
                     cwd: String::new(),
+                    enabled: true,
+                    origin: qaqh_config::config::McpServerOrigin::Local,
                     max_concurrent_calls: 4,
                 },
             )]),
@@ -281,6 +286,7 @@ async fn http_url_required() {
             reconnect_cooldown: Duration::from_millis(200),
             close_timeout: Duration::from_secs(1),
             idle_tick: Duration::from_millis(50),
+            stderr_grace: Duration::from_millis(50),
         },
     );
     let error = match manager.get_or_connect("mock").await {
@@ -336,6 +342,8 @@ async fn unix_socket_round_trip() {
                     tools: None,
                     resources_enabled: true,
                     cwd: String::new(),
+                    enabled: true,
+                    origin: qaqh_config::config::McpServerOrigin::Local,
                     default_timeout_secs: 60,
                     max_concurrent_calls: 4,
                 },
@@ -346,6 +354,7 @@ async fn unix_socket_round_trip() {
             reconnect_cooldown: Duration::from_millis(300),
             close_timeout: Duration::from_secs(2),
             idle_tick: Duration::from_millis(50),
+            stderr_grace: Duration::from_millis(50),
         },
     );
     manager
@@ -387,6 +396,8 @@ async fn unix_socket_missing_path_fails_connect() {
                     headers: BTreeMap::new(),
                     tools: None,
                     cwd: String::new(),
+                    enabled: true,
+                    origin: qaqh_config::config::McpServerOrigin::Local,
                     resources_enabled: true,
                     default_timeout_secs: 60,
                     max_concurrent_calls: 4,
@@ -398,6 +409,7 @@ async fn unix_socket_missing_path_fails_connect() {
             reconnect_cooldown: Duration::from_millis(200),
             close_timeout: Duration::from_secs(1),
             idle_tick: Duration::from_millis(50),
+            stderr_grace: Duration::from_millis(50),
         },
     );
     let error = match manager.get_or_connect("mock").await {

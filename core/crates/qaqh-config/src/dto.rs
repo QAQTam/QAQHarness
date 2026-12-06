@@ -20,6 +20,8 @@ pub fn to_dto(cfg: &Config) -> ConfigDto {
 
             enabled: cfg.mcp.effective_enabled(),
             idle_shutdown_secs: cfg.mcp.idle_shutdown_secs,
+            explicit_enabled: cfg.mcp.enabled,
+            import_external: cfg.mcp.import_external,
             servers: cfg
                 .mcp
                 .servers
@@ -40,6 +42,8 @@ pub fn to_dto(cfg: &Config) -> ConfigDto {
                     default_timeout_secs: s.default_timeout_secs,
                     max_concurrent_calls: s.max_concurrent_calls,
                     cwd: s.cwd.clone(),
+                    enabled: s.enabled,
+                    origin: s.origin.tag(),
                 })
                 .collect(),
         },
@@ -92,6 +96,20 @@ pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> 
         if let Some(budget) = goals.max_token_budget {
 
             cfg.goals.max_token_budget = budget;
+        }
+    }
+    if let Some(mcp) = &patch.mcp {
+        if mcp.auto_mode == Some(true) {
+            cfg.mcp.enabled = None;
+        }
+        if let Some(enabled) = mcp.enabled {
+            cfg.mcp.enabled = Some(enabled);
+        }
+        if let Some(import_external) = mcp.import_external {
+            cfg.mcp.import_external = import_external;
+        }
+        if let Some(idle_shutdown_secs) = mcp.idle_shutdown_secs {
+            cfg.mcp.idle_shutdown_secs = idle_shutdown_secs;
         }
     }
     Ok(())

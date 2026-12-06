@@ -168,3 +168,36 @@ bash scripts/hard-standard-gpui-bridge.sh
 3. **明文密钥泄密**：`UpsertServer` / `ImportExternal` / `Marketplace::Install` 将用户提供的敏感密钥以明文写进 `config.toml` 或协议回传 → **禁止合入**；
 4. **越权代写外部宿主**：任何路径修改 `~/.codex/config.toml` 或 `~/.claude.json` → **立即停机**；
 5. **跳过反证或跨仓门禁**：未实测 `scripts/hard-standard-gpui-bridge.sh` 或删改已有测试断言绕过失败 → **禁止签发 `27.0.0-alpha.2`**。
+
+---
+
+## 5. 实测结果（2026-12-06 · 工作树 `../QAQHarness-wt-27.0-alpha.3`）
+
+### 5.1 六组反证逐条对位
+
+| # | 用例名（真实） | 文件 | 结果 |
+| :---: | :--- | :--- | :---: |
+| 1 | `mcp_server_tools_allowlist_filters_list_and_blocks_call` | `core/crates/qaqh-mcp/tests/allowlist_and_enabled.rs` | ✅ |
+| 2 | `disabled_mcp_server_rejected_and_shut_down_on_toggle` | 同上 | ✅ |
+| 3 | `mcp_call_session_approval_is_scoped_to_one_server` | `core/crates/qaqh-engine/src/tool_job/mcp_approval_tests.rs` | ✅ |
+| 4 | `marketplace_accepts_claude_manifest_and_toggles_plugin_atomically` | `core/crates/qaqharness-core/src/v3_bridge/marketplace/toggle_tests.rs` | ✅ |
+| 5 | `mcp_upsert_writes_secret_store_without_plaintext_in_config` | `core/crates/qaqharness-core/src/v3_bridge/mcp/upsert_tests.rs` | ✅ |
+| 6 | `stdio_probe_failure_surfaces_bounded_redacted_stderr_tail` | `core/crates/qaqh-mcp/tests/stderr_ring.rs` | ✅ |
+
+### 5.2 命令与结果（本机实测）
+
+```text
+bash scripts/hard-standard-static.sh --base main      → HS-01 ALL GREEN (10/10)
+cargo test -p qaqh-protocol                            → 44 lib + 6 mcp_contract 全绿
+cargo test -p qaqh-config                              → 64 lib + 5 mcp_boundary 等全绿
+cargo test -p qaqh-mcp                                 → 全绿（6 例 node 缺失环境性跳过）
+cargo test -p qaqh-skills                              → 5 绿
+cargo test -p qaqh-engine --lib mcp_approval           → 4 绿
+cargo test -p qaqharness-core --lib toggle_tests upsert→ 2 + 3 绿
+```
+
+### 5.3 已知未跑 / 存量红灯
+
+1. **`E2-3` 桌面端未动工**，故 `bash scripts/hard-standard-gpui-bridge.sh`（`HS-05`）**未跑**；本 Spec §3 第 4 步因此不构成本轮签发依据。
+2. 存量红灯（与本轮改动面无交集，未修）：`qaqh-engine` 两例（`loop_runs_a_stop_turn_end_to_end_through_owner`、`execute_preserves_v2_failure_card_from_tool_execute`）；`qaqh-tools` 的 `resource_guard` 三例（`oom_score_adj` 宿主值、`systemd-run` 阻塞、并行不确定）。逐条说明见 PLAN §七。
+3. `qaqh-mcp` 的 6 例真 stdio 夹具（`lifecycle` ×2 / `orphan_reap` ×3 / `secrets_env` ×1）在**无 `node`** 的宿主上显式打印 `[skip]` 并返回；这是环境门控，不是放宽断言——有 `node` 的机器上照常执行全部断言。

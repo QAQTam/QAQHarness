@@ -12,6 +12,16 @@ use qaqh_mcp::connection::LifecycleSettings;
 
 const E2E_SECRET: &str = "sk-e2e-SECRET-42";
 
+fn node_available() -> bool {
+    std::process::Command::new("node")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 fn fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp_stdio_server.mjs")
 }
@@ -19,6 +29,10 @@ fn fixture_path() -> PathBuf {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secret_placeholder_resolves_into_child_env() {
+    if !node_available() {
+        eprintln!("[skip] secret_placeholder_resolves_into_child_env: 本机无 node（环境性跳过）");
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("qaqh-mcp-secrets-env-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -47,6 +61,8 @@ async fn secret_placeholder_resolves_into_child_env() {
         default_timeout_secs: 60,
         max_concurrent_calls: 1,
         cwd: String::new(),
+        enabled: true,
+        origin: qaqh_config::config::McpServerOrigin::Local,
     };
     let cfg = McpConfig {
         import_external: false,
