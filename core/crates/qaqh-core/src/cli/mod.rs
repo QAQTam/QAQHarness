@@ -99,7 +99,7 @@ fn help() {
     println!("  qaqh [resume|doctor]  Launch the sibling terminal UI (qaqh-tui)");
     println!("  qaqh --desktop        Launch the sibling desktop app (qaqh-gpui)");
     println!("  qaqh serve [--acp]    Run the headless RingingV3 core");
-    println!("  qaqh run \"<prompt>\"   Run one turn and print the answer");
+    println!("  qaqh run <prompt|->   Run a non-interactive subagent turn (--help for flags)");
     println!("  qaqh acp              Run the Agent Client Protocol (stdio) adapter");
     println!("  qaqh status | stop    Inspect or gracefully stop the core");
     println!("  qaqh todo | mcp | marketplace");

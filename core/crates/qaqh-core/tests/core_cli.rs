@@ -166,3 +166,97 @@ fn tui_launch_execs_sibling_binary_and_forwards_args() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn oneshot_run_rejects_invalid_and_conflicting_flags_with_exit_2() {
+    for args in [
+        vec!["run", "hi", "--session", "SES-1", "--ephemeral"],
+        vec!["run", "hi", "--tool-mode", "ptc", "--tools", "read"],
+        vec!["run", "hi", "--timeout", "0"],
+        vec!["run", "hi", "--permission", "invalid"],
+        vec!["run", "hi", "--format", "xml"],
+    ] {
+        let output = Command::new(core_binary())
+            .args(&args)
+            .output()
+            .expect("run qaqh run");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "args={args:?} must fail with exit 2, stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn oneshot_run_reads_prompt_from_stdin_and_rejects_empty_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut empty_child = Command::new(core_binary())
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn qaqh run - (empty)");
+    empty_child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(b"   \n")
+        .expect("write whitespace");
+    let empty_out = empty_child.wait_with_output().expect("wait empty stdin");
+    assert_eq!(
+        empty_out.status.code(),
+        Some(2),
+        "empty stdin must exit 2, stderr={}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+
+    let dir = sandbox_dir("oneshot-stdin");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+
+    let mut child = Command::new(core_binary())
+        .args([
+            "run",
+            "-",
+            "--format",
+            "jsonl",
+            "--permission",
+            "workspace-write",
+            "--tool-mode",
+            "ptc",
+            "--timeout",
+            "30",
+            "--ephemeral",
+        ])
+        .env("QAQH_DATA_DIR", &data)
+        .env("QAQH_ALLOW_TEST_DATA_ROOT", "1")
+        .env("QAQH_CHANNEL", "dev")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn qaqh run -");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(b"hello from stdin\n")
+        .expect("write stdin");
+    let output = child.wait_with_output().expect("wait qaqh run -");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "valid stdin prompt must pass CLI parsing and reach runtime fail-closed check, stderr={stderr}"
+    );
+    assert!(
+        !stderr.contains("usage:"),
+        "must not fail with CLI usage error: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
