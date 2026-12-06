@@ -359,6 +359,10 @@ pub struct ToolBlock {
     pub truncated: bool,
     /// 行差数字（渲染唯一出口）：终态权威值，或运行中的流式估算。
     pub line_stats: Option<LineStats>,
+    /// 结论徽标（后端结构化产出的权威投影）：read 行数 / search 命中数等。
+    /// 与正文分离——折叠态先扫「产出了什么」，正文只承载证据预览，不再把
+    /// 计数拼进正文首/末行（那会被 3 行预览截掉，还要逐字去重特殊处理）。
+    pub outcome: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -878,6 +882,10 @@ fn tool_header(tool: &ToolBlock, rest: &str, width: usize, theme: &Theme) -> Lin
         if stats.estimating {
             spans.push(Span::styled(" 估算", fg(theme.text.dim)));
         }
+    }
+    // 结论徽标（read 行数 / search 命中数）：折叠态先扫结论，跟在真相字段后。
+    if let Some(outcome) = tool.outcome.as_deref().filter(|outcome| !outcome.is_empty()) {
+        spans.push(Span::styled(format!(" · {outcome}"), fg(theme.text.dim)));
     }
     if let Some(duration) = tool.duration.filter(|d| *d >= TOOL_DURATION_MIN) {
         spans.push(Span::styled(
@@ -1565,6 +1573,7 @@ mod tests {
             exit_code: None,
             truncated: false,
             line_stats: None,
+            outcome: None,
         }
     }
 
@@ -1827,6 +1836,26 @@ mod tests {
         });
         let text = render(&tool);
         assert!(text.contains("估算"), "流式估算必须自报家门: {text}");
+    }
+
+    /// **结论徽标上头行**：outcome 投影到头部（折叠态先扫结论），不占正文行。
+    ///
+    /// 反证：把 `tool_header` 里的 outcome span 删掉，头行断言变红。
+    #[test]
+    fn outcome_badge_renders_on_header() {
+        let mut tool = tool_block("read", None, ToolState::Success);
+        tool.header = Some(ToolHeader::Path {
+            path: "src/lib.rs".into(),
+            op: PathOp::Read,
+        });
+        tool.outcome = Some("240 行".into());
+        let text = text_of(&render_block(
+            &TranscriptBlock::new("t1", BlockKind::Tool(Box::new(tool))),
+            80,
+            &theme(),
+        ));
+        let header = text.lines().next().unwrap_or_default();
+        assert!(header.contains("240 行"), "结论徽标必须上头行：{text}");
     }
 
     /// 无正文的成功调用**只占一行**。

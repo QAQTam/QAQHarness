@@ -712,6 +712,7 @@ fn from_tool(tool: &ToolCard) -> ToolBlock {
         exit_code,
         truncated,
         line_stats,
+        outcome: artifact_outcome(artifact),
     }
 }
 
@@ -808,6 +809,34 @@ fn artifact_header(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> Opti
     }
 }
 
+/// 结构化产出视图 → 结论徽标（折叠态先扫的「产出了什么」）。
+///
+/// 只投影后端已给的权威计数，不数正文、不拼凑：read 的行数、search 的命中总数
+/// （截断时附带可见条数）。这些事实从前被拼进正文首/末行——会被 3 行预览截掉、
+/// 还要逐字去重特殊处理；现在收敛到头部徽标，正文只留纯证据。未知计数（如
+/// read 无 `line_count`）返回 `None`，绝不编一个数字（fail-closed）。
+fn artifact_outcome(artifact: Option<&ToolArtifactView>) -> Option<String> {
+    match artifact? {
+        ToolArtifactView::FileRead {
+            line_count: Some(lines),
+            ..
+        } => Some(format!("{lines} 行")),
+        ToolArtifactView::SearchHits {
+            hits,
+            total_matches,
+            ..
+        } => {
+            let total = total_matches.unwrap_or(hits.len() as u64);
+            if total > hits.len() as u64 {
+                Some(format!("{total} 处命中 · 显示前 {} 条", hits.len()))
+            } else {
+                Some(format!("{total} 处命中"))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// 结构化产出视图 → 卡片正文（输出/分离流/diff/退出码/行差）。
 #[derive(Clone, Default)]
 struct ArtifactBody {
@@ -835,15 +864,8 @@ fn artifact_body(artifact: Option<&ToolArtifactView>, _tool: &ToolCard) -> Artif
         return ArtifactBody::default();
     };
     match artifact {
-        ToolArtifactView::FileRead {
-            content,
-            line_count,
-            ..
-        } => ArtifactBody {
-            output: Some(match line_count {
-                Some(lines) => format!("{} 行\n{}", lines, content_text(content)),
-                None => content_text(content),
-            }),
+        ToolArtifactView::FileRead { content, .. } => ArtifactBody {
+            output: Some(content_text(content)),
             ..ArtifactBody::default()
         },
         ToolArtifactView::FileMutation {
@@ -866,22 +888,13 @@ fn artifact_body(artifact: Option<&ToolArtifactView>, _tool: &ToolCard) -> Artif
             exit_code: *exit_code,
             ..ArtifactBody::default()
         },
-        ToolArtifactView::SearchHits {
-            hits,
-            total_matches,
-            ..
-        } => {
+        ToolArtifactView::SearchHits { hits, .. } => {
             let mut text = String::new();
             for hit in hits {
                 match hit.line {
                     Some(line) => text.push_str(&format!("{}:{line}  {}\n", hit.path, hit.excerpt)),
                     None => text.push_str(&format!("{}  {}\n", hit.path, hit.excerpt)),
                 }
-            }
-            if let Some(total) = total_matches
-                && *total > hits.len() as u64
-            {
-                text.push_str(&format!("… 共 {total} 处命中（仅显示前 {} 条）\n", hits.len()));
             }
             ArtifactBody {
                 output: non_empty(&text),
@@ -1200,7 +1213,33 @@ mod tests {
         }
         let body = tool.output.as_deref().unwrap_or_default();
         assert!(body.contains("src/main.rs:12"), "{body}");
-        assert!(body.contains("共 9 处命中"), "截断必须可见：{body}");
+        assert!(!body.contains("处命中"), "摘要不得混进正文：{body}");
+        assert_eq!(
+            tool.outcome.as_deref(),
+            Some("9 处命中 · 显示前 1 条"),
+            "截断结论必须进徽标且可见"
+        );
+    }
+
+    /// **文件读取**：行数进结论徽标，正文是纯内容（不再拼「N 行」首行）。
+    ///
+    /// 反证：把 `artifact_body` 的 FileRead 改回拼首行，`output` 断言变红；
+    /// 把 `artifact_outcome` 的 FileRead 臂删掉，`outcome` 断言变红。
+    #[test]
+    fn file_read_outcome_carries_line_count_not_body() {
+        let model = model_with_tool(
+            crate::protocol::ToolArtifactView::FileRead {
+                path: "src/lib.rs".into(),
+                content: crate::protocol::ContentRef::Inline {
+                    text: "L1\nL2\nL3".into(),
+                },
+                line_count: Some(3),
+            },
+            "read",
+        );
+        let tool = tool_of(&model);
+        assert_eq!(tool.outcome.as_deref(), Some("3 行"));
+        assert_eq!(tool.output.as_deref(), Some("L1\nL2\nL3"));
     }
 
     /// **子代理动作**：名称与摘要上屏（不依赖 timeline 文本）。
