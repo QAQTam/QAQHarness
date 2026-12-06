@@ -236,20 +236,23 @@ arch-package profile="release" pkgrel="1": (package profile)
 # 正式 release 三步流水线：1 编核心 → 2 编桌面 → 3 打安装包到 package/
 release: (build-core "release") (build-desktop "release") (build-tui "release") (package "release")
 
-# 一键产出 Arch Linux release 原生包（1 编核心 → 2 编桌面 → 3 装包 → 4 makepkg .pkg.tar.zst）
+# TUI 是独立 workspace，`package` 硬依赖 `qaqh-tui` 二进制，漏编会在打包阶段才炸。
+# 一键产出 Arch Linux release 原生包（1 编核心 → 2 编桌面 → 3 编 TUI → 4 装包 → 5 makepkg .pkg.tar.zst）
 [unix]
-arch-release pkgrel="1": (build-core "release") (build-desktop "release") (arch-package "release" pkgrel)
+arch-release pkgrel="1": (build-core "release") (build-desktop "release") (build-tui "release") (arch-package "release" pkgrel)
 
 # 快速 debug 三步验证流水线：低内存快速验证打包产物与 qaqh CLI 入口
 package-debug: (build-core "debug") (build-desktop "debug") (build-tui "debug") (package "debug")
 
-# 安装最新打包产物到本机用户目录（装完可直接执行 `qaqh` 与 `qaqh --desktop`）
+# 与 `release` 同口径先编三端再打包：`package` 硬依赖 core/desktop/tui 三个二进制，
+# 全新检出直接跑本配方也必须自足，不假设用户先手动 build 过。
+# 一键编译并安装到本机用户目录（装完可直接执行 `qaqh` / `qaqh-tui` / `qaqh --desktop`）
 [unix]
-install-local profile="release": (package profile)
+install-local profile="release": (build-core profile) (build-desktop profile) (build-tui profile) (package profile)
     bash package/latest/install.sh
 
 [windows]
-install-local profile="release": (package profile)
+install-local profile="release": (build-core profile) (build-desktop profile) (build-tui profile) (package profile)
     pwsh -NoLogo -ExecutionPolicy Bypass -File package/latest/install.ps1
 
 # 清理打包目录

@@ -14,7 +14,7 @@ use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, FontWeight, Hsla, Radians,
+    AnimationExt as _, AnyElement, App, Div, ElementId, FontWeight, Hsla, Radians,
     SharedString, SpringAnimation, SpringConfig, Window, div, linear_color_stop, linear_gradient,
     px,
 };
@@ -348,8 +348,27 @@ pub fn pulse_easing(t: f32) -> f32 {
     0.5 - 0.5 * (t * std::f32::consts::TAU).cos()
 }
 
+/// 呼吸光点的一个来回。
+const LIVE_DOT_CYCLE: Duration = Duration::from_millis(1400);
+
+/// 呼吸相位对应的外圈不透明度(`0.10..0.40`)。
+///
+/// 相位按墙钟推进、由 `qaqh-gpui` 的 8Hz 脉冲 ticker 触发重绘;
+/// 不再用无限 `Animation::repeat()`——后者会让整窗按合成器节奏无休止重绘,
+/// 实测空载即 192~204 presents/s、常驻 58~61% 单核,正文一长就把
+/// 240Hz 的 4.17ms 预算挤成 60fps。
+pub fn live_dot_pulse() -> f32 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let elapsed = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    let phase = (elapsed.as_secs_f32() / LIVE_DOT_CYCLE.as_secs_f32()).fract();
+    0.10 + 0.30 * pulse_easing(phase)
+}
+
 /// 状态光点:固定 12px 占位免布局抖动;active 时外圈柔和呼吸扩散,静止态纯圆点。
-pub fn live_dot(id: impl Into<SharedString>, color: Hsla, active: bool) -> AnyElement {
+///
+/// 呼吸节奏交给 [`live_dot_pulse`] 的墙钟相位 + 低频脉冲,因此整窗只在
+/// 脉冲 tick 时重绘一次;`MotionLevel::Off` 的调用方传 `active = false` 即成静态点。
+pub fn live_dot(color: Hsla, active: bool) -> AnyElement {
     let dot = div().size(px(6.)).rounded_full().bg(color);
     let container = div()
         .relative()
@@ -359,7 +378,6 @@ pub fn live_dot(id: impl Into<SharedString>, color: Hsla, active: bool) -> AnyEl
         .items_center()
         .justify_center();
     if active {
-        let halo_id = SharedString::from(format!("live-halo-{}", id.into()));
         container
             .child(
                 div()
@@ -367,13 +385,7 @@ pub fn live_dot(id: impl Into<SharedString>, color: Hsla, active: bool) -> AnyEl
                     .size(px(12.))
                     .rounded_full()
                     .bg(color)
-                    .with_animation(
-                        halo_id,
-                        Animation::new(Duration::from_millis(1400))
-                            .repeat()
-                            .with_easing(pulse_easing),
-                        move |style, value| style.opacity(0.10 + 0.30 * value),
-                    ),
+                    .opacity(live_dot_pulse()),
             )
             .child(dot)
             .into_any_element()

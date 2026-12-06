@@ -108,8 +108,8 @@ depends=(
 optdepends=(
     'wayland: native Wayland display support'
     'bubblewrap: Linux sandbox isolation for exec_command'
-    'kdialog: native KDE panic dialog'
-    'zenity: native GNOME/GTK panic dialog'
+    'kdialog: native KDE quit prompt and panic dialog'
+    'zenity: native GNOME/GTK quit prompt and panic dialog'
 )
 options=('!strip' '!debug')
 
@@ -117,7 +117,6 @@ package() {{
     local src="{bundle_dir}"
 
     install -dm755 "$pkgdir/usr/lib/qaqharness" "$pkgdir/usr/bin"
-    install -Dm755 "$src/qaqh" "$pkgdir/usr/lib/qaqharness/qaqh"
     install -Dm755 "$src/qaqh" "$pkgdir/usr/lib/qaqharness/qaqh"
     install -Dm755 "$src/qaqh-gpui" "$pkgdir/usr/lib/qaqharness/qaqh-gpui"
     install -Dm755 "$src/qaqh-tui" "$pkgdir/usr/lib/qaqharness/qaqh-tui"
@@ -128,7 +127,6 @@ package() {{
     ln -s /usr/lib/qaqharness/qaqh "$pkgdir/usr/bin/qaqh"
     ln -s /usr/lib/qaqharness/qaqh-gpui "$pkgdir/usr/bin/qaqh-gpui"
     ln -s /usr/lib/qaqharness/qaqh-tui "$pkgdir/usr/bin/qaqh-tui"
-    ln -s /usr/lib/qaqharness/qaqh "$pkgdir/usr/bin/qaqh"
 
     install -dm755 "$pkgdir/usr/share/applications"
     cat >"$pkgdir/usr/share/applications/io.github.QAQTam.QAQHarness.desktop" <<'DESKTOP_EOF'

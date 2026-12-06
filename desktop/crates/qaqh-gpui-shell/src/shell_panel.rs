@@ -411,11 +411,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
             .on_click(cx.listener(move |daemon, _, window, cx| {
                 activate(daemon, tab_id.clone(), window, cx);
             }))
-            .child(live_dot(
-                format!("shell-{}", info.shell_id),
-                status_color(&tab_status, &t),
-                is_open,
-            ))
+            .child(live_dot(status_color(&tab_status, &t), is_open))
             .children(
                 shell_kind_icon(&info.shell)
                     .map(|icon| render_app_icon(icon, 13.0, if active { t.text } else { t.dim })),
@@ -607,7 +603,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
                 .gap_2()
                 .text_xs()
                 .text_color(t.dim)
-                .child(live_dot("shell-opening", t.accent, true))
+                .child(live_dot(t.accent, true))
                 .child(SharedString::from(format!("正在启动 {kind}…"))),
         );
     } else if let Some(detail) = conn_detail {
@@ -667,7 +663,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
                 .gap_2()
                 .text_xs()
                 .text_color(t.dim)
-                .child(live_dot("shell-conn", t.warn, true))
+                .child(live_dot(t.warn, true))
                 .child("正在连接本地 daemon，就绪后即可启动终端…"),
         );
     } else {

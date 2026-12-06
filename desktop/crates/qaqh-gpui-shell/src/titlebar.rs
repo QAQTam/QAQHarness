@@ -74,7 +74,7 @@ pub(crate) fn render(
             },
         };
         left = left
-            .child(live_dot("tb-session", dot_color, store.is_running()))
+            .child(live_dot(dot_color, store.is_running()))
             .children(store.workspace_tail().map(|ws| {
                 div()
                     .flex()

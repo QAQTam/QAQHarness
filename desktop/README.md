@@ -17,6 +17,10 @@ bash install.sh                     # 默认 ~/.local，无需管理员权限
 运行需要 Wayland、Vulkan 驱动，以及 fontconfig、freetype、xkbcommon、ALSA、EGL 等系统库。安装器会校验二进制摘要和缺失的动态库。
 卸载使用包内 `bash uninstall.sh`，会话、配置和草稿会保留。
 
+托盘「退出」确认框走系统原生对话框：KDE 需要 `kdialog`（Arch：`sudo pacman -S kdialog`），
+GNOME 需要 `zenity`，其他桌面可用 `yad`。三者都缺失时托盘退出不再静默无响应——
+主窗会弹出「缺少原生对话框组件」提示。
+
 ## 日常使用
 
 - `Ctrl+N` 新建会话，`Ctrl+K` 搜索会话，`Ctrl+F` 搜索消息，`Ctrl+,` 打开设置。

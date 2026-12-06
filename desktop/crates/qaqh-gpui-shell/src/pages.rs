@@ -264,7 +264,10 @@ pub(crate) fn startup_page(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(live_dot("startup-conn", t.warn, true))
+                .child(live_dot(
+                    t.warn,
+                    effective_motion(cx) != MotionLevel::Off,
+                ))
                 .child(
                     div()
                         .text_xs()
@@ -292,7 +295,7 @@ pub(crate) fn startup_page(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(live_dot("startup-conn-err", t.bad, false))
+                        .child(live_dot(t.bad, false))
                         .child(
                             div()
                                 .text_xs()
@@ -2175,11 +2178,7 @@ fn team_page_body(
                             .gap_2()
                             .min_w_0()
                             .flex_1()
-                            .child(live_dot(
-                                SharedString::from(format!("team-agent-dot-{idx}")),
-                                status_color,
-                                active,
-                            ))
+                            .child(live_dot(status_color, active))
                             .child(
                                 div()
                                     .text_sm()

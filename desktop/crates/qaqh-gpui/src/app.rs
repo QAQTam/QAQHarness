@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui_kit::AnyWindowHandle;
@@ -15,6 +15,7 @@ use gpui_kit::Render;
 use gpui_kit::Window;
 use gpui_kit::WindowBackgroundAppearance;
 use gpui_kit::WindowBounds;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::px;
@@ -208,6 +209,35 @@ fn spawn_main_window(cx: &mut App) -> MainWindow {
     })
     .detach();
 
+    // 常驻呼吸动效(状态光点)不再靠无限 `Animation::repeat()` 自驱:这里以 8Hz
+    // 低频脉冲喂相位,且只在"确实有活体状态"时 `notify` —— 静止态零帧请求
+    // (DESIGN-LAW §0.4)。旧实现让整窗跟着合成器节奏无休止重绘,空载即
+    // 192~204 presents/s / 58~61% 单核,正文一长就把 240Hz 预算挤成 60fps。
+    let pulsing = daemon.clone();
+    let pulse_window = *window_handle;
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(125))
+                .await;
+            let alive = pulse_window
+                .update(cx, |_, _window, cx| {
+                    let animate = qaqh_gpui_kit::motion::effective_motion(cx)
+                        != qaqh_gpui_kit::settings::MotionLevel::Off;
+                    pulsing.update(cx, |daemon, cx| {
+                        if animate && daemon.wants_pulse(cx) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+        }
+    })
+    .detach();
+
     let client_instance_id = daemon.read(cx).workbench.client_instance_id.clone();
     std::thread::Builder::new()
         .name("qaqh-bridge".into())
@@ -217,17 +247,18 @@ fn spawn_main_window(cx: &mut App) -> MainWindow {
     let pumping = daemon.clone();
     let pump_window = *window_handle;
     cx.spawn(async move |cx| {
+        // 桥消息泵:立即处理 + 4ms 预算内合并已排队消息,预算耗尽才让出一拍。
+        // 旧实现在每条消息前固定睡 16ms,把内容更新率钉死在 62.5Hz、每条 +16ms 延迟,
+        // 与显示器刷新率无关地制造了一个"假 60 帧"。
+        const PUMP_BUDGET: Duration = Duration::from_millis(4);
         while let Some(message) = from_bridge.next().await {
-            // Yield to input and paint even while the bridge queue stays ready.
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
             // 桥消息在窗口上下文内处理:新会话实体/输入框/ask 草稿都要窗口。
-            if pump_window
+            let started = Instant::now();
+            let alive = pump_window
                 .update(cx, |_, window, cx| {
                     pumping.update(cx, |store, cx| {
                         store.handle(message, window, cx);
-                        for _ in 1..128 {
+                        while started.elapsed() < PUMP_BUDGET {
                             let Ok(message) = from_bridge.try_recv() else {
                                 break;
                             };
@@ -235,9 +266,15 @@ fn spawn_main_window(cx: &mut App) -> MainWindow {
                         }
                     });
                 })
-                .is_err()
-            {
+                .is_ok();
+            if !alive {
                 break;
+            }
+            // 洪峰期预算已用尽:让出一拍,保证输入与绘制不被消息泵饿死。
+            if started.elapsed() >= PUMP_BUDGET {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
             }
         }
         // 通道关闭 = 桥线程已退出(panic/崩溃):把连接态标为失败,
@@ -354,6 +391,22 @@ pub fn launch(tray_enabled: bool) {
                                     match decision {
                                         ExitDecision::Cancel => {
                                             prompt_active.set(false);
+                                        }
+                                        // 组件缺失不是"用户取消":托盘点了没反应最差,
+                                        // 主窗必须给出可操作的提示(kdialog/zenity/yad)。
+                                        ExitDecision::DialogUnavailable => {
+                                            prompt_active.set(false);
+                                            let main = tray_window.borrow().clone();
+                                            if let Some(main) = main {
+                                                let _ = main.window.update(cx, |_, window, cx| {
+                                                    window.push_notification(
+                                                        gpui_kit::component::notification::Notification::error(
+                                                            crate::tray::DIALOG_UNAVAILABLE_HINT,
+                                                        ),
+                                                        cx,
+                                                    );
+                                                });
+                                            }
                                         }
                                         ExitDecision::KeepBackend => {
                                             cx.update(|cx| {
