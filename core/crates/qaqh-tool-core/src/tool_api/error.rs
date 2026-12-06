@@ -388,6 +388,17 @@ mod tests {
             failure.detail,
             crate::v2::ErrorDetail::IoFault { .. }
         ));
+
+        let invalid: ToolExecutionError =
+            ToolError::invalid_arguments("yield_time_ms must be between 250 and 30000").into();
+        let failure = invalid.to_v2_failure();
+        assert_eq!(failure.stage, crate::v2::ErrorStage::ArgsDecode);
+        assert_eq!(failure.code.as_str(), "field_violation");
+        assert!(matches!(
+            &failure.detail,
+            crate::v2::ErrorDetail::FieldViolation { reason, .. }
+                if reason.contains("yield_time_ms must be between 250 and 30000")
+        ));
     }
 }
 
@@ -429,6 +440,21 @@ impl ToolExecutionError {
                         crate::v2::ToolErrorCode::text_mismatch(),
                         crate::v2::ErrorDetail::TextMismatch {
                             path: detail_path,
+                            reason: error.detail.clone(),
+                        },
+                    )
+                } else if matches!(error.kind, ToolErrorKind::InvalidArguments) {
+                    let field = error
+                        .details
+                        .as_ref()
+                        .and_then(|details| details.get("field"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("arguments")
+                        .to_owned();
+                    (
+                        crate::v2::ToolErrorCode::field_violation(),
+                        crate::v2::ErrorDetail::FieldViolation {
+                            field,
                             reason: error.detail.clone(),
                         },
                     )

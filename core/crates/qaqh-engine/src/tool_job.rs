@@ -42,7 +42,10 @@ pub enum ToolFailure {
 
     Denied(String),
 
-    TerminalError(String),
+    TerminalError {
+        message: String,
+        structured: Option<qaqh_tool_core::v2::ToolFailure>,
+    },
 
     AfterStart(String),
 }
@@ -681,7 +684,7 @@ mod settlement_failure_tests {
             .execute(&req, cancel)
             .await
             .expect_err("invalid args must fail");
-        assert!(matches!(err, ToolFailure::TerminalError(_)), "{err:?}");
+        assert!(matches!(err, ToolFailure::TerminalError { .. }), "{err:?}");
 
         owner.flush().await.expect("flush owner");
         let snapshot = owner.snapshot().await.expect("snapshot");
