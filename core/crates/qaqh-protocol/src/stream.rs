@@ -738,6 +738,21 @@ pub enum SessionEvent {
         /// 子代理摘要。
         subagent: SubagentSummary,
     },
+    /// 成员 handoff 链头推进：`S -> S'` 原子迁移完成（`ADR-0053`）。
+    MemberSessionAdvanced {
+        /// 团队 id。
+        team_id: String,
+        /// 稳定成员 id。
+        member_id: String,
+        /// 队内名称。
+        name: String,
+        /// 被封箱的前链头会话 id。
+        previous_session_id: SessionId,
+        /// 新的链头会话 id。
+        new_session_id: SessionId,
+        /// 该成员的交互策略（继承不变）。
+        interaction_policy: crate::InteractionPolicy,
+    },
     /// 会话持久目标变更（清空时为 `None`）。
     GoalUpdated {
         /// 会话 id。
@@ -823,6 +838,10 @@ impl SessionEvent {
             | Self::CatalogChanged { session_id }
             | Self::SessionMetaChanged { session_id, .. }
             | Self::SubagentUpdated { session_id, .. }
+            | Self::MemberSessionAdvanced {
+                new_session_id: session_id,
+                ..
+            }
             | Self::GoalUpdated { session_id, .. }
             | Self::HandoffSealed { session_id, .. }
             | Self::PromptBlocked { session_id, .. }

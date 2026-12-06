@@ -88,7 +88,7 @@ pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<Stri
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }
-        tx.execute("DELETE FROM team_tasks WHERE root_session_id = ?1", [id])?;
+        tx.execute("DELETE FROM team_members WHERE head_session_id = ?1", [id])?;
         tx.execute("DELETE FROM sessions WHERE session_id = ?1", [id])?;
     }
     tx.commit()?;
