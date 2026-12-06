@@ -274,6 +274,7 @@ fn discriminant(event: &SessionEvent) -> String {
         SessionEvent::CatalogChanged { .. } => "CatalogChanged",
         SessionEvent::SessionMetaChanged { .. } => "SessionMetaChanged",
         SessionEvent::SubagentUpdated { .. } => "SubagentUpdated",
+        SessionEvent::MemberSessionAdvanced { .. } => "MemberSessionAdvanced",
         SessionEvent::GoalUpdated { .. } => "GoalUpdated",
         SessionEvent::HandoffSealed { .. } => "HandoffSealed",
         SessionEvent::PromptBlocked { .. } => "PromptBlocked",

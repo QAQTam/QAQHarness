@@ -9,15 +9,6 @@ use crate::error::QaqhResult;
 impl RootDirectory {
 
     #[doc(hidden)]
-    pub fn set_max_depth(&self, max_depth: usize) {
-        for (_, tree) in self.all_trees() {
-            tree.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .set_max_depth(max_depth);
-        }
-    }
-
-    #[doc(hidden)]
     pub fn set_message_quota_limits(&self, in_flight_per_pair: u64, outbound_per_sender: u64) {
         for (_, tree) in self.all_trees() {
             tree.lock()
@@ -189,6 +180,24 @@ impl RootDirectory {
             );
         }
 
+        if let Some(member) = self.advance_member_head(&snapshot.sealed, &successor_id) {
+            let sealed_session_id = qaqh_protocol::SessionId::new(snapshot.sealed.clone())
+                .map_err(|error| format!("sealed session id: {error}"))?;
+            let successor_session_id = qaqh_protocol::SessionId::new(successor_id.clone())
+                .map_err(|error| format!("successor id: {error}"))?;
+            let event = qaqh_protocol::SessionEvent::MemberSessionAdvanced {
+                team_id: member.team_id,
+                member_id: member.member_id,
+                name: member.name,
+                previous_session_id: sealed_session_id,
+                new_session_id: successor_session_id,
+                interaction_policy: member.interaction_policy,
+            };
+            self.owners
+                .get_or_create(&snapshot.sealed)
+                .publish(event.clone());
+            self.owners.get_or_create(&successor_id).publish(event);
+        }
         let sealed_session_id = qaqh_protocol::SessionId::new(snapshot.sealed.clone())
             .map_err(|error| format!("sealed session id: {error}"))?;
         let successor_session_id = qaqh_protocol::SessionId::new(successor_id.clone())
@@ -220,6 +229,55 @@ impl RootDirectory {
             snapshot.root
         );
         Ok(Some(successor_id))
+    }
+
+    fn advance_member_head(
+        &self,
+        sealed: &str,
+        successor: &str,
+    ) -> Option<crate::team::MemberIdentity> {
+        let row = self
+            .owners
+            .db()
+            .read_blocking({
+                let sealed = sealed.to_string();
+                move |conn| qaqh_session::db::team::member_by_head_session(conn, &sealed)
+            })
+            .ok()??;
+        let member = crate::team::MemberIdentity::from(row);
+        let team_id = member.team_id.clone();
+        let member_id = member.member_id.clone();
+        let expected = sealed.to_string();
+        let now = crate::registry::handoff_fork::now_unix_ms();
+        let closure_member = member_id.clone();
+        let closure_successor = successor.to_string();
+        let advanced = self
+            .owners
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::team::member_advance_head(
+                    conn,
+                    &team_id,
+                    &closure_member,
+                    &expected,
+                    &closure_successor,
+                    now,
+                )
+                .map_err(qaqh_session::db::DbError::Corrupt)
+            })
+            .is_ok();
+        if !advanced {
+            log::warn!(
+                "[team] head advance CAS failed for member {member_id} ({sealed} → {successor})"
+            );
+            return None;
+        }
+        for (_, tree) in self.all_trees() {
+            let mut guard = tree.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.teams.advance_head(&member_id, successor);
+        }
+        log::info!("[team] member {member_id} head advanced {sealed} → {successor}");
+        Some(member)
     }
 
     pub(crate) fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {

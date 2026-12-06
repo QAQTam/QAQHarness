@@ -3,12 +3,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-pub(crate) use crate::agent_catalog::AgentMetadata;
-use qaqh_protocol::AgentPath;
 use qaqh_subagent::{ListedAgent, ListedAgentResidency, ListedAgentStatus};
 
-use crate::agent_catalog::AgentCatalog;
-use crate::subagent_supervisor::SubagentSupervisor;
+use crate::team::{MemberIdentity, MemberRouter};
 use crate::quota_ledger::{
     QuotaKind, QuotaLedger, QuotaLimits, QuotaReservation, ReleaseReason,
 };
@@ -210,8 +207,9 @@ pub struct AgentInstance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagentInfo {
     pub child_session_id: String,
-    pub parent_agent_path: AgentPath,
-    pub child_agent_path: AgentPath,
+    pub team_id: String,
+    pub member_id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -255,16 +253,12 @@ pub struct AgentRegistry {
 
     shutting_down: bool,
 
-    pub(crate) supervisor: SubagentSupervisor,
-
-    pub(crate) agent_catalog: AgentCatalog,
+    pub(crate) teams: MemberRouter,
 
     pub(crate) residency: HashMap<String, ListedAgentResidency>,
 
     pub(crate) quota_ledgers: HashMap<String, QuotaLedger>,
     quota_limits: QuotaLimits,
-
-    max_depth: usize,
 
     message_in_flight_per_pair: u64,
 
@@ -273,8 +267,6 @@ pub struct AgentRegistry {
     outbound_attempts: HashMap<String, HashMap<String, u64>>,
 
     terminal_router: Option<crate::session_loop::TurnTerminalPort>,
-
-    spawn_names: Option<std::collections::HashMap<String, String>>,
 
     tool_hosts: Option<std::sync::Arc<crate::tool_hosts::SessionToolHosts>>,
 }
@@ -306,17 +298,14 @@ impl AgentRegistry {
             trusted_folders,
             directory: std::sync::OnceLock::new(),
             shutting_down: false,
-            supervisor: SubagentSupervisor::default(),
-            agent_catalog: AgentCatalog::default(),
+            teams: MemberRouter::default(),
             residency: HashMap::new(),
             quota_ledgers: HashMap::new(),
             quota_limits: QuotaLimits::unlimited(),
-            max_depth: 1,
             message_in_flight_per_pair: 16,
             message_outbound_per_sender: 1024,
             outbound_attempts: HashMap::new(),
             terminal_router: None,
-            spawn_names: None,
             tool_hosts,
         }
     }

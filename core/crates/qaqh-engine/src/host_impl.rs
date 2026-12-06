@@ -17,9 +17,11 @@ use super::QaqhService;
 use qaqh_session::db::team as dbteam;
 
 struct CallerContext {
-    root_session_id: String,
-    actor_path: String,
+    team_id: String,
+    actor_member_id: String,
     actor_session_id: String,
+    lead_member_id: String,
+    lead_head_session_id: String,
 }
 
 impl QaqhService {
@@ -71,17 +73,17 @@ impl SubagentHost for QaqhService {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-            let session_id = spawned.child_session_id.as_str().to_string();
             log::info!(
-                "[SUBAGENT-HOST] spawned subagent seed={session_id} path={} tools={}",
-                spawned.child_agent_path,
+                "[TEAM-HOST] spawned teammate member={} name={} tools={}",
+                spawned.member_id,
+                spawned.name,
                 tools.len()
             );
             Ok(SpawnedSubagent {
-                session_id,
-                child_session_id: spawned.child_session_id.as_str().to_string(),
-                parent_agent_path: spawned.parent_agent_path.as_str().to_string(),
-                child_agent_path: spawned.child_agent_path.as_str().to_string(),
+                child_session_id: spawned.child_session_id,
+                team_id: spawned.team_id,
+                member_id: spawned.member_id,
+                name: spawned.name,
             })
         })
     }
@@ -89,13 +91,11 @@ impl SubagentHost for QaqhService {
     fn list_agents<'a>(
         &'a self,
         caller_session_id: &'a str,
-        path_prefix: &'a str,
     ) -> HostFuture<'a, Result<Vec<ListedAgent>, String>> {
         Box::pin(async move {
-
             self.root_directory()
                 .with_tree(caller_session_id, |registry| {
-                    registry.list_agents_with_state_for_caller(caller_session_id, path_prefix)
+                    registry.list_agents_with_state_for_caller(caller_session_id)
                 })?
                 .map_err(|error| error.to_string())
         })
@@ -123,54 +123,45 @@ impl SubagentHost for QaqhService {
                 .root_directory()
                 .with_tree(request.caller_session_id, |registry| {
                     let target =
-                        registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
+                        registry.resolve_member_for_caller(request.caller_session_id, request.target)?;
                     let caller = registry
-                        .agent_metadata(request.caller_session_id)
+                        .member_identity(request.caller_session_id)
                         .ok_or_else(|| {
                             format!(
-                                "caller agent metadata missing for {}",
+                                "caller team membership missing for {}",
                                 request.caller_session_id
                             )
                         })?;
                     Ok((caller, target))
                 })?
                 .map_err(|error: String| error.to_string())?;
-            if caller.agent_id == target.agent_id {
+            if caller.head_session_id == target.head_session_id {
                 return Err("cannot send an agent message to self".to_string());
             }
 
             let in_flight = self.count_in_flight_messages(
-                target.agent_id.as_str(),
-                caller.agent_path.as_str(),
-                target.agent_path.as_str(),
+                target.head_session_id.as_str(),
+                caller.member_id.as_str(),
+                target.member_id.as_str(),
             )?;
             {
-                let caller_root = caller.root_session_id.as_str().to_string();
-                let author_path = caller.agent_path.as_str().to_string();
+                let caller_team = caller.team_id.clone();
+                let author = caller.member_id.clone();
+                let tree_key = caller.head_session_id.clone();
                 self.root_directory()
-                    .with_tree(&caller_root, |registry| {
-                        registry.admit_outbound_message(&caller_root, &author_path, in_flight)
+                    .with_tree(&tree_key, |registry| {
+                        registry.admit_outbound_message(&caller_team, &author, in_flight)
                     })?
                     .map_err(|error| error.to_string())?;
             }
 
             let message_id = format!("msg_{}", crate::generate_ulid());
 
-            let cross_root = caller.root_session_id != target.root_session_id;
-
             let envelope = InterAgentEnvelope {
                 message_id: message_id.clone(),
-                root_session_id: target.root_session_id.as_str().to_string(),
-                author: if cross_root {
-                    caller.agent_id.as_str().to_string()
-                } else {
-                    caller.agent_path.as_str().to_string()
-                },
-                recipient: if cross_root {
-                    target.agent_id.as_str().to_string()
-                } else {
-                    target.agent_path.as_str().to_string()
-                },
+                root_session_id: caller.team_id.clone(),
+                author: caller.head_session_id.clone(),
+                recipient: target.head_session_id.clone(),
                 other_recipients: vec![],
                 task_id: None,
                 reply_to: None,
@@ -195,7 +186,7 @@ impl SubagentHost for QaqhService {
             };
             self.root_directory()
                 .dispatch(
-                    target.agent_id.as_str(),
+                    target.head_session_id.as_str(),
                     crate::actors::InternalSessionCommand::SendInput(
                         crate::session_input::SessionTurnInput {
                             text: request.text.to_string(),
@@ -210,7 +201,7 @@ impl SubagentHost for QaqhService {
                 .map_err(|error| error.to_string())?;
             Ok(SentAgentMessage {
                 message_id,
-                recipient: target.agent_path.as_str().to_string(),
+                recipient: target.name,
                 delivery: request.delivery,
             })
         })
@@ -247,25 +238,20 @@ impl SubagentHost for QaqhService {
                 .root_directory()
                 .with_tree(request.caller_session_id, |registry| {
                     let caller = registry
-                        .list_agents_for_caller(request.caller_session_id, "/root")?
-                        .into_iter()
-                        .find(|agent| agent.agent_id.as_str() == request.caller_session_id)
+                        .member_identity(request.caller_session_id)
                         .ok_or_else(|| {
                             format!(
-                                "caller agent metadata missing for {}",
+                                "caller team membership missing for {}",
                                 request.caller_session_id
                             )
                         })?;
                     let target =
-                        registry.resolve_agent_for_caller(request.caller_session_id, request.target)?;
-                    if caller.agent_id == target.agent_id {
+                        registry.resolve_member_for_caller(request.caller_session_id, request.target)?;
+                    if caller.member_id == target.member_id {
                         return Err("cannot interrupt self".to_string());
                     }
-                    if target.agent_path.is_root() {
-                        return Err("cannot interrupt the root agent".to_string());
-                    }
 
-                    let target_id = target.agent_id.as_str();
+                    let target_id = target.head_session_id.as_str();
                     if !registry.is_running(target_id) {
                         return Ok((
                             target,
@@ -286,13 +272,13 @@ impl SubagentHost for QaqhService {
                 })?
                 .map_err(|error| error.to_string())?;
 
-            let target_id = target.agent_id.as_str();
+            let target_id = target.head_session_id.as_str();
             let Some(previous_status) = previous_status else {
                 unreachable!("interrupt resolution always yields a status");
             };
             if previous_status == "unloaded" {
                 return Ok(InterruptedAgent {
-                    recipient: target.agent_path.as_str().to_string(),
+                    recipient: target.name.clone(),
                     previous_status,
                 });
             }
@@ -304,7 +290,7 @@ impl SubagentHost for QaqhService {
                 .await
                 .map_err(|error| error.to_string())?;
             Ok(InterruptedAgent {
-                recipient: target.agent_path.as_str().to_string(),
+                recipient: target.name,
                 previous_status,
             })
         })
@@ -345,7 +331,7 @@ impl TaskBoardHost for QaqhService {
             .db()
             .write_blocking(move |conn| {
                 let tx = conn.transaction()?;
-                if dbteam::task_count(&tx, &caller.root_session_id)? >= MAX_TASKS_PER_ROOT as i64 {
+                if dbteam::task_count(&tx, &caller.team_id)? >= MAX_TASKS_PER_ROOT as i64 {
                     return Err(qaqh_session::db::DbError::Corrupt(format!(
                         "task board limit {MAX_TASKS_PER_ROOT} reached for this root tree"
                     )));
@@ -354,7 +340,7 @@ impl TaskBoardHost for QaqhService {
                     && !qaqh_session::db::copy_session_content(
                         &tx,
                         &caller.actor_session_id,
-                        &caller.root_session_id,
+                        &caller.lead_head_session_id,
                         content_id,
                     )?
                 {
@@ -367,11 +353,11 @@ impl TaskBoardHost for QaqhService {
                     &tx,
                     &dbteam::NewTeamTask {
                         task_id: closure_task_id.as_str(),
-                        root_session_id: &caller.root_session_id,
+                        team_id: &caller.team_id,
                         title: &title,
                         description_ref: description_content_id.as_deref(),
                         write_scopes: &write_scopes,
-                        created_by: &caller.actor_path,
+                        created_by: &caller.actor_member_id,
                         created_at_ms: now,
                     },
                 )?;
@@ -395,17 +381,16 @@ impl TaskBoardHost for QaqhService {
                 match action {
                     TaskClaimAction::Claim => dbteam::task_claim(
                         conn,
-                        &caller.root_session_id,
+                        &caller.team_id,
                         &closure_task_id,
-                        &caller.actor_path,
-                        &caller.actor_session_id,
+                        &caller.actor_member_id,
                         now,
                     ),
                     TaskClaimAction::Release => dbteam::task_release(
                         conn,
-                        &caller.root_session_id,
+                        &caller.team_id,
                         &closure_task_id,
-                        &caller.actor_path,
+                        &caller.actor_member_id,
                         now,
                     ),
                 }
@@ -427,9 +412,9 @@ impl TaskBoardHost for QaqhService {
         let media_type = request.media_type.map(str::to_string);
         let acceptance = request.acceptance.map(<[String]>::to_vec);
 
-        let (reassign_path, reassign_session_id) = if action == TaskUpdateAction::Reassign {
-            if caller.actor_session_id != caller.root_session_id {
-                return Err("task reassign is root-only; ask the root agent".to_string());
+        let reassign_path = if action == TaskUpdateAction::Reassign {
+            if caller.actor_member_id != caller.lead_member_id {
+                return Err("task reassign is lead-only; ask the lead agent".to_string());
             }
             let owner = request
                 .owner
@@ -437,15 +422,12 @@ impl TaskBoardHost for QaqhService {
             let target = self
                 .root_directory()
                 .with_tree(request.caller_session_id, |registry| {
-                    registry.resolve_agent_for_caller(request.caller_session_id, owner)
+                    registry.resolve_member_for_caller(request.caller_session_id, owner)
                 })?
                 .map_err(|error| error.to_string())?;
-            (
-                target.agent_path.as_str().to_string(),
-                target.agent_id.as_str().to_string(),
-            )
+            target.member_id
         } else {
-            (String::new(), String::new())
+            String::new()
         };
         self.owners
             .db()
@@ -458,7 +440,7 @@ impl TaskBoardHost for QaqhService {
                     })?;
                     dbteam::task_add_dependency(
                         conn,
-                        &caller.root_session_id,
+                        &caller.team_id,
                         &closure_task_id,
                         &depends_on,
                         now,
@@ -483,7 +465,7 @@ impl TaskBoardHost for QaqhService {
                     let tx = conn.transaction()?;
                     dbteam::task_attach_artifact(
                         &tx,
-                        &caller.root_session_id,
+                        &caller.team_id,
                         &closure_task_id,
                         &content_id,
                         &media_type,
@@ -493,7 +475,7 @@ impl TaskBoardHost for QaqhService {
                     if !qaqh_session::db::copy_session_content(
                         &tx,
                         &caller.actor_session_id,
-                        &caller.root_session_id,
+                        &caller.lead_head_session_id,
                         &content_id,
                     )? {
                         return Err(qaqh_session::db::DbError::Corrupt(format!(
@@ -515,7 +497,7 @@ impl TaskBoardHost for QaqhService {
                     })?;
                     dbteam::task_set_acceptance(
                         conn,
-                        &caller.root_session_id,
+                        &caller.team_id,
                         &closure_task_id,
                         &items_json,
                         now,
@@ -524,10 +506,9 @@ impl TaskBoardHost for QaqhService {
                 }
                 TaskUpdateAction::Reassign => dbteam::task_reassign(
                     conn,
-                    &caller.root_session_id,
+                    &caller.team_id,
                     &closure_task_id,
                     &reassign_path,
-                    &reassign_session_id,
                     now,
                 )
                 .map_err(qaqh_session::db::DbError::Corrupt),
@@ -555,9 +536,9 @@ impl TaskBoardHost for QaqhService {
                     let tx = conn.transaction()?;
                     dbteam::task_complete(
                         &tx,
-                        &caller.root_session_id,
+                        &caller.team_id,
                         &closure_task_id,
-                        &caller.actor_path,
+                        &caller.actor_member_id,
                         result_ref.as_deref(),
                         now,
                     )
@@ -567,7 +548,7 @@ impl TaskBoardHost for QaqhService {
                         if !qaqh_session::db::copy_session_content(
                             &tx,
                             &caller.actor_session_id,
-                            &caller.root_session_id,
+                            &caller.lead_head_session_id,
                             content_id,
                         )? {
                             return Err(qaqh_session::db::DbError::Corrupt(format!(
@@ -580,12 +561,12 @@ impl TaskBoardHost for QaqhService {
                     Ok(())
                 }
                 TaskCloseAction::Close => {
-                    dbteam::task_close(conn, &caller.root_session_id, &closure_task_id, now)
+                    dbteam::task_close(conn, &caller.team_id, &closure_task_id, now)
                         .map_err(qaqh_session::db::DbError::Corrupt)
                 }
                 TaskCloseAction::Cancel => dbteam::task_cancel(
                     conn,
-                    &caller.root_session_id,
+                    &caller.team_id,
                     &closure_task_id,
                     &reason,
                     now,
@@ -605,7 +586,7 @@ impl TaskBoardHost for QaqhService {
             Some(state) => Some(normalize_task_state_filter(&state)?),
             None => None,
         };
-        let root = caller.root_session_id.clone();
+        let root = caller.team_id.clone();
         let rows = self
             .owners
             .db()
@@ -615,10 +596,7 @@ impl TaskBoardHost for QaqhService {
             .map_err(|error| format!("task_list failed: {error}"))?;
         let mut tasks = task_dtos(&rows);
         if let Some(owner) = request.owner {
-            tasks.retain(|task| {
-                task.owner.as_deref() == Some(owner)
-                    || task.owner_session_id.as_deref() == Some(owner)
-            });
+            tasks.retain(|task| task.owner.as_deref() == Some(owner));
         }
         if let Some(unowned) = request.unowned {
             tasks.retain(|task| task.owner.is_none() == unowned);
@@ -662,10 +640,8 @@ impl QaqhService {
                     for target in &targets_owned {
                         ids.push(
                             registry
-                                .resolve_agent_for_caller(&caller_session, target)?
-                                .agent_id
-                                .as_str()
-                                .to_string(),
+                                .resolve_member_for_caller(&caller_session, target)?
+                                .head_session_id,
                         );
                     }
                     Ok::<Vec<String>, crate::error::QaqhError>(ids)
@@ -704,23 +680,96 @@ impl QaqhService {
         }
     }
 
-    fn caller_context(&self, caller_session_id: &str) -> Result<CallerContext, String> {
-        let caller = self
-            .root_directory()
-            .with_tree_read(caller_session_id, |registry| {
-                registry.agent_metadata(caller_session_id)
-            })?
-            .ok_or_else(|| format!("caller agent metadata missing for {caller_session_id}"))?;
-        Ok(CallerContext {
-            root_session_id: caller.root_session_id.as_str().to_string(),
-            actor_path: caller.agent_path.as_str().to_string(),
-            actor_session_id: caller.agent_id.as_str().to_string(),
-        })
+    #[doc(hidden)]
+    pub async fn stop_team(&self, team_id: &str) -> Result<usize, String> {
+        let members = self
+            .owners
+            .db()
+            .read_blocking({
+                let owned = team_id.to_string();
+                move |conn| dbteam::member_list(conn, &owned)
+            })
+            .map_err(|error| format!("team member read failed: {error}"))?;
+        let mut cancelled = 0usize;
+        for member in members {
+            if !self.root_directory().is_loaded(member.head_session_id.as_str()) {
+                continue;
+            }
+            self.dispatch_session_command(
+                member.head_session_id.as_str(),
+                crate::actors::InternalSessionCommand::CancelTurn { turn_id: None },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            cancelled += 1;
+        }
+        Ok(cancelled)
     }
 
+    #[doc(hidden)]
+    pub async fn delete_team(&self, team_id: &str) -> Result<usize, String> {
+        let cancelled = self.stop_team(team_id).await?;
+        let heads: Vec<String> = self
+            .owners
+            .db()
+            .read_blocking({
+                let owned = team_id.to_string();
+                move |conn| {
+                    Ok::<Vec<String>, qaqh_session::db::DbError>(
+                        dbteam::member_list(conn, &owned)?
+                            .into_iter()
+                            .map(|member| member.head_session_id)
+                            .collect(),
+                    )
+                }
+            })
+            .map_err(|error| format!("team member read failed: {error}"))?;
+        self.owners
+            .db()
+            .write_blocking({
+                let owned = team_id.to_string();
+                move |conn| {
+                    dbteam::team_delete(conn, &owned)?;
+                    Ok::<_, qaqh_session::db::DbError>(())
+                }
+            })
+            .map_err(|error| format!("team delete failed: {error}"))?;
+        for head in heads {
+            let tree_key = head.clone();
+            let _ = self
+                .root_directory()
+                .with_tree(&tree_key, move |registry| {
+                    registry.forget_team_at_head(&head);
+                    Ok::<(), crate::error::QaqhError>(())
+                });
+        }
+        Ok(cancelled)
+    }
+
+    fn caller_context(&self, caller_session_id: &str) -> Result<CallerContext, String> {
+        let (identity, lead) = self
+            .root_directory()
+            .with_tree(caller_session_id, |registry| {
+                let identity = registry.ensure_team_membership(caller_session_id)?;
+                let lead = registry
+                    .teams
+                    .lead_of_team(&identity.team_id)
+                    .cloned()
+                    .unwrap_or_else(|| identity.clone());
+                Ok::<_, crate::error::QaqhError>((identity, lead))
+            })?
+            .map_err(|error| error.to_string())?;
+        Ok(CallerContext {
+            team_id: identity.team_id,
+            actor_member_id: identity.member_id,
+            actor_session_id: identity.head_session_id.clone(),
+            lead_member_id: lead.member_id,
+            lead_head_session_id: lead.head_session_id,
+        })
+    }
     fn task_get(&self, caller_session_id: &str, task_id: &str) -> Result<TaskBoardTask, String> {
         let caller = self.caller_context(caller_session_id)?;
-        let root = caller.root_session_id.clone();
+        let root = caller.team_id.clone();
         let rows = self
             .owners
             .db()
@@ -739,11 +788,11 @@ impl QaqhService {
         caller_session_id: &str,
     ) -> Result<RuntimeTaskBoardSnapshot, String> {
         let caller = self.caller_context(caller_session_id)?;
-        let root_for_snapshot = caller.root_session_id.clone();
+        let root_for_snapshot = caller.team_id.clone();
         let tasks = self
             .owners
             .db()
-            .read_blocking(move |conn| dbteam::task_list(conn, &caller.root_session_id, None))
+            .read_blocking(move |conn| dbteam::task_list(conn, &caller.team_id, None))
             .map_err(|error| format!("task board snapshot failed: {error}"))?;
         Ok(RuntimeTaskBoardSnapshot {
             team_id: Some(root_for_snapshot),
@@ -777,7 +826,8 @@ TaskBoardTask {
     task_id: task.task_id.clone(),
     title: task.title.clone(),
     state: task.state.clone(),
-    owner: task.owner_path.clone(),
+    owner: task.owner_member_id.clone(),
+    created_by: task.created_by.clone(),
     claim_epoch: task.claim_epoch.max(0) as u64,
     depends_on: task.depends_on.clone(),
     artifacts: task
@@ -793,7 +843,6 @@ TaskBoardTask {
     write_scopes: task.write_scopes.clone(),
     ready: false,
     write_scope_warnings: Vec::new(),
-    owner_session_id: task.owner_session_id.clone(),
     result_ref: task.result_ref.clone(),
     created_at_ms: task.created_at_ms,
     updated_at_ms: task.updated_at_ms,

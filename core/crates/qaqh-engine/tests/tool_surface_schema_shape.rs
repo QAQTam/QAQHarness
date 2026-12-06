@@ -12,7 +12,6 @@ impl qaqh_subagent::SubagentHost for NullSubagentHost {
     fn list_agents<'a>(
         &'a self,
         _caller_session_id: &'a str,
-        _path_prefix: &'a str,
     ) -> qaqh_subagent::HostFuture<'a, Result<Vec<qaqh_subagent::ListedAgent>, String>> {
         Box::pin(async { Err("stub".to_string()) })
     }

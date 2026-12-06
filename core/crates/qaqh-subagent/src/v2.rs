@@ -255,7 +255,7 @@ async fn wait_artifact_of(
     let session_id = output
         .agents
         .iter()
-        .map(|agent| agent.agent_path.clone())
+        .map(|agent| agent.name.clone())
         .collect::<Vec<_>>()
         .join(",");
     let detail = output
@@ -264,7 +264,7 @@ async fn wait_artifact_of(
         .map(|agent| {
             format!(
                 "{}={}",
-                agent.agent_path,
+                agent.name,
                 agent_outcome_tail_with(&agent.status, agent.outcome.as_ref(), false)
             )
         })
@@ -327,7 +327,7 @@ async fn list_artifact_of(
         .map(|agent| {
             format!(
                 "{}={}",
-                agent.agent_path,
+                agent.name,
                 agent_outcome_tail(&agent.status, agent.outcome.as_ref())
             )
         })
@@ -841,7 +841,6 @@ mod tests {
         fn list_agents<'a>(
             &'a self,
             _caller_session_id: &'a str,
-            _path_prefix: &'a str,
         ) -> crate::host::HostFuture<'a, Result<Vec<crate::host::ListedAgent>, String>> {
             Box::pin(async { Err("stub".to_string()) })
         }
@@ -888,6 +887,7 @@ mod tests {
                 title: request.title.to_string(),
                 state: "open".to_string(),
                 owner: None,
+                created_by: "m-1".to_string(),
                 claim_epoch: 0,
                 depends_on: Vec::new(),
                 artifacts: Vec::new(),
@@ -895,7 +895,6 @@ mod tests {
                 write_scopes: request.write_scopes.to_vec(),
                 ready: false,
                 write_scope_warnings: Vec::new(),
-                owner_session_id: None,
                 result_ref: None,
                 created_at_ms: 0,
                 updated_at_ms: 0,
@@ -923,7 +922,6 @@ mod tests {
                     }
                     task.state = "claimed".to_string();
                     task.owner = Some(request.caller_session_id.to_string());
-                    task.owner_session_id = Some(request.caller_session_id.to_string());
                     task.claim_epoch += 1;
                 }
                 TaskClaimAction::Release => {
@@ -932,7 +930,6 @@ mod tests {
                     }
                     task.state = "open".to_string();
                     task.owner = None;
-                    task.owner_session_id = None;
                     task.claim_epoch += 1;
                 }
             }
@@ -974,7 +971,6 @@ mod tests {
                 TaskUpdateAction::Reassign => {
                     let owner = request.owner.ok_or("reassign requires owner")?;
                     task.owner = Some(owner.to_string());
-                    task.owner_session_id = Some(owner.to_string());
                 }
             }
             Ok(task.clone())
@@ -1014,10 +1010,7 @@ mod tests {
                     request.state.map(|state| task.state == state).unwrap_or(true)
                         && request
                             .owner
-                            .map(|owner| {
-                                task.owner.as_deref() == Some(owner)
-                                    || task.owner_session_id.as_deref() == Some(owner)
-                            })
+.map(|owner| task.owner.as_deref() == Some(owner))
                             .unwrap_or(true)
                         && request
                             .unowned
@@ -1201,7 +1194,7 @@ mod tests {
             ("spawn_subagent", serde_json::json!({ "task_description": "demo" })),
             ("send_message", serde_json::json!({ "to": "s-1", "message": "hi" })),
             ("wait_agent", serde_json::json!({ "targets": ["s-1"] })),
-            ("list_agents", serde_json::json!({ "path_prefix": "/root" })),
+            ("list_agents", serde_json::json!({})),
             ("interrupt_agent", serde_json::json!({ "target": "s-1" })),
             ("task_create", serde_json::json!({ "title": "t" })),
             ("task_claim", serde_json::json!({ "task_id": "t-1", "action": "claim" })),

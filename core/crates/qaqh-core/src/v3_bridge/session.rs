@@ -306,6 +306,22 @@ pub(crate) async fn handle_command(
             backend.session_for(context, &session_id).await?;
             respond_interaction(backend, &session_id, &interaction_id, resolution).await
         }
+        CommandRequest::StopTeam { team_id } => {
+            backend
+                .service
+                .stop_team(&team_id)
+                .await
+                .map_err(|error| internal(format!("StopTeam failed: {error}")))?;
+            Ok(CommandResponse::CancelAccepted)
+        }
+        CommandRequest::DeleteTeam { team_id } => {
+            let _ = backend
+                .service
+                .delete_team(&team_id)
+                .await
+                .map_err(|error| internal(format!("DeleteTeam failed: {error}")))?;
+            Ok(CommandResponse::CancelAccepted)
+        }
         CommandRequest::ExecInterrupt { exec_session_id } => {
             stop_exec(
                 backend,

@@ -70,13 +70,9 @@ pub struct SpawnSubagentOutput {
     task_text: String,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListAgentsArgs {
-    /// Absolute or caller-relative AgentPath prefix. Defaults to /root.
-    #[serde(default)]
-    path_prefix: Option<String>,
-}
+pub struct ListAgentsArgs {}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ListAgentsOutput {
@@ -99,23 +95,17 @@ impl ListAgentsTool {
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
-        args: ListAgentsArgs,
+        _args: ListAgentsArgs,
     ) -> Result<ListAgentsOutput, ToolExecutionError> {
-        let path_prefix = args
-            .path_prefix
-            .as_deref()
-            .map(str::trim)
-            .filter(|prefix| !prefix.is_empty())
-            .unwrap_or("/root");
         let host = self.host.as_ref();
         let agents = host
-            .list_agents(&ctx.session_id, path_prefix)
+            .list_agents(&ctx.session_id)
             .await
             .map_err(|error| {
                 subagent_error(
                     "list_error",
                     format!("list_agents: {error}"),
-                    "Check that the path prefix names a valid AgentPath in the current root tree.",
+                    "Check that the caller session belongs to a team.",
                 )
             })?;
         Ok(ListAgentsOutput { agents })
@@ -125,7 +115,7 @@ impl ListAgentsTool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageArgs {
-    /// Recipient: AgentPath (absolute or caller-relative) or a session id
+    /// Recipient: teammate name, member id or head session id
     /// (cross-session chat).
     to: String,
     /// Message body to deliver to the recipient.
@@ -209,7 +199,7 @@ pub struct WaitAgentOutput {
 /// `wait_agent(targets=...)` 的单个目标快照。
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WaitAgentTarget {
-    pub agent_path: String,
+    pub name: String,
     pub status: ListedAgentStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<AgentOutcome>,
@@ -289,18 +279,13 @@ impl WaitAgentTool {
     }
 }
 
-async fn list_agents_in_caller_namespace(
+async fn list_agents_in_caller_team(
     host: &dyn SubagentHost,
     caller_session_id: &str,
 ) -> Vec<ListedAgent> {
-    let listed = host.list_agents(caller_session_id, "/root").await;
-    match listed {
-        Ok(listed) => listed,
-        Err(_) => host
-            .list_agents(caller_session_id, "/morpheus")
-            .await
-            .unwrap_or_default(),
-    }
+    host.list_agents(caller_session_id)
+        .await
+        .unwrap_or_default()
 }
 
 async fn wait_agent_snapshot(
@@ -311,7 +296,7 @@ async fn wait_agent_snapshot(
     if targets.is_empty() {
         return Vec::new();
     }
-    let listed = list_agents_in_caller_namespace(host, caller_session_id).await;
+    let listed = list_agents_in_caller_team(host, caller_session_id).await;
     wait_targets_from_listing(&listed, targets)
 }
 
@@ -324,9 +309,13 @@ fn wait_targets_from_listing(listed: &[ListedAgent], targets: &[String]) -> Vec<
         .filter_map(|target| {
             listed
                 .iter()
-                .find(|agent| agent.agent_path == *target || agent.agent_id == *target)
+                .find(|agent| {
+                    agent.name == *target
+                        || agent.member_id == *target
+                        || agent.head_session_id == *target
+                })
                 .map(|agent| WaitAgentTarget {
-                    agent_path: agent.agent_path.clone(),
+                    name: agent.name.clone(),
                     status: agent.status,
                     outcome: agent.outcome.clone(),
                 })
@@ -337,7 +326,7 @@ fn wait_targets_from_listing(listed: &[ListedAgent], targets: &[String]) -> Vec<
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InterruptAgentArgs {
-    /// Session id (primary, from spawn_subagent/list_agents) or AgentPath.
+    /// Teammate name, member id or head session id (from spawn/list_agents).
     target: String,
 }
 
@@ -372,7 +361,7 @@ impl InterruptAgentTool {
             return Err(subagent_error(
                 "missing_target",
                 "interrupt_agent target is required",
-                "Provide the target session id (from spawn_subagent/list_agents) or an AgentPath.",
+                "Provide the target session id (from spawn_subagent/list_agents) or a teammate name.",
             ));
         }
         let host = self.host.as_ref();
@@ -386,7 +375,7 @@ impl InterruptAgentTool {
                 subagent_error(
                     "interrupt_rejected",
                     format!("interrupt_agent rejected: {error}"),
-                    "Root and self interrupts are forbidden; check the target path.",
+                    "Self interrupts are forbidden; check the target teammate.",
                 )
             })?;
         Ok(InterruptAgentOutput {
@@ -406,7 +395,7 @@ async fn handle_agent_message(
         return Err(subagent_error(
             "missing_target",
             "agent message target is required",
-            "Provide the target session id (from spawn_subagent/list_agents) or an AgentPath.",
+            "Provide the target session id (from spawn_subagent/list_agents) or a teammate name.",
         ));
     }
     if args.message.trim().is_empty() {
@@ -481,19 +470,19 @@ fn build_subagent_task(task_description: &str, context: &str, fork: bool) -> Str
 }
 
 async fn first_free_default_name(host: &dyn SubagentHost, ctx: &ToolCallContext) -> String {
-    let listed = list_agents_in_caller_namespace(host, &ctx.session_id).await;
-    let caller_path = listed
+    let listed = list_agents_in_caller_team(host, &ctx.session_id).await;
+    let caller_team = listed
         .iter()
-        .find(|agent| agent.agent_id == ctx.session_id)
-        .map(|agent| agent.agent_path.clone());
+        .find(|agent| agent.head_session_id == ctx.session_id)
+        .map(|agent| agent.team_id.clone());
     let taken: std::collections::HashSet<String> = listed
         .iter()
         .filter(|agent| {
-            caller_path
+            caller_team
                 .as_ref()
-                .is_none_or(|parent| agent.parent_agent_path.as_ref() == Some(parent))
+                .is_none_or(|team| agent.team_id == *team)
         })
-        .filter_map(|agent| agent.agent_path.rsplit('/').next().map(str::to_string))
+        .map(|agent| agent.name.clone())
         .collect();
     std::iter::once("sub".to_string())
         .chain((2..).map(|suffix| format!("sub_{suffix}")))
@@ -556,7 +545,7 @@ async fn handle_spawn_subagent(
                 "Check that the daemon can start subagent actors.",
             )
         })?;
-    if spawned.session_id.is_empty() {
+    if spawned.child_session_id.is_empty() {
         return Err(subagent_error(
             "spawn_error",
             "spawn_subagent: host returned empty seed",
@@ -565,15 +554,10 @@ async fn handle_spawn_subagent(
     }
 
     let SpawnedSubagent {
-        session_id,
         child_session_id,
-        child_agent_path,
+        member_id,
         ..
     } = spawned;
-    debug_assert_eq!(
-        session_id, child_session_id,
-        "spawn seed 与 child session id 必须同值（ADR-0033 双 ID 收编）"
-    );
 
     host.send_agent_message(SendAgentMessageRequest {
         caller_session_id: &ctx.session_id,
@@ -590,10 +574,10 @@ async fn handle_spawn_subagent(
         )
     })?;
     log::info!(
-        "[SUBAGENT] '{name}' child conversation created (seed={session_id}, path={child_agent_path}); task delivered"
+        "[SUBAGENT] teammate '{name}' session created (member={member_id}, head={child_session_id}); task delivered"
     );
     let content = format!(
-        "Colleague '{name}' spawned (session {child_session_id}); task delivered. Address it by session id: send_message(to=\"{child_session_id}\"), wait_agent(targets=[\"{child_session_id}\"]), interrupt_agent(target=\"{child_session_id}\"). Its final answer arrives as a message when the turn ends — do not poll."
+        "Colleague '{name}' spawned (session {child_session_id}); task delivered. Address it by name or session id: send_message(to=\"{name}\"), wait_agent(targets=[\"{child_session_id}\"]), interrupt_agent(target=\"{child_session_id}\"). Its final answer arrives as a message when the turn ends — do not poll."
     );
     Ok(SpawnSubagentOutput {
         session_id: child_session_id,

@@ -43,18 +43,6 @@ impl AgentRegistry {
         session_id: &str,
         command: &InternalSessionCommand,
     ) -> QaqhResult<Option<TruncateWrite>> {
-        if let Some(metadata) = self.agent_catalog.get_by_id(session_id)
-            && !metadata.agent_path.is_root()
-            && matches!(
-                command,
-                InternalSessionCommand::SendInput(input) if input.inter_agent.is_none()
-            )
-        {
-            return Err(format!(
-                "parent-owned agent {} rejects direct user input without inter-agent metadata",
-                metadata.agent_path
-            ).into());
-        }
         if !self.instances.contains_key(session_id) {
             match command {
                 InternalSessionCommand::SendInput(_)
@@ -204,9 +192,6 @@ impl AgentRegistry {
             }
         };
         write(self.instances.get(session_id).expect("loaded instance"))?;
-        if matches!(command, InternalSessionCommand::CancelTurn { .. }) {
-            self.cancel_subagent_children(session_id);
-        }
         Ok(None)
     }
 
@@ -230,13 +215,10 @@ impl AgentRegistry {
         self.quota_ledgers.clear();
     }
 
-    pub fn set_max_depth(&mut self, max_depth: usize) {
-        self.max_depth = max_depth.max(1);
-    }
-
     pub fn set_message_quota_limits(&mut self, in_flight_per_pair: u64, outbound_per_sender: u64) {
         self.message_in_flight_per_pair = in_flight_per_pair;
         self.message_outbound_per_sender = outbound_per_sender;
+        self.outbound_attempts.clear();
     }
 
     pub(crate) fn admit_outbound_message(

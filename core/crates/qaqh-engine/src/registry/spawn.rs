@@ -80,23 +80,92 @@ pub(crate) fn ensure_session_workspace(
 
 impl AgentRegistry {
 
-    pub fn register_root_agent(
+    pub(crate) fn ensure_team_membership(
         &mut self,
         session_id: &str,
-        created_at_ms: i64,
-    ) -> QaqhResult<AgentMetadata> {
-        self.owners
-            .ensure_session(session_id, None, false)
-            .map_err(QaqhError::message)?;
-        self.agent_catalog
-            .register_root_with_alias(
-                session_id.to_string(),
-                Some(session_id),
-                created_at_ms,
-            )
-            .map_err(|error| error.into())
+    ) -> QaqhResult<crate::team::MemberIdentity> {
+        self.ensure_team_for_session(session_id)?;
+        self.teams
+            .by_head_session(session_id)
+            .cloned()
+            .ok_or_else(|| QaqhError::message(format!("team membership missing for {session_id}")))
     }
 
+    fn ensure_team_for_session(&mut self, session_id: &str) -> QaqhResult<()> {
+        if self.teams.by_head_session(session_id).is_some() {
+            return Ok(());
+        }
+        if let Some(row) = self
+            .owners
+            .db()
+            .read_blocking({
+                let owned = session_id.to_string();
+                move |conn| qaqh_session::db::team::member_by_head_session(conn, &owned)
+            })
+            .map_err(QaqhError::message)?
+        {
+            let team_id = row.team_id.clone();
+            self.cold_load_team(&team_id)?;
+            return Ok(());
+        }
+        let team_id = format!("team-{session_id}");
+        let lead = MemberIdentity {
+            team_id: team_id.clone(),
+            member_id: session_id.to_string(),
+            name: "lead".to_string(),
+            role: qaqh_session::db::team::MEMBER_ROLE_LEAD.to_string(),
+            interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
+            head_session_id: session_id.to_string(),
+            reply_to_member_id: None,
+            created_at_ms: unix_ms(),
+        };
+        let owned = lead.clone();
+        self.owners
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::team::team_insert(
+                    conn,
+                    &qaqh_session::db::team::NewTeam {
+                        team_id: &owned.team_id,
+                        lead_member_id: Some(owned.member_id.as_str()),
+                        created_at_ms: owned.created_at_ms,
+                    },
+                )?;
+                qaqh_session::db::team::member_insert(
+                    conn,
+                    &qaqh_session::db::team::NewTeamMember {
+                        member_id: &owned.member_id,
+                        team_id: &owned.team_id,
+                        name: &owned.name,
+                        role: &owned.role,
+                        interaction_policy: crate::team::router::policy_to_str(
+                            owned.interaction_policy,
+                        ),
+                        head_session_id: &owned.head_session_id,
+                        reply_to_member_id: owned.reply_to_member_id.as_deref(),
+                        created_at_ms: owned.created_at_ms,
+                    },
+                )
+            })
+            .map_err(|error| QaqhError::message(format!("create team for {session_id}: {error}")))?;
+        self.teams.register(lead);
+        Ok(())
+    }
+
+    pub(crate) fn cold_load_team(&mut self, team_id: &str) -> QaqhResult<()> {
+        let rows = self
+            .owners
+            .db()
+            .read_blocking({
+                let owned = team_id.to_string();
+                move |conn| qaqh_session::db::team::member_list(conn, &owned)
+            })
+            .map_err(QaqhError::message)?;
+        for row in rows {
+            self.teams.register(MemberIdentity::from(row));
+        }
+        Ok(())
+    }
     pub fn get_or_spawn(&mut self, session_id: &str) -> QaqhResult<()> {
         let owned = session_id.to_string();
         if !self
@@ -109,7 +178,7 @@ impl AgentRegistry {
                 "session {session_id} not found"
             )));
         }
-        self.ensure_agent_projection(session_id)?;
+        self.ensure_member_projection(session_id)?;
         if self.instances.contains_key(session_id) {
             return Ok(());
         }
@@ -124,42 +193,27 @@ impl AgentRegistry {
         self.spawn_session_inprocess(session_id)
     }
 
-    pub(crate) fn spawn_subagent_v2(
+    pub(crate) fn spawn_teammate(
         &mut self,
         session_id: &str,
-        parent_session_id: &str,
+        caller_session_id: &str,
         requested_name: &str,
         options: SubagentSpawnOptions<'_>,
     ) -> QaqhResult<SpawnedSubagentInfo> {
-        if parent_session_id.is_empty() {
-            return Err("subagent v2 requires a parent_session_id".into());
+        if caller_session_id.is_empty() {
+            return Err("teammate spawn requires a caller session".into());
         }
-        self.ensure_agent_projection(parent_session_id)?;
-        let parent = self
-            .agent_catalog
-            .get_by_id(parent_session_id)
+        validate_member_name(requested_name)?;
+        self.ensure_team_for_session(caller_session_id)?;
+        let caller = self
+            .teams
+            .by_head_session(caller_session_id)
             .cloned()
-            .ok_or_else(|| format!("subagent parent metadata missing for {parent_session_id}"))?;
-        if parent.agent_path.depth() >= self.max_depth {
+            .expect("ensure_team guarantees caller member");
+        let team_id = caller.team_id.clone();
+        if self.teams.by_name(&team_id, requested_name).is_some() {
             return Err(format!(
-                "subagent max depth {} reached at parent {} (depth {}); nesting depth is a kernel constant (ADR-0018)",
-                self.max_depth,
-                parent.agent_path,
-                parent.agent_path.depth()
-            ).into());
-        }
-        let child_path = parent
-            .agent_path
-            .child(requested_name)
-            .map_err(|error| format!("invalid subagent name {requested_name:?}: {error}"))?;
-        if self
-            .agent_catalog
-            .get_by_path(parent.root_session_id.as_str(), &child_path)
-            .is_some()
-        {
-            return Err(format!(
-                "subagent path {child_path} already exists in root {}",
-                parent.root_session_id
+                "teammate name {requested_name:?} already exists in team {team_id}"
             )
             .into());
         }
@@ -189,7 +243,7 @@ impl AgentRegistry {
                 path.to_string_lossy().into_owned()
             }
             None => session_cwd(&self.owners, session_id)
-                .or_else(|| session_cwd(&self.owners, parent_session_id))
+                .or_else(|| session_cwd(&self.owners, caller_session_id))
                 .unwrap_or_else(|| {
 
                     qaqh_config::platform::default_session_workspace_dir(session_id)
@@ -197,7 +251,7 @@ impl AgentRegistry {
                         .into_owned()
                 }),
         };
-        let parent_id = parent_session_id.to_string();
+        let parent_id = caller_session_id.to_string();
         let parent_row_selection = self
             .owners
             .db()
@@ -214,7 +268,7 @@ impl AgentRegistry {
             .map(qaqh_protocol::SettingOverride::Use);
 
         self.owners
-            .ensure_session(session_id, Some(parent_session_id), options.ephemeral)
+            .ensure_session(session_id, Some(caller_session_id), options.ephemeral)
             .map_err(|error| {
                 format!("ensure child business session row for {session_id}: {error}")
             })?;
@@ -255,39 +309,47 @@ impl AgentRegistry {
             .map_err(|error| format!("persist child cwd for {session_id}: {error}"))?;
 
         if options.fork {
-            let parent = parent_session_id.to_string();
+            let source = caller_session_id.to_string();
             let child = session_id.to_string();
             let seeded = self
                 .owners
                 .db()
                 .write_blocking(move |conn| {
-                    qaqh_session::db::fork::fork_session_prefix(conn, &parent, &child)
+                    qaqh_session::db::fork::fork_session_prefix(conn, &source, &child)
                 })
                 .map_err(|error| format!("fork seed for {session_id}: {error}"))?;
             log::info!("[subagent] fork seeded {seeded} completed turn(s) into {session_id}");
         }
 
-        let identity = Some((parent.clone(), child_path.clone()));
-        self.spawn_subagent_internal(
-            session_id,
-            parent_session_id,
-            identity,
-            session_id.to_string(),
-            options.ephemeral,
-        )?;
+        let member = MemberIdentity {
+            team_id: team_id.clone(),
+            member_id: session_id.to_string(),
+            name: requested_name.to_string(),
+            role: qaqh_session::db::team::MEMBER_ROLE_TEAMMATE.to_string(),
+            interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
+            head_session_id: session_id.to_string(),
+            reply_to_member_id: Some(caller.member_id),
+            created_at_ms: unix_ms(),
+        };
+        let lead_head = self
+            .teams
+            .lead_of_team(&team_id)
+            .map(|lead| lead.head_session_id.clone())
+            .unwrap_or_else(|| caller_session_id.to_string());
+        self.spawn_subagent_internal(session_id, &lead_head, Some(member), options.ephemeral)?;
         Ok(SpawnedSubagentInfo {
             child_session_id: session_id.to_string(),
-            parent_agent_path: parent.agent_path,
-            child_agent_path: child_path,
+            team_id,
+            member_id: session_id.to_string(),
+            name: requested_name.to_string(),
         })
     }
 
     pub(super) fn spawn_subagent_internal(
         &mut self,
         session_id: &str,
-        parent_session: &str,
-        identity: Option<(AgentMetadata, AgentPath)>,
-        child_session_id: String,
+        root_session: &str,
+        member: Option<MemberIdentity>,
         ephemeral: bool,
     ) -> QaqhResult<()> {
         if self.instances.contains_key(session_id) {
@@ -297,71 +359,81 @@ impl AgentRegistry {
             self.owners
                 .set_ephemeral(session_id, false)
                 .map_err(|error| {
-                    format!("persist subagent persistence for {session_id}: {error}")
+                    format!("persist teammate persistence for {session_id}: {error}")
                 })?;
         }
-        let root_session = if parent_session.is_empty() {
-            session_id.to_string()
-        } else {
-            self.supervisor.root_of(parent_session)
-        };
-
-        let reservation = self.reserve_spawn(&root_session, session_id)?;
-
+        let reservation = self.reserve_spawn(root_session, session_id)?;
         if let Err(error) = self.spawn_session_inprocess(session_id) {
             let _ = self.release_spawn(
-                &root_session,
+                root_session,
                 &reservation.reservation_id,
                 ReleaseReason::Cancelled,
             );
             return Err(error);
         }
-        if !parent_session.is_empty()
-            && parent_session != session_id
-            && let Err(error) = self.link_subagent(parent_session, session_id)
-        {
-            self.close(session_id);
-            let _ = self.release_spawn(
-                &root_session,
-                &reservation.reservation_id,
-                ReleaseReason::Cancelled,
-            );
-            return Err(error);
-        }
-        if let Some((parent, child_path)) = identity {
-            let metadata = AgentMetadata {
-                root_session_id: parent.root_session_id.clone(),
-                agent_id: child_session_id.clone(),
-                agent_path: child_path,
-                parent_agent_path: Some(parent.agent_path),
-                nickname: None,
-                role: None,
-                created_at_ms: unix_ms(),
-            };
-            if let Err(error) = self
-                .agent_catalog
-                .register_with_alias(metadata, Some(session_id))
-            {
+        if let Some(identity) = member.clone() {
+            if let Err(error) = self.persist_member(&identity) {
                 self.close(session_id);
                 let _ = self.release_spawn(
-                    &root_session,
+                    root_session,
                     &reservation.reservation_id,
                     ReleaseReason::Reconciliation,
                 );
-                return Err(error.into());
+                return Err(error);
             }
+            self.teams.register(identity);
         }
-        if let Err(error) = self.commit_spawn(&root_session, &reservation.reservation_id) {
-            self.agent_catalog.remove(child_session_id.as_str());
+        if let Err(error) = self.commit_spawn(root_session, &reservation.reservation_id) {
+            if let Some(identity) = member {
+                let member_id = identity.member_id;
+                let closure_id = member_id.clone();
+                let _ = self.owners.db().write_blocking(move |conn| {
+                    qaqh_session::db::team::member_delete(
+                        conn,
+                        &identity.team_id,
+                        &closure_id,
+                    )
+                });
+                self.teams.remove_member(&member_id);
+            }
             self.close(session_id);
             let _ = self.release_spawn(
-                &root_session,
+                root_session,
                 &reservation.reservation_id,
                 ReleaseReason::Reconciliation,
             );
             return Err(error);
         }
         Ok(())
+    }
+
+    fn persist_member(&self, identity: &MemberIdentity) -> QaqhResult<()> {
+        let owned = identity.clone();
+        self.owners
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::team::member_insert(
+                    conn,
+                    &qaqh_session::db::team::NewTeamMember {
+                        member_id: &owned.member_id,
+                        team_id: &owned.team_id,
+                        name: &owned.name,
+                        role: &owned.role,
+                        interaction_policy: crate::team::router::policy_to_str(
+                            owned.interaction_policy,
+                        ),
+                        head_session_id: &owned.head_session_id,
+                        reply_to_member_id: owned.reply_to_member_id.as_deref(),
+                        created_at_ms: owned.created_at_ms,
+                    },
+                )
+            })
+            .map_err(|error| {
+                QaqhError::message(format!(
+                    "persist team member {}: {error}",
+                    identity.member_id
+                ))
+            })
     }
 
     pub(super) fn spawn_session_inprocess(&mut self, session_id: &str) -> QaqhResult<()> {
@@ -470,18 +542,6 @@ impl AgentRegistry {
         self.get_or_spawn(session_id)
     }
 
-    pub(super) fn link_subagent(&mut self, parent: &str, child: &str) -> QaqhResult<()> {
-        self.supervisor.link(parent, child).map_err(QaqhError::from)
-    }
-
-    pub(super) fn children_of(&self, parent: &str) -> Vec<String> {
-        self.supervisor.children_of(parent)
-    }
-
-    #[doc(hidden)]
-    pub fn subagent_children(&self, parent: &str) -> Vec<String> {
-        self.children_of(parent)
-    }
 }
 
 #[cfg(test)]
@@ -500,7 +560,6 @@ mod tests {
         fn list_agents<'a>(
             &'a self,
             _c: &'a str,
-            _p: &'a str,
         ) -> qaqh_subagent::HostFuture<'a, Result<Vec<qaqh_subagent::ListedAgent>, String>> {
             Box::pin(async { Err("stub".into()) })
         }
@@ -666,4 +725,20 @@ mod tests {
         assert!(root.lookup("task_create").is_none());
         assert!(root.lookup("spawn_subagent").is_some());
     }
+}
+
+fn validate_member_name(name: &str) -> QaqhResult<()> {
+    if name.is_empty()
+        || name.len() > 64
+        || matches!(name, "lead" | "root" | "." | "..")
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return Err(format!(
+            "invalid teammate name {name:?}; use lowercase [a-z0-9_] (max 64); 'lead' is reserved"
+        )
+        .into());
+    }
+    Ok(())
 }

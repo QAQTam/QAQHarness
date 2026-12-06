@@ -4,7 +4,10 @@ use super::*;
 impl AgentRegistry {
     pub(crate) fn forget_sessions(&mut self, ids: &[String]) {
         for id in ids {
-            self.agent_catalog.remove(id);
+            if let Some(member) = self.teams.by_head_session(id) {
+                let member_id = member.member_id.clone();
+                self.teams.remove_member(&member_id);
+            }
             self.residency.remove(id);
             self.outbound_attempts.remove(id);
             self.quota_ledgers.remove(id);
@@ -29,61 +32,30 @@ impl AgentRegistry {
         &self,
         root: &str,
     ) -> Vec<Arc<crate::session_loop::SessionLoop>> {
-        self.supervisor
-            .descendants_postorder(root)
+        self.instances
+            .get(root)
             .into_iter()
-            .chain(std::iter::once(root.to_string()))
-            .filter_map(|id| {
-                self.instances
-                    .get(&id)
-                    .map(|instance| Arc::clone(&instance.loop_))
-            })
+            .map(|instance| Arc::clone(&instance.loop_))
             .collect()
     }
 
     pub fn close(&mut self, session_id: &str) {
-        let descendants = self.supervisor.descendants_postorder(session_id);
-        for child in descendants {
-            self.finish_for_unload(&child);
-            self.supervisor.unlink(&child);
-        }
-
         self.finish_for_unload(session_id);
-        self.supervisor.unlink(session_id);
     }
 
     pub(crate) fn unload_own_tree(&mut self) {
         if self.root.is_empty() {
-
             return;
         }
         let root = self.root.clone();
-        let descendants = self.supervisor.descendants_postorder(&root);
         self.close(&root);
-        for id in descendants.iter().chain(std::iter::once(&root)) {
-            self.owners.take_session(id);
-        }
+        self.owners.take_session(&root);
     }
 
     pub(super) fn finish_for_unload(&mut self, session_id: &str) {
         self.set_agent_residency(session_id, ListedAgentResidency::Unloaded);
         if let Some(instance) = self.instances.remove(session_id) {
             instance.shutdown();
-        }
-    }
-
-    pub(super) fn cancel_subagent_children(&mut self, parent: &str) {
-        let children = self.children_of(parent);
-        for child in children {
-            let delivered = self
-                .instances
-                .get(&child)
-                .is_some_and(|instance| instance.loop_.cancel_turn(None));
-            log::info!(
-                "[subagent] parent cancel {parent} propagated to child {child} (delivered={delivered})"
-            );
-
-            self.cancel_subagent_children(&child);
         }
     }
 
@@ -96,24 +68,9 @@ impl AgentRegistry {
             .iter()
             .filter_map(|(session_id, instance)| {
                 let loop_ = &instance.loop_;
-                if !(loop_.activity_state() == qaqh_protocol::ActivityState::Idle
+                (loop_.activity_state() == qaqh_protocol::ActivityState::Idle
                     && loop_.idle_secs() >= idle_secs)
-                {
-                    return None;
-                }
-
-                let busy_child = self
-                    .supervisor
-                    .descendants_postorder(session_id)
-                    .into_iter()
-                    .any(|child| {
-                        self.instances.get(&child).is_some_and(|instance| {
-                            instance.loop_.activity_state()
-                                != qaqh_protocol::ActivityState::Idle
-                                || instance.loop_.turn_inflight()
-                        })
-                    });
-                (!busy_child).then(|| session_id.clone())
+                    .then(|| session_id.clone())
             })
             .collect();
         let mut unloaded = Vec::new();
@@ -124,13 +81,8 @@ impl AgentRegistry {
                 .map(|instance| instance.loop_.idle_secs())
                 .unwrap_or(0);
             log::info!("[registry] idle unload seed={session_id} idle={idle}s");
-
-            let descendants = self.supervisor.descendants_postorder(&session_id);
             self.close(&session_id);
-
-            for child in descendants.iter().chain(std::iter::once(&session_id)) {
-                self.release_unwatched_owner(child);
-            }
+            self.release_unwatched_owner(&session_id);
             unloaded.push(session_id);
         }
         unloaded
@@ -151,19 +103,9 @@ impl AgentRegistry {
 
     pub fn shutdown_tree(&mut self) {
         self.shutting_down = true;
-
-        let mut roots: Vec<String> = self
-            .instances
-            .keys()
-            .filter(|session_id| {
-                self.supervisor
-                    .parent_of(session_id)
-                    .is_none_or(|parent| !self.instances.contains_key(&parent))
-            })
-            .cloned()
-            .collect();
-        roots.sort();
-        for session_id in roots {
+        let mut session_ids: Vec<String> = self.instances.keys().cloned().collect();
+        session_ids.sort();
+        for session_id in session_ids {
             self.close(&session_id);
         }
 
@@ -188,15 +130,20 @@ impl AgentRegistry {
         let Some(trigger) = notice.trigger else {
             return;
         };
-        let Ok(Some(parent)) = self.owners.session_parent(&notice.session_id) else {
+        let Some(child) = self.teams.by_head_session(&notice.session_id).cloned() else {
             return;
         };
-        let Some(child) = self.agent_catalog.get_by_id(&notice.session_id).cloned() else {
+        let Some(reply_to) = child.reply_to_member_id.clone() else {
             return;
         };
-        let Some(parent_meta) = self.agent_catalog.get_by_id(&parent).cloned() else {
+        let Some(target) = self.teams.member(&reply_to).cloned() else {
+            log::warn!(
+                "[team] terminal reply member {reply_to} missing (child={})",
+                notice.session_id
+            );
             return;
         };
+        let parent = target.head_session_id.clone();
 
         if matches!(notice.terminal, TurnTerminal::Completed) {
             let sealed = self
@@ -237,15 +184,7 @@ impl AgentRegistry {
                 move |conn| qaqh_session::db::view::turn_answer_text(conn, &session_id, &turn_id)
             })
             .unwrap_or_default();
-        let name = child.role.clone().unwrap_or_else(|| {
-            child
-                .agent_path
-                .as_str()
-                .rsplit('/')
-                .next()
-                .unwrap_or("subagent")
-                .to_string()
-        });
+        let name = child.name.clone();
         let header = if matches!(kind, SubagentTerminalKind::Failed) {
             format!("subagent '{name}' failed (exit={exit})")
         } else {
@@ -262,9 +201,9 @@ impl AgentRegistry {
         let message_id = format!("subagent-result:{}:{}", notice.session_id, notice.turn_id);
         let envelope = InterAgentEnvelope {
             message_id: message_id.clone(),
-            root_session_id: child.root_session_id.as_str().to_string(),
-            author: child.agent_path.as_str().to_string(),
-            recipient: parent_meta.agent_path.as_str().to_string(),
+            root_session_id: child.team_id.clone(),
+            author: notice.session_id.clone(),
+            recipient: parent.clone(),
             other_recipients: vec![],
             task_id: None,
             reply_to: Some(trigger.message_id.clone()),

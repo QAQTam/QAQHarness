@@ -138,11 +138,6 @@ impl From<&str> for QaqhError {
     }
 }
 
-impl From<crate::agent_catalog::AgentCatalogError> for QaqhError {
-    fn from(error: crate::agent_catalog::AgentCatalogError) -> Self {
-        Self::message(error)
-    }
-}
 
 impl From<QaqhError> for String {
     fn from(error: QaqhError) -> Self {

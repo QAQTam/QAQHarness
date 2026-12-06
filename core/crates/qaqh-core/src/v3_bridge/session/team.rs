@@ -1,8 +1,8 @@
-use qaqh_protocol::{ContentRef, SessionId};
+use qaqh_protocol::{ContentRef, InteractionPolicy, MemberBackend, SessionId};
 use qaqh_session::RingingHub;
 use qaqh_protocol::{
-    RpcError, TaskState, TaskView, TeamAgentResidency, TeamAgentSnapshot, TeamAgentStatus,
-    TeamInboxSummary, TeamOverview, TeamSnapshot,
+    RpcError, TaskState, TaskView, TeamAgentResidency, TeamAgentStatus, TeamInboxSummary,
+    TeamOverview, TeamSnapshot, TeammateView,
 };
 
 use super::super::{RealBackend, internal};
@@ -15,20 +15,39 @@ pub(super) async fn team(
     let service = backend.service.clone();
     let raw = session_id.as_str().to_string();
 
-    let (children, names, envelopes, tasks) = tokio::task::spawn_blocking({
+    let (members, envelopes, tasks) = tokio::task::spawn_blocking({
         let raw = raw.clone();
+        let service = service.clone();
         move || {
-            let children = service
-                .owners()
-                .session_children(&raw)
-                .map_err(|error| error.to_string())?;
-            let names = service
+            let members = service
                 .owners()
                 .db()
-                .read_blocking(qaqh_session::db::view::spawn_names)
+                .read_blocking(|conn| {
+                    let Some(member) =
+                        qaqh_session::db::team::member_by_head_session(conn, &raw)?
+                    else {
+                        return Ok::<Vec<_>, qaqh_session::db::DbError>(Vec::new());
+                    };
+                    qaqh_session::db::team::member_list(conn, &member.team_id)
+                        .map_err(qaqh_session::db::DbError::from)
+                })
                 .map_err(|error| error.to_string())?;
-            let mut ids = vec![raw.clone()];
-            ids.extend(children.iter().cloned());
+            if members.is_empty() {
+                return Ok::<
+                    (
+                        Vec<qaqh_session::db::team::TeamMemberRow>,
+                        Vec<qaqh_protocol::InterAgentView>,
+                        Option<(String, qaqh_engine::RuntimeTaskBoardSnapshot)>,
+                    ),
+                    String,
+                >((Vec::new(), Vec::new(), None));
+            }
+            let team_id = members[0].team_id.clone();
+            let mut ids: Vec<String> = members
+                .iter()
+                .map(|member| member.head_session_id.clone())
+                .collect();
+            ids.push(raw.clone());
             let envelopes = service
                 .owners()
                 .db()
@@ -39,26 +58,77 @@ pub(super) async fn team(
             let tasks = service
                 .task_board_snapshot(&raw)
                 .map_err(|error| error.to_string())?;
-            Ok::<_, String>((children, names, envelopes, tasks))
+            Ok((members, envelopes, Some((team_id, tasks))))
         }
     })
     .await
     .map_err(|error| internal(format!("team overview task: {error}")))?
     .map_err(internal)?;
-    let mut agents = vec![team_agent(backend, &session_id, "/root", None, None).await?];
-    for child in children {
-        let child = SessionId::new(child).map_err(|error| internal(error.to_string()))?;
-        let path = format!("/root/{child}");
-        agents.push(
-            team_agent(
-                backend,
-                &child,
-                &path,
-                Some("/root"),
-                names.get(child.as_str()),
-            )
-            .await?,
-        );
+    let Some((team_id, tasks)) = tasks else {
+        return Ok(TeamOverview {
+            session_id: session_id.clone(),
+            team: TeamSnapshot {
+                team_id: None,
+                members: Vec::new(),
+                unread_messages: Vec::new(),
+                revision: 0,
+                last_fact_seq: 0,
+            },
+            tasks: qaqh_protocol::TaskBoardSnapshot {
+                team_id: None,
+                revision: 0,
+                last_fact_seq: 0,
+                tasks: Vec::new(),
+            },
+        });
+    };
+    let mut teammates = Vec::with_capacity(members.len());
+    for member in &members {
+        let head = member.head_session_id.clone();
+        let (status, loaded) = {
+            let service = service.clone();
+            tokio::task::spawn_blocking(move || {
+                let status = match service
+                    .owners()
+                    .session_run_state(&head)
+                    .map_err(|error| error.to_string())?
+                {
+                    qaqh_session::owner::SessionRunState::Running => TeamAgentStatus::Running,
+                    qaqh_session::owner::SessionRunState::Waiting => TeamAgentStatus::WaitingUser,
+                    qaqh_session::owner::SessionRunState::Cancelling => TeamAgentStatus::Running,
+                    qaqh_session::owner::SessionRunState::Idle => TeamAgentStatus::Idle,
+                    qaqh_session::owner::SessionRunState::NeverStarted => {
+                        TeamAgentStatus::PendingInit
+                    }
+                };
+                Ok::<_, String>((
+                    status,
+                    service
+                        .agent_residency_loaded(&head)
+                        .map_err(|error| error.to_string())?,
+                ))
+            })
+            .await
+            .map_err(|error| internal(format!("team member status task: {error}")))?
+            .map_err(internal)?
+        };
+        teammates.push(TeammateView {
+            team_id: team_id.clone(),
+            member_id: member.member_id.clone(),
+            name: member.name.clone(),
+            role: member.role.clone(),
+            interaction_policy: policy_from_db(&member.interaction_policy)?,
+            backend: MemberBackend::NativeSession,
+            head_session_id: SessionId::new(member.head_session_id.clone())
+                .map_err(|error| internal(error.to_string()))?,
+            reply_to_member_id: member.reply_to_member_id.clone(),
+            status,
+            residency: if loaded {
+                TeamAgentResidency::Loaded
+            } else {
+                TeamAgentResidency::Unloaded
+            },
+        });
     }
     let mut unread_messages = Vec::with_capacity(envelopes.len());
     for view in envelopes {
@@ -67,14 +137,12 @@ pub(super) async fn team(
             author: actor_signature(&view.author)?,
             recipient: actor_signature(&view.recipient)?,
             task_id: view.task_id,
-
             delivery: "queue".to_string(),
             created_at_ms: view.created_at_ms.max(0) as i64,
         });
     }
     let mut task_views = Vec::with_capacity(tasks.tasks.len());
     for task in tasks.tasks {
-
         let result_ref = match task.result_ref.as_deref() {
             Some(value) => Some(stored_ref(&backend.hub, &backend.state, &raw, value).await?),
             None => None,
@@ -97,7 +165,7 @@ pub(super) async fn team(
             ready: task.ready,
             write_scope_warnings: task.write_scope_warnings,
             result_ref,
-            created_by: "/root".to_string(),
+            created_by: task.created_by,
             created_at_ms: task.created_at_ms,
             updated_at_ms: task.updated_at_ms,
         });
@@ -105,19 +173,31 @@ pub(super) async fn team(
     Ok(TeamOverview {
         session_id: session_id.clone(),
         team: TeamSnapshot {
-            root_session_id: Some(session_id.clone()),
-            agents,
+            team_id: Some(team_id.clone()),
+            members: teammates,
             unread_messages,
             revision: tasks.revision,
             last_fact_seq: tasks.last_fact_seq,
         },
         tasks: qaqh_protocol::TaskBoardSnapshot {
-            team_id: tasks.team_id,
+            team_id: Some(team_id),
             revision: tasks.revision,
             last_fact_seq: tasks.last_fact_seq,
             tasks: task_views,
         },
     })
+}
+
+fn policy_from_db(raw: &str) -> Result<InteractionPolicy, RpcError> {
+    match raw {
+        qaqh_session::db::team::INTERACTION_POLICY_INTERACTIVE => {
+            Ok(InteractionPolicy::Interactive)
+        }
+        qaqh_session::db::team::INTERACTION_POLICY_AUTONOMOUS_SANDBOX => {
+            Ok(InteractionPolicy::AutonomousSandbox)
+        }
+        other => Err(internal(format!("unknown interaction policy {other:?}"))),
+    }
 }
 
 fn task_state(state: &str) -> Result<TaskState, RpcError> {
@@ -172,62 +252,10 @@ fn is_text_media_type(media_type: &str) -> bool {
 }
 
 fn actor_signature(signature: &str) -> Result<String, RpcError> {
-    if let Some(path) = signature.strip_prefix('/') {
-        let absolute = format!("/{path}");
-        qaqh_protocol::AgentPath::parse(&absolute)
-            .map(|path| path.as_str().to_string())
-            .map_err(|error| internal(format!("corrupt inter-agent path: {error}")))
-    } else if signature.contains('-') {
-        SessionId::new(signature)
-            .map(|id| id.as_str().to_string())
-            .map_err(|error| internal(format!("corrupt inter-agent session id: {error}")))
-    } else {
-        Err(internal("corrupt inter-agent signature"))
+    if signature == "user" {
+        return Ok(signature.to_string());
     }
-}
-
-async fn team_agent(
-    backend: &RealBackend,
-    id: &SessionId,
-    path: &str,
-    parent: Option<&str>,
-    nickname: Option<&String>,
-) -> Result<TeamAgentSnapshot, RpcError> {
-    let service = backend.service.clone();
-    let raw = id.as_str().to_string();
-
-    let (status, loaded) = tokio::task::spawn_blocking(move || {
-        let status = match service
-            .owners()
-            .session_run_state(&raw)
-            .map_err(|error| error.to_string())?
-        {
-            qaqh_session::owner::SessionRunState::Running => TeamAgentStatus::Running,
-            qaqh_session::owner::SessionRunState::Waiting => TeamAgentStatus::WaitingUser,
-            qaqh_session::owner::SessionRunState::Cancelling => TeamAgentStatus::Running,
-            qaqh_session::owner::SessionRunState::Idle => TeamAgentStatus::Idle,
-            qaqh_session::owner::SessionRunState::NeverStarted => TeamAgentStatus::PendingInit,
-        };
-        Ok::<_, String>((
-            status,
-            service
-                .agent_residency_loaded(&raw)
-                .map_err(|error| error.to_string())?,
-        ))
-    })
-    .await
-    .map_err(|error| internal(format!("team agent status task: {error}")))?
-    .map_err(internal)?;
-    Ok(TeamAgentSnapshot {
-        agent_id: id.clone(),
-        agent_path: path.into(),
-        nickname: nickname.cloned(),
-        status,
-        residency: if loaded {
-            TeamAgentResidency::Loaded
-        } else {
-            TeamAgentResidency::Unloaded
-        },
-        parent_agent_path: parent.map(str::to_string),
-    })
+    SessionId::new(signature)
+        .map(|id| id.as_str().to_string())
+        .map_err(|error| internal(format!("corrupt inter-agent signature: {error}")))
 }
