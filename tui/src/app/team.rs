@@ -1,0 +1,532 @@
+//! Team projection state for the TUI roster and inbox.
+//!
+//! `TeamSnapshot`（`SessionRequest::GetTeam` → `TeamOverview.team`）是 roster/inbox
+//! 的唯一权威来源；RingingV3 的会话流上没有 Team 增量帧，子代理 live 状态只由
+//! 子会话的 `ActivityChanged` 提示（`apply_child_activity_hint`）补齐。
+//! The TUI deliberately does not derive agent identity from `spawn_subagent`
+//! tool cards or transcript text.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::protocol::{
+    TeamAgentResidency as Residency, TeamAgentSnapshot as Agent, TeamAgentStatus as Status,
+    TeamInboxSummary as InboxMessage, TeamSnapshot as Snapshot,
+};
+use crate::protocol::agent::AGENT_PATH_ROOT;
+
+/// Per-root-session view of the backend Team projection.
+///
+/// `hydrated == false` means no snapshot has been accepted yet. Deltas received
+/// in that window are intentionally ignored: they are ephemeral and not replayed,
+/// so applying them to an empty map would create a permanently partial roster.
+#[derive(Debug, Clone, Default)]
+pub struct TeamState {
+    hydrated: bool,
+    revision: u64,
+    last_fact_seq: u64,
+    root_session_id: Option<String>,
+    /// Primary key is `agent_path`; nickname is display-only.
+    agents: BTreeMap<String, Agent>,
+    /// Ephemeral deltas can arrive before the durable `AgentJoined` fact.
+    /// Keep them keyed by agent id and fold them into the roster entry when it
+    /// materializes; dropping them would leave a live child stuck at unloaded.
+    pending_status: BTreeMap<String, Status>,
+    pending_residency: BTreeMap<String, Residency>,
+    inbox: Vec<InboxMessage>,
+}
+
+impl TeamState {
+    pub fn hydrated(&self) -> bool {
+        self.hydrated
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn last_fact_seq(&self) -> u64 {
+        self.last_fact_seq
+    }
+
+    pub fn root_session_id(&self) -> Option<&str> {
+        self.root_session_id.as_deref()
+    }
+
+    /// Atomically replace the local projection with an authoritative snapshot.
+    pub fn replace_from_snapshot(&mut self, snapshot: Snapshot) {
+        self.revision = snapshot.revision;
+        self.last_fact_seq = snapshot.last_fact_seq;
+        self.root_session_id = snapshot
+            .root_session_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned())
+            .or_else(|| {
+                snapshot
+                    .agents
+                    .iter()
+                    .find(|agent| agent.agent_path == AGENT_PATH_ROOT)
+                    .map(|agent| agent.agent_id.as_str().to_owned())
+            });
+        self.agents = snapshot
+            .agents
+            .into_iter()
+            .map(|agent| (agent.agent_path.clone(), agent))
+            .collect();
+        self.pending_status.clear();
+        self.pending_residency.clear();
+        self.inbox = snapshot.unread_messages;
+        self.hydrated = true;
+    }
+
+    /// Apply one ephemeral delta after a snapshot has been accepted.
+    ///
+    /// Returns `true` when the delta was consumed. Deltas before hydration are
+    /// dropped by design; the next snapshot carries the full state.
+        fn agent_mut_by_id(&mut self, agent_id: &str) -> Option<&mut Agent> {
+        self.agents
+            .values_mut()
+            .find(|agent| agent.agent_id.as_str() == agent_id)
+    }
+
+    pub fn agent_by_id(&self, agent_id: &str) -> Option<&Agent> {
+        self.agents
+            .values()
+            .find(|agent| agent.agent_id.as_str() == agent_id)
+    }
+
+    pub fn agent_by_path(&self, agent_path: &str) -> Option<&Agent> {
+        self.agents.get(agent_path)
+    }
+
+    /// Backfill a live status missed before the child timeline attach.
+    ///
+    /// Team projection remains the roster identity source. This only consumes
+    /// the child bootstrap's canonical control activity so a `running` delta
+    /// published before attach is not permanently lost. Terminal Team states
+    /// are never overwritten by a late/stale control hint.
+    pub fn apply_status_hint(&mut self, agent_id: &str, status: Status) -> bool {
+        if status_is_terminal(status) {
+            return false;
+        }
+        let Some(agent) = self.agent_mut_by_id(agent_id) else {
+            self.pending_status.insert(agent_id.to_owned(), status);
+            return true;
+        };
+        if status_is_terminal(agent.status) || agent.status == status {
+            return false;
+        }
+        agent.status = status;
+        true
+    }
+
+    /// Roster in stable `agent_path` order, optionally filtered by a path prefix.
+    pub fn roster(&self, path_prefix: Option<&str>) -> Vec<&Agent> {
+        self.agents
+            .values()
+            .filter(|agent| {
+                path_prefix.is_none_or(|prefix| agent.agent_path.as_str().starts_with(prefix))
+            })
+            .collect()
+    }
+
+    pub fn inbox(&self) -> &[InboxMessage] {
+        &self.inbox
+    }
+
+    pub fn parent_agent_id(&self, agent_id: &str) -> Option<String> {
+        let parent_path = self.agent_by_id(agent_id)?.parent_agent_path.as_ref()?;
+        self.agent_by_path(parent_path.as_str())
+            .map(|parent| parent.agent_id.as_str().to_owned())
+    }
+
+    /// Non-root agents that should have a live timeline subscription.
+    pub fn trackable_agent_ids(&self) -> Vec<String> {
+        let Some(root) = self.root_session_id.as_deref() else {
+            return Vec::new();
+        };
+        self.agents
+            .values()
+            .filter(|agent| {
+                agent.agent_id.as_str() != root
+                    && agent.residency == Residency::Loaded
+                    && !status_is_terminal(agent.status)
+            })
+            .map(|agent| agent.agent_id.as_str().to_owned())
+            .collect()
+    }
+
+    /// Candidates for `@` completion. Root is omitted because mentions address
+    /// collaborators, not the session itself.
+    pub fn mention_candidates(&self) -> Vec<&Agent> {
+        let root = self.root_session_id.as_deref();
+        self.agents
+            .values()
+            .filter(|agent| Some(agent.agent_id.as_str()) != root)
+            .collect()
+    }
+}
+
+pub fn status_is_terminal(status: Status) -> bool {
+    matches!(
+        status,
+        Status::Completed | Status::Errored | Status::Shutdown | Status::NotFound
+    )
+}
+
+pub fn status_label(status: Status) -> &'static str {
+    match status {
+        Status::PendingInit => "pending",
+        Status::Running => "running",
+        // ADR-0033：投影说真话，无活动回合不再被洗成 running，Idle 是独立终态外的真状态。
+        Status::Idle => "idle",
+        Status::WaitingUser => "waiting_user",
+        Status::Interrupted => "interrupted",
+        Status::Completed => "completed",
+        Status::Errored => "errored",
+        Status::Shutdown => "shutdown",
+        Status::NotFound => "not_found",
+    }
+}
+
+pub fn residency_label(residency: Residency) -> &'static str {
+    match residency {
+        Residency::Loaded => "loaded",
+        Residency::Unloaded => "unloaded",
+    }
+}
+
+/// 投递方式的展示标签。
+///
+/// RingingV3 的 `TeamInboxSummary.delivery` 已经是**线缆标签字符串**
+/// （`queue`/`trigger`/`interrupt`/`steer`/`interject`），本仓不再为它维护第二套
+/// 枚举：未知标签原样显示——改写或兜成默认值等于对着屏幕撒谎。
+pub fn delivery_label(delivery: &str) -> &str {
+    delivery
+}
+
+/// 跨代理署名（`TeamInboxSummary.author` / `recipient`）的展示标签。
+///
+/// RingingV3 直接把署名做成字符串（同根 path / 跨根会话 id 都由后端渲染好），
+/// 前端只做薄投影，不做 union 分派。
+pub fn actor_label(actor: &str) -> &str {
+    actor
+}
+
+impl App {
+    /// Fetch the authoritative roster/inbox snapshot for a root session.
+    pub fn fetch_team(&mut self, session_id: String) {
+        if self.runtime.client_opt().is_none() {
+            return;
+        }
+        self.spawn_api(move |api, tx| async move {
+            let result = api.team(&session_id).await;
+            let _ = tx.send(AppMsg::Action(ActionResult::Team { session_id, result }));
+        });
+    }
+
+    /// Apply an ephemeral TeamDelta only after the root snapshot was accepted.
+    ///
+    /// Deltas for a child are delivered on that child's per-session_id stream; find
+    /// the owning root projection before folding them into the roster.
+        /// Fold a child's canonical activity into the owning Team view.
+    ///
+    /// backend-v3 的会话流上没有 TeamDelta；子代理 live 状态只能靠它的
+    /// `ActivityChanged` 事件推断（Identity 仍以 /team 快照为唯一权威，
+    /// 这里只修复 live 状态显示）。
+    pub(super) fn apply_child_activity_hint(
+        &mut self,
+        child: &str,
+        activity: ActivityState,
+    ) {
+        let status = match activity {
+            ActivityState::Running => Status::Running,
+            ActivityState::Cancelling => Status::Interrupted,
+            ActivityState::WaitingUser => Status::WaitingUser,
+            ActivityState::Idle => return,
+        };
+        let Some(root) = self
+            .teams
+            .iter()
+            .find(|(_, state)| state.agent_by_id(child).is_some())
+            .map(|(root, _)| root.clone())
+        else {
+            self.pending_team_status.insert(child.to_owned(), status);
+            return;
+        };
+        let applied = self
+            .teams
+            .get_mut(&root)
+            .is_some_and(|state| state.apply_status_hint(child, status));
+        if applied {
+            self.reconcile_team_tracking(&root);
+            self.redraw_requested = true;
+            self.flush_pending_team_status();
+        }
+    }
+
+    /// Apply live status hints buffered before the owning Team snapshot arrived.
+    pub(super) fn flush_pending_team_status(&mut self) {
+        let pending: Vec<(String, Status)> = self
+            .pending_team_status
+            .iter()
+            .map(|(agent_id, status)| (agent_id.clone(), *status))
+            .collect();
+        for (agent_id, status) in pending {
+            let Some(root) = self
+                .teams
+                .iter()
+                .find(|(_, state)| state.agent_by_id(&agent_id).is_some())
+                .map(|(root, _)| root.clone())
+            else {
+                continue;
+            };
+            self.pending_team_status.remove(&agent_id);
+            let applied = self
+                .teams
+                .get_mut(&root)
+                .is_some_and(|state| state.apply_status_hint(&agent_id, status));
+            if applied {
+                self.reconcile_team_tracking(&root);
+                self.redraw_requested = true;
+            }
+        }
+    }
+
+    /// Keep child timeline subscriptions aligned with the Team projection.
+    ///
+    /// The roster itself is never pruned here: unloaded and terminal agents stay
+    /// visible. Only the live timeline attachment is reconciled.
+    pub(super) fn reconcile_team_tracking(&mut self, root: &str) {
+        let trackable: Vec<String> = self
+            .teams
+            .get(root)
+            .filter(|state| state.hydrated())
+            .map(TeamState::trackable_agent_ids)
+            .unwrap_or_default();
+        for agent_id in &trackable {
+            self.ensure_subagent_tracked(root, agent_id);
+        }
+
+        let stale: Vec<String> = self
+            .subagent_session_ids
+            .iter()
+            .filter(|agent_id| !trackable.iter().any(|candidate| candidate == *agent_id))
+            .cloned()
+            .collect();
+        for agent_id in stale {
+            self.untrack_subagent(&agent_id);
+        }
+    }
+
+    pub fn team_state(&self, session_id: &str) -> Option<&TeamState> {
+        self.teams.get(session_id)
+    }
+
+    pub fn active_team_state(&self) -> Option<&TeamState> {
+        self.active_session_id()
+            .and_then(|session_id| self.team_state(&session_id))
+    }
+
+    /// Find the team projection that owns an agent id.
+    pub fn team_for_agent(&self, agent_id: &str) -> Option<(&str, &TeamState)> {
+        self.teams.iter().find_map(|(session_id, state)| {
+            state
+                .agent_by_id(agent_id)
+                .map(|_| (session_id.as_str(), state))
+        })
+    }
+
+    pub fn child_agent_ids(&self, parent_id: &str) -> Vec<String> {
+        let Some((_root, state)) = self.team_for_agent(parent_id) else {
+            return Vec::new();
+        };
+        let Some(parent_path) = state
+            .agent_by_id(parent_id)
+            .map(|agent| agent.agent_path.as_str().to_owned())
+        else {
+            return Vec::new();
+        };
+        state
+            .roster(None)
+            .into_iter()
+            .filter(|agent| {
+                agent
+                    .parent_agent_path
+                    .as_ref()
+                    .is_some_and(|path| path.as_str() == parent_path)
+            })
+            .map(|agent| agent.agent_id.as_str().to_owned())
+            .collect()
+    }
+
+    /// Open a child transcript from the `/subagents` roster.
+    pub fn workspace_open_subagent(&mut self, filtered_index: usize) {
+        let Some(root) = self.active_session_id() else {
+            return;
+        };
+        let filter = match self.overlays.last() {
+            Some(Overlay::Subagents { filter, .. }) => filter.clone(),
+            _ => String::new(),
+        };
+        let Some(agent_id) = self
+            .teams
+            .get(&root)
+            .and_then(|state| state.roster(Some(&filter)).into_iter().nth(filtered_index))
+            .map(|agent| agent.agent_id.as_str().to_owned())
+        else {
+            return;
+        };
+        if self
+            .teams
+            .get(&root)
+            .and_then(|state| state.root_session_id())
+            == Some(agent_id.as_str())
+        {
+            return;
+        }
+        let trackable = self
+            .teams
+            .get(&root)
+            .is_some_and(|state| state.trackable_agent_ids().contains(&agent_id));
+        if trackable && !self.sessions.contains_key(&agent_id) {
+            self.ensure_subagent_tracked(&root, &agent_id);
+        }
+        if let Some(Overlay::Subagents { .. }) = self.overlays.last() {
+            self.overlays.pop();
+        }
+        self.inspect = Some(agent_id);
+        self.redraw_requested = true;
+    }
+
+    /// Complete the `@` token immediately before the composer cursor.
+    ///
+    /// Agent paths are inserted because the path is the stable identity; nickname
+    /// is accepted as a query alias but is never used as the roster key.
+    pub(super) fn autocomplete_mention(&mut self) -> bool {
+        let Some(session_id) = self.active_session_id() else {
+            return false;
+        };
+        let Some(team) = self.teams.get(&session_id) else {
+            return false;
+        };
+        let Some(session) = self.sessions.get(&session_id) else {
+            return false;
+        };
+        let cursor = session.composer.cursor.min(session.composer.input.len());
+        let before: String = session.composer.input.iter().take(cursor).collect();
+        let Some(at) = before.rfind('@') else {
+            return false;
+        };
+        let query = &before[at + 1..];
+        if query.contains(char::is_whitespace) {
+            return false;
+        }
+        let query_lower = query.to_ascii_lowercase();
+        let Some(agent) = team.mention_candidates().into_iter().find(|agent| {
+            agent
+                .agent_path
+                .as_str()
+                .to_ascii_lowercase()
+                .contains(&query_lower)
+                || agent
+                    .nickname
+                    .as_deref()
+                    .is_some_and(|nickname| nickname.to_ascii_lowercase().contains(&query_lower))
+        }) else {
+            return false;
+        };
+        let replacement: Vec<char> = format!("@{} ", agent.agent_path.as_str()).chars().collect();
+        let Some(session) = self.active_session_mut() else {
+            return false;
+        };
+        session
+            .composer
+            .input
+            .splice(at..cursor, replacement.iter().copied());
+        session.composer.cursor = at + replacement.len();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn snapshot() -> Snapshot {
+        serde_json::from_value(json!({
+            "root_session_id": "root-session_id",
+            "agents": [
+                {
+                    "agent_id": "root-session_id",
+                    "agent_path": "/root",
+                    "status": "Running",
+                    "residency": "Loaded"
+                },
+                {
+                    "agent_id": "child-session_id",
+                    "agent_path": "/root/reviewer",
+                    "nickname": "reviewer",
+                    "status": "Running",
+                    "residency": "Loaded",
+                    "parent_agent_path": "/root"
+                }
+            ],
+            "unread_messages": [
+                {
+                    "message_id": "msg-1",
+                    // RingingV3：署名与投递方式都是后端渲染好的线缆字符串，
+                    // 前端不做 union 分派、不再有 adjacently-tagged 结构。
+                    "author": "/root",
+                    "recipient": "/root/reviewer",
+                    "task_id": "task-1",
+                    "delivery": "steer",
+                    "created_at_ms": 1
+                }
+            ],
+            "revision": 7,
+            "last_fact_seq": 42
+        }))
+        .expect("team snapshot")
+    }
+
+    #[test]
+    fn roster_prefix_filter_and_mentions_exclude_root() {
+        let mut state = TeamState::default();
+        state.replace_from_snapshot(snapshot());
+
+        let filtered = state.roster(Some("/root/review"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].agent_path, "/root/reviewer");
+        assert_eq!(state.mention_candidates().len(), 1);
+        assert_eq!(
+            state.mention_candidates()[0].agent_id.as_str(),
+            "child-session_id"
+        );
+    }
+
+    #[test]
+    fn mention_completion_uses_agent_path_not_nickname_as_key() {
+        let (mut app, _rx) = App::new_for_test();
+        app.tabs.push("root-session_id".into());
+        app.sessions.insert(
+            "root-session_id".into(),
+            SessionState::new("root-session_id".into()),
+        );
+        app.teams
+            .entry("root-session_id".into())
+            .or_default()
+            .replace_from_snapshot(snapshot());
+        let session = app.sessions.get_mut("root-session_id").expect("session");
+        session.composer.input = "@rev".chars().collect();
+        session.composer.cursor = session.composer.input.len();
+
+        assert!(app.autocomplete_mention());
+        assert_eq!(
+            app.sessions["root-session_id"].composer.value(),
+            "@/root/reviewer "
+        );
+    }
+
+}
