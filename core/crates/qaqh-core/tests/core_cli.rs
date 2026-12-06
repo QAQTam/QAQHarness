@@ -260,3 +260,150 @@ fn oneshot_run_reads_prompt_from_stdin_and_rejects_empty_stdin() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tool_list_and_schema_expose_formal_tools_as_json() {
+    let list_out = Command::new(core_binary())
+        .args(["tool", "list", "--json"])
+        .output()
+        .expect("run qaqh tool list --json");
+    assert!(
+        list_out.status.success(),
+        "tool list failed: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let entries: serde_json::Value =
+        serde_json::from_slice(&list_out.stdout).expect("valid JSON list");
+    let names: Vec<&str> = entries
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|item| item.get("name").and_then(serde_json::Value::as_str))
+        .collect();
+    assert!(names.contains(&"read"), "names={names:?}");
+    assert!(names.contains(&"write"), "names={names:?}");
+    assert!(names.contains(&"grep"), "names={names:?}");
+
+    let schema_out = Command::new(core_binary())
+        .args(["tool", "schema", "read"])
+        .output()
+        .expect("run qaqh tool schema read");
+    assert!(schema_out.status.success());
+    let schema: serde_json::Value =
+        serde_json::from_slice(&schema_out.stdout).expect("valid JSON schema");
+    assert_eq!(schema["name"], "read");
+    assert!(schema["parameters"].is_object());
+
+    let missing_out = Command::new(core_binary())
+        .args(["tool", "schema", "no_such_tool"])
+        .output()
+        .expect("run qaqh tool schema unknown");
+    assert_eq!(missing_out.status.code(), Some(2));
+}
+
+#[test]
+fn tool_call_reads_file_and_enforces_permission_boundaries() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = sandbox_dir("tool-call");
+    let ws = dir.join("ws");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&ws).expect("ws dir");
+    std::fs::create_dir_all(&data).expect("data dir");
+    std::fs::write(ws.join("hello.txt"), "hello from qaqh tool\n").expect("seed file");
+
+    let read_out = Command::new(core_binary())
+        .args([
+            "tool",
+            "call",
+            "read",
+            r#"{"path":"hello.txt"}"#,
+            "--cwd",
+            ws.to_str().unwrap(),
+            "--json",
+        ])
+        .env("QAQH_DATA_DIR", &data)
+        .env("QAQH_ALLOW_TEST_DATA_ROOT", "1")
+        .output()
+        .expect("run qaqh tool call read");
+    assert!(
+        read_out.status.success(),
+        "read failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&read_out.stdout),
+        String::from_utf8_lossy(&read_out.stderr)
+    );
+    let read_json: serde_json::Value =
+        serde_json::from_slice(&read_out.stdout).expect("valid json");
+    assert_eq!(read_json["ok"], true);
+    assert!(
+        read_json["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("hello from qaqh tool"),
+        "read_json={read_json}"
+    );
+
+    let denied_out = Command::new(core_binary())
+        .args([
+            "tool",
+            "call",
+            "write",
+            r#"{"path":"blocked.txt","content":"nope"}"#,
+            "--cwd",
+            ws.to_str().unwrap(),
+            "--json",
+        ])
+        .env("QAQH_DATA_DIR", &data)
+        .env("QAQH_ALLOW_TEST_DATA_ROOT", "1")
+        .output()
+        .expect("run qaqh tool call write (read-only)");
+    assert_eq!(
+        denied_out.status.code(),
+        Some(3),
+        "write under default read-only must fail closed with exit 3, stderr={}",
+        String::from_utf8_lossy(&denied_out.stderr)
+    );
+    assert!(
+        !ws.join("blocked.txt").exists(),
+        "blocked write must not create file"
+    );
+
+    let mut write_child = Command::new(core_binary())
+        .args([
+            "tool",
+            "call",
+            "write",
+            "-",
+            "--cwd",
+            ws.to_str().unwrap(),
+            "--permission",
+            "workspace-write",
+            "--json",
+        ])
+        .env("QAQH_DATA_DIR", &data)
+        .env("QAQH_ALLOW_TEST_DATA_ROOT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn qaqh tool call write -");
+    write_child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(br#"{"path":"created.txt","content":"written via stdin"}"#)
+        .expect("write json stdin");
+    let write_out = write_child.wait_with_output().expect("wait write");
+    assert!(
+        write_out.status.success(),
+        "workspace-write must succeed: stdout={} stderr={}",
+        String::from_utf8_lossy(&write_out.stdout),
+        String::from_utf8_lossy(&write_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("created.txt")).expect("read created.txt"),
+        "written via stdin"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -7,6 +7,7 @@ mod marketplace;
 mod mcp;
 mod ops;
 mod oneshot;
+mod tool;
 mod tui;
 
 pub fn run() {
@@ -24,6 +25,7 @@ pub fn run() {
         Some("status") => ops::status(),
         Some("stop") => ops::stop(),
         Some("todo") => std::process::exit(ops::todo_cli(&args[1..])),
+        Some("tool") => std::process::exit(tool::run(&args[1..])),
         Some("mcp") => std::process::exit(mcp::mcp_cli(&args[1..])),
         Some("marketplace") => std::process::exit(marketplace::marketplace_cli(&args[1..])),
         Some("resume" | "doctor") => std::process::exit(tui::run(&args)),
@@ -33,7 +35,7 @@ pub fn run() {
         Some(flag) if flag.starts_with('-') => std::process::exit(tui::run(&args)),
         Some(command) => {
             eprintln!("unknown command: {command}");
-            eprintln!("expected serve, run, acp, status, stop, todo, mcp, marketplace, resume, doctor, --desktop, --version, --help");
+            eprintln!("expected serve, run, tool, acp, status, stop, todo, mcp, marketplace, resume, doctor, --desktop, --version, --help");
             std::process::exit(2);
         }
         None => std::process::exit(tui::run(&args)),
@@ -100,6 +102,8 @@ fn help() {
     println!("  qaqh --desktop        Launch the sibling desktop app (qaqh-gpui)");
     println!("  qaqh serve [--acp]    Run the headless RingingV3 core");
     println!("  qaqh run <prompt|->   Run a non-interactive subagent turn (--help for flags)");
+    println!("  qaqh tool list|schema|call");
+    println!("                        Invoke sandboxed workspace tools directly (no LLM)");
     println!("  qaqh acp              Run the Agent Client Protocol (stdio) adapter");
     println!("  qaqh status | stop    Inspect or gracefully stop the core");
     println!("  qaqh todo | mcp | marketplace");
