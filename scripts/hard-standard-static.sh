@@ -45,7 +45,7 @@ check_zero() {
     fi
 }
 
-RETIRED_CRATES="oauth-core siwc dsaccount sbx-win sbx-cli ringing-runtime marketplace qaqh-runtime qaqh-agent-runtime qaqh-memwatch qaqh-profile qaqh-hooks workspace file-tools process-tools pty permission qaqh-ringing-v3 qaqh-core-vocab qaqh-v3-transport qaqh-gate mutil-ai qaqh-types qaqh-daemon qaqh-acp"
+RETIRED_CRATES="oauth-core siwc dsaccount sbx-win sbx-cli ringing-runtime marketplace qaqh-runtime qaqh-agent-runtime qaqh-memwatch qaqh-profile qaqh-hooks workspace file-tools process-tools pty permission qaqh-ringing-v3 qaqh-core-vocab qaqh-v3-transport qaqh-gate mutil-ai qaqh-types qaqh-daemon qaqh-acp qaqharness-core"
 
 echo "=== HS-01 反腐结构静态铁闸（base=$BASE） ==="
 
@@ -73,7 +73,7 @@ check_zero "gate-1 幽灵 crate 引用 0 命中" bash -c "printf '%s' \"\$1\"" _
 check_zero "gate-1 ts-rs 化石 0 命中" rg -n --no-heading 'ts-rs|ts_rs' crates Cargo.toml
 
 check_zero "gate-2 非排除 crate 零 V2 栈字面量" bash -c "rg -n --no-heading 'axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export' crates --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**'"
-check_zero "gate-2 协议/传输/v3_server/v3 客户端零 JSON 与 V2 逃生词" bash -c "rg -n --no-heading 'serde_json|RINGING_V2|v2_stream|axum_server' crates/qaqh-protocol/src crates/qaqh-transport/src crates/qaqharness-core/src/v3_server crates/qaqh-client/src/v3 | rg -v '\"\\s*//!'"
+check_zero "gate-2 协议/传输/v3_server/v3 客户端零 JSON 与 V2 逃生词" bash -c "rg -n --no-heading 'serde_json|RINGING_V2|v2_stream|axum_server' crates/qaqh-protocol/src crates/qaqh-transport/src crates/qaqh-core/src/v3_server crates/qaqh-client/src/v3 | rg -v '\"\\s*//!'"
 ALPN=$(rg -c 'qaqh-ringing/3' crates/qaqh-protocol/src crates/qaqh-transport/src 2>/dev/null | wc -l)
 if [ "$ALPN" -ge 1 ]; then
     pass "gate-2 ALPN b\"qaqh-ringing/3\" 在位"
@@ -93,8 +93,8 @@ tree_clean() {
 }
 tree_clean "protocol 零 serde_json/iroh" qaqh-protocol 'serde_json|iroh'
 tree_clean "transport 零 serde_json/iroh" qaqh-transport 'serde_json|iroh'
-tree_clean "core 零 iroh" qaqharness-core 'iroh'
-tree_clean "tool-core 零工具链回边" qaqh-tool-core 'qaqh-tools|qaqh-engine|qaqharness-core|rusqlite|reqwest|rmcp|iroh'
+tree_clean "core 零 iroh" qaqh-core 'iroh'
+tree_clean "tool-core 零工具链回边" qaqh-tool-core 'qaqh-tools|qaqh-engine|qaqh-core|rusqlite|reqwest|rmcp|iroh'
 tree_clean "sandbox 零 qaqh-tools" qaqh-sandbox 'qaqh-tools'
 tree_clean "config 零 qaqh-tools" qaqh-config 'qaqh-tools'
 if [ "$TREE_OK" -eq 1 ]; then
@@ -515,15 +515,15 @@ fi
 
 check_zero "gate-8 replay_ring 零 serde_json" rg -n 'serde_json' crates/qaqh-session/src/replay_ring.rs
 check_zero "gate-8 tool_hosts 零无界内存 blob store" bash -c "rg -n 'InMemoryBlobStore|default_blob_store' crates/qaqh-engine/src/tool_hosts.rs"
-check_zero "gate-8 blob store 容量 <= 16 MiB" bash -c "rg -n 'const MAX_BLOB_STORE_BYTES: usize = (1[7-9]|[2-9][0-9]|[0-9]{3,}) ' crates/qaqharness-core/src/v3_server/blob_store.rs"
-GLOBAL_ALLOC=$(rg -ln '#\[global_allocator\]' crates --glob '!crates/qaqharness-core/src/main.rs' --glob '!crates/qaqharness-core/tests/mimalloc_reclaim.rs' --glob '!crates/*/examples/**')
+check_zero "gate-8 blob store 容量 <= 16 MiB" bash -c "rg -n 'const MAX_BLOB_STORE_BYTES: usize = (1[7-9]|[2-9][0-9]|[0-9]{3,}) ' crates/qaqh-core/src/v3_server/blob_store.rs"
+GLOBAL_ALLOC=$(rg -ln '#\[global_allocator\]' crates --glob '!crates/qaqh-core/src/main.rs' --glob '!crates/qaqh-core/tests/mimalloc_reclaim.rs' --glob '!crates/*/examples/**')
 if [ -z "$GLOBAL_ALLOC" ]; then
     pass "gate-8 global_allocator 仅限 core 入口、独立分配器测试与基准示例"
 else
     printf '%s\n' "$GLOBAL_ALLOC"
     fail "gate-8 库 crate 注册全局分配器"
 fi
-check_zero "gate-8 daemon 零裸 Runtime::new()" rg -n 'tokio::runtime::Runtime::new\(\)' crates/qaqharness-core/src/main.rs
+check_zero "gate-8 daemon 零裸 Runtime::new()" rg -n 'tokio::runtime::Runtime::new\(\)' crates/qaqh-core/src/main.rs
 if rg -q 'READ_POOL_CAPACITY: usize = 2;' crates/qaqh-session/src/db/read_pool.rs; then
     pass "gate-8 READ_POOL_CAPACITY == 2"
 else
@@ -545,7 +545,7 @@ for guard in \
 done
 for spec in \
     "crates/qaqh-protocol/src/lib.rs:crates/qaqh-protocol/src:crates/qaqh-protocol/src/ids.rs" \
-    "crates/qaqharness-core/src/main.rs:crates/qaqharness-core/src:crates/qaqharness-core/src/runtime_ops.rs"; do
+    "crates/qaqh-core/src/main.rs:crates/qaqh-core/src:crates/qaqh-core/src/runtime_ops.rs"; do
     IFS=: read -r entry src_dir allow_file <<< "$spec"
     if ! rg -q '(forbid|deny)\(unsafe_code\)' "$entry" 2>/dev/null; then
         echo "  缺失 deny/forbid(unsafe_code): $entry"

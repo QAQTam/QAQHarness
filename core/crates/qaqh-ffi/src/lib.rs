@@ -16,8 +16,8 @@ use qaqh_protocol::{
     JsonText, ModelSelection, ModelSelectionOptions, SessionId, SessionRequest, SessionResponse,
     SystemRequest, SystemResponse,
 };
-use qaqharness_core::runtime::local::LocalClient;
-use qaqharness_core::runtime::{BootOptions, CoreRuntime};
+use qaqh_core::runtime::local::LocalClient;
+use qaqh_core::runtime::{BootOptions, CoreRuntime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 

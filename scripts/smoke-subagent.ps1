@@ -1,4 +1,4 @@
-# ADR-0014 子代理端到端冒烟：隔离 daemon + 真实 provider 回合。
+﻿# ADR-0014 子代理端到端冒烟：隔离 daemon + 真实 provider 回合。
 #
 # 链路（真实模型工具链）：session.create → 父回合指示模型调用 spawn_subagent
 # （工具 = 建会话 + inter-agent 任务投递原子完成；子会话守卫拒绝无 inter-agent
@@ -15,7 +15,7 @@
 #
 # 隔离数据根（QAQH_DATA_DIR + QAQH_ALLOW_TEST_DATA_ROOT=1），复制真实
 # providers.toml/secrets.toml（DPAPI 用户级加密，同机同用户可解）——不污染
-# 真实 ~/.qaqh。需要 debug 构建：cargo build -j 2 -p qaqharness-core。
+# 真实 ~/.qaqh。需要 debug 构建：cargo build -j 2 -p qaqh-core。
 param(
     [int]$DaemonPort = 64599,
     [int]$TurnTimeoutSec = 120,
@@ -30,7 +30,7 @@ $ErrorActionPreference = "Stop"
 
 $repo = Split-Path -Parent $PSScriptRoot
 $daemon = Join-Path $repo "target\debug\qaqh.exe"
-if (-not (Test-Path $daemon)) { throw "build first: cargo build -j 2 -p qaqharness-core" }
+if (-not (Test-Path $daemon)) { throw "build first: cargo build -j 2 -p qaqh-core" }
 
 $data = Join-Path $env:TEMP ("qaqh-subagent-smoke-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 $work = Join-Path $data "workspace"

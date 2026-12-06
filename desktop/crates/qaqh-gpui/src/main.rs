@@ -15,7 +15,7 @@ mod tray;
 mod acceptance;
 
 // 全局分配器:glibc ptmalloc2 的 arena 碎片在长时运行中滞留数十 MiB,
-// 与后端 `qaqharness-core`(`qaqh`)同款 mimalloc(仅入口注册,库层不绑定分配器)。
+// 与后端 `qaqh-core`(`qaqh`)同款 mimalloc(仅入口注册,库层不绑定分配器)。
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

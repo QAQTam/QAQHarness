@@ -4177,6 +4177,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "qaqh-core"
+version = "27.0.0-alpha.2"
+dependencies = [
+ "agent-client-protocol",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "iroh",
+ "jsonc-parser",
+ "libmimalloc-sys",
+ "log",
+ "mimalloc",
+ "qaqh-auth",
+ "qaqh-client",
+ "qaqh-config",
+ "qaqh-engine",
+ "qaqh-gitx",
+ "qaqh-mcp",
+ "qaqh-protocol",
+ "qaqh-sandbox",
+ "qaqh-session",
+ "qaqh-subagent",
+ "qaqh-tool-core",
+ "qaqh-tools",
+ "qaqh-transport",
+ "qaqh-tui",
+ "rand",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "ulid",
+ "uuid",
+ "winresource",
+]
+
+[[package]]
 name = "qaqh-engine"
 version = "27.0.0-alpha.2"
 dependencies = [
@@ -4216,10 +4258,10 @@ dependencies = [
  "android_logger",
  "log",
  "qaqh-client",
+ "qaqh-core",
  "qaqh-engine",
  "qaqh-protocol",
  "qaqh-tool-core",
- "qaqharness-core",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4456,48 +4498,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",
-]
-
-[[package]]
-name = "qaqharness-core"
-version = "27.0.0-alpha.2"
-dependencies = [
- "agent-client-protocol",
- "base64 0.23.1",
- "bytes",
- "hex",
- "iroh",
- "jsonc-parser",
- "libmimalloc-sys",
- "log",
- "mimalloc",
- "qaqh-auth",
- "qaqh-client",
- "qaqh-config",
- "qaqh-engine",
- "qaqh-gitx",
- "qaqh-mcp",
- "qaqh-protocol",
- "qaqh-sandbox",
- "qaqh-session",
- "qaqh-subagent",
- "qaqh-tool-core",
- "qaqh-tools",
- "qaqh-transport",
- "qaqh-tui",
- "rand",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "ulid",
- "uuid",
- "winresource",
 ]
 
 [[package]]

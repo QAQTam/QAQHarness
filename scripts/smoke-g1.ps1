@@ -1,4 +1,4 @@
-# G1 beta smoke (docs/archive/plan-beta-readiness.md): daemon -> gateway -> browser flow.
+﻿# G1 beta smoke (docs/archive/plan-beta-readiness.md): daemon -> gateway -> browser flow.
 # Covers: bootstrap nonce -> gateway session (cookie+CSRF) -> sessions ->
 # SessionCreate command -> ack -> SSE event frames -> approvals query.
 # Simulates the browser at HTTP level. Runs against an ISOLATED data root under
@@ -13,7 +13,7 @@ $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $daemon = Join-Path $repo "target\debug\qaqh.exe"
 $gateway = Join-Path $repo "target\debug\qaqh-webui-gateway.exe"
-if (-not (Test-Path $daemon)) { throw "build first: cargo build -p qaqharness-core" }
+if (-not (Test-Path $daemon)) { throw "build first: cargo build -p qaqh-core" }
 if (-not (Test-Path $gateway)) { throw "build first: cargo build -p qaqh-webui-gateway" }
 
 $data = Join-Path $env:TEMP ("qaqh-smoke-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
