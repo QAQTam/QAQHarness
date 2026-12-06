@@ -246,7 +246,7 @@ async fn two_host_sets_route_concurrently_without_cross_contamination() {
         names
     };
     assert_eq!(names(&tools_a), names(&tools_b), "两套宿主词表必须一致");
-    for name in ["spawn_subagent", "list_agents", "send_message", "wait_agent", "interrupt_agent"] {
+    for name in ["spawn_teammate", "list_teammates", "send_message", "wait_teammate", "interrupt_teammate"] {
         assert!(names(&tools_a).iter().any(|n| n == name), "v2 surface missing {name}");
     }
 

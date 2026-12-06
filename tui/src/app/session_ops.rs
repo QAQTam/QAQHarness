@@ -409,10 +409,9 @@ impl App {
     }
 
     pub(super) fn close_tab_by_session_id(&mut self, session_id: &str) {
-        // 子代理回收**不依赖** session_id 是否在本地 `tabs`：daemon 主动关父会话、
-        // 或父本身就是子代理时，父 session_id 从来不在 tabs 里——旧实现把整段回收罩在
-        // `tabs` 命中内，这些子代理的 timeline 流与本地快照就永远留在跟踪集里。
-        self.reclaim_subagents(session_id);
+        // `ADR-0053` 平等队友模型：关标签只收自己的账。**绝不**沿 reply_to 关系
+        // 连坐队友的 live 跟踪与本地快照——队友是独立会话，全队统一停止只走显式
+        // StopTeam（宪法 #11 用户空间不可变）。
         if let Some(pos) = self.tabs.iter().position(|s| s == session_id) {
             self.tabs.remove(pos);
             self.sessions.remove(session_id);
@@ -431,33 +430,6 @@ impl App {
         self.untrack_subagent(session_id);
         self.tracked_session_ids.remove(session_id);
         self.sync_tracked();
-    }
-
-    /// 按父子关系回收 `session_id` 名下的全部子代理（含多层嵌套）：停止 timeline
-    /// 跟踪并移除本地快照（子代理视图无宿主；daemon 侧 ephemeral 会话自会回收）。
-    ///
-    /// 先收集整个后代集合再统一删除——边删边找会把孙代一起弄丢（父条目随
-    /// 快照删除后，父子关系就无从查起）。
-    pub(super) fn reclaim_subagents(&mut self, session_id: &str) {
-        let mut descendants: Vec<String> = Vec::new();
-        let mut frontier = vec![session_id.to_owned()];
-        while let Some(parent) = frontier.pop() {
-            let children: Vec<String> = self.child_agent_ids(&parent);
-            for child in children {
-                if child == parent || descendants.contains(&child) {
-                    continue;
-                }
-                descendants.push(child.clone());
-                frontier.push(child);
-            }
-        }
-        for sub in descendants {
-            self.untrack_subagent(&sub);
-            self.sessions.remove(&sub);
-            if self.inspect.as_deref() == Some(sub.as_str()) {
-                self.inspect = None;
-            }
-        }
     }
 
     pub fn active_session_id(&self) -> Option<String> {
@@ -617,7 +589,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::protocol::{
-        TeamAgentResidency, TeamAgentSnapshot, TeamAgentStatus, TeamSnapshot, ToolMode, WorkspaceId,
+        TeamAgentResidency, TeamAgentStatus, TeamSnapshot, TeammateView, ToolMode, WorkspaceId,
     };
 
     fn summary(session_id: &str, activity: ActivityState, updated_at_ms: u64) -> SessionSummary {
@@ -752,7 +724,10 @@ mod tests {
             .or_default()
             .replace_from_snapshot(team_snapshot(
                 "root",
-                vec![agent("root", "/root", None), agent("child", "/root/child", Some("/root"))],
+                vec![
+                    teammate("root", "lead", "lead", None),
+                    teammate("child", "child", "teammate", Some("root")),
+                ],
             ));
         assert!(app.is_subagent_session("child"));
 
@@ -832,21 +807,25 @@ mod tests {
 
 
 
-    fn agent(agent_id: &str, agent_path: &str, parent: Option<&str>) -> TeamAgentSnapshot {
-        TeamAgentSnapshot {
-            agent_id: SessionId::new(agent_id).expect("agent id"),
-            agent_path: agent_path.to_owned(),
-            nickname: None,
+    fn teammate(member_id: &str, name: &str, role: &str, reply_to: Option<&str>) -> TeammateView {
+        TeammateView {
+            team_id: format!("team-{member_id}"),
+            member_id: member_id.to_owned(),
+            name: name.to_owned(),
+            role: role.to_owned(),
+            interaction_policy: crate::protocol::InteractionPolicy::Interactive,
+            backend: crate::protocol::MemberBackend::NativeSession,
+            head_session_id: SessionId::new(member_id).expect("head session id"),
+            reply_to_member_id: reply_to.map(str::to_owned),
             status: TeamAgentStatus::Running,
             residency: TeamAgentResidency::Loaded,
-            parent_agent_path: parent.map(str::to_owned),
         }
     }
 
-    fn team_snapshot(root: &str, agents: Vec<TeamAgentSnapshot>) -> TeamSnapshot {
+    fn team_snapshot(_root: &str, members: Vec<TeammateView>) -> TeamSnapshot {
         TeamSnapshot {
-            root_session_id: Some(SessionId::new(root).expect("root session id")),
-            agents,
+            team_id: Some("team-root".to_owned()),
+            members,
             unread_messages: Vec::new(),
             revision: 1,
             last_fact_seq: 1,
@@ -864,82 +843,53 @@ mod tests {
         team_snapshot(
             "root",
             vec![
-                agent("root", "/root", None),
-                agent("parent", "/root/parent", Some("/root")),
-                agent("sub", "/root/parent/sub", Some("/root/parent")),
-                agent("grand", "/root/parent/sub/grand", Some("/root/parent/sub")),
+                teammate("root", "lead", "lead", None),
+                teammate("parent", "parent", "teammate", Some("root")),
+                teammate("sub", "sub", "teammate", Some("parent")),
+                teammate("grand", "grand", "teammate", Some("sub")),
             ],
         )
     }
 
-    /// issue #2 缺陷 3：父 session_id **不在**本地 tabs（daemon 主动关父 / 父本身是
-    /// 子代理）时，也必须按 Team projection 的 parent_agent_path 回收后代。
+    /// `ADR-0053` 平等队友模型回归护栏：关闭任何标签（哪怕 lead）都**不连坐**
+    /// 队友——live 跟踪、本地快照与 roster 条目必须原样保留；统一停止只走显式 StopTeam。
     #[test]
-    fn close_tab_by_session_id_reclaims_children_of_non_tab_parent() {
+    fn closing_any_tab_never_reclaims_teammates() {
         let (mut app, _rx) = App::new_for_test();
 
         for session_id in ["root", "parent", "sub", "grand"] {
             app.sessions
                 .insert(session_id.into(), SessionState::new(session_id.into()));
         }
+        app.tabs.push("root".into());
         install_team(&mut app, "root", nested_snapshot());
         for session_id in ["sub", "grand"] {
             app.subagent_session_ids.insert(session_id.into());
         }
-        assert!(
-            !app.tabs.contains(&"parent".to_string()),
-            "前提：父不是本地标签"
-        );
 
         app.close_tab_by_session_id("parent");
 
         assert!(
-            !app.subagent_session_ids.contains("sub")
-                && !app.subagent_session_ids.contains("grand"),
-            "父不在 tabs 时子代理/孙代同样必须停止 timeline 跟踪"
+            app.subagent_session_ids.contains("sub")
+                && app.subagent_session_ids.contains("grand"),
+            "非标签队友会话的关闭指令不得连坐其他队友的 timeline 跟踪"
         );
         assert!(
-            !app.sessions.contains_key("sub") && !app.sessions.contains_key("grand"),
-            "子代理/孙代的本地快照随父一起回收"
+            app.sessions.contains_key("sub") && app.sessions.contains_key("grand"),
+            "队友本地快照必须保留，随时可回看"
         );
         assert!(
-            app.tracked_session_ids.is_empty(),
-            "跟踪集必须只剩真正打开的标签（此处没有标签）"
-        );
-        assert!(
-            app.teams["root"].agent_by_id("grand").is_some(),
+            app.teams["root"].agent_by_head("grand").is_some(),
             "roster 条目不能被 live 回收删掉"
         );
-    }
 
-    /// 回归护栏：父在 tabs 时行为不变（回收子代理 + 关标签）。
-    #[test]
-    fn close_tab_by_session_id_still_closes_tab_and_children() {
-        let (mut app, _rx) = App::new_for_test();
-        app.tabs.push("parent".into());
-        app.sessions
-            .insert("parent".into(), SessionState::new("parent".into()));
-        app.sessions
-            .insert("sub".into(), SessionState::new("sub".into()));
-        install_team(
-            &mut app,
-            "parent",
-            team_snapshot(
-                "parent",
-                vec![
-                    agent("parent", "/root", None),
-                    agent("sub", "/root/sub", Some("/root")),
-                ],
-            ),
-        );
-        app.subagent_session_ids.insert("sub".into());
-
-        app.close_tab_by_session_id("parent");
-
+        app.close_tab_by_session_id("root");
         assert!(app.tabs.is_empty());
-        assert!(!app.sessions.contains_key("parent"));
-        assert!(!app.teams.contains_key("parent"));
-        assert!(!app.subagent_session_ids.contains("sub"));
-        assert!(!app.sessions.contains_key("sub"));
+        assert!(!app.sessions.contains_key("root"));
+        assert!(
+            app.subagent_session_ids.contains("sub")
+                && app.subagent_session_ids.contains("grand"),
+            "lead 标签关闭同样不得打断队友观测"
+        );
     }
 }

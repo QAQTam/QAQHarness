@@ -1962,7 +1962,7 @@ fn team_page_body(
         .iter()
         .filter(|task| matches!(task.state, TaskState::Completed))
         .count();
-    let total_agents = resp.team.agents.len();
+    let total_agents = resp.team.members.len();
 
     let kpi_strip = div()
         .flex()
@@ -2110,54 +2110,43 @@ fn team_page_body(
             .collect()
     };
 
-    let mut sorted_agents = resp.team.agents.clone();
-    sorted_agents.sort_by(|a, b| a.agent_path.as_str().cmp(b.agent_path.as_str()));
-    let agent_cards: Vec<AnyElement> = if sorted_agents.is_empty() {
+    let mut sorted_members = resp.team.members.clone();
+    sorted_members.sort_by(|a, b| a.member_id.cmp(&b.member_id));
+    let agent_cards: Vec<AnyElement> = if sorted_members.is_empty() {
         vec![
             card(t)
                 .p_4()
                 .text_xs()
                 .text_color(t.dim)
-                .child("当前会话没有子代理花名册。")
+                .child("当前会话还没有队友；让模型 spawn_teammate 召集即可出现在这里。")
                 .into_any_element(),
         ]
     } else {
-        let count = sorted_agents.len();
-        sorted_agents
+        let count = sorted_members.len();
+        sorted_members
             .into_iter()
             .enumerate()
-            .map(|(idx, agent)| {
-                let raw_path = agent.agent_path.as_str().to_owned();
-                let depth = raw_path
-                    .trim_matches('/')
-                    .split('/')
-                    .filter(|seg| !seg.is_empty())
-                    .count()
-                    .saturating_sub(1);
-                let tail = raw_path
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("root");
-                let display = agent
-                    .nickname
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(tail)
-                    .to_owned();
-                let (status_label, status_color, active) = agent_status_meta(agent.status, t);
-                let residency_label = match agent.residency {
+            .map(|(idx, member)| {
+                let is_lead = member.role == "lead";
+                let display = member.name.clone();
+                let head_session_id = member.head_session_id.clone();
+                let (status_label, status_color, active) = agent_status_meta(member.status, t);
+                let residency_label = match member.residency {
                     qaqh_protocol::TeamAgentResidency::Loaded => "常驻",
                     qaqh_protocol::TeamAgentResidency::Unloaded => "已休眠",
                 };
-                let agent_session_id = agent.agent_id.clone();
-                let clickable = daemon.sessions.iter().any(|s| s.id == agent_session_id);
-                let tip_path = raw_path.clone();
+                let policy_label = match member.interaction_policy {
+                    qaqh_protocol::InteractionPolicy::Interactive => "审批直连",
+                    qaqh_protocol::InteractionPolicy::AutonomousSandbox => "自主沙箱",
+                };
+                let tip = format!(
+                    "member {} \nhead {}",
+                    member.member_id,
+                    head_session_id.as_str()
+                );
 
-                let mut row = div()
-                    .id(SharedString::from(format!("team-agent-{idx}")))
-                    .ml(px((depth * 18) as f32))
+                let row = div()
+                    .id(SharedString::from(format!("team-member-{idx}")))
                     .px_3p5()
                     .py_2p5()
                     .rounded(px(RADIUS_CARD))
@@ -2168,9 +2157,15 @@ fn team_page_body(
                     .items_center()
                     .justify_between()
                     .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
                     .tooltip(move |win, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip_path.clone()).build(win, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(win, cx)
                     })
+                    .on_click(cx.listener(move |daemon, _, window, cx| {
+                        // ADR-0053：面板直达任意队友会话（直聊按当前链头切流）。
+                        daemon.select(head_session_id.clone(), window, cx);
+                    }))
                     .child(
                         div()
                             .flex()
@@ -2192,7 +2187,7 @@ fn team_page_body(
                                     .text_xs()
                                     .text_color(t.faint)
                                     .truncate()
-                                    .child(raw_path),
+                                    .child(if is_lead { "lead" } else { "teammate" }),
                             ),
                     )
                     .child(
@@ -2201,18 +2196,10 @@ fn team_page_body(
                             .items_center()
                             .gap_2()
                             .flex_shrink_0()
+                            .child(div().text_xs().text_color(t.faint).child(policy_label))
                             .child(div().text_xs().text_color(t.faint).child(residency_label))
                             .child(pill(status_label, status_color, t)),
                     );
-
-                if clickable {
-                    row = row
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover))
-                        .on_click(cx.listener(move |daemon, _, window, cx| {
-                            daemon.select(agent_session_id.clone(), window, cx);
-                        }));
-                }
 
                 stagger_enter(
                     format!("team-agent-stagger-{}-{idx}", daemon.page_epoch),
@@ -2246,10 +2233,55 @@ fn team_page_body(
             .flex()
             .flex_col()
             .gap_2p5()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("成员花名册"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("成员花名册"),
+                    )
+                    .child(stop_team_button(resp.team.team_id.as_deref(), t, cx)),
+            )
             .children(agent_cards)
             .into_any_element(),
     ]
+}
+
+/// ADR-0053：显式 `StopTeam` 按钮——统一取消全队在飞回合；队友会话本身存续。
+fn stop_team_button(
+    team_id: Option<&str>,
+    t: &Palette,
+    cx: &mut Context<DaemonStore>,
+) -> AnyElement {
+    let Some(team_id) = team_id.map(str::to_owned) else {
+        return div().into_any_element();
+    };
+    div()
+        .id(SharedString::from("team-stop-button"))
+        .cursor_pointer()
+        .px_2p5()
+        .py_1()
+        .rounded(px(RADIUS_CARD))
+        .border_1()
+        .border_color(t.border_subtle)
+        .text_xs()
+        .text_color(t.warn)
+        .hover(|s| s.bg(t.hover))
+        .child("停止全队")
+        .on_click(cx.listener(move |daemon, _, _window, _cx| {
+            let _ = daemon.requests.unbounded_send(BridgeRequest::Command {
+                command_id: qaqh_gpui_wire::ids::new_id("cmd"),
+                request: qaqh_protocol::CommandRequest::StopTeam {
+                    team_id: team_id.clone(),
+                },
+            });
+        }))
+        .into_any_element()
 }
 
 fn kpi_card(label: &'static str, value: String, t: &Palette) -> Div {

@@ -175,25 +175,25 @@ fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
 #[test]
 fn task_builder_injects_identity_and_wraps_context() {
 
-    let bare = build_subagent_task("do the thing", "", false);
+    let bare = build_teammate_task("do the thing", "", false);
     assert!(bare.contains("[SYSTEM]"));
-    assert!(bare.contains(SUBAGENT_IDENTITY_PROMPT));
+    assert!(bare.contains(TEAMMATE_IDENTITY_PROMPT));
     assert!(bare.contains("[TASK]\ndo the thing"));
     assert!(!bare.contains("[CONTEXT]"));
-    assert!(bare.contains("you do not see the parent conversation"));
+    assert!(bare.contains("you do not see the lead conversation"));
 
     let with_ctx =
-        build_subagent_task("review the diff", "repo at F:\\proj\nbranch main", false);
+        build_teammate_task("review the diff", "repo at F:\\proj\nbranch main", false);
     assert!(with_ctx.contains(
-        "<main_subagent_message>\nrepo at F:\\proj\nbranch main\n</main_subagent_message>"
+        "<lead_message>\nrepo at F:\\proj\nbranch main\n</lead_message>"
     ));
     assert!(with_ctx.contains("[TASK]\nreview the diff"));
 
     assert!(with_ctx.find("[SYSTEM]").unwrap() < with_ctx.find("[TASK]").unwrap());
 
-    let forked = build_subagent_task("continue", "", true);
+    let forked = build_teammate_task("continue", "", true);
     assert!(forked.contains("completed turns are seeded into your context"));
-    assert!(forked.contains("do not see the parent's current in-flight turn"));
+    assert!(forked.contains("do not see the lead's current in-flight turn"));
 }
 
 #[test]

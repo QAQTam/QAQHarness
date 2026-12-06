@@ -237,7 +237,7 @@ fn footer_line(route: &WorkspaceRoute, theme: &Theme, back: ButtonVisual) -> Lin
         }
         WorkspaceRoute::Todo => "PgUp/PgDn 滚动 · F6 详情",
         WorkspaceRoute::Subagents { .. } => {
-            "↑↓/j/k 选择 · Enter transcript · 输入 path prefix 过滤 · Backspace 清除 · r 刷新"
+            "↑↓/j/k 选择 · Enter 直聊 · o 观测 · 输入 name 过滤 · r 刷新"
         }
         WorkspaceRoute::Subagent { .. } => {
             "Ctrl+↓ 返回父会话 · PgUp/PgDn 滚动 · Ctrl+Home/End 顶部/底部"
@@ -1851,33 +1851,25 @@ fn draw_team_roster(
     for (index, agent) in visible {
         let focused = index == selected;
         let visual = workspace_visual(app, WorkspaceHit::SubagentRow(index), focused);
-        // 后端 v4.2 删掉了快照里的 `role`（ADR-0033：身份以 agent_path 为权威，
-        // 展示名走 nickname）。列位保留，角色名取路径末段，取不到时给 "-"。
-        // RingingV3 的 `agent_path` 是扁平字符串：展示名取路径末段（取不到给 "-"）。
-        let role = agent
-            .agent_path
-            .rsplit('/')
-            .next()
-            .filter(|segment| !segment.is_empty())
-            .unwrap_or("-");
-        let nickname = agent.nickname.as_deref().unwrap_or("-");
+        // `ADR-0053` 平等队友模型：roster 以 member_id 为主键，展示列为队内
+        // name + role + 当前链头（链头是直聊/观测的实际寻址点）。
         let status = crate::app::team::status_label(agent.status);
         let residency = crate::app::team::residency_label(agent.residency);
         let line = Line::from(vec![
             Span::styled(if focused { "› " } else { "  " }, visual.foreground(theme)),
             Span::styled(
-                format!(
-                    "{:<18}",
-                    crate::app::truncate_str(agent.agent_path.as_str(), 18)
-                ),
+                format!(" {:<14}", crate::app::truncate_str(&agent.name, 14)),
                 visual.foreground(theme),
             ),
             Span::styled(
-                format!(" {:<8}", crate::app::truncate_str(role, 8)),
+                format!(" {:<8}", crate::app::truncate_str(&agent.role, 8)),
                 Style::new().fg(theme.text.dim),
             ),
             Span::styled(
-                format!(" {:<8}", crate::app::truncate_str(nickname, 8)),
+                format!(
+                    " {:<12}",
+                    crate::app::truncate_str(agent.head_session_id.as_str(), 12)
+                ),
                 Style::new().fg(theme.text.dim),
             ),
             Span::styled(
@@ -1908,9 +1900,9 @@ fn draw_team_roster(
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             if filter.is_empty() {
-                "  暂无 agent；等待 TeamSnapshot".to_owned()
+                "  暂无队友；等待 TeamSnapshot".to_owned()
             } else {
-                format!("  无匹配 path prefix：{filter}")
+                format!("  无匹配队友：{filter}")
             },
             Style::new().fg(theme.text.dim),
         )));
@@ -2515,32 +2507,47 @@ mod tests {
             "root".into(),
             crate::app::session::SessionState::new("root".into()),
         );
+        let member = |member_id: &str,
+                     name: &str,
+                     role: &str,
+                     head: &str,
+                     reply_to: Option<&str>,
+                     residency| crate::protocol::TeammateView {
+            team_id: "team-root".into(),
+            member_id: member_id.into(),
+            name: name.into(),
+            role: role.into(),
+            interaction_policy: crate::protocol::InteractionPolicy::Interactive,
+            backend: crate::protocol::MemberBackend::NativeSession,
+            head_session_id: crate::protocol::SessionId::new(head).expect("head id"),
+            reply_to_member_id: reply_to.map(str::to_owned),
+            status: crate::protocol::TeamAgentStatus::Running,
+            residency,
+        };
         let snapshot = crate::protocol::TeamSnapshot {
-            root_session_id: Some(
-                crate::protocol::SessionId::new("root").expect("session id"),
-            ),
-            agents: vec![
-                crate::protocol::TeamAgentSnapshot {
-                    agent_id: crate::protocol::SessionId::new("root").expect("agent id"),
-                    agent_path: "/root".into(),
-                    nickname: None,
-                    status: crate::protocol::TeamAgentStatus::Running,
-                    residency: crate::protocol::TeamAgentResidency::Loaded,
-                    parent_agent_path: None,
-                },
-                crate::protocol::TeamAgentSnapshot {
-                    agent_id: crate::protocol::SessionId::new("child").expect("agent id"),
-                    agent_path: "/root/reviewer".into(),
-                    nickname: Some("reviewer".into()),
-                    status: crate::protocol::TeamAgentStatus::Running,
-                    residency: crate::protocol::TeamAgentResidency::Unloaded,
-                    parent_agent_path: Some("/root".into()),
-                },
+            team_id: Some("team-root".into()),
+            members: vec![
+                member(
+                    "m-lead",
+                    "lead",
+                    "lead",
+                    "root",
+                    None,
+                    crate::protocol::TeamAgentResidency::Loaded,
+                ),
+                member(
+                    "child",
+                    "reviewer",
+                    "teammate",
+                    "child",
+                    Some("m-lead"),
+                    crate::protocol::TeamAgentResidency::Unloaded,
+                ),
             ],
             unread_messages: vec![crate::protocol::TeamInboxSummary {
                 message_id: "msg-1".into(),
-                author: "/root".into(),
-                recipient: "/root/reviewer".into(),
+                author: "m-lead".into(),
+                recipient: "child".into(),
                 task_id: Some("task-1".into()),
                 delivery: "steer".into(),
                 created_at_ms: 1,
@@ -2563,7 +2570,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(rendered.contains("/root/reviewer"), "{rendered}");
+        assert!(rendered.contains("reviewer"), "{rendered}");
         assert!(rendered.contains("unloaded"), "{rendered}");
         assert!(rendered.contains("INBOX"), "{rendered}");
         assert!(rendered.contains("steer"), "{rendered}");

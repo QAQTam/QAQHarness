@@ -544,6 +544,18 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
                 }
             }
         }
+        SessionEvent::MemberSessionAdvanced {
+            previous_session_id,
+            new_session_id,
+            ..
+        } => {
+            // ADR-0053：成员链头推进。正在观看被封箱头时自动切流到后继，
+            // 与 HandoffSealed 的 eager-jump 同一机制；roster 刷新由团队页
+            // 重新 GetTeam 完成。
+            if previous_session_id == store.session_id {
+                store.handoff_auto_jump = Some(new_session_id.as_str().to_owned());
+            }
+        }
         SessionEvent::PromptBlocked { reason, .. } => {
             store.operation_error = Some(format!("输入被 Hook 拦截：{reason}"));
         }

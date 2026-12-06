@@ -9,7 +9,6 @@ pub type HostFuture<'a, T> =
 
 pub use qaqh_protocol::InterAgentDelivery;
 
-/// 派生队友的成功回执（`ADR-0053` 扁平成员身份）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagent {
     pub child_session_id: String,

@@ -424,6 +424,19 @@ impl ApiCtx {
         }
     }
 
+    /// 显式 StopTeam：统一取消全队（含 lead）在飞回合（`ADR-0053`）。
+    pub async fn stop_team(&self, team_id: &str) -> Result<(), String> {
+        match self
+            .call(ControlRequest::Command(CommandRequest::StopTeam {
+                team_id: team_id.to_owned(),
+            }))
+            .await?
+        {
+            ControlResponse::Command(CommandResponse::CancelAccepted) => Ok(()),
+            other => Err(format!("StopTeam 回执形状不符：{other:?}")),
+        }
+    }
+
     /// Team 协作与任务板快照（roster / inbox / task board 的唯一权威来源）。
     pub async fn team(&self, session_id: &str) -> Result<Box<TeamOverview>, String> {
         let session = SessionId::new(session_id).map_err(|error| error.to_string())?;
@@ -1806,6 +1819,18 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 // ADR-0016：内核 fork 完成的纯信息广播（双发：封箱线与后继线）。
                 // TUI 不跟踪工作链血缘，后继会话由 `SessionRequest::List` 接入。
                 log::debug!("handoff sealed for {session_id}");
+            }
+            SessionEvent::MemberSessionAdvanced {
+                previous_session_id,
+                new_session_id,
+                ..
+            } => {
+                // ADR-0053：成员链头推进。观测焦点自动切到后继会话并重新拉取
+                // roster；封箱头的 live 订阅即刻停止，绝不双挂。
+                self.apply_member_head_advanced(
+                    previous_session_id.as_str(),
+                    new_session_id.as_str(),
+                );
             }
             SessionEvent::ProviderRetrying {
                 attempt,

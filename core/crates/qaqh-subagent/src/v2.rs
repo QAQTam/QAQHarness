@@ -128,9 +128,9 @@ impl AsyncTool for SpawnSubagentTool {
 
     fn spec(&self) -> ToolSpec {
         spec_of(
-            "spawn_subagent",
+            "spawn_teammate",
             ToolDomain::Subagent,
-            "Spawn a subagent conversation and return its session id.",
+            "Spawn an equal teammate in your agent team and deliver its first task.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
@@ -176,7 +176,7 @@ impl AsyncTool for SendMessageTool {
         spec_of(
             "send_message",
             ToolDomain::Subagent,
-            "Send a message to another agent session (trigger, queue, or steer).",
+            "Send a message to a teammate session (trigger, queue, or steer).",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
@@ -220,9 +220,9 @@ impl AsyncTool for WaitAgentTool {
 
     fn spec(&self) -> ToolSpec {
         spec_of(
-            "wait_agent",
+            "wait_teammate",
             ToolDomain::Subagent,
-            "Wait for subagent sessions to finish and return their outcomes.",
+            "Wait for teammate sessions to finish and return their outcomes.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
@@ -289,9 +289,9 @@ impl AsyncTool for ListAgentsTool {
 
     fn spec(&self) -> ToolSpec {
         spec_of(
-            "list_agents",
+            "list_teammates",
             ToolDomain::Subagent,
-            "List active and recent agent sessions with status and outcomes.",
+            "List teammates of the current team with status and outcomes.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             CONSERVATIVE,
@@ -352,9 +352,9 @@ impl AsyncTool for InterruptAgentTool {
 
     fn spec(&self) -> ToolSpec {
         spec_of(
-            "interrupt_agent",
+            "interrupt_teammate",
             ToolDomain::Subagent,
-            "Cancel a subagent's running turn without deleting the session.",
+            "Cancel a teammate's running turn without deleting the session or the team.",
             ToolCategory::Exec,
             ToolRisk::Administrative,
             CONSERVATIVE,
@@ -811,11 +811,11 @@ mod tests {
     };
 
     const THIRTEEN: [(&str, ToolDomain, ToolCategory, ToolRisk, u64); 13] = [
-        ("spawn_subagent", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 180_000),
+        ("spawn_teammate", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 180_000),
         ("send_message", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
-        ("wait_agent", ToolDomain::Subagent, ToolCategory::Read, ToolRisk::ReadOnly, 3_600_000),
-        ("list_agents", ToolDomain::Subagent, ToolCategory::Read, ToolRisk::ReadOnly, 30_000),
-        ("interrupt_agent", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
+        ("wait_teammate", ToolDomain::Subagent, ToolCategory::Read, ToolRisk::ReadOnly, 3_600_000),
+        ("list_teammates", ToolDomain::Subagent, ToolCategory::Read, ToolRisk::ReadOnly, 30_000),
+        ("interrupt_teammate", ToolDomain::Subagent, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
         ("task_create", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
         ("task_claim", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
         ("task_update", ToolDomain::TaskBoard, ToolCategory::Exec, ToolRisk::Administrative, 30_000),
@@ -1191,11 +1191,11 @@ mod tests {
     fn resources_are_none_for_all_thirteen() {
         let tools = tools_under_test();
         let samples: &[(&str, serde_json::Value)] = &[
-            ("spawn_subagent", serde_json::json!({ "task_description": "demo" })),
+            ("spawn_teammate", serde_json::json!({ "task_description": "demo" })),
             ("send_message", serde_json::json!({ "to": "s-1", "message": "hi" })),
-            ("wait_agent", serde_json::json!({ "targets": ["s-1"] })),
-            ("list_agents", serde_json::json!({})),
-            ("interrupt_agent", serde_json::json!({ "target": "s-1" })),
+            ("wait_teammate", serde_json::json!({ "targets": ["s-1"] })),
+            ("list_teammates", serde_json::json!({})),
+            ("interrupt_teammate", serde_json::json!({ "target": "s-1" })),
             ("task_create", serde_json::json!({ "title": "t" })),
             ("task_claim", serde_json::json!({ "task_id": "t-1", "action": "claim" })),
             ("task_update", serde_json::json!({ "task_id": "t-1", "action": "add_dependency", "depends_on": "t-0" })),
@@ -1229,7 +1229,7 @@ mod tests {
         };
 
         let spawn = decode_failure(
-            "spawn_subagent",
+            "spawn_teammate",
             serde_json::json!({ "task_description": "x", "unexpected": true }),
         );
         assert_eq!(spawn.stage, ErrorStage::ArgsDecode);
@@ -1362,7 +1362,7 @@ mod tests {
     async fn v1_execution_failures_bridge_to_precise_v2_failures() {
         let tools = tools_under_test();
 
-        let failure = find_tool(&tools, "wait_agent")
+        let failure = find_tool(&tools, "wait_teammate")
             .run(v2_ctx(), &serde_json::json!({ "targets": [] }))
             .expect("args must decode")
             .await

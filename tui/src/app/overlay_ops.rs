@@ -1040,6 +1040,11 @@ impl App {
                         });
                     }
                     KeyCode::Enter => {
+                        // 平等队友模型：Enter 直接开队友链头标签（直聊）。
+                        self.open_teammate_tab(selected);
+                    }
+                    KeyCode::Char('o') if filter.is_empty() => {
+                        // 'o' 保留旧观测视图（只读 transcript 观察，不占标签）。
                         self.workspace_open_subagent(selected);
                     }
                     KeyCode::Backspace => {

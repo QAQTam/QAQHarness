@@ -155,7 +155,7 @@ impl AgentRegistry {
                 .unwrap_or(false);
             if sealed {
                 log::info!(
-                    "[subagent] child {} turn {} sealed by handoff; successor owns continuation, no premature Completed push",
+                    "[team] child {} turn {} sealed by handoff; successor owns continuation, no premature Completed push",
                     notice.session_id,
                     notice.turn_id
                 );
@@ -167,7 +167,7 @@ impl AgentRegistry {
 
             TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
                 log::info!(
-                    "[subagent] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",
+                    "[team] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",
                     notice.session_id,
                     notice.turn_id
                 );
@@ -186,9 +186,9 @@ impl AgentRegistry {
             .unwrap_or_default();
         let name = child.name.clone();
         let header = if matches!(kind, SubagentTerminalKind::Failed) {
-            format!("subagent '{name}' failed (exit={exit})")
+            format!("teammate '{name}' failed (exit={exit})")
         } else {
-            format!("subagent '{name}' completed")
+            format!("teammate '{name}' completed")
         };
         let body = if answer.trim().is_empty() {
             notice.error.clone().unwrap_or_default()
@@ -196,9 +196,9 @@ impl AgentRegistry {
             answer
         };
         let text = format!(
-            "<qaqh_subagent_result name=\"{name}\" state=\"{state_tag}\" exit=\"{exit}\">\n{header}\n{body}\n</qaqh_subagent_result>"
+            "<qaqh_teammate_result name=\"{name}\" state=\"{state_tag}\" exit=\"{exit}\">\n{header}\n{body}\n</qaqh_teammate_result>"
         );
-        let message_id = format!("subagent-result:{}:{}", notice.session_id, notice.turn_id);
+        let message_id = format!("teammate-result:{}:{}", notice.session_id, notice.turn_id);
         let envelope = InterAgentEnvelope {
             message_id: message_id.clone(),
             root_session_id: child.team_id.clone(),
@@ -227,13 +227,13 @@ impl AgentRegistry {
         };
         if let Err(error) = self.dispatch(&parent, &InternalSessionCommand::SendInput(input)) {
             log::warn!(
-                "[subagent] terminal return to parent {parent} failed: {error}; answer recoverable from child {} turn {}",
+                "[team] terminal return to head {parent} failed: {error}; answer recoverable from child {} turn {}",
                 notice.session_id,
                 notice.turn_id
             );
         } else {
             log::info!(
-                "[subagent] terminal return delivered to parent {parent} (child={}, state={state_tag})",
+                "[team] terminal return delivered to head {parent} (child={}, state={state_tag})",
                 notice.session_id
             );
         }

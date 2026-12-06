@@ -369,7 +369,7 @@ async fn lead_handoff_preserves_running_teammates_and_routes_result_to_successor
     let harness = boot(
         vec![
             rule(
-                "qaqh_subagent_result",
+                "qaqh_teammate_result",
                 Plan::Content("T1-successor-got-final"),
             ),
             rule_once(
@@ -417,11 +417,11 @@ async fn lead_handoff_preserves_running_teammates_and_routes_result_to_successor
     assert_eq!(lead_member.head_session_id, successor);
 
     poll_until("successor routed teammate result", || {
-        harness.captured_has(&["qaqh_subagent_result", "T1-c-final-answer"])
+        harness.captured_has(&["qaqh_teammate_result", "T1-c-final-answer"])
     })
     .await;
     assert!(
-        !harness.captured_has(&["qaqh_subagent_result", "T1-SEAL"]),
+        !harness.captured_has(&["qaqh_teammate_result", "T1-SEAL"]),
         "terminal result must route to successor, never back to the sealed lead"
     );
 
@@ -465,7 +465,7 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
     let harness = boot(
         vec![
             rule(
-                "qaqh_subagent_result",
+                "qaqh_teammate_result",
                 Plan::Content("T2-lead-got-real-finish"),
             ),
             rule_once(
@@ -491,7 +491,7 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
     })
     .await;
     assert_eq!(
-        harness.captured_count(&["qaqh_subagent_result"]),
+        harness.captured_count(&["qaqh_teammate_result"]),
         0,
         "sealed teammate turn must not push a false completion to the lead"
     );
@@ -539,7 +539,7 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
     assert_eq!(member.reply_to_member_id.as_deref(), Some(lead.as_str()));
 
     poll_until("lead receives real finish", || {
-        harness.captured_has(&["qaqh_subagent_result", "T2-c2-real-final"])
+        harness.captured_has(&["qaqh_teammate_result", "T2-c2-real-final"])
     })
     .await;
     poll_until("lead routing turn settles", || {
@@ -633,7 +633,7 @@ async fn cancelling_lead_turn_never_kills_running_teammates_until_explicit_stop_
     let harness = boot(
         vec![
             rule(
-                "qaqh_subagent_result",
+                "qaqh_teammate_result",
                 Plan::Content("T4-lead-noted"),
             ),
             rule("T4-TASK-ONE", Plan::Delayed(700, "T4-c-done")),
@@ -704,7 +704,7 @@ async fn idle_unload_on_idle_lead_never_evicts_busy_teammate() {
     let harness = boot(
         vec![
             rule(
-                "qaqh_subagent_result",
+                "qaqh_teammate_result",
                 Plan::Content("T5-lead-revived"),
             ),
             rule("T5-TASK-C", Plan::Delayed(1800, "T5-c-final")),
@@ -744,7 +744,7 @@ async fn idle_unload_on_idle_lead_never_evicts_busy_teammate() {
     })
     .await;
     poll_until("lead cold-loaded to receive result", || {
-        harness.captured_has(&["qaqh_subagent_result", "T5-c-final"])
+        harness.captured_has(&["qaqh_teammate_result", "T5-c-final"])
     })
     .await;
     poll_until("revived lead settles routing turn", || {
@@ -764,7 +764,7 @@ async fn provider_disconnect_and_client_disconnect_keep_team_alive() {
     let harness = boot(
         vec![
             rule(
-                "qaqh_subagent_result",
+                "qaqh_teammate_result",
                 Plan::Content("T6-lead-noted"),
             ),
             rule("T6-TASK-C", Plan::Delayed(900, "T6-c-survives")),

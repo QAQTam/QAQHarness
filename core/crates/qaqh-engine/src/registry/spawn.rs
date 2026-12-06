@@ -676,11 +676,11 @@ mod tests {
     fn team_mode_switches_the_collaboration_surface() {
         let agent = manager_for(true, false);
         for name in [
-            "spawn_subagent",
+            "spawn_teammate",
             "send_message",
-            "wait_agent",
-            "list_agents",
-            "interrupt_agent",
+            "wait_teammate",
+            "list_teammates",
+            "interrupt_teammate",
         ] {
             assert!(agent.lookup(name).is_some(), "{name} must be callable");
         }
@@ -725,7 +725,7 @@ mod tests {
         let root = manager_for(false, false);
         assert!(root.lookup("create_goal").is_some());
         assert!(root.lookup("task_create").is_none());
-        assert!(root.lookup("spawn_subagent").is_some());
+        assert!(root.lookup("spawn_teammate").is_some());
     }
 }
 

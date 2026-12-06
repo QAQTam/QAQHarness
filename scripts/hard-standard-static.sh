@@ -146,8 +146,10 @@ def strip_literals(text):
                     j += 1
                     break
                 j += 1
+            newlines = text.count("\n", i, j)
             out.append('"')
-            out.append(" " * max(0, j - i - 2))
+            out.append(" " * max(0, j - i - 1 - newlines))
+            out.append("\n" * newlines)
             i = j
             continue
         out.append(ch)
@@ -397,8 +399,10 @@ def strip_literals(text):
                     j += 1
                     break
                 j += 1
+            newlines = text.count("\n", i, j)
             out.append('"')
-            out.append(" " * max(0, j - i - 2))
+            out.append(" " * max(0, j - i - 1 - newlines))
+            out.append("\n" * newlines)
             i = j
             continue
         if ch == "'":

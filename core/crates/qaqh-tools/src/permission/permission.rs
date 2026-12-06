@@ -416,9 +416,9 @@ pub fn needs_permission(
 
     if matches!(
         tool_name,
-        "spawn_subagent"
+        "spawn_teammate"
             | "send_message"
-            | "interrupt_agent"
+            | "interrupt_teammate"
             | "task_create"
             | "task_claim"
             | "task_update"
@@ -910,7 +910,7 @@ mod tests {
     fn skip_permissions_auto_approves_execution_and_network() {
         for (tool, category) in [
             ("exec_command", ToolCategory::Exec),
-            ("spawn_subagent", ToolCategory::Exec),
+            ("spawn_teammate", ToolCategory::Exec),
             ("web_fetch", ToolCategory::Net),
         ] {
             let decision = needs_permission(
