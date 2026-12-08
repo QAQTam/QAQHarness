@@ -116,7 +116,10 @@ async fn handle_conn(
 
     // 轻量调试与健康检查路由
     if path == "/health" {
-        let payload = serde_json::to_vec(&json!({ "ok": true, "app": "qaqh-pet", "version": env!("CARGO_PKG_VERSION") })).unwrap();
+        let payload = serde_json::to_vec(
+            &json!({ "ok": true, "app": "qaqh-pet", "version": env!("CARGO_PKG_VERSION") }),
+        )
+        .unwrap();
         write_json(&mut stream, 200, &[], &payload).await?;
         return Ok(());
     }
@@ -128,9 +131,14 @@ async fn handle_conn(
     }
     if path == "/say" {
         let text = query_param(query, "text").unwrap_or_default();
-        let secs = query_param(query, "seconds").and_then(|s| s.parse::<u64>().ok()).unwrap_or(8);
+        let secs = query_param(query, "seconds")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(8);
         if !text.is_empty() {
-            emit(PetEvent::Say { text: text.clone(), seconds: secs });
+            emit(PetEvent::Say {
+                text: text.clone(),
+                seconds: secs,
+            });
         }
         let payload = serde_json::to_vec(&json!({ "ok": true, "text": text })).unwrap();
         write_json(&mut stream, 200, &[], &payload).await?;
@@ -139,14 +147,36 @@ async fn handle_conn(
     if path == "/dev/event" {
         let kind = query_param(query, "kind").unwrap_or_else(|| "work-start".to_string());
         match kind.as_str() {
-            "work-start" => emit(PetEvent::WorkStarted { by_user: true }),
-            "thinking" => emit(PetEvent::StreamPhase { label: "思考中…".into() }),
-            "answering" => emit(PetEvent::StreamPhase { label: "回答中…".into() }),
-            "work-end" => emit(PetEvent::WorkEnded { is_error: false, summary: None }),
-            "work-error" => emit(PetEvent::WorkEnded { is_error: true, summary: Some("模拟测试报错".into()) }),
-            "waiting-user" => emit(PetEvent::ActivityChanged { waiting_user: true, running: false, label: "待审批!".into() }),
-            "handoff" => emit(PetEvent::HandoffSealed { work_summary: "完成桌宠开发交接".into() }),
-            "refresh" => { let _ = backend_tx.send(BackendCmd::RefreshBalance); }
+            "work-start" => emit(PetEvent::TurnStarted { by_user: true }),
+            "thinking" => emit(PetEvent::Activity {
+                waiting_user: false,
+                running: true,
+                label: "思考中…".into(),
+            }),
+            "answering" => emit(PetEvent::Activity {
+                waiting_user: false,
+                running: true,
+                label: "回答中…".into(),
+            }),
+            "work-end" => emit(PetEvent::TurnFinished {
+                is_error: false,
+                summary: None,
+            }),
+            "work-error" => emit(PetEvent::TurnFinished {
+                is_error: true,
+                summary: Some("模拟测试报错".into()),
+            }),
+            "waiting-user" => emit(PetEvent::Activity {
+                waiting_user: true,
+                running: false,
+                label: "待审批!".into(),
+            }),
+            "handoff" => emit(PetEvent::HandoffSealed {
+                summary: Some("完成桌宠开发交接".into()),
+            }),
+            "refresh" => {
+                let _ = backend_tx.send(BackendCmd::RefreshBalance);
+            }
             "quit" => emit(PetEvent::Quit),
             _ => {}
         }
@@ -239,10 +269,15 @@ async fn handle_conn(
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "resources/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "resources": [] } }),
         "prompts/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "prompts": [] } }),
-        "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tool_definitions() } }),
+        "tools/list" => {
+            json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tool_definitions() } })
+        }
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let res = call_tool(tool_name, &args, &status, &*emit, &backend_tx);
             json!({ "jsonrpc": "2.0", "id": id, "result": res })
         }
@@ -303,8 +338,11 @@ fn call_tool(
             if args.get("fresh").and_then(Value::as_bool) == Some(true) {
                 let _ = backend_tx.send(BackendCmd::RefreshBalance);
             }
-            let snap = status.read().unwrap().balance.clone();
-            let text = if !snap.connected {
+            let guard = status.read().expect("状态锁");
+            let snap = guard.balance.clone();
+            let daemon_connected = guard.daemon_connected;
+            drop(guard);
+            let text = if !daemon_connected {
                 "桌宠尚未连接到 qaqh-daemon。".to_string()
             } else if !snap.signed_in {
                 "DeepSeek 账户尚未登录。".to_string()
@@ -314,31 +352,49 @@ fn call_tool(
                     snap.total_display,
                     snap.recharge_total,
                     snap.bonus_total,
-                    if snap.has_usable_balance { "" } else { " · 余额不可用" },
-                    if snap.low_balance { " · 低于阈值" } else { "" },
+                    if snap.has_usable_balance {
+                        ""
+                    } else {
+                        " · 余额不可用"
+                    },
+                    if snap.low_balance {
+                        " · 低于阈值"
+                    } else {
+                        ""
+                    },
                 )
             };
             json!({ "content": [{ "type": "text", "text": text }] })
         }
         "pet_control" => {
-            let action = args.get("action").and_then(Value::as_str).unwrap_or("status");
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("status");
             match action {
                 "say" => {
-                    let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                    let text = args
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
                     if text.is_empty() {
                         return json!({ "content": [{ "type": "text", "text": "error: action=say 需要 text 参数" }], "isError": true });
                     }
                     let secs = args.get("seconds").and_then(Value::as_u64).unwrap_or(8);
-                    emit(PetEvent::Say { text: text.to_string(), seconds: secs });
+                    emit(PetEvent::Say {
+                        text: text.to_string(),
+                        seconds: secs,
+                    });
                     json!({ "content": [{ "type": "text", "text": format!("已让桌宠说：「{text}」") }] })
                 }
                 "pose" => {
                     let raw = args.get("pose").and_then(Value::as_str).unwrap_or("auto");
                     if raw.eq_ignore_ascii_case("auto") {
-                        emit(PetEvent::SetPose { pose: None });
-                        json!({ "content": [{ "type": "text", "text": "已恢复桌宠自动跟随 RingingV2 状态。" }] })
+                        emit(PetEvent::SetPose(None));
+                        json!({ "content": [{ "type": "text", "text": "已恢复桌宠自动跟随 daemon 状态。" }] })
                     } else if let Some(pose) = Pose::parse(raw) {
-                        emit(PetEvent::SetPose { pose: Some(pose) });
+                        emit(PetEvent::SetPose(Some(pose)));
                         json!({ "content": [{ "type": "text", "text": format!("已切换桌宠姿态为：{}", pose.label()) }] })
                     } else {
                         json!({ "content": [{ "type": "text", "text": format!("error: 未知姿态 {raw}") }], "isError": true })
@@ -357,15 +413,25 @@ fn call_tool(
                     let text = format!(
                         "桌宠运行中 | 姿态：{} | daemon：{} | 余额：{} | MCP：127.0.0.1:{}",
                         s.pose.label(),
-                        if s.daemon_connected { "已连接" } else { "离线" },
-                        if s.balance.total_display.is_empty() { "未知" } else { &s.balance.total_display },
+                        if s.daemon_connected {
+                            "已连接"
+                        } else {
+                            "离线"
+                        },
+                        if s.balance.total_display.is_empty() {
+                            "未知"
+                        } else {
+                            &s.balance.total_display
+                        },
                         s.mcp_port,
                     );
                     json!({ "content": [{ "type": "text", "text": text }] })
                 }
             }
         }
-        _ => json!({ "content": [{ "type": "text", "text": format!("error: 未知工具 {name}") }], "isError": true }),
+        _ => {
+            json!({ "content": [{ "type": "text", "text": format!("error: 未知工具 {name}") }], "isError": true })
+        }
     }
 }
 
@@ -416,7 +482,10 @@ async fn write_json(
     body: &[u8],
 ) -> std::io::Result<()> {
     let mut headers = vec![
-        ("Content-Type".to_string(), "application/json; charset=utf-8".to_string()),
+        (
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        ),
         ("Cache-Control".to_string(), "no-store".to_string()),
     ];
     headers.extend(extra.iter().cloned());

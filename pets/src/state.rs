@@ -1,23 +1,53 @@
-use std::path::PathBuf;
+//! 跨平台桌宠状态机（零 Ringing 依赖：只吃强类型信号，不认识协议类型）。
+//!
+//! 所有时间推进都通过显式 now 注入，因此整套状态跃迁可在无图形环境（CI 无头）完整反证。
+
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// 桌宠姿态（与情绪独立，支持自动跟随 RingingV2 或用户手动锁定）。
+use crate::config::PetConfig;
+use crate::menu::Menu;
+
+/// 活跃演出帧间隔：弹跳 / 星星 / 抓包 / 掌机动画。
+pub const FRAME_ACTIVE: Duration = Duration::from_millis(33);
+/// 温和帧间隔：干活呼吸 / 待审批敲玻璃 / 气泡过渡。
+pub const FRAME_CALM: Duration = Duration::from_millis(250);
+/// 待机唤醒间隔：只为眨眼，长周期唤醒（闲置 CPU ≈ 0）。
+pub const FRAME_IDLE: Duration = Duration::from_millis(4_200);
+
+const STARTLED_HOLD: Duration = Duration::from_millis(1_200);
+const HANDOFF_HOLD: Duration = Duration::from_secs(8);
+const HAPPY_HOLD: Duration = Duration::from_secs(4);
+const SPARKLE_HOLD: Duration = Duration::from_millis(900);
+const BOUNCE_HOLD: Duration = Duration::from_millis(550);
+const GAMING_AFTER: Duration = Duration::from_secs(120);
+const DOZE_AFTER: Duration = Duration::from_secs(600);
+
+/// 桌宠姿态（与情绪独立；locked_pose 非空时表示用户手动锁定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pose {
+    /// 待机。
     Idle,
+    /// 摸鱼打掌机。
     Gaming,
+    /// 被抓包（惊吓 1.2s）。
     Startled,
+    /// 干活。
     Working,
+    /// 待审批。
     WaitingApproval,
+    /// 已封箱交接。
     Handoff,
+    /// 打瞌睡。
     Doze,
+    /// 被拎起拖动中。
     Picked,
 }
 
 impl Pose {
+    /// 中文标签（菜单与徽章共用）。
     pub fn label(self) -> &'static str {
         match self {
             Self::Idle => "待机",
@@ -31,18 +61,24 @@ impl Pose {
         }
     }
 
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+    /// 菜单项 / CLI 解析（大小写不敏感）。
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
             "idle" => Some(Self::Idle),
             "gaming" | "game" => Some(Self::Gaming),
             "startled" => Some(Self::Startled),
             "working" | "work" => Some(Self::Working),
-            "waiting" | "waiting_approval" => Some(Self::WaitingApproval),
+            "waiting" | "waiting_approval" | "approval" => Some(Self::WaitingApproval),
             "handoff" => Some(Self::Handoff),
             "doze" | "sleep" => Some(Self::Doze),
-            "picked" | "pick" => Some(Self::Picked),
+            "picked" => Some(Self::Picked),
             _ => None,
         }
+    }
+
+    /// 可手动锁定的姿态（Picked / Startled 是纯演出态，不给锁）。
+    pub fn lockable(self) -> bool {
+        !matches!(self, Self::Picked | Self::Startled)
     }
 }
 
@@ -50,167 +86,185 @@ impl Pose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mood {
+    /// 平常。
     Normal,
+    /// 开心。
     Happy,
+    /// 担心（低余额 / 回合报错）。
     Worry,
+    /// 困（打瞌睡）。
     Sleepy,
 }
 
-/// 持久化配置（存放在 `%USERPROFILE%\.qaqh\pet-config.json`）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PetConfig {
-    pub x: Option<i32>,
-    pub y: Option<i32>,
-    pub scale: f32,
-    pub show_balance: bool,
-    pub always_on_top: bool,
-    pub low_balance: f64,
-    pub pack_id: String,
-    pub mcp_port: u16,
-    /// QAQH Electron 主程序路径（由设置页拉起时自动记录，供点击/双击唤回主窗）。
-    pub shell_exe: Option<String>,
-    /// 开发态启动 Electron 时附带的 app 目录参数；打包态为 None。
-    pub shell_arg: Option<String>,
-}
-
-impl Default for PetConfig {
-    fn default() -> Self {
-        Self {
-            x: None,
-            y: None,
-            scale: 1.0,
-            show_balance: true,
-            always_on_top: true,
-            low_balance: 10.0,
-            pack_id: "default".to_string(),
-            mcp_port: 47832,
-            shell_exe: None,
-            shell_arg: None,
-        }
-    }
-}
-
-impl PetConfig {
-    pub fn path() -> PathBuf {
-        user_qaqh_dir().join("pet-config.json")
-    }
-
-    pub fn load() -> Self {
-        let path = Self::path();
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str::<Self>(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
-        }
-    }
-
-    pub fn save(&self) {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
-        }
-    }
-}
-
-pub fn user_qaqh_dir() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        return PathBuf::from(profile).join(".qaqh");
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".qaqh");
-    }
-    PathBuf::from(".qaqh")
-}
-
-/// DeepSeek 账户余额投影（来源于 RingingV2 `dsaccount.balance`，凭据留在 daemon）。
-#[derive(Debug, Clone, Default, Serialize)]
+/// 余额投影（凭据始终留在 daemon，桌宠只见展示字符串）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BalanceSnapshot {
-    pub connected: bool,
+    /// 是否已登录。
     pub signed_in: bool,
+    /// 展示币种。
     pub currency: String,
+    /// 充值钱包合计。
     pub recharge_total: String,
+    /// 赠金钱包合计。
     pub bonus_total: String,
+    /// 总计展示串。
     pub total_display: String,
+    /// 总计数值（解析失败为 None）。
     pub numeric_total: Option<f64>,
+    /// 服务端判定余额是否可用。
     pub has_usable_balance: bool,
+    /// 是否低于本地阈值。
     pub low_balance: bool,
-    pub error: Option<String>,
 }
 
 /// 气泡台词。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Bubble {
+    /// 文本。
     pub text: String,
+    /// 过期时刻。
     pub expires_at: Instant,
 }
 
-/// 运行时对外共享只读状态（供 MCP `pet_control status` / `pet_balance` 读取）。
+/// 运行时对外只读状态（回环 MCP 只读它）。
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicStatus {
+    /// 生效姿态。
     pub pose: Pose,
+    /// 情绪。
     pub mood: Mood,
+    /// 手动锁定姿态。
     pub locked_pose: Option<Pose>,
+    /// daemon 是否已连上。
     pub daemon_connected: bool,
+    /// 正在观察的会话 id。
     pub watched_session: Option<String>,
+    /// 活动标签。
     pub activity_label: String,
+    /// 皮肤包 id。
     pub pack_id: String,
+    /// MCP 端口。
     pub mcp_port: u16,
+    /// 余额投影。
     pub balance: BalanceSnapshot,
 }
 
-/// 发往 UI 主线程的命令/事件。
-#[derive(Debug, Clone)]
+/// 后台 tokio 任务 → UI 主线程的跨平台信号。
+///
+/// 该枚举刻意不认识任何协议类型：ringing.rs 负责把 RingingV3 强类型事件翻译到这里，
+/// 平台层只做投影，从而保证状态机可无头单测（红→绿反证矩阵 #1 / #2 / #5）。
+#[derive(Debug, Clone, PartialEq)]
 pub enum PetEvent {
+    /// daemon 连接状态变化。
     DaemonConnected(bool),
+    /// 当前观察的会话变化。
     WatchedSession(Option<String>),
-    BalanceUpdated(BalanceSnapshot),
-    WorkStarted { by_user: bool },
-    WorkEnded { is_error: bool, summary: Option<String> },
-    ActivityChanged { waiting_user: bool, running: bool, label: String },
-    HandoffSealed { work_summary: String },
-    ProviderRetrying { attempt: u32, max_attempts: u32 },
-    StreamPhase { label: String },
-    ToolActivity { tool_name: String },
-    Say { text: String, seconds: u64 },
-    SetPose { pose: Option<Pose> },
+    /// 余额刷新。
+    Balance(BalanceSnapshot),
+    /// 回合开始。
+    TurnStarted {
+        /// 是否由用户输入触发。
+        by_user: bool,
+    },
+    /// 回合结束。
+    TurnFinished {
+        /// 是否失败终态。
+        is_error: bool,
+        /// 失败说明。
+        summary: Option<String>,
+    },
+    /// 交互待审批。
+    InteractionRequested {
+        /// 交互摘要（如工具名）。
+        detail: Option<String>,
+    },
+    /// 交接封箱。
+    HandoffSealed {
+        /// 交接摘要。
+        summary: Option<String>,
+    },
+    /// 活动状态变更。
+    Activity {
+        /// 是否在等用户。
+        waiting_user: bool,
+        /// 是否在跑回合。
+        running: bool,
+        /// 展示标签。
+        label: String,
+    },
+    /// Provider 重试提示。
+    ProviderRetrying {
+        /// 当前尝试次数。
+        attempt: u32,
+        /// 最大次数。
+        max_attempts: u32,
+    },
+    /// 让桌宠说一句。
+    Say {
+        /// 台词。
+        text: String,
+        /// 展示秒数。
+        seconds: u64,
+    },
+    /// 强制设置/清除手动锁定姿态。
+    SetPose(Option<Pose>),
+    /// 退出流程（仅平台层消费，状态机不改变姿态）。
     Quit,
 }
 
-/// UI 主线程向后台 RingingV2 任务发的控制命令。
-#[derive(Debug, Clone)]
+/// UI 主线程 → 后台任务的命令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendCmd {
+    /// 立即刷新余额。
     RefreshBalance,
 }
 
-/// 桌宠完整运行态（仅由 UI 线程独占读写，零锁竞争）。
+/// 桌宠完整运行态（仅 UI 主线程独占读写，零锁竞争）。
+#[derive(Debug)]
 pub struct PetState {
+    /// 持久化配置。
     pub config: PetConfig,
+    /// 自动姿态（可能被 locked_pose 覆盖）。
     pub pose: Pose,
+    /// 情绪。
     pub mood: Mood,
+    /// 手动锁定姿态。
     pub locked_pose: Option<Pose>,
+    /// daemon 连接状态。
     pub daemon_connected: bool,
+    /// 观察中的会话。
     pub watched_session: Option<String>,
+    /// 活动标签。
     pub activity_label: String,
+    /// 余额投影。
     pub balance: BalanceSnapshot,
+    /// 当前气泡。
     pub bubble: Option<Bubble>,
+    /// 右键菜单（None = 收起）。
+    pub menu: Option<Menu>,
+    /// 抓包惊吓到期时刻。
     pub startled_until: Option<Instant>,
-    pub happy_until: Option<Instant>,
+    /// 封箱姿态到期时刻。
     pub handoff_until: Option<Instant>,
+    /// 开心到期时刻。
+    pub happy_until: Option<Instant>,
+    /// 星星特效到期时刻。
     pub sparkle_until: Option<Instant>,
+    /// 弹跳开始时刻。
     pub bounce_started: Option<Instant>,
+    /// 进入空闲的时刻。
     pub idle_since: Instant,
+    /// 最近一次用户交互时刻。
     pub last_interaction: Instant,
+    /// 进程启动时刻（眨眼与呼吸相位基准）。
     pub started_at: Instant,
-    pub blink_phase: f32,
+    /// 台词轮换游标。
     pub line_counter: usize,
 }
 
 impl PetState {
-    pub fn new(config: PetConfig) -> Self {
-        let now = Instant::now();
+    /// 新建运行态（带一句欢迎气泡）。
+    pub fn new(config: PetConfig, now: Instant) -> Self {
         Self {
             config,
             pose: Pose::Idle,
@@ -224,76 +278,224 @@ impl PetState {
                 text: "星灵 Astra 已就绪✦ 右键可切换姿态或刷新余额。".to_string(),
                 expires_at: now + Duration::from_secs(6),
             }),
+            menu: None,
             startled_until: None,
-            happy_until: None,
             handoff_until: None,
+            happy_until: None,
             sparkle_until: None,
             bounce_started: Some(now),
             idle_since: now,
             last_interaction: now,
             started_at: now,
-            blink_phase: 0.0,
             line_counter: 0,
         }
     }
 
-    pub fn say(&mut self, text: impl Into<String>, seconds: u64) {
+    /// 下一句台词游标。
+    pub fn next_idx(&mut self) -> usize {
+        let index = self.line_counter;
+        self.line_counter = self.line_counter.wrapping_add(1);
+        index
+    }
+
+    /// 说一句（空串忽略，时长钳制 2~30s）。
+    pub fn say(&mut self, text: impl Into<String>, seconds: u64, now: Instant) {
         let text = text.into().trim().to_string();
         if text.is_empty() {
             return;
         }
-        let secs = seconds.clamp(2, 30);
         self.bubble = Some(Bubble {
             text,
-            expires_at: Instant::now() + Duration::from_secs(secs),
+            expires_at: now + Duration::from_secs(seconds.clamp(2, 30)),
         });
     }
 
-    pub fn next_idx(&mut self) -> usize {
-        let i = self.line_counter;
-        self.line_counter = self.line_counter.wrapping_add(1);
-        i
-    }
-
-    pub fn trigger_bounce(&mut self, sparkle: bool) {
-        let now = Instant::now();
+    /// 触发弹跳（可选星星特效）。
+    pub fn trigger_bounce(&mut self, sparkle: bool, now: Instant) {
         self.bounce_started = Some(now);
         self.last_interaction = now;
         if sparkle {
-            self.sparkle_until = Some(now + Duration::from_millis(900));
+            self.sparkle_until = Some(now + SPARKLE_HOLD);
         }
     }
 
+    /// 生效姿态：拖动 > 手动锁定 > 自动。
     pub fn effective_pose(&self) -> Pose {
         if self.pose == Pose::Picked {
             return Pose::Picked;
         }
-        if let Some(locked) = self.locked_pose {
-            return locked;
+        self.locked_pose.unwrap_or(self.pose)
+    }
+
+    /// 应用一条跨平台信号（状态机唯一入口）。
+    pub fn apply(&mut self, event: PetEvent, now: Instant) {
+        match event {
+            PetEvent::DaemonConnected(connected) => {
+                self.daemon_connected = connected;
+                if connected {
+                    if self.activity_label == "离线" {
+                        self.activity_label = "待机".to_string();
+                    }
+                } else {
+                    self.watched_session = None;
+                    self.activity_label = "离线".to_string();
+                    if !matches!(self.effective_pose(), Pose::Picked) {
+                        self.pose = Pose::Idle;
+                    }
+                }
+            }
+            PetEvent::WatchedSession(session) => {
+                self.watched_session = session;
+            }
+            PetEvent::Balance(balance) => {
+                self.balance = balance;
+                if self.locked_pose.is_none() {
+                    self.mood = if self.balance.low_balance {
+                        Mood::Worry
+                    } else {
+                        Mood::Normal
+                    };
+                }
+            }
+            PetEvent::TurnStarted { by_user } => {
+                let _ = by_user;
+                self.idle_since = now;
+                self.activity_label = "思考中…".to_string();
+                if self.locked_pose.is_some() {
+                    return;
+                }
+                if self.effective_pose() == Pose::Gaming {
+                    self.pose = Pose::Startled;
+                    self.startled_until = Some(now + STARTLED_HOLD);
+                    self.mood = Mood::Worry;
+                } else {
+                    self.pose = Pose::Working;
+                    self.mood = Mood::Normal;
+                }
+                self.trigger_bounce(true, now);
+            }
+            PetEvent::TurnFinished { is_error, summary } => {
+                if !is_error {
+                    self.idle_since = now;
+                }
+                self.activity_label = if is_error {
+                    "回合失败".to_string()
+                } else {
+                    "待机".to_string()
+                };
+                if self.locked_pose.is_some() {
+                    return;
+                }
+                self.pose = Pose::Idle;
+                if is_error {
+                    self.mood = Mood::Worry;
+                } else {
+                    self.mood = Mood::Happy;
+                    self.happy_until = Some(now + HAPPY_HOLD);
+                }
+                if let Some(summary) = summary
+                    && is_error
+                {
+                    self.say(summary, 8, now);
+                }
+            }
+            PetEvent::InteractionRequested { detail } => {
+                self.activity_label = "待审批!".to_string();
+                if self.locked_pose.is_some() {
+                    return;
+                }
+                self.pose = Pose::WaitingApproval;
+                self.handoff_until = None;
+                let text = match detail {
+                    Some(detail) if !detail.trim().is_empty() => {
+                        format!("敲玻璃！Agent 正在等你审批：{detail}")
+                    }
+                    _ => "敲玻璃！Agent 正在等你审批或回答哦~".to_string(),
+                };
+                self.say(text, 12, now);
+                self.trigger_bounce(true, now);
+            }
+            PetEvent::HandoffSealed { summary } => {
+                self.activity_label = "已封箱".to_string();
+                if self.locked_pose.is_some() {
+                    return;
+                }
+                self.pose = Pose::Handoff;
+                self.startled_until = None;
+                self.handoff_until = Some(now + HANDOFF_HOLD);
+                self.mood = Mood::Happy;
+                let text = match summary {
+                    Some(summary) if !summary.trim().is_empty() => {
+                        format!("已封箱交接✦ 上下文打包完毕：{summary}")
+                    }
+                    _ => "已封箱交接✦ 上下文打包完毕，新会话接棒~".to_string(),
+                };
+                self.say(text, 10, now);
+                self.trigger_bounce(true, now);
+            }
+            PetEvent::Activity {
+                waiting_user,
+                running,
+                label,
+            } => {
+                self.activity_label = label;
+                if self.locked_pose.is_some() {
+                    return;
+                }
+                if waiting_user {
+                    self.pose = Pose::WaitingApproval;
+                    self.handoff_until = None;
+                } else if running {
+                    if matches!(self.effective_pose(), Pose::Startled | Pose::Handoff) {
+                        return;
+                    }
+                    self.pose = Pose::Working;
+                    self.idle_since = now;
+                } else {
+                    if matches!(self.effective_pose(), Pose::Startled | Pose::Handoff) {
+                        return;
+                    }
+                    if self.effective_pose() != Pose::Idle {
+                        self.idle_since = now;
+                    }
+                    self.pose = Pose::Idle;
+                }
+            }
+            PetEvent::ProviderRetrying {
+                attempt,
+                max_attempts,
+            } => {
+                self.activity_label = format!("重试 {attempt}/{max_attempts}");
+            }
+            PetEvent::Say { text, seconds } => {
+                self.say(text, seconds, now);
+            }
+            PetEvent::SetPose(pose) => {
+                self.locked_pose = pose.filter(|pose| pose.lockable());
+                if let Some(locked) = self.locked_pose {
+                    self.pose = locked;
+                }
+            }
+            PetEvent::Quit => {}
         }
-        self.pose
     }
 
-    pub fn needs_active_fps(&self) -> bool {
-        let now = Instant::now();
-        self.bounce_started.is_some_and(|t| now.duration_since(t) < Duration::from_millis(550))
-            || self.sparkle_until.is_some_and(|t| now < t)
-            || self.startled_until.is_some_and(|t| now < t)
-            || matches!(self.effective_pose(), Pose::WaitingApproval | Pose::Picked)
-    }
-
-    pub fn tick_timers(&mut self) {
-        let now = Instant::now();
-        if self.bubble.as_ref().is_some_and(|b| now >= b.expires_at) {
+    /// 推进时钟（无事件也会走到这里，因此必须零分配、零 IO）。
+    pub fn tick(&mut self, now: Instant) {
+        if self
+            .bubble
+            .as_ref()
+            .is_some_and(|bubble| now >= bubble.expires_at)
+        {
             self.bubble = None;
         }
-        if self.startled_until.is_some_and(|t| now >= t) {
+        if self.startled_until.is_some_and(|until| now >= until) {
             self.startled_until = None;
             if self.pose == Pose::Startled {
                 self.pose = Pose::Working;
             }
         }
-        if self.happy_until.is_some_and(|t| now >= t) {
+        if self.happy_until.is_some_and(|until| now >= until) {
             self.happy_until = None;
             if self.mood == Mood::Happy {
                 self.mood = if self.balance.low_balance {
@@ -303,31 +505,71 @@ impl PetState {
                 };
             }
         }
-        if self.handoff_until.is_some_and(|t| now >= t) {
+        if self.handoff_until.is_some_and(|until| now >= until) {
             self.handoff_until = None;
             if self.pose == Pose::Handoff {
                 self.pose = Pose::Idle;
+                self.idle_since = now;
             }
         }
-        if self.sparkle_until.is_some_and(|t| now >= t) {
+        if self.sparkle_until.is_some_and(|until| now >= until) {
             self.sparkle_until = None;
         }
-        // 自动节奏：空闲 2 分钟切掌机摸鱼，空闲 10 分钟打瞌睡
-        if self.locked_pose.is_none() {
-            let idle_dur = now.duration_since(self.idle_since).min(now.duration_since(self.last_interaction));
-            if self.pose == Pose::Idle && idle_dur > Duration::from_secs(120) {
+        if self
+            .bounce_started
+            .is_some_and(|started| now.saturating_duration_since(started) >= BOUNCE_HOLD)
+        {
+            self.bounce_started = None;
+        }
+        if self.locked_pose.is_none()
+            && self.handoff_until.is_none()
+            && self.startled_until.is_none()
+        {
+            let idle = now
+                .saturating_duration_since(self.idle_since)
+                .min(now.saturating_duration_since(self.last_interaction));
+            if self.pose == Pose::Idle && idle > GAMING_AFTER {
                 self.pose = Pose::Gaming;
-            } else if self.pose == Pose::Gaming && idle_dur > Duration::from_secs(600) {
+                self.mood = Mood::Normal;
+            } else if self.pose == Pose::Gaming && idle > DOZE_AFTER {
                 self.pose = Pose::Doze;
                 self.mood = Mood::Sleepy;
             }
         }
-        // 眨眼周期（每 4.2 秒眨一次，持续 150ms）
-        let elapsed = now.duration_since(self.started_at).as_secs_f32();
-        let cycle = elapsed % 4.2;
-        self.blink_phase = if cycle > 4.05 { 1.0 } else { 0.0 };
     }
 
+    /// 眨眼进度（1 = 闭眼）。0.15s 闭眼 / 4.2s 周期。
+    pub fn blink_phase(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started_at).as_secs_f32();
+        if elapsed % 4.2 > 4.05 { 1.0 } else { 0.0 }
+    }
+
+    /// 下一帧调度（红→绿反证矩阵 #5）：None = 停止定时器，只等事件唤醒。
+    pub fn next_frame_delay(&self, now: Instant) -> Option<Duration> {
+        if self
+            .bounce_started
+            .is_some_and(|started| now.saturating_duration_since(started) < BOUNCE_HOLD)
+            || self.sparkle_until.is_some_and(|until| now < until)
+            || self.startled_until.is_some_and(|until| now < until)
+        {
+            return Some(FRAME_ACTIVE);
+        }
+        if self.bubble.is_some() {
+            return Some(FRAME_CALM);
+        }
+        match self.effective_pose() {
+            Pose::Gaming => Some(FRAME_ACTIVE),
+            Pose::Picked
+            | Pose::WaitingApproval
+            | Pose::Working
+            | Pose::Startled
+            | Pose::Handoff => Some(FRAME_CALM),
+            Pose::Doze => None,
+            Pose::Idle => Some(FRAME_IDLE),
+        }
+    }
+
+    /// 对外只读投影。
     pub fn to_public_status(&self) -> PublicStatus {
         PublicStatus {
             pose: self.effective_pose(),
@@ -342,3 +584,6 @@ impl PetState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
