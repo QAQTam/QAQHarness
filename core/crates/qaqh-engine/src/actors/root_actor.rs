@@ -63,6 +63,7 @@ pub struct SubagentSpawnRequest {
     pub ephemeral: bool,
 
     pub fork: bool,
+    pub interaction_policy: qaqh_protocol::InteractionPolicy,
 }
 
 #[derive(Clone)]
@@ -310,6 +311,7 @@ fn spawn_subagent_from_request(
             workspace: opts.workspace.as_deref(),
             ephemeral: opts.ephemeral,
             fork: opts.fork,
+            interaction_policy: opts.interaction_policy,
         },
     )?;
     log::info!(

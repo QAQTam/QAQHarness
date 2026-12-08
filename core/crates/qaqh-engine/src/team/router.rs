@@ -91,7 +91,13 @@ impl MemberRouter {
     pub(crate) fn remove_member(&mut self, member_id: &str) {
         if let Some(identity) = self.members.remove(member_id) {
             self.head_of.remove(&identity.head_session_id);
-            self.lead_of.remove(&identity.team_id);
+            if self
+                .lead_of
+                .get(&identity.team_id)
+                .is_some_and(|id| id == &identity.member_id)
+            {
+                self.lead_of.remove(&identity.team_id);
+            }
         }
     }
 
@@ -130,5 +136,49 @@ impl MemberRouter {
             .get(team_id)
             .and_then(|member_id| self.members.get(member_id))
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_member(member_id: &str, name: &str, role: &str, head: &str) -> MemberIdentity {
+        MemberIdentity {
+            team_id: "team-1".to_string(),
+            member_id: member_id.to_string(),
+            name: name.to_string(),
+            role: role.to_string(),
+            interaction_policy: InteractionPolicy::Interactive,
+            head_session_id: head.to_string(),
+            reply_to_member_id: None,
+            created_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn removing_non_lead_teammate_preserves_team_lead_index() {
+        let mut router = MemberRouter::default();
+        router.register(sample_member(
+            "m-lead",
+            "lead",
+            qaqh_session::db::team::MEMBER_ROLE_LEAD,
+            "s-lead",
+        ));
+        router.register(sample_member(
+            "m-worker",
+            "worker",
+            qaqh_session::db::team::MEMBER_ROLE_TEAMMATE,
+            "s-worker",
+        ));
+
+        router.remove_member("m-worker");
+        assert!(router.member("m-worker").is_none());
+        assert_eq!(
+            router.lead_of_team("team-1").map(|m| m.member_id.as_str()),
+            Some("m-lead")
+        );
+
+        router.remove_member("m-lead");
+        assert!(router.lead_of_team("team-1").is_none());
+    }
 }

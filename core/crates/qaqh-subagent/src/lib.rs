@@ -50,6 +50,29 @@ pub struct SpawnSubagentArgs {
     /// child's log (the current in-flight turn is not included).
     #[serde(default)]
     mode: Option<SpawnMode>,
+    /// Interaction policy: interactive (default) = privileged actions route
+    /// through InteractionBroker for user approval; autonomous_sandbox =
+    /// unattended sandbox that denies interactive approvals directly.
+    #[serde(default)]
+    interaction_policy: Option<SpawnInteractionPolicy>,
+}
+
+/// Teammate interaction policy exposed on `spawn_teammate`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnInteractionPolicy {
+    #[default]
+    Interactive,
+    AutonomousSandbox,
+}
+
+impl From<SpawnInteractionPolicy> for qaqh_protocol::InteractionPolicy {
+    fn from(value: SpawnInteractionPolicy) -> Self {
+        match value {
+            SpawnInteractionPolicy::Interactive => Self::Interactive,
+            SpawnInteractionPolicy::AutonomousSandbox => Self::AutonomousSandbox,
+        }
+    }
 }
 
 /// Subagent context inheritance mode folded into the single `mode` parameter.
@@ -510,6 +533,8 @@ async fn handle_spawn_subagent(
     let task = args.task_description;
     let context = args.context.unwrap_or_default();
     let fork = args.mode.unwrap_or_default() == SpawnMode::Fork;
+    let interaction_policy: qaqh_protocol::InteractionPolicy =
+        args.interaction_policy.unwrap_or_default().into();
 
     let tools: Vec<String> = Vec::new();
 
@@ -537,6 +562,7 @@ async fn handle_spawn_subagent(
             selection: None,
             workspace: workspace.as_deref(),
             fork,
+            interaction_policy,
         })
         .await
         .map_err(|error| {

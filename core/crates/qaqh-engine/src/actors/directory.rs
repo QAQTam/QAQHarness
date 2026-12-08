@@ -253,6 +253,7 @@ impl RootDirectory {
         selection: Option<&qaqh_config::provider::ModelSelection>,
         workspace: Option<&str>,
         fork: bool,
+        interaction_policy: qaqh_protocol::InteractionPolicy,
     ) -> QaqhResult<crate::registry::SpawnedSubagentInfo> {
         let root = self.root_of(parent_session_id)?;
         self.ensure_tree(&root)?
@@ -266,6 +267,7 @@ impl RootDirectory {
                     .map(str::to_string),
                 ephemeral: false,
                 fork,
+                interaction_policy,
             })
             .await
     }

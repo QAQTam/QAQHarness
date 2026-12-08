@@ -1,7 +1,7 @@
 # `27.0.0-alpha.4` 执行蓝图：Agent Teammate 平等队友体系（按 `main` `98101722` 重校准版）
 
-> **状态**：`已校准定稿（待启动 · 取代旧 V27_0_ALPHA_1_PLAN（作废冻结）.md）` · 2026-12-06  
-> **架构依据**：[AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0033](../adr/0033-agent-team-2-colleagues-over-sessions.md)（`已采纳`）、[ADR-0052](../adr/0052-subagent-collab-deadlock-fixes.md)（`已采纳（已实施）`）、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)（`已采纳（未实施）`）、[ADR-0055](../adr/0055-rust-comment-purge-zero-exception.md)（核心零非豁免注释）、[ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)（有界内存契约）  
+> **状态**：`已完成（T1-0..T1-3 全绿封板 · 取代旧 V27_0_ALPHA_1_PLAN（作废冻结）.md）` · 2026-12-06  
+> **架构依据**：[AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1–17 条）、[ADR-0033](../adr/0033-agent-team-2-colleagues-over-sessions.md)（`已采纳`）、[ADR-0052](../adr/0052-subagent-collab-deadlock-fixes.md)（`已采纳（已实施）`）、[ADR-0053](../adr/0053-agent-teammate-peer-model.md)（`已采纳（已实施）`）、[ADR-0055](../adr/0055-rust-comment-purge-zero-exception.md)（核心零非豁免注释）、[ADR-0057](../adr/0057-100h-memory-budget-o1-bounds-and-gpui-render-decoupling.md)（有界内存契约）  
 > **目标仓库**：`/home/qaqtam/项目/QAQHarness`（三 Workspace Monorepo：`core/` + `desktop/` + `tui/`）  
 > **开发工作树**：单活跃平级 worktree `../QAQHarness-wt-27.0-alpha.4`（分支 `feat/27.0-alpha.4-agent-teammate`），共享 target 目录，严禁 `git checkout`（宪法 #14/#15）
 

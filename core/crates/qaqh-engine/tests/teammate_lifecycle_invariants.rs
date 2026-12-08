@@ -211,6 +211,7 @@ impl Harness {
                 selection: None,
                 workspace: None,
                 fork: false,
+                interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
             })
             .await
             .expect("spawn teammate")

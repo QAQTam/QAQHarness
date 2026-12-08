@@ -6,7 +6,7 @@ use super::sessions::NewSession;
 use super::util::now_ms;
 
 pub fn set_handoff_from(
-    conn: &mut Connection,
+    conn: &Connection,
     session_id: &str,
     from_session_id: &str,
 ) -> rusqlite::Result<()> {
@@ -80,18 +80,41 @@ pub fn mark_handoff_sealed(conn: &mut Connection, session_id: &str) -> rusqlite:
     Ok(())
 }
 
+pub struct HandoffSuccessorOutcome {
+    pub advanced_member: Option<super::team::TeamMemberRow>,
+}
+
 pub fn create_handoff_successor(
     conn: &mut Connection,
     successor: &NewSession,
     from_session: &str,
     chain_root: &str,
-) -> Result<bool, DbError> {
-    if handoff_chain_head(conn, chain_root)? != from_session {
-        return Ok(false);
+) -> Result<Option<HandoffSuccessorOutcome>, DbError> {
+    let tx = conn.transaction()?;
+    if handoff_chain_head(&tx, chain_root)? != from_session {
+        return Ok(None);
     }
-    super::sessions::create_session(conn, successor)?;
-    set_handoff_from(conn, &successor.session_id, from_session)?;
-    Ok(true)
+    super::sessions::create_session(&tx, successor)?;
+    set_handoff_from(&tx, &successor.session_id, from_session)?;
+    let advanced_member = if let Some(mut member) =
+        super::team::member_by_head_session(&tx, from_session)?
+    {
+        super::team::member_advance_head(
+            &tx,
+            &member.team_id,
+            &member.member_id,
+            from_session,
+            &successor.session_id,
+            now_ms(),
+        )
+        .map_err(DbError::Corrupt)?;
+        member.head_session_id = successor.session_id.clone();
+        Some(member)
+    } else {
+        None
+    };
+    tx.commit()?;
+    Ok(Some(HandoffSuccessorOutcome { advanced_member }))
 }
 
 pub fn sealed_handoff_sessions(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {

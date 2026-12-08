@@ -94,6 +94,7 @@ pub struct SpawnSubagentRequest<'a> {
     pub workspace: Option<&'a str>,
 
     pub fork: bool,
+    pub interaction_policy: qaqh_protocol::InteractionPolicy,
 }
 
 #[derive(Debug, Clone)]
