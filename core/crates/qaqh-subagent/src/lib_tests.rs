@@ -39,25 +39,6 @@ fn stub_subagent_host() -> Arc<dyn SubagentHost> {
     Arc::new(StubHost)
 }
 
-struct StubTaskHost;
-impl TaskBoardHost for StubTaskHost {
-    fn task_create(&self, _r: TaskCreateRequest<'_>) -> Result<TaskBoardTask, String> {
-        Err("stub".to_string())
-    }
-    fn task_claim(&self, _r: TaskClaimRequest<'_>) -> Result<TaskBoardTask, String> {
-        Err("stub".to_string())
-    }
-    fn task_update(&self, _r: TaskUpdateRequest<'_>) -> Result<TaskBoardTask, String> {
-        Err("stub".to_string())
-    }
-    fn task_close(&self, _r: TaskCloseRequest<'_>) -> Result<TaskBoardTask, String> {
-        Err("stub".to_string())
-    }
-    fn task_list(&self, _r: TaskListRequest<'_>) -> Result<TaskListPage, String> {
-        Err("stub".to_string())
-    }
-}
-
 #[test]
 fn spawn_subagent_schema_never_accepts_api_keys() {
 
@@ -147,7 +128,13 @@ fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
         .as_object()
         .expect("tool properties should be an object");
 
-    let expected: Vec<&str> = vec!["task_description", "agent_name", "context", "mode"];
+    let expected: Vec<&str> = vec![
+        "task_description",
+        "agent_name",
+        "context",
+        "mode",
+        "interaction_policy",
+    ];
     assert_eq!(properties.len(), expected.len());
     for key in expected {
         assert!(properties.contains_key(key), "missing {key}");
@@ -259,6 +246,7 @@ async fn missing_task_keeps_the_legacy_error_code() {
                 agent_name: None,
                 context: None,
                 mode: None,
+                interaction_policy: None,
             },
         )
         .await
@@ -569,6 +557,7 @@ async fn default_spawn_name_skips_taken_siblings() {
         agent_name: None,
         context: None,
         mode: None,
+        interaction_policy: None,
     };
     let first = tool
         .execute(&collab_ctx("root-1"), args())
@@ -597,6 +586,7 @@ async fn explicit_spawn_name_passes_through_untouched() {
                 agent_name: Some("worker".to_string()),
                 context: None,
                 mode: None,
+                interaction_policy: Some(SpawnInteractionPolicy::AutonomousSandbox),
             },
         )
         .await

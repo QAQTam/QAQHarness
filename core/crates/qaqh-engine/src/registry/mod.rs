@@ -222,6 +222,7 @@ pub(crate) struct SubagentSpawnOptions<'a> {
     pub(crate) ephemeral: bool,
 
     pub(crate) fork: bool,
+    pub(crate) interaction_policy: qaqh_protocol::InteractionPolicy,
 }
 
 impl AgentRegistry {

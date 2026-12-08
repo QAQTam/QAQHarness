@@ -131,7 +131,7 @@ impl RootDirectory {
             frozen_annotation: None,
             ephemeral: false,
         };
-        let created = self
+        let Some(outcome) = self
             .owners
             .db()
             .write_blocking({
@@ -141,14 +141,25 @@ impl RootDirectory {
                     qaqh_session::db::handoff::create_handoff_successor(conn, &row, &from_session, &chain_root)
                 }
             })
-            .map_err(|error| error.to_string())?;
-        if !created {
-
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(None);
-        }
+        };
 
-        let member = self.advance_member_head(&snapshot.sealed, &successor_id);
+        let member = outcome
+            .advanced_member
+            .map(crate::team::MemberIdentity::from);
         if let Some(member) = member.clone() {
+            for (_, tree) in self.all_trees() {
+                let mut guard = tree.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.teams.advance_head(&member.member_id, &successor_id);
+            }
+            log::info!(
+                "[team] member {} head advanced {} → {}",
+                member.member_id,
+                snapshot.sealed,
+                successor_id
+            );
             let sealed_session_id = qaqh_protocol::SessionId::new(snapshot.sealed.clone())
                 .map_err(|error| format!("sealed session id: {error}"))?;
             let successor_session_id = qaqh_protocol::SessionId::new(successor_id.clone())
@@ -168,8 +179,8 @@ impl RootDirectory {
         }
 
         if let Err(error) = self.ensure_loaded(&successor_id).await {
-            if member.is_some() {
-                self.advance_member_head(&successor_id, &snapshot.sealed);
+            if let Some(ref member) = member {
+                self.revert_member_head(member, &successor_id, &snapshot.sealed);
             }
             let rolled_back = self
                 .owners
@@ -269,27 +280,19 @@ impl RootDirectory {
         Ok(Some(successor_id))
     }
 
-    fn advance_member_head(
+    fn revert_member_head(
         &self,
-        sealed: &str,
-        successor: &str,
-    ) -> Option<crate::team::MemberIdentity> {
-        let row = self
-            .owners
-            .db()
-            .read_blocking({
-                let sealed = sealed.to_string();
-                move |conn| qaqh_session::db::team::member_by_head_session(conn, &sealed)
-            })
-            .ok()??;
-        let member = crate::team::MemberIdentity::from(row);
+        member: &crate::team::MemberIdentity,
+        from_head: &str,
+        to_head: &str,
+    ) {
         let team_id = member.team_id.clone();
         let member_id = member.member_id.clone();
-        let expected = sealed.to_string();
+        let expected = from_head.to_string();
+        let target = to_head.to_string();
         let now = crate::registry::handoff_fork::now_unix_ms();
         let closure_member = member_id.clone();
-        let closure_successor = successor.to_string();
-        let advanced = self
+        if self
             .owners
             .db()
             .write_blocking(move |conn| {
@@ -298,24 +301,18 @@ impl RootDirectory {
                     &team_id,
                     &closure_member,
                     &expected,
-                    &closure_successor,
+                    &target,
                     now,
                 )
                 .map_err(qaqh_session::db::DbError::Corrupt)
             })
-            .is_ok();
-        if !advanced {
-            log::warn!(
-                "[team] head advance CAS failed for member {member_id} ({sealed} → {successor})"
-            );
-            return None;
+            .is_ok()
+        {
+            for (_, tree) in self.all_trees() {
+                let mut guard = tree.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.teams.advance_head(&member_id, to_head);
+            }
         }
-        for (_, tree) in self.all_trees() {
-            let mut guard = tree.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.teams.advance_head(&member_id, successor);
-        }
-        log::info!("[team] member {member_id} head advanced {sealed} → {successor}");
-        Some(member)
     }
 
     pub(crate) fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {

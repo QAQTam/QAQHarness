@@ -20,7 +20,7 @@ pub struct NewSession {
     pub ephemeral: bool,
 }
 
-pub fn create_session(conn: &mut Connection, session: &NewSession) -> rusqlite::Result<()> {
+pub fn create_session(conn: &Connection, session: &NewSession) -> rusqlite::Result<()> {
     let now = now_ms();
     conn.execute(
         "INSERT INTO sessions

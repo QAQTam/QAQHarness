@@ -201,28 +201,6 @@ impl GetGoalTool {
 mod tests {
     use super::*;
 
-    struct StubGoalHost;
-    impl GoalHost for StubGoalHost {
-        fn create_goal(
-            &self,
-            _session_id: &str,
-            _objective: &str,
-            _token_budget: Option<u64>,
-        ) -> Result<GoalView, String> {
-            Err("stub".to_string())
-        }
-        fn update_goal_status(
-            &self,
-            _session_id: &str,
-            _status: GoalStatus,
-        ) -> Result<GoalView, String> {
-            Err("stub".to_string())
-        }
-        fn get_goal(&self, _session_id: &str) -> Result<Option<GoalView>, String> {
-            Ok(None)
-        }
-    }
-
     #[test]
     fn update_status_schema_is_the_model_vocabulary() {
         let schema = schemars::schema_for!(UpdateGoalStatus);

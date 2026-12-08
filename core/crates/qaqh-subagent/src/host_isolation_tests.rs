@@ -268,6 +268,7 @@ async fn two_host_sets_route_concurrently_without_cross_contamination() {
                             agent_name: None,
                             context: None,
                             mode: None,
+                            interaction_policy: None,
                         },
                     )
                     .await

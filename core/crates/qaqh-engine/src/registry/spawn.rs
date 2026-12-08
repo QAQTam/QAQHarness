@@ -326,7 +326,7 @@ impl AgentRegistry {
             member_id: session_id.to_string(),
             name: requested_name.to_string(),
             role: qaqh_session::db::team::MEMBER_ROLE_TEAMMATE.to_string(),
-            interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
+            interaction_policy: options.interaction_policy,
             head_session_id: session_id.to_string(),
             reply_to_member_id: Some(caller.member_id),
             created_at_ms: unix_ms(),
