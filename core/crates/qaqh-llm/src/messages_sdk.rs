@@ -10,7 +10,7 @@ use crate::{
     stream::StreamEvent as SdkEvent, usage,
 };
 use crate::model::{Message, Role};
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config::provider::{CacheUsageSemantics, ProviderUsage};
 use qaqh_tool_core::ToolDef;
 use reqwest::header::{HeaderName, HeaderValue};
 
@@ -21,7 +21,7 @@ use super::sdk_common::{
     tool_result_name,
 };
 use super::transport::{RetryPolicy as GateRetryPolicy, SseTrace, is_cancelled};
-use crate::gateway::{ProviderConfig, StreamEvent};
+use crate::gateway::{ProviderConfig, StreamEvent, is_native_exclusive_messages_endpoint};
 use super::usage_semantics::{self as semantics, Scope};
 
 fn build_anthropic_url(base_url: &str, anthropic_path: Option<&str>) -> String {
@@ -866,7 +866,15 @@ fn usage_scope(provider: &ProviderConfig, model: &str, user_id: Option<&str>) ->
         .filter(|sid| !sid.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("{}|{model}", provider.base_url.trim().trim_end_matches('/')));
-    Scope::new(provider.cache_usage_semantics, key)
+    let declared = match provider.cache_usage_semantics {
+        CacheUsageSemantics::Auto
+            if is_native_exclusive_messages_endpoint(&provider.base_url) =>
+        {
+            CacheUsageSemantics::Exclusive
+        }
+        other => other,
+    };
+    Scope::new(declared, key)
 }
 
 #[cfg(test)]
@@ -1059,6 +1067,60 @@ mod tests {
         let doubled = usage_to_info(&u, &exclusive);
         assert_eq!(doubled.prompt_tokens, 6_835 + 6_144);
         assert_eq!(doubled.prompt_cache_miss_tokens, 6_835);
+    }
+
+    #[test]
+    fn native_exclusive_endpoints_never_mis_latch_on_cold_misses() {
+        let make_wire = |input: u64, cache_read: u64| WireUsage {
+            input_tokens: Some(input),
+            output_tokens: Some(10),
+            total_tokens: None,
+            cache_read_tokens: Some(cache_read),
+            cache_write_tokens: Some(0),
+            reasoning_tokens: None,
+            raw: Some(serde_json::json!({
+                "input_tokens": input,
+                "output_tokens": 10,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": cache_read
+            })),
+        };
+
+        for base_url in [
+            "https://token-plan.maas.qianwenaiapi.com/apps/anthropic",
+            "https://maas.qianwenaiapi.com/apps/anthropic",
+            "https://api.anthropic.com",
+            "https://dashscope.aliyuncs.com/apps/anthropic",
+        ] {
+            let provider = ProviderConfig::messages(base_url, "k", "qwen3.8-flash", None);
+            let scope = usage_scope(&provider, "qwen3.8-flash", Some("ses_repro_qwen"));
+
+            let miss1 = usage_to_info(&make_wire(379_274, 896), &scope);
+            let miss2 = usage_to_info(&make_wire(379_334, 896), &scope);
+            assert_eq!(miss1.prompt_tokens, 379_274 + 896);
+            assert_eq!(miss2.prompt_tokens, 379_334 + 896);
+
+            let warm = usage_to_info(&make_wire(713, 380_000), &scope);
+            assert_eq!(
+                warm.prompt_tokens,
+                380_713,
+                "{base_url} 必须保持 exclusive，不得将后续命中请求塌缩为单次未命中增量"
+            );
+            assert_eq!(warm.prompt_cache_hit_tokens, 380_000);
+            assert_eq!(warm.prompt_cache_miss_tokens, 713);
+        }
+
+        let mut overridden = ProviderConfig::messages(
+            "https://token-plan.maas.qianwenaiapi.com/apps/anthropic",
+            "k",
+            "m",
+            None,
+        );
+        overridden.cache_usage_semantics = CacheUsageSemantics::Inclusive;
+        let scope = usage_scope(&overridden, "m", Some("ses_explicit_override"));
+        let info = usage_to_info(&make_wire(6_835, 6_144), &scope);
+        assert_eq!(info.prompt_tokens, 6_835);
+        assert_eq!(info.prompt_cache_hit_tokens, 6_144);
     }
 
     #[test]

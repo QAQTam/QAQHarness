@@ -113,6 +113,7 @@ fn apply_endpoint_compat(
             == qaqh_config::provider::ApplyPatchInputFormat::CodexCustom,
         ..provider.responses_compat
     };
+    provider.cache_usage_semantics = compat.cache_usage_semantics;
     provider.require_provider_parameters = compat.require_provider_parameters;
     provider.qwen4_max_thinking_optimization = compat.qwen4_max_thinking_optimization;
     provider.retry = compat.retry.clone();
@@ -456,6 +457,7 @@ mod tests {
         compat.responses_effort_max = "xhigh".into();
         compat.responses_send_include = false;
         compat.apply_patch_input_format = qaqh_config::provider::ApplyPatchInputFormat::CodexCustom;
+        compat.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
         let provider = apply_endpoint_compat(
             qaqh_llm::ProviderConfig::responses("https://example.com", "k", "m", None),
             &compat,
@@ -463,6 +465,20 @@ mod tests {
         assert_eq!(provider.responses_compat.effort_max, "xhigh");
         assert!(!provider.responses_compat.send_include);
         assert!(provider.responses_compat.apply_patch_freeform);
+        assert_eq!(
+            provider.cache_usage_semantics,
+            qaqh_config::provider::CacheUsageSemantics::Inclusive
+        );
+
+        compat.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Exclusive;
+        let provider = apply_endpoint_compat(
+            qaqh_llm::ProviderConfig::messages("https://example.com", "k", "m", None),
+            &compat,
+        );
+        assert_eq!(
+            provider.cache_usage_semantics,
+            qaqh_config::provider::CacheUsageSemantics::Exclusive
+        );
     }
 
     #[tokio::test]

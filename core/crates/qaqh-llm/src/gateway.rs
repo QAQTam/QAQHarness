@@ -125,17 +125,38 @@ pub const OPENROUTER_HTTP_REFERER: &str = "https://github.com/QAQTam/qaqh-backen
 pub const OPENROUTER_TITLE: &str = "QAQHarness";
 pub const OPENROUTER_CATEGORIES: &str = "programming-app,cli-agent";
 
-pub fn is_openrouter_endpoint(base_url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(base_url) else {
+fn host_matches_domain(base_url: &str, domains: &[&str]) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(base_url.trim()) else {
         return false;
     };
     let Some(host) = parsed.host_str() else {
         return false;
     };
-    host.eq_ignore_ascii_case("openrouter.ai")
-        || host
-            .to_ascii_lowercase()
-            .ends_with(".openrouter.ai")
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    domains.iter().any(|domain| {
+        host_lower == *domain
+            || host_lower
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+pub fn is_openrouter_endpoint(base_url: &str) -> bool {
+    host_matches_domain(base_url, &["openrouter.ai"])
+}
+
+pub fn is_native_exclusive_messages_endpoint(base_url: &str) -> bool {
+    host_matches_domain(
+        base_url,
+        &[
+            "anthropic.com",
+            "qianwenaiapi.com",
+            "dashscope.aliyuncs.com",
+            "dashscope-intl.aliyuncs.com",
+            "dashscope-us.aliyuncs.com",
+            "maas.aliyuncs.com",
+        ],
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -648,6 +669,27 @@ mod opencode_headers_tests {
     fn clamp_unknown_request_falls_back_to_strongest_allowed() {
         let al = allowlist(&["low", "high"]);
         assert_eq!(clamp_effort_to_allowlist("ultra", &al), "high");
+    }
+
+    #[test]
+    fn endpoint_domain_matchers_reject_lookalikes() {
+        assert!(is_openrouter_endpoint("https://openrouter.ai/api/v1"));
+        assert!(is_openrouter_endpoint("https://api.openrouter.ai/v1"));
+        assert!(!is_openrouter_endpoint("https://evilopenrouter.ai/v1"));
+        assert!(!is_openrouter_endpoint("https://openrouter.ai.evil.com/v1"));
+
+        assert!(is_native_exclusive_messages_endpoint(
+            "https://token-plan.maas.qianwenaiapi.com/apps/anthropic"
+        ));
+        assert!(is_native_exclusive_messages_endpoint(
+            "https://maas.qianwenaiapi.com/apps/anthropic"
+        ));
+        assert!(is_native_exclusive_messages_endpoint("https://api.anthropic.com"));
+        assert!(is_native_exclusive_messages_endpoint(
+            "https://dashscope.aliyuncs.com/apps/anthropic"
+        ));
+        assert!(!is_native_exclusive_messages_endpoint("https://my-proxy.example.com/v1"));
+        assert!(!is_native_exclusive_messages_endpoint("https://fakeanthropic.com/v1"));
     }
 
     #[test]
