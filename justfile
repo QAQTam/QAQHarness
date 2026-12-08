@@ -7,6 +7,7 @@ test_jobs := env_var_or_default("QAQH_JOBS", "2")
 core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/core/target")
 desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
 tui_target := env_var_or_default("QAQH_TUI_TARGET_DIR", justfile_directory() + "/tui/target")
+pet_target := env_var_or_default("QAQH_PET_TARGET_DIR", justfile_directory() + "/pets/target")
 
 # 列出全部可用命令
 default:
@@ -37,7 +38,7 @@ check-desktop:
     $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked -j{{test_jobs}} --workspace --lib --bins
 
 # 双端全量零告警检查
-check: check-core check-desktop check-tui
+check: check-core check-desktop check-tui check-pet
 
 # TUI（独立 workspace）零告警检查。
 #
@@ -60,6 +61,48 @@ test-tui:
 [windows]
 test-tui:
     $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo test --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+
+# 桌宠红线静态门禁：V2 幽灵清零 / ringing.rs 严禁 JSON 值解析 / 禁重型 GUI-GPU 栈。
+[unix]
+verify-pet:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ! rg -n 'RingingV2|on_v2_event|QueryRequest|qaq-winui-reactor|qaqh-electron' pets/
+    ! rg -n 'serde_json' pets/src/ringing.rs
+    ! rg -n 'wgpu|vulkan|gtk|qt|winit|cpui|gpui' pets/Cargo.toml
+    echo "verify-pet: OK"
+
+# 桌宠（独立 workspace）零告警检查 + 无头单测。
+[unix]
+check-pet:
+    CARGO_TARGET_DIR="{{pet_target}}" CARGO_BUILD_WARNINGS=deny cargo check --manifest-path pets/Cargo.toml --all-targets --locked -j{{test_jobs}}
+
+[windows]
+check-pet:
+    $env:CARGO_TARGET_DIR = "{{pet_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --manifest-path pets/Cargo.toml --all-targets --locked -j{{test_jobs}}
+
+# 桌宠无头单测（状态机 / 命中区 / 拖动 / 渲染透明角 / 后端选择）
+[unix]
+test-pet:
+    CARGO_TARGET_DIR="{{pet_target}}" cargo test --manifest-path pets/Cargo.toml --locked -j{{test_jobs}}
+
+[windows]
+test-pet:
+    $env:CARGO_TARGET_DIR = "{{pet_target}}"; cargo test --manifest-path pets/Cargo.toml --locked -j{{test_jobs}}
+
+# 桌宠无头渲染冒烟（CI 用：出图 + 打印命中矩形数量，不开窗）
+[unix]
+probe-pet:
+    CARGO_TARGET_DIR="{{pet_target}}" cargo run --manifest-path pets/Cargo.toml --quiet -- --probe /tmp/qaqh-pet-probe.png
+
+# 直接跑桌宠（需要 wlr-layer-shell 的 Wayland 或 X11 会话）
+[unix]
+run-pet:
+    CARGO_TARGET_DIR="{{pet_target}}" cargo run --manifest-path pets/Cargo.toml
+
+[windows]
+run-pet:
+    $env:CARGO_TARGET_DIR = "{{pet_target}}"; cargo run --manifest-path pets/Cargo.toml
 
 # TUI + 真 daemon 的 V3 端到端联调（先编 core 拿到 `qaqh`，再喂给测试）。
 #

@@ -1,370 +1,438 @@
-use std::sync::{Arc, Mutex};
+//! 纯血 RingingV3 客户端（宪法 #6 / ADR-0042）：
+//!
+//! * 连接发现走 `qaqh_client::v3::V3Client::connect_local`（launch_if_missing = false，
+//!   桌宠绝不擅自拉起后台 daemon）；
+//! * 事件只消费 `qaqh_protocol::SessionEvent` 强类型帧，**零 V2 类型、零 SSE、零 JSON 值解析**；
+//! * daemon 缺席时按键退避重连，绝不空转刷屏。
+//!
+//! 本文件只负责“协议 → 跨平台信号（PetEvent）”的翻译与订阅生命周期；
+//! 状态跃迁全部落在 state.rs，因此协议层可被无头单测直接反证。
+
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_client::contract_events::SessionEvent;
-use qaqh_client::contract_state::TurnOutcome;
-use qaqh_client::fact::{ActivityState, AssistantBlockKind};
-use qaqh_client::{
-    Client, ClientHandlers, ClientOptions, DsAccountBalance, DsAccountStatus, QueryRequest,
-    RingingV2ClientKind, SessionListEntry, SessionRunStatus,
+use qaqh_client::v3::{ClientError, V3Client, YamuxTransport};
+use qaqh_protocol::{
+    AccountRequest, AccountResponse, ActivityState, ContentRef, ControlRequest, ControlResponse,
+    DsBalanceView, SessionEvent, SessionId, SessionRequest, SessionResponse, SessionSummary,
+    TurnTerminal,
 };
-use serde_json::json;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
+use crate::config::{PetConfig, data_root};
 use crate::state::{BackendCmd, BalanceSnapshot, PetEvent};
 
-/// 后台 RingingV2 客户端：直连本机 `qaqh-daemon`（零 Node 中转、零密钥暴露）。
+/// daemon 缺席时的首个重连退避。
+const RECONNECT_MIN: Duration = Duration::from_secs(2);
+/// 重连退避上限（daemon 可能整晚不开，绝不无限加速重试）。
+const RECONNECT_MAX: Duration = Duration::from_secs(30);
+/// 会话发现周期。
+const SESSION_POLL: Duration = Duration::from_secs(4);
+/// 余额刷新周期。
+const BALANCE_POLL: Duration = Duration::from_secs(60);
+/// 事件流中断后的首个重订阅退避。
+const STREAM_RETRY_MIN: Duration = Duration::from_millis(500);
+/// 事件流重订阅退避上限。
+const STREAM_RETRY_MAX: Duration = Duration::from_secs(10);
+
+/// 跨线程事件发射器（UI 侧实现为 calloop 通道写入）。
+pub type Emitter = Arc<dyn Fn(PetEvent) + Send + Sync>;
+
+/// 后台 RingingV3 主循环：永不返回（除非 tokio 运行时被销毁）。
 pub async fn run_ringing_loop(
-    low_balance: f64,
-    emit: Arc<dyn Fn(PetEvent) + Send + Sync>,
+    config: PetConfig,
+    emit: Emitter,
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCmd>,
 ) {
-    qaqh_client::install_default_crypto_provider();
     let instance_id = format!("qaqh-pet-{}", uuid::Uuid::new_v4());
+    let root = data_root();
+    let mut backoff = RECONNECT_MIN;
+    loop {
+        match connect(&root, &instance_id).await {
+            Ok(client) => {
+                backoff = RECONNECT_MIN;
+                emit(PetEvent::DaemonConnected(true));
+                let reason = run_connected(&client, &config, &emit, &mut cmd_rx).await;
+                emit(PetEvent::DaemonConnected(false));
+                emit(PetEvent::WatchedSession(None));
+                eprintln!("[qaqh-pet] RingingV3 订阅结束: {reason}");
+            }
+            Err(error) => {
+                emit(PetEvent::DaemonConnected(false));
+                // daemon 未启动是常态：退避后静默重试，不刷屏。
+                eprintln!(
+                    "[qaqh-pet] RingingV3 连接失败（{error}），{}s 后重试",
+                    backoff.as_secs()
+                );
+            }
+        }
+        sleep_or_drain(backoff, &mut cmd_rx).await;
+        backoff = (backoff * 2).min(RECONNECT_MAX);
+    }
+}
+
+/// 建立本地 V3 连接（不拉起 daemon）。
+async fn connect(root: &Path, instance_id: &str) -> Result<V3Client<YamuxTransport>, ClientError> {
+    V3Client::connect_local(root, None, &channel(), instance_id, false).await
+}
+
+/// 已连接状态下的订阅循环；返回跳出原因（用于日志与重连）。
+async fn run_connected(
+    client: &V3Client<YamuxTransport>,
+    config: &PetConfig,
+    emit: &Emitter,
+    cmd_rx: &mut mpsc::UnboundedReceiver<BackendCmd>,
+) -> String {
+    let mut since_seq: u64 = 0;
+    let mut watched: Option<SessionId> = None;
+    let mut last_balance = Instant::now() - BALANCE_POLL;
+    let mut stream_backoff = STREAM_RETRY_MIN;
 
     loop {
-        let emit_ev = Arc::clone(&emit);
-        let last_phase = Arc::new(Mutex::new(String::new()));
-        let last_phase_cb = Arc::clone(&last_phase);
-        let handlers = ClientHandlers {
-            on_v2_event: Arc::new(move |_seed, frame| {
-                handle_session_event(&frame.event, &last_phase_cb, &*emit_ev);
-            }),
-            ..ClientHandlers::default()
-        };
-
-        let opts = ClientOptions {
-            client_instance_id: instance_id.clone(),
-            client_kind: Some(RingingV2ClientKind::Desktop),
-            handlers,
-            launch_daemon_if_missing: false,
-            start_timeout: Duration::from_secs(3),
-            ..ClientOptions::default()
-        };
-
-        let client = match Client::connect_async(opts).await {
-            Ok(c) => c,
-            Err(_) => {
-                emit(PetEvent::DaemonConnected(false));
-                // 离线时等待 daemon 启动，同时消费刷新命令避免积压
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                    Some(_) = cmd_rx.recv() => {}
-                }
-                continue;
+        if last_balance.elapsed() >= BALANCE_POLL {
+            last_balance = Instant::now();
+            match refresh_balance(client, config.low_balance).await {
+                Ok(snapshot) => emit(PetEvent::Balance(snapshot)),
+                Err(error) => return format!("余额查询失败: {error}"),
             }
+        }
+
+        // 1) 会话发现：待审批 > 运行中 > 取消中 > 最近更新。
+        let target = match pick_target_session(client).await {
+            Ok(target) => target,
+            Err(error) => return format!("会话列表失败: {error}"),
         };
-
-        emit(PetEvent::DaemonConnected(true));
-        let mut watched_seed: Option<String> = None;
-        let mut last_balance_fetch = tokio::time::Instant::now() - Duration::from_secs(120);
-        let mut session_tick = tokio::time::interval(Duration::from_secs(4));
-        let mut session_ctx_rx = client.session_ctx_rx();
-
-        loop {
+        if target != watched {
+            since_seq = 0;
+            watched = target;
+            emit(PetEvent::WatchedSession(
+                watched.as_ref().map(|id| id.as_str().to_string()),
+            ));
+        }
+        let Some(session_id) = watched.clone() else {
+            // 无活跃会话：等一个轮询周期，期间仍响应余额刷新命令。
+            let mut ticker = tokio::time::interval(SESSION_POLL);
+            ticker.tick().await;
             tokio::select! {
-                _ = session_tick.tick() => {
-                    // 1. 定时刷新余额（每 60s）
-                    if last_balance_fetch.elapsed() >= Duration::from_secs(60) {
-                        last_balance_fetch = tokio::time::Instant::now();
-                        let snap = fetch_balance(&client, low_balance).await;
-                        emit(PetEvent::BalanceUpdated(snap));
-                    }
+                _ = ticker.tick() => {}
+                Some(_cmd) = cmd_rx.recv() => {}
+            }
+            continue;
+        };
 
-                    // 2. 发现活跃会话并自动订阅其 RingingV2 SSE 单流
-                    match client.query(QueryRequest::SessionList).await {
-                        Ok(val) => {
-                            if let Ok(list) = serde_json::from_value::<Vec<SessionListEntry>>(val) {
-                                sync_watched_session(&client, &list, &mut watched_seed, &*emit).await;
+        // 2) 订阅事件流。帧读取跑在独立任务里：next_frame 不是 cancel-safe，
+        //    绝不能让 select! 半路丢弃读到一半的帧（否则整条流错位）。
+        let stream = match client.attach_session(&session_id, since_seq).await {
+            Ok(stream) => stream,
+            Err(error) => return format!("订阅会话 {} 失败: {error}", session_id.as_str()),
+        };
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel();
+        let reader = tokio::spawn(read_frames(stream, frame_tx));
+
+        let mut ticker = tokio::time::interval(SESSION_POLL);
+        ticker.tick().await;
+        // 事件流中断只重订阅，控制面失败才回到上层重连（since_seq 因此是真续订锚点）。
+        let outcome = loop {
+            tokio::select! {
+                frame = frame_rx.recv() => {
+                    match frame {
+                        Some(Ok(frame)) => {
+                            since_seq = frame.meta.seq;
+                            stream_backoff = STREAM_RETRY_MIN;
+                            if let Some(event) = translate_event(&frame.event) {
+                                emit(event);
                             }
                         }
-                        Err(err) => {
-                            if matches!(err, qaqh_client::ClientError::Transport(_) | qaqh_client::ClientError::Reqwest(_)) {
-                                // daemon 重启或退出，跳出内层重连
-                                emit(PetEvent::DaemonConnected(false));
-                                emit(PetEvent::WatchedSession(None));
-                                break;
-                            }
-                        }
+                        Some(Err(error)) => break Outcome::Stream(format!("事件流中断: {error}")),
+                        None => break Outcome::Stream("事件流任务意外结束".to_string()),
                     }
                 }
-                Some(cmd) = cmd_rx.recv() => {
+                _ = ticker.tick() => {
+                    if last_balance.elapsed() >= BALANCE_POLL {
+                        last_balance = Instant::now();
+                        match refresh_balance(client, config.low_balance).await {
+                            Ok(snapshot) => emit(PetEvent::Balance(snapshot)),
+                            Err(error) => break Outcome::Control(format!("余额查询失败: {error}")),
+                        }
+                    }
+                    match pick_target_session(client).await {
+                        Ok(next) if next != watched => {
+                            since_seq = 0;
+                            break Outcome::Stream("切换会话".to_string());
+                        }
+                        Ok(_) => {}
+                        Err(error) => break Outcome::Control(format!("会话列表失败: {error}")),
+                    }
+                }
+                cmd = cmd_rx.recv() => {
                     match cmd {
-                        BackendCmd::RefreshBalance => {
-                            last_balance_fetch = tokio::time::Instant::now();
-                            let snap = fetch_balance(&client, low_balance).await;
-                            emit(PetEvent::BalanceUpdated(snap));
+                        Some(BackendCmd::RefreshBalance) => {
+                            if let Ok(snapshot) =
+                                refresh_balance(client, config.low_balance).await
+                            {
+                                emit(PetEvent::Balance(snapshot));
+                            }
                         }
-                    }
-                }
-                changed = session_ctx_rx.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                    // daemon 重启换 epoch：清空旧流，下轮重新订阅
-                    if let Some(seed) = watched_seed.take() {
-                        client.deactivate_stream(&seed).await;
-                        emit(PetEvent::WatchedSession(None));
+                        None => break Outcome::Control("命令通道关闭".to_string()),
                     }
                 }
             }
+        };
+        reader.abort();
+        match outcome {
+            Outcome::Control(reason) => return reason,
+            Outcome::Stream(reason) => {
+                eprintln!(
+                    "[qaqh-pet] {reason}；{}ms 后按 seq={since_seq} 重订阅",
+                    stream_backoff.as_millis()
+                );
+                tokio::time::sleep(stream_backoff).await;
+                stream_backoff = (stream_backoff * 2).min(STREAM_RETRY_MAX);
+            }
         }
-        client.close();
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
-async fn sync_watched_session(
-    client: &Client,
-    list: &[SessionListEntry],
-    watched_seed: &mut Option<String>,
-    emit: &(dyn Fn(PetEvent) + Send + Sync),
-) {
-    // 优先选 waiting_user > running > 最近更新的未归档会话
-    let pick = list
-        .iter()
-        .filter(|s| !s.meta.archived && !s.meta.ephemeral)
-        .max_by_key(|s| {
-            let prio = match s.status {
-                SessionRunStatus::WaitingUser => 3u8,
-                SessionRunStatus::Running => 2,
-                SessionRunStatus::Cancelling => 1,
-                SessionRunStatus::Idle | SessionRunStatus::NotRunning => 0,
-            };
-            (prio, s.meta.updated_at)
-        });
+/// 跳出事件流循环的两类原因：控制面失败要重连，事件流中断只需重订阅。
+enum Outcome {
+    /// 控制面（List / 余额）不可用。
+    Control(String),
+    /// 事件流中断或需要切换会话。
+    Stream(String),
+}
 
-    let Some(entry) = pick else {
-        return;
+/// 逐帧读取事件流并转发（流的唯一持有者，保证 next_frame 永不被半路取消）。
+async fn read_frames<S>(
+    mut stream: qaqh_client::v3::SessionEventsStream<S>,
+    tx: mpsc::UnboundedSender<Result<qaqh_protocol::SessionEventFrame, ClientError>>,
+) where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    loop {
+        let frame = stream.next_frame().await;
+        let failed = frame.is_err();
+        if tx.send(frame).is_err() || failed {
+            return;
+        }
+    }
+}
+
+/// 会话发现：一次 Session(List) 往返，挑出最该被观察的会话。
+async fn pick_target_session(
+    client: &V3Client<YamuxTransport>,
+) -> Result<Option<SessionId>, ClientError> {
+    let response = client
+        .call(ControlRequest::Session(SessionRequest::List {
+            include_archived: false,
+        }))
+        .await?;
+    let ControlResponse::Session(SessionResponse::Sessions(list)) = response else {
+        return Err(ClientError::Protocol(format!(
+            "Session(List) 回执形状不符: {response:?}"
+        )));
     };
-    let want_seed = entry.meta.session_id.clone();
-    if watched_seed.as_deref() != Some(want_seed.as_str()) {
-        if let Some(old) = watched_seed.take() {
-            client.deactivate_stream(&old).await;
+    Ok(pick_session(&list).map(|summary| summary.session_id.clone()))
+}
+
+/// 选择最值得观察的会话（纯函数，便于无头反证）。
+///
+/// 优先级：待审批 > 运行中 > 取消中 > 最近更新；归档会话一律跳过。
+pub fn pick_session(list: &[SessionSummary]) -> Option<&SessionSummary> {
+    list.iter()
+        .filter(|summary| !summary.archived)
+        .max_by_key(|summary| (activity_priority(summary.activity), summary.updated_at_ms))
+}
+
+/// 活动优先级（越大越该被看见）。
+fn activity_priority(activity: ActivityState) -> u8 {
+    match activity {
+        ActivityState::WaitingUser => 3,
+        ActivityState::Running => 2,
+        ActivityState::Cancelling => 1,
+        ActivityState::Idle => 0,
+    }
+}
+
+/// 余额查询：未登录按“隐藏徽章”处理，不打断订阅。
+async fn refresh_balance(
+    client: &V3Client<YamuxTransport>,
+    low_threshold: f64,
+) -> Result<BalanceSnapshot, ClientError> {
+    match client
+        .call(ControlRequest::Account(AccountRequest::DsBalance))
+        .await
+    {
+        Ok(ControlResponse::Account(AccountResponse::DsBalance(view))) => {
+            Ok(balance_from_ds(&view, low_threshold))
         }
-        client.activate_stream(&want_seed).await;
-        *watched_seed = Some(want_seed.clone());
-        emit(PetEvent::WatchedSession(Some(want_seed)));
-    }
-
-    // 用 session.list 的权威状态补一次活动投影（覆盖切入时已在跑的会话）
-    match entry.status {
-        SessionRunStatus::WaitingUser => emit(PetEvent::ActivityChanged {
-            waiting_user: true,
-            running: false,
-            label: "待审批!".into(),
-        }),
-        SessionRunStatus::Running => emit(PetEvent::ActivityChanged {
-            waiting_user: false,
-            running: true,
-            label: "干活中".into(),
-        }),
-        SessionRunStatus::Cancelling => emit(PetEvent::ActivityChanged {
-            waiting_user: false,
-            running: true,
-            label: "取消中".into(),
-        }),
-        SessionRunStatus::Idle | SessionRunStatus::NotRunning => emit(PetEvent::ActivityChanged {
-            waiting_user: false,
-            running: false,
-            label: "待机".into(),
-        }),
+        Ok(other) => Err(ClientError::Protocol(format!(
+            "Account(DsBalance) 回执形状不符: {other:?}"
+        ))),
+        // 未登录 / 无凭据属于正常业务态：隐藏徽章即可，不当作传输故障。
+        Err(ClientError::Rpc { .. }) => Ok(BalanceSnapshot::default()),
+        Err(error) => Err(error),
     }
 }
 
-fn emit_phase_if_changed(
-    last_phase: &Mutex<String>,
-    label: &str,
-    emit: &(dyn Fn(PetEvent) + Send + Sync),
-) {
-    let mut guard = last_phase.lock().unwrap();
-    if guard.as_str() != label {
-        *guard = label.to_string();
-        drop(guard);
-        emit(PetEvent::StreamPhase {
-            label: label.to_string(),
-        });
+/// dsaccount 余额 → 桌宠投影（纯函数：金额解析规则可单测）。
+pub fn balance_from_ds(view: &DsBalanceView, low_threshold: f64) -> BalanceSnapshot {
+    let currency = view
+        .recharge
+        .first()
+        .or_else(|| view.bonus.first())
+        .map(|wallet| wallet.currency.clone())
+        .unwrap_or_default();
+    let recharge = sum_amounts(view.recharge.iter().map(|wallet| wallet.balance.as_str()));
+    let bonus = sum_amounts(view.bonus.iter().map(|wallet| wallet.balance.as_str()));
+    let numeric_total = match (recharge, bonus) {
+        (Some(recharge), Some(bonus)) => Some(recharge + bonus),
+        _ => None,
+    };
+    let total_display = match numeric_total {
+        Some(total) => format!("{}{:.2}", currency_symbol(&currency), total),
+        None => "—".to_string(),
+    };
+    BalanceSnapshot {
+        signed_in: true,
+        currency: currency.clone(),
+        recharge_total: format_amount(recharge, &currency),
+        bonus_total: format_amount(bonus, &currency),
+        total_display,
+        numeric_total,
+        has_usable_balance: view.has_usable_balance,
+        low_balance: numeric_total.is_some_and(|total| total < low_threshold),
     }
 }
 
-fn handle_session_event(
-    event: &SessionEvent,
-    last_phase: &Mutex<String>,
-    emit: &(dyn Fn(PetEvent) + Send + Sync),
-) {
+/// 金额串求和；任一串解析失败即整体失败（绝不编造一个“差不多”的数字）。
+fn sum_amounts<'a>(amounts: impl Iterator<Item = &'a str>) -> Option<f64> {
+    let mut total = 0.0;
+    for amount in amounts {
+        total += amount.trim().parse::<f64>().ok()?;
+    }
+    Some(total)
+}
+
+/// 金额展示。
+fn format_amount(value: Option<f64>, currency: &str) -> String {
+    match value {
+        Some(value) => format!("{}{:.2}", currency_symbol(currency), value),
+        None => "—".to_string(),
+    }
+}
+
+/// 币种符号（未知币种原样展示，绝不硬编码人民币）。
+fn currency_symbol(currency: &str) -> String {
+    match currency.trim().to_ascii_uppercase().as_str() {
+        "" => String::new(),
+        "CNY" | "RMB" | "¥" => "¥".to_string(),
+        "USD" | "$" => "$".to_string(),
+        other => format!("{other} "),
+    }
+}
+
+/// RingingV3 强类型事件 → 跨平台信号（纯函数，无 IO 无时钟）。
+pub fn translate_event(event: &SessionEvent) -> Option<PetEvent> {
     match event {
-        SessionEvent::TurnStarted { input_id, .. } => {
-            *last_phase.lock().unwrap() = "思考中…".to_string();
-            emit(PetEvent::WorkStarted {
-                by_user: input_id.is_some(),
-            });
-            emit(PetEvent::StreamPhase {
-                label: "思考中…".to_string(),
-            });
-        }
-        SessionEvent::MessageDelta { block_kind, .. } => {
-            // 按流阶段去重节流：500 token 流只发 1~2 次阶段切换，不刷屏唤醒 UI
-            let label = match block_kind {
-                AssistantBlockKind::Reasoning => "思考中…",
-                AssistantBlockKind::Answer => "回答中…",
-                AssistantBlockKind::ToolCall => "准备工具…",
-            };
-            emit_phase_if_changed(last_phase, label, emit);
-        }
-        SessionEvent::InteractionRequested { .. } => {
-            *last_phase.lock().unwrap() = "待审批!".to_string();
-            emit(PetEvent::ActivityChanged {
-                waiting_user: true,
-                running: false,
-                label: "待审批!".into(),
-            });
-        }
-        SessionEvent::ActivityChanged { activity, .. } => match activity {
-            ActivityState::WaitingUser => {
-                *last_phase.lock().unwrap() = "待审批!".to_string();
-                emit(PetEvent::ActivityChanged {
-                    waiting_user: true,
-                    running: false,
-                    label: "待审批!".into(),
-                });
-            }
-            ActivityState::Running => {
-                let current = last_phase.lock().unwrap().clone();
-                let label = if current.is_empty() || current == "待机" || current == "待审批!" {
-                    "思考中…".to_string()
+        SessionEvent::TurnStarted { input_id, .. } => Some(PetEvent::TurnStarted {
+            by_user: input_id.is_some(),
+        }),
+        SessionEvent::TurnFinished { terminal, .. } => Some(PetEvent::TurnFinished {
+            is_error: matches!(
+                terminal,
+                TurnTerminal::Failed { .. } | TurnTerminal::Interrupted { .. }
+            ),
+            summary: match terminal {
+                TurnTerminal::Failed { message, .. } => Some(message.clone()),
+                TurnTerminal::Cancelled { code } | TurnTerminal::Interrupted { code } => {
+                    Some(code.clone())
+                }
+                TurnTerminal::Completed => None,
+            },
+        }),
+        SessionEvent::InteractionRequested { interaction, .. } => {
+            let detail = interaction.title.trim();
+            Some(PetEvent::InteractionRequested {
+                detail: if detail.is_empty() {
+                    None
                 } else {
-                    current
-                };
-                emit(PetEvent::ActivityChanged {
-                    waiting_user: false,
-                    running: true,
-                    label,
-                });
-            }
-            ActivityState::Cancelling => emit(PetEvent::ActivityChanged {
-                waiting_user: false,
-                running: true,
-                label: "取消中…".into(),
-            }),
-            ActivityState::Idle => {
-                last_phase.lock().unwrap().clear();
-                emit(PetEvent::ActivityChanged {
-                    waiting_user: false,
-                    running: false,
-                    label: "待机".into(),
-                });
-            }
-        },
-        SessionEvent::TurnEnded { outcome, .. } => {
-            last_phase.lock().unwrap().clear();
-            match outcome {
-                TurnOutcome::Finished { error, .. } => emit(PetEvent::WorkEnded {
-                    is_error: error.is_some(),
-                    summary: error.as_ref().map(|e| e.message.clone()),
-                }),
-                TurnOutcome::Interrupted { .. } => emit(PetEvent::WorkEnded {
-                    is_error: false,
-                    summary: None,
-                }),
-            }
+                    Some(detail.to_string())
+                },
+            })
         }
-        SessionEvent::ToolDeclared { tool_name, .. }
-        | SessionEvent::ToolArgumentsDelta { tool_name, .. } => {
-            *last_phase.lock().unwrap() = tool_name.clone();
-            emit(PetEvent::ToolActivity {
-                tool_name: tool_name.clone(),
-            });
-        }
-        SessionEvent::ToolFinished { .. } => {
-            emit_phase_if_changed(last_phase, "思考中…", emit);
-        }
-        SessionEvent::HandoffSealed { work_summary, .. } => {
-            last_phase.lock().unwrap().clear();
-            emit(PetEvent::HandoffSealed {
-                work_summary: work_summary.clone(),
-            });
-        }
+        SessionEvent::HandoffSealed { summary, .. } => Some(PetEvent::HandoffSealed {
+            summary: content_ref_text(summary),
+        }),
+        SessionEvent::ActivityChanged { activity, .. } => Some(PetEvent::Activity {
+            waiting_user: matches!(activity, ActivityState::WaitingUser),
+            running: matches!(activity, ActivityState::Running | ActivityState::Cancelling),
+            label: activity_label(*activity).to_string(),
+        }),
         SessionEvent::ProviderRetrying {
             attempt,
             max_attempts,
             ..
-        } => {
-            emit(PetEvent::ProviderRetrying {
-                attempt: *attempt,
-                max_attempts: *max_attempts,
-            });
-        }
-        _ => {}
+        } => Some(PetEvent::ProviderRetrying {
+            attempt: *attempt,
+            max_attempts: *max_attempts,
+        }),
+        _ => None,
     }
 }
 
-async fn fetch_balance(client: &Client, low_balance: f64) -> BalanceSnapshot {
-    let status = client
-        .service_call("dsaccount.status", json!({}))
-        .await
-        .ok()
-        .and_then(|v| serde_json::from_value::<DsAccountStatus>(v).ok());
-
-    if let Some(st) = status
-        && !st.signed_in
-    {
-        return BalanceSnapshot {
-            connected: true,
-            signed_in: false,
-            ..BalanceSnapshot::default()
-        };
-    }
-
-    match client.service_call("dsaccount.balance", json!({})).await {
-        Ok(val) => match serde_json::from_value::<DsAccountBalance>(val) {
-            Ok(bal) => build_balance_snapshot(&bal, low_balance),
-            Err(err) => BalanceSnapshot {
-                connected: true,
-                signed_in: true,
-                error: Some(format!("余额响应解析失败: {err}")),
-                ..BalanceSnapshot::default()
-            },
-        },
-        Err(err) => BalanceSnapshot {
-            connected: true,
-            signed_in: false,
-            error: Some(err.to_string()),
-            ..BalanceSnapshot::default()
-        },
+/// 活动状态 → 徽章标签。
+fn activity_label(activity: ActivityState) -> &'static str {
+    match activity {
+        ActivityState::Idle => "待机",
+        ActivityState::Running => "思考中…",
+        ActivityState::WaitingUser => "待审批!",
+        ActivityState::Cancelling => "取消中…",
     }
 }
 
-fn build_balance_snapshot(bal: &DsAccountBalance, low_balance: f64) -> BalanceSnapshot {
-    let currency = bal
-        .recharge
-        .first()
-        .or_else(|| bal.bonus.first())
-        .map(|w| w.currency.clone())
-        .unwrap_or_else(|| "CNY".to_string());
-    let sym = if currency == "USD" { "$" } else { "¥" };
-
-    let sum_wallets = |wallets: &[qaqh_client::DsWallet]| -> f64 {
-        wallets
-            .iter()
-            .filter_map(|w| w.balance.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite())
-            .sum()
+/// 交接摘要取文本（纯 blob 引用不展开：桌面端不该在事件流里拉大对象）。
+fn content_ref_text(content: &ContentRef) -> Option<String> {
+    let text = match content {
+        ContentRef::Inline { text } => text.clone(),
+        ContentRef::Windowed { preview, .. } => preview.clone(),
+        ContentRef::Blob { .. } => return None,
     };
-
-    let recharge_sum = sum_wallets(&bal.recharge);
-    let bonus_sum = sum_wallets(&bal.bonus);
-    let total = recharge_sum + bonus_sum;
-
-    BalanceSnapshot {
-        connected: true,
-        signed_in: true,
-        currency,
-        recharge_total: format!("{sym}{recharge_sum:.2}"),
-        bonus_total: format!("{sym}{bonus_sum:.2}"),
-        total_display: format!("{sym}{total:.2}"),
-        numeric_total: Some(total),
-        has_usable_balance: bal.has_usable_balance,
-        low_balance: !bal.has_usable_balance || total < low_balance,
-        error: None,
+    let text = text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(60).collect())
     }
 }
+
+/// 频道：QAQH_CHANNEL 覆盖；调试构建默认 dev，发布构建默认 stable。
+pub fn channel() -> String {
+    std::env::var("QAQH_CHANNEL").unwrap_or_else(|_| {
+        if cfg!(debug_assertions) {
+            "dev".to_string()
+        } else {
+            "stable".to_string()
+        }
+    })
+}
+
+/// 退避休眠期间仍然消化命令（避免命令通道在断连期无限堆积）。
+async fn sleep_or_drain(duration: Duration, cmd_rx: &mut mpsc::UnboundedReceiver<BackendCmd>) {
+    let deadline = Instant::now() + duration;
+    loop {
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return,
+            Some(_cmd) = cmd_rx.recv() => {
+                // 断连时刷新余额无意义；连接建立后由周期任务补齐。
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

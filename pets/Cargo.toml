@@ -1,37 +1,57 @@
 [package]
 name = "qaqh-pet"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Native Windows Rust desktop pet for QAQ-Harness (RingingV2 + Streamable-HTTP MCP + Win32 UpdateLayeredWindow)"
+description = "QAQ-Harness 跨平台原生桌宠（纯血 RingingV3 + tiny-skia 纯 CPU 软光栅；Linux wlr-layer-shell / X11 兜底 / Windows 分层窗）"
 
 [[bin]]
 name = "qaqh-pet"
 path = "src/main.rs"
 
 [dependencies]
-# RingingV2 客户端（与 Electron / TUI / Android 共用同一份 Rust 协议栈，零转换层）
+# 纯血 RingingV3 客户端（本地 IPC + 强类型协议，零 V2 转换层）
 qaqh-client = { path = "../core/crates/qaqh-client" }
-# Windows API（使用本地最新 windows-rs main fork：windows-sys 0.100.0）
-windows-sys = { path = "../qaq-winui-reactor/crates/libs/sys", features = [
-    "libloaderapi",
-    "winbase",
-    "windef",
-    "wingdi",
-    "winuser",
-] }
-# 纯 CPU 2D 软光栅（原生 Premultiplied Alpha，彻底绕开 GDI Alpha 归零坑与 GPU 驱动透明黑底问题）
+qaqh-protocol = { path = "../core/crates/qaqh-protocol" }
+# 纯 CPU 2D 软光栅：原生输出 Premultiplied BGRA，1:1 匹配 wl_shm Argb8888 与 DIB
 tiny-skia = "0.11.4"
-# 中文/多语种软光栅排版（自动读 Windows 系统字体）
+# 中文/多语种软光栅排版（无 GTK/Qt/Fontconfig 依赖）
 cosmic-text = "0.19.0"
 # 外部透明 PNG 皮肤包加载
 png = "0.17.16"
 serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+# 仅用于 pet-config.json / pack.json / 回环 MCP；严禁出现在 ringing.rs（宪法 #6）
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Wayland 主力后端：zwlr_layer_shell_v1 + wl_shm。
+# 关闭 default features：SCTK 默认 calloop 特性锁死 calloop 0.13 / calloop-wayland-source 0.3，
+# 与本仓选定的 calloop 0.14 生态 EventLoop 泛型不同源，会直接编译失败。
+sctk = { package = "smithay-client-toolkit", version = "0.19.2", default-features = false }
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+wayland-client = "0.31"
+# HiDPI 小数缩放：wp_fractional_scale_v1 + wp_viewporter（SCTK 0.19 未提供，自行绑定）
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# X11 兜底：32-bit ARGB TrueColor + SHAPE 输入穿透
+x11rb = { version = "0.13", features = ["shape"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.release]
+# 桌宠是常驻小工具：优先体积与常驻内存（RSS 红线 25MB），而非极致算力。
 lto = "thin"
-strip = "debuginfo"
-opt-level = "s"
+strip = true
+opt-level = "z"
+codegen-units = 1
+panic = "abort"

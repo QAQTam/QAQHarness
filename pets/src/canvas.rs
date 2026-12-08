@@ -1,217 +1,366 @@
+//! 渲染层：tiny-skia 纯 CPU 软光栅 + cosmic-text 排版，直接产出 Premultiplied BGRA。
+//!
+//! 该像素格式同时 1:1 匹配 Wayland wl_shm Argb8888（小端序 BGRA 预乘）与 Win32 DIB，
+//! 因此平台层只需把本模块的字节搬进 buffer，零 GPU、零格式转换、零驱动黑底坑。
+//!
+//! 布局一律以“逻辑像素”为单位计算，渲染时乘物理缩放因子；命中区再换算回逻辑像素，
+//! 因此 100% / 125% / 150% 缩放下点击位置永远与视觉一致。
+
+use std::collections::HashMap;
 use std::time::Instant;
 
-use cosmic_text::{Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap};
+use cosmic_text::{
+    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap,
+};
 use tiny_skia::{
-    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder,
-    Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke,
+    Transform,
 };
 
+use crate::hit_region::{InputRect, extract_input_rects};
+use crate::mascot;
 use crate::pack::LoadedPack;
-use crate::state::{Mood, PetState, Pose};
+use crate::state::{PetState, Pose};
 
-/// 文本光栅化缓存：文本/字号/最大宽度/颜色不变时直接零开销复用已预乘的 Pixmap。
+/// 窗口逻辑宽度。
+pub const WINDOW_W: f32 = 300.0;
+/// 窗口逻辑高度（足够容纳 13 项自绘菜单 + 气泡 + 立绘）。
+pub const WINDOW_H: f32 = 380.0;
+
+/// 一帧的逻辑布局（平台层做点击判定与菜单定位用）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    /// 宠物本体矩形 (x, y, w, h)。
+    pub pet: (f32, f32, f32, f32),
+    /// 气泡矩形。
+    pub bubble: Option<(f32, f32, f32, f32)>,
+    /// 余额徽章矩形。
+    pub badge: Option<(f32, f32, f32, f32)>,
+}
+
 struct CachedText {
-    key: (String, u32, u32, [u8; 4]),
-    measured_w: f32,
-    measured_h: f32,
+    width: f32,
+    height: f32,
     pixmap: Pixmap,
 }
 
+type TextKey = (String, u32, u32, [u8; 4], u32);
+
+/// 桌宠渲染器（只在 UI 主线程使用，无锁）。
 pub struct PetRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
     pixmap: Pixmap,
-    bubble_cache: Option<CachedText>,
-    badge_cache: Option<CachedText>,
+    texts: HashMap<TextKey, CachedText>,
 }
 
 impl PetRenderer {
-    pub fn new(width: u32, height: u32) -> Self {
-        let font_system = FontSystem::new();
-        let swash_cache = SwashCache::new();
-        let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("allocate pixmap");
+    /// 新建渲染器（逻辑尺寸固定，物理尺寸随缩放因子重建）。
+    pub fn new() -> Self {
         Self {
-            font_system,
-            swash_cache,
-            pixmap,
-            bubble_cache: None,
-            badge_cache: None,
+            font_system: FontSystem::new(),
+            swash_cache: SwashCache::new(),
+            pixmap: Pixmap::new(WINDOW_W as u32, WINDOW_H as u32).expect("分配初始画布"),
+            texts: HashMap::new(),
         }
     }
 
-    pub fn ensure_size(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
-        if self.pixmap.width() != w || self.pixmap.height() != h {
-            self.pixmap = Pixmap::new(w, h).expect("resize pixmap");
-        }
+    /// 当前画布物理尺寸。
+    pub fn pixmap(&self) -> &Pixmap {
+        &self.pixmap
     }
 
-    /// 渲染完整桌宠帧并直接输出 Premultiplied BGRA 到 Win32 DIB 缓冲。
-    pub fn render_into_bgra(
-        &mut self,
-        state: &PetState,
-        pack: &LoadedPack,
-        dst_bgra: &mut [u8],
-    ) {
-        let w = self.pixmap.width();
-        let h = self.pixmap.height();
-        let scale = state.config.scale.clamp(0.6, 2.0);
+    /// 渲染完整一帧；返回逻辑布局。
+    pub fn render(&mut self, state: &mut PetState, pack: &LoadedPack, phys_scale: f32) -> Layout {
+        let phys = phys_scale.clamp(0.5, 4.0);
+        let phys_w = (WINDOW_W * phys).round().max(1.0) as u32;
+        let phys_h = (WINDOW_H * phys).round().max(1.0) as u32;
+        if self.pixmap.width() != phys_w || self.pixmap.height() != phys_h {
+            self.pixmap = Pixmap::new(phys_w, phys_h).expect("重建画布");
+            self.texts.clear();
+        }
         self.pixmap.fill(Color::TRANSPARENT);
 
         let now = Instant::now();
-        let t = now.duration_since(state.started_at).as_secs_f32();
+        let t = now
+            .saturating_duration_since(state.started_at)
+            .as_secs_f32();
+        let ui = state.config.clamped_scale();
         let pose = state.effective_pose();
 
-        let badge_h = if state.config.show_balance { (28.0 * scale).round() } else { 0.0 };
-        let pad = (10.0 * scale).round();
-        let sprite_w = (180.0 * scale).round();
-        let sprite_h = (180.0 * scale).round();
-
-        let badge_y = h as f32 - pad - badge_h;
-        let pet_bottom = badge_y - if state.config.show_balance { 6.0 * scale } else { 0.0 };
-        let pet_x = ((w as f32 - sprite_w) * 0.5).round();
-        let mut pet_y = (pet_bottom - sprite_h).round();
-
-        // 弹跳与轻呼吸微动
-        let bounce_y = if let Some(b) = state.bounce_started {
-            let dt = now.duration_since(b).as_secs_f32();
-            if dt < 0.45 {
-                let p = dt / 0.45;
-                -(p * std::f32::consts::PI).sin() * 18.0 * scale
-            } else {
-                0.0
-            }
+        let pad = 10.0 * ui;
+        let sprite_w = (150.0 * ui).clamp(120.0, WINDOW_W - pad * 2.0);
+        let sprite_h = sprite_w;
+        let badge_h = if state.config.show_balance {
+            28.0 * ui
         } else {
             0.0
         };
+
+        let badge_y = WINDOW_H - pad - badge_h;
+        let pet_bottom = badge_y
+            - if state.config.show_balance {
+                6.0 * ui
+            } else {
+                0.0
+            };
+        let pet_x = ((WINDOW_W - sprite_w) * 0.5).round();
+        let mut pet_y = (pet_bottom - sprite_h).round();
+
+        // 弹跳 + 姿态微动。
+        let bounce_y = match state.bounce_started {
+            Some(started) => {
+                let dt = now.saturating_duration_since(started).as_secs_f32();
+                if dt < 0.45 {
+                    let progress = (dt / 0.45).clamp(0.0, 1.0);
+                    -(progress * std::f32::consts::PI).sin() * 18.0 * ui
+                } else {
+                    0.0
+                }
+            }
+            None => 0.0,
+        };
         let sway_y = match pose {
-            Pose::Picked => (t * 8.0).sin() * 2.5 * scale,
-            Pose::Doze => (t * 1.4).sin() * 1.8 * scale,
-            Pose::WaitingApproval => -((t * 6.5).sin().abs()) * 6.0 * scale,
-            _ => (t * 2.0).sin() * 2.2 * scale,
+            Pose::Picked => (t * 8.0).sin() * 2.5 * ui,
+            Pose::Doze => (t * 1.4).sin() * 1.8 * ui,
+            Pose::WaitingApproval => -((t * 6.5).sin().abs()) * 6.0 * ui,
+            _ => (t * 2.0).sin() * 2.2 * ui,
         };
         pet_y += bounce_y + sway_y;
 
-        // 1. 气泡台词（紧贴头顶，自动换行）
-        if let Some(bubble) = &state.bubble {
-            let max_bw = (w as f32 - pad * 2.0).max(120.0);
-            let font_size = (13.0 * scale).clamp(11.0, 22.0);
+        // 1. 气泡（紧贴头顶，自动换行）。
+        let mut bubble_rect = None;
+        if let Some(bubble) = state.bubble.clone() {
+            let max_w = (WINDOW_W - pad * 2.0).max(120.0);
+            let font_size = (13.0 * ui).clamp(11.0, 22.0);
             let line_h = (font_size * 1.38).round();
             let text_rgba = [238, 242, 250, 255];
-            let (tw, th) = self.ensure_cached_text(
-                true,
+            let (tw, th) = self.ensure_text(
                 &bubble.text,
-                max_bw - 20.0 * scale,
+                max_w - 20.0 * ui,
                 font_size,
                 line_h,
                 text_rgba,
+                phys,
             );
-            let bw = (tw + 20.0 * scale).clamp(72.0 * scale, max_bw);
-            let bh = (th + 14.0 * scale).max(28.0 * scale);
-            let bx = ((w as f32 - bw) * 0.5).round();
-            let by = (pet_y - bh - 10.0 * scale).max(pad);
-            draw_speech_bubble(&mut self.pixmap, bx, by, bw, bh, scale, pose == Pose::WaitingApproval);
-            self.blit_cached_text(
-                true,
-                (bx + 10.0 * scale).round() as i32,
-                (by + 7.0 * scale).round() as i32,
+            let bw = (tw + 20.0 * ui).clamp(72.0 * ui, max_w);
+            let bh = (th + 14.0 * ui).max(28.0 * ui);
+            let bx = ((WINDOW_W - bw) * 0.5).round();
+            let by = (pet_y - bh - 10.0 * ui).max(pad);
+            draw_speech_bubble(
+                &mut self.pixmap,
+                phys,
+                bx,
+                by,
+                bw,
+                bh,
+                ui,
+                pose == Pose::WaitingApproval,
             );
+            let (tx, ty) = (bx + 10.0 * ui, by + 7.0 * ui);
+            self.blit_text(
+                &bubble.text,
+                max_w - 20.0 * ui,
+                font_size,
+                text_rgba,
+                tx,
+                ty,
+                phys,
+            );
+            bubble_rect = Some((bx, by, bw, bh));
         }
 
-        // 2. 桌宠主体（优先外部透明 PNG，缺省使用内置双子星精灵矢量）
-        let blinking = state.blink_phase > 0.5;
-        if let Some(sprite) = pack.sprite_for(pose, state.mood, blinking) {
-            draw_scaled_sprite(&mut self.pixmap, sprite, pet_x, pet_y, sprite_w, sprite_h);
-        } else {
-            draw_star_mascot(
+        // 2. 主体（外部透明 PNG 优先，缺图时用内置矢量形象）。
+        let blinking = state.blink_phase(now) > 0.5;
+        match pack.sprite_for(pose, state.mood, blinking) {
+            Some(sprite) => mascot::draw_scaled_sprite(
                 &mut self.pixmap,
-                pet_x,
-                pet_y,
-                sprite_w,
-                sprite_h,
+                sprite,
+                pet_x * phys,
+                pet_y * phys,
+                sprite_w * phys,
+                sprite_h * phys,
+            ),
+            None => mascot::draw_star_mascot(
+                &mut self.pixmap,
+                pet_x * phys,
+                pet_y * phys,
+                sprite_w * phys,
+                sprite_h * phys,
                 pose,
                 state.mood,
                 blinking,
                 t,
-            );
+            ),
         }
 
-        // 3. 轻特效（点击星星闪光 / 睡眠 Zzz）
+        // 3. 轻特效。
         if let Some(until) = state.sparkle_until
             && now < until
         {
-            let rem = until.duration_since(now).as_secs_f32() / 0.9;
-            draw_sparkles(&mut self.pixmap, pet_x + sprite_w * 0.5, pet_y + 12.0 * scale, scale, rem);
+            let remaining = until.saturating_duration_since(now).as_secs_f32() / 0.9;
+            mascot::draw_sparkles(
+                &mut self.pixmap,
+                (pet_x + sprite_w * 0.5) * phys,
+                (pet_y + 12.0 * ui) * phys,
+                ui * phys,
+                remaining.clamp(0.0, 1.0),
+            );
         }
         if pose == Pose::Doze {
-            draw_zzz(&mut self.pixmap, pet_x + sprite_w * 0.78, pet_y + 18.0 * scale, scale, t);
+            mascot::draw_zzz(
+                &mut self.pixmap,
+                (pet_x + sprite_w * 0.78) * phys,
+                (pet_y + 18.0 * ui) * phys,
+                ui * phys,
+                t,
+            );
         }
 
-        // 4. 底部余额 + 状态徽章
+        // 4. 底部余额/状态徽章。
+        let mut badge_rect = None;
         if state.config.show_balance {
             let badge_text = format_badge_text(state);
-            let font_size = (12.0 * scale).clamp(10.5, 20.0);
+            let font_size = (12.0 * ui).clamp(10.5, 20.0);
             let line_h = (font_size * 1.25).round();
             let alert = state.balance.low_balance || pose == Pose::WaitingApproval;
-            let active = pose == Pose::Working || pose == Pose::Startled;
-            let text_rgba = if alert { [255, 224, 228, 255] } else { [235, 240, 248, 255] };
-            let (tw, th) = self.ensure_cached_text(
-                false,
-                &badge_text,
-                w as f32 - pad * 2.0 - 24.0 * scale,
-                font_size,
-                line_h,
-                text_rgba,
+            let active = matches!(pose, Pose::Working | Pose::Startled);
+            let text_rgba = if alert {
+                [255, 224, 228, 255]
+            } else {
+                [235, 240, 248, 255]
+            };
+            let max_w = WINDOW_W - pad * 2.0 - 24.0 * ui;
+            let (tw, th) = self.ensure_text(&badge_text, max_w, font_size, line_h, text_rgba, phys);
+            let pill_w = (tw + 26.0 * ui).clamp(84.0 * ui, WINDOW_W - pad * 2.0);
+            let pill_h = (th + 10.0 * ui).max(badge_h);
+            let pill_x = ((WINDOW_W - pill_w) * 0.5).round();
+            let pill_y = (WINDOW_H - pad - pill_h).round();
+            draw_balance_badge(
+                &mut self.pixmap,
+                phys,
+                pill_x,
+                pill_y,
+                pill_w,
+                pill_h,
+                alert,
+                active,
+                state.daemon_connected,
             );
-            let pill_w = (tw + 26.0 * scale).clamp(84.0 * scale, w as f32 - pad * 2.0);
-            let pill_h = (th + 10.0 * scale).max(badge_h);
-            let pill_x = ((w as f32 - pill_w) * 0.5).round();
-            let pill_y = (h as f32 - pad - pill_h).round();
-            draw_balance_badge(&mut self.pixmap, pill_x, pill_y, pill_w, pill_h, alert, active, state.daemon_connected);
-            self.blit_cached_text(
-                false,
-                (pill_x + 17.0 * scale).round() as i32,
-                (pill_y + (pill_h - th) * 0.5).round() as i32,
-            );
+            let (tx, ty) = (pill_x + 17.0 * ui, pill_y + (pill_h - th) * 0.5);
+            self.blit_text(&badge_text, max_w, font_size, text_rgba, tx, ty, phys);
+            badge_rect = Some((pill_x, pill_y, pill_w, pill_h));
         }
 
-        // Premultiplied RGBA -> Premultiplied BGRA（UpdateLayeredWindow 唯一要求格式）
-        let src = self.pixmap.data();
-        let len = src.len().min(dst_bgra.len());
-        for (dst, px) in dst_bgra[..len].chunks_exact_mut(4).zip(src[..len].chunks_exact(4)) {
-            dst[0] = px[2]; // B
-            dst[1] = px[1]; // G
-            dst[2] = px[0]; // R
-            dst[3] = px[3]; // A
+        // 5. 右键菜单（最上层）。菜单几何统一用逻辑单位（不随宠物缩放放大），
+        //    这样命中矩形与视觉永远一致 —— 菜单是 UI chrome，不是宠物本体。
+        if state.menu.is_some() {
+            let menu_font = 12.5;
+            let row_h = crate::menu::MENU_ROW_H;
+            let pad = crate::menu::MENU_PAD;
+            let menu = state.menu.as_mut().expect("菜单存在");
+            menu.place(WINDOW_W, WINDOW_H);
+            let frame = menu.frame.expect("place 后必有 frame");
+            draw_menu_panel(&mut self.pixmap, phys, frame);
+            let items = menu.items.clone();
+            let hovered = menu.hovered;
+            for (index, item) in items.iter().enumerate() {
+                let row_y = frame.1 + pad + row_h * index as f32;
+                let inner_w = frame.2 - pad * 2.0;
+                let row_rgba = if hovered == Some(index) {
+                    [255, 255, 255, 255]
+                } else {
+                    [214, 224, 240, 240]
+                };
+                if hovered == Some(index) {
+                    draw_menu_hover(&mut self.pixmap, phys, frame.0 + pad, row_y, inner_w, row_h);
+                }
+                let label = if item.checked {
+                    format!("✓ {}", item.label)
+                } else {
+                    format!("   {}", item.label)
+                };
+                self.ensure_text(&label, inner_w, menu_font, row_h * 0.82, row_rgba, phys);
+                self.blit_text(
+                    &label,
+                    inner_w,
+                    menu_font,
+                    row_rgba,
+                    frame.0 + pad + 6.0,
+                    row_y + (row_h - menu_font) * 0.5,
+                    phys,
+                );
+            }
+        }
+
+        Layout {
+            pet: (pet_x, pet_y, sprite_w, sprite_h),
+            bubble: bubble_rect,
+            badge: badge_rect,
         }
     }
 
-    fn ensure_cached_text(
+    /// 由当前画布 alpha 提取逻辑像素命中区（平台层据此设置 wl_region / SHAPE）。
+    pub fn input_rects(&self, phys_scale: f32, cell: u32, max_rects: usize) -> Vec<InputRect> {
+        let phys = phys_scale.clamp(0.5, 4.0);
+        let physical_cell = ((cell as f32) * phys).round().max(1.0) as u32;
+        let raw = extract_input_rects(
+            self.pixmap.data(),
+            self.pixmap.width(),
+            self.pixmap.height(),
+            physical_cell,
+            crate::hit_region::ALPHA_THRESHOLD,
+            max_rects,
+        );
+        raw.into_iter()
+            .filter_map(|rect| {
+                let x = (rect.x as f32 / phys).floor() as i32;
+                let y = (rect.y as f32 / phys).floor() as i32;
+                let right = ((rect.x + rect.w) as f32 / phys).ceil() as i32;
+                let bottom = ((rect.y + rect.h) as f32 / phys).ceil() as i32;
+                InputRect::new(x, y, right - x, bottom - y)
+            })
+            .collect()
+    }
+
+    /// 把画布转换成 Premultiplied BGRA 写入目标缓冲。
+    pub fn blit_bgra(&self, dst_bgra: &mut [u8]) {
+        let src = self.pixmap.data();
+        let len = src.len().min(dst_bgra.len());
+        for (dst, px) in dst_bgra[..len]
+            .chunks_exact_mut(4)
+            .zip(src[..len].chunks_exact(4))
+        {
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst[3] = px[3];
+        }
+    }
+
+    /// 保证文本位图存在于缓存，返回逻辑尺寸。
+    fn ensure_text(
         &mut self,
-        is_bubble: bool,
         text: &str,
         max_width: f32,
         font_size: f32,
         line_height: f32,
         rgba: [u8; 4],
+        phys: f32,
     ) -> (f32, f32) {
-        let key = (
-            text.to_string(),
-            (max_width.max(40.0) * 10.0).round() as u32,
-            (font_size * 10.0).round() as u32,
-            rgba,
-        );
-        let slot = if is_bubble { &self.bubble_cache } else { &self.badge_cache };
-        if let Some(hit) = slot
-            && hit.key == key
-        {
-            return (hit.measured_w, hit.measured_h);
+        let key = text_key(text, max_width, font_size, rgba, phys);
+        if let Some(hit) = self.texts.get(&key) {
+            return (hit.width, hit.height);
         }
-
-        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
+        let physical_font = (font_size * phys).max(1.0);
+        let physical_line = (line_height * phys).max(1.0);
+        let physical_width = (max_width * phys).max(40.0);
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(physical_font, physical_line),
+        );
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_size(Some(max_width.max(40.0)), None);
+        buffer.set_size(Some(physical_width), None);
         let attrs = Attrs::new().family(Family::SansSerif);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
@@ -223,70 +372,107 @@ impl PetRenderer {
             lines += 1;
         }
         let measured_w = measured_w.ceil();
-        let measured_h = ((lines.max(1) as f32) * line_height).ceil();
-
+        let measured_h = ((lines.max(1) as f32) * physical_line).ceil();
         let pw = (measured_w as u32 + 4).max(1);
         let ph = (measured_h as u32 + 4).max(1);
-        let mut pix = Pixmap::new(pw, ph).expect("allocate text cache pixmap");
-        let data = pix.data_mut();
+        let mut pixmap = Pixmap::new(pw, ph).expect("分配文本缓存画布");
+        let data = pixmap.data_mut();
         let color = TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
-        buffer.draw(&mut self.font_system, &mut self.swash_cache, color, |x, y, _w, _h, c| {
-            if x < 0 || y < 0 || x >= pw as i32 || y >= ph as i32 {
-                return;
-            }
-            let sa = c.a() as u32;
-            if sa == 0 {
-                return;
-            }
-            let idx = (y as usize * pw as usize + x as usize) * 4;
-            let sr = (c.r() as u32 * sa + 127) / 255;
-            let sg = (c.g() as u32 * sa + 127) / 255;
-            let sb = (c.b() as u32 * sa + 127) / 255;
-            let inv = 255 - sa;
-            data[idx] = (sr + (data[idx] as u32 * inv + 127) / 255).min(255) as u8;
-            data[idx + 1] = (sg + (data[idx + 1] as u32 * inv + 127) / 255).min(255) as u8;
-            data[idx + 2] = (sb + (data[idx + 2] as u32 * inv + 127) / 255).min(255) as u8;
-            data[idx + 3] = (sa + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
-        });
+        buffer.draw(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            color,
+            |x, y, _w, _h, glyph| {
+                if x < 0 || y < 0 || x >= pw as i32 || y >= ph as i32 {
+                    return;
+                }
+                let alpha = glyph.a() as u32;
+                if alpha == 0 {
+                    return;
+                }
+                let index = (y as usize * pw as usize + x as usize) * 4;
+                let sr = (glyph.r() as u32 * alpha + 127) / 255;
+                let sg = (glyph.g() as u32 * alpha + 127) / 255;
+                let sb = (glyph.b() as u32 * alpha + 127) / 255;
+                let inv = 255 - alpha;
+                data[index] = (sr + (data[index] as u32 * inv + 127) / 255).min(255) as u8;
+                data[index + 1] = (sg + (data[index + 1] as u32 * inv + 127) / 255).min(255) as u8;
+                data[index + 2] = (sb + (data[index + 2] as u32 * inv + 127) / 255).min(255) as u8;
+                data[index + 3] =
+                    (alpha + (data[index + 3] as u32 * inv + 127) / 255).min(255) as u8;
+            },
+        );
 
-        let cached = CachedText {
-            key,
-            measured_w,
-            measured_h,
-            pixmap: pix,
-        };
-        if is_bubble {
-            self.bubble_cache = Some(cached);
-        } else {
-            self.badge_cache = Some(cached);
+        if self.texts.len() > 64 {
+            self.texts.clear();
         }
-        (measured_w, measured_h)
+        self.texts.insert(
+            key,
+            CachedText {
+                width: measured_w / phys,
+                height: measured_h / phys,
+                pixmap,
+            },
+        );
+        (measured_w / phys, measured_h / phys)
     }
 
-    fn blit_cached_text(&mut self, is_bubble: bool, ox: i32, oy: i32) {
-        let cached = if is_bubble { &self.bubble_cache } else { &self.badge_cache };
-        let Some(cached) = cached else { return };
+    /// 把缓存文本贴到逻辑坐标 (x, y)。
+    fn blit_text(
+        &mut self,
+        text: &str,
+        max_width: f32,
+        font_size: f32,
+        rgba: [u8; 4],
+        x: f32,
+        y: f32,
+        phys: f32,
+    ) {
+        let key = text_key(text, max_width, font_size, rgba, phys);
+        let Some(cached) = self.texts.get(&key) else {
+            return;
+        };
         let paint = PixmapPaint {
             opacity: 1.0,
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Nearest,
         };
-        self.pixmap
-            .draw_pixmap(ox, oy, cached.pixmap.as_ref(), &paint, Transform::identity(), None);
+        self.pixmap.draw_pixmap(
+            (x * phys).round() as i32,
+            (y * phys).round() as i32,
+            cached.pixmap.as_ref(),
+            &paint,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
+fn text_key(text: &str, max_width: f32, font_size: f32, rgba: [u8; 4], phys: f32) -> TextKey {
+    (
+        text.to_string(),
+        (max_width.max(40.0) * 10.0).round() as u32,
+        (font_size * 10.0).round() as u32,
+        rgba,
+        (phys * 100.0).round() as u32,
+    )
+}
+
+/// 徽章文案：状态 + 余额。
 fn format_badge_text(state: &PetState) -> String {
+    let pose = state.effective_pose();
     let status_tag = if !state.daemon_connected {
         "离线".to_string()
-    } else if state.effective_pose() == Pose::WaitingApproval {
+    } else if pose == Pose::WaitingApproval {
         "待审批!".to_string()
-    } else if !state.activity_label.is_empty() && state.activity_label != "待机" && state.activity_label != "离线" {
+    } else if !state.activity_label.is_empty()
+        && state.activity_label != "待机"
+        && state.activity_label != "离线"
+    {
         state.activity_label.clone()
     } else {
-        state.effective_pose().label().to_string()
+        pose.label().to_string()
     };
-
     if state.balance.signed_in && !state.balance.total_display.is_empty() {
         format!("{status_tag} · {}", state.balance.total_display)
     } else if state.daemon_connected {
@@ -298,7 +484,7 @@ fn format_badge_text(state: &PetState) -> String {
 
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.5);
-    let k = r * 0.5522848;
+    let k = r * 0.552_284_8;
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
@@ -313,32 +499,50 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-fn draw_speech_bubble(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, scale: f32, urgent: bool) {
-    if let Some(bg) = rounded_rect_path(x, y, w, h, 10.0 * scale) {
-        let mut p = Paint::default();
-        if urgent {
-            p.set_color_rgba8(78, 24, 34, 240);
-        } else {
-            p.set_color_rgba8(22, 26, 38, 236);
-        }
-        p.anti_alias = true;
-        pixmap.fill_path(&bg, &p, FillRule::Winding, Transform::identity(), None);
+fn draw_speech_bubble(
+    pixmap: &mut Pixmap,
+    phys: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    urgent: bool,
+) {
+    let (background, border) = if urgent {
+        (
+            Color::from_rgba8(78, 24, 34, 240),
+            Color::from_rgba8(255, 120, 134, 230),
+        )
+    } else {
+        (
+            Color::from_rgba8(22, 26, 38, 236),
+            Color::from_rgba8(118, 178, 255, 175),
+        )
+    };
+    let transform = Transform::from_scale(phys, phys);
+    // 主体（圆角矩形）。
+    if let Some(path) = rounded_rect_path(x, y, w, h, 10.0 * scale) {
+        let mut paint = Paint::default();
+        paint.set_color(background);
+        paint.anti_alias = true;
+        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
 
-        let mut border = Paint::default();
-        if urgent {
-            border.set_color_rgba8(255, 120, 134, 230);
-        } else {
-            border.set_color_rgba8(118, 178, 255, 175);
-        }
-        border.anti_alias = true;
+        let mut stroke = Paint::default();
+        stroke.set_color(border);
+        stroke.anti_alias = true;
         pixmap.stroke_path(
-            &bg,
-            &border,
-            &Stroke { width: 1.3 * scale, ..Stroke::default() },
-            Transform::identity(),
+            &path,
+            &stroke,
+            &Stroke {
+                width: 1.3 * scale,
+                ..Stroke::default()
+            },
+            transform,
             None,
         );
     }
+    // 小尾巴。
     let cx = x + w * 0.5;
     let mut pb = PathBuilder::new();
     pb.move_to(cx - 6.0 * scale, y + h - 0.5);
@@ -346,19 +550,17 @@ fn draw_speech_bubble(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, scale
     pb.line_to(cx, y + h + 6.5 * scale);
     pb.close();
     if let Some(tail) = pb.finish() {
-        let mut p = Paint::default();
-        if urgent {
-            p.set_color_rgba8(78, 24, 34, 240);
-        } else {
-            p.set_color_rgba8(22, 26, 38, 236);
-        }
-        p.anti_alias = true;
-        pixmap.fill_path(&tail, &p, FillRule::Winding, Transform::identity(), None);
+        let mut paint = Paint::default();
+        paint.set_color(background);
+        paint.anti_alias = true;
+        pixmap.fill_path(&tail, &paint, FillRule::Winding, transform, None);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_balance_badge(
     pixmap: &mut Pixmap,
+    phys: f32,
     x: f32,
     y: f32,
     w: f32,
@@ -367,248 +569,94 @@ fn draw_balance_badge(
     active: bool,
     connected: bool,
 ) {
+    let transform = Transform::from_scale(phys, phys);
     if let Some(pill) = rounded_rect_path(x, y, w, h, h * 0.5) {
-        let mut bg = Paint::default();
-        if alert {
-            bg.set_color_rgba8(96, 26, 36, 238);
+        let fill = if alert {
+            Color::from_rgba8(96, 26, 36, 238)
         } else if active {
-            bg.set_color_rgba8(20, 46, 78, 236);
+            Color::from_rgba8(20, 46, 78, 236)
         } else {
-            bg.set_color_rgba8(20, 24, 34, 228);
-        }
-        bg.anti_alias = true;
-        pixmap.fill_path(&pill, &bg, FillRule::Winding, Transform::identity(), None);
+            Color::from_rgba8(20, 24, 34, 228)
+        };
+        let mut paint = Paint::default();
+        paint.set_color(fill);
+        paint.anti_alias = true;
+        pixmap.fill_path(&pill, &paint, FillRule::Winding, transform, None);
 
-        let mut border = Paint::default();
-        if alert {
-            border.set_color_rgba8(255, 114, 128, 220);
+        let border = if alert {
+            Color::from_rgba8(255, 114, 128, 220)
         } else if active {
-            border.set_color_rgba8(96, 198, 255, 210);
+            Color::from_rgba8(96, 198, 255, 210)
         } else {
-            border.set_color_rgba8(140, 156, 184, 120);
-        }
-        border.anti_alias = true;
+            Color::from_rgba8(140, 156, 184, 120)
+        };
+        let mut stroke = Paint::default();
+        stroke.set_color(border);
+        stroke.anti_alias = true;
         pixmap.stroke_path(
             &pill,
-            &border,
-            &Stroke { width: 1.2, ..Stroke::default() },
-            Transform::identity(),
+            &stroke,
+            &Stroke {
+                width: 1.2,
+                ..Stroke::default()
+            },
+            transform,
             None,
         );
     }
+    // 连接状态指示点。
     let dot_r = (h * 0.16).clamp(3.0, 6.0);
     if let Some(dot) = PathBuilder::from_circle(x + dot_r * 2.5, y + h * 0.5, dot_r) {
-        let mut p = Paint::default();
-        if alert {
-            p.set_color_rgba8(255, 98, 114, 255);
+        let color = if alert {
+            Color::from_rgba8(255, 98, 114, 255)
         } else if !connected {
-            p.set_color_rgba8(148, 158, 174, 255);
+            Color::from_rgba8(148, 158, 174, 255)
         } else if active {
-            p.set_color_rgba8(78, 218, 255, 255);
+            Color::from_rgba8(78, 218, 255, 255)
         } else {
-            p.set_color_rgba8(82, 224, 146, 255);
-        }
-        p.anti_alias = true;
-        pixmap.fill_path(&dot, &p, FillRule::Winding, Transform::identity(), None);
+            Color::from_rgba8(82, 224, 146, 255)
+        };
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        pixmap.fill_path(&dot, &paint, FillRule::Winding, transform, None);
     }
 }
 
-fn draw_scaled_sprite(pixmap: &mut Pixmap, sprite: &Pixmap, x: f32, y: f32, target_w: f32, target_h: f32) {
-    let sx = target_w / sprite.width() as f32;
-    let sy = target_h / sprite.height() as f32;
-    let s = sx.min(sy);
-    let draw_w = sprite.width() as f32 * s;
-    let draw_h = sprite.height() as f32 * s;
-    let ox = x + (target_w - draw_w) * 0.5;
-    let oy = y + (target_h - draw_h);
-    let paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: tiny_skia::BlendMode::SourceOver,
-        quality: FilterQuality::Bilinear,
-    };
-    pixmap.draw_pixmap(
-        0,
-        0,
-        sprite.as_ref(),
-        &paint,
-        Transform::from_scale(s, s).post_translate(ox, oy),
-        None,
-    );
-}
+fn draw_menu_panel(pixmap: &mut Pixmap, phys: f32, frame: (f32, f32, f32, f32)) {
+    let (x, y, w, h) = frame;
+    let transform = Transform::from_scale(phys, phys);
+    if let Some(path) = rounded_rect_path(x, y, w, h, 12.0) {
+        let mut fill = Paint::default();
+        fill.set_color_rgba8(16, 19, 28, 244);
+        fill.anti_alias = true;
+        pixmap.fill_path(&path, &fill, FillRule::Winding, transform, None);
 
-#[allow(clippy::too_many_arguments)]
-fn draw_star_mascot(
-    pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    pose: Pose,
-    mood: Mood,
-    blinking: bool,
-    t: f32,
-) {
-    let cx = x + w * 0.5;
-    let cy = y + h * 0.54;
-    let r = w.min(h) * 0.42;
-
-    if let Some(shadow_rect) = Rect::from_xywh(cx - r * 0.65, y + h * 0.88, r * 1.3, r * 0.2)
-        && let Some(shadow) = PathBuilder::from_oval(shadow_rect)
-    {
-        let mut sp = Paint::default();
-        sp.set_color_rgba8(18, 22, 48, 68);
-        sp.anti_alias = true;
-        pixmap.fill_path(&shadow, &sp, FillRule::Winding, Transform::identity(), None);
-    }
-
-    let orbit = t * if pose == Pose::Working { 4.2 } else { 1.6 };
-    let sx = cx + orbit.cos() * r * 0.92;
-    let sy = cy - r * 0.45 + orbit.sin() * r * 0.22;
-    if let Some(mini_star) = four_point_star(sx, sy, r * 0.24) {
-        let mut p = Paint::default();
-        p.set_color_rgba8(152, 232, 255, 240);
-        p.anti_alias = true;
-        pixmap.fill_path(&mini_star, &p, FillRule::Winding, Transform::identity(), None);
-    }
-
-    if let Some(star) = four_point_star(cx, cy, r) {
-        let mut bp = Paint::default();
-        bp.anti_alias = true;
-        bp.shader = LinearGradient::new(
-            Point::from_xy(cx - r * 0.6, cy - r * 0.8),
-            Point::from_xy(cx + r * 0.6, cy + r * 0.8),
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(122, 220, 255, 255)),
-                GradientStop::new(0.55, Color::from_rgba8(118, 134, 255, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(156, 108, 244, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        pixmap.fill_path(&star, &bp, FillRule::Winding, Transform::identity(), None);
-
-        let mut outline = Paint::default();
-        outline.set_color_rgba8(32, 36, 86, 230);
-        outline.anti_alias = true;
+        let mut stroke = Paint::default();
+        stroke.set_color_rgba8(104, 132, 176, 190);
+        stroke.anti_alias = true;
         pixmap.stroke_path(
-            &star,
-            &outline,
-            &Stroke { width: (r * 0.055).max(1.8), ..Stroke::default() },
-            Transform::identity(),
+            &path,
+            &stroke,
+            &Stroke {
+                width: 1.2,
+                ..Stroke::default()
+            },
+            transform,
             None,
         );
     }
+}
 
-    let eye_y = cy - r * 0.06;
-    let eye_dx = r * 0.22;
-    let mut dark = Paint::default();
-    dark.set_color_rgba8(24, 28, 62, 255);
-    dark.anti_alias = true;
-
-    for side in [-1.0f32, 1.0] {
-        let ex = cx + side * eye_dx;
-        if blinking || pose == Pose::Doze || mood == Mood::Sleepy {
-            let mut pb = PathBuilder::new();
-            pb.move_to(ex - r * 0.09, eye_y);
-            pb.quad_to(ex, eye_y + r * 0.07, ex + r * 0.09, eye_y);
-            if let Some(arc) = pb.finish() {
-                pixmap.stroke_path(&arc, &dark, &Stroke { width: 2.0, ..Stroke::default() }, Transform::identity(), None);
-            }
-        } else if mood == Mood::Happy {
-            let mut pb = PathBuilder::new();
-            pb.move_to(ex - r * 0.09, eye_y + r * 0.03);
-            pb.quad_to(ex, eye_y - r * 0.09, ex + r * 0.09, eye_y + r * 0.03);
-            if let Some(arc) = pb.finish() {
-                pixmap.stroke_path(&arc, &dark, &Stroke { width: 2.2, ..Stroke::default() }, Transform::identity(), None);
-            }
-        } else {
-            let er = r * 0.095;
-            if let Some(eye) = PathBuilder::from_circle(ex, eye_y, er) {
-                pixmap.fill_path(&eye, &dark, FillRule::Winding, Transform::identity(), None);
-            }
-            if let Some(hl) = PathBuilder::from_circle(ex - er * 0.3, eye_y - er * 0.3, er * 0.36) {
-                let mut white = Paint::default();
-                white.set_color_rgba8(255, 255, 255, 255);
-                white.anti_alias = true;
-                pixmap.fill_path(&hl, &white, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-    }
-
-    let mouth_y = cy + r * 0.12;
-    let mut mp = PathBuilder::new();
-    match (pose, mood) {
-        (_, Mood::Worry) | (Pose::WaitingApproval | Pose::Startled | Pose::Picked, _) => {
-            mp.move_to(cx - r * 0.09, mouth_y + r * 0.04);
-            mp.quad_to(cx, mouth_y - r * 0.04, cx + r * 0.09, mouth_y + r * 0.04);
-            if let Some(m) = mp.finish() {
-                pixmap.stroke_path(&m, &dark, &Stroke { width: 1.8, ..Stroke::default() }, Transform::identity(), None);
-            }
-        }
-        _ => {
-            mp.move_to(cx - r * 0.1, mouth_y);
-            mp.quad_to(cx, mouth_y + r * 0.09, cx + r * 0.1, mouth_y);
-            if let Some(m) = mp.finish() {
-                pixmap.stroke_path(&m, &dark, &Stroke { width: 1.8, ..Stroke::default() }, Transform::identity(), None);
-            }
-        }
+fn draw_menu_hover(pixmap: &mut Pixmap, phys: f32, x: f32, y: f32, w: f32, h: f32) {
+    let transform = Transform::from_scale(phys, phys);
+    if let Some(path) = rounded_rect_path(x, y, w, h, 7.0) {
+        let mut fill = Paint::default();
+        fill.set_color_rgba8(58, 86, 132, 220);
+        fill.anti_alias = true;
+        pixmap.fill_path(&path, &fill, FillRule::Winding, transform, None);
     }
 }
 
-fn four_point_star(cx: f32, cy: f32, r: f32) -> Option<Path> {
-    let k = r * 0.28;
-    let mut pb = PathBuilder::new();
-    pb.move_to(cx, cy - r);
-    pb.quad_to(cx + k, cy - k, cx + r, cy);
-    pb.quad_to(cx + k, cy + k, cx, cy + r);
-    pb.quad_to(cx - k, cy + k, cx - r, cy);
-    pb.quad_to(cx - k, cy - k, cx, cy - r);
-    pb.close();
-    pb.finish()
-}
-
-fn draw_sparkles(pixmap: &mut Pixmap, cx: f32, cy: f32, scale: f32, progress: f32) {
-    let alpha = (progress * 255.0).clamp(0.0, 255.0) as u8;
-    let offsets = [(-22.0, -6.0, 7.0), (0.0, -18.0, 9.0), (22.0, -4.0, 6.5)];
-    let mut p = Paint::default();
-    p.set_color_rgba8(255, 232, 118, alpha);
-    p.anti_alias = true;
-    for (dx, dy, r) in offsets {
-        let sx = cx + dx * scale;
-        let sy = cy + dy * scale - (1.0 - progress) * 14.0 * scale;
-        let sr = r * scale;
-        let mut pb = PathBuilder::new();
-        pb.move_to(sx, sy - sr);
-        pb.line_to(sx + sr * 0.28, sy - sr * 0.28);
-        pb.line_to(sx + sr, sy);
-        pb.line_to(sx + sr * 0.28, sy + sr * 0.28);
-        pb.line_to(sx, sy + sr);
-        pb.line_to(sx - sr * 0.28, sy + sr * 0.28);
-        pb.line_to(sx - sr, sy);
-        pb.line_to(sx - sr * 0.28, sy - sr * 0.28);
-        pb.close();
-        if let Some(star) = pb.finish() {
-            pixmap.fill_path(&star, &p, FillRule::Winding, Transform::identity(), None);
-        }
-    }
-}
-
-fn draw_zzz(pixmap: &mut Pixmap, x: f32, y: f32, scale: f32, t: f32) {
-    let drift = (t * 0.9).fract();
-    let alpha = ((1.0 - drift) * 210.0) as u8;
-    let mut p = Paint::default();
-    p.set_color_rgba8(178, 212, 255, alpha);
-    p.anti_alias = true;
-    let s = 8.0 * scale;
-    let zx = x + drift * 10.0 * scale;
-    let zy = y - drift * 18.0 * scale;
-    let mut pb = PathBuilder::new();
-    pb.move_to(zx, zy);
-    pb.line_to(zx + s, zy);
-    pb.line_to(zx, zy + s);
-    pb.line_to(zx + s, zy + s);
-    if let Some(path) = pb.finish() {
-        pixmap.stroke_path(&path, &p, &Stroke { width: 2.0 * scale, ..Stroke::default() }, Transform::identity(), None);
-    }
-}
+#[cfg(test)]
+mod tests;
