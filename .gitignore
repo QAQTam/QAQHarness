@@ -72,3 +72,17 @@ mobile/harmony/.cxx/
 mobile/harmony/.docs/
 mobile/harmony/command-line-tools/
 mobile/harmony/commandline-tools-*/
+
+# HarmonyOS 冒烟回归截图（保留 napi-core 与 json，不入库截图二进制）
+mobile/harmony/smoke/*.png
+mobile/harmony/smoke/*.jpeg
+mobile/harmony/smoke/*.jpg
+mobile/harmony/smoke/*.webp
+mobile/harmony/smoke/*.gif
+mobile/harmony/smoke/*.bmp
+
+# 本地压测日志、会话转储、解包产物与临时身份缓存（不入库）
+.stress/
+.deepx-test-prod/
+session_dump.jsonl
+scripts/asar-out/
