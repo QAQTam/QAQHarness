@@ -6,6 +6,7 @@
 //! orphan rule:impl Render for SessionStore 必须与类型同 crate,视图随状态走。
 //! DaemonStore(shell)是顶层消息泵,向下调用本 crate;本 crate 绝不反向引用 shell。
 
+pub mod a2ui;
 pub mod ask_dock;
 pub mod blob_cache;
 pub mod code_panel;

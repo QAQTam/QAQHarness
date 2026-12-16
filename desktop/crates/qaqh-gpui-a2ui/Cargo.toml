@@ -1,0 +1,12 @@
+[package]
+name = "qaqh-gpui-a2ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust A2UI v1.0 surface state machine, RFC-6901 JSON Pointer evaluator, and typed 14-component catalog (zero serde_json, zero UI framework deps)"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
