@@ -14,8 +14,9 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
-qaqh-core = { path = "../qaqh-core", default-features = false }
-qaqh-engine = { path = "../qaqh-engine", default-features = false }
+qaqh-core = { path = "../qaqh-core", default-features = false, features = ["local-fs", "local-exec"] }
+qaqh-engine = { path = "../qaqh-engine", default-features = false, features = ["local-fs", "local-exec"] }
+qaqh-tools = { path = "../qaqh-tools", default-features = false, features = ["local-fs", "local-exec"] }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-client = { path = "../qaqh-client" }

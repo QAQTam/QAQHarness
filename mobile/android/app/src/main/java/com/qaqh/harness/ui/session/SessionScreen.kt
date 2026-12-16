@@ -10,8 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -38,7 +40,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -67,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Checklist
@@ -82,13 +87,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -149,6 +159,7 @@ fun SessionScreen(
     val sendError by timeline.sendError.collectAsState()
     val activity by ConnectionService.activity.collectAsState()
     var input by remember { mutableStateOf("") }
+    var stagedAttachments by remember { mutableStateOf<List<StagedAttachment>>(emptyList()) }
     var sending by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -210,16 +221,28 @@ fun SessionScreen(
         }
     }
 
+    fun stageUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val existing = stagedAttachments.mapTo(HashSet()) { it.uri }
+        val additions = uris.filterNot { it in existing }.map { uri ->
+            val meta = resolveUriMetadata(context, uri)
+            StagedAttachment(uri = uri, displayName = meta.first, mimeType = meta.second)
+        }
+        if (additions.isNotEmpty()) {
+            stagedAttachments = (stagedAttachments + additions).take(5)
+        }
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5),
     ) { uris ->
-        dispatchUrisZeroCopy(uris)
+        stageUris(uris)
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) dispatchUrisZeroCopy(listOf(uri))
+        if (uri != null) stageUris(listOf(uri))
     }
 
     // 进入会话：服务切流 + attach；退出时停 SSE
@@ -428,6 +451,17 @@ fun SessionScreen(
 
         SnackbarHost(snackbarHostState)
 
+        if (stagedAttachments.isNotEmpty()) {
+            DraftAttachmentStrip(
+                attachments = stagedAttachments,
+                enabled = !sending,
+                onRemove = { target ->
+                    stagedAttachments = stagedAttachments.filterNot { it.uri == target.uri }
+                },
+                modifier = Modifier.padding(horizontal = ScreenPadding),
+            )
+        }
+
         // 输入行：零拷贝图片/文件入口 + 胶囊输入框 + 圆形发送钮
         Row(
             Modifier.fillMaxWidth().padding(horizontal = ScreenPadding, vertical = 8.dp),
@@ -435,20 +469,25 @@ fun SessionScreen(
             horizontalArrangement = Arrangement.spacedBy(BlockSpacing),
         ) {
             IconButton(
-                enabled = !sending,
+                enabled = !sending && stagedAttachments.size < 5,
                 onClick = {
+                    val remaining = (5 - stagedAttachments.size).coerceAtLeast(1)
                     imagePickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        PickVisualMediaRequest(
+                            mediaType = ActivityResultContracts.PickVisualMedia.ImageOnly,
+                            maxItems = remaining,
+                            isOrderedSelection = true,
+                        ),
                     )
                 },
             ) {
-                Icon(Icons.Outlined.Image, contentDescription = "发送图片")
+                Icon(Icons.Outlined.Image, contentDescription = "选择图片")
             }
             IconButton(
-                enabled = !sending,
+                enabled = !sending && stagedAttachments.size < 5,
                 onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
             ) {
-                Icon(Icons.Outlined.AttachFile, contentDescription = "发送文件")
+                Icon(Icons.Outlined.AttachFile, contentDescription = "选择文件")
             }
             OutlinedTextField(
                 value = input,
@@ -463,14 +502,20 @@ fun SessionScreen(
                 ),
             )
             FilledIconButton(
-                enabled = !sending && input.isNotBlank(),
+                enabled = !sending && (input.isNotBlank() || stagedAttachments.isNotEmpty()),
                 onClick = {
-                    sending = true
-                    val text = input.trim()
-                    input = ""
-                    scope.launch {
-                        runCatching { timeline.send(text) }
-                        sending = false
+                    val attachments = stagedAttachments
+                    if (attachments.isNotEmpty()) {
+                        stagedAttachments = emptyList()
+                        dispatchUrisZeroCopy(attachments.map { it.uri })
+                    } else {
+                        sending = true
+                        val text = input.trim()
+                        input = ""
+                        scope.launch {
+                            runCatching { timeline.send(text) }
+                            sending = false
+                        }
                     }
                 },
                 shape = CircleShape,
@@ -856,8 +901,8 @@ fun ApprovalCard(approval: PendingApproval, modifier: Modifier = Modifier) {
                 }
             }
         }
-        // 只有授权和计划评审经过生物认证。
-        if (approval.kind == "ask") {
+        // 只有同意授权和批准计划需要生物认证；拒绝与提问无需指纹。
+        if (!approved || approval.kind == "ask") {
             proceed()
             return
         }
@@ -980,5 +1025,138 @@ private fun resolveUriMetadata(context: Context, uri: Uri): Pair<String, String?
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: "attachment"
     return displayName to mime
+}
+
+private data class StagedAttachment(
+    val uri: Uri,
+    val displayName: String,
+    val mimeType: String?,
+)
+
+@Composable
+private fun DraftAttachmentStrip(
+    attachments: List<StagedAttachment>,
+    enabled: Boolean,
+    onRemove: (StagedAttachment) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    LazyRow(
+        modifier = modifier.fillMaxWidth().padding(bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(attachments, key = { _, item -> item.uri.toString() }) { index, item ->
+            val isImage = item.mimeType?.startsWith("image/") == true ||
+                item.displayName.substringAfterLast('.', "").lowercase() in
+                setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif")
+            if (isImage) {
+                val thumb by produceState<ImageBitmap?>(initialValue = null, item.uri) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            val src = ImageDecoder.createSource(context.contentResolver, item.uri)
+                            ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                                val w = info.size.width.coerceAtLeast(1)
+                                val h = info.size.height.coerceAtLeast(1)
+                                val maxDim = maxOf(w, h)
+                                if (maxDim > 180) {
+                                    val scale = 180f / maxDim
+                                    decoder.setTargetSize(
+                                        (w * scale).toInt().coerceAtLeast(1),
+                                        (h * scale).toInt().coerceAtLeast(1),
+                                    )
+                                }
+                            }.asImageBitmap()
+                        }.getOrNull()
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(64.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    thumb?.let { bmp ->
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = item.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } ?: Icon(
+                        Icons.Outlined.Image,
+                        contentDescription = null,
+                        modifier = Modifier.align(Alignment.Center),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.TopStart).padding(3.dp),
+                    ) {
+                        Text(
+                            "${index + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .size(20.dp)
+                            .clickable(enabled = enabled) { onRemove(item) },
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "移除",
+                            tint = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.padding(3.dp),
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.height(64.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        Text(
+                            item.displayName,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "移除",
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable(enabled = enabled) { onRemove(item) },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 

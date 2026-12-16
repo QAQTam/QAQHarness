@@ -13,7 +13,6 @@ import com.qaqh.harness.core.ffi.MobileToolBridge
 import com.qaqh.harness.core.ffi.MobileUploadedBlob
 import com.qaqh.harness.core.ffi.ProviderCatalogSnapshot
 import com.qaqh.harness.core.ffi.SubscriptionAttached
-import com.qaqh.harness.data.ringing.model.ApprovalChallenge
 import com.qaqh.harness.data.ringing.model.CommandAck
 import com.qaqh.harness.data.ringing.model.SessionListEntry
 import com.qaqh.harness.data.ringing.model.WorkspaceEntry
@@ -363,19 +362,6 @@ class CoreClient(
             CommandAck(commandId = "cancel-$sessionId", status = "accepted")
         }
 
-    // ── device 审批面（本地嵌入式内核无远端 device challenge） ──
-
-    suspend fun deviceChallenges(sessionId: String): List<ApprovalChallenge> = emptyList()
-
-    suspend fun respondDeviceApproval(
-        sessionId: String,
-        challengeId: String,
-        decision: String,
-        payloadJson: String? = null,
-    ): CommandAck = respondToolPermission(sessionId, challengeId, decision == "approve")
-
-    suspend fun contentText(contentRef: String): String = contentRef
-
     // ── Android 原生扩展面（零拷贝 SAF FD + Provider 配置） ──
 
     suspend fun readAttachmentFd(fd: Int, maxBytes: Long = 0L): ByteArray =
@@ -424,14 +410,27 @@ class CoreClient(
 
     private fun parseAskAnswers(answersJson: String): List<MobileAskAnswer> {
         val parsed = runCatching { CoreJson.parseToJsonElement(answersJson) }.getOrNull()
-        val obj = parsed as? JsonObject ?: return emptyList()
-        return obj.entries.map { (k, v) ->
-            val values = when (v) {
-                is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.content }
-                is JsonPrimitive -> listOf(v.content)
-                else -> listOf(v.toString())
+        return when (parsed) {
+            is JsonArray -> parsed.mapNotNull { elem ->
+                val item = elem as? JsonObject ?: return@mapNotNull null
+                val qid = ((item["questionId"] ?: item["question_id"] ?: item["id"]) as? JsonPrimitive)
+                    ?.content?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val values = when (val ans = item["answers"] ?: item["answer"]) {
+                    is JsonArray -> ans.mapNotNull { (it as? JsonPrimitive)?.content }
+                    is JsonPrimitive -> listOf(ans.content)
+                    else -> emptyList()
+                }
+                MobileAskAnswer(questionId = qid, answers = values)
             }
-            MobileAskAnswer(questionId = k, answers = values)
+            is JsonObject -> parsed.entries.map { (k, v) ->
+                val values = when (v) {
+                    is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.content }
+                    is JsonPrimitive -> listOf(v.content)
+                    else -> listOf(v.toString())
+                }
+                MobileAskAnswer(questionId = k, answers = values)
+            }
+            else -> emptyList()
         }
     }
 }

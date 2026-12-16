@@ -31,6 +31,7 @@ pub enum Platform {
     Linux,
     Macos,
     Windows,
+    Android,
     Other,
 }
 
@@ -54,6 +55,7 @@ impl SandboxCapabilities {
             Platform::Linux => "linux",
             Platform::Macos => "macOS",
             Platform::Windows => "Windows",
+            Platform::Android => "android",
             Platform::Other => std::env::consts::OS,
         }
     }
@@ -103,6 +105,21 @@ impl SandboxCapabilities {
                      writes={write_enforced}; network NOT enforced on token plane; ProjFS redirect \
                      available={projfs}"
                 ),
+            };
+        }
+        #[cfg(target_os = "android")]
+        {
+            return Self {
+                platform: Platform::Android,
+                backend: SandboxBackend::None,
+                landlock: false,
+                seccomp: false,
+                bubblewrap: false,
+                filesystem_write_isolation: false,
+                network_isolation: false,
+                process_hardening: true,
+                detail: "Android UID + SELinux app sandbox active; Landlock/bwrap not used"
+                    .into(),
             };
         }
         #[allow(unreachable_code)]

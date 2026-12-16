@@ -66,6 +66,11 @@ class CoreConnection(
 
         data class InteractionRequested(val requested: com.qaqh.harness.data.ringing.model.InteractionRequested) : SessionEvent
 
+        data class PendingInteractionsReplaced(
+            val sessionId: String,
+            val interactions: List<com.qaqh.harness.data.ringing.model.InteractionRequested>,
+        ) : SessionEvent
+
         data class InteractionResolved(
             val resolved: com.qaqh.harness.data.ringing.model.InteractionResolved,
             val causationCommandId: String?,
@@ -264,14 +269,13 @@ class CoreConnection(
         sessionId: String,
         kind: String,
         interactionId: String,
-        callId: String?,
         approved: Boolean,
         answersJson: String?,
     ): CommandAck {
         return when (kind) {
             InteractionKinds.PERMISSION -> client.respondToolPermission(
                 sessionId,
-                callId ?: interactionId,
+                interactionId,
                 approved,
             )
             InteractionKinds.ASK -> if (answersJson == null) {
@@ -402,11 +406,12 @@ class CoreConnection(
                     ),
                 )
             }
-            snap.pendingInteractions.forEach { v ->
-                _events.tryEmit(
-                    SessionEvent.InteractionRequested(v.toInteractionRequested(sessionId)),
-                )
-            }
+            _events.tryEmit(
+                SessionEvent.PendingInteractionsReplaced(
+                    sessionId = sessionId,
+                    interactions = snap.pendingInteractions.map { it.toInteractionRequested(sessionId) },
+                ),
+            )
             val st = _state.value
             if (st is State.Connected && st.serverEpoch.isEmpty()) {
                 _state.value = st.copy(serverEpoch = "local-${snap.timelineEpoch}")

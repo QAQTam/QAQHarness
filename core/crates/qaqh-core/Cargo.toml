@@ -64,21 +64,27 @@ libmimalloc-sys = { version = "0.1.49", features = ["extended"], optional = true
 
 [features]
 default = ["desktop"]
+local-fs = [
+    "qaqh-engine/local-fs",
+    "qaqh-tools/local-fs",
+]
+local-exec = [
+    "dep:qaqh-sandbox",
+    "qaqh-engine/local-exec",
+    "qaqh-tools/local-exec",
+]
 desktop = [
+    "local-fs",
+    "local-exec",
     "dep:agent-client-protocol",
     "dep:qaqh-mcp",
-    "dep:qaqh-sandbox",
     "dep:qaqh-gitx",
     "dep:jsonc-parser",
     "dep:mimalloc",
     "dep:libmimalloc-sys",
-    "qaqh-engine/local-fs",
-    "qaqh-engine/local-exec",
     "qaqh-engine/mcp",
     "qaqh-engine/gitx",
     "qaqh-engine/ptc",
-    "qaqh-tools/local-fs",
-    "qaqh-tools/local-exec",
     "qaqh-tools/ptc",
 ]
 

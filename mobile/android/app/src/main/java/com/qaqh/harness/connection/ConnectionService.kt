@@ -18,12 +18,11 @@ import com.qaqh.harness.data.core.CoreJson
 import com.qaqh.harness.core.ffi.MobileSessionEvent
 import com.qaqh.harness.data.device.AndroidToolBridge
 import com.qaqh.harness.data.pairing.CredentialStore
-import com.qaqh.harness.data.ringing.model.ApprovalChallenge
-import com.qaqh.harness.data.ringing.model.ApprovalDecisions
 import com.qaqh.harness.data.ringing.model.AskAnswer
 import com.qaqh.harness.data.ringing.model.AskForm
-import com.qaqh.harness.data.ringing.model.AskSubmission
+import com.qaqh.harness.data.ringing.model.AskQuestion
 import com.qaqh.harness.data.ringing.model.InteractionKinds
+import com.qaqh.harness.data.ringing.model.InteractionRequested
 import com.qaqh.harness.data.ringing.model.InteractionResolved
 import com.qaqh.harness.data.ringing.model.SessionListEntry
 import com.qaqh.harness.data.ringing.model.TodoState
@@ -47,6 +46,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -61,13 +61,12 @@ internal val serviceExceptionGuard =
         android.util.Log.e("ConnectionService", "escaped service coroutine — kept alive", e)
     }
 
-/** 当前待审批(kind=permission/ask/plan)投影。 */
+/** 当前待审批(kind=permission/ask)投影。 */
 data class PendingApproval(
     val sessionId: String,
     val interactionId: String,
-    /** permission | ask | plan */
+    /** permission | ask */
     val kind: String,
-    val callId: String?,
     val summary: String,
     val expiresAtMs: Long?,
     val detailsUnavailable: Boolean = false,
@@ -95,8 +94,6 @@ class ConnectionService : Service() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, statusNotification("正在启动本地内核…"))
         val localDataRoot = applicationContext.filesDir.resolve("qaqh").absolutePath
-        val creds = CredentialStore(this).load()
-        Companion.deviceScope = creds?.scope
         Companion.running = this
         val conn = CoreConnection(
             endpoint = localDataRoot,
@@ -178,10 +175,6 @@ class ConnectionService : Service() {
                     conn.setSessionId(target.sessionId)
                 }
             }
-            // device 身份:待审批整体以 challenge 快照为准,每轮顺带刷新
-            if (deviceScope != null) {
-                conn.currentSessionId()?.let { refreshChallenges(conn, it) }
-            }
             delay(15_000)
         }
     }
@@ -223,57 +216,38 @@ class ConnectionService : Service() {
             }
 
             is CoreConnection.SessionEvent.InteractionRequested -> {
-                if (deviceScope != null) {
-                    // device 身份:canonical id 不出 daemon,SSE 只作立即刷新触发器
-                    refreshChallengesNow()
-                    return
-                }
-                val r = event.requested
                 val conn = connection ?: return
+                val r = event.requested
                 if (conn.currentSessionId() != r.sessionId) return
-                val text = interactionText(conn, r.request)
-                if (conn.currentSessionId() != r.sessionId) return
-                val body = text?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() }
-                val ask = if (r.kind == InteractionKinds.ASK) decodeAskForm(body) else null
-                val permission = if (r.kind == InteractionKinds.PERMISSION) permissionSummary(body) else null
-                val approval = PendingApproval(
-                    sessionId = r.sessionId,
-                    interactionId = r.interactionId,
-                    kind = r.kind,
-                    callId = r.callId,
-                    summary = ask?.summary ?: when (r.kind) {
-                        InteractionKinds.PERMISSION -> permission ?: "工具调用请求"
-                        InteractionKinds.PLAN -> text ?: "计划评审"
-                        else -> "提问"
-                    },
-                    expiresAtMs = r.expiresAtMs,
-                    detailsUnavailable = when (r.kind) {
-                        InteractionKinds.PERMISSION -> permission == null
-                        InteractionKinds.ASK -> ask == null
-                        else -> text.isNullOrBlank()
-                    },
-                    askForm = ask,
-                )
+                val approval = mapInteraction(r)
                 val previous = _pendingApprovals.value
                 _pendingApprovals.value = previous.filterNot { it.interactionId == r.interactionId } + approval
                 if (previous.none { it.interactionId == r.interactionId }) notifyApproval(approval)
             }
 
+            is CoreConnection.SessionEvent.PendingInteractionsReplaced -> {
+                val conn = connection ?: return
+                if (conn.currentSessionId() != event.sessionId) return
+                val mapped = event.interactions.map(::mapInteraction)
+                val previousList = _pendingApprovals.value
+                _pendingApprovals.value = mapped
+                mapped.filter { m -> previousList.none { it.interactionId == m.interactionId } }
+                    .forEach { notifyApproval(it) }
+                previousList.filter { e -> mapped.none { it.interactionId == e.interactionId } }
+                    .forEach { e ->
+                        cancelApprovalCountdown(e.interactionId)
+                        getSystemService(NotificationManager::class.java)
+                            ?.cancel(APPROVAL_NOTIFICATION_BASE + e.interactionId.hashCode())
+                    }
+            }
+
             is CoreConnection.SessionEvent.InteractionResolved -> {
-                if (deviceScope != null) {
-                    refreshChallengesNow()
-                    return
-                }
                 cancelApprovalCountdown(event.resolved.interactionId)
                 _pendingApprovals.value =
                     _pendingApprovals.value.filterNot { it.interactionId == event.resolved.interactionId }
             }
 
             is CoreConnection.SessionEvent.InteractionExpired -> {
-                if (deviceScope != null) {
-                    refreshChallengesNow()
-                    return
-                }
                 cancelApprovalCountdown(event.interactionId)
                 _pendingApprovals.value =
                     _pendingApprovals.value.filterNot { it.interactionId == event.interactionId }
@@ -283,27 +257,55 @@ class ConnectionService : Service() {
         }
     }
 
-    /** SSE 交互事件在 device 身份下的统一动作:立即拉 challenge 快照刷新列表。 */
-    private suspend fun refreshChallengesNow() {
-        val conn = connection ?: return
-        val sid = conn.currentSessionId() ?: return
-        refreshChallenges(conn, sid)
-    }
-
-    private suspend fun interactionText(
-        conn: CoreConnection,
-        request: JsonElement?,
-    ): String? {
-        val body = request as? JsonObject ?: return null
-        val data = body["data"] as? JsonObject ?: return null
-        return when ((body["kind"] as? JsonPrimitive)?.content) {
-            "inline" -> (data["text"] as? JsonPrimitive)?.content
-            "ref" -> data["content_ref"]?.let { ref ->
-                runCatching { withTimeoutOrNull(5_000) { conn.client.contentText(ref.toString()) } }
-                    .getOrNull()
+    private fun mapInteraction(r: InteractionRequested): PendingApproval {
+        val reqObj = r.request as? JsonObject
+        val v3Title = (reqObj?.get("title") as? JsonPrimitive)?.content?.trim().orEmpty()
+        val v3Summary = (reqObj?.get("summary") as? JsonPrimitive)?.content?.trim().orEmpty()
+        val v3Options = (reqObj?.get("options") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
+        val text = v3Summary.ifEmpty { v3Title.ifEmpty { null } }
+        val body = text?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() }
+        val ask = if (r.kind == InteractionKinds.ASK) {
+            decodeAskForm(body) ?: text?.let { questionText ->
+                AskForm(
+                    questions = listOf(
+                        AskQuestion(
+                            id = "q_1",
+                            question = questionText,
+                            options = v3Options,
+                            allowCustom = true,
+                        ),
+                    ),
+                )
             }
-            else -> null
+        } else {
+            null
         }
+        val permission = if (r.kind == InteractionKinds.PERMISSION) {
+            listOf(v3Title, v3Summary)
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ")
+                .takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        return PendingApproval(
+            sessionId = r.sessionId,
+            interactionId = r.interactionId,
+            kind = r.kind,
+            summary = ask?.summary ?: when (r.kind) {
+                InteractionKinds.PERMISSION -> permission ?: "工具调用请求"
+                else -> text ?: "提问"
+            },
+            expiresAtMs = r.expiresAtMs,
+            detailsUnavailable = when (r.kind) {
+                InteractionKinds.PERMISSION -> permission == null
+                InteractionKinds.ASK -> ask == null
+                else -> text.isNullOrBlank()
+            },
+            askForm = ask,
+        )
     }
 
     // ---------- 通知 ----------
@@ -479,10 +481,6 @@ class ConnectionService : Service() {
         @Volatile
         private var running: ConnectionService? = null
 
-        /** /pair 签发的 scope(非 null 即 device 身份,扫码配对得来):审批走 challenge 流。 */
-        @Volatile
-        private var deviceScope: String? = null
-
         /** 聊天屏直接借用当前连接(timeline/发消息);未连接返回 null。 */
         fun activeConnection(): CoreConnection? = connection
 
@@ -502,82 +500,7 @@ class ConnectionService : Service() {
             _lastRespondError.value = null
         }
 
-        /**
-         * device 身份的待审批投影源:GET /approvals 的 challenge 快照。
-         * canonical id 不出 daemon——device 模式待审批列表**整体以快照为准**,SSE 只作
-         * 立即刷新的触发器。刷新时机 = 会话发现循环每 15s + SSE 交互事件 + 应答成功后。
-         */
-        private val challengeRefresh = Mutex()
-
-        private suspend fun refreshChallenges(conn: CoreConnection, sessionId: String) = challengeRefresh.withLock {
-            if (_connectionState.value !is CoreConnection.State.Connected ||
-                conn.currentSessionId() != sessionId
-            ) return@withLock
-            val approvals = runCatching {
-                withTimeoutOrNull(10_000) { conn.client.deviceChallenges(sessionId) }
-            }.onFailure {
-                android.util.Log.w(TAG, "challenges refresh failed: ${it.message}")
-            }.getOrNull() ?: return@withLock
-            if (conn.currentSessionId() != sessionId || connection !== conn) return@withLock
-            val svc = running
-            val mapped = approvals.map { c ->
-                val kind = when (c.kind) {
-                    ApprovalChallenge.KIND_TOOL_PERMISSION -> InteractionKinds.PERMISSION
-                    ApprovalChallenge.KIND_ASK -> InteractionKinds.ASK
-                    ApprovalChallenge.KIND_PLAN -> InteractionKinds.PLAN
-                    else -> c.kind
-                }
-                val previous = _pendingApprovals.value.firstOrNull { it.interactionId == c.challengeId }
-                val ask = if (kind == InteractionKinds.ASK) decodeAskForm(c.details) else null
-                PendingApproval(
-                    sessionId = sessionId,
-                    interactionId = c.challengeId,
-                    kind = kind,
-                    callId = null,
-                    summary = ask?.summary ?: challengeSummaryOf(c),
-                    // 首次签发时算的到期时间保留,避免每轮刷新把通知倒计时重置
-                    expiresAtMs = previous?.expiresAtMs
-                        ?: c.expiresInSeconds?.let { System.currentTimeMillis() + it * 1000 },
-                    detailsUnavailable = c.detailsUnavailable || (kind == InteractionKinds.ASK && ask == null),
-                    askForm = ask,
-                )
-            }
-            val previousList = _pendingApprovals.value
-            _pendingApprovals.value = mapped
-            // 新出现的 challenge 发通知;消失的(已消费/过期)撤面板与通知
-            mapped.filter { m -> previousList.none { it.interactionId == m.interactionId } }
-                .forEach { svc?.notifyApproval(it) }
-            previousList.filter { e -> mapped.none { it.interactionId == e.interactionId } }
-                .forEach { e ->
-                    svc?.cancelApprovalCountdown(e.interactionId)
-                    svc?.getSystemService(NotificationManager::class.java)
-                        ?.cancel(APPROVAL_NOTIFICATION_BASE + e.interactionId.hashCode())
-                }
-        }
-
-        /** challenge details → 摘要。permission 是白名单字段投影;ask/plan 是交互正文原样。 */
-        private fun challengeSummaryOf(c: ApprovalChallenge): String = when (c.kind) {
-            ApprovalChallenge.KIND_TOOL_PERMISSION -> {
-                val d = c.permissionDetails
-                listOfNotNull(
-                    d?.toolName,
-                    d?.actionSummary ?: d?.reason,
-                    d?.paths?.firstOrNull(),
-                ).joinToString(" · ").ifBlank { "工具调用请求" }
-            }
-            ApprovalChallenge.KIND_ASK -> "提问"
-            else -> (c.details as? JsonObject)?.let { o ->
-                listOf("plan", "text", "summary", "title").firstNotNullOfOrNull { key ->
-                    (o[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                }
-            } ?: "计划评审"
-        }
-
-        /**
-         * 审批应答:按身份分派。
-         * - device 身份(扫码配对):走 challenge 流(一次性 opaque challenge_id);
-         * - admin/Direct(手输配对):维持 canonical 命令通道(respondInteraction)。
-         */
+        /** 审批应答：统一走 RingingV3 `respondInteraction`。 */
         suspend fun respondApproval(
             context: Context,
             approval: PendingApproval,
@@ -586,25 +509,14 @@ class ConnectionService : Service() {
         ): Result<CommandAck> {
             val conn = connection
             val sessionId = approval.sessionId
-            val isDevice = deviceScope != null
             val result = runCatching {
                 check(conn != null && conn.currentSessionId() == sessionId) { "审批所属会话已切换" }
                 check(!approval.detailsUnavailable || (!approved && answers == null)) { "审批详情不可用" }
                 withContext(Dispatchers.IO) {
-                    if (isDevice) {
-                        val decision = when (approval.kind) {
-                            InteractionKinds.ASK ->
-                                if (answers == null) ApprovalDecisions.DISMISS else ApprovalDecisions.SUBMIT
-                            else -> if (approved) ApprovalDecisions.APPROVE else ApprovalDecisions.REJECT
-                        }
-                        val payload = answers?.let { CoreJson.encodeToString(AskSubmission(it)) }
-                        conn.client.respondDeviceApproval(sessionId, approval.interactionId, decision, payload)
-                    } else {
-                        conn.respondInteraction(
-                            sessionId, approval.kind, approval.interactionId, approval.callId, approved,
-                            answers?.let { CoreJson.encodeToString(it) },
-                        )
-                    }
+                    conn.respondInteraction(
+                        sessionId, approval.kind, approval.interactionId, approved,
+                        answers?.let { CoreJson.encodeToString(it) },
+                    )
                 }
             }
             result.onSuccess { ack ->
@@ -624,22 +536,12 @@ class ConnectionService : Service() {
             }.onFailure { e ->
                 _lastRespondError.value = "应答失败:${e.message ?: e.javaClass.simpleName}"
             }
-            // 服务端先消费 challenge 再处理命令，应答失败时也需要刷新。
-            if (isDevice && conn != null) refreshChallenges(conn, sessionId)
             return result
         }
 
         private fun decodeAskForm(body: JsonElement?): AskForm? =
             body?.let { runCatching { CoreJson.decodeFromJsonElement<AskForm>(it) }.getOrNull() }
                 ?.takeIf { it.questions.isNotEmpty() }
-
-        private fun permissionSummary(body: JsonElement?): String? {
-            val details = body as? JsonObject ?: return null
-            val tool = (details["tool_name"] as? JsonPrimitive)?.content ?: return null
-            val description = ((details["action_summary"] ?: details["reason"]) as? JsonPrimitive)?.content
-                ?: return null
-            return "$tool · $description"
-        }
 
         /** 待办实况通知(Android 16 Live Updates / ColorOS 16 流体云胶囊)。 */
         private fun notifyTodo(context: Context, todo: TodoState?) {

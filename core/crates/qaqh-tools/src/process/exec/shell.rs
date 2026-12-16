@@ -208,7 +208,14 @@ impl Shell {
                 .or(resolved)
                 .unwrap_or("bash"),
             Shell::Zsh => registered.map(String::as_str).or(resolved).unwrap_or("zsh"),
-            Shell::Sh => resolved.unwrap_or("sh"),
+            Shell::Sh => registered
+                .map(String::as_str)
+                .or(resolved)
+                .unwrap_or(if cfg!(target_os = "android") {
+                    "/system/bin/sh"
+                } else {
+                    "sh"
+                }),
             Shell::PowerShell => registered
                 .map(String::as_str)
                 .or(resolved)
@@ -249,6 +256,20 @@ impl Shell {
                 .get()
                 .map(|path| std::path::Path::new(path).is_file())
                 .unwrap_or(false);
+        }
+        #[cfg(target_os = "android")]
+        if *self == Shell::Bash {
+            for candidate in [
+                "/system/usr/local/bin/niu",
+                "/system/usr/local/bin/bash",
+                "/system/bin/bash",
+            ] {
+                let p = std::path::Path::new(candidate);
+                if is_executable_file(p) {
+                    let _ = DETECTED_BASH_PATH.set(candidate.to_string());
+                    return true;
+                }
+            }
         }
         let path = self.path();
         let p = std::path::Path::new(path);

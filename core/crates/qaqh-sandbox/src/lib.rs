@@ -53,7 +53,9 @@ pub struct SandboxLaunch {
 pub fn configure_from_current_exe() -> SandboxCapabilities {
     let capabilities = SandboxCapabilities::detect();
 
-    if !capabilities.filesystem_write_isolation || !capabilities.network_isolation {
+    if capabilities.platform != Platform::Android
+        && (!capabilities.filesystem_write_isolation || !capabilities.network_isolation)
+    {
         log::warn!(
             "sandbox: NO enforcement on this platform ({}); exec commands run with full user \
              privileges regardless of the declared sandbox spec — {}",

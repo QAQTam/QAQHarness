@@ -1,7 +1,5 @@
 package com.qaqh.harness.data.ringing
 
-import com.qaqh.harness.data.ringing.model.ApprovalDecisions
-import com.qaqh.harness.data.ringing.model.DeviceChallengesResponse
 import com.qaqh.harness.data.ringing.model.SessionListEntry
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -63,33 +61,6 @@ class SessionListEntryCompatTest {
         )
         assertEquals("waiting_permission", entry.runStatus)
         assertFalse(entry.isWorking)
-    }
-
-    @Test
-    fun `device approvals challenges shape parses`() {
-        // challenge_id 实际是 64 hex 随机 token（challenge.rs random_token）
-        val id = "ab".repeat(32)
-        val body = """{"challenges":[{"challenge_id":"$id",""" +
-            """"kind":"tool_permission","expires_in":299,""" +
-            """"details":{"tool_name":"exec","action_summary":"rm -rf /tmp","paths":["/tmp"],"level":2}}]}"""
-        val approvals = json.decodeFromString(DeviceChallengesResponse.serializer(), body)
-        assertEquals(1, approvals.challenges.size)
-        val challenge = approvals.challenges.single()
-        assertEquals(id, challenge.challengeId)
-        assertEquals("tool_permission", challenge.kind)
-        assertEquals(299L, challenge.expiresInSeconds)
-        assertEquals("exec", challenge.permissionDetails?.toolName)
-        assertEquals(listOf("/tmp"), challenge.permissionDetails?.paths)
-    }
-
-    @Test
-    fun `approval decision vocabulary is locked to daemon command_for`() {
-        // decision 词表与后端 challenge.rs command_for 对齐（编译期常量，防手滑改名）
-        assertEquals("approve", ApprovalDecisions.APPROVE)
-        assertEquals("reject", ApprovalDecisions.REJECT)
-        assertEquals("trust", ApprovalDecisions.TRUST)
-        assertEquals("submit", ApprovalDecisions.SUBMIT)
-        assertEquals("dismiss", ApprovalDecisions.DISMISS)
     }
 
     @Test

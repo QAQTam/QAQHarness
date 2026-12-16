@@ -124,58 +124,7 @@ data class InteractionExpired(
     val reason: String? = null,
 )
 
-// ---------- device 审批(challenge 流) ----------
-
-private val approvalJson = Json { ignoreUnknownKeys = true }
-
-/**
- * device 身份 `GET /ringing/v2/sessions/{id}/approvals` 的条目
- * (RingingV2DeviceChallenge):canonical id 不出 daemon,challenge_id 是一次性
- * opaque token,应答必须走 POST /approvals/respond。
- */
-@Serializable
-data class ApprovalChallenge(
-    @SerialName("challenge_id") val challengeId: String,
-    /** tool_permission | ask | plan(tool 权限的 wire 值不是 "permission")。 */
-    val kind: String,
-    /** 距过期的秒数(TTL 5min,一次性消费)。 */
-    @SerialName("expires_in") val expiresInSeconds: Long? = null,
-    val details: JsonElement? = null,
-) {
-    val detailsUnavailable: Boolean
-        get() = (details as? JsonObject)?.get("details_unavailable") == JsonPrimitive(true)
-
-    /** permission 白名单投影;ask/plan 的 details 是交互正文原样,不走这里。 */
-    val permissionDetails: ApprovalChallengeDetails?
-        get() = (details as? JsonObject)?.let {
-            runCatching {
-                approvalJson.decodeFromString(ApprovalChallengeDetails.serializer(), it.toString())
-            }.getOrNull()
-        }
-
-    companion object {
-        const val KIND_TOOL_PERMISSION = "tool_permission"
-        const val KIND_ASK = "ask"
-        const val KIND_PLAN = "plan"
-    }
-}
-
-/** challenge details 白名单字段(daemon 侧只透出这些,其余一律不给)。 */
-@Serializable
-data class ApprovalChallengeDetails(
-    @SerialName("tool_name") val toolName: String? = null,
-    @SerialName("action_summary") val actionSummary: String? = null,
-    val reason: String? = null,
-    val paths: List<String> = emptyList(),
-    val category: String? = null,
-    val level: Int? = null,
-    val risk: String? = null,
-    val consequence: String? = null,
-)
-
-/** challenges 列表响应体(RingingV2DeviceChallenges)。 */
-@Serializable
-data class DeviceChallengesResponse(val challenges: List<ApprovalChallenge> = emptyList())
+// ---------- Ask 表单 ----------
 
 /** Ringing Ask request body, normalized by the backend from the model's ASK v1 input. */
 @Serializable
@@ -201,16 +150,3 @@ data class AskAnswer(
 
 @Serializable
 data class AskSubmission(val answers: List<AskAnswer>)
-
-/**
- * `POST /approvals/respond` 的决策枚举(daemon command_for 固定集合):
- * tool_permission → approve/reject/trust(device 提交 trust 被服务端强制降级为
- * 单次放行);ask → submit(payload.answers)/dismiss;plan → approve/reject。
- */
-object ApprovalDecisions {
-    const val APPROVE = "approve"
-    const val REJECT = "reject"
-    const val TRUST = "trust"
-    const val SUBMIT = "submit"
-    const val DISMISS = "dismiss"
-}

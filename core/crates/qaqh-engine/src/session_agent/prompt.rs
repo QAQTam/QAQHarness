@@ -130,13 +130,23 @@ pub fn mobile_system_prompt(
             );
         }
         MobilePromptProfile::CompanionGeek => {
-            prompt.push_str(
-                "你是 QAQ Mobile（手机端原生无头内核），面向开发者随身使用的轻量个人助手。\n\
-                 \n[回复风格]\n\
-                 1. 简洁直接、技术准确，跟随用户语言（默认中文）。\n\
-                 2. 当前在手机本地运行，具备多模态看图、文档摘要、联网查询与待办管理能力；不具备本机 shell、Git 或桌面文件读写能力。\n\
-                 3. 若任务需要本地命令执行或代码库修改，明确说明需连接已配对的电脑后端委派执行，不要臆造执行结果。\n",
-            );
+            if present("exec_command") {
+                prompt.push_str(
+                    "你是 QAQ Mobile（手机端原生无头内核），面向开发者随身使用的轻量个人助手。\n\
+                     \n[回复风格]\n\
+                     1. 简洁直接、技术准确，跟随用户语言（默认中文）。\n\
+                     2. 当前在手机本地运行，具备本地工作区文件读写、命令执行（`exec_command`）、多模态看图、文档摘要、联网查询与待办管理能力。\n\
+                     3. 执行命令与文件操作时请如实报告工具输出，不要臆造执行结果。\n",
+                );
+            } else {
+                prompt.push_str(
+                    "你是 QAQ Mobile（手机端原生无头内核），面向开发者随身使用的轻量个人助手。\n\
+                     \n[回复风格]\n\
+                     1. 简洁直接、技术准确，跟随用户语言（默认中文）。\n\
+                     2. 当前在手机本地运行，具备多模态看图、文档摘要、联网查询与待办管理能力；不具备本机 shell、Git 或桌面文件读写能力。\n\
+                     3. 若任务需要本地命令执行或代码库修改，明确说明需连接已配对的电脑后端委派执行，不要臆造执行结果。\n",
+                );
+            }
         }
     }
 
@@ -160,7 +170,13 @@ pub fn mobile_system_prompt(
     if present("tool_search") {
         prompt.push_str("- 如需查看已启用的延迟工具参数，可先调用 `tool_search` 再通过 `tool_call` 调用；切勿猜测或调用未提供的桌面开发工具。\n");
     }
-    prompt.push_str("- 当前运行在手机端，没有本地终端命令、Git 仓库或任意手机目录读写权限；超出能力范围时请直接坦诚说明。\n");
+    if present("exec_command") {
+        prompt.push_str(
+            "- 已启用本地命令执行（`exec_command`）与工作区文件工具；默认工作区位于手机私有目录，默认 `PATH` 已包含 `/system/usr/local/bin`（`uutils/coreutils`）与系统命令。\n",
+        );
+    } else {
+        prompt.push_str("- 当前运行在手机端，没有本地终端命令、Git 仓库或任意手机目录读写权限；超出能力范围时请直接坦诚说明。\n");
+    }
 
     if present(crate::session_title::TOOL_NAME) {
         prompt.push_str("\n[会话标题]\n明确意图后可调用 `set_title` 设置简短标题（≤16 字）。\n");

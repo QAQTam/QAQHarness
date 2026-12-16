@@ -585,7 +585,8 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .iter()
         .map(|name| (*name).to_ascii_uppercase())
         .collect();
-    std::env::vars_os()
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut env: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(key, value)| {
             let key = key.into_string().ok()?;
             let matched = if cfg!(windows) {
@@ -598,7 +599,21 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
                 (key, value)
             })
         })
-        .collect()
+        .collect();
+    #[cfg(target_os = "android")]
+    {
+        const ANDROID_PREPEND_PATH: &str = "/system/usr/local/bin";
+        const ANDROID_DEFAULT_PATH: &str =
+            "/system/usr/local/bin:/system/bin:/system_ext/bin:/vendor/bin";
+        if let Some((_, path_val)) = env.iter_mut().find(|(k, _)| k == "PATH") {
+            if !path_val.split(':').any(|p| p == ANDROID_PREPEND_PATH) {
+                *path_val = format!("{ANDROID_PREPEND_PATH}:{path_val}");
+            }
+        } else {
+            env.push(("PATH".to_string(), ANDROID_DEFAULT_PATH.to_string()));
+        }
+    }
+    env
 }
 
 pub(crate) fn forced_child_env() -> Vec<(String, String)> {

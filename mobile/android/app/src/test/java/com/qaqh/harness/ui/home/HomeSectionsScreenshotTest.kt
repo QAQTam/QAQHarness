@@ -55,7 +55,6 @@ class HomeSectionsScreenshotTest {
                             sessionId = "s2",
                             interactionId = "int-1",
                             kind = "permission",
-                            callId = null,
                             summary = "同意执行 rm -rf /tmp/x",
                             expiresAtMs = null,
                         ),
