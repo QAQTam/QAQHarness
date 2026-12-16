@@ -83,6 +83,8 @@ pub(crate) struct RealBackend {
     pub(crate) shutdown: watch::Sender<bool>,
     pub(crate) receipts: Arc<Mutex<PendingCommandStore>>,
     shell_sessions: Arc<Mutex<HashMap<String, ShellSession>>>,
+    #[cfg(feature = "desktop")]
+    pub(crate) acp_clients: Arc<crate::acp_client::AcpClientManager>,
 }
 
 impl RealBackend {
@@ -95,6 +97,13 @@ impl RealBackend {
         shutdown: watch::Sender<bool>,
         receipts: Arc<Mutex<PendingCommandStore>>,
     ) -> Result<Self, String> {
+        #[cfg(feature = "desktop")]
+        let acp_clients = {
+            let acp = Arc::new(crate::acp_client::AcpClientManager::new());
+            let owners = Arc::clone(&service.owners());
+            acp.set_owner_lookup(Arc::new(move |session_id| owners.peek(session_id)));
+            acp
+        };
         let backend = Self {
             service,
             state,
@@ -104,6 +113,8 @@ impl RealBackend {
             shutdown,
             receipts,
             shell_sessions: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(feature = "desktop")]
+            acp_clients,
         };
         backend.sync_devices().await?;
         Ok(backend)
@@ -377,6 +388,11 @@ impl BlobFacade for RealBackend {
 
 impl V3Backend for RealBackend {
     fn request_shutdown(&self) {
+        #[cfg(feature = "desktop")]
+        {
+            let acp_clients = Arc::clone(&self.acp_clients);
+            tokio::spawn(async move { acp_clients.shutdown().await });
+        }
         self.shutdown.send_replace(true);
     }
 

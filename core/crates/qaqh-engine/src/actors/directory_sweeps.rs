@@ -130,6 +130,8 @@ impl RootDirectory {
             custom_tools: snapshot.custom_tools.clone(),
             frozen_annotation: None,
             ephemeral: false,
+            backend_kind: "native".into(),
+            acp_agent_id: None,
         };
         let Some(outcome) = self
             .owners

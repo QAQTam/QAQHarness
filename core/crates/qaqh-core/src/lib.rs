@@ -3,6 +3,8 @@
 #[cfg(feature = "desktop")]
 pub mod acp;
 #[cfg(feature = "desktop")]
+pub(crate) mod acp_client;
+#[cfg(feature = "desktop")]
 pub mod cli;
 #[cfg(feature = "desktop")]
 pub mod link;

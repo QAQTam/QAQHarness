@@ -1,4 +1,3 @@
-
 #![allow(clippy::unwrap_used)]
 
 use super::*;
@@ -26,12 +25,19 @@ fn seed_session(conn: &mut rusqlite::Connection, session_id: &str) {
             custom_tools: None,
             frozen_annotation: None,
             ephemeral: false,
+            backend_kind: "native".into(),
+            acp_agent_id: None,
         },
     )
     .expect("create session");
 }
 
-fn user_block(session_id: &str, turn_id: &str, ord: u64, text: &str) -> db_store::timeline::NewBlock {
+fn user_block(
+    session_id: &str,
+    turn_id: &str,
+    ord: u64,
+    text: &str,
+) -> db_store::timeline::NewBlock {
     let view = qaqh_protocol::BlockView {
         block_id: qaqh_protocol::BlockId::new(format!("blk-{session_id}-{ord}")).unwrap(),
         turn_id: Some(qaqh_protocol::TurnId::new(turn_id).unwrap()),
@@ -105,7 +111,10 @@ fn turn_input_text_reads_user_block_payload() {
     db.write_blocking(|conn| {
         seed_session(conn, "ses-input");
         crate::db::turns::start_turn(conn, "turn-in", "ses-input", None)?;
-        crate::db::timeline::append_block(conn, &user_block("ses-input", "turn-in", 1, "goal text"))?;
+        crate::db::timeline::append_block(
+            conn,
+            &user_block("ses-input", "turn-in", 1, "goal text"),
+        )?;
         Ok::<_, DbError>(())
     })
     .expect("seed");

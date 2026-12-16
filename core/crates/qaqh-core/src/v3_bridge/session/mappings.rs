@@ -40,6 +40,12 @@ pub(super) fn summary_entry(
             .map(SessionId::new)
             .transpose()
             .map_err(|error| internal(error.to_string()))?,
+        backend: match meta.backend_kind.as_str() {
+            "acp" => qaqh_protocol::MemberBackend::Acp {
+                agent_id: meta.acp_agent_id.clone().unwrap_or_default(),
+            },
+            _ => qaqh_protocol::MemberBackend::NativeSession,
+        },
         activity: match entry.status {
             qaqh_session::SessionRunStatus::Running => ActivityState::Running,
             qaqh_session::SessionRunStatus::WaitingUser => ActivityState::WaitingUser,

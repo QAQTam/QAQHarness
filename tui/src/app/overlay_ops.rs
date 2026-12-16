@@ -1749,6 +1749,7 @@ mod tests {
             custom_tools: Vec::new(),
             settings_revision: 0,
             handoff_from: None,
+            backend: MemberBackend::NativeSession,
             activity: ActivityState::Idle,
             created_at_ms: 1,
             updated_at_ms: 2,

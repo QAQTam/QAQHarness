@@ -135,6 +135,7 @@ impl QaqhCore {
                 model_selection: request.model,
                 custom_tools: None,
                 handoff_from: None,
+                backend: None,
             }))
             .await
             .map_err(rpc)?

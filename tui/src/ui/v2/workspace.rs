@@ -2594,6 +2594,7 @@ mod tests {
                 custom_tools: Vec::new(),
                 settings_revision: 0,
                 handoff_from: None,
+                backend: MemberBackend::NativeSession,
                 activity: crate::protocol::ActivityState::Idle,
                 created_at_ms: index,
                 updated_at_ms: index,

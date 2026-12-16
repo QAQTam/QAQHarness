@@ -19,9 +19,11 @@ mod tests {
     use qaqh_session::owner::OwnerDirectory;
 
     use crate::provider_job::ProviderRequestSpec;
+    use crate::session_input::{
+        InputImage, InterAgentDelivery, InterAgentEnvelope, SessionTurnInput,
+    };
     use crate::session_loop::SessionLoop;
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-    use crate::session_input::{InputImage, InterAgentDelivery, InterAgentEnvelope, SessionTurnInput};
 
     fn input(text: &str) -> SessionTurnInput {
         SessionTurnInput {
@@ -89,7 +91,6 @@ mod tests {
         });
     }
 
-
     fn spawn_sse_status_script(
         server: tiny_http::Server,
         script: Vec<(u16, String)>,
@@ -108,10 +109,7 @@ mod tests {
                     .unwrap_or_else(|error| error.into_inner())
                     .push(body);
                 let index = served.min(script.len().saturating_sub(1));
-                let (status, reply) = script
-                    .get(index)
-                    .cloned()
-                    .unwrap_or((200, String::new()));
+                let (status, reply) = script.get(index).cloned().unwrap_or((200, String::new()));
                 served += 1;
                 let _ = request.respond(
                     tiny_http::Response::from_string(reply)
@@ -177,6 +175,8 @@ mod tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -234,9 +234,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (loop_, owners, mut rx) = test_loop(dir.path()).await;
 
-        loop_
-            .send_input(input("打个招呼"))
-            .expect("send input");
+        loop_.send_input(input("打个招呼")).expect("send input");
 
         assert!(matches!(
             recv_event(&mut rx).await,
@@ -331,6 +329,8 @@ mod tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -363,9 +363,7 @@ mod tests {
         let spec = ProviderRequestSpec::new(provider, 1024);
         let loop_ = SessionLoop::new("SES-LOOP", owner, port, spec, dir.path().to_path_buf());
 
-        loop_
-            .send_input(input("读一下这张图"))
-            .expect("send input");
+        loop_.send_input(input("读一下这张图")).expect("send input");
         loop {
             match recv_event(&mut rx).await {
                 SessionEvent::TurnFinished { .. } => break,
@@ -478,9 +476,7 @@ mod tests {
         assert!(!loop_.cancel_turn(None));
         assert!(!loop_.cancel_turn(Some("turn_stale")));
 
-        loop_
-            .send_input(input("长回合"))
-            .expect("send input");
+        loop_.send_input(input("长回合")).expect("send input");
 
         for _ in 0..100 {
             if loop_.active_turn().is_some() {
@@ -527,9 +523,7 @@ mod tests {
             tool_call, tool_calls_done
         );
         let (loop_, owners, _rx) = test_loop_with_response(dir.path(), response).await;
-        loop_
-            .send_input(input("触发权限等待"))
-            .expect("send input");
+        loop_.send_input(input("触发权限等待")).expect("send input");
 
         let owner = owners.get_or_create("SES-LOOP");
         let mut waiting = None;
@@ -548,10 +542,7 @@ mod tests {
         }
         let waiting = waiting.expect("exec permission should be waiting for the user");
         assert_eq!(waiting["pending_interactions"][0]["kind"], "Permission");
-        assert_eq!(
-            waiting["tool_calls"][0]["status"],
-            "AwaitingInteraction"
-        );
+        assert_eq!(waiting["tool_calls"][0]["status"], "AwaitingInteraction");
 
         let turn_id = waiting["turns"]
             .as_array()
@@ -609,9 +600,7 @@ mod tests {
         let failed = failed.expect("provider failure should finish the turn as failed");
         assert_eq!(failed["activity"], "idle");
         let terminal = &failed["turns"][0]["terminal"]["failed"];
-        assert_eq!(
-            terminal["code"], "provider_failed"
-        );
+        assert_eq!(terminal["code"], "provider_failed");
         assert!(
             terminal["message"]
                 .as_str()
@@ -710,7 +699,6 @@ mod tests {
 
     #[tokio::test]
     async fn provider_requests_are_pure_append_with_no_tampering() {
-
         const A: &str = "ALPHA-SENTINEL-SEQ01";
         const B: &str = "BRAVO-SENTINEL-SEQ02";
         const C: &str = "CHARLIE-SENTINEL-SEQ03";
@@ -723,7 +711,10 @@ mod tests {
                 msg_id: None,
                 role: qaqh_llm::Role::from_name(role),
                 name: None,
-                parts: vec![qaqh_llm::model::ContentPart::Text { text: text.into(), provider_state: None }],
+                parts: vec![qaqh_llm::model::ContentPart::Text {
+                    text: text.into(),
+                    provider_state: None,
+                }],
             }
         }
 
@@ -804,22 +795,26 @@ mod tests {
 
         let mut second = first.clone();
         second.push(qaqh_llm::model::Message {
-    msg_id: None,
-    role: qaqh_llm::Role::Assistant,
-    name: None,
-    parts: vec![qaqh_llm::model::ContentPart::tool_use("call-append", "read_image", serde_json::json!({ "path": TOOL }))],
-});
+            msg_id: None,
+            role: qaqh_llm::Role::Assistant,
+            name: None,
+            parts: vec![qaqh_llm::model::ContentPart::tool_use(
+                "call-append",
+                "read_image",
+                serde_json::json!({ "path": TOOL }),
+            )],
+        });
 
         second.push(qaqh_llm::model::Message {
-    msg_id: None,
-    role: qaqh_llm::Role::Tool,
-    name: None,
-    parts: vec![qaqh_llm::model::ContentPart::ToolResult {
-        tool_use_id: "call-append".into(),
-        name: None,
-        result: qaqh_tools::workspace::execution::wire_tool_result(TOOL, true),
-    }],
-});
+            msg_id: None,
+            role: qaqh_llm::Role::Tool,
+            name: None,
+            parts: vec![qaqh_llm::model::ContentPart::ToolResult {
+                tool_use_id: "call-append".into(),
+                name: None,
+                result: qaqh_tools::workspace::execution::wire_tool_result(TOOL, true),
+            }],
+        });
         second.push(text_msg("user", REMINDER));
         second.push(text_msg("user", GOAL));
 
@@ -868,7 +863,10 @@ mod tests {
             bodies[0]
         );
         for (index, sentinel) in [A, B, C].iter().enumerate() {
-            assert_eq!(messages[0][index]["role"], "user", "第 {index} 条角色被改写");
+            assert_eq!(
+                messages[0][index]["role"], "user",
+                "第 {index} 条角色被改写"
+            );
             assert_eq!(
                 &wire_text(&messages[0][index]),
                 sentinel,
@@ -896,7 +894,8 @@ mod tests {
             for sentinel in [A, B, C] {
                 let exact = strings.iter().filter(|text| *text == sentinel).count();
                 assert_eq!(
-                    exact, 1,
+                    exact,
+                    1,
                     "第 {} 次请求：{sentinel} 必须原样出现恰好一次，实际 {exact}",
                     round + 1
                 );
@@ -916,7 +915,10 @@ mod tests {
         collect_strings(&parsed[1], &mut second_strings);
         for sentinel in [REMINDER, GOAL] {
             assert_eq!(
-                second_strings.iter().filter(|text| *text == sentinel).count(),
+                second_strings
+                    .iter()
+                    .filter(|text| *text == sentinel)
+                    .count(),
                 1,
                 "侵入消息 {sentinel} 必须原样追加且不被改写: {}",
                 bodies[1]
@@ -1127,6 +1129,8 @@ mod handoff_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -1240,8 +1244,11 @@ mod handoff_tests {
         );
         let h = harness(
             dir.path(),
-
-            vec![(200, first_round), (200, text_body("首轮收官")), (500, "upstream unavailable".to_string())],
+            vec![
+                (200, first_round),
+                (200, text_body("首轮收官")),
+                (500, "upstream unavailable".to_string()),
+            ],
             Vec::new(),
             10_000,
             0.5,
@@ -1252,14 +1259,18 @@ mod handoff_tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         h.loop_.set_activity_out(Some({
             let events = Arc::clone(&events);
-            Arc::new(move |state: ActivityState, turn_id: Option<&qaqh_protocol::TurnId>| {
-                events
-                    .lock()
-                    .unwrap()
-                    .push((state, turn_id.map(|turn| turn.as_str().to_string())));
-            })
+            Arc::new(
+                move |state: ActivityState, turn_id: Option<&qaqh_protocol::TurnId>| {
+                    events
+                        .lock()
+                        .unwrap()
+                        .push((state, turn_id.map(|turn| turn.as_str().to_string())));
+                },
+            )
         }));
-        h.loop_.send_input(input("触发权限等待")).expect("send input");
+        h.loop_
+            .send_input(input("触发权限等待"))
+            .expect("send input");
 
         let mut turn1: Option<String> = None;
         for _ in 0..500 {
@@ -1295,15 +1306,17 @@ mod handoff_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        h.loop_.send_input(input("第二轮开跑即取消")).expect("send input 2");
+        h.loop_
+            .send_input(input("第二轮开跑即取消"))
+            .expect("send input 2");
         let mut turn2: Option<String> = None;
         for _ in 0..500 {
             let snapshot = events.lock().unwrap().clone();
-            if let Some((ActivityState::Running, Some(tid))) = snapshot.iter().rev().find(
-                |(state, tid)| {
+            if let Some((ActivityState::Running, Some(tid))) =
+                snapshot.iter().rev().find(|(state, tid)| {
                     *state == ActivityState::Running && tid.as_deref() != Some(turn1.as_str())
-                },
-            ) {
+                })
+            {
                 turn2 = Some(tid.clone());
                 break;
             }
@@ -1449,7 +1462,6 @@ mod handoff_tests {
         assert!(content.contains("上下文占用"));
 
         match previous {
-
             Some(value) => unsafe { std::env::set_var("QAQH_DATA_DIR", value) },
 
             None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
@@ -1551,7 +1563,6 @@ mod handoff_tests {
         );
 
         match previous {
-
             Some(value) => unsafe { std::env::set_var("QAQH_DATA_DIR", value) },
 
             None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
@@ -1590,11 +1601,15 @@ mod handoff_tests {
             !h.loop_.turn_inflight(),
             "空闲 QueueOnly 不得把回合循环标成在飞"
         );
-        h.loop_.send_input(input("触发第一回合")).expect("send input");
+        h.loop_
+            .send_input(input("触发第一回合"))
+            .expect("send input");
 
         let value = wait_until(&h.owners, |value| {
             value["activity"] == "idle"
-                && value["turns"].as_array().is_some_and(|turns| turns.len() >= 2)
+                && value["turns"]
+                    .as_array()
+                    .is_some_and(|turns| turns.len() >= 2)
         })
         .await;
         assert_eq!(
@@ -1612,7 +1627,6 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn session_title_sets_business_row_and_stays_declared_for_revision() {
-
         let dir = tempfile::tempdir().expect("tempdir");
         let doc = serde_json::json!({ "title": "daemon 启动崩溃排查" });
         let h = harness_titled(
@@ -1682,7 +1696,6 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn session_title_regenerates_when_task_changes() {
-
         let dir = tempfile::tempdir().expect("tempdir");
         let old = serde_json::json!({ "title": "旧任务排查" });
         let new = serde_json::json!({ "title": "新任务排查" });
@@ -1751,7 +1764,6 @@ mod handoff_tests {
 
     #[tokio::test]
     async fn session_title_refuses_to_overwrite_user_named_session() {
-
         let dir = tempfile::tempdir().expect("tempdir");
         let doc = serde_json::json!({ "title": "模型想覆盖" });
         let h = harness(
@@ -1790,8 +1802,7 @@ mod handoff_tests {
     }
 
     fn mid_stream_error_body(code: &str) -> String {
-        let delta =
-            serde_json::json!({"choices":[{"index":0,"delta":{"content":"半截"},"finish_reason":null}]});
+        let delta = serde_json::json!({"choices":[{"index":0,"delta":{"content":"半截"},"finish_reason":null}]});
         let usage = serde_json::json!({"choices":[],"usage":{"prompt_tokens":60,"completion_tokens":5,"total_tokens":65}});
         let error = serde_json::json!({"error":{"code":code,"message":"upstream exploded"}});
         format!("data: {delta}\n\ndata: {usage}\n\ndata: {error}\n\n")
@@ -1799,14 +1810,16 @@ mod handoff_tests {
 
     fn truncated_text_error_body(prefix: &str) -> String {
         let delta = serde_json::json!({"choices":[{"index":0,"delta":{"content":prefix},"finish_reason":null}]});
-        let error = serde_json::json!({"error":{"code":"server_error","message":"upstream exploded"}});
+        let error =
+            serde_json::json!({"error":{"code":"server_error","message":"upstream exploded"}});
         format!("data: {delta}\n\ndata: {error}\n\n")
     }
 
     fn truncated_tool_error_body() -> String {
         let delta = serde_json::json!({"choices":[{"index":0,"delta":{"content":"我先读取配置"},"finish_reason":null}]});
         let tool = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_x1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"conf"}}]}}]});
-        let error = serde_json::json!({"error":{"code":"server_error","message":"upstream exploded"}});
+        let error =
+            serde_json::json!({"error":{"code":"server_error","message":"upstream exploded"}});
         format!("data: {delta}\n\ndata: {tool}\n\ndata: {error}\n\n")
     }
 
@@ -1959,8 +1972,7 @@ mod handoff_tests {
             .expect("send input");
 
         let state = wait_until(&h.owners, |value| {
-            value["activity"] == "idle"
-                && timeline_tool_result(value).contains("cut off")
+            value["activity"] == "idle" && timeline_tool_result(value).contains("cut off")
         })
         .await;
         assert_eq!(
@@ -2158,10 +2170,11 @@ mod handoff_tests {
             "快照必须落库为 durable Input: {tail_blocks}"
         );
 
-        h.loop_.send_input(input("次轮不带快照")).expect("send input");
+        h.loop_
+            .send_input(input("次轮不带快照"))
+            .expect("send input");
         wait_until(&h.owners, |v| {
-            v["activity"] == "idle"
-                && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
+            v["activity"] == "idle" && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
         let requests = h.requests.lock().unwrap();
@@ -2287,8 +2300,7 @@ mod handoff_tests {
 
         h.loop_.send_input(input("第二回合")).expect("send turn 2");
         wait_until(&h.owners, |v| {
-            v["activity"] == "idle"
-                && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
+            v["activity"] == "idle" && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
 
@@ -2354,6 +2366,8 @@ mod handoff_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -2397,7 +2411,8 @@ mod handoff_tests {
                 }
             });
         }
-        let provider = qaqh_llm::ProviderConfig::responses(&base_url, "sk-test", "test-model", None);
+        let provider =
+            qaqh_llm::ProviderConfig::responses(&base_url, "sk-test", "test-model", None);
         let spec = ProviderRequestSpec::new(provider, 1024)
             .with_context(10_000, 0.75)
             .with_tools(vec![handoff::tool_def()]);
@@ -2407,8 +2422,7 @@ mod handoff_tests {
         wait_until(&owners, idle_with_turns).await;
         loop_.send_input(input("第二回合")).expect("send turn 2");
         wait_until(&owners, |v| {
-            v["activity"] == "idle"
-                && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
+            v["activity"] == "idle" && v["turns"].as_array().is_some_and(|t| t.len() >= 2)
         })
         .await;
 
@@ -2501,6 +2515,8 @@ mod handoff_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -2544,14 +2560,17 @@ mod handoff_tests {
                 }
             });
         }
-        let mut provider = qaqh_llm::ProviderConfig::messages(&base_url, "sk-qwen", "qwen4-max", None);
+        let mut provider =
+            qaqh_llm::ProviderConfig::messages(&base_url, "sk-qwen", "qwen4-max", None);
         provider.qwen4_max_thinking_optimization = true;
         let spec = ProviderRequestSpec::new(provider, 4096)
             .with_effort("low")
             .with_context(32_000, 0.75);
         let loop_ = SessionLoop::new("SES-HANDOFF", owner, port, spec, dir.path().to_path_buf());
 
-        loop_.send_input(input("请计算 17*23")).expect("send turn 1");
+        loop_
+            .send_input(input("请计算 17*23"))
+            .expect("send turn 1");
         wait_until(&owners, idle_with_turns).await;
         loop_.send_input(input("继续验证")).expect("send turn 2");
         wait_until(&owners, |v| {
@@ -2646,6 +2665,8 @@ mod handoff_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -2820,8 +2841,7 @@ mod handoff_tests {
 
         let assembled_answer: String = answer_deltas.iter().map(|(_, t)| *t).collect();
         assert_eq!(
-            assembled_answer,
-            expected,
+            assembled_answer, expected,
             "AnswerDelta 拼接终值不等于完整回答（丢尾或累计重复）"
         );
         if let Some(seq) = tool_declared_seq {
@@ -2831,8 +2851,7 @@ mod handoff_tests {
                 .map(|(_, t)| *t)
                 .collect();
             assert_eq!(
-                before_tool,
-                expected,
+                before_tool, expected,
                 "完整回答的所有增量帧必须先于工具声明（seq {seq}）到达出站口"
             );
         }
@@ -2846,7 +2865,8 @@ mod handoff_tests {
                     f.event,
                     SessionEvent::ToolArgumentsDelta { .. } | SessionEvent::ToolCallUpdated { .. }
                 );
-                let within = Some(f.meta.seq) > first_answer_seq && Some(f.meta.seq) < last_answer_seq;
+                let within =
+                    Some(f.meta.seq) > first_answer_seq && Some(f.meta.seq) < last_answer_seq;
                 (is_tool_frame && within).then_some(f.meta.seq)
             })
             .collect();
@@ -2900,9 +2920,17 @@ mod handoff_tests {
         let _ = wait_until(&h.owners, idle_with_turns).await;
 
         let recorded = seen.lock().unwrap().clone();
-        assert_eq!(recorded.len(), 1, "封箱必须且只能触发一次后继钩子: {recorded:?}");
+        assert_eq!(
+            recorded.len(),
+            1,
+            "封箱必须且只能触发一次后继钩子: {recorded:?}"
+        );
         assert_eq!(recorded[0].session_id, "SES-HANDOFF");
-        assert!(recorded[0].doc_path.ends_with(".md"), "{:?}", recorded[0].doc_path);
+        assert!(
+            recorded[0].doc_path.ends_with(".md"),
+            "{:?}",
+            recorded[0].doc_path
+        );
         assert!(
             recorded[0].files.is_empty(),
             "临时目录非 git 仓，文件清单应为空: {:?}",
@@ -2914,7 +2942,7 @@ mod handoff_tests {
             None => unsafe { std::env::remove_var("QAQH_DATA_DIR") },
         }
     }
-            }
+}
 
 #[tokio::test]
 async fn effective_workspace_follows_resolver_at_turn_boundary() {
@@ -2956,15 +2984,15 @@ async fn effective_workspace_follows_resolver_at_turn_boundary() {
     loop_.set_workspace_resolver(Arc::new(|_| None));
     assert_eq!(loop_.effective_workspace(), wt);
     assert_eq!(port.workspace_root(), wt);
-            }
+}
 
 #[cfg(test)]
 mod disk_full_fail_closed_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use qaqh_protocol::{ActivityState, TurnTerminal};
     use crate::session_input::SessionTurnInput;
+    use qaqh_protocol::{ActivityState, TurnTerminal};
     use qaqh_protocol::{BlockKind, SessionEvent};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::OwnerDirectory;
@@ -3002,8 +3030,7 @@ mod disk_full_fail_closed_tests {
     #[tokio::test]
     async fn disk_full_seal_fails_closed_instead_of_lying_completed() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let owners =
-            Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
+        let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
         let owner = owners
             .create_session(db_store::sessions::NewSession {
                 session_id: "SES-DISKFULL".into(),
@@ -3017,6 +3044,8 @@ mod disk_full_fail_closed_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -3164,13 +3193,12 @@ mod disk_full_fail_closed_tests {
 
     #[tokio::test]
     async fn finish_turn_persist_failure_unlocks_ui_and_notifies_terminal_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Mutex;
         use crate::session_loop::TurnTerminalNotice;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let owners =
-            Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
+        let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
         let owner = owners
             .create_session(db_store::sessions::NewSession {
                 session_id: "SES-FINISH-FAIL".into(),
@@ -3184,6 +3212,8 @@ mod disk_full_fail_closed_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -3225,7 +3255,13 @@ mod disk_full_fail_closed_tests {
             ..Default::default()
         });
         let spec = ProviderRequestSpec::new(provider, 1024);
-        let loop_ = SessionLoop::new("SES-FINISH-FAIL", owner, port, spec, dir.path().to_path_buf());
+        let loop_ = SessionLoop::new(
+            "SES-FINISH-FAIL",
+            owner,
+            port,
+            spec,
+            dir.path().to_path_buf(),
+        );
 
         let notice_count = Arc::new(AtomicUsize::new(0));
         let notices: Arc<Mutex<Vec<TurnTerminalNotice>>> = Arc::new(Mutex::new(Vec::new()));
@@ -3328,13 +3364,12 @@ mod disk_full_fail_closed_tests {
 
     #[tokio::test]
     async fn finish_completed_persist_failure_emits_failed_and_idle() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Mutex;
         use crate::session_loop::TurnTerminalNotice;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let owners =
-            Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
+        let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).expect("open"));
         let owner = owners
             .create_session(db_store::sessions::NewSession {
                 session_id: "SES-COMP-FAIL".into(),
@@ -3348,6 +3383,8 @@ mod disk_full_fail_closed_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -3439,7 +3476,9 @@ mod disk_full_fail_closed_tests {
                     _ => {}
                 },
                 Ok(Err(error)) => panic!("event channel: {error}"),
-                Err(_) => panic!("finish_completed 失败后前端必须收到 TurnFinished(Failed) 与 Idle"),
+                Err(_) => {
+                    panic!("finish_completed 失败后前端必须收到 TurnFinished(Failed) 与 Idle")
+                }
             }
         }
 
@@ -3463,17 +3502,17 @@ mod disk_full_fail_closed_tests {
         let notices = notices.lock().expect("lock");
         assert!(matches!(notices[0].terminal, TurnTerminal::Failed { .. }));
     }
-            }
+}
 
 #[cfg(test)]
 mod p3_0_fail_closed_tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use qaqh_protocol::{PermissionGrantScope, TurnId, TurnTerminal};
     use crate::session_input::SessionTurnInput;
+    use qaqh_protocol::{PermissionGrantScope, TurnId, TurnTerminal};
     use qaqh_protocol::{PermissionRequestView, SessionEvent, SessionEventFrame};
     use qaqh_session::db as db_store;
     use qaqh_session::owner::{OwnerDirectory, SessionOwner};
@@ -3524,11 +3563,7 @@ mod p3_0_fail_closed_tests {
         });
     }
 
-    fn spawn_gated_sse(
-        server: tiny_http::Server,
-        body: String,
-        release: Arc<AtomicBool>,
-    ) {
+    fn spawn_gated_sse(server: tiny_http::Server, body: String, release: Arc<AtomicBool>) {
         std::thread::spawn(move || {
             let header =
                 tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
@@ -3563,6 +3598,8 @@ mod p3_0_fail_closed_tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -3592,7 +3629,13 @@ mod p3_0_fail_closed_tests {
             ..Default::default()
         });
         let spec = ProviderRequestSpec::new(provider, 1024);
-        let loop_ = SessionLoop::new(session_id, Arc::clone(&owner), port, spec, dir.to_path_buf());
+        let loop_ = SessionLoop::new(
+            session_id,
+            Arc::clone(&owner),
+            port,
+            spec,
+            dir.to_path_buf(),
+        );
         (loop_, owners, owner)
     }
 
@@ -3619,7 +3662,9 @@ mod p3_0_fail_closed_tests {
                     _ => {}
                 },
                 Ok(Err(error)) => panic!("event channel: {error}"),
-                Err(_) => panic!("timed out waiting for TurnFinished(Failed) + ActivityChanged(Idle)"),
+                Err(_) => {
+                    panic!("timed out waiting for TurnFinished(Failed) + ActivityChanged(Idle)")
+                }
             }
         }
         error_pair.expect("error pair")
@@ -3663,7 +3708,8 @@ mod p3_0_fail_closed_tests {
         let (code, message) = wait_failed_and_idle(&mut rx).await;
         assert_eq!(code, "response_persist_failed");
         assert!(
-            message.contains("crash") && message.contains("simulated interrupt finish_turn failure"),
+            message.contains("crash")
+                && message.contains("simulated interrupt finish_turn failure"),
             "必须保留中断原因与终态写库失败原因: {message}"
         );
 
@@ -3732,11 +3778,11 @@ mod p3_0_fail_closed_tests {
 
         let (code, message) = wait_failed_and_idle(&mut rx).await;
         assert_eq!(code, "response_persist_failed");
-        assert!(message.contains("simulated tool_call block failure"), "{message}");
         assert!(
-            !marker.exists(),
-            "declare 写库失败后严禁继续派发执行工具"
+            message.contains("simulated tool_call block failure"),
+            "{message}"
         );
+        assert!(!marker.exists(), "declare 写库失败后严禁继续派发执行工具");
         assert_eq!(requests.lock().expect("lock").len(), 1);
     }
 
@@ -3745,7 +3791,8 @@ mod p3_0_fail_closed_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let delta = serde_json::json!({"choices":[{"index":0,"delta":{"content":"我先看下"},"finish_reason":null}]});
         let tool = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_cut","type":"function","function":{"name":"read","arguments":"{\"path\":\"a"}}]}}]});
-        let err_frame = serde_json::json!({"error":{"code":"server_error","message":"upstream cut"}});
+        let err_frame =
+            serde_json::json!({"error":{"code":"server_error","message":"upstream cut"}});
         let sse = format!("data: {delta}\n\ndata: {tool}\n\ndata: {err_frame}\n\n");
         let (server, base_url) = sse_server();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -3770,7 +3817,10 @@ mod p3_0_fail_closed_tests {
 
         let (code, message) = wait_failed_and_idle(&mut rx).await;
         assert_eq!(code, "response_persist_failed");
-        assert!(message.contains("simulated inject tool_result failure"), "{message}");
+        assert!(
+            message.contains("simulated inject tool_result failure"),
+            "{message}"
+        );
         assert_eq!(
             requests.lock().expect("lock").len(),
             1,
@@ -3840,10 +3890,11 @@ mod p3_0_fail_closed_tests {
         let ask_input = serde_json::json!({
             "input": "ASK v1\nQuestion: 选哪一项？\nOptions:\n- A\n- B"
         });
-        let ask_res = loop_
-            .raise_ask(&turn, "call-rb-ask", &ask_input)
-            .await;
-        assert!(ask_res.is_err(), "raise_ask interaction_requested 失败必须返回 Err");
+        let ask_res = loop_.raise_ask(&turn, "call-rb-ask", &ask_input).await;
+        assert!(
+            ask_res.is_err(),
+            "raise_ask interaction_requested 失败必须返回 Err"
+        );
         assert_eq!(
             loop_.test_pending_slot_counts(),
             (0, 0, 0),
@@ -3936,7 +3987,10 @@ mod p3_0_fail_closed_tests {
 
         let (code, message) = wait_failed_and_idle(&mut rx).await;
         assert_eq!(code, "response_persist_failed");
-        assert!(message.contains("simulated interaction_resolved failure"), "{message}");
+        assert!(
+            message.contains("simulated interaction_resolved failure"),
+            "{message}"
+        );
         assert!(
             !marker.exists(),
             "interaction_resolved 失败后严禁继续执行工具制造幽灵审批卡"

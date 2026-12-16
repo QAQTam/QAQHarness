@@ -53,6 +53,15 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_from_session_id: Option<String>,
 
+    #[serde(default)]
+    pub backend_kind: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_agent_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_session_id: Option<String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<u64>,
 
@@ -188,6 +197,9 @@ mod tests {
             usage_requests: 6,
             cache_reported_requests: 7,
             handoff_from_session_id: Some("ses_parent".into()),
+            backend_kind: "acp".into(),
+            acp_agent_id: Some("agy".into()),
+            acp_session_id: Some("acp-42".into()),
             created_at_ms: Some(1_000),
             title: Some("Bun 引导 daemon".into()),
             cwd: Some("F:\\code\\qaqh".into()),
@@ -213,8 +225,10 @@ mod tests {
         keys.sort_unstable();
 
         let mut expected = vec![
-
+            "acp_agent_id",
+            "acp_session_id",
             "archived",
+            "backend_kind",
             "cache_reported_requests",
             "compact_covered_through_msg_id",
             "compact_skip",

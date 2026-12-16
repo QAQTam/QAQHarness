@@ -10,7 +10,7 @@ use crate::stream::{
     CompactionSummary, ExecSessionSnapshot, ImageRefView, InteractionView, ToolCallView,
 };
 use crate::team::{
-    GoalView, SkillsCatalogView, SubagentSummary, TeamOverview, TodoListSnapshot,
+    GoalView, MemberBackend, SkillsCatalogView, SubagentSummary, TeamOverview, TodoListSnapshot,
 };
 
 /// 子代理终态种类的唯一权威定义（`agent` 域单源，本模块再导出以保持 RPC 面可读）。
@@ -63,6 +63,8 @@ pub enum SessionRequest {
         custom_tools: Option<Vec<String>>,
         /// 若由交接分叉创建，来源会话 id。
         handoff_from: Option<SessionId>,
+        /// 执行后端（`None` 等价 `NativeSession`；`Acp` 会话无需本地 Provider）。
+        backend: Option<MemberBackend>,
     },
     /// 首屏快照（`tail_blocks`/`tail_turns` 控制尾部窗口；向上翻页走 [`SessionRequest::TranscriptPage`]）。
     GetSessionSnapshot {
@@ -398,6 +400,8 @@ pub struct SessionSummary {
     pub settings_revision: u64,
     /// 若由交接产生，来源会话 id。
     pub handoff_from: Option<SessionId>,
+    /// 执行后端（原生 `SessionLoop` 或外部 ACP Agent）。
+    pub backend: MemberBackend,
     /// 活动状态（V3 语义下无 `NotRunning`/"未加载"态，前端直接按四态渲染）。
     pub activity: crate::ActivityState,
     /// 创建时刻（毫秒）。

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use qaqh_protocol::{ExecSessionId, InteractionId, ModelSelection, SessionId, ToolMode};
+use qaqh_protocol::{
+    ExecSessionId, InteractionId, MemberBackend, ModelSelection, SessionId, ToolMode,
+};
 use qaqh_protocol::{
     CommandInteractionResolution, CommandResponse, RpcError, SessionResponse, SessionSettingsPatch,
     SessionSummary,
@@ -20,6 +22,7 @@ pub(super) struct CreateSession {
     pub(super) model_selection: Option<ModelSelection>,
     pub(super) custom_tools: Option<Vec<String>>,
     pub(super) handoff_from: Option<SessionId>,
+    pub(super) backend: Option<MemberBackend>,
 }
 
 pub(super) async fn create(
@@ -34,6 +37,7 @@ pub(super) async fn create(
         model_selection,
         custom_tools,
         handoff_from,
+        backend: requested_backend,
     } = request;
     if cwd.is_some() {
         context.identity.require_owner("session.create.cwd")?;
@@ -47,13 +51,14 @@ pub(super) async fn create(
 
     let id = backend
         .service
-        .create_session_command(
+        .create_session_command_with_backend(
             cwd,
             title,
             model_selection.map(model_selection_stored),
             tool_mode.map(runtime_mode),
             custom_tools,
             handoff_from.map(|id| id.as_str().to_string()),
+            requested_backend,
         )
         .await
         .map_err(|error| internal(error.to_string()))?;
@@ -63,6 +68,27 @@ pub(super) async fn create(
     );
     runtime.allow_device(&context.identity.device);
     summary(backend, &id).await.map(SessionResponse::Created)
+}
+
+pub(super) async fn acp_backend_for(
+    backend: &RealBackend,
+    session_id: &SessionId,
+) -> Result<Option<String>, RpcError> {
+    let raw = session_id.as_str().to_string();
+    let row = backend
+        .service
+        .owners()
+        .db()
+        .read(move |conn| qaqh_session::db::sessions::session_row(conn, &raw))
+        .await
+        .map_err(|error| internal(format!("lookup session backend: {error}")))?;
+    Ok(row.and_then(|row| {
+        if row.backend_kind == "acp" {
+            row.acp_agent_id
+        } else {
+            None
+        }
+    }))
 }
 
 pub(super) struct SessionRowExtra {

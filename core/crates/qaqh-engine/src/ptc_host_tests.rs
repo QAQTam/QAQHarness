@@ -36,14 +36,23 @@ fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
     assert!(ptc_names.contains(&PTC_TOOL_NAME));
     assert!(manager.is_callable(PTC_TOOL_NAME));
     for wrapped in PTC_WRAPPED_TOOLS {
-        assert!(!ptc_names.contains(&wrapped), "wrapped tool {wrapped} must stay hidden");
-        assert!(!manager.is_callable(wrapped), "wrapped tool {wrapped} must not be directly callable");
+        assert!(
+            !ptc_names.contains(&wrapped),
+            "wrapped tool {wrapped} must stay hidden"
+        );
+        assert!(
+            !manager.is_callable(wrapped),
+            "wrapped tool {wrapped} must not be directly callable"
+        );
     }
     assert!(manager.is_callable("tool_search"));
     assert!(manager.is_callable("todo_write"));
     let sdk = crate::ptc_host::ptc_instructions("ptc", &manager).expect("sdk instructions");
     assert!(sdk.contains("declare const tools:"));
-    assert!(!sdk.contains("brief?:"), "brief belongs on outer JSON schema, not internal JS SDK");
+    assert!(
+        !sdk.contains("brief?:"),
+        "brief belongs on outer JSON schema, not internal JS SDK"
+    );
 
     apply_mode_allowlists_for_mode(&mut manager, "standard", Vec::new(), None);
     let std_defs = manager.filtered_defs();
@@ -64,7 +73,9 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
         std::env::set_var("HOME", dir.path());
     }
     let service = QaqhService::init(qaqh_config::platform::data_dir());
-    let rev = service.provider_catalog().unwrap()["revision"].as_u64().unwrap();
+    let rev = service.provider_catalog().unwrap()["revision"]
+        .as_u64()
+        .unwrap();
     service
         .provider_upsert(
             "ptc-test-provider",
@@ -81,7 +92,9 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
         )
         .await
         .unwrap();
-    let rev = service.provider_catalog().unwrap()["revision"].as_u64().unwrap();
+    let rev = service.provider_catalog().unwrap()["revision"]
+        .as_u64()
+        .unwrap();
     service
         .provider_model_upsert(
             "ptc-test-provider",
@@ -91,7 +104,9 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
         )
         .await
         .unwrap();
-    let rev = service.provider_catalog().unwrap()["revision"].as_u64().unwrap();
+    let rev = service.provider_catalog().unwrap()["revision"]
+        .as_u64()
+        .unwrap();
     service
         .set_default_model_selection(
             Some(rev),
@@ -124,7 +139,10 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
     assert_eq!(service.session_meta(&sid).unwrap().tool_mode, "standard");
 
     let owner = service.owners.get_or_create(&sid);
-    owner.start_turn("T-LOCK-1", Some("IN-LOCK-1".into())).await.unwrap();
+    owner
+        .start_turn("T-LOCK-1", Some("IN-LOCK-1".into()))
+        .await
+        .unwrap();
 
     let err = service
         .set_tool_mode(&sid, "ptc")
@@ -155,6 +173,8 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
             custom_tools: None,
             frozen_annotation: None,
             ephemeral: false,
+            backend_kind: "native".into(),
+            acp_agent_id: None,
         })
         .await
         .unwrap();
@@ -199,7 +219,10 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
     );
 
     let turn = TurnId::new("T-PTC-1").unwrap();
-    owner.start_turn(turn.as_str(), Some("IN-PTC-1".into())).await.unwrap();
+    owner
+        .start_turn(turn.as_str(), Some("IN-PTC-1".into()))
+        .await
+        .unwrap();
 
     let args_val = serde_json::json!({
         "brief": "读取并写入校验文件",
@@ -244,10 +267,19 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         )
         .await
         .expect("batch completed");
-    assert!(answer_task.await.unwrap(), "expected PTC write subcall approval prompt");
+    assert!(
+        answer_task.await.unwrap(),
+        "expected PTC write subcall approval prompt"
+    );
     let rendered = format!("{messages:?}");
-    assert!(rendered.contains("ptc-ok"), "missing read output in {rendered}");
-    assert_eq!(std::fs::read_to_string(dir.path().join("out.txt")).unwrap(), "written");
+    assert!(
+        rendered.contains("ptc-ok"),
+        "missing read output in {rendered}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out.txt")).unwrap(),
+        "written"
+    );
 
     let snap = owner.snapshot().await.unwrap();
     let row = snap
@@ -276,6 +308,8 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
             custom_tools: None,
             frozen_annotation: None,
             ephemeral: false,
+            backend_kind: "native".into(),
+            acp_agent_id: None,
         })
         .await
         .unwrap();
@@ -343,7 +377,11 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         .execute_tool_batch(
             &turn,
             None,
-            &[("C-PTC-ERR-1".to_string(), PTC_TOOL_NAME.to_string(), read_args)],
+            &[(
+                "C-PTC-ERR-1".to_string(),
+                PTC_TOOL_NAME.to_string(),
+                read_args,
+            )],
             &cancel_rx,
             &cwd_str,
             &empty_rewrites,
@@ -370,7 +408,11 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         .execute_tool_batch(
             &turn,
             None,
-            &[("C-PTC-ERR-2".to_string(), PTC_TOOL_NAME.to_string(), exec_args)],
+            &[(
+                "C-PTC-ERR-2".to_string(),
+                PTC_TOOL_NAME.to_string(),
+                exec_args,
+            )],
             &cancel_rx,
             &cwd_str,
             &empty_rewrites,
@@ -470,5 +512,9 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
     };
     let (_, huge_text) = crate::ptc_host::format_report(&huge_report);
     assert!(huge_text.contains("[report_truncated:"), "{huge_text}");
-    assert!(huge_text.chars().count() < 16_200, "{}", huge_text.chars().count());
+    assert!(
+        huge_text.chars().count() < 16_200,
+        "{}",
+        huge_text.chars().count()
+    );
 }

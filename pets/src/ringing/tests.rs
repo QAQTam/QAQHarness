@@ -1,8 +1,8 @@
 //! RingingV3 协议层反证：事件翻译、会话挑选、余额投影（全部无 IO）。
 
 use qaqh_protocol::{
-    ActivityState, DsBalanceView, DsWalletView, SessionEvent, SessionId, SessionSummary, ToolMode,
-    TurnId,
+    ActivityState, DsBalanceView, DsWalletView, MemberBackend, SessionEvent, SessionId,
+    SessionSummary, ToolMode, TurnId,
 };
 
 use super::*;
@@ -24,6 +24,7 @@ fn summary(
         custom_tools: Vec::new(),
         settings_revision: 0,
         handoff_from: None,
+        backend: MemberBackend::NativeSession,
         activity,
         created_at_ms: 0,
         updated_at_ms,

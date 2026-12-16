@@ -15,7 +15,7 @@ use qaqh_config::profile::ConfigPatch;
 use qaqh_protocol::ConfigRequest;
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, pill, segmented_item, segmented_strip,
-    stage_surface,
+    soft, stage_surface,
 };
 use qaqh_gpui_kit::motion::{live_dot, spring_f32, spring_panel_policy};
 use qaqh_gpui_kit::primitives::{
@@ -66,6 +66,17 @@ pub(crate) fn sidebar_row(
                     .text_color(t.faint),
             )
     });
+    let acp_badge = crate::backend_picker::backend_badge(&row.backend).map(|label| {
+        div()
+            .id(SharedString::from(format!("sess-acp-{}", row.id)))
+            .flex_shrink_0()
+            .px_1()
+            .rounded(px(RADIUS_CHIP))
+            .bg(soft(t.accent, 0.16))
+            .text_xs()
+            .text_color(t.accent)
+            .child(label)
+    });
     div()
         .id(SharedString::from(format!("sess-{}", row.id)))
         .relative()
@@ -99,6 +110,7 @@ pub(crate) fn sidebar_row(
                 .child(SharedString::from(display_title.to_owned())),
         )
         .children(lineage_badge)
+        .children(acp_badge)
         .child(
             div()
                 .flex_shrink_0()

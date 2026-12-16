@@ -113,14 +113,18 @@ pub enum InteractionPolicy {
     AutonomousSandbox,
 }
 
-/// 成员执行后端（`ADR-0053` 本期唯一实现是本机原生会话；变体留待多端联动
-/// 里程碑按真实实现扩展，禁止空壳）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 成员执行后端（`ADR-0069`：原生 SessionLoop 与 ACP Agent 两条一等通道）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberBackend {
     /// 本守护进程内的原生 `SessionLoop` 会话。
     #[default]
     NativeSession,
+    /// 由 `qaqh-core` ACP Client 托管的外部 ACP Agent（如 `agy`）。
+    Acp {
+        /// ACP Agent 配置标识（如 `"agy"`）。
+        agent_id: String,
+    },
 }
 
 /// 平等队友视图：稳定逻辑成员 + 当前链头会话指针。

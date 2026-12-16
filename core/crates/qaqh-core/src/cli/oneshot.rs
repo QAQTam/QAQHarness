@@ -714,6 +714,7 @@ async fn create_session(
         model_selection: model,
         custom_tools: options.custom_tools.clone(),
         handoff_from,
+        backend: None,
     });
     match link.call(request).await {
         Ok(ControlResponse::Session(SessionResponse::Created(summary))) => Ok(summary),

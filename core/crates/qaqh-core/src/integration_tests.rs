@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use qaqh_protocol::{
-    CommandRequest, ControlRequest, ControlResponse, InputId, SessionEvent, SessionRequest,
-    SessionResponse,
-};
 use crate::hard_standard::{EnvGuard, MockProvider, ScriptedReply};
 use crate::link::{CoreLink, InProcessCoreLink, IpcCoreLink, LinkMode};
 use crate::runtime::local::LocalClient;
 use crate::runtime::{BootOptions, CoreRuntime};
 use crate::sdk::{NewSession, QaqhCore};
+use qaqh_protocol::{
+    CommandRequest, ControlRequest, ControlResponse, InputId, SessionEvent, SessionRequest,
+    SessionResponse,
+};
 
 pub(crate) fn text_turn(text: &str) -> Vec<ScriptedReply> {
     (0..6)
@@ -95,10 +95,7 @@ async fn in_process_core_link_runs_turn_without_ipc_endpoint() {
         .expect("boot core");
     crate::hard_standard::seed_chat_provider(runtime.service(), &provider.url).await;
     let link = Arc::new(InProcessCoreLink::new(Arc::clone(&runtime)));
-    assert_eq!(
-        CoreLink::mode(link.as_ref()),
-        LinkMode::InProcess
-    );
+    assert_eq!(CoreLink::mode(link.as_ref()), LinkMode::InProcess);
 
     let session = create_session_over_link(link.clone(), None).await;
     let since = link
@@ -168,7 +165,10 @@ async fn core_link_parity_in_process_vs_ipc() {
     inproc_link.shutdown().await;
 
     assert!(!ipc_events.is_empty(), "ipc link produced no frames");
-    assert!(!inproc_events.is_empty(), "in-process link produced no frames");
+    assert!(
+        !inproc_events.is_empty(),
+        "in-process link produced no frames"
+    );
     assert_eq!(
         ipc_events, inproc_events,
         "in-process and IPC links must expose the same SessionEvent sequence"
@@ -185,7 +185,9 @@ async fn local_client_subscribes_after_watermark_without_replay() {
         .expect("boot core");
     crate::hard_standard::seed_chat_provider(runtime.service(), &provider.url).await;
     let client = LocalClient::new(Arc::clone(&runtime), "parity-probe");
-    let session = create_session_over_link(Arc::new(InProcessCoreLink::new(Arc::clone(&runtime))), None).await;
+    let session =
+        create_session_over_link(Arc::new(InProcessCoreLink::new(Arc::clone(&runtime))), None)
+            .await;
     let since = client.current_seq(&session).await.expect("current seq");
     let subscription = client.subscribe(&session, since).await.expect("subscribe");
     assert!(
@@ -207,6 +209,7 @@ async fn create_session_over_link(
         model_selection: model,
         custom_tools: None,
         handoff_from: None,
+        backend: None,
     });
     match link.call(request).await.expect("create session") {
         ControlResponse::Session(SessionResponse::Created(summary)) => summary.session_id,
@@ -229,8 +232,14 @@ async fn send_prompt(link: Arc<dyn CoreLink>, session: &qaqh_protocol::SessionId
     }
 }
 
-async fn run_and_collect(link: Arc<dyn CoreLink>, session: &qaqh_protocol::SessionId) -> Vec<String> {
-    let since = link.current_seq(session.clone()).await.expect("current seq");
+async fn run_and_collect(
+    link: Arc<dyn CoreLink>,
+    session: &qaqh_protocol::SessionId,
+) -> Vec<String> {
+    let since = link
+        .current_seq(session.clone())
+        .await
+        .expect("current seq");
     let subscription = link
         .subscribe(session.clone(), since)
         .await

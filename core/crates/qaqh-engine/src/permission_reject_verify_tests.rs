@@ -10,9 +10,9 @@ mod tests {
     use qaqh_session::owner::OwnerDirectory;
 
     use crate::provider_job::ProviderRequestSpec;
+    use crate::session_input::SessionTurnInput;
     use crate::session_loop::{PermissionAnswer, SessionLoop};
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
-    use crate::session_input::SessionTurnInput;
 
     const STOP_SSE: &str = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],",
@@ -81,6 +81,8 @@ mod tests {
                 custom_tools: None,
                 frozen_annotation: None,
                 ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
             })
             .await
             .expect("create session");
@@ -178,11 +180,9 @@ mod tests {
         assert!(delivered, "pending 权限必须接住拒绝应答");
 
         let settled = wait_for(&owners, |v| {
-            v["turns"].as_array().is_some_and(|turns| {
-                turns
-                    .first()
-                    .is_some_and(|t| !t["terminal"].is_null())
-            })
+            v["turns"]
+                .as_array()
+                .is_some_and(|turns| turns.first().is_some_and(|t| !t["terminal"].is_null()))
         })
         .await;
 
@@ -252,9 +252,9 @@ mod tests {
 
         assert!(loop_.cancel_turn(Some(&turn_id)));
         wait_for(&owners, |v| {
-            v["tool_calls"].as_array().is_some_and(|calls| {
-                calls.iter().any(|call| call["status"] == "Cancelled")
-            })
+            v["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| calls.iter().any(|call| call["status"] == "Cancelled"))
         })
         .await;
 

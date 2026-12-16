@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 23;
+pub const SCHEMA_VERSION: u32 = 24;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 23;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 24;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -23,6 +23,10 @@ CREATE TABLE sessions (
     archived          INTEGER NOT NULL DEFAULT 0,
     team_mode         INTEGER NOT NULL DEFAULT 0,
     ephemeral         INTEGER NOT NULL DEFAULT 0,
+    -- ADR-0069: 会话执行后端（'native' | 'acp'）与外部 ACP 会话身份。
+    backend_kind      TEXT NOT NULL DEFAULT 'native',
+    acp_agent_id      TEXT,
+    acp_session_id    TEXT,
     -- ADR-0015 切片F:handoff 工作链(from = 封箱来源会话;sealed = 封箱标记)。
     handoff_from_session_id TEXT,
     handoff_sealed_at_ms    INTEGER,

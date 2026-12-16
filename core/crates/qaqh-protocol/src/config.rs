@@ -18,6 +18,17 @@ pub enum ConfigSection {
     Hooks,
 }
 
+/// 可用 ACP Agent 的探测视图（桌面端启动栏执行引擎切换器用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAgentView {
+    /// Agent 配置标识（如 `"agy"`）。
+    pub id: String,
+    /// 面向用户的展示名称。
+    pub display_name: String,
+    /// 是否探测到可用安装（未安装/未登录时前端给出明确禁用态，不假回退）。
+    pub available: bool,
+}
+
 /// 内置服务商预设视图。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderPresetView {
@@ -102,6 +113,8 @@ pub enum ConfigRequest {
     },
     /// 重载全部会话代理配置与 MCP。
     ReloadAgents,
+    /// 探测可用的 ACP Agent 列表（如 `agy`）。
+    ListAcpAgents,
 }
 
 /// 配置域回执。
@@ -128,6 +141,8 @@ pub enum ConfigResponse {
     },
     /// 官方内置服务商预设表。
     ProviderPresets(Vec<ProviderPresetView>),
+    /// 探测到的 ACP Agent 列表。
+    AcpAgents(Vec<AcpAgentView>),
     /// 已写入。
     Stored,
     /// 已重载。
