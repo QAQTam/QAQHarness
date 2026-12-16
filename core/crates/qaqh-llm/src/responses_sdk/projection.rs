@@ -94,6 +94,7 @@ pub(crate) fn project_responses_messages(
     let mut img_idx: usize = 0;
 
     let stale_boundary = stale_image_boundary(messages);
+    let last_user_idx = messages.iter().rposition(|m| m.role == Role::User);
     for (msg_index, msg) in messages.iter().enumerate() {
         if !msg.role.is_tool() && !pending_tool_attachments.is_empty() {
             out.extend(std::mem::take(&mut pending_tool_attachments));
@@ -168,11 +169,26 @@ pub(crate) fn project_responses_messages(
                 let mut raw_call_parts: Vec<ContentPart> = Vec::new();
                 let mut raw_call_by_id: HashMap<String, usize> = HashMap::new();
 
+                let allow_reasoning = compat.echo_reasoning_content
+                    && !(compat.strip_prior_turn_reasoning
+                        && last_user_idx.is_some_and(|last_user| msg_index < last_user));
+
                 for item in &raw_items {
-                    let sanitized = replay_item((*item).clone());
+                    let mut sanitized = replay_item((*item).clone());
                     let kind = item_type(&sanitized);
-                    if kind == "reasoning" && !compat.echo_reasoning_content {
-                        continue;
+                    if kind == "reasoning" {
+                        if !allow_reasoning {
+                            continue;
+                        }
+                        if compat.strip_replayed_reasoning_content
+                            && sanitized
+                                .get("encrypted_content")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| !s.is_empty())
+                            && let Some(obj) = sanitized.as_object_mut()
+                        {
+                            obj.remove("content");
+                        }
                     }
                     if let Some(call) = native_call_from_item(&sanitized) {
                         let id = call.call_id.clone();
@@ -202,7 +218,7 @@ pub(crate) fn project_responses_messages(
                 }
                 let mut consumed_raw = vec![false; raw_call_parts.len()];
 
-                if compat.echo_reasoning_content && !has_response_type("reasoning") {
+                if allow_reasoning && !has_response_type("reasoning") {
                     for b in &msg.parts {
                         if let ContentPart::Reasoning(reasoning) = b
                             && let Some(text) = reasoning.display_text()

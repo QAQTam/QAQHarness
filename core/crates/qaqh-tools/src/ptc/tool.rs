@@ -46,7 +46,7 @@ impl AsyncTool for RunCodeTool {
                 image_output: true,
             },
             output_budget: OutputBudget {
-                model_chars: Some(32_768),
+                model_chars: Some(16_000),
                 exec_max_output_chars: None,
             },
             default_timeout: Duration::from_secs(120),

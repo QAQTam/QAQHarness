@@ -502,3 +502,74 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
     let done_out = project_model(&done_empty, &budget, &fold);
     assert_eq!(done_out.text, "[exec] exit=0\n(no output)");
 }
+
+#[test]
+fn file_read_truncates_on_line_boundary_with_inline_continuation_notice() {
+    let fold = FoldPolicy::default();
+    let budget = OutputBudget {
+        model_chars: Some(260),
+        ..OutputBudget::default()
+    };
+    let text: String = (1..=30)
+        .map(|i| format!("L{i}: pub const ITEM_{i}: usize = {i};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let artifact = ToolArtifact::FileRead {
+        path: "src/lib.rs".to_string(),
+        content: ContentRef2::Inline { text },
+        line_count: Some(30),
+    };
+    let out = project_model(&artifact, &budget, &fold);
+    assert!(out.continuation.is_some());
+    assert!(out.text.contains("[truncated at line "), "{}", out.text);
+    assert!(out.text.contains("/30; call read(path=\"src/lib.rs\", start_line="), "{}", out.text);
+    let body_before_notice = out
+        .text
+        .split_once("\n[truncated at line ")
+        .map(|(head, _)| head)
+        .expect("notice must sit on its own line");
+    let last_line = body_before_notice.lines().last().unwrap();
+    assert!(
+        last_line.ends_with(';'),
+        "must cut at whole line boundary instead of mid-token: {last_line}"
+    );
+}
+
+#[test]
+fn file_mutation_omits_full_unified_diff_from_model_text_while_keeping_v3_diff() {
+    let added_lines: String = (1..=200)
+        .map(|i| format!("+fn generated_helper_{i}() -> usize {{ {i} }}\n"))
+        .collect();
+    let unified = format!(
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,203 @@\n fn anchor() {{}}\n{added_lines}"
+    );
+    let artifact = ToolArtifact::FileMutation {
+        path: "src/lib.rs".to_string(),
+        op: super::artifact::FileOp::Updated,
+        lines_added: 200,
+        lines_removed: 0,
+        diff: ContentRef2::Inline {
+            text: unified.clone(),
+        },
+        pending_id: None,
+    };
+
+    let model = project_model(&artifact, &OutputBudget::default(), &FoldPolicy::default());
+    assert!(model.text.contains("[src/lib.rs] Updated +200/-0"), "{}", model.text);
+    assert!(model.text.contains("@@ -10,3 +10,203 @@"), "{}", model.text);
+    assert!(
+        !model.text.contains("generated_helper_1"),
+        "completed edit must not echo full unified diff body back into model context"
+    );
+    assert!(model.text.len() < 200, "model text too large: {}", model.text.len());
+
+    let v3 = project_v3_view(&artifact);
+    let super::artifact::V3ToolView::FileMutation {
+        diff: ContentRef2::Inline { text: v3_diff },
+        ..
+    } = v3
+    else {
+        panic!("expected V3ToolView::FileMutation");
+    };
+    assert_eq!(v3_diff, unified, "UI V3 diff must stay intact");
+}

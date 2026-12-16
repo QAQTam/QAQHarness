@@ -20,14 +20,25 @@ pub enum PromptTier {
 impl PromptTier {
     pub fn for_model(model: &str) -> Self {
         let model = model.to_ascii_lowercase();
-        const SMALL_MARKERS: [&str; 8] = [
-            "mini", "flash", "haiku", "nano", "lite", "-small", "small-", "4b",
+        const SMALL_MARKERS: [&str; 7] = [
+            "mini", "haiku", "nano", "lite", "-small", "small-", "4b",
         ];
         if SMALL_MARKERS.iter().any(|marker| model.contains(marker)) {
             return Self::Guided;
         }
-        const FRONTIER_MARKERS: [&str; 7] = [
-            "opus", "gpt-5", "gpt-4", "gemini-2", "claude-3", "deepseek-r1", "-o3",
+        const FRONTIER_MARKERS: [&str; 12] = [
+            "opus",
+            "sonnet",
+            "gpt-5",
+            "gpt-4",
+            "gemini-2",
+            "gemini-3",
+            "claude-3",
+            "claude-4",
+            "deepseek",
+            "qwen4",
+            "glm-5",
+            "-o3",
         ];
         if FRONTIER_MARKERS.iter().any(|marker| model.contains(marker)) {
             return Self::Frontier;
@@ -49,11 +60,9 @@ impl PromptTier {
             }
             Self::Guided => {
                 "\n[Tier]\n\
-                 You are a smaller model: work strictly step by step — (1) restate the \
-                 goal; (2) inspect current state before changing it; (3) make one small \
-                 change; (4) verify with a command or test; (5) report evidence. Never \
-                 batch unverified changes; prefer explicit full tool arguments over \
-                 guesses.\n"
+                 Work methodically: inspect relevant state before editing, keep edits \
+                 focused with explicit arguments, verify with a command or test, and \
+                 report observed evidence.\n"
             }
         }
     }
@@ -233,9 +242,10 @@ fn desktop_system_prompt(
     );
     prompt.push_str(
         "\n[Working loop]\n\
-         1. Inspect state before editing (`read`, `grep`, `glob`).\n\
+         1. Locate targets with `glob`/`grep` first, then `read` bounded line ranges; \
+         do not shell out (`cat`/`sed`/`head`/`tail`) via `exec_command` to read workspace files.\n\
          2. Plan multi-step work via `todo_write`/`todo_update`.\n\
-         3. Make small, verified edits and run tests/builds to confirm.\n",
+         3. Batch independent reads/edits cleanly, then verify with targeted builds or tests.\n",
     );
 
     prompt.push_str(PromptTier::for_model(&spec.provider.model).slot());
@@ -282,7 +292,9 @@ fn desktop_system_prompt(
              never notify anyone: when a teammate must act on a task, send them a message; \
              completion answers arrive automatically when their turn ends. The root agent \
              must wait_teammate for required teammates (by session id) before giving the \
-             final answer.\n",
+             final answer. For broad multi-file codebase surveys, delegate read-only \
+             exploration to a teammate and return a concise summary so raw file dumps \
+             stay out of the main context.\n",
         );
     }
 
@@ -487,10 +499,17 @@ mod tests {
 
     #[test]
     fn prompt_tier_classification_is_deterministic() {
-        assert_eq!(PromptTier::for_model("GLM-5.3-Flash"), PromptTier::Guided);
+        assert_eq!(PromptTier::for_model("deepseek-flash"), PromptTier::Frontier);
+        assert_eq!(
+            PromptTier::for_model("deepseek-v4.1-flash-1017"),
+            PromptTier::Frontier
+        );
+        assert_eq!(PromptTier::for_model("GLM-5.3-Flash"), PromptTier::Frontier);
         assert_eq!(PromptTier::for_model("gpt-4.1-mini"), PromptTier::Guided);
         assert_eq!(PromptTier::for_model("claude-opus-4"), PromptTier::Frontier);
         assert_eq!(PromptTier::for_model("some-unknown-model"), PromptTier::Balanced);
+        assert!(!PromptTier::Guided.slot().contains("Never batch"));
+        assert!(!PromptTier::Guided.slot().contains("smaller model"));
     }
 
     #[test]

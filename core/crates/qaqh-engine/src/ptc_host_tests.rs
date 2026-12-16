@@ -393,3 +393,82 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         "must preserve exact range error detail: {rendered}"
     );
 }
+
+#[test]
+fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
+    use qaqh_tools::ptc::{RunOutcome, RunReport, SubCallRecord};
+    use std::time::Duration;
+
+    let ok_report = RunReport {
+        outcome: RunOutcome::Completed {
+            value: None,
+            state_reset: false,
+        },
+        subcalls: (1..=6)
+            .map(|i| SubCallRecord {
+                call_id: format!("call_x:ptc:{i}"),
+                tool: "edit".to_string(),
+                ok: true,
+                failure_code: None,
+                failure_summary: None,
+            })
+            .collect(),
+        console: vec!["[log] done".to_string()],
+        console_truncated: false,
+        elapsed: Duration::from_millis(260),
+    };
+    let (ok, text) = crate::ptc_host::format_report(&ok_report);
+    assert!(ok);
+    assert!(!text.contains("(completed with undefined)"), "{text}");
+    assert!(!text.contains("--- console ---"), "{text}");
+    assert!(!text.contains("call_x:ptc:1"), "{text}");
+    assert_eq!(text, "[log] done\n[subcalls: 6 ok · 260ms]");
+
+    let mixed_report = RunReport {
+        outcome: RunOutcome::Completed {
+            value: None,
+            state_reset: false,
+        },
+        subcalls: vec![
+            SubCallRecord {
+                call_id: "call_y:ptc:1".to_string(),
+                tool: "read".to_string(),
+                ok: true,
+                failure_code: None,
+                failure_summary: None,
+            },
+            SubCallRecord {
+                call_id: "call_y:ptc:2".to_string(),
+                tool: "read".to_string(),
+                ok: false,
+                failure_code: Some("resource_missing".to_string()),
+                failure_summary: Some("no such file".to_string()),
+            },
+        ],
+        console: vec![],
+        console_truncated: false,
+        elapsed: Duration::from_millis(40),
+    };
+    let (ok, text) = crate::ptc_host::format_report(&mixed_report);
+    assert!(ok);
+    assert!(text.contains("[subcalls: 1 ok, 1 failed · 40ms]"), "{text}");
+    assert!(
+        text.contains("call_y:ptc:2 · read · failed(resource_missing: no such file)"),
+        "{text}"
+    );
+    assert!(!text.contains("call_y:ptc:1"), "{text}");
+
+    let huge_report = RunReport {
+        outcome: RunOutcome::Completed {
+            value: None,
+            state_reset: false,
+        },
+        subcalls: vec![],
+        console: vec!["a".repeat(25_000)],
+        console_truncated: false,
+        elapsed: Duration::from_millis(10),
+    };
+    let (_, huge_text) = crate::ptc_host::format_report(&huge_report);
+    assert!(huge_text.contains("[report_truncated:"), "{huge_text}");
+    assert!(huge_text.chars().count() < 16_200, "{}", huge_text.chars().count());
+}

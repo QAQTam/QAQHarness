@@ -5,6 +5,7 @@ pub mod artifact;
 pub mod artifact_disk;
 pub mod dispatch;
 pub mod failure;
+mod fold;
 pub mod registry;
 pub mod scope;
 pub mod spec;

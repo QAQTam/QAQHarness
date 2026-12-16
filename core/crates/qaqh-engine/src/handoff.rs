@@ -248,9 +248,22 @@ pub fn duplicate_output(session_id: &str) -> String {
     format!("这一回合已经交接过了（{session_id}），不再重复封箱。")
 }
 
+const SOFT_HANDOFF_TOKENS: u32 = 200_000;
+
 #[must_use]
 pub fn ctx_footer(used_tokens: u32, window_tokens: u32) -> String {
     match ContextUsage::new(used_tokens, window_tokens) {
+        Some(usage)
+            if usage.used_tokens >= SOFT_HANDOFF_TOKENS
+                && usage.window_tokens > SOFT_HANDOFF_TOKENS * 2 =>
+        {
+            format!(
+                "\n[#ctx {}% · {}k/{}k · high context; consider milestone handoff]",
+                usage.used_pct(),
+                usage.used_tokens / 1000,
+                usage.window_tokens / 1000
+            )
+        }
         Some(usage) => format!(
             "\n[#ctx {}% · {}k/{}k]",
             usage.used_pct(),
@@ -464,5 +477,15 @@ mod tests {
             "HTTP 400: This model's maximum context length is 200000 tokens"
         ));
         assert!(!is_context_overflow("HTTP 429: rate limited"));
+    }
+
+    #[test]
+    fn ctx_footer_adds_soft_handoff_hint_only_for_large_windows_over_200k() {
+        assert_eq!(ctx_footer(150_000, 1_048_576), "\n[#ctx 14% · 150k/1048k]");
+        assert_eq!(
+            ctx_footer(210_000, 1_048_576),
+            "\n[#ctx 20% · 210k/1048k · high context; consider milestone handoff]"
+        );
+        assert_eq!(ctx_footer(210_000, 383_000), "\n[#ctx 55% · 210k/383k]");
     }
 }

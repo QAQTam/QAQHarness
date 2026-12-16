@@ -6,6 +6,7 @@ use qaqh_protocol::ContentHash;
 
 use crate::tool_api::OutputBudget;
 use super::failure::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
+use super::fold::{fold_file_read, fold_head_tail, fold_text, project_mutation_diff};
 
 pub const DEFAULT_INLINE_TEXT_LIMIT: usize = 16 * 1024;
 
@@ -333,40 +334,6 @@ pub struct ModelToolOutput {
     pub continuation: Option<Continuation>,
 }
 
-fn fold_text(text: &str, budget: usize, next: impl FnOnce(u64) -> Continuation) -> (String, Option<Continuation>) {
-    if text.chars().count() <= budget {
-        return (text.to_owned(), None);
-    }
-    let visible: String = text.chars().take(budget).collect();
-    let offset_line = visible.matches('\n').count() as u64 + 1;
-    (visible, Some(next(offset_line)))
-}
-
-fn fold_head_tail(text: &str, budget: usize, next: impl FnOnce(u64) -> Continuation) -> (String, Option<Continuation>) {
-    let total_chars = text.chars().count();
-    if total_chars <= budget {
-        return (text.to_owned(), None);
-    }
-    if budget == 0 {
-        return (String::new(), Some(next(1)));
-    }
-    let marker_max = format!("\n\n[... {total_chars} chars omitted; showing head+tail ...]\n\n");
-    let marker_max_chars = marker_max.chars().count();
-    if budget <= marker_max_chars + 8 {
-        let tail: String = text.chars().skip(total_chars.saturating_sub(budget)).collect();
-        return (tail, Some(next(1)));
-    }
-    let available = budget - marker_max_chars;
-    let head_chars = available / 4;
-    let tail_chars = available - head_chars;
-    let omitted = total_chars - head_chars - tail_chars;
-    let head: String = text.chars().take(head_chars).collect();
-    let tail: String = text.chars().skip(total_chars - tail_chars).collect();
-    let offset_line = head.matches('\n').count() as u64 + 1;
-    let marker = format!("\n\n[... {omitted} chars omitted; showing head+tail ...]\n\n");
-    (format!("{head}{marker}{tail}"), Some(next(offset_line)))
-}
-
 pub fn project_model(
     artifact: &ToolArtifact,
     budget: &OutputBudget,
@@ -378,14 +345,13 @@ pub fn project_model(
     };
     match artifact {
         ToolArtifact::FileRead {
-            path, content, ..
+            path,
+            content,
+            line_count,
         } => match content {
             ContentRef2::Inline { text } => {
                 let (text, continuation) =
-                    fold_text(text, policy.model_chars, |offset_line| Continuation::ReadPath {
-                        path: path.clone(),
-                        offset_line,
-                    });
+                    fold_file_read(path, text, policy.model_chars, *line_count);
                 ModelToolOutput {
                     text,
                     external: None,
@@ -417,19 +383,21 @@ pub fn project_model(
                     .unwrap_or_default()
             );
             let (body, continuation) = match diff {
-                ContentRef2::Inline { text } => fold_text(text, policy.model_chars, |_| {
-                    Continuation::ReadPath {
-                        path: path.clone(),
-                        offset_line: 1,
-                    }
-                }),
+                ContentRef2::Inline { text } => {
+                    project_mutation_diff(*op, path, text, policy.model_chars)
+                }
                 ContentRef2::Blob { hash, len } => (
                     format!("[diff externalized: {len} bytes]"),
                     Some(Continuation::FetchBlob { hash: *hash }),
                 ),
             };
+            let text = if body.is_empty() {
+                header
+            } else {
+                format!("{header}\n{body}")
+            };
             ModelToolOutput {
-                text: format!("{header}\n{body}"),
+                text,
                 external: None,
                 continuation,
             }

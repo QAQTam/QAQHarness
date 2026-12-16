@@ -259,6 +259,10 @@ pub struct ResponsesCompat {
 
     pub echo_reasoning_content: bool,
 
+    pub strip_prior_turn_reasoning: bool,
+
+    pub strip_replayed_reasoning_content: bool,
+
     pub siwc_plan: bool,
 
     pub apply_patch_freeform: bool,
@@ -274,6 +278,8 @@ impl Default for ResponsesCompat {
             supports_user: true,
             search_function_alias: None,
             echo_reasoning_content: true,
+            strip_prior_turn_reasoning: false,
+            strip_replayed_reasoning_content: false,
             siwc_plan: false,
             apply_patch_freeform: false,
         }

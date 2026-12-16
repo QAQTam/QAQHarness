@@ -73,7 +73,7 @@ fn detail_to_json(detail: &ErrorDetail) -> Json {
     }
 }
 
-pub const DEFAULT_CONSOLE_MAX_BYTES: usize = 24 * 1024;
+pub const DEFAULT_CONSOLE_MAX_BYTES: usize = 12 * 1024;
 pub const DEFAULT_CONSOLE_MAX_ENTRIES: usize = 256;
 
 #[derive(Debug, Clone)]

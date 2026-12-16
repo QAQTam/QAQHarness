@@ -829,6 +829,81 @@ fn deepseek_account_headers_flow_into_request_options() {
 }
 
 #[test]
+fn strip_prior_turn_reasoning_keeps_active_turn_and_strips_encrypted_content_plaintext() {
+    let mut compat = provider().responses_compat.clone();
+    compat.echo_reasoning_content = true;
+    compat.strip_prior_turn_reasoning = true;
+    compat.strip_replayed_reasoning_content = true;
+
+    let prior_reasoning = serde_json::json!({
+        "type": "reasoning",
+        "id": "rs_prior",
+        "status": "completed",
+        "summary": [],
+        "content": [{"type": "reasoning_text", "text": "huge prior turn cot"}],
+        "encrypted_content": "enc-prior-uuid"
+    });
+    let active_reasoning = serde_json::json!({
+        "type": "reasoning",
+        "id": "rs_active",
+        "status": "completed",
+        "summary": [],
+        "content": [{"type": "reasoning_text", "text": "active turn cot"}],
+        "encrypted_content": "enc-active-uuid"
+    });
+
+    let msgs = vec![
+        Message::user("turn 1"),
+        qa_msg(
+            "assistant",
+            vec![
+                ContentPart::ServerItem(crate::ServerItem::responses(prior_reasoning)),
+                ContentPart::text("turn 1 answer"),
+            ],
+        ),
+        Message::user("turn 2"),
+        qa_msg(
+            "assistant",
+            vec![
+                ContentPart::ServerItem(crate::ServerItem::responses(active_reasoning)),
+                ContentPart::tool_use("c1", "read", serde_json::json!({"path": "a.rs"})),
+            ],
+        ),
+    ];
+
+    let out = project_responses_messages(&msgs, &compat);
+    let prior_assistant = &out[1];
+    assert_eq!(prior_assistant.role, Role::Assistant);
+    assert!(
+        !prior_assistant
+            .parts
+            .iter()
+            .any(|p| matches!(p, ContentPart::ServerItem(_))),
+        "prior turn reasoning must be stripped: {prior_assistant:?}"
+    );
+
+    let active_assistant = &out[3];
+    let active_server_items: Vec<&serde_json::Value> = active_assistant
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::ServerItem(item) => Some(item.payload()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(active_server_items.len(), 1);
+    assert_eq!(
+        active_server_items[0].get("encrypted_content").and_then(|v| v.as_str()),
+        Some("enc-active-uuid")
+    );
+    assert!(
+        active_server_items[0].get("content").is_none(),
+        "plaintext content must be stripped when encrypted_content is present: {:?}",
+        active_server_items[0]
+    );
+}
+
+#[test]
 fn replayed_items_drop_unprefixed_ids() {
     let compat = provider().responses_compat;
     let msgs = vec![

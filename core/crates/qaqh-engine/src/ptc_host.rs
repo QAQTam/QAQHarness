@@ -22,7 +22,7 @@ mod enabled {
     use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 
     const MAX_PARALLEL_READS: u32 = 8;
-    const MAX_REPORT_CHARS: usize = 32_768;
+    const MAX_REPORT_CHARS: usize = 16_000;
 
     use crate::session_loop::SessionLoop;
     use crate::tool_dispatch::{DispatchOutcome, base_settlement};
@@ -431,15 +431,22 @@ mod enabled {
         )
     }
 
-    fn format_report(report: &RunReport) -> (bool, String) {
+    pub(crate) fn format_report(report: &RunReport) -> (bool, String) {
         let mut lines = Vec::new();
+        let mut has_return_value = false;
         let ok = match &report.outcome {
             RunOutcome::Completed { value, state_reset } => {
                 match value {
-                    Some(v) => lines.push(
-                        serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
-                    ),
-                    None => lines.push("(completed with undefined)".to_string()),
+                    Some(v) => {
+                        has_return_value = true;
+                        lines.push(
+                            serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
+                        );
+                    }
+                    None if report.console.is_empty() && report.subcalls.is_empty() => {
+                        lines.push("(ok)".to_string());
+                    }
+                    None => {}
                 }
                 if *state_reset {
                     lines.push("[state_reset: true]".to_string());
@@ -492,7 +499,11 @@ mod enabled {
             }
         };
         if !report.console.is_empty() {
-            lines.push(format!("\n--- console ---\n{}", report.console.join("\n")));
+            if has_return_value || !ok {
+                lines.push(format!("\n--- console ---\n{}", report.console.join("\n")));
+            } else {
+                lines.push(report.console.join("\n"));
+            }
         }
         if report.console_truncated {
             lines.push(
@@ -500,29 +511,36 @@ mod enabled {
                     .to_string(),
             );
         }
-        if !report.subcalls.is_empty() {
-            let sub_lines: Vec<String> = report
+        let elapsed_ms = report.elapsed.as_millis();
+        if report.subcalls.is_empty() {
+            lines.push(format!("[elapsed: {elapsed_ms}ms]"));
+        } else if report.subcalls.iter().all(|sub| sub.ok) {
+            lines.push(format!(
+                "[subcalls: {} ok · {elapsed_ms}ms]",
+                report.subcalls.len()
+            ));
+        } else {
+            let ok_count = report.subcalls.iter().filter(|sub| sub.ok).count();
+            let failed_lines: Vec<String> = report
                 .subcalls
                 .iter()
-                .map(|sub| {
-                    if sub.ok {
-                        format!("{} · {} · ok", sub.call_id, sub.tool)
-                    } else {
-                        match (&sub.failure_code, &sub.failure_summary) {
-                            (Some(code), Some(summary)) => {
-                                format!("{} · {} · failed({code}: {summary})", sub.call_id, sub.tool)
-                            }
-                            (Some(code), None) => {
-                                format!("{} · {} · failed({code})", sub.call_id, sub.tool)
-                            }
-                            _ => format!("{} · {} · failed(error)", sub.call_id, sub.tool),
-                        }
+                .filter(|sub| !sub.ok)
+                .map(|sub| match (&sub.failure_code, &sub.failure_summary) {
+                    (Some(code), Some(summary)) => {
+                        format!("{} · {} · failed({code}: {summary})", sub.call_id, sub.tool)
                     }
+                    (Some(code), None) => {
+                        format!("{} · {} · failed({code})", sub.call_id, sub.tool)
+                    }
+                    _ => format!("{} · {} · failed(error)", sub.call_id, sub.tool),
                 })
                 .collect();
-            lines.push(format!("\n--- subcalls ({}) ---\n{}", sub_lines.len(), sub_lines.join("\n")));
+            lines.push(format!(
+                "[subcalls: {ok_count} ok, {} failed · {elapsed_ms}ms]\n{}",
+                failed_lines.len(),
+                failed_lines.join("\n")
+            ));
         }
-        lines.push(format!("[elapsed: {}ms]", report.elapsed.as_millis()));
         (ok, truncate_report(lines.join("\n")))
     }
 
@@ -696,3 +714,5 @@ mod enabled {
 }
 
 pub(crate) use enabled::{SessionPtcHost, execute_run_code, ptc_instructions};
+#[cfg(all(test, feature = "ptc"))]
+pub(crate) use enabled::format_report;

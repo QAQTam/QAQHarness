@@ -212,23 +212,15 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
         .end_line
         .map(|value| value as usize)
         .map(|value| if value == 0 { 1 } else { value });
-    if let (Some(start), Some(end)) = (start, end) {
-        if end < start {
-            return Err(read_error(
-                "tool_error",
-                "end_line must be greater than or equal to start_line",
-                None,
-                json!({}),
-            ));
-        }
-        if end - start + 1 > MAX_LINES {
-            return Err(read_error(
-                "range_too_large",
-                format!("requested range exceeds {MAX_LINES} lines"),
-                Some("Use smaller contiguous ranges."),
-                json!({"max_lines": MAX_LINES}),
-            ));
-        }
+    if let (Some(start), Some(end)) = (start, end)
+        && end < start
+    {
+        return Err(read_error(
+            "tool_error",
+            "end_line must be greater than or equal to start_line",
+            None,
+            json!({}),
+        ));
     }
 
     let raw = match std::fs::read_to_string(&path) {
@@ -290,7 +282,7 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
         end = Some(e2);
     }
 
-    let explicit = start.is_some() || end.is_some();
+    const CONTINUATION_RESERVE_CHARS: usize = 160;
     let first = start.unwrap_or(1).saturating_sub(1);
     if first > total_lines {
         return Err(read_error(
@@ -301,66 +293,54 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
         ));
     }
     let requested_end = end.unwrap_or(total_lines).min(total_lines);
-    let mut end_index = requested_end;
-    if explicit && end_index.saturating_sub(first) > MAX_MODEL_CHARS / 40 {
-        return Err(read_error(
-            "range_too_large",
-            "requested range exceeds the model output budget",
-            Some("Split the range into smaller contiguous reads."),
-            json!({"path": path, "max_chars": MAX_MODEL_CHARS}),
-        ));
-    }
-    if !explicit {
-        let full_chars = lines
-            .iter()
-            .map(|line| line.chars().count() + 8)
-            .sum::<usize>();
-        if total_lines > MAX_LINES || full_chars > MAX_MODEL_CHARS {
-            end_index = first;
-            while end_index < total_lines {
-                let next = end_index + 1;
-                let chars = lines[first..next]
-                    .iter()
-                    .map(|line| line.chars().count() + 8)
-                    .sum::<usize>();
-                if chars > MAX_MODEL_CHARS {
-                    break;
-                }
-                end_index = next;
-            }
-        }
-    }
+    let max_end = first.saturating_add(MAX_LINES).min(requested_end);
+    let body_limit = MAX_MODEL_CHARS.saturating_sub(CONTINUATION_RESERVE_CHARS);
     let mut any_line_truncated = false;
-    let body = lines[first..end_index]
-        .iter()
-        .enumerate()
-        .map(|(offset, line)| {
-            let n = first + offset + 1;
-
-            if line.chars().count() > crate::file::READ_MAX_LINE_CHARS {
-                any_line_truncated = true;
-                let cut = line
-                    .char_indices()
-                    .nth(crate::file::READ_MAX_LINE_CHARS)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(line.len());
+    let mut rendered_lines = Vec::new();
+    let mut acc_chars = 0usize;
+    let mut end_index = first;
+    for (offset, line) in lines[first..max_end].iter().enumerate() {
+        let n = first + offset + 1;
+        let (rendered, line_cut) = if line.chars().count() > crate::file::READ_MAX_LINE_CHARS {
+            let cut = line
+                .char_indices()
+                .nth(crate::file::READ_MAX_LINE_CHARS)
+                .map(|(idx, _)| idx)
+                .unwrap_or(line.len());
+            (
                 format!(
                     "L{n}: {}…[line truncated, {} chars total]",
                     line.get(..cut).unwrap_or_default(),
                     line.chars().count()
-                )
-            } else {
-                format!("L{n}: {line}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if explicit && body.chars().count() > MAX_MODEL_CHARS {
-        return Err(read_error(
-            "range_too_large",
-            "requested range exceeds the model output budget",
-            Some("Split the range into smaller contiguous reads."),
-            json!({"path": path, "max_chars": MAX_MODEL_CHARS}),
+                ),
+                true,
+            )
+        } else {
+            (format!("L{n}: {line}"), false)
+        };
+        let sep = usize::from(!rendered_lines.is_empty());
+        let next_chars = acc_chars + sep + rendered.chars().count();
+        if !rendered_lines.is_empty() && next_chars > body_limit {
+            break;
+        }
+        if line_cut {
+            any_line_truncated = true;
+        }
+        rendered_lines.push(rendered);
+        acc_chars = next_chars;
+        end_index = first + offset + 1;
+    }
+    let truncated_by_budget = end_index < requested_end;
+    let mut body = rendered_lines.join("\n");
+    if truncated_by_budget {
+        let display_path = if request.path.is_empty() {
+            path.as_str()
+        } else {
+            request.path.as_str()
+        };
+        body.push_str(&format!(
+            "\n[truncated at line {end_index}/{total_lines}; call read(path=\"{display_path}\", start_line={}) to continue]",
+            end_index + 1
         ));
     }
     let truncated = end_index < total_lines || any_line_truncated;
@@ -882,4 +862,35 @@ fn read_rejects_oversized_regular_file() {
     let r = exec_read(&serde_json::json!({"path": p.to_string_lossy()}));
     assert!(!r.is_success());
     assert!(r.model_text().contains("read limit"), "{}", r.model_text());
+}
+
+#[test]
+fn read_clamps_oversized_explicit_range_with_continuation_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("many.rs");
+    let content: String = (1..=600)
+        .map(|i| format!("let line_{i} = {i};\n"))
+        .collect();
+    std::fs::write(&p, &content).unwrap();
+    let path = p.to_string_lossy().to_string();
+
+    let r = exec_read(&serde_json::json!({
+        "path": path,
+        "start_line": 100,
+        "end_line": 580,
+    }));
+    assert!(
+        r.is_success(),
+        "oversized explicit range must clamp instead of failing: {}",
+        r.model_text()
+    );
+    let text = r.model_text();
+    assert!(text.contains("L100: let line_100 = 100;"), "{text}");
+    assert!(text.contains("[truncated at line "), "{text}");
+    assert!(text.contains("start_line="), "{text}");
+    assert!(text.chars().count() <= crate::file::file_shared::READ_MAX_CHARS);
+    assert_eq!(r.output["files"][0]["truncated"], serde_json::json!(true));
+    let end_line = r.output["files"][0]["end_line"].as_u64().unwrap();
+    assert!(end_line < 580 && end_line >= 100);
+    assert!(text.contains(&format!("start_line={}", end_line + 1)), "{text}");
 }

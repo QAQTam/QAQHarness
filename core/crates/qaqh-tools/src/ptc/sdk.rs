@@ -200,7 +200,7 @@ pub fn render_ptc_sdk_instructions(tools: &[PtcToolDecl]) -> String {
     let mut out = String::from(
         "## Code Mode (PTC) via `run_code`\n\
          Use `run_code` to batch multiple tool calls, loop, filter, and branch on `ToolCallError` in a single turn. The wrapped tools below are ONLY callable inside `run_code` via `await tools.<name>(args)` — calling them as top-level tools will fail.\n\
-         - `code` is the body of `async function __qaq_main__(tools, state, console)` (erasable TypeScript; `return` and `console.log` emit output; captured console output is bounded and truncates without aborting the program).\n\
+         - `code` is the body of `async function __qaq_main__(tools, state, console)` (erasable TypeScript; `return` and `console.log` emit output; console output is capped at 12 KiB and the full report at 16k chars — filter/slice inside JS instead of dumping multiple raw files).\n\
          - Tool arguments must be a plain JSON object (e.g. `{ ... }`). Every call resolves to its rendered text output (`string`, or parsed JSON if the tool returned JSON) — do NOT assume `.content` / `.output` wrapper fields.\n\
          - Independent read-only calls (`read`, `glob`, `grep`) run concurrently under `Promise.all` / `Promise.allSettled`; mutating/exec calls run sequentially under an exclusive barrier.\n\
          - `state` persists across turns until `reset: true` or an uncaught error/OOM/timeout/subcall-limit (signaled by `[state_reset: true]`).\n\

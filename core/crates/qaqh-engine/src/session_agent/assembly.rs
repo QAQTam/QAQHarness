@@ -128,6 +128,8 @@ fn apply_deepseek_responses_facts(provider: &mut qaqh_llm::ProviderConfig, model
     compat.effort_max = "max".into();
     compat.send_include = false;
     compat.web_search &= model.starts_with("deepseek-v4-pro");
+    compat.strip_prior_turn_reasoning = true;
+    compat.strip_replayed_reasoning_content = true;
 }
 
 fn apply_openrouter_responses_facts(
@@ -411,6 +413,8 @@ mod tests {
         assert!(!flash.responses_compat.web_search);
 
         assert!(!flash.responses_compat.apply_patch_freeform);
+        assert!(flash.responses_compat.strip_prior_turn_reasoning);
+        assert!(flash.responses_compat.strip_replayed_reasoning_content);
 
         let pro = qaqh_llm::ProviderConfig::responses(
             "https://api.deepseek.com",
