@@ -45,6 +45,9 @@ pub struct PersistentConfig {
     pub auto_compact_threshold: Option<f64>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_handoff_tokens: Option<u32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<PersistentMcpConfig>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1711,6 +1711,29 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
             inline_input_row(
                 cx,
                 t,
+                "apply-soft-handoff",
+                "软交接提醒阈值 (tokens)",
+                "0 表示关闭，达到后提示模型考虑交接",
+                120.,
+                &daemon.global_inputs.soft_handoff,
+                |raw| {
+                    let trimmed = raw.trim();
+                    let val: u32 = if trimmed.is_empty() {
+                        0
+                    } else {
+                        trimmed
+                            .parse()
+                            .map_err(|_| "请输入有效非负整数（0 表示关闭）".to_string())?
+                    };
+                    Ok(ConfigPatch {
+                        soft_handoff_tokens: Some(val),
+                        ..Default::default()
+                    })
+                },
+            ),
+            inline_input_row(
+                cx,
+                t,
                 "apply-idle-unload",
                 "空闲卸载时长 (秒)",
                 "0 表示关闭",

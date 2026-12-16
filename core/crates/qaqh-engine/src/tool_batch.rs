@@ -554,17 +554,9 @@ impl SessionLoop {
     }
 
     fn append_context_footer(&self, text: String) -> String {
-        match self.last_context() {
-            Some(usage) => {
-                let footer = crate::handoff::ctx_footer(usage.used_tokens, usage.window_tokens);
-                if footer.is_empty() {
-                    text
-                } else {
-                    format!("{text}{footer}")
-                }
-            }
-            None => text,
-        }
+        let Some(usage) = self.last_context() else { return text; };
+        let footer = crate::handoff::ctx_footer(usage.used_tokens, usage.window_tokens, self.current_spec().soft_handoff_tokens);
+        if footer.is_empty() { text } else { format!("{text}{footer}") }
     }
 
     #[allow(clippy::too_many_arguments)]

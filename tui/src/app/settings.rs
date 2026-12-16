@@ -69,6 +69,7 @@ pub enum FieldId {
     DeleteModelApply,
     // ── 应用设置（`ConfigRequest::PatchFull` 草稿）──
     AutoCompactThreshold,
+    SoftHandoffTokens,
     SandboxEnabled,
     PermissionLevel,
     ExecDefaultShell,
@@ -213,6 +214,12 @@ pub const ROWS: &[Row] = &[
         id: FieldId::AutoCompactThreshold,
         label: "自动压缩阈值",
         kind: FieldKind::Float,
+        section: "生成参数",
+    },
+    Row {
+        id: FieldId::SoftHandoffTokens,
+        label: "软交接阈值(tok)",
+        kind: FieldKind::Number,
         section: "生成参数",
     },
     Row {
@@ -381,6 +388,7 @@ impl SettingsState {
                 .is_some_and(|s| s.enabled.is_some()),
             FieldId::PerformanceMode => self.performance_draft.is_some(),
             FieldId::AutoCompactThreshold => self.draft.auto_compact_threshold.is_some(),
+            FieldId::SoftHandoffTokens => self.draft.soft_handoff_tokens.is_some(),
             FieldId::ExecDefaultShell => self
                 .draft
                 .exec
@@ -550,6 +558,16 @@ impl SettingsState {
                     Some(v) => format!("{v:.2}"),
                 }
             }
+            FieldId::SoftHandoffTokens => {
+                match d
+                    .soft_handoff_tokens
+                    .or(loaded.map(|c| c.soft_handoff_tokens))
+                {
+                    None => "—".into(),
+                    Some(0) => "0（关闭）".into(),
+                    Some(v) => v.to_string(),
+                }
+            }
             FieldId::SandboxEnabled => self.effective(loaded, |d, c| {
                 if d.sandbox
                     .as_ref()
@@ -648,6 +666,11 @@ impl SettingsState {
                     .unwrap_or(c.auto_compact_threshold)
                     .to_string()
             }),
+            FieldId::SoftHandoffTokens => self.effective(loaded, |d, c| {
+                d.soft_handoff_tokens
+                    .unwrap_or(c.soft_handoff_tokens)
+                    .to_string()
+            }),
             FieldId::GoalsMaxTokenBudget => self.effective(loaded, |d, c| {
                 match d.goals.as_ref().and_then(|g| g.max_token_budget) {
                     // 草稿已清除（Some(None)）：预填空，提交空 = 保持清除语义。
@@ -727,6 +750,14 @@ impl SettingsState {
                     return Err("自动压缩阈值必须在 [0, 1]（0 = 关闭）".into());
                 }
                 self.draft.auto_compact_threshold = Some(v);
+            }
+            FieldId::SoftHandoffTokens => {
+                let v: u32 = if text.is_empty() {
+                    0
+                } else {
+                    text.parse().map_err(|_| format!("{text:?} 不是有效非负整数"))?
+                };
+                self.draft.soft_handoff_tokens = Some(v);
             }
             FieldId::ExecDefaultShell => {
                 // 空串 = 「自动探测」是**有意的取值**，不是「没填」，照原样写进草稿。

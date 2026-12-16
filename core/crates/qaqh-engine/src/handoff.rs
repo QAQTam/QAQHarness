@@ -248,15 +248,10 @@ pub fn duplicate_output(session_id: &str) -> String {
     format!("这一回合已经交接过了（{session_id}），不再重复封箱。")
 }
 
-const SOFT_HANDOFF_TOKENS: u32 = 200_000;
-
 #[must_use]
-pub fn ctx_footer(used_tokens: u32, window_tokens: u32) -> String {
+pub fn ctx_footer(used_tokens: u32, window_tokens: u32, soft_handoff_tokens: u32) -> String {
     match ContextUsage::new(used_tokens, window_tokens) {
-        Some(usage)
-            if usage.used_tokens >= SOFT_HANDOFF_TOKENS
-                && usage.window_tokens > SOFT_HANDOFF_TOKENS * 2 =>
-        {
+        Some(usage) if soft_handoff_tokens > 0 && usage.used_tokens >= soft_handoff_tokens => {
             format!(
                 "\n[#ctx {}% · {}k/{}k · high context; consider milestone handoff]",
                 usage.used_pct(),
@@ -435,8 +430,8 @@ mod tests {
 
     #[test]
     fn ctx_footer_silent_without_window() {
-        assert!(ctx_footer(1000, 0).is_empty());
-        assert!(ctx_footer(80_000, 100_000).contains("80%"));
+        assert!(ctx_footer(1000, 0, 0).is_empty());
+        assert!(ctx_footer(80_000, 100_000, 0).contains("80%"));
     }
 
     #[test]
@@ -480,12 +475,12 @@ mod tests {
     }
 
     #[test]
-    fn ctx_footer_adds_soft_handoff_hint_only_for_large_windows_over_200k() {
-        assert_eq!(ctx_footer(150_000, 1_048_576), "\n[#ctx 14% · 150k/1048k]");
+    fn ctx_footer_respects_user_soft_handoff_tokens() {
+        assert_eq!(ctx_footer(400_000, 1_048_576, 0), "\n[#ctx 38% · 400k/1048k]");
+        assert_eq!(ctx_footer(350_000, 1_048_576, 400_000), "\n[#ctx 33% · 350k/1048k]");
         assert_eq!(
-            ctx_footer(210_000, 1_048_576),
-            "\n[#ctx 20% · 210k/1048k · high context; consider milestone handoff]"
+            ctx_footer(400_000, 1_048_576, 400_000),
+            "\n[#ctx 38% · 400k/1048k · high context; consider milestone handoff]"
         );
-        assert_eq!(ctx_footer(210_000, 383_000), "\n[#ctx 55% · 210k/383k]");
     }
 }

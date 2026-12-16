@@ -16,7 +16,7 @@
 4. **S4 — DeepSeek Responses API 历史推理项回放**：
    - `responses_sdk/projection.rs` 跨轮回放历史 `reasoning` 项的明文 `content` 与已结束轮次的 `reasoning` 项。
    - 经对 `deepseek-oauth` `/responses` 实时探测验证：保留 `encrypted_content` 并剥离明文 `content` 时 KV cache 命中正常（`cached_tokens: 1536/1792`）；丢弃已结束轮次的 `reasoning` 项可省去全部历史推理 token 且保持前缀缓存（`1280/1495`）。
-   - 大上下文窗口（`> 400_000`）缺少软交接提醒。
+   - 大上下文窗口（如 1M）按比例触发硬交接前缺少用户可控的软交接提醒。
 
 ## 决策
 
@@ -29,7 +29,7 @@
   - `format_report` 在存在 console/subcall 时省略 `(completed with undefined)`，全成功 subcall 折叠为 `[subcalls: N ok · Xms]`（失败项仍展开）。
 - **S4 (`qaqh-llm/src/gateway.rs`, `responses_sdk/projection.rs`, `qaqh-engine/src/session_agent/assembly.rs`, `handoff.rs`)**：
   - `ResponsesCompat` 新增 `strip_prior_turn_reasoning` 与 `strip_replayed_reasoning_content`，在 `apply_deepseek_responses_facts` 中启用。
-  - `handoff::ctx_footer` 对 `> 400_000` 窗口在 `200_000` token 处输出软交接提示。
+  - 新增用户配置 `soft_handoff_tokens: u32`（`config.toml` / `ConfigDto` / `ConfigPatch` / Desktop 与 TUI 设置页，默认 `0` 关闭）；当用户配置正整数且 `used_tokens >= soft_handoff_tokens` 时，`handoff::ctx_footer` 追加软交接提示。
 
 ## 被否决方案
 

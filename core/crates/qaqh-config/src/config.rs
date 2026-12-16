@@ -90,6 +90,9 @@ pub struct Config {
 
     pub auto_compact_threshold: f64,
 
+    /// 可选的软交接提醒 token 阈值；`0` 表示关闭（默认）。
+    pub soft_handoff_tokens: u32,
+
     pub session_idle_unload_secs: u64,
     pub tool_allowlist_enabled: bool,
     pub tool_allowlist: Vec<String>,
@@ -548,6 +551,7 @@ impl Default for Config {
             exec: ExecConfig::default(),
             permission_level: 2,
             auto_compact_threshold: 0.75,
+            soft_handoff_tokens: 0,
             session_idle_unload_secs: 300,
             tool_allowlist_enabled: false,
             tool_allowlist: Vec::new(),
@@ -686,6 +690,9 @@ falling back to 1 (read-only)"
             if let Some(act) = pc.auto_compact_threshold {
                 cfg.auto_compact_threshold = act;
             }
+            if let Some(v) = pc.soft_handoff_tokens {
+                cfg.soft_handoff_tokens = v;
+            }
 
             if let Some(v) = pc.session_idle_unload_secs {
                 cfg.session_idle_unload_secs = v;
@@ -771,6 +778,8 @@ falling back to 1 (read-only)"
 
             permission_level: None,
             auto_compact_threshold: Some(self.auto_compact_threshold),
+            soft_handoff_tokens: (self.soft_handoff_tokens > 0)
+                .then_some(self.soft_handoff_tokens),
             session_idle_unload_secs: (self.session_idle_unload_secs > 0)
                 .then_some(self.session_idle_unload_secs),
             tool_allowlist_enabled: Some(self.tool_allowlist_enabled),

@@ -50,6 +50,7 @@ pub struct ProviderRequestSpec {
     pub context_window: u32,
 
     pub auto_compact_threshold: f64,
+    pub soft_handoff_tokens: u32,
     pub ptc_instructions: Option<String>,
 }
 
@@ -110,6 +111,7 @@ impl ProviderRequestSpec {
             effort: None,
             context_window: 0,
             auto_compact_threshold: 0.0,
+            soft_handoff_tokens: 0,
             ptc_instructions: None,
         }
     }
@@ -122,6 +124,11 @@ impl ProviderRequestSpec {
     pub fn with_context(mut self, context_window: u32, auto_compact_threshold: f64) -> Self {
         self.context_window = context_window;
         self.auto_compact_threshold = auto_compact_threshold;
+        self
+    }
+
+    pub fn with_soft_handoff_tokens(mut self, soft_handoff_tokens: u32) -> Self {
+        self.soft_handoff_tokens = soft_handoff_tokens;
         self
     }
 

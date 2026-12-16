@@ -7,6 +7,7 @@ use crate::profile::{
 pub fn to_dto(cfg: &Config) -> ConfigDto {
     ConfigDto {
         auto_compact_threshold: cfg.auto_compact_threshold,
+        soft_handoff_tokens: cfg.soft_handoff_tokens,
         permission_level: cfg.permission_level,
         lang: cfg.lang.clone(),
         font_family: cfg.font_family.clone(),
@@ -63,6 +64,9 @@ pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> 
     patch.validate()?;
     if let Some(v) = patch.auto_compact_threshold {
         cfg.auto_compact_threshold = v;
+    }
+    if let Some(v) = patch.soft_handoff_tokens {
+        cfg.soft_handoff_tokens = v;
     }
     if let Some(v) = patch.permission_level {
 
@@ -159,23 +163,28 @@ mod tests {
                 default_shell: Some("Bash".into()),
             }),
             session_idle_unload_secs: Some(900),
+            soft_handoff_tokens: Some(300_000),
             ..Default::default()
         };
         apply_patch(&mut cfg, &patch).expect("apply");
 
         assert_eq!(cfg.exec.default_shell.as_deref(), Some("bash"));
         assert_eq!(cfg.session_idle_unload_secs, 900);
+        assert_eq!(cfg.soft_handoff_tokens, 300_000);
+        assert_eq!(to_dto(&cfg).soft_handoff_tokens, 300_000);
 
         let auto = ConfigPatch {
             exec: Some(crate::profile::ExecPatch {
                 default_shell: Some("auto".into()),
             }),
             session_idle_unload_secs: Some(0),
+            soft_handoff_tokens: Some(0),
             ..Default::default()
         };
         apply_patch(&mut cfg, &auto).expect("apply");
         assert_eq!(cfg.exec.default_shell, None);
         assert_eq!(cfg.session_idle_unload_secs, 0);
+        assert_eq!(cfg.soft_handoff_tokens, 0);
     }
 
     #[test]
