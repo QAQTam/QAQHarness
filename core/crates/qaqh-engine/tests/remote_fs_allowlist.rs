@@ -50,6 +50,8 @@ fn service() -> &'static qaqh_engine::QaqhService {
                             custom_tools: None,
                             frozen_annotation: None,
                             ephemeral: false,
+                            backend_kind: "native".into(),
+                            acp_agent_id: None,
                         },
                     )
                 }
@@ -147,6 +149,8 @@ fn fs_read_scope_rejects_other_session_workspace() {
                     custom_tools: None,
                     frozen_annotation: None,
                     ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
                 },
             )
         })

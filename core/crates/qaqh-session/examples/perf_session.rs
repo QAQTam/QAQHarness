@@ -42,6 +42,8 @@ fn main() {
                     custom_tools: None,
                     frozen_annotation: None,
                     ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
                 },
             )
         }
@@ -193,9 +195,8 @@ fn main() {
     let t0 = Instant::now();
     db.read_blocking(|conn| {
         for _ in 0..n_point {
-            let mut stmt = conn.prepare(
-                "SELECT COALESCE(MAX(ord), 0) + 1 FROM blocks WHERE session_id = ?1",
-            )?;
+            let mut stmt =
+                conn.prepare("SELECT COALESCE(MAX(ord), 0) + 1 FROM blocks WHERE session_id = ?1")?;
             let ord: i64 = stmt.query_row([&session_id], |r| r.get(0))?;
             black_box(ord);
         }

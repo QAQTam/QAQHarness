@@ -132,6 +132,16 @@ pub(crate) async fn handle_config(
             }
             Ok(ConfigResponse::ProviderPresets(views))
         }
+        ConfigRequest::ListAcpAgents => {
+            #[cfg(feature = "desktop")]
+            {
+                Ok(ConfigResponse::AcpAgents(backend.acp_clients.list_agents()))
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                Ok(ConfigResponse::AcpAgents(Vec::new()))
+            }
+        }
         ConfigRequest::UpsertProvider {
             provider,
             expected_revision,

@@ -107,6 +107,7 @@ impl AcpAgent {
                     model_selection: Some(core_model_selection(selection)),
                     custom_tools: None,
                     handoff_from: None,
+                    backend: None,
                 }),
             )
             .await?

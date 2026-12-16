@@ -42,6 +42,8 @@ fn insert_session(service: &QaqhService, session_id: &str, title: &str, cwd: &st
                     custom_tools: None,
                     frozen_annotation: None,
                     ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
                 },
             )
         })
@@ -375,6 +377,8 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                     custom_tools: Some(custom_tools_clone),
                     frozen_annotation: None,
                     ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
                 },
             )?;
             conn.execute(

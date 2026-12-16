@@ -396,6 +396,7 @@ impl SessionRuntime {
             custom_tools: Vec::new(),
             settings_revision: 0,
             handoff_from: None,
+            backend: qaqh_protocol::MemberBackend::NativeSession,
             activity: *lock(&self.activity),
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms.load(Ordering::Relaxed),

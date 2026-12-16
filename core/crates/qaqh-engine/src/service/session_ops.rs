@@ -72,7 +72,7 @@ struct CreateSessionInput {
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
     model_selection: Option<qaqh_config::provider::ModelSelection>,
-
+    backend: Option<qaqh_protocol::MemberBackend>,
     handoff_from: Option<String>,
 }
 
@@ -83,12 +83,25 @@ fn create_session_row(
     let catalog =
         qaqh_config::profile::ProfilesStore::load_or_create(&qaqh_config::profile::default_providers_path())
             .map_err(QaqhError::message)?;
-    let model_selection = input
-        .model_selection
-        .or_else(|| catalog.document().default_model_selection.clone())
-        .ok_or_else(|| QaqhError::invalid("请先在电脑端设置默认服务商和模型"))?;
-    qaqh_config::profile::resolve_model_selection(catalog.document(), &model_selection)
-        .map_err(QaqhError::message)?;
+    let is_acp = matches!(input.backend, Some(qaqh_protocol::MemberBackend::Acp { .. }));
+    let model_selection = if is_acp {
+        input.model_selection.or_else(|| {
+            catalog
+                .document()
+                .default_model_selection
+                .clone()
+                .or_else(|| Some(qaqh_config::provider::ModelSelection::default()))
+        })
+    } else {
+        input
+            .model_selection
+            .or_else(|| catalog.document().default_model_selection.clone())
+    }
+    .ok_or_else(|| QaqhError::invalid("请先在电脑端设置默认服务商和模型"))?;
+    if !is_acp {
+        qaqh_config::profile::resolve_model_selection(catalog.document(), &model_selection)
+            .map_err(QaqhError::message)?;
+    }
     let custom_tools = input.custom_tools.unwrap_or_default();
     let preset = optional_tool_mode(input.tool_mode.as_deref(), &custom_tools)
         .map_err(QaqhError::message)?;
@@ -109,6 +122,7 @@ fn create_session_row(
             tool_mode,
             custom_tools,
             model_selection,
+            backend: input.backend,
             handoff_from: input.handoff_from.as_deref(),
         },
     )
@@ -203,6 +217,28 @@ impl QaqhService {
         custom_tools: Option<Vec<String>>,
         handoff_from: Option<String>,
     ) -> QaqhResult<qaqh_protocol::SessionId> {
+        self.create_session_command_with_backend(
+            cwd,
+            title,
+            model_selection,
+            tool_mode,
+            custom_tools,
+            handoff_from,
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_session_command_with_backend(
+        &self,
+        cwd: Option<String>,
+        title: Option<String>,
+        model_selection: Option<qaqh_config::provider::ModelSelection>,
+        tool_mode: Option<String>,
+        custom_tools: Option<Vec<String>>,
+        handoff_from: Option<String>,
+        backend: Option<qaqh_protocol::MemberBackend>,
+    ) -> QaqhResult<qaqh_protocol::SessionId> {
 
         let service = self.clone();
         let session_id = tokio::task::spawn_blocking(move || {
@@ -214,6 +250,7 @@ impl QaqhService {
                     tool_mode,
                     custom_tools,
                     model_selection,
+                    backend,
                     handoff_from,
                 },
             )
@@ -235,6 +272,7 @@ struct CreateRowInput<'a> {
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
     model_selection: qaqh_config::provider::ModelSelection,
+    backend: Option<qaqh_protocol::MemberBackend>,
     handoff_from: Option<&'a str>,
 }
 
@@ -258,6 +296,14 @@ fn create_business_row(
         custom_tools: input.custom_tools,
         frozen_annotation: None,
         ephemeral: false,
+        backend_kind: match &input.backend {
+            Some(qaqh_protocol::MemberBackend::Acp { .. }) => "acp".to_string(),
+            _ => "native".to_string(),
+        },
+        acp_agent_id: match &input.backend {
+            Some(qaqh_protocol::MemberBackend::Acp { agent_id }) => Some(agent_id.clone()),
+            _ => None,
+        },
     };
     let error_session_id = session_id.to_string();
     let handoff_from = input.handoff_from.map(str::to_string);

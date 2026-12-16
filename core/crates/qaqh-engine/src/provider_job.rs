@@ -441,6 +441,8 @@ mod tests {
                         custom_tools: None,
                         frozen_annotation: None,
                         ephemeral: false,
+                        backend_kind: "native".into(),
+                        acp_agent_id: None,
                     },
                 )
             })

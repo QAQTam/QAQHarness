@@ -667,6 +667,8 @@ impl QaqhService {
                 updated_at: (row.updated_at_ms.max(0) as u64) / 1000,
 
                 handoff_from_session_id: row.handoff_from_session_id,
+            backend_kind: row.backend_kind,
+            acp_agent_id: row.acp_agent_id,
                 created_at_ms: Some(row.created_at_ms.max(0) as u64),
                 ..SessionMeta::default()
             };

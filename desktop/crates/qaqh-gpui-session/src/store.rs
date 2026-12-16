@@ -1650,6 +1650,8 @@ pub struct SessionRow {
     pub cwd: Option<String>,
     pub archived: bool,
     pub handoff_from: Option<SessionId>,
+    /// ADR-0069: 会话执行后端（列表短标签用）。
+    pub backend: qaqh_protocol::MemberBackend,
 }
 
 pub fn rows_from(sessions: &[SessionSummary]) -> Vec<SessionRow> {
@@ -1665,6 +1667,7 @@ pub fn rows_from(sessions: &[SessionSummary]) -> Vec<SessionRow> {
             cwd: session.cwd.clone(),
             archived: session.archived,
             handoff_from: session.handoff_from.clone(),
+            backend: session.backend.clone(),
         })
         .collect()
 }
@@ -1854,6 +1857,7 @@ mod tests {
             cwd: None,
             archived: false,
             handoff_from: None,
+            backend: qaqh_protocol::MemberBackend::NativeSession,
         };
         let old = mk("ses_b", 100_000);
         let new = mk("ses_a", 200_000);

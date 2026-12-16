@@ -1,4 +1,6 @@
 
+#[cfg(feature = "desktop")]
+mod acp_commands;
 mod commands;
 mod mappings;
 mod team;
@@ -36,6 +38,7 @@ pub(crate) async fn handle_session(
             model_selection,
             custom_tools,
             handoff_from,
+            backend: requested_backend,
         } => {
             create(
                 backend,
@@ -47,6 +50,7 @@ pub(crate) async fn handle_session(
                     model_selection,
                     custom_tools,
                     handoff_from,
+                    backend: requested_backend,
                 },
             )
             .await
@@ -231,6 +235,18 @@ pub(crate) async fn handle_command(
     context: &CallContext,
     request: CommandRequest,
 ) -> Result<CommandResponse, RpcError> {
+    #[cfg(feature = "desktop")]
+    if let Some(session_id) = match &request {
+        CommandRequest::SendPrompt { session_id, .. }
+        | CommandRequest::CancelTurn { session_id }
+        | CommandRequest::RespondInteraction { session_id, .. } => Some(session_id.clone()),
+        _ => None,
+    } {
+        if let Some(agent_id) = commands::acp_backend_for(backend, &session_id).await? {
+            backend.session_for(context, &session_id).await?;
+            return acp_commands::route(backend, context, request, &session_id, &agent_id).await;
+        }
+    }
     match request {
         CommandRequest::SendPrompt {
             session_id,

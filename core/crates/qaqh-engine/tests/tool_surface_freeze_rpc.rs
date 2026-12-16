@@ -44,7 +44,7 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
         .write_blocking(move |conn| {
             store::create_session(
                 conn,
-                &store::NewSession {
+                &store::{
                     session_id: session_id.into(),
                     parent_session_id: None,
                     title: "freeze-rpc".into(),
@@ -56,6 +56,8 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
                     custom_tools: None,
                     frozen_annotation: None,
                     ephemeral: false,
+backend_kind: "native".into(),
+acp_agent_id: None,
                 },
             )
             .map_err(qaqh_session::db::DbError::from)

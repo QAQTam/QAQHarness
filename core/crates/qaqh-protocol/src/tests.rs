@@ -68,7 +68,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 7, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 8, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -86,6 +86,10 @@ fn protocol_constants_are_machine_generated_and_stable() {
 
 #[test]
 fn core_vocab_primitives_round_trip() {
+    round_trip(MemberBackend::NativeSession);
+    round_trip(MemberBackend::Acp {
+        agent_id: "agy".into(),
+    });
     round_trip(session_id());
     round_trip(TurnId::new("TURN-1").expect("valid"));
     round_trip(BlockId::new("BLK-1").expect("valid"));
@@ -395,6 +399,9 @@ fn every_session_dto_round_trips() {
         custom_tools: vec![],
         settings_revision: 3,
         handoff_from: None,
+        backend: MemberBackend::Acp {
+            agent_id: "agy".into(),
+        },
         activity: ActivityState::Idle,
         created_at_ms: 5,
         updated_at_ms: 8,
@@ -406,6 +413,9 @@ fn every_session_dto_round_trips() {
         model_selection: Some(ModelSelection::default()),
         custom_tools: Some(vec!["read_file".into()]),
         handoff_from: Some(session_id()),
+        backend: Some(MemberBackend::Acp {
+            agent_id: "agy".into(),
+        }),
     });
     round_trip(SessionRequest::GetSessionSnapshot {
         session_id: session_id(),
@@ -495,6 +505,7 @@ fn every_session_dto_round_trips() {
         custom_tools: vec!["bash".into()],
         settings_revision: 0,
         handoff_from: Some(session_id()),
+        backend: MemberBackend::NativeSession,
         activity: ActivityState::Idle,
         created_at_ms: 3,
         updated_at_ms: 7,
@@ -741,6 +752,7 @@ fn shell_marketplace_config_domains_round_trip() {
         expected_revision: 5,
     });
     round_trip(ConfigRequest::ReloadAgents);
+    round_trip(ConfigRequest::ListAcpAgents);
     round_trip(ConfigResponse::Value {
         section: ConfigSection::Sandbox,
         value: JsonText::new("{}"),
@@ -755,6 +767,11 @@ fn shell_marketplace_config_domains_round_trip() {
         base_url: "https://api.deepseek.com".into(),
         wire: Wire::Responses,
         credential: CredentialSource::DeepseekAccount,
+    }]));
+    round_trip(ConfigResponse::AcpAgents(vec![AcpAgentView {
+        id: "agy".into(),
+        display_name: "AGY (ACP)".into(),
+        available: true,
     }]));
     round_trip(ConfigResponse::Reloaded);
 }

@@ -4,6 +4,7 @@
 //! 向下调用 session/wire/kit;session 绝不反向引用本 crate。
 
 pub mod daemon;
+mod backend_picker;
 pub mod desktop;
 pub mod mcp_form;
 pub mod mcp_panel;

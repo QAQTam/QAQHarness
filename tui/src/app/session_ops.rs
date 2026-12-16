@@ -396,6 +396,7 @@ impl App {
                         // ADR-0015 切片F：handoff fork 的来源会话 id；TUI 新建
                         // 的都是普通会话（无工作链血缘），缺席即无血缘。
                         handoff_from: None,
+                        backend: None,
                     })
                     .await?
                 {
@@ -604,6 +605,7 @@ mod tests {
             custom_tools: Vec::new(),
             settings_revision: 0,
             handoff_from: None,
+            backend: MemberBackend::NativeSession,
             activity,
             created_at_ms: updated_at_ms,
             updated_at_ms,

@@ -47,6 +47,7 @@ async fn timed_create(harness: &Harness, title: &str) -> Duration {
             model_selection: None,
             custom_tools: None,
             handoff_from: None,
+            backend: None,
         }))
         .await
         .expect("Root B 的 session.create 必须被接受");
@@ -68,7 +69,10 @@ async fn timed_health(harness: &Harness) -> Duration {
     let elapsed = started.elapsed();
     match health {
         qaqh_protocol::ControlResponse::System(SystemResponse::Health { peers, .. }) => {
-            assert!(peers >= 1, "控制探针必须报告至少一个在线 peer，实际 {peers}")
+            assert!(
+                peers >= 1,
+                "控制探针必须报告至少一个在线 peer，实际 {peers}"
+            )
         }
         other => panic!("控制探针必须回执 Health，实际 {other:?}"),
     }
@@ -152,7 +156,9 @@ async fn hs03_per_root_zero_stall_and_v3_guard_matrix() {
         "L-01 回归：Root A 停摆给 Root B 的 session.create 附加了超出 {PROBE_MAX:?} 的等待（停摆最差 {create_worst:?} / 无停摆基线 {warmup_create:?}）"
     );
 
-    let _ = harness.attach(&SessionId::new(ROOT_B).expect("root b id")).await;
+    let _ = harness
+        .attach(&SessionId::new(ROOT_B).expect("root b id"))
+        .await;
     harness.shutdown().await;
 }
 

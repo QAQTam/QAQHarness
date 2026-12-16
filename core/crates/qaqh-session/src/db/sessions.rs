@@ -1,4 +1,3 @@
-
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::DbError;
@@ -18,6 +17,8 @@ pub struct NewSession {
     pub custom_tools: Option<Vec<String>>,
     pub frozen_annotation: Option<String>,
     pub ephemeral: bool,
+    pub backend_kind: String,
+    pub acp_agent_id: Option<String>,
 }
 
 pub fn create_session(conn: &Connection, session: &NewSession) -> rusqlite::Result<()> {
@@ -26,8 +27,8 @@ pub fn create_session(conn: &Connection, session: &NewSession) -> rusqlite::Resu
         "INSERT INTO sessions
             (session_id, parent_session_id, title, title_source, cwd, model, tool_mode,
              model_selection, custom_tools_json,
-             frozen_annotation, ephemeral, created_at_ms, updated_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+             frozen_annotation, ephemeral, backend_kind, acp_agent_id, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
         params![
             session.session_id,
             session.parent_session_id,
@@ -50,8 +51,23 @@ pub fn create_session(conn: &Connection, session: &NewSession) -> rusqlite::Resu
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?,
             session.frozen_annotation,
             i64::from(session.ephemeral),
+            session.backend_kind,
+            session.acp_agent_id,
             now,
         ],
+    )?;
+    Ok(())
+}
+
+pub fn set_acp_session_id(
+    conn: &Connection,
+    session_id: &str,
+    acp_session_id: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE sessions SET acp_session_id = ?2, updated_at_ms = ?3
+         WHERE session_id = ?1 AND backend_kind = 'acp'",
+        params![session_id, acp_session_id, now_ms()],
     )?;
     Ok(())
 }
@@ -82,7 +98,6 @@ pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<Stri
             "interactions",
             "turns",
             "session_goals",
-
             "session_todos",
             "session_todo_state",
         ] {
@@ -137,6 +152,10 @@ pub struct SessionRow {
     pub updated_at_ms: i64,
 
     pub handoff_from_session_id: Option<String>,
+
+    pub backend_kind: String,
+    pub acp_agent_id: Option<String>,
+    pub acp_session_id: Option<String>,
 }
 
 pub fn session_row(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<SessionRow>> {
@@ -144,7 +163,7 @@ pub fn session_row(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
         "SELECT session_id, title, cwd, model, tool_mode,
                 model_selection, custom_tools_json, frozen_annotation,
                 settings_revision, archived, ephemeral, created_at_ms, updated_at_ms,
-                handoff_from_session_id
+                handoff_from_session_id, backend_kind, acp_agent_id, acp_session_id
          FROM sessions WHERE session_id = ?1",
         [session_id],
         |row| {
@@ -168,6 +187,9 @@ pub fn session_row(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
                 created_at_ms: row.get(11)?,
                 updated_at_ms: row.get(12)?,
                 handoff_from_session_id: row.get(13)?,
+                backend_kind: row.get(14)?,
+                acp_agent_id: row.get(15)?,
+                acp_session_id: row.get(16)?,
             })
         },
     )
@@ -230,6 +252,8 @@ pub struct SessionListRow {
     pub updated_at_ms: i64,
 
     pub handoff_from_session_id: Option<String>,
+    pub backend_kind: String,
+    pub acp_agent_id: Option<String>,
 }
 
 pub fn list_sessions(
@@ -243,7 +267,7 @@ pub fn list_sessions(
                 (SELECT COUNT(*) FROM turns WHERE turns.session_id = sessions.session_id)
                     AS turn_count,
                 archived, ephemeral, created_at_ms, updated_at_ms,
-                handoff_from_session_id
+                handoff_from_session_id, backend_kind, acp_agent_id
          FROM sessions
          WHERE (?1 = 1 OR archived = 0)
          ORDER BY updated_at_ms DESC
@@ -267,6 +291,8 @@ pub fn list_sessions(
             created_at_ms: row.get(11)?,
             updated_at_ms: row.get(12)?,
             handoff_from_session_id: row.get(13)?,
+            backend_kind: row.get(14)?,
+            acp_agent_id: row.get(15)?,
         })
     })?;
     rows.collect()
@@ -477,4 +503,47 @@ pub fn timeline_epoch(conn: &Connection, session_id: &str) -> rusqlite::Result<u
     )
     .optional()
     .map(|epoch| epoch.unwrap_or(0))
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+    use crate::db::Db;
+
+    fn acp_session() -> NewSession {
+        NewSession {
+            session_id: "SES-ACP-1".into(),
+            parent_session_id: None,
+            title: "agy 会话".into(),
+            title_source: Some("user".into()),
+            cwd: Some("/tmp".into()),
+            model: None,
+            tool_mode: None,
+            model_selection: None,
+            custom_tools: None,
+            frozen_annotation: None,
+            ephemeral: false,
+            backend_kind: "acp".into(),
+            acp_agent_id: Some("agy".into()),
+        }
+    }
+
+    #[test]
+    fn acp_backend_columns_round_trip_and_bind_is_atomic() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(dir.path().join("qaqh.db")).expect("open");
+        db.write_blocking(|conn| {
+            create_session(conn, &acp_session())?;
+            set_acp_session_id(conn, "SES-ACP-1", "acp-123")
+        })
+        .expect("create and bind");
+
+        let row = db
+            .read_blocking(|conn| session_row(conn, "SES-ACP-1"))
+            .expect("read")
+            .expect("row exists");
+        assert_eq!(row.backend_kind, "acp");
+        assert_eq!(row.acp_agent_id.as_deref(), Some("agy"));
+        assert_eq!(row.acp_session_id.as_deref(), Some("acp-123"));
+    }
 }

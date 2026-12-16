@@ -936,6 +936,7 @@ fn startup_composer_island(
             daemon.submit_startup(cx);
         }));
 
+    let backend_picker = crate::backend_picker::render(daemon, cx, t);
     div()
         .w_full()
         .rounded(px(RADIUS_COMPOSER))
@@ -1006,6 +1007,7 @@ fn startup_composer_island(
                         .items_center()
                         .gap_1p5()
                         .child(model_popover)
+                        .child(backend_picker)
                         .children(effort_popover)
                         .child(tools_popover),
                 )

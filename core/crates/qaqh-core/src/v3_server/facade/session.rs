@@ -62,6 +62,7 @@ impl SkeletonSession {
                 model_selection: _,
                 custom_tools: _,
                 handoff_from: _,
+                backend: _,
             } => {
                 let session = self.state.create_session(&context.identity.device);
                 if let Some(title) = title {

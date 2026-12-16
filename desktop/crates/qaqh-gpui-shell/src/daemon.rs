@@ -121,6 +121,9 @@ pub struct DaemonStore {
     pub config: Option<qaqh_config::profile::ConfigDto>,
     pub providers: Option<Arc<ProfilesDocument>>,
     pub provider_presets: Vec<ProviderPresetView>,
+    /// ADR-0069: 探测到的 ACP Agent 与启动栏选中的执行引擎。
+    pub acp_agents: Vec<qaqh_protocol::AcpAgentView>,
+    pub selected_backend: qaqh_protocol::MemberBackend,
     pub new_model: Option<qaqh_protocol::ModelSelection>,
     /// 主导航当前分区与页内状态(Overcoder v5.0: 主页/工具/团队/接入)。
     pub section: PrimarySection,
@@ -290,6 +293,8 @@ impl DaemonStore {
             config: None,
             providers: None,
             provider_presets: Vec::new(),
+            acp_agents: Vec::new(),
+            selected_backend: qaqh_protocol::MemberBackend::NativeSession,
             new_model: None,
             section: PrimarySection::Home,
             page_epoch: 0,
@@ -505,6 +510,7 @@ impl DaemonStore {
     /// 拉服务商目录(`config.list_providers`,`raw` 是 providers.toml JSON)。
     pub fn refresh_providers(&self) {
         self.send(BridgeRequest::Config(ConfigRequest::ListProviders));
+        self.send(BridgeRequest::Config(ConfigRequest::ListAcpAgents));
     }
 
     /// 拉全量配置快照(`config.load`)。
@@ -1276,6 +1282,16 @@ impl DaemonStore {
                 }
                 cx.notify();
             }
+            Ok(ConfigResponse::AcpAgents(agents)) => {
+                // 选中的 agent 不可用时回退到原生会话（前端不做假回退）。
+                if let qaqh_protocol::MemberBackend::Acp { agent_id } = &self.selected_backend {
+                    if !agents.iter().any(|agent| agent.id == *agent_id && agent.available) {
+                        self.selected_backend = qaqh_protocol::MemberBackend::NativeSession;
+                    }
+                }
+                self.acp_agents = agents;
+                cx.notify();
+            }
             Ok(ConfigResponse::ProviderPresets(presets)) => {
                 self.provider_presets = presets;
                 cx.notify();
@@ -1603,6 +1619,7 @@ impl DaemonStore {
                 model_selection: self.new_model.clone(),
                 custom_tools: None,
                 handoff_from: None,
+                backend: Some(self.selected_backend.clone()),
             }))
             .is_ok();
         if !self.creating_session {
@@ -1650,6 +1667,7 @@ impl DaemonStore {
                 model_selection: self.new_model.clone(),
                 custom_tools: None,
                 handoff_from: Some(from_session_id),
+                backend: Some(self.selected_backend.clone()),
             }))
             .is_ok();
         if !self.creating_session {

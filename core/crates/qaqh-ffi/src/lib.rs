@@ -95,7 +95,7 @@ fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
 
 #[uniffi::export]
 impl MobileHost {
-    /// Boot an embedded headless QAQ-Harness core rooted at Android's private `data_root`.
+    // Boot an embedded headless QAQ-Harness core rooted at Android's private `data_root`.
     #[uniffi::constructor]
     pub fn boot(data_root: String, os_user: String) -> Result<Arc<Self>, CoreError> {
         init_platform_logger();
@@ -185,6 +185,7 @@ impl MobileHost {
             model_selection: None,
             custom_tools: None,
             handoff_from: None,
+            backend: None,
         }))?;
         match resp {
             ControlResponse::Session(SessionResponse::Created(summary)) => Ok(summary.into()),
@@ -282,7 +283,7 @@ impl MobileHost {
         }
     }
 
-    /// Store raw attachment bytes into the session content hub and detect supported image magic bytes.
+    // Store raw attachment bytes into the session content hub and detect supported image magic bytes.
     pub fn upload_session_blob(
         &self,
         session_id: String,
@@ -324,7 +325,7 @@ impl MobileHost {
         })
     }
 
-    /// Send a prompt with uploaded multimodal image blobs and/or generic attachment blob hashes.
+    // Send a prompt with uploaded multimodal image blobs and/or generic attachment blob hashes.
     pub fn send_prompt_with_media(
         &self,
         session_id: String,
@@ -585,8 +586,8 @@ impl MobileHost {
         }
     }
 
-    /// Zero-copy read of an Android SAF `ParcelFileDescriptor.detachFd()` without copying to disk.
-    /// Ownership of `fd` is transferred to Rust and closed on return.
+    // Zero-copy read of an Android SAF `ParcelFileDescriptor.detachFd()` without copying to disk.
+    // Ownership of `fd` is transferred to Rust and closed on return.
     pub fn read_attachment_fd(&self, fd: i32, max_bytes: u64) -> Result<Vec<u8>, CoreError> {
         if fd < 0 {
             return Err(CoreError::InvalidArgument {
@@ -605,13 +606,13 @@ impl MobileHost {
         let _ = self.core.shutdown_token().send(true);
     }
 
-    /// Signal a host network transition (e.g. Android ConnectivityManager.NetworkCallback Wi-Fi <-> 5G)
-    /// so the dual-backend mesh coordinator re-probes QUIC/iroh peer paths.
+    // Signal a host network transition (e.g. Android ConnectivityManager.NetworkCallback Wi-Fi <-> 5G)
+    // so the dual-backend mesh coordinator re-probes QUIC/iroh peer paths.
     pub fn notify_network_changed(&self) -> u64 {
         self.core.mesh().notify_network_changed()
     }
 
-    /// Register the Kotlin-side native Android tool bridge (MCP-style first-class tools callable by the LLM).
+    // Register the Kotlin-side native Android tool bridge (MCP-style first-class tools callable by the LLM).
     pub fn register_tool_bridge(&self, bridge: Box<dyn MobileToolBridge>) {
         let shared: Arc<dyn MobileToolBridge> = Arc::from(bridge);
         qaqh_engine::host_tools::install_host_tool_factory(Arc::new(move || {

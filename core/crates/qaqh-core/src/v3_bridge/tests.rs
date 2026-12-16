@@ -44,6 +44,8 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
                     custom_tools: None,
                     frozen_annotation: None,
                     ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
                 },
             )
         })
@@ -340,6 +342,8 @@ async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_en
                     custom_tools: None,
                     frozen_annotation: None,
                     ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
                 },
             )
         })
