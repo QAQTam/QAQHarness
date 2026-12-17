@@ -339,13 +339,13 @@ mod tests {
             qaqh_gpui_kit::theme::init(cx);
 
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
-            let window = cx
-                .open_window(WindowOptions::default(), |window, cx| {
-                    cx.new(|cx| DaemonStore::new(tx, Workbench::default(), None, window, cx))
-                })
-                .expect("headless open_window");
+            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
+                cx.new(|cx| DaemonStore::new(tx, Workbench::default(), None, window, cx))
+            });
 
-            cx.update_window(window.into(), |root_view, window, cx| {
+            cx.spawn(async move |cx| {
+                let window = open_task.await.expect("headless open_window");
+                cx.update_window(window.into(), |root_view, window, cx| {
                 let daemon = root_view
                     .downcast::<DaemonStore>()
                     .expect("root is DaemonStore");
@@ -483,7 +483,6 @@ mod tests {
             })
             .expect("update headless window");
 
-            cx.spawn(async |cx| {
                 cx.update(|cx| cx.quit());
             })
             .detach();

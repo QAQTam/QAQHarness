@@ -278,51 +278,52 @@ mod tests {
 
             let overlay_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
             let overlay_slot_init = overlay_slot.clone();
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds(
-                            point(px(0.), px(0.)),
-                            size(px(400.), px(200.)),
-                        ))),
-                        ..Default::default()
-                    },
-                    |_, cx| {
-                        let list_state = ListState::new(20, ListAlignment::Top, px(200.));
-                        let overlay = cx.new(|overlay_cx| {
-                            TimelineOverlay::new(gpui_kit::WeakEntity::new_invalid(), overlay_cx)
-                        });
-                        bind_scroll_handler(&list_state, &overlay);
-                        *overlay_slot_init.borrow_mut() = Some(overlay);
-                        cx.new(|_| ScrollFixture { list: list_state })
-                    },
-                )
-                .expect("headless open_window");
-
-            let overlay = overlay_slot
-                .borrow_mut()
-                .take()
-                .expect("overlay initialized");
-
-            cx.update_window(window.into(), |_, window, cx| {
-                let _ = window.draw(cx);
-                let _ = window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(100.), px(100.)),
-                        delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
-                        touch_phase: TouchPhase::Moved,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .expect("draw and dispatch scroll");
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds(
+                        point(px(0.), px(0.)),
+                        size(px(400.), px(200.)),
+                    ))),
+                    ..Default::default()
+                },
+                move |_, cx| {
+                    let list_state = ListState::new(20, ListAlignment::Top, px(200.));
+                    let overlay = cx.new(|overlay_cx| {
+                        TimelineOverlay::new(gpui_kit::WeakEntity::new_invalid(), overlay_cx)
+                    });
+                    bind_scroll_handler(&list_state, &overlay);
+                    *overlay_slot_init.borrow_mut() = Some(overlay);
+                    cx.new(|_| ScrollFixture { list: list_state })
+                },
+            );
 
             cx.spawn(async move |cx| {
+                let window = open_task.await.expect("headless open_window");
+                let overlay = overlay_slot
+                    .borrow_mut()
+                    .take()
+                    .expect("overlay initialized");
+
+                cx.update_window(window.into(), |_, window, cx| {
+                    let _ = window.draw(cx);
+                    let _ = window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position: point(px(100.), px(100.)),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                            touch_phase: TouchPhase::Moved,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })
+                .expect("draw and dispatch scroll");
+
                 let _ = cx.update(|cx| {
-                    let frames = overlay.read(cx).scroll_frames();
-                    observed_frames_out.store(frames, std::sync::atomic::Ordering::SeqCst);
-                    cx.quit();
+                    cx.defer(move |cx| {
+                        let frames = overlay.read(cx).scroll_frames();
+                        observed_frames_out.store(frames, std::sync::atomic::Ordering::SeqCst);
+                        cx.quit();
+                    });
                 });
             })
             .detach();

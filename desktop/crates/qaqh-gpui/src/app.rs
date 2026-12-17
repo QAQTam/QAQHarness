@@ -88,7 +88,11 @@ fn persist_main_window(slot: &MainWindowSlot, cx: &mut App) {
     }
 }
 
-fn open_or_focus_main_window(slot: &MainWindowSlot, cx: &mut App) -> MainWindow {
+fn open_or_focus_main_window(
+    slot: &MainWindowSlot,
+    cx: &mut App,
+    on_ready: impl FnOnce(MainWindow, &mut App) + 'static,
+) {
     if let Some(existing) = slot.borrow().clone()
         && existing
             .window
@@ -98,16 +102,24 @@ fn open_or_focus_main_window(slot: &MainWindowSlot, cx: &mut App) -> MainWindow 
             .is_ok()
     {
         cx.activate(true);
-        return existing;
+        on_ready(existing, cx);
+        return;
     }
 
-    let created = spawn_main_window(cx);
-    *slot.borrow_mut() = Some(created.clone());
-    cx.activate(true);
-    created
+    let slot = Rc::clone(slot);
+    let open_task = spawn_main_window(cx);
+    cx.spawn(async move |cx| {
+        let created = open_task.await;
+        cx.update(|cx| {
+            *slot.borrow_mut() = Some(created.clone());
+            cx.activate(true);
+            on_ready(created, cx);
+        });
+    })
+    .detach();
 }
 
-fn spawn_main_window(cx: &mut App) -> MainWindow {
+fn spawn_main_window(cx: &mut App) -> gpui_kit::Task<MainWindow> {
     let (to_ui, mut from_bridge) = futures::channel::mpsc::unbounded::<BridgeMsg>();
     let (request_tx, request_rx) = futures::channel::mpsc::unbounded::<BridgeRequest>();
     // 窗口先行:InputState/TextareaState 只能在窗口上下文构造,DaemonStore
@@ -135,164 +147,174 @@ fn spawn_main_window(cx: &mut App) -> MainWindow {
     if let Some(titlebar) = window_options.titlebar.as_mut() {
         titlebar.title = Some("QAQ Harness".into());
     }
-    let daemon_slot = std::cell::RefCell::new(None);
-    let window_handle = cx
-        .open_window(window_options, |window, cx| {
-            window.set_app_id("io.github.QAQTam.QAQHarness");
-            let daemon =
-                cx.new(|cx| DaemonStore::new(request_tx, workbench, load_error, window, cx));
-            window.on_window_should_close(cx, {
-                let closing = daemon.clone();
-                move |window, cx| {
-                    closing.update(cx, |daemon, cx| {
-                        capture_window_state(daemon, window, cx);
-                    });
-                    true
-                }
-            });
-            *daemon_slot.borrow_mut() = Some(daemon.clone());
-            cx.new(|cx| {
-                // 系统亮/暗切换 → 重选色板并刷新窗口(M1)。
-                cx.observe_window_appearance(window, |_, window, cx| {
-                    qaqh_gpui_kit::theme::system_appearance_changed(window.appearance(), cx);
-                })
-                .detach();
-                // Root(gpui-base)承载组件库的 popover/menu/notification 窗口级层;
-                // RootShell 作为内容视图,保留原有的窗口几何记账。
-                let shell: Entity<RootShell> = cx.new(|_cx| RootShell {
-                    daemon: daemon.clone(),
-                    window_state: None,
+    let daemon_slot: Rc<RefCell<Option<Entity<DaemonStore>>>> = Rc::new(RefCell::new(None));
+    let daemon_slot_init = Rc::clone(&daemon_slot);
+    let open_task = cx.open_window(window_options, move |window, cx| {
+        window.set_app_id("io.github.QAQTam.QAQHarness");
+        let daemon =
+            cx.new(|cx| DaemonStore::new(request_tx, workbench, load_error, window, cx));
+        window.on_window_should_close(cx, {
+            let closing = daemon.clone();
+            move |window, cx| {
+                closing.update(cx, |daemon, cx| {
+                    capture_window_state(daemon, window, cx);
                 });
-                gpui_kit::base::Root::new(shell, window, cx)
-            })
-        })
-        .expect("open window");
-    let daemon = daemon_slot
-        .into_inner()
-        .expect("开窗回调必已构造 DaemonStore");
-
-    let saving = daemon.clone();
-    let save_window = *window_handle;
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            // 验收驱动(acceptance::poll 写 composer)与持久化在窗口上下文内执行;
-            // 窗口已关 = 应用退出或收起到托盘,循环收尾。
-            if save_window
-                .update(cx, |_, _window, cx| {
-                    saving.update(cx, |daemon, cx| {
-                        #[cfg(feature = "acceptance")]
-                        crate::acceptance::poll(daemon, _window, cx);
-                        daemon.persist(cx);
-                        // 非活跃缓存会话压缩(离开前台 60s:释放终端网格 + 裁时间线尾窗)。
-                        daemon.sweep_inactive_stores(cx);
-                        // 浏览器登录流程:2s 轮询 sign_in.status 至终态;团队页可见时低频轮询。
-                        daemon.poll_sign_in();
-                        daemon.poll_team_page();
-                        daemon.poll_mcp();
-                        for store in &daemon.stores {
-                            let store = store.read(cx);
-                            if store.snapshot_pending
-                                && matches!(store.stream, qaqh_gpui_session::store::StreamState::Open)
-                            {
-                                let _ = store
-                                    .requests()
-                                    .unbounded_send(BridgeRequest::Refill(store.session_id.clone()));
-                            }
-                        }
-                    });
-                })
-                .is_err()
-            {
-                break;
+                true
             }
-        }
-    })
-    .detach();
-
-    // 常驻呼吸动效(状态光点)不再靠无限 `Animation::repeat()` 自驱:这里以 8Hz
-    // 低频脉冲喂相位,且只在"确实有活体状态"时 `notify` —— 静止态零帧请求
-    // (DESIGN-LAW §0.4)。旧实现让整窗跟着合成器节奏无休止重绘,空载即
-    // 192~204 presents/s / 58~61% 单核,正文一长就把 240Hz 预算挤成 60fps。
-    let pulsing = daemon.clone();
-    let pulse_window = *window_handle;
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(125))
-                .await;
-            let alive = pulse_window
-                .update(cx, |_, _window, cx| {
-                    let animate = qaqh_gpui_kit::motion::effective_motion(cx)
-                        != qaqh_gpui_kit::settings::MotionLevel::Off;
-                    pulsing.update(cx, |daemon, cx| {
-                        if animate && daemon.wants_pulse(cx) {
-                            cx.notify();
-                        }
-                    });
-                })
-                .is_ok();
-            if !alive {
-                break;
-            }
-        }
-    })
-    .detach();
-
-    let client_instance_id = daemon.read(cx).workbench.client_instance_id.clone();
-    std::thread::Builder::new()
-        .name("qaqh-bridge".into())
-        .spawn(move || bridge::run(to_ui, request_rx, client_instance_id))
-        .expect("spawn bridge thread");
-
-    let pumping = daemon.clone();
-    let pump_window = *window_handle;
-    cx.spawn(async move |cx| {
-        // 桥消息泵:立即处理 + 4ms 预算内合并已排队消息,预算耗尽才让出一拍。
-        // 旧实现在每条消息前固定睡 16ms,把内容更新率钉死在 62.5Hz、每条 +16ms 延迟,
-        // 与显示器刷新率无关地制造了一个"假 60 帧"。
-        const PUMP_BUDGET: Duration = Duration::from_millis(4);
-        while let Some(message) = from_bridge.next().await {
-            // 桥消息在窗口上下文内处理:新会话实体/输入框/ask 草稿都要窗口。
-            let started = Instant::now();
-            let alive = pump_window
-                .update(cx, |_, window, cx| {
-                    pumping.update(cx, |store, cx| {
-                        store.handle(message, window, cx);
-                        while started.elapsed() < PUMP_BUDGET {
-                            let Ok(message) = from_bridge.try_recv() else {
-                                break;
-                            };
-                            store.handle(message, window, cx);
-                        }
-                    });
-                })
-                .is_ok();
-            if !alive {
-                break;
-            }
-            // 洪峰期预算已用尽:让出一拍,保证输入与绘制不被消息泵饿死。
-            if started.elapsed() >= PUMP_BUDGET {
-                cx.background_executor()
-                    .timer(Duration::from_millis(1))
-                    .await;
-            }
-        }
-        // 通道关闭 = 桥线程已退出(panic/崩溃):把连接态标为失败,
-        // 界面立刻显示原因,不再停在「正在连接」的假等待。
-        pumping.update(cx, |daemon, cx| {
-            daemon.connection = qaqh_gpui_wire::bridge::ConnectionState::Failed {
-                detail: "桥线程已退出".into(),
-            };
-            cx.notify();
         });
-    })
-    .detach();
+        *daemon_slot_init.borrow_mut() = Some(daemon.clone());
+        cx.new(|cx| {
+            // 系统亮/暗切换 → 重选色板并刷新窗口(M1)。
+            cx.observe_window_appearance(window, |_, window, cx| {
+                qaqh_gpui_kit::theme::system_appearance_changed(window.appearance(), cx);
+            })
+            .detach();
+            // Root(gpui-base)承载组件库的 popover/menu/notification 窗口级层;
+            // RootShell 作为内容视图,保留原有的窗口几何记账。
+            let shell: Entity<RootShell> = cx.new(|_cx| RootShell {
+                daemon: daemon.clone(),
+                window_state: None,
+            });
+            gpui_kit::base::Root::new(shell, window, cx)
+        })
+    });
 
-    MainWindow {
-        window: *window_handle,
-        daemon,
-    }
+    cx.spawn(async move |cx| {
+        let window_handle = open_task.await.expect("open window");
+        let daemon = daemon_slot
+            .borrow_mut()
+            .take()
+            .expect("开窗回调必已构造 DaemonStore");
+        let any_window: AnyWindowHandle = window_handle.into();
+
+        cx.update(|cx| {
+            let saving = daemon.clone();
+            let save_window = any_window;
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    // 验收驱动(acceptance::poll 写 composer)与持久化在窗口上下文内执行;
+                    // 窗口已关 = 应用退出或收起到托盘,循环收尾。
+                    if save_window
+                        .update(cx, |_, _window, cx| {
+                            saving.update(cx, |daemon, cx| {
+                                #[cfg(feature = "acceptance")]
+                                crate::acceptance::poll(daemon, _window, cx);
+                                daemon.persist(cx);
+                                // 非活跃缓存会话压缩(离开前台 60s:释放终端网格 + 裁时间线尾窗)。
+                                daemon.sweep_inactive_stores(cx);
+                                // 浏览器登录流程:2s 轮询 sign_in.status 至终态;团队页可见时低频轮询。
+                                daemon.poll_sign_in();
+                                daemon.poll_team_page();
+                                daemon.poll_mcp();
+                                for store in &daemon.stores {
+                                    let store = store.read(cx);
+                                    if store.snapshot_pending
+                                        && matches!(
+                                            store.stream,
+                                            qaqh_gpui_session::store::StreamState::Open
+                                        )
+                                    {
+                                        let _ = store.requests().unbounded_send(
+                                            BridgeRequest::Refill(store.session_id.clone()),
+                                        );
+                                    }
+                                }
+                            });
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+
+            // 常驻呼吸动效(状态光点)不再靠无限 `Animation::repeat()` 自驱:这里以 8Hz
+            // 低频脉冲喂相位,且只在"确实有活体状态"时 `notify` —— 静止态零帧请求
+            // (DESIGN-LAW §0.4)。旧实现让整窗跟着合成器节奏无休止重绘,空载即
+            // 192~204 presents/s / 58~61% 单核,正文一长就把 240Hz 预算挤成 60fps。
+            let pulsing = daemon.clone();
+            let pulse_window = any_window;
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(125))
+                        .await;
+                    let alive = pulse_window
+                        .update(cx, |_, _window, cx| {
+                            let animate = qaqh_gpui_kit::motion::effective_motion(cx)
+                                != qaqh_gpui_kit::settings::MotionLevel::Off;
+                            pulsing.update(cx, |daemon, cx| {
+                                if animate && daemon.wants_pulse(cx) {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+
+            let client_instance_id = daemon.read(cx).workbench.client_instance_id.clone();
+            std::thread::Builder::new()
+                .name("qaqh-bridge".into())
+                .spawn(move || bridge::run(to_ui, request_rx, client_instance_id))
+                .expect("spawn bridge thread");
+
+            let pumping = daemon.clone();
+            let pump_window = any_window;
+            cx.spawn(async move |cx| {
+                // 桥消息泵:立即处理 + 4ms 预算内合并已排队消息,预算耗尽才让出一拍。
+                // 旧实现在每条消息前固定睡 16ms,把内容更新率钉死在 62.5Hz、每条 +16ms 延迟,
+                // 与显示器刷新率无关地制造了一个"假 60 帧"。
+                const PUMP_BUDGET: Duration = Duration::from_millis(4);
+                while let Some(message) = from_bridge.next().await {
+                    // 桥消息在窗口上下文内处理:新会话实体/输入框/ask 草稿都要窗口。
+                    let started = Instant::now();
+                    let alive = pump_window
+                        .update(cx, |_, window, cx| {
+                            pumping.update(cx, |store, cx| {
+                                store.handle(message, window, cx);
+                                while started.elapsed() < PUMP_BUDGET {
+                                    let Ok(message) = from_bridge.try_recv() else {
+                                        break;
+                                    };
+                                    store.handle(message, window, cx);
+                                }
+                            });
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                    // 洪峰期预算已用尽:让出一拍,保证输入与绘制不被消息泵饿死。
+                    if started.elapsed() >= PUMP_BUDGET {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1))
+                            .await;
+                    }
+                }
+                // 通道关闭 = 桥线程已退出(panic/崩溃):把连接态标为失败,
+                // 界面立刻显示原因,不再停在「正在连接」的假等待。
+                pumping.update(cx, |daemon, cx| {
+                    daemon.connection = qaqh_gpui_wire::bridge::ConnectionState::Failed {
+                        detail: "桥线程已退出".into(),
+                    };
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
+
+        MainWindow {
+            window: any_window,
+            daemon,
+        }
+    })
 }
 
 pub fn launch(tray_enabled: bool) {
@@ -327,7 +349,7 @@ pub fn launch(tray_enabled: bool) {
         })
         .detach();
 
-        open_or_focus_main_window(&main_window, cx);
+        open_or_focus_main_window(&main_window, cx, |_, _| {});
 
         // 系统通知点击 → 唤醒主窗并定位会话:select 要建会话实体,经窗口上下文路由。
         let notify_slot = Rc::clone(&main_window);
@@ -336,16 +358,17 @@ pub fn launch(tray_enabled: bool) {
                 let Ok(seed) = qaqh_protocol::SessionId::new(seed) else {
                     return;
                 };
-                let target = open_or_focus_main_window(&notify_slot, cx);
-                let _ = target.window.update(cx, |_, window, cx| {
-                    target.daemon.update(cx, |daemon, cx| {
-                        daemon.section = qaqh_gpui_shell::daemon::PrimarySection::Home;
-                        daemon.settings_open = false;
-                        daemon.new_session_open = false;
-                        daemon.select(seed, window, cx);
+                open_or_focus_main_window(&notify_slot, cx, move |target, cx| {
+                    let _ = target.window.update(cx, |_, window, cx| {
+                        target.daemon.update(cx, |daemon, cx| {
+                            daemon.section = qaqh_gpui_shell::daemon::PrimarySection::Home;
+                            daemon.settings_open = false;
+                            daemon.new_session_open = false;
+                            daemon.select(seed, window, cx);
+                        });
+                        window.activate_window();
+                        cx.activate(true);
                     });
-                    window.activate_window();
-                    cx.activate(true);
                 });
             }
         });
@@ -374,7 +397,7 @@ pub fn launch(tray_enabled: bool) {
                         match command {
                             TrayCommand::ShowWindow => {
                                 cx.update(|cx| {
-                                    open_or_focus_main_window(&tray_window, cx);
+                                    open_or_focus_main_window(&tray_window, cx, |_, _| {});
                                 });
                             }
                             TrayCommand::QuitPrompt => {

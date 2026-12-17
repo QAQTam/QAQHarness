@@ -31,11 +31,10 @@ qaqh-gpui-session = { path = "crates/qaqh-gpui-session" }
 qaqh-gpui-shell = { path = "crates/qaqh-gpui-shell" }
 
 # ---- gpui-kit 统一基座(纯原生,零 WebView) ----
-# longbridge/gpui-kit 单一顶层伞包(Apache-2.0):内部严格锁死同源的
-# gpui-pre(=0.3.14) + gpui-pre-platform(=0.3.14) + gpui-base(0.11.0)
-# + gpui-component(0.11.0) + gpui-kit-assets(0.11.0),避免 4 个散包手工 pin 漂移。
-# 默认挂上游 gpui-pre 后端;不启用 tree-sitter-languages/decimal/inspector/syntect/speech。
-gpui-kit = "=0.11.0"
+# longbridge/gpui-kit 1.0 稳定版伞包(Apache-2.0):内部严格锁死同源的官方独立
+# gpui(=0.3.0) + gpui-base(1.0.0) + gpui-component(1.0.0) + gpui-kit-assets(1.0.0),
+# 避免散包手工 pin 漂移;默认不启用 tree-sitter-languages/decimal/inspector/syntect/speech。
+gpui-kit = "=1.0.0"
 
 # ---- 核心 path 依赖(同仓双 Workspace:指向 ../core/crates/...) ----
 # 传输实现(本地发现 + V3 客户端 + 全局 tokio 运行时)。协议类型一律来自
@@ -97,8 +96,3 @@ opt-level = 2
 lto = "thin"
 codegen-units = 16
 strip = true
-
-# 临时上游补丁（修复 gpui-base 0.11.0 inline_flow::hanging_len CJK 折行 Panic，见 longbridge/gpui-kit#4306 / PR #4309）。
-# 锚定 QAQTam/gpui-kit patch/gpui-base-0.11.0 精确 rev，上游合入发版后删除此段即可。
-[patch.crates-io]
-gpui-base = { git = "https://github.com/QAQTam/gpui-kit.git", rev = "e907b897cf41380650202d576cc2287863434bff" }

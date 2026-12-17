@@ -87,7 +87,7 @@ mod tests {
             let (tx, _rx) = futures::channel::mpsc::unbounded();
             let seed = SessionId::new("ses_reentrancy_guard").expect("valid session id");
             let flag = constructed_flag.clone();
-            let result = cx.open_window(WindowOptions::default(), |window, cx| {
+            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
                 let store = cx.new(|cx| {
                     SessionStore::new(
                         seed,
@@ -101,9 +101,9 @@ mod tests {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 store
             });
-            assert!(result.is_ok(), "headless open_window failed: {:?}", result.err());
-            // calloop::EventLoop::run 在入口会重置 stop 标志，必须排入事件循环首拍再 quit。
-            cx.spawn(async |cx| {
+            cx.spawn(async move |cx| {
+                let result = open_task.await;
+                assert!(result.is_ok(), "headless open_window failed: {:?}", result.err());
                 cx.update(|cx| cx.quit());
             })
             .detach();
