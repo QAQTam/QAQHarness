@@ -1169,6 +1169,7 @@ pub fn model_params_modal(
             div()
                 .px_4()
                 .py_3()
+                .rounded_t(px(RADIUS_CARD - 1.0))
                 .bg(t.surface_subtle)
                 .border_b_1()
                 .border_color(t.border_subtle)

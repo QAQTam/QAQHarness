@@ -354,6 +354,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
         .gap_1p5()
         .px_3()
         .py_2()
+        .rounded_t(px(RADIUS_STAGE - 1.0))
         .bg(t.surface_subtle)
         .border_b_1()
         .border_color(t.border_subtle)

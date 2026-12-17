@@ -1546,6 +1546,7 @@ fn tool_card(
                 .gap_2()
                 .px_1p5()
                 .py_1()
+                .rounded_t(px(RADIUS_CARD - 1.0))
                 .bg(t.surface_subtle)
                 .border_b_1()
                 .border_color(t.border_subtle)

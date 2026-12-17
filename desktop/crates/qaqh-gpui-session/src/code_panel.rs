@@ -1951,6 +1951,7 @@ pub fn render(
                 .justify_between()
                 .gap_2()
                 .px_3p5()
+                .rounded_t(px(RADIUS_STAGE - 1.0))
                 .bg(t.surface_subtle)
                 .border_b_1()
                 .border_color(t.border_subtle)
