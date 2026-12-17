@@ -1564,13 +1564,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-gpui-a2ui"
-version = "27.0.0-alpha.5"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "qaqh-protocol"
 version = "27.0.0-alpha.5"
 dependencies = [
@@ -1611,7 +1604,6 @@ dependencies = [
  "pulldown-cmark",
  "qaqh-client",
  "qaqh-config",
- "qaqh-gpui-a2ui",
  "qaqh-protocol",
  "qrcode",
  "ratatui",

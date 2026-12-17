@@ -410,7 +410,7 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
-    if tool_name == "visualize" {
+    if tool_name == "a2ui" {
         return PermissionDecision::AutoApprove;
     }
 

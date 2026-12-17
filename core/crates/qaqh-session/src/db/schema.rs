@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 24;
+pub const SCHEMA_VERSION: u32 = 25;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 24;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 25;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -245,6 +245,15 @@ CREATE TABLE session_todo_state (
     max_auto_turns   INTEGER NOT NULL DEFAULT 24,
     archived         INTEGER NOT NULL DEFAULT 0,
     cleared_notified INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE surfaces (
+    session_id       TEXT NOT NULL,
+    surface_id       TEXT NOT NULL,
+    surface_postcard BLOB NOT NULL,
+    revision         INTEGER NOT NULL,
+    updated_at_ms    INTEGER NOT NULL,
+    PRIMARY KEY (session_id, surface_id)
 );
 
 CREATE TABLE paired_devices (

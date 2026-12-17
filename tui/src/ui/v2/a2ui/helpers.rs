@@ -2,7 +2,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use qaqh_gpui_a2ui::{
+use qaqh_protocol::a2ui::{
     A2uiButtonVariant, A2uiComponentKind, A2uiTextVariant, A2uiTone, SurfaceDocument,
 };
 
@@ -107,8 +107,8 @@ pub(super) fn prefixed_line(indent: usize, mut spans: Vec<Span<'static>>) -> Lin
 }
 
 pub(super) fn compute_column_widths(
-    columns: &[qaqh_gpui_a2ui::A2uiTableColumn],
-    rows: &[std::collections::BTreeMap<String, qaqh_gpui_a2ui::A2uiValue>],
+    columns: &[qaqh_protocol::a2ui::A2uiTableColumn],
+    rows: &[std::collections::BTreeMap<String, qaqh_protocol::a2ui::A2uiValue>],
     max_width: usize,
 ) -> Vec<usize> {
     let mut widths: Vec<usize> = columns

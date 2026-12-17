@@ -7,7 +7,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, Hsla, SharedString, div, px};
-use qaqh_gpui_a2ui::{
+use qaqh_protocol::a2ui::{
     A2uiAlign, A2uiButtonVariant, A2uiComponent, A2uiComponentKind, A2uiDirection, A2uiTextVariant,
     A2uiTone, MAX_TREE_DEPTH, SurfaceDocument,
 };
@@ -248,7 +248,7 @@ fn render_component(
             label,
             indeterminate,
         } => {
-            let max_val = max.unwrap_or(100.0).max(0.0001);
+            let max_val = max.map(|n| n.get()).unwrap_or(100.0).max(0.0001);
             let raw = doc.resolve_number(value);
             let pct = ((raw / max_val) * 100.0).clamp(0.0, 100.0) as f32;
             let bar = Progress::new(SharedString::from(format!("a2ui-prog-{sid}-{cid}")))

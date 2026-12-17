@@ -3,6 +3,8 @@
 //! Workspace 只负责管理面与只读观测；正文历史由 V2 fullscreen Agent View
 //! 自己持有，因此这里不维护终端 scrollback。
 
+#[cfg(test)]
+use crate::protocol::MemberBackend;
 use ratatui::Frame;
 use ratatui::crossterm::event::MouseButton;
 use ratatui::layout::{Constraint, Layout, Rect};

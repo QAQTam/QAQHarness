@@ -88,6 +88,7 @@ pub fn load_session_snapshot(
             .transpose()
             .map_err(|error| DbError::Corrupt(format!("handoff session id: {error}")))?,
         created_at_ms: ms(row.created_at_ms),
+        surfaces: super::surfaces::load_all(conn, session_id)?,
     })
 }
 

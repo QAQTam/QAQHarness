@@ -5,7 +5,6 @@
 resolver = "3"
 members = [
     "crates/qaqh-gpui",
-    "crates/qaqh-gpui-a2ui",
     "crates/qaqh-gpui-wire",
     "crates/qaqh-gpui-kit",
     "crates/qaqh-gpui-render",
@@ -25,7 +24,6 @@ string_slice = "deny"
 
 [workspace.dependencies]
 # ---- 前端内部 crate ----
-qaqh-gpui-a2ui = { path = "crates/qaqh-gpui-a2ui" }
 qaqh-gpui-wire = { path = "crates/qaqh-gpui-wire" }
 qaqh-gpui-kit = { path = "crates/qaqh-gpui-kit" }
 qaqh-gpui-render = { path = "crates/qaqh-gpui-render" }

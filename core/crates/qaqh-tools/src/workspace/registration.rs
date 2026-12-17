@@ -64,6 +64,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "a2ui",
                 "apply_patch",
                 "ask",
                 "confirm_apply",
@@ -81,7 +82,6 @@ mod tests {
                 "todo_write",
                 "tool_call",
                 "tool_search",
-                "visualize",
                 "web_fetch",
                 "write",
                 "write_stdin",

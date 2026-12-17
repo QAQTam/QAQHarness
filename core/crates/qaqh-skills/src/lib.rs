@@ -439,9 +439,6 @@ fn bundled_policy(name: &str) -> BundledPolicy {
         "qaqh-tool-search" => BundledPolicy::Lazy {
             gates: &["tool_search"],
         },
-        "qaqh-visualize" => BundledPolicy::Lazy {
-            gates: &["visualize", "tool_search"],
-        },
         "qaqh-mcp" => BundledPolicy::Lazy {
             gates: &["mcp_list"],
         },
@@ -765,7 +762,6 @@ mod tests {
         assert!(!section.contains("- qaqh-ask (bundled):"));
         assert!(!section.contains("- qaqh-apply-patch (bundled):"));
         assert!(!section.contains("- qaqh-tool-search (bundled):"));
-        assert!(!section.contains("- qaqh-visualize (bundled):"));
 
         assert!(!section.contains("### skill:"));
         assert!(!section.contains("# QAQHarness 环境变量缺失的排查与注入"));
@@ -780,7 +776,6 @@ mod tests {
         assert!(with_search.contains("- qaqh-ask (bundled):"));
         assert!(with_search.contains("- qaqh-apply-patch (bundled):"));
         assert!(with_search.contains("- qaqh-tool-search (bundled):"));
-        assert!(with_search.contains("- qaqh-visualize (bundled):"));
         assert!(!with_search.contains("## ASK v1 grammar"));
         assert!(!with_search.contains("# Execution Sessions"));
 

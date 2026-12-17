@@ -1,9 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
+//! A2UI v1.0 `validate` 模块（`ADR-0070`）。
 
-use crate::{
-    A2uiAction, A2uiBoundValue, A2uiComponent, A2uiComponentKind, A2uiError, BoundBool,
-    BoundNumber, BoundString, BoundStrings, JsonPointer, MAX_TEXT_BYTES, MAX_TREE_DEPTH,
-};
+use crate::a2ui::error::A2uiError;
+use crate::a2ui::model::*;
+use crate::a2ui::pointer::JsonPointer;
+use crate::a2ui::{MAX_TEXT_BYTES, MAX_TREE_DEPTH};
+
+use std::collections::{BTreeMap, HashSet};
 
 pub(crate) fn check_text_len(field: &str, text: &str) -> Result<(), A2uiError> {
     if text.len() > MAX_TEXT_BYTES {

@@ -235,6 +235,9 @@ impl SkeletonSession {
             CommandRequest::StopTeam { .. } | CommandRequest::DeleteTeam { .. } => {
                 Err(not_wired("团队控制原语由 RealBackend(v3_bridge)承载"))
             }
+            CommandRequest::InvokeSurfaceAction { .. } => {
+                Err(not_wired("A2UI Surface 动作由 RealBackend(v3_bridge)承载"))
+            }
         }
     }
 

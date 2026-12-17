@@ -10,6 +10,8 @@
 //! 语义下标；下标必须来自同一次 [`App::sidebar_rows`]，绘制与点击各算一次
 //! 但事实源相同。
 
+#[cfg(test)]
+use crate::protocol::MemberBackend;
 use ratatui::Frame;
 
 /// 侧栏固定宽度（布局常量；绘制与命中共享）。

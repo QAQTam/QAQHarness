@@ -282,8 +282,8 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
         qaqh_tool_core::v2::V3ToolView::SkillListing { names, resources, entries } => {
             ToolArtifactView::SkillListing { names, resources, entries }
         }
-        qaqh_tool_core::v2::V3ToolView::VisualizationAck { widget, message } => {
-            ToolArtifactView::VisualizationAck { widget, message }
+        qaqh_tool_core::v2::V3ToolView::SurfaceAck { surface_id, revision } => {
+            ToolArtifactView::SurfaceAck { surface_id, revision }
         }
         qaqh_tool_core::v2::V3ToolView::McpCatalog { servers } => ToolArtifactView::McpCatalog {
             servers: servers

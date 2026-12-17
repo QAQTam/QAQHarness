@@ -100,6 +100,7 @@ pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<Stri
             "session_goals",
             "session_todos",
             "session_todo_state",
+            "surfaces",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }

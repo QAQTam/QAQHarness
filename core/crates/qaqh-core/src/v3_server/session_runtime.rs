@@ -332,6 +332,7 @@ impl SessionRuntime {
             custom_tools: Vec::new(),
             handoff_from: None,
             created_at_ms: self.created_at_ms,
+            surfaces: Vec::new(),
         }
     }
 

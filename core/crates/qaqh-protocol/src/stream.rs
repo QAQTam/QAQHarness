@@ -782,6 +782,13 @@ pub enum SessionEvent {
         /// 阻塞原因文案。
         reason: String,
     },
+    /// A2UI Surface 变更（`Reliable` 投递；`Box` 守 192 字节上限）。
+    SurfaceUpdated {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 降维后的强类型 Surface 操作。
+        op: Box<crate::a2ui::A2uiSurfaceOp>,
+    },
     /// 会话被删除。
     SessionRemoved {
         /// 会话 id。
@@ -845,6 +852,7 @@ impl SessionEvent {
             | Self::GoalUpdated { session_id, .. }
             | Self::HandoffSealed { session_id, .. }
             | Self::PromptBlocked { session_id, .. }
+            | Self::SurfaceUpdated { session_id, .. }
             | Self::SessionRemoved { session_id }
             | Self::ResyncRequired { session_id, .. } => session_id,
         }

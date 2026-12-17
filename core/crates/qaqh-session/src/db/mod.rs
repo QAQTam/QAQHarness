@@ -14,6 +14,7 @@ pub mod maintenance;
 pub mod projection;
 pub mod quota;
 pub mod read_pool;
+pub mod surfaces;
 pub mod receipts;
 pub mod schema;
 pub mod sessions;

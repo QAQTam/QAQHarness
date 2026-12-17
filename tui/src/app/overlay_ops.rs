@@ -1,5 +1,7 @@
 //! 覆盖层/首页按键路由（自 app/mod.rs 拆分，行为不变）。
 
+#[cfg(test)]
+use crate::protocol::MemberBackend;
 use super::*;
 use crate::app::transcript_view::TimelineBlockKind;
 

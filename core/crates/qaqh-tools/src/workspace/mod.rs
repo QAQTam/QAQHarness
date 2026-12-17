@@ -40,7 +40,7 @@ pub mod ask_user;
 
 pub mod todo;
 
-pub mod visualize;
+pub mod a2ui;
 
 pub use crate::permission::workspace;
 #[cfg(feature = "local-exec")]

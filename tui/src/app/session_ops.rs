@@ -5,6 +5,8 @@
 //! 上一代（V2）的会话列表条目、查询请求与命令面词表已随 `ADR-0042` 物理退役，
 //! 本模块不保留任何旧词表分支。
 
+#[cfg(test)]
+use crate::protocol::MemberBackend;
 use super::*;
 use crate::protocol::{ModelSelection, WorkspaceEntry};
 

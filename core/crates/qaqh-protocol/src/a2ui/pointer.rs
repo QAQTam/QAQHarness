@@ -1,27 +1,34 @@
+//! A2UI v1.0 `pointer` 模块（`ADR-0070`）。
+
+use crate::a2ui::error::A2uiError;
+use crate::a2ui::value::{A2uiValue, estimate_value_bytes};
+use crate::a2ui::MAX_DATA_MODEL_BYTES;
+
 use std::collections::BTreeMap;
 
-use crate::{A2uiError, A2uiValue, MAX_DATA_MODEL_BYTES, estimate_value_bytes};
-
-/// Validated RFC-6901 JSON Pointer (`""` for root, `"/a/b/0"` for nested tokens).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// JsonPointer 结构体。
 pub struct JsonPointer {
     tokens: Vec<String>,
 }
 
 impl JsonPointer {
+    /// 函数 root。
     pub fn root() -> Self {
         Self { tokens: Vec::new() }
     }
 
+    /// 函数 is_root。
     pub fn is_root(&self) -> bool {
         self.tokens.is_empty()
     }
 
+    /// 函数 tokens。
     pub fn tokens(&self) -> &[String] {
         &self.tokens
     }
 
-    /// Parse and strictly validate an RFC-6901 JSON Pointer.
+    /// 函数 parse。
     pub fn parse(raw: &str) -> Result<Self, A2uiError> {
         if raw.is_empty() {
             return Ok(Self::root());
@@ -36,12 +43,14 @@ impl JsonPointer {
         Ok(Self { tokens })
     }
 
+    /// 函数 child。
     pub fn child(&self, segment: &str) -> Self {
         let mut tokens = self.tokens.clone();
         tokens.push(segment.to_owned());
         Self { tokens }
     }
 
+    /// 函数 to_pointer_string。
     pub fn to_pointer_string(&self) -> String {
         if self.tokens.is_empty() {
             return String::new();
@@ -54,7 +63,7 @@ impl JsonPointer {
         out
     }
 
-    /// Read a value from `root` by RFC-6901 pointer.
+    /// 函数 get。
     pub fn get<'a>(&self, root: &'a A2uiValue) -> Result<Option<&'a A2uiValue>, A2uiError> {
         let mut current = root;
         for token in &self.tokens {
@@ -81,7 +90,7 @@ impl JsonPointer {
         Ok(Some(current))
     }
 
-    /// Write a value into `root` at this pointer, validating text & DataModel budgets atomically.
+    /// 函数 set。
     pub fn set(&self, root: &mut A2uiValue, value: A2uiValue) -> Result<(), A2uiError> {
         value.validate_text_budgets("data_model")?;
         let new_bytes = estimate_value_bytes(&value);
@@ -112,7 +121,7 @@ impl JsonPointer {
         Ok(())
     }
 
-    /// Remove a key/element from `root`. Removing root `""` is rejected Fail-Closed.
+    /// 函数 remove。
     pub fn remove(&self, root: &mut A2uiValue) -> Result<Option<A2uiValue>, A2uiError> {
         let Some((last, parent_tokens)) = self.tokens.split_last() else {
             return Err(A2uiError::CannotRemoveRoot);

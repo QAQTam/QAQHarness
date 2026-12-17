@@ -29,6 +29,7 @@ pub fn apply_snapshot(session: &mut SessionState, snapshot: &SessionSnapshot) {
     session.activity = Some(snapshot.activity);
     session.goal = snapshot.goal.clone();
     session.ready = true;
+    session.surfaces = snapshot.surfaces.clone();
     session.rendering_epoch = session.rendering_epoch.saturating_add(1);
 }
 
@@ -120,7 +121,7 @@ fn collect_artifact_content(view: &ToolArtifactView, ids: &mut HashSet<String>) 
         | ToolArtifactView::TodoSnapshot { .. }
         | ToolArtifactView::AskCard { .. }
         | ToolArtifactView::SkillListing { .. }
-        | ToolArtifactView::VisualizationAck { .. }
+        | ToolArtifactView::SurfaceAck { .. }
         | ToolArtifactView::McpCatalog { .. }
         | ToolArtifactView::ControlAck { .. } => {}
     }

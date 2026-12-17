@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, Subscription, Window};
-use qaqh_gpui_a2ui::{A2uiAction, A2uiComponentKind, SurfaceDocument};
+use qaqh_protocol::a2ui::{A2uiAction, A2uiComponentKind, SurfaceDocument};
 
 use super::{A2uiEvent, A2uiEventHandler};
 
@@ -148,7 +148,7 @@ impl SurfaceEntityCache {
                     let key = (sid.clone(), cid.clone());
                     let max_idx = tabs.len().saturating_sub(1);
                     if let Some(path) = selected_index
-                        && let Ok(ptr) = qaqh_gpui_a2ui::JsonPointer::parse(path)
+                        && let Ok(ptr) = qaqh_protocol::a2ui::JsonPointer::parse(path)
                         && let Ok(Some(val)) = ptr.get(&doc.data_model)
                         && let Some(idx) = val.as_i64()
                     {

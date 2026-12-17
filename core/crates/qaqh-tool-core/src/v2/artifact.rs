@@ -244,7 +244,7 @@ pub enum ToolArtifact {
         entries: Vec<String>,
     },
 
-    VisualizationAck { widget: String, message: String },
+    SurfaceAck { surface_id: String, revision: u64 },
 
     McpCatalog { servers: Vec<McpServerCatalog> },
 
@@ -275,7 +275,7 @@ impl ToolArtifact {
             Self::AskCard { .. } => "ask_card",
             Self::WebDocument { .. } => "web_document",
             Self::SkillListing { .. } => "skill_listing",
-            Self::VisualizationAck { .. } => "visualization_ack",
+            Self::SurfaceAck { .. } => "surface_ack",
             Self::McpCatalog { .. } => "mcp_catalog",
             Self::ControlAck { .. } => "control_ack",
             Self::External { .. } => "external",
@@ -621,8 +621,8 @@ fn summary_line(artifact: &ToolArtifact) -> String {
                 out
             }
         }
-        ToolArtifact::VisualizationAck { widget, message } => {
-            format!("[visualize {widget}] {message}")
+        ToolArtifact::SurfaceAck { surface_id, revision } => {
+            format!("[a2ui {surface_id}] rev={revision}")
         }
         ToolArtifact::McpCatalog { servers } => {
             let mut out = format!("[mcp] {} servers", servers.len());
@@ -812,9 +812,9 @@ pub enum V3ToolView {
         #[serde(default)]
         entries: Vec<String>,
     },
-    VisualizationAck {
-        widget: String,
-        message: String,
+    SurfaceAck {
+        surface_id: String,
+        revision: u64,
     },
     McpCatalog {
         servers: Vec<McpServerCatalog>,
@@ -934,8 +934,8 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             resources,
             entries,
         },
-        ToolArtifact::VisualizationAck { widget, message } => {
-            V3ToolView::VisualizationAck { widget, message }
+        ToolArtifact::SurfaceAck { surface_id, revision } => {
+            V3ToolView::SurfaceAck { surface_id, revision }
         }
         ToolArtifact::McpCatalog { servers } => V3ToolView::McpCatalog { servers },
         ToolArtifact::ControlAck { tool, message } => V3ToolView::ControlAck { tool, message },

@@ -23,7 +23,6 @@ qaqh-protocol = { path = "../core/crates/qaqh-protocol" }
 # 只吃 DTO：`default-features = false` 去掉 runtime（tokio/reqwest/磁盘加载），
 # TUI 不落任何配置写入，全部经 `ConfigRequest` 交给 daemon。
 qaqh-config = { path = "../core/crates/qaqh-config", default-features = false }
-qaqh-gpui-a2ui = { path = "../desktop/crates/qaqh-gpui-a2ui" }
 
 # ── 渲染与输入（与 core workspace 锁同一版本，CI/离线可编译）─────────
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }

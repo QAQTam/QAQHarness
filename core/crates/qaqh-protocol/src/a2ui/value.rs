@@ -1,27 +1,39 @@
+//! A2UI v1.0 `value` 模块（`ADR-0070`）。
+
+use crate::a2ui::error::A2uiError;
+use crate::a2ui::model::A2uiNumber;
+use crate::a2ui::MAX_TEXT_BYTES;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{A2uiError, MAX_TEXT_BYTES};
-
-/// Strongly-typed data model value without `serde_json::Value`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// A2uiValue 枚举。
 pub enum A2uiValue {
     #[default]
+    /// Null 项。
     Null,
+    /// Bool 项。
     Bool(bool),
+    /// Int 项。
     Int(i64),
-    Float(f64),
+    /// Float 项。
+    Float(A2uiNumber),
+    /// String 项。
     String(String),
+    /// Array 项。
     Array(Vec<A2uiValue>),
+    /// Object 项。
     Object(BTreeMap<String, A2uiValue>),
 }
 
 impl A2uiValue {
+    /// 函数 object。
     pub fn object() -> Self {
         Self::Object(BTreeMap::new())
     }
 
+    /// 函数 type_name。
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Null => "null",
@@ -34,6 +46,7 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 as_str。
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s.as_str()),
@@ -41,6 +54,7 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 as_bool。
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
@@ -48,6 +62,7 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 as_i64。
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Int(i) => Some(*i),
@@ -55,14 +70,16 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 as_f64。
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            Self::Float(v) => Some(*v),
+            Self::Float(v) => Some(v.get()),
             Self::Int(i) => Some(*i as f64),
             _ => None,
         }
     }
 
+    /// 函数 as_array。
     pub fn as_array(&self) -> Option<&[A2uiValue]> {
         match self {
             Self::Array(items) => Some(items.as_slice()),
@@ -70,6 +87,7 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 as_object。
     pub fn as_object(&self) -> Option<&BTreeMap<String, A2uiValue>> {
         match self {
             Self::Object(map) => Some(map),
@@ -77,12 +95,14 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 to_display_string。
     pub fn to_display_string(&self) -> String {
         match self {
             Self::Null => String::new(),
             Self::Bool(b) => b.to_string(),
             Self::Int(i) => i.to_string(),
             Self::Float(f) => {
+                let f = f.get();
                 if f.fract() == 0.0 {
                     format!("{f:.0}")
                 } else {
@@ -98,6 +118,7 @@ impl A2uiValue {
         }
     }
 
+    /// 函数 validate_text_budgets。
     pub fn validate_text_budgets(&self, field: &str) -> Result<(), A2uiError> {
         match self {
             Self::String(s) => {
@@ -160,11 +181,11 @@ impl From<i64> for A2uiValue {
 
 impl From<f64> for A2uiValue {
     fn from(value: f64) -> Self {
-        Self::Float(value)
+        Self::Float(A2uiNumber::new(value))
     }
 }
 
-/// Deterministic serialized byte estimate for enforcing the 256 KiB DataModel budget.
+/// 函数 estimate_value_bytes。
 pub fn estimate_value_bytes(value: &A2uiValue) -> usize {
     match value {
         A2uiValue::Null => 1,

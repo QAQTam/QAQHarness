@@ -1,28 +1,37 @@
+//! A2UI v1.0 `surface` 模块（`ADR-0070`）。
+
+use crate::a2ui::error::A2uiError;
+use crate::a2ui::model::*;
+use crate::a2ui::pointer::JsonPointer;
+use crate::a2ui::validate::{check_text_len, validate_component, validate_component_tree};
+use crate::a2ui::value::{A2uiValue, estimate_value_bytes};
+use crate::a2ui::{MAX_COMPONENTS_PER_SURFACE, MAX_DATA_MODEL_BYTES};
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::validate::{check_text_len, validate_component, validate_component_tree};
-use crate::{
-    A2uiAction, A2uiActionInvocation, A2uiActionTarget, A2uiBoundValue, A2uiCallerPolicy,
-    A2uiComponent, A2uiError, A2uiFunctionDecl, A2uiSurfaceOp, A2uiValue, BoundBool, BoundNumber,
-    BoundString, BoundStrings, JsonPointer, MAX_COMPONENTS_PER_SURFACE, MAX_DATA_MODEL_BYTES,
-    estimate_value_bytes,
-};
-
-/// Authoritative in-memory state of a single A2UI v1.0 Surface.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// SurfaceDocument 结构体。
 pub struct SurfaceDocument {
+    /// pub 项。
     pub surface_id: String,
+    /// pub 项。
     pub catalog_id: String,
+    /// pub 项。
     pub root_id: String,
+    /// pub 项。
     pub components: BTreeMap<String, A2uiComponent>,
+    /// pub 项。
     pub data_model: A2uiValue,
+    /// pub 项。
     pub functions: BTreeMap<String, A2uiFunctionDecl>,
+    /// pub 项。
     pub revision: u64,
 }
 
 impl SurfaceDocument {
+    /// 函数 from_create。
     pub fn from_create(
         surface_id: String,
         catalog_id: String,
@@ -78,6 +87,7 @@ impl SurfaceDocument {
         Ok(doc)
     }
 
+    /// 函数 update_components。
     pub fn update_components(&mut self, components: Vec<A2uiComponent>) -> Result<(), A2uiError> {
         let mut staged = self.components.clone();
         for component in components {
@@ -96,6 +106,7 @@ impl SurfaceDocument {
         Ok(())
     }
 
+    /// 函数 update_data_model。
     pub fn update_data_model(
         &mut self,
         path: &str,
@@ -112,14 +123,17 @@ impl SurfaceDocument {
         Ok(())
     }
 
+    /// 函数 validate_tree。
     pub fn validate_tree(&self) -> Result<(), A2uiError> {
         validate_component_tree(&self.root_id, &self.components)
     }
 
+    /// 函数 component。
     pub fn component(&self, id: &str) -> Option<&A2uiComponent> {
         self.components.get(id)
     }
 
+    /// 函数 resolve_string。
     pub fn resolve_string(&self, bound: &BoundString) -> String {
         match bound {
             BoundString::Literal(s) => s.clone(),
@@ -131,6 +145,7 @@ impl SurfaceDocument {
         }
     }
 
+    /// 函数 resolve_bool。
     pub fn resolve_bool(&self, bound: &BoundBool) -> bool {
         match bound {
             BoundBool::Literal(b) => *b,
@@ -142,9 +157,10 @@ impl SurfaceDocument {
         }
     }
 
+    /// 函数 resolve_number。
     pub fn resolve_number(&self, bound: &BoundNumber) -> f64 {
         match bound {
-            BoundNumber::Literal(n) => *n,
+            BoundNumber::Literal(n) => n.get(),
             BoundNumber::Path(path) => JsonPointer::parse(path)
                 .ok()
                 .and_then(|ptr| ptr.get(&self.data_model).ok().flatten())
@@ -153,6 +169,7 @@ impl SurfaceDocument {
         }
     }
 
+    /// 函数 resolve_strings。
     pub fn resolve_strings(&self, bound: &BoundStrings) -> Vec<String> {
         match bound {
             BoundStrings::Literal(items) => items.clone(),
@@ -169,6 +186,7 @@ impl SurfaceDocument {
         }
     }
 
+    /// 函数 resolve_table_rows。
     pub fn resolve_table_rows(
         &self,
         rows_path: Option<&str>,
@@ -186,6 +204,7 @@ impl SurfaceDocument {
         static_rows.to_vec()
     }
 
+    /// 函数 set_bound_string。
     pub fn set_bound_string(&mut self, path: &str, value: String) -> Result<(), A2uiError> {
         let ptr = JsonPointer::parse(path)?;
         ptr.set(&mut self.data_model, A2uiValue::String(value))?;
@@ -193,6 +212,7 @@ impl SurfaceDocument {
         Ok(())
     }
 
+    /// 函数 set_bound_bool。
     pub fn set_bound_bool(&mut self, path: &str, value: bool) -> Result<(), A2uiError> {
         let ptr = JsonPointer::parse(path)?;
         ptr.set(&mut self.data_model, A2uiValue::Bool(value))?;
@@ -200,6 +220,7 @@ impl SurfaceDocument {
         Ok(())
     }
 
+    /// 函数 toggle_choice。
     pub fn toggle_choice(
         &mut self,
         path: &str,
@@ -232,7 +253,7 @@ impl SurfaceDocument {
         Ok(current)
     }
 
-    /// Resolve a UI action into a strongly-typed invocation, enforcing `allowed_callers` Fail-Closed.
+    /// 函数 resolve_action。
     pub fn resolve_action(
         &self,
         component_id: &str,
@@ -273,22 +294,25 @@ impl SurfaceDocument {
         })
     }
 
+    /// 函数 function_policy。
     pub fn function_policy(&self, action_name: &str) -> Option<A2uiCallerPolicy> {
         self.functions.get(action_name).map(|f| f.allowed_callers)
     }
 }
 
-/// Collection of active A2UI surfaces keyed by `surface_id`.
 #[derive(Debug, Clone, Default)]
+/// SurfaceRegistry 结构体。
 pub struct SurfaceRegistry {
     surfaces: BTreeMap<String, SurfaceDocument>,
 }
 
 impl SurfaceRegistry {
+    /// 函数 new。
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// 函数 apply_op。
     pub fn apply_op(&mut self, op: A2uiSurfaceOp) -> Result<(), A2uiError> {
         match op {
             A2uiSurfaceOp::CreateSurface {
@@ -343,22 +367,27 @@ impl SurfaceRegistry {
         }
     }
 
+    /// 函数 get。
     pub fn get(&self, surface_id: &str) -> Option<&SurfaceDocument> {
         self.surfaces.get(surface_id)
     }
 
+    /// 函数 get_mut。
     pub fn get_mut(&mut self, surface_id: &str) -> Option<&mut SurfaceDocument> {
         self.surfaces.get_mut(surface_id)
     }
 
+    /// 函数 surface_ids。
     pub fn surface_ids(&self) -> impl Iterator<Item = &str> {
         self.surfaces.keys().map(String::as_str)
     }
 
+    /// 函数 len。
     pub fn len(&self) -> usize {
         self.surfaces.len()
     }
 
+    /// 函数 is_empty。
     pub fn is_empty(&self) -> bool {
         self.surfaces.is_empty()
     }

@@ -1,6 +1,6 @@
 //! Native GPUI A2UI v1.0 surface renderer and cross-frame entity cache.
 //!
-//! Stage A consumes `qaqh_gpui_a2ui` (`SurfaceDocument`, 14 typed components)
+//! Renderer consumes `qaqh_protocol::a2ui` (`SurfaceDocument`, 14 typed components)
 //! using `gpui-kit 0.11` and `*cx.colors()` theme tokens.
 
 pub mod cache;
@@ -12,7 +12,7 @@ mod tests;
 use std::rc::Rc;
 
 use gpui_kit::App;
-use qaqh_gpui_a2ui::{
+use qaqh_protocol::a2ui::{
     A2uiAction, A2uiActionInvocation, A2uiError, SurfaceDocument,
 };
 
@@ -127,7 +127,7 @@ pub fn apply_ui_event(
         } => {
             cache.set_tab_index(surface_id, component_id, *index);
             if let Some(p) = selected_index_path {
-                doc.update_data_model(p, Some(qaqh_gpui_a2ui::A2uiValue::Int(*index as i64)))?;
+                doc.update_data_model(p, Some(qaqh_protocol::a2ui::A2uiValue::Int(*index as i64)))?;
             }
             Ok(None)
         }

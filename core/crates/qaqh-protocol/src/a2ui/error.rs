@@ -1,25 +1,90 @@
+//! A2UI v1.0 `error` 模块（`ADR-0070`）。
+
 use std::fmt;
 
 /// Fail-Closed errors emitted by the A2UI surface engine and RFC-6901 pointer evaluator.
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum A2uiError {
+    /// 未知 Surface 标识。
     UnknownSurface(String),
+    /// 同 `surface_id` 的 Surface 已存在。
     SurfaceAlreadyExists(String),
+    /// 非法 catalog 标识。
     InvalidCatalogId(String),
+    /// Surface 树缺少根组件。
     MissingRoot(String),
-    MissingComponent { parent: String, child: String },
-    CycleDetected { component_id: String },
-    DepthExceeded { component_id: String, depth: usize, max: usize },
-    ComponentLimitExceeded { count: usize, max: usize },
-    DataModelBudgetExceeded { bytes: usize, max: usize },
-    TextBudgetExceeded { field: String, bytes: usize, max: usize },
+    /// 组件引用了不存在的子组件。
+    MissingComponent {
+        /// `parent` 详情。
+        parent: String,
+        /// `child` 详情。
+        child: String,
+    },
+    /// 组件图存在环（Fail-Closed）。
+    CycleDetected {
+        /// `component_id` 详情。
+        component_id: String,
+    },
+    /// 组件树深度超过预算。
+    DepthExceeded {
+        /// `component_id` 详情。
+        component_id: String,
+        /// `depth` 详情。
+        depth: usize,
+        /// `max` 详情。
+        max: usize,
+    },
+    /// 组件数量超过预算。
+    ComponentLimitExceeded {
+        /// `count` 详情。
+        count: usize,
+        /// `max` 详情。
+        max: usize,
+    },
+    /// DataModel 估算字节超过预算。
+    DataModelBudgetExceeded {
+        /// `bytes` 详情。
+        bytes: usize,
+        /// `max` 详情。
+        max: usize,
+    },
+    /// 单文本字段超过预算。
+    TextBudgetExceeded {
+        /// `field` 详情。
+        field: String,
+        /// `bytes` 详情。
+        bytes: usize,
+        /// `max` 详情。
+        max: usize,
+    },
+    /// 非法或不合法的 JSON Pointer。
     InvalidPointer(String),
-    InvalidArrayIndex { segment: String },
-    ArrayIndexOutOfBounds { index: usize, len: usize },
+    /// 数组段不是合法索引。
+    InvalidArrayIndex {
+        /// `segment` 详情。
+        segment: String,
+    },
+    /// 数组索引越界。
+    ArrayIndexOutOfBounds {
+        /// `index` 详情。
+        index: usize,
+        /// `len` 详情。
+        len: usize,
+    },
+    /// 禁止移除 DataModel 根节点。
     CannotRemoveRoot,
+    /// 外部硬编码 payload（如 theme/brand）被拒绝。
     ForbiddenPayload(String),
+    /// 调用了未声明的函数。
     UnknownFunction(String),
-    TypeMismatch { expected: &'static str, actual: String },
+    /// 绑定值类型与目标类型不匹配。
+    TypeMismatch {
+        /// `expected` 详情。
+        expected: &'static str,
+        /// `actual` 详情。
+        actual: String,
+    },
 }
 
 impl fmt::Display for A2uiError {

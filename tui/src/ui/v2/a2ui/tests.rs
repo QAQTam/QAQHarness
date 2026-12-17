@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use qaqh_gpui_a2ui::{
+use qaqh_protocol::a2ui::{
     A2uiAction, A2uiActionParam, A2uiActionTarget, A2uiBoundValue, A2uiButtonVariant,
     A2uiCallerPolicy, A2uiChoiceOption, A2uiComponent, A2uiComponentKind, A2uiDirection,
     A2uiFunctionDecl, A2uiSurfaceOp, A2uiTabItem, A2uiTableColumn, A2uiTextVariant, A2uiTone,
@@ -113,7 +113,7 @@ fn demo_registry() -> SurfaceRegistry {
                 id: "prog".into(),
                 kind: A2uiComponentKind::Progress {
                     value: BoundNumber::literal(60.0),
-                    max: Some(100.0),
+                    max: Some(qaqh_protocol::a2ui::A2uiNumber::new(100.0)),
                     label: Some(BoundString::literal("Sync")),
                     indeterminate: false,
                 },

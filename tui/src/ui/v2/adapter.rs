@@ -794,8 +794,8 @@ fn artifact_header(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> Opti
         ToolArtifactView::SkillListing { names, .. } => Some(ToolHeader::Other {
             label: format!("skills · {}", names.len()),
         }),
-        ToolArtifactView::VisualizationAck { widget, .. } => Some(ToolHeader::Other {
-            label: format!("widget {widget}"),
+        ToolArtifactView::SurfaceAck { surface_id, .. } => Some(ToolHeader::Other {
+            label: format!("surface {surface_id}"),
         }),
         ToolArtifactView::McpCatalog { servers } => Some(ToolHeader::Other {
             label: format!("mcp · {} 服务", servers.len()),
@@ -933,11 +933,12 @@ fn artifact_body(artifact: Option<&ToolArtifactView>, _tool: &ToolCard) -> Artif
         | ToolArtifactView::GoalState { summary, .. }
         | ToolArtifactView::ControlAck {
             message: summary, ..
-        }
-        | ToolArtifactView::VisualizationAck {
-            message: summary, ..
         } => ArtifactBody {
             output: non_empty(summary),
+            ..ArtifactBody::default()
+        },
+        ToolArtifactView::SurfaceAck { surface_id, revision } => ArtifactBody {
+            output: non_empty(&format!("surface {surface_id} rev {revision}")),
             ..ArtifactBody::default()
         },
         ToolArtifactView::TodoSnapshot { items } => {

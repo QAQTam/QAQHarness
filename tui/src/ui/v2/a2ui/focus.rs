@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent};
-use qaqh_gpui_a2ui::{
+use qaqh_protocol::a2ui::{
     A2uiAction, A2uiActionInvocation, A2uiComponentKind, A2uiError, A2uiValue, MAX_TREE_DEPTH,
     SurfaceDocument,
 };
@@ -41,7 +41,7 @@ impl A2uiSurfaceUiState {
         {
             let max_idx = tabs.len().saturating_sub(1);
             if let Some(path) = selected_index
-                && let Ok(ptr) = qaqh_gpui_a2ui::JsonPointer::parse(path)
+                && let Ok(ptr) = qaqh_protocol::a2ui::JsonPointer::parse(path)
                 && let Ok(Some(val)) = ptr.get(&doc.data_model)
                 && let Some(idx) = val.as_i64()
             {

@@ -226,12 +226,12 @@ pub enum ToolArtifactView {
         /// 目录条目。
         entries: Vec<String>,
     },
-    /// 可视化挂载回执。
-    VisualizationAck {
-        /// widget 标识。
-        widget: String,
-        /// 回执消息。
-        message: String,
+    /// A2UI Surface 挂载摘要（强类型，代替旧 HTML `VisualizationAck`）。
+    SurfaceAck {
+        /// Surface 标识。
+        surface_id: String,
+        /// 当前修订号。
+        revision: u64,
     },
     /// MCP 服务目录。
     McpCatalog {

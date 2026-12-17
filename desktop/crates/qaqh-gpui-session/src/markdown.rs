@@ -2,7 +2,7 @@
 //! - 原生跨段文本拖选、双击选词、三击选段与复制;
 //! - 行内 `` `code` `` 等宽字体 + `0.875x` 缩字号 + `code_fg` 微色差 + 4px 圆角描边胶囊;
 //! - H1/H2 标题底部分割线;
-//! - 通过 `MarkdownPlugin` 保留文件/网址 Lucide 图标联动(`code_panel` / 浏览器)与 `widget` 卡片,
+//! - 通过 `MarkdownPlugin` 保留文件/网址 Lucide 图标联动(`code_panel` / 浏览器)；
 //!   以及 `highlight.rs` AST 语法高亮 + 右上角复制操作条。
 
 use std::cell::RefCell;
@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use qaqh_gpui_kit::icons::{AppIcon, file_icon, render_app_icon};
 use qaqh_gpui_kit::kit::{
-    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, shadow_card, shadow_popover, soft,
+    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, shadow_popover, soft,
 };
 use qaqh_gpui_kit::motion::effective_motion;
 use qaqh_gpui_kit::settings::{MotionLevel, Typography};
@@ -34,7 +34,6 @@ use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 use crate::store::SessionStore;
 
 const LINK_ICON_NODE: &str = "qaqh-link-icon";
-const WIDGET_NODE: &str = "qaqh-widget";
 const MAX_PILL_CHARS: usize = 72;
 
 /// 顶层 Markdown 宽表格相对正文栏宽的对称拓展上限(左右各 +15px,总 +30px)。
@@ -234,29 +233,6 @@ fn collect_plain_text(nodes: &[markdown_ast::Node], out: &mut String) {
                 }
             }
         }
-    }
-}
-
-/// widget marker 判定:`U+E200 visualize U+E202 {json} U+E201` 独占行。
-fn widget_line(line: &str) -> Option<Result<(String, Option<String>), ()>> {
-    let trimmed = line.trim();
-    let rest = trimmed.strip_prefix('\u{E200}')?;
-    let rest = rest.strip_prefix(" visualize ")?;
-    let rest = rest.strip_prefix('\u{E202}')?;
-    let payload = rest.strip_suffix('\u{E201}')?;
-    match serde_json::from_str::<serde_json::Value>(payload) {
-        Ok(value) => Some(Ok((
-            value
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            value
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned),
-        ))),
-        Err(_) => Some(Err(())),
     }
 }
 
@@ -651,151 +627,12 @@ fn github_meta_row(label: &'static str, value: impl IntoElement, t: &Palette) ->
         .child(div().flex_1().min_w_0().child(value))
 }
 
-struct WidgetBlockPlugin;
-
-impl MarkdownPlugin for WidgetBlockPlugin {
-    fn is_block(&self) -> bool {
-        true
-    }
-
-    fn name(&self) -> &str {
-        WIDGET_NODE
-    }
-
-    fn parse(
-        &self,
-        node: &markdown_ast::Node,
-        cx: &MarkdownParseContext<'_>,
-    ) -> Option<MarkdownNode> {
-        if !matches!(node, markdown_ast::Node::Paragraph(_)) {
-            return None;
-        }
-        let source = cx.node_source(node)?;
-        let lines: Vec<&str> = source.lines().collect();
-        if lines.is_empty() || !lines.iter().all(|line| widget_line(line).is_some()) {
-            return None;
-        }
-        let widgets: Vec<Result<(String, Option<String>), ()>> =
-            lines.into_iter().filter_map(widget_line).collect();
-        Some(MarkdownNode::new(WIDGET_NODE, widgets).text(source.to_owned()))
-    }
-
-    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(widgets) = node.data::<Vec<Result<(String, Option<String>), ()>>>() else {
-            return div().into_any_element();
-        };
-        let t = *cx.colors();
-        let base_offset = node.source_range().map_or(0, |r| r.start);
-        let mut col = div().flex().flex_col().gap_2();
-        for (idx, item) in widgets.iter().enumerate() {
-            let card = match item {
-                Ok((path, title)) => {
-                    let label = title.clone().unwrap_or_else(|| {
-                        std::path::Path::new(path)
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "widget".into())
-                    });
-                    let mut card = div()
-                        .id(("widget-card", base_offset + idx))
-                        .my_1()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .px_3p5()
-                        .py_3()
-                        .rounded(px(RADIUS_CARD))
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .bg(t.card)
-                        .shadow(shadow_card(&t))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .size(px(24.))
-                                        .rounded(px(RADIUS_CHIP))
-                                        .bg(t.accent_soft)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            Icon::new(IconName::Sparkles)
-                                                .with_size(Size::XSmall)
-                                                .text_color(t.accent),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .truncate()
-                                        .child(SharedString::from(label)),
-                                ),
-                        );
-                    if path.is_empty() {
-                        card = card.child(
-                            div()
-                                .text_xs()
-                                .text_color(t.dim)
-                                .child("(widget 指令解析失败)"),
-                        );
-                    } else {
-                        let url = format!(
-                            "file:///{}",
-                            path.replace('\\', "/").trim_start_matches('/')
-                        );
-                        card = card.child(
-                            div()
-                                .id(("widget-open", base_offset + idx))
-                                .self_start()
-                                .px_2p5()
-                                .py_1()
-                                .rounded(px(RADIUS_CHIP))
-                                .bg(t.accent_soft)
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.accent)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(t.accent_bg))
-                                .on_click(move |_, _, cx: &mut App| {
-                                    cx.open_url(&url);
-                                })
-                                .child("在浏览器中打开 →"),
-                        );
-                    }
-                    card
-                }
-                Err(()) => div()
-                    .id(("widget-broken", base_offset + idx))
-                    .my_1()
-                    .px_3p5()
-                    .py_2()
-                    .rounded(px(RADIUS_CARD))
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .bg(t.card)
-                    .text_xs()
-                    .text_color(t.dim)
-                    .child("(widget 指令解析失败)"),
-            };
-            col = col.child(card);
-        }
-        col.into_any_element()
-    }
-}
-
 /// 每个会话构建一次的稳定 Markdown 扩展配置(避免每帧触发 AST 重解析)。
 pub fn extensions(session: WeakEntity<SessionStore>) -> Arc<MarkdownExtensions> {
     Arc::new(
         MarkdownExtensions::default()
             .raw_html(false)
-            .plugin(LinkIconPlugin { session })
-            .plugin(WidgetBlockPlugin),
+            .plugin(LinkIconPlugin { session }),
     )
 }
 
@@ -1448,21 +1285,6 @@ mod tests {
         let ((rs_icon, _), _) =
             link_icons(&classify_href("crates/qaqh-gpui-shell/src/sidebar.rs#L10-L20").expect("rs"));
         assert_eq!(rs_icon, AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Rust));
-    }
-
-    #[test]
-    fn widget_line_parses_valid_and_rejects_partial() {
-        let marker =
-            "\u{E200} visualize \u{E202}{\"path\":\"D:/p/score.html\",\"title\":\"Score\"}\u{E201}";
-        assert_eq!(
-            widget_line(marker),
-            Some(Ok((
-                "D:/p/score.html".to_owned(),
-                Some("Score".to_owned())
-            )))
-        );
-        assert_eq!(widget_line("\u{E200} visualize \u{E202}{oops}\u{E201}"), Some(Err(())));
-        assert_eq!(widget_line("\u{E200} visualize \u{E202}{\"path\":"), None);
     }
 
     #[test]

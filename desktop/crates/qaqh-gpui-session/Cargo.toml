@@ -13,7 +13,6 @@ workspace = true
 acceptance = []
 
 [dependencies]
-qaqh-gpui-a2ui = { workspace = true }
 qaqh-gpui-wire = { workspace = true }
 qaqh-gpui-kit = { workspace = true }
 qaqh-gpui-render = { workspace = true }

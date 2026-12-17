@@ -290,6 +290,8 @@ pub struct SessionStore {
     /// Provider 请求重试中(ADR-0018):横幅投影;权威帧到达即清。
     pub provider_retry: Option<ProviderRetry>,
     pub exec_sessions: Vec<ExecSessionSnapshot>,
+    /// Active A2UI v1.0 surfaces (authoritative snapshot + SurfaceUpdated events).
+    pub surfaces: Vec<qaqh_protocol::a2ui::SurfaceDocument>,
     /// 执行会话输出:exec_session_id → (已收 offset 上界, 累计文本)。
     pub exec_output_tail: Vec<(ExecSessionId, u64, String)>,
     pub stream: StreamState,
@@ -457,6 +459,7 @@ impl SessionStore {
             handoff_open_ritual_done: false,
 provider_retry: None,
             exec_sessions: Vec::new(),
+            surfaces: Vec::new(),
             exec_output_tail: Vec::new(),
             stream: StreamState::Connecting,
             md_extensions: crate::markdown::extensions(cx.weak_entity()),
@@ -1950,3 +1953,44 @@ pub fn model_default_effort(
         .filter(|effort| !effort.is_empty())
 }
 
+
+impl SessionStore {
+    pub fn apply_surface_op(&mut self, op: qaqh_protocol::a2ui::A2uiSurfaceOp) {
+        use qaqh_protocol::a2ui::A2uiSurfaceOp;
+        match op {
+            A2uiSurfaceOp::CreateSurface {
+                surface_id,
+                catalog_id,
+                root_id,
+                components,
+                data_model,
+                functions,
+            } => {
+                if let Ok(doc) = qaqh_protocol::a2ui::SurfaceDocument::from_create(
+                    surface_id.clone(),
+                    catalog_id,
+                    root_id,
+                    components,
+                    data_model,
+                    functions,
+                ) {
+                    self.surfaces.retain(|d| d.surface_id != surface_id);
+                    self.surfaces.push(doc);
+                }
+            }
+            A2uiSurfaceOp::UpdateComponents { surface_id, components } => {
+                if let Some(doc) = self.surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
+                    let _ = doc.update_components(components);
+                }
+            }
+            A2uiSurfaceOp::UpdateDataModel { surface_id, path, value } => {
+                if let Some(doc) = self.surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
+                    let _ = doc.update_data_model(&path, value);
+                }
+            }
+            A2uiSurfaceOp::DeleteSurface { surface_id } => {
+                self.surfaces.retain(|d| d.surface_id != surface_id);
+            }
+        }
+    }
+}

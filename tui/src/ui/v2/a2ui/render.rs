@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use qaqh_gpui_a2ui::{
+use qaqh_protocol::a2ui::{
     A2uiComponent, A2uiComponentKind, A2uiDirection, A2uiTextVariant, MAX_TREE_DEPTH,
     SurfaceDocument,
 };
@@ -272,7 +272,7 @@ fn render_component(
             label,
             indeterminate,
         } => {
-            let max_val = max.unwrap_or(100.0).max(0.0001);
+            let max_val = max.map(|n| n.get()).unwrap_or(100.0).max(0.0001);
             let pct = ((doc.resolve_number(value) / max_val) * 100.0).clamp(0.0, 100.0);
             let bar_w = 16usize;
             let bar = if *indeterminate {

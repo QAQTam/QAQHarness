@@ -1,6 +1,6 @@
 # ADR-0070：A2UI v1.0 原生 Surface 体系与零 `serde_json` 契约定案
 
-- **状态**：`已采纳（阶段 A 独立实施中；阶段 B 协议与工具接线待 main ACP 合入后执行）`
+- **状态**：`已采纳并实施（阶段 A/B 均落地；真机 GUI 与 ACP 全链路实测待验）`
 - **适用版本**：`27.0.0`（工作树 `../qaqh-wt-a2ui` · 分支 `feat/a2ui-v1`）
 - **上游依据**：[AGENTS.md](../../AGENTS.md)《项目宪法 v2》第 1/2/3/5/6/8/10/12/14/15 条、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0046](0046-native-structured-visualization-no-webview.md)、[A2UI_V1_IMPLEMENTATION_PLAN.md](../v27.0/A2UI_V1_IMPLEMENTATION_PLAN.md)
 
@@ -46,4 +46,4 @@
   - [x] **Step A2**：纯 Rust A2UI v1.0 核心模型、RFC-6901 JSON Pointer、环路/预算守卫与单元测试（`desktop/crates/qaqh-gpui-a2ui`）
   - [x] **Step A3**：GPUI 原生 14 组件渲染器、`SurfaceEntityCache` GC 与无头测试（`desktop/crates/qaqh-gpui-session/src/a2ui/`）
   - [x] **Step A4**：TUI 原生 14 组件渲染器、键盘焦点链与 `TestBackend` 快照测试（`tui/src/ui/v2/a2ui/`）
-  - [ ] **Step B1-B4**：待 `main` 合入 ACP 后 rebase 同步，接入 `qaqh-protocol::surface`、`qaqh-tools`（并物理删除 `.html` `visualize`）、`qaqh-session`/`qaqh-engine` 持久化与双向 RPC 回流，过 HS-01 / HS-05 全量门禁。
+  - [x] **Step B1-B4**：`qaqh-protocol::a2ui`（零 `serde_json`，`protocol_rev 8→9`）、`qaqh-tools::workspace::a2ui`（Fail-Closed 校验，物理删除 HTML `visualize` 与 `WidgetBlockPlugin`）、`qaqh-session`（`SCHEMA_VERSION 24→25`，`surfaces` 表）、`qaqh-core` 双向 RPC 回流与双端渲染器切真源、物理删除 `qaqh-gpui-a2ui` 已完成。

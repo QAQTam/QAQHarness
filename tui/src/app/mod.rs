@@ -1872,6 +1872,12 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 self.sync_tracked();
                 self.redraw_requested = true;
             }
+            SessionEvent::SurfaceUpdated { op, .. } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    apply_surface_op(&mut sess.surfaces, (**op).clone());
+                }
+                self.redraw_requested = true;
+            }
             SessionEvent::ResyncRequired { .. } => {
                 // 已在 `handle_event_frame` 入口处理（关闸 + 重取快照）。
             }
@@ -2968,5 +2974,47 @@ mod tests {
         assert_eq!(truncate_str("中文字符", 2), "中…");
         assert_eq!(truncate_str("中文字符", 3), "中文…");
         assert_eq!(truncate_str("abc", 10), "abc");
+    }
+}
+
+fn apply_surface_op(
+    surfaces: &mut Vec<crate::protocol::a2ui::SurfaceDocument>,
+    op: crate::protocol::a2ui::A2uiSurfaceOp,
+) {
+    use crate::protocol::a2ui::{A2uiSurfaceOp, SurfaceDocument};
+    match op {
+        A2uiSurfaceOp::CreateSurface {
+            surface_id,
+            catalog_id,
+            root_id,
+            components,
+            data_model,
+            functions,
+        } => {
+            if let Ok(doc) = SurfaceDocument::from_create(
+                surface_id.clone(),
+                catalog_id,
+                root_id,
+                components,
+                data_model,
+                functions,
+            ) {
+                surfaces.retain(|d| d.surface_id != surface_id);
+                surfaces.push(doc);
+            }
+        }
+        A2uiSurfaceOp::UpdateComponents { surface_id, components } => {
+            if let Some(doc) = surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
+                let _ = doc.update_components(components);
+            }
+        }
+        A2uiSurfaceOp::UpdateDataModel { surface_id, path, value } => {
+            if let Some(doc) = surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
+                let _ = doc.update_data_model(&path, value);
+            }
+        }
+        A2uiSurfaceOp::DeleteSurface { surface_id } => {
+            surfaces.retain(|d| d.surface_id != surface_id);
+        }
     }
 }
