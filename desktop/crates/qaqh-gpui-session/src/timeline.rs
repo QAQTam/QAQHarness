@@ -40,6 +40,10 @@ use qaqh_gpui_kit::primitives::action_button;
 use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 
+use crate::activity_phrase::{
+    extract_streaming_brief, live_answer_phrase, live_work_phrase, summarize_burst,
+    summarize_work_trace, tool_brief,
+};
 use crate::store::{ArgStream, SessionStore};
 
 const TOOLTIP_PAD_X: f32 = 12.0;
@@ -254,15 +258,6 @@ fn todo_status_icon(anim_id: SharedString, status: &str, animate_motion: bool, t
             .with_size(Size::XSmall)
             .text_color(t.faint)
             .into_any_element(),
-    }
-}
-
-fn todo_status_label(status: &str, t: &Palette) -> (&'static str, Hsla) {
-    match status {
-        "completed" => ("已完成", t.ok),
-        "in_progress" => ("进行中", t.accent),
-        "cancelled" => ("已取消", t.bad),
-        _ => ("待办", t.dim),
     }
 }
 
@@ -587,9 +582,7 @@ fn tool_args(store: &SessionStore, tool: &ToolCallView) -> Option<serde_json::Va
 }
 
 fn is_trace_foldable_tool_view(store: &SessionStore, tool: &ToolCallView) -> bool {
-    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some()
-        || todo_card_data(store, tool).is_some()
-    {
+    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some() {
         return false;
     }
     tool.status != ToolCallStatus::AwaitingInteraction
@@ -605,9 +598,7 @@ fn is_groupable_tool(store: &SessionStore, block: &BlockView) -> bool {
     let Some(tool) = find_tool(store, call_id) else {
         return false;
     };
-    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some()
-        || todo_card_data(store, tool).is_some()
-    {
+    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some() {
         return false;
     }
     tool.status == ToolCallStatus::Succeeded
@@ -756,7 +747,8 @@ pub(crate) fn build_timeline_items(
         };
     }
 
-    // 按用户轮次分段:每轮仅保留最新一条非空 Answer 在主舞台,其余思考/工具/旧 Answer 归入 WorkTrace。
+    // 按用户轮次分段:助手每次发言(Answer)一律按原始时间序直接展现,绝不撤回或误折最终回复;
+    // 发言之间连续的思考与工具调用按顺序归入 WorkTrace 折叠块。
     let mut turn_bounds: Vec<usize> = store
         .entries
         .iter()
@@ -775,27 +767,9 @@ pub(crate) fn build_timeline_items(
             .get(turn_idx + 1)
             .copied()
             .unwrap_or(store.entries.len());
-        let is_last_turn = turn_idx + 1 == turn_bounds.len();
         let turn_id = store.entries[turn_start..turn_end]
             .iter()
             .find_map(entry_turn_id);
-
-        // 若本轮当前正在流式输出新的非空 Answer,则本轮所有已落库 Answer 均退回折叠区;
-        // 否则仅本轮最后一条非空 Answer 留在主舞台。
-        let promoted_answer_idx = if is_last_turn && has_live_answer {
-            None
-        } else {
-            (turn_start..turn_end).rev().find(|&idx| {
-                matches!(
-                    store.entries.get(idx),
-                    Some(BlockView {
-                        kind: BlockKind::Answer,
-                        content,
-                        ..
-                    }) if has_assistant_text(BlockKind::Answer, &content_text(store, content))
-                )
-            })
-        };
 
         let mut trace_indices: Vec<usize> = Vec::new();
         let mut trace_anchor = last_non_foldable_anchor;
@@ -828,8 +802,9 @@ pub(crate) fn build_timeline_items(
                     .and_then(|call_id| find_tool(store, call_id))
                     .is_some_and(|tool| is_trace_foldable_tool_view(store, tool)),
                 BlockKind::Reasoning => !qwen4_reasoning_unfolded(store, entry.model.as_deref()),
-                BlockKind::Answer => Some(index) != promoted_answer_idx,
-                BlockKind::User | BlockKind::ToolResult | BlockKind::System => false,
+                BlockKind::Answer | BlockKind::User | BlockKind::ToolResult | BlockKind::System => {
+                    false
+                }
             };
 
             if foldable {
@@ -1075,40 +1050,41 @@ fn utf8_tail(text: &str, max_bytes: usize) -> (&str, bool) {
 
 fn tool_summary(name: &str, status: ToolCallStatus) -> Option<&'static str> {
     let (active, done) = match name {
-        "todo_write" => ("正在创建待办", "已创建待办"),
-        "todo_update" => ("正在更新待办", "已更新待办"),
-        "todo_list" => ("正在查看待办", "已查看待办"),
-        "ask" => ("正在询问用户", "用户已回答"),
-        "read" => ("正在读取文件", "已读取文件"),
-        "read_image" => ("正在查看图片", "已查看图片"),
-        "glob" => ("正在查找文件", "已查找文件"),
-        "grep" => ("正在搜索内容", "已搜索内容"),
-        "edit" | "apply_patch" => ("正在编辑文件", "已编辑文件"),
-        "write" => ("正在写入文件", "已写入文件"),
-        "delete" => ("正在删除文件", "已删除文件"),
-        "search" => ("正在搜索网页", "已搜索网页"),
-        "web_fetch" => ("正在读取网页", "已读取网页"),
-        "spawn_teammate" => ("正在召集队友", "已召集队友"),
-        "send_message" => ("正在发送队友消息", "已发送队友消息"),
-        "wait_teammate" => ("正在等待队友", "队友已返回"),
-        "list_teammates" => ("正在查看队友列表", "已查看队友列表"),
-        "interrupt_teammate" => ("正在打断队友", "已打断队友"),
-        "task_create" => ("正在创建任务", "已创建任务"),
-        "task_claim" => ("正在认领任务", "已更新认领"),
-        "task_update" => ("正在更新任务", "已更新任务"),
-        "task_close" => ("正在关闭任务", "已关闭任务"),
-        "task_list" => ("正在列出任务", "已列出任务"),
-        "board_channel_create" => ("正在创建频道", "已创建频道"),
-        "board_thread_create" => ("正在创建话题", "已创建话题"),
-        "board_post" => ("正在留言", "已留言"),
-        "board_subscribe" => ("正在更新订阅", "已更新订阅"),
-        "board_list" => ("正在查看留言板", "已查看留言板"),
-        "create_goal" => ("正在设定目标", "已设定目标"),
-        "update_goal" => ("正在更新目标", "已更新目标"),
-        "get_goal" => ("正在读取目标", "已读取目标"),
-        "set_title" => ("正在命名会话", "已命名会话"),
-        "mcp_list" => ("正在列出 MCP 工具", "已列出 MCP 工具"),
-        "mcp_call" => ("正在调用 MCP 工具", "已调用 MCP 工具"),
+        "todo" | "todo_create" | "todo_write" => ("同步待办清单", "已更新待办"),
+        "todo_update" => ("更新待办状态", "已更新待办"),
+        "todo_list" => ("查看待办清单", "已查看待办"),
+        "run_code" => ("执行代码脚本", "已执行脚本"),
+        "ask" => ("等待用户确认", "用户已回答"),
+        "read" => ("翻阅文件", "已读取文件"),
+        "read_image" => ("查看图片", "已查看图片"),
+        "glob" => ("查找文件", "已查找文件"),
+        "grep" => ("检索内容", "已检索内容"),
+        "edit" | "apply_patch" => ("改写文件", "已编辑文件"),
+        "write" => ("写入文件", "已写入文件"),
+        "delete" => ("删除文件", "已删除文件"),
+        "search" => ("搜索网页", "已搜索网页"),
+        "web_fetch" => ("查阅网页", "已读取网页"),
+        "spawn_teammate" => ("召集队友", "已召集队友"),
+        "send_message" => ("发送队友消息", "已发送队友消息"),
+        "wait_teammate" => ("等待队友返回", "队友已返回"),
+        "list_teammates" => ("查看队友列表", "已查看队友列表"),
+        "interrupt_teammate" => ("打断队友", "已打断队友"),
+        "task_create" => ("创建任务", "已创建任务"),
+        "task_claim" => ("认领任务", "已更新认领"),
+        "task_update" => ("更新任务", "已更新任务"),
+        "task_close" => ("关闭任务", "已关闭任务"),
+        "task_list" => ("列出任务", "已列出任务"),
+        "board_channel_create" => ("创建频道", "已创建频道"),
+        "board_thread_create" => ("创建话题", "已创建话题"),
+        "board_post" => ("发布留言", "已留言"),
+        "board_subscribe" => ("更新订阅", "已更新订阅"),
+        "board_list" => ("查看留言板", "已查看留言板"),
+        "create_goal" => ("设定目标", "已设定目标"),
+        "update_goal" => ("更新目标", "已更新目标"),
+        "get_goal" => ("读取目标", "已读取目标"),
+        "set_title" => ("命名会话", "已命名会话"),
+        "mcp_list" => ("列出扩展工具", "已列出 MCP 工具"),
+        "mcp_call" => ("调用扩展工具", "已调用 MCP 工具"),
         _ => return None,
     };
     match status {
@@ -1124,83 +1100,16 @@ fn tool_category_icon(name: &str, is_exec: bool) -> IconName {
         return IconName::Terminal;
     }
     match name {
+        "run_code" => IconName::FileCode,
         "read" | "read_image" => IconName::FileText,
         "edit" | "apply_patch" | "write" | "delete" => IconName::FilePen,
-        "glob" | "grep" | "search" | "web_fetch" => IconName::Search,
-        "todo_write" | "todo_update" | "todo_list" | "task_create" | "task_claim"
-        | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
+        "glob" | "grep" | "search" | "web_fetch" | "tool_search" => IconName::Search,
+        "todo" | "todo_create" | "todo_write" | "todo_update" | "todo_list" | "task_create"
+        | "task_claim" | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
         "spawn_teammate" | "send_message" | "wait_teammate" | "list_teammates"
         | "interrupt_teammate" => IconName::Bot,
-        "mcp_list" | "mcp_call" => IconName::Blocks,
+        "mcp_list" | "mcp_call" | "tool_call" => IconName::Blocks,
         _ => IconName::Wrench,
-    }
-}
-
-fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
-    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-    for &idx in indices {
-        let Some(call_id) = store
-            .entries
-            .get(idx)
-            .filter(|block| block.kind == BlockKind::ToolCall)
-            .and_then(|block| block.tool_call_id.as_ref())
-        else {
-            continue;
-        };
-        let Some(tool) = store.tools.iter().find(|t| &t.tool_call_id == call_id) else {
-            others += 1;
-            continue;
-        };
-        let name = tool.tool_name.as_str();
-        let is_exec = name == "exec_command"
-            || store.exec_sessions.iter().any(|e| e.origin_call_id.as_ref() == Some(&tool.tool_call_id));
-        if is_exec {
-            cmds += 1;
-        } else if matches!(name, "edit" | "apply_patch" | "write" | "delete") {
-            files += 1;
-        } else if matches!(name, "read" | "read_image" | "glob" | "grep" | "search" | "web_fetch") {
-            searches += 1;
-        } else if matches!(name, "todo_write" | "todo_update" | "todo_list") {
-            todos += 1;
-        } else if name.starts_with("spawn_")
-            || name.ends_with("_agent")
-            || name.starts_with("task_")
-            || name.starts_with("board_")
-        {
-            agents += 1;
-        } else if name.starts_with("mcp_") {
-            mcp += 1;
-        } else {
-            others += 1;
-        }
-    }
-    let mut parts = Vec::new();
-    if cmds > 0 {
-        parts.push(format!("命令 ×{cmds}"));
-    }
-    if files > 0 {
-        parts.push(format!("改写 ×{files}"));
-    }
-    if searches > 0 {
-        parts.push(format!("查阅 ×{searches}"));
-    }
-    if todos > 0 {
-        parts.push(format!("待办 ×{todos}"));
-    }
-    if agents > 0 {
-        parts.push(format!("协作 ×{agents}"));
-    }
-    if mcp > 0 {
-        parts.push(format!("扩展 ×{mcp}"));
-    }
-    if others > 0 {
-        parts.push(format!("工具 ×{others}"));
-    }
-    if parts.is_empty() {
-        format!("已完成 {} 项操作", indices.len())
-    } else {
-        format!("已完成 {} 项操作 · {}", indices.len(), parts.join(" · "))
     }
 }
 
@@ -1208,6 +1117,8 @@ fn tool_status_only(name: &str) -> bool {
     matches!(
         name,
         "ask"
+            | "todo"
+            | "todo_create"
             | "todo_write"
             | "todo_update"
             | "todo_list"
@@ -1366,486 +1277,6 @@ fn args_summary(args: &serde_json::Value) -> Option<String> {
         })
         .collect();
     (!parts.is_empty()).then(|| parts.join("  "))
-}
-
-const MAX_TODO_CARD_ITEMS: usize = 50;
-
-struct TodoCardItem {
-    title: String,
-    status: &'static str,
-    description: Option<String>,
-    evidence: Option<String>,
-}
-
-enum TodoCardData {
-    List {
-        items: Vec<TodoCardItem>,
-        omitted: usize,
-    },
-    Update {
-        title: String,
-        status: &'static str,
-        evidence: Option<String>,
-    },
-}
-
-fn normalize_todo_status(raw: Option<&str>) -> &'static str {
-    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "in_progress" | "in-progress" | "active" | "working" => "in_progress",
-        "completed" | "done" => "completed",
-        "cancelled" | "canceled" => "cancelled",
-        _ => "pending",
-    }
-}
-
-fn parse_todo_list_text(text: &str) -> Option<Vec<TodoCardItem>> {
-    let mut items = Vec::new();
-    for raw in text.lines() {
-        let mut body = raw.trim();
-        if body.is_empty() {
-            continue;
-        }
-        // 弹头 `- ` 仅在后随空白时剥离,`[-]` 取消标记自身以 `-` 开头。
-        if let Some(stripped) = body.strip_prefix("- ") {
-            body = stripped.trim_start();
-        }
-        if !body.starts_with('[') {
-            return None;
-        }
-        let close = body.find(']')?;
-        let marker = &body[1..close];
-        let status = match marker {
-            " " => "pending",
-            "~" => "in_progress",
-            "x" | "X" => "completed",
-            "-" => "cancelled",
-            _ => return None,
-        };
-        let rest = body[close + 1..].trim();
-        if rest.is_empty() {
-            return None;
-        }
-        let fields: Vec<&str> = rest.split('|').collect();
-        if fields.len() > 3 {
-            return None;
-        }
-        let title = fields[0].trim();
-        if title.is_empty() {
-            return None;
-        }
-        let description = fields
-            .get(1)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let evidence = fields
-            .get(2)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        items.push(TodoCardItem {
-            title: title.to_owned(),
-            status,
-            description,
-            evidence,
-        });
-    }
-    Some(items)
-}
-
-fn parse_todo_card_item(raw: &serde_json::Value) -> Option<TodoCardItem> {
-    let obj = raw.as_object()?;
-    let title = obj.get("title")?.as_str()?.trim();
-    if title.is_empty() {
-        return None;
-    }
-    let description = obj
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let evidence = obj
-        .get("evidence")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    Some(TodoCardItem {
-        title: title.to_owned(),
-        status: normalize_todo_status(obj.get("status").and_then(|v| v.as_str())),
-        description,
-        evidence,
-    })
-}
-
-/// 仅当 todo 写操作处于成功终态且入参可解析时返回时间线原位快照卡片数据;
-/// 只读 `todo_list` / 非成功终态 / 解析失败一律返回 `None` 回退普通状态行。
-fn todo_card_data(store: &SessionStore, tool: &ToolCallView) -> Option<TodoCardData> {
-    let name = tool.tool_name.as_str();
-    if !matches!(name, "todo" | "todo_write" | "todo_create" | "todo_update") {
-        return None;
-    }
-    if tool.status != ToolCallStatus::Succeeded {
-        return None;
-    }
-    // D1-1 §6.4:优先消费结构化 `tool.view` TodoSnapshot(6 字段权威形状,
-    // status 为 TodoStatus 强类型)——文本猜测解析仅作无视图时的回退。
-    if let Some(ToolArtifactView::TodoSnapshot { items }) = tool.view.as_ref()
-        && !items.is_empty()
-    {
-        let mapped: Vec<TodoCardItem> = items
-            .iter()
-            .map(|item| TodoCardItem {
-                title: item.title.clone(),
-                status: match item.status {
-                    qaqh_protocol::TodoStatus::Pending => "pending",
-                    qaqh_protocol::TodoStatus::InProgress => "in_progress",
-                    qaqh_protocol::TodoStatus::Completed => "completed",
-                    qaqh_protocol::TodoStatus::Cancelled => "cancelled",
-                },
-                description: (!item.description.is_empty()).then(|| item.description.clone()),
-                evidence: item.evidence.clone(),
-            })
-            .collect();
-        return Some(TodoCardData::List {
-            items: mapped,
-            omitted: 0,
-        });
-    }
-    let args = tool_args(store, tool)?;
-    let args = args.as_object()?;
-    if let Some(list_text) = args.get("list").and_then(|v| v.as_str()) {
-        let parsed = parse_todo_list_text(list_text)?;
-        if parsed.is_empty() {
-            return None;
-        }
-        let omitted = parsed.len().saturating_sub(MAX_TODO_CARD_ITEMS);
-        let items = parsed.into_iter().take(MAX_TODO_CARD_ITEMS).collect();
-        return Some(TodoCardData::List { items, omitted });
-    }
-    let raw_items = args
-        .get("items")
-        .and_then(|v| v.as_array())
-        .or_else(|| args.get("todos").and_then(|v| v.as_array()));
-    if let Some(raw_items) = raw_items {
-        let parsed: Vec<TodoCardItem> = raw_items.iter().filter_map(parse_todo_card_item).collect();
-        if parsed.is_empty() {
-            return None;
-        }
-        let omitted = parsed.len().saturating_sub(MAX_TODO_CARD_ITEMS);
-        let items = parsed.into_iter().take(MAX_TODO_CARD_ITEMS).collect();
-        return Some(TodoCardData::List { items, omitted });
-    }
-    let title = args
-        .get("title")
-        .or_else(|| args.get("id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let evidence = args
-        .get("evidence")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    Some(TodoCardData::Update {
-        title: title.to_owned(),
-        status: normalize_todo_status(args.get("status").and_then(|v| v.as_str())),
-        evidence,
-    })
-}
-
-fn render_inline_todo_card(
-    store: &SessionStore,
-    entity: &Entity<SessionStore>,
-    tool: &ToolCallView,
-    name: &str,
-    data: TodoCardData,
-    animate_motion: bool,
-    t: &Palette,
-) -> Div {
-    let action = if name == "todo_create" { "已创建" } else { "已更新" };
-    match data {
-        TodoCardData::Update {
-            title,
-            status,
-            evidence,
-        } => {
-            let (status_label, status_color) = todo_status_label(status, t);
-            let icon_el = todo_status_icon(
-                SharedString::from(format!("todo-inline-spin-{}", tool.tool_call_id.as_str())),
-                status,
-                animate_motion,
-                t,
-            );
-            div()
-                .rounded(px(RADIUS_CARD))
-                .border_1()
-                .border_color(t.border_subtle)
-                .bg(t.card)
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .bg(t.surface_subtle)
-                        .border_b_1()
-                        .border_color(t.border_subtle)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    Icon::new(IconName::ListChecks)
-                                        .with_size(Size::XSmall)
-                                        .text_color(t.dim),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .child("待办"),
-                                )
-                                .child(div().text_xs().text_color(t.dim).child(action)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(status_color)
-                                .child(status_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .child(div().pt(px(2.)).flex_shrink_0().child(icon_el))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(t.text)
-                                        .child(SharedString::from(title)),
-                                )
-                                .children(evidence.map(|ev| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.dim)
-                                        .child(SharedString::from(format!("原因：{ev}")))
-                                })),
-                        ),
-                )
-        }
-        TodoCardData::List { items, omitted } => {
-            let total = items.len();
-            let done = items.iter().filter(|i| i.status == "completed").count();
-            let ratio = if total == 0 {
-                0.0
-            } else {
-                done as f32 / total as f32
-            };
-            let is_open = (total <= 12) ^ store.toggled_todo_cards.contains(&tool.tool_call_id);
-            let call_id = tool.tool_call_id.clone();
-            let toggle_entity = entity.clone();
-
-            let header = div()
-                .id(SharedString::from(format!("todo-inline-toggle-{}", tool.tool_call_id.as_str())))
-                .px_3()
-                .py_1p5()
-                .bg(t.surface_subtle)
-                .when(is_open, |el| el.border_b_1().border_color(t.border_subtle))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .cursor_pointer()
-                .hover(|s| s.bg(t.hover))
-                .on_click(move |_, _, cx| {
-                    let call_id = call_id.clone();
-                    let _ = toggle_entity.update(cx, |store, cx| {
-                        if !store.toggled_todo_cards.remove(&call_id) {
-                            store.toggled_todo_cards.insert(call_id);
-                        }
-                        cx.notify();
-                    });
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::ListChecks)
-                                .with_size(Size::XSmall)
-                                .text_color(if done == total { t.ok } else { t.dim }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text)
-                                .child("待办"),
-                        )
-                        .child(div().text_xs().text_color(t.dim).child(action)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                                .text_xs()
-                                .text_color(if done == total { t.ok } else { t.dim })
-                                .child(SharedString::from(format!("{done}/{total}"))),
-                        )
-                        .child(
-                            Icon::new(if is_open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .with_size(Size::XSmall)
-                            .text_color(t.dim),
-                        ),
-                );
-
-            let mut card = div()
-                .rounded(px(RADIUS_CARD))
-                .border_1()
-                .border_color(t.border_subtle)
-                .bg(t.card)
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(header);
-
-            if is_open {
-                let mut list = div()
-                    .id(SharedString::from(format!("todo-inline-list-{}", tool.tool_call_id.as_str())))
-                    .max_h(px(264.))
-                    .overflow_y_scroll()
-                    .px_2()
-                    .py_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5();
-
-                for (idx, item) in items.into_iter().enumerate() {
-                    let settled = item.status == "completed" || item.status == "cancelled";
-                    let icon_el = todo_status_icon(
-                        SharedString::from(format!("todo-inline-spin-{}-{idx}", tool.tool_call_id.as_str())),
-                        item.status,
-                        animate_motion,
-                        t,
-                    );
-                    let tip_title = SharedString::from(item.title.clone());
-                    let tip_desc = item.description.clone().map(SharedString::from);
-                    let tip_ev = item.evidence.clone().map(SharedString::from);
-
-                    list = list.child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "todo-inline-row-{}-{idx}",
-                                tool.tool_call_id.as_str()
-                            )))
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .py_1()
-                            .rounded(px(RADIUS_CHIP))
-                            .hover(|s| s.bg(t.hover))
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .tooltip(move |_window, cx| {
-                                let title = tip_title.clone();
-                                let description = tip_desc.clone();
-                                let evidence = tip_ev.clone();
-                                cx.new(move |_| WrappingTooltip {
-                                    title,
-                                    description,
-                                    evidence,
-                                })
-                                .into()
-                            })
-                            .child(div().pt(px(2.)).flex_shrink_0().child(icon_el))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(if settled { t.dim } else { t.text })
-                                            .child(SharedString::from(item.title)),
-                                    )
-                                    .children(item.evidence.map(|ev| {
-                                        div()
-                                            .line_clamp(2)
-                                            .text_ellipsis()
-                                            .text_xs()
-                                            .text_color(t.faint)
-                                            .child(SharedString::from(format!("原因：{ev}")))
-                                    })),
-                            ),
-                    );
-                }
-
-                if omitted > 0 {
-                    list = list.child(
-                        div()
-                            .px_1p5()
-                            .py_1()
-                            .text_xs()
-                            .text_color(t.faint)
-                            .child(SharedString::from(format!(
-                                "仅显示前 {MAX_TODO_CARD_ITEMS} 项，另省略 {omitted} 项"
-                            ))),
-                    );
-                }
-
-                card = card
-                    .child(
-                        div()
-                            .h(px(3.))
-                            .w_full()
-                            .bg(t.surface_subtle)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .bg(if done == total { t.ok } else { t.accent }),
-                            ),
-                    )
-                    .child(list);
-            }
-            card
-        }
-    }
 }
 
 /// D1-1 §6.1：优先消费结构化 `tool.view`（ToolArtifactView）携带的权威文本
@@ -2069,10 +1500,6 @@ fn tool_card(
     } else {
         format!("{name}  ·  {status}{fork_suffix}")
     };
-    if let Some(data) = todo_card_data(store, tool) {
-        let animate_motion = effective_motion(cx) != MotionLevel::Off;
-        return render_inline_todo_card(store, entity, tool, name, data, animate_motion, t);
-    }
     if tool_status_only(name) {
         return tool_status_line(name, title, tool.status, t);
     }
@@ -2493,195 +1920,6 @@ fn work_trace_elapsed_ms(
     (gen_ms > 0).then_some(gen_ms)
 }
 
-fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) -> &'static str {
-    let name = tool.tool_name.as_str();
-    let is_exec = name == "exec_command"
-        || store
-            .exec_sessions
-            .iter()
-            .any(|e| e.origin_call_id.as_ref() == Some(&tool.tool_call_id));
-    if is_exec {
-        "cmd"
-    } else if matches!(name, "edit" | "apply_patch" | "write" | "delete") {
-        "file"
-    } else if matches!(name, "read" | "read_image" | "glob" | "grep" | "search" | "web_fetch") {
-        "search"
-    } else if matches!(name, "todo_write" | "todo_update" | "todo_list") {
-        "todo"
-    } else if name.starts_with("spawn_")
-        || name.ends_with("_agent")
-        || name.starts_with("task_")
-        || name.starts_with("board_")
-    {
-        "agent"
-    } else if name.starts_with("mcp_") {
-        "mcp"
-    } else {
-        "other"
-    }
-}
-
-fn tool_brief(tool: &ToolCallView) -> Option<&str> {
-    tool.brief.as_deref().map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn extract_streaming_brief(raw: &str) -> Option<String> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
-        return value
-            .get("brief")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-    }
-    let key_idx = raw.find("\"brief\"")?;
-    let after_key = &raw[key_idx + "\"brief\"".len()..];
-    let colon_idx = after_key.find(':')?;
-    let after_colon = after_key[colon_idx + 1..].trim_start();
-    if !after_colon.starts_with('"') {
-        return None;
-    }
-    let bytes = after_colon.as_bytes();
-    let mut i = 1usize;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' {
-            let literal = &after_colon[..=i];
-            let parsed: String = serde_json::from_str(literal).ok()?;
-            let trimmed = parsed.trim();
-            return (!trimmed.is_empty()).then(|| trimmed.to_string());
-        }
-        i += 1;
-    }
-    None
-}
-
-fn summarize_work_trace(store: &SessionStore, indices: &[usize], attach_live: bool) -> String {
-    let (mut cmds, mut files, mut searches, mut todos, mut agents, mut mcp, mut others) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-    let (mut reasonings, mut retracted_answers) = (0usize, 0usize);
-    let mut latest_brief: Option<String> = None;
-
-    let mut bump_tool = |bucket: &str| match bucket {
-        "cmd" => cmds += 1,
-        "file" => files += 1,
-        "search" => searches += 1,
-        "todo" => todos += 1,
-        "agent" => agents += 1,
-        "mcp" => mcp += 1,
-        _ => others += 1,
-    };
-
-    for &idx in indices {
-        match store.entries.get(idx).map(|block| block.kind) {
-            Some(BlockKind::ToolCall) => {
-                let tool = store
-                    .entries
-                    .get(idx)
-                    .and_then(|block| block.tool_call_id.as_ref())
-                    .and_then(|call_id| find_tool(store, call_id));
-                match tool {
-                    Some(tool) => {
-                        if let Some(brief) = tool_brief(tool) {
-                            latest_brief = Some(brief.to_string());
-                        }
-                        bump_tool(classify_tool_bucket(store, tool));
-                    }
-                    None => bump_tool("other"),
-                }
-            }
-            Some(BlockKind::Reasoning) => reasonings += 1,
-            Some(BlockKind::Answer) => retracted_answers += 1,
-            _ => {}
-        }
-    }
-
-    if attach_live {
-        let referenced: HashSet<&ToolCallId> =
-            store.entries.iter().filter_map(|block| block.tool_call_id.as_ref()).collect();
-        for (_, kind, text) in &store.streaming {
-            if *kind == BlockKind::Reasoning && has_assistant_text(*kind, text) {
-                reasonings += 1;
-            }
-        }
-        for tool in &store.tools {
-            if is_live_unreferenced_tool(&referenced, tool)
-                && is_trace_foldable_tool_view(store, tool)
-            {
-                if let Some(brief) = tool_brief(tool) {
-                    latest_brief = Some(brief.to_string());
-                }
-                bump_tool(classify_tool_bucket(store, tool));
-            }
-        }
-        drop(bump_tool);
-        for stream in &store.arg_stream {
-            if let Some(brief) = extract_streaming_brief(&stream.text) {
-                latest_brief = Some(brief);
-            }
-        }
-        others += store.arg_stream.len();
-    }
-
-    let mut parts = Vec::new();
-    if searches > 0 {
-        parts.push(format!("查阅 ×{searches}"));
-    }
-    if files > 0 {
-        parts.push(format!("改写 ×{files}"));
-    }
-    if cmds > 0 {
-        parts.push(format!("命令 ×{cmds}"));
-    }
-    if todos > 0 {
-        parts.push(format!("待办 ×{todos}"));
-    }
-    if agents > 0 {
-        parts.push(format!("协作 ×{agents}"));
-    }
-    if mcp > 0 {
-        parts.push(format!("扩展 ×{mcp}"));
-    }
-    if others > 0 {
-        parts.push(format!("工具 ×{others}"));
-    }
-    if reasonings > 0 {
-        parts.push(format!("思考 ×{reasonings}"));
-    }
-    if retracted_answers > 0 {
-        parts.push(format!("中间消息 ×{retracted_answers}"));
-    }
-
-    format_work_trace_summary(latest_brief, &parts, indices.len(), attach_live)
-}
-
-fn format_work_trace_summary(
-    latest_brief: Option<String>,
-    parts: &[String],
-    indices_len: usize,
-    attach_live: bool,
-) -> String {
-    if attach_live {
-        match (latest_brief, parts.is_empty()) {
-            (Some(brief), true) => brief,
-            (Some(brief), false) => format!("{brief} · {}", parts.join(" · ")),
-            (None, true) => String::new(),
-            (None, false) => parts.join(" · "),
-        }
-    } else if parts.is_empty() {
-        latest_brief.unwrap_or_else(|| format!("已完成 {indices_len} 步工作过程"))
-    } else if let Some(brief) = latest_brief {
-        format!("{brief} · {}", parts.join(" · "))
-    } else {
-        format!("已完成工作过程 · {}", parts.join(" · "))
-    }
-}
-
 fn render_arg_stream_item(
     store: &SessionStore,
     entity: &Entity<SessionStore>,
@@ -2758,119 +1996,9 @@ fn render_arg_stream_item(
         .into_any_element()
 }
 
-/// 已退回折叠区的中间正文行:紧凑预览 + 点击手风琴展开完整正文。
-#[allow(clippy::too_many_arguments)]
-fn retracted_answer_row(
-    window: &mut Window,
-    cx: &mut gpui_kit::App,
-    entity: &Entity<SessionStore>,
-    source: AssistantSource,
-    block_id: &BlockId,
-    section: usize,
-    t: &Palette,
-    ty: &settings::Typography,
-) -> AnyElement {
-    let animate_motion = effective_motion(cx) != MotionLevel::Off;
-    let weak = entity.downgrade();
-    let (expanded, preview, md_key, md_extensions) = {
-        let store = entity.read(cx);
-        let text = assistant_source_text(store, source);
-        let first = text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("");
-        let snippet: String = first.chars().take(52).collect();
-        let preview = if snippet.is_empty() {
-            "中间消息".to_owned()
-        } else {
-            format!(
-                "中间消息 · {snippet}{}",
-                if first.chars().count() > 52 { "…" } else { "" }
-            )
-        };
-        (
-            store.expanded_thinking.contains(block_id),
-            preview,
-            SharedString::from(format!("md-retracted-{}-{}-{section}", store.session_id, block_id.as_str())),
-            store.md_extensions.clone(),
-        )
-    };
-    let toggle_block = block_id.clone();
-    let header = div()
-        .id(SharedString::from(format!("retracted-toggle-{}", block_id.as_str())))
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1()
-        .rounded(px(RADIUS_CHIP))
-        .text_xs()
-        .text_color(t.dim)
-        .cursor_pointer()
-        .hover(|style| style.bg(t.hover).text_color(t.text))
-        .child(
-            Icon::new(IconName::MessageSquare)
-                .with_size(Size::XSmall)
-                .text_color(t.dim),
-        )
-        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(preview)))
-        .child(spring_chevron(
-            SharedString::from(format!("retracted-chev-{}", block_id.as_str())),
-            expanded,
-            t.faint,
-            animate_motion,
-        ))
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, |store, cx| {
-                if !store.expanded_thinking.remove(&toggle_block) {
-                    store.expanded_thinking.insert(toggle_block.clone());
-                }
-                cx.notify();
-            });
-        });
-
-    let entity_for_body = entity.clone();
-    let t_copy = *t;
-    let ty_copy = *ty;
-    let revealed = accordion_reveal(
-        SharedString::from(format!("retracted-reveal-{}", block_id.as_str())),
-        expanded,
-        window,
-        cx,
-        move |cx| {
-            let store = entity_for_body.read(cx);
-            let text = assistant_source_text(store, source);
-            let body = crate::markdown::render_document(
-                md_key,
-                &text,
-                &md_extensions,
-                entity_for_body.downgrade(),
-                &t_copy,
-                &ty_copy,
-            );
-            div()
-                .ml_2p5()
-                .pl_3()
-                .border_l_1()
-                .border_color(t_copy.border_subtle)
-                .child(body)
-                .into_any_element()
-        },
-    );
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(header)
-        .children(revealed)
-        .into_any_element()
-}
-
 /// 折叠模式下的「工作过程有限视窗」:
 /// - 进行中默认展开为固定上限高度(224px)内部可滚动视窗 + 上下渐隐遮罩 + 实时计时;
-/// - 收口后默认折叠为单行摘要 + 耗时,随时可手风琴展开回看历史步骤与旧中间回复。
+/// - 收口后默认折叠为单行摘要 + 耗时,随时可手风琴展开回看历史步骤。
 #[allow(clippy::too_many_arguments)]
 fn work_trace_card(
     window: &mut Window,
@@ -2884,14 +2012,20 @@ fn work_trace_card(
     tail_max: usize,
 ) -> Div {
     let animate_motion = effective_motion(cx) != MotionLevel::Off;
-    let (expanded, summary, elapsed_label, scroll_handle) = {
+    let (expanded, summary, live_phrase, elapsed_label, scroll_handle) = {
         let store = entity.read(cx);
         let expanded = if attach_live_tail {
             !store.collapsed_traces.contains(&trace_key)
         } else {
             store.expanded_traces.contains(&trace_key)
         };
-        let summary = summarize_work_trace(store, indices, attach_live_tail);
+        let summary = summarize_work_trace(
+            store,
+            indices,
+            attach_live_tail,
+            is_trace_foldable_tool_view,
+        );
+        let live_phrase = attach_live_tail.then(|| live_work_phrase(store));
         let elapsed_label = work_trace_elapsed_ms(store, &trace_key, indices, attach_live_tail)
             .and_then(|ms| format_elapsed_cn(ms, attach_live_tail));
         let scroll_handle = store
@@ -2899,12 +2033,13 @@ fn work_trace_card(
             .get(&trace_key)
             .cloned()
             .unwrap_or_else(ScrollHandle::new);
-        (expanded, summary, elapsed_label, scroll_handle)
+        (expanded, summary, live_phrase, elapsed_label, scroll_handle)
     };
 
     let weak = entity.downgrade();
     let toggle_key = trace_key.clone();
     let header_title: AnyElement = if attach_live_tail {
+        let phrase = live_phrase.unwrap_or_else(|| "推进步骤".to_owned());
         let mut row = div()
             .flex()
             .items_center()
@@ -2913,7 +2048,7 @@ fn work_trace_card(
             .flex_1()
             .child(shimmer_label(
                 SharedString::from(format!("trace-shimmer-{trace_key}")),
-                "正在执行中",
+                phrase.clone(),
                 t,
             ));
         if let Some(dur) = &elapsed_label {
@@ -2927,7 +2062,10 @@ fn work_trace_card(
                         .child(SharedString::from(dur.clone())),
                 );
         }
-        if !summary.is_empty() {
+        let show_summary = !summary.is_empty()
+            && summary != phrase
+            && !summary.starts_with(&phrase);
+        if show_summary {
             row = row
                 .child(div().text_xs().text_color(t.faint).child("·"))
                 .child(
@@ -3097,24 +2235,6 @@ fn work_trace_card(
                                 .into_any_element(),
                         );
                     }
-                }
-                TraceSlot::Assistant {
-                    kind: BlockKind::Answer,
-                    source,
-                    section,
-                    block_id,
-                    ..
-                } => {
-                    body_rows.push(retracted_answer_row(
-                        window,
-                        cx,
-                        &entity_for_body,
-                        source,
-                        &block_id,
-                        section,
-                        &t_copy,
-                        &ty_copy,
-                    ));
                 }
                 TraceSlot::Assistant {
                     kind,
@@ -3514,9 +2634,16 @@ fn assistant_section(
     let animate_motion = effective_motion(cx) != MotionLevel::Off;
     let reasoning = matches!(kind, BlockKind::Reasoning);
     let weak_entity = entity.downgrade();
-    let (always_unfolded, expanded, header, body, full_text, md_key) = {
+    let (always_unfolded, expanded, header, raw_text, visible_text, md_key, md_extensions) = {
         let store = entity.read(cx);
-        let text = assistant_source_text(store, source);
+        let raw_text = assistant_source_text(store, source);
+        let visible_text = match source {
+            AssistantSource::Entry(_) => raw_text.clone(),
+            AssistantSource::Streaming(_) => store
+                .stream_pacer
+                .visible_slice(block_id, &raw_text)
+                .to_owned(),
+        };
         let md_key = SharedString::from(format!(
             "md-{}-{}-{section}",
             store.session_id, block_id.as_str()
@@ -3539,7 +2666,7 @@ fn assistant_section(
                         .child(live_dot(t.accent, true))
                         .child(shimmer_label(
                             format!("think-shimmer-{}", block_id.as_str()),
-                            "思考摘要",
+                            "梳理思路",
                             t,
                         ))
                         .into_any_element()
@@ -3555,7 +2682,7 @@ fn assistant_section(
         } else if reasoning {
             let mut title = "思考过程".to_owned();
             if collapsed {
-                let first = text
+                let first = raw_text
                     .lines()
                     .map(str::trim)
                     .find(|line| !line.is_empty())
@@ -3587,45 +2714,56 @@ fn assistant_section(
         } else {
             None
         };
-        let body = if reasoning && !always_unfolded {
-            None
-        } else if reasoning {
-            // 思考链路默认纯文本直出（不走 Markdown AST、表格拆分与代码高亮），显著压低长程思考期 CPU/内存开销。
-            Some(
-                div()
-                    .ml_2p5()
-                    .pl_3()
-                    .border_l_1()
-                    .border_color(t.border_subtle)
-                    .text_size(px(10.0))
-                    .line_height(relative(ty.prose_line_height))
-                    .italic()
-                    .text_color(t.dim)
-                    .child(
-                        SelectableText::new(md_key.clone(), text.to_owned())
-                            .selection_color(t.selection_wash),
-                    )
-                    .into_any_element(),
-            )
-        } else {
-            Some(crate::markdown::render_document_breakout(
-                md_key.clone(),
-                &text,
-                live,
-                &md_extensions,
-                weak_entity.clone(),
-                t,
-                ty,
-            ))
-        };
         (
             always_unfolded,
             expanded,
             header,
-            body,
-            text.to_owned(),
+            raw_text,
+            visible_text,
             md_key,
+            md_extensions,
         )
+    };
+
+    let body: Option<AnyElement> = if reasoning && !always_unfolded {
+        None
+    } else if reasoning {
+        // 思考链路默认纯文本直出（不走 Markdown AST、表格拆分与代码高亮），显著压低长程思考期 CPU/内存开销。
+        let display = if live && visible_text.is_empty() {
+            &raw_text
+        } else {
+            &visible_text
+        };
+        (!display.is_empty()).then(|| {
+            div()
+                .ml_2p5()
+                .pl_3()
+                .border_l_1()
+                .border_color(t.border_subtle)
+                .text_size(px(10.0))
+                .line_height(relative(ty.prose_line_height))
+                .italic()
+                .text_color(t.dim)
+                .child(
+                    SelectableText::new(md_key.clone(), display.to_owned())
+                        .selection_color(t.selection_wash),
+                )
+                .into_any_element()
+        })
+    } else if live && visible_text.trim().is_empty() {
+        None
+    } else {
+        Some(crate::markdown::render_document_breakout(
+            window,
+            cx,
+            md_key.clone(),
+            &visible_text,
+            live,
+            &md_extensions,
+            weak_entity.clone(),
+            t,
+            ty,
+        ))
     };
 
     let mut container = div()
@@ -3642,6 +2780,7 @@ fn assistant_section(
         let t_copy = *t;
         let ty_copy = *ty;
         let md_key_for_body = md_key.clone();
+        let block_id_for_body = block_id.clone();
         let revealed = accordion_reveal(
             SharedString::from(format!("think-reveal-{}", block_id.as_str())),
             expanded,
@@ -3649,7 +2788,14 @@ fn assistant_section(
             cx,
             move |cx| {
                 let store = entity_for_body.read(cx);
-                let text = assistant_source_text(store, source);
+                let raw = assistant_source_text(store, source);
+                let text = match source {
+                    AssistantSource::Entry(_) => raw,
+                    AssistantSource::Streaming(_) => {
+                        let paced = store.stream_pacer.visible_slice(&block_id_for_body, &raw);
+                        if paced.is_empty() { raw } else { paced.to_owned() }
+                    }
+                };
                 div()
                     .ml_2p5()
                     .pl_3()
@@ -3659,7 +2805,7 @@ fn assistant_section(
                     .line_height(relative(ty_copy.prose_line_height))
                     .text_color(t_copy.dim)
                     .child(
-                        SelectableText::new(md_key_for_body.clone(), text.to_owned())
+                        SelectableText::new(md_key_for_body.clone(), text)
                             .selection_color(t_copy.selection_wash),
                     )
                     .into_any_element()
@@ -3670,8 +2816,10 @@ fn assistant_section(
         container = container.child(body);
     }
 
+    let full_text = raw_text.clone();
     let section_el = container
         .children((live && !reasoning).then(|| {
+            let phrase = live_answer_phrase(&raw_text, &visible_text);
             prose_rail(ty).child(
                 div()
                     .flex()
@@ -3681,7 +2829,7 @@ fn assistant_section(
                     .child(live_dot(t.accent, true))
                     .child(shimmer_label(
                         format!("live-shimmer-{}", block_id.as_str()),
-                        "正在生成…",
+                        phrase,
                         t,
                     )),
             )
@@ -4325,18 +3473,19 @@ impl Render for SessionStore {
             self.timeline_follow_setting = Some(follow);
         }
 
-        // 每帧算一次"最后一条 assistant 块":旧实现把这段倒扫放进 list() 的行闭包,
-        // 每帧 O(可见行 × 总条目) —— 600 块正文时是上万次 entries.get。
-        let last_assistant = display_items.iter().rev().find_map(|item| match item {
-            TimelineItem::Single(idx)
-                if self.entries.get(*idx).is_some_and(|block| {
-                    matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
-                }) =>
-            {
-                Some(*idx)
-            }
-            _ => None,
-        });
+        // 仅在非运行态挂载底部「复制全文对话」操作条，避免执行中途在过程旁白下误显。
+        let last_assistant = (!self.is_running()).then(|| {
+            display_items.iter().rev().find_map(|item| match item {
+                TimelineItem::Single(idx)
+                    if self.entries.get(*idx).is_some_and(|block| {
+                        matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
+                    }) =>
+                {
+                    Some(*idx)
+                }
+                _ => None,
+            })
+        }).flatten();
         let entity = cx.entity();
         let items_for_list = display_items.clone();
         let timeline_list_el = list(list_state, move |index, window, cx| {
@@ -4516,6 +3665,28 @@ impl Render for SessionStore {
                 })
                 .collect();
 
+            let live_idle_el = (store.is_running()
+                && !live_tail_attached
+                && live_trace_el.is_none()
+                && streaming_els.is_empty()
+                && arg_stream_els.is_empty()
+                && unref_tool_els.is_empty()
+                && store.interactions.is_empty())
+            .then(|| {
+                let phrase = live_work_phrase(store);
+                prose_rail(&ty)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .py_1()
+                            .child(live_dot(t.accent, true))
+                            .child(shimmer_label("live-idle-shimmer", phrase, &t)),
+                    )
+                    .into_any_element()
+            });
+
             div()
                 .w_full()
                 .when(index == 0, |row| row.pt_4())
@@ -4528,6 +3699,7 @@ impl Render for SessionStore {
                 .children(streaming_els)
                 .children(arg_stream_els)
                 .children(unref_tool_els)
+                .children(live_idle_el)
                 .children(store.subagents.iter().map(|subagent| {
                     let status = format!("{:?}", subagent.status);
                     let row = div()
@@ -4909,7 +4081,7 @@ mod unref_tool_tests {
         assert_eq!(tool_brief(&call), Some("检查工作区配置"));
 
         let parts = vec!["查阅 ×1".to_string()];
-        let settled = format_work_trace_summary(
+        let settled = crate::activity_phrase::format_work_trace_summary(
             tool_brief(&call).map(str::to_string),
             &parts,
             1,
@@ -4919,7 +4091,94 @@ mod unref_tool_tests {
 
         let live_brief =
             extract_streaming_brief("{\"brief\":\"批量扫描模块\",\"code\":\"await tools.");
-        let live = format_work_trace_summary(live_brief, &parts, 1, true);
+        let live = crate::activity_phrase::format_work_trace_summary(live_brief, &parts, 1, true);
         assert_eq!(live, "批量扫描模块 · 查阅 ×1");
+    }
+
+    #[test]
+    fn build_timeline_keeps_all_answers_in_order_and_folds_todos_with_tools() {
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use qaqh_protocol::{BlockView, ContentRef, SessionId};
+
+        let passed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let passed_flag = passed.clone();
+
+        gpui_kit::platform::headless().run(move |cx| {
+            qaqh_gpui_kit::settings::init(cx);
+            gpui_kit::init(cx);
+            qaqh_gpui_kit::theme::init(cx);
+
+            let (tx, _rx) = futures::channel::mpsc::unbounded();
+            let seed = SessionId::new("ses_timeline_ux_invariants").expect("valid session id");
+            let flag = passed_flag.clone();
+            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
+                cx.new(|cx| {
+                    let mut store = SessionStore::new(
+                        seed,
+                        tx,
+                        crate::persist::Draft::default(),
+                        crate::blob_cache::SharedBlobCache::default(),
+                        window,
+                        cx,
+                    );
+                    let turn = TurnId::new("turn-1").expect("turn id");
+                    let c_todo = ToolCallId::new("call-todo").expect("call id");
+                    let c_ptc = ToolCallId::new("call-ptc").expect("call id");
+
+                    let mut todo_tool = sample_tool("call-todo", ToolCallStatus::Succeeded);
+                    todo_tool.tool_name = "todo_write".to_string();
+                    let mut ptc_tool = sample_tool("call-ptc", ToolCallStatus::Succeeded);
+                    ptc_tool.tool_name = "run_code".to_string();
+                    store.tools = vec![todo_tool, ptc_tool];
+
+                    let mk_block = |id: &str, ord: u64, kind: BlockKind, text: &str, call: Option<ToolCallId>| BlockView {
+                        block_id: BlockId::new(id).expect("bid"),
+                        ord,
+                        turn_id: Some(turn.clone()),
+                        kind,
+                        actor: (kind == BlockKind::User).then_some(BlockActor::User),
+                        purpose: (kind == BlockKind::User).then_some(InputPurpose::TriggerTurn),
+                        content: ContentRef::Inline { text: text.to_string() },
+                        tool_call_id: call,
+                        images: Vec::new(),
+                        attachments: Vec::new(),
+                        model: None,
+                        generated_ms: None,
+                        created_at_ms: 0,
+                        usage: None,
+                        inter_agent: None,
+                        subagent_terminal: None,
+                    };
+
+                    // User -> Answer(中途发言) -> TodoCall + PtcCall -> Answer(最终答复)
+                    store.entries = vec![
+                        mk_block("b0", 0, BlockKind::User, "开始改造", None),
+                        mk_block("b1", 1, BlockKind::Answer, "先检查仓库再动手。", None),
+                        mk_block("b2", 2, BlockKind::ToolCall, "", Some(c_todo)),
+                        mk_block("b3", 3, BlockKind::ToolCall, "", Some(c_ptc)),
+                        mk_block("b4", 4, BlockKind::Answer, "已全部完成。", None),
+                    ];
+
+                    let proj = build_timeline_items(&store, true);
+                    assert_eq!(proj.items.len(), 4, "应为 User + 中途 Answer + WorkTrace(todo+ptc) + 最终 Answer");
+                    assert!(matches!(proj.items[0], TimelineItem::Single(0)));
+                    assert!(matches!(proj.items[1], TimelineItem::Single(1)), "中途 Answer 不得被撤回进 WorkTrace");
+                    assert!(
+                        matches!(&proj.items[2], TimelineItem::WorkTrace { indices, .. } if indices == &[2, 3]),
+                        "todo_write 与 run_code 应顺序归入同一 WorkTrace 而不拆出内联大白卡"
+                    );
+                    assert!(matches!(proj.items[3], TimelineItem::Single(4)), "最终 Answer 必须直接可见");
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    store
+                })
+            });
+            cx.spawn(async move |cx| {
+                let _ = open_task.await.expect("headless open_window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(passed.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

@@ -1086,7 +1086,10 @@ fn estimate_table_natural_width(markdown: &str, cols: usize) -> f32 {
 /// - 2~3 列表格贴合正文左缘按内容估算宽度自适应收束(不超过 880px),长单元格自动换行;
 /// - 4+ 列表格最多对称向正文左右各拓展 15px(`TABLE_BREAKOUT_EXTRA_PX = 30px`),窄屏自动收缩;
 /// - 5+ 列超宽表先按行宽折行,超出最小列宽后启用横向滚动兜底与图标操作条。
+#[allow(clippy::too_many_arguments)]
 pub fn render_document_breakout(
+    window: &mut Window,
+    cx: &mut App,
     id: impl Into<SharedString>,
     source: &str,
     live: bool,
@@ -1097,7 +1100,9 @@ pub fn render_document_breakout(
 ) -> AnyElement {
     let base_id = id.into();
     if live {
-        return crate::markdown_stream::render_streaming_document(base_id, source, extensions, session, t, ty);
+        return crate::markdown_stream::render_streaming_document(
+            window, cx, base_id, source, extensions, session, t, ty,
+        );
     }
     let prose_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX);
     let table_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX + TABLE_BREAKOUT_EXTRA_PX);

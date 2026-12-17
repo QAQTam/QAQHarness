@@ -1527,9 +1527,9 @@ pub fn render(
                 .bg(t.card)
                 .border_1()
                 .border_color(if running {
-                    soft(t.accent, 0.45)
+                    soft(t.accent, 0.26)
                 } else {
-                    t.border
+                    t.border_subtle
                 })
                 .shadow(shadow_composer(t, running))
                 .child(

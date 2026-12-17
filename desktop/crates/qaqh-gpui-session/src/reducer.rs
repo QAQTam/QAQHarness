@@ -125,6 +125,7 @@ pub fn sync_handoff_after_snapshot(store: &mut SessionStore, cx: &mut Context<Se
 /// resync:清暂态,已提交状态等待快照重灌。
 pub fn clear_transient(store: &mut SessionStore) {
     store.streaming.clear();
+    store.stream_pacer.clear();
     store.arg_stream.clear();
     store.output_tail.clear();
     store.exec_output_tail.clear();
@@ -154,9 +155,9 @@ pub fn apply_frame(
     store: &mut SessionStore,
     frame: SessionEventFrame,
     cx: &mut Context<SessionStore>,
-) {
+) -> bool {
     if frame.meta.seq <= store.seq {
-        return;
+        return false;
     }
     store.seq = frame.meta.seq;
     // 重试态是瞬态展示:任何权威帧(重试帧自身除外)到达即清。
@@ -164,7 +165,7 @@ pub fn apply_frame(
         store.provider_retry = None;
     }
     let touches_projection = crate::nav_projection::touches_projection(&frame.event);
-    apply_event(store, frame.event, cx);
+    let should_notify = apply_event(store, frame.event, cx);
     for (_, text) in &mut store.output_tail {
         trim_tail(text, store.output_budget);
     }
@@ -179,6 +180,7 @@ pub fn apply_frame(
         });
     }
     store.prefetch_blobs();
+    should_notify
 }
 
 fn trim_tail(text: &mut String, budget: usize) {
@@ -192,7 +194,12 @@ fn trim_tail(text: &mut String, budget: usize) {
     text.drain(..start);
 }
 
-fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<SessionStore>) {
+fn apply_event(
+    store: &mut SessionStore,
+    event: SessionEvent,
+    cx: &mut Context<SessionStore>,
+) -> bool {
+    let mut should_notify = true;
     let user_block_text = match &event {
         SessionEvent::TimelineAppended { block, .. } if block.kind == BlockKind::User => {
             Some(store.content_text(&block.content))
@@ -247,6 +254,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
             usage,
             ..
         } => {
+            store.stream_pacer.clear();
             if let Some(started) = store.turn_started_at.remove(&turn_id) {
                 store
                     .turn_elapsed_ms
@@ -274,15 +282,56 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
         }
         SessionEvent::AnswerDelta { block_id, text, .. } => {
             store.note_stream_chars(text.len() as i64);
-            append_stream(store, block_id, BlockKind::Answer, &text);
+            append_stream(store, block_id.clone(), BlockKind::Answer, &text);
             arm_trace_tick(store, cx);
+            let now = std::time::Instant::now();
+            let raw_len = store
+                .streaming
+                .iter()
+                .find(|slot| slot.0 == block_id)
+                .map(|slot| slot.2.len())
+                .unwrap_or(0);
+            let decision = store
+                .streaming
+                .iter()
+                .find(|slot| slot.0 == block_id)
+                .map(|slot| store.stream_pacer.on_answer_delta(&block_id, &slot.2, now))
+                .unwrap_or(crate::stream_pacer::PaceDecision::CommitNow);
+            if store.stream_pacer.has_pending(&block_id, raw_len) {
+                arm_stream_pacer_tick(store, cx);
+            }
+            should_notify = decision == crate::stream_pacer::PaceDecision::CommitNow;
         }
         SessionEvent::ReasoningDelta { block_id, text, .. } => {
-            append_stream(store, block_id, BlockKind::Reasoning, &text);
+            append_stream(store, block_id.clone(), BlockKind::Reasoning, &text);
             arm_trace_tick(store, cx);
+            let now = std::time::Instant::now();
+            let visible = store.uncollapsed_reasoning_active()
+                || store.expanded_thinking.contains(&block_id);
+            let raw_len = store
+                .streaming
+                .iter()
+                .find(|slot| slot.0 == block_id)
+                .map(|slot| slot.2.len())
+                .unwrap_or(0);
+            let decision = store
+                .streaming
+                .iter()
+                .find(|slot| slot.0 == block_id)
+                .map(|slot| {
+                    store
+                        .stream_pacer
+                        .on_reasoning_delta(&block_id, &slot.2, visible, now)
+                })
+                .unwrap_or(crate::stream_pacer::PaceDecision::CommitNow);
+            if visible && store.stream_pacer.has_pending(&block_id, raw_len) {
+                arm_stream_pacer_tick(store, cx);
+            }
+            should_notify = decision == crate::stream_pacer::PaceDecision::CommitNow;
         }
         SessionEvent::BlockFinal { block_id, content, .. } => {
             store.streaming.retain(|slot| slot.0 != block_id);
+            store.stream_pacer.finish(&block_id);
             if let Some(block) = store
                 .entries
                 .iter_mut()
@@ -344,6 +393,7 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
         SessionEvent::TimelineAppended { block, .. } => {
             if matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning) {
                 store.streaming.retain(|slot| slot.0 != block.block_id);
+                store.stream_pacer.finish(&block.block_id);
             }
             store.telemetry_state.observe_block(&block);
             upsert_block(store, *block);
@@ -585,6 +635,40 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
                 ));
         }
     }
+    should_notify
+}
+
+/// 流式段落发布门控兜底定时器:仅在存在未提交缓冲尾时按 180ms 节拍推进,空载自动退出。
+fn arm_stream_pacer_tick(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
+    if store.stream_pacer.timer_armed {
+        return;
+    }
+    store.stream_pacer.timer_armed = true;
+    cx.spawn(async move |entity, cx| {
+        loop {
+            cx.background_executor()
+                .timer(crate::stream_pacer::FALLBACK_FLUSH_INTERVAL)
+                .await;
+            let keep_going = entity
+                .update(cx, |store, cx| {
+                    let (committed, still_pending) = store
+                        .stream_pacer
+                        .flush_due(&store.streaming, std::time::Instant::now());
+                    if committed {
+                        cx.notify();
+                    }
+                    if !still_pending {
+                        store.stream_pacer.timer_armed = false;
+                    }
+                    still_pending
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// 过程实时计时 ticker:仅在 `store.is_running()` 时每秒刷新一次界面以驱动「1分22秒」走表,

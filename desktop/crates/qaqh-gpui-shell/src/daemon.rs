@@ -931,14 +931,17 @@ impl DaemonStore {
                     }
                     let previous_seq = store.seq;
                     let prev_outbox_state = store.outbox.as_ref().map(|o| o.state);
-                    qaqh_gpui_session::reducer::apply_frame(store, frame, cx);
+                    let mut should_notify =
+                        qaqh_gpui_session::reducer::apply_frame(store, frame, cx);
                     if store.outbox.as_ref().map(|o| o.state) != prev_outbox_state {
                         let _ = store.persist_draft(cx);
+                        should_notify = true;
                     }
                     if store.seq > previous_seq
                         && let Some(event) = live_patch_event
                     {
                         qaqh_gpui_session::code_panel::on_live_patch_event(store, event, cx);
+                        should_notify = true;
                     }
                     if store.seq > previous_seq
                         && let Some(title) = notification
@@ -949,8 +952,11 @@ impl DaemonStore {
                         && let Some(turn) = review_turn
                     {
                         qaqh_gpui_session::code_panel::auto_review(store, turn, cx);
+                        should_notify = true;
                     }
-                    cx.notify();
+                    if should_notify {
+                        cx.notify();
+                    }
                 });
                 // ADR-0016 自动接续:封箱线正开着且模型未声明「不拽我」→ 先播飞箱再切后继。
                 if let Some(current) = self.current.as_ref()

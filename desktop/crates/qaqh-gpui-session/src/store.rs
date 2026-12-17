@@ -302,6 +302,8 @@ pub struct SessionStore {
     /// 流式吐字速率采样:3s 滑窗,元素 = (到达时刻, 本次净增字符数)。
     /// 速率为估算(字符/4≈token);封口块由 usage/generated_ms 给权威值。
     pub tok_samples: std::collections::VecDeque<(std::time::Instant, i64)>,
+    /// 流式段落级发布门控:避免逐 token 重绘 Markdown 导致行尾抖动与胶囊闪烁。
+    pub(crate) stream_pacer: crate::stream_pacer::StreamPacer,
     pub timeline_list: ListState,
     /// 时间线覆盖层(滚动处理器宿主 + 回到底部浮标):滚动帧只更新它。
     pub overlay: Entity<crate::timeline_overlay::TimelineOverlay>,
@@ -464,6 +466,7 @@ provider_retry: None,
             stream: StreamState::Connecting,
             md_extensions: crate::markdown::extensions(cx.weak_entity()),
             tok_samples: std::collections::VecDeque::new(),
+            stream_pacer: crate::stream_pacer::StreamPacer::default(),
             timeline_list,
             overlay,
             dock,

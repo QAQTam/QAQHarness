@@ -13,14 +13,15 @@ use std::sync::Arc;
 
 use gpui_kit::base::text::MarkdownExtensions;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, SharedString, WeakEntity, div, px};
+use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, px};
+use qaqh_gpui_kit::motion::paragraph_enter;
 use qaqh_gpui_kit::settings::Typography;
 use qaqh_gpui_kit::theme::Palette;
 
 use crate::store::SessionStore;
 
-/// 流式前缀稳定块的最小字节阈值：避免每 1 行小段落都拆出过多 `TextView` 实体。
-const STREAMING_CHUNK_MIN_BYTES: usize = 512;
+/// 流式前缀稳定块的最小字节阈值：按自然段尽早封口，令每段复用 `TextView` 缓存并独立淡入。
+const STREAMING_CHUNK_MIN_BYTES: usize = 160;
 
 /// 128-bit SIMD (`u8x16`) 判断文档是否可能包含 Markdown 表格管道符 `|`。
 #[inline]
@@ -91,8 +92,11 @@ pub(crate) fn split_streaming_prefix_ranges(source: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// 流式态前缀稳定渲染入口：已闭合前缀块锁定 `seg_id` 复用 `TextView` 缓存，仅尾块重解析。
+/// 流式态前缀稳定渲染入口：已闭合前缀块锁定 `seg_id` 复用 `TextView` 缓存，新落位段落叠加柔和 GPU 淡入。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_streaming_document(
+    window: &mut Window,
+    cx: &mut App,
     base_id: SharedString,
     source: &str,
     extensions: &Arc<MarkdownExtensions>,
@@ -102,33 +106,26 @@ pub(crate) fn render_streaming_document(
 ) -> AnyElement {
     let prose_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX);
     let ranges = split_streaming_prefix_ranges(source);
-    if ranges.len() <= 1 {
-        return div()
-            .w_full()
-            .max_w(prose_max)
-            .mx_auto()
-            .px_4()
-            .child(crate::markdown::render_document(
-                base_id, source, extensions, session, t, ty,
-            ))
-            .into_any_element();
-    }
     let mut stack = div().w_full().flex().flex_col().gap_1p5();
     for (idx, range) in ranges.into_iter().enumerate() {
         if let Some(chunk) = source.get(range) {
             let seg_id = SharedString::from(format!("{base_id}-pre-{idx}"));
-            stack = stack.child(
-                div().w_full().max_w(prose_max).mx_auto().px_4().child(
-                    crate::markdown::render_document(
-                        seg_id,
-                        chunk,
-                        extensions,
-                        session.clone(),
-                        t,
-                        ty,
-                    ),
-                ),
-            );
+            let doc = div()
+                .w_full()
+                .max_w(prose_max)
+                .mx_auto()
+                .px_4()
+                .child(crate::markdown::render_document(
+                    seg_id.clone(),
+                    chunk,
+                    extensions,
+                    session.clone(),
+                    t,
+                    ty,
+                ))
+                .into_any_element();
+            let anim_id = SharedString::from(format!("para-in-{seg_id}"));
+            stack = stack.child(paragraph_enter(anim_id, doc, window, cx));
         }
     }
     stack.into_any_element()

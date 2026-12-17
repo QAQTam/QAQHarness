@@ -298,6 +298,42 @@ fn enter_progress(
     Some((p, shift))
 }
 
+/// 流式新落位段落的极轻淡入 + 微上浮(130ms EaseOut,仅首次显现播一次,静止零帧请求)。
+pub fn paragraph_enter(
+    id: impl Into<TransitionId>,
+    child: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let duration_ms = match effective_motion(cx) {
+        MotionLevel::Off => return child,
+        MotionLevel::Reduced => 80,
+        MotionLevel::Full => 130,
+    };
+    let keyframes = Keyframes::try_new([
+        Keyframe::new(0.0, 0.0_f32),
+        Keyframe::new(1.0, 1.0_f32),
+    ])
+    .expect("valid paragraph keyframes");
+    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(Easing::EaseOut);
+    let p = animate_keyframes(id, &keyframes, timing, window, cx).value;
+    if p >= 0.999 {
+        return child;
+    }
+    let opacity = 0.25 + 0.75 * p;
+    let shift = if effective_motion(cx) == MotionLevel::Reduced {
+        0.0
+    } else {
+        3.0 * (1.0 - p)
+    };
+    div()
+        .w_full()
+        .mt(px(shift))
+        .opacity(opacity)
+        .child(child)
+        .into_any_element()
+}
+
 /// 页面切换轻微滑入 + 淡入(160ms EaseOut,保持 flex-1 全尺寸占位)。
 pub fn page_enter(
     id: impl Into<TransitionId>,
