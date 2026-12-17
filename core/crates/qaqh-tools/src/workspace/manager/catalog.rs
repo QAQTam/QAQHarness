@@ -254,7 +254,7 @@ mod tests {
         for &name in allowlist {
             assert_eq!(reason(&catalog, name), None, "{name} 在 minimal 名单内应可用");
         }
-        for name in ["read_image", "web_fetch", "visualize", "todo_write"] {
+        for name in ["read_image", "web_fetch", "a2ui", "todo_write"] {
             assert_eq!(
                 reason(&catalog, name),
                 Some(ToolUnavailableReason::ExcludedByToolMode),

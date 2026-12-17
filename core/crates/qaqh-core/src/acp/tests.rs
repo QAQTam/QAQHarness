@@ -105,6 +105,7 @@ use qaqh_protocol::{
                 custom_tools: vec![],
                 handoff_from: None,
                 created_at_ms: 1,
+                surfaces: vec![],
             };
             write_frame(
                 &mut control,

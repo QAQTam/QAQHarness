@@ -1,0 +1,89 @@
+#![allow(clippy::unwrap_used)]
+
+use qaqh_protocol::a2ui::A2uiSurfaceOp;
+
+use super::compile::{compile_surface_op, decode_surface_json};
+
+const VALID_CREATE: &str = r#"{
+  "type": "CreateSurface",
+  "surfaceId": "main",
+  "catalogId": "qaqh.a2ui.v1",
+  "rootId": "root",
+  "components": [
+    {"id": "root", "type": "Column", "children": ["title", "go"]},
+    {"id": "title", "type": "Text", "text": {"path": "/title"}, "variant": "heading"},
+    {"id": "go", "type": "Button", "label": "Go", "variant": "primary", "action": {"name": "run", "context": {"item": {"path": "/items/0"}}}}
+  ],
+  "dataModel": {"title": "Hello", "items": ["a"]},
+  "functions": [{"name": "run", "description": "Run it", "allowedCallers": "agent"}]
+}"#;
+
+#[test]
+fn valid_create_compiles_to_protocol_op() {
+    let op = decode_surface_json(VALID_CREATE).unwrap_or_else(|e| panic!("{:?}", e));
+    match op {
+        A2uiSurfaceOp::CreateSurface {
+            surface_id,
+            root_id,
+            components,
+            data_model,
+            functions,
+            ..
+        } => {
+            assert_eq!(surface_id, "main");
+            assert_eq!(root_id, "root");
+            assert_eq!(components.len(), 3);
+            assert!(matches!(data_model, qaqh_protocol::a2ui::A2uiValue::Object(_)));
+            assert_eq!(functions.len(), 1);
+        }
+        other => panic!("unexpected op: {other:?}"),
+    }
+}
+
+#[test]
+fn forbidden_theme_payload_fails_closed() {
+    let err = compile_surface_op(
+        &serde_json::from_str(r#"{"type":"DeleteSurface","surfaceId":"s","theme":"dark"}"#).unwrap(),
+    )
+    .unwrap_err();
+    assert!(err.detail.contains("ForbiddenPayload"));
+    assert!(err.hint.contains("theme"));
+}
+
+#[test]
+fn invalid_pointer_fails_closed_with_hint() {
+    let err = decode_surface_json(
+        r#"{"type":"UpdateDataModel","surfaceId":"s","path":"no_slash","value":1}"#,
+    )
+    .unwrap_err();
+    assert!(err.detail.contains("InvalidDataModelPath"));
+}
+
+#[test]
+fn unknown_component_and_cycle_fail_closed() {
+    let unknown = decode_surface_json(
+        r#"{"type":"CreateSurface","surfaceId":"s","catalogId":"c","rootId":"r","components":[{"id":"r","type":"Bogus"}]}"#,
+    )
+    .unwrap_err();
+    assert!(unknown.detail.contains("unknown component type"));
+
+    let cyclic = decode_surface_json(
+        r#"{"type":"CreateSurface","surfaceId":"s","catalogId":"c","rootId":"a","components":[{"id":"a","type":"Card","child":"b"},{"id":"b","type":"Card","child":"a"}]}"#,
+    )
+    .unwrap_err();
+    assert!(cyclic.detail.contains("CreateSurface rejected"));
+}
+
+#[test]
+fn too_many_components_fails_closed() {
+    let mut components = vec![r#"{"id":"n0","type":"Text","text":"x"}"#.to_string()];
+    for i in 1..=256 {
+        components.push(format!(r#"{{"id":"n{i}","type":"Text","text":"x"}}"#));
+    }
+    let json = format!(
+        r#"{{"type":"CreateSurface","surfaceId":"s","catalogId":"c","rootId":"n0","components":[{}]}}"#,
+        components.join(",")
+    );
+    let err = decode_surface_json(&json).unwrap_err();
+    assert!(err.detail.contains("component count"));
+}

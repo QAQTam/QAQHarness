@@ -11,6 +11,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "a2ui/tests.rs"]
+mod a2ui_tests;
+
 use std::fmt::Debug;
 
 use bytes::Bytes;
@@ -68,7 +71,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 8, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 9, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -184,6 +187,7 @@ fn option_and_vec_positions_never_drift() {
         custom_tools: vec![],
         handoff_from: None,
         created_at_ms: 1,
+        surfaces: vec![],
     };
     let multi_variant = SessionSnapshot {
         session_id: session_id(),
@@ -377,6 +381,7 @@ fn option_and_vec_positions_never_drift() {
         custom_tools: vec!["read".into()],
         handoff_from: Some(session_id()),
         created_at_ms: 2,
+        surfaces: vec![],
     };
 
     for _ in 0..3 {
@@ -1502,9 +1507,9 @@ fn all_artifact_view_variants() -> Vec<ToolArtifactView> {
             resources: vec!["references/host-examples.md".into()],
             entries: vec!["skill_activate".into()],
         },
-        ToolArtifactView::VisualizationAck {
-            widget: "chart.html".into(),
-            message: "mounted".into(),
+        ToolArtifactView::SurfaceAck {
+            surface_id: "main".into(),
+            revision: 1,
         },
         ToolArtifactView::McpCatalog {
             servers: vec![McpServerView {

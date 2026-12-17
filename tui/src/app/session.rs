@@ -838,6 +838,8 @@ pub struct SessionState {
     /// 本地模型保持“切走时”的快照；切回时由 v2 bootstrap 自动重基线。
     /// 由 [`App::sync_tracked`] 单点维护，不要手工赋值。
     pub suspended: bool,
+    /// Active A2UI v1.0 surfaces (snapshot + SurfaceUpdated).
+    pub surfaces: Vec<crate::protocol::a2ui::SurfaceDocument>,
 }
 
 impl SessionState {
@@ -879,6 +881,7 @@ impl SessionState {
             rendering_epoch: 0,
             loading_older: false,
             suspended: false,
+            surfaces: Vec::new(),
         }
     }
 

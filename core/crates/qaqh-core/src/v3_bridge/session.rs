@@ -230,6 +230,13 @@ pub(crate) async fn handle_session(
     }
 }
 
+fn surface_action_prompt(invocation: &qaqh_protocol::a2ui::A2uiActionInvocation) -> String {
+    format!(
+        "[a2ui action] surface={} component={} action={} context={:?}",
+        invocation.surface_id, invocation.component_id, invocation.action_name, invocation.resolved_context
+    )
+}
+
 pub(crate) async fn handle_command(
     backend: &RealBackend,
     context: &CallContext,
@@ -239,7 +246,8 @@ pub(crate) async fn handle_command(
     if let Some(session_id) = match &request {
         CommandRequest::SendPrompt { session_id, .. }
         | CommandRequest::CancelTurn { session_id }
-        | CommandRequest::RespondInteraction { session_id, .. } => Some(session_id.clone()),
+        | CommandRequest::RespondInteraction { session_id, .. }
+        | CommandRequest::InvokeSurfaceAction { session_id, .. } => Some(session_id.clone()),
         _ => None,
     } {
         if let Some(agent_id) = commands::acp_backend_for(backend, &session_id).await? {
@@ -321,6 +329,31 @@ pub(crate) async fn handle_command(
         } => {
             backend.session_for(context, &session_id).await?;
             respond_interaction(backend, &session_id, &interaction_id, resolution).await
+        }
+        CommandRequest::InvokeSurfaceAction { session_id, invocation } => {
+            backend.session_for(context, &session_id).await?;
+            match invocation.target {
+                qaqh_protocol::a2ui::A2uiActionTarget::LocalRenderer => {
+                    Ok(CommandResponse::InteractionAccepted)
+                }
+                qaqh_protocol::a2ui::A2uiActionTarget::AgentSession => {
+                    let text = surface_action_prompt(&invocation);
+                    dispatch(
+                        &backend.service,
+                        &session_id,
+                        InternalSessionCommand::SendInput(SessionTurnInput {
+                            text,
+                            images: Vec::new(),
+                            attachments: Vec::new(),
+                            message_id: None,
+                            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
+                            ..SessionTurnInput::default()
+                        }),
+                    )
+                    .await?;
+                    Ok(CommandResponse::InteractionAccepted)
+                }
+            }
         }
         CommandRequest::StopTeam { team_id } => {
             backend

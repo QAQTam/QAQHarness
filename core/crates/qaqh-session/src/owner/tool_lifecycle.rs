@@ -223,6 +223,36 @@ impl ToolLifecycle {
         self.send(OwnerMsg::ExecSessionSettle(Box::new(settlement)));
     }
 
+    pub fn apply_a2ui_surface_op(
+        &self,
+        op: qaqh_protocol::a2ui::A2uiSurfaceOp,
+    ) {
+        self.send(OwnerMsg::Request(Box::new(move |pump| {
+            Box::pin(async move {
+                let session_id = pump.session_id.clone();
+                let db = std::sync::Arc::clone(&pump.db);
+                let op_for_write = op.clone();
+                if let Err(error) = db
+                    .write(move |conn| {
+                        let now = db_store::util::now_ms();
+                        db_store::surfaces::apply_op(conn, &session_id, &op_for_write, now).map(|_| ())
+                    })
+                    .await
+                {
+                    log::error!("[owner] surface op rejected: {error}");
+                    return Ok(());
+                }
+                pump.emit_with(|session_id| {
+                    qaqh_protocol::SessionEvent::SurfaceUpdated {
+                        session_id,
+                        op: Box::new(op),
+                    }
+                });
+                Ok(())
+            })
+        })));
+    }
+
     fn send(&self, msg: OwnerMsg) {
 
         if let Err(error) = self.tx.send(msg) {

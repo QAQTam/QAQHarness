@@ -343,7 +343,8 @@ fn deliver(
             let session_id = match request {
                 CommandRequest::SendPrompt { session_id, .. }
                 | CommandRequest::CancelTurn { session_id }
-                | CommandRequest::RespondInteraction { session_id, .. } => Some(session_id.clone()),
+                | CommandRequest::RespondInteraction { session_id, .. }
+                | CommandRequest::InvokeSurfaceAction { session_id, .. } => Some(session_id.clone()),
                 CommandRequest::ExecInterrupt { .. }
                 | CommandRequest::ExecTerminate { .. }
                 | CommandRequest::StopTeam { .. }

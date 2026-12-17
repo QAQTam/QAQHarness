@@ -55,6 +55,7 @@ pub fn snapshot() -> SessionSnapshot {
         custom_tools: Vec::new(),
         handoff_from: None,
         created_at_ms: 1_757_800_000_000,
+        surfaces: Vec::new(),
     }
 }
 

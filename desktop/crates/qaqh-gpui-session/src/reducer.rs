@@ -47,6 +47,7 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     store.ask_hint = None;
     store.subagents = snapshot.subagents;
     store.exec_sessions = snapshot.exec_sessions;
+    store.surfaces = snapshot.surfaces;
     store.goal = snapshot.goal;
     if let Some(settings) = store.settings.as_mut() {
         settings.title = snapshot.title;
@@ -558,6 +559,9 @@ fn apply_event(store: &mut SessionStore, event: SessionEvent, cx: &mut Context<S
         }
         SessionEvent::PromptBlocked { reason, .. } => {
             store.operation_error = Some(format!("输入被 Hook 拦截：{reason}"));
+        }
+        SessionEvent::SurfaceUpdated { op, .. } => {
+            store.apply_surface_op((*op).clone());
         }
         SessionEvent::SessionRemoved { session_id } => {
             store.operation_error = Some("会话已被删除".into());

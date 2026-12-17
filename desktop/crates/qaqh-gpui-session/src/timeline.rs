@@ -2002,9 +2002,9 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
                 format!("{} 项 · 资源 {} · 条目 {}", names.len(), resources.len(), entries.len()),
             ));
         }
-        ToolArtifactView::VisualizationAck { widget, message } => {
-            lines.push(("widget".into(), widget.clone()));
-            lines.push(("回执".into(), message.clone()));
+        ToolArtifactView::SurfaceAck { surface_id, revision } => {
+            lines.push(("surface".into(), surface_id.clone()));
+            lines.push(("修订".into(), revision.to_string()));
         }
         ToolArtifactView::McpCatalog { servers } => {
             lines.push(("MCP 服务".into(), format!("{} 个", servers.len())));

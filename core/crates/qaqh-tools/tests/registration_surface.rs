@@ -34,7 +34,7 @@ fn full_surface_lands_on_the_manager_projection() {
         "todo_write",
         "todo_update",
         "skill_list",
-        "visualize",
+        "a2ui",
         "tool_search",
         "tool_call",
     ] {

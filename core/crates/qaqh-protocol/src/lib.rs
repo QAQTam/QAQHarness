@@ -40,6 +40,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod a2ui;
 pub mod account;
 pub mod agent;
 pub mod config;

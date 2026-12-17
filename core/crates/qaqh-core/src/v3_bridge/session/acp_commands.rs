@@ -40,6 +40,38 @@ pub(super) async fn route(
             };
             respond_interaction(backend, session_id, approve, approve_always)
         }
+        CommandRequest::InvokeSurfaceAction { invocation, .. } => {
+            let text = format!(
+                "[a2ui action] surface={} component={} action={} context={:?}",
+                invocation.surface_id,
+                invocation.component_id,
+                invocation.action_name,
+                invocation.resolved_context
+            );
+            backend
+                .acp_clients
+                .ensure_connection(agent_id)
+                .await
+                .map_err(internal)?;
+            let connection = backend
+                .acp_clients
+                .connection(agent_id)
+                .ok_or_else(|| internal(format!("ACP Agent `{agent_id}` 连接不可用")))?;
+            let acp_session_id = ensure_acp_session(backend, &connection, session_id, agent_id).await?;
+            let request = PromptRequest::new(
+                acp_session_id,
+                vec![ContentBlock::Text(TextContent::new(text))],
+            );
+            let manager = backend.acp_clients.clone();
+            let sid = session_id.clone();
+            tokio::spawn(async move {
+                if let Err(error) = connection.send_request(request).block_task().await {
+                    log::error!("[acp] surface action failed for {sid}: {error}");
+                    manager.cancel_all_permissions();
+                }
+            });
+            Ok(CommandResponse::InteractionAccepted)
+        }
         other => Err(internal(format!("ACP 会话不支持命令 {other:?}"))),
     }
 }

@@ -288,6 +288,7 @@ fn discriminant(event: &SessionEvent) -> String {
         SessionEvent::HandoffSealed { .. } => "HandoffSealed",
         SessionEvent::PromptBlocked { .. } => "PromptBlocked",
         SessionEvent::SessionRemoved { .. } => "SessionRemoved",
+        SessionEvent::SurfaceUpdated { .. } => "SurfaceUpdated",
         SessionEvent::ResyncRequired { .. } => "ResyncRequired",
     };
     name.to_string()

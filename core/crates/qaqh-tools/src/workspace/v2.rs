@@ -17,7 +17,7 @@ use crate::workspace::manager::{
 };
 use crate::workspace::skill::SkillListTool;
 use crate::workspace::todo::typed::{TodoUpdateTool, TodoWriteTool};
-use crate::workspace::visualize::VisualizeTool;
+use crate::workspace::a2ui::tool::A2uiTool;
 use crate::workspace::web::{SearchTool, WebFetchTool};
 
 const READ_ONLY: ToolCapabilities = ToolCapabilities {
@@ -431,44 +431,6 @@ impl AsyncTool for SkillListTool {
     }
 }
 
-impl AsyncTool for VisualizeTool {
-    type Args = crate::workspace::visualize::VisualizeArgs;
-
-    fn spec(&self) -> ToolSpec {
-        spec_of(
-            "visualize",
-            ToolDomain::Visualization,
-            "Render an interactive HTML widget written in widgets_dir (see qaqh-visualize skill).",
-            ToolCategory::Read,
-            ToolRisk::ReadOnly,
-            SESSION_MUTATING,
-            std::time::Duration::from_secs(30),
-        )
-    }
-
-    fn search_tags(&self) -> &'static [&'static str] {
-        &["widget", "chart", "ui", "html", "diagram", "dashboard", "graph"]
-    }
-
-    fn resources(&self, args: &Self::Args) -> ResourceScope {
-        ResourceScope::Declared(vec![ResourceAccess::ReadPath {
-            path: args.path.clone(),
-        }])
-    }
-
-    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            VisualizeTool
-                .execute(&ctx, args)
-                .map(|output| ToolArtifact::VisualizationAck {
-                    widget: output.title.clone(),
-                    message: format!("{} {}", output.status, output.path),
-                })
-                .map_err(bridge)
-        })
-    }
-}
-
 pub struct ToolSearchToolV2 {
     pub manager: Weak<Mutex<ToolManager>>,
 }
@@ -577,7 +539,7 @@ pub fn v2_tools(
     #[cfg(feature = "local-fs")]
     {
         tools.push(ErasedAsyncTool::erase(SkillListTool));
-        tools.push(ErasedAsyncTool::erase(VisualizeTool));
+        tools.push(ErasedAsyncTool::erase(A2uiTool));
         tools.push(ErasedAsyncTool::erase(ToolSearchToolV2 { manager }));
         tools.push(ErasedAsyncTool::erase(ToolCallToolV2));
     }
@@ -642,7 +604,7 @@ mod tests {
                 "todo_write",
                 "todo_update",
                 "skill_list",
-                "visualize",
+                "a2ui",
                 "tool_search",
                 "tool_call",
             ]

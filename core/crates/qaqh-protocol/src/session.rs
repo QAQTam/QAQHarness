@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::stream::{
     CompactionSummary, ExecSessionSnapshot, ImageRefView, InteractionView, ToolCallView,
 };
+use crate::a2ui::SurfaceDocument;
 use crate::team::{
     GoalView, MemberBackend, SkillsCatalogView, SubagentSummary, TeamOverview, TodoListSnapshot,
 };
@@ -362,6 +363,8 @@ pub struct SessionSnapshot {
     pub handoff_from: Option<SessionId>,
     /// 创建时刻（毫秒）。
     pub created_at_ms: u64,
+    /// 活跃的 A2UI v1.0 Surface 文档（开箱即渲染：断线重连一次带齐）。
+    pub surfaces: Vec<SurfaceDocument>,
 }
 
 /// 翻页结果。

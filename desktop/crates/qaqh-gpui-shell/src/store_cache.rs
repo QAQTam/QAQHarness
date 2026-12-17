@@ -321,6 +321,7 @@ mod tests {
             custom_tools: Vec::new(),
             handoff_from,
             created_at_ms: 1,
+            surfaces: Vec::new(),
         }
     }
 

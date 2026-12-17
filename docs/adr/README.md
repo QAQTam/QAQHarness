@@ -100,6 +100,7 @@
 | [0066](0066-tui-ringing-v3-projection.md) | 独立 `tui/` 全量投影 RingingV3（零 V2 残留、`ToolArtifactView` 富卡片、配对化 `/remote`、三方二进制打包） | 已采纳 · M0–M5 已实测（360+ 单测、真 daemon 端到端、`just package-debug` 三二进制）· 未覆盖：真机 GUI 操作/Windows-macOS 打包/跨机配对 |
 | [0067](0067-tui-tool-output-projection-single-authority-and-outcome-badge.md) | TUI 工具输出投影：`ToolResult` 不投影（输出单权威 = 工具卡）+ 工具卡 `call_id` 单键（去幽灵卡）+ 摘要=结论徽标（计数不混入正文） | 已采纳并完成实施（TUI 投影层 · 366 单测、红→绿反证）· 契约富计数（`file_count`/exec `line_count`）未实施 · 真机视觉未验 |
 | [0069](0069-acp-client-and-member-backend.md) | **ACP Client 驻留 `qaqh-core` 并经 RingingV3 投影**：`MemberBackend::Acp` + `protocol_rev 7→8` + `SCHEMA_VERSION 23→24` + ACP 命令薄路由 + 桌面引擎切换器 | 已实施（静态门禁/四端 check/test 全绿；真实 `agy acp` 全链路待用户本机实测） |
+| [0070](0070-a2ui-v1-native-surface-and-zero-serde-json.md) | **A2UI v1.0 原生 Surface 体系与零 serde_json 契约**：纯 Rust 强类型 Surface DTO / RFC-6901 指针 / 环与预算守卫；阶段 B 上移 `qaqh-protocol::a2ui`、`protocol_rev 8→9`、`SCHEMA_VERSION 24→25`（`surfaces` 表）、工具层 JSON 入口校验并物理删除 HTML `visualize`/`WidgetBlockPlugin`/`qaqh-gpui-a2ui` | 已采纳并实施（阶段 B 已落地；真机 GUI 与 `agy` 实测待验） |
 
 ## 阅读顺序
 

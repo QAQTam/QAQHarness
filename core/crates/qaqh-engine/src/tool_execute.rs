@@ -169,6 +169,14 @@ impl WorkspaceToolPort {
             }
         };
 
+        if request.tool_name == "a2ui"
+            && exec_result.success
+            && let Some(args) = args_json.as_deref()
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(args)
+            && let Ok(op) = qaqh_tools::workspace::a2ui::compile_surface_op(&value)
+        {
+            self.lifecycle.apply_a2ui_surface_op(op);
+        }
         let contract_outcome = exec_result.outcome.clone();
         if let Some(outcome) = &contract_outcome {
             let metrics = run_metrics(&run);

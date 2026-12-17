@@ -252,7 +252,7 @@ fn schema_descriptions_are_clean_and_telegraphic() {
     const LENGTH_EXEMPT: [(&str, &str); 3] = [
         ("apply_patch", "patch 格式六条规则必须随工具声明，无法拆薄"),
         ("handoff", "交接契约（占用页脚/终止语义）必须整段在场"),
-        ("visualize", "fragment 契约与主题/桥接约束需要完整展开"),
+        ("a2ui", "A2UI v1.0 原生 surface 契约需要完整展开"),
     ];
     let defs = full_session_surface();
     assert!(

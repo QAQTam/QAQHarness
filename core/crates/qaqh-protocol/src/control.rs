@@ -252,6 +252,13 @@ pub enum CommandRequest {
         /// 团队 id。
         team_id: String,
     },
+    /// 调用 A2UI Surface 交互动作（本地渲染器状态同步或 Agent 会话回调分派）。
+    InvokeSurfaceAction {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 强类型动作调用上下文（含 `target`：`LocalRenderer` / `AgentSession`）。
+        invocation: crate::a2ui::A2uiActionInvocation,
+    },
 }
 
 /// 交互处置（覆盖审批作用域批准/拒绝、多题 Ask 回答与忽略关闭）。
