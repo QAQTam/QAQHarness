@@ -86,6 +86,7 @@ mod enabled {
         tool_names: Vec<String>,
         cancel_rx: watch::Receiver<bool>,
         cancel_flag: Arc<AtomicBool>,
+        run_abort: Arc<AtomicBool>,
         pause_depth: Arc<AtomicUsize>,
         images: Arc<Mutex<Vec<ToolImage>>>,
         subcall_gate: Arc<Semaphore>,
@@ -224,6 +225,7 @@ mod enabled {
             let turn = self.turn.clone();
             let cancel_rx = self.cancel_rx.clone();
             let cancel_flag = Arc::clone(&self.cancel_flag);
+            let run_abort = Arc::clone(&self.run_abort);
             let pause_depth = Arc::clone(&self.pause_depth);
             let images = Arc::clone(&self.images);
             let subcall_gate = Arc::clone(&self.subcall_gate);
@@ -319,6 +321,7 @@ mod enabled {
                             tool_names,
                             cancel_rx: cancel_rx.clone(),
                             cancel_flag: Arc::clone(&cancel_flag),
+                            run_abort: Arc::clone(&run_abort),
                             pause_depth,
                             images: Arc::clone(&images),
                             subcall_gate: Arc::clone(&subcall_gate),
@@ -335,10 +338,20 @@ mod enabled {
                 {
                     let mut rx = cancel_rx.clone();
                     let cancel = cancellation.clone();
+                    let abort = Arc::clone(&run_abort);
                     crate::session_loop::spawn_task(async move {
-                        while !*rx.borrow() {
-                            if rx.changed().await.is_err() {
-                                return;
+                        loop {
+                            tokio::select! {
+                                changed = rx.changed() => {
+                                    if changed.is_err() || *rx.borrow() {
+                                        break;
+                                    }
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                                    if abort.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                }
                             }
                         }
                         cancel.cancel();
@@ -446,10 +459,19 @@ mod enabled {
                     None if report.console.is_empty() && report.subcalls.is_empty() => {
                         lines.push("(ok)".to_string());
                     }
+                    None if report.console.is_empty() => {
+                        lines.push(
+                            "(ok — no return value and no output; did you forget to return?)"
+                                .to_string(),
+                        );
+                    }
                     None => {}
                 }
                 if *state_reset {
                     lines.push("[state_reset: true]".to_string());
+                    if let Some(summary) = report.state_summary.as_deref() {
+                        lines.push(format!("state: {summary}"));
+                    }
                 }
                 true
             }
@@ -490,6 +512,32 @@ mod enabled {
                     }
                     if !parts.is_empty() {
                         lines.push(format!("tool_error: {}", parts.join(" ")));
+                    }
+                }
+                if matches!(kind, RunFailureKind::JsException | RunFailureKind::ToolErrorUnhandled)
+                    && !*state_reset
+                {
+                    lines.push(
+                        "state was NOT reset. After a failed run, ANY key may be partially modified."
+                            .to_string(),
+                    );
+                    if report.state_dirty_keys.is_empty() {
+                        lines.push(
+                            "No top-level keys were reassigned/deleted this run (nested mutations are not tracked)."
+                                .to_string(),
+                        );
+                    } else {
+                        lines.push(format!(
+                            "Top-level keys reassigned/deleted this run (clue only, not a clean guarantee): {}",
+                            report.state_dirty_keys.join(", ")
+                        ));
+                    }
+                    lines.push(
+                        "Call run_code with reset=true if you cannot trust the current state."
+                            .to_string(),
+                    );
+                    if let Some(summary) = report.state_summary.as_deref() {
+                        lines.push(format!("state: {summary}"));
                     }
                 }
                 if *state_reset {
@@ -615,12 +663,14 @@ mod enabled {
         }
         let images = Arc::new(Mutex::new(Vec::new()));
         let subcall_gate = Arc::new(Semaphore::new(MAX_PARALLEL_READS as usize));
+        let run_abort = Arc::new(AtomicBool::new(false));
         let bridge = Arc::new(SessionPtcBridge {
             loop_: Arc::clone(&strong_loop),
             turn: turn.clone(),
             tool_names,
             cancel_rx: cancel_rx.clone(),
             cancel_flag: Arc::clone(&cancel_flag),
+            run_abort: Arc::clone(&run_abort),
             pause_depth: Arc::clone(&pause_depth),
             images: Arc::clone(&images),
             subcall_gate,
@@ -637,6 +687,7 @@ mod enabled {
                     pause_depth: Some(pause_depth),
                     cancel: Some(Arc::clone(&cancel_flag)),
                     max_subcalls: None,
+                    run_abort: Some(Arc::clone(&run_abort)),
                 },
             )
             .await;

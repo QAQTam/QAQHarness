@@ -52,10 +52,16 @@ struct BridgeState {
     interrupt_flag: Arc<AtomicBool>,
     limit_exceeded: Arc<AtomicBool>,
     abort_tx: watch::Sender<bool>,
+    epoch: Arc<AtomicU64>,
+    run_epoch: u64,
     records: Mutex<Vec<SubCallRecord>>,
 }
 
 impl BridgeState {
+    fn epoch_valid(&self) -> bool {
+        self.epoch.load(Ordering::Acquire) == self.run_epoch
+    }
+
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -97,6 +103,8 @@ impl ToolBridge {
         interrupt_flag: Arc<AtomicBool>,
         limit_exceeded: Arc<AtomicBool>,
         abort_tx: watch::Sender<bool>,
+        epoch: Arc<AtomicU64>,
+        run_epoch: u64,
     ) -> Self {
         Self {
             state: Arc::new(BridgeState {
@@ -107,6 +115,8 @@ impl ToolBridge {
                 interrupt_flag,
                 limit_exceeded,
                 abort_tx,
+                epoch,
+                run_epoch,
                 records: Mutex::new(Vec::new()),
             }),
         }
@@ -151,6 +161,17 @@ async fn execute_subcall<'js>(
     let ctx = args.ctx().clone();
     let seq = state.next_seq();
     let call_id = state.call_id_for(seq);
+
+    if !state.epoch_valid() {
+        let failure = ToolFailure::new(
+            ErrorStage::Cancelled,
+            ToolErrorCode::cancelled(),
+            ErrorDetail::SandboxBlocked {
+                reason: "run epoch expired; discarding stale subcall".to_string(),
+            },
+        );
+        return Err(throw_tool_call_error(&ctx, &tool, &failure));
+    }
 
     if seq as usize > state.max_subcalls {
         state.limit_exceeded.store(true, Ordering::Release);
@@ -234,7 +255,18 @@ async fn execute_subcall<'js>(
         }
     };
 
-    match state.host.call(&call_id, &tool, args_value).await {
+    let result = state.host.call(&call_id, &tool, args_value).await;
+    if !state.epoch_valid() {
+        let failure = ToolFailure::new(
+            ErrorStage::Cancelled,
+            ToolErrorCode::cancelled(),
+            ErrorDetail::SandboxBlocked {
+                reason: "run epoch expired; discarding stale tool result".to_string(),
+            },
+        );
+        return Err(throw_tool_call_error(&ctx, &tool, &failure));
+    }
+    match result {
         Ok(value_json) => {
             state.record(call_id, &tool, true, None, None);
             let text = serde_json::to_string(&value_json).map_err(|error| rquickjs::Error::FromJs {

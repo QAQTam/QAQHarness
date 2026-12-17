@@ -326,6 +326,14 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
             sdk.contains("Wait ms (250..=30000)."),
             "SDK must preserve exec_command yield_time_ms range doc:\n{sdk}"
         );
+        assert!(
+            sdk.contains("Aggregate aggressively") && sdk.contains("did you forget to return?"),
+            "SDK must guide batching and visible output:\n{sdk}"
+        );
+        assert!(
+            sdk.contains("NOT inherited after a session fork") && sdk.contains("every key unverified"),
+            "SDK must explain state lifecycle:\n{sdk}"
+        );
     }
     let mut policy = ToolPolicySnapshot::workspace_write(dir.path());
     policy.permission_level = qaqh_tools::workspace::PermissionLevel::SkipPermissions;
@@ -457,6 +465,8 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
             .collect(),
         console: vec!["[log] done".to_string()],
         console_truncated: false,
+        state_dirty_keys: Vec::new(),
+        state_summary: None,
         elapsed: Duration::from_millis(260),
     };
     let (ok, text) = crate::ptc_host::format_report(&ok_report);
@@ -489,6 +499,8 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
         ],
         console: vec![],
         console_truncated: false,
+        state_dirty_keys: Vec::new(),
+        state_summary: None,
         elapsed: Duration::from_millis(40),
     };
     let (ok, text) = crate::ptc_host::format_report(&mixed_report);
@@ -508,6 +520,8 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
         subcalls: vec![],
         console: vec!["a".repeat(25_000)],
         console_truncated: false,
+        state_dirty_keys: Vec::new(),
+        state_summary: None,
         elapsed: Duration::from_millis(10),
     };
     let (_, huge_text) = crate::ptc_host::format_report(&huge_report);
@@ -516,5 +530,63 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
         huge_text.chars().count() < 16_200,
         "{}",
         huge_text.chars().count()
+    );
+
+    let js_failure_report = RunReport {
+        outcome: RunOutcome::Failed {
+            kind: qaqh_tools::ptc::RunFailureKind::JsException,
+            message: "Error: boom".to_string(),
+            tool_error: None,
+            state_reset: false,
+        },
+        subcalls: vec![],
+        console: vec![],
+        console_truncated: false,
+        state_dirty_keys: vec!["a".to_string(), "b".to_string()],
+        state_summary: Some("a(number), b(number)".to_string()),
+        elapsed: Duration::from_millis(5),
+    };
+    let (ok, text) = crate::ptc_host::format_report(&js_failure_report);
+    assert!(!ok);
+    assert!(
+        text.contains("state was NOT reset") && text.contains("ANY key may be partially modified"),
+        "missing honest warning: {text}"
+    );
+    assert!(
+        text.contains("a, b") && text.contains("clue only"),
+        "missing dirty-key clue: {text}"
+    );
+    assert!(
+        text.contains("reset=true"),
+        "missing escape hatch: {text}"
+    );
+    assert!(
+        text.contains("state: a(number), b(number)"),
+        "missing state listing: {text}"
+    );
+
+    let no_output = RunReport {
+        outcome: RunOutcome::Completed {
+            value: None,
+            state_reset: false,
+        },
+        subcalls: vec![SubCallRecord {
+            call_id: "c:ptc:1".to_string(),
+            tool: "read".to_string(),
+            ok: true,
+            failure_code: None,
+            failure_summary: None,
+        }],
+        console: vec![],
+        console_truncated: false,
+        state_dirty_keys: Vec::new(),
+        state_summary: None,
+        elapsed: Duration::from_millis(1),
+    };
+    let (ok, text) = crate::ptc_host::format_report(&no_output);
+    assert!(ok);
+    assert!(
+        text.contains("did you forget to return?"),
+        "missing no-output hint: {text}"
     );
 }

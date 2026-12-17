@@ -55,6 +55,7 @@ impl PtcEngine {
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&rt, async move {
                     let mut sandbox = Sandbox::new(&limits).await.ok();
+                    let epoch = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                     while let Some(cmd) = rx.recv().await {
                         match cmd {
                             PtcCommand::Run {
@@ -65,13 +66,13 @@ impl PtcEngine {
                             } => {
                                 let res = match sandbox.as_ref() {
                                     Some(sb) => {
-                                        run_function_body(sb, host, &code, &options).await
+                                        run_function_body(sb, host, &code, &options, Arc::clone(&epoch)).await
                                     }
                                     None => {
                                         sandbox = Sandbox::new(&limits).await.ok();
                                         match sandbox.as_ref() {
                                             Some(sb) => {
-                                                run_function_body(sb, host, &code, &options).await
+                                                run_function_body(sb, host, &code, &options, Arc::clone(&epoch)).await
                                             }
                                             None => Err(ToolFailure::new(
                                                 ErrorStage::Sandbox,
@@ -84,6 +85,16 @@ impl PtcEngine {
                                         }
                                     }
                                 };
+                                // ADR-0071: OOM may leave the runtime itself unreliable; rebuild it.
+                                let is_oom = res.as_ref().is_ok_and(|r| {
+                                    matches!(
+                                        r.outcome,
+                                        RunOutcome::Failed { kind: RunFailureKind::OutOfMemory, .. }
+                                    )
+                                });
+                                if is_oom {
+                                    sandbox = Sandbox::new(&limits).await.ok();
+                                }
                                 let _ = reply.send(res);
                             }
                             PtcCommand::Reset { reply } => {
@@ -249,6 +260,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -278,6 +290,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -302,6 +315,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -326,6 +340,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -351,6 +366,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -382,6 +398,7 @@ mod tests {
                     pause_depth: Some(pause_depth),
                     cancel: Some(Arc::new(AtomicBool::new(false))),
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -410,6 +427,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -419,7 +437,7 @@ mod tests {
                 kind: RunFailureKind::ToolErrorUnhandled,
                 message,
                 tool_error: Some(te),
-                state_reset: true,
+                state_reset: false,
             } => {
                 assert!(message.contains("anchor missing"), "{message}");
                 assert!(message.contains("re-read demo.txt"), "{message}");
@@ -456,6 +474,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: Some(3),
+                    run_abort: None,
                 },
             )
             .await
@@ -487,6 +506,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -531,6 +551,7 @@ mod tests {
                     pause_depth: None,
                     cancel: None,
                     max_subcalls: None,
+                    run_abort: None,
                 },
             )
             .await
@@ -550,5 +571,217 @@ mod tests {
             }
             other => panic!("unexpected outcome: {other:?}"),
         }
+    }
+
+    struct HangingHost {
+        gate: Arc<tokio::sync::Notify>,
+    }
+
+    impl ToolHost for HangingHost {
+        fn tool_names(&self) -> Vec<String> {
+            vec!["hang".to_string()]
+        }
+
+        fn call(
+            &self,
+            _call_id: &str,
+            tool: &str,
+            _args: serde_json::Value,
+        ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, ToolFailure>> + Send>> {
+            let gate = Arc::clone(&self.gate);
+            let tool = tool.to_string();
+            Box::pin(async move {
+                gate.notified().await;
+                Ok(serde_json::json!({ "tool": tool }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_sets_run_abort_and_epoch_discards_stale_result() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let run_abort = Arc::new(AtomicBool::new(false));
+        let retained_abort = Arc::clone(&run_abort);
+        let host: Arc<dyn ToolHost> = Arc::new(HangingHost {
+            gate: Arc::clone(&gate),
+        });
+
+        let rep = engine
+            .run(
+                "state.marker = 1; await tools.hang({}); return 'unreachable';".to_string(),
+                host,
+                RunOptions {
+                    timeout: Duration::from_millis(150),
+                    reset_state: false,
+                    parent_call_id: "t-abort".to_string(),
+                    pause_depth: None,
+                    cancel: None,
+                    max_subcalls: None,
+                    run_abort: Some(run_abort),
+                },
+            )
+            .await
+            .expect("returns report");
+        assert!(
+            matches!(
+                &rep.outcome,
+                RunOutcome::Failed { kind: RunFailureKind::Timeout, .. }
+            ),
+            "expected Timeout, got {:?}",
+            rep.outcome
+        );
+        assert!(
+            retained_abort.load(Ordering::Acquire),
+            "run_abort must be set on timeout"
+        );
+        gate.notify_waiters();
+        // A follow-up run with reset=true must see a clean state: the timed-out
+        // run never wrote `marker`, and the epoch was advanced past it.
+        let rep2 = engine
+            .run(
+                "return state.marker ?? 0;".to_string(),
+                Arc::new(StubHost),
+                RunOptions {
+                    timeout: Duration::from_secs(2),
+                    reset_state: true,
+                    parent_call_id: "t-after-abort".to_string(),
+                    pause_depth: None,
+                    cancel: None,
+                    max_subcalls: None,
+                    run_abort: None,
+                },
+            )
+            .await
+            .expect("follow-up run ok");
+        assert!(
+            matches!(
+                &rep2.outcome,
+                RunOutcome::Completed {
+                    value: Some(v),
+                    ..
+                } if *v == serde_json::json!(0)
+            ),
+            "stale state must not leak: {:?}",
+            rep2.outcome
+        );
+    }
+
+    #[tokio::test]
+    async fn js_exception_keeps_state_and_reports_dirty_keys() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let host: Arc<dyn ToolHost> = Arc::new(StubHost);
+        let options = || RunOptions {
+            timeout: Duration::from_secs(2),
+            reset_state: false,
+            parent_call_id: "t-keep".to_string(),
+            pause_depth: None,
+            cancel: None,
+            max_subcalls: None,
+            run_abort: None,
+        };
+        engine
+            .run(
+                "state.a = 1; state.b = 2;".to_string(),
+                Arc::clone(&host),
+                options(),
+            )
+            .await
+            .expect("seed ok");
+        let rep = engine
+            .run(
+                "state.a = 9; throw new Error('boom');".to_string(),
+                Arc::clone(&host),
+                options(),
+            )
+            .await
+            .expect("report returned");
+        assert!(matches!(
+            rep.outcome,
+            RunOutcome::Failed {
+                kind: RunFailureKind::JsException,
+                state_reset: false,
+                ..
+            }
+        ));
+        assert_eq!(rep.state_dirty_keys, vec!["a".to_string()]);
+        let rep2 = engine
+            .run(
+                "return { a: state.a, b: state.b };".to_string(),
+                host,
+                options(),
+            )
+            .await
+            .expect("follow-up ok");
+        assert!(
+            matches!(
+                &rep2.outcome,
+                RunOutcome::Completed { value: Some(v), .. }
+                    if v["a"] == serde_json::json!(9) && v["b"] == serde_json::json!(2)
+            ),
+            "state must survive JS exception: {:?}",
+            rep2.outcome
+        );
+    }
+
+    #[tokio::test]
+    async fn syntax_error_does_not_reset_state() {
+        let engine = PtcEngine::spawn(SandboxLimits::default());
+        let host: Arc<dyn ToolHost> = Arc::new(StubHost);
+        let options = || RunOptions {
+            timeout: Duration::from_secs(2),
+            reset_state: false,
+            parent_call_id: "t-syntax".to_string(),
+            pause_depth: None,
+            cancel: None,
+            max_subcalls: None,
+            run_abort: None,
+        };
+
+        let rep1 = engine
+            .run(
+                "state.count = 7; return state.count;".to_string(),
+                Arc::clone(&host),
+                options(),
+            )
+            .await
+            .expect("run 1 ok");
+        assert!(matches!(
+            rep1.outcome,
+            RunOutcome::Completed {
+                state_reset: false,
+                ..
+            }
+        ));
+
+        let syntax_failure = engine
+            .run(
+                "state.count = 8; const broken = {;".to_string(),
+                Arc::clone(&host),
+                options(),
+            )
+            .await
+            .expect_err("syntax error is rejected before execution");
+        assert_eq!(syntax_failure.stage, qaqh_tool_core::v2::ErrorStage::ArgsDecode);
+
+        let rep3 = engine
+            .run(
+                "return state.count;".to_string(),
+                host,
+                options(),
+            )
+            .await
+            .expect("run 3 ok");
+        assert!(
+            matches!(
+                &rep3.outcome,
+                RunOutcome::Completed {
+                    value: Some(v),
+                    state_reset: false,
+                } if *v == serde_json::json!(7)
+            ),
+            "syntax error must not touch state: {:?}",
+            rep3.outcome
+        );
     }
 }

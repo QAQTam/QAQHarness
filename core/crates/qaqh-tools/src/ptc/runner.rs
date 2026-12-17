@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,10 @@ pub struct RunOptions {
     pub pause_depth: Option<Arc<AtomicUsize>>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub max_subcalls: Option<usize>,
+    /// Set by the runner when a timeout/cancel interrupts the run. The engine host
+    /// observes this to cancel in-flight tool operations; stale results are dropped
+    /// via the run epoch.
+    pub run_abort: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +66,12 @@ pub struct RunReport {
     pub subcalls: Vec<SubCallRecord>,
     pub console: Vec<String>,
     pub console_truncated: bool,
+    /// Top-level `__qaq_state` keys reassigned/deleted during this run (hint only;
+    /// nested mutations are not tracked).
+    pub state_dirty_keys: Vec<String>,
+    /// Compact `key(type[,len])` listing of current state, when requested by
+    /// the run (reset/failure). Bounded in length.
+    pub state_summary: Option<String>,
     pub elapsed: Duration,
 }
 
@@ -81,14 +91,18 @@ pub async fn run_function_body(
     host: Arc<dyn ToolHost>,
     user_code: &str,
     options: &RunOptions,
+    epoch: Arc<AtomicU64>,
 ) -> Result<RunReport, ToolFailure> {
     let started = Instant::now();
     let js = strip_function_body_ts(user_code).map_err(|failure| failure.into_tool_failure())?;
+    let run_epoch = epoch.fetch_add(1, Ordering::AcqRel) + 1;
 
     let initialized = sandbox.state_is_initialized().await.map_err(sandbox_fault)?;
     if options.reset_state || !initialized {
         sandbox.reset_state().await.map_err(sandbox_fault)?;
     }
+    // Refresh the Proxy and clear the dirty-key log for this run.
+    sandbox.install_state_proxy().await.map_err(sandbox_fault)?;
     sandbox.install_console().await.map_err(sandbox_fault)?;
 
     let max_subcalls = options.max_subcalls.unwrap_or(DEFAULT_MAX_SUBCALLS).max(1);
@@ -104,6 +118,8 @@ pub async fn run_function_body(
         Arc::clone(&interrupt_flag),
         Arc::clone(&limit_exceeded),
         abort_tx.clone(),
+        Arc::clone(&epoch),
+        run_epoch,
     );
     bridge
         .install(sandbox.context())
@@ -115,6 +131,7 @@ pub async fn run_function_body(
     let watchdog_abort = abort_tx;
     let pause_depth = options.pause_depth.clone();
     let cancel_flag = options.cancel.clone();
+    let run_abort = options.run_abort.clone();
     let cancelled_by_user = Arc::new(AtomicBool::new(false));
     let cancelled_ref = Arc::clone(&cancelled_by_user);
     let timed_out_by_watchdog = Arc::new(AtomicBool::new(false));
@@ -127,6 +144,9 @@ pub async fn run_function_body(
             if cancel_flag.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
                 cancelled_ref.store(true, Ordering::Release);
                 watchdog_flag.store(true, Ordering::Release);
+                if let Some(abort) = run_abort.as_ref() {
+                    abort.store(true, Ordering::Release);
+                }
                 let _ = watchdog_abort.send(true);
                 break;
             }
@@ -138,6 +158,9 @@ pub async fn run_function_body(
                 if active_elapsed >= watchdog_timeout {
                     timed_out_ref.store(true, Ordering::Release);
                     watchdog_flag.store(true, Ordering::Release);
+                    if let Some(abort) = run_abort.as_ref() {
+                        abort.store(true, Ordering::Release);
+                    }
                     let _ = watchdog_abort.send(true);
                     break;
                 }
@@ -168,13 +191,19 @@ pub async fn run_function_body(
         attempted,
     )
     .await;
+    // Retire the run epoch so any in-flight tool op resolving later is discarded.
+    epoch.store(run_epoch.wrapping_add(1), Ordering::Release);
     let subcalls = bridge.take_records();
     let (console, console_truncated) = sandbox.take_console();
+    let state_dirty_keys = sandbox.take_dirty_state_keys().await;
+    let state_summary = sandbox.describe_state().await;
     Ok(RunReport {
         outcome,
         subcalls,
         console,
         console_truncated,
+        state_dirty_keys,
+        state_summary,
         elapsed: started.elapsed(),
     })
 }
@@ -289,7 +318,6 @@ async fn classify_and_finalize(
         },
         Err(rquickjs::Error::Exception) => {
             let (text, tool_error) = catch_exception(sandbox).await;
-            let _ = sandbox.clear_state().await;
             let kind = if tool_error.is_some() {
                 RunFailureKind::ToolErrorUnhandled
             } else if text.contains("interrupted") {
@@ -303,11 +331,19 @@ async fn classify_and_finalize(
             } else {
                 RunFailureKind::JsException
             };
+            // ADR-0071: model-owned state survives JS/tool errors, but OOM is an
+            // engine-level failure and still clears state.
+            let state_reset = if matches!(kind, RunFailureKind::OutOfMemory) {
+                let _ = sandbox.clear_state().await;
+                true
+            } else {
+                false
+            };
             RunOutcome::Failed {
                 kind,
                 message: text,
                 tool_error,
-                state_reset: true,
+                state_reset,
             }
         }
         Err(error) => {
