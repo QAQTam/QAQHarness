@@ -10,7 +10,7 @@ metadata:
 Extra capabilities are kept deferred so initial context stays small:
 - Git worktrees: `worktree_list`, `worktree_create`, `worktree_bind`, `worktree_unbind`, `worktree_remove`
 - Subagents & tasks/goals: `spawn_subagent`, `send_message`, `wait_agent`, `list_agents`, `interrupt_agent`, `create_goal`, `update_goal`, `get_goal`, `task_*`
-- User prompt & UI: `ask` (load `qaqh-ask` first), `visualize` (load `qaqh-visualize` first)
+- User prompt & UI: `ask` (load `qaqh-ask` first), `a2ui` (load `qaqh-a2ui` first)
 - MCP & Web: `mcp_list`, `mcp_call` (see `qaqh-mcp`), `web_fetch`, `search`
 - Extra file ops: `read_image`, `copy_range`, `delete`, `confirm_apply`
 

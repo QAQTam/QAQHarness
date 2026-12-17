@@ -16,6 +16,9 @@ use super::compile::{A2uiEntryError, decode_surface_json};
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct A2uiToolArgs {
+    /// A2UI v1.0 JSON op object (`CreateSurface`, `UpdateComponents`, `UpdateDataModel`, or
+    /// `DeleteSurface`). Load the `qaqh-a2ui` skill via `skill_list` for full component fields
+    /// and a minimal valid example.
     pub op: Value,
 }
 
@@ -38,7 +41,7 @@ impl AsyncTool for A2uiTool {
         ToolSpec {
             name: ToolName::new("a2ui").expect("static tool name must be valid"),
             domain: ToolDomain::Visualization,
-            description: "Mount or update a native A2UI v1.0 surface from a validated JSON op."
+            description: "Mount or update a native A2UI v1.0 surface via `op` (`CreateSurface` with surfaceId/catalogId=\"qaqh.a2ui.v1\"/rootId/components/dataModel, `UpdateComponents`, `UpdateDataModel` with RFC-6901 `/path`, or `DeleteSurface`). 14 catalog components: Column, Row, Card, List, Tabs, Divider, Text, Badge, Progress, Table, Button, TextField, CheckBox, ChoicePicker; bind values with `{\"path\":\"/...\"}`; never pass theme/HTML/CSS. Load `qaqh-a2ui` via `skill_list` for full schema and examples."
                 .to_string(),
             category: ToolCategory::Read,
             risk: ToolRisk::ReadOnly,
@@ -79,6 +82,10 @@ pub fn compile_args_artifact(args: A2uiToolArgs) -> Result<ToolArtifact, ToolFai
 }
 
 fn entry_to_failure(error: A2uiEntryError) -> ToolFailure {
+    let hint = format!(
+        "{} (Call skill_list with name=\"qaqh-a2ui\" for the complete A2UI v1.0 grammar and example.)",
+        error.hint
+    );
     ToolFailure::new(
         ErrorStage::ArgsDecode,
         ToolErrorCode::field_violation(),
@@ -87,5 +94,5 @@ fn entry_to_failure(error: A2uiEntryError) -> ToolFailure {
             reason: error.detail,
         },
     )
-    .with_hint(error.hint)
+    .with_hint(hint)
 }

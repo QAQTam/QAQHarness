@@ -430,6 +430,9 @@ fn bundled_policy(name: &str) -> BundledPolicy {
         "qaqh-ask" => BundledPolicy::Lazy {
             gates: &["ask", "tool_search"],
         },
+        "qaqh-a2ui" => BundledPolicy::Lazy {
+            gates: &["a2ui", "tool_search"],
+        },
         "qaqh-exec" => BundledPolicy::Lazy {
             gates: &["exec_command"],
         },
@@ -760,6 +763,7 @@ mod tests {
             "qaqh-mcp 必须挂在 mcp_list 闸门下；工具面没有 mcp_list 时不得占位"
         );
         assert!(!section.contains("- qaqh-ask (bundled):"));
+        assert!(!section.contains("- qaqh-a2ui (bundled):"));
         assert!(!section.contains("- qaqh-apply-patch (bundled):"));
         assert!(!section.contains("- qaqh-tool-search (bundled):"));
 
@@ -774,9 +778,11 @@ mod tests {
         let with_search =
             dynamic_skills_section_with_home(temp.path(), &tools_with_search, Some(temp.path()));
         assert!(with_search.contains("- qaqh-ask (bundled):"));
+        assert!(with_search.contains("- qaqh-a2ui (bundled):"));
         assert!(with_search.contains("- qaqh-apply-patch (bundled):"));
         assert!(with_search.contains("- qaqh-tool-search (bundled):"));
         assert!(!with_search.contains("## ASK v1 grammar"));
+        assert!(!with_search.contains("## 14 Catalog Components"));
         assert!(!with_search.contains("# Execution Sessions"));
 
         let tools_with_mcp = ["exec_command".to_string(), "mcp_list".to_string()];

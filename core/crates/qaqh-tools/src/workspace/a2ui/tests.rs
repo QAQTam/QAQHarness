@@ -87,3 +87,24 @@ fn too_many_components_fails_closed() {
     let err = decode_surface_json(&json).unwrap_err();
     assert!(err.detail.contains("component count"));
 }
+
+#[test]
+fn bundled_qaqh_a2ui_skill_example_compiles_cleanly() {
+    let doc = include_str!("../../../../qaqh-skills/assets/bundled/qaqh-a2ui/SKILL.md");
+    let start = doc
+        .find("```json\n")
+        .expect("qaqh-a2ui SKILL.md must contain a ```json example")
+        + "```json\n".len();
+    let end = doc[start..]
+        .find("\n```")
+        .expect("closing fence for json example")
+        + start;
+    let args: super::tool::A2uiToolArgs =
+        serde_json::from_str(&doc[start..end]).expect("example must deserialize as A2uiToolArgs");
+    let artifact = super::tool::compile_args_artifact(args).expect("example must compile cleanly");
+    assert!(matches!(
+        artifact,
+        qaqh_tool_core::v2::ToolArtifact::SurfaceAck { surface_id, revision: 1 }
+            if surface_id == "build-summary"
+    ));
+}

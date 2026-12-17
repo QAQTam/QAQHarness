@@ -255,7 +255,8 @@ fn desktop_system_prompt(
             "\n[Tools]\n\
              Extra capabilities (git worktree, subagents, `ask`, `mcp`, `web_fetch`, `read_image`, `a2ui`, `delete`) are deferred.\n\
              Call `tool_search` (keyword or `*`) for parameter schemas, then invoke via `tool_call(name, arguments)`.\n\
-             Load detailed manuals via `skill_list` before complex tools (`qaqh-apply-patch`, `qaqh-ask`, `qaqh-a2ui`, `qaqh-tool-search`).\n",
+             Load detailed manuals via `skill_list` before complex tools (`qaqh-apply-patch`, `qaqh-ask`, `qaqh-a2ui`, `qaqh-tool-search`).\n\
+             For structured dashboards, comparisons, or interactive native panels, load `qaqh-a2ui` and invoke `a2ui` instead of dumping UI JSON or repeating card data in prose.\n",
         );
     }
 
