@@ -563,6 +563,7 @@ pub(crate) enum TimelineItem {
         attach_live_tail: bool,
     },
     TurnOutcome(TurnId),
+    Surface(String),
 }
 
 pub(crate) struct TimelineProjection {
@@ -739,6 +740,7 @@ pub(crate) fn build_timeline_items(
         flush(&mut burst, &mut items);
         flush_turn(&mut current_turn, &mut items, &mut emitted_turns);
         append_orphan_turn_outcomes(&mut items, &store.turns, &emitted_turns);
+        crate::a2ui::host::inject_surface_items(store, &mut items);
         return TimelineProjection {
             items,
             live_tail_attached: false,
@@ -836,6 +838,7 @@ pub(crate) fn build_timeline_items(
         *attach_live_tail = true;
         live_tail_attached = true;
     }
+    crate::a2ui::host::inject_surface_items(store, &mut items);
 
     TimelineProjection {
         items,
@@ -1435,7 +1438,10 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
         }
         ToolArtifactView::SurfaceAck { surface_id, revision } => {
             lines.push(("surface".into(), surface_id.clone()));
-            lines.push(("修订".into(), revision.to_string()));
+            lines.push((
+                if *revision > 0 { "修订" } else { "状态" }.into(),
+                if *revision > 0 { revision.to_string() } else { "已应用".into() },
+            ));
         }
         ToolArtifactView::McpCatalog { servers } => {
             lines.push(("MCP 服务".into(), format!("{} 个", servers.len())));
@@ -3453,6 +3459,7 @@ impl Render for SessionStore {
                 }
             }
         }
+        crate::a2ui::host::sync_surfaces(self, window, cx);
 
         let list_state = self.timeline_list.clone();
         let target_count = display_items.len() + 1;
@@ -3549,6 +3556,10 @@ impl Render for SessionStore {
                         .pb(gap)
                         .child(prose_rail(&ty).child(turn_outcome_card(cx, &entity, turn_id, &t)))
                         .into_any_element(),
+                    TimelineItem::Surface(surface_id) => match crate::a2ui::host::render_surface_item(cx, &entity, surface_id, &t) {
+                        Some(el) => row.pb(gap).child(prose_rail(&ty).child(el)).into_any_element(),
+                        None => row.into_any_element(),
+                    },
                 };
                 return match top_banner {
                     Some(banner) => div()

@@ -4,6 +4,7 @@
 //! using `gpui-kit 0.11` and `*cx.colors()` theme tokens.
 
 pub mod cache;
+pub(crate) mod host;
 pub mod render;
 
 #[cfg(test)]

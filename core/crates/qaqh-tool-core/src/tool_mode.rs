@@ -75,6 +75,7 @@ pub const STANDARD_DIRECT_TOOLS: &[&str] = &[
     "todo_write",
     "todo_update",
     "skill_list",
+    "a2ui",
     "tool_search",
     "tool_call",
 ];

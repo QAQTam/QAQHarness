@@ -110,20 +110,42 @@ fn bundled_qaqh_a2ui_skill_example_compiles_cleanly() {
 }
 
 #[test]
-fn a2ui_is_discoverable_via_semantic_tool_search() {
+fn a2ui_is_direct_in_standard_mode_and_discoverable_via_semantic_tool_search() {
     let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
     let manager = crate::workspace::registration::build_tool_manager(host);
     let mut guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
 
+    assert!(
+        guard.filtered_defs().iter().any(|d| d.function.name == "a2ui"),
+        "a2ui must be exposed directly in standard mode without tool_call wrapper"
+    );
+
     for query in ["a2ui", "ui", "widget", "render", "visualize", "dashboard", "panel"] {
         let hits = guard.search_tools(query, 5);
         assert!(
-            hits.iter().any(|hit| hit.name == "a2ui" && hit.exposure == "deferred"),
-            "tool_search({query:?}) must discover deferred `a2ui` tool, got: {:?}",
+            hits.iter().any(|hit| hit.name == "a2ui" && hit.exposure == "direct"),
+            "tool_search({query:?}) must discover direct `a2ui` tool, got: {:?}",
             hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn update_surface_ack_text_omits_misleading_rev_zero() {
+    let args: super::tool::A2uiToolArgs = serde_json::from_str(
+        r#"{"op":{"type":"UpdateDataModel","surfaceId":"dash","path":"/status","value":"ok"}}"#,
+    )
+    .expect("valid UpdateDataModel args");
+    let artifact = super::tool::compile_args_artifact(args).expect("compile ok");
+    let rendered = qaqh_tool_core::v2::project_model(
+        &artifact,
+        &qaqh_tool_core::OutputBudget::default(),
+        &qaqh_tool_core::v2::FoldPolicy::default(),
+    )
+    .text;
+    assert_eq!(rendered, "[a2ui dash] ok");
+    assert!(!rendered.contains("rev=0"));
 }
 
 #[test]

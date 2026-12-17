@@ -7,7 +7,7 @@ metadata:
 
 # Native A2UI v1.0 (`a2ui`)
 
-Use `a2ui` (via `tool_call(name="a2ui", arguments={"op": ...})`) when presenting structured
+Call `a2ui` directly with `{"op": ...}` when presenting structured
 dashboards, multi-tab comparisons, status/progress views, tables, or interactive native controls.
 Never paste raw A2UI JSON into Markdown prose, and keep your prose reply brief instead of
 repeating card contents verbatim. Invalid ops are rejected with a retryable hint and never shown

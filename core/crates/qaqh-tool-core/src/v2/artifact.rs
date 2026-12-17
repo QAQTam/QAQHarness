@@ -622,7 +622,11 @@ fn summary_line(artifact: &ToolArtifact) -> String {
             }
         }
         ToolArtifact::SurfaceAck { surface_id, revision } => {
-            format!("[a2ui {surface_id}] rev={revision}")
+            if *revision > 0 {
+                format!("[a2ui {surface_id}] rev={revision}")
+            } else {
+                format!("[a2ui {surface_id}] ok")
+            }
         }
         ToolArtifact::McpCatalog { servers } => {
             let mut out = format!("[mcp] {} servers", servers.len());

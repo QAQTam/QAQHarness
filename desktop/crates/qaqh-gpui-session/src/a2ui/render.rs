@@ -6,7 +6,7 @@ use gpui_kit::component::radio::Radio;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, FontWeight, Hsla, SharedString, div, px};
+use gpui_kit::{AnyElement, App, Div, FontWeight, Hsla, SharedString, div, px, relative};
 use qaqh_protocol::a2ui::{
     A2uiAlign, A2uiButtonVariant, A2uiComponent, A2uiComponentKind, A2uiDirection, A2uiTextVariant,
     A2uiTone, MAX_TREE_DEPTH, SurfaceDocument,
@@ -66,10 +66,12 @@ fn render_component(
             align,
         } => {
             let mut col = div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(f32::from(gap.unwrap_or(8))));
-            col = apply_cross_align(col, *align);
+            col = apply_cross_align(col, *align, A2uiAlign::Stretch);
             for child_id in children {
                 col = col.child(render_node(doc, child_id, depth + 1, cache, on_event, t, cx));
             }
@@ -81,11 +83,13 @@ fn render_component(
             align,
         } => {
             let mut row = div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .gap(px(f32::from(gap.unwrap_or(8))));
-            row = apply_cross_align(row, *align);
+            row = apply_cross_align(row, *align, A2uiAlign::Start);
             for child_id in children {
                 row = row.child(render_node(doc, child_id, depth + 1, cache, on_event, t, cx));
             }
@@ -96,7 +100,7 @@ fn render_component(
             subtitle,
             child,
         } => {
-            let mut container = card_padded(t).flex().flex_col().gap_2p5();
+            let mut container = card_padded(t).w_full().min_w_0().flex().flex_col().gap_2p5();
             if title.is_some() || subtitle.is_some() {
                 let mut header = div().flex().flex_col().gap_0p5();
                 if let Some(bound_title) = title {
@@ -128,13 +132,18 @@ fn render_component(
             gap,
         } => {
             let gap_px = px(f32::from(gap.unwrap_or(6)));
+            let is_vertical = matches!(direction, A2uiDirection::Vertical);
             let mut list = match direction {
-                A2uiDirection::Vertical => div().flex().flex_col().gap(gap_px),
-                A2uiDirection::Horizontal => div().flex().flex_row().flex_wrap().gap(gap_px),
+                A2uiDirection::Vertical => div().w_full().min_w_0().flex().flex_col().gap(gap_px),
+                A2uiDirection::Horizontal => {
+                    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap(gap_px)
+                }
             };
             for child_id in children {
                 list = list.child(
                     div()
+                        .when(is_vertical, |d| d.w_full())
+                        .min_w_0()
                         .rounded(px(RADIUS_CHIP))
                         .border_1()
                         .border_color(t.border_subtle)
@@ -186,9 +195,11 @@ fn render_component(
                 cx,
             );
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .child(bar)
                 .child(active_child)
                 .into_any_element()
@@ -277,18 +288,27 @@ fn render_component(
             static_rows,
         } => {
             let rows = doc.resolve_table_rows(rows_path.as_deref(), static_rows);
+            let col_weights: Vec<f32> = columns
+                .iter()
+                .map(|c| f32::from(c.weight.unwrap_or(1).max(1)))
+                .collect();
+            let total_weight: f32 = col_weights.iter().copied().sum::<f32>().max(1.0);
+            let inner_top_radius = px((RADIUS_CONTROL - 1.0).max(0.0));
             let mut header = div()
+                .w_full()
                 .flex()
                 .flex_row()
+                .items_center()
+                .rounded_t(inner_top_radius)
                 .bg(t.surface_subtle)
-                .px_2p5()
-                .py_1p5()
-                .gap_2();
-            for col in columns {
+                .px_3()
+                .py_2();
+            for (col, &weight) in columns.iter().zip(col_weights.iter()) {
                 header = header.child(
                     div()
-                        .flex_1()
+                        .w(relative(weight / total_weight))
                         .min_w_0()
+                        .pr_2()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.dim)
@@ -298,6 +318,7 @@ fn render_component(
             }
             let mut table = div()
                 .w_full()
+                .min_w_0()
                 .rounded(px(RADIUS_CONTROL))
                 .border_1()
                 .border_color(t.border_subtle)
@@ -307,22 +328,24 @@ fn render_component(
                 .child(header);
             for row in rows {
                 let mut line = div()
+                    .w_full()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .border_t_1()
                     .border_color(t.border_subtle)
-                    .px_2p5()
-                    .py_1p5()
-                    .gap_2();
-                for col in columns {
+                    .px_3()
+                    .py_2();
+                for (col, &weight) in columns.iter().zip(col_weights.iter()) {
                     let cell = row
                         .get(&col.key)
                         .map(|v| v.to_display_string())
                         .unwrap_or_default();
                     line = line.child(
                         div()
-                            .flex_1()
+                            .w(relative(weight / total_weight))
                             .min_w_0()
+                            .pr_2()
                             .text_xs()
                             .text_color(t.text)
                             .truncate()
@@ -529,8 +552,8 @@ fn render_component(
     }
 }
 
-fn apply_cross_align(div_el: Div, align: Option<A2uiAlign>) -> Div {
-    match align.unwrap_or_default() {
+fn apply_cross_align(div_el: Div, align: Option<A2uiAlign>, default_align: A2uiAlign) -> Div {
+    match align.unwrap_or(default_align) {
         A2uiAlign::Start => div_el.items_start(),
         A2uiAlign::Center => div_el.items_center(),
         A2uiAlign::End => div_el.items_end(),

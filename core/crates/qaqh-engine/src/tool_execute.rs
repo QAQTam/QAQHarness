@@ -169,13 +169,14 @@ impl WorkspaceToolPort {
             }
         };
 
-        if request.tool_name == "a2ui"
-            && exec_result.success
-            && let Some(args) = args_json.as_deref()
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(args)
-            && let Ok(op) = qaqh_tools::workspace::a2ui::compile_surface_op(&value)
-        {
-            self.lifecycle.apply_a2ui_surface_op(op);
+        if request.tool_name == "a2ui" && exec_result.success {
+            match args_json.as_deref().ok_or_else(|| "missing a2ui args_json".to_string()).and_then(extract_a2ui_surface_op) {
+                Ok(op) => self.lifecycle.apply_a2ui_surface_op(op),
+                Err(reason) => log::warn!(
+                    "[a2ui] failed to extract surface op for call {}: {reason}",
+                    request.call_id
+                ),
+            }
         }
         let contract_outcome = exec_result.outcome.clone();
         if let Some(outcome) = &contract_outcome {
@@ -301,5 +302,50 @@ impl WorkspaceToolPort {
                 })
             }
         }
+    }
+}
+
+fn extract_a2ui_surface_op(
+    args_json: &str,
+) -> Result<qaqh_protocol::a2ui::A2uiSurfaceOp, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(args_json).map_err(|error| format!("invalid args JSON: {error}"))?;
+    let op_value = value
+        .get("op")
+        .ok_or_else(|| "missing `op` envelope in a2ui args".to_string())?;
+    qaqh_tools::workspace::a2ui::compile_surface_op(op_value)
+        .map_err(|error| format!("{} ({})", error.detail, error.hint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_a2ui_surface_op;
+    use qaqh_protocol::a2ui::A2uiSurfaceOp;
+
+    #[test]
+    fn extract_a2ui_surface_op_unwraps_op_envelope_and_fails_closed_when_missing() {
+        let wrapped = r#"{
+            "op": {
+                "type": "CreateSurface",
+                "surfaceId": "demo-dashboard",
+                "catalogId": "qaqh.a2ui.v1",
+                "rootId": "root",
+                "components": [{ "id": "root", "type": "Text", "text": "ok" }]
+            }
+        }"#;
+        let raw_value: serde_json::Value = serde_json::from_str(wrapped).unwrap();
+        assert!(
+            qaqh_tools::workspace::a2ui::compile_surface_op(&raw_value).is_err(),
+            "passing wrapped {{op: ...}} directly to compile_surface_op fails (regression root cause)"
+        );
+        let op = extract_a2ui_surface_op(wrapped).expect("must extract CreateSurface from op envelope");
+        assert!(matches!(
+            op,
+            A2uiSurfaceOp::CreateSurface { surface_id, .. } if surface_id == "demo-dashboard"
+        ));
+        assert!(
+            extract_a2ui_surface_op(r#"{"type":"DeleteSurface","surfaceId":"x"}"#).is_err(),
+            "missing `op` envelope must fail closed"
+        );
     }
 }
