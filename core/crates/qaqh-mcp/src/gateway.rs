@@ -412,6 +412,7 @@ pub struct McpCallArgs {
     pub tool: String,
     /// Upstream arguments object (possibly empty).
     #[serde(default)]
+    #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub args: serde_json::Value,
 }
 
@@ -917,6 +918,25 @@ mod tests {
             ResourceScope::Opaque(OpaqueBoundary::ExternalMcp {
                 server: "files".to_string()
             })
+        );
+    }
+
+    #[test]
+    fn mcp_call_schema_declares_args_as_object() {
+        let transport = Arc::new(FakeTransport {
+            servers: vec![],
+            catalogs: HashMap::new(),
+            outcome: FakeOutcome::Ok(String::new()),
+        });
+        let erased = qaqh_tool_core::v2::ErasedAsyncTool::erase(McpCallTool::new(
+            transport,
+            default_blob_store(),
+        ));
+        assert_eq!(
+            erased.input_schema()["properties"]["args"]["type"],
+            serde_json::json!("object"),
+            "mcp_call.args must declare type=object, got: {}",
+            erased.input_schema()
         );
     }
 }

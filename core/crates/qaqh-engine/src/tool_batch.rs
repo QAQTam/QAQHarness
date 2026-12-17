@@ -445,8 +445,9 @@ impl SessionLoop {
         if name != qaqh_tools::workspace::manager::TOOL_CALL_NAME {
             return Ok((name.to_owned(), outer_input.clone(), false));
         }
+        let cleaned = qaqh_tool_core::v2::strip_brief(outer_input);
         let parsed: qaqh_tools::workspace::manager::ToolCallArgs =
-            serde_json::from_value(outer_input.clone())
+            serde_json::from_value(cleaned)
                 .map_err(|error| format!("invalid tool_call arguments: {error}"))?;
         let target = parsed.name.trim().to_owned();
         if target.is_empty() {
@@ -462,16 +463,7 @@ impl SessionLoop {
         if !self.port.is_tool_callable(&target) {
             return Err(format!("tool `{target}` is unknown or not allowed in this session"));
         }
-        let args = match parsed.arguments {
-            serde_json::Value::Null => serde_json::json!({}),
-            serde_json::Value::Object(_) => parsed.arguments,
-            other => {
-                return Err(format!(
-                    "tool_call `arguments` must be a JSON object, got {other}"
-                ));
-            }
-        };
-        Ok((target, args, true))
+        Ok((target, serde_json::Value::Object(parsed.arguments), true))
     }
 
     fn try_unwrap_parallel_candidate(
@@ -1101,13 +1093,24 @@ mod tests {
         );
 
         let c1 = format!("c-proxy-ok-{}", ulid::Ulid::generate());
+        let c1b = format!("c-proxy-brief-{}", ulid::Ulid::generate());
         let c2 = format!("c-proxy-rec-{}", ulid::Ulid::generate());
         let c3 = format!("c-proxy-bad-{}", ulid::Ulid::generate());
+        let c4 = format!("c-proxy-str-{}", ulid::Ulid::generate());
         let uses = vec![
             (
                 c1.clone(),
                 "tool_call".to_string(),
                 serde_json::json!({ "name": "deferred_probe", "arguments": {} }),
+            ),
+            (
+                c1b.clone(),
+                "tool_call".to_string(),
+                serde_json::json!({
+                    "name": "deferred_probe",
+                    "arguments": { "k": 1 },
+                    "brief": "调用延迟探针"
+                }),
             ),
             (
                 c2.clone(),
@@ -1118,6 +1121,11 @@ mod tests {
                 c3.clone(),
                 "tool_call".to_string(),
                 serde_json::json!({ "name": "nonexistent_tool", "arguments": {} }),
+            ),
+            (
+                c4.clone(),
+                "tool_call".to_string(),
+                serde_json::json!({ "name": "deferred_probe", "arguments": "{\"k\":1}" }),
             ),
         ];
         for (call_id, name, input) in &uses {
@@ -1139,19 +1147,22 @@ mod tests {
             )
             .await
             .expect("batch settles");
-        assert_eq!(messages.len(), 3);
-        match messages[0].parts.first() {
-            Some(ContentPart::ToolResult {
-                tool_use_id,
-                result,
-                ..
-            }) => {
-                assert_eq!(tool_use_id, &c1);
-                assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Ok);
+        assert_eq!(messages.len(), 5);
+        for (idx, cid) in [(0usize, &c1), (1usize, &c1b)] {
+            match messages[idx].parts.first() {
+                Some(ContentPart::ToolResult {
+                    tool_use_id,
+                    result,
+                    ..
+                }) => {
+                    assert_eq!(tool_use_id, cid);
+                    assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Ok);
+                }
+                other => panic!("expected Ok ToolResult at {idx}, got {other:?}"),
             }
-            other => panic!("expected Ok ToolResult, got {other:?}"),
         }
-        for (idx, cid) in [(1usize, &c2), (2usize, &c3)] {
+        assert_eq!(ran.load(Ordering::SeqCst), 2);
+        for (idx, cid) in [(2usize, &c2), (3usize, &c3), (4usize, &c4)] {
             match messages[idx].parts.first() {
                 Some(ContentPart::ToolResult {
                     tool_use_id,
@@ -1161,7 +1172,7 @@ mod tests {
                     assert_eq!(tool_use_id, cid);
                     assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Error);
                 }
-                other => panic!("expected Error ToolResult, got {other:?}"),
+                other => panic!("expected Error ToolResult at {idx}, got {other:?}"),
             }
         }
     }

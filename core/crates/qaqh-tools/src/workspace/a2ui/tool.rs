@@ -19,7 +19,7 @@ pub struct A2uiToolArgs {
     /// A2UI v1.0 JSON op object (`CreateSurface`, `UpdateComponents`, `UpdateDataModel`, or
     /// `DeleteSurface`). Load the `qaqh-a2ui` skill via `skill_list` for full component fields
     /// and a minimal valid example.
-    pub op: Value,
+    pub op: serde_json::Map<String, Value>,
 }
 
 const CONSTRAINTS: ToolCapabilities = ToolCapabilities {
@@ -41,7 +41,7 @@ impl AsyncTool for A2uiTool {
         ToolSpec {
             name: ToolName::new("a2ui").expect("static tool name must be valid"),
             domain: ToolDomain::Visualization,
-            description: "Mount or update a native A2UI v1.0 surface via `op` (`CreateSurface` with surfaceId/catalogId=\"qaqh.a2ui.v1\"/rootId/components/dataModel, `UpdateComponents`, `UpdateDataModel` with RFC-6901 `/path`, or `DeleteSurface`). 14 catalog components: Column, Row, Card, List, Tabs, Divider, Text, Badge, Progress, Table, Button, TextField, CheckBox, ChoicePicker; bind values with `{\"path\":\"/...\"}`; never pass theme/HTML/CSS. Load `qaqh-a2ui` via `skill_list` for full schema and examples."
+            description: "Mount/update a native A2UI v1.0 surface via `op` (CreateSurface with catalogId=\"qaqh.a2ui.v1\", UpdateComponents, UpdateDataModel, DeleteSurface). Pure catalog components with {\"path\":\"/...\"} bindings; no HTML/CSS. Load `qaqh-a2ui` via skill_list first."
                 .to_string(),
             category: ToolCategory::Read,
             risk: ToolRisk::ReadOnly,
@@ -49,6 +49,22 @@ impl AsyncTool for A2uiTool {
             output_budget: OutputBudget::default(),
             default_timeout: std::time::Duration::from_secs(30),
         }
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &[
+            "ui",
+            "surface",
+            "widget",
+            "render",
+            "visualize",
+            "dashboard",
+            "panel",
+            "card",
+            "table",
+            "interactive",
+            "chart",
+        ]
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {

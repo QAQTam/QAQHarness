@@ -220,7 +220,7 @@ pub struct ToolCallArgs {
     pub name: String,
     /// JSON arguments object
     #[serde(default)]
-    pub arguments: serde_json::Value,
+    pub arguments: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

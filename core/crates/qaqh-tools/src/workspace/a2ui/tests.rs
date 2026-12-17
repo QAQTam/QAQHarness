@@ -108,3 +108,43 @@ fn bundled_qaqh_a2ui_skill_example_compiles_cleanly() {
             if surface_id == "build-summary"
     ));
 }
+
+#[test]
+fn a2ui_is_discoverable_via_semantic_tool_search() {
+    let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
+    let manager = crate::workspace::registration::build_tool_manager(host);
+    let mut guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+
+    for query in ["a2ui", "ui", "widget", "render", "visualize", "dashboard", "panel"] {
+        let hits = guard.search_tools(query, 5);
+        assert!(
+            hits.iter().any(|hit| hit.name == "a2ui" && hit.exposure == "deferred"),
+            "tool_search({query:?}) must discover deferred `a2ui` tool, got: {:?}",
+            hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn tool_call_and_a2ui_schemas_declare_object_types() {
+    let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
+    let manager = crate::workspace::registration::build_tool_manager(host);
+    let guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let tool_call = guard.lookup("tool_call").expect("tool_call registered");
+    assert_eq!(
+        tool_call.input_schema["properties"]["arguments"]["type"],
+        serde_json::json!("object"),
+        "tool_call.arguments must declare type=object, got: {}",
+        tool_call.input_schema
+    );
+
+    let a2ui = guard.lookup("a2ui").expect("a2ui registered");
+    assert_eq!(
+        a2ui.input_schema["properties"]["op"]["type"],
+        serde_json::json!("object"),
+        "a2ui.op must declare type=object, got: {}",
+        a2ui.input_schema
+    );
+}
