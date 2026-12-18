@@ -1,41 +1,41 @@
 # qaqh-tui
 
-QAQ-Harness 的终端前端（ratatui + tokio），基于 Ringing v3（wire 仍是 RingingV2 单流协议，`session_contract_revision = ringing-session-2`）直连本地 daemon。
+QAQ-Harness 的终端前端（`ratatui` + `tokio`），位于本仓 `tui/` Workspace，基于 **RingingV3**（强类型 `postcard` 帧 + 本地 IPC 多路复用，经同仓 `../core/crates/qaqh-client` 与 `qaqh-protocol`）直连本地 `qaqh serve` 守护进程。
 
-> **backend-v3 适配（2026-11-06）**：本仓在 path 依赖 `qaqh-client`/`qaqh-config-api`
-> 之外，**直接 path 依赖权威契约 crate**（`qaqh-ringing` / `qaqh-ringing-contract` /
-> `qaqh-types`）——wire 类型改名/加字段当场编译报错，不再可能拿到过期镜像。
-> 会话创建强制 `model_selection`（backend-v3）：来源为 `provider.list` 目录快照
-> （`QAQH_MODEL_SELECTION=provider/model` 可覆盖）；`/remote` 的 https 直连支持
-> 证书指纹锚定（`--tls-fp` / `QAQH_REMOTE_TLS_FP`）。
-当前唯一 UI 是 **V2 Fullscreen**；旧 TUI v1 全屏与 V2 inline 设计已删除。
+当前唯一 UI 是 **V2 Fullscreen**；旧 TUI v1、V2 inline 与 RingingV2 HTTP/SSE 适配层已全部删除。
 
-## 下载 2.0.0
+## 构建与运行
 
-在 [GitHub Releases](https://github.com/QAQTam/qaqh-tui-app/releases) 下载对应平台包：
-Windows x64、Linux x64、macOS Intel、macOS ARM64。只打包 TUI，daemon 需自行准备。
-F10 / `/settings` 可切换本地渲染模式。发布构建由 GitHub Actions 完成，见
-[发布流程](release/README.md) 和 [2.0.0 发布说明](release/notes/2.0.0.md)。
-
-## 运行
+推荐在仓库根目录通过 `just` 构建与测试（`tui/` 为独立 Workspace）：
 
 ```bash
-cargo build --release
-# daemon 未运行时会尝试从 QAQH_BACKEND_ROOT/target/debug 等候选路径拉起 `qaqh-daemon run`
-./target/release/qaqh-tui.exe
+# 检查与单测
+just check-tui
+just test-tui
 
-# 自检：发现 → 存活 → /health → open 握手
-./target/release/qaqh-tui.exe doctor
-
-# 浏览当前 cwd 下的会话
-./target/release/qaqh-tui.exe resume
+# 构建并打包（含 qaqh / qaqh-gpui / qaqh-tui）
+just build-tui release
+just release
 ```
 
-环境变量：`QAQH_DATA_DIR`（数据目录覆盖，默认 `%USERPROFILE%\.qaqh`）、
-`QAQH_BACKEND_ROOT`（daemon 拉起候选根）、`QAQH_THEME`（`night` / `day` /
-`terminal` / `auto`）、`QAQH_TUI_LOG`（诊断日志落盘路径，见下「排障」）。
+也可直接在 `tui/` 下运行（若 daemon 未运行，`qaqh-client` 会自动发现或拉起 `qaqh serve`）：
+
+```bash
+cargo build --release --locked
+./target/release/qaqh-tui
+
+# 自检：发现 → 拉起/握手 → 控制面 Health
+./target/release/qaqh-tui doctor
+
+# 浏览当前 cwd 下的会话
+./target/release/qaqh-tui resume
+```
+
+环境变量：`QAQH_DATA_DIR`（数据目录覆盖，默认 `%USERPROFILE%\.qaqh` 或 `$XDG_CONFIG_HOME/qaqh`）、
+`QAQH_CHANNEL`（频道覆盖，debug 默认 `dev`，release 默认 `stable`）、
+`QAQH_THEME`（`night` / `day` / `terminal` / `auto`）、
+`QAQH_TUI_LOG`（诊断日志落盘路径，见下「排障」）。
 `NO_COLOR` 存在时不输出颜色，只保留 glyph 与修饰符。
-Bearer token 只从 `daemon.json` 读入内存，永不落日志/URL。
 
 ### 排障：抓客户端诊断日志
 
@@ -129,19 +129,16 @@ Slash：`/new [cwd]` 新建 · `/help` 帮助 · `/clear` 清空输入 ·
 `/export [path]` 导出当前会话为 Markdown（默认写入当前目录，含回合头/工具卡/思考聚合；
 更早回合的折叠/归档状态如实标注）。
 
-### 子代理实时观测（Ctrl+↑/↓）
+### 同伴与子代理实时观测（Ctrl+↑/↓）
 
-父会话通过 `spawn_subagent` 拉起的子代理来自后端 `TeamSnapshot/TeamDelta`
-投影；roster 以稳定 `AgentPath` 为键，`unloaded` 条目仍保留。`control.subagents`
-只用于 bootstrap 时建立 child timeline attach，不再从工具卡 JSON 推导身份。
+团队成员与子代理状态来自后端 RingingV3 `TeamOverview` / `TeammateView` 与全局团队事件；
+以稳定 `member_id` 与当前 `head_session_id` 为键（支持 teammate 触发 `handoff` 后链头迁移自动切流）。
 
-- `Ctrl+↑`：深入最近拉起的子代理；再次按下在子代理间循环切换
+- `Ctrl+↑`：深入最近拉起的子代理/队友；再次按下在队友间循环切换
 - `Ctrl+↓` / `Esc`：返回父会话
-- `/subagents`：查看 roster、inbox、path prefix 过滤，并打开 child transcript
-- 观测中 transcript 显示子代理实时 transcript（任务/思考/工具/作答），
-  composer 折叠为只读提示条；PgUp/PgDn/Ctrl+Home/End 滚动
-- 观测为只读：子代理无人值守运行，终态结果自动注入父会话；
-  会话关闭后本地保留最后快照，卸载不等于删除
+- `/subagents`：查看团队成员与状态，并打开对应会话 transcript
+- 观测中支持查看队友实时 transcript（任务/思考/工具/作答），以及通过 `PgUp/PgDn/Ctrl+Home/End` 滚动
+- 终态结果自动路由回接收者会话；会话关闭后本地保留最后快照，卸载不等于删除
 
 交互弹窗（优先级 permission > ask > plan）：工具权限 `a` 批准 / `d` 拒绝 /
 `t` 信任目录（高风险+路径时）；ask `1-9` 选项、`e` 自定义输入、`Esc` 跳过；
@@ -149,165 +146,52 @@ plan review `a` 批准 / `g` 批准+自主 / `r` 拒绝（输入理由）。
 
 ## 架构
 
-本仓**不含任何传输层与协议视图**：连接生命周期、SSE 流、cursor/reset/rebase、
-发现与拉起、服务面与内容面全部由 `qaqh-client` 承担；协议类型（wire + 领域投影）
-一律从那里 import。本仓只写「状态机 + 视图」。
+本仓**不含任何传输层与自建协议镜像**：端点发现、拉起 `qaqh serve`、握手校验（ALPN + 协议指纹）、四类逻辑流多路复用全部由 `qaqh-client` 承担；强类型协议视图直接来自 `qaqh-protocol` 与 `qaqh-config`。本仓只写「状态机 + 视图」。
 
-```
+```text
 src/
-  main.rs        CLI（doctor / resume / 默认全屏）+ QAQH_TUI_LOG 文件 logger
-  runtime.rs     qaqh-client ↔ RuntimeMsg 适配：ClientHandlers 回调转投、
-                 会话集合 diff 成 activate/deactivate timeline、连接相位订阅
-  protocol/      只剩两个 re-export 面：qaqh-config-api 的配置读写模型；
-                 历史手工镜像（9 文件 2481 行）已按类型镜像纪律全部删除
-  app/           App 状态机 + 投影消费 + 渲染 IR
-    ringing_v2.rs  canonical v3 会话状态机：exclusive 水位（B01）、resync 只读、
-                   交互身份第一答复胜出、driver 席位按 epoch 单调交接（B02）。
-                   **不持有协议类型**（全部来自 qaqh-ringing-contract 直连）
-    timeline_model.rs  timeline reducer（幂等可重放）+ 压缩分隔锚 + 权威墙钟
-    session.rs     单会话 UI 状态（transcript/滚动/composer/挂起交互/dashboard）
-    team.rs        TeamSnapshot roster + inbox 归并（AgentPath 为主键）；
-                   v3 流上无 TeamDelta，roster 以 /team 快照 + ActivityChanged 推断
-    subagent.rs    子代理 timeline 跟踪与视图栈导航（Ctrl+↑/↓）
-    export.rs      Markdown 导出
-  ui/v2/         v2 视图模型与渲染：adapter（timeline → block）/ transcript /
-                 markdown / hit（命中测试）/ modal / workspace / route / theme
-  terminal/      fullscreen shell、指针事件、命中区域登记
+  main.rs                    CLI（doctor / resume / 默认全屏）+ QAQH_TUI_LOG 文件 logger
+  local_config.rs            TUI 本地渲染/性能配置（独立于 daemon config）
+  runtime.rs                 qaqh-client V3 适配：SessionEvents 流管理、since_seq 续订与 ControlRequest RPC
+  protocol/                  直接重导出 qaqh-protocol / qaqh-config 权威类型，禁止手抄协议视图
+  app/                       App 状态机 + 投影消费 + 渲染 IR
+    conversation_transcript.rs  SessionEvent → TimelineModel 增量适配
+    timeline_model.rs        timeline reducer（幂等可重放）+ 压缩分隔锚 + 权威墙钟
+    session.rs               单会话 UI 状态（transcript/滚动/composer/挂起交互/EventCursor）
+    team.rs                  团队成员投影（以稳定 member_id 为主键，跟随 MemberSessionAdvanced）
+    subagent.rs              子代理/队友视图栈导航（Ctrl+↑/↓）
+    export.rs                Markdown 导出
+    v3_fixtures.rs           基于 qaqh-protocol 的测试夹具
+  ui/v2/                     v2 视图模型与渲染：adapter / transcript / markdown / a2ui / hit / modal / workspace / sidebar / chrome
+  terminal/                  fullscreen shell、指针事件、命中区域登记
 ```
 
-## 协议面（全部经 `qaqh-client`，本仓不自建）
+## RingingV3 协议面（全部经 `qaqh-client` + `qaqh-protocol`）
 
-1. 连接：`POST /ringing/v2/clients/open` + `POST /ringing/v2/leases/renew`
-   （`renew_interval_ms` 循环，连续失败 → 重新 open）；
-2. 每会话**一条** canonical 单流：`GET /ringing/v2/sessions/{session_id}/events`，
-   带 `stream_key` 由客户端 demux；open → bootstrap → subscribe，快照不进流；
-3. 快照：`GET /ringing/v2/sessions/{session_id}/bootstrap`（typed 三频道）；
-4. 命令：`POST /ringing/v2/commands/...`（uuid-v4 `command_id` 幂等键），
-   命令状态按 `command_id` 查询；**会话生命周期只走命令面**；
-5. timeline（唯一历史真源）：`/timeline` 分页用 **`before_index` 排他游标**
-   （全局回合序号 `turn_index`，归档深翻页同样回填）+ `/timeline/events` SSE
-   严格 +1，gap 一律 re-baseline；
-6. 服务面 `POST /ringing/v2/service/{method}`：Read 带 `session_id`，错误码
-   `query_failed` / `action_failed` / `unknown_method`；方法名来自 `QueryRequest` /
-   `ActionRequest` 枚举，本仓不留方法名常量表；
-7. 团队：`GET /ringing/v2/sessions/{session_id}/team`（roster/inbox/board，
-   roster 以稳定 `AgentPath` 为键）；
-8. 内容面 `GET /ringing/v2/content/{content_id}`（交互正文按 `ContentValue::Ref`
-   取回；命令只传引用不传路径）；
-9. 禁 WebSocket / 轮询；不调用 `/control/v1/stop*`（安装器专用）。
+1. **连接与握手**：`V3Client::connect_local` 负责发现 `daemon.endpoint`、按需拉起 `qaqh serve`、校验发布渠道与协议指纹（`PROTOCOL_REV` + `PROTOCOL_FINGERPRINT`）；
+2. **控制面一问一答**：统一走 `ControlRequest` → `ControlResponse`（System / Session / Command / Config / Provider / Account / Mcp / Marketplace / Pairing / Gitx / Fs）；
+3. **每会话事件流**：`StreamKind::SessionEvents { session_id, since_seq }` 按单调 `seq` 增量投递（含 `TimelineAppended`、`AnswerDelta`、`ReasoningDelta`、`BlockFinal`、`ToolCallUpdated`、`TurnStarted` / `TurnFinished`、`HandoffSealed`、`MemberSessionAdvanced` 等）；遇 `CursorGap` / `ResyncRequired` 时停止流、拉取权威快照对齐 `snapshot.seq` 后重订；
+4. **全局与 Blob 流**：`DaemonEvents` 推送会话/配置/工作区/MCP 全局变化；附件与大输出通过独立 `Blob` 流上传/下载。
 
-跨仓契约由 `scripts/static-gates.sh` 变成可执行检查（G1 依赖面 / G2 展示层不手解
-JSON / G3 不读服务端存储布局 / G4 reducer 不引渲染层类型 / G5 状态机不重建协议词汇）。
-
-## 协议权威化（2026-09-30）
-
-TUI 曾自带六份手抄协议镜像（`Delivery` / `InteractionKind` / `ResetReason` /
-`PendingInteraction` / `DriverState` / `BootstrapSnapshot`）与三个适配器。
-漂移**已经真实发生且失败模式是静默的**（`seed`→`session_id`、镜像漏 `request`
-正文；信封新增 `ts_ms` 时以编译失败暴露）。现已整刀删除，并同时接上后端新增面：
-
-- **`ts_ms`（信封携带的源 fact 墙钟）**：transcript 里用户回合头的时间戳直接来自
-  它；缺席（合成 ephemeral 事件）时**什么都不画**，不用本地时钟兜底；
-- **`CompactionApplied`**：此前被 `=> {}` 丢弃，现在在事件到达时的最后一个回合之后
-  渲染「此前已压缩」分隔（与 webui W3 同口径；快照重载清除，锚点被淘汰则顶到最前）；
-- **内部身份统一为 `session_id`**：`SessionState`/`StreamKey`/`RuntimeMsg` 等约 900
-  处 `seed` 命名全部改名，只剩两处**故意保留的 legacy 引用**（`reset_from_legacy_seed_key`
-  与其 `"seed"` 键，用于证明旧键名不再被接受）。
-
-测试夹具统一走 `qaqh-client` 权威类型的反序列化（`src/app/v2_fixtures.rs`），
-后端加必填字段当场报错、加可选字段走上游 `#[serde(default)]`，不再有手抄信封。
-
-## 多会话内存管理（参照 opencode v2 TUI 的分析结果）
-
-opencode v2（`anomalyco/opencode` 的 `packages/tui`，SolidJS + Bun）采用
-单活动路由（home/session/plugin，无 tab strip）+ `/sessions` 弹窗切换；
-其数据层 `sync()` 进入会话时并行拉取 session/messages(limit=100)/todo/diff，
-并做**滑动窗口裁剪**（每会话仅保留最近 100 条消息，窗口外连同 parts 一并删除），
-todo 经 `todo.updated` 事件按 sessionID 入 store。但其全局 store 中的历史消息
-**从不回收**。本 TUI 在其基础上做了更进一步的内存纪律：
+## 多会话内存与渲染管理
 
 - **渲染缓存 LRU**：保留 active + 最近切走的 3 个会话（共 4 个），切回命中；
   逐出的是渲染结果，不是 `SessionState` 的 timeline 模型；
 - **块行共享与窗口输出**：块渲染行由 `Arc` 共享，不另存深拷贝的整份历史数组；
   只复制可见窗口，命中登记跳过屏外块；
 - **按需适配**：版本变化只扫描轻量借用源，命中块不复制正文/工具输出，不重跑
-  adapter 归一化；变化块才物化和渲染。仍有 O(块数) 的元数据扫描，非完全虚拟化；
-- **回合内存不设硬上限**：后端 seal 后 offload 壳化（正文截断 + 全文落 sidecar）
-  与前端 LRU 节省内存，但当前没有活跃会话字节预算。历史上的
-  400 回合计数切片已删除（整回合消失违反「丢弃必须可见」，且是性能悬崖）；
-  `cap_turns` 作为兜底能力保留但**无生产调用者**；
-- **会话隔离**：transcript/滚动/composer/挂起交互/dashboard 全部按 `session_id`
-  持有（`SessionState`），全局仅连接级身份与 toast 共享；每会话一条 canonical
+  adapter 归一化；变化块才物化和渲染；
+- **会话隔离**：transcript / 滚动 / composer / 挂起交互 / todo / team 全部按 `session_id`
+  持有（`SessionState`），全局仅连接级身份与 toast 共享；每会话一条 `SessionEvents`
   单流互不串扰。
 
 普通用量/团队/压缩进度/面板更新只请求 ratatui 差分绘制，不再清屏重画；
-真正的终端重建（例如退出外部分页器）仍保留生命周期恢复。进行中的长 Markdown
-和代码块目前仍可能整块重解析，是后续工作态优化目标。
+真正的终端重建（例如退出外部分页器）仍保留生命周期恢复。
 
-## workspace 侧栏与 todo 的数据面
+## 历史演进备注
 
-todo 是**领域状态**，不是事件流——侧栏直接消费状态面，transcript 里的 todo
-工具卡只是历史轨迹，二者互补：
+早期（2026-09-30）TUI 曾从 `qaqh-tui-app` 独立仓与 RingingV2 协议起步，经历过淘汰手抄协议镜像、对齐 V2 单流以及迁入 Monorepo 并全量切换 RingingV3（见 [V27_0_TUI_RINGING_V3_PLAN.md](../docs/v27.0/V27_0_TUI_RINGING_V3_PLAN.md)）。现行测试夹具统一直接反序列化/构造 `qaqh-protocol` 权威类型（`src/app/v3_fixtures.rs`）。
 
-- bootstrap control state 内置 `dashboard_snapshot`（打开标签页即有初值）；
-- agent 调 `todo` 工具时 daemon 即时推送 `DashboardSnapshot`（replaceable，
-  含 `tasks[{id,subject,description,status,evidence}]` + `current_todo_id` +
-  `recent_edits`，engine_tool.rs "Instant refresh for todo tools"）；
-- `todo.status {session_id}` / `session.dashboard {session_id}` 为拉取兜底
-  （当前未轮询，遵循事件驱动纪律）。
+## 已知边界
 
-## 协议纪律对照（PLAN.md §2，2026-09-30 重写）
-
-> ⚠ PLAN.md 是 **qaqh-webui** 仓的重写计划，随本仓初始化一并带入，**不是本仓的
-> 权威来源**。下表按本仓现状重写；每条都对得上 `static-gates.sh` 的可执行检查
-> 或 `qaqh-client` 的实现。
-
-1. 传输与握手：`qaqh-client` 负责 `open`（`{schema,version,client_instance_id}`）、
-   版本代差（426 `unsupported_version` 不重试）、续租与租约重协商；本仓不实现 HTTP/SSE；
-2. 双头鉴权（`Authorization` + `X-QAQH-Client-Session-Id`）由 `qaqh-client` 注入，
-   token 仅内存、不进 URL/日志/storage；
-3. 事件面是**每会话一条** canonical v2 单流（`/ringing/v2/sessions/{id}/events`），
-   带 `stream_key` demux，不是三条频道流；cursor 是 canonical token，
-   `ringing.reset_required` → 重 bootstrap（状态机先标记 pending、旧 UI 保留）；
-4. 命令走 `POST /ringing/v2/commands/*`，uuid-v4 `command_id` 幂等键，
-   终态按 `command_id` 查询；**会话生命周期只走命令面**；
-5. timeline 分页用 `before_index`（排他、全局回合序号）+ timeline SSE 严格 +1，
-   gap 一律 re-baseline；`has_more` / `truncated_before` 分别表达「还能翻」与
-   「翻到头但历史更长」；
-6. 服务面 `POST /ringing/v2/service/{method}`：方法名来自 `QueryRequest` /
-   `ActionRequest` 枚举（本仓无方法名常量表），Read 带 `session_id`，错误码
-   `query_failed` / `action_failed` / `unknown_method`；
-7. 内容面 `POST /ringing/v2/content` 上传 → `ContentRef`，`GET /ringing/v2/content/{id}`
-   下载；命令只传引用不传路径，下载校验 sha256；
-8. 禁 WebSocket / 轮询 / 第二协议；不调用 `/control/v1/stop*`（安装器专用）；
-9. 展示层只消费 typed 投影（G2），不手解 JSON、不读服务端存储布局（G3），
-   reducer 不引入渲染层类型（G4），状态机不重建协议词汇（G5）。
-
-## 相对 winui 侧的修正（以忠于后端为准）
-
-- 新会话发现：消费 `ControlDelta::SessionCreated` 的信封 `causation_id == command_id`
-  关联，不做 15s 列表轮询 diff；
-- 不读服务端存储布局（磁盘旁路），元数据全部走 `session.list` / bootstrap；
-- 附件上传失败显式 toast（winui 静默吞错）；
-- envelope 级 `session_id`（与命令体 `session_id` 是两个独立字段，后端 validate
-  强制）——经真实 daemon 实测修正；
-- canonical 单流的光标/reset 由 `qaqh-client` 承担，本仓只在状态机里拒绝
-  重复/过期/跨 epoch 事件；timeline gap → 快照 re-baseline（对齐 `qaqh-client`
-  参考实现，而非 winui 的 15s 停滞检测兜底）；
-- 重新 open（同 epoch）后对所有打开的会话重 attach + re-bootstrap（租约条目按
-  client_session_id 记录，重开即失效）；
-- timeline 翻页用 prepend 合并（保留已加载窗口），游标是权威 `turn_index`；
-  undo 走 receipt 轮询后重取。
-
-## 已知边界 / 未来工作
-
-- markdown 为纯文本渲染（无 md 解析；后续可接 markdown-core 风格的 TUI 渲染）；
-- 内联 base64 图片（`images: Vec<ImageBlock>`）未启用，附件走 content 上传；
-- `expected_revision` 乐观并发目前仅 skills.operation 场景可用，命令信封字段
-  已由 `qaqh-client` 承载但未主动使用；
-- transcript 的墙钟只在**用户回合头**渲染；工具卡/助手块的时间未上屏
-  （权威值已在 `TranscriptBlock.at_ms` 上，需要时可直接消费）；
-- 压缩分隔是「事件到达时刻」的位置锚（与 webui 同口径），不是按
-  `replaces_through_fact_seq` 反查历史位置——后者要等后端提供可映射的
-  timeline 事实；
 - Windows IME 组合输入依赖终端自身行为（crossterm 无合成事件）。
