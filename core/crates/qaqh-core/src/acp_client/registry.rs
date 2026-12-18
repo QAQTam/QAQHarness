@@ -1,0 +1,227 @@
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use qaqh_config::acp::{PRESET_AGY_ID, load_acp_config};
+use qaqh_config::{AcpAgentConfig, ConfigStore};
+use qaqh_protocol::{AcpAgentOrigin, AcpAgentView, AcpAvailability, AcpProbeResultView};
+
+pub(crate) fn collect_views(
+    config: &qaqh_config::AcpConfig,
+    probes: &BTreeMap<String, Result<AcpProbeResultView, String>>,
+) -> Vec<AcpAgentView> {
+    let mut ordered: Vec<AcpAgentConfig> = Vec::new();
+    let agy = match &config.preset_override {
+        Some(overridden) => {
+            let mut preset = overridden.clone();
+            preset.preset = true;
+            preset.id = PRESET_AGY_ID.to_string();
+            preset
+        }
+        None => AcpAgentConfig::preset_agy(),
+    };
+    ordered.push(agy);
+    for agent in config.agents.values() {
+        ordered.push(agent.clone());
+    }
+    ordered
+        .into_iter()
+        .map(|agent| to_view(agent, config, probes))
+        .collect()
+}
+
+fn to_view(
+    agent: AcpAgentConfig,
+    config: &qaqh_config::AcpConfig,
+    probes: &BTreeMap<String, Result<AcpProbeResultView, String>>,
+) -> AcpAgentView {
+    let probe = probes.get(&agent.id).cloned();
+    let last_probe = probe
+        .as_ref()
+        .and_then(|result| result.as_ref().ok().cloned());
+    let (availability, probe_failure) = if !agent.enabled {
+        (AcpAvailability::Disabled, None)
+    } else {
+        match resolve_command(&agent.command, &config.extra_search_paths) {
+            Some(path) => match &probe {
+                Some(Err(reason)) => (
+                    AcpAvailability::ProbeFailed {
+                        reason: reason.clone(),
+                    },
+                    Some(reason.clone()),
+                ),
+                _ => (
+                    AcpAvailability::Ready {
+                        resolved_path: path.to_string_lossy().into_owned(),
+                    },
+                    None,
+                ),
+            },
+            None => (AcpAvailability::NotFound, None),
+        }
+    };
+    let _ = probe_failure;
+    AcpAgentView {
+        id: agent.id,
+        display_name: agent.display_name,
+        command: agent.command,
+        args: agent.args,
+        env: agent.env.into_iter().collect(),
+        enabled: agent.enabled,
+        origin: if agent.preset {
+            AcpAgentOrigin::Preset
+        } else {
+            AcpAgentOrigin::Custom
+        },
+        availability,
+        last_probe,
+    }
+}
+
+pub(crate) fn resolve_command(command: &str, extra_search_paths: &[String]) -> Option<PathBuf> {
+    if command.trim().is_empty() {
+        return None;
+    }
+    let path = Path::new(command);
+    if path.is_absolute() || command.contains('/') || command.contains('\\') {
+        return is_executable_file(path).then(|| path.to_path_buf());
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(search) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&search));
+    }
+    dirs.extend(well_known_bin_dirs());
+    for extra in extra_search_paths {
+        let expanded = expand_home(extra);
+        if !expanded.as_os_str().is_empty() {
+            dirs.push(expanded);
+        }
+    }
+    dirs.into_iter()
+        .map(|dir| dir.join(command))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+fn well_known_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        let home = PathBuf::from(home);
+        for rel in [".local/bin", ".cargo/bin", ".npm-global/bin", "bin", ".bun/bin"] {
+            dirs.push(home.join(rel));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/usr/bin"));
+    dirs
+}
+
+fn expand_home(input: &str) -> PathBuf {
+    let trimmed = input.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty())
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn load_from_store(store: &ConfigStore) -> Result<qaqh_config::AcpConfig, String> {
+    load_acp_config(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_exposes_agy_preset() {
+        let views = collect_views(&qaqh_config::AcpConfig::default(), &BTreeMap::new());
+        assert_eq!(views.len(), 1);
+        let agy = &views[0];
+        assert_eq!(agy.id, "agy");
+        assert_eq!(agy.display_name, "Antigravity CLI (ACP)");
+        assert_eq!(agy.command, "agy");
+        assert_eq!(agy.args, vec!["acp".to_string()]);
+        assert_eq!(agy.origin, AcpAgentOrigin::Preset);
+        assert!(agy.enabled);
+        assert!(
+            matches!(agy.availability, AcpAvailability::NotFound | AcpAvailability::Ready { .. }),
+            "unexpected availability: {:?}",
+            agy.availability
+        );
+    }
+
+    #[test]
+    fn disabled_and_probe_failed_states_are_explicit() {
+        let mut config = qaqh_config::AcpConfig::default();
+        config.agents.insert(
+            "custom".to_string(),
+            AcpAgentConfig {
+                id: "custom".to_string(),
+                display_name: "Custom".to_string(),
+                command: "definitely-not-installed-xyz".to_string(),
+                args: vec![],
+                env: BTreeMap::new(),
+                enabled: false,
+                preset: false,
+            },
+        );
+        let views = collect_views(&config, &BTreeMap::new());
+        let custom = views.iter().find(|view| view.id == "custom").expect("custom");
+        assert_eq!(custom.availability, AcpAvailability::Disabled);
+
+        config.agents.get_mut("custom").expect("custom").enabled = true;
+        let views = collect_views(&config, &BTreeMap::new());
+        let custom = views.iter().find(|view| view.id == "custom").expect("custom");
+        assert_eq!(custom.availability, AcpAvailability::NotFound);
+
+        let mut probes = BTreeMap::new();
+        probes.insert(
+            PRESET_AGY_ID.to_string(),
+            Err("spawn failed".to_string()),
+        );
+        let views = collect_views(&qaqh_config::AcpConfig::default(), &probes);
+        match &views[0].availability {
+            AcpAvailability::ProbeFailed { reason } if reason == "spawn failed" => {}
+            other => panic!("expected ProbeFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolves_absolute_path_and_rejects_non_executable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake-acp");
+        std::fs::write(&script, b"#!/bin/sh\nexit 0\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&script).expect("meta").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).expect("chmod");
+        }
+        let resolved = resolve_command(script.to_string_lossy().as_ref(), &[]);
+        assert_eq!(resolved.as_deref(), Some(script.as_path()));
+        assert!(resolve_command(dir.path().to_string_lossy().as_ref(), &[]).is_none());
+    }
+}

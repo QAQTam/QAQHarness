@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::account::*;
+use crate::acp::*;
 use crate::config::*;
 use crate::control::*;
 use crate::endpoint::*;
@@ -71,7 +72,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 9, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 10, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -188,6 +189,8 @@ fn option_and_vec_positions_never_drift() {
         handoff_from: None,
         created_at_ms: 1,
         surfaces: vec![],
+        backend: MemberBackend::NativeSession,
+        acp_options: None,
     };
     let multi_variant = SessionSnapshot {
         session_id: session_id(),
@@ -382,6 +385,34 @@ fn option_and_vec_positions_never_drift() {
         handoff_from: Some(session_id()),
         created_at_ms: 2,
         surfaces: vec![],
+        backend: MemberBackend::Acp {
+            agent_id: "agy".into(),
+        },
+        acp_options: Some(AcpSessionOptionsView {
+            modes: Some(AcpModeStateView {
+                current_mode_id: "code".into(),
+                available_modes: vec![AcpModeOptionView {
+                    id: "code".into(),
+                    name: "Code".into(),
+                    description: Some("write code".into()),
+                }],
+            }),
+            config_options: vec![AcpConfigOptionView {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: AcpOptionCategory::Model,
+                kind: AcpOptionKindView::Select {
+                    current_value: "m1".into(),
+                    options: vec![AcpSelectChoiceView {
+                        value: "m1".into(),
+                        name: "Model 1".into(),
+                        description: None,
+                        group: Some("fast".into()),
+                    }],
+                },
+            }],
+        }),
     };
 
     for _ in 0..3 {
@@ -687,6 +718,31 @@ fn system_and_command_domains_round_trip() {
     });
     round_trip(CommandResponse::CancelAccepted);
     round_trip(CommandResponse::InteractionAccepted);
+    round_trip(CommandRequest::SetAcpMode {
+        session_id: session_id(),
+        mode_id: "code".into(),
+    });
+    round_trip(CommandRequest::SetAcpConfigOption {
+        session_id: session_id(),
+        config_id: "model".into(),
+        value: AcpConfigValue::Select("m1".into()),
+    });
+    round_trip(CommandRequest::SetAcpConfigOption {
+        session_id: session_id(),
+        config_id: "auto".into(),
+        value: AcpConfigValue::Boolean(true),
+    });
+    round_trip(CommandResponse::AcpOptionsUpdated(AcpSessionOptionsView {
+        modes: Some(AcpModeStateView {
+            current_mode_id: "code".into(),
+            available_modes: vec![],
+        }),
+        config_options: vec![],
+    }));
+    round_trip(SessionEvent::AcpOptionsUpdated {
+        session_id: session_id(),
+        options: AcpSessionOptionsView::default(),
+    });
 }
 
 #[test]
@@ -758,6 +814,31 @@ fn shell_marketplace_config_domains_round_trip() {
     });
     round_trip(ConfigRequest::ReloadAgents);
     round_trip(ConfigRequest::ListAcpAgents);
+    round_trip(ConfigRequest::ScanAcpAgents);
+    round_trip(ConfigRequest::UpsertAcpAgent {
+        agent: AcpAgentDraft {
+            id: "my-acp".into(),
+            display_name: "My ACP".into(),
+            command: "/usr/bin/my-acp".into(),
+            args: vec!["serve".into()],
+            env: vec![("KEY".into(), "VALUE".into())],
+            enabled: true,
+        },
+    });
+    round_trip(ConfigRequest::DeleteAcpAgent {
+        agent_id: "my-acp".into(),
+    });
+    round_trip(ConfigRequest::ProbeAcpAgent {
+        agent_id: "agy".into(),
+    });
+    round_trip(ConfigResponse::AcpProbe(AcpProbeResultView {
+        agent_id: "agy".into(),
+        protocol_version: "1".into(),
+        agent_name: Some("Antigravity".into()),
+        agent_version: Some("1.2.3".into()),
+        supports_load_session: true,
+        auth_methods: vec!["oauth".into()],
+    }));
     round_trip(ConfigResponse::Value {
         section: ConfigSection::Sandbox,
         value: JsonText::new("{}"),
@@ -775,9 +856,39 @@ fn shell_marketplace_config_domains_round_trip() {
     }]));
     round_trip(ConfigResponse::AcpAgents(vec![AcpAgentView {
         id: "agy".into(),
-        display_name: "AGY (ACP)".into(),
-        available: true,
+        display_name: "Antigravity CLI (ACP)".into(),
+        command: "agy".into(),
+        args: vec!["acp".into()],
+        env: vec![("KEY".into(), "VALUE".into())],
+        enabled: true,
+        origin: AcpAgentOrigin::Preset,
+        availability: AcpAvailability::Ready {
+            resolved_path: "/usr/bin/agy".into(),
+        },
+        last_probe: Some(AcpProbeResultView {
+            agent_id: "agy".into(),
+            protocol_version: "1".into(),
+            agent_name: Some("Antigravity".into()),
+            agent_version: Some("1.2.3".into()),
+            supports_load_session: true,
+            auth_methods: vec!["oauth".into()],
+        }),
     }]));
+    round_trip(ConfigResponse::AcpAgents(vec![AcpAgentView {
+        id: "custom".into(),
+        display_name: "Custom".into(),
+        command: "custom".into(),
+        args: vec![],
+        env: vec![],
+        enabled: false,
+        origin: AcpAgentOrigin::Custom,
+        availability: AcpAvailability::Disabled,
+        last_probe: None,
+    }]));
+    round_trip(AcpAvailability::NotFound);
+    round_trip(AcpAvailability::ProbeFailed {
+        reason: "exit 1".into(),
+    });
     round_trip(ConfigResponse::Reloaded);
 }
 

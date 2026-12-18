@@ -35,7 +35,8 @@ impl DeliveryState {
         match response {
             CommandResponse::Accepted { .. }
             | CommandResponse::CancelAccepted
-            | CommandResponse::InteractionAccepted => Self::Accepted,
+            | CommandResponse::InteractionAccepted
+            | CommandResponse::AcpOptionsUpdated(_) => Self::Accepted,
         }
     }
 }

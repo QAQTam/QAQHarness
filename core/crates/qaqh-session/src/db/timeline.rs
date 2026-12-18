@@ -57,6 +57,29 @@ pub fn append_block(conn: &mut Connection, block: &NewBlock) -> rusqlite::Result
     Ok(ord)
 }
 
+pub fn append_block_with_ord(
+    conn: &mut Connection,
+    block: &NewBlock,
+    ord: i64,
+) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO blocks (block_id, session_id, turn_id, ord, kind, text, call_id, payload_json, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            block.block_id,
+            block.session_id,
+            block.turn_id,
+            ord,
+            block.kind,
+            block.text,
+            block.call_id,
+            block.payload_json,
+            now_ms(),
+        ],
+    )?;
+    Ok(ord)
+}
+
 pub fn read_transcript_page(
     conn: &Connection,
     session_id: &str,

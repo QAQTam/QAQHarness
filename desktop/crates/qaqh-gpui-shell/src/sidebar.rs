@@ -709,7 +709,7 @@ impl Render for DaemonStore {
                         .flex_col()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(settings_page(self, cx)),
+                        .child(settings_page(self, window, cx)),
                 )
         });
 

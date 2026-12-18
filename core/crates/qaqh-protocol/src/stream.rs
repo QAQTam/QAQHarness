@@ -789,6 +789,13 @@ pub enum SessionEvent {
         /// 降维后的强类型 Surface 操作。
         op: Box<crate::a2ui::A2uiSurfaceOp>,
     },
+    /// ACP 会话动态选项更新（模式/模型/思考深度/其他配置项）。
+    AcpOptionsUpdated {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 最新全量选项视图。
+        options: crate::acp::AcpSessionOptionsView,
+    },
     /// 会话被删除。
     SessionRemoved {
         /// 会话 id。
@@ -853,6 +860,7 @@ impl SessionEvent {
             | Self::HandoffSealed { session_id, .. }
             | Self::PromptBlocked { session_id, .. }
             | Self::SurfaceUpdated { session_id, .. }
+            | Self::AcpOptionsUpdated { session_id, .. }
             | Self::SessionRemoved { session_id }
             | Self::ResyncRequired { session_id, .. } => session_id,
         }

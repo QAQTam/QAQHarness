@@ -1449,11 +1449,17 @@ pub fn render(
         ));
     }
 
+    toolbar = toolbar.child(div().flex_1());
+    toolbar = match &store.backend {
+        qaqh_protocol::MemberBackend::Acp { .. } => {
+            toolbar.child(crate::acp_controls::render(store, entity, cx, t))
+        }
+        qaqh_protocol::MemberBackend::NativeSession => toolbar
+            .child(model_popover(store, entity.clone(), cx, t))
+            .child(effort_popover(store, entity.clone(), cx, t))
+            .child(tools_popover(store, entity, cx, t)),
+    };
     toolbar = toolbar
-        .child(div().flex_1())
-        .child(model_popover(store, entity.clone(), cx, t))
-        .child(effort_popover(store, entity.clone(), cx, t))
-        .child(tools_popover(store, entity, cx, t))
         .children(store.workspace_tail().map(|tail| {
             div()
                 .px_2()

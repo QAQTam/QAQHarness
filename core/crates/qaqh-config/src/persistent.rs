@@ -55,6 +55,34 @@ pub struct PersistentConfig {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<crate::hooks::HookEventsConfig>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<PersistentAcpConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PersistentAcpConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_search_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents:
+        Option<std::collections::BTreeMap<String, PersistentAcpAgentConfig>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PersistentAcpAgentConfig {
+    pub display_name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default = "default_enabled_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

@@ -296,6 +296,7 @@ pub(crate) fn inspector_dock(
 /// 左侧 200px 导航目录;右侧 720px 内容区,支持主题风格/动效三档与全项内联编辑。
 pub(crate) fn settings_page(
     daemon: &mut DaemonStore,
+    window: &mut Window,
     cx: &mut Context<DaemonStore>,
 ) -> Div {
     let t = *cx.colors();
@@ -319,6 +320,7 @@ pub(crate) fn settings_page(
         (SettingsEditor::Config, IconName::Shield, "全局策略", None),
         (SettingsEditor::Catalog, IconName::Cpu, "服务商与模型", None),
         (SettingsEditor::Accounts, IconName::CircleUser, "账号与额度", None),
+        (SettingsEditor::Acp, IconName::Wrench, "外部 ACP", None),
         (SettingsEditor::Session, IconName::MessageSquare, "当前会话", None),
         (SettingsEditor::Workspaces, IconName::FolderKanban, "工作区", None),
         (
@@ -383,6 +385,7 @@ pub(crate) fn settings_page(
         SettingsEditor::Config => "全局策略",
         SettingsEditor::Catalog => "服务商与模型",
         SettingsEditor::Accounts => "账号与额度",
+        SettingsEditor::Acp => "外部 ACP",
         SettingsEditor::Session => "当前会话",
         SettingsEditor::Workspaces => "工作区",
         SettingsEditor::Archived => "已归档会话",
@@ -800,7 +803,7 @@ pub(crate) fn settings_page(
                 &t,
             ))
     } else {
-        crate::settings_ui::render(daemon, cx, &t)
+        crate::settings_ui::render(daemon, window, cx, &t)
     };
 
     let header_bar = div()

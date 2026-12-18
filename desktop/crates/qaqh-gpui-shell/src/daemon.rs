@@ -124,6 +124,8 @@ pub struct DaemonStore {
     /// ADR-0069: 探测到的 ACP Agent 与启动栏选中的执行引擎。
     pub acp_agents: Vec<qaqh_protocol::AcpAgentView>,
     pub selected_backend: qaqh_protocol::MemberBackend,
+    /// 设置页「外部 ACP」内联表单/探测状态。
+    pub acp_settings: crate::acp_state::AcpSettingsState,
     pub new_model: Option<qaqh_protocol::ModelSelection>,
     /// 主导航当前分区与页内状态(Overcoder v5.0: 主页/工具/团队/接入)。
     pub section: PrimarySection,
@@ -295,6 +297,7 @@ impl DaemonStore {
             provider_presets: Vec::new(),
             acp_agents: Vec::new(),
             selected_backend: qaqh_protocol::MemberBackend::NativeSession,
+            acp_settings: crate::acp_state::AcpSettingsState::default(),
             new_model: None,
             section: PrimarySection::Home,
             page_epoch: 0,
@@ -651,6 +654,17 @@ impl DaemonStore {
                 command_id,
                 result,
             } => {
+                if let Ok(qaqh_protocol::CommandResponse::AcpOptionsUpdated(options)) = &result
+                    && let Some(store) = session_id
+                        .as_ref()
+                        .and_then(|seed| self.stores.iter().find(|store| &store.read(cx).session_id == seed))
+                {
+                    let options = options.clone();
+                    store.update(cx, |store, cx| {
+                        store.acp_options = Some(options);
+                        cx.notify();
+                    });
+                }
                 let failure = result.as_ref().err().cloned();
                 let store = session_id
                     .as_ref()
@@ -1291,11 +1305,16 @@ impl DaemonStore {
             Ok(ConfigResponse::AcpAgents(agents)) => {
                 // 选中的 agent 不可用时回退到原生会话（前端不做假回退）。
                 if let qaqh_protocol::MemberBackend::Acp { agent_id } = &self.selected_backend {
-                    if !agents.iter().any(|agent| agent.id == *agent_id && agent.available) {
+                    if !crate::backend_picker::acp_available(&agents, agent_id) {
                         self.selected_backend = qaqh_protocol::MemberBackend::NativeSession;
                     }
                 }
                 self.acp_agents = agents;
+                cx.notify();
+            }
+            Ok(ConfigResponse::AcpProbe(probe)) => {
+                let agent_id = probe.agent_id.clone();
+                self.acp_settings.apply_probe(agent_id.as_str(), &Ok(probe));
                 cx.notify();
             }
             Ok(ConfigResponse::ProviderPresets(presets)) => {

@@ -3,6 +3,8 @@
 //! 连接/欢迎/系统通知/关于)。orphan rule:impl Render for DaemonStore 随类型走。
 //! 向下调用 session/wire/kit;session 绝不反向引用本 crate。
 
+pub mod acp_settings_ui;
+pub mod acp_state;
 pub mod daemon;
 mod backend_picker;
 pub mod desktop;

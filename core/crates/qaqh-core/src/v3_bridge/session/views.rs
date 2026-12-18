@@ -37,6 +37,8 @@ pub(super) async fn snapshot(
     }
     runtime.set_activity(state.activity);
     runtime.set_tool_mode(state.tool_mode.clone());
+    #[cfg(feature = "desktop")]
+    backend.acp_clients.fill_snapshot_options(&mut state);
 
     Ok(state)
 }

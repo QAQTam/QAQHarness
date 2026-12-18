@@ -7,6 +7,7 @@
 //! DaemonStore(shell)是顶层消息泵,向下调用本 crate;本 crate 绝不反向引用 shell。
 
 pub mod a2ui;
+pub mod acp_controls;
 pub(crate) mod activity_phrase;
 pub mod ask_dock;
 pub mod blob_cache;

@@ -106,6 +106,8 @@ use qaqh_protocol::{
                 handoff_from: None,
                 created_at_ms: 1,
                 surfaces: vec![],
+                backend: qaqh_protocol::MemberBackend::NativeSession,
+                acp_options: None,
             };
             write_frame(
                 &mut control,

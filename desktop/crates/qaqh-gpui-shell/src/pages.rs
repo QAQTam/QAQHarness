@@ -450,6 +450,18 @@ pub(crate) fn startup_page(
         .into_any_element()
 }
 
+fn daemon_selected_acp(backend: &qaqh_protocol::MemberBackend) -> bool {
+    matches!(backend, qaqh_protocol::MemberBackend::Acp { .. })
+}
+
+fn hosted_hint_element(daemon: &DaemonStore, t: &Palette) -> AnyElement {
+    let agent_id = match &daemon.selected_backend {
+        qaqh_protocol::MemberBackend::Acp { agent_id } => agent_id.as_str(),
+        qaqh_protocol::MemberBackend::NativeSession => "",
+    };
+    crate::backend_picker::hosted_hint(agent_id, &daemon.acp_agents, t)
+}
+
 fn startup_composer_island(
     daemon: &DaemonStore,
     cx: &mut Context<DaemonStore>,
@@ -936,7 +948,7 @@ fn startup_composer_island(
             daemon.submit_startup(cx);
         }));
 
-    let backend_picker = crate::backend_picker::render(daemon, cx, t);
+    let backend_picker = crate::backend_picker::render(daemon, cx.entity().downgrade(), cx, t);
     div()
         .w_full()
         .rounded(px(RADIUS_COMPOSER))
@@ -1006,10 +1018,26 @@ fn startup_composer_island(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(model_popover)
+                        .children(
+                            daemon_selected_acp(&daemon.selected_backend)
+                                .then(|| hosted_hint_element(daemon, t)),
+                        )
                         .child(backend_picker)
-                        .children(effort_popover)
-                        .child(tools_popover),
+                        .children(if matches!(daemon.selected_backend, qaqh_protocol::MemberBackend::Acp { .. }) {
+                            None
+                        } else {
+                            Some(model_popover)
+                        })
+                        .children(if matches!(daemon.selected_backend, qaqh_protocol::MemberBackend::Acp { .. }) {
+                            None
+                        } else {
+                            effort_popover
+                        })
+                        .children(if matches!(daemon.selected_backend, qaqh_protocol::MemberBackend::Acp { .. }) {
+                            None
+                        } else {
+                            Some(tools_popover)
+                        }),
                 )
                 .child(send_btn),
         )

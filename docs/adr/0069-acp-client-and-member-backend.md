@@ -40,3 +40,75 @@
 - **未做真机/GUI 实测**：未在本机用真实 `agy acp` 账号跑通"创建会话 → 工具调用 → 权限审批 → 重启 `session/load` 续接 → 零孤儿进程"全链路；该路径需用户按实现计划 Manual Verification 1–4 在本机验收。
 - `agent-client-protocol` 从 `stdio` feature 升级为 `stdio + process`，`core/Cargo.lock` 已离线更新；`just check --locked` 通过。
 - ACP `session/new` / `session/load` / `session/prompt` 的 mock stdio 红→绿集成测试未覆盖；现有 9 个 acp_client 测试覆盖探测、会话绑定、权限挂起/结算/取消与通知投影纯逻辑。
+
+## 追加修订（2026-12-18）：多 ACP Agent 注册表、能力驱动选项控制与回合闭环
+
+- **状态**: 已实施（单测/静态门禁/跨 workspace 编译全绿；真实 `agy acp` 与 GPUI 页面/控件交互仍待用户本机实测）
+- **协议版本**: `protocol_rev` 9 → 10（`PROTOCOL_FINGERPRINT` 由 `build.rs` 自动重算；`qaqh.db` 无需重建）。
+
+### 决策
+
+1. **配置持久化**：`PersistentConfig.acp: Option<PersistentAcpConfig>`（`config.toml` `[acp]` 段），
+   `qaqh-config/src/acp.rs` 提供强类型 `AcpAgentConfig` / `AcpConfig` 与 `upsert_acp_agent` /
+   `delete_acp_agent` / `load_acp_config`；`id` slug、非空 `command`、环境变量键名全部 Fail-Closed 校验，
+   内置预设 `agy` 不可删除（只能覆盖参数/停用）。
+2. **协议新增（零 `serde_json`、零别名）**：`qaqh-protocol/src/acp.rs` 定义
+   `AcpSessionOptionsView`（`modes` + `config_options`，类别 `Mode/Model/ThoughtLevel/Other`，形态 `Select/Boolean`）、
+   `AcpConfigValue`；`AcpAgentView` 扩充为 `command/args/env/enabled/origin/availability/last_probe`，
+   新增 `AcpAgentDraft`、`AcpAgentOrigin`、`AcpAvailability`、`AcpProbeResultView`；
+   `ConfigRequest` 新增 `ScanAcpAgents` / `UpsertAcpAgent` / `DeleteAcpAgent` / `ProbeAcpAgent`，
+   `ConfigResponse` 新增 `AcpProbe`；`SessionSnapshot` 新增 `backend` 与 `acp_options`；
+   `CommandRequest` 新增 `SetAcpMode` / `SetAcpConfigOption`，`CommandResponse` 新增 `AcpOptionsUpdated`；
+   `SessionEvent` 新增 `AcpOptionsUpdated`。
+3. **ACP Client 多 Agent 与真实握手**：`acp_client/registry.rs` 按「绝对/相对路径 → `$PATH` → 常见用户
+   bin 目录（`~/.local/bin`、`~/.cargo/bin`、`~/.npm-global/bin`、`~/.bun/bin`、`/opt/homebrew/bin`、`/usr/local/bin`）」
+   解析可执行文件；`probe_agent` 8 秒超时启动子进程发送 `InitializeRequest(V1)` 并立即终止；
+   驱动任务结束（`connection.terminated()`）自动经 `drop_connection` 摘除死连接，配置变更/删除主动关闭旧连接；
+   `AgentConnection::start` 传递 `envs`。
+4. **会话选项与回合闭环**：`AcpClientManager` 按会话缓存 `SessionModeState` / `SessionConfigOption` /
+   `supports_load_session`，接收 `CurrentModeUpdate` / `ConfigOptionUpdate` 后广播 `AcpOptionsUpdated`；
+   流式文本/思考按块缓冲，切换块类型或回合结束时经
+   `SessionOwner::append_assistant_block`（新增底层 `timeline::append_block_with_ord`）落库；
+   `ToolCall` / `ToolCallUpdate` 经 `ToolLifecycle::started/settled` 产出结构化 `ToolCallView` 卡片；
+   回合结束（`PromptResponse` / 错误 / 取消）调用 `owner.finish_turn`。
+5. **cwd 修复**：`v3_bridge::session::acp_commands::resolve_session_cwd` 从 `session_row.cwd` 取工作区目录，
+   仅在为空时回退 daemon 当前目录；`session/new` 与 `session/load` 均使用该 `cwd`；
+   `SessionSnapshot` 由 `views::snapshot` 调 `fill_snapshot_options` 带齐 `acp_options`。
+6. **桌面端薄投影**：新增 `acp_state.rs`（表单/探测状态）与 `acp_settings_ui.rs`（设置页 `SettingsEditor::Acp`：
+   重新扫描、添加自定义 ACP、卡片列表与测试握手/启停/编辑/删除、内联表单含路径选择器）；
+   `backend_picker.rs` 升级为 Engine Popover 并给出具体 Agent 短标签；
+   启动栏在 `MemberBackend::Acp` 时隐藏本地模型/推理/工具控件并显示托管提示；
+   `qaqh-gpui-session/src/acp_controls.rs` 按 `AcpSessionOptionsView` 动态渲染会话内 Model/Mode/ThoughtLevel
+   下拉与布尔开关，选项为空时显示只读胶囊 `ACP · <agent>（外部托管）`。
+7. **兄弟 workspace 同步**：`tui` 仅忽略新事件；`pets` 经 `qaqh-protocol` 重编即通过；`qaqh-core/src/acp`
+   为反向 ACP 适配层（原 Step 1 的 `acp/tests.rs` 补 `backend/acp_options` 字段）。
+
+### 被否决方案
+
+1. **用 `ProvidersDocument` 承载 ACP 模型/模式**：污染本地模型配置契约，前端无法表达动态能力，否决。
+2. **把 `agy` 加入不可删除但允许静默消失**：内置预设永远存在并由 `origin = Preset` 标识，未安装时
+   `AcpAvailability::NotFound`，彻底杜绝假回退。
+3. **在桌面端直连 ACP 或让协议层引入 `serde_json::Value`**：违反宪法第 5/6 条，否决。
+
+### 验证范围
+
+- `just hs01`：0 失败门（`gate-10` 上帝文件未净增；新 `qaqh-protocol/src/acp.rs`、`qaqh-config/src/acp.rs`、
+  `qaqh-core/src/acp_client/{registry,options,turn}.rs`、`qaqh-gpui-session/src/acp_controls.rs`、
+  `qaqh-gpui-shell/src/acp_{state,settings_ui}.rs` 均 < 600 行；`acp_client/mod.rs` 原 317 行增至 1056 行，
+  但不在 `gate-10` 管制清单中——**需后续拆分 `< 600` 行**）。
+- `just check` / `just hs05`：全绿（4/4）。
+- 精准单测：`qaqh-protocol` 39 + 6 全绿；`qaqh-config --lib` 68 全绿；`qaqh-core --features desktop --lib acp_client`
+  21 全绿（含 `fake_acp_worker_end_to_end_turn_lifecycle`：模拟 ACP stdio 子进程验证握手探测、`cwd`、
+  选项缓存、流式文本落库、工具卡片、`TurnFinished`、`SetAcpMode` / `SetAcpConfigOption`）；
+  `qaqh-gpui-wire`/`render`/`session` 与 `qaqh-gpui-shell --lib` 全绿；tui/pets 检查与测试绿。
+- `just test-desktop` / `just check` 在本轮执行后通过。
+
+### 未验范围（诚实交付）
+
+- **未做真机/GUI 实测**：未启动 GPUI 窗口点击「设置 → 外部 ACP」、Engine Popover 与 Composer ACP 控件；
+  真实 `agy acp` 会话创建→工具调用→权限审批→重启 `session/load` 续接→零孤儿进程全链路仍需用户本机验收。
+- **`acp_client/mod.rs` 已超 1000 行**（1056 行）：`gate-10` 管制清单未覆盖该文件但宪法第 8 条要求后续拆分；
+  本轮未继续拆出 `probe.rs` / `lifecycle.rs`。
+- 启动栏 `pages.rs` 仅对 `model_popover` / `effort_popover` / `tools_popover` 做了条件隐藏；
+  会话内 `composer.rs` 按 `store.backend` 分流，但「外部 Agent 托管」胶囊在会话底栏的最终视觉未做截图验收。
+- `pets/Cargo.lock` 与 `core/.cargo/config.toml` 原本在工作区已有未提交改动（非本轮），本轮未触碰还原。

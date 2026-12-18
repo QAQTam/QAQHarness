@@ -306,3 +306,8 @@ clean-package:
 [windows]
 clean-package:
     if (Test-Path package) { Remove-Item -Recurse -Force package }
+
+# 清理 core target 中的过期缓存（默认保留最近 7 天活跃产物，同时清掉非 core crate 污染）
+[unix]
+clean-core-stale days="7":
+    python3 -c 'import glob,os,re,shutil,sys,time; td=sys.argv[1]; cutoff=time.time()-float(sys.argv[2])*86400; lock=set(re.findall(r"^name = \"([^\"]+)\"",open("core/Cargo.lock").read(),re.M))|set(os.listdir("core/crates")); rm=0; [((shutil.rmtree(d), globals().update(rm=rm+1)) if os.path.basename(d) not in lock else [((shutil.rmtree(h), globals().update(rm=rm+1)) if max([os.path.getmtime(h)]+[os.path.getmtime(fp) for fp in glob.glob(f"{h}/fingerprint/*")])<cutoff else None) for h in glob.glob(f"{d}/*")]) for d in glob.glob(f"{td}/debug/build/*")]; [(shutil.rmtree(d), globals().update(rm=rm+1)) for d in glob.glob(f"{td}/debug/incremental/*") if os.path.getmtime(d)<cutoff]; print(f"cleaned {rm} stale dirs in {td}")' "{{core_target}}" "{{days}}"

@@ -84,12 +84,24 @@ pub fn load_session_snapshot(
         custom_tools: row.custom_tools.clone(),
         handoff_from: row
             .handoff_from_session_id
+            .clone()
             .map(SessionId::new)
             .transpose()
             .map_err(|error| DbError::Corrupt(format!("handoff session id: {error}")))?,
         created_at_ms: ms(row.created_at_ms),
         surfaces: super::surfaces::load_all(conn, session_id)?,
+        backend: backend_from_row(&row),
+        acp_options: None,
     })
+}
+
+fn backend_from_row(row: &sessions::SessionRow) -> qaqh_protocol::MemberBackend {
+    match row.backend_kind.as_str() {
+        "acp" => qaqh_protocol::MemberBackend::Acp {
+            agent_id: row.acp_agent_id.clone().unwrap_or_default(),
+        },
+        _ => qaqh_protocol::MemberBackend::NativeSession,
+    }
 }
 
 fn load_tail_blocks(

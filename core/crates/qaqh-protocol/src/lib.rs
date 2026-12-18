@@ -41,6 +41,7 @@
 #![deny(missing_docs)]
 
 pub mod a2ui;
+pub mod acp;
 pub mod account;
 pub mod agent;
 pub mod config;
@@ -79,6 +80,7 @@ pub const DAEMON_ENDPOINT_FILE: &str = "daemon.endpoint";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub use account::*;
+pub use acp::*;
 pub use config::*;
 pub use control::*;
 pub use endpoint::*;

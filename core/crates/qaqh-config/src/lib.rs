@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
 
+pub mod acp;
 #[cfg(feature = "runtime")]
 pub mod config;
 #[cfg(feature = "runtime")]
@@ -22,11 +23,12 @@ pub mod watch;
 
 #[cfg(feature = "runtime")]
 pub use config::{Config, DEFAULT_CONTEXT_LENGTH};
+pub use acp::{AcpAgentConfig, AcpConfig};
 pub use error::{ConfigError, ConfigResult};
 pub use persistent::{
-    ConfigStore, PersistentConfig, PersistentExecConfig, PersistentGoalsConfig,
-    PersistentMcpConfig, PersistentMcpServerConfig, PersistentResourceGuardConfig,
-    PersistentSandboxConfig,
+    ConfigStore, PersistentAcpAgentConfig, PersistentAcpConfig, PersistentConfig,
+    PersistentExecConfig, PersistentGoalsConfig, PersistentMcpConfig, PersistentMcpServerConfig,
+    PersistentResourceGuardConfig, PersistentSandboxConfig,
 };
 pub use image_store::sha256_hex;
 pub use platform::{QAQH_UA_VERSION, QAQH_USER_AGENT};

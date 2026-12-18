@@ -333,6 +333,8 @@ impl SessionRuntime {
             handoff_from: None,
             created_at_ms: self.created_at_ms,
             surfaces: Vec::new(),
+            backend: qaqh_protocol::MemberBackend::NativeSession,
+            acp_options: None,
         }
     }
 

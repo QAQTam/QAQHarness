@@ -90,7 +90,6 @@ pub struct Config {
 
     pub auto_compact_threshold: f64,
 
-    /// 可选的软交接提醒 token 阈值；`0` 表示关闭（默认）。
     pub soft_handoff_tokens: u32,
 
     pub session_idle_unload_secs: u64,
@@ -824,6 +823,11 @@ falling back to 1 (read-only)"
                 enabled: Some(self.sandbox.enabled),
             }),
             hooks: (!self.hooks.is_empty()).then(|| self.hooks.clone()),
+            acp: store
+                .load()
+                .ok()
+                .flatten()
+                .and_then(|existing| existing.acp),
         };
         log::info!(
             "[Config::save] writing to {}",

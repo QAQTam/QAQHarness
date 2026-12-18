@@ -247,7 +247,9 @@ pub(crate) async fn handle_command(
         CommandRequest::SendPrompt { session_id, .. }
         | CommandRequest::CancelTurn { session_id }
         | CommandRequest::RespondInteraction { session_id, .. }
-        | CommandRequest::InvokeSurfaceAction { session_id, .. } => Some(session_id.clone()),
+        | CommandRequest::InvokeSurfaceAction { session_id, .. }
+        | CommandRequest::SetAcpMode { session_id, .. }
+        | CommandRequest::SetAcpConfigOption { session_id, .. } => Some(session_id.clone()),
         _ => None,
     } {
         if let Some(agent_id) = commands::acp_backend_for(backend, &session_id).await? {
@@ -388,6 +390,9 @@ pub(crate) async fn handle_command(
                 qaqh_protocol::ExecStopReason::UserStop,
             )
             .await
+        }
+        CommandRequest::SetAcpMode { .. } | CommandRequest::SetAcpConfigOption { .. } => {
+            Err(bad_request("ACP 选项控制仅支持外部 ACP 后端会话"))
         }
     }
 }

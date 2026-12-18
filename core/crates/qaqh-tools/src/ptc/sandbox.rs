@@ -22,8 +22,6 @@ impl Default for SandboxLimits {
 
 pub const STATE_GLOBAL: &str = "__qaq_state";
 
-// A thin top-level Proxy over the state object: records reassigned/deleted keys.
-// Nested mutations (e.g. state.files.push) are deliberately not tracked.
 const STATE_PROXY_SETUP: &str = r#"
 (function () {
     var raw = globalThis.__qaq_state_raw__;
@@ -96,9 +94,6 @@ impl Sandbox {
         .await
     }
 
-    /// Install (or reinstall) the top-level state Proxy and reset the dirty log.
-    /// The raw object is kept in `__qaq_state_raw__` so `reset_state` can swap
-    /// the backing store without orphaning the Proxy.
     pub async fn install_state_proxy(&self) -> rquickjs::Result<()> {
         self.with_context(|ctx| {
             ctx.eval::<(), _>(STATE_PROXY_SETUP)?;

@@ -85,7 +85,6 @@ impl PtcEngine {
                                         }
                                     }
                                 };
-                                // ADR-0071: OOM may leave the runtime itself unreliable; rebuild it.
                                 let is_oom = res.as_ref().is_ok_and(|r| {
                                     matches!(
                                         r.outcome,
@@ -636,8 +635,6 @@ mod tests {
             "run_abort must be set on timeout"
         );
         gate.notify_waiters();
-        // A follow-up run with reset=true must see a clean state: the timed-out
-        // run never wrote `marker`, and the epoch was advanced past it.
         let rep2 = engine
             .run(
                 "return state.marker ?? 0;".to_string(),

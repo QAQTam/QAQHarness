@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use qaqh_protocol::{
-    ActivityState, ContentRef, InputId, SessionId, ToolAvailability, ToolCallId,
+    ActivityState, ContentRef, ErrorCode, InputId, SessionId, ToolAvailability, ToolCallId,
     ToolCapabilityConstraints, ToolCatalog, ToolCatalogEntry, ToolConcurrency, ToolGroup, ToolMode,
     ToolOrigin, ToolRiskLevel, ToolUnavailableReason, TurnTerminal,
 };
@@ -174,6 +174,13 @@ impl SkeletonSession {
                 let session = self.session_for(context, &session_id)?;
                 self.run_skeleton_turn(context, &session, input_id, text, attachments)
                     .await
+            }
+            CommandRequest::SetAcpMode { .. } | CommandRequest::SetAcpConfigOption { .. } => {
+                Err(crate::v3_server::error::rpc(
+                    ErrorCode::BadRequest,
+                    
+                    "ACP 会话选项仅支持外部 ACP 后端",
+                ))
             }
             CommandRequest::CancelTurn { session_id } => {
                 let session = self.session_for(context, &session_id)?;

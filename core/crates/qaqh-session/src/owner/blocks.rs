@@ -1,5 +1,5 @@
 
-use qaqh_protocol::{AssistantBlockKind, BlockId, ContentRef, InteractionId, ToolCallId, TurnId};
+use qaqh_protocol::{AssistantBlockKind, BlockActor, BlockId, ContentRef, InteractionId, ToolCallId, TurnId};
 use qaqh_protocol::{
     BlockView, InteractionResolution, SessionEvent, ToolCallStatus, ToolCallView,
 };
@@ -38,6 +38,84 @@ impl SessionOwner {
 
     pub async fn append_block(&self, block: BlockView) -> Result<(), DbError> {
         self.submit_request(self.block_request_with_text(block, None)?).await
+    }
+
+    pub async fn append_assistant_block(
+        &self,
+        block_id: &str,
+        turn_id: &str,
+        kind: qaqh_protocol::AssistantBlockKind,
+        text: &str,
+    ) -> Result<(), DbError> {
+        let block_id_parsed = BlockId::new(block_id.to_string())
+            .map_err(|error| DbError::Corrupt(format!("block id {block_id}: {error}")))?;
+        let turn = TurnId::new(turn_id.to_string())
+            .map_err(|error| DbError::Corrupt(format!("turn id: {error}")))?;
+        let block_kind = match kind {
+            AssistantBlockKind::Text => qaqh_protocol::BlockKind::Answer,
+            AssistantBlockKind::Reasoning => qaqh_protocol::BlockKind::Reasoning,
+        };
+        let session_id = self.session_id.clone();
+        let content = ContentRef::Inline {
+            text: text.to_string(),
+        };
+        let block_id_text = block_id.to_string();
+        let turn_text = turn_id.to_string();
+        let block_for_row = BlockView {
+            block_id: block_id_parsed.clone(),
+            turn_id: Some(turn.clone()),
+            ord: 0,
+            kind: block_kind,
+            content: content.clone(),
+            tool_call_id: None,
+            created_at_ms: db_store::util::now_ms() as u64,
+            actor: Some(BlockActor::Agent),
+            purpose: None,
+            model: None,
+            usage: None,
+            generated_ms: None,
+            images: Vec::new(),
+            attachments: Vec::new(),
+            inter_agent: None,
+            subagent_terminal: None,
+        };
+        self.submit_request(move |pump| {
+            Box::pin(async move {
+                let row_session = session_id.clone();
+                let row_block_id = block_id_text.clone();
+                let row_turn = turn_text.clone();
+                let kind_text = match block_kind {
+                    qaqh_protocol::BlockKind::Answer => "answer",
+                    qaqh_protocol::BlockKind::Reasoning => "reasoning",
+                    _ => "answer",
+                };
+                let block = block_for_row.clone();
+                let (ord, block) = pump
+                    .db
+                    .write_batchable(move |conn| {
+                        let ord = db_store::timeline::next_block_ord(conn, &row_session)?;
+                        let mut block = block;
+                        block.ord = ord.max(0) as u64;
+                        let mut row = timeline_block(&row_session, &block)?;
+                        row.turn_id = Some(row_turn);
+                        row.kind = kind_text.to_string();
+                        row.block_id = row_block_id;
+                        row.payload_json = serde_json::to_string(&block).map_err(|error| {
+                            DbError::Corrupt(format!("block {}: {error}", block.block_id))
+                        })?;
+                        db_store::timeline::append_block_with_ord(conn, &row, ord)?;
+                        Ok::<(i64, BlockView), DbError>((ord, block))
+                    })
+                    .await?;
+                let _ = ord;
+                pump.emit(SessionEvent::TimelineAppended {
+                    session_id: pump_session_id(&pump)?,
+                    block: Box::new(block),
+                });
+                Ok(())
+            })
+        })
+        .await
     }
 
     pub async fn append_block_with_opaque(

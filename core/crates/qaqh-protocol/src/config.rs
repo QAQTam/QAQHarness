@@ -18,15 +18,89 @@ pub enum ConfigSection {
     Hooks,
 }
 
-/// 可用 ACP Agent 的探测视图（桌面端启动栏执行引擎切换器用）。
+/// ACP Agent 配置来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AcpAgentOrigin {
+    /// 内置预设（`agy`）。
+    Preset,
+    /// 用户自定义。
+    Custom,
+}
+
+/// ACP Agent 可用性。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AcpAvailability {
+    /// 已解析到可执行文件。
+    Ready {
+        /// 解析后的可执行文件路径。
+        resolved_path: String,
+    },
+    /// 未检测到可执行文件。
+    NotFound,
+    /// 已被配置禁用。
+    Disabled,
+    /// 最近一次握手失败。
+    ProbeFailed {
+        /// 失败原因。
+        reason: String,
+    },
+}
+
+/// 外部 ACP Agent 配置与状态视图（设置页与引擎选择器用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentView {
     /// Agent 配置标识（如 `"agy"`）。
     pub id: String,
     /// 面向用户的展示名称。
     pub display_name: String,
-    /// 是否探测到可用安装（未安装/未登录时前端给出明确禁用态，不假回退）。
-    pub available: bool,
+    /// 可执行文件路径或命令名。
+    pub command: String,
+    /// 启动参数。
+    pub args: Vec<String>,
+    /// 追加环境变量（键值对，按序）。
+    pub env: Vec<(String, String)>,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 配置来源。
+    pub origin: AcpAgentOrigin,
+    /// 当前可用性。
+    pub availability: AcpAvailability,
+    /// 最近一次握手探测结果。
+    pub last_probe: Option<AcpProbeResultView>,
+}
+
+/// 新增/编辑自定义 ACP Agent 的草稿。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAgentDraft {
+    /// Agent 配置标识。
+    pub id: String,
+    /// 展示名称。
+    pub display_name: String,
+    /// 可执行文件路径或命令名。
+    pub command: String,
+    /// 启动参数。
+    pub args: Vec<String>,
+    /// 追加环境变量。
+    pub env: Vec<(String, String)>,
+    /// 是否启用。
+    pub enabled: bool,
+}
+
+/// ACP `initialize` 握手探测结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpProbeResultView {
+    /// 探测的 Agent id。
+    pub agent_id: String,
+    /// 协商的协议版本（如 `"1"`）。
+    pub protocol_version: String,
+    /// Agent 名称（`agent_info.name`）。
+    pub agent_name: Option<String>,
+    /// Agent 版本（`agent_info.version`）。
+    pub agent_version: Option<String>,
+    /// 是否支持 `session/load`。
+    pub supports_load_session: bool,
+    /// 认证方式 id 列表。
+    pub auth_methods: Vec<String>,
 }
 
 /// 内置服务商预设视图。
@@ -113,8 +187,25 @@ pub enum ConfigRequest {
     },
     /// 重载全部会话代理配置与 MCP。
     ReloadAgents,
-    /// 探测可用的 ACP Agent 列表（如 `agy`）。
+    /// 探测可用的 ACP Agent 列表（如 `agy`）与配置状态。
     ListAcpAgents,
+    /// 重新扫描本机 ACP Agent 可执行文件并刷新状态。
+    ScanAcpAgents,
+    /// 新增或更新外部 ACP Agent 配置。
+    UpsertAcpAgent {
+        /// 待写入的 Agent 草稿。
+        agent: AcpAgentDraft,
+    },
+    /// 删除自定义外部 ACP Agent 配置（内置预设不可删除）。
+    DeleteAcpAgent {
+        /// Agent 配置标识。
+        agent_id: String,
+    },
+    /// 对指定 ACP Agent 执行真实 `initialize` 握手探测。
+    ProbeAcpAgent {
+        /// Agent 配置标识。
+        agent_id: String,
+    },
 }
 
 /// 配置域回执。
@@ -141,8 +232,10 @@ pub enum ConfigResponse {
     },
     /// 官方内置服务商预设表。
     ProviderPresets(Vec<ProviderPresetView>),
-    /// 探测到的 ACP Agent 列表。
+    /// 探测到的 ACP Agent 列表（含配置与可用性状态）。
     AcpAgents(Vec<AcpAgentView>),
+    /// 单个 ACP Agent 的握手探测结果。
+    AcpProbe(AcpProbeResultView),
     /// 已写入。
     Stored,
     /// 已重载。

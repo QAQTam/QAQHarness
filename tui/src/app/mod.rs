@@ -1878,6 +1878,9 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 }
                 self.redraw_requested = true;
             }
+            SessionEvent::AcpOptionsUpdated { .. } => {
+                // TUI 不渲染 ACP 动态选项控件；重取快照时由 SessionSnapshot 权威同步。
+            }
             SessionEvent::ResyncRequired { .. } => {
                 // 已在 `handle_event_frame` 入口处理（关闸 + 重取快照）。
             }

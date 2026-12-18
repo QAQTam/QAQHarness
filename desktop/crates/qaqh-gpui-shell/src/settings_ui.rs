@@ -1294,7 +1294,8 @@ fn about(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Di
 }
 
 pub fn render(
-    daemon: &DaemonStore,
+    daemon: &mut DaemonStore,
+    window: &mut Window,
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> Div {
@@ -1306,6 +1307,7 @@ pub fn render(
         qaqh_gpui_session::store::SettingsEditor::Config => global(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Catalog => catalog(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Accounts => accounts(daemon, cx, t),
+        qaqh_gpui_session::store::SettingsEditor::Acp => crate::acp_settings_ui::render(daemon, window, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Session => session(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Workspaces => workspaces(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Archived => archived(daemon, cx, t),

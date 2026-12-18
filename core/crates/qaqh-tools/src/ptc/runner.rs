@@ -20,9 +20,6 @@ pub struct RunOptions {
     pub pause_depth: Option<Arc<AtomicUsize>>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub max_subcalls: Option<usize>,
-    /// Set by the runner when a timeout/cancel interrupts the run. The engine host
-    /// observes this to cancel in-flight tool operations; stale results are dropped
-    /// via the run epoch.
     pub run_abort: Option<Arc<AtomicBool>>,
 }
 
@@ -66,11 +63,7 @@ pub struct RunReport {
     pub subcalls: Vec<SubCallRecord>,
     pub console: Vec<String>,
     pub console_truncated: bool,
-    /// Top-level `__qaq_state` keys reassigned/deleted during this run (hint only;
-    /// nested mutations are not tracked).
     pub state_dirty_keys: Vec<String>,
-    /// Compact `key(type[,len])` listing of current state, when requested by
-    /// the run (reset/failure). Bounded in length.
     pub state_summary: Option<String>,
     pub elapsed: Duration,
 }
@@ -101,7 +94,6 @@ pub async fn run_function_body(
     if options.reset_state || !initialized {
         sandbox.reset_state().await.map_err(sandbox_fault)?;
     }
-    // Refresh the Proxy and clear the dirty-key log for this run.
     sandbox.install_state_proxy().await.map_err(sandbox_fault)?;
     sandbox.install_console().await.map_err(sandbox_fault)?;
 
@@ -191,7 +183,6 @@ pub async fn run_function_body(
         attempted,
     )
     .await;
-    // Retire the run epoch so any in-flight tool op resolving later is discarded.
     epoch.store(run_epoch.wrapping_add(1), Ordering::Release);
     let subcalls = bridge.take_records();
     let (console, console_truncated) = sandbox.take_console();
@@ -331,8 +322,6 @@ async fn classify_and_finalize(
             } else {
                 RunFailureKind::JsException
             };
-            // ADR-0071: model-owned state survives JS/tool errors, but OOM is an
-            // engine-level failure and still clears state.
             let state_reset = if matches!(kind, RunFailureKind::OutOfMemory) {
                 let _ = sandbox.clear_state().await;
                 true

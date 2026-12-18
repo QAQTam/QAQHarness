@@ -35,6 +35,8 @@ pub(crate) async fn handle_config(
             | ConfigRequest::DeleteProviderModel { .. }
             | ConfigRequest::SetDefaultModel { .. }
             | ConfigRequest::ReloadAgents
+            | ConfigRequest::UpsertAcpAgent { .. }
+            | ConfigRequest::DeleteAcpAgent { .. }
     ) {
         context.identity.require_owner("Config::Write/Reload")?;
     }
@@ -140,6 +142,62 @@ pub(crate) async fn handle_config(
             #[cfg(not(feature = "desktop"))]
             {
                 Ok(ConfigResponse::AcpAgents(Vec::new()))
+            }
+        }
+        ConfigRequest::ScanAcpAgents => {
+            #[cfg(feature = "desktop")]
+            {
+                Ok(ConfigResponse::AcpAgents(backend.acp_clients.scan_agents()))
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                Ok(ConfigResponse::AcpAgents(Vec::new()))
+            }
+        }
+        ConfigRequest::UpsertAcpAgent { agent } => {
+            #[cfg(feature = "desktop")]
+            {
+                backend
+                    .acp_clients
+                    .upsert_agent(agent)
+                    .map(ConfigResponse::AcpAgents)
+                    .map_err(|error| bad_request(error))
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                let _ = agent;
+                Err(bad_request("ACP 配置仅在桌面端可用"))
+            }
+        }
+        ConfigRequest::DeleteAcpAgent { agent_id } => {
+            #[cfg(feature = "desktop")]
+            {
+                backend
+                    .acp_clients
+                    .delete_agent(&agent_id)
+                    .map(ConfigResponse::AcpAgents)
+                    .map_err(|error| bad_request(error))
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                let _ = agent_id;
+                Err(bad_request("ACP 配置仅在桌面端可用"))
+            }
+        }
+        ConfigRequest::ProbeAcpAgent { agent_id } => {
+            #[cfg(feature = "desktop")]
+            {
+                let manager = std::sync::Arc::clone(&backend.acp_clients);
+                let result = manager
+                    .probe_agent(&agent_id)
+                    .await
+                    .map_err(|error| bad_request(error))?;
+                Ok(ConfigResponse::AcpProbe(result))
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                let _ = agent_id;
+                Err(bad_request("ACP 探测仅在桌面端可用"))
             }
         }
         ConfigRequest::UpsertProvider {

@@ -322,6 +322,8 @@ mod tests {
             handoff_from,
             created_at_ms: 1,
             surfaces: Vec::new(),
+            backend: qaqh_protocol::MemberBackend::NativeSession,
+            acp_options: None,
         }
     }
 

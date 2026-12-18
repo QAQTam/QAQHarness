@@ -179,6 +179,10 @@ pub enum PendingFirstMessage {
 }
 
 pub struct SessionStore {
+    /// 会话执行后端（由快照权威填充；默认原生）。
+    pub backend: qaqh_protocol::MemberBackend,
+    /// ACP 会话动态选项（模型/模式/思考深度；仅 `Acp` 后端非空）。
+    pub acp_options: Option<qaqh_protocol::AcpSessionOptionsView>,
     pub snapshot_pending: bool,
     pub buffered_frames: Vec<SessionEventFrame>,
     pub outbox: Option<qaqh_gpui_wire::delivery::Outbox>,
@@ -397,6 +401,8 @@ impl SessionStore {
         // 滚动帧只把「是否远离底部」这一布尔延迟推给覆盖层;布尔不翻转则零重绘。
         crate::timeline_overlay::bind_scroll_handler(&timeline_list, &overlay);
         Self {
+            backend: qaqh_protocol::MemberBackend::NativeSession,
+            acp_options: None,
             snapshot_pending: true,
             buffered_frames: Vec::new(),
             code_panel: crate::code_panel::CodePanel::with_root(draft.local_root),
@@ -721,6 +727,33 @@ provider_retry: None,
             outbox.state = qaqh_gpui_wire::delivery::DeliveryState::Uncertain;
             outbox.detail = "连接已关闭，请重新连接".into();
         }
+    }
+
+    /// 切换 ACP 会话模式（`session/set_mode`）。
+    pub fn send_set_acp_mode(&self, mode_id: String) {
+        let _ = self.requests.unbounded_send(BridgeRequest::Command {
+            command_id: qaqh_gpui_wire::ids::new_id("cmd"),
+            request: qaqh_protocol::CommandRequest::SetAcpMode {
+                session_id: self.session_id.clone(),
+                mode_id,
+            },
+        });
+    }
+
+    /// 切换 ACP 会话配置项（`session/set_config_option`）。
+    pub fn send_set_acp_config_option(
+        &self,
+        config_id: String,
+        value: qaqh_protocol::AcpConfigValue,
+    ) {
+        let _ = self.requests.unbounded_send(BridgeRequest::Command {
+            command_id: qaqh_gpui_wire::ids::new_id("cmd"),
+            request: qaqh_protocol::CommandRequest::SetAcpConfigOption {
+                session_id: self.session_id.clone(),
+                config_id,
+                value,
+            },
+        });
     }
 
     /// 被拒/失败的消息恢复为草稿:outbox 清空,文本/图片/附件回填 composer。
@@ -1886,6 +1919,7 @@ pub enum SettingsEditor {
     Config,
     Catalog,
     Session,
+    Acp,
     Accounts,
     Workspaces,
     Archived,

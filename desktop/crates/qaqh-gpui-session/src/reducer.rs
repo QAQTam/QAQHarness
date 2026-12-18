@@ -28,6 +28,8 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     store.transcript_loading = false;
     store.pinned_compaction = snapshot.pinned_compaction;
     store.tool_mode = snapshot.tool_mode;
+    store.backend = snapshot.backend.clone();
+    store.acp_options = snapshot.acp_options.clone();
     store.handoff_from_session_id = snapshot.handoff_from.clone();
     store.session_created_at_ms = snapshot.created_at_ms;
     store.expanded_groups.clear();
@@ -612,6 +614,9 @@ fn apply_event(
         }
         SessionEvent::SurfaceUpdated { op, .. } => {
             store.apply_surface_op((*op).clone());
+        }
+        SessionEvent::AcpOptionsUpdated { options, .. } => {
+            store.acp_options = Some(options);
         }
         SessionEvent::SessionRemoved { session_id } => {
             store.operation_error = Some("会话已被删除".into());
