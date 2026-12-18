@@ -18,6 +18,33 @@ const BUTTON_WIDTH: u16 = 22;
 const BUTTON_HEIGHT: u16 = 3;
 const BUTTON_BOTTOM_MARGIN: u16 = 1;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeButton {
+    SidebarNew,
+    SidebarArchive,
+    SidebarFilter,
+    ToggleSidebar,
+    CycleMode,
+    A2uiToggle,
+    A2uiCycle,
+}
+
+impl ChromeButton {
+    pub fn from_target(target: &crate::ui::v2::hit::PointerTarget) -> Option<Self> {
+        use crate::ui::v2::hit::{AgentTarget, PointerTarget};
+        match target {
+            PointerTarget::Agent(AgentTarget::SidebarNew) => Some(Self::SidebarNew),
+            PointerTarget::Agent(AgentTarget::SidebarArchive) => Some(Self::SidebarArchive),
+            PointerTarget::Agent(AgentTarget::SidebarFilter) => Some(Self::SidebarFilter),
+            PointerTarget::Agent(AgentTarget::ToggleSidebar) => Some(Self::ToggleSidebar),
+            PointerTarget::Agent(AgentTarget::CycleMode) => Some(Self::CycleMode),
+            PointerTarget::Agent(AgentTarget::A2uiToggle) => Some(Self::A2uiToggle),
+            PointerTarget::Agent(AgentTarget::A2uiCycle) => Some(Self::A2uiCycle),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FullscreenState {
     pub back_to_latest_hover: bool,
@@ -27,6 +54,8 @@ pub struct FullscreenState {
     /// 左侧会话栏的悬停/按下行（语义下标，与命中目标同源）。
     pub sidebar_hover: Option<usize>,
     pub sidebar_pressed: Option<usize>,
+    pub hovered_button: Option<ChromeButton>,
+    pub pressed_button: Option<ChromeButton>,
 }
 
 /// 助手消息上的上下文动作。

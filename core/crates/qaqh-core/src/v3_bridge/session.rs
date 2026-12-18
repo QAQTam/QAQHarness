@@ -9,7 +9,7 @@ mod views;
 use qaqh_engine::session_input::{InputImage, SessionTurnInput};
 use qaqh_protocol::ContentRef;
 use qaqh_protocol::{
-    self as v3, CommandRequest, CommandResponse, ErrorCode, RpcError, SessionRequest,
+    self as v3, CommandRequest, CommandResponse, DaemonEvent, ErrorCode, RpcError, SessionRequest,
     SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
 use qaqh_engine::actors::InternalSessionCommand;
@@ -18,7 +18,10 @@ use super::{RealBackend, bad_request, internal};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::identity::Scope;
 
-use commands::{CreateSession, create, dispatch, list, patch_settings, respond_interaction, stop_exec};
+use commands::{
+    CreateSession, create, dispatch, list, patch_settings, respond_interaction, stop_exec, summary,
+};
+pub(crate) use commands::summary_sync;
 use mappings::runtime_mode;
 use team::team;
 use views::{page, snapshot};
@@ -85,7 +88,7 @@ pub(crate) async fn handle_session(
                 .await
                 .map_err(internal)?;
             runtime.rename(title);
-            Ok(SessionResponse::Ack)
+            upsert_summary(backend, &session_id).await
         }
         SessionRequest::Archive { session_id } => {
             backend.session_for(context, &session_id).await?;
@@ -94,7 +97,7 @@ pub(crate) async fn handle_session(
                 .archive_session(session_id.as_str(), None)
                 .await
                 .map_err(internal)?;
-            Ok(SessionResponse::Ack)
+            upsert_summary(backend, &session_id).await
         }
         SessionRequest::Unarchive { session_id } => {
             backend.session_for(context, &session_id).await?;
@@ -103,7 +106,7 @@ pub(crate) async fn handle_session(
                 .unarchive_session(session_id.as_str())
                 .await
                 .map_err(internal)?;
-            Ok(SessionResponse::Ack)
+            upsert_summary(backend, &session_id).await
         }
         SessionRequest::Delete { session_id } => {
             backend.session_for(context, &session_id).await?;
@@ -113,6 +116,9 @@ pub(crate) async fn handle_session(
                 .await
                 .map_err(internal)?;
             backend.state.remove_session(&session_id);
+            backend.publish_daemon_event(DaemonEvent::SessionRemoved {
+                session_id: session_id.clone(),
+            });
             Ok(SessionResponse::Ack)
         }
         SessionRequest::PatchSettings {
@@ -122,7 +128,7 @@ pub(crate) async fn handle_session(
         } => {
             let runtime = backend.session_for(context, &session_id).await?;
             patch_settings(backend, &runtime, patch, expected_revision).await?;
-            Ok(SessionResponse::Ack)
+            upsert_summary(backend, &session_id).await
         }
         SessionRequest::Truncate {
             session_id,
@@ -207,8 +213,10 @@ pub(crate) async fn handle_session(
                 .service
                 .owners()
                 .get_or_create(session_id.as_str())
-                .publish(v3::SessionEvent::CatalogChanged { session_id });
-            Ok(SessionResponse::Ack)
+                .publish(v3::SessionEvent::CatalogChanged {
+                    session_id: session_id.clone(),
+                });
+            upsert_summary(backend, &session_id).await
         }
         SessionRequest::Attach {
             session_id,
@@ -228,6 +236,18 @@ pub(crate) async fn handle_session(
             Ok(SessionResponse::Ack)
         }
     }
+}
+
+/// 写口直返权威摘要并广播 `DaemonEvent::SessionUpserted`（前端零额外 GET、零轮询）。
+async fn upsert_summary(
+    backend: &RealBackend,
+    session_id: &qaqh_protocol::SessionId,
+) -> Result<SessionResponse, RpcError> {
+    let summary = summary(backend, session_id).await?;
+    backend.publish_daemon_event(DaemonEvent::SessionUpserted {
+        session: Box::new(summary.clone()),
+    });
+    Ok(SessionResponse::Summary(summary))
 }
 
 fn surface_action_prompt(invocation: &qaqh_protocol::a2ui::A2uiActionInvocation) -> String {

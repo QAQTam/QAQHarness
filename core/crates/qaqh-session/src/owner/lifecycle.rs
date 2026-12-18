@@ -19,6 +19,8 @@ pub struct SessionOwner {
     pub(crate) lifecycle_tx: mpsc::UnboundedSender<OwnerMsg>,
     pub(crate) replay: Arc<ReplayRing>,
 
+    pub(crate) event_sink: super::SessionEventSinkSlot,
+
     pub(crate) pump_task: tokio::task::JoinHandle<()>,
 }
 
@@ -30,7 +32,11 @@ impl Drop for SessionOwner {
 
 impl SessionOwner {
 
-    pub fn new(session_id: impl Into<String>, db: Arc<Db>) -> SessionOwner {
+    pub fn new(
+        session_id: impl Into<String>,
+        db: Arc<Db>,
+        event_sink: super::SessionEventSinkSlot,
+    ) -> SessionOwner {
         let session_id = session_id.into();
         let (events, _) = tokio::sync::broadcast::channel(super::EVENT_CHANNEL_CAPACITY);
 
@@ -41,6 +47,7 @@ impl SessionOwner {
             db: Arc::clone(&db),
             events: events.clone(),
             replay: Arc::clone(&replay),
+            event_sink: Arc::clone(&event_sink),
             exec_progress: crate::exec_progress::ExecProgressGate::default(),
         });
 
@@ -52,6 +59,7 @@ impl SessionOwner {
             events,
             lifecycle_tx,
             replay,
+            event_sink,
             pump_task,
         }
     }
@@ -157,6 +165,7 @@ impl SessionOwner {
     }
 
     pub fn publish_now(&self, event: qaqh_protocol::SessionEvent) {
+        super::notify_event_sink(&self.event_sink, &event);
         emit(&self.events, &self.replay, event);
     }
 

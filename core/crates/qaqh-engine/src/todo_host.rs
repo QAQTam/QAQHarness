@@ -111,7 +111,7 @@ impl TodoHost for QaqhService {
         session_id: &str,
         f: Box<dyn FnOnce(&mut TodoStore) -> Result<Value, String> + Send>,
     ) -> Result<Value, String> {
-        todos::mutate_todo(self.owners().db(), session_id, move |rows, state| {
+        let outcome = todos::mutate_todo(self.owners().db(), session_id, move |rows, state| {
             let mut store = to_store(rows, state)?;
             let outcome = f(&mut store)?;
             let (next_rows, next_state) = from_store(&store);
@@ -119,7 +119,9 @@ impl TodoHost for QaqhService {
             *state = next_state;
             Ok(outcome)
         })
-        .map_err(unwrap_workspace_error)
+        .map_err(unwrap_workspace_error)?;
+        self.publish_todos_updated(session_id);
+        Ok(outcome)
     }
 
     fn save_todo(&self, session_id: &str, store: &TodoStore) -> Result<(), String> {
@@ -133,6 +135,30 @@ impl TodoHost for QaqhService {
                 Ok(())
             },
         )
-        .map_err(unwrap_workspace_error)
+        .map_err(unwrap_workspace_error)?;
+        self.publish_todos_updated(session_id);
+        Ok(())
+    }
+}
+
+impl QaqhService {
+    /// 待办落库后立刻向会话事件流广播权威快照（前端不再轮询 `GetTodos`）。
+    fn publish_todos_updated(&self, session_id: &str) {
+        let Some(owner) = self.owners().peek(session_id) else {
+            return;
+        };
+        let Ok(session_id) = qaqh_protocol::SessionId::new(session_id.to_string()) else {
+            log::error!("[todo] invalid session id for todos broadcast");
+            return;
+        };
+        match self.list_todos(session_id.as_str()) {
+            Ok(snapshot) => owner.publish(qaqh_protocol::SessionEvent::TodosUpdated {
+                session_id,
+                todos: Box::new(snapshot),
+            }),
+            Err(error) => {
+                log::error!("[todo] failed to snapshot todos for broadcast: {error}");
+            }
+        }
     }
 }

@@ -21,18 +21,19 @@ impl ComposerDock {
     pub fn new(
         store: WeakEntity<SessionStore>,
         composer: &Entity<TextareaState>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sub = cx.subscribe(composer, |dock, _, event: &InputEvent, cx| {
+        let sub = cx.subscribe_in(composer, window, |dock, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                // 延迟一拍回写会话:订阅回调内不能同时借用 SessionStore。
+                // 延迟一拍回写会话并携带窗口:同帧清空输入框(订阅回调内不能同时借用 SessionStore)。
                 let store_weak = dock.store.clone();
-                cx.defer(move |cx| {
+                cx.defer_in(window, move |_, window, cx| {
                     let Some(store_entity) = store_weak.upgrade() else {
                         return;
                     };
                     store_entity.update(cx, |store, cx| {
-                        store.composer_send(cx);
+                        store.composer_send(window, cx);
                         cx.notify();
                     });
                 });

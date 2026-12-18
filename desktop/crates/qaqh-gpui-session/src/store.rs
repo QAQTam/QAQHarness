@@ -354,12 +354,12 @@ pub struct SessionStore {
 
 impl SessionStore {
     #[cfg(feature = "acceptance")]
-    pub fn simulate_closed_bridge(&mut self, cx: &mut Context<Self>) {
+    pub fn simulate_closed_bridge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let original = self.requests.clone();
         let (tx, rx) = futures::channel::mpsc::unbounded();
         drop(rx);
         self.requests = tx;
-        self.composer_send(cx);
+        self.composer_send(window, cx);
         self.requests = original;
     }
     pub fn requests(&self) -> &UnboundedSender<BridgeRequest> { &self.requests }
@@ -395,7 +395,7 @@ impl SessionStore {
             crate::turn_rail::TurnRail::new(weak_store.clone(), rail_cx)
         });
         let dock = cx.new(|dock_cx| {
-            crate::composer_dock::ComposerDock::new(weak_store.clone(), &composer, dock_cx)
+            crate::composer_dock::ComposerDock::new(weak_store.clone(), &composer, window, dock_cx)
         });
         let timeline_list = ListState::new(1, ListAlignment::Top, px(200.));
         // 滚动帧只把「是否远离底部」这一布尔延迟推给覆盖层;布尔不翻转则零重绘。
@@ -615,38 +615,9 @@ provider_retry: None,
         });
     }
 
-    /// 发送 composer 内容;受阻返回原因,空文本静默忽略。
-    pub fn composer_send(&mut self, cx: &mut Context<Self>) -> Option<&'static str> {
-        if let Some(reason) = self.send_block_reason() {
-            return Some(reason);
-        }
-        let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.images.is_empty() && self.attachments.is_empty() {
-            return None;
-        }
-        let command_id = qaqh_gpui_wire::ids::new_id("cmd");
-        let input_id = match InputId::new(qaqh_gpui_wire::ids::new_id("inp")) {
-            Ok(input_id) => input_id,
-            Err(error) => {
-                self.operation_error = Some(format!("输入 id 生成失败：{error}"));
-                return Some("消息未能发送");
-            }
-        };
-        self.pending_send = Some(PendingSend {
-            input_id,
-            text,
-            attachments: std::mem::take(&mut self.attachments),
-            images: std::mem::take(&mut self.images),
-        });
-        self.outbox = Some(qaqh_gpui_wire::delivery::Outbox::new(command_id));
-        if let Err(error) = self.persist_draft(cx) {
-            self.operation_error = Some(format!("发送前保存失败：{error}"));
-            self.outbox = None;
-            self.pending_send = None;
-            return Some("草稿未能保存，消息尚未发送");
-        }
-        self.retry_message();
-        None
+    /// 发送 composer 内容:同帧清空输入框并由时间线乐观气泡占位;受阻返回原因,空文本静默忽略。
+    pub fn composer_send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<&'static str> {
+        crate::optimistic::composer_send(self, window, cx)
     }
 
     /// 投递手动交接分叉文档:直发权威 `handoff-doc:<parent>:manual` 指纹,不经过用户输入框。
@@ -700,9 +671,7 @@ provider_retry: None,
         }
     }
     pub fn persist_draft(&self, cx: &App) -> Result<(), String> {
-        let mut state = crate::persist::load()?;
-        state.drafts.insert(self.session_id.as_str().to_owned(), self.draft(cx));
-        crate::persist::save(&state)
+        crate::persist::update_draft(self.session_id.as_str(), self.draft(cx))
     }
     pub fn retry_message(&mut self) {
         let (Some(outbox), Some(pending)) = (&mut self.outbox, &self.pending_send) else {

@@ -312,7 +312,7 @@ fn item_index_for_entry(items: &[TimelineItem], entry_idx: usize) -> Option<usiz
         TimelineItem::ToolBurst { indices, .. } | TimelineItem::WorkTrace { indices, .. } => {
             indices.contains(&entry_idx)
         }
-        TimelineItem::TurnOutcome(_) | TimelineItem::Surface(_) => false,
+        TimelineItem::TurnOutcome(_) | TimelineItem::Surface(_) | TimelineItem::Optimistic(_) => false,
     })
 }
 

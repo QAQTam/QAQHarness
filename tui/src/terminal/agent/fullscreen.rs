@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::ui::v2::adapter;
+use crate::ui::v2::chrome;
 use crate::ui::v2::fullscreen as ui_fullscreen;
 use crate::ui::v2::fullscreen::{FullscreenState, MessageAction, MessageMenu, MessageRole};
 use crate::ui::v2::hit::{
@@ -128,7 +129,7 @@ pub(super) fn assistant_markdown(app: &App, turn_id: &str, block_id: &str) -> Op
 /// 事件量：`EnableMouseCapture` 会开 `?1003h`（任意移动上报），移动事件可能很密。
 /// 这里不排队也不重绘——`run_loop` 每次循环先把 `app_rx` 里积压的消息一次性抽干
 /// 再画一帧，天然就是"合并到最新一帧"。
-pub(super) fn draw_fullscreen_agent(
+pub(crate) fn draw_fullscreen_agent(
     frame: &mut Frame,
     app: &App,
     theme: &Theme,
@@ -151,22 +152,42 @@ pub(super) fn draw_fullscreen_agent_inner(
     for_background: bool,
 ) {
     let full = frame.area();
-    // 左侧常驻会话栏：有 active session 且终端够宽时才占位；
-    // 其余渲染全部收缩到右侧剩余区域，命中几何随之一致。
-    let rail = if app.active_session().is_some() {
+    // 左侧常驻工作区会话栏：欢迎页与会话视图统一按开关与宽度占位。
+    let rail = if app.sidebar.open {
         sidebar::rail_width(full.width)
     } else {
         0
     };
     let rail_area = Rect::new(full.x, full.y, rail, full.height);
-    let area = Rect::new(
+    let right_area = Rect::new(
         full.x.saturating_add(rail),
         full.y,
         full.width.saturating_sub(rail),
         full.height,
     );
-    let rendered = render_fullscreen_agent(app, area.width, area.height, theme, view);
+    let header_h = if app.active_session().is_some() {
+        chrome::session_header_height(right_area)
+    } else {
+        0
+    };
+    let header_area = Rect::new(right_area.x, right_area.y, right_area.width, header_h);
+    let area = Rect::new(
+        right_area.x,
+        right_area.y.saturating_add(header_h),
+        right_area.width,
+        right_area.height.saturating_sub(header_h),
+    );
+    if header_h > 0
+        && let Some(session) = app.active_session()
+    {
+        chrome::draw_session_header(frame, app, session, header_area, theme, &view.pointer, hit_map);
+    }
+    let rendered = render_fullscreen_agent(app, area.width, area.height, theme, view, rail > 0);
     frame.render_widget(Paragraph::new(rendered.lines), area);
+    if let Some((rel_y, ref dock)) = rendered.a2ui_dock {
+        let (_, bottom_rect) = fullscreen_layout(app, area, theme, view);
+        chrome::register_a2ui_hits(hit_map, area, bottom_rect.y.saturating_add(rel_y), dock);
+    }
     // 子代理预览条：点它 = `Ctrl+↑`（进入 / 循环子代理视图）。几何来自渲染器
     // 自己写回的那一份，不在这里重算。
     if let Some(strip) = rendered.subagent_strip {
@@ -211,6 +232,7 @@ pub(super) fn draw_fullscreen_agent_inner(
     }
     if let Some(cursor) = rendered.cursor
         && !for_background
+        && !app.sidebar.focused
     {
         frame.set_cursor_position((
             area.x.saturating_add(cursor.x),
@@ -218,7 +240,7 @@ pub(super) fn draw_fullscreen_agent_inner(
         ));
     }
 
-    let (body, _) = fullscreen_layout(app, area, theme, view.current_todo.as_ref());
+    let (body, _) = fullscreen_layout(app, area, theme, view);
     if !body.is_empty()
         && let Some(session) = app.active_session()
     {
@@ -472,6 +494,7 @@ fn render_fullscreen_agent(
     height: u16,
     theme: &Theme,
     view: &mut FullscreenView,
+    rail_visible: bool,
 ) -> AgentRender {
     if app.active_session().is_none() {
         view.transcripts.clear();
@@ -479,13 +502,13 @@ fn render_fullscreen_agent(
         view.visible_start = 0;
         view.body_height = height;
         view.close_menu();
-        return render_brand(app, width, height, theme);
+        return render_brand(app, width, height, theme, rail_visible);
     }
 
     let area = Rect::new(0, 0, width, height.max(1));
     // 面板要占位，所以数据源必须在算布局之前刷新。
     view.sync_todo(app);
-    let (body_area, bottom_area) = fullscreen_layout(app, area, theme, view.current_todo.as_ref());
+    let (body_area, bottom_area) = fullscreen_layout(app, area, theme, view);
     view.body_area = body_area;
     view.body_height = body_area.height;
     // 右侧固定留一列给滚动条，避免内容宽度在“出现/消失滚动条”时抖动。
@@ -510,13 +533,7 @@ fn render_fullscreen_agent(
     }
     lines.truncate(usize::from(body_area.height));
 
-    let bottom = render_fullscreen_chrome(
-        app,
-        width,
-        bottom_area.height,
-        theme,
-        view.current_todo.as_ref(),
-    );
+    let bottom = render_fullscreen_chrome(app, width, bottom_area.height, theme, view);
     // 预览条的行号是**块内相对**的，换算时包含历史区与固定留白。
     let subagent_strip = bottom.subagent_strip.map(|strip| Rect {
         x: strip.x,
@@ -543,8 +560,8 @@ fn render_fullscreen_agent(
     AgentRender {
         lines,
         cursor,
-        // 被裁掉（终端太矮）时不登记命中：画都没画出来就不该可点。
         subagent_strip: subagent_strip.filter(|strip| strip.y < area.height),
+        a2ui_dock: bottom.a2ui_dock,
         home_rows: Vec::new(),
     }
 }
@@ -553,7 +570,7 @@ fn fullscreen_layout(
     app: &App,
     area: Rect,
     theme: &Theme,
-    todo: Option<&TodoBlock>,
+    view: &FullscreenView,
 ) -> (Rect, Rect) {
     if area.height == 0 {
         return (area, Rect::new(area.x, area.y, area.width, 0));
@@ -562,10 +579,9 @@ fn fullscreen_layout(
     let reserve_body = u16::from(area.height > 1);
     let max_bottom = area.height.saturating_sub(reserve_body).max(1);
     let desired_bottom =
-        u16::try_from(fullscreen_chrome_layout(app, area.width, max_bottom, theme, todo).height())
+        u16::try_from(fullscreen_chrome_layout(app, area.width, max_bottom, theme, view).height())
             .unwrap_or(u16::MAX);
     let bottom_height = desired_bottom.clamp(1, max_bottom);
-    // 极矮终端优先保留一行消息和一行输入，其余空间才用来留白。
     let gap = TRANSCRIPT_INPUT_GAP.min(
         area.height
             .saturating_sub(bottom_height)
@@ -592,7 +608,7 @@ fn fullscreen_chrome_layout(
     width: u16,
     available: u16,
     theme: &Theme,
-    todo: Option<&TodoBlock>,
+    view: &FullscreenView,
 ) -> AgentLayout {
     let available = usize::from(available.max(1));
     let Some(session) = app.active_session() else {
@@ -605,16 +621,25 @@ fn fullscreen_chrome_layout(
             status_rows: 0,
             subagent_rows: 0,
             todo_rows: 0,
+            a2ui_rows: 0,
         };
     };
 
     let narrow = width < NARROW_VIEWPORT_WIDTH;
-    // composer 输入带（通栏底色块）的最低高度：上下各一行留白夹住输入行，
-    // 与消息区分界。窄屏同样生效；空间不够时由下方收缩循环压回 1 行。
     let min_composer = usize::from(theme.spacing.composer_min_height.max(1));
     let max_composer = usize::from(theme.spacing.composer_max_height.max(1)).max(min_composer);
     let preferred_composer = composer_visual_rows(session, width, theme)
         .clamp(min_composer.min(available), max_composer.min(available));
+    let a2ui_rows = chrome::compose_a2ui_panel(
+        app,
+        session,
+        width,
+        10,
+        &view.a2ui_ui,
+        theme,
+        &view.pointer,
+    )
+    .map_or(0, |d| d.lines.len());
     let mut layout = AgentLayout {
         live_rows: 0,
         slash_rows: slash_menu_rows(app),
@@ -624,35 +649,32 @@ fn fullscreen_chrome_layout(
         ),
         composer_rows: preferred_composer,
         status_rows: usize::from(theme.spacing.status_height.max(1)),
-        // 子代理预览条：**只在有子代理在跑时**占一行（done 就消失，数据源是 roster
-        // 的 Running 状态），窄屏不挤——Ctrl+↑ 仍然可用。
         subagent_rows: usize::from(
             !narrow
                 && usize::from(width) >= SUBAGENT_STRIP_MIN_WIDTH
                 && !app.running_child_agent_ids().is_empty(),
         ),
-        // 行数由面板自己算（标题 + 放得下的条目），上限 `TODO_PANEL_MAX_ROWS`。
-        todo_rows: todo.map_or(0, |todo| {
+        todo_rows: view.current_todo.as_ref().map_or(0, |todo| {
             compose_todo_panel(todo, usize::from(width), TODO_PANEL_MAX_ROWS, theme).len()
         }),
+        a2ui_rows,
     };
 
-    // 收缩顺序 = 舍弃顺序：斜杠菜单（用户正打字，按 Esc 就没了）→ 子代理预览条
-    // （Ctrl+↑ 等价）→ 待办面板（F4 里有完整清单）→ composer 留白 → 状态行 →
-    // 思考行。
     shrink_chrome_layout(&mut layout, available);
     layout
 }
 
-/// 空间不足时按**舍弃优先级**逐行压缩（见 [`fullscreen_chrome_layout`]）。
-///
-/// 单独成函数是为了能脱离 `App` 直接测：这套顺序是版面契约，不是实现细节。
+/// 空间不足时按舍弃优先级逐行压缩。
 fn shrink_chrome_layout(layout: &mut AgentLayout, available: usize) {
     while layout.height() > available {
         if layout.slash_rows > 0 {
             layout.slash_rows -= 1;
         } else if layout.subagent_rows > 0 {
             layout.subagent_rows = 0;
+        } else if layout.a2ui_rows > 1 {
+            layout.a2ui_rows = 1;
+        } else if layout.a2ui_rows > 0 {
+            layout.a2ui_rows = 0;
         } else if layout.todo_rows > 0 {
             layout.todo_rows = 0;
         } else if layout.composer_rows > 1 {
@@ -672,10 +694,10 @@ fn render_fullscreen_chrome(
     width: u16,
     height: u16,
     theme: &Theme,
-    todo: Option<&TodoBlock>,
+    view: &FullscreenView,
 ) -> AgentRender {
     let Some(session) = app.active_session() else {
-        return render_brand(app, width, height, theme);
+        return render_brand(app, width, height, theme, false);
     };
     let height = usize::from(height.max(1));
     let layout = fullscreen_chrome_layout(
@@ -683,16 +705,31 @@ fn render_fullscreen_chrome(
         width,
         u16::try_from(height).unwrap_or(u16::MAX),
         theme,
-        todo,
+        view,
     );
     let mut lines = slash_menu_lines(app, width, theme, layout.slash_rows);
     if layout.thinking_rows > 0 {
         lines.push(thinking_line(app, session, width, theme));
     }
-    if layout.todo_rows > 0
-        && let Some(todo) = todo
+    let mut a2ui_dock = None;
+    if layout.a2ui_rows > 0
+        && let Some(dock) = chrome::compose_a2ui_panel(
+            app,
+            session,
+            width,
+            layout.a2ui_rows,
+            &view.a2ui_ui,
+            theme,
+            &view.pointer,
+        )
     {
-        // 贴在输入带上沿：进行中的那项在第一行，扫一眼就知道现在在干什么。
+        let rel_y = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        lines.extend(dock.lines.iter().cloned());
+        a2ui_dock = Some((rel_y, dock));
+    }
+    if layout.todo_rows > 0
+        && let Some(todo) = view.current_todo.as_ref()
+    {
         lines.extend(compose_todo_panel(
             todo,
             usize::from(width),
@@ -708,9 +745,6 @@ fn render_fullscreen_chrome(
         theme,
         layout.composer_rows,
     );
-    // 输入带：composer 区整体铺 `chrome.composer_bg` 通栏底色，行尾由
-    // `band_line` 补齐（Paragraph 不会为短行补格）；输入行不足最低高度时
-    // 上下补白居中，让消息区与输入区形成一条明确的土金色分界。
     let band_pad_top = layout.composer_rows.saturating_sub(composer.lines.len()) / 2;
     for _ in 0..band_pad_top {
         lines.push(band_line(Line::default(), width, theme));
@@ -727,7 +761,6 @@ fn render_fullscreen_chrome(
     if layout.status_rows > 0 {
         lines.push(status_line(app, width, theme));
     }
-    // 子代理预览条（只有跑着的子代理才占这一行）。
     let mut subagent_strip = None;
     if layout.subagent_rows > 0
         && let Some(line) = subagent_strip_line(app, width, theme)
@@ -750,6 +783,7 @@ fn render_fullscreen_chrome(
         lines,
         cursor: Some(Position::new(composer.cursor_x, cursor_y)),
         subagent_strip,
+        a2ui_dock,
         home_rows: Vec::new(),
     }
 }
@@ -774,7 +808,7 @@ fn band_line(line: Line<'static>, width: u16, theme: &Theme) -> Line<'static> {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct FullscreenView {
+pub(crate) struct FullscreenView {
     /// Single source of truth for pointer transitions.
     pub(super) pointer_state: super::pointer::PointerState,
     /// Rendering mirror derived from `pointer_state` after every event batch.
@@ -793,6 +827,7 @@ pub(super) struct FullscreenView {
     /// transcript 缓存同步时再顺手算。
     pub(super) current_todo: Option<TodoBlock>,
     pub(super) current_todo_key: Option<(String, u64)>,
+    pub(super) a2ui_ui: crate::ui::v2::a2ui::A2uiSurfaceUiState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1318,15 +1353,24 @@ impl TranscriptCaches {
 ///
 /// 这里不预造 session；`Enter` 由 app 层转成 `SessionCreate`，首条消息在 session_id
 /// 确认后补发。
-fn render_brand(app: &App, width: u16, height: u16, theme: &Theme) -> AgentRender {
+fn render_brand(
+    app: &App,
+    width: u16,
+    height: u16,
+    theme: &Theme,
+    rail_visible: bool,
+) -> AgentRender {
     let height = usize::from(height.max(1));
     let width = usize::from(width.max(1));
     let mut lines = brand_lines(app, width, theme);
 
-    // 「继续上次」：最近 5 个未打开的会话（点击直达）。放在输入框上方，
-    // 让"从哪继续"和"要开始什么"在同一个视野里。
+    // 宽屏且左侧工作区树已常驻时不再重复堆 5 行旧列表；仅窄屏/收折时作为兜底。
     let mut home_rows = Vec::new();
-    lines.extend(home_recent_lines(app, width, theme, &mut home_rows));
+    if !rail_visible {
+        lines.extend(home_recent_lines(app, width, theme, &mut home_rows));
+    } else {
+        lines.push(Line::default());
+    }
 
     let box_width = width;
     let inner_width = box_width.saturating_sub(4).max(1);
@@ -1376,14 +1420,13 @@ fn render_brand(app: &App, width: u16, height: u16, theme: &Theme) -> AgentRende
     let hint = if !app.pending_creates.is_empty() {
         " 正在创建会话…"
     } else {
-        " Enter 创建会话并带入输入框 · Alt+Enter 换行 · Ctrl+L 会话 · F1 帮助 · Ctrl+Q 退出"
+        " Enter 创建会话并发送 · Alt+Enter 换行 · Alt+S 侧栏 · Ctrl+, 设置 · F1 帮助"
     };
     lines.push(Line::from(Span::styled(
         hint,
         Style::new().fg(theme.text.dim),
     )));
     lines.truncate(height);
-    // 被 truncate 裁掉的行画都没画出来，不许登记命中。
     home_rows.retain(|row| row.row < height);
 
     let cursor_y = composer_start
@@ -1396,6 +1439,7 @@ fn render_brand(app: &App, width: u16, height: u16, theme: &Theme) -> AgentRende
         lines,
         cursor,
         subagent_strip: None,
+        a2ui_dock: None,
         home_rows,
     }
 }
@@ -1419,7 +1463,7 @@ fn home_recent_lines(
     let mut lines = vec![Line::default(), Line::from(Span::styled("  继续上次", dim))];
     for entry in recent {
         let title = entry.title.clone().unwrap_or_else(|| entry.session_id.as_str().to_owned());
-        let time = relative_time(entry.updated_at_ms);
+        let time = chrome::relative_time(entry.updated_at_ms);
         // 布局：2 缩进 + "▸ " + 标题 + " · " + 时间；标题按剩余列数截断
         //（CJK 为主，字符预算按列数折半）。
         let used = 2 + 2 + 3 + time.width();
@@ -1438,22 +1482,6 @@ fn home_recent_lines(
         });
     }
     lines
-}
-
-/// `updated_at`（daemon 墙钟，**秒**）→ 粗粒度相对时间。桶足够大以容忍
-/// 客户端/daemon 的时钟偏差；只做展示，不参与任何判定。
-fn relative_time(updated_at_secs: u64) -> String {
-    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
-        return String::new();
-    };
-    let mins = now.as_secs().saturating_sub(updated_at_secs) / 60;
-    match mins {
-        0 => "刚刚".to_string(),
-        1..=59 => format!("{mins} 分钟前"),
-        60..=1439 => format!("{} 小时前", mins / 60),
-        1440..=43199 => format!("{} 天前", mins / 1440),
-        _ => format!("{} 个月前", (mins / 43200).max(1)),
-    }
 }
 
 /// 首页 composer 的示例 prompt：每 6s 轮换一条，正文走 shimmer 扫光。
@@ -1516,47 +1544,16 @@ fn brand_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         .into_iter()
         .map(|text| match sweep_t {
             Some(t) => centered_spans_line(text, width, art_sweep_spans(text, theme, accent, t)),
-            None => centered_line(text, width, accent),
+            None => chrome::centered_line(text, width, accent),
         })
         .collect();
-    lines.push(centered_line(
-        "Q A Q - H A R N E S S   ·   T E R M I N A L",
+    lines.push(chrome::centered_line(
+        "Q A Q - H A R N E S S   ·   v 2 7 . 0",
         width,
         muted,
     ));
     lines.push(Line::default());
-    lines.extend(brand_info_lines(app, width, theme));
-    lines
-}
-
-/// 信息行 + BYOK 引导：工作区路径 · 客户端版本 · 模型；密钥未配置时给一行警告。
-///
-/// config 启动即拉（run_loop 侧 `fetch_config`），拉到前这行只显示工作区
-/// 路径与版本——不猜模型名。
-fn brand_info_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let dim = Style::new().fg(theme.text.dim);
-    let mut segments: Vec<String> = Vec::new();
-    if let Some(cwd) = app.effective_cwd(None) {
-        let abbreviated = crate::app::truncate_str(&cwd, 32);
-        segments.push(abbreviated);
-    }
-    segments.push(format!("qaqh-tui v{}", env!("CARGO_PKG_VERSION")));
-    // 模型名出自 provider 目录（v3 起 ConfigDto 不再承载端点族字段）。
-    if let Some((provider, model)) = app.provider_catalog.default_selection() {
-        segments.push(format!("模型 {provider}/{model}"));
-    }
-    let mut lines = vec![centered_line(&segments.join(" · "), width, dim)];
-
-    if app.provider_catalog_fetched
-        && app.provider_catalog.first_enabled_selection().is_none()
-    {
-        let warning = Style::new().fg(theme.semantic.warning);
-        lines.push(centered_line(
-            "⚠ 尚未配置任何 provider/模型 —— Ctrl+P 打开设置",
-            width,
-            warning,
-        ));
-    }
+    lines.extend(chrome::brand_info_lines(app, width, theme));
     lines
 }
 
@@ -1593,13 +1590,5 @@ fn centered_spans_line(text: &str, width: usize, spans: Vec<Span<'static>>) -> L
     all.push(Span::styled(" ".repeat(padding), Style::new()));
     all.extend(spans);
     Line::from(all)
-}
-
-fn centered_line(text: &str, width: usize, style: Style) -> Line<'static> {
-    let padding = width.saturating_sub(text.width()) / 2;
-    Line::from(Span::styled(
-        format!("{}{}", " ".repeat(padding), text),
-        style,
-    ))
 }
 

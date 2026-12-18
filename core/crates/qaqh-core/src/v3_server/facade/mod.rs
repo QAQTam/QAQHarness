@@ -29,6 +29,7 @@ pub(crate) mod system;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+#[derive(Clone)]
 pub(crate) struct CallContext {
 
     pub(crate) identity: Arc<ConnectionIdentity>,
@@ -163,6 +164,15 @@ pub(crate) trait StreamFacade {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static;
 
+    fn serve_daemon_events<S>(
+        &self,
+        stream: S,
+        identity: Arc<ConnectionIdentity>,
+        cancel: watch::Receiver<bool>,
+    ) -> impl Future<Output = ()> + Send
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+
     fn serve_shell_pty<S>(
         &self,
         stream: S,
@@ -190,6 +200,14 @@ pub(crate) trait StreamFacade {
     );
 }
 
+/// 写命令的原子幂等准入结果。
+pub(crate) enum ReceiptAdmission {
+    /// 首次受理，调用方执行后必须 `persist_receipt`。
+    Fresh,
+    /// 已有终态回执，直接重放、不再执行。
+    Replay(qaqh_protocol::ControlReply),
+}
+
 pub(crate) trait V3Backend:
     SystemFacade
     + SessionFacade
@@ -207,23 +225,14 @@ pub(crate) trait V3Backend:
 {
     fn request_shutdown(&self) {}
 
-    fn lookup_receipt(
+    /// 单次原子准入：同键查旧回执 / 复用或受理新命令（写命令专用）。
+    fn admit_receipt(
         &self,
         _device: &super::identity::DeviceKey,
         _command_id: &str,
         _fingerprint: &str,
-    ) -> impl std::future::Future<Output = Result<Option<qaqh_protocol::ControlReply>, RpcError>> + Send
-    {
-        async { Ok(None) }
-    }
-
-    fn reserve_receipt(
-        &self,
-        _device: &super::identity::DeviceKey,
-        _command_id: &str,
-        _fingerprint: &str,
-    ) -> impl std::future::Future<Output = Result<(), RpcError>> + Send {
-        async { Ok(()) }
+    ) -> impl std::future::Future<Output = Result<ReceiptAdmission, RpcError>> + Send {
+        async { Ok(ReceiptAdmission::Fresh) }
     }
 
     fn persist_receipt(

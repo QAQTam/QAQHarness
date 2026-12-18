@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use qaqh_protocol::{SessionId, WorkspaceId};
-use qaqh_protocol::{RpcError, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse};
+use qaqh_protocol::{DaemonEvent, RpcError, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse};
 use qaqh_engine::QaqhService;
 use qaqh_session::db::{DbError, sessions, workspace};
 
@@ -15,7 +15,8 @@ pub(super) async fn handle(
     context: &CallContext,
     request: WorkspaceRequest,
 ) -> Result<WorkspaceResponse, RpcError> {
-    match request {
+    let mutating = request.is_mutating();
+    let response = match request {
         WorkspaceRequest::List => {
             context.identity.require_owner("Workspace::List")?;
             let service = backend.service.clone();
@@ -119,7 +120,11 @@ pub(super) async fn handle(
             .map_err(|error| internal(format!("workspace move-session task: {error}")))??;
             Ok(WorkspaceResponse::Ack)
         }
+    }?;
+    if mutating {
+        backend.publish_daemon_event(DaemonEvent::WorkspacesChanged);
     }
+    Ok(response)
 }
 
 pub(super) fn effective_session_workspace(

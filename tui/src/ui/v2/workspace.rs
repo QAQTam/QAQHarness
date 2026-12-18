@@ -1613,18 +1613,16 @@ fn clip_width(text: &str, columns: usize) -> String {
 fn draw_help(f: &mut Frame, area: Rect, theme: &Theme) {
     let entries = [
         ("F1 / /help", "打开本帮助 Workspace"),
-        ("Ctrl+L / /sessions", "打开会话列表 Workspace"),
-        (
-            "F10 / /settings / Ctrl+,",
-            "打开设置（渲染：动效 / 性能模式）",
-        ),
+        ("Ctrl+L / /sessions", "聚焦左侧会话栏 / 打开会话列表"),
+        ("Alt+S / Alt+B", "聚焦/收折左侧工作区会话栏"),
+        ("F10 / /settings / Ctrl+,", "打开设置（渲染：动效 / 性能模式）"),
         ("F4 / /workspace", "打开 todo Workspace"),
         ("Ctrl+↑", "进入子代理只读观测"),
         ("Ctrl+↓ / Esc", "返回父会话 / Agent View"),
         ("Enter", "发送消息"),
         ("Alt+Enter / Ctrl+J", "composer 换行"),
         ("Esc", "中止当前回合 / 关闭 Modal"),
-        ("Ctrl+P", "切换 plan/code 模式"),
+        ("Ctrl+P", "切换工具档 (Standard/Core/PTC)"),
         ("Ctrl+Y", "撤销最后一个回合"),
         ("Ctrl+E", "压缩上下文"),
         ("Ctrl+A", "添加附件"),

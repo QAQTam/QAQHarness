@@ -5,7 +5,7 @@
 //! 1. **连接**：`daemon.endpoint` → `V3Client::connect_local` → 握手；断联即重连（显式动作，不静默续命）；
 //! 2. **四条流**：控制面（一问一答）/ 会话事件（每选中会话一条）/ Shell PTY（每 tab 一条）/ Blob（收件箱一条）；
 //! 3. **域请求直通**：UI 直接构造 `qaqh_protocol` 的强类型请求（零前端 DTO、零方法名字符串）；
-//! 4. **本地副作用**：名册轮询、快照/翻页、附件上传、定时看门狗。
+//! 4. **本地副作用**：全局事件订阅（零轮询）、快照/翻页、附件上传、定时看门狗。
 //!
 //! 桥**不翻译业务语义**：`BridgeMsg` 载荷一律是 V3 强类型，渲染口径由 `qaqh-gpui-session` 决定。
 //!
@@ -18,6 +18,7 @@ mod streams;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -27,24 +28,37 @@ use qaqh_client::v3::V3Client;
 use qaqh_protocol::{ContentHash, ContentRef, SessionId, TurnId};
 use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
-    ControlRequest, ControlResponse, MarketplaceRequest, MarketplaceResponse, McpRequest, McpResponse,
-    SessionEventFrame, SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, ShellRequest,
-    ShellResponse, ShellView, ToolCatalogRequest, ToolCatalogResponse, TranscriptPage, WorkspaceEntry,
-    WorkspaceRequest, WorkspaceResponse,
+    ControlRequest, ControlResponse, DaemonEvent, MarketplaceRequest, MarketplaceResponse, McpRequest,
+    McpResponse, SessionEventFrame, SessionRequest, SessionResponse, SessionSnapshot, SessionSummary,
+    ShellRequest, ShellResponse, ShellView, ToolCatalogRequest, ToolCatalogResponse, TranscriptPage,
+    WorkspaceEntry, WorkspaceRequest, WorkspaceResponse,
 };
 use qaqh_transport::YamuxTransport;
 
 use requests::handle_request;
-use streams::{attach_events, spawn_blob_inbox};
+use streams::{attach_daemon_events, attach_events, spawn_blob_inbox};
 
 /// 首屏尾部窗口（块）；`v3_bridge` 上界 500，超出走 `LoadTranscript` 向上翻页。
 pub const TAIL_BLOCKS: u32 = 500;
 /// 首屏尾部窗口（回合）。
 pub const TAIL_TURNS: u32 = 60;
-/// 名册轮询周期。
-const ROSTER_PERIOD: Duration = Duration::from_secs(5);
 
 static CONNECTION_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// 桥内部信号：流任务/请求任务发现连接失效时通知连接属主立即重连（不轮询）。
+#[derive(Debug, Clone)]
+pub(super) enum BridgeSignal {
+    ConnectionLost { generation: u64, detail: String },
+}
+
+pub(super) type SignalSender = tokio::sync::mpsc::UnboundedSender<BridgeSignal>;
+
+fn signal_lost(signal: &SignalSender, generation: u64, detail: impl Into<String>) {
+    let _ = signal.send(BridgeSignal::ConnectionLost {
+        generation,
+        detail: detail.into(),
+    });
+}
 
 /// 当前连接代际（旧连接的流任务回调据此丢弃）。
 pub fn connection_generation() -> u64 {
@@ -120,6 +134,8 @@ pub enum BridgeMsg {
     Transcript(Box<TranscriptPage>),
     /// 会话事件帧（**前端状态唯一真相源**）。
     Event(SessionId, SessionEventFrame),
+    /// 守护进程全局事件（名册/工作区/配置/MCP 的实时变更，替代轮询）。
+    Daemon(DaemonEvent),
     /// 单流体检迁移。
     Stream(SessionId, StreamProgress),
     /// 会话域回执（UI 自己构造请求，自己解释回执）。
@@ -270,12 +286,6 @@ fn abort_task(slot: &mut Option<tokio::task::JoinHandle<()>>) {
     }
 }
 
-fn abort_all(map: &mut HashMap<String, tokio::task::JoinHandle<()>>) {
-    for (_, handle) in map.drain() {
-        handle.abort();
-    }
-}
-
 /// 桥线程主循环：复用 qaqh-client 的全局 tokio 运行时。
 pub fn run(
     to_ui: UnboundedSender<BridgeMsg>,
@@ -288,7 +298,7 @@ pub fn run(
 async fn connect(
     launch_if_missing: bool,
     client_instance_id: &str,
-) -> Result<(u64, V3Client<YamuxTransport>), String> {
+) -> Result<(u64, Arc<V3Client<YamuxTransport>>), String> {
     let root = data_root();
     let channel = channel();
     let generation = next_generation();
@@ -297,7 +307,7 @@ async fn connect(
     let client = V3Client::connect_local(&root, None, &channel, client_instance_id, launch_if_missing)
         .await
         .map_err(|error| format!("V3 连接失败：{error}"))?;
-    Ok((generation, client))
+    Ok((generation, Arc::new(client)))
 }
 
 async fn call(
@@ -311,8 +321,8 @@ async fn establish(
     to_ui: &UnboundedSender<BridgeMsg>,
     blob_task: &mut Option<tokio::task::JoinHandle<()>>,
     client_instance_id: &str,
-) -> Result<(u64, V3Client<YamuxTransport>), String> {
-    let (generation, mut client) = connect(true, client_instance_id).await?;
+) -> Result<(u64, Arc<V3Client<YamuxTransport>>), String> {
+    let (generation, client) = connect(true, client_instance_id).await?;
     let (server_instance_id, build_id, protocol_rev) = match client.server_hello() {
         qaqh_protocol::ServerHello::Accepted {
             server_instance_id,
@@ -341,77 +351,132 @@ async fn establish(
     Ok((generation, client))
 }
 
-/// 先拉权威快照取得 `snapshot.seq` 后立即附着事件流（避免被 todo/team/catalog RPC 阻塞流开启），再补拉附属视图。
+/// 先拉权威快照取得 `snapshot.seq` 后立即附着事件流，随后把附属视图（todo/team/工具目录）
+/// 扔进后台并发任务——绝不拦在欢迎页首条消息前。
 async fn sync_and_attach_events(
-    active: &V3Client<YamuxTransport>,
+    active: &Arc<V3Client<YamuxTransport>>,
     to_ui: &UnboundedSender<BridgeMsg>,
     conn_gen: u64,
     event_task: &mut Option<tokio::task::JoinHandle<()>>,
     session_id: &SessionId,
     fallback_since: u64,
     attach_err_label: &str,
+    signal_tx: &SignalSender,
 ) -> u64 {
     abort_task(event_task);
     let attach_since = requests::fetch_snapshot(active, to_ui, session_id)
         .await
         .unwrap_or(fallback_since);
-    match attach_events(active, to_ui, conn_gen, session_id, attach_since).await {
+    match attach_events(active, to_ui, conn_gen, session_id, attach_since, signal_tx.clone()).await {
         Ok(task) => *event_task = Some(task),
         Err(error) => send_line(to_ui, format!("{attach_err_label}：{error}")),
     }
-    requests::fetch_session_aux(active, to_ui, session_id).await;
+    let aux_client = Arc::clone(active);
+    let aux_ui = to_ui.clone();
+    let aux_session = session_id.clone();
+    tokio::spawn(async move {
+        requests::fetch_session_aux(&aux_client, &aux_ui, &aux_session).await;
+    });
     attach_since
 }
 
-/// 桥主循环：连接 → 名册 → 请求/事件流。
+async fn reconnect_cleanup(
+    event_task: &mut Option<tokio::task::JoinHandle<()>>,
+    daemon_task: &mut Option<tokio::task::JoinHandle<()>>,
+    shell_tasks: &Arc<tokio::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    blob_task: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    abort_task(event_task);
+    abort_task(daemon_task);
+    abort_task(blob_task);
+    let mut shells = shell_tasks.lock().await;
+    for (_, handle) in shells.drain() {
+        handle.abort();
+    }
+}
+
+/// 桥主循环：连接 → 全局事件订阅 + 权威名册 → 并发请求/流（零定时轮询）。
 async fn serve(
     to_ui: UnboundedSender<BridgeMsg>,
     mut requests: UnboundedReceiver<BridgeRequest>,
     client_instance_id: String,
 ) {
-    let mut client: Option<V3Client<YamuxTransport>> = None;
+    let mut client: Option<Arc<V3Client<YamuxTransport>>> = None;
     let mut conn_gen = 0u64;
     let mut selected: Option<(SessionId, u64)> = None;
     let mut event_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut shell_tasks: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let mut daemon_task: Option<tokio::task::JoinHandle<()>> = None;
+    let shell_tasks: Arc<tokio::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
+        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let mut blob_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut failures = 0u32;
-    let mut roster = tokio::time::interval(ROSTER_PERIOD);
+    let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel::<BridgeSignal>();
     loop {
+        if client.is_none() {
+            let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Connecting));
+            match establish(&to_ui, &mut blob_task, &client_instance_id).await {
+                Ok((generation, active)) => {
+                    conn_gen = generation;
+                    // 先订阅全局事件流，再拉权威名册：期间的变更由事件补上（幂等 upsert）。
+                    match attach_daemon_events(&active, &to_ui, conn_gen, signal_tx.clone()).await {
+                        Ok(task) => daemon_task = Some(task),
+                        Err(error) => send_line(&to_ui, format!("全局事件流附着失败：{error}")),
+                    }
+                    requests::poll_roster(&active, &to_ui).await;
+                    if let Some((seed, since_seq)) = selected.clone() {
+                        let synced_seq = sync_and_attach_events(
+                            &active,
+                            &to_ui,
+                            conn_gen,
+                            &mut event_task,
+                            &seed,
+                            since_seq,
+                            "重新附着失败",
+                            &signal_tx,
+                        )
+                        .await;
+                        selected = Some((seed, synced_seq));
+                    }
+                    client = Some(active);
+                }
+                Err(error) => {
+                    crate::diagnostics::record("connect_failed", None, None, None);
+                    let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Failed { detail: error }));
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+            continue;
+        }
         tokio::select! {
             message = requests.next() => {
                 let Some(request) = message else { break };
                 match request {
                     BridgeRequest::Reconnect => {
-                        abort_task(&mut event_task);
-                        abort_all(&mut shell_tasks);
-                        abort_task(&mut blob_task);
+                        reconnect_cleanup(&mut event_task, &mut daemon_task, &shell_tasks, &mut blob_task).await;
                         client = None;
                         conn_gen = 0;
-                        failures = 0;
                         let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Connecting));
-                        roster.reset_immediately();
                     }
                     BridgeRequest::Select { session_id, since_seq } => {
                         selected = Some((session_id.clone(), since_seq));
-                        let Some(active) = &client else {
+                        let Some(active) = client.clone() else {
                             abort_task(&mut event_task);
                             continue;
                         };
                         let synced_seq = sync_and_attach_events(
-                            active,
+                            &active,
                             &to_ui,
                             conn_gen,
                             &mut event_task,
                             &session_id,
                             since_seq,
                             "附着会话事件流失败",
+                            &signal_tx,
                         )
                         .await;
                         selected = Some((session_id, synced_seq));
                     }
                     BridgeRequest::Refill(session_id) => {
-                        let Some(active) = &client else {
+                        let Some(active) = client.clone() else {
                             send_line(&to_ui, "连接尚未恢复，请稍后重试");
                             continue;
                         };
@@ -419,79 +484,57 @@ async fn serve(
                             && current == &session_id
                         {
                             let synced_seq = sync_and_attach_events(
-                                active,
+                                &active,
                                 &to_ui,
                                 conn_gen,
                                 &mut event_task,
                                 &session_id,
                                 *fallback_since,
                                 "重新附着会话事件流失败",
+                                &signal_tx,
                             )
                             .await;
                             selected = Some((session_id, synced_seq));
                         } else {
-                            let _ = requests::refill(active, &to_ui, &session_id).await;
+                            let refill_ui = to_ui.clone();
+                            tokio::spawn(async move {
+                                let _ = requests::refill(&active, &refill_ui, &session_id).await;
+                            });
                         }
                     }
                     other => {
-                        let Some(active) = client.as_mut() else {
+                        let Some(active) = client.clone() else {
                             send_line(&to_ui, "连接尚未恢复，请稍后重试");
                             continue;
                         };
-                        handle_request(active, &to_ui, conn_gen, &mut shell_tasks, other).await;
+                        let task_ui = to_ui.clone();
+                        let task_shells = Arc::clone(&shell_tasks);
+                        let task_signal = signal_tx.clone();
+                        tokio::spawn(async move {
+                            handle_request(Arc::clone(&active), task_ui, conn_gen, task_shells, other).await;
+                            if active.is_disconnected() {
+                                signal_lost(&task_signal, conn_gen, "控制面连接已断开");
+                            }
+                        });
                     }
                 }
             }
-            _ = roster.tick() => {
-                match client.as_ref() {
-                    Some(active) => {
-                        if requests::poll_roster(active, &to_ui).await { failures = 0; } else { failures += 1; }
-                        if failures >= 3 {
-                            client = None;
-                            conn_gen = 0;
-                            abort_task(&mut event_task);
-                            abort_all(&mut shell_tasks);
-                            abort_task(&mut blob_task);
-                            let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Failed {
-                                detail: "daemon 查询连续失败，正在重新发现服务".into(),
-                            }));
+            Some(signal) = signal_rx.recv() => {
+                match signal {
+                    BridgeSignal::ConnectionLost { generation, detail } => {
+                        if generation != conn_gen || client.is_none() {
+                            continue;
                         }
-                    }
-                    None => {
-                        let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Connecting));
-                        match establish(&to_ui, &mut blob_task, &client_instance_id).await {
-                            Ok((generation, active)) => {
-                                conn_gen = generation;
-                                failures = 0;
-                                requests::poll_roster(&active, &to_ui).await;
-                                if let Some((seed, since_seq)) = selected.clone() {
-                                    let synced_seq = sync_and_attach_events(
-                                        &active,
-                                        &to_ui,
-                                        conn_gen,
-                                        &mut event_task,
-                                        &seed,
-                                        since_seq,
-                                        "重新附着失败",
-                                    )
-                                    .await;
-                                    selected = Some((seed, synced_seq));
-                                }
-                                client = Some(active);
-                            }
-                            Err(error) => {
-                                crate::diagnostics::record("connect_failed", None, None, None);
-                                let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Failed { detail: error }));
-                            }
-                        }
+                        reconnect_cleanup(&mut event_task, &mut daemon_task, &shell_tasks, &mut blob_task).await;
+                        client = None;
+                        conn_gen = 0;
+                        let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Failed { detail }));
                     }
                 }
             }
         }
     }
-    abort_task(&mut event_task);
-    abort_all(&mut shell_tasks);
-    abort_task(&mut blob_task);
+    reconnect_cleanup(&mut event_task, &mut daemon_task, &shell_tasks, &mut blob_task).await;
 }
 
 /// `--probe`：无 GUI 连通性验证。

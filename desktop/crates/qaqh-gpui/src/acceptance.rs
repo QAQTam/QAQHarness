@@ -131,8 +131,8 @@ pub fn poll(
                             store.update(cx, |store, cx| {
                             match action {
                                 Action::Draft { text } => store.composer.update(cx, |composer, cx| composer.set_value(&text, window, cx)),
-                                Action::Send => { if let Some(reason) = store.composer_send(cx) { error = Some(reason.to_string()); } },
-                                Action::FailSend => store.simulate_closed_bridge(cx),
+                                Action::Send => { if let Some(reason) = store.composer_send(window, cx) { error = Some(reason.to_string()); } },
+                                Action::FailSend => store.simulate_closed_bridge(window, cx),
                                 Action::Retry => store.retry_message(),
                                 Action::Refill => { store.snapshot_pending = true; let _ = store.requests().unbounded_send(BridgeRequest::Refill(store.session_id.clone())); },
                                 Action::Attach { path } => { store.attachment_pending = true; let _ = store.requests().unbounded_send(BridgeRequest::AttachFile { session_id: store.session_id.clone(), path }); },

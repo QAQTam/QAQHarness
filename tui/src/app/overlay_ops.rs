@@ -444,7 +444,7 @@ impl App {
     }
 
     /// `resume` 模式只显示当前 cwd 及其子目录下的会话。
-    fn session_matches_cwd_filter(&self, entry: &SessionSummary) -> bool {
+    pub(super) fn session_matches_cwd_filter(&self, entry: &SessionSummary) -> bool {
         let Some(filter) = self.session_cwd_filter.as_deref() else {
             return true;
         };

@@ -180,6 +180,32 @@ pub enum SessionRequest {
     },
 }
 
+impl SessionRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::GetSessionSnapshot { .. }
+            | Self::TranscriptPage { .. }
+            | Self::List { .. }
+            | Self::GetTodos { .. }
+            | Self::GetTeam { .. }
+            | Self::GetSkillsCatalog { .. } => false,
+            Self::Create { .. }
+            | Self::Rename { .. }
+            | Self::Archive { .. }
+            | Self::Unarchive { .. }
+            | Self::PatchSettings { .. }
+            | Self::Truncate { .. }
+            | Self::SetGoal { .. }
+            | Self::ClearGoal { .. }
+            | Self::Delete { .. }
+            | Self::SetToolMode { .. } => true,
+            // 附着只是本连接的事件订阅登记（无持久副作用），重连后必须新鲜执行。
+            Self::Attach { .. } => false,
+        }
+    }
+}
+
 /// 时间线输入块发起者类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockActor {
@@ -365,6 +391,10 @@ pub struct SessionSnapshot {
     pub created_at_ms: u64,
     /// 活跃的 A2UI v1.0 Surface 文档（开箱即渲染：断线重连一次带齐）。
     pub surfaces: Vec<SurfaceDocument>,
+    /// 执行后端（原生会话或外部 ACP Agent）。
+    pub backend: MemberBackend,
+    /// ACP 会话动态选项（仅 `Acp` 后端且已握手时存在）。
+    pub acp_options: Option<crate::acp::AcpSessionOptionsView>,
 }
 
 /// 翻页结果。

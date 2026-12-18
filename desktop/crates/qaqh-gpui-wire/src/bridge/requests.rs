@@ -5,12 +5,15 @@ use crate::bridge::attach::{prepare_attachment, review_text};
 use crate::bridge::streams::attach_shell;
 
 pub(super) async fn handle_request(
-    client: &mut V3Client<YamuxTransport>,
-    to_ui: &UnboundedSender<BridgeMsg>,
+    client: Arc<V3Client<YamuxTransport>>,
+    to_ui: UnboundedSender<BridgeMsg>,
     generation: u64,
-    shell_tasks: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+    shell_tasks: Arc<tokio::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     request: BridgeRequest,
 ) {
+    let client = client.as_ref();
+    let to_ui = &to_ui;
+    let shell_tasks = shell_tasks.as_ref();
     let outcome: Result<ControlResponse, String> = match &request {
         BridgeRequest::Reconnect | BridgeRequest::Select { .. } | BridgeRequest::Refill(_) => {
             unreachable!("由连接属主处理")
@@ -87,12 +90,12 @@ pub(super) async fn handle_request(
             shell_id,
             from_offset,
         } => {
-            if let Some(old) = shell_tasks.remove(shell_id) {
+            if let Some(old) = shell_tasks.lock().await.remove(shell_id) {
                 old.abort();
             }
             match attach_shell(client, to_ui, generation, shell_id, *from_offset).await {
                 Ok(task) => {
-                    if let Some(old) = shell_tasks.insert(shell_id.clone(), task) {
+                    if let Some(old) = shell_tasks.lock().await.insert(shell_id.clone(), task) {
                         old.abort();
                     }
                 }
@@ -159,7 +162,7 @@ async fn shell_request(
     client: &V3Client<YamuxTransport>,
     to_ui: &UnboundedSender<BridgeMsg>,
     generation: u64,
-    shell_tasks: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+    shell_tasks: &tokio::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     request: ShellRequest,
 ) {
     match request {
@@ -187,7 +190,9 @@ async fn shell_request(
                     let _ = to_ui.unbounded_send(BridgeMsg::ShellOpened(view.clone()));
                     match attach_shell(client, to_ui, generation, &view.shell_id, 0).await {
                         Ok(task) => {
-                            if let Some(old) = shell_tasks.insert(view.shell_id.clone(), task) {
+                            if let Some(old) =
+                                shell_tasks.lock().await.insert(view.shell_id.clone(), task)
+                            {
                                 old.abort();
                             }
                         }
@@ -199,7 +204,7 @@ async fn shell_request(
             }
         }
         ShellRequest::Close { shell_id } => {
-            if let Some(old) = shell_tasks.remove(&shell_id) {
+            if let Some(old) = shell_tasks.lock().await.remove(&shell_id) {
                 old.abort();
             }
             let _ = to_ui.unbounded_send(BridgeMsg::ShellStatus {
@@ -231,18 +236,21 @@ async fn shell_request(
             .await;
             match listed {
                 Ok(ControlResponse::Shell(ShellResponse::Shells(views))) => {
-                    shell_tasks.retain(|id, handle| {
-                        let keep = views.iter().any(|view| &view.shell_id == id);
-                        if !keep {
-                            handle.abort();
-                        }
-                        keep
-                    });
-                    let missing: Vec<ShellView> = views
-                        .iter()
-                        .filter(|view| !view.exited && !shell_tasks.contains_key(&view.shell_id))
-                        .cloned()
-                        .collect();
+                    let missing: Vec<ShellView> = {
+                        let mut tasks = shell_tasks.lock().await;
+                        tasks.retain(|id, handle| {
+                            let keep = views.iter().any(|view| &view.shell_id == id);
+                            if !keep {
+                                handle.abort();
+                            }
+                            keep
+                        });
+                        views
+                            .iter()
+                            .filter(|view| !view.exited && !tasks.contains_key(&view.shell_id))
+                            .cloned()
+                            .collect()
+                    };
                     let _ = to_ui.unbounded_send(BridgeMsg::Shells(views));
                     for view in missing {
                         match attach_shell(
@@ -255,7 +263,9 @@ async fn shell_request(
                         .await
                         {
                             Ok(task) => {
-                                if let Some(old) = shell_tasks.insert(view.shell_id.clone(), task) {
+                                if let Some(old) =
+                                    shell_tasks.lock().await.insert(view.shell_id.clone(), task)
+                                {
                                     old.abort();
                                 }
                             }

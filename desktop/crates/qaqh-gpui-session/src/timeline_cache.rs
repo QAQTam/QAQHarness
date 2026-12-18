@@ -5,13 +5,14 @@
 
 use std::sync::Arc;
 
-use qaqh_protocol::TurnId;
+use qaqh_gpui_wire::delivery::DeliveryState;
+use qaqh_protocol::{InputId, TurnId};
 
 use crate::store::SessionStore;
 use crate::timeline::{TimelineItem, build_timeline_items};
 
 /// 决定 `build_timeline_items` 输出的完备结构指纹。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TimelineProjectionKey {
     seq: u64,
     timeline_epoch: u64,
@@ -27,6 +28,7 @@ pub(crate) struct TimelineProjectionKey {
     wanted_blobs_len: usize,
     settings_rev: Option<u64>,
     collapse_work_trace: bool,
+    optimistic: Option<(InputId, DeliveryState)>,
 }
 
 impl TimelineProjectionKey {
@@ -47,6 +49,7 @@ impl TimelineProjectionKey {
             wanted_blobs_len: store.wanted_blobs.len(),
             settings_rev: store.settings.as_ref().map(|s| s.settings_revision),
             collapse_work_trace,
+            optimistic: crate::optimistic::key_fingerprint(store),
         }
     }
 }

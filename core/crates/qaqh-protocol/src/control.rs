@@ -118,6 +118,179 @@ pub enum ControlRequest {
     Workspace(WorkspaceRequest),
 }
 
+impl ControlRequest {
+    /// 该请求是否携带副作用（写命令）。
+    ///
+    /// 写命令必须进入幂等回执（断联重放返回原回执）；只读查询天然幂等且应取最新视图，
+    /// 不落回执表。穷尽匹配、无通配符：新增请求必须显式分类。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::System(request) => request.is_mutating(),
+            Self::Session(request) => request.is_mutating(),
+            Self::Command(_) => true,
+            Self::Shell(request) => request.is_mutating(),
+            Self::Marketplace(request) => request.is_mutating(),
+            Self::Config(request) => request.is_mutating(),
+            Self::Account(request) => request.is_mutating(),
+            Self::Pairing(request) => request.is_mutating(),
+            Self::Gitx(request) => request.is_mutating(),
+            Self::Fs(request) => request.is_mutating(),
+            Self::ToolCatalog(_) => false,
+            Self::Mcp(request) => request.is_mutating(),
+            Self::Workspace(request) => request.is_mutating(),
+        }
+    }
+}
+
+impl SystemRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::Health | Self::Activity | Self::Version => false,
+            Self::Stop { .. } | Self::StopIfIdle => true,
+        }
+    }
+}
+
+impl ShellRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::Open { .. } | Self::Write { .. } | Self::Resize { .. } | Self::Close { .. } => true,
+            Self::List { .. } => false,
+        }
+    }
+}
+
+impl MarketplaceRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::Search { .. } | Self::Installed | Self::ListMarketplaces => false,
+            Self::Install { .. }
+            | Self::Uninstall { .. }
+            | Self::AddMarketplace { .. }
+            | Self::RemoveMarketplace { .. }
+            | Self::UpdateMarketplace { .. }
+            | Self::SetPluginEnabled { .. } => true,
+        }
+    }
+}
+
+impl PairingRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::ListDevices => false,
+            Self::CreateInvite { .. } | Self::Redeem { .. } | Self::RevokeDevice { .. } => true,
+        }
+    }
+}
+
+impl GitxRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::Status { .. } | Self::Diff { .. } | Self::Worktrees => false,
+            Self::Commit { .. } => true,
+        }
+    }
+}
+
+impl FsRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::Stat { .. } | Self::List { .. } | Self::ReadRange { .. } => false,
+            Self::Write { .. } => true,
+        }
+    }
+}
+
+impl ConfigRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::Get { .. }
+            | Self::LoadFull
+            | Self::ListProviders
+            | Self::ListProviderPresets
+            | Self::ListAcpAgents
+            | Self::ProbeAcpAgent { .. } => false,
+            Self::Set { .. }
+            | Self::Reload
+            | Self::PatchFull { .. }
+            | Self::UpsertProvider { .. }
+            | Self::DeleteProvider { .. }
+            | Self::UpsertProviderModel { .. }
+            | Self::DeleteProviderModel { .. }
+            | Self::SetDefaultModel { .. }
+            | Self::ReloadAgents
+            | Self::ScanAcpAgents
+            | Self::UpsertAcpAgent { .. }
+            | Self::DeleteAcpAgent { .. } => true,
+        }
+    }
+}
+
+impl AccountRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        use crate::account::AccountRequest as Req;
+        match self {
+            Req::List
+            | Req::Current
+            | Req::SiwcStatus
+            | Req::SiwcProfiles
+            | Req::SiwcModels
+            | Req::SiwcSignInPoll { .. }
+            | Req::DsStatus
+            | Req::DsSignInPoll { .. }
+            | Req::DsVerify
+            | Req::DsBalance
+            | Req::DsBonuses
+            | Req::DsModels => false,
+            Req::Select { .. }
+            | Req::Logout { .. }
+            | Req::SiwcSignInStart
+            | Req::SiwcSignInCancel { .. }
+            | Req::SiwcSignOut { .. }
+            | Req::DsSignInStart { .. }
+            | Req::DsSignInCancel { .. }
+            | Req::DsSignOut
+            | Req::DsAckBonus { .. } => true,
+        }
+    }
+}
+
+impl crate::mcp::McpRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::ListStatus | Self::ScanExternal => false,
+            Self::UpsertServer { .. }
+            | Self::DeleteServer { .. }
+            | Self::SetServerEnabled { .. }
+            | Self::ProbeServer { .. }
+            | Self::DisconnectServer { .. }
+            | Self::ImportExternal { .. } => true,
+        }
+    }
+}
+
+impl WorkspaceRequest {
+    /// 是否携带副作用。
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            Self::List => false,
+            Self::Create { .. }
+            | Self::Rename { .. }
+            | Self::Delete { .. }
+            | Self::MoveSession { .. } => true,
+        }
+    }
+}
+
 /// 控制面回执。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlResponse {
@@ -259,6 +432,22 @@ pub enum CommandRequest {
         /// 强类型动作调用上下文（含 `target`：`LocalRenderer` / `AgentSession`）。
         invocation: crate::a2ui::A2uiActionInvocation,
     },
+    /// 设置 ACP 会话模式（`session/set_mode`）。
+    SetAcpMode {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 目标模式 id。
+        mode_id: String,
+    },
+    /// 设置 ACP 会话配置项（`session/set_config_option`）。
+    SetAcpConfigOption {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 配置项 id。
+        config_id: String,
+        /// 目标值。
+        value: crate::acp::AcpConfigValue,
+    },
 }
 
 /// 交互处置（覆盖审批作用域批准/拒绝、多题 Ask 回答与忽略关闭）。
@@ -295,6 +484,8 @@ pub enum CommandResponse {
     CancelAccepted,
     /// 交互已处置。
     InteractionAccepted,
+    /// ACP 会话选项已更新（返回最新全量视图）。
+    AcpOptionsUpdated(crate::acp::AcpSessionOptionsView),
 }
 
 /// Shell 域请求。

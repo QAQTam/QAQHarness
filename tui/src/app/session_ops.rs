@@ -50,39 +50,6 @@ impl SessionListRefresh {
 }
 
 /// 列表行标题：显式标题 → cwd 尾段 → 会话 id。
-///
-/// 规则与 `qaqh-session` 的 `SessionMeta::display_title` 一致（V3 的
-/// `SessionSummary` 只给 `title: Option<String>` 与 `cwd`，不代劳拼接）。
-fn display_title(summary: &SessionSummary) -> String {
-    if let Some(title) = summary.title.as_deref().filter(|title| !title.is_empty()) {
-        return title.to_owned();
-    }
-    if let Some(cwd) = summary.cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
-        let trimmed = cwd.trim_end_matches(['/', '\\']);
-        return match trimmed.rsplit_once(['/', '\\']) {
-            Some((_, tail)) => tail.to_owned(),
-            None => trimmed.to_owned(),
-        };
-    }
-    summary.session_id.as_str().to_owned()
-}
-
-/// 左侧会话栏的一行（渲染与点击共用同一份数据事实源）。
-#[derive(Debug)]
-pub struct SidebarRow {
-    pub session_id: String,
-    pub title: String,
-    /// 领域活动状态（V3 四态）；`None` = 本进程还没收到过该会话的摘要/事件。
-    pub activity: Option<ActivityState>,
-    /// 「这个会话有活要干」的闸门判据（`activity != Idle`）。
-    ///
-    /// V2 这里压的是 worker 进程存在性（`status != not_running`）；V3 没有
-    /// 「未加载」态，活动四态才是权威——渲染仍优先走 `activity`，`loaded` 只
-    /// 供无活动记录时的空心圆兜底。
-    pub loaded: bool,
-    /// 当前 active tab。
-    pub is_active: bool,
-}
 
 impl App {
     /// 周期刷新**只更新内容，不重排**。
@@ -148,49 +115,6 @@ impl App {
             })
             .take(HOME_RECENT_SESSIONS)
             .collect()
-    }
-
-    pub fn sidebar_rows(&self) -> Vec<SidebarRow> {
-        self.session_list_cache
-            .iter()
-            .filter(|entry| !entry.archived)
-            // 子代理**不是**顶层会话（与 `filtered_sessions` 同口径）：V3 摘要
-            // 没有 `ephemeral` 标志位，roster 是唯一的父子关系权威。
-            .filter(|entry| !self.is_subagent_session(entry.session_id.as_str()))
-            .filter(|entry| {
-                entry.activity != ActivityState::Idle
-                    || self
-                        .tabs
-                        .iter()
-                        .any(|tab| tab == entry.session_id.as_str())
-            })
-            .map(|entry| {
-                let session_id = entry.session_id.as_str().to_owned();
-                SidebarRow {
-                    is_active: self
-                        .tabs
-                        .get(self.active)
-                        .is_some_and(|active| active == &session_id),
-                    title: display_title(entry),
-                    activity: self.activity_cache.get(&session_id).copied(),
-                    loaded: entry.activity != ActivityState::Idle,
-                    session_id,
-                }
-            })
-            .collect()
-    }
-
-    /// 侧栏行点击：已打开的 tab 直接聚焦，未打开的走既有 open（attach+bootstrap）。
-    /// 全部复用 [`App::open_session_tab`]，不另开语义。
-    pub fn sidebar_open(&mut self, index: usize) {
-        let Some(session_id) = self
-            .sidebar_rows()
-            .get(index)
-            .map(|row| row.session_id.clone())
-        else {
-            return;
-        };
-        self.open_session_tab(&session_id);
     }
 
     pub fn open_session_tab(&mut self, session_id: &str) {
@@ -687,29 +611,37 @@ mod tests {
         assert!(rx.try_recv().is_err(), "退避期不得产生任务");
     }
 
-    /// V3 侧栏集合 = 「正在干活」+「本地打开的 tab」；归档与子代理永不在列。
+    /// V3 常驻侧栏展示全部未归档顶层会话（含 Idle 历史会话，方便直接切回）；
+    /// 已归档会话仅在开启归档或已打开成 tab 时保留，子代理永不出现。
     #[test]
-    fn sidebar_rows_keep_active_work_and_open_tabs() {
+    fn sidebar_items_include_idle_history_and_skip_archived_unless_open() {
         let (mut app, _rx) = App::new_for_test();
-        let mut archived = summary("s-archived", ActivityState::Running, 1);
-        archived.archived = true;
+        let mut archived_closed = summary("s-archived", ActivityState::Idle, 1);
+        archived_closed.archived = true;
+        let mut archived_open = summary("s-archived-open", ActivityState::Idle, 2);
+        archived_open.archived = true;
         app.session_list_cache = vec![
-            archived,
-            summary("s-running", ActivityState::Running, 2),
-            summary("s-idle-tab", ActivityState::Idle, 3),
+            archived_closed,
+            archived_open,
+            summary("s-running", ActivityState::Running, 3),
             summary("s-idle", ActivityState::Idle, 4),
         ];
-        app.tabs.push("s-idle-tab".into());
+        app.tabs.push("s-archived-open".into());
 
-        let rows: Vec<String> = app
-            .sidebar_rows()
+        let ids: Vec<String> = app
+            .sidebar_items()
             .into_iter()
-            .map(|row| row.session_id)
+            .filter_map(|item| match item {
+                crate::app::sidebar_ops::SidebarItem::Session { session_id, .. } => {
+                    Some(session_id)
+                }
+                crate::app::sidebar_ops::SidebarItem::Group { .. } => None,
+            })
             .collect();
         assert_eq!(
-            rows,
-            ["s-running", "s-idle-tab"],
-            "Idle 且没打开的会话不该占监控位，归档永不出现"
+            ids,
+            ["s-archived-open", "s-running", "s-idle"],
+            "历史 Idle 会话直接可见；已归档会话未打开时隐藏、已打开则保留"
         );
     }
 

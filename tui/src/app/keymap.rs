@@ -52,6 +52,10 @@ pub(crate) enum GlobalKey {
     ToggleWorkspace,
     /// F6：todo 详情。
     ToggleTodoDetail,
+    /// Alt+B：收起/展开左侧工作区会话栏。
+    ToggleSidebar,
+    /// Alt+S：聚焦/退出左侧工作区会话栏。
+    FocusSidebar,
     /// Ctrl+R：手动重连（关闭并重建客户端）。仅在失联相位可用——见
     /// `App::request_reconnect`：健康的连接不该被一次误按推倒重来。
     Reconnect,
@@ -79,6 +83,12 @@ pub(crate) fn map_global_key(key: &KeyEvent) -> Option<GlobalKey> {
         }
         KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::ALT) => {
             Some(GlobalKey::ToggleTool)
+        }
+        KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::ALT) => {
+            Some(GlobalKey::ToggleSidebar)
+        }
+        KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::ALT) => {
+            Some(GlobalKey::FocusSidebar)
         }
         KeyCode::F(1) => Some(GlobalKey::Help),
         KeyCode::F(4) => Some(GlobalKey::ToggleWorkspace),

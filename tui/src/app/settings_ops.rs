@@ -249,7 +249,7 @@ impl App {
         };
         self.settings_saving = true;
         self.spawn_api(move |api, tx| async move {
-            let result = patch_full(&api, JsonText::new(patch), "设置").await;
+            let result = patch_full(&api, JsonText::new(patch), "设置").await.map(Some);
             let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
                 label: "设置",
                 result,
@@ -394,31 +394,26 @@ impl App {
 
     /// 目录写口统一出口。
     ///
-    /// 请求里已经带好 `expected_revision`（CAS 基线由调用方从目录快照取），这里
-    /// 只负责：写成功 → 回读权威配置 → 重拉目录。任何一步失败都原样上抛，
-    /// `ConfigWrite` 处理器负责 toast（不吞）。
+    /// 请求里已经带好 `expected_revision`（CAS 基线由调用方从目录快照取）；写口直接
+    /// 直返 `ConfigResponse::Providers` 权威目录，解析后投递 `ProviderCatalog`——
+    /// 零回读 RPC。任何失败都原样上抛，`ConfigWrite` 处理器负责 toast（不吞）。
     pub(super) fn catalog_write(&mut self, request: ConfigRequest, label: &'static str) {
         self.spawn_api(move |api, tx| async move {
             let result = match api.config(request).await {
-                Ok(ConfigResponse::Stored) => load_config_dto(&api)
-                    .await
-                    .map_err(|error| format!("已写入，但配置回读失败（保留草稿）：{error}")),
+                Ok(ConfigResponse::Providers { raw, revision }) => {
+                    match serde_json::from_str::<session::ProviderCatalog>(raw.as_str()) {
+                        Ok(mut catalog) => {
+                            catalog.revision = revision;
+                            let _ = tx.send(AppMsg::Action(ActionResult::ProviderCatalog(Ok(catalog))));
+                            Ok(None)
+                        }
+                        Err(error) => Err(format!("{label} 目录解析失败：{error}")),
+                    }
+                }
                 Ok(other) => Err(format!("{label} 回执形状不符：{other:?}")),
                 Err(error) => Err(error),
             };
-            let written = result.is_ok();
-            let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
-                label,
-                result,
-            }));
-            if !written {
-                // 写没落地，目录不会变：不做无意义的回读。
-                return;
-            }
-            // 目录变了：重拉（`ConfigWrite` 处理器对非「设置」标签只补配置，
-            // 目录的唯一权威是 `provider_catalog()`）。
-            let catalog = api.provider_catalog().await;
-            let _ = tx.send(AppMsg::Action(ActionResult::ProviderCatalog(catalog)));
+            let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite { label, result }));
         });
     }
 
@@ -557,7 +552,7 @@ impl App {
             }
         };
         self.spawn_api(move |api, tx| async move {
-            let result = patch_full(&api, JsonText::new(patch), "权限级别").await;
+            let result = patch_full(&api, JsonText::new(patch), "权限级别").await.map(Some);
             let _ = tx.send(AppMsg::Action(ActionResult::ConfigWrite {
                 label: "权限级别",
                 result,
@@ -609,22 +604,20 @@ async fn load_config_dto(api: &ApiCtx) -> Result<ConfigDto, String> {
     }
 }
 
-/// 全量补丁写口：`PatchFull` 生效后**回读**权威文档。
+/// 全量补丁写口：`PatchFull` 直返 `ConfigResponse::FullDocument`（权威读模型），零回读 RPC。
 ///
-/// 回读失败仍然报错（草稿保留），绝不把「写进去了但没读回来」当成功：
-/// 前端读模型与磁盘不一致时，用户看到的每一个值都可能是旧的。
+/// 解析失败**原样上抛**（草稿保留）：写进去了但读模型解析不了就是故障，绝不
+/// 把「写成功了」当成功而塞一份默认配置。
 async fn patch_full(
     api: &ApiCtx,
     patch: JsonText,
     label: &'static str,
 ) -> Result<ConfigDto, String> {
     match api.config(ConfigRequest::PatchFull { patch }).await? {
-        ConfigResponse::Stored => {}
-        other => return Err(format!("{label} 回执形状不符：{other:?}")),
+        ConfigResponse::FullDocument { raw } => serde_json::from_str::<ConfigDto>(raw.as_str())
+            .map_err(|error| format!("{label} 配置文档解析失败：{error}")),
+        other => Err(format!("{label} 回执形状不符：{other:?}")),
     }
-    load_config_dto(api)
-        .await
-        .map_err(|error| format!("已写入，但配置回读失败（保留草稿）：{error}"))
 }
 
 #[cfg(test)]
@@ -640,7 +633,7 @@ mod tests {
         app.settings_saving = true;
         app.handle(AppMsg::Action(ActionResult::ConfigWrite {
             label: "设置",
-            result: Ok(ConfigDto::default()),
+            result: Ok(Some(ConfigDto::default())),
         }));
         let Some(Overlay::Settings(st)) = app.overlays.last() else {
             panic!("settings")

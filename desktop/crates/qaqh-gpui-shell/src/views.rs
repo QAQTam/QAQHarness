@@ -953,13 +953,16 @@ pub(crate) fn permission_row(
                     label,
                     config.permission_level == level,
                     t,
-                    cx.listener(move |daemon: &mut DaemonStore, _, _, _| {
-                        let _ = daemon
-                            .requests
-                            .unbounded_send(crate::daemon::config_patch_request(&ConfigPatch {
+                    cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
+                        let res = crate::settings_ui::save(
+                            daemon,
+                            ConfigPatch {
                                 permission_level: Some(u64::from(level)),
                                 ..Default::default()
-                            }));
+                            },
+                        );
+                        crate::settings_ui::report(daemon, res);
+                        cx.notify();
                     }),
                 )
             });

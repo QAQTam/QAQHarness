@@ -101,7 +101,13 @@ impl RealBackend {
         let acp_clients = {
             let acp = Arc::new(crate::acp_client::AcpClientManager::new());
             let owners = Arc::clone(&service.owners());
-            acp.set_owner_lookup(Arc::new(move |session_id| owners.peek(session_id)));
+            acp.set_owner_lookup(Arc::new(move |session_id| Some(owners.get_or_create(session_id))));
+            let owners = Arc::clone(&service.owners());
+            acp.set_event_sink(Arc::new(move |event| {
+                if let Some(owner) = owners.peek(event.session_id().as_str()) {
+                    owner.publish_now(event);
+                }
+            }));
             acp
         };
         let backend = Self {
@@ -116,8 +122,49 @@ impl RealBackend {
             #[cfg(feature = "desktop")]
             acp_clients,
         };
+        {
+            let sink_state = Arc::clone(&backend.state);
+            let sink_service = backend.service.clone();
+            backend.service.owners().set_event_sink(Arc::new(move |event| {
+                use qaqh_protocol::{DaemonEvent, SessionEvent};
+                let daemon = match event {
+                    SessionEvent::SessionMetaChanged { session_id, .. } => {
+                        match session::summary_sync(&sink_service, session_id) {
+                            Ok(summary) => DaemonEvent::SessionUpserted {
+                                session: Box::new(summary),
+                            },
+                            Err(error) => {
+                                log::error!(
+                                    "v3_daemon_events: SessionMetaChanged summary failed: {}",
+                                    error.message
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    SessionEvent::ActivityChanged {
+                        session_id,
+                        activity,
+                        ..
+                    } => DaemonEvent::SessionActivityChanged {
+                        session_id: session_id.clone(),
+                        activity: *activity,
+                    },
+                    SessionEvent::SessionRemoved { session_id } => DaemonEvent::SessionRemoved {
+                        session_id: session_id.clone(),
+                    },
+                    _ => return,
+                };
+                sink_state.publish_daemon_event(daemon);
+            }));
+        }
         backend.sync_devices().await?;
         Ok(backend)
+    }
+
+    /// 广播守护进程全局事件（`StreamKind::DaemonEvents` 唯一发布口）。
+    pub(crate) fn publish_daemon_event(&self, event: qaqh_protocol::DaemonEvent) {
+        self.state.publish_daemon_event(event);
     }
 
     async fn sync_devices(&self) -> Result<(), String> {
@@ -396,22 +443,13 @@ impl V3Backend for RealBackend {
         self.shutdown.send_replace(true);
     }
 
-    async fn lookup_receipt(
+    async fn admit_receipt(
         &self,
         device: &crate::v3_server::identity::DeviceKey,
         command_id: &str,
         fingerprint: &str,
-    ) -> Result<Option<qaqh_protocol::ControlReply>, RpcError> {
-        receipts::lookup(self, device, command_id, fingerprint).await
-    }
-
-    async fn reserve_receipt(
-        &self,
-        device: &crate::v3_server::identity::DeviceKey,
-        command_id: &str,
-        fingerprint: &str,
-    ) -> Result<(), RpcError> {
-        receipts::reserve(self, device, command_id, fingerprint).await
+    ) -> Result<crate::v3_server::facade::ReceiptAdmission, RpcError> {
+        receipts::admit(self, device, command_id, fingerprint).await
     }
 
     async fn persist_receipt(

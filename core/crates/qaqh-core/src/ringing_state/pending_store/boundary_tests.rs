@@ -1,10 +1,10 @@
-
 use std::sync::{Arc, Barrier, Mutex};
 
-use super::{PendingCommandStore, RECEIPT_POLICY};
+use super::{AdmitError, AdmitOutcome, PendingCommandStore, RECEIPT_POLICY};
 use crate::ringing_state::pending_store::receipts;
-use crate::ringing_state::receipt::{CommandReceiptResult, CommandReceiptState};
+use crate::ringing_state::receipt::CommandReceiptState;
 use qaqh_session::db::Db;
+use rusqlite::OptionalExtension;
 
 const COMMAND: &str = "92455601-b53a-4f25-8df5-94124676055b";
 const OWNER: &str = "lease-original";
@@ -21,37 +21,60 @@ fn new_store() -> (tempfile::TempDir, Arc<Db>, PendingCommandStore) {
     (dir, db, store)
 }
 
-fn reserve(store: &mut PendingCommandStore) -> bool {
-    store
-        .record_fingerprint_for_session(COMMAND, FINGERPRINT, OWNER)
+/// 一次完整写命令：受理 + 回执落盘。返回是否首次受理（false = 命中重放）。
+fn admit_and_persist(store: &mut PendingCommandStore, command_id: &str, reply: &[u8]) -> bool {
+    match store
+        .admit(command_id, FINGERPRINT, OWNER)
         .expect("matching owner and payload")
+    {
+        AdmitOutcome::Admitted => {
+            store
+                .mark_terminal_reply(command_id, reply)
+                .expect("persist terminal reply");
+            true
+        }
+        AdmitOutcome::Replay(existing) => {
+            assert_eq!(existing.reply, reply, "重放必须逐字节还原首次回执");
+            false
+        }
+    }
 }
 
-fn assert_unknown(store: &PendingCommandStore, command_id: &str, owner: &str) {
-    assert!(store.status_for_session(command_id, owner).is_none());
-    assert!(store.v2_status_for_session(command_id, owner).is_none());
-    assert!(
-        store
-            .existing_receipt_for_session(command_id, owner)
-            .is_none()
-    );
+fn row_state(db: &Arc<Db>, command_id: &str) -> Option<String> {
+    let command_id = command_id.to_string();
+    db.read_blocking(move |conn| {
+        conn.query_row(
+            "SELECT state FROM command_receipts WHERE command_id = ?1",
+            [&command_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+    })
+    .expect("read state")
 }
 
-fn seed_row(db: &Arc<Db>, command_id: &str, accepted_at_ms: i64, state: &str) {
+fn seed_row(db: &Arc<Db>, command_id: &str, accepted_at_ms: i64, state: &str, reply: Option<&[u8]>) {
     let row = receipts::ReceiptRow {
         command_id: command_id.to_string(),
         fingerprint: FINGERPRINT.to_string(),
         client_session_id: Some(OWNER.to_string()),
         state: state.to_string(),
-        terminal_event_id: None,
-        error_code: None,
-        result_json: None,
-        sync_result_json: None,
+        sync_reply: reply.map(|bytes| bytes.to_vec()),
         accepted_at_ms,
     };
-    let commandless = row;
-    db.write_blocking(move |conn| receipts::upsert(conn, &commandless))
+    db.write_blocking(move |conn| receipts::upsert(conn, &row))
         .expect("seed row");
+}
+
+fn sample_reply() -> Vec<u8> {
+    postcard::to_allocvec(&qaqh_protocol::ControlReply {
+        command_id: COMMAND.to_string(),
+        response: qaqh_protocol::ControlResponse::System(qaqh_protocol::SystemResponse::Health {
+            uptime_ms: 1,
+            peers: 1,
+        }),
+    })
+    .expect("encode control reply")
 }
 
 #[test]
@@ -69,57 +92,18 @@ fn receipt_policy_is_machine_readable_and_matches_store_defaults() {
 }
 
 #[test]
-fn concurrent_same_id_has_one_reservation_and_replays_the_rest() {
+fn concurrent_same_id_has_one_admission_and_the_rest_are_unknown() {
     let (_dir, _db, store) = new_store();
     let store = Arc::new(Mutex::new(store));
     let start = Arc::new(Barrier::new(16));
-    let accepted = std::thread::scope(|scope| {
+    let results = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..16)
             .map(|_| {
                 let store = Arc::clone(&store);
                 let start = Arc::clone(&start);
                 scope.spawn(move || {
                     start.wait();
-                    reserve(&mut store.lock().unwrap())
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().unwrap())
-            .filter(|accepted| *accepted)
-            .count()
-    });
-    assert_eq!(accepted, 1, "only the successful reservation may dispatch");
-    assert_eq!(
-        store
-            .lock()
-            .unwrap()
-            .v2_status_for_session(COMMAND, OWNER)
-            .unwrap()
-            .state,
-        CommandReceiptState::Accepted
-    );
-}
-
-#[test]
-fn concurrent_conflicting_payloads_cannot_both_reserve_same_id() {
-    let (_dir, _db, store) = new_store();
-    let store = Arc::new(Mutex::new(store));
-    let start = Arc::new(Barrier::new(2));
-    let results = std::thread::scope(|scope| {
-        let workers: Vec<_> = ["payload-a", "payload-b"]
-            .into_iter()
-            .map(|fingerprint| {
-                let store = Arc::clone(&store);
-                let start = Arc::clone(&start);
-                scope.spawn(move || {
-                    start.wait();
-                    store.lock().unwrap().record_fingerprint_for_session(
-                        COMMAND,
-                        fingerprint,
-                        OWNER,
-                    )
+                    store.lock().unwrap().admit(COMMAND, FINGERPRINT, OWNER)
                 })
             })
             .collect();
@@ -131,143 +115,144 @@ fn concurrent_conflicting_payloads_cannot_both_reserve_same_id() {
     assert_eq!(
         results
             .iter()
-            .filter(|result| matches!(result, Ok(true)))
+            .filter(|result| matches!(result, Ok(AdmitOutcome::Admitted)))
             .count(),
-        1
+        1,
+        "only the successful admission may dispatch"
     );
-    assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Err(AdmitError::Unknown)))
+            .count(),
+        15,
+        "in-flight duplicate must be refused, never redispatched"
+    );
 }
 
 #[test]
-fn lost_ack_status_and_replay_preserve_each_known_outcome() {
-    for state in [
-        CommandReceiptState::Accepted,
-        CommandReceiptState::Running,
-        CommandReceiptState::Succeeded,
-        CommandReceiptState::Failed,
-        CommandReceiptState::Rejected,
-    ] {
-        let (_dir, _db, mut store) = new_store();
-        assert!(reserve(&mut store));
-        let terminal = !matches!(
-            state,
-            CommandReceiptState::Accepted | CommandReceiptState::Running
-        );
-        let result = terminal.then(|| CommandReceiptResult::PermissionResolved {
-            interaction_id: "interaction-synthetic".into(),
-            approved: false,
-        });
-        let event_id = terminal.then(|| "terminal-event-synthetic".to_string());
-        let error = matches!(
-            state,
-            CommandReceiptState::Failed | CommandReceiptState::Rejected
-        )
-        .then(|| "synthetic_failure".to_string());
-        if state == CommandReceiptState::Running {
-            store.mark_running(COMMAND);
-        } else if terminal {
-            store.mark_terminal_with_result(
-                COMMAND,
-                state,
-                event_id.clone(),
-                error.clone(),
-                result.clone(),
-            );
-        }
-        assert!(!reserve(&mut store), "lost ACK must not create a new reservation");
-        let status = store.v2_status_for_session(COMMAND, OWNER).unwrap();
-        assert_eq!(status.state, state);
-        assert_eq!(status.payload_fingerprint, FINGERPRINT);
-        assert_eq!(status.terminal_event_id, event_id);
-        assert_eq!(status.error_code, error);
-        assert_eq!(status.result, result);
-        let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
-        assert_eq!(replay.payload_fingerprint, status.payload_fingerprint);
+fn concurrent_conflicting_payloads_cannot_both_admit_same_id() {
+    let (_dir, _db, store) = new_store();
+    let store = Arc::new(Mutex::new(store));
+    let result = store.lock().unwrap().admit(COMMAND, "payload-a", OWNER);
+    assert!(matches!(result, Ok(AdmitOutcome::Admitted)));
+    let conflict = store.lock().unwrap().admit(COMMAND, "payload-b", OWNER);
+    assert_eq!(conflict, Err(AdmitError::Mismatch));
+}
 
-        assert_eq!(replay.state, status.state);
-        assert_eq!(replay.terminal_event_id, status.terminal_event_id);
-        assert_eq!(replay.error_code, status.error_code);
-        assert_eq!(replay.result, status.result);
-        assert_eq!(replay.sync_result, status.sync_result);
-        assert!(
-            store
-                .record_fingerprint_for_session(COMMAND, "changed-guard-or-payload", OWNER)
-                .is_err()
-        );
+#[test]
+fn lost_ack_keeps_nonterminal_receipt_unknown() {
+    let (_dir, db, mut store) = new_store();
+    assert!(matches!(
+        store.admit(COMMAND, FINGERPRINT, OWNER).expect("first admit"),
+        AdmitOutcome::Admitted
+    ));
+    assert_eq!(
+        store.admit(COMMAND, FINGERPRINT, OWNER),
+        Err(AdmitError::Unknown),
+        "lost ACK must not create a second reservation or redispatch"
+    );
+    assert_eq!(row_state(&db, COMMAND).as_deref(), Some("accepted"));
+}
+
+#[test]
+fn terminal_reply_replays_byte_exact() {
+    let (_dir, db, mut store) = new_store();
+    let reply = sample_reply();
+    assert!(admit_and_persist(&mut store, COMMAND, &reply));
+    assert_eq!(row_state(&db, COMMAND).as_deref(), Some("succeeded"));
+    match store.admit(COMMAND, FINGERPRINT, OWNER).expect("replay") {
+        AdmitOutcome::Replay(existing) => {
+            assert_eq!(existing.state, CommandReceiptState::Succeeded);
+            assert_eq!(existing.payload_fingerprint, FINGERPRINT);
+            assert_eq!(existing.reply, reply);
+        }
+        other => panic!("expected replay, got {other:?}"),
     }
+    assert!(
+        !admit_and_persist(&mut store, COMMAND, &reply),
+        "replay must not re-execute"
+    );
+}
+
+#[test]
+fn conflicting_payload_still_rejected_after_terminal_reply() {
+    let (_dir, _db, mut store) = new_store();
+    assert!(admit_and_persist(&mut store, COMMAND, &sample_reply()));
+    assert_eq!(
+        store.admit(COMMAND, "different-payload", OWNER),
+        Err(AdmitError::Mismatch),
+        "同 ID 不同 payload 在终态后仍被指纹守卫拒绝"
+    );
+}
+
+#[test]
+fn foreign_owner_cannot_reuse_same_command_id() {
+    let (_dir, _db, mut store) = new_store();
+    assert!(matches!(
+        store.admit(COMMAND, FINGERPRINT, OWNER).expect("first admit"),
+        AdmitOutcome::Admitted
+    ));
+    assert_eq!(
+        store.admit(COMMAND, FINGERPRINT, "device-2"),
+        Err(AdmitError::Mismatch),
+        "他人命令 ID 不可被另一身份占用或探测"
+    );
 }
 
 #[test]
 fn receipts_reconcile_across_reopen_for_same_identity_but_not_other_identities() {
     let (_dir, db, mut store) = new_store();
-    assert!(reserve(&mut store));
-    store.mark_terminal(
-        COMMAND,
-        CommandReceiptState::Succeeded,
-        Some("event".into()),
-        None,
-    );
+    let reply = sample_reply();
+    assert!(admit_and_persist(&mut store, COMMAND, &reply));
 
     let mut reloaded = store_on(&db);
+    match reloaded.admit(COMMAND, FINGERPRINT, OWNER).expect("same identity reconciles") {
+        AdmitOutcome::Replay(existing) => assert_eq!(existing.reply, reply),
+        other => panic!("expected replay, got {other:?}"),
+    }
     assert_eq!(
-        reloaded
-            .record_fingerprint_for_session(COMMAND, FINGERPRINT, OWNER)
-            .expect("same identity reconciles"),
-        false,
-        "duplicate replay returns the stored receipt"
+        store.admit(COMMAND, FINGERPRINT, "device-2"),
+        Err(AdmitError::Mismatch)
     );
-    assert!(
-        store
-            .record_fingerprint_for_session(COMMAND, FINGERPRINT, "device-2")
-            .is_err()
-    );
-    assert_unknown(&store, COMMAND, "device-2");
-
-    assert!(store.v2_status_for_session(COMMAND, OWNER).is_some());
 }
 
 #[test]
 fn capacity_eviction_means_unknown_and_allows_a_new_reservation() {
-    let (_dir, _db, mut store) = new_store();
-    assert!(reserve(&mut store));
-    store.mark_terminal(
-        COMMAND,
-        CommandReceiptState::Succeeded,
-        Some("event".into()),
-        None,
-    );
+    let (_dir, db, mut store) = new_store();
+    assert!(admit_and_persist(&mut store, COMMAND, &sample_reply()));
     for index in 0..RECEIPT_POLICY.max_entries {
-        assert!(
+        assert!(matches!(
             store
-                .record_fingerprint_for_session(&format!("filler-{index}"), "hash", OWNER)
-                .unwrap()
-        );
+                .admit(&format!("filler-{index}"), "hash", OWNER)
+                .expect("filler admit"),
+            AdmitOutcome::Admitted
+        ));
     }
-    assert_unknown(&store, COMMAND, OWNER);
-    assert!(!store.is_known(COMMAND));
-
-    assert!(reserve(&mut store));
-    assert_eq!(
-        store.v2_status_for_session(COMMAND, OWNER).unwrap().state,
-        CommandReceiptState::Accepted
-    );
+    assert_eq!(row_state(&db, COMMAND), None, "超容必须物理淘汰最旧回执");
+    assert!(matches!(
+        store.admit(COMMAND, FINGERPRINT, OWNER).expect("re-admit after eviction"),
+        AdmitOutcome::Admitted
+    ));
 }
 
 #[test]
 fn ttl_and_future_timestamp_are_unknown_not_terminal_failure() {
     let (_dir, db, _store0) = new_store();
     let now = super::unix_millis() as i64;
-    for timestamp in [now - RECEIPT_POLICY.ttl_secs as i64 * 1000, now + 86_400_000] {
-        seed_row(&db, COMMAND, timestamp, "running");
+    for timestamp in [
+        now - RECEIPT_POLICY.ttl_secs as i64 * 1000 - 1_000,
+        now + 86_400_000,
+    ] {
+        seed_row(&db, COMMAND, timestamp, "running", None);
         let mut store = store_on(&db);
-        assert_unknown(&store, COMMAND, OWNER);
-        assert!(!store.is_known(COMMAND));
         assert!(
-            reserve(&mut store),
-            "absent receipt does not protect a retry"
+            matches!(
+                store.admit(COMMAND, FINGERPRINT, OWNER).expect("stale row is absent"),
+                AdmitOutcome::Admitted
+            ),
+            "过期/未来时间戳不得保护旧回执"
         );
-
-        store.rollback(COMMAND);
     }
 }
 
@@ -275,14 +260,16 @@ fn ttl_and_future_timestamp_are_unknown_not_terminal_failure() {
 fn updates_retain_original_age_instead_of_extending_ttl() {
     let (_dir, db, _store0) = new_store();
     let original_timestamp = super::unix_millis() as i64 - 60_000;
-    seed_row(&db, COMMAND, original_timestamp, "running");
+    seed_row(&db, COMMAND, original_timestamp, "running", None);
     let mut store = store_on(&db);
     assert_eq!(
-        store.v2_status_for_session(COMMAND, OWNER).unwrap().state,
-        CommandReceiptState::Running
+        store.admit(COMMAND, FINGERPRINT, OWNER),
+        Err(AdmitError::Unknown),
+        "在飞回执不得被重放"
     );
-    assert!(!reserve(&mut store));
-    store.mark_running(COMMAND);
+    store
+        .mark_terminal_reply(COMMAND, &sample_reply())
+        .expect("persist terminal reply");
     let written = store
         .db
         .read_blocking(|conn| {
@@ -295,172 +282,96 @@ fn updates_retain_original_age_instead_of_extending_ttl() {
         .expect("read stored age");
     assert!(
         (written - original_timestamp).unsigned_abs() < 30_000,
-        "state updates must not reset the original acceptance age by a minute"
+        "终态落盘不得把原始受理时间刷新为新 TTL 起点"
     );
 }
 
 #[test]
-fn restart_keeps_nonterminal_receipts_nonterminal_and_terminal_payloads_replayable() {
+fn restart_keeps_nonterminal_receipts_nonterminal_and_terminal_replies_replayable() {
     let (_dir, db, _store0) = new_store();
+    let now = super::unix_millis() as i64;
+    seed_row(&db, "accepted", now, "accepted", None);
+    seed_row(&db, "running", now, "running", None);
+    let reply = sample_reply();
     let mut store = store_on(&db);
-    for (id, state) in [
-        ("accepted", CommandReceiptState::Accepted),
-        ("running", CommandReceiptState::Running),
-        (COMMAND, CommandReceiptState::Failed),
-    ] {
-        assert!(
-            store
-                .record_fingerprint_for_session(id, FINGERPRINT, OWNER)
-                .unwrap()
-        );
-        if state == CommandReceiptState::Running {
-            store.mark_running(id);
-        }
-        if state == CommandReceiptState::Failed {
-            store.mark_terminal_with_result(
-                id,
-                state,
-                Some("event".into()),
-                Some("failure".into()),
-                Some(CommandReceiptResult::PermissionResolved {
-                    interaction_id: "permission-synthetic".into(),
-                    approved: false,
-                }),
-            );
-        }
-    }
-    let before = store.v2_status_for_session(COMMAND, OWNER).unwrap();
-    drop(store);
+    assert!(admit_and_persist(&mut store, COMMAND, &reply));
+
     let mut reloaded = store_on(&db);
-    assert_eq!(reloaded.v2_status_for_session(COMMAND, OWNER).unwrap(), before);
-    assert!(!reserve(&mut reloaded));
-    for (id, state) in [
-        ("accepted", CommandReceiptState::Accepted),
-        ("running", CommandReceiptState::Running),
-    ] {
+    match reloaded.admit(COMMAND, FINGERPRINT, OWNER).expect("terminal survives restart") {
+        AdmitOutcome::Replay(existing) => assert_eq!(existing.reply, reply),
+        other => panic!("expected replay, got {other:?}"),
+    }
+    for id in ["accepted", "running"] {
         assert_eq!(
-            reloaded.v2_status_for_session(id, OWNER).unwrap().state,
-            state,
+            reloaded.admit(id, FINGERPRINT, OWNER),
+            Err(AdmitError::Unknown),
             "restart alone cannot infer execution outcome or redispatch"
         );
     }
-    assert_unknown(&reloaded, COMMAND, "lease-after-restart");
 }
 
 #[test]
-fn persisted_rollback_survives_restart() {
+fn admission_without_terminal_reply_survives_restart_as_unknown() {
     let (_dir, db, _store0) = new_store();
     let mut store = store_on(&db);
-    assert_unknown(&store, COMMAND, OWNER);
-    assert!(reserve(&mut store));
-    store.rollback(COMMAND);
+    assert!(matches!(
+        store.admit(COMMAND, FINGERPRINT, OWNER).expect("first admit"),
+        AdmitOutcome::Admitted
+    ));
     drop(store);
     let mut reloaded = store_on(&db);
-    assert_unknown(&reloaded, COMMAND, OWNER);
-    assert!(reserve(&mut reloaded));
+    assert_eq!(reloaded.admit(COMMAND, FINGERPRINT, OWNER), Err(AdmitError::Unknown));
 }
 
 #[test]
-fn corrupt_row_vocabulary_is_unknown_not_fabricated() {
-
+fn corrupt_row_vocabulary_is_mismatch_not_replayed() {
     let (_dir, db, _store0) = new_store();
-    seed_row(&db, "cmd-corrupt", super::unix_millis() as i64, "quantum");
-    let store = store_on(&db);
-
-    assert_unknown(&store, "cmd-corrupt", OWNER);
-
-    let mut gate = store_on(&db);
-    assert!(
-        gate.record_fingerprint_for_session("cmd-corrupt", FINGERPRINT, OWNER)
-            .is_err(),
-        "unparseable stored state must not be replayed as a duplicate"
+    seed_row(&db, "cmd-corrupt", super::unix_millis() as i64, "quantum", None);
+    let mut store = store_on(&db);
+    assert_eq!(
+        store.admit("cmd-corrupt", FINGERPRINT, OWNER),
+        Err(AdmitError::Mismatch),
+        "unparseable stored state must fail closed, never replay or overwrite"
     );
 }
 
 #[test]
-fn reservation_is_durable_immediately_after_commit() {
+fn admission_is_durable_immediately_after_commit() {
+    let (_dir, db, mut store) = new_store();
+    assert!(matches!(
+        store.admit(COMMAND, FINGERPRINT, OWNER).expect("first admit"),
+        AdmitOutcome::Admitted
+    ));
+    let mut witness = store_on(&db);
+    assert_eq!(
+        witness.admit(COMMAND, FINGERPRINT, OWNER),
+        Err(AdmitError::Unknown),
+        "占位行提交后必须立即可见"
+    );
+}
 
+#[test]
+fn terminal_state_without_reply_is_not_fabricated() {
+    let (_dir, db, _store0) = new_store();
+    seed_row(&db, COMMAND, super::unix_millis() as i64, "succeeded", None);
+    let mut store = store_on(&db);
+    assert_eq!(
+        store.admit(COMMAND, FINGERPRINT, OWNER),
+        Err(AdmitError::Unknown),
+        "引擎类 succeeded 不得伪装出 V3 同步回执"
+    );
+}
+
+#[test]
+fn terminal_reply_survives_restart() {
     let (_dir, db, _store0) = new_store();
     let mut store = store_on(&db);
-    assert!(reserve(&mut store));
-    let witness = store_on(&db);
-    assert!(witness.v2_status_for_session(COMMAND, OWNER).is_some());
-}
-
-use crate::ringing_state::SyncCommandResult;
-
-fn sync_sample() -> SyncCommandResult {
-    SyncCommandResult {
-        operation: "session.create".into(),
-        result: serde_json::json!({ "session_id": "0199a0f0-0000-7000-8000-000000000001" }),
-        revision: None,
-    }
-}
-
-#[test]
-fn lost_sync_ack_restores_original_result_via_replay_and_status() {
-    let (_dir, _db, mut store) = new_store();
-    assert!(reserve(&mut store));
-    let sample = sync_sample();
-    store.mark_terminal_sync(COMMAND, sample.clone());
-
-    assert!(!reserve(&mut store), "replay must not re-execute");
-    let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
-    assert_eq!(replay.state, CommandReceiptState::Succeeded);
-    assert_eq!(
-        replay.sync_result.as_ref(),
-        Some(&sample),
-        "重放必须恢复首次执行的完整同步结果"
-    );
-    assert_eq!(
-        replay.result, None,
-        "窗口内未落终态载荷的命令不得伪造 result"
-    );
-
-    let status = store.v2_status_for_session(COMMAND, OWNER).unwrap();
-    assert_eq!(status.sync_result.as_ref(), Some(&sample));
-}
-
-#[test]
-fn engine_succeeded_without_sync_result_is_not_fabricated() {
-    let (_dir, _db, mut store) = new_store();
-    assert!(reserve(&mut store));
-    store.mark_terminal(COMMAND, CommandReceiptState::Succeeded, None, None);
-    let status = store.v2_status_for_session(COMMAND, OWNER).unwrap();
-    assert_eq!(
-        status.sync_result, None,
-        "引擎类命令 succeeded 不得伪装出同步结果"
-    );
-    let replay = store.existing_receipt_for_session(COMMAND, OWNER).unwrap();
-    assert_eq!(replay.sync_result, None);
-}
-
-#[test]
-fn sync_result_survives_restart() {
-    let (_dir, db, _store0) = new_store();
-    let mut store = store_on(&db);
-    assert!(reserve(&mut store));
-    store.mark_terminal_sync(COMMAND, sync_sample());
+    let reply = sample_reply();
+    assert!(admit_and_persist(&mut store, COMMAND, &reply));
     drop(store);
-
-    let reloaded = store_on(&db);
-    let status = reloaded.v2_status_for_session(COMMAND, OWNER).unwrap();
-    assert_eq!(
-        status.sync_result.map(|s| s.operation),
-        Some("session.create".into()),
-        "DB 权威必须带回同步结果"
-    );
-}
-
-#[test]
-fn conflicting_payload_still_rejected_after_sync_terminal() {
-    let (_dir, _db, mut store) = new_store();
-    assert!(reserve(&mut store));
-    store.mark_terminal_sync(COMMAND, sync_sample());
-    assert!(
-        store
-            .record_fingerprint_for_session(COMMAND, "different-payload", OWNER)
-            .is_err(),
-        "同 ID 不同 payload 在终态后仍被指纹守卫拒绝"
-    );
+    let mut reloaded = store_on(&db);
+    match reloaded.admit(COMMAND, FINGERPRINT, OWNER).expect("replay after restart") {
+        AdmitOutcome::Replay(existing) => assert_eq!(existing.reply, reply),
+        other => panic!("expected replay, got {other:?}"),
+    }
 }

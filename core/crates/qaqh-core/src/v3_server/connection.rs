@@ -241,7 +241,7 @@ async fn serve_stream<T: MuxTransport, B: V3Backend>(
                     _ = wait_true(&mut conn_cancel) => {}
                 }
             });
-            serve_control(&server, stream, identity, connection).await;
+            serve_control(Arc::clone(&server), stream, identity, connection).await;
         }
         StreamKind::SessionEvents {
             session_id,
@@ -263,6 +263,19 @@ async fn serve_stream<T: MuxTransport, B: V3Backend>(
                     since_seq,
                     connection.subscribe_cancel(),
                 )
+                .await;
+        }
+        StreamKind::DaemonEvents => {
+            let Some(identity) = connection.identity() else {
+                log::warn!("v3_conn: 未认证连接试图开 DaemonEvents 流");
+                return;
+            };
+            if identity.is_revoked() {
+                return;
+            }
+            server
+                .backend
+                .serve_daemon_events(stream, identity, connection.subscribe_cancel())
                 .await;
         }
         StreamKind::ShellPty {
@@ -344,9 +357,12 @@ async fn handshake<T: MuxTransport, B: V3Backend>(
     }
 }
 
+/// 控制面同时在飞上限（每条连接）。
+const MAX_INFLIGHT_CONTROL_CALLS: usize = 64;
+
 async fn serve_control<T: MuxTransport, B: V3Backend>(
-    server: &V3Server<T, B>,
-    mut stream: T::BiStream,
+    server: Arc<V3Server<T, B>>,
+    stream: T::BiStream,
     identity: Arc<ConnectionIdentity>,
     connection: Arc<ConnectionState>,
 ) {
@@ -355,37 +371,101 @@ async fn serve_control<T: MuxTransport, B: V3Backend>(
         blob_pushes: connection.blob_sender(),
         attached_sessions: connection.attached_sessions(),
     };
-    let mut cancel = connection.subscribe_cancel();
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (reply_tx, mut reply_rx) = mpsc::channel::<ControlReply>(MAX_INFLIGHT_CONTROL_CALLS);
+    let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT_CONTROL_CALLS));
+
+    // 写半流：顺序写回执（复用 FrameBuffer），首条 Terminal 回执 flush 后收摊。
+    let writer_connection = Arc::clone(&connection);
+    let writer_server = Arc::clone(&server);
+    let mut writer_cancel = connection.subscribe_cancel();
+    let mut writer_task = tokio::spawn(async move {
+        let mut scratch = qaqh_transport::framing::FrameBuffer::new();
+        loop {
+            let reply = tokio::select! {
+                biased;
+                _ = wait_true(&mut writer_cancel) => break,
+                next = reply_rx.recv() => match next {
+                    Some(reply) => reply,
+                    None => break,
+                },
+            };
+            let terminal_stop = matches!(
+                &reply.response,
+                ControlResponse::System(SystemResponse::StopAck { accepted: true, .. })
+            );
+            if let Err(error) =
+                qaqh_transport::framing::write_frame_buffered(&mut writer, &reply, &mut scratch)
+                    .await
+            {
+                log::debug!("v3_conn: 回执写失败（{error}），整条连接收摊");
+                writer_connection.cancel();
+                break;
+            }
+            if terminal_stop {
+                writer_server.backend.request_shutdown();
+                writer_connection.cancel();
+                break;
+            }
+        }
+    });
+
+    // 读循环：按帧并发派发，慢请求（公网 / 探活）绝不阻塞后续控制面 RPC。
+    let mut tasks = JoinSet::new();
+    let mut reader_stop = connection.subscribe_cancel();
     loop {
+        let permit = tokio::select! {
+            biased;
+            _ = wait_true(&mut reader_stop) => {
+                log::info!("v3_conn: 连接已取消（吊销/停机），控制面收流");
+                break;
+            }
+            permit = inflight.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                if joined.is_err() {
+                    log::debug!("v3_conn: 控制面执行任务 panic");
+                }
+                continue;
+            }
+        };
+        // 优先收割已完成任务（不额外等待帧）。
+        while let Some(joined) = tasks.try_join_next() {
+            if joined.is_err() {
+                log::debug!("v3_conn: 控制面执行任务 panic");
+            }
+        }
         let call: ControlCall = tokio::select! {
             biased;
-            _ = wait_true(&mut cancel) => {
-                log::info!("v3_conn: 连接已取消（吊销/停机），控制面收流");
-                return;
-            }
-            frame = read_frame(&mut stream) => match frame {
+            _ = wait_true(&mut reader_stop) => break,
+            frame = read_frame(&mut reader) => match frame {
                 Ok(call) => call,
                 Err(error) => {
                     log::debug!("v3_conn: 控制面收流（{error}），整条连接收摊");
                     connection.cancel();
-                    return;
+                    break;
                 }
             },
         };
-        let reply = execute(server, &context, call).await;
-        if let Err(error) = write_frame(&mut stream, &reply).await {
-            log::debug!("v3_conn: 回执写失败（{error}），整条连接收摊");
-            connection.cancel();
-            return;
-        }
-        if matches!(
-            &reply.response,
-            ControlResponse::System(SystemResponse::StopAck { accepted: true, .. })
-        ) {
-            server.backend.request_shutdown();
-            connection.cancel();
-            return;
-        }
+        let server = Arc::clone(&server);
+        let task_context = context.clone();
+        let reply_tx = reply_tx.clone();
+        tasks.spawn(async move {
+            let _permit = permit;
+            let reply = execute(&server, &task_context, call).await;
+            let _ = reply_tx.send(reply).await;
+        });
+    }
+    // 连接收流：等在飞任务自然收敛（不回包则丢弃），再收写半流。
+    while tasks.join_next().await.is_some() {}
+    drop(reply_tx);
+    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut writer_task)
+        .await
+        .is_err()
+    {
+        writer_task.abort();
     }
 }
 
@@ -396,6 +476,14 @@ async fn execute<T: MuxTransport, B: V3Backend>(
 ) -> ControlReply {
     let device = &context.identity.device;
     let command_id = call.command_id.clone();
+    // 只读查询：天然幂等且应取最新视图，不进入回执表（零 SQLite 读写）。
+    if !call.request.is_mutating() {
+        let response = server.dispatch(context, call.request).await;
+        return ControlReply {
+            command_id,
+            response,
+        };
+    }
     let fingerprint = request_fingerprint(&call.request);
     let pairing_secret = matches!(
         &call.request,
@@ -414,30 +502,8 @@ async fn execute<T: MuxTransport, B: V3Backend>(
         match server.state.receipts.begin(device, &command_id) {
             ReceiptStart::Duplicate(reply) => return (*reply).clone(),
             ReceiptStart::Fresh { publish } => {
-                match server
-                    .backend
-                    .lookup_receipt(device, &command_id, &fingerprint)
-                    .await
-                {
-                    Ok(Some(reply)) => {
-                        return (*server.state.receipts.finish(
-                            device,
-                            &command_id,
-                            reply,
-                            &publish,
-                        ))
-                        .clone();
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        server.state.receipts.abandon(device, &command_id);
-                        return ControlReply {
-                            command_id,
-                            response: ControlResponse::Error(error),
-                        };
-                    }
-                }
-                let Some(request) = request.take() else {
+                let Some(consumed) = request.take() else {
+                    server.state.receipts.abandon(device, &command_id);
                     return ControlReply {
                         command_id,
                         response: ControlResponse::Error(rpc(
@@ -446,24 +512,36 @@ async fn execute<T: MuxTransport, B: V3Backend>(
                         )),
                     };
                 };
-                if let Err(error) = server
+                let replay = match server
                     .backend
-                    .reserve_receipt(device, &command_id, &fingerprint)
+                    .admit_receipt(device, &command_id, &fingerprint)
                     .await
                 {
-                    server.state.receipts.abandon(device, &command_id);
-                    return ControlReply {
-                        command_id,
-                        response: ControlResponse::Error(error),
-                    };
+                    Ok(crate::v3_server::facade::ReceiptAdmission::Fresh) => None,
+                    Ok(crate::v3_server::facade::ReceiptAdmission::Replay(reply)) => Some(reply),
+                    Err(error) => {
+                        server.state.receipts.abandon(device, &command_id);
+                        return ControlReply {
+                            command_id,
+                            response: ControlResponse::Error(error),
+                        };
+                    }
+                };
+                if let Some(reply) = replay {
+                    return (*server.state.receipts.finish(
+                        device,
+                        &command_id,
+                        reply,
+                        &publish,
+                    ))
+                    .clone();
                 }
-                let response = server.dispatch(context, request).await;
+                let response = server.dispatch(context, consumed).await;
                 let reply = ControlReply {
                     command_id: command_id.clone(),
                     response,
                 };
                 if pairing_secret {
-
                     if replayable_pairing_secret {
                         return (*server.state.receipts.finish(
                             device,
@@ -581,5 +659,58 @@ mod tests {
         );
         drop(events);
         drop(transport);
+    }
+
+    /// 宪法 #12 红→绿：控制面并发多路复用——慢只读请求（400ms）在飞期间，
+    /// 同一连接上的 Health 必须在 150ms 内返回（旧串行实现会被堵约 400ms）。
+    #[tokio::test]
+    async fn control_reader_dispatches_slow_read_request_without_head_of_line_blocking() {
+        let (client_transport, server_transport) =
+            duplex_pair_with_buffer(MuxConfig::default(), 64 * 1024);
+        let state = harness::state();
+        let backend = harness::SlowBackend {
+            inner: crate::v3_server::facade::SkeletonBackend::new(Arc::clone(&state)),
+            list_delay: Duration::from_millis(400),
+        };
+        let server = crate::v3_server::V3Server::with_backend(
+            server_transport,
+            Arc::clone(&state),
+            backend,
+        );
+        let server_task = tokio::spawn(Arc::clone(&server).serve());
+        let client = Arc::new(
+            harness::connect(
+                client_transport,
+                harness::owner_hello("control-mux-concurrency"),
+            )
+            .await,
+        );
+        let slow_client = Arc::clone(&client);
+        let slow = tokio::spawn(async move {
+            slow_client
+                .call(ControlRequest::Session(qaqh_protocol::SessionRequest::List {
+                    include_archived: true,
+                }))
+                .await
+        });
+        // 让慢请求先占据一个服务端处理任务。
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let started = tokio::time::Instant::now();
+        client
+            .call(ControlRequest::System(qaqh_protocol::SystemRequest::Health))
+            .await
+            .expect("并发的 Health 必须成功");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "慢只读请求不得阻塞同连接的 Health（实测 {elapsed:?}）"
+        );
+        assert!(
+            !slow.is_finished(),
+            "Health 返回时慢请求仍应在飞，证明服务端真并发派发"
+        );
+        slow.await.expect("slow task").expect("slow list");
+        drop(client);
+        server_task.await.expect("server task").expect("server loop");
     }
 }

@@ -162,8 +162,7 @@ fn send(daemon: &mut DaemonStore, request: BridgeRequest) -> Result<(), String> 
 }
 
 pub(crate) fn save(daemon: &mut DaemonStore, patch: ConfigPatch) -> Result<(), String> {
-    patch.validate()?;
-    send(daemon, crate::daemon::config_patch_request(&patch))
+    crate::config_optimistic::save(daemon, patch)
 }
 
 fn catalog_command(daemon: &mut DaemonStore, request: ConfigRequest) -> Result<(), String> {

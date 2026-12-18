@@ -148,10 +148,16 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
         health,
         ControlResponse::System(SystemResponse::Health { .. })
     ));
-    let health_again = client
-        .call_idempotent("same-health", ControlRequest::System(SystemRequest::Health))
+    let goal_request = ControlRequest::Session(SessionRequest::SetGoal {
+        session_id: SessionId::new(session_id).expect("valid session id"),
+        objective: "idempotent write replay".to_string(),
+        status: Some(GoalStatus::Paused),
+        token_budget: Some(64),
+    });
+    let first_goal = client
+        .call_idempotent("same-goal", goal_request.clone())
         .await
-        .expect("first health");
+        .expect("first write command");
     client
         .call(ControlRequest::Session(SessionRequest::Attach {
             session_id: SessionId::new(session_id).expect("valid session id"),
@@ -180,7 +186,9 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
                 goal: Some(goal), ..
             } = frame.event
             {
-                break goal;
+                if goal.objective == "verify real owner projection" {
+                    break goal;
+                }
             }
         }
     })
@@ -232,11 +240,11 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
     )
     .await
     .expect("reconnect through real UDS");
-    let health_replay = restarted_client
-        .call_idempotent("same-health", ControlRequest::System(SystemRequest::Health))
+    let goal_replay = restarted_client
+        .call_idempotent("same-goal", goal_request)
         .await
         .expect("durable replay after backend restart");
-    assert_eq!(health_again, health_replay);
+    assert_eq!(first_goal, goal_replay);
 
     let sessions = restarted_client
         .call(ControlRequest::Session(SessionRequest::List {
@@ -280,22 +288,35 @@ async fn real_service_sqlite_uds_and_client_share_one_v3_backend() {
         panic!("unexpected redeemed response: {redeemed:?}");
     };
     let db = service.owners().db().clone();
-    let (token_leaks, code_leaks) = db
+    let stored = db
         .read_blocking(move |conn| {
-            let token_leaks = conn.query_row(
-                "SELECT COUNT(*) FROM command_receipts WHERE instr(sync_result_json, ?1) > 0 OR instr(fingerprint, ?1) > 0",
-                [&token],
-                |row| row.get::<_, i64>(0),
+            let mut stmt = conn.prepare(
+                "SELECT fingerprint, sync_result_json FROM command_receipts",
             )?;
-            let code_leaks = conn.query_row(
-                "SELECT COUNT(*) FROM command_receipts WHERE instr(sync_result_json, ?1) > 0 OR instr(fingerprint, ?1) > 0",
-                [&code],
-                |row| row.get::<_, i64>(0),
-            )?;
-            Ok::<_, rusqlite::Error>((token_leaks, code_leaks))
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, rusqlite::Error>(rows)
         })
         .expect("inspect receipt storage");
-    assert_eq!((token_leaks, code_leaks), (0, 0));
+    for secret in [token.as_bytes(), code.as_bytes()] {
+        for (fingerprint, reply) in &stored {
+            assert!(
+                !fingerprint.as_bytes().windows(secret.len()).any(|w| w == secret),
+                "回执指纹不得携带配对密钥明文"
+            );
+            let reply = reply.as_deref().unwrap_or_default();
+            assert!(
+                !reply.windows(secret.len()).any(|w| w == secret),
+                "终态回执字节不得携带配对密钥明文"
+            );
+        }
+    }
     let replay = restarted_client
         .call_idempotent("one-time-pairing", redeem)
         .await
@@ -546,4 +567,523 @@ async fn v3_bridge_streams_deliver_tool_artifact_view_and_failure_view_end_to_en
     server.await.expect("server task").expect("server loop");
     drop(backend);
     crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}
+
+/// 宪法 #12 红→绿反证（Slice 1+2）：
+/// 1. 只读查询绝不写 `command_receipts`（零 SQLite 读写）；
+/// 2. 写命令直返权威 `SessionResponse::Summary` 并落 1 条 durable 回执；
+/// 3. 标题写口经 `StreamKind::DaemonEvents` 在 500ms 内实时推达（零轮询）。
+#[tokio::test]
+async fn readonly_queries_skip_receipts_and_daemon_events_push_write_results() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let session_raw = "01JDAEMONEVENTSV30000000";
+    let cwd = temp.path().to_string_lossy().into_owned();
+    service
+        .owners()
+        .db()
+        .write_blocking(move |conn| {
+            qaqh_session::db::sessions::create_session(
+                conn,
+                &qaqh_session::db::sessions::NewSession {
+                    session_id: session_raw.to_string(),
+                    parent_session_id: None,
+                    title: "before".to_string(),
+                    title_source: Some("user".to_string()),
+                    cwd: Some(cwd),
+                    model: None,
+                    tool_mode: Some("standard".to_string()),
+                    model_selection: None,
+                    custom_tools: None,
+                    frozen_annotation: None,
+                    ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
+                },
+            )
+        })
+        .expect("create persisted session");
+
+    let hub = Arc::new(RingingHub::with_database(
+        "daemon-events-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let config = ServerConfig {
+        build_id: "daemon-events-test".to_string(),
+        server_instance_id: "daemon-events-instance".to_string(),
+        channel: "dev".to_string(),
+        ..Default::default()
+    };
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let socket = super::local_ipc_path(temp.path());
+    let endpoint =
+        crate::v3_server::endpoint::local_ipc_endpoint(&config, socket.to_string_lossy());
+    crate::v3_server::endpoint::publish(temp.path(), &endpoint).expect("publish endpoint");
+
+    let state = ServerState::new(config.clone(), os_user.clone());
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        Arc::clone(&hub),
+        Arc::new(Mutex::new(PairingTable::new())),
+        Arc::clone(&devices),
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+
+    let mut listener = bind_local_ipc(&socket).await.expect("bind UDS");
+    let server_backend = backend.clone();
+    let server = tokio::spawn(async move {
+        let transport = listener.accept().await.expect("accept local client");
+        crate::v3_server::V3Server::with_backend(transport, state, server_backend)
+            .serve()
+            .await
+    });
+    let client = V3Client::connect_local(
+        temp.path(),
+        Some("daemon-events-test"),
+        "dev",
+        "daemon-events-client",
+        false,
+    )
+    .await
+    .expect("connect through real UDS");
+    let mut daemon_events = client
+        .attach_daemon_events()
+        .await
+        .expect("attach daemon events");
+    assert_eq!(
+        daemon_events.attach().stream,
+        qaqh_protocol::StreamKind::DaemonEvents
+    );
+
+    client
+        .call(ControlRequest::System(SystemRequest::Health))
+        .await
+        .expect("health");
+    client
+        .call(ControlRequest::Session(SessionRequest::List {
+            include_archived: true,
+        }))
+        .await
+        .expect("session list");
+    let receipts_after_reads: i64 = service
+        .owners()
+        .db()
+        .read_blocking(|conn| conn.query_row("SELECT COUNT(*) FROM command_receipts", [], |row| row.get(0)))
+        .expect("count receipts");
+    assert_eq!(
+        receipts_after_reads, 0,
+        "只读查询必须零 command_receipts 落盘（HTTP 时代无差别幂等回执必须消失）"
+    );
+
+    let session_id = SessionId::new(session_raw).expect("valid session id");
+    let renamed = client
+        .call_idempotent(
+            "rename-daemon-event",
+            ControlRequest::Session(SessionRequest::Rename {
+                session_id: session_id.clone(),
+                title: "事件推送标题".to_string(),
+            }),
+        )
+        .await
+        .expect("rename");
+    let ControlResponse::Session(SessionResponse::Summary(summary)) = renamed else {
+        panic!("写口必须直返权威摘要：{renamed:?}");
+    };
+    assert_eq!(summary.title.as_deref(), Some("事件推送标题"));
+
+    let pushed = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            let frame = daemon_events.next_frame().await.expect("daemon event frame");
+            if let qaqh_protocol::DaemonEvent::SessionUpserted { session } = frame.event
+                && session.session_id == session_id
+                && session.title.as_deref() == Some("事件推送标题")
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(pushed.is_ok(), "DaemonEvents 必须在 500ms 内推送标题变更");
+
+    let receipts_after_write: i64 = service
+        .owners()
+        .db()
+        .read_blocking(|conn| conn.query_row("SELECT COUNT(*) FROM command_receipts", [], |row| row.get(0)))
+        .expect("count receipts");
+    assert_eq!(receipts_after_write, 1, "写命令必须落且只落一条 durable 幂等回执");
+
+    drop(daemon_events);
+    drop(client);
+    server.await.expect("server task").expect("server loop");
+    crate::v3_server::endpoint::retire(temp.path()).expect("retire endpoint");
+}
+
+/// 宪法 #12 红→绿：连续两次 PatchSettings（按最新修订号）都必须直返权威 Summary，
+/// 两次修订号单调递增且各自落一条 durable 回执（前端 settings_pending 不会死锁）。
+#[tokio::test]
+async fn consecutive_patch_settings_each_return_authoritative_summary() {
+    use qaqh_protocol::{SessionSettingsPatch, SessionSummary, ToolsSettingPatch};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let session_raw = "01JPATCHSETTINGSV3000000";
+    let cwd = temp.path().to_string_lossy().into_owned();
+    service
+        .owners()
+        .db()
+        .write_blocking(move |conn| {
+            qaqh_session::db::sessions::create_session(
+                conn,
+                &qaqh_session::db::sessions::NewSession {
+                    session_id: session_raw.to_string(),
+                    parent_session_id: None,
+                    title: "patch settings".to_string(),
+                    title_source: Some("user".to_string()),
+                    cwd: Some(cwd),
+                    model: None,
+                    tool_mode: Some("standard".to_string()),
+                    model_selection: None,
+                    custom_tools: None,
+                    frozen_annotation: None,
+                    ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
+                },
+            )
+        })
+        .expect("create persisted session");
+
+    let hub = Arc::new(RingingHub::with_database(
+        "patch-settings-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let state = crate::v3_server::harness::state();
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        hub,
+        Arc::new(Mutex::new(PairingTable::new())),
+        devices,
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+    let session_id = SessionId::new(session_raw).expect("valid session id");
+    backend
+        .ensure_session_runtime(&session_id)
+        .await
+        .expect("session runtime lookup")
+        .expect("session runtime");
+
+    let (client_transport, server_transport) =
+        qaqh_transport::duplex::duplex_pair_with_buffer(qaqh_transport::MuxConfig::default(), 256 * 1024);
+    let server_state = Arc::clone(&state);
+    let server_backend = backend.clone();
+    let server = tokio::spawn(async move {
+        crate::v3_server::V3Server::with_backend(server_transport, server_state, server_backend)
+            .serve()
+            .await
+    });
+    let client = V3Client::connect(
+        client_transport,
+        crate::v3_server::harness::owner_hello("patch-settings-owner"),
+    )
+    .await
+    .expect("connect");
+
+    let listed = client
+        .call(ControlRequest::Session(SessionRequest::List {
+            include_archived: true,
+        }))
+        .await
+        .expect("session list");
+    let ControlResponse::Session(SessionResponse::Sessions(summaries)) = listed else {
+        panic!("会话列表回执形状不符：{listed:?}");
+    };
+    let initial = summaries
+        .iter()
+        .find(|summary: &&SessionSummary| summary.session_id == session_id)
+        .expect("fresh session summary")
+        .settings_revision;
+
+    let first = client
+        .call_idempotent(
+            "patch-settings-1",
+            ControlRequest::Session(SessionRequest::PatchSettings {
+                session_id: session_id.clone(),
+                patch: SessionSettingsPatch {
+                    tools: Some(ToolsSettingPatch::Standard),
+                    ..Default::default()
+                },
+                expected_revision: initial,
+            }),
+        )
+        .await
+        .expect("第一次 PatchSettings 必须成功");
+    let ControlResponse::Session(SessionResponse::Summary(first_summary)) = first else {
+        panic!("PatchSettings 必须直返权威 Summary，收到 {first:?}");
+    };
+    assert!(
+        first_summary.settings_revision > initial,
+        "首次改设置必须推进权威修订号：{} -> {}",
+        initial,
+        first_summary.settings_revision
+    );
+
+    let second = client
+        .call_idempotent(
+            "patch-settings-2",
+            ControlRequest::Session(SessionRequest::PatchSettings {
+                session_id: session_id.clone(),
+                patch: SessionSettingsPatch {
+                    tools: Some(ToolsSettingPatch::Ptc),
+                    ..Default::default()
+                },
+                expected_revision: first_summary.settings_revision,
+            }),
+        )
+        .await
+        .expect("第二次 PatchSettings（新修订号）必须成功，不得卡在旧修订");
+    let ControlResponse::Session(SessionResponse::Summary(second_summary)) = second else {
+        panic!("连续第二次 PatchSettings 必须继续直返权威 Summary，收到 {second:?}");
+    };
+    assert!(
+        second_summary.settings_revision > first_summary.settings_revision,
+        "连续改设置必须继续推进权威修订号：{} -> {}",
+        first_summary.settings_revision,
+        second_summary.settings_revision
+    );
+
+    let receipts: i64 = service
+        .owners()
+        .db()
+        .read_blocking(|conn| conn.query_row("SELECT COUNT(*) FROM command_receipts", [], |row| row.get(0)))
+        .expect("count receipts");
+    assert_eq!(receipts, 2, "两次写命令各落且只落一条 durable 回执");
+
+    drop(client);
+    server.await.expect("server task").expect("server loop");
+}
+
+/// 宪法 #12 红→绿：DaemonEvents 按连接身份过滤——配对设备只收到自己可访问会话的事件，
+/// 永远收不到未授权会话与管理面（配置/工作区/Providers/MCP）事件；Owner 全量可见。
+#[tokio::test]
+async fn daemon_events_are_scoped_to_device_authorized_sessions() {
+    use qaqh_client::v3::DaemonEventsStream;
+    use qaqh_protocol::{DaemonEvent, DaemonEventFrame, JsonText, StreamKind};
+    use tokio::io::AsyncRead;
+
+    async fn wait_for<S>(
+        stream: &mut DaemonEventsStream<S>,
+        label: &str,
+        predicate: impl Fn(&DaemonEvent) -> bool,
+    ) -> DaemonEventFrame
+    where
+        S: AsyncRead + Unpin,
+    {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let frame = stream.next_frame().await.expect("daemon event frame");
+                if predicate(&frame.event) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("2s 内未等到 {label}"))
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let allowed_raw = "01JDEVICESCOPEALLOWED000";
+    let denied_raw = "01JDEVICESCOPEDENIED0000";
+    let cwd = temp.path().to_string_lossy().into_owned();
+    for raw in [allowed_raw, denied_raw] {
+        let cwd = cwd.clone();
+        service
+            .owners()
+            .db()
+            .write_blocking(move |conn| {
+                qaqh_session::db::sessions::create_session(
+                    conn,
+                    &qaqh_session::db::sessions::NewSession {
+                        session_id: raw.to_string(),
+                        parent_session_id: None,
+                        title: format!("seed-{raw}"),
+                        title_source: Some("user".to_string()),
+                        cwd: Some(cwd),
+                        model: None,
+                        tool_mode: Some("standard".to_string()),
+                        model_selection: None,
+                        custom_tools: None,
+                        frozen_annotation: None,
+                        ephemeral: false,
+                        backend_kind: "native".into(),
+                        acp_agent_id: None,
+                    },
+                )
+            })
+            .expect("create persisted session");
+    }
+
+    let hub = Arc::new(RingingHub::with_database(
+        "device-scope-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let state = crate::v3_server::harness::state();
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        hub,
+        Arc::new(Mutex::new(PairingTable::new())),
+        devices,
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+
+    let allowed_id = SessionId::new(allowed_raw).expect("allowed id");
+    let denied_id = SessionId::new(denied_raw).expect("denied id");
+    let allowed_runtime = backend
+        .ensure_session_runtime(&allowed_id)
+        .await
+        .expect("allowed runtime lookup")
+        .expect("allowed runtime");
+    allowed_runtime.allow_device(&crate::v3_server::harness::paired_device());
+    backend
+        .ensure_session_runtime(&denied_id)
+        .await
+        .expect("denied runtime lookup")
+        .expect("denied runtime");
+
+    let (owner_transport, owner_server_transport) =
+        qaqh_transport::duplex::duplex_pair_with_buffer(qaqh_transport::MuxConfig::default(), 256 * 1024);
+    let (device_transport, device_server_transport) =
+        qaqh_transport::duplex::duplex_pair_with_buffer(qaqh_transport::MuxConfig::default(), 256 * 1024);
+    let owner_state = Arc::clone(&state);
+    let owner_backend = backend.clone();
+    let owner_server = tokio::spawn(async move {
+        crate::v3_server::V3Server::with_backend(owner_server_transport, owner_state, owner_backend)
+            .serve()
+            .await
+    });
+    let device_state = Arc::clone(&state);
+    let device_backend = backend.clone();
+    let device_server = tokio::spawn(async move {
+        crate::v3_server::V3Server::with_backend(device_server_transport, device_state, device_backend)
+            .serve()
+            .await
+    });
+    let owner = V3Client::connect(
+        owner_transport,
+        crate::v3_server::harness::owner_hello("device-scope-owner"),
+    )
+    .await
+    .expect("owner connect");
+    let device = V3Client::connect(
+        device_transport,
+        crate::v3_server::harness::device_hello("device-scope-device"),
+    )
+    .await
+    .expect("device connect");
+    let mut owner_events = owner.attach_daemon_events().await.expect("owner daemon events");
+    let mut device_events = device.attach_daemon_events().await.expect("device daemon events");
+    assert_eq!(owner_events.attach().stream, StreamKind::DaemonEvents);
+    assert_eq!(device_events.attach().stream, StreamKind::DaemonEvents);
+
+    let is_upsert = |session_id: &SessionId, title: &'static str| {
+        let session_id = session_id.clone();
+        move |event: &DaemonEvent| {
+            matches!(
+                event,
+                DaemonEvent::SessionUpserted { session }
+                    if session.session_id == session_id && session.title.as_deref() == Some(title)
+            )
+        }
+    };
+
+    // 1) 已授权会话：Owner 与设备都必须收到（同时证明设备订阅已激活）。
+    owner
+        .call_idempotent(
+            "scope-rename-allowed",
+            ControlRequest::Session(SessionRequest::Rename {
+                session_id: allowed_id.clone(),
+                title: "设备可见标题".to_string(),
+            }),
+        )
+        .await
+        .expect("rename allowed");
+    wait_for(&mut owner_events, "owner 已授权会话 upsert", is_upsert(&allowed_id, "设备可见标题")).await;
+    wait_for(&mut device_events, "device 已授权会话 upsert", is_upsert(&allowed_id, "设备可见标题")).await;
+
+    // 2) 未授权会话：只有 Owner 收到，设备不得收到。
+    owner
+        .call_idempotent(
+            "scope-rename-denied",
+            ControlRequest::Session(SessionRequest::Rename {
+                session_id: denied_id.clone(),
+                title: "主设备私有标题".to_string(),
+            }),
+        )
+        .await
+        .expect("rename denied");
+    wait_for(&mut owner_events, "owner 未授权会话 upsert", is_upsert(&denied_id, "主设备私有标题")).await;
+
+    // 3) 管理面事件（ConfigChanged）：只有 Owner 收到，设备不得收到。
+    owner
+        .call_idempotent(
+            "scope-config-patch",
+            ControlRequest::Config(qaqh_protocol::ConfigRequest::PatchFull {
+                patch: JsonText::new("{}"),
+            }),
+        )
+        .await
+        .expect("config patch");
+    wait_for(&mut owner_events, "owner ConfigChanged", |event| {
+        matches!(event, DaemonEvent::ConfigChanged)
+    })
+    .await;
+
+    // 设备端：接下来 400ms 内收到的每一帧都只能是已授权会话的事件。
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, device_events.next_frame()).await {
+            Ok(Ok(frame)) => match &frame.event {
+                DaemonEvent::SessionUpserted { session } => assert_eq!(
+                    session.session_id, allowed_id,
+                    "设备不得收到未授权会话的 upsert：{frame:?}"
+                ),
+                other => panic!("设备不得收到管理面/未授权事件：{other:?}"),
+            },
+            Ok(Err(error)) => panic!("设备事件流不得中途断开：{error:?}"),
+            Err(_) => break,
+        }
+    }
+
+    drop(device_events);
+    drop(owner_events);
+    drop(device);
+    drop(owner);
+    device_server.await.expect("device server task").expect("device server loop");
+    owner_server.await.expect("owner server task").expect("owner server loop");
 }

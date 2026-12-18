@@ -4,8 +4,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use qaqh_protocol::{ContentHash, SessionId};
 use qaqh_protocol::{
-    BlobChunkFrame, BlobTransferRole, DeliveryClass, FrameMeta, ResyncReason, SessionEvent,
-    SessionEventFrame, ShellOutputFrame, StreamAttach, StreamKind,
+    BlobChunkFrame, BlobTransferRole, DaemonEventFrame, DeliveryClass, FrameMeta, ResyncReason,
+    SessionEvent, SessionEventFrame, ShellOutputFrame, StreamAttach, StreamKind,
 };
 use qaqh_transport::{FrameBuffer, read_frame, write_frame, write_frame_buffered};
 use sha2::{Digest, Sha256};
@@ -44,6 +44,49 @@ impl StreamFacade for SkeletonBackend {
             &mut cancel,
         )
         .await;
+    }
+
+    async fn serve_daemon_events<S>(
+        &self,
+        mut stream: S,
+        _identity: Arc<ConnectionIdentity>,
+        mut cancel: watch::Receiver<bool>,
+    ) where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let attach = StreamAttach {
+            stream: StreamKind::DaemonEvents,
+            seq: 0,
+            timeline_epoch: 0,
+        };
+        if write_frame(&mut stream, &attach).await.is_err() {
+            return;
+        }
+        let mut live = self.state.subscribe_daemon_events();
+        let mut seq = 0u64;
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = wait_true(&mut cancel) => return,
+                maybe = live.recv() => match maybe {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+            };
+            seq += 1;
+            let frame = DaemonEventFrame {
+                meta: FrameMeta {
+                    seq,
+                    server_ts_ms: now_ms(),
+                    delivery: DeliveryClass::Reliable,
+                },
+                event,
+            };
+            if write_frame(&mut stream, &frame).await.is_err() {
+                return;
+            }
+        }
     }
 
     async fn serve_shell_pty<S>(

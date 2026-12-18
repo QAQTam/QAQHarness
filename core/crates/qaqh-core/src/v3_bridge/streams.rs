@@ -3,8 +3,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use qaqh_protocol::SessionId;
 use qaqh_protocol::{
-    BlobTransferRole, DeliveryClass, FrameMeta, ResyncReason, SessionEvent, SessionEventFrame,
-    ShellOutputFrame, StreamAttach, StreamKind,
+    BlobTransferRole, DaemonEvent, DaemonEventFrame, DeliveryClass, FrameMeta, ResyncReason,
+    SessionEvent, SessionEventFrame, ShellOutputFrame, StreamAttach, StreamKind,
 };
 use qaqh_transport::write_frame;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -13,10 +13,39 @@ use tokio::sync::watch;
 use super::{RealBackend, blob, shell};
 use crate::v3_server::bus::DeltaCoalescer;
 use crate::v3_server::facade::StreamFacade;
-use crate::v3_server::identity::ConnectionIdentity;
+use crate::v3_server::identity::{ConnectionIdentity, Scope};
 use crate::v3_server::now_ms;
+use crate::v3_server::state::ServerState;
 
 const MAX_CLIENT_UPLOAD_BLOB_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 全局事件按连接身份严格过滤（Fail-Closed）：
+/// - 主设备作用域（Owner）：全量可见；
+/// - 已配对设备作用域（Device）：只看该设备已被授权的会话，且管理面事件（工作区/配置/MCP）一律不可见。
+fn daemon_event_visible(
+    state: &ServerState,
+    identity: &ConnectionIdentity,
+    event: &DaemonEvent,
+) -> bool {
+    match identity.scope {
+        Scope::Owner => true,
+        Scope::Device => match event {
+            DaemonEvent::SessionUpserted { session } => state
+                .session(&session.session_id)
+                .is_some_and(|runtime| runtime.can_access(&identity.device)),
+            DaemonEvent::SessionActivityChanged { session_id, .. } => state
+                .session(session_id)
+                .is_some_and(|runtime| runtime.can_access(&identity.device)),
+            DaemonEvent::SessionRemoved { session_id } => state
+                .session(session_id)
+                .is_some_and(|runtime| runtime.can_access(&identity.device)),
+            DaemonEvent::WorkspacesChanged
+            | DaemonEvent::ConfigChanged
+            | DaemonEvent::ProvidersChanged
+            | DaemonEvent::McpStatusChanged => false,
+        },
+    }
+}
 
 async fn wait_true(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&flag| flag).await;
@@ -230,6 +259,56 @@ impl StreamFacade for RealBackend {
                 return;
             }
             if removed {
+                return;
+            }
+        }
+    }
+
+    async fn serve_daemon_events<S>(
+        &self,
+        mut stream: S,
+        identity: Arc<ConnectionIdentity>,
+        mut cancel: watch::Receiver<bool>,
+    ) where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let attach = StreamAttach {
+            stream: StreamKind::DaemonEvents,
+            seq: 0,
+            timeline_epoch: 0,
+        };
+        if write_frame(&mut stream, &attach).await.is_err() {
+            return;
+        }
+        let mut live = self.state.subscribe_daemon_events();
+        let mut seq = 0u64;
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = wait_true(&mut cancel) => return,
+                maybe = live.recv() => match maybe {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
+                        // 事件缺口：绝不静默跳过（Fail-Closed），直接断流让前端重连重取权威快照。
+                        log::warn!("v3_daemon_events: 订阅滞后丢弃 {dropped} 帧，断流待重连重同步");
+                        return;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+            };
+            if !daemon_event_visible(&self.state, &identity, &event) {
+                continue;
+            }
+            seq += 1;
+            let frame = DaemonEventFrame {
+                meta: FrameMeta {
+                    seq,
+                    server_ts_ms: now_ms(),
+                    delivery: DeliveryClass::Reliable,
+                },
+                event,
+            };
+            if write_frame(&mut stream, &frame).await.is_err() {
                 return;
             }
         }

@@ -257,3 +257,213 @@ fn probe_total_memory_mib() -> u64 {
     }
     0
 }
+
+/// 测试专用慢后端：把 `SessionRequest::List` 延迟固定时长，其余请求原样转发。
+///
+/// 用于证明服务端控制面读写半流 + 并发 spawn 的多路复用：慢只读请求不得阻塞后续快速请求。
+pub(crate) struct SlowBackend {
+    pub(crate) inner: SkeletonBackend,
+    pub(crate) list_delay: Duration,
+}
+
+impl super::facade::V3Backend for SlowBackend {}
+
+impl super::facade::SystemFacade for SlowBackend {
+    fn handle_system(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::SystemRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::SystemResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_system(context, request)
+    }
+}
+
+impl super::facade::SessionFacade for SlowBackend {
+    async fn handle_session(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::SessionRequest,
+    ) -> Result<qaqh_protocol::SessionResponse, qaqh_protocol::RpcError> {
+        if matches!(request, qaqh_protocol::SessionRequest::List { .. }) {
+            tokio::time::sleep(self.list_delay).await;
+        }
+        super::facade::SessionFacade::handle_session(&self.inner, context, request).await
+    }
+
+    fn handle_command(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::CommandRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::CommandResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_command(context, request)
+    }
+
+    fn handle_catalog(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::ToolCatalogRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::ToolCatalogResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_catalog(context, request)
+    }
+
+    fn handle_workspace(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::WorkspaceRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::WorkspaceResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_workspace(context, request)
+    }
+}
+
+impl super::facade::ShellFacade for SlowBackend {
+    fn handle_shell(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::ShellRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::ShellResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_shell(context, request)
+    }
+}
+
+impl super::facade::ConfigAccountFacade for SlowBackend {
+    fn handle_config(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::ConfigRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::ConfigResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_config(context, request)
+    }
+
+    fn handle_account(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::AccountRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::AccountResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_account(context, request)
+    }
+
+    fn handle_pairing(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::PairingRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::PairingResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_pairing(context, request)
+    }
+}
+
+impl super::facade::MarketplaceFacade for SlowBackend {
+    fn handle_marketplace(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::MarketplaceRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::MarketplaceResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_marketplace(context, request)
+    }
+}
+
+impl super::facade::McpFacade for SlowBackend {
+    fn handle_mcp(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::McpRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::McpResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_mcp(context, request)
+    }
+}
+
+impl super::facade::GitxFacade for SlowBackend {
+    fn handle_gitx(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::GitxRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::GitxResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_gitx(context, request)
+    }
+}
+
+impl super::facade::FsFacade for SlowBackend {
+    fn handle_fs(
+        &self,
+        context: &super::facade::CallContext,
+        request: qaqh_protocol::FsRequest,
+    ) -> impl std::future::Future<Output = Result<qaqh_protocol::FsResponse, qaqh_protocol::RpcError>> + Send {
+        self.inner.handle_fs(context, request)
+    }
+}
+
+impl super::facade::BlobFacade for SlowBackend {
+    fn push_blob<W: tokio::io::AsyncWrite + Unpin + Send>(
+        &self,
+        writer: &mut W,
+        hash: qaqh_protocol::ContentHash,
+        expected_len: u64,
+    ) -> impl std::future::Future<Output = Result<u64, qaqh_protocol::RpcError>> + Send {
+        super::facade::BlobFacade::push_blob(&self.inner, writer, hash, expected_len)
+    }
+}
+
+impl super::facade::StreamFacade for SlowBackend {
+    fn serve_session_events<S>(
+        &self,
+        stream: S,
+        identity: Arc<super::identity::ConnectionIdentity>,
+        session_id: SessionId,
+        since_seq: u64,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> impl std::future::Future<Output = ()> + Send
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        super::facade::StreamFacade::serve_session_events(
+            &self.inner, stream, identity, session_id, since_seq, cancel,
+        )
+    }
+
+    fn serve_daemon_events<S>(
+        &self,
+        stream: S,
+        identity: Arc<super::identity::ConnectionIdentity>,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> impl std::future::Future<Output = ()> + Send
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        super::facade::StreamFacade::serve_daemon_events(&self.inner, stream, identity, cancel)
+    }
+
+    fn serve_shell_pty<S>(
+        &self,
+        stream: S,
+        identity: Arc<super::identity::ConnectionIdentity>,
+        shell_id: String,
+        from_offset: u64,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> impl std::future::Future<Output = ()> + Send
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        super::facade::StreamFacade::serve_shell_pty(
+            &self.inner, stream, identity, shell_id, from_offset, cancel,
+        )
+    }
+
+    fn serve_client_blob<S>(
+        &self,
+        stream: S,
+        identity: Arc<super::identity::ConnectionIdentity>,
+        role: qaqh_protocol::BlobTransferRole,
+    ) -> impl std::future::Future<Output = ()> + Send
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        super::facade::StreamFacade::serve_client_blob(&self.inner, stream, identity, role)
+    }
+
+    fn teardown(
+        &self,
+        identity: &super::identity::ConnectionIdentity,
+        sessions: &std::collections::BTreeSet<SessionId>,
+    ) {
+        super::facade::StreamFacade::teardown(&self.inner, identity, sessions)
+    }
+}

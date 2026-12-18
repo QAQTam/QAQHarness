@@ -157,6 +157,8 @@ pub struct Runtime {
     /// 名下，**进程内只铸一次**——重连复用同一身份，daemon 侧才能把同一窗口的
     /// 重连归并为同一实例（`ADR-0042` 铁律 5）。
     client_instance_id: String,
+    #[cfg(test)]
+    recorded_starts: Mutex<Vec<(String, u64)>>,
 }
 
 impl Runtime {
@@ -180,6 +182,8 @@ impl Runtime {
             generation: AtomicU64::new(0),
             target: Mutex::new(target),
             client_instance_id,
+            #[cfg(test)]
+            recorded_starts: Mutex::new(Vec::new()),
         });
 
         let _ = msg_tx.send(RuntimeMsg::Conn(ConnEvent::Ready {
@@ -276,6 +280,16 @@ impl Runtime {
         self.start_stream(session_id.to_string(), since_seq);
     }
 
+    /// 停止指定会话的事件流，等待权威快照落地后再按新水位重订。
+    pub fn stop_stream(&self, session_id: &str) {
+        self.abort_stream(session_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_recorded_starts(&self) -> Vec<(String, u64)> {
+        std::mem::take(&mut *self.recorded_starts.lock().expect("recorded_starts"))
+    }
+
     fn abort_stream(&self, session_id: &str) {
         if let Some(handle) = self.streams.lock().expect("streams lock").remove(session_id) {
             handle.abort();
@@ -283,6 +297,11 @@ impl Runtime {
     }
 
     fn start_stream(&self, session_id: String, since_seq: u64) {
+        #[cfg(test)]
+        self.recorded_starts
+            .lock()
+            .expect("recorded_starts")
+            .push((session_id.clone(), since_seq));
         let Some(client) = self.client_opt() else {
             return;
         };
@@ -376,6 +395,8 @@ impl Runtime {
             generation: AtomicU64::new(0),
             target: Mutex::new(target),
             client_instance_id: "test-instance".to_string(),
+            #[cfg(test)]
+            recorded_starts: Mutex::new(Vec::new()),
         })
     }
 }
@@ -422,6 +443,10 @@ async fn stream_loop(
                     match item {
                         Ok(frame) => {
                             since_seq = frame.meta.seq;
+                            let is_resync = matches!(
+                                frame.event,
+                                qaqh_protocol::SessionEvent::ResyncRequired { .. }
+                            );
                             if msg_tx
                                 .send(RuntimeMsg::SessionEvent {
                                     session_id: session_id.clone(),
@@ -429,6 +454,11 @@ async fn stream_loop(
                                 })
                                 .is_err()
                             {
+                                return;
+                            }
+                            if is_resync {
+                                // 流水位已失效：立即退出旧泵，等待 App 拉完权威快照后
+                                // 再以 `snapshot.seq` 显式 `restart_stream`，绝不用旧水位空转重试。
                                 return;
                             }
                         }

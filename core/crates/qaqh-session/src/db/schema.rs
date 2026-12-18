@@ -278,6 +278,7 @@ CREATE TABLE command_receipts (
     accepted_at_ms    INTEGER NOT NULL
 );
 CREATE INDEX idx_command_receipts_owner ON command_receipts(client_session_id, accepted_at_ms);
+CREATE INDEX idx_command_receipts_accepted_at ON command_receipts(accepted_at_ms);
 
 CREATE TABLE quota_reservations (
     reservation_id   TEXT PRIMARY KEY,
@@ -320,6 +321,12 @@ pub fn initialize(conn: &mut Connection) -> Result<(), DbError> {
             });
         }
     }
+    // 纯增量幂等索引（不改表形状/不动数据）：既有库补建按 `accepted_at_ms` 的过期清理索引。
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_command_receipts_accepted_at \
+         ON command_receipts(accepted_at_ms)",
+        [],
+    )?;
     tx.execute(
         "INSERT OR REPLACE INTO schema_version (version) VALUES (?1)",
         [SCHEMA_VERSION],

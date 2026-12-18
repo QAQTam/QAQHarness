@@ -27,6 +27,7 @@ pub mod session;
 mod session_ops;
 pub mod settings;
 mod settings_ops;
+pub mod sidebar_ops;
 pub mod slash;
 pub mod subagent;
 pub mod team;
@@ -126,8 +127,8 @@ pub enum ActionResult {
     ConfigLoaded(Result<ConfigDto, String>),
     ConfigWrite {
         label: &'static str,
-        /// 写后回读的配置读模型（`ConfigRequest::LoadFull` 的结果）。
-        result: Result<ConfigDto, String>,
+        /// 写后权威配置读模型（`PatchFull` 直返 `FullDocument` 解析结果；目录写口为 `None`，配置未变）。
+        result: Result<Option<ConfigDto>, String>,
     },
     Uploaded {
         session_id: String,
@@ -1047,6 +1048,10 @@ pub struct App {
     pub settings_saving: bool,
     /// 右侧 workspace 面板开关（F4；窄终端自动隐藏）。
     pub show_workspace: bool,
+    pub sidebar: sidebar_ops::SidebarState,
+    pub terminal_width: u16,
+    pub a2ui_collapsed: bool,
+    pub active_a2ui_surface: usize,
     pub tracked_session_ids: HashSet<String>,
     /// todo 详情折叠（F6）。
     pub show_todo_detail: bool,
@@ -1203,6 +1208,10 @@ impl App {
             workspaces_fetching: false,
             settings_saving: false,
             show_workspace: true,
+            sidebar: sidebar_ops::SidebarState::default(),
+            terminal_width: 0,
+            a2ui_collapsed: false,
+            active_a2ui_surface: 0,
             tracked_session_ids: HashSet::new(),
             show_todo_detail: true,
             last_tick: Instant::now(),
@@ -1518,19 +1527,21 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
             ..
         } = &frame.event
         {
-            if let Some(sess) = self.sessions.get_mut(&session_id) {
+            let delay = if let Some(sess) = self.sessions.get_mut(&session_id) {
                 sess.cursor.require_resync(*timeline_epoch);
-            }
+                sess.cursor.resync_backoff()
+            } else {
+                Duration::ZERO
+            };
             log::warn!("session {session_id} requires resync: {reason:?}");
             self.toast(
                 NoticeLevel::Warn,
                 format!("会话 {session_id} 需要重同步，已重取快照"),
             );
-            // 两条腿一起走：快照给出新基线，事件流从 0 全量回放（游标按 `seq`
-            // 去重，重复帧无害）。只重取快照而不重订流，会漏掉「缺口之后、
-            // 重连之前」的可靠帧。
-            self.runtime.restart_stream(&session_id, 0);
-            self.spawn_bootstrap(session_id);
+            // 先停掉已失效的事件流，等 `Bootstrap` 拿到权威水位 `snapshot.seq` 后再续订；
+            // 严禁硬传 `0` 抢跑重连（回放尾淘汰后会直接引发 0ms CursorGap 活锁风暴）。
+            self.runtime.stop_stream(&session_id);
+            self.spawn_bootstrap_after(session_id, delay);
             return;
         }
         let accepted = self
@@ -1874,12 +1885,18 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
             }
             SessionEvent::SurfaceUpdated { op, .. } => {
                 if let Some(sess) = self.sessions.get_mut(&session_id) {
-                    apply_surface_op(&mut sess.surfaces, (**op).clone());
+                    crate::ui::v2::a2ui::apply_surface_op(&mut sess.surfaces, (**op).clone());
                 }
                 self.redraw_requested = true;
             }
             SessionEvent::AcpOptionsUpdated { .. } => {
                 // TUI 不渲染 ACP 动态选项控件；重取快照时由 SessionSnapshot 权威同步。
+            }
+            SessionEvent::TodosUpdated { todos, .. } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.todos = Some((**todos).clone());
+                }
+                self.redraw_requested = true;
             }
             SessionEvent::ResyncRequired { .. } => {
                 // 已在 `handle_event_frame` 入口处理（关闸 + 重取快照）。
@@ -2059,6 +2076,7 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 };
                 // 游标先接管水位（快照是权威基线），再由 UI 投影消费同一快照；
                 // 后续事件只经游标放行。
+                let was_awaiting_resync = sess.cursor.awaiting_resync;
                 sess.cursor.rebaseline(&snapshot);
                 sess.cursor.reset_interactions();
                 let first_load = !sess.ready;
@@ -2105,6 +2123,9 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 self.maybe_autosend_pending_prompt(&session_id);
                 if !transcript_content_ids.is_empty() {
                     self.download_transcript_contents(session_id.clone(), transcript_content_ids);
+                }
+                if was_awaiting_resync && self.tracked_session_ids.contains(&session_id) {
+                    self.runtime.restart_stream(&session_id, snapshot.seq);
                 }
                 self.redraw_requested = true;
             }
@@ -2317,7 +2338,9 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 Ok(dto) => {
                     self.toast(NoticeLevel::Info, format!("{label} 已保存"));
                     self.settings_saving = false;
-                    if label == "设置" {
+                    if label == "设置"
+                        && let Some(dto) = dto
+                    {
                         self.config = Some(dto);
                         for overlay in &mut self.overlays {
                             if let Overlay::Settings(st) = overlay {
@@ -2325,8 +2348,6 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                             }
                         }
                         self.after_config_loaded();
-                    } else {
-                        self.fetch_config();
                     }
                 }
                 Err(error) => {
@@ -2442,7 +2463,14 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
     /// 经 `AppMsg::Action` 回来——「上传目标是哪个 session_id」这类归属信息因此仍可断言。
     /// 后台重新 bootstrap 一个 session_id（v2 流建立/重连、或 reset 后）。
     fn spawn_bootstrap(&mut self, session_id: String) {
+        self.spawn_bootstrap_after(session_id, Duration::ZERO);
+    }
+
+    fn spawn_bootstrap_after(&mut self, session_id: String, delay: Duration) {
         self.spawn_api(move |api, tx| async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             let result = api.bootstrap(&session_id).await;
             let _ = tx.send(AppMsg::Action(ActionResult::Bootstrap {
                 session_id,
@@ -2552,7 +2580,20 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 return;
             }
             Some(GlobalKey::SessionList) => {
-                self.open_session_list();
+                if self.overlays.is_empty() && !self.sidebar.focused && self.is_sidebar_visible() {
+                    self.focus_sidebar();
+                } else {
+                    self.sidebar.focused = false;
+                    self.open_session_list();
+                }
+                return;
+            }
+            Some(GlobalKey::ToggleSidebar) => {
+                self.toggle_sidebar();
+                return;
+            }
+            Some(GlobalKey::FocusSidebar) => {
+                self.toggle_sidebar_focus();
                 return;
             }
             Some(GlobalKey::ToggleSettings) => {
@@ -2622,6 +2663,9 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
         // 避免误输入到隐藏的父会话 composer。
         if self.inspecting() {
             self.inspect_key(key);
+            return;
+        }
+        if self.sidebar_key(key) {
             return;
         }
 
@@ -2735,6 +2779,88 @@ mod tests {
         cursor.rebaseline(&snapshot);
         assert!(!cursor.awaiting_resync, "快照落地必须放闸");
         assert!(cursor.accept(&fx::frame(7, fx::answer_delta("b1", "继续"))));
+    }
+
+    /// **断流防活锁回归**：收到 `ResyncRequired` 时绝不能硬传 `since_seq = 0` 抢跑重连；
+    /// 必须先关闸停流并等 `Bootstrap` 落地，再用权威 `snapshot.seq` 重订流（且连续缺口退避递增）。
+    #[test]
+    fn resync_required_waits_for_snapshot_seq_before_restarting_stream() {
+        let (mut app, _rx) = app();
+        open(&mut app);
+        let sid = fx::session_id().as_str().to_owned();
+        app.tracked_session_ids.insert(sid.clone());
+        let _ = app.runtime.take_recorded_starts();
+
+        // 1. 收到 CursorGap：立即关闸，绝不调用 restart_stream(..., 0)。
+        app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+            session_id: sid.clone(),
+            frame: Box::new(fx::frame(
+                10,
+                SessionEvent::ResyncRequired {
+                    session_id: fx::session_id(),
+                    reason: crate::protocol::ResyncReason::CursorGap,
+                    timeline_epoch: 2,
+                },
+            )),
+        }));
+        assert!(session(&app).cursor.awaiting_resync);
+        assert_eq!(
+            session(&app).cursor.resync_backoff(),
+            Duration::ZERO,
+            "首次 resync 应 0ms 立即恢复"
+        );
+        assert!(
+            app.runtime.take_recorded_starts().is_empty(),
+            "收到 ResyncRequired 时严禁立即以 since_seq=0 重启流"
+        );
+
+        // 2. 快照落地后以权威 seq=42 重启流。
+        let mut snapshot = fx::snapshot();
+        snapshot.seq = 42;
+        snapshot.timeline_epoch = 2;
+        app.handle(AppMsg::Action(ActionResult::Bootstrap {
+            session_id: sid.clone(),
+            result: Ok(Box::new(snapshot.clone())),
+        }));
+        assert!(!session(&app).cursor.awaiting_resync);
+        assert_eq!(app.runtime.take_recorded_starts(), vec![(sid.clone(), 42)]);
+
+        // 3. 正常态下再次收到冗余 Bootstrap 不得重复重启流。
+        app.handle(AppMsg::Action(ActionResult::Bootstrap {
+            session_id: sid.clone(),
+            result: Ok(Box::new(snapshot)),
+        }));
+        assert!(app.runtime.take_recorded_starts().is_empty());
+
+        // 4. 若未经过正常帧而连续触发 ResyncRequired，退避必须生效，并在 accept 正常帧后清零。
+        for _ in 0..2 {
+            app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+                session_id: sid.clone(),
+                frame: Box::new(fx::frame(
+                    43,
+                    SessionEvent::ResyncRequired {
+                        session_id: fx::session_id(),
+                        reason: crate::protocol::ResyncReason::CursorGap,
+                        timeline_epoch: 2,
+                    },
+                )),
+            }));
+        }
+        assert!(
+            session(&app).cursor.resync_backoff() >= Duration::from_millis(500),
+            "连续 resync 必须触发退避防风暴"
+        );
+        let mut recovered = fx::snapshot();
+        recovered.seq = 50;
+        app.handle(AppMsg::Action(ActionResult::Bootstrap {
+            session_id: sid.clone(),
+            result: Ok(Box::new(recovered)),
+        }));
+        app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
+            session_id: sid,
+            frame: Box::new(fx::frame(51, fx::answer_delta("b1", "恢复"))),
+        }));
+        assert_eq!(session(&app).cursor.resync_backoff(), Duration::ZERO);
     }
 
     /// **快照投影**：快照里的块/工具/回合终态必须一次投影到位。
@@ -2977,47 +3103,5 @@ mod tests {
         assert_eq!(truncate_str("中文字符", 2), "中…");
         assert_eq!(truncate_str("中文字符", 3), "中文…");
         assert_eq!(truncate_str("abc", 10), "abc");
-    }
-}
-
-fn apply_surface_op(
-    surfaces: &mut Vec<crate::protocol::a2ui::SurfaceDocument>,
-    op: crate::protocol::a2ui::A2uiSurfaceOp,
-) {
-    use crate::protocol::a2ui::{A2uiSurfaceOp, SurfaceDocument};
-    match op {
-        A2uiSurfaceOp::CreateSurface {
-            surface_id,
-            catalog_id,
-            root_id,
-            components,
-            data_model,
-            functions,
-        } => {
-            if let Ok(doc) = SurfaceDocument::from_create(
-                surface_id.clone(),
-                catalog_id,
-                root_id,
-                components,
-                data_model,
-                functions,
-            ) {
-                surfaces.retain(|d| d.surface_id != surface_id);
-                surfaces.push(doc);
-            }
-        }
-        A2uiSurfaceOp::UpdateComponents { surface_id, components } => {
-            if let Some(doc) = surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
-                let _ = doc.update_components(components);
-            }
-        }
-        A2uiSurfaceOp::UpdateDataModel { surface_id, path, value } => {
-            if let Some(doc) = surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
-                let _ = doc.update_data_model(&path, value);
-            }
-        }
-        A2uiSurfaceOp::DeleteSurface { surface_id } => {
-            surfaces.retain(|d| d.surface_id != surface_id);
-        }
     }
 }

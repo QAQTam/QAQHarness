@@ -290,6 +290,7 @@ fn discriminant(event: &SessionEvent) -> String {
         SessionEvent::SessionRemoved { .. } => "SessionRemoved",
         SessionEvent::SurfaceUpdated { .. } => "SurfaceUpdated",
         SessionEvent::AcpOptionsUpdated { .. } => "AcpOptionsUpdated",
+        SessionEvent::TodosUpdated { .. } => "TodosUpdated",
         SessionEvent::ResyncRequired { .. } => "ResyncRequired",
     };
     name.to_string()

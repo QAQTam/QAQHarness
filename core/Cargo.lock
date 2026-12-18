@@ -4098,6 +4098,7 @@ dependencies = [
  "libmimalloc-sys",
  "log",
  "mimalloc",
+ "postcard",
  "qaqh-auth",
  "qaqh-client",
  "qaqh-config",

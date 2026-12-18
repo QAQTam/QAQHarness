@@ -44,7 +44,7 @@ use crate::ui::v2::workspace;
 use crate::app::NoticeLevel;
 use crate::protocol::GoalStatus;
 
-mod fullscreen;
+pub(crate) mod fullscreen;
 mod pointer;
 use fullscreen::{
     FullscreenView, MessageHit, activate_message_action, draw_fullscreen_agent,
@@ -262,6 +262,7 @@ async fn run_loop(
             fullscreen_view.close_menu();
         }
         let size = terminal.terminal.size()?;
+        app.terminal_width = size.width;
         if terminal.note_terminal_size(size.width, size.height) {
             draw_gate.dirty = true;
             fullscreen_view.close_menu();
@@ -545,6 +546,14 @@ fn sync_pointer_visual(app: &mut App, fullscreen_view: &mut FullscreenView) {
     };
     fullscreen_view.pointer.sidebar_hover = visual.hovered.as_ref().and_then(sidebar_index);
     fullscreen_view.pointer.sidebar_pressed = visual.pressed.as_ref().and_then(sidebar_index);
+    fullscreen_view.pointer.hovered_button = visual
+        .hovered
+        .as_ref()
+        .and_then(crate::ui::v2::fullscreen::ChromeButton::from_target);
+    fullscreen_view.pointer.pressed_button = visual
+        .pressed
+        .as_ref()
+        .and_then(crate::ui::v2::fullscreen::ChromeButton::from_target);
 
     let menu_hover = visual
         .hovered
@@ -581,6 +590,7 @@ fn handle_non_mouse_message(
     }
     if let AppMsg::Key(key) = &msg
         && *route == ScreenRoute::Agent
+        && !app.sidebar.focused
     {
         match key.code {
             KeyCode::PageUp => {
@@ -717,7 +727,42 @@ fn dispatch_pointer_action(
                 frames.invalidate();
             }
             PointerTarget::Agent(AgentTarget::SidebarRow(index)) => {
-                app.sidebar_open(index);
+                app.sidebar_activate_row(index);
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::SidebarNew) => {
+                app.sidebar_new_session();
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::SidebarArchive) => {
+                app.sidebar_toggle_archived();
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::SidebarFilter) => {
+                app.sidebar_start_filter();
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::ToggleSidebar) => {
+                app.toggle_sidebar();
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::CycleMode) => {
+                app.toggle_mode();
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::A2uiToggle) => {
+                app.toggle_a2ui_collapsed();
+                fullscreen_view.pointer_state.clear();
+                frames.invalidate();
+            }
+            PointerTarget::Agent(AgentTarget::A2uiCycle) => {
+                app.cycle_a2ui_surface();
                 fullscreen_view.pointer_state.clear();
                 frames.invalidate();
             }
@@ -758,13 +803,17 @@ fn dispatch_pointer_action(
             }
             _ => {}
         },
-        PointerAction::Scroll { up, .. } => {
+        PointerAction::Scroll { up, column, .. } => {
             match route {
                 ScreenRoute::Workspace(workspace_route) => {
                     handle_workspace_scroll(app, workspace_route, up)
                 }
                 ScreenRoute::Agent => {
-                    if up {
+                    if app.is_sidebar_visible()
+                        && column < crate::ui::v2::sidebar::rail_width(app.terminal_width)
+                    {
+                        app.sidebar_scroll_list(up, 3);
+                    } else if up {
                         fullscreen_view.scroll_up(app, 3);
                     } else {
                         fullscreen_view.scroll_down(app, 3);
@@ -1121,21 +1170,15 @@ fn clear_screen(frame: &mut Frame, theme: &Theme) {
 struct AgentRender {
     lines: Vec<Line<'static>>,
     cursor: Option<Position>,
-    /// 子代理预览条的命中矩形（**相对本块左上角**，高度恒为 1）；`None` = 这一帧
-    /// 没画。渲染与命中登记共用这一份几何——各算一次就迟早错位。
     subagent_strip: Option<Rect>,
-    /// 首页「继续上次」可点行的命中信息（相对本块左上角，高度恒为 1）。
-    /// 渲染与命中登记共用同一份几何；只有品牌画面非空。
+    a2ui_dock: Option<(u16, crate::ui::v2::chrome::A2uiDockOutput)>,
     home_rows: Vec<BrandRow>,
 }
 
-/// 首页最近会话行：渲染器写回，命中登记照着登记。
 #[derive(Debug)]
 struct BrandRow {
-    /// 行在 `lines` 里的下标（被 truncate 裁掉的行不登记）。
     row: usize,
     session_id: String,
-    /// 非空锚点列（行首的 ▸），strict probe 要求锚点 cell 非空。
     anchor_x: u16,
 }
 
@@ -1146,12 +1189,10 @@ struct AgentLayout {
     stream_rows: usize,
     thinking_rows: usize,
     composer_rows: usize,
-    /// 状态行（已并入快捷键提示）。
     status_rows: usize,
-    /// 子代理预览条（0 = 没有运行中的子代理）。
     subagent_rows: usize,
-    /// sticky 待办面板占的行数（0 = 不显示）。
     todo_rows: usize,
+    a2ui_rows: usize,
 }
 
 impl AgentLayout {
@@ -1164,6 +1205,7 @@ impl AgentLayout {
             .saturating_add(self.status_rows)
             .saturating_add(self.subagent_rows)
             .saturating_add(self.todo_rows)
+            .saturating_add(self.a2ui_rows)
     }
 }
 
@@ -1522,11 +1564,8 @@ fn status_line(app: &App, width: u16, theme: &Theme) -> Line<'static> {
                 ));
             }
             optional.push(Span::styled(
-                format!(
-                    " · {}",
-                    session.tool_mode.as_str()
-                ),
-                Style::new().fg(theme.text.dim),
+                format!(" · {}", session.tool_mode.as_str()),
+                Style::new().fg(crate::ui::v2::chrome::mode_color(&session.tool_mode, theme)),
             ));
             for span in usage_segments(session, app.context_limit(), theme) {
                 optional.push(span);
@@ -1576,7 +1615,9 @@ fn status_line(app: &App, width: u16, theme: &Theme) -> Line<'static> {
         |spans: &[Span<'static>]| -> usize { spans.iter().map(|span| span.content.width()).sum() };
     let urgent = toast.is_some() || app.conn_error.is_some();
     let room = (width as usize).saturating_sub(used(&spans) + clock.content.width());
-    let hint = (!urgent).then(|| shortcuts_hint(app, room)).flatten();
+    let hint = (!urgent)
+        .then(|| crate::ui::v2::chrome::shortcuts_hint(app, room))
+        .flatten();
     let mut budget = room.saturating_sub(hint.map_or(0, |hint| hint.width() + 1));
     for span in optional {
         let span_width = span.content.width();
@@ -1701,69 +1742,6 @@ fn token_rate(session: &SessionState) -> Option<f64> {
         return None;
     }
     Some(usage.output_tokens as f64 * 1000.0 / elapsed_ms as f64)
-}
-
-/// 底部快捷键提示的两个版本（完整 / 紧凑）。
-///
-/// 合并进状态行之后，给它的宽度是**算出来的剩余列**而不是固定的终端宽度阈值，
-/// 所以这里只产出候选文本，选哪一个由 [`shortcuts_hint`] 按剩余空间决定。
-fn shortcuts_variants(app: &App) -> (&'static str, &'static str) {
-    let slash_open = app.overlays.is_empty() && !app.slash_candidates().is_empty();
-    let waiting = app
-        .active_session()
-        .is_some_and(|session| session.is_waiting_user());
-    let streaming = app
-        .active_session()
-        .is_some_and(|session| session.streaming.is_some());
-    let has_attachment = app
-        .active_session()
-        .is_some_and(|session| !session.composer.attachments.is_empty());
-    let text = if waiting {
-        "Enter 应答 · Esc 取消 · F1 帮助"
-    } else if slash_open {
-        "↑↓ 选择 · Tab/Enter 补全 · Esc 关闭 · F1 帮助"
-    } else if streaming {
-        "Esc 中止 · Ctrl+Y 撤销 · Ctrl+E 压缩 · F1 帮助"
-    } else if has_attachment {
-        "Enter 发送 · Ctrl+A 附件 · Ctrl+Y 撤销 · F1 帮助"
-    } else if app.active_session().is_some() {
-        "Enter 发送 · Alt+T 展开思考 · Alt+E 展开工具 · Ctrl+P 模式 · F1 帮助"
-    } else {
-        "Ctrl+N 新建 · Ctrl+L 会话 · F1 帮助 · Ctrl+Q 退出"
-    };
-    let compact = if waiting {
-        "Enter 应答 · Esc 取消"
-    } else if slash_open {
-        "↑↓ 选择 · Enter 补全"
-    } else if streaming {
-        "Esc 中止 · Ctrl+E 压缩"
-    } else if has_attachment {
-        "Enter 发送 · Ctrl+A 附件"
-    } else if app.active_session().is_some() {
-        "Enter 发送 · Alt+Enter 换行"
-    } else {
-        "Ctrl+N 新建 · Ctrl+L 会话"
-    };
-    (text, compact)
-}
-
-/// 这一行还能给的列数 → 画哪一版快捷键提示（都放不下就不画）。
-///
-/// 优先**紧凑版**：完整版约 60 列，在 80~120 列的终端上会把 model / mode / cwd /
-/// usage 全挤掉——那些是状态，提示只是提示。只有剩余空间明显富余（完整版 +
-/// 一屏常驻项）时才升级到完整版。提示是不可丢弃的吗？不是：宁可让它消失，也不
-/// 让它把 `ready` / 模型 / 上下文挤没。
-fn shortcuts_hint(app: &App, room: usize) -> Option<&'static str> {
-    /// 升级到完整版需要额外富余的列数（留给常驻项）。
-    const FULL_HINT_SLACK: usize = 30;
-    let (full, compact) = shortcuts_variants(app);
-    if room >= full.width() + FULL_HINT_SLACK {
-        Some(full)
-    } else if room > compact.width() {
-        Some(compact)
-    } else {
-        None
-    }
 }
 
 /// 子代理预览条的左缩进（与转录区正文同一档）。

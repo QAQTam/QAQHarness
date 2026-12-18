@@ -564,6 +564,7 @@ pub(crate) enum TimelineItem {
     },
     TurnOutcome(TurnId),
     Surface(String),
+    Optimistic(String),
 }
 
 pub(crate) struct TimelineProjection {
@@ -741,6 +742,7 @@ pub(crate) fn build_timeline_items(
         flush_turn(&mut current_turn, &mut items, &mut emitted_turns);
         append_orphan_turn_outcomes(&mut items, &store.turns, &emitted_turns);
         crate::a2ui::host::inject_surface_items(store, &mut items);
+        crate::optimistic::push_item(store, &mut items);
         return TimelineProjection {
             items,
             live_tail_attached: false,
@@ -839,6 +841,7 @@ pub(crate) fn build_timeline_items(
         live_tail_attached = true;
     }
     crate::a2ui::host::inject_surface_items(store, &mut items);
+    crate::optimistic::push_item(store, &mut items);
 
     TimelineProjection {
         items,
@@ -3560,6 +3563,7 @@ impl Render for SessionStore {
                         Some(el) => row.pb(gap).child(prose_rail(&ty).child(el)).into_any_element(),
                         None => row.into_any_element(),
                     },
+                    TimelineItem::Optimistic(text) => row.pb(gap).child(prose_rail(&ty).child(user_bubble(SharedString::from(format!("optimistic-msg-{index}")), text, &entity, &t))).into_any_element(),
                 };
                 return match top_banner {
                     Some(banner) => div()

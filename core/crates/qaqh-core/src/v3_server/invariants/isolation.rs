@@ -26,7 +26,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     let state = harness::state();
     let (client_transport, server_transport) = factory.pair().await;
     let (_server, _server_task) = harness::spawn_server(server_transport, Arc::clone(&state)).await;
-    let mut client = harness::connect(client_transport, harness::owner_hello("guard-02")).await;
+    let client = harness::connect(client_transport, harness::owner_hello("guard-02")).await;
     let mut blobs = client.take_blob_inbox().expect("blob 收件箱");
 
     let session_a = harness::session_for(&state, &harness::owner_device());

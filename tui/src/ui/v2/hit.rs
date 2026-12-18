@@ -56,21 +56,11 @@ pub enum PointerTarget {
 pub enum AgentTarget {
     BackToLatest,
     LoadOlder,
-    Message {
-        turn_id: String,
-        block_id: String,
-        role: MessageRole,
-    },
+    Message { turn_id: String, block_id: String, role: MessageRole },
     /// 历史 thinking 正文展开/收起。
-    Thinking {
-        turn_id: String,
-        block_id: String,
-    },
+    Thinking { turn_id: String, block_id: String },
     /// 工具卡正文展开/收起。
-    Tool {
-        turn_id: String,
-        block_id: String,
-    },
+    Tool { turn_id: String, block_id: String },
     MenuAction(MessageAction),
     /// 菜单外框（阻断层）：命中它表示"点在菜单里但不在可执行行上"，
     /// 不得穿透到底下的消息行。
@@ -78,12 +68,17 @@ pub enum AgentTarget {
     /// 子代理预览按钮（子代理预览条）。语义与 `Ctrl+↑` 完全一致：进入 / 在子代理
     /// 之间循环。键盘路径见 `App::subagent_nav_key`。
     Subagents,
-    /// 左侧会话栏的第 `index` 行（语义下标，与 `App::sidebar_rows` 同源）。
+    /// 左侧会话栏的第 `index` 行（语义下标，与 `App::sidebar_items` 同源）。
     SidebarRow(usize),
+    SidebarNew,
+    SidebarArchive,
+    SidebarFilter,
+    ToggleSidebar,
+    CycleMode,
+    A2uiToggle,
+    A2uiCycle,
     /// 首页「继续上次」行：点击等价 `App::open_session_tab`。
-    HomeSession {
-        session_id: String,
-    },
+    HomeSession { session_id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

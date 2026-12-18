@@ -6,6 +6,7 @@
 pub mod a2ui;
 pub mod adapter;
 pub mod button;
+pub mod chrome;
 pub mod fullscreen;
 pub mod scrollbar;
 pub mod sidebar;

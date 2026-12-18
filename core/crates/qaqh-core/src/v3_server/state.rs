@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use qaqh_protocol::SessionId;
-use tokio::sync::watch;
+use qaqh_protocol::{DaemonEvent, SessionId};
+use tokio::sync::{broadcast, watch};
 
 use super::blob_store::BlobStore;
 use super::bus::{DEFAULT_RING_CAPACITY, DEFAULT_SUBSCRIBER_QUEUE};
@@ -71,6 +71,8 @@ pub(crate) struct ServerState {
     pub(crate) shutdown: watch::Sender<bool>,
 
     pub(crate) push_bus: tokio::sync::broadcast::Sender<crate::v3_server::facade::BlobPush>,
+    /// 守护进程全局事件广播（`StreamKind::DaemonEvents` 的唯一来源，替代前端轮询）。
+    daemon_events: broadcast::Sender<DaemonEvent>,
     sessions: Mutex<BTreeMap<SessionId, Arc<SessionRuntime>>>,
     next_session: AtomicU64,
 }
@@ -80,6 +82,7 @@ impl ServerState {
     pub(crate) fn new(config: ServerConfig, os_user: impl Into<String>) -> Arc<Self> {
         let (shutdown, _) = watch::channel(false);
         let (push_bus, _) = tokio::sync::broadcast::channel(64);
+        let (daemon_events, _) = broadcast::channel(512);
         Arc::new(Self {
             config,
             identity: IdentityTable::new(os_user),
@@ -90,6 +93,7 @@ impl ServerState {
             peers: AtomicU64::new(0),
             shutdown,
             push_bus,
+            daemon_events,
             sessions: Mutex::new(BTreeMap::new()),
             next_session: AtomicU64::new(0),
         })
@@ -123,6 +127,17 @@ impl ServerState {
 
     pub(crate) fn uptime_ms(&self) -> u64 {
         self.started_at.elapsed().as_millis() as u64
+    }
+
+    /// 广播一条守护进程全局事件（无订阅者时 `send` 返回 `Err`，属正常静默状态）。
+    pub(crate) fn publish_daemon_event(&self, event: DaemonEvent) {
+        if self.daemon_events.send(event).is_err() {
+            log::trace!("v3_daemon_events: 无活跃订阅者，事件未广播");
+        }
+    }
+
+    pub(crate) fn subscribe_daemon_events(&self) -> broadcast::Receiver<DaemonEvent> {
+        self.daemon_events.subscribe()
     }
 
     pub(crate) fn request_shutdown(&self, graceful: bool) -> bool {

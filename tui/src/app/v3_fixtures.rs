@@ -56,6 +56,8 @@ pub fn snapshot() -> SessionSnapshot {
         handoff_from: None,
         created_at_ms: 1_757_800_000_000,
         surfaces: Vec::new(),
+        backend: crate::protocol::MemberBackend::NativeSession,
+        acp_options: None,
     }
 }
 

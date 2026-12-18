@@ -1262,7 +1262,7 @@ async fn archive_and_unarchive_persist_to_sqlite_and_filter_session_list() {
     )
     .await
     .expect("session.archive");
-    assert!(matches!(archived, SessionResponse::Ack));
+    assert!(matches!(archived, SessionResponse::Summary(_)));
 
     let row_after_archive = service
         .owners()
@@ -1319,7 +1319,7 @@ async fn archive_and_unarchive_persist_to_sqlite_and_filter_session_list() {
     )
     .await
     {
-        Ok(SessionResponse::Ack) => {}
+        Ok(SessionResponse::Summary(_)) => {}
         Err(err)
             if err.code == ErrorCode::Internal
                 && err

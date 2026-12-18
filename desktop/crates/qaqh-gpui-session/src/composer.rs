@@ -1513,8 +1513,8 @@ pub fn render(
             t.accent_hover,
             "发送消息",
             blocked.is_some(),
-            cx.listener(|store, _, _, cx| {
-                store.composer_send(cx);
+            cx.listener(|store, _, window, cx| {
+                store.composer_send(window, cx);
                 cx.notify();
             }),
         ));

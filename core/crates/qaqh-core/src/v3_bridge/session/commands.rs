@@ -11,6 +11,7 @@ use qaqh_engine::actors::InternalSessionCommand;
 use qaqh_engine::QaqhService;
 
 use super::super::{RealBackend, bad_request, internal};
+use qaqh_protocol::{DaemonEvent, SessionEvent};
 use super::mappings::{model_selection_stored, runtime_mode, summary_entry};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::session_runtime::SessionRuntime;
@@ -67,7 +68,11 @@ pub(super) async fn create(
         &format!("os:{}", backend.state.identity.os_user()),
     );
     runtime.allow_device(&context.identity.device);
-    summary(backend, &id).await.map(SessionResponse::Created)
+    let summary = summary(backend, &id).await?;
+    backend.publish_daemon_event(DaemonEvent::SessionUpserted {
+        session: Box::new(summary.clone()),
+    });
+    Ok(SessionResponse::Created(summary))
 }
 
 pub(super) async fn acp_backend_for(
@@ -159,6 +164,32 @@ pub(super) async fn list(
     Ok(SessionResponse::Sessions(visible))
 }
 
+/// 同步构造权威会话摘要（供全局事件观察者在事件回调内使用）。
+pub(crate) fn summary_sync(
+    service: &QaqhService,
+    id: &SessionId,
+) -> Result<SessionSummary, RpcError> {
+    let sessions = service
+        .list_sessions(true)
+        .map_err(|error| internal(error.to_string()))?;
+    let entry = sessions
+        .into_iter()
+        .find(|entry| entry.meta.session_id == id.as_str())
+        .ok_or_else(|| crate::v3_server::error::not_found(format!("会话 `{id}` 不存在")))?;
+    let raw = id.as_str().to_string();
+    let row = service
+        .owners()
+        .db()
+        .read_blocking(move |conn| qaqh_session::db::sessions::session_row(conn, &raw))
+        .map_err(|error| internal(format!("session summary row: {error}")))?;
+    let extra = row.map(|row| SessionRowExtra {
+        custom_tools: row.custom_tools,
+        created_at_ms: row.created_at_ms.max(0) as u64,
+        updated_at_ms: row.updated_at_ms.max(0) as u64,
+    });
+    summary_entry(entry, extra.as_ref())
+}
+
 pub(super) async fn summary(
     backend: &RealBackend,
     id: &SessionId,
@@ -203,7 +234,7 @@ pub(super) async fn patch_settings(
         .patch_session_settings(runtime.id.as_str(), patch, expected_revision)
         .await
         .map_err(|error| internal(error.to_string()))?;
-    runtime.emit(qaqh_protocol::SessionEvent::CatalogChanged {
+    runtime.emit(SessionEvent::CatalogChanged {
         session_id: runtime.id.clone(),
     });
     Ok(())

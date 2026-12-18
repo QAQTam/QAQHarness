@@ -1,89 +1,44 @@
-use crate::ringing_state::SyncCommandResult;
+use crate::ringing_state::{AdmitError, AdmitOutcome};
+use crate::v3_server::facade::ReceiptAdmission;
 use qaqh_protocol::{ControlReply, ErrorCode, RpcError};
 
 use super::RealBackend;
-
-const OPERATION: &str = "ringing.v3.control";
 
 fn storage_key(device: &str, command_id: &str) -> String {
     format!("v3:{device}:{command_id}")
 }
 
-pub(crate) async fn lookup(
+/// 写命令原子准入：一次 SQLite 事务内查旧终态回执 → 命中则重放，否则受理新命令。
+pub(crate) async fn admit(
     backend: &RealBackend,
     device: &str,
     command_id: &str,
     fingerprint: &str,
-) -> Result<Option<ControlReply>, RpcError> {
+) -> Result<ReceiptAdmission, RpcError> {
     let receipts = std::sync::Arc::clone(&backend.receipts);
     let key = storage_key(device, command_id);
     let fingerprint = fingerprint.to_string();
     let owner = device.to_string();
     tokio::task::spawn_blocking(move || {
-        let receipts = receipts.lock().unwrap_or_else(|error| error.into_inner());
-        let Some(status) = receipts.v2_status_for_session(&key, &owner) else {
-            return Ok(None);
-        };
-        if status.payload_fingerprint != fingerprint {
-            return Err(RpcError {
-                code: ErrorCode::Conflict,
-                message: "command_id 已存在且请求指纹不符".to_string(),
-                retryable: false,
-            });
-        }
-        let Some(sync) = status.sync_result else {
-            return Err(RpcError {
-                code: ErrorCode::Unavailable,
-                message: "同一 command_id 的上一请求结果未知，拒绝重复执行".to_string(),
-                retryable: false,
-            });
-        };
-        if sync.operation != OPERATION {
-            return Err(RpcError {
-                code: ErrorCode::Conflict,
-                message: "command_id 已被其他协议占用".to_string(),
-                retryable: false,
-            });
-        }
-        serde_json::from_value(sync.result)
-            .map(Some)
-            .map_err(|error| RpcError {
-                code: ErrorCode::Internal,
-                message: format!("持久回执损坏：{error}"),
-                retryable: false,
-            })
-    })
-    .await
-    .map_err(|error| super::internal(format!("receipt store task: {error}")))?
-}
-
-pub(crate) async fn reserve(
-    backend: &RealBackend,
-    device: &str,
-    command_id: &str,
-    fingerprint: &str,
-) -> Result<(), RpcError> {
-    let receipts = std::sync::Arc::clone(&backend.receipts);
-    let key = storage_key(device, command_id);
-    let fingerprint = fingerprint.to_string();
-    let owner = device.to_string();
-    tokio::task::spawn_blocking(move || {
-        match receipts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .record_fingerprint_for_session(&key, &fingerprint, &owner)
-        {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(RpcError {
-                code: ErrorCode::Unavailable,
-                message: "同一 command_id 的上一请求结果未知，拒绝重复执行".to_string(),
-                retryable: false,
-            }),
-            Err(()) => Err(RpcError {
-                code: ErrorCode::Conflict,
-                message: "command_id 已存在且请求指纹不符".to_string(),
-                retryable: false,
-            }),
+        let mut store = receipts.lock().unwrap_or_else(|error| error.into_inner());
+        match store.admit(&key, &fingerprint, &owner) {
+            Ok(AdmitOutcome::Admitted) => Ok(ReceiptAdmission::Fresh),
+            Ok(AdmitOutcome::Replay(existing)) => {
+                let reply: ControlReply =
+                    postcard::from_bytes(&existing.reply).map_err(|error| RpcError {
+                        code: ErrorCode::Internal,
+                        message: format!("持久回执损坏：{error}"),
+                        retryable: false,
+                    })?;
+                Ok(ReceiptAdmission::Replay(reply))
+            }
+            Err(AdmitError::Unknown) => Err(unavailable(
+                "同一 command_id 的上一请求结果未知，拒绝重复执行",
+            )),
+            Err(AdmitError::Mismatch) => Err(conflict("command_id 已存在且请求指纹不符")),
+            Err(AdmitError::Storage(error)) => {
+                Err(super::internal(format!("receipt store task: {error}")))
+            }
         }
     })
     .await
@@ -96,38 +51,35 @@ pub(crate) async fn persist(
     command_id: &str,
     reply: &ControlReply,
 ) -> Result<(), RpcError> {
+    let encoded = postcard::to_allocvec(reply).map_err(|error| RpcError {
+        code: ErrorCode::Internal,
+        message: format!("序列化 V3 回执失败：{error}"),
+        retryable: false,
+    })?;
     let receipts = std::sync::Arc::clone(&backend.receipts);
     let key = storage_key(device, command_id);
-    let owner = device.to_string();
-    let reply = reply.clone();
     tokio::task::spawn_blocking(move || {
-        let result = serde_json::to_value(&reply).map_err(|error| RpcError {
-            code: ErrorCode::Internal,
-            message: format!("序列化 V3 回执失败：{error}"),
-            retryable: false,
-        })?;
-        let mut receipts = receipts.lock().unwrap_or_else(|error| error.into_inner());
-        receipts.mark_terminal_sync(
-            &key,
-            SyncCommandResult {
-                operation: OPERATION.to_string(),
-                result,
-                revision: None,
-            },
-        );
-        let persisted = receipts
-            .v2_status_for_session(&key, &owner)
-            .and_then(|status| status.sync_result)
-            .filter(|sync| sync.operation == OPERATION);
-        if persisted.is_none() {
-            return Err(RpcError {
-                code: ErrorCode::Internal,
-                message: "V3 回执落库校验失败".to_string(),
-                retryable: false,
-            });
-        }
-        Ok(())
+        let mut store = receipts.lock().unwrap_or_else(|error| error.into_inner());
+        store
+            .mark_terminal_reply(&key, &encoded)
+            .map_err(|error| super::internal(format!("V3 回执落库失败：{error}")))
     })
     .await
     .map_err(|error| super::internal(format!("receipt store task: {error}")))?
+}
+
+fn conflict(message: &str) -> RpcError {
+    RpcError {
+        code: ErrorCode::Conflict,
+        message: message.to_string(),
+        retryable: false,
+    }
+}
+
+fn unavailable(message: &str) -> RpcError {
+    RpcError {
+        code: ErrorCode::Unavailable,
+        message: message.to_string(),
+        retryable: false,
+    }
 }

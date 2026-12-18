@@ -204,12 +204,9 @@ impl App {
         });
     }
 
-    /// 工具档切换（Ctrl+P 之外的会话内入口）：standard ↔ core 循环。
+    /// 工具档切换（`Ctrl+P` / 顶栏胶囊）：`standard → core → ptc → standard` 三档循环。
     ///
-    /// V3 的权威旋钮是 `SessionRequest::SetToolMode`（四档：Core / Standard /
-    /// Custom / Ptc）。会话内入口只做「全量 ↔ 精简」两档循环；`Custom`（白名单）
-    /// 与 `Ptc`（可编程工具调用）需要额外上下文，不在这里凭空切过去——从它们
-    /// 出发一律落回 `Standard`（与 V2 的 `standard ↔ minimal` 同一手感）。
+    /// 若当前处于白名单 `Custom` 档，则回到 `Standard`。
     pub fn toggle_mode(&mut self) {
         if self.reject_if_read_only("切换工具档") {
             return;
@@ -222,10 +219,10 @@ impl App {
             .get(&session_id)
             .map(|s| tool_mode_from_label(&s.tool_mode))
             .unwrap_or(ToolMode::Standard);
-        let next = if current == ToolMode::Standard {
-            ToolMode::Core
-        } else {
-            ToolMode::Standard
+        let next = match current {
+            ToolMode::Standard => ToolMode::Core,
+            ToolMode::Core => ToolMode::Ptc,
+            ToolMode::Ptc | ToolMode::Custom => ToolMode::Standard,
         };
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.tool_mode = tool_mode_label(next).to_owned(); // 乐观更新
@@ -236,6 +233,22 @@ impl App {
                 mode: next,
             })
         });
+    }
+
+    pub fn toggle_a2ui_collapsed(&mut self) {
+        self.a2ui_collapsed = !self.a2ui_collapsed;
+        self.redraw_requested = true;
+    }
+
+    pub fn cycle_a2ui_surface(&mut self) {
+        let count = self
+            .active_session()
+            .map_or(0, |session| session.surfaces.len());
+        if count > 1 {
+            self.active_a2ui_surface = (self.active_a2ui_surface + 1) % count;
+            self.a2ui_collapsed = false;
+            self.redraw_requested = true;
+        }
     }
 
     /// 手动压缩入口。
@@ -477,5 +490,28 @@ impl App {
             sess.scroll.follow = true;
             sess.scroll.offset = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::session::SessionState;
+
+    #[test]
+    fn toggle_mode_cycles_standard_core_ptc() {
+        let (mut app, _rx) = App::new_for_test();
+        let mut sess = SessionState::new("s-mode".into());
+        sess.cursor.awaiting_resync = false;
+        app.tabs.push("s-mode".into());
+        app.sessions.insert("s-mode".into(), sess);
+
+        assert_eq!(app.active_session().unwrap().tool_mode, "standard");
+        app.toggle_mode();
+        assert_eq!(app.active_session().unwrap().tool_mode, "core");
+        app.toggle_mode();
+        assert_eq!(app.active_session().unwrap().tool_mode, "ptc");
+        app.toggle_mode();
+        assert_eq!(app.active_session().unwrap().tool_mode, "standard");
     }
 }

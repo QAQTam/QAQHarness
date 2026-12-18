@@ -200,13 +200,10 @@ fn spawn_main_window(cx: &mut App) -> gpui_kit::Task<MainWindow> {
                             saving.update(cx, |daemon, cx| {
                                 #[cfg(feature = "acceptance")]
                                 crate::acceptance::poll(daemon, _window, cx);
-                                daemon.persist(cx);
                                 // 非活跃缓存会话压缩(离开前台 60s:释放终端网格 + 裁时间线尾窗)。
                                 daemon.sweep_inactive_stores(cx);
-                                // 浏览器登录流程:2s 轮询 sign_in.status 至终态;团队页可见时低频轮询。
+                                // 浏览器登录流程:2s 轮询 sign_in.status 至终态。
                                 daemon.poll_sign_in();
-                                daemon.poll_team_page();
-                                daemon.poll_mcp();
                                 for store in &daemon.stores {
                                     let store = store.read(cx);
                                     if store.snapshot_pending
@@ -340,10 +337,23 @@ pub fn launch(tray_enabled: bool) {
         let main_window: MainWindowSlot = Rc::new(RefCell::new(None));
         cx.on_window_closed({
             let main_window = Rc::clone(&main_window);
-            move |_cx, closed_id| {
-                let mut slot = main_window.borrow_mut();
-                if slot.as_ref().is_some_and(|m| m.window.window_id() == closed_id) {
-                    *slot = None;
+            move |cx, closed_id| {
+                let main = {
+                    let mut slot = main_window.borrow_mut();
+                    if slot.as_ref().is_some_and(|m| m.window.window_id() == closed_id) {
+                        slot.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(main) = main {
+                    // 关窗兜底：落定窗口几何 + 同步刷出工作台待写快照（唯一主线程持久化时刻）。
+                    main.daemon.update(cx, |daemon, cx| {
+                        daemon.persist(cx);
+                    });
+                    if let Err(error) = qaqh_gpui_session::persist::flush() {
+                        eprintln!("[qaqh-gpui] 工作台退出冲刷失败：{error}");
+                    }
                 }
             }
         })

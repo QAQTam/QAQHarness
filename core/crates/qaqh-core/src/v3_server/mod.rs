@@ -14,7 +14,7 @@ pub(crate) mod streams;
 mod util;
 
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]

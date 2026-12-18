@@ -876,6 +876,8 @@ fn ctx_menu_element(
                                 if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
                                     let title = emitter.read(cx).value().trim().to_string();
                                     if !title.is_empty() {
+                                        // 同帧乐观上屏；失败由错误分支重取权威名册回滚。
+                                        daemon.optimistic_session_title(&sid, &title, cx);
                                         let _ = daemon.requests.unbounded_send(
                                             BridgeRequest::Session(SessionRequest::Rename {
                                                 session_id: sid.clone(),
@@ -922,6 +924,7 @@ fn ctx_menu_element(
                                 session_id: session_id.clone(),
                             }
                         };
+                        daemon.optimistic_session_archived(&session_id, !archived, cx);
                         let _ = daemon
                             .requests
                             .unbounded_send(BridgeRequest::Session(request));
@@ -959,6 +962,7 @@ fn ctx_menu_element(
                             cx.notify();
                             return;
                         }
+                        daemon.remove_session_summary(&session_id, cx);
                         let _ = daemon
                             .requests
                             .unbounded_send(BridgeRequest::Session(SessionRequest::Delete {

@@ -589,6 +589,10 @@ mod tests {
     fn test_owner() -> Arc<SessionOwner> {
         let dir = Box::leak(Box::new(tempfile::tempdir().expect("tempdir")));
         let db = Arc::new(qaqh_session::db::Db::open(dir.path().join("qaqh.db")).expect("open db"));
-        Arc::new(SessionOwner::new("s", db))
+        Arc::new(SessionOwner::new(
+            "s",
+            db,
+            Arc::new(std::sync::RwLock::new(None)),
+        ))
     }
 }

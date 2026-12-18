@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use qaqh_protocol::JsonText;
 use qaqh_protocol::{
     AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse, ConfigSection,
-    DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
+    DaemonEvent, DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
 };
 use qaqh_engine::QaqhService;
 use serde::de::DeserializeOwned;
@@ -50,6 +50,7 @@ pub(crate) async fn handle_config(
         }
         ConfigRequest::Set { section, value } => {
             set_config_section(backend, section, &value).await?;
+            backend.publish_daemon_event(DaemonEvent::ConfigChanged);
             Ok(ConfigResponse::Stored)
         }
         ConfigRequest::Reload => {
@@ -57,6 +58,7 @@ pub(crate) async fn handle_config(
                 .await
                 .map_err(|error| internal(format!("config load task: {error}")))?
                 .map_err(|error| internal(error.to_string()))?;
+            backend.publish_daemon_event(DaemonEvent::ConfigChanged);
             Ok(ConfigResponse::Reloaded)
         }
         ConfigRequest::LoadFull => {
@@ -67,17 +69,13 @@ pub(crate) async fn handle_config(
         }
         ConfigRequest::PatchFull { patch } => {
             let patch = parse_json(&patch, "ConfigPatch")?;
-            save_patch(backend, patch).await?;
-            Ok(ConfigResponse::Stored)
-        }
-        ConfigRequest::ListProviders => {
-            let raw = provider_catalog(backend).await?;
-            let revision = revision(&raw)?;
-            Ok(ConfigResponse::Providers {
-                raw: json_text(&redact(raw))?,
-                revision,
+            let value = save_patch(backend, patch).await?;
+            backend.publish_daemon_event(DaemonEvent::ConfigChanged);
+            Ok(ConfigResponse::FullDocument {
+                raw: json_text(&redact(value))?,
             })
         }
+        ConfigRequest::ListProviders => providers_response(backend).await,
         ConfigRequest::ListProviderPresets => {
             let service = backend.service.clone();
             let presets = tokio::task::spawn_blocking(move || {
@@ -217,8 +215,7 @@ pub(crate) async fn handle_config(
                 .provider_upsert(&id, &dto, Some(expected_revision))
                 .await
                 .map_err(|error| internal(error.to_string()))?;
-            let _ = id;
-            Ok(ConfigResponse::Stored)
+            providers_written(backend).await
         }
         ConfigRequest::DeleteProvider {
             provider_id,
@@ -229,7 +226,7 @@ pub(crate) async fn handle_config(
                 .provider_delete(&provider_id, Some(expected_revision))
                 .await
                 .map_err(|error| internal(error.to_string()))?;
-            Ok(ConfigResponse::Stored)
+            providers_written(backend).await
         }
         ConfigRequest::UpsertProviderModel {
             provider_id,
@@ -251,7 +248,7 @@ pub(crate) async fn handle_config(
                 .provider_model_upsert(&provider_id, &model_id, Some(expected_revision), model)
                 .await
                 .map_err(|error| internal(error.to_string()))?;
-            Ok(ConfigResponse::Stored)
+            providers_written(backend).await
         }
         ConfigRequest::DeleteProviderModel {
             provider_id,
@@ -263,7 +260,7 @@ pub(crate) async fn handle_config(
                 .provider_model_delete(&provider_id, &model_id, Some(expected_revision))
                 .await
                 .map_err(|error| internal(error.to_string()))?;
-            Ok(ConfigResponse::Stored)
+            providers_written(backend).await
         }
         ConfigRequest::SetDefaultModel {
             selection,
@@ -275,7 +272,7 @@ pub(crate) async fn handle_config(
                 .set_default_model_selection(Some(expected_revision), selection)
                 .await
                 .map_err(|error| internal(error.to_string()))?;
-            Ok(ConfigResponse::Stored)
+            providers_written(backend).await
         }
         ConfigRequest::ReloadAgents => {
             for session in backend.state.sessions() {
@@ -291,6 +288,22 @@ pub(crate) async fn handle_config(
             Ok(ConfigResponse::Reloaded)
         }
     }
+}
+
+/// 服务商/模型目录的权威视图（`ConfigResponse::Providers` 的唯一构造点）。
+async fn providers_response(backend: &RealBackend) -> Result<ConfigResponse, RpcError> {
+    let raw = provider_catalog(backend).await?;
+    let revision = revision(&raw)?;
+    Ok(ConfigResponse::Providers {
+        raw: json_text(&redact(raw))?,
+        revision,
+    })
+}
+
+/// 服务商写口落库后：广播 `ProvidersChanged` 并直返权威目录（零级联 GET）。
+async fn providers_written(backend: &RealBackend) -> Result<ConfigResponse, RpcError> {
+    backend.publish_daemon_event(DaemonEvent::ProvidersChanged);
+    providers_response(backend).await
 }
 
 async fn provider_catalog(backend: &RealBackend) -> Result<Value, RpcError> {

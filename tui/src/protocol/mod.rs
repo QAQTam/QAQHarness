@@ -57,6 +57,8 @@ mod tests {
             handoff_from: None,
             created_at_ms: 1_757_800_000_000,
             surfaces: Vec::new(),
+            backend: MemberBackend::NativeSession,
+            acp_options: None,
         };
         // 侧栏/首页/会话头真正读的每个字段。
         assert_eq!(snapshot.session_id.as_str(), "s1");

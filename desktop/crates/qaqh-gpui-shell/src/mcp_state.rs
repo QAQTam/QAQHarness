@@ -54,8 +54,6 @@ pub struct McpWorkbench {
     pub idle: Option<Entity<InputState>>,
     /// 进行中的市场注册表单。
     pub market_form: Option<MarketDraft>,
-    /// 工具页心跳计数(每 3 拍 = 6s 拉一次)。
-    pub poll_tick: u32,
 }
 
 /// 市场注册表单(name + location + 是否本地目录)。
@@ -453,24 +451,4 @@ pub fn apply_idle(
         daemon.mcp.idle = None;
     }
     result
-}
-
-impl crate::daemon::DaemonStore {
-    /// 工具页低频轮询(心跳 2s × 3):MCP 分栏刷快照、插件分栏刷市场;
-    /// 其它分栏与页面不产生任何请求(静止零流量)。
-    pub fn poll_mcp(&mut self) {
-        if self.section != crate::daemon::PrimarySection::Tools {
-            return;
-        }
-        self.mcp.poll_tick = self.mcp.poll_tick.wrapping_add(1);
-        if !self.mcp.poll_tick.is_multiple_of(3) {
-            return;
-        }
-        let tx = self.requests.clone();
-        match self.tools_tab {
-            crate::pages::ToolsTab::Mcp => self.mcp.refresh(&tx),
-            crate::pages::ToolsTab::Plugins => self.mcp.refresh_market(&tx),
-            _ => {}
-        }
-    }
 }

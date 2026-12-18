@@ -195,6 +195,8 @@ pub struct EventCursor {
     pub last_seq: u64,
     pub timeline_epoch: u64,
     pub awaiting_resync: bool,
+    /// 连续 `ResyncRequired` 次数（未经过任何正常事件帧），用于防风暴退避。
+    resync_streak: u32,
     /// 尚在等待处置的交互 id（重复投递幂等：同 id 只弹一次面板）。
     live_interactions: HashSet<String>,
 }
@@ -216,6 +218,7 @@ impl EventCursor {
             return false;
         }
         self.last_seq = frame.meta.seq;
+        self.resync_streak = 0;
         true
     }
 
@@ -223,6 +226,16 @@ impl EventCursor {
     pub fn require_resync(&mut self, timeline_epoch: u64) {
         self.awaiting_resync = true;
         self.timeline_epoch = timeline_epoch;
+        self.resync_streak = self.resync_streak.saturating_add(1);
+    }
+
+    /// 连续 resync 的指数退避：首次缺口 0ms 立即恢复，连续缺口按 500ms→5s 退避。
+    pub fn resync_backoff(&self) -> Duration {
+        if self.resync_streak <= 1 {
+            return Duration::ZERO;
+        }
+        let shift = (self.resync_streak - 2).min(4);
+        Duration::from_millis((500u64 << shift).min(5_000))
     }
 
     /// 新快照落地：重置基线并放行增量。

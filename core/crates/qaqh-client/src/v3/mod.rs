@@ -1,10 +1,12 @@
 
 mod blob;
+mod daemon_events;
 mod endpoint;
 mod session_events;
 mod shell_output;
 
 pub use blob::{AssembledBlob, BlobInbox};
+pub use daemon_events::DaemonEventsStream;
 pub use endpoint::{EndpointError, resolve_daemon_endpoint};
 pub use qaqh_transport::FrameIoError;
 
@@ -12,6 +14,7 @@ pub use qaqh_transport::YamuxTransport;
 pub use session_events::{SessionEventsStream, SessionStreamStats};
 pub use shell_output::{ShellOutputStream, ShellStreamStats};
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +30,7 @@ use qaqh_transport::{
     MuxError, MuxTransport, connect_local_ipc, read_frame, write_frame,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 #[derive(Debug, thiserror::Error)]
@@ -54,14 +57,6 @@ pub enum ClientError {
 
     #[error("服务端在 attach 前关闭了流（未认证/越权/会话不存在）")]
     StreamRejected,
-
-    #[error("回执 command_id 不匹配：期望 `{expected}`，收到 `{actual}`")]
-    CommandIdMismatch {
-
-        expected: String,
-
-        actual: String,
-    },
 
     #[error("daemon 端点校验失败：{0}")]
     Endpoint(#[from] EndpointError),
@@ -97,19 +92,113 @@ impl ClientError {
     }
 }
 
-struct ControlChannel<S> {
-    stream: S,
+/// 控制面链路失败（可克隆，用于统一唤醒所有在飞调用）。
+#[derive(Debug, Clone)]
+enum LinkFailure {
+
+    Eof,
+
+    Protocol(String),
+}
+
+impl LinkFailure {
+    fn from_frame_io(error: FrameIoError) -> Self {
+        match error {
+            FrameIoError::Eof => Self::Eof,
+            other => Self::Protocol(format!("控制面流 I/O 失败：{other}")),
+        }
+    }
+
+    fn into_client_error(self) -> ClientError {
+        match self {
+            Self::Eof => ClientError::Transport(MuxError::Closed),
+            Self::Protocol(detail) => ClientError::Transport(MuxError::Protocol { detail }),
+        }
+    }
+}
+
+type PendingCall = oneshot::Sender<Result<ControlReply, ClientError>>;
+
+enum ControlState {
+
+    Open(HashMap<String, PendingCall>),
+
+    Closed(LinkFailure),
+}
+
+fn close_locked(state: &mut ControlState, reason: LinkFailure) -> Vec<PendingCall> {
+    match std::mem::replace(state, ControlState::Closed(reason)) {
+        ControlState::Open(pending) => pending.into_values().collect(),
+        ControlState::Closed(_) => Vec::new(),
+    }
+}
+
+/// 全双工控制面多路复用：`command_id → oneshot` 派发，慢 RPC 绝不堵后续调用。
+struct ControlMux {
+    state: std::sync::Mutex<ControlState>,
+    calls: mpsc::UnboundedSender<ControlCall>,
+}
+
+impl ControlMux {
+    fn register(&self, command_id: &str, tx: PendingCall) -> Result<(), ClientError> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        match &mut *state {
+            ControlState::Open(pending) => {
+                pending.insert(command_id.to_string(), tx);
+                Ok(())
+            }
+            ControlState::Closed(reason) => Err(reason.clone().into_client_error()),
+        }
+    }
+
+    /// 按 `command_id` 派发回执；未登记的回执属于协议越界，立刻收摊（Fail-Closed）。
+    fn complete(&self, reply: ControlReply) -> Result<(), LinkFailure> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        match &mut *state {
+            ControlState::Open(pending) => {
+                if let Some(tx) = pending.remove(&reply.command_id) {
+                    let _ = tx.send(Ok(reply));
+                    return Ok(());
+                }
+            }
+            ControlState::Closed(reason) => return Err(reason.clone()),
+        }
+        let reason = LinkFailure::Protocol(format!(
+            "收到未登记 command_id 的 ControlReply：{}",
+            reply.command_id
+        ));
+        let waiters = close_locked(&mut state, reason.clone());
+        drop(state);
+        deliver_failure(waiters, reason.clone());
+        Err(reason)
+    }
+
+    fn fail(&self, reason: LinkFailure) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let waiters = close_locked(&mut state, reason.clone());
+        drop(state);
+        deliver_failure(waiters, reason);
+    }
+}
+
+fn deliver_failure(waiters: Vec<PendingCall>, reason: LinkFailure) {
+    for tx in waiters {
+        let _ = tx.send(Err(reason.clone().into_client_error()));
+    }
 }
 
 pub struct V3Client<B: MuxTransport> {
     transport: B,
-    control: Arc<Mutex<ControlChannel<B::BiStream>>>,
+    control: Arc<ControlMux>,
     client_nonce: String,
     next_command_id: AtomicU64,
     hello: ClientHello,
     accepted: ServerHello,
-    blobs: Option<BlobInbox>,
+    /// 收件箱取走后留下 `None`；用锁包住使 `V3Client` 成为 `Sync`（可跨任务共享 `Arc`）。
+    blobs: std::sync::Mutex<Option<BlobInbox>>,
     accept_task: JoinHandle<()>,
+    control_writer: JoinHandle<()>,
+    control_reader: JoinHandle<()>,
     cancel: watch::Sender<bool>,
 }
 
@@ -136,6 +225,51 @@ impl<B: MuxTransport> V3Client<B> {
             return Err(ClientError::HandshakeRejected(reject.reason));
         }
 
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (call_tx, mut call_rx) = mpsc::unbounded_channel::<ControlCall>();
+        let control = Arc::new(ControlMux {
+            state: std::sync::Mutex::new(ControlState::Open(HashMap::new())),
+            calls: call_tx,
+        });
+
+        let writer_mux = Arc::clone(&control);
+        let control_writer = tokio::spawn(async move {
+            let mut scratch = qaqh_transport::framing::FrameBuffer::new();
+            while let Some(call) = call_rx.recv().await {
+                if let Err(error) =
+                    qaqh_transport::framing::write_frame_buffered(&mut writer, &call, &mut scratch)
+                        .await
+                {
+                    writer_mux.fail(LinkFailure::from_frame_io(error));
+                    return;
+                }
+            }
+        });
+
+        let reader_mux = Arc::clone(&control);
+        let control_reader = tokio::spawn(async move {
+            let mut scratch = qaqh_transport::framing::FrameBuffer::new();
+            loop {
+                match qaqh_transport::framing::read_frame_buffered::<_, ControlReply>(
+                    &mut reader,
+                    &mut scratch,
+                )
+                .await
+                {
+                    Ok(reply) => {
+                        if let Err(reason) = reader_mux.complete(reply) {
+                            log::debug!("v3_client: 控制面多路复用收摊：{reason:?}");
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        reader_mux.fail(LinkFailure::from_frame_io(error));
+                        return;
+                    }
+                }
+            }
+        });
+
         let (cancel, cancel_rx) = watch::channel(false);
         let (blob_tx, blob_inbox) = BlobInbox::channel();
         let accept_transport = transport.clone();
@@ -145,13 +279,15 @@ impl<B: MuxTransport> V3Client<B> {
 
         Ok(Self {
             transport,
-            control: Arc::new(Mutex::new(ControlChannel { stream })),
+            control,
             client_nonce: uuid::Uuid::new_v4().to_string(),
             next_command_id: AtomicU64::new(0),
             hello,
             accepted,
-            blobs: Some(blob_inbox),
+            blobs: std::sync::Mutex::new(Some(blob_inbox)),
             accept_task,
+            control_writer,
+            control_reader,
             cancel,
         })
     }
@@ -179,19 +315,25 @@ impl<B: MuxTransport> V3Client<B> {
         command_id: &str,
         request: ControlRequest,
     ) -> Result<ControlResponse, ClientError> {
-        let mut control = self.control.lock().await;
         let call = ControlCall {
             command_id: command_id.to_string(),
             request,
         };
-        write_frame(&mut control.stream, &call).await?;
-        let reply: ControlReply = read_frame(&mut control.stream).await?;
-        if reply.command_id != command_id {
-            return Err(ClientError::CommandIdMismatch {
-                expected: command_id.to_string(),
-                actual: reply.command_id,
-            });
+        let (tx, rx) = oneshot::channel();
+        self.control.register(command_id, tx)?;
+        if self.control.calls.send(call).is_err() {
+            let reason = LinkFailure::Protocol("控制面写任务已终止".to_string());
+            self.control.fail(reason.clone());
+            return Err(reason.into_client_error());
         }
+        let reply = match rx.await {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(ClientError::Protocol(
+                    "控制面回执通道被丢弃，连接已失效".to_string(),
+                ));
+            }
+        };
         match reply.response {
             ControlResponse::Error(error) => Err(ClientError::from_reply(error)),
             response => Ok(response),
@@ -221,6 +363,25 @@ impl<B: MuxTransport> V3Client<B> {
             )));
         }
         Ok(SessionEventsStream::new(stream, attach))
+    }
+
+    /// 订阅守护进程全局事件流（名册/工作区/配置/MCP 的实时变更，替代轮询）。
+    pub async fn attach_daemon_events(&self) -> Result<DaemonEventsStream<B::BiStream>, ClientError> {
+        let mut stream = self.transport.open_bi().await?;
+        let kind = StreamKind::DaemonEvents;
+        write_frame(&mut stream, &kind).await?;
+        let attach: StreamAttach = match read_frame(&mut stream).await {
+            Ok(attach) => attach,
+            Err(FrameIoError::Eof) => return Err(ClientError::StreamRejected),
+            Err(error) => return Err(ClientError::Frame(error)),
+        };
+        if attach.stream != kind {
+            return Err(ClientError::Protocol(format!(
+                "daemon events attach 回执的流身份不符：期望 {kind:?}，收到 {:?}",
+                attach.stream
+            )));
+        }
+        Ok(DaemonEventsStream::new(stream, attach))
     }
 
     pub async fn attach_shell(
@@ -320,8 +481,23 @@ impl<B: MuxTransport> V3Client<B> {
         blob::receive_fetched_blob(&mut stream, *hash).await
     }
 
-    pub fn take_blob_inbox(&mut self) -> Option<BlobInbox> {
-        self.blobs.take()
+    pub fn take_blob_inbox(&self) -> Option<BlobInbox> {
+        self.blobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    /// 控制面链路是否已断开（读写任一半失败即置位；前端据此触发重连）。
+    pub fn is_disconnected(&self) -> bool {
+        matches!(
+            &*self
+                .control
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+            ControlState::Closed(_)
+        )
     }
 }
 
@@ -487,6 +663,9 @@ impl<B: MuxTransport> Drop for V3Client<B> {
     fn drop(&mut self) {
         self.cancel.send_replace(true);
         self.accept_task.abort();
+        self.control_writer.abort();
+        self.control_reader.abort();
+        self.control.fail(LinkFailure::Protocol("控制面客户端已释放".to_string()));
     }
 }
 
@@ -497,8 +676,81 @@ mod tests {
         DAEMON_ENDPOINT_FILE, DaemonEndpoint, EndpointChannel, PROTOCOL_FINGERPRINT, PROTOCOL_REV,
         write_daemon_endpoint,
     };
-    use qaqh_transport::bind_local_ipc;
+    use qaqh_protocol::SystemRequest;
+    use qaqh_transport::{MuxConfig, bind_local_ipc, duplex::duplex_pair};
     use std::path::PathBuf;
+    use std::time::Instant;
+
+    /// 宪法 #12 红→绿反证：旧实现控制面是全局 `Mutex<stream>` 串行一问一答，第二发调用
+    /// 会被第一发慢回执堵死（HOL）；全双工多路复用后必须按 `command_id` 并发派发。
+    #[tokio::test]
+    async fn control_mux_serves_concurrent_calls_without_head_of_line_blocking() {
+        let (client_transport, server_transport) = duplex_pair(MuxConfig::default());
+        let server = tokio::spawn(async move {
+            let mut stream = server_transport.accept_bi().await.expect("control stream");
+            let kind: StreamKind = read_frame(&mut stream).await.expect("stream kind");
+            assert!(matches!(kind, StreamKind::Control));
+            let _hello: ClientHello = read_frame(&mut stream).await.expect("hello");
+            write_frame(
+                &mut stream,
+                &ServerHello::Accepted {
+                    server_instance_id: "mux-server".into(),
+                    build_id: "mux-build".into(),
+                    protocol_rev: PROTOCOL_REV,
+                },
+            )
+            .await
+            .expect("server hello");
+            let first: ControlCall = read_frame(&mut stream).await.expect("first call");
+            let second: ControlCall = read_frame(&mut stream).await.expect("second call");
+            let reply = |call: &ControlCall| ControlReply {
+                command_id: call.command_id.clone(),
+                response: ControlResponse::System(qaqh_protocol::SystemResponse::Health {
+                    uptime_ms: 1,
+                    peers: 0,
+                }),
+            };
+            // 刻意先回第二发，再延迟 300ms 回第一发：服务端乱序也须按 command_id 精确派发。
+            write_frame(&mut stream, &reply(&second)).await.expect("second reply");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            write_frame(&mut stream, &reply(&first)).await.expect("first reply");
+            // 优雅收流：确保回执字节先于流关闭出队（与真实服务端同款时序）。
+            tokio::io::AsyncWriteExt::shutdown(&mut stream)
+                .await
+                .expect("shutdown control stream");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let hello = ClientHello::new(
+            "mux-client",
+            ClientKind::Desktop,
+            ClientCredential::LocalOsUser { user: "u".into() },
+        );
+        let client = V3Client::connect(client_transport, hello).await.expect("connect");
+        let slow = client.call(ControlRequest::System(SystemRequest::Health));
+        let fast = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let started = Instant::now();
+            let response = client
+                .call(ControlRequest::System(SystemRequest::Health))
+                .await
+                .expect("fast call");
+            (started.elapsed(), response)
+        };
+        let (slow_result, (fast_elapsed, fast_result)) = tokio::join!(slow, fast);
+        assert!(
+            matches!(&slow_result, Ok(ControlResponse::System(_))),
+            "slow_result = {slow_result:?}"
+        );
+        assert!(
+            matches!(&fast_result, ControlResponse::System(_)),
+            "fast_result = {fast_result:?}"
+        );
+        assert!(
+            fast_elapsed < Duration::from_millis(200),
+            "第二发控制面调用被第一发慢回执堵死（HOL）：{fast_elapsed:?}"
+        );
+        server.await.expect("fake server");
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

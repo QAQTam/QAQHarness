@@ -3,7 +3,7 @@ use qaqh_gpui_wire::delivery::{DeliveryState, Outbox};
 use qaqh_protocol::ContentRef;
 use qaqh_protocol::ImageRefView;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Draft {
@@ -16,7 +16,7 @@ pub struct Draft {
     pub local_root: Option<PathBuf>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Workbench {
     #[serde(default = "new_client_instance_id")]
     pub client_instance_id: String,
@@ -37,12 +37,13 @@ impl Default for Workbench {
     }
 }
 
-fn path() -> PathBuf {
+pub(crate) fn path() -> PathBuf {
     qaqh_gpui_kit::settings::config_path().with_file_name("workbench.json")
 }
 
+/// 启动加载（唯一直接读盘入口；读失败即报错，不静默回退默认值）。
 pub fn load() -> Result<Workbench, String> {
-    match std::fs::read(path()) {
+    match std::fs::read(crate::persist_writer::target_path()) {
         Ok(bytes) => {
             let mut state: Workbench = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             for draft in state.drafts.values_mut() {
@@ -52,36 +53,29 @@ pub fn load() -> Result<Workbench, String> {
                     outbox.state = DeliveryState::Uncertain;
                 }
             }
-            save(&state)?;
+            crate::persist_writer::seed(&state)?;
             Ok(state)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let state = Workbench::default();
-            save(&state)?;
+            crate::persist_writer::seed(&state)?;
             Ok(state)
-        },
+        }
         Err(e) => Err(e.to_string()),
     }
 }
 
+/// 主线程只做内存序列化 + 入队；落盘由后台合并防抖写入器完成（绝不阻塞 UI 帧）。
 pub fn save(state: &Workbench) -> Result<(), String> {
-    let path = path();
-    std::fs::create_dir_all(path.parent().expect("workbench parent")).map_err(|e| e.to_string())?;
-    let text = serde_json::to_vec(state).map_err(|e| e.to_string())?;
-    if std::fs::read(&path).ok().as_deref() == Some(text.as_slice()) {
-        return Ok(());
-    }
-    let temp = path.with_extension("tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
-    file.write_all(&text)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(temp, path).map_err(|e| e.to_string())
+    crate::persist_writer::submit_workbench(state)
+}
+
+/// 更新单会话草稿（内存合并后防抖落盘），主线程零磁盘读。
+pub fn update_draft(session_id: &str, draft: Draft) -> Result<(), String> {
+    crate::persist_writer::submit_draft(session_id, draft)
+}
+
+/// 关窗/退出兜底：同步刷出待写快照（唯一允许阻塞主线程的持久化时刻）。
+pub fn flush() -> Result<(), String> {
+    crate::persist_writer::flush()
 }

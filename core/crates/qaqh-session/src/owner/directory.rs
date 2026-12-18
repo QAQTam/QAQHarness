@@ -11,6 +11,7 @@ use crate::db::{self as db_store, Db, DbError};
 pub struct OwnerDirectory {
     db: Arc<Db>,
     owners: Mutex<HashMap<String, Arc<SessionOwner>>>,
+    event_sink: super::SessionEventSinkSlot,
 }
 
 use super::lifecycle::SessionOwner;
@@ -31,7 +32,16 @@ impl OwnerDirectory {
         Ok(Self {
             db,
             owners: Mutex::new(HashMap::new()),
+            event_sink: Arc::new(std::sync::RwLock::new(None)),
         })
+    }
+
+    /// 安装全局会话事件观察者（所有既有与未来 `SessionOwner` 共用同一槽位）。
+    pub fn set_event_sink(&self, sink: super::SessionEventSink) {
+        *self
+            .event_sink
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sink);
     }
 
     pub fn db(&self) -> &Arc<Db> {
@@ -109,7 +119,13 @@ impl OwnerDirectory {
         Arc::clone(
             owners
                 .entry(session_id.to_string())
-                .or_insert_with(|| Arc::new(SessionOwner::new(session_id, Arc::clone(&self.db)))),
+                .or_insert_with(|| {
+                    Arc::new(SessionOwner::new(
+                        session_id,
+                        Arc::clone(&self.db),
+                        Arc::clone(&self.event_sink),
+                    ))
+                }),
         )
     }
 

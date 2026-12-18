@@ -1,4 +1,4 @@
-//! 三条长活流：会话事件 / Shell PTY / 服务端主动推的 Blob。
+//! 四条长活流：全局事件 / 会话事件 / Shell PTY / 服务端主动推的 Blob。
 //!
 //! 每个任务只持有自己的流（不需要 `&V3Client`），因此连接重建时只需 abort 句柄；
 //! 回调统一经 `FromConnection(generation, ..)` 带代际，旧连接的残余帧会被 UI 丢弃。
@@ -6,12 +6,40 @@
 use super::*;
 use qaqh_client::v3::BlobInbox;
 
+/// 全局事件流：建连即订阅，断流立刻通知连接属主重连（零轮询）。
+pub(super) async fn attach_daemon_events(
+    client: &Arc<V3Client<YamuxTransport>>,
+    to_ui: &UnboundedSender<BridgeMsg>,
+    generation: u64,
+    signal_tx: SignalSender,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let mut stream = client
+        .attach_daemon_events()
+        .await
+        .map_err(|error| error.to_string())?;
+    let to_ui = to_ui.clone();
+    Ok(tokio::spawn(async move {
+        loop {
+            match stream.next_frame().await {
+                Ok(frame) => {
+                    from_connection(&to_ui, generation, BridgeMsg::Daemon(frame.event));
+                }
+                Err(error) => {
+                    signal_lost(&signal_tx, generation, format!("全局事件流中断：{error}"));
+                    return;
+                }
+            }
+        }
+    }))
+}
+
 pub(super) async fn attach_events(
-    client: &V3Client<YamuxTransport>,
+    client: &Arc<V3Client<YamuxTransport>>,
     to_ui: &UnboundedSender<BridgeMsg>,
     generation: u64,
     session_id: &SessionId,
     since_seq: u64,
+    signal_tx: SignalSender,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
     let mut stream = client
         .attach_session(session_id, since_seq)
@@ -58,6 +86,7 @@ pub(super) async fn attach_events(
                         generation,
                         BridgeMsg::Line(format!("会话事件流结束（{}）：{error}", seed.as_str())),
                     );
+                    signal_lost(&signal_tx, generation, format!("会话事件流中断：{error}"));
                     return;
                 }
             }

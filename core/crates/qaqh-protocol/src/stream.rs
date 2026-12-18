@@ -17,8 +17,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::session::BlockView;
-use crate::team::{GoalView, SubagentSummary};
+use crate::session::{BlockView, SessionSummary};
+use crate::team::{GoalView, SubagentSummary, TodoListSnapshot};
 
 pub use crate::tool_view::{
     McpServerView, McpToolView, ToolArtifactView, ToolFailureView, ToolFileOp, ToolSearchHitView,
@@ -46,11 +46,13 @@ pub enum BlobTransferRole {
     },
 }
 
-/// 四条逻辑流（多路复用连接上的流身份）。
+/// 逻辑流（多路复用连接上的流身份）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamKind {
-    /// 控制面：一问一答，全部 `Reliable`。
+    /// 控制面：全双工多路复用，按 `command_id` 配对，全部 `Reliable`。
     Control,
+    /// 守护进程全局事件：从订阅时刻起的实时名册/工作区/配置/MCP 变更（替代轮询）。
+    DaemonEvents,
     /// 会话事件：前端状态唯一真相源；`since_seq` 支持重连尾追。
     SessionEvents {
         /// 会话 id。
@@ -99,6 +101,45 @@ pub struct SessionEventFrame {
     pub meta: FrameMeta,
     /// 事件体。
     pub event: SessionEvent,
+}
+
+/// 守护进程全局事件（`StreamKind::DaemonEvents` 的载荷；全部 `Reliable`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DaemonEvent {
+    /// 会话名册条目新增或更新（标题/归档/设置/工作区/摘要任一变化）。
+    SessionUpserted {
+        /// 权威会话摘要（装箱守住帧体积）。
+        session: Box<SessionSummary>,
+    },
+    /// 会话被删除。
+    SessionRemoved {
+        /// 会话 id。
+        session_id: SessionId,
+    },
+    /// 会话活动状态变化（侧栏活动光点）。
+    SessionActivityChanged {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 最新活动态。
+        activity: ActivityState,
+    },
+    /// 工作区分组列表变化（前端据此重新拉取 `Workspace::List`）。
+    WorkspacesChanged,
+    /// 全局配置文档变化（前端据此重新拉取 `Config::LoadFull`）。
+    ConfigChanged,
+    /// 服务商/模型目录变化（前端据此重新拉取 `Config::ListProviders`）。
+    ProvidersChanged,
+    /// MCP 状态变化（前端据此重新拉取 `Mcp::ListStatus`）。
+    McpStatusChanged,
+}
+
+/// 守护进程全局事件帧。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonEventFrame {
+    /// 帧头（`seq` 在单条 `DaemonEvents` 流内从 1 单调递增）。
+    pub meta: FrameMeta,
+    /// 事件体。
+    pub event: DaemonEvent,
 }
 
 /// Shell PTY 输出帧（原始字节，**不做 UTF-8 假设**）。
@@ -796,6 +837,13 @@ pub enum SessionEvent {
         /// 最新全量选项视图。
         options: crate::acp::AcpSessionOptionsView,
     },
+    /// 会话待办列表变化（写口落库后立刻广播，前端不再轮询 `GetTodos`）。
+    TodosUpdated {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 权威待办快照（装箱避免撑大 `SessionEvent`）。
+        todos: Box<TodoListSnapshot>,
+    },
     /// 会话被删除。
     SessionRemoved {
         /// 会话 id。
@@ -861,6 +909,7 @@ impl SessionEvent {
             | Self::PromptBlocked { session_id, .. }
             | Self::SurfaceUpdated { session_id, .. }
             | Self::AcpOptionsUpdated { session_id, .. }
+            | Self::TodosUpdated { session_id, .. }
             | Self::SessionRemoved { session_id }
             | Self::ResyncRequired { session_id, .. } => session_id,
         }

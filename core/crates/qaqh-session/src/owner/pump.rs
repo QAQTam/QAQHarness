@@ -24,11 +24,14 @@ pub(crate) struct OwnerPump {
     pub(crate) events: tokio::sync::broadcast::Sender<Arc<SessionEventFrame>>,
     pub(crate) replay: Arc<ReplayRing>,
 
+    pub(crate) event_sink: super::SessionEventSinkSlot,
+
     pub(crate) exec_progress: ExecProgressGate,
 }
 
 impl OwnerPump {
     pub(crate) fn emit(&self, event: SessionEvent) {
+        super::notify_event_sink(&self.event_sink, &event);
         emit(&self.events, &self.replay, event);
     }
 

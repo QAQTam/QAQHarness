@@ -4,5 +4,4 @@ pub mod pending_store;
 pub mod receipt;
 
 pub use device_registry::{DeviceRegistry, Scope};
-pub use pending_store::PendingCommandStore;
-pub use receipt::SyncCommandResult;
+pub use pending_store::{AdmitError, AdmitOutcome, PendingCommandStore};

@@ -36,7 +36,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     let (device_transport, device_server_transport) = factory.pair().await;
     let (_device_server, _device_task) =
         harness::spawn_server(device_server_transport, Arc::clone(&state)).await;
-    let mut device =
+    let device =
         harness::connect(device_transport, harness::device_hello("guard-04-device")).await;
     let mut device_blobs = device.take_blob_inbox().expect("设备 blob 收件箱");
 

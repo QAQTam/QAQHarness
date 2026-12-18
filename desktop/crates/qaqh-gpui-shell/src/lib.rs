@@ -5,7 +5,9 @@
 
 pub mod acp_settings_ui;
 pub mod acp_state;
+mod config_optimistic;
 pub mod daemon;
+mod daemon_sync;
 mod backend_picker;
 pub mod desktop;
 pub mod mcp_form;

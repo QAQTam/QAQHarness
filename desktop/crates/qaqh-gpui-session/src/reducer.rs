@@ -537,6 +537,9 @@ fn apply_event(
                 settings.title = title;
             }
         }
+        SessionEvent::TodosUpdated { todos, .. } => {
+            store.todos = crate::store::todos_from(&todos);
+        }
         SessionEvent::GoalUpdated { goal, .. } => {
             // 整字段替换;None = 已清除。链根与当前会话双流可能都发,幂等。
             store.goal = goal;

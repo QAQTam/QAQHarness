@@ -5,8 +5,8 @@ use qaqh_config::config::{McpServerConfig, McpServerOrigin, McpTransportKind};
 use qaqh_config::secrets::SecretStore;
 use qaqh_config::{Config, ConfigStore};
 use qaqh_protocol::{
-    McpConnState, McpExternalCandidate, McpExternalScan, McpImportOutcome, McpProbeOutcome,
-    McpRequest, McpResponse, McpRuntimeSnapshot, McpSecretEntry, McpSecretInput,
+    DaemonEvent, McpConnState, McpExternalCandidate, McpExternalScan, McpImportOutcome,
+    McpProbeOutcome, McpRequest, McpResponse, McpRuntimeSnapshot, McpSecretEntry, McpSecretInput,
     McpServerRuntimeView, McpServerUpsert, McpToolBrief, McpTransportView, RpcError,
 };
 
@@ -17,7 +17,8 @@ pub(super) async fn handle(
     context: &CallContext,
     request: McpRequest,
 ) -> Result<McpResponse, RpcError> {
-    match request {
+    let mutating = request.is_mutating();
+    let response = match request {
         McpRequest::ListStatus => Ok(McpResponse::Status(snapshot(backend).await?)),
         McpRequest::UpsertServer { server } => {
             context.identity.require_owner("Mcp::UpsertServer")?;
@@ -48,7 +49,11 @@ pub(super) async fn handle(
             context.identity.require_owner("Mcp::ImportExternal")?;
             import(backend, names).await
         }
+    }?;
+    if mutating {
+        backend.publish_daemon_event(DaemonEvent::McpStatusChanged);
     }
+    Ok(response)
 }
 
 fn transport_view(cfg: &McpServerConfig) -> McpTransportView {

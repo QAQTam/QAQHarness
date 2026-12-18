@@ -33,7 +33,7 @@ pub(crate) fn flush_pending_first_message(
             store.composer.update(cx, |composer, cx| {
                 composer.set_value(text.as_str(), window, cx)
             });
-            if let Some(reason) = store.composer_send(cx) {
+            if let Some(reason) = store.composer_send(window, cx) {
                 store.operation_error = Some(reason.into());
             }
         }
