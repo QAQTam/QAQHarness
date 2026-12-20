@@ -1,0 +1,22 @@
+[lock] acquired by pkg-a-proof|D:\qaqh-wt-pkg-a-proof|cargo test --locked --offline -j1 -p qaqh-sandbox --test enforcement_proof -- --nocapture|2026-12-20T21:33:11+08:00
+   Compiling qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-proof\core\crates\qaqh-config)
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-proof\core\crates\qaqh-sandbox)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 14.67s
+     Running tests\enforcement_proof.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/b85c62d346d2ded7\out\enforcement_proof-b85c62d346d2ded7.exe)
+
+running 1 test
+test windows_capabilities_do_not_claim_write_isolation_before_preflight ... 
+thread 'windows_capabilities_do_not_claim_write_isolation_before_preflight' (15068) panicked at crates\qaqh-sandbox\tests\enforcement_proof.rs:14:5:
+未运行 preflight 时写隔离必须报告为未验证，实际为 true（detail: sbx TokenPlane (restricted token + cap-SID DACL) enforces filesystem writes=true; network NOT enforced on token plane; ProjFS redirect available=false）
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    windows_capabilities_do_not_claim_write_isolation_before_preflight
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p qaqh-sandbox --test enforcement_proof`
+[lock] command exit=101, elapsed=15s

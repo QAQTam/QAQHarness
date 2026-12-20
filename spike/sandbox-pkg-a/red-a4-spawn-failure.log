@@ -1,0 +1,23 @@
+[lock] acquired by pkg-a-proof|D:\qaqh-wt-pkg-a-proof|cargo test --locked --offline -j1 -p qaqh-sandbox --lib preflight::tests::spawn_failure_fails_closed_and_is_retryable -- --nocapture|2026-12-20T21:36:53+08:00
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-proof\core\crates\qaqh-sandbox)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 3.81s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/39ca082afabd58b8\out\qaqh_sandbox-39ca082afabd58b8.exe)
+
+running 1 test
+test preflight::tests::spawn_failure_fails_closed_and_is_retryable ... 
+thread 'preflight::tests::spawn_failure_fails_closed_and_is_retryable' (13096) panicked at crates\qaqh-sandbox\src\preflight\tests.rs:140:5:
+assertion `left == right` failed
+  left: Running
+ right: Failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    preflight::tests::spawn_failure_fails_closed_and_is_retryable
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.48s
+
+error: test failed, to rerun pass `-p qaqh-sandbox --lib`
+[lock] command exit=101, elapsed=4s

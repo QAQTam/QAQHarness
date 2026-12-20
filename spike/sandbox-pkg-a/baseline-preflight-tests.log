@@ -1,0 +1,12 @@
+[lock] acquired by pkg-a-proof|D:\qaqh-wt-pkg-a-proof|cargo test --locked --offline -j1 -p qaqh-sandbox --lib preflight::tests -- --nocapture --test-threads=1|2026-12-20T21:33:27+08:00
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-proof\core\crates\qaqh-sandbox)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 4.57s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/39ca082afabd58b8\out\qaqh_sandbox-39ca082afabd58b8.exe)
+
+running 2 tests
+test preflight::tests::preflight_runs_all_steps_and_updates_cached_report ... ok
+test preflight::tests::start_and_status_do_not_deadlock_with_capability_detect ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 36 filtered out; finished in 1.02s
+
+[lock] command exit=0, elapsed=6s

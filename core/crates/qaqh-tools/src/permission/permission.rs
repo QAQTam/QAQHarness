@@ -155,6 +155,12 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
         return None;
     }
 
+    if tool_name == "exec_command"
+        && let Some(hint) = crate::permission::exec_admission::approval_risk_hint(args)
+    {
+        parts.push(hint);
+    }
+
     #[cfg(feature = "local-exec")]
     let has_write_isolation = qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation;
     #[cfg(not(feature = "local-exec"))]
@@ -357,32 +363,30 @@ pub fn path_within_dir(path: &Path, dir: &Path) -> bool {
 }
 
 pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
-    if paths.is_empty() {
-        return true;
-    }
-    paths.iter().all(|p| p.starts_with(workspace))
+    !paths.is_empty() && paths.iter().all(|p| path_within_dir(p, workspace))
 }
 
 pub fn is_self_administration_path(path: &Path) -> bool {
-    let data_dir = qaqh_config::platform::data_dir();
-    if !data_dir.is_absolute() {
+    // B7：清单迁入 `trust_roots`，由受保护判定与审批信任根过滤共用同一来源。
+    crate::permission::trust_roots::is_self_administration_path_impl(path)
+}
+
+/// `exec_command` 的 cwd 或参数落在会话数据目录时同样按自管理面处理（P1-14）：
+/// 相对路径 `cat messages.jsonl` 也能读到会话记录，不能因文件谓词放行会话数据而免审批。
+pub fn is_exec_self_administration_path(path: &Path) -> bool {
+    if is_self_administration_path(path) {
+        return true;
+    }
+    let sessions = qaqh_config::platform::sessions_dir();
+    if !sessions.is_absolute() {
         return false;
     }
     let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
-    [
-        qaqh_config::platform::config_path(),
-        qaqh_config::platform::providers_path(),
-        data_dir.join("secrets.toml"),
-        data_dir.join("daemon.endpoint"),
-        data_dir.join("daemon.sock"),
-        qaqh_config::platform::daemon_lock_path(),
-    ]
-    .into_iter()
-    .map(|protected| normalize_lexically(&resolve_target_path(protected)))
-    .any(|protected| path_within_dir(&candidate, &protected))
+    let protected = normalize_lexically(&resolve_target_path(sessions));
+    path_within_dir(&candidate, &protected)
 }
 
-fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
+pub fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
     let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
     if candidate.as_os_str().is_empty() {
         return false;
@@ -497,14 +501,15 @@ pub fn needs_permission(
             .iter()
             .map(|trusted| resolve_target_path(trusted.clone()))
             .collect();
-        let all_trusted = paths
-            .iter()
-            .filter(|path| !path.starts_with(&workspace_root))
-            .all(|outside| {
-                trusted_keys
-                    .iter()
-                    .any(|trusted| path_within_dir(outside, trusted))
-            });
+        let all_trusted = !paths.is_empty()
+            && paths
+                .iter()
+                .filter(|path| !path.starts_with(&workspace_root))
+                .all(|outside| {
+                    trusted_keys
+                        .iter()
+                        .any(|trusted| path_within_dir(outside, trusted))
+                });
         if all_trusted {
             return PermissionDecision::AutoApprove;
         }

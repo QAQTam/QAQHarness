@@ -1,0 +1,381 @@
+//! `preflight` 的状态机与隔离证明签发（B1 / P0-8）。
+//!
+//! 本文件是 `preflight` 的新子模块：持有进程级预检状态、缓存值与
+//! [`crate::EnforcementProof`] 的签发生命周期；`preflight.rs` 只保留探针执行
+//! 与报告类型，并通过 `pub use` 暴露原有公共 API。
+
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::{SandboxBackend, SandboxCapabilities};
+
+use super::{
+    SandboxPreflightReport, SandboxPreflightState, SandboxPreflightStep,
+    SandboxPreflightStepStatus,
+};
+
+static PREFLIGHT_STATE: OnceLock<Mutex<SandboxPreflightReport>> = OnceLock::new();
+static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+static CACHED_WRITE_ISOLATION: AtomicU8 = AtomicU8::new(0);
+
+pub(super) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn initial_steps() -> Vec<SandboxPreflightStep> {
+    #[cfg(windows)]
+    {
+        return vec![
+            SandboxPreflightStep {
+                id: "token_elevation".into(),
+                label: "进程提权与权限边界检查".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待检测进程令牌提权状态".into(),
+                remediation: None,
+                required: false,
+                duration_ms: None,
+            },
+            SandboxPreflightStep {
+                id: "restricted_token".into(),
+                label: "WRITE_RESTRICTED 受限令牌与私有桌面".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待验证受限主令牌派生与窗口站私有桌面隔离".into(),
+                remediation: None,
+                required: true,
+                duration_ms: None,
+            },
+            SandboxPreflightStep {
+                id: "dacl_write_isolation".into(),
+                label: "工作区内核 DACL 写隔离探针".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待实测授权目录写入与越权路径内核拒绝".into(),
+                remediation: None,
+                required: true,
+                duration_ms: None,
+            },
+            SandboxPreflightStep {
+                id: "deny_carveout".into(),
+                label: "敏感目录 (.git) 显式 Deny 保护探针".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待实测工作区内保护子目录写拦截与读透传".into(),
+                remediation: None,
+                required: true,
+                duration_ms: None,
+            },
+            SandboxPreflightStep {
+                id: "projfs_redirect".into(),
+                label: "ProjFS 虚拟重定向层 (Client-ProjFS)".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待检测 Windows Projected File System 可选功能".into(),
+                remediation: None,
+                required: false,
+                duration_ms: None,
+            },
+        ];
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return vec![
+            SandboxPreflightStep {
+                id: "bubblewrap".into(),
+                label: "Bubblewrap 命名空间沙箱探针".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待检测 bwrap 与非特权用户命名空间".into(),
+                remediation: None,
+                required: false,
+                duration_ms: None,
+            },
+            SandboxPreflightStep {
+                id: "landlock_lsm".into(),
+                label: "Landlock LSM 文件系统隔离".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待检测内核 Landlock LSM 支持".into(),
+                remediation: None,
+                required: false,
+                duration_ms: None,
+            },
+            SandboxPreflightStep {
+                id: "seccomp_bpf".into(),
+                label: "Seccomp-BPF 系统调用与网络过滤".into(),
+                status: SandboxPreflightStepStatus::Pending,
+                detail: "等待检测内核 Seccomp 过滤器支持".into(),
+                remediation: None,
+                required: false,
+                duration_ms: None,
+            },
+        ];
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        vec![SandboxPreflightStep {
+            id: "platform_support".into(),
+            label: "平台沙箱后端检查".into(),
+            status: SandboxPreflightStepStatus::Pending,
+            detail: "等待检测当前操作系统沙箱能力".into(),
+            remediation: None,
+            required: false,
+            duration_ms: None,
+        }]
+    }
+}
+
+fn new_idle_report() -> SandboxPreflightReport {
+    let caps = SandboxCapabilities::detect();
+    SandboxPreflightReport {
+        run_id: "preflight_0".into(),
+        state: SandboxPreflightState::Idle,
+        platform: caps.platform_str().to_string(),
+        effective_backend: caps.backend,
+        filesystem_write_enforced: caps.filesystem_write_isolation,
+        network_isolation_enforced: caps.network_isolation,
+        elevated: is_process_elevated(),
+        progress_percent: 0,
+        current_step_id: None,
+        steps: initial_steps(),
+        remediations: Vec::new(),
+        started_at_ms: 0,
+        finished_at_ms: None,
+    }
+}
+
+fn is_process_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        return crate::win::token::is_elevated();
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub(super) fn state_slot() -> &'static Mutex<SandboxPreflightReport> {
+    PREFLIGHT_STATE.get_or_init(|| Mutex::new(new_idle_report()))
+}
+
+/// 最近一次**本进程内**进入终态的 preflight 运行是否实测到写隔离。
+///
+/// `None` 表示本进程尚未完成任何一次预检（`Idle` / `Running`）。该布尔缓存只用于
+/// 能力报告的 fail-closed 呈现，**不是**隔离证明：证明只能通过
+/// [`enforcement_proof`] 取得，不能由本函数的返回值构造。
+pub fn cached_write_isolation_verified() -> Option<bool> {
+    match CACHED_WRITE_ISOLATION.load(Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// 当前进程内有效的写隔离证明。
+///
+/// 只有本进程内一次真实 preflight 运行以 `Completed` 结束、报告
+/// `filesystem_write_enforced == true`，且生效后端确实执行过写隔离探针时才会签发；
+/// 其余时刻（未预检、`Running`、`Failed`、仅能力缓存为真）一律返回 `None`。
+pub fn enforcement_proof() -> Option<crate::EnforcementProof> {
+    crate::enforcement::current()
+}
+
+/// 取消旧证明并把能力缓存清回“未验证”，随后执行一轮新预检。
+///
+/// 预检运行期间、失败后、工作线程启动失败后，能力查询都必须保持 fail-closed。
+fn begin_run() {
+    CACHED_WRITE_ISOLATION.store(0, Ordering::Release);
+    crate::enforcement::begin_run();
+}
+
+fn spawn_worker(run_id: &str) -> std::io::Result<()> {
+    let owned = run_id.to_owned();
+    std::thread::Builder::new()
+        .name(format!("sbx-preflight-{run_id}"))
+        .spawn(move || execute_guarded(&owned))
+        .map(|_handle| ())
+}
+
+/// 在预检工作线程/阻塞执行中运行探针，并把 panic 也收敛为 `Failed`，
+/// 不让状态永久停在 `Running`。
+fn execute_guarded(run_id: &str) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::execute_preflight_run(run_id);
+    }));
+    if outcome.is_err() {
+        fail_run(
+            run_id,
+            "preflight worker panicked before reaching a terminal state",
+            "预检内部异常；写隔离保持未验证。请重试 preflight。",
+        );
+    }
+}
+
+/// 把当前这一轮运行收敛为 `Failed`（fail-closed），并撤销任何证明。
+fn fail_run(run_id: &str, detail: &str, remediation: &str) {
+    {
+        let mut guard = state_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.run_id != run_id {
+            return;
+        }
+        for step in &mut guard.steps {
+            if step.status == SandboxPreflightStepStatus::Running {
+                step.status = SandboxPreflightStepStatus::Failed;
+                step.detail = detail.to_owned();
+            }
+        }
+        if !guard.remediations.iter().any(|existing| existing == remediation) {
+            guard.remediations.push(remediation.to_owned());
+        }
+    }
+    finish_run(
+        run_id,
+        SandboxPreflightState::Failed,
+        SandboxBackend::None,
+        false,
+        false,
+    );
+}
+
+pub fn start(force: bool) -> SandboxPreflightReport {
+    start_with(force, spawn_worker)
+}
+
+/// 与 [`start`] 相同，但允许注入工作线程启动器（测试用它复现 spawn 失败）。
+pub(super) fn start_with(
+    force: bool,
+    spawn: impl FnOnce(&str) -> std::io::Result<()>,
+) -> SandboxPreflightReport {
+    let caps = SandboxCapabilities::detect();
+    let run_id = {
+        let mut guard = state_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.state == SandboxPreflightState::Running {
+            return guard.clone();
+        }
+        if !force
+            && matches!(
+                guard.state,
+                SandboxPreflightState::Completed | SandboxPreflightState::Failed
+            )
+        {
+            return guard.clone();
+        }
+        let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let run_id = format!("preflight_{}_{seq}", std::process::id());
+        let steps = initial_steps();
+        let first_step = steps.first().map(|s| s.id.clone());
+        *guard = SandboxPreflightReport {
+            run_id: run_id.clone(),
+            state: SandboxPreflightState::Running,
+            platform: caps.platform_str().to_string(),
+            effective_backend: caps.backend,
+            filesystem_write_enforced: caps.filesystem_write_isolation,
+            network_isolation_enforced: caps.network_isolation,
+            elevated: is_process_elevated(),
+            progress_percent: 0,
+            current_step_id: first_step,
+            steps,
+            remediations: Vec::new(),
+            started_at_ms: now_ms(),
+            finished_at_ms: None,
+        };
+        begin_run();
+        run_id
+    };
+
+    if let Err(error) = spawn(&run_id) {
+        fail_run(
+            &run_id,
+            &format!("spawn preflight worker thread failed: {error}"),
+            "预检工作线程未能启动；写隔离保持未验证，可稍后重试 preflight。",
+        );
+    }
+
+    status()
+}
+
+pub fn status() -> SandboxPreflightReport {
+    let is_idle = {
+        let guard = state_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.state == SandboxPreflightState::Idle
+    };
+    if is_idle {
+        return start(false);
+    }
+    state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub fn run_blocking() -> SandboxPreflightReport {
+    let caps = SandboxCapabilities::detect();
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let run_id = format!("preflight_sync_{}_{seq}", std::process::id());
+    {
+        let mut guard = state_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let steps = initial_steps();
+        let first_step = steps.first().map(|s| s.id.clone());
+        *guard = SandboxPreflightReport {
+            run_id: run_id.clone(),
+            state: SandboxPreflightState::Running,
+            platform: caps.platform_str().to_string(),
+            effective_backend: caps.backend,
+            filesystem_write_enforced: caps.filesystem_write_isolation,
+            network_isolation_enforced: caps.network_isolation,
+            elevated: is_process_elevated(),
+            progress_percent: 0,
+            current_step_id: first_step,
+            steps,
+            remediations: Vec::new(),
+            started_at_ms: now_ms(),
+            finished_at_ms: None,
+        };
+        begin_run();
+    }
+    execute_guarded(&run_id);
+    state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub(super) fn finish_run(
+    run_id: &str,
+    state: SandboxPreflightState,
+    effective_backend: SandboxBackend,
+    filesystem_write_enforced: bool,
+    network_isolation_enforced: bool,
+) {
+    let mut guard = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.run_id != run_id {
+        return;
+    }
+    guard.state = state;
+    guard.effective_backend = effective_backend;
+    guard.filesystem_write_enforced = filesystem_write_enforced;
+    guard.network_isolation_enforced = network_isolation_enforced;
+    guard.progress_percent = 100;
+    guard.current_step_id = None;
+    guard.finished_at_ms = Some(now_ms());
+    if matches!(
+        state,
+        SandboxPreflightState::Completed | SandboxPreflightState::Failed
+    ) {
+        CACHED_WRITE_ISOLATION.store(
+            if filesystem_write_enforced { 2 } else { 1 },
+            Ordering::Release,
+        );
+        crate::enforcement::settle_run(run_id, state, effective_backend, filesystem_write_enforced);
+    }
+}

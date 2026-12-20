@@ -18,6 +18,8 @@ pub use super::types::{
 };
 use super::types::{InterruptedReason, SessionTerminal, StopPending, report_state};
 
+mod scope;
+
 const SESSION_LIMIT: usize = 8;
 const GLOBAL_LIMIT: usize = 32;
 const TERMINAL_RETENTION: Duration = Duration::from_secs(60);
@@ -71,6 +73,8 @@ struct ManagedSession {
     command: String,
     cwd: Option<String>,
     tty: bool,
+    /// P1-5：发起时是否在沙箱外运行（提权命令或沙箱未启用）。
+    unconfined: bool,
     started_at_ms: i64,
     publisher: Arc<dyn ExecSessionPublisher>,
     core: Mutex<SessionCore>,
@@ -248,6 +252,11 @@ impl ExecSessionManager {
         let max_output_bytes = request.max_output_bytes;
         let cancellation = Arc::clone(&request.cancellation);
         let id = ExecSessionId::new(format!("execs_{}", ulid::Ulid::generate()));
+        // P1-5：会话一旦在沙箱外启动，后续 write_stdin 必须知道它不属于普通执行授权。
+        let unconfined = !request
+            .sandbox_spec
+            .as_ref()
+            .is_some_and(|spec| spec.enabled);
 
         #[allow(unused_mut)] let (argv, mut guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
         let build_spec = |argv: Vec<String>, wrapped: bool| crate::pty::SessionSpec {
@@ -341,6 +350,7 @@ impl ExecSessionManager {
             command: request.command,
             cwd: request.cwd,
             tty: request.tty,
+            unconfined,
             started_at_ms: now_ms(),
             publisher,
             core: Mutex::new(SessionCore {
@@ -502,16 +512,6 @@ impl ExecSessionManager {
                 .collect::<Vec<_>>()
         };
         sessions.into_iter().map(|session| session.view()).collect()
-    }
-
-    pub fn owner_session_id(&self, id: &ExecSessionId) -> Option<String> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sessions
-            .get(id.as_str())
-            .map(|session| session.owner_session_id.clone())
     }
 
     pub fn shutdown(&self) {

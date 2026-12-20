@@ -1,0 +1,21 @@
+[lock] acquired by pkg-a-proof|D:\qaqh-wt-pkg-a-proof|cargo test --locked --offline -j1 -p qaqh-sandbox --lib capability::tests::seccomp_requires_real_status_field_not_file_existence -- --nocapture|2026-12-20T21:37:00+08:00
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-proof\core\crates\qaqh-sandbox)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 3.56s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/39ca082afabd58b8\out\qaqh_sandbox-39ca082afabd58b8.exe)
+
+running 1 test
+test capability::tests::seccomp_requires_real_status_field_not_file_existence ... 
+thread 'capability::tests::seccomp_requires_real_status_field_not_file_existence' (13756) panicked at crates\qaqh-sandbox\src\capability.rs:285:9:
+assertion failed: !seccomp_supported_at(&without_field)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    capability::tests::seccomp_requires_real_status_field_not_file_existence
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p qaqh-sandbox --lib`
+[lock] command exit=101, elapsed=4s

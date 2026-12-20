@@ -1,0 +1,72 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo check --locked --offline -j1 -p qaqh-engine|2026-12-20T21:53:57+08:00
+    Checking zerofrom v0.1.8
+    Checking yoke v0.8.4
+    Checking tokio v1.54.1
+    Checking zerovec v0.11.9
+    Checking futures-io v0.3.34
+    Checking futures-util v0.3.34
+    Checking hashbrown v0.17.1
+    Checking tinystr v0.8.5
+    Checking icu_locale_core v2.4.0
+    Checking zerotrie v0.2.5
+    Checking potential_utf v0.1.6
+    Checking icu_collections v2.4.0
+    Checking icu_provider v2.4.0
+    Checking indexmap v2.14.2
+    Checking tokio-util v0.7.20
+    Checking icu_properties v2.4.0
+    Checking icu_normalizer v2.4.0
+    Checking h2 v0.4.20
+    Checking idna_adapter v1.2.2
+    Checking hyper v1.12.0
+    Checking idna v1.1.0
+    Checking hyper-util v0.1.21
+    Checking tower v0.5.3
+    Checking url v2.5.8
+    Checking async-compression v0.4.52
+    Checking serde_json v1.0.154
+    Checking tokio-rustls v0.26.6
+    Checking windows v0.62.2
+    Checking hyper-rustls v0.27.10
+    Checking tower-http v0.6.11
+    Checking reqwest v0.13.5
+    Checking chrono v0.4.45
+    Checking qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-config)
+    Checking schemars v1.2.3
+    Checking qaqh-protocol v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-protocol)
+    Checking qaqh-tool-core v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tool-core)
+    Checking futures-executor v0.3.34
+    Checking futures v0.3.34
+    Checking serde-saphyr v2.1.1
+    Checking process-wrap v10.0.1
+    Checking sse-stream v0.2.6
+    Checking hashlink v0.12.2
+    Checking tokio-stream v0.1.19
+    Checking portable-pty v0.9.0
+    Checking rusqlite v0.41.1
+    Checking rmcp v3.10.0
+    Checking html2text v0.17.4
+    Checking qaqh-skills v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-skills)
+    Checking qaqh-auth v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-auth)
+    Checking qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-sandbox)
+   Compiling qaqh-engine v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-engine)
+    Checking qaqh-llm v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-llm)
+    Checking qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tools)
+warning: method `kind` is never used
+  --> crates\qaqh-tools\src\permission\exec_risk.rs:52:12
+   |
+44 | impl ExecRisk {
+   | ------------- method in this implementation
+...
+52 |     pub fn kind(&self) -> RiskKind {
+   |            ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `qaqh-tools` (lib) generated 1 warning
+    Checking qaqh-mcp v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-mcp)
+    Checking qaqh-session v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-session)
+    Checking qaqh-gitx v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-gitx)
+    Checking qaqh-subagent v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-subagent)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 2m 47s
+[lock] command exit=0, elapsed=168s

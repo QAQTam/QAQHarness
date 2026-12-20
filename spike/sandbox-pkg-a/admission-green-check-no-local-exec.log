@@ -1,0 +1,73 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo check --locked --offline -j1 -p qaqh-tools --no-default-features|2026-12-20T21:57:05+08:00
+    Checking windows-sys v0.61.2
+    Checking mio v1.2.4
+    Checking socket2 v0.6.5
+    Checking tokio v1.54.1
+    Checking windows-core v0.62.2
+    Checking hyper v1.12.0
+    Checking libc v0.2.191
+    Checking hyper-util v0.1.21
+    Checking tower v0.5.3
+    Checking getrandom v0.4.3
+    Checking tokio-rustls v0.26.6
+    Checking windows-future v0.3.2
+    Checking hyper-rustls v0.27.10
+    Checking tower-http v0.6.11
+    Checking windows-collections v0.3.2
+    Checking windows-numerics v0.3.1
+    Checking rustls-platform-verifier v0.7.1
+    Checking tempfile v3.27.0
+    Checking reqwest v0.13.5
+    Checking windows v0.62.2
+    Checking winapi-util v0.1.11
+    Checking qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-config)
+    Checking same-file v1.0.6
+    Checking qaqh-protocol v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-protocol)
+    Checking walkdir v2.5.0
+    Checking uuid v1.29.2
+    Checking qaqh-auth v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-auth)
+    Checking ignore v0.4.34
+    Checking qaqh-tool-core v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tool-core)
+    Checking qaqh-skills v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-skills)
+    Checking qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tools)
+warning: unused import: `crate::workspace::a2ui::tool::A2uiTool`
+  --> crates\qaqh-tools\src\workspace\v2.rs:20:5
+   |
+20 | use crate::workspace::a2ui::tool::A2uiTool;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\qaqh-tools\src\workspace\v2.rs:530:13
+    |
+530 |     let mut tools = vec![
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `Covered` is never constructed
+  --> crates\qaqh-tools\src\permission\exec_admission.rs:54:5
+   |
+51 | enum ProofCoverage {
+   |      ------------- variant in this enum
+...
+54 |     Covered,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `kind` is never used
+  --> crates\qaqh-tools\src\permission\exec_risk.rs:52:12
+   |
+44 | impl ExecRisk {
+   | ------------- method in this implementation
+...
+52 |     pub fn kind(&self) -> RiskKind {
+   |            ^^^^
+
+warning: `qaqh-tools` (lib) generated 4 warnings (run `cargo fix --lib -p qaqh-tools` to apply 2 suggestions)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 1m 08s
+[lock] command exit=0, elapsed=69s

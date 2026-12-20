@@ -122,19 +122,16 @@ impl WorkspaceToolPort {
         }
 
         let mut context = context;
-        if user_approved_challenge && authorized.tool_name() == "exec_command" {
-            let escalated = authorized
-                .args()
-                .get("with_escalated_permissions")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-            if escalated {
-                context.sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::disabled();
-            } else {
-                context.sandbox_spec.network =
-                    qaqh_tools::workspace::tool_api::SandboxSpec::disabled().network;
-            }
-        }
+        // B7 / P0-9：批准只替代“本次审批”，不得隐式开网。非提权 exec 获批（Once /
+        // Session / Persistent 任一来源）保持原 sandbox_spec（network 不变）；只有
+        // `with_escalated_permissions=true` 的 exec_command 获批后沿用既有的
+        // `SandboxSpec::disabled()` 语义，且仅作用于本次调用的 context。
+        context.sandbox_spec = crate::tool_job::approved_exec_sandbox_spec(
+            &context.sandbox_spec,
+            authorized.tool_name(),
+            authorized.args(),
+            user_approved_challenge,
+        );
         context.cancellation = cancel;
 
         let run = self

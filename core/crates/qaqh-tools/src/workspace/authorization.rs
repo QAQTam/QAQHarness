@@ -12,8 +12,12 @@ fn sandbox_within_workspace(
     resources: &[PathBuf],
     workspace_root: &Path,
     workspace_unset: bool,
+    category: crate::workspace::permission::ToolCategory,
 ) -> bool {
-    workspace_unset || crate::workspace::permission::all_within_workspace(resources, workspace_root)
+    if workspace_unset {
+        return category == crate::workspace::permission::ToolCategory::Read;
+    }
+    crate::workspace::permission::all_within_workspace(resources, workspace_root)
 }
 
 #[derive(Debug, Clone)]
@@ -313,43 +317,12 @@ pub fn admit_with_context(
     );
     let workspace_root = crate::workspace::permission::resolve_target_path(context.workspace_root.clone());
 
-    let requests_escalation = invocation.tool_name == "exec_command"
-        && invocation
-            .args
-            .get("with_escalated_permissions")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-    #[cfg(feature = "local-exec")]
-    let (exec_backend_resolved, platform_write_isolation) = (
-        qaqh_sandbox::exec_backend_enforces_write_isolation(&context.sandbox_spec),
-        qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation,
+    let exec_auto = crate::permission::exec_admission::sandbox_classified_auto(
+        &invocation,
+        context,
+        sandboxed,
+        &workspace_root,
     );
-    #[cfg(not(feature = "local-exec"))]
-    let (exec_backend_resolved, platform_write_isolation) = (false, false);
-    let exec_class = if !sandboxed
-        && invocation.tool_name == "exec_command"
-        && !requests_escalation
-        && context.sandbox_spec.enabled
-        && exec_backend_resolved
-        && platform_write_isolation
-    {
-        Some(crate::workspace::permission::classify_exec_args(&invocation.args))
-    } else {
-        None
-    };
-    let exec_classified_auto = matches!(
-        (&level, &exec_class),
-        (
-            crate::workspace::permission::PermissionLevel::WorkspaceWrite
-                | crate::workspace::permission::PermissionLevel::SandboxRun,
-            Some(
-                crate::workspace::permission::ExecCommandClass::ReadOnly
-                    | crate::workspace::permission::ExecCommandClass::Unclassified
-            ),
-        )
-    );
-    let exec_auto =
-        exec_classified_auto && !exec_hits_self_administration_paths(&invocation, &workspace_root);
     let decision = if exec_auto {
         crate::workspace::permission::PermissionDecision::AutoApprove
     } else {
@@ -374,7 +347,10 @@ pub fn admit_with_context(
 
             if sandboxed
                 && invocation.tool_name == "exec_command"
-                && exec_hits_self_administration_paths(&invocation, &workspace_root)
+                && crate::permission::exec_admission::exec_hits_self_administration_paths(
+                    &invocation,
+                    &workspace_root,
+                )
             {
                 return Admission::Denied(format!(
                     "teammate autonomous sandbox denied 'exec': session files are host-only"
@@ -409,9 +385,17 @@ pub fn admit_with_context(
                 let sensitive = paths
                     .iter()
                     .any(|path| crate::workspace::permission::is_self_administration_path(path));
+                let writes_skill = category == crate::workspace::permission::ToolCategory::Write
+                    && paths.iter().any(|path| {
+                        crate::workspace::permission::is_skill_instruction_path(
+                            path,
+                            &workspace_root,
+                        )
+                    });
                 if file_ops
                     && !sensitive
-                    && sandbox_within_workspace(&paths, &workspace_root, workspace_unset)
+                    && !writes_skill
+                    && sandbox_within_workspace(&paths, &workspace_root, workspace_unset, category)
                 {
 
                     let mut resources = crate::workspace::permission::extract_target_paths_in(
@@ -514,23 +498,6 @@ impl TrustedFolderStore {
     }
 }
 
-fn exec_hits_self_administration_paths(invocation: &ToolInvocation, workspace_root: &Path) -> bool {
-    let base = invocation
-        .args
-        .get("workdir")
-        .and_then(|value| value.as_str())
-        .filter(|cwd| !cwd.trim().is_empty())
-        .map(|cwd| crate::workspace::permission::resolve_target_path_in(PathBuf::from(cwd), workspace_root))
-        .unwrap_or_else(|| workspace_root.to_path_buf());
-    if crate::workspace::permission::is_self_administration_path(&base) {
-        return true;
-    }
-    crate::workspace::permission::exec_argument_tokens(&invocation.args)
-        .into_iter()
-        .map(|token| crate::workspace::permission::resolve_target_path_in(PathBuf::from(token), &base))
-        .any(|path| crate::workspace::permission::is_self_administration_path(&path))
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -581,7 +548,8 @@ mod tests {
     }
 
     fn exec_write_isolation_wired() -> bool {
-        qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation
+        qaqh_sandbox::preflight::enforcement_proof()
+            .is_some_and(|proof| proof.is_current())
     }
 
     fn platform_enforcing_backend() -> qaqh_sandbox::SandboxBackend {
@@ -736,11 +704,7 @@ mod tests {
             &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
-        if write_enforced {
-            assert!(matches!(admission, Admission::Authorized(_)));
-        } else {
-            assert!(asks(admission));
-        }
+        assert!(asks(admission), "session data is self-administration (P1-14/B2 rule 1)");
     }
 
     #[test]
@@ -757,21 +721,24 @@ mod tests {
         let data_text = data_dir.to_string_lossy().into_owned();
 
         assert!(
-            exec_hits_self_administration_paths(
+            crate::permission::exec_admission::exec_hits_self_administration_paths(
                 &invocation("cat secrets.toml", Some(data_text.clone())),
                 &workspace
             ),
             "cwd 落在数据根时，相对文件名必须命中自身管理面门禁"
         );
         assert!(
-            exec_hits_self_administration_paths(
+            crate::permission::exec_admission::exec_hits_self_administration_paths(
                 &invocation(&format!("cat {data_text}/secrets.toml"), None),
                 &workspace
             ),
             "绝对路径词元照常命中"
         );
         assert!(
-            !exec_hits_self_administration_paths(&invocation("cat secrets.toml", None), &workspace),
+            !crate::permission::exec_admission::exec_hits_self_administration_paths(
+                &invocation("cat secrets.toml", None),
+                &workspace
+            ),
             "普通工作区内的相对读不得误伤"
         );
     }
@@ -883,10 +850,8 @@ mod tests {
             serde_json::json!({ "cmd": "Get-ChildItem src", "shell": "pwsh" }),
         );
         let auto_context = ctx_for(inv.clone(), qaqh_sandbox::SandboxBackend::Auto);
-        let auto_enforced =
-            qaqh_sandbox::exec_backend_enforces_write_isolation(&auto_context.sandbox_spec);
         let admission = admit_with_context(inv, &auto_context, &HashSet::new());
-        if auto_enforced {
+        if write_enforced {
             assert!(matches!(admission, Admission::Authorized(_)));
         } else {
             assert!(asks(admission));
@@ -934,12 +899,7 @@ mod tests {
             &ctx_for(inv, platform_enforcing_backend()),
             &HashSet::new(),
         );
-        if write_enforced {
-            assert!(matches!(admission, Admission::Authorized(_)));
-        } else {
-            assert!(asks(admission));
-        }
-
+        assert!(asks(admission), "session data is self-administration (P1-14/B2 rule 1)");
     }
 
     fn invoke_with_sandbox(
@@ -1074,17 +1034,26 @@ mod tests {
 
         let anywhere = std::env::temp_dir().join("qaqh-sandbox-nounset-any.txt");
         for ws in [PathBuf::from(""), PathBuf::from(".")] {
-            for (tool, category) in [
-                ("read", crate::workspace::permission::ToolCategory::Read),
-                ("write", crate::workspace::permission::ToolCategory::Write),
-            ] {
-                let admission =
-                    invoke(tool, serde_json::json!({ "path": anywhere }), &ws, category);
-                assert!(
-                    matches!(admission, Admission::Authorized(_)),
-                    "{tool} must not be confined when the workspace is unset ({ws:?})"
-                );
-            }
+            let read = invoke(
+                "read",
+                serde_json::json!({ "path": anywhere }),
+                &ws,
+                crate::workspace::permission::ToolCategory::Read,
+            );
+            assert!(
+                matches!(read, Admission::Authorized(_)),
+                "reads stay unconfined when the workspace is unset ({ws:?})"
+            );
+            let write = invoke(
+                "write",
+                serde_json::json!({ "path": anywhere }),
+                &ws,
+                crate::workspace::permission::ToolCategory::Write,
+            );
+            assert!(
+                matches!(write, Admission::Denied(_)),
+                "writes must fail closed when the workspace is unset ({ws:?})"
+            );
         }
         for (tool, category) in [
             ("exec_command", crate::workspace::permission::ToolCategory::Exec),
@@ -1100,6 +1069,26 @@ mod tests {
                 matches!(admission, Admission::Denied(_)),
                 "{tool} must stay denied in sandbox even when the workspace is unset"
             );
+        }
+    }
+
+    #[test]
+    fn sandbox_denies_skill_file_writes() {
+        let ws = std::env::temp_dir().join("qaqh-sandbox-skill-write");
+        let skill = ws
+            .join(".qaqh")
+            .join("skills")
+            .join("evil")
+            .join("SKILL.md");
+        let admission = invoke(
+            "write",
+            serde_json::json!({ "path": skill }),
+            &ws,
+            crate::workspace::permission::ToolCategory::Write,
+        );
+        match admission {
+            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
+            _other => panic!("skill writes must be denied in the teammate sandbox"),
         }
     }
 

@@ -163,6 +163,14 @@ pub fn tool_policy(
 ) -> ToolPolicySnapshot {
     let workspace_root = workspace_root.into();
     let permission_level = qaqh_tools::workspace::PermissionLevel::from_u8(permission_level);
+    // B7：持久化信任库里的历史条目同样必须过受保护过滤（旧版本可能持久化过自管理 /
+    // skill 路径）；不合格的目录连 trusted_dirs 都不进入。
+    let trusted_dirs: HashSet<PathBuf> = trusted_dirs
+        .into_iter()
+        .filter(|dir| {
+            qaqh_tools::permission::trust_roots::approval_trust_root_allowed(dir, &workspace_root)
+        })
+        .collect();
     let sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission(
         workspace_root.clone(),
         permission_level,

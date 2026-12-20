@@ -1,0 +1,94 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-tools --lib permission::exec_ -- --nocapture|2026-12-20T21:51:06+08:00
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-sandbox)
+   Compiling qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tools)
+warning: field `stderr` is never read
+   --> crates\qaqh-tools\src\process\exec\direct.rs:648:16
+    |
+631 | pub struct ExecOutput {
+    |            ---------- field in this struct
+...
+648 |     pub(crate) stderr: String,
+    |                ^^^^^^
+    |
+note: `stderr` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:46
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                              ^^^^^
+note: `stderr` is used in the expansion of the derive macro `Clone`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:53
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                                     ^^^^^
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `output` and `details` are never read
+  --> crates\qaqh-tools\src\process\mod.rs:32:13
+   |
+30 |     pub(crate) struct TestToolResult {
+   |                       -------------- fields in this struct
+31 |         pub payload: ToolOutputPayload,
+32 |         pub output: serde_json::Value,
+   |             ^^^^^^
+33 |         pub details: serde_json::Value,
+   |             ^^^^^^^
+   |
+note: `output` and `details` are used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+  --> crates\qaqh-tools\src\process\mod.rs:29:14
+   |
+29 |     #[derive(Debug)]
+   |              ^^^^^
+
+warning: fields `server` and `tool` are never read
+    --> crates\qaqh-tools\src\workspace\execution.rs:1012:13
+     |
+1010 |         struct DynArgs {
+     |                ------- fields in this struct
+1011 |             #[serde(default)]
+1012 |             server: Option<String>,
+     |             ^^^^^^
+1013 |             #[serde(default)]
+1014 |             tool: Option<String>,
+     |             ^^^^
+
+warning: field `output` is never read
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:367:9
+    |
+365 | pub(super) struct ExecAskResult {
+    |                   ------------- field in this struct
+366 |     pub payload: crate::workspace::ToolOutputPayload,
+367 |     pub output: Value,
+    |         ^^^^^^
+    |
+note: `output` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:364:10
+    |
+364 | #[derive(Debug)]
+    |          ^^^^^
+
+warning: `qaqh-tools` (lib test) generated 4 warnings
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 30.29s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-tools/d25b56cf22b04711\out\qaqh_tools-d25b56cf22b04711.exe)
+
+running 17 tests
+test permission::exec_admission::tests::exec_hits_self_admin_through_shell_structure ... ok
+test permission::exec_admission::tests::ineligible_calls_never_auto_allow_even_with_proof ... ok
+test permission::exec_admission::tests::production_entry_consumes_only_process_proof ... ok
+test permission::exec_admission::tests::self_admin_rule_precedes_positive_readonly_and_proof ... ok
+test permission::exec_admission::tests::sensitive_and_high_risk_never_auto_allow_even_with_proof ... ok
+test permission::exec_admission::tests::unclassified_auto_allows_only_with_covering_proof ... ok
+test permission::exec_admission::tests::unclassified_without_proof_always_requires_approval ... ok
+test permission::exec_admission::tests::windows_legacy_classifier_is_advisory_only ... ok
+test permission::exec_risk::tests::code_execution_is_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::deletion_is_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::downloads_are_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::env_templates_are_not_sensitive ... ok
+test permission::exec_risk::tests::environment_enumeration_is_not_short_circuited ... ok
+test permission::exec_risk::tests::harmless_commands_and_quoted_literals_are_not_flagged ... ok
+test permission::exec_risk::tests::metadata_endpoint_is_risky_behind_structure ... ok
+test permission::exec_risk::tests::risk_order_is_sensitive_deletion_download_code_execution_env_dump ... ok
+test permission::exec_risk::tests::sensitive_paths_are_found_behind_structural_forms ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 466 filtered out; finished in 0.11s
+
+[lock] command exit=0, elapsed=31s

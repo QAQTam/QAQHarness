@@ -1,0 +1,54 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-sandbox --lib -- --test-threads=1|2026-12-20T21:53:08+08:00
+   Compiling qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-config)
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-sandbox)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 15.04s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/39ca082afabd58b8\out\qaqh_sandbox-39ca082afabd58b8.exe)
+
+running 43 tests
+test capability::tests::seccomp_requires_real_status_field_not_file_existence ... ok
+test capability::tests::seccomp_status_parser_accepts_only_real_seccomp_modes ... ok
+test preflight::tests::preflight_runs_all_steps_and_updates_cached_report ... ok
+test preflight::tests::proof_covers_only_the_effective_exec_backend ... ok
+test preflight::tests::proof_lifecycle_is_bound_to_real_probe_outcomes ... ok
+test preflight::tests::spawn_failure_fails_closed_and_is_retryable ... ok
+test preflight::tests::start_and_status_do_not_deadlock_with_capability_detect ... ok
+test sbx_map::tests::auto_promotes_to_redirect_when_projfs_available ... ok
+test sbx_map::tests::auto_promotion_can_be_opted_out ... ok
+test sbx_map::tests::explicit_windows_backends_map_fields ... ok
+test sbx_map::tests::redirect_without_workspace_fails_closed ... ok
+test sbx_map::tests::workspace_write_maps_roots_and_defaults ... ok
+test tests::auto_prefers_bubblewrap_then_landlock ... ok
+test tests::denial_classifier_recognizes_read_only_filesystem ... ok
+test tests::explicit_missing_backend_fails_closed ... ok
+test tests::redact_text_replaces_longest_first_and_skips_empty ... ok
+test win::appcontainer::tests::capability_names_resolve_and_unknown_fail_closed ... ok
+test win::appcontainer::tests::container_name_is_stable_and_alnum ... ok
+test win::appcontainer::tests::ensure_profile_is_idempotent_and_derives_sid ... ok
+test win::console::tests::oem_gbk_roundtrip ... ok
+test win::console::tests::utf8_passthrough ... ok
+test win::feedback::tests::candidates_cover_redirect_cmdlet_and_copy_forms ... ok
+test win::feedback::tests::candidates_skip_flags_devnull_and_dup_fds ... ok
+test win::feedback::tests::guidance_appends_targets_only_when_present ... ok
+test win::feedback::tests::keyword_hits ... ok
+test win::nt::tests::basic_forms ... ok
+test win::nt::tests::containment ... ok
+test win::nt::tests::malformed ... ok
+test win::nt::tests::root_drive ... ok
+test win::nt::tests::unc_kept ... ok
+test win::nt::tests::unresolved_forms ... ok
+test win::policy::tests::json_contract ... ok
+test win::policy::tests::plan_shape ... ok
+test win::projfs::tests::diag_state_path_forms ... ok
+test win::projfs::tests::filetime_roundtrip_shape ... ok
+test win::redirect::tests::split_is_case_insensitive_and_normalizes_separators ... ok
+test win::redirect::tests::split_maps_workspace_paths_into_view ... ok
+test win::redirect::tests::workspace_rel_shapes ... ok
+test win::sid::tests::capability_shape ... ok
+test win::sid::tests::everyone_layout ... ok
+test win::sid::tests::parse_roundtrip ... ok
+test win::sidstore::tests::key_is_stable_and_distinct ... ok
+test win::sidstore::tests::sid_persist_roundtrip ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.12s
+
+[lock] command exit=0, elapsed=17s

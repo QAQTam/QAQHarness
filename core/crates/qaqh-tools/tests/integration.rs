@@ -55,3 +55,6 @@ mod unix_sessions;
 #[cfg(windows)]
 #[path = "integration/windows_sessions.rs"]
 mod windows_sessions;
+
+#[path = "integration/sandbox_pkg_a_self_admin.rs"]
+mod sandbox_pkg_a_self_admin;

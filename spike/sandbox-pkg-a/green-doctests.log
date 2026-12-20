@@ -1,0 +1,20 @@
+[lock] acquired by pkg-a-proof|D:\qaqh-wt-pkg-a-proof|cargo test --locked --offline -j1 -p qaqh-sandbox --doc|2026-12-20T21:37:49+08:00
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.74s
+   Doc-tests qaqh_sandbox
+
+running 1 test
+test crates\qaqh-sandbox\src\enforcement.rs - enforcement::EnforcementProof (line 77) - compile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 4 tests
+test crates\qaqh-sandbox\src\enforcement.rs - enforcement::EnforcementProof (line 51) - compile fail ... ok
+test crates\qaqh-sandbox\src\enforcement.rs - enforcement::EnforcementProof (line 58) - compile fail ... ok
+test crates\qaqh-sandbox\src\enforcement.rs - enforcement::EnforcementProof (line 64) - compile fail ... ok
+test crates\qaqh-sandbox\src\enforcement.rs - enforcement::EnforcementProof (line 71) - compile fail ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+all doctests ran in 1.56s; merged doctests compilation took 0.86s
+[lock] command exit=0, elapsed=3s
