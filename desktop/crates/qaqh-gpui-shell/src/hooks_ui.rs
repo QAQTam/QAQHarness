@@ -499,7 +499,7 @@ fn event_card(
                         cx.notify();
                     }),
                 ))
-                .when(count > 0 || expanded, |d| {
+                .when(count > 0, |d| {
                     d.child(button(
                         cx,
                         BtnKind::Ghost,
