@@ -363,10 +363,7 @@ pub fn path_within_dir(path: &Path, dir: &Path) -> bool {
 }
 
 pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
-    if paths.is_empty() {
-        return true;
-    }
-    paths.iter().all(|p| p.starts_with(workspace))
+    !paths.is_empty() && paths.iter().all(|p| path_within_dir(p, workspace))
 }
 
 pub fn is_self_administration_path(path: &Path) -> bool {
@@ -410,7 +407,7 @@ pub fn is_exec_self_administration_path(path: &Path) -> bool {
     path_within_dir(&candidate, &protected)
 }
 
-fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
+pub fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
     let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
     if candidate.as_os_str().is_empty() {
         return false;
@@ -525,14 +522,15 @@ pub fn needs_permission(
             .iter()
             .map(|trusted| resolve_target_path(trusted.clone()))
             .collect();
-        let all_trusted = paths
-            .iter()
-            .filter(|path| !path.starts_with(&workspace_root))
-            .all(|outside| {
-                trusted_keys
-                    .iter()
-                    .any(|trusted| path_within_dir(outside, trusted))
-            });
+        let all_trusted = !paths.is_empty()
+            && paths
+                .iter()
+                .filter(|path| !path.starts_with(&workspace_root))
+                .all(|outside| {
+                    trusted_keys
+                        .iter()
+                        .any(|trusted| path_within_dir(outside, trusted))
+                });
         if all_trusted {
             return PermissionDecision::AutoApprove;
         }

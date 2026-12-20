@@ -49,3 +49,25 @@ fn self_admin_guard_covers_db_trust_and_exec_session_data() {
         "ordinary temp paths must not be classified as self-administration"
     );
 }
+
+#[test]
+fn all_within_workspace_rejects_empty_set_and_prefix_siblings() {
+    use qaqh_tools::permission::all_within_workspace;
+
+    let ws = std::env::temp_dir().join("qaqh-pkg-a-ws");
+    let inside = ws.join("src").join("main.rs");
+    let sibling = ws
+        .with_file_name("qaqh-pkg-a-wsx")
+        .join("outside.txt");
+
+    assert!(
+        !all_within_workspace(&[], &ws),
+        "an empty path set must not be treated as inside the workspace (fail-closed)"
+    );
+    assert!(all_within_workspace(&[inside], &ws));
+    assert!(all_within_workspace(std::slice::from_ref(&ws), &ws));
+    assert!(
+        !all_within_workspace(&[sibling], &ws),
+        "a sibling sharing the path string prefix must not count as inside"
+    );
+}

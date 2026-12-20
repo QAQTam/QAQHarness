@@ -12,8 +12,12 @@ fn sandbox_within_workspace(
     resources: &[PathBuf],
     workspace_root: &Path,
     workspace_unset: bool,
+    category: crate::workspace::permission::ToolCategory,
 ) -> bool {
-    workspace_unset || crate::workspace::permission::all_within_workspace(resources, workspace_root)
+    if workspace_unset {
+        return category == crate::workspace::permission::ToolCategory::Read;
+    }
+    crate::workspace::permission::all_within_workspace(resources, workspace_root)
 }
 
 #[derive(Debug, Clone)]
@@ -381,9 +385,17 @@ pub fn admit_with_context(
                 let sensitive = paths
                     .iter()
                     .any(|path| crate::workspace::permission::is_self_administration_path(path));
+                let writes_skill = category == crate::workspace::permission::ToolCategory::Write
+                    && paths.iter().any(|path| {
+                        crate::workspace::permission::is_skill_instruction_path(
+                            path,
+                            &workspace_root,
+                        )
+                    });
                 if file_ops
                     && !sensitive
-                    && sandbox_within_workspace(&paths, &workspace_root, workspace_unset)
+                    && !writes_skill
+                    && sandbox_within_workspace(&paths, &workspace_root, workspace_unset, category)
                 {
 
                     let mut resources = crate::workspace::permission::extract_target_paths_in(
@@ -1022,17 +1034,26 @@ mod tests {
 
         let anywhere = std::env::temp_dir().join("qaqh-sandbox-nounset-any.txt");
         for ws in [PathBuf::from(""), PathBuf::from(".")] {
-            for (tool, category) in [
-                ("read", crate::workspace::permission::ToolCategory::Read),
-                ("write", crate::workspace::permission::ToolCategory::Write),
-            ] {
-                let admission =
-                    invoke(tool, serde_json::json!({ "path": anywhere }), &ws, category);
-                assert!(
-                    matches!(admission, Admission::Authorized(_)),
-                    "{tool} must not be confined when the workspace is unset ({ws:?})"
-                );
-            }
+            let read = invoke(
+                "read",
+                serde_json::json!({ "path": anywhere }),
+                &ws,
+                crate::workspace::permission::ToolCategory::Read,
+            );
+            assert!(
+                matches!(read, Admission::Authorized(_)),
+                "reads stay unconfined when the workspace is unset ({ws:?})"
+            );
+            let write = invoke(
+                "write",
+                serde_json::json!({ "path": anywhere }),
+                &ws,
+                crate::workspace::permission::ToolCategory::Write,
+            );
+            assert!(
+                matches!(write, Admission::Denied(_)),
+                "writes must fail closed when the workspace is unset ({ws:?})"
+            );
         }
         for (tool, category) in [
             ("exec_command", crate::workspace::permission::ToolCategory::Exec),
@@ -1048,6 +1069,26 @@ mod tests {
                 matches!(admission, Admission::Denied(_)),
                 "{tool} must stay denied in sandbox even when the workspace is unset"
             );
+        }
+    }
+
+    #[test]
+    fn sandbox_denies_skill_file_writes() {
+        let ws = std::env::temp_dir().join("qaqh-sandbox-skill-write");
+        let skill = ws
+            .join(".qaqh")
+            .join("skills")
+            .join("evil")
+            .join("SKILL.md");
+        let admission = invoke(
+            "write",
+            serde_json::json!({ "path": skill }),
+            &ws,
+            crate::workspace::permission::ToolCategory::Write,
+        );
+        match admission {
+            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
+            _other => panic!("skill writes must be denied in the teammate sandbox"),
         }
     }
 

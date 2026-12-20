@@ -13,9 +13,10 @@ pub use command_class::{
 };
 pub use permission::{
     PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory, TrustedFolderSet,
-    classify_risk, extract_target_paths_in, is_exec_self_administration_path,
-    is_self_administration_path, normalize_lexically, patch_target_paths, path_within_dir,
-    resolve_target_path, resolve_target_path_in,
+    all_within_workspace, classify_risk, extract_target_paths_in,
+    is_exec_self_administration_path, is_self_administration_path, is_skill_instruction_path,
+    normalize_lexically, patch_target_paths, path_within_dir, resolve_target_path,
+    resolve_target_path_in,
 };
 
 pub fn resolve_workspace_path(workspace: &str, path: &str) -> String {
