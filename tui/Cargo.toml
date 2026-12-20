@@ -40,14 +40,13 @@ tokio = { version = "1", features = [
     "io-util",
 ] }
 futures = "0.3"
-bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 chrono = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 # 终端二维码（半块渲染）：`/remote` 页给手机扫码用。
 qrcode = { version = "0.14", default-features = false }
 # 日志门面：`qaqh-client` 的诊断全部走 `log`。本仓**只**在

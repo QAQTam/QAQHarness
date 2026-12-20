@@ -260,29 +260,49 @@ pub(super) fn exec_apply_patch_in_ws(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::Repository;
-    use std::path::Path;
+
+    fn git_ok(dir: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            output.status.success(),
+            "git {:?} failed ({}): stdout={} stderr={}",
+            args,
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
 
     fn repo_with_commit(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().expect("temp repo");
-        let repo = Repository::init(dir.path()).expect("init repo");
-        let mut index = repo.index().expect("index");
+        git_ok(dir.path(), &["init"]);
         for (name, content) in files {
             let p = dir.path().join(name);
             if let Some(parent) = p.parent() {
                 std::fs::create_dir_all(parent).unwrap();
             }
             std::fs::write(&p, content).expect("write fixture");
-            index.add_path(Path::new(name)).expect("stage fixture");
+            git_ok(dir.path(), &["-c", "core.autocrlf=false", "add", "--", name]);
         }
-
-        index.write().expect("write index");
-        let tree_id = index.write_tree().expect("write tree");
-        let tree = repo.find_tree(tree_id).expect("find tree");
-        let signature =
-            git2::Signature::now("QAQ-Harness Test", "qaqh-test@local").expect("signature");
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .expect("initial commit");
+        git_ok(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=QAQ-Harness Test",
+                "-c",
+                "user.email=qaqh-test@local",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
         let ws = dir.path().to_str().unwrap().to_string();
         (dir, ws)
     }

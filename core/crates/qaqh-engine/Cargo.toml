@@ -43,7 +43,6 @@ schema = ["dep:schemars"]
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_WinRT", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "UI_Notifications", "Data_Xml_Dom", "Foundation_Collections"] }
 
 [dev-dependencies]
-os_pipe = "1"
 qaqh-subagent = { path = "../qaqh-subagent" }
 rmcp = { workspace = true, features = ["transport-io", "server"] }
 tempfile = "3"
