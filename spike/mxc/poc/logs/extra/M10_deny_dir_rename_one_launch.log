@@ -1,0 +1,12 @@
+# test: M10_deny_dir_rename_one_launch
+# note: control: deny DIRECT CHILD dir .git -> rename/mkdir/write all denied
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M10_deny_dir_rename_one_launch.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m10_deny_dir"] ro=[] deny=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m10_deny_dir\\.git"]
+# commandLine: cmd.exe /c ren .git git-old & mkdir .git & echo hacked> .git\config
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。
+拒绝访问。
+拒绝访问。

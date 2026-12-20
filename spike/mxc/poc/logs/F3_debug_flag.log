@@ -1,0 +1,57 @@
+# test: F3_debug_flag   group: F
+# note: --debug diagnostic output
+# elapsed_s: 0.16 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "--debug", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\F3_debug_flag.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo debug-hello",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+SECTION: Request simplified
+Script code length: 27
+Working directory: D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws
+Script timeout: 15000
+Container name: (assigned by the backend)
+▶ SECTION: Backend runner 'BaseContainer'
+▶ SECTION: Build sandbox spec
+process security environment spec built (PSEC 1.0, 72 bytes)
+▶ SECTION: Load API
+▶ SECTION: Launch process
+working directory: D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws (from process.cwd)
+STDIO mode: passthrough (forwarding parent handles to child)
+launching: cmd.exe /c echo debug-hello
+identity: <process-security-environment>
+process security environment created (processmodel.dll)
+process created (PID: 7328)
+debug-hello
+Runner completed in 122ms
+Exit code: 0 (0x00000000)
+# ---- stderr ----
+
+# ---- host observations ----
+

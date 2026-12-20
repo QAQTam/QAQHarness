@@ -1,0 +1,11 @@
+# test: D1_timeout_kills_tree   group: D
+# note: process.timeout=3000ms; root node spawns a non-detached powershell grandchild (heartbeat + Start-Sleep 120) then hangs
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\D1_timeout_kills_tree.json"]
+# commandLine: "C:\Program Files\nodejs\node.exe" tree.js "D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws\pids-d1.json" d1
+# pids written by root: {"root": 13536, "ps": 9780, "mode": "d1", "when": 1797772762828}
+# mid-run @t+2.46s (root still running per poll=None): {"tasklist_alive": {"root": true, "ps": true}, "heartbeat_file": true}
+# wxc-exec exit=4294967295 at t+3.12s
+# stdout: 
+# stderr: {"error":{"code":"backend_error","message":"script timed out after 3000ms: script timed out after 3000ms"}}
+# ~0.15s after wxc-exec returned: {"tasklist_alive": {"root": false, "ps": false}, "heartbeat_file": true}
+# ~1.35s after wxc-exec returned: {"tasklist_alive": {"root": false, "ps": false}, "heartbeat_file": true}

@@ -1,0 +1,40 @@
+# test: E10_nonexistent_program   group: E
+# note: 
+# elapsed_s: 0.06 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E10_nonexistent_program.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "C:\\nonexistent-dir\\no-such-program-mxc.exe /x",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 4294967295
+# ---- stdout ----
+
+# ---- stderr ----
+
+{"error":{"code":"backend_error","extended_error":"CreateProcessW(PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT) failed: WIN32_ERROR(2) (working directory: D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws (from process.cwd))","message":"CreateProcessW failed with error code 2 (0x00000002)."}}
+# ---- host observations ----
+

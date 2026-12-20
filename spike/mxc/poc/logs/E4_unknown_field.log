@@ -1,0 +1,44 @@
+# test: E4_unknown_field   group: E
+# note: 
+# elapsed_s: 0.03 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E4_unknown_field.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo RAN> \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\marker-E4.txt\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ },
+ "bogusOption": true
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+Configuration parse error: Invalid one-shot request: Invalid configuration at `bogusOption`: unknown field `bogusOption`, expected one of `$schema`, `_comment`, `version`, `containerId`, `containment`, `lifecycle`, `process`, `filesystem`, `fallback`, `network`, `ui`, `processContainer`, `lxc`, `seatbelt`, `runtimeConfig`, `telemetry`, `wslc` at line 28 column 14
+{"error":{"code":"malformed_request","message":"Configuration parse error: Invalid one-shot request: Invalid configuration at `bogusOption`: unknown field `bogusOption`, expected one of `$schema`, `_comment`, `version`, `containerId`, `containment`, `lifecycle`, `process`, `filesystem`, `fallback`, `network`, `ui`, `processContainer`, `lxc`, `seatbelt`, `runtimeConfig`, `telemetry`, `wslc` at line 28 column 14"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: marker exists=False (expected False)

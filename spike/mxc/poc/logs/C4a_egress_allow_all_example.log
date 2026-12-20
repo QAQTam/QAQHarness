@@ -1,0 +1,41 @@
+# test: C4a_egress_allow_all_example   group: C
+# note: 
+# elapsed_s: 0.6 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\C4a_egress_allow_all_example.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Windows\\System32\\curl.exe\" --max-time 8 -sS -o NUL -w \"CURL_HTTP=%{http_code}\" https://example.com/",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "allow"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+CURL_HTTP=200
+# ---- stderr ----
+
+# ---- host observations ----
+

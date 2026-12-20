@@ -1,0 +1,44 @@
+# test: B2c_profile_listdir_node   group: B
+# note: 
+# elapsed_s: 0.23 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B2c_profile_listdir_node.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const fs=require('fs');try{const a=fs.readdirSync(process.env.USERPROFILE);console.log('LIST-OK count='+a.length)}catch(e){console.log('LIST-ERR '+e.code)}\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+LIST-ERR EPERM
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: only OK/count or ERR code is printed, never directory names

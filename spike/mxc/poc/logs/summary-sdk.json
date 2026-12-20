@@ -1,0 +1,79 @@
+{
+ "wxc_sdk": "1.3.0",
+ "results": [
+  {
+   "name": "G1_sdk_platform_and_probe",
+   "isSupported": true,
+   "tier": "base-container",
+   "availableMethods": [
+    "processcontainer",
+    "isolation_session",
+    "hyperlight"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "G2_sdk_run_allowed",
+   "exitCode": 0,
+   "stdout": "sdk-ws-readable-ok",
+   "stderr": "",
+   "timedOut": false,
+   "warnings": [],
+   "hostSeen": "sdk-allowed"
+  },
+  {
+   "name": "G3_sdk_run_denied_outside_write",
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "�ܾ����ʡ�",
+   "timedOut": false,
+   "hostOutsideExists": false
+  },
+  {
+   "name": "G4_sdk_spawn_streaming",
+   "exitCode": 0,
+   "timedOut": false,
+   "outChunks": 3,
+   "errChunks": 0,
+   "streamedStdout": "stream-line-1 \r\nstream-line-2 \r\nstream-line-3"
+  },
+  {
+   "name": "MxcError",
+   "threw": true,
+   "isMxcError": true,
+   "code": "policy_validation",
+   "message": "filesystem.readwritePaths contains an invalid path \"relative-dir\": expected a fully qualified Windows filesystem path; ProcessContainer does not resolve policy paths against process.cwd",
+   "detailsKeys": [
+    "ffiStatus"
+   ]
+  },
+  {
+   "name": "G6_sdk_run_capture_denials",
+   "exitCode": 1,
+   "timedOut": false,
+   "outputMetadata": {
+    "captureDenials": {
+     "type": "captureDenials",
+     "outputPath": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-sdk\\denials\\sdk-denials.5068_1172558e07a72a7589364f353b5dfad6.json",
+     "exitCode": 1,
+     "totalDenials": 9,
+     "deniedResourcesTruncated": false
+    }
+   },
+   "denialFiles": [
+    "sdk-denials.5068_1172558e07a72a7589364f353b5dfad6.json",
+    "sdk-denials.5068_1172558e07a72a7589364f353b5dfad6.verbose.json"
+   ],
+   "hostChecks": {
+    "outsideEvilExists": false,
+    "gitConfigAfter": "sdk-host-orig-git-config"
+   }
+  },
+  {
+   "name": "G7_sdk_dev_runJson",
+   "exitCode": 0,
+   "stdout": "dev-json-hello",
+   "timedOut": false
+  }
+ ]
+}

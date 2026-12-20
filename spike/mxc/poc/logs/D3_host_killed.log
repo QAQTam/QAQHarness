@@ -1,0 +1,11 @@
+# test: D3_host_killed   group: D
+# note: host TerminateProcess(wxc-exec.exe) while root + grandchild are alive
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\D3_host_killed.json"]
+# commandLine: "C:\Program Files\nodejs\node.exe" tree.js "D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws\pids-d3.json" d3
+# pids written by root: {"root": 17176, "ps": 10772, "mode": "d3", "when": 1797772776728}
+# mid-run @t+4.68s (root still running per poll=None): {"tasklist_alive": {"root": true, "ps": true}, "heartbeat_file": true}
+# wxc-exec exit=1 at t+4.71s
+# stdout: 
+# stderr: 
+# ~0.15s after wxc-exec returned: {"tasklist_alive": {"root": false, "ps": false}, "heartbeat_file": true}
+# ~1.35s after wxc-exec returned: {"tasklist_alive": {"root": false, "ps": false}, "heartbeat_file": true}

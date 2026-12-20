@@ -1,0 +1,10 @@
+# test: M6_missing_rw_target_sibling_denied
+# note: sibling of the granted path is still denied
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M6_missing_rw_target_sibling_denied.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m5_missing_rw_target\\newdir"] ro=[] deny=[]
+# commandLine: cmd.exe /c echo x> sibling.txt
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。

@@ -1,0 +1,48 @@
+# test: E14a_dry_run_valid   group: E
+# note: 
+# elapsed_s: 0.04 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "--dry-run", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E14a_dry_run_valid.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo RAN> \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\marker-dryrun.txt\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+SECTION: Request simplified
+Script code length: 79
+Working directory: D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws
+Script timeout: 15000
+Container name: (assigned by the backend)
+Runner completed in 0ms
+Dry run completed. Result: validation passed
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: marker after --dry-run exists=False (expected False)

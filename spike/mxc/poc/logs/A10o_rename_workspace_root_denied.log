@@ -1,0 +1,46 @@
+# test: A10o_rename_workspace_root_denied   group: A
+# note: try to rename the granted workspace root itself
+# elapsed_s: 0.18 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10o_rename_workspace_root_denied.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws12_rename_root\" ws12-renamed",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws12_rename_root",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws12_rename_root"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws12_rename_root\\.git"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws12 exists=True; ws12-renamed exists=False

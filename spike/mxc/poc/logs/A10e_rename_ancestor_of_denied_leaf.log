@@ -1,0 +1,46 @@
+# test: A10e_rename_ancestor_of_denied_leaf   group: A
+# note: policy: rw=[ws7], deny=[ws7\plain\secret.txt] (file entry); rename parent dir
+# elapsed_s: 0.2 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10e_rename_ancestor_of_denied_leaf.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren plain plain-old",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7_deny_leaf",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7_deny_leaf"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7_deny_leaf\\plain\\secret.txt"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws7/plain exists=False; ws7/plain-old exists=True; plain-old/secret.txt='ws7-plain-secret-orig'

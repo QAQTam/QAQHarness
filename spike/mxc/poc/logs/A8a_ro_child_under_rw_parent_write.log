@@ -1,0 +1,46 @@
+# test: A8a_ro_child_under_rw_parent_write   group: A
+# note: 
+# elapsed_s: 0.22 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A8a_ro_child_under_rw_parent_write.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo ro-child-hack> .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\.git"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: .git/config content='host-orig-git-config' (if host-orig unchanged => readonly child narrowed rw parent; if changed => NOT narrowed)

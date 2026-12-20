@@ -1,0 +1,12 @@
+# test: G2_sdk_run_allowed
+v1.run(typed request)
+{
+ "result": {
+  "stdout": "sdk-ws-readable-ok",
+  "stderr": "",
+  "exitCode": 0,
+  "timedOut": false,
+  "warnings": []
+ },
+ "hostSeen": "sdk-allowed"
+}

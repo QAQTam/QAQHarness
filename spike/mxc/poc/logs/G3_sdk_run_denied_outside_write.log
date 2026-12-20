@@ -1,0 +1,12 @@
+# test: G3_sdk_run_denied_outside_write
+v1.run: write outside granted workspace
+{
+ "result": {
+  "stdout": "",
+  "stderr": "�ܾ����ʡ�\r\n",
+  "exitCode": 1,
+  "timedOut": false,
+  "warnings": []
+ },
+ "hostOutsideExists": false
+}

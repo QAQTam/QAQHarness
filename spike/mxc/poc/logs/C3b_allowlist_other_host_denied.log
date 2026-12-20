@@ -1,0 +1,56 @@
+# test: C3b_allowlist_other_host_denied   group: C
+# note: 
+# elapsed_s: 0.33 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\C3b_allowlist_other_host_denied.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Windows\\System32\\curl.exe\" --max-time 5 -sS -o NUL https://example.com/",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny",
+   "allow": [
+    {
+     "to": [
+      {
+       "cidr": "1.1.1.1/32"
+      }
+     ],
+     "ports": [
+      {
+       "protocol": "tcp",
+       "port": 443
+      }
+     ]
+    }
+   ]
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 7
+# ---- stdout ----
+
+# ---- stderr ----
+curl: (7) Failed to connect to example.com:443 after 26 ms: Could not connect to server
+# ---- host observations ----
+

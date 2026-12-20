@@ -1,0 +1,12 @@
+# test: G4_sdk_spawn_streaming
+v1.spawn(typed request) with standardOutput/standardError listeners
+{
+ "waitResult": {
+  "exitCode": 0,
+  "timedOut": false
+ },
+ "streamedStdout": "stream-line-1 \r\nstream-line-2 \r\nstream-line-3\r\n",
+ "streamedStderr": "",
+ "outChunks": 3,
+ "errChunks": 0
+}

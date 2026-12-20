@@ -1,0 +1,43 @@
+# test: E3_retired_version   group: E
+# note: 
+# elapsed_s: 0.03 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E3_retired_version.json"]
+# config: {
+ "version": "0.6.1-alpha",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo RAN> \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\marker-E3.txt\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+Configuration parse error: Unsupported contract version. Registered versions are: 0.9.0-alpha, 1.0.0, 1.1.0-alpha
+{"error":{"code":"malformed_request","message":"Configuration parse error: Unsupported contract version. Registered versions are: 0.9.0-alpha, 1.0.0, 1.1.0-alpha"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: marker exists=False (expected False)

@@ -1,0 +1,11 @@
+# test: M4_missing_ro_target_parent_exists_nested
+# note: ro target nested\inner missing, direct parent nested exists -> denied
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M4_missing_ro_target_parent_exists_nested.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m4_missing_ro_nested"] ro=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m4_missing_ro_nested\\nested\\inner"] deny=[]
+# commandLine: cmd.exe /c mkdir nested\inner & echo x> nested\inner\a.txt
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。
+系统找不到指定的路径。

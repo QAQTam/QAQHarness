@@ -1,0 +1,9 @@
+# test: G7_sdk_dev_runJson
+dev.runJson(JSON contract 1.0.0)
+{
+ "stdout": "dev-json-hello\r\n",
+ "stderr": "",
+ "exitCode": 0,
+ "timedOut": false,
+ "warnings": []
+}

@@ -1,0 +1,47 @@
+# test: A11c_missing_deny_child_of_missing_grant   group: A
+# note: missing rw target + missing deny child: which error wins
+# elapsed_s: 0.07 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A11c_missing_deny_child_of_missing_grant.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c mkdir future-rw & echo x> future-rw\\a.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws10_missing_rw",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws10_missing_rw\\future-rw"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws10_missing_rw\\future-rw\\secret"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 4294967295
+# ---- stdout ----
+
+# ---- stderr ----
+
+{"error":{"code":"backend_error","message":"failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = 0x80070003)","nativeCode":"0x80070003","operation":"CreateProcessSecurityEnvironment"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws10/future-rw exists=False

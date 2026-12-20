@@ -1,0 +1,10 @@
+# test: H2_pty_timeout_semantics
+# spawnWithPtyJson process.commandLine=powershell Start-Sleep 20, process.timeout=1500
+{
+ "waitResult": {
+  "exitCode": -1,
+  "timedOut": false
+ },
+ "elapsedMs": 2820,
+ "outputTail": "\u001b[?9001h\u001b[?1004h\u001b[?25l\u001b[2J\u001b[m\u001b[2;1H\u001b]0;D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe\u0007\u001b[?25h{\"error\":{\"code\":\"backend_error\",\"message\":\"script timed out after 1500ms: script timed out after 1500ms\"}}\r\n"
+}

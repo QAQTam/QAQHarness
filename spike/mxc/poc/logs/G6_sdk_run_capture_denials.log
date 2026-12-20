@@ -1,0 +1,29 @@
+# test: G6_sdk_run_capture_denials
+v1.run with containment.config.captureDenials {mode:block, outputPath}
+{
+ "result": {
+  "stdout": "",
+  "stderr": "�ܾ����ʡ�\r\n�ܾ����ʡ�\r\n�ܾ����ʡ�\r\n�ܾ����ʡ�\r\n",
+  "exitCode": 1,
+  "timedOut": false,
+  "warnings": [],
+  "outputMetadata": {
+   "captureDenials": {
+    "type": "captureDenials",
+    "outputPath": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-sdk\\denials\\sdk-denials.5068_1172558e07a72a7589364f353b5dfad6.json",
+    "exitCode": 1,
+    "totalDenials": 9,
+    "deniedResourcesTruncated": false
+   }
+  }
+ },
+ "denialFiles": [
+  "sdk-denials.5068_1172558e07a72a7589364f353b5dfad6.json",
+  "sdk-denials.5068_1172558e07a72a7589364f353b5dfad6.verbose.json"
+ ],
+ "denialSummary": null,
+ "hostChecks": {
+  "outsideEvilExists": false,
+  "gitConfigAfter": "sdk-host-orig-git-config"
+ }
+}

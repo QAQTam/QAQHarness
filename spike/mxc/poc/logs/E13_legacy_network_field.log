@@ -1,0 +1,34 @@
+# test: E13_legacy_network_field   group: E
+# note: 
+# elapsed_s: 0.06 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E13_legacy_network_field.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo legacy-net-ran",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "defaultPolicy": "deny"
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+Configuration parse error: Invalid one-shot request: Invalid configuration at `network.defaultPolicy`: unknown field `defaultPolicy`, expected `egress` or `ingress` at line 15 column 17; schema 1.0 migration: use network.egress.default ('allow' or 'deny')
+{"error":{"code":"malformed_request","message":"Configuration parse error: Invalid one-shot request: Invalid configuration at `network.defaultPolicy`: unknown field `defaultPolicy`, expected `egress` or `ingress` at line 15 column 17; schema 1.0 migration: use network.egress.default ('allow' or 'deny')"}}
+# ---- host observations ----
+

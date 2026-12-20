@@ -1,0 +1,40 @@
+# test: E7a_appcontainer_alias_v100   group: E
+# note: 
+# elapsed_s: 0.02 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E7a_appcontainer_alias_v100.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "appcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo alias-ran",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+Configuration parse error: Invalid one-shot request: Invalid configuration at `containment`: unknown variant `appcontainer`, expected one of `process`, `processcontainer`, `lxc`, `bubblewrap`, `seatbelt`, `isolation_session`, `wslc` at line 3 column 30
+{"error":{"code":"malformed_request","message":"Configuration parse error: Invalid one-shot request: Invalid configuration at `containment`: unknown variant `appcontainer`, expected one of `process`, `processcontainer`, `lxc`, `bubblewrap`, `seatbelt`, `isolation_session`, `wslc` at line 3 column 30"}}
+# ---- host observations ----
+

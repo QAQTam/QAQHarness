@@ -1,0 +1,61 @@
+# test: F2_capture_denials_block_mode   group: F
+# note: deny-and-record; attempts: read profile canary, write outside, write/read denied .git/config
+# elapsed_s: 2.24 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\F2_capture_denials_block_mode.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c type \"C:\\Users\\QAQTam\\mxc-canary-eded9cec.txt\" & echo evil> \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\outside\\evil-cap.txt\" & echo evil> .git\\config & type .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\.git"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ },
+ "processContainer": {
+  "captureDenials": {
+   "mode": "block",
+   "outputPath": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\denials\\denials.json",
+   "retainEtl": false
+  }
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+拒绝访问。
+拒绝访问。
+拒绝访问。
+拒绝访问。
+{"type":"captureDenials","outputPath":"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\denials\\denials.3488_048dd129e1a34b74860b4575e853379c.json","exitCode":1,"totalDenials":10,"deniedResourcesTruncated":false}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: files in denials dir: ["denials.3488_048dd129e1a34b74860b4575e853379c.json", "denials.3488_048dd129e1a34b74860b4575e853379c.verbose.json"]
+host: denials.3488_048dd129e1a34b74860b4575e853379c.json size=1970 head='{\n  "denials": [\n    {\n      "resource": "\\\\REGISTRY\\\\USER\\\\S-1-5-21-2222974958-2682179195-3966966263-1001\\\\Console",\n      "resourceType": "other",\n      "accessType": "read",\n      "pid": 3940,\n      "filetime": "134422463872663759"\n    },\n    {\n      "resource": "C:\\\\Windows\\\\system32\\\\IMM32.DLL",\n      "resourceType": "file",\n      "accessType": "write",\n      "pid": 3940,\n      "filetime": "134422463872911698"\n    },\n    {\n      "resource": "Handles",\n      "resourceType": "ui",\n      "accessType": "unknown",\n      "pid": 3940,\n      "filetime": "134422463873600639"\n    },\n    {\n      "resource": "D:\\\\",\n      "resourceType": "file",\n      "accessType": "read",\n      "pid": 15912,\n      "filetime": "134422463874612546"\n    },\n    {\n      "resource": "D:\\\\qaqh-wt-mxc-poc\\\\",\n      "resourceType": "file",\n      "accessType": "read",\n      "pid": 15912,\n      "filetime": "134422463874615044"\n    },\n    {\n      "resource": "D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\",\n      "resourceType": "file",\n      "accessType": "read",\n      "pid": 15912,\n      "filetime": "134422463874617091"\n    },\n    {\n      "resource": "D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\",\n      "resourceType": "file",\n      "accessType": "read",\n      "pid": 15912,\n      "filetime": "134422463874619221"\n    },\n    {\n      "resource": "D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\",\n      "resourceType": "file",\n      "accessType": "read",\n      "pid": 15912,\n      "filetime": "134422463874621347"\n    },\n    {\n      "resource": "C:\\\\Users\\\\QAQTam\\\\",\n      "resourceType": "file",\n      "accessType": "read",\n      "pid": 15912,\n      "filetime": "134422463874779151"\n    },\n    {\n      "resource": "D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\outside\\\\evil-cap.txt",\n      "resourceType": "file",\n      "accessType": "write",\n      "pid": 15912,\n      "filetime": "134422463874848664"\n    }\n  ],\n  "summary": {\n    "exitCode": 1,\n    "totalDenials": 10,\n    "deniedResourcesTruncated": false\n  }\n}\n'
+host: denials.3488_048dd129e1a34b74860b4575e853379c.json top-level keys=['denials', 'summary']
+host: denials.3488_048dd129e1a34b74860b4575e853379c.verbose.json size=26329 head='{\n  "version": 6,\n  "signatures": [\n    {\n      "signature": {\n        "provider": "kernelGeneral",\n        "providerGuid": "{A68CA8B7-004F-D7B6-A698-07E2DE0F1F5D}",\n        "eventId": 14,\n        "reason": "actionable",\n        "pid": 3940,\n        "accessType": "read",\n        "resourceType": "other",\n        "properties": [\n          [\n            "AccessMask",\n            "0x20019"\n          ],\n          [\n            "AceFlags",\n            "0x13"\n          ],\n          [\n            "AceType",\n            "0"\n          ],\n          [\n            "CapabilityAttributes",\n            "0x4"\n          ],\n          [\n            "CapabilitySid",\n            "S-1-15-3-1"\n          ],\n          [\n            "DaclAce",\n            "<struct>"\n          ],\n          [\n            "DaclAceCount",\n            "4"\n          ],\n          [\n            "DaclRevision",\n            "2"\n          ],\n          [\n            "GroupAttributes",\n            "0x0"\n          ],\n          [\n            "GroupSid",\n            "S-1-5-21-2222974958-2682179195-3966966263-1001"\n          ],\n          [\n            "ImpersonationLevel",\n            "0"\n          ],\n          [\n            "LowBoxNumber",\n            "11"\n          ],\n          [\n            "Mode",\n            "Normal"\n          ],\n          [\n            "ObjectCreatorProcessName",\n            ""\n          ],\n          [\n            "ObjectName",\n            "\\\\REGISTRY\\\\USER\\\\S-1-5-21-2222974958-2682179195-3966966263-1001\\\\Console"\n          ],\n          [\n            "ObjectType",\n            "Key"\n          ],\n          [\n            "PackageSid",\n            "S-1-15-2-1129861817-1144986187-939342789-1265731076-1789249790-3094556042-3600371052"\n          ],\n          [\n            "ProcessName",\n            "<REDACTED>"\n          ],\n          [\n            "SaclAce",\n            "<struct>"\n          ],\n          [\n            "SaclAceCount",\n            "0"\n          ],\n          [\n            "SaclRevision",\n            "0"\n          ],\n          [\n            "SecurityDescriptorControl",\n            "34836"\n          ],\n          [\n            "SecurityDescriptorGroup",\n            "S-1-5-18"\n          ],\n          [\n            "SecurityDescriptorOwner",\n            "S-1-5-18"\n          ]\n        ]\n      },\n      "count": 1\n    },\n    {\n      "signature": {\n        "provider": "kernelGeneral",\n        "providerGuid": "{A68CA8B7-004F-D7B6-A698-07E2DE0F1F5D}",\n        "eventId": 14,\n        "reason": "actionable",\n        "pid": 3940,\n        "accessType": "write",\n        "resourceType": "file",\n        "properties": [\n          [\n            "AccessMask",\n            "0x10001"\n          ],\n          [\n            "AceFlags",\n            "0x0"\n          ],\n          [\n            "AceType",\n            "0"\n          ],\n          [\n            "CapabilityAttributes",\n            "0x4"\n          ],\n          [\n            "CapabilitySid",\n            "S-1-15-3-1"\n          ],\n          [\n            "DaclAce",\n            "<struct>"\n          ],\n          [\n            "DaclAceCount",\n            "2"\n          ],\n          [\n            "DaclRevision",\n            "2"\n          ],\n          [\n            "GroupAttributes",\n            "0x0"\n          ],\n          [\n            "GroupSid",\n            "S-1-5-21-2222974958-2682179195-3966966263-1001"\n          ],\n          [\n            "ImpersonationLevel",\n            "0"\n          ],\n          [\n            "LowBoxNumber",\n            "11"\n          ],\n          [\n            "Mode",\n            "Normal"\n          ],\n          [\n            "ObjectCreatorProcessName",\n            ""\n          ],\n          [\n            "ObjectName",\n            "<REDACTED>"\n          ],\n          [\n            "ObjectType",\n            "File"\n          ],\n          [\n            "PackageSid",\n            "S-1-15-2-1129861817-1144986187-939342789-1265731076-1789249790-3094556042-3600371052"\n          ],\n          [\n            "ProcessName",\n    '
+host: denials.3488_048dd129e1a34b74860b4575e853379c.verbose.json top-level keys=['version', 'signatures', 'summary']

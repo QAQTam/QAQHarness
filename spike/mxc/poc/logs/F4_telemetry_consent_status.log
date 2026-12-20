@@ -1,0 +1,7 @@
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "--telemetry-consent", "status"]
+# exit: 0
+# stdout:
+{"action":"status","result":"status","storedState":"undetermined","effectiveState":"undetermined","reason":"no-record","policy":"unrestricted","needsPrompt":true,"prompt":null,"challenge":null}
+
+# stderr:
+

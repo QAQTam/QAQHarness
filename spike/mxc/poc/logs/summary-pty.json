@@ -1,0 +1,24 @@
+{
+ "results": [
+  {
+   "name": "H1_pty_interactive_conpty",
+   "exitCode": 0,
+   "timedOut": false,
+   "rawBytes": 1712,
+   "chunks": 17,
+   "escBytes": 60,
+   "hasPtyHello": true,
+   "hasColored": true,
+   "hasCsi": true,
+   "resize": "ok",
+   "elapsedMs": 6199
+  },
+  {
+   "name": "H2_pty_timeout_semantics",
+   "exitCode": -1,
+   "timedOut": false,
+   "elapsedMs": 2820,
+   "outputTail": "qh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe\u0007\u001b[?25h{\"error\":{\"code\":\"backend_error\",\"message\":\"script timed out after 1500ms: script timed out after 1500ms\"}}\r\n"
+  }
+ ]
+}

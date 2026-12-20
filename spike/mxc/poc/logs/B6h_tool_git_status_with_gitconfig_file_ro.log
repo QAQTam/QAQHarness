@@ -1,0 +1,44 @@
+# test: B6h_tool_git_status_with_gitconfig_file_ro   group: B
+# note: readonly grant on the single .gitconfig file instead of the whole profile
+# elapsed_s: 0.29 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B6h_tool_git_status_with_gitconfig_file_ro.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c git -C \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\repo\" status --short",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\repo"
+  ],
+  "readonlyPaths": [
+   "C:\\Users\\QAQTam\\.gitconfig"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+
+# ---- stderr ----
+
+# ---- host observations ----
+

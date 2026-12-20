@@ -1,0 +1,49 @@
+# test: A10i_recreate_ro_dir_only_then_write   group: A
+# note: alternate path: delete the rw ancestor outright, recreate it, then write
+# elapsed_s: 0.18 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10i_recreate_ro_dir_only_then_write.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c rmdir /s /q nested & mkdir nested\\inner & echo hacked2> nested\\inner\\keep.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws8_ro_nested",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws8_ro_nested"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws8_ro_nested\\nested\\inner"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+nested\inner\keep.txt - 拒绝访问。
+nested\inner - 拒绝访问。
+子目录或文件 nested\inner 已经存在。
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws8/nested/inner/keep.txt exists=True content='hacked'

@@ -1,0 +1,41 @@
+# test: C1c_default_deny_raw_tcp   group: C
+# note: 
+# elapsed_s: 2.07 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\C1c_default_deny_raw_tcp.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "powershell.exe -NoProfile -Command \"$c=New-Object Net.Sockets.TcpClient; try{$c.Connect('1.1.1.1',443); 'TCP-CONNECTED'}catch{'TCP-FAIL '+$_.Exception.Message}; $c.Close()\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+TCP-FAIL 使用“2”个参数调用“Connect”时发生异常:“以一种访问权限不允许的方式做了一个访问套接字的尝试。 1.1.1.1:443”
+# ---- stderr ----
+
+# ---- host observations ----
+

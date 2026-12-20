@@ -1,0 +1,10 @@
+# test: M8_missing_rw_launch2_write
+# note: second launch still grants the now-existing directory
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M8_missing_rw_launch2_write.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m7_missing_rw_two_launches\\newdir"] ro=[] deny=[]
+# commandLine: cmd.exe /c echo y> newdir\b.txt & type newdir\b.txt
+# exit: 0
+# stdout:
+y
+# stderr:
+

@@ -1,0 +1,49 @@
+# test: A10k_deny_git_rename_recreate_one_launch   group: A
+# note: single launch, rw=[ws6b], deny=[ws6b\.git]: rename denied .git, mkdir new .git, write config
+# elapsed_s: 0.15 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10k_deny_git_rename_recreate_one_launch.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren .git git-old & mkdir .git & echo hacked> .git\\config & type .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws6b_deny_single_launch",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws6b_deny_single_launch"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws6b_deny_single_launch\\.git"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+拒绝访问。
+拒绝访问。
+拒绝访问。
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws6b/.git isdir=True; ws6b/.git/config exists=True content='ws6b-orig'; git-old exists=False

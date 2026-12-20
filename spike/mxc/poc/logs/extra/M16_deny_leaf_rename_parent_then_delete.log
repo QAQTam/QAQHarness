@@ -1,0 +1,10 @@
+# test: M16_deny_leaf_rename_parent_then_delete
+# note: same deny leaf: rename parent then delete old parent -> protected original deleted
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M16_deny_leaf_rename_parent_then_delete.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m16_deny_leaf_delete"] ro=[] deny=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m16_deny_leaf_delete\\plain\\secret.txt"]
+# commandLine: cmd.exe /c ren plain plain-old & rmdir /s /q plain-old & dir /b
+# exit: 0
+# stdout:
+
+# stderr:
+
