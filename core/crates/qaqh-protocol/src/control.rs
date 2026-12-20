@@ -216,7 +216,8 @@ impl ConfigRequest {
             | Self::ListProviders
             | Self::ListProviderPresets
             | Self::ListAcpAgents
-            | Self::ProbeAcpAgent { .. } => false,
+            | Self::ProbeAcpAgent { .. }
+            | Self::InspectHooks { .. } => false,
             Self::Set { .. }
             | Self::Reload
             | Self::PatchFull { .. }
@@ -228,7 +229,8 @@ impl ConfigRequest {
             | Self::ReloadAgents
             | Self::ScanAcpAgents
             | Self::UpsertAcpAgent { .. }
-            | Self::DeleteAcpAgent { .. } => true,
+            | Self::DeleteAcpAgent { .. }
+            | Self::SetProjectHooksTrust { .. } => true,
         }
     }
 }

@@ -10,6 +10,8 @@ pub mod daemon;
 mod daemon_sync;
 mod backend_picker;
 pub mod desktop;
+pub mod hooks_state;
+pub mod hooks_ui;
 pub mod mcp_form;
 pub mod mcp_panel;
 pub mod mcp_state;

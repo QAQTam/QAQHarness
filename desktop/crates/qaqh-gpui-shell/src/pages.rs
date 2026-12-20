@@ -37,6 +37,7 @@ pub enum ToolsTab {
     Skills,
     Plugins,
     Mcp,
+    Hooks,
     Catalog,
 }
 
@@ -1100,6 +1101,24 @@ pub(crate) fn tools_page(
                 }),
             ),
             segmented_item(
+                "tools-tab-hooks",
+                "Hooks",
+                daemon.tools_tab == ToolsTab::Hooks,
+                t,
+                cx.listener(|daemon, _, _, cx| {
+                    if daemon.tools_tab != ToolsTab::Hooks {
+                        daemon.tools_tab = ToolsTab::Hooks;
+                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
+                        let tx = daemon.requests.clone();
+                        let ws = daemon.hooks.selected_workspace.clone().or_else(|| {
+                            daemon.workspaces.iter().find(|w| !w.missing_dir).map(|w| w.path.clone())
+                        });
+                        daemon.hooks.refresh(&tx, ws);
+                        cx.notify();
+                    }
+                }),
+            ),
+            segmented_item(
                 "tools-tab-catalog",
                 "工具目录",
                 daemon.tools_tab == ToolsTab::Catalog,
@@ -1144,6 +1163,7 @@ pub(crate) fn tools_page(
         ToolsTab::Skills => tools_skills_body(daemon, window, cx, t),
         ToolsTab::Plugins => crate::plugins_ui::render(daemon, window, cx, t),
         ToolsTab::Mcp => crate::mcp_ui::render(daemon, window, cx, t),
+        ToolsTab::Hooks => crate::hooks_ui::render(daemon, window, cx, t),
         ToolsTab::Catalog => tools_catalog_body(daemon, cx, t),
     };
 

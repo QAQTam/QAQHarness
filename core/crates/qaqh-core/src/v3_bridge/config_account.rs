@@ -14,6 +14,7 @@ use crate::v3_server::error::{denied, not_found, rpc};
 use crate::v3_server::facade::CallContext;
 
 mod account_map;
+mod hooks;
 mod support;
 
 use support::{identity_scope, now_ms, redact};
@@ -37,6 +38,7 @@ pub(crate) async fn handle_config(
             | ConfigRequest::ReloadAgents
             | ConfigRequest::UpsertAcpAgent { .. }
             | ConfigRequest::DeleteAcpAgent { .. }
+            | ConfigRequest::SetProjectHooksTrust { .. }
     ) {
         context.identity.require_owner("Config::Write/Reload")?;
     }
@@ -197,6 +199,19 @@ pub(crate) async fn handle_config(
                 let _ = agent_id;
                 Err(bad_request("ACP 探测仅在桌面端可用"))
             }
+        }
+        ConfigRequest::InspectHooks { workspace_root } => {
+            hooks::inspect_hooks(workspace_root).await
+        }
+        ConfigRequest::SetProjectHooksTrust {
+            workspace_root,
+            trusted,
+            expected_digest,
+        } => {
+            let response =
+                hooks::set_project_hooks_trust(workspace_root, trusted, expected_digest).await?;
+            backend.publish_daemon_event(DaemonEvent::ConfigChanged);
+            Ok(response)
         }
         ConfigRequest::UpsertProvider {
             provider,
@@ -376,6 +391,7 @@ async fn set_config_section(
                     } else {
                         config.hooks = serde_json::from_value(value)
                             .map_err(|error| format!("invalid hooks: {error}"))?;
+                        hooks::validate_config(&config.hooks)?;
                     }
                     Ok(())
                 })

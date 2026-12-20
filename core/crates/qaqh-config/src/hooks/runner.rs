@@ -18,15 +18,7 @@ pub struct RunContext {
     pub call_id: Option<String>,
 }
 
-pub const RESERVED_ENV_KEYS: &[&str] = &[
-    "QQH_HOOK_EVENT",
-    "QQH_HOOK_NAME",
-    "QQH_SESSION_ID",
-    "QQH_WORKSPACE_ROOT",
-    "QQH_HOOK_TURN_ID",
-    "QQH_HOOK_CALL_ID",
-    "CLAUDE_PROJECT_DIR",
-];
+pub use crate::hooks::event::RESERVED_ENV_KEYS;
 
 #[derive(Debug)]
 pub enum RunnerOutcome {

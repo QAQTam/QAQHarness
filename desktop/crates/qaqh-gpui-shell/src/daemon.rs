@@ -208,6 +208,8 @@ pub struct DaemonStore {
     pub session_subs: Vec<(SessionId, Subscription)>,
     /// MCP 管理面 + 插件市场的客户端状态(渲染在 mcp_ui / plugins_ui)。
     pub mcp: crate::mcp_state::McpWorkbench,
+    /// Hooks 配置、三来源审计与信任审批状态(渲染在 hooks_ui)。
+    pub hooks: crate::hooks_state::HooksWorkbench,
     pub requests: UnboundedSender<BridgeRequest>,
 }
 
@@ -352,6 +354,7 @@ impl DaemonStore {
             fly_box_epoch: 0,
             session_subs: Vec::new(),
             mcp: crate::mcp_state::McpWorkbench::default(),
+            hooks: crate::hooks_state::HooksWorkbench::default(),
             requests,
         }
     }
@@ -1289,8 +1292,27 @@ impl DaemonStore {
                 }
                 cx.notify();
             }
+            Ok(ConfigResponse::HooksOverview(overview)) => {
+                self.hooks.apply_overview(overview);
+                self.hooks.saving = false;
+                cx.notify();
+            }
             Ok(ConfigResponse::Stored | ConfigResponse::Reloaded) => {
                 self.refresh_config();
+                if self.hooks.saving || self.tools_tab == ToolsTab::Hooks {
+                    let tx = self.requests.clone();
+                    let ws = self.hooks.selected_workspace.clone().or_else(|| {
+                        self.workspaces.iter().find(|w| !w.missing_dir).map(|w| w.path.clone())
+                    });
+                    self.hooks.refresh(&tx, ws);
+                }
+                cx.notify();
+            }
+            Ok(ConfigResponse::Value {
+                section: qaqh_protocol::ConfigSection::Hooks,
+                value,
+            }) => {
+                self.hooks.apply_config_json(value.as_str());
                 cx.notify();
             }
             Ok(ConfigResponse::Value { .. } | ConfigResponse::Ack) => {
@@ -1299,6 +1321,11 @@ impl DaemonStore {
             Err(error) => {
                 if std::mem::take(&mut self.config_optimistic) {
                     self.refresh_config();
+                }
+                if self.hooks.loading || self.hooks.saving {
+                    self.hooks.loading = false;
+                    self.hooks.saving = false;
+                    self.hooks.error = Some(error.clone());
                 }
                 self.last_operation = Some(format!("配置操作失败：{error}"));
                 cx.notify();

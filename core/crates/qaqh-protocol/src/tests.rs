@@ -72,7 +72,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 11, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 12, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -831,6 +831,41 @@ fn shell_marketplace_config_domains_round_trip() {
     round_trip(ConfigRequest::ProbeAcpAgent {
         agent_id: "agy".into(),
     });
+    round_trip(ConfigRequest::InspectHooks {
+        workspace_root: Some("D:/work/demo".into()),
+    });
+    round_trip(ConfigRequest::SetProjectHooksTrust {
+        workspace_root: "D:/work/demo".into(),
+        trusted: true,
+        expected_digest: "deadbeef".into(),
+    });
+    round_trip(ConfigResponse::HooksOverview(HooksOverviewView {
+        global_dir: "/home/user/.local/share/qaqh/hooks".into(),
+        project_dir: Some("D:/work/demo/.qaqh/hooks".into()),
+        entries: vec![HookEntryView {
+            name: "PreToolUse#guard.sh#0".into(),
+            event: "PreToolUse".into(),
+            matcher: Some("exec_command".into()),
+            kind: "command".into(),
+            target: "bin/guard.sh".into(),
+            timeout_secs: Some(10),
+            async_run: false,
+            block_on_failure: true,
+            env_count: 1,
+            source: HookSourceView::ProjectFile {
+                path: "D:/work/demo/.qaqh/hooks/guard.json".into(),
+            },
+        }],
+        warnings: vec!["skip unknown hook event name `Foo`".into()],
+        project_trust: Some(ProjectHooksTrustView {
+            workspace_root: "d:/work/demo".into(),
+            current_digest: Some("deadbeef".into()),
+            trusted: false,
+            recorded_digest: None,
+            decided_at: None,
+            store_corrupt: false,
+        }),
+    }));
     round_trip(ConfigResponse::AcpProbe(AcpProbeResultView {
         agent_id: "agy".into(),
         protocol_version: "1".into(),

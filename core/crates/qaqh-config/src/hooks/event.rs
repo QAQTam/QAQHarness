@@ -11,6 +11,16 @@ pub const DEFAULT_GATE_TIMEOUT_SECS: u64 = 60;
 
 pub const DEFAULT_OBSERVE_TIMEOUT_SECS: u64 = 10;
 
+pub const RESERVED_ENV_KEYS: &[&str] = &[
+    "QQH_HOOK_EVENT",
+    "QQH_HOOK_NAME",
+    "QQH_SESSION_ID",
+    "QQH_WORKSPACE_ROOT",
+    "QQH_HOOK_TURN_ID",
+    "QQH_HOOK_CALL_ID",
+    "CLAUDE_PROJECT_DIR",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventTraits {
 
