@@ -2,6 +2,8 @@
 
 状态: `已采纳并实施` · 决策日期 2026-11-22 · 决策人 仓库所有者(三项拍板:服务面 `sandbox.preflight.start/status` 轮询驱动启动自检动画 / `exec_command` 增 `with_escalated_permissions` + `justification` 提权摘要 / `tool.permission.respond` 增 `scope` 支持 `once|session|persistent` 本对话默认授权)
 
+> **2026-12-20 修订注记**：本 ADR 的 `tool.permission.respond` 中 `scope=session` 的"整类授权"语义（批准一条命令后同类操作在整个会话内放行）已被 [ADR-0074](0074-session-authorization-granularity-and-explicit-network.md) 显式修订（状态：已采纳（未实施））。其余决策继续有效。
+
 ## 背景
 
 1. **生产执行面与 Windows 沙箱(`sbx-win`)断路**:
