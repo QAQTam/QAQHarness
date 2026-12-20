@@ -190,7 +190,7 @@ src/
 
 ## 历史演进备注
 
-早期（2026-09-30）TUI 曾从 `qaqh-tui-app` 独立仓与 RingingV2 协议起步，经历过淘汰手抄协议镜像、对齐 V2 单流以及迁入 Monorepo 并全量切换 RingingV3（见 [V27_0_TUI_RINGING_V3_PLAN.md](../docs/v27.0/V27_0_TUI_RINGING_V3_PLAN.md)）。现行测试夹具统一直接反序列化/构造 `qaqh-protocol` 权威类型（`src/app/v3_fixtures.rs`）。
+早期（2026-09-30）TUI 曾从 `qaqh-tui-app` 独立仓与 RingingV2 协议起步，经历过淘汰手抄协议镜像、对齐 V2 单流以及迁入 Monorepo 并全量切换 RingingV3（见 [V27_0_TUI_RINGING_V3_PLAN.md](../docs/v27.0/archive/V27_0_TUI_RINGING_V3_PLAN.md)）。现行测试夹具统一直接反序列化/构造 `qaqh-protocol` 权威类型（`src/app/v3_fixtures.rs`）。
 
 ## 已知边界
 
