@@ -37,6 +37,9 @@
 
 ## 基线记录（待补 / 2026-12-20）
 
-- `qaqh-sandbox --lib`（本机 Windows，`cargo test --locked --offline -j1 -p qaqh-sandbox --lib`，共享 `CARGO_TARGET_DIR=D:/QAQHarness/core/target`）：运行中/待回填。
-- `qaqh-tools --lib`（本机 Windows）：待跑。
-- Linux `linux_sandbox` 集成：本机无 Linux 环境，交 ubuntu-latest CI 首跑确认。
+- `qaqh-sandbox --lib`（本机 Windows 11 build 26300，`cargo test --locked --offline -j1 -p qaqh-sandbox --lib`，共享 `CARGO_TARGET_DIR=D:/QAQHarness/core/target`）：**38 passed，0 failed，0 ignored**（冷编译 1m56s）。
+- `qaqh-tools --lib`（同一 Windows 环境）：**既有红灯，未通过**。
+  - 全量运行到 `process::exec::tests::pwsh_captured_utf8_child_output_survives_oem_host` 时测试进程异常终止（exit `0xe06d7363`），此前 286 项通过；单独运行该用例可复现断言失败：嵌套 `pwsh` 访问 `\\.\pipe\LOCAL\dotnet_<guid>` 被拒（`Access to the path ... is denied`），期望输出未出现。同脚本脱离测试 harness 手动运行可以通过，提示与 QAQH exec 的最小环境或本机 PowerShell 7.7.1（Microsoft Store 版）的交互有关，**根因尚未定位**。
+  - 加 `--skip pwsh_captured_utf8_child_output_survives_oem_host` 继续：334 项通过后在 `workspace::a2ui::tests::bundled_qaqh_a2ui_skill_example_compiles_cleanly` 失败（"qaqh-a2ui SKILL.md must contain a ```json example"）。原因是 `git worktree add` 的 Windows checkout 把 `text=auto` 的 SKILL.md 写成 CRLF，而测试对 `include_str!` 内容按 LF 的 ```` ```json\n ```` 精确查找（主工作树该文件是 LF）。这是 checkout 行尾敏感，不是业务逻辑断言；CI 上是否复现待首次运行确认。
+  - 以上红灯均为 **主分支既存问题**，不是本 PR 引入；在修复前，本 job 在 Windows 上不会全绿。不得用 `#[ignore]` / 放宽断言 / `continue-on-error` 掩盖，须按决策 5 由后续小修或包 A 消红并在审计登记。
+- Linux `linux_sandbox` 集成与 `qaqh-tools --lib` on ubuntu：本机无 Linux 环境，交 ubuntu-latest CI 首跑确认。
