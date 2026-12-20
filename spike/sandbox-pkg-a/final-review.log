@@ -1,0 +1,698 @@
+[lock] acquired by lead|D:\qaqh-wt-pkg-a|bash -c set -e; cargo test --locked --offline -j1 -p qaqh-engine --lib tool_job:: -- --test-threads=1 --skip settlement_failure_tests; cargo test --locked --offline -j1 -p qaqh-tools --lib -- --test-threads=1 --skip pwsh_captured_utf8_child_output_survives_oem_host --skip web_fetch_declares_network_host_and_fails_closed_on_bad_args; cargo check --locked --offline -j1 -p qaqh-core|2026-12-20T22:42:32+08:00
+warning: unused import: `std::sync::Arc`
+ --> crates\qaqh-engine\src\spill_gate_tests.rs:3:5
+  |
+3 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `ExecSessionManager`, `ExecSessionPoll`, and `ExecSessionStart`
+ --> crates\qaqh-engine\src\spill_gate_tests.rs:9:5
+  |
+9 |     ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart, ExecSessionView,
+  |     ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^                        ^^^^^^^^^^^^^^^^
+
+warning: unused import: `ToolCallOutcome`
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:11:37
+   |
+11 | use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
+   |                                     ^^^^^^^^^^^^^^^
+
+warning: unused imports: `ExecSpillGate`, `MODEL_FACE_BUDGET_BYTES`, and `SpillVerdict`
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:13:25
+   |
+13 | use crate::spill_gate::{ExecSpillGate, MODEL_FACE_BUDGET_BYTES, SpillVerdict};
+   |                         ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^
+
+warning: constant `FRAME_BYTES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:15:7
+   |
+15 | const FRAME_BYTES: usize = 64 * 1024;
+   |       ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FLOOD_BATCHES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:17:7
+   |
+17 | const FLOOD_BATCHES: usize = 32;
+   |       ^^^^^^^^^^^^^
+
+warning: constant `FLOOD_BATCH_BYTES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:18:7
+   |
+18 | const FLOOD_BATCH_BYTES: usize = 64 * 1024;
+   |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `FLOOD_BYTES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:19:7
+   |
+19 | const FLOOD_BYTES: usize = FLOOD_BATCHES * FLOOD_BATCH_BYTES;
+   |       ^^^^^^^^^^^
+
+warning: struct `RecordingPublisher` is never constructed
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:21:8
+   |
+21 | struct RecordingPublisher {
+   |        ^^^^^^^^^^^^^^^^^^
+
+warning: associated function `new` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:29:8
+   |
+28 | impl RecordingPublisher {
+   | ----------------------- associated function in this implementation
+29 |     fn new(log_path: std::path::PathBuf) -> Self {
+   |        ^^^
+
+warning: `qaqh-engine` (lib test) generated 10 warnings (run `cargo fix --lib -p qaqh-engine --tests` to apply 4 suggestions)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 2.18s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+
+running 36 tests
+test tool_job::approval_trust::tests::inside_workspace_paths_are_not_added_to_trust ... ok
+test tool_job::approval_trust::tests::once_scope_never_plans_trust ... ok
+test tool_job::approval_trust::tests::ordinary_external_file_plans_parent_for_session_and_persistent ... ok
+test tool_job::approval_trust::tests::protected_details_paths_are_filtered_per_path ... ok
+test tool_job::approval_trust::tests::trust_root_filter_rejects_protected_descendants_and_ancestors ... ok
+test tool_job::frozen_surface_tests::allowlist_change_is_rejected_after_first_turn_freeze ... ok
+test tool_job::mcp_approval_tests::exec_session_approval_records_only_a_narrow_prefix_grant ... ok
+test tool_job::mcp_approval_tests::malformed_mcp_call_arguments_grant_nothing ... ok
+test tool_job::mcp_approval_tests::mcp_call_session_approval_is_scoped_to_one_server ... ok
+test tool_job::mcp_approval_tests::server_names_are_compared_exactly_not_by_prefix ... ok
+test tool_job::pkg_a_stdin_tests::write_stdin_to_escalated_session_requires_escalated_approval ... ok
+test tool_job::pkg_a_stdin_tests::write_stdin_to_unknown_session_does_not_claim_escalation ... ok
+test tool_job::session_grant_tests::approval_paths_in_skill_directories_never_enter_trust_or_persist ... ok
+test tool_job::session_grant_tests::direct_child_of_self_managed_parent_is_not_trusted_through_its_parent ... ok
+test tool_job::session_grant_tests::escalated_grant_for_one_prefix_does_not_approve_another_prefix_or_non_escalated ... ok
+test tool_job::session_grant_tests::escalated_once_approval_still_uses_disabled_sandbox_for_that_call_only ... ok
+test tool_job::session_grant_tests::escalated_session_approval_is_scoped_to_its_prefix_and_uses_disabled_spec_only_then ... ok
+test tool_job::session_grant_tests::exec_prefix_grant_matches_only_same_prefix_plain_extensions_and_same_shell ... ok
+test tool_job::session_grant_tests::mcp_call_session_approval_remains_scoped_to_one_server ... ok
+test tool_job::session_grant_tests::net_is_never_session_approved ... ok
+test tool_job::session_grant_tests::once_approved_non_escalated_exec_keeps_network_deny_and_sandbox_enabled ... ok
+test tool_job::session_grant_tests::ordinary_external_path_keeps_folder_trust_and_persistent_store_semantics ... ok
+test tool_job::session_grant_tests::persistent_approval_never_trusts_or_persists_self_managed_paths ... ok
+test tool_job::session_grant_tests::sensitive_or_high_risk_commands_never_ride_on_an_exec_prefix_grant ... ok
+test tool_job::session_grant_tests::session_approval_never_trusts_or_persists_self_managed_paths ... ok
+test tool_job::session_grant_tests::session_approved_non_escalated_exec_keeps_network_deny ... ok
+test tool_job::session_grant_tests::session_write_approval_still_requires_approval_for_unrelated_external_dir ... ok
+test tool_job::session_grant_tests::write_session_grant_covers_only_the_approved_concrete_path ... ok
+test tool_job::session_grants::tests::approved_exec_sandbox_spec_never_opens_network_for_non_escalated_calls ... ok
+test tool_job::session_grants::tests::exec_grants_are_dimensioned_by_shell_and_escalation ... ok
+test tool_job::session_grants::tests::exec_prefix_is_the_visible_trimmed_command_and_empty_never_grants ... ok
+test tool_job::session_grants::tests::net_and_non_exec_categories_never_record_session_grants ... ok
+test tool_job::session_grants::tests::prefix_matching_requires_a_token_boundary_and_plain_literal_suffix ... ok
+test tool_job::session_grants::tests::write_targets_require_every_resource_to_be_a_granted_concrete_path ... ok
+test tool_job::swap_workspace_root_tests::swap_keeps_trusted_dirs_writable ... ok
+test tool_job::swap_workspace_root_tests::swap_replaces_root_and_rederives_sandbox_spec ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 174 filtered out; finished in 4.60s
+
+warning: field `stderr` is never read
+   --> crates\qaqh-tools\src\process\exec\direct.rs:648:16
+    |
+631 | pub struct ExecOutput {
+    |            ---------- field in this struct
+...
+648 |     pub(crate) stderr: String,
+    |                ^^^^^^
+    |
+note: `stderr` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:46
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                              ^^^^^
+note: `stderr` is used in the expansion of the derive macro `Clone`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:53
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                                     ^^^^^
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `output` and `details` are never read
+  --> crates\qaqh-tools\src\process\mod.rs:32:13
+   |
+30 |     pub(crate) struct TestToolResult {
+   |                       -------------- fields in this struct
+31 |         pub payload: ToolOutputPayload,
+32 |         pub output: serde_json::Value,
+   |             ^^^^^^
+33 |         pub details: serde_json::Value,
+   |             ^^^^^^^
+   |
+note: `output` and `details` are used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+  --> crates\qaqh-tools\src\process\mod.rs:29:14
+   |
+29 |     #[derive(Debug)]
+   |              ^^^^^
+
+warning: fields `server` and `tool` are never read
+    --> crates\qaqh-tools\src\workspace\execution.rs:1012:13
+     |
+1010 |         struct DynArgs {
+     |                ------- fields in this struct
+1011 |             #[serde(default)]
+1012 |             server: Option<String>,
+     |             ^^^^^^
+1013 |             #[serde(default)]
+1014 |             tool: Option<String>,
+     |             ^^^^
+
+warning: field `output` is never read
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:367:9
+    |
+365 | pub(super) struct ExecAskResult {
+    |                   ------------- field in this struct
+366 |     pub payload: crate::workspace::ToolOutputPayload,
+367 |     pub output: Value,
+    |         ^^^^^^
+    |
+note: `output` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:364:10
+    |
+364 | #[derive(Debug)]
+    |          ^^^^^
+
+warning: `qaqh-tools` (lib test) generated 4 warnings
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.30s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-tools/d25b56cf22b04711\out\qaqh_tools-d25b56cf22b04711.exe)
+
+running 482 tests
+test file::apply_patch::tests::add_file_refuses_existing_file_on_real_apply ... ok
+test file::apply_patch::tests::add_file_refuses_existing_path ... ok
+test file::apply_patch::tests::canonical_input_field_and_legacy_patch_alias_both_parse ... ok
+test file::apply_patch::tests::codex_format_dry_run_prechecks_without_writing ... ok
+test file::apply_patch::tests::codex_format_no_match_rejects_with_zero_changes ... ok
+test file::apply_patch::tests::codex_format_routes_to_engine_and_writes ... ok
+test file::apply_patch::tests::created_file_is_reported_in_the_affected_sets ... ok
+test file::apply_patch::tests::crlf_file_keeps_its_line_endings_and_only_the_edited_line_changes ... ok
+test file::apply_patch::tests::dry_run_preview_writes_nothing_and_returns_a_pending_id ... ok
+test file::apply_patch::tests::failed_hunk_aborts_atomically_without_writing_earlier_files ... ok
+test file::apply_patch::tests::multi_file_no_match_leaves_all_earlier_files_untouched ... ok
+test file::apply_patch::tests::multi_file_patch_reports_and_applies_every_file ... ok
+test file::apply_patch::tests::update_refreshes_file_state_for_followup_edit ... ok
+test file::apply_patch_engine::file_update::tests::exact_match_still_allows_intentional_reindentation ... ok
+test file::apply_patch_engine::file_update::tests::trimmed_match_does_not_double_indent_when_new_line_already_indented ... ok
+test file::apply_patch_engine::file_update::tests::trimmed_match_preserves_original_tab_indentation ... ok
+test file::apply_patch_engine::file_update::tests::trimmed_match_preserves_uniform_block_indentation_across_added_lines ... ok
+test file::apply_patch_engine::seek_sequence::tests::exact_match_finds_sequence ... ok
+test file::apply_patch_engine::seek_sequence::tests::pattern_longer_than_input_returns_none ... ok
+test file::apply_patch_engine::seek_sequence::tests::rstrip_match_ignores_trailing_whitespace ... ok
+test file::apply_patch_engine::seek_sequence::tests::trim_match_ignores_leading_and_trailing_whitespace ... ok
+test file::apply_patch_engine::seek_sequence::tests::unicode_normalised_match_accepts_typographic_dash ... ok
+test file::apply_patch_engine::streaming_parser::tests::context_lines_are_never_counted_as_changes ... ok
+test file::apply_patch_engine::streaming_parser::tests::hunk_output_is_chunk_invariant ... ok
+test file::apply_patch_engine::streaming_parser::tests::pending_line_preview_counts_prefix_without_mutating_committed_stats ... ok
+test file::apply_patch_engine::streaming_parser::tests::single_path_reports_only_when_the_patch_touches_one_file ... ok
+test file::apply_patch_engine::streaming_parser::tests::stats_are_identical_whatever_the_chunk_size ... ok
+test file::apply_patch_engine::streaming_parser::tests::stats_are_readable_before_the_patch_is_complete ... ok
+test file::apply_patch_engine::tests::add_file_rejects_existing_target_without_writing ... ok
+test file::apply_patch_engine::tests::compute_and_parse_errors_report_actionable_diagnostics ... ok
+test file::apply_patch_engine::tests::crlf_file_preserves_line_endings ... ok
+test file::apply_patch_engine::tests::cross_workspace_target_applies_after_admission_approval ... ok
+test file::apply_patch_engine::tests::dry_run_allows_add_of_missing_path ... ok
+test file::apply_patch_engine::tests::dry_run_reports_would_overwrite_for_existing_add_target ... ok
+test file::apply_patch_engine::tests::duplicate_resolved_paths_are_rejected ... ok
+test file::apply_patch_engine::tests::empty_hunk_path_is_a_parse_error ... ok
+test file::apply_patch_engine::tests::end_marker_alone_is_a_parse_error ... ok
+test file::apply_patch_engine::tests::eof_pure_addition_lands_after_last_real_line ... ok
+test file::apply_patch_engine::tests::first_hunk_failure_is_not_wrapped ... ok
+test file::apply_patch_engine::tests::marker_line_is_rejected_as_a_hunk_path ... ok
+test file::apply_patch_engine::tests::no_match_on_later_hunk_leaves_earlier_files_untouched ... ok
+test file::apply_patch_engine::tests::patch_stats_accepts_exactly_what_parse_patch_accepts ... ok
+test file::arg_estimate::tests::apply_patch_counts_plus_minus_but_not_context ... ok
+test file::arg_estimate::tests::braces_inside_the_value_are_just_content ... ok
+test file::arg_estimate::tests::broken_patch_freezes_the_last_good_number ... ok
+test file::arg_estimate::tests::edit_counts_both_sides ... ok
+test file::arg_estimate::tests::edit_counts_partial_line_before_newline ... ok
+test file::arg_estimate::tests::json_patch_counts_partial_line_before_newline ... ok
+test file::arg_estimate::tests::non_string_values_do_not_shift_the_key_pairing ... ok
+test file::arg_estimate::tests::nothing_arrived_yet_is_zero ... ok
+test file::arg_estimate::tests::raw_patch_counts_partial_line_before_newline ... ok
+test file::arg_estimate::tests::raw_patch_progress_freezes_on_invalid_input_without_claiming_completion ... ok
+test file::arg_estimate::tests::raw_patch_progress_matches_json_estimate_for_unicode_and_fragment_boundaries ... ok
+test file::arg_estimate::tests::read_only_tools_get_no_estimator ... ok
+test file::arg_estimate::tests::settled_estimate_matches_the_non_streaming_counts ... ok
+test file::arg_estimate::tests::splitting_mid_escape_loses_nothing ... ok
+test file::arg_estimate::tests::target_files_come_from_the_patch_grammar_only ... ok
+test file::arg_estimate::tests::unicode_escape_newline_counts_as_a_line ... ok
+test file::arg_estimate::tests::unrelated_keys_are_not_counted ... ok
+test file::arg_estimate::tests::write_counts_content_lines ... ok
+test file::confirm_apply::tests::apply_patch_dry_run_then_confirm ... ok
+test file::confirm_apply::tests::missing_pending_id_is_error ... ok
+test file::confirm_apply::tests::patch_confirm_revalidates_changed_file_and_consumes_pending_once ... ok
+test file::confirm_apply::tests::patch_preview_discard_is_one_shot_and_never_writes ... ok
+test file::confirm_apply::tests::write_dry_run_then_confirm ... ok
+test file::copy_range::tests::ambiguous_source_start_rejected_with_candidates ... ok
+test file::copy_range::tests::copies_range_to_append ... ok
+test file::copy_range::tests::copies_single_line_without_source_end ... ok
+test file::copy_range::tests::copy_range_ledger_key_matches_resolved_absolute_path ... ok
+test file::copy_range::tests::crlf_target_uses_crlf_for_inserted_lines ... ok
+test file::copy_range::tests::end_anchor_missing_rejected ... ok
+test file::copy_range::tests::insert_after_anchor ... ok
+test file::copy_range::tests::insert_before_anchor ... ok
+test file::copy_range::tests::missing_anchor_when_mode_requires_it ... ok
+test file::copy_range::tests::prepend_to_file ... ok
+test file::copy_range::tests::same_file_insert_after_range_allowed ... ok
+test file::copy_range::tests::same_file_insert_inside_range_rejected ... ok
+test file::copy_range::tests::stale_file_check_sees_copy_range_write ... ok
+test file::edit::tests::ambiguous_counts_overlapping_occurrences ... ok
+test file::edit::tests::ambiguous_returns_total_and_occurrences ... ok
+test file::edit::tests::canonical_claude_field_names_are_accepted ... ok
+test file::edit::tests::exec_ambiguous_lists_occurrences_and_leaves_file_untouched ... ok
+test file::edit::tests::exec_binary_file_is_rejected ... ok
+test file::edit::tests::exec_crlf_file_roundtrip ... ok
+test file::edit::tests::exec_empty_file_is_not_found ... ok
+test file::edit::tests::exec_empty_old_str_is_rejected ... ok
+test file::edit::tests::exec_identical_old_and_new_is_rejected ... ok
+test file::edit::tests::exec_inline_replace_records_zero_shift ... ok
+test file::edit::tests::exec_lone_cr_file_is_normalized_to_lf_on_edit ... ok
+test file::edit::tests::exec_missing_file_does_not_create ... ok
+test file::edit::tests::exec_mixed_endings_preserve_surrounding_bytes ... ok
+test file::edit::tests::exec_multibyte_inline_replace ... ok
+test file::edit::tests::exec_not_found_returns_diff_in_model_text ... ok
+test file::edit::tests::exec_pass_snippet_anchors_edited_region ... ok
+test file::edit::tests::exec_read_prefix_is_not_stripped ... ok
+test file::edit::tests::exec_replace_all_reports_count_and_shifts ... ok
+test file::edit::tests::exec_replaces_and_returns_compact_pass ... ok
+test file::edit::tests::exec_shift_ledger_records_line_growth ... ok
+test file::edit::tests::extending_context_makes_a_repeat_unique ... ok
+test file::edit::tests::fragment_old_matches_inside_an_indented_line ... ok
+test file::edit::tests::inline_substring_replaces_without_touching_rest ... ok
+test file::edit::tests::legacy_field_names_are_still_accepted ... ok
+test file::edit::tests::multi_line_substring_replaces ... ok
+test file::edit::tests::nearest_match_prefers_the_closest_line ... ok
+test file::edit::tests::new_str_empty_deletes_the_match ... ok
+test file::edit::tests::new_str_empty_deletes_whole_line_without_overshoot ... ok
+test file::edit::tests::not_found_carries_nearest_match ... ok
+test file::edit::tests::not_found_diagnoses_whitespace_only_and_suppresses_low_similarity_noise ... ok
+test file::edit::tests::replace_all_replaces_every_occurrence ... ok
+test file::edit::tests::replace_all_uses_non_overlapping_matches ... ok
+test file::edit::tests::replace_all_without_match_is_not_found ... ok
+test file::edit::tests::tool_contract_exposes_str_replace_fields ... ok
+test file::edit::tests::wrong_whitespace_inside_old_does_not_match ... ok
+test file::file_glob::tests::glob_alternation_and_root_limiting ... ok
+test file::file_glob::tests::glob_empty_path_anchors_to_session_workspace ... ok
+test file::file_glob::tests::glob_errors_preserve_legacy_code ... ok
+test file::file_glob::tests::glob_is_read_only_under_permission_engine ... ok
+test file::file_glob::tests::glob_respects_max_results ... ok
+test file::file_glob::tests::glob_schema_is_type_generated ... ok
+test file::file_glob::tests::glob_skips_hidden_and_gitignored ... ok
+test file::file_glob::tests::glob_star_star_matches_recursively ... ok
+test file::file_glob::tests::glob_stops_at_deadline_and_cancellation ... ok
+test file::file_mutate::tests::append_reports_the_added_count_without_content_echo ... ok
+test file::file_mutate::tests::claude_style_file_path_is_accepted_without_touching_the_schema ... ok
+test file::file_mutate::tests::delete_honors_trash_dir_override ... ok
+test file::file_mutate::tests::delete_missing_file_is_a_typed_error ... ok
+test file::file_mutate::tests::delete_moves_the_original_bytes_to_trash ... ok
+test file::file_mutate::tests::delete_returns_typed_output_and_moves_file_to_trash ... ok
+test file::file_mutate::tests::delete_stale_ledger_is_rejected ... ok
+test file::file_mutate::tests::dry_run_reports_a_preview_without_writing ... ok
+test file::file_mutate::tests::mixed_endings_read_then_write_has_no_false_stale ... ok
+test file::file_mutate::tests::overwrite_reports_the_line_delta_without_echoing_content ... ok
+test file::file_mutate::tests::typed_dry_run_carries_pending_id_in_canonical_data ... ok
+test file::file_mutate::tests::typed_write_output_reports_the_line_delta ... ok
+test file::file_mutate::tests::write_error_classifies_by_io_kind ... ok
+test file::file_mutate::tests::write_to_directory_path_reports_error ... ok
+test file::file_query::end_to_end_edit_then_stale_read_is_corrected ... ok
+test file::file_query::external_modification_is_not_corrected ... ok
+test file::file_query::ledger_corrects_stale_line_numbers_after_edit ... ok
+test file::file_query::multi_line_edit_records_shifts_for_later_reads ... ok
+test file::file_query::out_of_range_end_truncates_instead_of_rejecting ... ok
+test file::file_query::out_of_range_start_still_rejects ... ok
+test file::file_query::read_accepts_stringified_line_ranges_in_both_shapes ... ok
+test file::file_query::read_clamps_oversized_explicit_range_with_continuation_notice ... ok
+test file::file_query::read_normalizes_mixed_endings_consistently ... ok
+test file::file_query::read_rejects_fifo_without_hanging ... ok
+test file::file_query::read_rejects_oversized_regular_file ... ok
+test file::file_query::read_schema_is_type_generated ... ok
+test file::file_query::tests::claude_style_file_path_is_accepted_without_touching_the_schema ... ok
+test file::file_query::tests::read_directory_is_an_explicit_error ... ok
+test file::file_query::tests::read_range_is_contiguous_and_numbered ... ok
+test file::file_query::tests::read_truncates_overlong_lines_with_marker ... ok
+test file::file_query::write_clears_shift_chain ... ok
+test file::file_query::zero_line_is_tolerated_as_one ... ok
+test file::file_shared::atomic_write_tests::atomic_write_bare_filename_normalizes_empty_parent_to_dot ... ok
+test file::file_shared::atomic_write_tests::atomic_write_replaces_an_existing_file ... ok
+test file::file_shared::atomic_write_tests::diff_stats_between_counts_changes_and_first_line ... ok
+test file::file_shared::atomic_write_tests::diff_stats_between_handles_insert_and_delete ... ok
+test file::file_shared::atomic_write_tests::diff_stats_between_identical_content_is_zero ... ok
+test file::file_shared::atomic_write_tests::ending_at_reads_local_line_ending ... ok
+test file::file_shared::atomic_write_tests::is_absolute_path_recognizes_platform_forms ... ok
+test file::file_shared::atomic_write_tests::line_index_matches_read_semantics ... ok
+test file::file_shared::atomic_write_tests::normalize_reports_pure_endings ... ok
+test file::file_shared::atomic_write_tests::normalize_unifies_mixed_endings_to_lf ... ok
+test file::file_shared::atomic_write_tests::raw_offset_mapping_inverts_normalization ... ok
+test file::file_shared::atomic_write_tests::unified_diff_headers_avoid_double_slash_for_absolute_paths ... ok
+test file::file_shared::atomic_write_tests::unified_diff_headers_keep_git_prefix_for_relative_paths ... ok
+test file::file_shared::atomic_write_tests::windows_reserved_names_are_detected ... ok
+test file::file_state::tests::file_state_key_matches_resolved_key ... ok
+test file::file_state::tests::read_cache_hits_and_invalidates_per_instance ... ok
+test file::file_state::tests::runtimes_are_isolated_by_construction ... ok
+test file::grep_tool::tests::bare_glob_string_is_a_single_filter ... ok
+test file::grep_tool::tests::basic_search_returns_path_line_content ... ok
+test file::grep_tool::tests::case_insensitive_by_default_sensitive_when_requested ... ok
+test file::grep_tool::tests::claude_style_path_argument_is_accepted ... ok
+test file::grep_tool::tests::context_lines_never_leak_into_canonical_matches ... ok
+test file::grep_tool::tests::gitignored_files_are_skipped ... ok
+test file::grep_tool::tests::glob_excluding_every_file_says_so_instead_of_no_matches ... ok
+test file::grep_tool::tests::glob_filters_files ... ok
+test file::grep_tool::tests::grep_deadline_and_cancel_stop_walk_with_marker ... ok
+test file::grep_tool::tests::grep_schema_is_type_generated ... ok
+test file::grep_tool::tests::invalid_glob_filter_is_rejected_not_silently_swallowed ... ok
+test file::grep_tool::tests::invalid_regex_preserves_legacy_error_code ... ok
+test file::grep_tool::tests::max_results_truncates_with_marker ... ok
+test file::grep_tool::tests::no_match_is_ok_with_zero_count ... ok
+test file::grep_tool::tests::path_outside_workspace_is_searched_read_free ... ok
+test file::journal::tests::record_and_query_roundtrip ... ok
+test file::journal::tests::replay_can_write_to_out_path ... ok
+test file::journal::tests::replay_restores_byte_identical_content ... ok
+test file::pending::tests::expired_pending_is_removed_without_replay ... ok
+test file::pending::tests::store_take_roundtrip ... ok
+test file::pending::tests::unknown_or_taken_id_is_none ... ok
+test file::read_image::image_utils::tests::base64_encode_png_prefix ... ok
+test file::read_image::image_utils::tests::base64_padding ... ok
+test file::read_image::image_utils::tests::base64_roundtrip ... ok
+test file::read_image::image_utils::tests::detect_gif_magic ... ok
+test file::read_image::image_utils::tests::detect_jpeg_magic ... ok
+test file::read_image::image_utils::tests::detect_png_magic ... ok
+test file::read_image::image_utils::tests::detect_short_input_falls_back_to_png ... ok
+test file::read_image::image_utils::tests::detect_webp_magic ... ok
+test file::read_image::image_utils::tests::garbage_input_is_rejected ... ok
+test file::read_image::image_utils::tests::oversized_image_is_downscaled ... ok
+test file::read_image::image_utils::tests::small_png_passes_through_untouched ... ok
+test file::read_image::tests::conflicting_sources_fail_before_registry_lookup ... ok
+test file::read_image::tests::missing_args_fail_without_session ... ok
+test file::read_image::tests::png_magic_detected_and_encoded ... ok
+test file::read_image::tests::register_image_ref_rebuilds_peek_without_bytes ... ok
+test file::read_image::tests::registry_peek_is_non_destructive ... ok
+test file::read_image::tests::reset_then_replay_keeps_indices_stable ... ok
+test file::read_image::tests::typed_read_image_keeps_base64_out_of_the_serialized_wire ... ok
+test file::v2::tests::all_ten_specs_are_declared_and_match_capability_table ... ok
+test file::v2::tests::edit_mismatch_maps_to_precise_text_mismatch_failure ... ok
+test file::v2::tests::patch_scope_extracts_header_paths_and_falls_back_opaque ... ok
+test file::v2::tests::read_tool_decodes_runs_and_declares_read_paths ... ok
+test file::v2::tests::strict_args_decode_fails_closed_before_run ... ok
+test file::v2::tests::write_tool_declares_write_path_and_reports_created_mutation ... ok
+test file::walk_limit::tests::expired_deadline_reports_stop ... ok
+test file::walk_limit::tests::zero_timeout_has_no_deadline ... ok
+test permission::command_class::tests::exec_argument_tokens_expose_command_words ... ok
+test permission::command_class::tests::metadata_endpoints_deny_across_shells ... ok
+test permission::command_class::tests::posix_deny_forms_classify_risky ... ok
+test permission::command_class::tests::posix_dynamic_or_structural_forms_fail_closed ... ok
+test permission::command_class::tests::posix_whitelisted_read_commands_auto_classify ... ok
+test permission::command_class::tests::pwsh_only_deny_forms_are_special_cased ... ok
+test permission::command_class::tests::risk_scan_precedes_unclassified_short_circuit ... ok
+test permission::command_class::tests::shell_hint_resolves_kind_and_platform_default ... ok
+test permission::conflict::tests::copy_range_write_targets_are_grouped ... ok
+test permission::conflict::tests::distinct_file_path_targets_stay_parallel ... ok
+test permission::conflict::tests::edit_file_path_spelling_is_serialized ... ok
+test permission::conflict::tests::flat_file_mutations_on_same_path_are_serialized ... ok
+test permission::conflict::tests::independent_file_mutations_remain_parallel ... ok
+test permission::conflict::tests::mixed_path_spellings_still_conflict ... ok
+test permission::conflict::tests::paths_from_args_collects_alias_spellings_without_duplicates ... ok
+test permission::conflict::tests::same_file_double_apply_patch_serialized ... ok
+test permission::conflict::tests::todo_mutations_are_serialized_in_model_order ... ok
+test permission::exec_admission::tests::exec_hits_self_admin_through_shell_structure ... ok
+test permission::exec_admission::tests::ineligible_calls_never_auto_allow_even_with_proof ... ok
+test permission::exec_admission::tests::production_entry_consumes_only_process_proof ... ok
+test permission::exec_admission::tests::self_admin_rule_precedes_positive_readonly_and_proof ... ok
+test permission::exec_admission::tests::sensitive_and_high_risk_never_auto_allow_even_with_proof ... ok
+test permission::exec_admission::tests::unclassified_auto_allows_only_with_covering_proof ... ok
+test permission::exec_admission::tests::unclassified_without_proof_always_requires_approval ... ok
+test permission::exec_admission::tests::windows_legacy_classifier_is_advisory_only ... ok
+test permission::exec_risk::tests::code_execution_is_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::deletion_is_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::downloads_are_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::env_templates_are_not_sensitive ... ok
+test permission::exec_risk::tests::environment_enumeration_is_not_short_circuited ... ok
+test permission::exec_risk::tests::harmless_commands_and_quoted_literals_are_not_flagged ... ok
+test permission::exec_risk::tests::metadata_endpoint_is_risky_behind_structure ... ok
+test permission::exec_risk::tests::risk_order_is_sensitive_deletion_download_code_execution_env_dump ... ok
+test permission::exec_risk::tests::sensitive_paths_are_found_behind_structural_forms ... ok
+test permission::permission::tests::ask_user_does_not_open_a_second_permission_dialog ... ok
+test permission::permission::tests::from_u8_is_exhaustively_fail_closed ... ok
+test permission::permission::tests::permission_risk_distinguishes_read_workspace_write_and_exec ... ok
+test permission::permission::tests::self_administration_files_require_approval_but_session_data_does_not ... ok
+test permission::permission::tests::session_todo_operations_never_open_permission_dialogs ... ok
+test permission::permission::tests::skip_permissions_auto_approves_execution_and_network ... ok
+test permission::permission::tests::skip_permissions_keeps_reads_and_writes_frictionless ... ok
+test permission::permission::tests::workspace_free_requires_approval_for_exec_and_network ... ok
+test permission::permission::tests::workspace_free_requires_approval_for_missing_file_after_parent_traversal ... Junction created for C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-9492-1797777767445563300\workspace\external-link <<===>> C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-9492-1797777767445563300\outside
+ok
+test permission::permission::tests::workspace_free_requires_approval_for_missing_file_beneath_external_link ... Junction created for C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-9492-1797777767483898900\workspace\external-link <<===>> C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-9492-1797777767483898900\outside
+ok
+test permission::permission_collab_tests::collaboration_tools_auto_approve_without_prompting ... ok
+test permission::permission_w3_w7_tests::exec_approval_summary_flags_unenforced_sandbox ... ok
+test permission::permission_w3_w7_tests::exec_permission_action_summary_shows_command_without_env ... ok
+test permission::permission_w3_w7_tests::exec_permission_action_summary_uses_command_and_is_bounded ... ok
+test permission::permission_w3_w7_tests::extract_resolves_relative_targets_against_explicit_base ... ok
+test permission::permission_w3_w7_tests::patch_target_paths_parses_codex_headers ... ok
+test permission::permission_w3_w7_tests::read_outside_workspace_auto_approves_at_every_tier ... ok
+test permission::permission_w3_w7_tests::root_only_trust_entry_is_not_resolved_to_current_drive_root ... ok
+test permission::permission_w3_w7_tests::shell_cwd_and_patch_targets_enter_authorization_resources ... ok
+test permission::workspace::tests::qaqh_dir_falls_back_when_dot ... ok
+test permission::workspace::tests::qaqh_dir_falls_back_when_empty ... ok
+test permission::workspace::tests::qaqh_dir_returns_workspace_subdir_when_set ... ok
+test process::exec::env_overlay::tests::apply_replaces_whole_map_and_snapshot_is_sorted ... ok
+test process::exec::head_tail::tests::flood_retains_head_and_tail_and_counts_omission ... ok
+test process::exec::head_tail::tests::seam_does_not_panic_on_multibyte_boundary ... ok
+test process::exec::head_tail::tests::small_output_is_retained_in_full ... ok
+test process::exec::redirect_guard::tests::guard_counts_are_balanced ... ok
+test process::exec::tests::background_after_secs_handoff_before_timeout ... ok
+test process::exec::tests::background_derivation_detection_boundaries ... ok
+test process::exec::tests::backgrounded_process_check_sees_running_then_kill_tree ... 成功: 已终止 PID 15284 (属于 PID 12512 子进程)的进程。
+成功: 已终止 PID 6696 (属于 PID 12512 子进程)的进程。
+成功: 已终止 PID 12512 (属于 PID 9492 子进程)的进程。
+ok
+test process::exec::tests::backgrounded_status_refreshes_when_child_exits_while_grandchild_holds_pipe ... 错误: 没有找到进程 "13828"。
+ok
+test process::exec::tests::bounded_progress_queue_drops_updates_without_blocking_pipe_readers ... ok
+test process::exec::tests::byte_cap_exhaustion_keeps_draining_until_eof ... ok
+test process::exec::tests::cmd_tool_with_args_rejected ... ok
+test process::exec::tests::command_mode_uses_detected_shell ... ok
+test process::exec::tests::command_with_args_contract_is_dollar_args_only ... ok
+test process::exec::tests::exec_args_schema_keeps_shell_whitelist_and_no_argv ... ok
+test process::exec::tests::exec_command_shell_arg_whitelist_is_enum_enforced ... ok
+test process::exec::tests::exec_forwards_stdout_to_the_progress_channel_before_returning ... ok
+test process::exec::tests::exec_injects_config_env_overlay_and_model_env_wins ... ok
+test process::exec::tests::exec_rejects_removed_argv_and_requires_command ... ok
+test process::exec::tests::exec_tool_executes_command_through_default_shell ... ok
+test process::exec::tests::exec_uses_configured_default_shell ... ok
+test process::exec::tests::exec_with_bash_shell_and_args_executes_via_positional_params ... ok
+test process::exec::tests::explicit_bash_shell_resolves_git_bash ... ok
+test process::exec::tests::explicit_shell_overrides_configured_default_shell ... ok
+test process::exec::tests::forced_child_env_reaches_the_child ... ok
+test process::exec::tests::grandchild_holding_pipe_write_end_collects_bounded ... ok
+test process::exec::tests::invalid_configured_default_shell_fails_closed ... ok
+test process::exec::tests::minimal_child_env_passes_toolchain_vars_and_blocks_secrets ... ok
+test process::exec::tests::missing_eof_warning_carries_the_diagnostic_evidence ... ok
+test process::exec::tests::model_requested_legacy_windows_shells_are_rejected ... ok
+test process::exec::tests::per_call_cancel_stops_only_the_running_command ... 成功: 已终止 PID 12704 (属于 PID 7744 子进程)的进程。
+成功: 已终止 PID 10952 (属于 PID 7744 子进程)的进程。
+成功: 已终止 PID 7744 (属于 PID 9492 子进程)的进程。
+ok
+test process::exec::tests::pipe_reader_forwards_retained_chunks_with_the_call_id ... ok
+test process::exec::tests::pipe_reader_keeps_split_utf8_characters_intact_for_the_ui ... ok
+test process::exec::tests::platform_shell_priority_is_fixed ... ok
+test process::exec::tests::posix_shell_args_become_positional_params ... ok
+test process::exec::tests::pwsh_command_with_args_uses_command_with_args ... ok
+test process::exec::tests::pwsh_derive_matches_coreutils_detection_state ... ok
+test process::exec::tests::pwsh_exit_code_survives_trailing_cmdlet ... ok
+test process::exec::tests::pwsh_tool_executes_command_through_fixed_shell ... ok
+test process::exec::tests::pwsh_tool_with_args_executes_via_command_with_args ... ok
+test process::exec::tests::pwsh_tool_with_chinese_args_via_command_with_args ... ok
+test process::exec::tests::reader_settle_gives_up_without_eof_for_a_live_stream ... ok
+test process::exec::tests::resolved_shell_paths_are_absolute_when_available ... ok
+test process::exec::tests::rg_habit_fix_command_mode ... ok
+test process::exec::tests::sbx_auto_session_spec_unauthorized_write_is_enforced ... ok
+test process::exec::tests::sbx_bypass_authorized_write_lands_and_unauthorized_denied ... ok
+test process::exec::tests::shell_availability_probe_matches_the_derived_shell ... ok
+test process::exec::tests::shell_derive_args_are_shell_specific ... ok
+test process::exec::tests::shell_detect_finds_available_shell ... ok
+test process::exec::tests::shell_discovery_does_not_execute_path_candidates ... ok
+test process::exec::tests::shell_from_name_resolves_known_shells ... ok
+test process::exec::tests::test_cargo_check_returns_output ... ok
+test process::exec::tests::test_git_diff_returns_output ... ok
+test process::exec::tests::test_git_status_returns_output ... ok
+test process::exec::tests::timeout_transfers_process_to_background_registry ... ok
+test process::exec::tests::truncated_output_instructs_the_model_to_retry_narrowly ... ok
+test process::exec::tests::tty_exec_runs_on_windows_conpty ... ok
+test process::exec::tests::uutils_pwsh_prefix_composition ... ok
+test process::exec::tests::wait_for_returns_promptly_on_per_call_cancel ... ok
+test process::exec::tests::windows_oem_output_is_decoded_without_utf8_beta_mode ... ok
+test process::exec::truncate::tests::clean_pty_model_text_passthrough_and_newline_normalize ... ok
+test process::exec::truncate::tests::clean_pty_model_text_rejoins_conpty_wrap_signature ... ok
+test process::exec::truncate::tests::collapse_cr_overwrites_keeps_final_progress_frame_per_line ... ok
+test process::exec::truncate::tests::conpty_reflower_rejoins_across_read_boundaries ... ok
+test process::exec::truncate::tests::strip_ansi_removes_conpty_control_frames ... ok
+test process::exec_session::capture::tests::model_poll_consumes_budget_overflow_once_and_preview_is_utf8_bounded ... ok
+test process::exec_session::capture::tests::split_utf8_is_reassembled_before_offsets_are_assigned ... ok
+test process::exec_session::capture::tests::transcript_and_preview_keep_bounded_head_tail ... ok
+test process::process_registry::tests::captured_full_grows_with_appended_chunks ... ok
+test process::process_registry::tests::full_capture_stops_at_byte_cap ... ok
+test process::process_registry::tests::is_running_transitions_to_false_on_terminal_status ... ok
+test process::process_registry::tests::mark_exited_does_not_downgrade_killed ... ok
+test process::process_registry::tests::mark_exited_still_moves_running_to_exited ... ok
+test process::process_registry::tests::pseudo_random_process_ids_stay_in_the_production_range ... ok
+test process::process_registry::tests::soft_capacity_is_a_noop_below_the_limit ... ok
+test process::v2::tests::exec_command_oom_fact_bridges_to_pure_resource_failure ... ok
+test process::v2::tests::exec_command_without_host_bridges_to_execution_failure ... ok
+test process::v2::tests::resources_declare_opaque_workspace_exec_from_typed_args ... ok
+test process::v2::tests::specs_declare_routing_and_capability_table ... ok
+test process::v2::tests::strict_args_decode_fails_closed_before_run ... ok
+test process::v2::tests::write_stdin_oom_fact_bridges_to_pure_resource_failure ... ok
+test process::v2::tests::write_stdin_without_host_bridges_to_execution_failure ... ok
+test workspace::a2ui::tests::a2ui_is_direct_in_standard_mode_and_discoverable_via_semantic_tool_search ... ok
+test workspace::a2ui::tests::bundled_qaqh_a2ui_skill_example_compiles_cleanly ... ok
+test workspace::a2ui::tests::forbidden_theme_payload_fails_closed ... ok
+test workspace::a2ui::tests::invalid_pointer_fails_closed_with_hint ... ok
+test workspace::a2ui::tests::too_many_components_fails_closed ... ok
+test workspace::a2ui::tests::tool_call_and_a2ui_schemas_declare_object_types ... ok
+test workspace::a2ui::tests::unknown_component_and_cycle_fail_closed ... ok
+test workspace::a2ui::tests::update_surface_ack_text_omits_misleading_rev_zero ... ok
+test workspace::a2ui::tests::valid_create_compiles_to_protocol_op ... ok
+test workspace::ask_user::tests::ask_function_accepts_only_one_string_input_field ... ok
+test workspace::ask_user::tests::ask_v1_batch_generates_stable_ids_and_defaults_custom_to_yes ... ok
+test workspace::ask_user::tests::ask_v1_multiple_option_parses_and_requires_options ... ok
+test workspace::ask_user::tests::ask_v1_single_question_parses_into_existing_interaction_shape ... ok
+test workspace::ask_user::tests::exec_ask_user_wires_success_envelope ... ok
+test workspace::ask_user::tests::function_schema_is_one_required_string ... ok
+test workspace::ask_user::tests::malformed_documents_fail_closed ... ok
+test workspace::ask_user::tests::malformed_format_is_retryable_and_does_not_become_an_interaction ... ok
+test workspace::audit::tests::audit_csv_growth_bounded ... ok
+test workspace::audit::tests::audit_rotate_preserves_concurrent_rows ... ok
+test workspace::audit::tests::csv_failure_is_reported_not_swallowed ... ok
+test workspace::audit::tests::dual_write_produces_csv_row_and_chained_v2_record ... ok
+test workspace::audit::v2::tests::causal_headers_flow_through_the_hash_chain ... ok
+test workspace::audit::v2::tests::chain_links_and_verifies ... ok
+test workspace::audit::v2::tests::concurrent_first_append_with_torn_tail_preserves_all_records_and_chain ... ok
+test workspace::audit::v2::tests::deleted_record_breaks_the_chain ... ok
+test workspace::audit::v2::tests::intent_barrier_closes_with_indeterminate_and_recovery_scan ... ok
+test workspace::audit::v2::tests::legacy_records_without_causal_key_still_verify ... ok
+test workspace::audit::v2::tests::raw_args_plaintext_never_reach_the_ledger ... ok
+test workspace::audit::v2::tests::restart_recovers_chain_from_tail ... ok
+test workspace::audit::v2::tests::rotation_keeps_the_chain_across_segments ... ok
+test workspace::audit::v2::tests::tampered_record_breaks_verification ... ok
+test workspace::audit::v2::tests::torn_tail_is_preserved_and_repaired ... ok
+test workspace::audit::v2::tests::verify_reports_torn_tail_without_repair ... ok
+test workspace::authorization::tests::approval_challenge_preserves_backend_risk_and_consequence ... ok
+test workspace::authorization::tests::exec_cwd_in_session_dir_blocks_auto_approve_even_for_relative_reads ... ok
+test workspace::authorization::tests::exec_cwd_inside_workspace_keeps_classified_auto_approve ... ok
+test workspace::authorization::tests::exec_read_only_auto_approves_only_under_write_enforced_sandbox ... ok
+test workspace::authorization::tests::exec_sensitive_guard_resolves_tokens_against_command_cwd ... ok
+test workspace::authorization::tests::main_agent_reads_outside_workspace_auto_approve_at_every_tier ... ok
+test workspace::authorization::tests::non_sandbox_still_requires_approval ... ok
+test workspace::authorization::tests::sandbox_allows_file_ops_when_workspace_is_unset ... ok
+test workspace::authorization::tests::sandbox_approves_workspace_relative_paths ... ok
+test workspace::authorization::tests::sandbox_auto_approves_workspace_file_ops_even_at_level_1 ... ok
+test workspace::authorization::tests::sandbox_denies_cross_workspace_access ... ok
+test workspace::authorization::tests::sandbox_denies_exec_and_net ... ok
+test workspace::authorization::tests::sandbox_denies_self_administration_files_even_when_workspace_is_unset ... ok
+test workspace::authorization::tests::sandbox_denies_skill_file_writes ... ok
+test workspace::authorization::tests::sandbox_run_tier_auto_runs_exec_but_keeps_deny_net_and_session_gates ... ok
+test workspace::authorization::tests::trusted_folder_store_isolated_per_service_instance ... ok
+test workspace::execution::tests::causal_meta_and_batch_skipped_record_complete_fields ... ok
+test workspace::execution::tests::exec_output_yielded_sets_yielded_outcome_and_spawned_sets_effect ... ok
+test workspace::execution::tests::explicit_cancellation_is_checked_before_dispatch ... ok
+test workspace::execution::tests::failure_model_text_hides_internal_cause_and_preserves_error_code ... ok
+test workspace::execution::tests::file_mutation_populates_code_delta_and_preview_does_not ... ok
+test workspace::execution::tests::high_risk_tool_is_blocked_while_quarantined ... ok
+test workspace::execution::tests::high_risk_tool_passes_intent_barrier_and_executes ... ok
+test workspace::execution::tests::read_only_tool_executes_and_reports_terminal_outcome ... ok
+test workspace::execution::tests::resource_mismatch_rejected ... ok
+test workspace::execution::tests::session_mismatch_rejected ... ok
+test workspace::execution::tests::unknown_tool_returns_none ... ok
+test workspace::execution::tests::workspace_change_after_authorization_is_rejected ... ok
+test workspace::manager::catalog::tests::catalog_is_a_stable_sorted_snapshot ... ok
+test workspace::manager::catalog::tests::core_mode_marks_the_rest_excluded_by_tool_mode ... ok
+test workspace::manager::catalog::tests::global_ceiling_wins_over_session_mode ... ok
+test workspace::manager::catalog::tests::model_without_tool_calls_blocks_the_entire_surface ... ok
+test workspace::manager::catalog::tests::no_vision_model_blocks_exactly_the_image_output_tools ... ok
+test workspace::manager::catalog::tests::summaries_take_the_first_line_and_truncate_on_char_boundary ... ok
+test workspace::manager::tests::apply_init_all_unknown_fails_closed_to_empty ... ok
+test workspace::manager::tests::apply_init_empty_stays_all_tools ... ok
+test workspace::manager::tests::apply_init_filters_unknown_renamed_tool_names ... ok
+test workspace::manager::tests::defer_non_direct_keeps_standard_surface_and_tags_find_deferred ... ok
+test workspace::manager::tests::global_allowlist_is_a_fail_closed_ceiling ... ok
+test workspace::manager::tests::projection_installs_all_registry_tools ... ok
+test workspace::manager::tests::set_allowed_filters_unknown_names_fail_closed ... ok
+test workspace::manager::tests::set_allowed_restricts_and_restores ... ok
+test workspace::manager::tests::tool_search_finds_and_promotes_deferred_tools ... ok
+test workspace::manager::tests::tool_search_hides_internal_and_skips_itself ... ok
+test workspace::manager::tests::tool_setup_preserves_registered_tools ... ok
+test workspace::official_web::tests::backend_is_absent_when_the_flag_is_off ... ok
+test workspace::official_web::tests::only_the_deepseek_account_credit_with_the_flag_is_enabled ... ok
+test workspace::registration::tests::default_registry_exposes_the_formal_tool_vocabulary ... ok
+test workspace::safety::tests::apply_patch_delete_outside_workspace_is_blocked_while_add_stays_allowed ... ok
+test workspace::safety::tests::destructive_tool_without_path_is_treated_as_outside_workspace ... ok
+test workspace::safety::tests::sibling_prefix_and_dotdot_cannot_pose_as_workspace ... ok
+test workspace::schema_spot_check::capability_semantics_cross_check::exclusive_tools_are_execution_sessions ... ok
+test workspace::schema_spot_check::capability_semantics_cross_check::idempotent_tools_are_pure_reads ... ok
+test workspace::schema_spot_check::capability_semantics_cross_check::parallel_tools_are_pure_reads ... ok
+test workspace::schema_spot_check::schema_spot_check::all_defs_are_object_shaped_without_composition_keys ... ok
+test workspace::schema_spot_check::schema_spot_check::closed_args_generate_additional_properties_false ... ok
+test workspace::schema_spot_check::schema_spot_check::no_union_type_array_reaches_the_wire ... ok
+test workspace::schema_spot_check::schema_spot_check::schema_descriptions_are_effective ... ok
+test workspace::todo::parse::tests::duplicate_titles_are_rejected ... ok
+test workspace::todo::parse::tests::empty_text_is_an_empty_list ... ok
+test workspace::todo::parse::tests::parses_all_four_markers_with_optional_fields ... ok
+test workspace::todo::parse::tests::render_roundtrips_through_parse ... ok
+test workspace::todo::tests::concurrent_updates_all_take_effect ... ok
+test workspace::todo::tests::legacy_t_id_store_still_loads ... ok
+test workspace::todo::tests::meta_snapshot_all_done_notifies_once ... ok
+test workspace::todo::tests::meta_snapshot_compact_line_names_the_active_task ... ok
+test workspace::todo::tests::meta_snapshot_none_without_a_list ... ok
+test workspace::todo::tests::meta_snapshot_unarchives_on_rebuild ... ok
+test workspace::todo::tests::parallel_in_progress_is_allowed ... ok
+test workspace::todo::tests::session_parameterized_set_and_list_hit_explicit_session ... ok
+test workspace::todo::tests::set_status_never_erases_metadata ... ok
+test workspace::todo::tests::typed_entries_reject_cross_fields ... ok
+test workspace::todo::tests::update_output_carries_full_items ... ok
+test workspace::todo::tests::update_unknown_title_lists_the_current_list ... ok
+test workspace::todo::tests::v1_v2_action_vocabulary_retired ... ok
+test workspace::todo::tests::write_empty_clears_the_list ... ok
+test workspace::todo::tests::write_parses_the_full_text_block ... ok
+test workspace::todo::tests::write_rebuild_replaces_instead_of_appending ... ok
+test workspace::todo::tests::write_rejects_duplicate_titles ... ok
+test workspace::v2::tests::all_specs_declared_and_capabilities_match_table ... ok
+test workspace::v2::tests::strict_args_decode_fails_closed ... ok
+test workspace::v2::tests::todo_write_roundtrips_to_snapshot ... ok
+test workspace::v2::tests::tool_search_returns_schema_without_promoting_surface ... ok
+test workspace::v2::tests::url_host_extracts_authority ... ok
+test workspace::web::tests::missing_url_preserves_legacy_code_and_hint ... ok
+test workspace::web::tests::official_fetch_skips_the_network_and_still_persists_output ... ok
+test workspace::web::tests::output_path_resolves_against_explicit_workspace ... ok
+test workspace::web::tests::search_renders_hits_and_forwards_arguments ... ok
+test workspace::web::tests::search_with_no_hits_says_so ... ok
+test workspace::web::tests::search_without_a_backend_is_an_unavailable_error ... ok
+test workspace::web::tests::web_fetch_async_fetches_and_persists_without_block_in_place ... ok
+test workspace::web::tests::web_fetch_rejects_body_over_limit ... ok
+test workspace::web::tests::web_fetch_schema_is_type_generated ... ok
+
+test result: ok. 482 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 45.09s
+
+    Checking tokio-rustls v0.26.6
+    Checking hyper-rustls v0.27.10
+    Checking rustls-platform-verifier v0.7.1
+    Checking reqwest v0.13.5
+    Checking qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-config)
+    Checking qaqh-tool-core v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-tool-core)
+    Checking process-wrap v10.0.1
+    Checking rmcp v3.10.0
+    Checking qaqh-skills v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-skills)
+    Checking qaqh-auth v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-auth)
+    Checking qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-sandbox)
+   Compiling qaqh-engine v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-engine)
+    Checking qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-tools)
+    Checking qaqh-llm v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-llm)
+    Checking qaqh-mcp v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-mcp)
+    Checking qaqh-transport v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-transport)
+    Checking qaqh-session v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-session)
+   Compiling qaqh-core v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-core)
+    Checking qaqh-gitx v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-gitx)
+    Checking qaqh-subagent v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-subagent)
+    Checking qaqh-client v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-client)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 1m 32s
+[lock] command exit=0, elapsed=146s
