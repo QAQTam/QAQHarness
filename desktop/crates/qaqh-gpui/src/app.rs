@@ -450,6 +450,7 @@ pub fn launch(tray_enabled: bool) {
                                             });
                                         }
                                         ExitDecision::StopAll => {
+                                            bridge::begin_shutdown();
                                             cx.update(|cx| {
                                                 persist_main_window(&tray_window, cx);
                                             });

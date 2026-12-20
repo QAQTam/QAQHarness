@@ -44,6 +44,17 @@ pub const TAIL_BLOCKS: u32 = 500;
 pub const TAIL_TURNS: u32 = 60;
 
 static CONNECTION_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 主动停机标记：置位后桥循环立即收摊，绝不再断流重连或重新拉起 daemon。
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 标记本进程进入停机流程（阻止桥线程在 daemon 关闭瞬间自动重连并复活它）。
+pub fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::Release);
+}
+
+fn is_shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::Acquire)
+}
 
 /// 桥内部信号：流任务/请求任务发现连接失效时通知连接属主立即重连（不轮询）。
 #[derive(Debug, Clone)]
@@ -322,7 +333,7 @@ async fn establish(
     blob_task: &mut Option<tokio::task::JoinHandle<()>>,
     client_instance_id: &str,
 ) -> Result<(u64, Arc<V3Client<YamuxTransport>>), String> {
-    let (generation, client) = connect(true, client_instance_id).await?;
+    let (generation, client) = connect(!is_shutting_down(), client_instance_id).await?;
     let (server_instance_id, build_id, protocol_rev) = match client.server_hello() {
         qaqh_protocol::ServerHello::Accepted {
             server_instance_id,
@@ -411,6 +422,9 @@ async fn serve(
     let mut blob_task: Option<tokio::task::JoinHandle<()>> = None;
     let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel::<BridgeSignal>();
     loop {
+        if is_shutting_down() {
+            break;
+        }
         if client.is_none() {
             let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Connecting));
             match establish(&to_ui, &mut blob_task, &client_instance_id).await {
@@ -528,6 +542,9 @@ async fn serve(
                         reconnect_cleanup(&mut event_task, &mut daemon_task, &shell_tasks, &mut blob_task).await;
                         client = None;
                         conn_gen = 0;
+                        if is_shutting_down() {
+                            break;
+                        }
                         let _ = to_ui.unbounded_send(BridgeMsg::Connection(ConnectionState::Failed { detail }));
                     }
                 }
@@ -585,6 +602,7 @@ pub fn probe() {
 
 /// 向已运行中的本地守护进程发送优雅停机指令（不主动拉起新 daemon）。
 pub fn stop_daemon() -> Result<(), String> {
+    begin_shutdown();
     qaqh_client::runtime_handle().block_on(async {
         let instance = format!("qaqh-gpui-stop-{}", std::process::id());
         let client = match tokio::time::timeout(
