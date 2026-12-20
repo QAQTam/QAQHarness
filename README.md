@@ -1,8 +1,8 @@
-# QAQHarness (`27.0.0-rc.1`)
+# QAQHarness (`27.0.0-rc.4`)
 
 Rust Native AI Agent Harness Monorepo（四 Workspace + 移动端架构：`core/` 核心 + `desktop/` GPUI 桌面端 + `tui/` 终端 UI + `pets/` 原生桌宠 + `mobile/` 移动端工程）。
 
-> 由原 `qaqh-backend`、`qaqh-gpui`、`qaqh-tui-app` 等仓库合流演进而来，统一以 **RingingV3**（强类型 `postcard` + 多路复用帧传输）作为跨端唯一协议。协议修订号以 [`core/crates/qaqh-protocol/protocol_rev.txt`](core/crates/qaqh-protocol/protocol_rev.txt) 为单一来源：当前 `main` 为 `14`（Windows MXC 后端词表更新）。
+> 由原 `qaqh-backend`、`qaqh-gpui`、`qaqh-tui-app` 等仓库合流演进而来，统一以 **RingingV3**（强类型 `postcard` + 多路复用帧传输）作为跨端唯一协议。协议修订号以 [`core/crates/qaqh-protocol/protocol_rev.txt`](core/crates/qaqh-protocol/protocol_rev.txt) 为单一来源：当前 `main` 为 `16`（RingingV3 去重与 `GitStatus` 全量透传）。
 
 ## 当前状态（2026-12-21）
 

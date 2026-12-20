@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # ADR-0080: MXC Required telemetry must stay unroutable in every build/run.
+  MXC_TELEMETRY_COMPONENT_PATH: ""
+
 jobs:
   build:
     name: build (${{ matrix.os }})
@@ -18,18 +22,16 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     defaults:
       run:
-        working-directory: qaqh-backend
+        working-directory: core
         shell: bash
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: qaqh-backend
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: qaqh-backend
+          workspaces: core
       - name: Build daemon (release)
         run: cargo build --locked --release -p qaqh-core
       - name: Package daemon
@@ -42,14 +44,10 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             plat="windows-x64"
             cp target/release/qaqh.exe "$out/"
+            7z a "$RUNNER_TEMP/qaqh-$TAG-$plat.zip" "$out/*" >/dev/null
           else
             plat="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
             cp target/release/qaqh "$out/"
-          fi
-          cp qaqh-backend.lock.json "$out/"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a "$RUNNER_TEMP/qaqh-$TAG-$plat.zip" "$out/*" >/dev/null
-          else
             tar -czf "$RUNNER_TEMP/qaqh-$TAG-$plat.tar.gz" -C "$out" .
           fi
       - uses: actions/upload-artifact@v4
@@ -57,7 +55,7 @@ jobs:
           name: release-assets-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/qaqh-*-windows-x64.zip
-            ${{ runner.temp }}/qaqh-*-linux-x64.tar.gz
+            ${{ runner.temp }}/qaqh-*-linux-*.tar.gz
             ${{ runner.temp }}/qaqh-*-macos-*.tar.gz
           if-no-files-found: error
 
@@ -75,12 +73,12 @@ jobs:
           path: dist
       - uses: softprops/action-gh-release@v2
         with:
-          name: QAQ-Harness ${{ github.ref_name }} LTS
+          name: QAQHarness ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            QAQ-Harness LTS 发布 — 从 v3.0 起正式启用 GitHub 更新体系。
+            QAQHarness ${{ github.ref_name }} 发布产物：
 
-            资产说明:
-            - `qaqh-*-windows-x64.zip` / `qaqh-*-linux-x64.tar.gz` / `qaqh-*-macos-arm64.tar.gz` — 后端守护进程(release 构建)+ 版本戳 + 后端版本锁
+            - `qaqh-*-windows-x64.zip` / `qaqh-*-linux-*.tar.gz` / `qaqh-*-macos-*.tar.gz` — 后端守护进程（`core` release 构建）
           files: dist/*
           fail_on_unmatched_files: true
-          make_latest: true
+          make_latest: ${{ !contains(github.ref_name, '-') }}
