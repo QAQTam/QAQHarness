@@ -260,6 +260,22 @@ build-tui profile="release":
 build-tui profile="release":
     $env:CARGO_TARGET_DIR = "{{tui_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui } else { cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui }
 
+# 2c. 编译跨平台原生桌宠独立二进制（默认 release；可传 debug）
+[unix]
+build-pet profile="release":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR="{{pet_target}}"
+    if [ "{{profile}}" = "release" ]; then
+        cargo build --release --locked --manifest-path pets/Cargo.toml --bin qaqh-pet
+    else
+        cargo build --locked --manifest-path pets/Cargo.toml --bin qaqh-pet
+    fi
+
+[windows]
+build-pet profile="release":
+    $env:CARGO_TARGET_DIR = "{{pet_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path pets/Cargo.toml --bin qaqh-pet } else { cargo build --locked --manifest-path pets/Cargo.toml --bin qaqh-pet }
+
 # 3. 装配安装包到根目录 package/（含 qaqh / qaqh-gpui / qaqh-tui 与平台安装脚本）
 package profile="release":
     python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}" --tui-target-dir "{{tui_target}}"

@@ -1,4 +1,4 @@
-# Windows NSIS 安装包支线（cargo-packager）。
+﻿# Windows NSIS 安装包支线（cargo-packager）。
 # 与 `just package`（scripts/package.py：zip/tar.gz + install.ps1/install.sh）并存，
 # 但两者装配口径必须一致：只交付 `qaqh` + `qaqh-gpui` 两个原生二进制，绝不含任何
 # shell/cmd 过渡包装脚本（ADR-0062 §2.6 / ADR-0063 §2.1）。
@@ -23,6 +23,7 @@ $Repo = Split-Path -Parent $PSScriptRoot
 $CoreTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Repo 'core/target' }
 $DesktopTarget = if ($env:QAQH_GPUI_TARGET_DIR) { $env:QAQH_GPUI_TARGET_DIR } else { Join-Path $Repo 'desktop/target' }
 $TuiTarget = if ($env:QAQH_TUI_TARGET_DIR) { $env:QAQH_TUI_TARGET_DIR } else { Join-Path $Repo 'tui/target' }
+$PetTarget = if ($env:QAQH_PET_TARGET_DIR) { $env:QAQH_PET_TARGET_DIR } else { Join-Path $Repo 'pets/target' }
 $Suffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 
 function Resolve-CargoPackager {
@@ -81,14 +82,19 @@ Write-Host "[nsis] 2/4 编译桌面端（$Profile）"
 & just build-desktop $Profile
 if ($LASTEXITCODE -ne 0) { throw "just build-desktop $Profile 失败" }
 
-Write-Host "[nsis] 2b/4 编译独立 TUI（$Profile）"
+Write-Host "[nsis] 2b/5 编译独立 TUI（$Profile）"
 & just build-tui $Profile
 if ($LASTEXITCODE -ne 0) { throw "just build-tui $Profile 失败" }
+
+Write-Host "[nsis] 2c/5 编译独立桌宠（$Profile）"
+& just build-pet $Profile
+if ($LASTEXITCODE -ne 0) { throw "just build-pet $Profile 失败" }
 
 $coreBin = Join-Path $CoreTarget "$Profile/qaqh$Suffix"
 $desktopBin = Join-Path $DesktopTarget "$Profile/qaqh-gpui$Suffix"
 $tuiBin = Join-Path $TuiTarget "$Profile/qaqh-tui$Suffix"
-foreach ($bin in @($coreBin, $desktopBin, $tuiBin)) {
+$petBin = Join-Path $PetTarget "$Profile/qaqh-pet$Suffix"
+foreach ($bin in @($coreBin, $desktopBin, $tuiBin, $petBin)) {
     if (-not (Test-Path $bin)) { throw "缺少构建产物：$bin" }
 }
 
@@ -96,14 +102,19 @@ $reported = (& $coreBin --version).Trim()
 if ($reported -notmatch '^qaqh \d') { throw "qaqh --version 输出形状不符：$reported" }
 Write-Host "[nsis] 核心自报版本：$reported"
 
-Write-Host "[nsis] 3/4 暂存 qaqh 到 desktop target（cargo-packager 只认 out_dir 裸名）"
-$staged = Join-Path $DesktopTarget "$Profile/qaqh$Suffix"
-if ($staged -ne $coreBin) {
-    Copy-Item -Force $coreBin $staged
+Write-Host "[nsis] 3/5 暂存 qaqh / qaqh-tui / qaqh-pet 到 desktop target（cargo-packager 只认 out_dir 裸名）"
+foreach ($pair in @(
+    @{ Src = $coreBin; Dst = (Join-Path $DesktopTarget "$Profile/qaqh$Suffix") },
+    @{ Src = $tuiBin;  Dst = (Join-Path $DesktopTarget "$Profile/qaqh-tui$Suffix") },
+    @{ Src = $petBin;  Dst = (Join-Path $DesktopTarget "$Profile/qaqh-pet$Suffix") }
+)) {
+    if ($pair.Dst -ne $pair.Src) {
+        Copy-Item -Force $pair.Src $pair.Dst
+    }
 }
 
 $outDir = Join-Path $DesktopTarget $Profile
-Write-Host "[nsis] 4/4 cargo packager --formats $Formats --out-dir $outDir"
+Write-Host "[nsis] 4/5 cargo packager --formats $Formats --out-dir $outDir"
 $before = Get-Date
 Push-Location (Join-Path $Repo 'desktop/crates/qaqh-gpui')
 try {

@@ -35,12 +35,27 @@ identifier = "io.github.QAQTam.QAQHarness"
 binaries = [
     { path = "qaqh-gpui", main = true },
     { path = "qaqh" },
+    { path = "qaqh-tui" },
+    { path = "qaqh-pet" },
 ]
 icons = ["../../packaging/app.ico"]
 resources = ["../../LICENSE-MIT", "../../LICENSE-APACHE"]
 
 [package.metadata.packager.nsis]
 installer-icon = "../../packaging/app.ico"
+# 把安装目录安全追加到当前用户 HKCU\Environment\Path（不走 NSIS ReadRegStr，避免 1024 字节截断破坏已有 PATH；
+# 使用 DoNotExpandEnvironmentNames 保留 %USERPROFILE% 等 ExpandString 占位符并广播 WM_SETTINGCHANGE）。
+preinstall-section = '''
+Section "AddToUserPath"
+  DetailPrint "Adding $INSTDIR to user PATH..."
+  System::Call 'kernel32::SetEnvironmentVariable(t "QAQH_INSTDIR", t "$INSTDIR")'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$d = $env:QAQH_INSTDIR.TrimEnd([char]92); $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey([char]69+[char]110+[char]118+[char]105+[char]114+[char]111+[char]110+[char]109+[char]101+[char]110+[char]116, $true); $cur = [string]$k.GetValue([char]80+[char]97+[char]116+[char]104, [string]::Empty, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $parts = @($cur -split [char]59 | Where-Object { $_ }); if (-not ($parts | Where-Object { $_.TrimEnd([char]92) -ieq $d })) { $k.SetValue([char]80+[char]97+[char]116+[char]104, (($parts + $d) -join [char]59), [Microsoft.Win32.RegistryValueKind]::ExpandString) }; $k.Close()"'
+  Pop $0
+  Pop $1
+  DetailPrint "PATH update exit=$0"
+  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+SectionEnd
+'''
 
 [dependencies]
 qaqh-gpui-wire = { workspace = true }
