@@ -20,7 +20,7 @@ static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 static CACHED_WRITE_ISOLATION: AtomicU8 = AtomicU8::new(0);
 
-pub(super) fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -30,53 +30,7 @@ pub(super) fn now_ms() -> i64 {
 fn initial_steps() -> Vec<SandboxPreflightStep> {
     #[cfg(windows)]
     {
-        return vec![
-            SandboxPreflightStep {
-                id: "token_elevation".into(),
-                label: "进程提权与权限边界检查".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待检测进程令牌提权状态".into(),
-                remediation: None,
-                required: false,
-                duration_ms: None,
-            },
-            SandboxPreflightStep {
-                id: "restricted_token".into(),
-                label: "WRITE_RESTRICTED 受限令牌与私有桌面".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待验证受限主令牌派生与窗口站私有桌面隔离".into(),
-                remediation: None,
-                required: true,
-                duration_ms: None,
-            },
-            SandboxPreflightStep {
-                id: "dacl_write_isolation".into(),
-                label: "工作区内核 DACL 写隔离探针".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待实测授权目录写入与越权路径内核拒绝".into(),
-                remediation: None,
-                required: true,
-                duration_ms: None,
-            },
-            SandboxPreflightStep {
-                id: "deny_carveout".into(),
-                label: "敏感目录 (.git) 显式 Deny 保护探针".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待实测工作区内保护子目录写拦截与读透传".into(),
-                remediation: None,
-                required: true,
-                duration_ms: None,
-            },
-            SandboxPreflightStep {
-                id: "projfs_redirect".into(),
-                label: "ProjFS 虚拟重定向层 (Client-ProjFS)".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待检测 Windows Projected File System 可选功能".into(),
-                remediation: None,
-                required: false,
-                duration_ms: None,
-            },
-        ];
+        return crate::mxc::preflight::initial_steps();
     }
     #[cfg(target_os = "linux")]
     {
@@ -146,7 +100,7 @@ fn new_idle_report() -> SandboxPreflightReport {
 fn is_process_elevated() -> bool {
     #[cfg(windows)]
     {
-        return crate::win::token::is_elevated();
+        return crate::mxc::is_process_elevated();
     }
     #[cfg(not(windows))]
     {
@@ -299,15 +253,9 @@ pub(super) fn start_with(
 }
 
 pub fn status() -> SandboxPreflightReport {
-    let is_idle = {
-        let guard = state_slot()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.state == SandboxPreflightState::Idle
-    };
-    if is_idle {
-        return start(false);
-    }
+    // B10: querying status must never secretly start a preflight run. An
+    // `Idle` snapshot truthfully reports "not yet verified" and exposes no
+    // proof; callers must invoke `start` / `run_blocking` explicitly.
     state_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -348,7 +296,7 @@ pub fn run_blocking() -> SandboxPreflightReport {
         .clone()
 }
 
-pub(super) fn finish_run(
+pub(crate) fn finish_run(
     run_id: &str,
     state: SandboxPreflightState,
     effective_backend: SandboxBackend,
@@ -377,5 +325,62 @@ pub(super) fn finish_run(
             Ordering::Release,
         );
         crate::enforcement::settle_run(run_id, state, effective_backend, filesystem_write_enforced);
+    }
+}
+
+/// Windows MXC 行为探针结束后的唯一收口：更新报告/缓存并按真实维度签发证明。
+#[cfg(windows)]
+pub(crate) fn finish_mxc_run(
+    run_id: &str,
+    backend: SandboxBackend,
+    verdict: crate::enforcement::ProbeVerdict,
+) {
+    let verified = verdict.write_verified
+        && verdict.read_verified
+        && backend == SandboxBackend::WindowsProcessContainer;
+    let mut guard = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.run_id != run_id {
+        return;
+    }
+    guard.state = if verified {
+        SandboxPreflightState::Completed
+    } else {
+        SandboxPreflightState::Failed
+    };
+    guard.effective_backend = if verified {
+        backend
+    } else {
+        SandboxBackend::None
+    };
+    guard.filesystem_write_enforced = verified;
+    guard.network_isolation_enforced = verified && verdict.network_verified;
+    guard.progress_percent = 100;
+    guard.current_step_id = None;
+    guard.finished_at_ms = Some(now_ms());
+    CACHED_WRITE_ISOLATION.store(if verified { 2 } else { 1 }, Ordering::Release);
+    crate::enforcement::settle_mxc_run(run_id, guard.state, guard.effective_backend, verdict);
+}
+
+/// 运行期真实后端错误 / 安全类 warning 后撤销证明，并把报告降级为 Failed。
+#[cfg(windows)]
+pub(crate) fn note_runtime_failure() {
+    CACHED_WRITE_ISOLATION.store(1, Ordering::Release);
+    let mut guard = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.state == SandboxPreflightState::Completed {
+        guard.state = SandboxPreflightState::Failed;
+        guard.filesystem_write_enforced = false;
+        guard.network_isolation_enforced = false;
+        guard.progress_percent = 100;
+        guard.finished_at_ms = Some(now_ms());
+        let message =
+            "沙箱运行期返回真实后端错误或安全类告警，隔离证明已撤销；请重新运行 preflight。"
+                .to_owned();
+        if !guard.remediations.contains(&message) {
+            guard.remediations.push(message);
+        }
     }
 }
