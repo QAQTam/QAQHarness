@@ -522,13 +522,13 @@ fn exec_hits_self_administration_paths(invocation: &ToolInvocation, workspace_ro
         .filter(|cwd| !cwd.trim().is_empty())
         .map(|cwd| crate::workspace::permission::resolve_target_path_in(PathBuf::from(cwd), workspace_root))
         .unwrap_or_else(|| workspace_root.to_path_buf());
-    if crate::workspace::permission::is_self_administration_path(&base) {
+    if crate::workspace::permission::is_exec_self_administration_path(&base) {
         return true;
     }
     crate::workspace::permission::exec_argument_tokens(&invocation.args)
         .into_iter()
         .map(|token| crate::workspace::permission::resolve_target_path_in(PathBuf::from(token), &base))
-        .any(|path| crate::workspace::permission::is_self_administration_path(&path))
+        .any(|path| crate::workspace::permission::is_exec_self_administration_path(&path))
 }
 
 #[cfg(test)]

@@ -376,10 +376,32 @@ pub fn is_self_administration_path(path: &Path) -> bool {
         data_dir.join("daemon.endpoint"),
         data_dir.join("daemon.sock"),
         qaqh_config::platform::daemon_lock_path(),
+        data_dir.join("qaqh.db"),
+        data_dir.join("qaqh.db-wal"),
+        data_dir.join("qaqh.db-shm"),
+        data_dir
+            .join("security")
+            .join("workspace-hook-trust-v1.json"),
+        data_dir.join("workspace").join("sessions"),
     ]
     .into_iter()
     .map(|protected| normalize_lexically(&resolve_target_path(protected)))
     .any(|protected| path_within_dir(&candidate, &protected))
+}
+
+/// `exec_command` 的 cwd 或参数落在会话数据目录时同样按自管理面处理（P1-14）：
+/// 相对路径 `cat messages.jsonl` 也能读到会话记录，不能因文件谓词放行会话数据而免审批。
+pub fn is_exec_self_administration_path(path: &Path) -> bool {
+    if is_self_administration_path(path) {
+        return true;
+    }
+    let sessions = qaqh_config::platform::sessions_dir();
+    if !sessions.is_absolute() {
+        return false;
+    }
+    let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
+    let protected = normalize_lexically(&resolve_target_path(sessions));
+    path_within_dir(&candidate, &protected)
 }
 
 fn is_skill_instruction_path(path: &Path, workspace_root: &Path) -> bool {
