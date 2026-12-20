@@ -155,6 +155,12 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
         return None;
     }
 
+    if tool_name == "exec_command"
+        && let Some(hint) = crate::permission::exec_admission::approval_risk_hint(args)
+    {
+        parts.push(hint);
+    }
+
     #[cfg(feature = "local-exec")]
     let has_write_isolation = qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation;
     #[cfg(not(feature = "local-exec"))]

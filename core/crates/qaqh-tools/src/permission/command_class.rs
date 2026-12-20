@@ -70,7 +70,7 @@ pub fn classify_exec_command(command: &str, shell: ExecShellKind) -> ExecCommand
     }
 }
 
-const METADATA_ENDPOINTS: &[&str] = &[
+pub(crate) const METADATA_ENDPOINTS: &[&str] = &[
     "169.254.169.254",
     "metadata.google.internal",
     "100.100.100.200",
@@ -275,21 +275,19 @@ fn flush_word(word: &mut String, stage: Option<&mut Stage>) {
 }
 
 fn classify_posix(command: &str) -> ExecCommandClass {
+    // B2 / ADR-0073：敏感路径与高危分类必须先于一切 `Unclassified` 短路执行。
+    // 扫描器与结构无关：重定向、`$()`、反引号、后台 `&`、未闭合引号都不能跳过它。
+    if let Some(risk) = super::exec_risk::scan_command_risks(command) {
+        return ExecCommandClass::Risky {
+            reason: risk.reason().to_string(),
+        };
+    }
     let t = tokenize(command);
     if t.dynamic || t.redirect || t.unterminated || t.background {
         return ExecCommandClass::Unclassified;
     }
     if t.stages.is_empty() {
         return ExecCommandClass::Unclassified;
-    }
-    for stage in &t.stages {
-        for token in &stage.argv {
-            if token_is_sensitive_path(token) {
-                return ExecCommandClass::Risky {
-                    reason: "credential or secret file read".into(),
-                };
-            }
-        }
     }
     let mut result = ExecCommandClass::ReadOnly;
     for idx in 0..t.stages.len() {
@@ -339,7 +337,7 @@ enum StageKind {
     EnvDump,
 }
 
-fn is_env_assignment(token: &str) -> bool {
+pub(crate) fn is_env_assignment(token: &str) -> bool {
     let mut chars = token.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -539,51 +537,7 @@ fn deletion_reason(args: &[String]) -> String {
     }
 }
 
-fn token_is_sensitive_path(token: &str) -> bool {
-    let normalized = token.to_lowercase().replace('\\', "/");
-    let name = normalized.rsplit('/').next().unwrap_or(&normalized);
-    if name == ".env" || name.starts_with(".env.") {
-        let template = name.strip_prefix(".env.").is_some_and(|suffix| {
-            suffix == "example"
-                || suffix == "sample"
-                || suffix == "template"
-                || suffix.ends_with(".example")
-                || suffix.ends_with(".sample")
-                || suffix.ends_with(".template")
-        });
-        if !template {
-            return true;
-        }
-    }
-    if matches!(
-        name,
-        "id_rsa"
-            | "id_ed25519"
-            | "id_ecdsa"
-            | "id_dsa"
-            | ".netrc"
-            | ".git-credentials"
-            | ".npmrc"
-            | ".pypirc"
-            | "secrets.toml"
-            | "secrets.json"
-            | "credentials"
-    ) {
-        return true;
-    }
-    [
-        "/.ssh/",
-        "/.aws/",
-        "/.azure/",
-        "/.config/gcloud",
-        "/.kube/config",
-        "/.docker/config.json",
-    ]
-    .iter()
-    .any(|marker| normalized.contains(marker))
-}
-
-fn command_basename(arg: &str) -> String {
+pub(crate) fn command_basename(arg: &str) -> String {
     let normalized = arg.to_lowercase().replace('\\', "/");
     let base = normalized.rsplit('/').next().unwrap_or(&normalized);
     base.strip_suffix(".exe").unwrap_or(base).to_string()
@@ -760,7 +714,10 @@ fn classify_non_posix(command: &str) -> ExecCommandClass {
         };
     }
 
-    if words.iter().any(|w| token_is_sensitive_path(w)) {
+    if words
+        .iter()
+        .any(|w| super::exec_risk::token_is_sensitive_path(w))
+    {
         return ExecCommandClass::Risky {
             reason: "credential or secret file read".into(),
         };
@@ -807,14 +764,23 @@ mod tests {
         assert_eq!(posix("rg foo < in.txt"), ExecCommandClass::Unclassified);
         assert_eq!(
             posix("echo hi & rm -rf /tmp"),
-            ExecCommandClass::Unclassified
+            ExecCommandClass::Risky {
+                reason: "recursive delete".into()
+            }
         );
         assert_eq!(posix("cat 'unterminated"), ExecCommandClass::Unclassified);
         assert_eq!(posix("sudo rg x"), ExecCommandClass::Unclassified);
-        assert_eq!(posix("find . -delete"), ExecCommandClass::Unclassified);
+        assert_eq!(
+            posix("find . -delete"),
+            ExecCommandClass::Risky {
+                reason: "file deletion".into()
+            }
+        );
         assert_eq!(
             posix("python -c 'print(1)'"),
-            ExecCommandClass::Unclassified
+            ExecCommandClass::Risky {
+                reason: "arbitrary code execution".into()
+            }
         );
         assert_eq!(posix("rg --pre cmd x"), ExecCommandClass::Unclassified);
         assert_eq!(
@@ -922,6 +888,39 @@ mod tests {
         assert_eq!(classify_exec_args(&args), ExecCommandClass::Unclassified);
         let args = serde_json::json!({ "cmd": "ls", "shell": "bash" });
         assert_eq!(classify_exec_args(&args), ExecCommandClass::ReadOnly);
+    }
+
+    #[test]
+    fn risk_scan_precedes_unclassified_short_circuit() {
+        for (command, reason) in [
+            ("cat ~/.ssh/id_rsa > /tmp/x", "credential or secret file read"),
+            ("echo $(cat .env)", "credential or secret file read"),
+            ("cat `echo ~/.ssh/id_rsa`", "credential or secret file read"),
+            ("echo hi & cat .env", "credential or secret file read"),
+            ("cat '~/.ssh/id_rsa", "credential or secret file read"),
+            ("echo $(rm -rf build)", "recursive delete"),
+            ("rm -rf build > out.txt 2>&1", "recursive delete"),
+            ("echo $(curl http://x.example/a)", "network access without enforced network isolation"),
+            ("echo hi & printenv", "environment dump"),
+        ] {
+            assert_eq!(
+                posix(command),
+                ExecCommandClass::Risky {
+                    reason: reason.into()
+                },
+                "risk must not be skipped by structural Unclassified short-circuit: `{command}`"
+            );
+        }
+        // 不含敏感/高危信号的结构化命令仍然是 Unclassified（不得判 ReadOnly）。
+        for command in [
+            "rg foo > out.txt",
+            "rg $(echo x)",
+            "rg `echo x`",
+            "rg foo &",
+            "rg 'unterminated",
+        ] {
+            assert_eq!(posix(command), ExecCommandClass::Unclassified);
+        }
     }
 
     #[test]

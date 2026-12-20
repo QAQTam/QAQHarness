@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::SandboxBackend;
+#[cfg(feature = "host")]
+use crate::SandboxSpec;
 use crate::preflight::SandboxPreflightState;
 
 /// “当前进程、当前后端的写隔离已由 preflight 实测通过”的不可伪造证明。
@@ -116,6 +118,60 @@ impl EnforcementProof {
     /// 仅当证明仍有效且针对 `backend` 签发时为 `true`；其他一切情况为 `false`。
     pub fn holds_for(&self, backend: SandboxBackend) -> bool {
         self.backend == backend && self.is_current()
+    }
+
+    /// B2 准入层消费方式：证明仍有效、且覆盖本次 exec 通过 `spec` **实际会生效**的
+    /// 沙箱后端时才为 `true`。
+    ///
+    /// `spec.enabled == false`、后端解析失败、或解析结果不是真实沙箱后端时一律
+    /// `false` —— “spec 里写着一个 backend”不等于本次会在沙箱内执行。
+    #[cfg(feature = "host")]
+    pub fn covers_exec(&self, spec: &SandboxSpec) -> bool {
+        effective_exec_backend(spec).is_some_and(|backend| self.holds_for(backend))
+    }
+}
+
+/// 解析一次 exec 通过 `spec` 实际会生效的沙箱后端（纯后端选择；不运行探针，
+/// 不读取任何能力缓存/布尔，因此不能代替 [`EnforcementProof`]）。
+///
+/// 解析语义与执行层保持一致：
+/// - **Windows**：`wrap_command`、`prepare_pty_launch` 与 exec session manager 都调用
+///   `sbx_map::resolve_windows_backend(spec)`；`Err` 表示执行层会直接拒绝启动，
+///   `Ok(None)` 表示裸跑 → 两者都返回 `None`。
+/// - **Linux**：`wrap_command` / `prepare_pty_launch` 走 `resolve_backend(spec.backend, &caps)`；
+///   `ProcessHardening` / `None` 只是告警后的裸跑，`LinuxLandlockSeccomp` 在缺少
+///   `QAQH_SANDBOX_EXEC` helper 时也不会进入隔离 → 返回 `None`。
+/// - **其他平台**：执行层只会 `warn_spec_unenforced` 后裸跑 → 恒为 `None`。
+///
+/// Linux 目前不会签发证明（包 C 补真实写隔离探针后才会），该分支仅保证将来打开
+/// 证明签发时“实际后端”的判定仍与执行层一致。
+#[cfg(feature = "host")]
+pub fn effective_exec_backend(spec: &SandboxSpec) -> Option<SandboxBackend> {
+    if !spec.enabled {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        return crate::sbx_map::resolve_windows_backend(spec).ok().flatten();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let capabilities = crate::SandboxCapabilities::detect();
+        match crate::resolve_backend(spec.backend, &capabilities) {
+            Ok(SandboxBackend::LinuxBubblewrap) => Some(SandboxBackend::LinuxBubblewrap),
+            Ok(SandboxBackend::LinuxLandlockSeccomp) => {
+                match std::env::var_os(crate::HELPER_ENV) {
+                    Some(helper) if !helper.is_empty() => Some(SandboxBackend::LinuxLandlockSeccomp),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = spec;
+        None
     }
 }
 

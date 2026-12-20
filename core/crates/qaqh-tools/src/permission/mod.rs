@@ -2,6 +2,8 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 pub mod command_class;
 pub mod conflict;
+pub mod exec_admission;
+pub(crate) mod exec_risk;
 pub mod permission;
 pub mod workspace;
 
