@@ -254,3 +254,77 @@ fn proof_lifecycle_is_bound_to_real_probe_outcomes() {
         "capability cache must never substitute for a proof"
     );
 }
+
+/// B2 消费方式（A1）：证明只覆盖“本次 exec 通过 `spec` 实际会生效的后端”；
+/// `spec.enabled == false`、后端解析失败或解析为裸跑时一律不覆盖。
+#[test]
+fn proof_covers_only_the_effective_exec_backend() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ok = super::guard::start_with(true, |run_id| {
+        finish_run(
+            run_id,
+            SandboxPreflightState::Completed,
+            SandboxBackend::WindowsToken,
+            true,
+            false,
+        );
+        Ok(())
+    });
+    assert_eq!(ok.state, SandboxPreflightState::Completed);
+    let proof = enforcement_proof().expect("injected completed probed run issues a proof");
+    assert_eq!(proof.backend(), SandboxBackend::WindowsToken);
+
+    // 未启用：哪怕“bundle 里写着 backend”，也绝不算在沙箱内执行。
+    let disabled = crate::SandboxSpec::disabled();
+    assert!(!proof.covers_exec(&disabled));
+    assert_eq!(
+        crate::enforcement::effective_exec_backend(&disabled),
+        None
+    );
+
+    let workspace = std::env::temp_dir();
+    let mut token_spec = crate::SandboxSpec::workspace_write(workspace);
+    token_spec.backend = SandboxBackend::WindowsToken;
+
+    #[cfg(windows)]
+    {
+        // 显式 WindowsToken：解析结果与证明后端一致 → 覆盖。
+        assert_eq!(
+            crate::enforcement::effective_exec_backend(&token_spec),
+            Some(SandboxBackend::WindowsToken)
+        );
+        assert!(proof.covers_exec(&token_spec));
+
+        // 后端不一致 → 不覆盖。
+        let mut redirect_spec = token_spec.clone();
+        redirect_spec.backend = SandboxBackend::WindowsRedirect;
+        assert!(!proof.covers_exec(&redirect_spec));
+
+        // 解析不到隔离后端（None）→ 不覆盖。
+        let mut bare_spec = token_spec.clone();
+        bare_spec.backend = SandboxBackend::None;
+        assert_eq!(crate::enforcement::effective_exec_backend(&bare_spec), None);
+        assert!(!proof.covers_exec(&bare_spec));
+    }
+
+    #[cfg(not(windows))]
+    {
+        // 非 Windows 上注入的 WindowsToken 证明不会覆盖实际解析出的其他后端。
+        assert!(!proof.covers_exec(&token_spec));
+    }
+
+    // 新一轮 preflight 开始后，旧证明（含此前的克隆）对任何 spec 都不再覆盖。
+    let _ = super::guard::start_with(true, |run_id| {
+        assert!(!proof.is_current());
+        assert!(!proof.covers_exec(&token_spec));
+        finish_run(
+            run_id,
+            SandboxPreflightState::Failed,
+            SandboxBackend::None,
+            false,
+            false,
+        );
+        Ok(())
+    });
+    assert!(enforcement_proof().is_none());
+}

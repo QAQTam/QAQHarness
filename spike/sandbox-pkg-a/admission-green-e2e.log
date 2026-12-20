@@ -1,0 +1,23 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-tools --test sandbox_pkg_a_admission -- --nocapture|2026-12-20T22:00:29+08:00
+   Compiling qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tools)
+warning: method `kind` is never used
+  --> crates\qaqh-tools\src\permission\exec_risk.rs:52:12
+   |
+44 | impl ExecRisk {
+   | ------------- method in this implementation
+...
+52 |     pub fn kind(&self) -> RiskKind {
+   |            ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `qaqh-tools` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 12.55s
+     Running tests\sandbox_pkg_a_admission.rs (D:/QAQHarness/core/target\debug\build\qaqh-tools/53d4e210cdbb5075\out\sandbox_pkg_a_admission-53d4e210cdbb5075.exe)
+
+running 1 test
+test admission_order_and_unclassified_proof_end_to_end ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.87s
+
+[lock] command exit=0, elapsed=16s

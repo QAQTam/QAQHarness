@@ -1,0 +1,11 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-sandbox --test enforcement_proof|2026-12-20T21:58:16+08:00
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-sandbox)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 7.18s
+     Running tests\enforcement_proof.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/b85c62d346d2ded7\out\enforcement_proof-b85c62d346d2ded7.exe)
+
+running 1 test
+test windows_capabilities_do_not_claim_write_isolation_before_preflight ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[lock] command exit=0, elapsed=8s

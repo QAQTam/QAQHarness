@@ -1,0 +1,83 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-tools --lib permission::command_class::tests -- --nocapture|2026-12-20T21:51:39+08:00
+warning: field `stderr` is never read
+   --> crates\qaqh-tools\src\process\exec\direct.rs:648:16
+    |
+631 | pub struct ExecOutput {
+    |            ---------- field in this struct
+...
+648 |     pub(crate) stderr: String,
+    |                ^^^^^^
+    |
+note: `stderr` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:46
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                              ^^^^^
+note: `stderr` is used in the expansion of the derive macro `Clone`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:53
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                                     ^^^^^
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `output` and `details` are never read
+  --> crates\qaqh-tools\src\process\mod.rs:32:13
+   |
+30 |     pub(crate) struct TestToolResult {
+   |                       -------------- fields in this struct
+31 |         pub payload: ToolOutputPayload,
+32 |         pub output: serde_json::Value,
+   |             ^^^^^^
+33 |         pub details: serde_json::Value,
+   |             ^^^^^^^
+   |
+note: `output` and `details` are used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+  --> crates\qaqh-tools\src\process\mod.rs:29:14
+   |
+29 |     #[derive(Debug)]
+   |              ^^^^^
+
+warning: fields `server` and `tool` are never read
+    --> crates\qaqh-tools\src\workspace\execution.rs:1012:13
+     |
+1010 |         struct DynArgs {
+     |                ------- fields in this struct
+1011 |             #[serde(default)]
+1012 |             server: Option<String>,
+     |             ^^^^^^
+1013 |             #[serde(default)]
+1014 |             tool: Option<String>,
+     |             ^^^^
+
+warning: field `output` is never read
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:367:9
+    |
+365 | pub(super) struct ExecAskResult {
+    |                   ------------- field in this struct
+366 |     pub payload: crate::workspace::ToolOutputPayload,
+367 |     pub output: Value,
+    |         ^^^^^^
+    |
+note: `output` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:364:10
+    |
+364 | #[derive(Debug)]
+    |          ^^^^^
+
+warning: `qaqh-tools` (lib test) generated 4 warnings
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.61s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-tools/d25b56cf22b04711\out\qaqh_tools-d25b56cf22b04711.exe)
+
+running 8 tests
+test permission::command_class::tests::exec_argument_tokens_expose_command_words ... ok
+test permission::command_class::tests::metadata_endpoints_deny_across_shells ... ok
+test permission::command_class::tests::posix_deny_forms_classify_risky ... ok
+test permission::command_class::tests::posix_dynamic_or_structural_forms_fail_closed ... ok
+test permission::command_class::tests::posix_whitelisted_read_commands_auto_classify ... ok
+test permission::command_class::tests::pwsh_only_deny_forms_are_special_cased ... ok
+test permission::command_class::tests::risk_scan_precedes_unclassified_short_circuit ... ok
+test permission::command_class::tests::shell_hint_resolves_kind_and_platform_default ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 475 filtered out; finished in 0.01s
+
+[lock] command exit=0, elapsed=2s
