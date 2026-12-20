@@ -1,0 +1,27 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-tools --test sandbox_pkg_a_admission -- --nocapture|2026-12-20T21:59:48+08:00
+   Compiling qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tools)
+warning: method `kind` is never used
+  --> crates\qaqh-tools\src\permission\exec_risk.rs:52:12
+   |
+44 | impl ExecRisk {
+   | ------------- method in this implementation
+...
+52 |     pub fn kind(&self) -> RiskKind {
+   |            ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `qaqh-tools` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 12.23s
+     Running tests\sandbox_pkg_a_admission.rs (D:/QAQHarness/core/target\debug\build\qaqh-tools/53d4e210cdbb5075\out\sandbox_pkg_a_admission-53d4e210cdbb5075.exe)
+
+running 1 test
+test admission_order_and_unclassified_proof_end_to_end ... 
+thread 'admission_order_and_unclassified_proof_end_to_end' (12508) panicked at crates\qaqh-tools\tests\sandbox_pkg_a_admission.rs:77:5:
+with-proof with_escalated_permissions=true runs outside the sandbox: expected ApprovalRequired, got Authorized(SandboxClassified)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-tools --test sandbox_pkg_a_admission`
+
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-tools/53d4e210cdbb5075\out\sandbox_pkg_a_admission-53d4e210cdbb5075.exe --nocapture` (exit code: 0xe06d7363)
+[lock] command exit=-529697949, elapsed=14s

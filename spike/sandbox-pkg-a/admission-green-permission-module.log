@@ -1,0 +1,134 @@
+[lock] acquired by pkg-a-admission|D:\qaqh-wt-pkg-a-admission|cargo test --locked --offline -j1 -p qaqh-tools --lib permission:: -- --test-threads=1|2026-12-20T21:53:28+08:00
+   Compiling qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-admission\core\crates\qaqh-tools)
+warning: field `stderr` is never read
+   --> crates\qaqh-tools\src\process\exec\direct.rs:648:16
+    |
+631 | pub struct ExecOutput {
+    |            ---------- field in this struct
+...
+648 |     pub(crate) stderr: String,
+    |                ^^^^^^
+    |
+note: `stderr` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:46
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                              ^^^^^
+note: `stderr` is used in the expansion of the derive macro `Clone`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\process\exec\direct.rs:630:53
+    |
+630 | #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
+    |                                                     ^^^^^
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `output` and `details` are never read
+  --> crates\qaqh-tools\src\process\mod.rs:32:13
+   |
+30 |     pub(crate) struct TestToolResult {
+   |                       -------------- fields in this struct
+31 |         pub payload: ToolOutputPayload,
+32 |         pub output: serde_json::Value,
+   |             ^^^^^^
+33 |         pub details: serde_json::Value,
+   |             ^^^^^^^
+   |
+note: `output` and `details` are used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+  --> crates\qaqh-tools\src\process\mod.rs:29:14
+   |
+29 |     #[derive(Debug)]
+   |              ^^^^^
+
+warning: fields `server` and `tool` are never read
+    --> crates\qaqh-tools\src\workspace\execution.rs:1012:13
+     |
+1010 |         struct DynArgs {
+     |                ------- fields in this struct
+1011 |             #[serde(default)]
+1012 |             server: Option<String>,
+     |             ^^^^^^
+1013 |             #[serde(default)]
+1014 |             tool: Option<String>,
+     |             ^^^^
+
+warning: field `output` is never read
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:367:9
+    |
+365 | pub(super) struct ExecAskResult {
+    |                   ------------- field in this struct
+366 |     pub payload: crate::workspace::ToolOutputPayload,
+367 |     pub output: Value,
+    |         ^^^^^^
+    |
+note: `output` is used in the expansion of the derive macro `Debug`, but this is intentionally ignored during dead code analysis
+   --> crates\qaqh-tools\src\workspace\ask_user.rs:364:10
+    |
+364 | #[derive(Debug)]
+    |          ^^^^^
+
+warning: `qaqh-tools` (lib test) generated 4 warnings
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 8.06s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-tools/d25b56cf22b04711\out\qaqh_tools-d25b56cf22b04711.exe)
+
+running 56 tests
+test permission::command_class::tests::exec_argument_tokens_expose_command_words ... ok
+test permission::command_class::tests::metadata_endpoints_deny_across_shells ... ok
+test permission::command_class::tests::posix_deny_forms_classify_risky ... ok
+test permission::command_class::tests::posix_dynamic_or_structural_forms_fail_closed ... ok
+test permission::command_class::tests::posix_whitelisted_read_commands_auto_classify ... ok
+test permission::command_class::tests::pwsh_only_deny_forms_are_special_cased ... ok
+test permission::command_class::tests::risk_scan_precedes_unclassified_short_circuit ... ok
+test permission::command_class::tests::shell_hint_resolves_kind_and_platform_default ... ok
+test permission::conflict::tests::copy_range_write_targets_are_grouped ... ok
+test permission::conflict::tests::distinct_file_path_targets_stay_parallel ... ok
+test permission::conflict::tests::edit_file_path_spelling_is_serialized ... ok
+test permission::conflict::tests::flat_file_mutations_on_same_path_are_serialized ... ok
+test permission::conflict::tests::independent_file_mutations_remain_parallel ... ok
+test permission::conflict::tests::mixed_path_spellings_still_conflict ... ok
+test permission::conflict::tests::paths_from_args_collects_alias_spellings_without_duplicates ... ok
+test permission::conflict::tests::same_file_double_apply_patch_serialized ... ok
+test permission::conflict::tests::todo_mutations_are_serialized_in_model_order ... ok
+test permission::exec_admission::tests::exec_hits_self_admin_through_shell_structure ... ok
+test permission::exec_admission::tests::ineligible_calls_never_auto_allow_even_with_proof ... ok
+test permission::exec_admission::tests::production_entry_consumes_only_process_proof ... ok
+test permission::exec_admission::tests::self_admin_rule_precedes_positive_readonly_and_proof ... ok
+test permission::exec_admission::tests::sensitive_and_high_risk_never_auto_allow_even_with_proof ... ok
+test permission::exec_admission::tests::unclassified_auto_allows_only_with_covering_proof ... ok
+test permission::exec_admission::tests::unclassified_without_proof_always_requires_approval ... ok
+test permission::exec_admission::tests::windows_legacy_classifier_is_advisory_only ... ok
+test permission::exec_risk::tests::code_execution_is_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::deletion_is_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::downloads_are_not_short_circuited_by_shell_structure ... ok
+test permission::exec_risk::tests::env_templates_are_not_sensitive ... ok
+test permission::exec_risk::tests::environment_enumeration_is_not_short_circuited ... ok
+test permission::exec_risk::tests::harmless_commands_and_quoted_literals_are_not_flagged ... ok
+test permission::exec_risk::tests::metadata_endpoint_is_risky_behind_structure ... ok
+test permission::exec_risk::tests::risk_order_is_sensitive_deletion_download_code_execution_env_dump ... ok
+test permission::exec_risk::tests::sensitive_paths_are_found_behind_structural_forms ... ok
+test permission::permission::tests::ask_user_does_not_open_a_second_permission_dialog ... ok
+test permission::permission::tests::from_u8_is_exhaustively_fail_closed ... ok
+test permission::permission::tests::permission_risk_distinguishes_read_workspace_write_and_exec ... ok
+test permission::permission::tests::self_administration_files_require_approval_but_session_data_does_not ... ok
+test permission::permission::tests::session_todo_operations_never_open_permission_dialogs ... ok
+test permission::permission::tests::skip_permissions_auto_approves_execution_and_network ... ok
+test permission::permission::tests::skip_permissions_keeps_reads_and_writes_frictionless ... ok
+test permission::permission::tests::workspace_free_requires_approval_for_exec_and_network ... ok
+test permission::permission::tests::workspace_free_requires_approval_for_missing_file_after_parent_traversal ... Junction created for C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-14632-1797774816665854700\workspace\external-link <<===>> C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-14632-1797774816665854700\outside
+ok
+test permission::permission::tests::workspace_free_requires_approval_for_missing_file_beneath_external_link ... Junction created for C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-14632-1797774816725566300\workspace\external-link <<===>> C:\Users\QAQTam\AppData\Local\Temp\qaqh-permission-14632-1797774816725566300\outside
+ok
+test permission::permission_collab_tests::collaboration_tools_auto_approve_without_prompting ... ok
+test permission::permission_w3_w7_tests::exec_approval_summary_flags_unenforced_sandbox ... ok
+test permission::permission_w3_w7_tests::exec_permission_action_summary_shows_command_without_env ... ok
+test permission::permission_w3_w7_tests::exec_permission_action_summary_uses_command_and_is_bounded ... ok
+test permission::permission_w3_w7_tests::extract_resolves_relative_targets_against_explicit_base ... ok
+test permission::permission_w3_w7_tests::patch_target_paths_parses_codex_headers ... ok
+test permission::permission_w3_w7_tests::read_outside_workspace_auto_approves_at_every_tier ... ok
+test permission::permission_w3_w7_tests::root_only_trust_entry_is_not_resolved_to_current_drive_root ... ok
+test permission::permission_w3_w7_tests::shell_cwd_and_patch_targets_enter_authorization_resources ... ok
+test permission::workspace::tests::qaqh_dir_falls_back_when_dot ... ok
+test permission::workspace::tests::qaqh_dir_falls_back_when_empty ... ok
+test permission::workspace::tests::qaqh_dir_returns_workspace_subdir_when_set ... ok
+
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 427 filtered out; finished in 0.31s
+
+[lock] command exit=0, elapsed=8s
