@@ -23,4 +23,5 @@ pub mod shell_panel;
 pub mod sidebar;
 mod store_cache;
 pub mod titlebar;
+pub mod tools_grid_ui;
 pub mod views;
