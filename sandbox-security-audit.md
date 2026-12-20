@@ -369,3 +369,20 @@ P0-5 的 `policy.rs` / `redirect.rs` 部分、P0-6 的 `:676-772`、P0-8 的 `pr
 - `sandbox-test-handoff.md` 中包 A 的测试不受影响；
 - 采纳 MXC 后，包 B / 包 D 中针对自研 Windows 原语的单元测试（token、desktop、ProjFS 回调、ACL 台账）随代码一并删除，改为“策略 → MXC 行为”的集成反证测试（S6 场景固化）；
 - 在本探究决策前，不要为将被替换的 Windows 原语编写新测试，避免浪费。
+
+### 11.6 研判回填（2026-12-20，团队三路研判；详见 ADR-0079，状态：`提议中`）
+
+- **固定基线**：`github.com/microsoft/mxc` tag v1.3.0 = `6ed7dd96129b1acce9abcf612a353e5ef93cf20c`；三份报告分别在 spike 分支：facts @ `2c182fb5`、boundaries @ `0c3b520d`、poc @ `2daea260`（未合 main）。本机 Windows 11 Pro 26H2 build 26300.10253。
+- **对 §11.1 的核实修正**：①「策略模型覆盖注册表」**不属实**（v1.3.0 稳定/开发 schema 与 ProcessContainer 文档均无注册表策略字段）；②「2026-10-07 Windows 11 GA」属实，但为**混合可用性**：ProcessContainer 改进 preview、local MicroVM experimental、IsolationSession 用 Windows Preview APIs；同日也是 SDK v1.0.0 首发。③ Rust SDK 是进程内静态链接 crate 但**全部同步阻塞**；`wxc-exec.exe` 只是 CLI/测试通道。
+- **实测（S2/S3/S5/S6 部分）**：Node 预编译 SDK 与 Rust `mxc-sdk 1.3.0`（最小 crate，debug 6m54s）均跑通 ProcessContainer；写隔离、读隔离（`%USERPROFILE%` canary 拒读）、默认网络全拒含 loopback、短时进程树回收、fail-closed、`captureDenials{block}` 结构化拒绝均有本机实测。工具链（node/cargo）需显式只读目录授权（#1950 可配置解决）；UI 默认 `ui.disable:true` 会使 whoami/node/powershell 等报 `0xC0000142`；Rust `spawn_with_pty` 不支持 ProcessContainer（Node workaround 实测可交互）；无 overlay/COW；**无**事后"策略已强制执行"回执（B1 须 QAQH 自建行为自检）。
+- **P0 相关缺口**：#1822「改名可写祖先绕过嵌套 ro/deny 路径」在 v1.3.0 本机复现；实测只有 **rw 根的直接子项**（顶层 `.git` / `.qaqh` 整目录、顶层 `qaqh.db` / `trusted_folders.json`）安全；`denied` 父下更具体 rw 子授权会被重新放行；缺失 deny 目录会启动失败（缺失 ro 父链无效）。若采用 MXC，策略生成器必须锁定"顶层直接子项 + 不授后代 + 预创建占位"形态并加机器反证；若产品要求任意嵌套保护，则当前不满足。
+- **门槛判定**：S1 通过；S2/S3/S5/S6 部分通过、S4（Linux）未测；按 §11.4 **尚不能正式采纳**。建议优先 MXC、**暂不启动自研 AppContainer 实现**，待所有者裁决（仅 Windows 范围、顶层保护形态、失去 ProjFS 回滚语义、UI 取舍、遥测/再分发合规）并补证后另立采纳 ADR。Linux 包 C 保持自研。
+- **未验范围**：硬链接/junction/重解析点/8.3/ADS、提权/token、UI 剪贴板/注入/桌面、长驻泄漏（#1486/#1487/#1840）、ProjFS×MXC（#1994）、release 遥测外联。详见 poc-report §5–§7 与 facts-report §10。
+
+### 11.7 基线实测新增发现（2026-12-20，CI 基线首跑；非 r2 原清单）
+
+1. **WindowsToken 沙箱与 .NET 11 / PowerShell 7.7 的嵌套子进程不兼容（新增候选 P1，待复审定级）**。`qaqh-tools` 单测 `process::exec::tests::pwsh_captured_utf8_child_output_survives_oem_host` 经 `make_ctx → SandboxSpec::workspace_write → resolve_windows_backend → WindowsToken` 执行；外层 `pwsh` 可跑，但其嵌套 `pwsh` 访问 `\\.\pipe\LOCAL\dotnet_<guid>` 被拒（`Access to the path ... is denied`），测试进程以 `0xe06d7363` 收尾。同一嵌套脚本在沙箱外手工运行成功。该 pipe 名与 dotnet/runtime PR #125643 为 .NET 11 的 Windows 子进程 stdout/stderr 父端引入的异步命名管道一致（本机 PowerShell 7.7.1）。影响：Windows 沙箱内的 PowerShell 7.7 脚本再派生重定向子进程（含嵌套 pwsh/node 等 .NET 11 进程）会失败；**属 WindowsToken 后端兼容性缺陷**，采纳 MXC（或切换 AppContainer）后须复验。复现证据：`core/crates/qaqh-tools/src/process/exec/tests.rs:563`；完整日志见 lead 工作记录（PR-0 基线）。
+2. **P1-14 已实现部分修复（未合入）**：包 A 切片 `feat/sandbox-pkg-a-misc` @ `0b5a1ca9`——自管理谓词补 `qaqh.db`/`-wal`/`-shm`、`security/workspace-hook-trust-v1.json`、`data_dir/workspace/sessions`；新增 `is_exec_self_administration_path` 只作用于 exec 守卫（保留"普通会话数据可读"的既有契约），使 `exec_cwd_in_session_dir_blocks_auto_approve_even_for_relative_reads` 由红转绿（原 HEAD 必红）。
+3. **既有测试/实现漂移（非沙箱）**：`qaqh-tools --lib` 的 `workspace::v2::tests::web_fetch_declares_network_host_and_fails_closed_on_bad_args` 期望缺 `url` 报 `resource_missing`，实得 `field_violation`；未修、未定预期归属，交后续小修。
+4. **A2UI 资源 CRLF 泄漏（测试健壮性，已修）**：`bundled_qaqh_a2ui_skill_example_compiles_cleanly` 在 Windows `text=auto` CRLF 检出的 worktree 下按 LF 查围栏必失败；PR-0 `9a48539a` 归一化后变绿，断言不变。
+5. **CI 基线口径**：`qaqh-tools --lib` 在 Windows 有以上 3 项既有红灯（其余 462 项全绿）；PR-0 的 `sandbox-tools-baseline` 先在 Windows 只纳入 `qaqh-sandbox --lib`（38/38 绿），`qaqh-tools --lib` 与 Linux 沙箱集成只在 ubuntu 端纳入；Windows `qaqh-tools --lib` 待 `pr0-tools-red` 消红后恢复（见 ADR-0078 基线记录）。
