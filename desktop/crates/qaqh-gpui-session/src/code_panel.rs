@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::prelude::*;
-use gpui_kit::base::{SelectableText, TextSelection};
+use gpui_kit::base::{ElementExt as _, SelectableText, TextSelection};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, Window, div, px};
@@ -1388,6 +1388,12 @@ pub fn review_button(
     )
 }
 
+/// Cross-line selection copies in `document_order`; each rendered code line
+/// must carry its row index or gpui-base falls back to hash-map order.
+fn ordered_code_line(text: SelectableText, order: usize) -> SelectableText {
+    text.document_order(order as u64)
+}
+
 fn line_text_cell(text: SelectableText, wrap: bool) -> gpui_kit::AnyElement {
     if wrap {
         div().flex_1().min_w_0().child(text).into_any_element()
@@ -1580,12 +1586,15 @@ fn render_patch_body(
             };
             let path = PathBuf::from(&patch.path);
             let line = row.new;
-            let text_el = SelectableText::new(
-                SharedString::from(format!("code-diff-{request}-{selected_idx}-{index}")),
-                code_body,
-            )
-            .highlights(if greyed_out { Vec::new() } else { spans })
-            .selection_color(t.selection_wash);
+            let text_el = ordered_code_line(
+                SelectableText::new(
+                    SharedString::from(format!("code-diff-{request}-{selected_idx}-{index}")),
+                    code_body,
+                )
+                .highlights(if greyed_out { Vec::new() } else { spans })
+                .selection_color(t.selection_wash),
+                index,
+            );
             div()
                 .id(("diff-line", index))
                 .flex()
@@ -1707,15 +1716,18 @@ pub fn render(
                                         .child(number.to_string()),
                                 )
                                 .child(line_text_cell(
-                                    SelectableText::new(
-                                        SharedString::from(format!(
-                                            "code-src-{}-{number}",
-                                            store.code_panel.request
-                                        )),
-                                        line.clone(),
-                                    )
-                                    .highlights(spans)
-                                    .selection_color(t.selection_wash),
+                                    ordered_code_line(
+                                        SelectableText::new(
+                                            SharedString::from(format!(
+                                                "code-src-{}-{number}",
+                                                store.code_panel.request
+                                            )),
+                                            line.clone(),
+                                        )
+                                        .highlights(spans)
+                                        .selection_color(t.selection_wash),
+                                        index,
+                                    ),
                                     wrap,
                                 ))
                         },
@@ -1883,15 +1895,18 @@ pub fn render(
         .font_family(qaqh_gpui_kit::fonts::mono_font_family())
         .text_size(px(ty.code_font_size))
         .child(animated_body);
+    let selection_scope = SharedString::from(format!("{scroll_id}-selection"));
     let scrollable = if wrap {
         scroll_box
             .overflow_y_scrollbar()
             .id(SharedString::from(format!("{scroll_id}-y")))
+            .contain_text_selection(selection_scope)
             .into_any_element()
     } else {
         scroll_box
             .overflow_scrollbar()
             .id(SharedString::from(format!("{scroll_id}-xy")))
+            .contain_text_selection(selection_scope)
             .into_any_element()
     };
     let body_viewport = div()
