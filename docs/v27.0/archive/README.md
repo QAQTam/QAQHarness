@@ -16,7 +16,7 @@
 
 ## 仍留在 `docs/v27.0/` 的活跃文档
 
-- [`V27_0_RC_PLAN.md`](../V27_0_RC_PLAN.md)：当前唯一执行路线（`27.0.0-rc.1` → `rc.5` → `27.0.0`）
-- [`PET_CROSS_PLATFORM_REWRITE_PLAN.md`](../PET_CROSS_PLATFORM_REWRITE_PLAN.md)：`rc.3` 桌宠接入参考
+- [`V27_0_RC_PLAN.md`](../V27_0_RC_PLAN.md)：当前唯一执行路线（`27.0.0-rc.1` → `rc.6` → `27.0.0`）
+- [`PET_CROSS_PLATFORM_REWRITE_PLAN.md`](../PET_CROSS_PLATFORM_REWRITE_PLAN.md)：`rc.4` 桌宠接入参考
 - [`TUI_V3_RUNTIME_CONTRACT.md`](../TUI_V3_RUNTIME_CONTRACT.md)：`tui/` 现行运行时契约快照
 - [`DUAL_BACKEND_MESH_DESIGN.md`](../DUAL_BACKEND_MESH_DESIGN.md)：跨端互联架构设计参考
