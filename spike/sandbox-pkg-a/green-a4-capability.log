@@ -1,0 +1,26 @@
+[lock] acquired by pkg-a-proof|D:\qaqh-wt-pkg-a-proof|cargo test --locked --offline -j1 -p qaqh-sandbox --test enforcement_proof -- --nocapture|2026-12-20T21:36:19+08:00
+   Compiling qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-proof\core\crates\qaqh-sandbox)
+warning: function `seccomp_mode_from_status` is never used
+   --> crates\qaqh-sandbox\src\capability.rs:151:4
+    |
+151 | fn seccomp_mode_from_status(status: &str) -> Option<u8> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `seccomp_supported_at` is never used
+   --> crates\qaqh-sandbox\src\capability.rs:162:4
+    |
+162 | fn seccomp_supported_at(status_path: &std::path::Path) -> bool {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: `qaqh-sandbox` (lib) generated 2 warnings
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 6.02s
+     Running tests\enforcement_proof.rs (D:/QAQHarness/core/target\debug\build\qaqh-sandbox/b85c62d346d2ded7\out\enforcement_proof-b85c62d346d2ded7.exe)
+
+running 1 test
+test windows_capabilities_do_not_claim_write_isolation_before_preflight ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[lock] command exit=0, elapsed=6s

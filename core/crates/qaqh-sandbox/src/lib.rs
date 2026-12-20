@@ -18,12 +18,16 @@ pub mod sbx_map;
 #[cfg(feature = "host")]
 pub mod capability;
 #[cfg(feature = "host")]
+pub mod enforcement;
+#[cfg(feature = "host")]
 pub mod preflight;
 #[cfg(feature = "host")]
 pub mod protocol;
 
 #[cfg(feature = "host")]
 pub use capability::{Platform, SandboxBackend, SandboxCapabilities};
+#[cfg(feature = "host")]
+pub use enforcement::EnforcementProof;
 #[cfg(feature = "host")]
 pub use protocol::SandboxRequest;
 #[cfg(feature = "host")]
