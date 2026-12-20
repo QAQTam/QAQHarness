@@ -367,29 +367,8 @@ pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
 }
 
 pub fn is_self_administration_path(path: &Path) -> bool {
-    let data_dir = qaqh_config::platform::data_dir();
-    if !data_dir.is_absolute() {
-        return false;
-    }
-    let candidate = normalize_lexically(&resolve_target_path(path.to_path_buf()));
-    [
-        qaqh_config::platform::config_path(),
-        qaqh_config::platform::providers_path(),
-        data_dir.join("secrets.toml"),
-        data_dir.join("daemon.endpoint"),
-        data_dir.join("daemon.sock"),
-        qaqh_config::platform::daemon_lock_path(),
-        data_dir.join("qaqh.db"),
-        data_dir.join("qaqh.db-wal"),
-        data_dir.join("qaqh.db-shm"),
-        data_dir
-            .join("security")
-            .join("workspace-hook-trust-v1.json"),
-        data_dir.join("workspace").join("sessions"),
-    ]
-    .into_iter()
-    .map(|protected| normalize_lexically(&resolve_target_path(protected)))
-    .any(|protected| path_within_dir(&candidate, &protected))
+    // B7：清单迁入 `trust_roots`，由受保护判定与审批信任根过滤共用同一来源。
+    crate::permission::trust_roots::is_self_administration_path_impl(path)
 }
 
 /// `exec_command` 的 cwd 或参数落在会话数据目录时同样按自管理面处理（P1-14）：

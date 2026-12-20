@@ -164,6 +164,27 @@ pub fn sandbox_classified_auto(
     )
 }
 
+/// 会话级 exec 授权（`qaqh-engine` 的 `SessionApprovalStore`）独立复核用的硬门查询（B7 / P0-9）。
+///
+/// 返回 `true` 表示这条命令命中与 [`sandbox_exec_auto`] 相同的第①②③级硬门
+/// （受保护路径 / 敏感路径 / 高危分类，或空命令），**只能逐次审批**：engine 端任何
+/// 前缀/参数会话授权都不得替代这次审批。它只复用同一份
+/// `exec_hits_self_administration_paths` 与 `scan_command_risks` 扫描输入，
+/// 不读取能力证明、不改变 [`sandbox_classified_auto`] 的任何判定 ——
+/// “A1 自动放行”与“会话授权替代本次审批”是两把独立的锁。
+pub fn exec_requires_fresh_approval(invocation: &ToolInvocation, workspace_root: &Path) -> bool {
+    if exec_hits_self_administration_paths(invocation, workspace_root) {
+        return true;
+    }
+    let Some(command) = invocation.args.get("cmd").and_then(Value::as_str) else {
+        return true;
+    };
+    if command.trim().is_empty() {
+        return true;
+    }
+    scan_command_risks(command).is_some()
+}
+
 /// `exec_command` 的 cwd（`workdir`，兼容 `cwd` 字段）或命令原文中的任一路径片段
 /// 落在自管理 / 会话数据目录时返回 `true`（P1-14 + B2 第①级）。
 ///

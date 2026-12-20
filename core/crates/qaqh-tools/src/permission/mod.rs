@@ -5,6 +5,7 @@ pub mod conflict;
 pub mod exec_admission;
 pub(crate) mod exec_risk;
 pub mod permission;
+pub mod trust_roots;
 pub mod workspace;
 
 pub use command_class::{
@@ -17,6 +18,10 @@ pub use permission::{
     is_exec_self_administration_path, is_self_administration_path, is_skill_instruction_path,
     normalize_lexically, patch_target_paths, path_within_dir, resolve_target_path,
     resolve_target_path_in,
+};
+pub use trust_roots::{
+    approval_trust_root_allowed, contains_self_administration_path,
+    contains_skill_instruction_root,
 };
 
 pub fn resolve_workspace_path(workspace: &str, path: &str) -> String {

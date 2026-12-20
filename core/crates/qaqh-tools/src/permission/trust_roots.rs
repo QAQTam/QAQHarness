@@ -1,0 +1,103 @@
+//! B4 / B7：审批信任根（`trusted_dirs` / `writable_roots` / 持久化信任库）过滤。
+//!
+//! 自管理受保护路径清单从 `permission.rs` 的 `is_self_administration_path` 原样迁入本模块，
+//! 由该函数与信任根过滤共用同一来源，避免两处清单漂移。
+//!
+//! 过滤同时拒绝两类候选：
+//! 1. 候选本身落在受保护自管理路径 / skill 指令根目录内（或其内部文件）；
+//! 2. 候选是受保护路径或 skill 指令根目录的祖先目录（例如直接信任 `data_dir`、home、
+//!    workspace 根目录，就会把它们下面的 `qaqh.db`、`secrets.toml`、`.claude/skills` 一并带进信任集合）。
+
+use std::path::{Path, PathBuf};
+
+use super::permission::{
+    is_skill_instruction_path, normalize_lexically, path_within_dir, resolve_target_path,
+};
+
+/// 自管理受保护路径清单（配置 / 凭据 / 数据库 / 信任文件 / 会话数据）。
+pub(crate) fn self_administration_paths() -> Vec<PathBuf> {
+    let data_dir = qaqh_config::platform::data_dir();
+    [
+        qaqh_config::platform::config_path(),
+        qaqh_config::platform::providers_path(),
+        data_dir.join("secrets.toml"),
+        data_dir.join("daemon.endpoint"),
+        data_dir.join("daemon.sock"),
+        qaqh_config::platform::daemon_lock_path(),
+        data_dir.join("qaqh.db"),
+        data_dir.join("qaqh.db-wal"),
+        data_dir.join("qaqh.db-shm"),
+        data_dir
+            .join("security")
+            .join("workspace-hook-trust-v1.json"),
+        data_dir.join("workspace").join("sessions"),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn normalized(path: &Path) -> PathBuf {
+    normalize_lexically(&resolve_target_path(path.to_path_buf()))
+}
+
+/// `is_self_administration_path` 的原实现（清单迁入本模块后供其委托）。
+pub(crate) fn is_self_administration_path_impl(path: &Path) -> bool {
+    let data_dir = qaqh_config::platform::data_dir();
+    if !data_dir.is_absolute() {
+        return false;
+    }
+    let candidate = normalized(path);
+    self_administration_paths()
+        .into_iter()
+        .map(|protected| normalized(&protected))
+        .any(|protected| path_within_dir(&candidate, &protected))
+}
+
+/// `candidate` 本身是否覆盖（等于或包含）任一自管理受保护路径。
+pub fn contains_self_administration_path(candidate: &Path) -> bool {
+    let data_dir = qaqh_config::platform::data_dir();
+    if !data_dir.is_absolute() {
+        return false;
+    }
+    let candidate = normalized(candidate);
+    if candidate.as_os_str().is_empty() {
+        return false;
+    }
+    self_administration_paths()
+        .into_iter()
+        .map(|protected| normalized(&protected))
+        .any(|protected| path_within_dir(&protected, &candidate))
+}
+
+/// `candidate` 本身是否覆盖（等于或包含）任一 skill 指令根目录。
+pub fn contains_skill_instruction_root(candidate: &Path, workspace_root: &Path) -> bool {
+    let candidate = normalized(candidate);
+    if candidate.as_os_str().is_empty() {
+        return false;
+    }
+    qaqh_skills::skill_roots(workspace_root)
+        .into_iter()
+        .any(|root| path_within_dir(&normalized(&root), &candidate))
+}
+
+/// B7 / A-5：候选目录（或文件）是否允许进入 `trusted_dirs` / `writable_roots` 或持久化。
+///
+/// 失败即拒绝：空路径、文件系统根目录、受保护路径或 skill 路径自身、
+/// 以及包含任一受保护路径 / skill 指令根目录的祖先目录都返回 `false`。
+pub fn approval_trust_root_allowed(candidate: &Path, workspace_root: &Path) -> bool {
+    let candidate = normalized(candidate);
+    if candidate.as_os_str().is_empty() || candidate.parent().is_none() {
+        return false;
+    }
+    if is_self_administration_path_impl(&candidate)
+        || is_skill_instruction_path(&candidate, workspace_root)
+    {
+        return false;
+    }
+    if contains_self_administration_path(&candidate)
+        || contains_skill_instruction_root(&candidate, workspace_root)
+    {
+        return false;
+    }
+    true
+}
